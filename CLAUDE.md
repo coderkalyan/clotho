@@ -44,6 +44,9 @@ specification, stored at @docs/ieee-1800-2023.pdf is always the definitive
 source of truth for semantics. LRM compliance is NEVER sacrificed for
 performance or other metrics, unless gated behind a non-default flag.
 
+Always read the LRM specification when implementing a new feature, or when
+modifying any delicate semantics that risk regressing.
+
 Verilator, which is cycle accurate, is not considered a sufficient source of
 truth for semantic correctness. Other event driven simulators (such as Icarus
 Verilog) can be considered "oracles" when testing correctness of new code,
@@ -61,7 +64,10 @@ harness.
 ## Development
 
 Always implement new feature requests in worktrees, except for very trivial
-changes or when explicitly requested to use the main worktree. Use
-<https://www.conventionalcommits.org/en/v1.0.0/> as the commit message spec, with
-terse, scoped titles and short bodies. Do not add yourself as a commit
+changes or when explicitly requested to use the main worktree.
+
+Commit your changes, if necessary using multiple commits for large changes.
+Commits should be atomic but have no strict maximum size. Use
+<https://www.conventionalcommits.org/en/v1.0.0/> as the commit message spec,
+with terse, scoped titles and short bodies. Do not add yourself as a commit
 co-author.
