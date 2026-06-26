@@ -74,4 +74,4 @@ Commit your changes, if necessary using multiple commits for large changes.
 Commits should be atomic but have no strict maximum size. Use
 <https://www.conventionalcommits.org/en/v1.0.0/> as the commit message spec,
 with terse, scoped titles and short bodies. Do not add yourself as a commit
-co-author.
+co-author. Do not use the `type` prefix of conventional commits, only `feature:`.
