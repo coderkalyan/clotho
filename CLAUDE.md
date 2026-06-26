@@ -37,6 +37,10 @@ Relevant libraries/tools:
 - LLVM 22
 - ankerl::unordered_dense hashmap
 
+Read @docs/SLANG.md to understand usage of the slang parser and any subtle
+details before making changes that significantly interact with the AST, unless
+copying an existing pattern in the codebase.
+
 ## Semantics
 
 Clotho is a fully LRM compliant, event driven simulator. The IEEE-1800
