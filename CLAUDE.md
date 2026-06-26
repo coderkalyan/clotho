@@ -61,4 +61,7 @@ harness.
 ## Development
 
 Always implement new feature requests in worktrees, except for very trivial
-changes or when explicitly requested to use the main worktree.
+changes or when explicitly requested to use the main worktree. Use
+<https://www.conventionalcommits.org/en/v1.0.0/> as the commit message spec, with
+terse, scoped titles and short bodies. Do not add yourself as a commit
+co-author.
