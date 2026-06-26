@@ -1,0 +1,64 @@
+# CLAUDE.md
+
+## Scope
+
+Clotho is a SystemVerilog simulator. Targeting full IEEE-1800 2023 (LRM)
+compliance, but not yet there. It is designed to achieve very high performance
+through native code JIT compilation.
+
+## Principles
+
+Read @docs/AGENTS.md for general guiding principles for software engineering.
+
+## Progress
+
+Current LRM coverage is documented at high level in @docs/TODO.md. Read to
+understand current state of art before implementing new features, and update
+after each new feature lands.
+
+Clotho must NEVER silently accept source code, including special cases of
+partially implemented constructs, that it does not implement or correctly
+lower/simulate. Unsupported (but legal) constructs MUST be guarded by a
+frontend stub that fails loudly AND a TODO comment documenting the gap. The
+exception is a user requested partial feature implementation, which MAY elide
+the guard, but MUST retain the TODO.
+
+## Architecture Overview
+
+Clotho functions as a JIT. It reads SystemVerilog files, parses them, lowers
+them to an internal IR, and then lowers that to LLVM IR. This is compiled using
+the ORC JIT APIs and then executed.
+
+Relevant libraries/tools:
+
+- C++23
+- CMake + Ninja + doctest
+- slang (<https://sv-lang.com/>) parser
+- LLVM 22
+- ankerl::unordered_dense hashmap
+
+## Semantics
+
+Clotho is a fully LRM compliant, event driven simulator. The IEEE-1800
+specification, stored at @docs/ieee-1800-2023.pdf is always the definitive
+source of truth for semantics. LRM compliance is NEVER sacrificed for
+performance or other metrics, unless gated behind a non-default flag.
+
+Verilator, which is cycle accurate, is not considered a sufficient source of
+truth for semantic correctness. Other event driven simulators (such as Icarus
+Verilog) can be considered "oracles" when testing correctness of new code,
+EXCEPT when:
+
+- The behavior contradicts your best interpretation of the LRM, in which case
+you MUST stop and prompt the user with an explanation.
+- The behavior is non-deterministic and the LRM strictly allows both
+interpretations, in which case you should prioritize performance and simplicity
+(in that order), not equivalence to other simulators.
+- The behavior is not covered by iverilog, in which case recommend another
+simulator and prompt user, or another verification oracle/strategy/custom
+harness.
+
+## Development
+
+Always implement new feature requests in worktrees, except for very trivial
+changes or when explicitly requested to use the main worktree.
