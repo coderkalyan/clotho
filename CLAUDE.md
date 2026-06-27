@@ -74,4 +74,9 @@ Commit your changes, if necessary using multiple commits for large changes.
 Commits should be atomic but have no strict maximum size. Use
 <https://www.conventionalcommits.org/en/v1.0.0/> as the commit message spec,
 with terse, scoped titles and short bodies. Do not add yourself as a commit
-co-author. Do not use the `type` prefix of conventional commits, only `feature:`.
+co-author. Do not use the `<type>` prefix of conventional commits, only `<scope>`:
+
+## Performance
+
+When deciding how to implement new features, refer to @docs/PERFORMANCE.md for
+instructions on how clotho achieves high performance.
