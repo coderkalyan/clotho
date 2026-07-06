@@ -46,7 +46,10 @@ copying an existing pattern in the codebase.
 Clotho is a fully LRM compliant, event driven simulator. The IEEE-1800
 specification, stored at @docs/ieee-1800-2023.pdf is always the definitive
 source of truth for semantics. LRM compliance is NEVER sacrificed for
-performance or other metrics, unless gated behind a non-default flag.
+performance or other metrics, unless gated behind a non-default flag. When
+multiple semantics are LRM compliant, pick the one that is (1) most performant
+and (2) simplest logic. Unless explicitly stated, strict equivalence with other
+simulators on non-deterministic behavior is NOT required.
 
 Always read the LRM specification when implementing a new feature, or when
 modifying any delicate semantics that risk regressing.
