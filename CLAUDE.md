@@ -68,6 +68,12 @@ interpretations, in which case you should prioritize performance and simplicity
 simulator and prompt user, or another verification oracle/strategy/custom
 harness.
 
+Clotho NEVER deviates from LRM compliant behavior (unless gated behind a
+non-default flag or build mode). If strange semantics or edges cases are
+discovered during development, including of unrelated changes, immediately
+check them against the LRM and iverilog (if possible, as the oracle). Stop and
+alert with any discrepancies.
+
 ## Development
 
 Always implement new feature requests in worktrees, except for very trivial
