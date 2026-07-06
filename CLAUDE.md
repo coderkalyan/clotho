@@ -46,10 +46,18 @@ copying an existing pattern in the codebase.
 Clotho is a fully LRM compliant, event driven simulator. The IEEE-1800
 specification, stored at @docs/ieee-1800-2023.pdf is always the definitive
 source of truth for semantics. LRM compliance is NEVER sacrificed for
-performance or other metrics, unless gated behind a non-default flag.
+performance or other metrics, unless gated behind a non-default flag. When
+multiple semantics are LRM compliant, pick the one that is (1) most performant
+and (2) simplest logic. Unless explicitly stated, strict equivalence with other
+simulators on non-deterministic behavior is NOT required.
 
 Always read the LRM specification when implementing a new feature, or when
 modifying any delicate semantics that risk regressing.
+
+Ambiguous LRM semantics and deliberate deviations are tracked in
+@docs/LRM_NOTES.md with oracle evidence and justification. Consult it before
+implementing constructs it covers; add an entry whenever a new ambiguity or
+deviation is discovered.
 
 Verilator, which is cycle accurate, is not considered a sufficient source of
 truth for semantic correctness. Other event driven simulators (such as Icarus
@@ -64,6 +72,12 @@ interpretations, in which case you should prioritize performance and simplicity
 - The behavior is not covered by iverilog, in which case recommend another
 simulator and prompt user, or another verification oracle/strategy/custom
 harness.
+
+Clotho NEVER deviates from LRM compliant behavior (unless gated behind a
+non-default flag or build mode). If strange semantics or edges cases are
+discovered during development, including of unrelated changes, immediately
+check them against the LRM and iverilog (if possible, as the oracle). Stop and
+alert with any discrepancies.
 
 ## Development
 
