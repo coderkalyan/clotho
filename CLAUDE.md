@@ -54,6 +54,11 @@ simulators on non-deterministic behavior is NOT required.
 Always read the LRM specification when implementing a new feature, or when
 modifying any delicate semantics that risk regressing.
 
+Ambiguous LRM semantics and deliberate deviations are tracked in
+@docs/LRM_NOTES.md with oracle evidence and justification. Consult it before
+implementing constructs it covers; add an entry whenever a new ambiguity or
+deviation is discovered.
+
 Verilator, which is cycle accurate, is not considered a sufficient source of
 truth for semantic correctness. Other event driven simulators (such as Icarus
 Verilog) can be considered "oracles" when testing correctness of new code,
