@@ -15,3 +15,9 @@ cases/*/*.vcd
 cases/*/splits.txt
 cases/*/hyperfine.json
 __pycache__/
+# Machine-local oracle tool bindirs (install-specific paths).
+tools.local.json
+cases/*/xelab*
+cases/*/xvlog*
+cases/*/.Xil/
+cases/*/perf_snap*
