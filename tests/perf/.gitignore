@@ -28,3 +28,8 @@ cases/*/xelab*
 cases/*/xvlog*
 cases/*/.Xil/
 cases/*/perf_snap*
+cases/*/csrc/
+cases/*/ucli.key
+cases/*/vc_hdrs.h
+cases/*/.vcs_lib_lock
+cases/*/AN.DB/
