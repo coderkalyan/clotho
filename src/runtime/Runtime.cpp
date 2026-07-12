@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <csetjmp>
 #include <cstddef>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2233,13 +2234,230 @@ extern "C" int32_t rt_random(void) {
     return rng_draw(g_random_seed);
 }
 
-extern "C" uint64_t rt_random_seeded(uint32_t seed_in) {
-    // $random(seed): the seed word IS the whole PRNG state. Advance a local copy
-    // and pack the updated seed in the high 32 bits with the draw in the low 32,
-    // so the JIT writes the seed back and uses the value from one call.
-    uint32_t seed  = seed_in;
-    int32_t  value = rng_draw(seed);
-    return (static_cast<uint64_t>(seed) << 32) | static_cast<uint32_t>(value);
+// -- Distribution reference routines (LRM §20.15.2), verbatim ------------------
+//
+// Transcribed from the IEEE 1364/1800 reference implementation so the streams
+// are byte-identical to any conforming tool for a given seed. The float/double
+// steps round, so (as with rng_uniform above) they must be kept step-for-step
+// and never reassociated — no fast-math. `dist_uniform_real` is the general
+// two-argument `uniform(seed, start, end)`; rng_uniform above is its
+// full-int32-span specialisation kept separate so the verified unseeded
+// $random stream is untouched.
+namespace {
+
+double dist_uniform_real(int32_t* seed, int32_t start, int32_t end) {
+    constexpr double d = 0.00000011920928955078125; // 2^-23
+    double           a, b, c;
+    uint32_t         oldseed, newseed;
+
+    oldseed = static_cast<uint32_t>(*seed);
+    if (oldseed == 0) {
+        oldseed = 259341593u;
+    }
+
+    if (start >= end) {
+        a = 0.0;
+        b = 2147483647.0;
+    } else {
+        a = static_cast<double>(start);
+        b = static_cast<double>(end);
+    }
+
+    newseed = 69069u * oldseed + 1u;
+    *seed   = static_cast<int32_t>(newseed);
+
+    c = 1.0 + (newseed >> 9) * d;
+    c = c + (c * d);
+    c = ((b - a) * (c - 1.0)) + a;
+    return c;
+}
+
+int32_t rtl_dist_uniform(int32_t* seed, int32_t start, int32_t end) {
+    double  r;
+    int32_t i;
+
+    if (start >= end) {
+        return start;
+    }
+
+    if (end != INT32_MAX) {
+        end++;
+        r = dist_uniform_real(seed, start, end);
+        i = r >= 0 ? static_cast<int32_t>(r) : static_cast<int32_t>(r - 1);
+        if (i < start) {
+            i = start;
+        }
+        if (i >= end) {
+            i = end - 1;
+        }
+    } else if (start != INT32_MIN) {
+        start--;
+        r = dist_uniform_real(seed, start, end) + 1.0;
+        i = r >= 0 ? static_cast<int32_t>(r) : static_cast<int32_t>(r - 1);
+        if (i <= start) {
+            i = start + 1;
+        }
+        if (i > end) {
+            i = end;
+        }
+    } else {
+        r = (dist_uniform_real(seed, start, end) + 2147483648.0) / 4294967295.0;
+        r = r * 4294967296.0 - 2147483648.0;
+        i = r >= 0 ? static_cast<int32_t>(r) : static_cast<int32_t>(r - 1);
+    }
+    return i;
+}
+
+double dist_normal_real(int32_t* seed, int32_t mean, int32_t deviation) {
+    double v1, v2, s;
+    s = 1.0;
+    while ((s >= 1.0) || (s == 0.0)) {
+        v1 = dist_uniform_real(seed, -1, 1);
+        v2 = dist_uniform_real(seed, -1, 1);
+        s  = v1 * v1 + v2 * v2;
+    }
+    s  = v1 * std::sqrt(-2.0 * std::log(s) / s);
+    v1 = static_cast<double>(deviation);
+    v2 = static_cast<double>(mean);
+    return s * v1 + v2;
+}
+
+double dist_exponential_real(int32_t* seed, int32_t mean) {
+    double n = dist_uniform_real(seed, 0, 1);
+    if (n != 0.0) {
+        n = -std::log(n) * mean;
+    }
+    return n;
+}
+
+int32_t dist_poisson_int(int32_t* seed, int32_t mean) {
+    int32_t n = 0;
+    double  p, q;
+    q = -static_cast<double>(mean);
+    p = std::exp(q);
+    q = dist_uniform_real(seed, 0, 1);
+    while (p < q) {
+        n++;
+        q = dist_uniform_real(seed, 0, 1) * q;
+    }
+    return n;
+}
+
+double dist_chi_square_real(int32_t* seed, int32_t deg_of_free) {
+    double  x;
+    int32_t k;
+    if (deg_of_free % 2) {
+        x = dist_normal_real(seed, 0, 1);
+        x = x * x;
+    } else {
+        x = 0.0;
+    }
+    for (k = 2; k <= deg_of_free; k = k + 2) {
+        x = x + 2 * dist_exponential_real(seed, 1);
+    }
+    return x;
+}
+
+double dist_t_real(int32_t* seed, int32_t deg_of_free) {
+    double chi2 = dist_chi_square_real(seed, deg_of_free);
+    double dv   = chi2 / static_cast<double>(deg_of_free);
+    double root = std::sqrt(dv);
+    return dist_normal_real(seed, 0, 1) / root;
+}
+
+double dist_erlang_real(int32_t* seed, int32_t k, int32_t mean) {
+    double  x = 1.0, a, b;
+    int32_t i;
+    for (i = 1; i <= k; i++) {
+        x = x * dist_uniform_real(seed, 0, 1);
+    }
+    a = static_cast<double>(mean);
+    b = static_cast<double>(k);
+    return -a * std::log(x) / b;
+}
+
+// Round-half-away-from-zero to int32, matching the reference rtl_dist_* wrappers.
+int32_t dist_round(double r) {
+    if (r >= 0) {
+        return static_cast<int32_t>(r + 0.5);
+    }
+    return -static_cast<int32_t>(-r + 0.5);
+}
+
+// Pack the updated seed (high 32) with the signed integer draw (low 32).
+uint64_t dist_pack(int32_t seed, int32_t value) {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(seed)) << 32) |
+           static_cast<uint32_t>(value);
+}
+
+} // namespace
+
+extern "C" uint64_t rt_dist_uniform(int32_t seed, int32_t start, int32_t end) {
+    const int32_t v = rtl_dist_uniform(&seed, start, end);
+    return dist_pack(seed, v);
+}
+
+extern "C" uint64_t rt_dist_normal(int32_t seed, int32_t mean, int32_t deviation) {
+    const int32_t v = dist_round(dist_normal_real(&seed, mean, deviation));
+    return dist_pack(seed, v);
+}
+
+extern "C" uint64_t rt_dist_exponential(int32_t seed, int32_t mean) {
+    // Reference guards: a non-positive parameter yields 0 (LRM §20.15.2). The
+    // seed is still consumed by the guard's own path only when the routine runs;
+    // matching the reference, a guarded call leaves the seed untouched.
+    if (mean <= 0) {
+        return dist_pack(seed, 0);
+    }
+    const int32_t v = dist_round(dist_exponential_real(&seed, mean));
+    return dist_pack(seed, v);
+}
+
+extern "C" uint64_t rt_dist_poisson(int32_t seed, int32_t mean) {
+    if (mean <= 0) {
+        return dist_pack(seed, 0);
+    }
+    const int32_t v = dist_poisson_int(&seed, mean);
+    return dist_pack(seed, v);
+}
+
+extern "C" uint64_t rt_dist_chi_square(int32_t seed, int32_t df) {
+    if (df <= 0) {
+        return dist_pack(seed, 0);
+    }
+    const int32_t v = dist_round(dist_chi_square_real(&seed, df));
+    return dist_pack(seed, v);
+}
+
+extern "C" uint64_t rt_dist_t(int32_t seed, int32_t df) {
+    if (df <= 0) {
+        return dist_pack(seed, 0);
+    }
+    const int32_t v = dist_round(dist_t_real(&seed, df));
+    return dist_pack(seed, v);
+}
+
+extern "C" uint64_t rt_dist_erlang(int32_t seed, int32_t k, int32_t mean) {
+    if (k <= 0) {
+        return dist_pack(seed, 0);
+    }
+    const int32_t v = dist_round(dist_erlang_real(&seed, k, mean));
+    return dist_pack(seed, v);
+}
+
+// -- $urandom seeding (LRM §18.13) --------------------------------------------
+//
+// splitmix64 expansion of a 64-bit selector into the 256-bit xoshiro256++ state,
+// the seeding scheme recommended by the xoshiro authors. Called once per process
+// (selector = process index) and on $urandom(seed) reseed (selector = user seed).
+extern "C" void rt_urandom_seed(uint64_t* state, uint64_t seed) {
+    uint64_t x = seed;
+    for (int i = 0; i < 4; ++i) {
+        uint64_t z = (x += 0x9e3779b97f4a7c15ull);
+        z          = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z          = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        state[i]   = z ^ (z >> 31);
+    }
 }
 
 namespace {
