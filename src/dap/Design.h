@@ -13,7 +13,7 @@
 // not.
 //
 // The child is `clotho run` with the launch request's arguments passed through
-// verbatim, so there is exactly one place that knows what an Clotho command
+// verbatim, so there is exactly one place that knows what a Clotho command
 // line means (docs/design/cli.md: never a second parser, never a second help).
 
 #include <atomic>

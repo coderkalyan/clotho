@@ -1,3 +1,10 @@
+// 200k-iteration zero-time loop exercising the string numeric-conversion
+// methods (LRM 6.16.9/6.16.11: atoi/atohex/atoreal, itoa/hextoa/realtoa).
+// Operands are kept non-negative and the real value always exact in <=6
+// significant digits, so output is bit-identical across every simulator
+// (the sign-magnitude toa convention and to_chars full-precision realtoa
+// deviation, LRM_NOTES.md 13/14, do not apply to this operand range) --
+// verified vs iverilog and verilator, same checksum on both.
 module top;
   string s;
   integer r, acc;

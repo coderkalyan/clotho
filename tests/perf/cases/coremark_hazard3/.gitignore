@@ -12,6 +12,5 @@
 # Oracle / run artifacts.
 /iv.out
 /obj_dir/
-/work/
 /splits.txt
 /hyperfine.json

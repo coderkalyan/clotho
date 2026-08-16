@@ -12,24 +12,10 @@ results.json
 # Oracle tool build artifacts (runs execute in the case directory).
 cases/*/iv.out
 cases/*/obj_dir/
-cases/*/work/
-cases/*/transcript
-cases/*/*.jou
 cases/*/*.log
-cases/*/*.pb
-cases/*/*.wdb
 cases/*/*.vcd
 cases/*/splits.txt
 cases/*/hyperfine.json
 __pycache__/
 # Machine-local oracle tool bindirs (install-specific paths).
 tools.local.json
-cases/*/xelab*
-cases/*/xvlog*
-cases/*/.Xil/
-cases/*/perf_snap*
-cases/*/csrc/
-cases/*/ucli.key
-cases/*/vc_hdrs.h
-cases/*/.vcs_lib_lock
-cases/*/AN.DB/

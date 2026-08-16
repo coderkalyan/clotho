@@ -1,8 +1,8 @@
 name: CI
 
-# Tiered by trigger, because this is a private repo and GitHub bills macOS at
-# 10x and Windows at 2x the Linux minute rate. Feature-branch pushes get the
-# cheap Linux x64 job only; every platform runs on main, nightly, and on demand.
+# Tiered by trigger, because GitHub bills macOS at 10x and Windows at 2x the
+# Linux minute rate. Feature-branch pushes get the cheap Linux x64 job only;
+# every platform runs on main, nightly, and on demand.
 on:
   push:
     # A documentation-only push should not spend six platforms' worth of

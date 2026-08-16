@@ -245,7 +245,7 @@ if(CLOTHO_SVA)
 
   # Keep libsva's assertions live in every clotho build type. They enforce the IR
   # contract (operand layers, range well-formedness, dense atoms), and a violation
-  # is an clotho bug that must abort rather than lower to a wrong monitor — so
+  # is a clotho bug that must abort rather than lower to a wrong monitor — so
   # ReleaseFast is deliberately never selected here.
   if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(_libsva_optimize Debug)

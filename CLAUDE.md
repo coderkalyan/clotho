@@ -44,8 +44,8 @@ copying an existing pattern in the codebase.
 ## Semantics
 
 Clotho is a fully LRM compliant, event driven simulator. The IEEE-1800
-specification, stored at @docs/ieee-1800-2023.pdf is always the definitive
-source of truth for semantics. LRM compliance is NEVER sacrificed for
+specification (IEEE 1800-2023) is always the definitive source of truth for
+semantics. LRM compliance is NEVER sacrificed for
 performance or other metrics, unless gated behind a non-default flag. When
 multiple semantics are LRM compliant, pick the one that is (1) most performant
 and (2) simplest logic. Unless explicitly stated, strict equivalence with other
@@ -54,10 +54,10 @@ simulators on non-deterministic behavior is NOT required.
 Always read the LRM specification when implementing a new feature, or when
 modifying any delicate semantics that risk regressing.
 
-Ambiguous LRM semantics and deliberate deviations are tracked in
-@docs/LRM_NOTES.md with oracle evidence and justification. Consult it before
-implementing constructs it covers; add an entry whenever a new ambiguity or
-deviation is discovered.
+Ambiguous LRM semantics and deliberate deviations are decided against the LRM
+text itself, and the decision is recorded in the comment at the site that
+implements it, plus the relevant document under @docs/design/ when the
+construct has one.
 
 Verilator, which is cycle accurate, is not considered a sufficient source of
 truth for semantic correctness. Other event driven simulators (such as Icarus
@@ -69,9 +69,9 @@ you MUST stop and prompt the user with an explanation.
 - The behavior is non-deterministic and the LRM strictly allows both
 interpretations, in which case you should prioritize performance and simplicity
 (in that order), not equivalence to other simulators.
-- The behavior is not covered by iverilog, in which case recommend another
-simulator and prompt user, or another verification oracle/strategy/custom
-harness.
+- The behavior is not covered by iverilog, in which case propose another
+verification strategy — a custom harness, an sv-tests case, or a derivation
+from the LRM text — and prompt the user.
 
 Clotho NEVER deviates from LRM compliant behavior (unless gated behind a
 non-default flag or build mode). If strange semantics or edges cases are
@@ -92,5 +92,5 @@ co-author. Do not use the `<type>` prefix of conventional commits, only `<scope>
 
 ## Performance
 
-When deciding how to implement new features, refer to @docs/PERFORMANCE.md for
-instructions on how clotho achieves high performance.
+When deciding how to implement new features, follow the design documents under
+@docs/design/ for how clotho achieves high performance.
