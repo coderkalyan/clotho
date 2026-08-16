@@ -14,7 +14,7 @@
 set -euo pipefail
 
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-LLVM_STATIC=${LLVM_STATIC:-/home/kalyan/llvm22-static/install}
+LLVM_STATIC=${LLVM_STATIC:?set LLVM_STATIC to a static LLVM install prefix}
 DEPS=${DEPS:-$REPO/build-rel/_deps}         # reuse already-fetched slang/doctest/dense sources
 OUT=${OUT:-$REPO/cloud/out}
 WORK=${WORK:-$REPO/.bench-diff/build-refs}
