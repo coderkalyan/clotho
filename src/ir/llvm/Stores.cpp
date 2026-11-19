@@ -191,7 +191,6 @@ void Backend::classify_ordered_plain(const Ir& ir) {
         // writes take the string path and are not copied.
         if (is_intra_target(t.sig) && !lvalue_is_string_place(ir, lv_idx)) {
             classify_intra_target(ir, lv_idx, t);
-            slots_[static_cast<uint32_t>(t.sig)].intra_plain = true;
         }
     }
 }
@@ -433,7 +432,7 @@ void Backend::nba_classify() {
     // instance of a unit must have the same ones: a buffer one instance's
     // writers need (a hierarchical NBA into one twin only) exists in all of them.
     for (const std::vector<Signal>& set : unit_twins_) {
-        bool am = false, gm = false, im = false, ip = false, ipl = false;
+        bool am = false, gm = false, im = false, ip = false;
         uint32_t it = 0;
         for (const Signal sig : set) {
             const SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
@@ -441,7 +440,6 @@ void Backend::nba_classify() {
             gm = gm || s.agg_masked;
             im = im || s.intra_masked;
             ip = ip || s.intra_ptr;
-            ipl = ipl || s.intra_plain;
             it = std::max(it, s.intra_trigs);
         }
         for (const Signal sig : set) {
@@ -450,7 +448,6 @@ void Backend::nba_classify() {
             s.agg_masked   = gm;
             s.intra_masked = im;
             s.intra_ptr    = ip;
-            s.intra_plain  = ipl;
             s.intra_trigs  = it;
         }
         const auto in = [&](const std::vector<Signal>& l, Signal x) { return std::find(l.begin(), l.end(), x) != l.end(); };
@@ -2609,6 +2606,15 @@ void Backend::emit_intra_event_arm(const LValue&                lv,
                   { ids, b_.getInt32(static_cast<uint32_t>(trig_ids.size())), rec });
 }
 
+// Whether intra target `sig`'s commit wakes per record: a waited-on whole-signal
+// scalar. Its plain NBAs then also go onto the ready list instead of the block
+// shadow (the StoreNb lowering), so the list holds every update in creation order.
+// A handle-written member (intra_ptr) wakes per record for its own reason.
+bool Backend::intra_wakes_per_record(Signal sig) const {
+    const SignalSlot& s = slot_of(sig);
+    return is_intra_target(sig) && !s.is_array && !s.is_agg && !s.vif_rec && signal_has_waiters(sig);
+}
+
 // Commit intra-NBA signal `sig`'s fired records in the NBA region: apply each
 // record's sampled planes to its destination (ready-list order, so the
 // last-armed write to a given bit wins, LRM 10.4.2), wake readers, and return the
@@ -2618,13 +2624,8 @@ void Backend::emit_intra_event_arm(const LValue&                lv,
 // lives at a link-time-constant address, so storage_ptr is hoisted out of the
 // loop. An array element's address was resolved when the statement executed and
 // travels in the record, so it is loaded per record and the wake is level-only.
-// A waited-on scalar wakes per record: each record is its own update event (LRM
-// 4.6 b), 9.4.2), so `a <= #1 1; a <= #1 0;` is a posedge.
-//
-// TODO: a waited-on scalar that also takes plain NBAs (SignalSlot::intra_plain)
-// still wakes once on the net change. Its plain writes commit from the block shadow
-// before the ready list and are also copied onto it (emit_intra_nba_ordered), so
-// neither half is the signal's update order, and an intermediate update is lost.
+// A waited-on scalar wakes per record (intra_wakes_per_record): each record is its
+// own update event (LRM 4.6 b), 9.4.2), so `a <= #1 1; a <= #1 0;` is a posedge.
 void Backend::emit_intra_commit(Signal sig) {
     // Root code: it names the design-wide number of the record buffer it drains.
     assert(!share_active_ && "a whole-signal intra-assignment commit is code of root, never of a shared unit");
@@ -2641,7 +2642,7 @@ void Backend::emit_intra_commit(Signal sig) {
     auto*             rt   = intra_rec_ty(s);
     const llvm::Align a1{ 1 };
     const uint32_t    idx  = intra_idx(sig);
-    const bool        per_rec = s.intra_ptr || (!s.is_array && !s.intra_plain && signal_has_waiters(sig));
+    const bool        per_rec = s.intra_ptr || intra_wakes_per_record(sig);
     // A scalar destination is a typed GEP into design state; an array element
     // pointer arrives opaque from the record, but design state is rt_alloc'd
     // (64-byte aligned) and elements sit at naturally aligned offsets, so the

@@ -455,3 +455,82 @@ TEST_CASE("program-block NBAs (Re-NBA region) expose their intermediate value") 
         endprogram)";
     CHECK(run_capture_finish(src) == "np=1 nn=1 nc=1 a=0\n");
 }
+
+// -- Plain and timed NBAs to one variable in one NBA region ------------------
+//
+// The NBA region performs updates in the order they were created (4.6 b), and
+// its explanation: events "entered in the event region in execution order" and
+// "taken from the NBA region and performed in execution order as well"). A
+// plain NBA creates its update when it executes (4.4.2.4). A timed one delays
+// only the assignment (9.4.5): its update exists once the delay expires or the
+// event occurs, as 15.5.1 spells out for `->>` ("creates a nonblocking assign
+// update event in the time in which the delay control expires or the event
+// control occurs").
+
+// LRM 4.6 b), 4.4.2.3, 4.4.2.4, 9.4.5, 9.4.2. `a <= #1 1` executes at t=1, and
+// its delay expires at t=2, in the Active region. The plain `a <= 0` runs after
+// a `#0`, so in the Inactive region, after every Active event of t=2, including
+// that expiry. So the timed update is created first under either reading of
+// "created" (delay expired, or statement executed at t=1). The pass is 0->1
+// (posedge) then 1->0 (negedge), any change once, and a ends where it started.
+// A plain `a <= 0` straight from the Active region of t=2 is not tested: it
+// would race the delay's expiry (4.7). iverilog 13 agrees.
+TEST_CASE("a delayed NBA released at a time step precedes a plain NBA executed after it") {
+    CHECK(run_capture_finish(edge_counter_design("logic a = 0;",
+                                                 "initial #1 a <= #1 1;\n"
+                                                 "            initial begin #2; #0 a <= 0; end")) ==
+          "np=1 nn=1 nc=1 a=0\n");
+}
+
+// LRM 4.6 b), 4.4.2.3, 4.4.2.4, 9.4.5, 9.4.2. `a <= @(posedge b) 0` executes at
+// t=1. Its time is unknown until b rises, so its update cannot be in any NBA
+// region before then. At t=2 the plain `a <= 1` executes in the Active region.
+// b rises after a `#0`, in the Inactive region, which is drained before NBA. So
+// the event-controlled update is created second, and the pass is 0->1 (posedge)
+// then 1->0 (negedge), any change once, a=0.
+//
+// iverilog 13 prints np=1 nn=0 nc=1 a=1: it commits the matured update right
+// away when b rises (a is already 0 in the Inactive region), not in the NBA
+// region, so only the plain 0->1 is an NBA update. The LRM value is kept. The
+// opposite order would also follow from reading 4.6 b) literally as "order the
+// statements executed" (t=1 before t=2). That reading cannot place an
+// event-controlled update in a region before its event, so it is not used here.
+TEST_CASE("a plain NBA precedes an event-controlled NBA matured later in the step") {
+    CHECK(run_capture_finish(edge_counter_design("logic a = 0;\n            logic b = 0;",
+                                                 "initial #1 a <= @(posedge b) 0;\n"
+                                                 "            initial #2 a <= 1;\n"
+                                                 "            initial begin #2; #0 b = 1; end")) ==
+          "np=1 nn=1 nc=1 a=0\n");
+}
+
+// LRM 4.6 a) and b), 4.4.2.3, 4.4.2.4, 9.4.5, 9.4.2. In one begin-end at t=1,
+// the plain `a <= 1` creates its update when it executes (Active). The next
+// statement `a <= #0 0` executes after it (4.6 a), and its update cannot be
+// created before that, whether the zero delay matures at once or via an
+// Inactive hop (4.4.2.3). So in both readings the pass is 0->1 (posedge) then
+// 1->0 (negedge): any change once, a=0. The reverse order would leave a=1.
+// The mirrored `a <= #0 1; a <= 0;` is NOT tested: it is 1 then 0 if the #0
+// update is created at once and 0 then 1 if it goes through Inactive, and the
+// LRM does not say which. iverilog 13 prints np=1 nn=1 nc=1 a=0 for both.
+TEST_CASE("a plain NBA followed by a #0 NBA applies in execution order") {
+    CHECK(run_capture_finish(edge_counter_design("logic a = 0;", "initial #1 begin a <= 1; a <= #0 0; end")) ==
+          "np=1 nn=1 nc=1 a=0\n");
+}
+
+// LRM 4.6 b), 4.4.2.3, 4.4.2.4, 9.4.5, 9.4.2. a starts at 1. `a <= @(posedge b)
+// 0` arms at t=1. At t=2, b rises in the Active region, which creates the 1->0
+// update. A plain `a <= 1` executes after a `#0` (Inactive), so it is created
+// later. Both are in one NBA pass: 1->0 (negedge) then 0->1 (posedge), any
+// change once, a=1. The net change over the pass is nothing, so every count
+// comes from the intermediate value. Both readings of 4.6 b) give this order.
+//
+// iverilog 13 prints np=1 nn=1 nc=2 a=1: it commits the matured 1->0 in the
+// Active region, so it and the plain 0->1 wake `@(a)` in separate passes. The
+// LRM value is kept.
+TEST_CASE("an event-controlled NBA's intermediate value is an event when the step ends at the start value") {
+    CHECK(run_capture_finish(edge_counter_design("logic a = 1;\n            logic b = 0;",
+                                                 "initial #1 a <= @(posedge b) 0;\n"
+                                                 "            initial #2 b = 1;\n"
+                                                 "            initial begin #2; #0 a <= 1; end")) ==
+          "np=1 nn=1 nc=1 a=1\n");
+}

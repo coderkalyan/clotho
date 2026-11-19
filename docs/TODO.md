@@ -127,8 +127,6 @@ Milestones, in order; lower ones unblock higher ones:
     refused.
   - [ ] **String or container operand of a streaming target in a nonblocking form** —
     refused.
-  - [ ] **Intermediate update of a variable that takes both plain and timed NBAs** (4.6 b)) —
-    its waiters wake once per NBA region, on the net change.
   - [ ] **Region of an update matured during NBA updates** (4.5, 9.4.5) — `x <= @(posedge a) v`
     commits in the NBA region whose update of `a` matured it, before the processes that
     update woke run, instead of in the next NBA region.

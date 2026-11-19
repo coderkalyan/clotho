@@ -59,8 +59,15 @@ every site is a constant select. The spill needs the mask of the bits staged so
 far, and it clears the mask, so each record and the final commit merge exactly
 the bits written in their own interval.
 
-A timed NBA (`<= #d`, `<= @e`) of a waited-on scalar already has a record per
-update; `emit_intra_commit` wakes per record instead of on the net change.
+A timed NBA (`<= #d`, `<= @e`) already has a record per update. A waited-on
+scalar that takes one is not a block-commit target at all
+(`intra_wakes_per_record`): its plain NBAs also go onto its ready list, through
+the zero-delay path (`rt_intra_now`), so the list holds every update in creation
+order (a plain update when it executes, a timed one when it is released), and
+`emit_intra_commit` performs them in that order, waking per record. A variable
+nothing waits on keeps the cheaper split: plain writes in the block shadow, copied
+behind already-released records (`emit_intra_nba_ordered`), which orders only the
+final value.
 
 ## Cost
 
@@ -87,8 +94,3 @@ before its first wake its outputs need not reflect its inputs.
   changes and changes back within one time step is never seen, for blocking
   writes as well. An aggregate is waited on only this way, so its leaves do not
   spill. docs/TODO.md lists the gap.
-- A variable that takes both plain and timed NBAs (`SignalSlot::intra_plain`)
-  wakes once on the net change of its timed records. Its plain writes commit
-  from the block shadow before the ready list and are copied onto it as well
-  (`emit_intra_nba_ordered`), so neither is the variable's update order.
-  docs/TODO.md lists the gap.

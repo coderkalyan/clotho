@@ -1097,6 +1097,14 @@ void Backend::lower_inst(Index i) {
             // index defers a memcpy record; everything else (a plain signal,
             // scalar select, or aggregate static leaf) uses the block shadow.
             lv.when_valid(b_, [&](const LValue& v) {
+                // A waited-on scalar that also takes timed NBAs keeps every update on its
+                // ready list, in creation order (rt_intra_now puts this one behind every
+                // update released so far, and a later release goes behind it), so its
+                // commit performs them in order and wakes per update (LRM 4.6 b)).
+                if (v.is_signal && intra_wakes_per_record(v.sig)) {
+                    emit_intra_nba_arm(v, rhs, b_.getInt64(0));
+                    return;
+                }
                 const bool agg_partial = v.is_agg && v.agg_leaf && !selects_whole(v);
                 // An aggregate leaf is classified before a vif member is (nba_classify_ir), so it
                 // takes its own record here too: a vif struct member sent to the array queue

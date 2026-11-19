@@ -864,10 +864,6 @@ struct SignalSlot {
     // time as the expression on the right-hand side." Capturing the resolved
     // destination at arm time IS that rule.
     bool     intra_ptr     = false;
-    // Intra target that also takes plain NBAs (classify_ordered_plain). Its plain
-    // writes stage the block shadow and may also be copied onto the ready list, so
-    // the intra commit cannot replay its records as the signal's exact update order.
-    bool     intra_plain   = false;
     // Longest `<= @(a or b)` trigger list over the sites targeting this signal.
     // 0 or 1 means every site names one trigger, and the record carries no trigger
     // array at all -- byte-identical codegen to before multi-trigger support. Above
@@ -1814,6 +1810,8 @@ private:
     void nba_classify();
 
     std::vector<bool> observed_signals() const;
+
+    bool intra_wakes_per_record(Signal sig) const;
 
     const SignalSlot& slot_of(Signal s) const;
 
