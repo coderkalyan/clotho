@@ -105,6 +105,9 @@ Milestones, in order; lower ones unblock higher ones:
 - [ ] **Thousands of straight-line statements over wide values** — LLVM's type legalizer
   recurses once per store of a value above 128 bits (a 4-state vector above 64 bits) in one
   block and overflows the compile thread's stack, so the JIT dies with SIGSEGV.
+- [ ] **Zero-width change of an event expression** (9.4.2, 4.6 b)) — `@(posedge v[0])`,
+  `@(m[i])` or `@(s.x)` waits on a net recomputed after its operands settle, so a select that
+  changes and changes back within one time step wakes nothing.
 
 ## M2 — Icarus Verilog parity
 
@@ -124,6 +127,11 @@ Milestones, in order; lower ones unblock higher ones:
     refused.
   - [ ] **String or container operand of a streaming target in a nonblocking form** —
     refused.
+  - [ ] **Intermediate update of a variable that takes both plain and timed NBAs** (4.6 b)) —
+    its waiters wake once per NBA region, on the net change.
+  - [ ] **Region of an update matured during NBA updates** (4.5, 9.4.5) — `x <= @(posedge a) v`
+    commits in the NBA region whose update of `a` matured it, before the processes that
+    update woke run, instead of in the next NBA region.
   - [ ] **Blocking form onto a string or a whole unpacked array** (`s = #5 t`,
     `mem = #5 other`) — the store path evaluates the LHS before the RHS.
   - [ ] **Blocking form onto an assignment-pattern lvalue** — refused.

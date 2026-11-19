@@ -94,7 +94,8 @@ constant-index whole-element write** — no dynamic index, no within-element
 bit/part-select. Otherwise the array stays entirely on the record path
 (unchanged).
 
-**Why.** NBA is last-write-wins in program order. The block-commit region and
+**Why.** An element's final value is its last NBA in program order (LRM 4.6 b);
+the updates before it are events too, see nba-update-order.md). The block-commit region and
 the array-record region commit in different phases, so mixing a constant-index
 block-commit write (`mem[3] <= a`) and a dynamic-index record write
 (`mem[i] <= b`, `i == 3` at runtime) on the same array could invert the winner

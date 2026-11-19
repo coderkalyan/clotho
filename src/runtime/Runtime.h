@@ -1121,6 +1121,17 @@ uint32_t rt_nba_arr_any(void);
 // after the commit + wake pass.
 void rt_nba_arr_reset(void);
 
+// Spill records of a waited-on scalar NBA target (an update superseded within its
+// pass, docs/design/nba-update-order.md) live in the same buffers. rt_nba_spill_slot
+// reserves a record like rt_nba_arr_slot and lists the buffer the first time it
+// takes one in a pass; the NBA region reads the list (rt_nba_spill_n entries,
+// rt_nba_spill_at), replays each buffer, then empties them (rt_nba_spill_done).
+void*    rt_nba_spill_slot(uint32_t idx, uint32_t stride);
+uint32_t rt_nba_spill_at(uint32_t i);
+void     rt_nba_spill_done(void);
+// The number of listed buffers, as a variable the NBA region tests inline.
+extern uint32_t rt_nba_spill_n;
+
 // -- Container element lifecycle descriptors --
 //
 // A dynamic array / queue element is described by a constant rt_elem_ops the

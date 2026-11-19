@@ -323,6 +323,11 @@ llvm::Value* Backend::intra_id_value(Signal sig) {
     return id_value(sig, IdFamily::Intra, intra_idx(sig));
 }
 
+// rt_nba_arr_* buffer index of a waited-on scalar NBA target's spill records.
+llvm::Value* Backend::spill_id_value(Signal sig) {
+    return id_value(sig, IdFamily::Spill, spill_buf_idx(sig));
+}
+
 // Trigger id of (signal, edge), as an IR value. A dense `<= @e` id for a value
 // signal. For a declared event it is RT_TRIG_EVENT | the slot of the object the
 // variable names NOW (LRM 15.5.5.1: a control captures the object when it

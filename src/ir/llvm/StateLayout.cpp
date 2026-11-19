@@ -538,6 +538,12 @@ void Backend::build_state_types() {
                 slot.sh_mask_field = static_cast<uint32_t>(sf.size());
                 sf.push_back(int_ty(slot.width));
             }
+            // A spilling target's stamp: the NBA pass that last staged it, so a
+            // later NBA in the same pass knows to spill the update it supersedes.
+            if (slot.nba_spill) {
+                slot.sh_stamp_field = static_cast<uint32_t>(sf.size());
+                sf.push_back(llvm::Type::getInt64Ty(ctx_));
+            }
         };
         // A signal's fields are contiguous: a writer of another unit finds each
         // one's address in the signal's port, by its place in the group.
@@ -1209,10 +1215,12 @@ void Backend::assign_id_fields() {
     const auto na = static_cast<uint32_t>(array_nba_sigs_.size());
     const auto ng = static_cast<uint32_t>(agg_nba_sigs_.size());
     const auto nh = static_cast<uint32_t>(handle_nba_sigs_.size());
+    const auto ns = static_cast<uint32_t>(string_nba_sigs_.size());
     note(array_nba_sigs_, IdFamily::Arr, 0);
     note(agg_nba_sigs_, IdFamily::Agg, na);
     note(handle_nba_sigs_, IdFamily::Handle, na + ng);
     note(string_nba_sigs_, IdFamily::Str, na + ng + nh);
+    note(spill_nba_sigs_, IdFamily::Spill, na + ng + nh + ns);
     note(intra_nba_sigs_, IdFamily::Intra, 0);
     for (uint32_t i = 0; i < n && i < trigger_id_.size(); ++i) {
         for (uint32_t e = 0; e < 3; ++e) {

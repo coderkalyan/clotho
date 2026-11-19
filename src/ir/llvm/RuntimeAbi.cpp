@@ -582,6 +582,23 @@ llvm::FunctionCallee Backend::nba_arr_reset_fn() {
     return rt_fn("rt_nba_arr_reset", b_.getVoidTy(), {});
 }
 
+llvm::FunctionCallee Backend::nba_spill_slot_fn() {
+    return rt_fn("rt_nba_spill_slot", raw_ptr_ty(), { b_.getInt32Ty(), b_.getInt32Ty() });
+}
+
+llvm::FunctionCallee Backend::nba_spill_at_fn() {
+    return rt_fn("rt_nba_spill_at", b_.getInt32Ty(), { b_.getInt32Ty() });
+}
+
+llvm::FunctionCallee Backend::nba_spill_done_fn() {
+    return rt_fn("rt_nba_spill_done", b_.getVoidTy(), {});
+}
+
+// The runtime rt_nba_spill_n word: buffers holding spill records this pass.
+llvm::Constant* Backend::nba_spill_n_gv() {
+    return env_->llmod.getOrInsertGlobal("rt_nba_spill_n", b_.getInt32Ty());
+}
+
 // -- Container element lifecycle descriptors --
 
 // The rt_elem_ops mirror type (Runtime.h:947-958):

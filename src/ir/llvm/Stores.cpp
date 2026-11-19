@@ -191,6 +191,7 @@ void Backend::classify_ordered_plain(const Ir& ir) {
         // writes take the string path and are not copied.
         if (is_intra_target(t.sig) && !lvalue_is_string_place(ir, lv_idx)) {
             classify_intra_target(ir, lv_idx, t);
+            slots_[static_cast<uint32_t>(t.sig)].intra_plain = true;
         }
     }
 }
@@ -432,7 +433,7 @@ void Backend::nba_classify() {
     // instance of a unit must have the same ones: a buffer one instance's
     // writers need (a hierarchical NBA into one twin only) exists in all of them.
     for (const std::vector<Signal>& set : unit_twins_) {
-        bool am = false, gm = false, im = false, ip = false;
+        bool am = false, gm = false, im = false, ip = false, ipl = false;
         uint32_t it = 0;
         for (const Signal sig : set) {
             const SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
@@ -440,6 +441,7 @@ void Backend::nba_classify() {
             gm = gm || s.agg_masked;
             im = im || s.intra_masked;
             ip = ip || s.intra_ptr;
+            ipl = ipl || s.intra_plain;
             it = std::max(it, s.intra_trigs);
         }
         for (const Signal sig : set) {
@@ -448,6 +450,7 @@ void Backend::nba_classify() {
             s.agg_masked   = gm;
             s.intra_masked = im;
             s.intra_ptr    = ip;
+            s.intra_plain  = ipl;
             s.intra_trigs  = it;
         }
         const auto in = [&](const std::vector<Signal>& l, Signal x) { return std::find(l.begin(), l.end(), x) != l.end(); };
@@ -484,11 +487,91 @@ void Backend::nba_classify() {
             }
         }
     }
-    n_nba_          = 0;
     const auto sigs = mod_.signals();
+    // A scalar block target whose intermediate updates something observes spills a
+    // superseded staged update (SignalSlot::nba_spill). An aggregate's static leaves
+    // can only be waited on through a synthesized event net, which sees the pass's
+    // final value anyway, and an intra target's updates are replayed from its own
+    // records (emit_intra_commit). Joined over twins: the stamp field and the record
+    // range are layout.
+    const std::vector<bool> waited = observed_signals();
+    std::vector<bool>       spill(sigs.size(), false);
+    for (uint32_t i = 0; i < sigs.size(); ++i) {
+        spill[i] =
+          slots_[i].nba && waited[i] && !contains_struct(sigs[i].type) && !is_intra_target(static_cast<Signal>(i));
+    }
+    for (const std::vector<Signal>& set : unit_twins_) {
+        const bool any = std::any_of(set.begin(), set.end(), [&](Signal x) { return spill[static_cast<uint32_t>(x)]; });
+        for (const Signal x : set) {
+            spill[static_cast<uint32_t>(x)] = any;
+        }
+    }
+    for (uint32_t i = 0; i < sigs.size(); ++i) {
+        if (spill[i]) {
+            SignalSlot& s = slots_[i];
+            s.nba_spill   = true;
+            // A spill records the bits staged so far, so a partial target keeps the
+            // runtime dirty mask even where every site is a constant select.
+            s.nba_dyn = s.nba_dyn || s.nba_partial;
+            spill_nba_sigs_.push_back(static_cast<Signal>(i));
+        }
+    }
+    n_nba_ = 0;
     for (uint32_t i = 0; i < sigs.size(); ++i) {
         n_nba_ += slots_[i].nba ? 1 : 0;
     }
+}
+
+// Signals whose intermediate NBA updates within one pass something can observe
+// (docs/design/nba-update-order.md): an edge wait, an intra-body wait of a process
+// or task, a `<= @` / `->> @` trigger, or a level wait of a process that is not a
+// settled pure function of its sensitivity. Read from the IR, the same sources
+// build_wait_queues and trigger_id_ number, because the shadow layout that needs it
+// is built first; emit_block_commit_body checks it against the wait buckets.
+//
+// The exception is a self-starting process the comb-fusion verdict calls Eligible: a
+// pure, deterministic function of exactly its sensitivity whose writes are
+// change-detected, that has run since its inputs last changed. Woken by an update
+// the pass then reverts, it recomputes what it already holds; woken by a net change,
+// it is woken anyway. Waking it once per pass on the net change is as-if. A process
+// that does not start itself (`always @*`) has not necessarily run yet, so its
+// outputs need not reflect its inputs, and it stays an observer.
+std::vector<bool> Backend::observed_signals() const {
+    const auto        n = mod_.signals().size();
+    std::vector<bool> w(n, false);
+    const auto        scan = [&](const Ir& ir) {
+        for (size_t i = 0; i < ir.inst_count(); ++i) {
+            const auto idx = static_cast<Index>(i);
+            if (ir.tag(idx) != Inst::Tag::Wait) {
+                continue;
+            }
+            for (const WaitEdge& we : ir.wait_edges(ir.payload(idx).extra)) {
+                if (!edge_is_handle(we)) {
+                    w[static_cast<uint32_t>(we.signal)] = true;
+                }
+            }
+        }
+    };
+    const auto procs = mod_.processes();
+    for (uint32_t k = 0; k < procs.size(); ++k) {
+        const Process& p       = procs[k];
+        const bool     settled = p.self_start && facts_.processes[k].comb_fuse == CombFuse::Eligible;
+        for (const WaitEvent& we : p.wait_events) {
+            if (we.handle == kNoWaitHandle && !(settled && we.edge == Edge::Any)) {
+                w[static_cast<uint32_t>(we.signal)] = true;
+            }
+        }
+        scan(p.ir);
+    }
+    for (uint32_t f = 0; f < mod_.function_count(); ++f) {
+        scan(mod_.function(static_cast<FunctionId>(f)).ir);
+    }
+    for (uint32_t i = 0; i < n && i < trigger_id_.size(); ++i) {
+        for (uint32_t e = 0; e < 3; ++e) {
+            w[i] = w[i] || trigger_id_[i][e] >= 0;
+        }
+    }
+    return w;
 }
 
 // Build the nonblocking-assignment update state: which scalar targets commit
@@ -518,6 +601,16 @@ void Backend::build_nba_state() {
         auto* fnty = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), { i32 }, false);
         nba_block_enqueue_fn_ =
           llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.nba_block_enqueue", env_->llmod);
+    }
+    // Pass numbers start at 1, so a zeroed stamp never reads as staged.
+    if (!spill_nba_sigs_.empty()) {
+        auto* i64     = llvm::Type::getInt64Ty(ctx_);
+        nba_epoch_gv_ = new llvm::GlobalVariable(env_->llmod,
+                                                 i64,
+                                                 false,
+                                                 llvm::GlobalValue::InternalLinkage,
+                                                 llvm::ConstantInt::get(i64, 1),
+                                                 "clotho.nba_epoch");
     }
 }
 
@@ -684,6 +777,16 @@ void Backend::emit_block_commit_body(uint32_t id) {
         if (s.nba_agg) {
             emit_agg_commit(bs.sig, bs.mask);
             continue;
+        }
+        if (!s.nba_spill && !is_intra_target(bs.sig)) {
+            // Only a settled pure process's level wait may go without a spill.
+            const auto i   = static_cast<uint32_t>(bs.sig);
+            const auto any = static_cast<uint32_t>(Edge::Any);
+            if (signal_has_bucket(bs.sig, Edge::Positive) || signal_has_bucket(bs.sig, Edge::Negative) ||
+                wait_dyn_gv_[i][any] != nullptr || vif_wait_[i][any] || trigger_id(bs.sig, any) >= 0) {
+                throw BackendError{ "internal: an observed nonblocking target stages without spilling "
+                                    "(observed_signals missed its waiter)" };
+            }
         }
         const uint32_t    W       = s.width;
         auto*             mmty     = int_ty(s.four_state ? 2 * W : W);
@@ -898,6 +1001,48 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel) {
     assert(!share_active_ && "the whole-design NBA commit is code of root, never of a shared unit");
     auto*      ptr_ty   = llvm::PointerType::getUnqual(ctx_);
     const bool uses_vcd = design_uses_vcd();
+    // Superseded updates of spilling targets (docs/design/nba-update-order.md), before
+    // the chain performs each such signal's last update of the pass: the listed
+    // buffers, each in staging order. The pass number advances first, so a stamp the
+    // next pass reads is never this pass's.
+    if (!spill_nba_sigs_.empty()) {
+        auto*        i32   = b_.getInt32Ty();
+        auto*        i64   = b_.getInt64Ty();
+        llvm::Value* epoch = sym(nba_epoch_gv_);
+        b_.CreateStore(b_.CreateAdd(b_.CreateLoad(i64, epoch), b_.getInt64(1)), epoch);
+        auto*        cfn   = b_.GetInsertBlock()->getParent();
+        auto*        run   = llvm::BasicBlock::Create(ctx_, "spill.run", cfn);
+        auto*        head  = llvm::BasicBlock::Create(ctx_, "spill.list", cfn);
+        auto*        body  = llvm::BasicBlock::Create(ctx_, "spill.sig", cfn);
+        auto*        next  = llvm::BasicBlock::Create(ctx_, "spill.next", cfn);
+        auto*        done  = llvm::BasicBlock::Create(ctx_, "spill.done", cfn);
+        auto*        after = llvm::BasicBlock::Create(ctx_, "spill.after", cfn);
+        llvm::Value* n     = b_.CreateLoad(i32, nba_spill_n_gv());
+        b_.CreateCondBr(b_.CreateICmpNE(n, b_.getInt32(0)), run, after);
+        b_.SetInsertPoint(run);
+        b_.CreateBr(head);
+        b_.SetInsertPoint(head);
+        auto* k = b_.CreatePHI(i32, 2);
+        k->addIncoming(b_.getInt32(0), run);
+        b_.CreateCondBr(b_.CreateICmpULT(k, n), body, done);
+        b_.SetInsertPoint(body);
+        auto* sw =
+          b_.CreateSwitch(b_.CreateCall(nba_spill_at_fn(), { k }), next, static_cast<unsigned>(spill_nba_sigs_.size()));
+        for (const Signal sig : spill_nba_sigs_) {
+            auto* bb = llvm::BasicBlock::Create(ctx_, "spill.replay", cfn);
+            sw->addCase(b_.getInt32(spill_buf_idx(sig)), bb);
+            b_.SetInsertPoint(bb);
+            emit_spill_replay(sig);
+            b_.CreateBr(next);
+        }
+        b_.SetInsertPoint(next);
+        k->addIncoming(b_.CreateAdd(k, b_.getInt32(1)), next);
+        b_.CreateBr(head);
+        b_.SetInsertPoint(done);
+        b_.CreateCall(nba_spill_done_fn(), {});
+        b_.CreateBr(after);
+        b_.SetInsertPoint(after);
+    }
     // Block-commit scalar NBAs: call the head block's commit function; it
     // musttail-chains through every pending block and returns here.
     if (!block_commits_.empty()) {
@@ -1252,6 +1397,11 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
         return;
     }
 
+    // A waited-on target first spills the update this write supersedes, if any.
+    if (s.nba_spill) {
+        emit_nba_spill(lv.sig);
+    }
+
     // A runtime-offset select on storage too wide to read-modify-write inline:
     // stage into the shadow through rt_wide_ins, and record the same bits in the
     // dirty mask, which is itself one 2-state plane of the signal's width -- so
@@ -1417,6 +1567,137 @@ void Backend::register_block_store(const LValueInfo& lv, const SignalSlot& s) {
     } else {
         block_register(lv.sig, site_const_mask(lv, s), /*dynamic=*/false);
     }
+}
+
+// Spill record of a waited-on scalar target: the staged planes an NBA is about to
+// supersede, { iMM mm_val, [iW z_val], [iW mask] }, the mask being the runtime dirty
+// mask of the bits staged so far for a partial target. The record names no
+// destination: its buffer is the signal's own, so the root replay addresses it.
+llvm::StructType* Backend::spill_rec_ty(const SignalSlot& s) {
+    std::vector<llvm::Type*> f = { int_ty(s.four_state ? 2 * s.width : s.width) };
+    if (s.has_z) {
+        f.push_back(int_ty(s.width));
+    }
+    if (s.nba_dyn) {
+        f.push_back(int_ty(s.width));
+    }
+    return llvm::StructType::get(ctx_, f);
+}
+
+// Runtime buffer index of a spilling signal -- the fifth range of the shared
+// rt_nba_arr_* index space, after array, aggregate, container and string.
+uint32_t Backend::spill_buf_idx(Signal sig) const {
+    const auto it = std::find(spill_nba_sigs_.begin(), spill_nba_sigs_.end(), sig);
+    return static_cast<uint32_t>(array_nba_sigs_.size() + agg_nba_sigs_.size() + handle_nba_sigs_.size() +
+                                 string_nba_sigs_.size()) +
+           static_cast<uint32_t>(it - spill_nba_sigs_.begin());
+}
+
+// Before an NBA to a spilling target stages: if an update to it is already staged
+// this pass (its stamp is the current pass number), copy that update into a spill
+// record, so the NBA region can perform it before this one (LRM 4.6 b)) and wake on
+// its own transition (9.4.2). The shadow keeps only the pass's last write. A partial
+// target's spill takes the dirty mask with it and clears it, so the mask the block
+// commit applies covers exactly the bits written after the spill. A write that
+// supersedes nothing costs the stamp test and store.
+void Backend::emit_nba_spill(Signal sig) {
+    const SignalSlot& s   = slot_of(sig);
+    auto*             i64 = b_.getInt64Ty();
+    const llvm::Align a1{ 1 };
+    auto*             fn     = b_.GetInsertBlock()->getParent();
+    auto*             spill  = llvm::BasicBlock::Create(ctx_, "nba.spill", fn);
+    auto*             cont   = llvm::BasicBlock::Create(ctx_, "nba.spill.cont", fn);
+    llvm::Value*      stampp = shadow_ptr(s, s.sh_stamp_field);
+    llvm::Value*      epoch  = b_.CreateLoad(i64, sym(nba_epoch_gv_));
+    b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateLoad(i64, stampp), epoch), spill, cont);
+
+    b_.SetInsertPoint(spill);
+    llvm::StructType* rt     = spill_rec_ty(s);
+    const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
+    llvm::Value*      rec    = b_.CreateCall(nba_spill_slot_fn(), { spill_id_value(sig), b_.getInt32(stride) });
+    uint32_t          field  = 0;
+    const auto        copy   = [&](uint32_t sh_field, llvm::Type* ty) {
+        llvm::Value* p = shadow_ptr(s, sh_field);
+        b_.CreateAlignedStore(b_.CreateLoad(ty, p), b_.CreateStructGEP(rt, rec, field++), a1);
+        return p;
+    };
+    copy(s.sh_mm_field, rt->getElementType(0));
+    if (s.has_z) {
+        copy(s.sh_z_field, int_ty(s.width));
+    }
+    if (s.nba_dyn) {
+        b_.CreateStore(zero(s.width), copy(s.sh_mask_field, int_ty(s.width)));
+    }
+    b_.CreateBr(cont);
+
+    b_.SetInsertPoint(cont);
+    b_.CreateStore(epoch, stampp);
+}
+
+// Perform signal `sig`'s spilled updates in the order they were staged, each a
+// store of its planes (merged under its mask for a partial target) and a wake on
+// its own old -> new transition. Root code: the replay before the block chain
+// (emit_nba_commit), which empties the buffers after it.
+void Backend::emit_spill_replay(Signal sig) {
+    assert(!share_active_ && "the spill replay is code of root, never of a shared unit");
+    const SignalSlot& s      = slot_of(sig);
+    const uint32_t    W      = s.width;
+    auto*             i32    = b_.getInt32Ty();
+    auto*             i8     = b_.getInt8Ty();
+    auto*             mmty   = int_ty(s.four_state ? 2 * W : W);
+    auto*             zty    = int_ty(W);
+    llvm::StructType* rt     = spill_rec_ty(s);
+    const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
+    llvm::Value*      id     = b_.getInt32(spill_buf_idx(sig));
+    const llvm::Align a1{ 1 };
+
+    llvm::Value* n       = b_.CreateCall(nba_arr_count_fn(), { id });
+    llvm::Value* base    = b_.CreateCall(nba_arr_base_fn(), { id });
+    llvm::Value* live    = storage_ptr(s);
+    llvm::Value* live_mm = b_.CreateStructGEP(s.slot_ty, live, 0);
+    llvm::Value* live_z  = s.has_z ? b_.CreateStructGEP(s.slot_ty, live, 1) : nullptr;
+    auto*        fn      = b_.GetInsertBlock()->getParent();
+    auto*        entry   = b_.GetInsertBlock();
+    auto*        head    = llvm::BasicBlock::Create(ctx_, "spill.head", fn);
+    auto*        body    = llvm::BasicBlock::Create(ctx_, "spill.body", fn);
+    auto*        done    = llvm::BasicBlock::Create(ctx_, "spill.done", fn);
+    b_.CreateBr(head);
+
+    b_.SetInsertPoint(head);
+    auto* k = b_.CreatePHI(i32, 2);
+    k->addIncoming(b_.getInt32(0), entry);
+    b_.CreateCondBr(b_.CreateICmpULT(k, n), body, done);
+
+    b_.SetInsertPoint(body);
+    llvm::Value* recp   = b_.CreateInBoundsGEP(i8, base, b_.CreateMul(k, b_.getInt32(stride)));
+    llvm::Value* val_mm = b_.CreateAlignedLoad(mmty, b_.CreateStructGEP(rt, recp, 0), a1);
+    llvm::Value* val_z  = s.has_z ? b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, 1), a1) : nullptr;
+    llvm::Value* old_mm = b_.CreateLoad(mmty, live_mm);
+    llvm::Value* old_z  = s.has_z ? b_.CreateLoad(zty, live_z) : nullptr;
+    llvm::Value* new_mm = val_mm;
+    llvm::Value* new_z  = val_z;
+    if (s.nba_dyn) {
+        llvm::Value* mask = b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, s.has_z ? 2 : 1), a1);
+        // A packed must|may word takes the W-bit mask in both halves.
+        llvm::Value* mm_mask =
+          !s.four_state ? mask
+                        : b_.CreateOr(b_.CreateZExt(mask, mmty),
+                                      b_.CreateShl(b_.CreateZExt(mask, mmty), llvm::ConstantInt::get(mmty, W)));
+        new_mm = b_.CreateOr(b_.CreateAnd(old_mm, b_.CreateNot(mm_mask)), b_.CreateAnd(val_mm, mm_mask));
+        if (s.has_z) {
+            new_z = b_.CreateOr(b_.CreateAnd(old_z, b_.CreateNot(mask)), b_.CreateAnd(val_z, mask));
+        }
+    }
+    b_.CreateStore(new_mm, live_mm);
+    if (s.has_z) {
+        b_.CreateStore(new_z, live_z);
+    }
+    service_wait_queue(sig, old_mm, new_mm, old_z, new_z);
+    vcd_touch_signal(sig);
+    k->addIncoming(b_.CreateAdd(k, b_.getInt32(1)), b_.GetInsertBlock());
+    b_.CreateBr(head);
+
+    b_.SetInsertPoint(done);
 }
 
 // Deferred-buffer index for an aggregate NBA signal: the aggregate buffers
@@ -2330,14 +2611,20 @@ void Backend::emit_intra_event_arm(const LValue&                lv,
 
 // Commit intra-NBA signal `sig`'s fired records in the NBA region: apply each
 // record's sampled planes to its destination (ready-list order, so the
-// last-armed write to a given bit wins, LRM 10.4.2), then wake readers once and
-// return the records to the pool.
+// last-armed write to a given bit wins, LRM 10.4.2), wake readers, and return the
+// records to the pool.
 //
 // The destination depends on the target shape. A whole scalar or a select of one
 // lives at a link-time-constant address, so storage_ptr is hoisted out of the
-// loop and the wake compares the net old->new value with edge semantics. An
-// array element's address was resolved when the statement executed and travels
-// in the record, so it is loaded per record and the wake is level-only.
+// loop. An array element's address was resolved when the statement executed and
+// travels in the record, so it is loaded per record and the wake is level-only.
+// A waited-on scalar wakes per record: each record is its own update event (LRM
+// 4.6 b), 9.4.2), so `a <= #1 1; a <= #1 0;` is a posedge.
+//
+// TODO: a waited-on scalar that also takes plain NBAs (SignalSlot::intra_plain)
+// still wakes once on the net change. Its plain writes commit from the block shadow
+// before the ready list and are also copied onto it (emit_intra_nba_ordered), so
+// neither half is the signal's update order, and an intermediate update is lost.
 void Backend::emit_intra_commit(Signal sig) {
     // Root code: it names the design-wide number of the record buffer it drains.
     assert(!share_active_ && "a whole-signal intra-assignment commit is code of root, never of a shared unit");
@@ -2354,6 +2641,7 @@ void Backend::emit_intra_commit(Signal sig) {
     auto*             rt   = intra_rec_ty(s);
     const llvm::Align a1{ 1 };
     const uint32_t    idx  = intra_idx(sig);
+    const bool        per_rec = s.intra_ptr || (!s.is_array && !s.intra_plain && signal_has_waiters(sig));
     // A scalar destination is a typed GEP into design state; an array element
     // pointer arrives opaque from the record, but design state is rt_alloc'd
     // (64-byte aligned) and elements sit at naturally aligned offsets, so the
@@ -2394,11 +2682,11 @@ void Backend::emit_intra_commit(Signal sig) {
     b_.CreateCondBr(b_.CreateICmpULT(i, n), body, after);
 
     b_.SetInsertPoint(body);
-    // A handle-written member wakes inside this loop, and the wake can release a record of
-    // this very site: that pushes onto the list the loop reads through, and a push may
-    // reallocate it. So that path re-reads the list's base for each record rather than trust
-    // the pointer taken before the loop.
-    llvm::Value* rec_base = s.intra_ptr ? b_.CreateCall(intra_ready_base_fn(), { b_.getInt32(idx) }) : base;
+    // A record wakes inside this loop, and the wake can release a record of this very
+    // site: that pushes onto the list the loop reads through, and a push may reallocate
+    // it. So that path re-reads the list's base for each record rather than trust the
+    // pointer taken before the loop.
+    llvm::Value* rec_base = per_rec ? b_.CreateCall(intra_ready_base_fn(), { b_.getInt32(idx) }) : base;
     llvm::Value* recp     = b_.CreateLoad(ptr, b_.CreateInBoundsGEP(ptr, rec_base, i));
     llvm::Value* dst_mm = live_mm;
     llvm::Value* dst_z  = live_z;
@@ -2408,15 +2696,12 @@ void Backend::emit_intra_commit(Signal sig) {
                    ? b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_z_ptr(s)), a1)
                    : nullptr;
     }
-    // A handle-written member wakes PER RECORD, not once for the pass: two
-    // records of the same signal may have landed in different instances, and a
-    // scalar member has real edge semantics (`@(posedge intf.sig)` is legal,
-    // unlike `@(posedge mem[i])`). Snapshot before the store so the transition
-    // can be classified after it -- exactly emit_array_commit's vif_rec path.
-    llvm::Value* rec_old_mm =
-      s.intra_ptr ? b_.CreateAlignedLoad(mmty, dst_mm, mm_al) : nullptr;
-    llvm::Value* rec_old_z =
-      (s.intra_ptr && s.has_z) ? b_.CreateAlignedLoad(zty, dst_z, z_al) : nullptr;
+    // A per-record wake snapshots the destination before the store so the transition
+    // can be classified after it -- exactly emit_array_commit's vif_rec path. A
+    // handle-written member takes it even without edge semantics in play: two records
+    // of the same signal may have landed in different instances.
+    llvm::Value* rec_old_mm = per_rec ? b_.CreateAlignedLoad(mmty, dst_mm, mm_al) : nullptr;
+    llvm::Value* rec_old_z  = (per_rec && s.has_z) ? b_.CreateAlignedLoad(zty, dst_z, z_al) : nullptr;
     llvm::Value* mm_val = b_.CreateAlignedLoad(mmty, b_.CreateStructGEP(rt, recp, 6), a1);
     llvm::Value* mask   = nullptr;
     if (s.intra_masked) {
@@ -2445,12 +2730,13 @@ void Backend::emit_intra_commit(Signal sig) {
             b_.CreateAlignedStore(z_val, dst_z, z_al);
         }
     }
-    if (s.intra_ptr) {
-        // Re-read through the recorded pointer: a masked merge means the
-        // committed word is not the staged one.
+    if (per_rec) {
+        // Re-read through the destination: a masked merge means the committed word
+        // is not the staged one.
         llvm::Value* new_mm  = b_.CreateAlignedLoad(mmty, dst_mm, mm_al);
         llvm::Value* new_z   = s.has_z ? b_.CreateAlignedLoad(zty, dst_z, z_al) : nullptr;
-        llvm::Value* rec_ctx = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_ctx(s)), a1);
+        llvm::Value* rec_ctx =
+          s.intra_ptr ? b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_ctx(s)), a1) : nullptr;
         CtxOverride  ov(*this, rec_ctx, s.anchor);
         service_wait_queue(sig, rec_old_mm, new_mm, rec_old_z, new_z);
         vcd_touch_signal(sig);
@@ -2459,10 +2745,9 @@ void Backend::emit_intra_commit(Signal sig) {
     b_.CreateBr(head);
 
     b_.SetInsertPoint(after);
-    if (s.intra_ptr) {
-        // Already woken per record above, with that record's own instance and
-        // edge facts; a second whole-pass wake would report the representative
-        // instance's transition instead.
+    if (per_rec) {
+        // Already woken per record above, with that record's own edge facts (and
+        // instance, through a handle); a second whole-pass wake would repeat them.
     } else if (s.is_array) {
         // An element write carries no edge semantics (slang rejects
         // @(posedge mem[i])), so wake the array's level readers -- the service

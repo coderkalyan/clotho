@@ -281,6 +281,10 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
         llvm::orc::ExecutorAddr::fromPtr(&rt_intra_total),
         llvm::JITSymbolFlags::Exported,
     };
+    rt_syms[(*jit)->mangleAndIntern("rt_nba_spill_n")] = {
+        llvm::orc::ExecutorAddr::fromPtr(&rt_nba_spill_n),
+        llvm::JITSymbolFlags::Exported,
+    };
     expose("rt_vcd_flush", &rt_vcd_flush);
     expose("rt_vcd_off", &rt_vcd_off);
     expose("rt_vcd_on", &rt_vcd_on);
@@ -364,6 +368,9 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_nba_arr_count", &rt_nba_arr_count);
     expose("rt_nba_arr_any", &rt_nba_arr_any);
     expose("rt_nba_arr_reset", &rt_nba_arr_reset);
+    expose("rt_nba_spill_slot", &rt_nba_spill_slot);
+    expose("rt_nba_spill_at", &rt_nba_spill_at);
+    expose("rt_nba_spill_done", &rt_nba_spill_done);
     expose("rt_dynarr_new", &rt_dynarr_new);
     expose("rt_dynarr_new_copy", &rt_dynarr_new_copy);
     expose("rt_dynarr_delete", &rt_dynarr_delete);

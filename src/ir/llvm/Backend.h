@@ -832,6 +832,13 @@ struct SignalSlot {
     // partial alike). False only for array-element targets, which use the runtime
     // deferred queue.
     bool     nba_block     = false;
+    // Block-commit scalar target whose intermediate updates something observes
+    // (observed_signals): an NBA that finds an update already staged this pass
+    // first spills it as an ordered record (emit_nba_spill), which the NBA region
+    // replays before the block chain, waking per update (LRM 4.6 b), 9.4.2). Implies
+    // a `sh_stamp_field` and, for a partial target, `nba_dyn` (the spill needs the
+    // mask of what is staged).
+    bool     nba_spill     = false;
     // Array-element NBA target with any within-element bit/part-select site: its
     // deferred records carry a per-write mask (whole-element sites store all-ones).
     // A memory written only whole-element (mem[i] <= x) needs no mask.
@@ -857,6 +864,10 @@ struct SignalSlot {
     // time as the expression on the right-hand side." Capturing the resolved
     // destination at arm time IS that rule.
     bool     intra_ptr     = false;
+    // Intra target that also takes plain NBAs (classify_ordered_plain). Its plain
+    // writes stage the block shadow and may also be copied onto the ready list, so
+    // the intra commit cannot replay its records as the signal's exact update order.
+    bool     intra_plain   = false;
     // Longest `<= @(a or b)` trigger list over the sites targeting this signal.
     // 0 or 1 means every site names one trigger, and the record carries no trigger
     // array at all -- byte-identical codegen to before multi-trigger support. Above
@@ -866,6 +877,8 @@ struct SignalSlot {
     uint32_t sh_mm_field   = 0;
     uint32_t sh_z_field    = 0;
     uint32_t sh_mask_field = 0;
+    // i64 number of the NBA pass that last staged a spilling target (nba_epoch_gv_).
+    uint32_t sh_stamp_field = 0;
     // The signal's fields of the block shadow are contiguous in its instance's
     // shadow struct: `sh_count` of them from `sh_first` (a scalar's mm plane, then
     // its z plane and its dirty mask as it has them; an aggregate target's leaves'
@@ -934,8 +947,8 @@ struct SignalSlot {
 // intra-assignment record pools, and the `<= @e` triggers of each edge. A
 // signal's ids sit in its instance's record, so the code that uses one names
 // no number.
-enum class IdFamily : uint32_t { Arr, Agg, Handle, Str, Intra, TrigPos, TrigNeg, TrigAny };
-inline constexpr uint32_t kIdFamilies = 8;
+enum class IdFamily : uint32_t { Arr, Agg, Handle, Str, Intra, TrigPos, TrigNeg, TrigAny, Spill };
+inline constexpr uint32_t kIdFamilies = 9;
 inline constexpr uint32_t no_id       = ~0u;
 
 // A signal's port: everything the code that WRITES the signal needs of the
@@ -954,8 +967,9 @@ inline constexpr uint32_t no_id       = ~0u;
 // record and no one else's code.
 inline constexpr uint32_t no_port_elem = ~0u;
 struct PortLayout {
-    static constexpr std::array<uint32_t, kIdFamilies> none_ids = { no_port_elem, no_port_elem, no_port_elem, no_port_elem,
-                                                                    no_port_elem, no_port_elem, no_port_elem, no_port_elem };
+    static constexpr std::array<uint32_t, kIdFamilies> none_ids = { no_port_elem, no_port_elem, no_port_elem,
+                                                                    no_port_elem, no_port_elem, no_port_elem,
+                                                                    no_port_elem, no_port_elem, no_port_elem };
     // The struct, or null when nothing of the signal is reached from outside.
     llvm::StructType* ty = nullptr;
     // Element of each id family's i32.
@@ -1362,6 +1376,8 @@ private:
     llvm::Value* str_id_value(Signal sig);
 
     llvm::Value* intra_id_value(Signal sig);
+
+    llvm::Value* spill_id_value(Signal sig);
 
     llvm::Value* trigger_id_value(Signal sig, uint32_t edge);
 
@@ -1796,6 +1812,8 @@ private:
     void nba_classify_ir(const Ir& ir);
 
     void nba_classify();
+
+    std::vector<bool> observed_signals() const;
 
     const SignalSlot& slot_of(Signal s) const;
 
@@ -2437,6 +2455,14 @@ private:
 
     void block_register(Signal sig, const llvm::APInt& mask, bool dynamic);
 
+    void emit_nba_spill(Signal sig);
+
+    void emit_spill_replay(Signal sig);
+
+    llvm::StructType* spill_rec_ty(const SignalSlot& s);
+
+    uint32_t spill_buf_idx(Signal sig) const;
+
     llvm::Constant* block_not_queued();
 
     // The descriptor of an NBA block -- the entry of root's table by block id, and
@@ -2993,6 +3019,10 @@ private:
     llvm::FunctionCallee nba_arr_count_fn();
     llvm::FunctionCallee nba_arr_any_fn();
     llvm::FunctionCallee nba_arr_reset_fn();
+    llvm::FunctionCallee nba_spill_slot_fn();
+    llvm::FunctionCallee nba_spill_at_fn();
+    llvm::FunctionCallee nba_spill_done_fn();
+    llvm::Constant*      nba_spill_n_gv();
 
     llvm::StructType* elem_ops_ty();
     llvm::StructType* elem_leaf_ty();
@@ -5381,6 +5411,9 @@ private:
     // its own because the staged value is an OWNED 32-byte handle, not a plane word
     // and not a container handle (the record's move is rt_string_move).
     std::vector<Signal> string_nba_sigs_;
+    // Waited-on block-commit scalar targets (SignalSlot::nba_spill), in signal order.
+    // Their spill records are the fifth range of the shared rt_nba_arr_* index space.
+    std::vector<Signal> spill_nba_sigs_;
 
     // Whole-scalar targets of a nonblocking intra-assignment delay (`x <= #d y`,
     // StoreNbDelay). Each gets a dense id; a per-target record (rt_intra_*) holds
@@ -5554,6 +5587,9 @@ private:
     llvm::GlobalVariable*   nba_blocks_gv_        = nullptr;    // [n_block x descriptor]
     llvm::ArrayType*        nba_blocks_ty_        = nullptr;
     llvm::GlobalVariable*   block_head_gv_        = nullptr;    // ptr: first pending block's descriptor
+    // i64: the number of the NBA pass now staging, advanced by every commit. A
+    // spilling target's shadow stamp equals it once the target is staged this pass.
+    llvm::GlobalVariable*   nba_epoch_gv_         = nullptr;
 
     std::vector<Plane>                 values_;
     std::vector<std::optional<Guarded>> lvals_;

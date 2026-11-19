@@ -31,6 +31,9 @@ struct ArrQueue {
 
 std::vector<ArrQueue> arr_queues; // indexed by dense array-nba id
 uint32_t              arr_total = 0; // records staged this pass, across all arrays
+// Buffers of the spill range (backend nba_spill targets) that hold records this
+// pass, each once, in first-spill order; rt_nba_spill_n mirrors its size.
+std::vector<uint32_t> spill_list;
 
 } // namespace
 
@@ -70,9 +73,34 @@ extern "C" void rt_nba_arr_reset(void) {
         q.count = 0;
     }
     arr_total = 0;
+    spill_list.clear();
+    rt_nba_spill_n = 0;
+}
+
+extern "C" void* rt_nba_spill_slot(uint32_t idx, uint32_t stride) {
+    if (idx >= arr_queues.size() || arr_queues[idx].count == 0) {
+        spill_list.push_back(idx);
+        rt_nba_spill_n = static_cast<uint32_t>(spill_list.size());
+    }
+    return rt_nba_arr_slot(idx, stride);
+}
+
+extern "C" uint32_t rt_nba_spill_at(uint32_t i) {
+    assert(i < spill_list.size() && "the replay reads only listed buffers");
+    return spill_list[i];
+}
+
+extern "C" void rt_nba_spill_done(void) {
+    for (const uint32_t idx : spill_list) {
+        arr_total -= arr_queues[idx].count;
+        arr_queues[idx].count = 0;
+    }
+    spill_list.clear();
+    rt_nba_spill_n = 0;
 }
 extern "C" {
 uint32_t rt_intra_total = 0;
+uint32_t rt_nba_spill_n = 0;
 }
 namespace {
 
