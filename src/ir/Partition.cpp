@@ -719,6 +719,7 @@ private:
                     .starts_after_procedures = src.starts_after_procedures,
                     .reactive_home           = src.reactive_home,
                     .spawn_root              = src.spawn_root,
+                    .event_net               = src.event_net,
                     .span                    = src.span,
                     .ir                      = src.ir.rebased(loc),
                 };

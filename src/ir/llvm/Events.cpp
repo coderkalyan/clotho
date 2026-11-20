@@ -1353,6 +1353,11 @@ void Backend::emit_release_moment(Signal sig, const EdgeFacts& f) {
     if (intra_trigger_edge_.empty()) {
         return;
     }
+    // An event net's change is part of the update of its operand that caused it
+    // (docs/LRM_NOTES.md, note 51): the operand's wake started the moment already.
+    if (evnet_target_[static_cast<uint32_t>(sig)]) {
+        return;
+    }
     const auto&  listed = intra_trigger_edge_[static_cast<uint32_t>(sig)];
     llvm::Value* hit    = nullptr;
     const auto   add    = [&](Edge e, llvm::Value* fact) {
@@ -1363,6 +1368,11 @@ void Backend::emit_release_moment(Signal sig, const EdgeFacts& f) {
     add(Edge::Any, f.changed);
     add(Edge::Positive, f.pos);
     add(Edge::Negative, f.neg);
+    // An operand of an event net starts the moment its net's controls release in,
+    // on any change, which is any change that can move the net.
+    if (evnet_triggers_ && eager_operand_[static_cast<uint32_t>(sig)] && f.changed != nullptr) {
+        hit = hit != nullptr ? b_.CreateOr(hit, f.changed) : f.changed;
+    }
     if (hit == nullptr) {
         return;
     }
@@ -1482,13 +1492,23 @@ void Backend::service_static_queue(Signal sig, uint32_t edge) {
     const auto        i    = static_cast<uint32_t>(sig);
     const SignalSlot& s    = slots_[i];
     llvm::Value*      base = wait_base(WaitPart::Static, sig, edge);
+    // An operand of an event net holds the net's eager entries in its Any bucket.
+    // A net's own target is written once at seed, before any subscription lands, so
+    // its scans skip the empty slots.
+    const bool eager = edge == static_cast<uint32_t>(Edge::Any) && eager_operand_[i];
     if (port_reachable(s)) {
-        emit_static_scan_rt(base, b_.CreateLoad(b_.getInt32Ty(), port_elem_ptr(s, port_of(s)->sta[edge].cap)), false,
-                            static_trig_bits(sig, edge));
+        emit_static_scan_rt(base,
+                            b_.CreateLoad(b_.getInt32Ty(), port_elem_ptr(s, port_of(s)->sta[edge].cap)),
+                            evnet_target_[i],
+                            static_trig_bits(sig, edge),
+                            eager);
         return;
     }
-    emit_static_scan_rt(base, b_.getInt32(wait_sta_cap_[i][edge]), wait_sta_padded_[i][edge] != 0,
-                        static_trig_bits(sig, edge));
+    emit_static_scan_rt(base,
+                        b_.getInt32(wait_sta_cap_[i][edge]),
+                        wait_sta_padded_[i][edge] != 0 || evnet_target_[i],
+                        static_trig_bits(sig, edge),
+                        eager);
 }
 
 // Dynamic sub-queue scan (one edge bucket): a straight loop over the live
@@ -1929,7 +1949,13 @@ void Backend::emit_dynamic_remove(Signal sig, uint32_t edge) {
 // in, or a group woken by two of its events in one instant loses the second
 // one's bit and skips the members that were waiting for it. With a constant 0
 // that path is empty and the emission is exactly the unguarded scan.
-void Backend::emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padded, llvm::Value* trig) {
+//
+// `eager`: the bucket may hold the entries of synthesized event nets, marked by the
+// eager sentinel in place of a wake word. Such an entry is not queued but called in
+// place, the way the drain calls a thunk (entry(wake, wheel)): the net re-evaluates
+// its expression at this very update of its operand (docs/design/nba-update-order.md),
+// so an operand that changes and changes back within one pass still moves it.
+void Backend::emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padded, llvm::Value* trig, bool eager) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
     auto* word = sched_word_ty();
@@ -1957,6 +1983,19 @@ void Backend::emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padd
         auto* live = llvm::BasicBlock::Create(ctx_, "nsta.live", fn);
         b_.CreateCondBr(b_.CreateICmpNE(fptr, llvm::ConstantPointerNull::get(ptr)), live, cont);
         b_.SetInsertPoint(live);
+    }
+    if (eager) {
+        auto* call = llvm::BasicBlock::Create(ctx_, "nsta.eager", fn);
+        auto* norm = llvm::BasicBlock::Create(ctx_, "nsta.norm", fn);
+        b_.CreateCondBr(b_.CreateICmpEQ(fptr, eager_sentinel()), call, norm);
+        b_.SetInsertPoint(call);
+        auto*        i64 = b_.getInt64Ty();
+        llvm::Value* pair =
+          b_.CreateIntToPtr(b_.CreateAnd(b_.CreatePtrToInt(h, i64), b_.getInt64(~uint64_t{ 1 })), ptr);
+        llvm::Value* entry = b_.CreateLoad(ptr, b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), pair, 8));
+        b_.CreateCall(llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr }, false), entry, { pair, sym(wheel_gv_) });
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(norm);
     }
     llvm::Value* old    = b_.CreateLoad(word, fptr);
     auto*        queued = b_.CreateICmpNE(old, b_.getInt64(0));
@@ -2044,12 +2083,33 @@ void Backend::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr) {
 void Backend::service_any_waiters(Signal sig) {
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
+    // A write with no edge facts (an array or aggregate commit) still starts the
+    // moment its event nets' controls release in, as emit_release_moment does.
+    if (evnet_triggers_ && eager_operand_[i]) {
+        b_.CreateCall(intra_moment_fn(), {});
+    }
     if (wait_sta_gv_[i][e] != nullptr) {
         service_static_queue(sig, e);
     }
     if (wait_dyn_gv_[i][e] != nullptr) {
         service_dynamic_queue(sig, e);
     }
+}
+
+// The address eager entries carry in place of a wake word (emit_static_scan_rt). A
+// root global, so every unit compares against the one address.
+llvm::Constant* Backend::eager_sentinel() {
+    if (eager_sentinel_gv_ == nullptr) {
+        InRoot in_root(*this);
+        auto*  i64         = b_.getInt64Ty();
+        eager_sentinel_gv_ = new llvm::GlobalVariable(env_->llmod,
+                                                      i64,
+                                                      true,
+                                                      llvm::GlobalValue::InternalLinkage,
+                                                      llvm::ConstantInt::get(i64, 0),
+                                                      "clotho.eager_net");
+    }
+    return sym(eager_sentinel_gv_);
 }
 
 // The frame-resident waiter node for the `k`th event of an intra-body `@(...)`

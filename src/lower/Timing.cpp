@@ -494,7 +494,14 @@ ir::Signal Lowerer::synth_event_net(const Expression& e) {
     const ir::Index dst = b.signal(tmp, l);
     const ir::Index rhs = b.convert(lower_expr(e, b), ty, e.type->isSigned(), l);
     b.binary(ir::Inst::Tag::Store, dst, rhs, l);
-    add_continuous_process(continuous_events(e), l, b);
+    add_process(ir::Process{ .activation    = ir::Activation::Always,
+                             .wait_events   = continuous_events(e),
+                             .self_start    = true,
+                             .reactive_home = in_program_,
+                             .event_net     = true,
+                             .span          = ir::SourceSpan{ l, l },
+                             .ir            = b.finish(),
+                             .scope         = cur_scope_id() });
     return tmp;
 }
 

@@ -234,8 +234,29 @@ void Backend::compute_fusion_groups() {
     //
     // The verdict is part of every fusion key below, so a group is a thunk
     // exactly when its members are.
+    //
+    // A synthesized event net (Process::event_net) is always a thunk, whatever the
+    // config: the wake of an operand calls it in place (emit_static_scan_rt), which
+    // is semantics, not an optimization, and it is never queued, so its home ring
+    // never matters. It stays its own group (no fusion, no shared rows): a call
+    // evaluates exactly that net.
+    for (uint32_t k = 0; k < nprocs; ++k) {
+        if (!all[k].event_net) {
+            continue;
+        }
+        if (rng_procs_[k]) {
+            // TODO: an event expression that draws ($urandom through a call) needs a
+            // frame for the stream, which an in-place evaluation has none of.
+            throw BackendError{ "an event control over an expression that draws a random number "
+                                "is not supported" };
+        }
+        if (!facts_.processes[k].simple_always) {
+            throw BackendError{ "internal: a synthesized event net is not a suspension-free body" };
+        }
+    }
     const auto thunkable = [&](uint32_t k) {
-        return config_.thunk && facts_.processes[k].simple_always && !all[k].reactive_home && !rng_procs_[k];
+        return all[k].event_net ||
+               (config_.thunk && facts_.processes[k].simple_always && !all[k].reactive_home && !rng_procs_[k]);
     };
 
     // Group size is capped so one fused function cannot grow arbitrarily large
@@ -292,8 +313,8 @@ void Backend::compute_fusion_groups() {
         const auto same_shape = [&](uint32_t p, uint32_t q) {
             const Process& a = all[p];
             const Process& b = all[q];
-            return a.activation == b.activation && a.self_start == b.self_start &&
-                   a.reactive_home == b.reactive_home && a.wait_events.size() == b.wait_events.size() &&
+            return a.activation == b.activation && a.self_start == b.self_start && a.reactive_home == b.reactive_home &&
+                   a.event_net == b.event_net && a.wait_events.size() == b.wait_events.size() &&
                    a.ir.inst_count() == b.ir.inst_count();
         };
         std::vector<Unit> checked;
@@ -340,7 +361,7 @@ void Backend::compute_fusion_groups() {
         std::map<std::tuple<std::vector<uint32_t>, bool, bool, bool>, uint32_t> by_key;
         for (uint32_t o = 0; o < m; ++o) {
             const Process& p0     = all[u.procs.front()[o]];
-            bool           simple = config_.fuse;
+            bool           simple = config_.fuse && !p0.event_net;
             bool           thunk  = true;
             for (const auto& pj : u.procs) {
                 simple = simple && facts_.processes[pj[o]].simple_always;
@@ -389,7 +410,8 @@ void Backend::compute_fusion_groups() {
                 }
                 bool ok = true;
                 for (const auto& pj : u.procs) {
-                    ok = ok && scc_nontrivial_[pj[o]] == 0 && facts_.processes[pj[o]].comb_fuse == CombFuse::Eligible;
+                    ok = ok && scc_nontrivial_[pj[o]] == 0 && !all[pj[o]].event_net &&
+                         facts_.processes[pj[o]].comb_fuse == CombFuse::Eligible;
                 }
                 u.cand[o] = ok ? 1 : 0;
             }
@@ -625,7 +647,7 @@ void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
     std::map<std::tuple<EventSet, bool, bool>, uint32_t> shared;
     for (uint32_t g = 0; g < groups_.size(); ++g) {
         const Process& front = all[groups_[g].front()];
-        if (thunk_group_[g] && !group_comb_[g] && !group_events_[g].empty()) {
+        if (thunk_group_[g] && !group_comb_[g] && !group_events_[g].empty() && !front.event_net) {
             auto       key = std::make_tuple(canonical_events(group_events_[g]), front.self_start, front.reactive_home);
             const auto [it, fresh] = shared.try_emplace(std::move(key), static_cast<uint32_t>(sched_.size()));
             if (!fresh) {

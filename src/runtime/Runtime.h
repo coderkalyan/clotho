@@ -2196,6 +2196,17 @@ void rt_intra_release(uint32_t idx, uint32_t n);
 void* rt_intra_alloc_rooted(uint32_t idx, uint32_t stride);
 void  rt_intra_release_rooted(uint32_t idx, uint32_t n);
 
+// Sites whose updates must be performed in creation order with each other's (the
+// targets read by a synthesized event net, docs/design/nba-update-order.md) share one
+// ready list. rt_intra_order marks a site, after rt_intra_reset, with whether its
+// records are GC roots; the NBA region reads the shared list (rt_intra_ord_count,
+// rt_intra_ord_at), applies each record, and returns the first `n` to their sites
+// (rt_intra_ord_release). A marked site's own list stays empty.
+void     rt_intra_order(uint32_t idx, uint32_t rooted);
+uint32_t rt_intra_ord_count(void);
+void*    rt_intra_ord_at(uint32_t i);
+void     rt_intra_ord_release(uint32_t n);
+
 // Reclaim every record (including any left scheduled by a $finish mid-flight)
 // into its freelist and clear all ready lists. Called once at simulation start.
 void rt_intra_reset(void);

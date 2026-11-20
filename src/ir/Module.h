@@ -330,6 +330,12 @@ struct Process {
     // initial nor an always procedure and runs after the drain has ended (a child
     // pushed there could never be resumed). Read by check_spawn_roots.
     bool spawn_root = false;
+    // The continuous process of a synthesized event net (`tmp = expr` for an event
+    // control over an expression, Lowerer::synth_event_net). The expression is
+    // re-evaluated at every update of an operand, not when a queued process runs,
+    // so the backend calls it from the operand's wake instead of queueing it
+    // (docs/design/nba-update-order.md).
+    bool event_net = false;
     // Full source extent of the AST construct that produced this process (the
     // continuous assign, always block, ...). A span rather than a point because
     // this is what an editor highlights and what an inferred-hardware hint

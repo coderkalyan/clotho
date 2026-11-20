@@ -1281,6 +1281,22 @@ llvm::FunctionCallee Backend::intra_reset_fn() {
     return rt_fn("rt_intra_reset", b_.getVoidTy(), {});
 }
 
+llvm::FunctionCallee Backend::intra_order_fn() {
+    return rt_fn("rt_intra_order", b_.getVoidTy(), { b_.getInt32Ty(), b_.getInt32Ty() });
+}
+
+llvm::FunctionCallee Backend::intra_ord_count_fn() {
+    return rt_fn("rt_intra_ord_count", b_.getInt32Ty(), {});
+}
+
+llvm::FunctionCallee Backend::intra_ord_at_fn() {
+    return rt_fn("rt_intra_ord_at", raw_ptr_ty(), { b_.getInt32Ty() });
+}
+
+llvm::FunctionCallee Backend::intra_ord_release_fn() {
+    return rt_fn("rt_intra_ord_release", b_.getVoidTy(), { b_.getInt32Ty() });
+}
+
 // -- Inertial continuous-assignment delay (`assign #d lhs = rhs`, LRM 10.3.3) --
 
 // Inertial continuous-assignment delay (rt_inertial_*, LRM 10.3.3). The

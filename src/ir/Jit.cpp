@@ -371,6 +371,10 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_nba_spill_slot", &rt_nba_spill_slot);
     expose("rt_nba_spill_at", &rt_nba_spill_at);
     expose("rt_nba_spill_done", &rt_nba_spill_done);
+    expose("rt_intra_order", &rt_intra_order);
+    expose("rt_intra_ord_count", &rt_intra_ord_count);
+    expose("rt_intra_ord_at", &rt_intra_ord_at);
+    expose("rt_intra_ord_release", &rt_intra_ord_release);
     expose("rt_dynarr_new", &rt_dynarr_new);
     expose("rt_dynarr_new_copy", &rt_dynarr_new_copy);
     expose("rt_dynarr_delete", &rt_dynarr_delete);

@@ -124,9 +124,22 @@ struct IntraSite {
     // put there, from index `batch_start`. See intra_ready_push.
     size_t   batch_start  = 0;
     uint32_t batch_moment = 0;
+    // The site's records go onto the one ordered list instead of `ready`
+    // (rt_intra_order); `rooted` says they are GC roots to drop on release.
+    bool ordered = false;
+    bool rooted  = false;
+};
+
+// The ready list every ordered site shares, so that the updates of all of them are
+// performed in the order they were created. Same batch discipline as a site's own.
+struct OrderedReady {
+    std::vector<void*> ready;
+    size_t             batch_start  = 0;
+    uint32_t           batch_moment = 0;
 };
 
 std::vector<IntraSite> intra_sites; // indexed by dense intra-nba id
+OrderedReady           intra_ord;
 uint32_t               intra_seq    = 0; // monotonic arm-order stamp
 uint32_t               intra_moment = 0; // release-moment counter (rt_intra_moment)
 
@@ -217,14 +230,16 @@ void intra_event_drop(uint32_t trig_id, const void* rec) {
 // The wheel does not count moments: all of a tick's records are one batch, and the list
 // is empty when a tick begins.
 void intra_ready_push(rt_intra_rec* rec) {
-    IntraSite&          site  = intra_sites[rec->idx];
-    std::vector<void*>& ready = site.ready;
-    if (ready.empty() || site.batch_moment != intra_moment) {
-        site.batch_start  = ready.size();
-        site.batch_moment = intra_moment;
+    IntraSite&          site         = intra_sites[rec->idx];
+    std::vector<void*>& ready        = site.ordered ? intra_ord.ready : site.ready;
+    size_t&             batch_start  = site.ordered ? intra_ord.batch_start : site.batch_start;
+    uint32_t&           batch_moment = site.ordered ? intra_ord.batch_moment : site.batch_moment;
+    if (ready.empty() || batch_moment != intra_moment) {
+        batch_start  = ready.size();
+        batch_moment = intra_moment;
     }
     size_t pos = ready.size();
-    while (pos > site.batch_start && reinterpret_cast<rt_intra_rec*>(ready[pos - 1])->seq > rec->seq) {
+    while (pos > batch_start && reinterpret_cast<rt_intra_rec*>(ready[pos - 1])->seq > rec->seq) {
         --pos;
     }
     ready.insert(ready.begin() + static_cast<std::ptrdiff_t>(pos), rec);
@@ -276,10 +291,51 @@ extern "C" void rt_intra_now(void* rec) {
     // everything already on the list (its seq is the newest stamp) and a batch of its own:
     // whatever is released later goes behind it.
     IntraSite& site = intra_sites[static_cast<rt_intra_rec*>(rec)->idx];
-    site.ready.push_back(rec);
-    site.batch_start  = site.ready.size();
-    site.batch_moment = intra_moment;
+    if (site.ordered) {
+        intra_ord.ready.push_back(rec);
+        intra_ord.batch_start  = intra_ord.ready.size();
+        intra_ord.batch_moment = intra_moment;
+    } else {
+        site.ready.push_back(rec);
+        site.batch_start  = site.ready.size();
+        site.batch_moment = intra_moment;
+    }
     rt_intra_total++;
+}
+
+extern "C" void rt_intra_order(uint32_t idx, uint32_t rooted) {
+    if (idx >= intra_sites.size()) {
+        intra_sites.resize(idx + 1);
+    }
+    intra_sites[idx].ordered = true;
+    intra_sites[idx].rooted  = rooted != 0;
+}
+
+extern "C" uint32_t rt_intra_ord_count(void) {
+    return static_cast<uint32_t>(intra_ord.ready.size());
+}
+
+extern "C" void* rt_intra_ord_at(uint32_t i) {
+    assert(i < intra_ord.ready.size() && "the ordered commit reads only listed records");
+    return intra_ord.ready[i];
+}
+
+// Return the first `n` records of the ordered list -- the ones the ordered commit just
+// applied -- to their sites' freelists, as rt_intra_release does for one site.
+extern "C" void rt_intra_ord_release(uint32_t n) {
+    const size_t total = intra_ord.ready.size();
+    assert(n <= total && "a commit releases only what its loop applied");
+    rt_intra_total -= n;
+    for (uint32_t i = 0; i < n; ++i) {
+        void*      rec  = intra_ord.ready[i];
+        IntraSite& site = intra_sites[static_cast<rt_intra_rec*>(rec)->idx];
+        if (site.rooted) {
+            rt_gc_range_remove(rec);
+        }
+        site.freelist.push_back(rec);
+    }
+    intra_ord.ready.erase(intra_ord.ready.begin(), intra_ord.ready.begin() + static_cast<std::ptrdiff_t>(n));
+    intra_ord.batch_start = intra_ord.batch_start > n ? intra_ord.batch_start - n : 0;
 }
 
 extern "C" void rt_intra_moment(void) {
@@ -523,7 +579,12 @@ extern "C" void rt_intra_reset(void) {
         site.ready.clear();
         site.batch_start  = 0;
         site.batch_moment = 0;
+        // Which sites are ordered is the design's: the drain prologue marks them
+        // again after this reset (rt_intra_order).
+        site.ordered = false;
+        site.rooted  = false;
     }
+    intra_ord = OrderedReady{};
     // `stride` is deliberately kept: it is what lets the next design's first
     // rt_intra_alloc notice that this site's pooled records are the wrong size and
     // retire them, instead of filling a narrower block.

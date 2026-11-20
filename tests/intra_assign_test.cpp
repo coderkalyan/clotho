@@ -2207,15 +2207,13 @@ TEST_CASE("updates released by one change keep the order of their statements") {
     }
 }
 
-// An edge control on a select or an expression of a signal is waited on through a net
-// the lowering synthesizes and drives with a continuous process (`event_signal`,
-// `synth_event_net`), which changes one step after the signal. Its records are released in
-// a separate, later moment than those of the signal's own controls, so its update is
-// created last and commits last whichever statement was executed first (docs/LRM_NOTES.md,
-// note 51). A direct reference to the signal, hierarchical or not, is the signal's own
-// control and shares its moment. A guard of what the documented rule says, not a claim the
-// LRM makes. Oracle: iverilog 13 prints the same on every subcase.
-TEST_CASE("an edge control on a select is a later moment than the signal's own") {
+// An edge control on a select or an expression of a signal is re-evaluated at the update of
+// the signal itself (docs/design/nba-update-order.md, "Expression waits"), so it occurs in
+// the same moment as the signal's own controls, and the updates they release are performed
+// in the order their statements executed (docs/LRM_NOTES.md, note 51). A guard of what the
+// documented rule says, not a claim the LRM makes. iverilog 13 evaluates the select once
+// its net has settled, a moment later, and prints w=10 on the first two subcases.
+TEST_CASE("an edge control on a select shares the moment of the signal's own") {
     SUBCASE("a bit-select, either statement order") {
         CHECK(run_capture_finish(R"(
             module m;
@@ -2229,7 +2227,7 @@ TEST_CASE("an edge control on a select is a later moment than the signal's own")
                     #1 $display("w=%0d u=%0d", w, u);
                     $finish;
                 end
-            endmodule)") == "w=10 u=10\n");
+            endmodule)") == "w=20 u=10\n");
     }
     SUBCASE("an operator expression and a struct member") {
         CHECK(run_capture_finish(R"(
@@ -2246,7 +2244,7 @@ TEST_CASE("an edge control on a select is a later moment than the signal's own")
                     #1 $display("w=%0d v=%0d", w, v);
                     $finish;
                 end
-            endmodule)") == "w=10 v=10\n");
+            endmodule)") == "w=20 v=20\n");
     }
     SUBCASE("a hierarchical name of the signal is its own control and shares the moment") {
         CHECK(run_capture_finish(R"(

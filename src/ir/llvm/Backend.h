@@ -839,6 +839,11 @@ struct SignalSlot {
     // a `sh_stamp_field` and, for a partial target, `nba_dyn` (the spill needs the
     // mask of what is staged).
     bool     nba_spill     = false;
+    // Read by a synthesized event net (eager_operand_), so every update of it is
+    // performed in creation order with every other such signal's: all its NBAs,
+    // plain and timed, are intra records on the one ordered ready list, replayed
+    // per record (emit_intra_record_apply, docs/design/nba-update-order.md).
+    bool     nba_ordered   = false;
     // Array-element NBA target with any within-element bit/part-select site: its
     // deferred records carry a per-write mask (whole-element sites store all-ones).
     // A memory written only whole-element (mem[i] <= x) needs no mask.
@@ -1812,6 +1817,8 @@ private:
     std::vector<bool> observed_signals() const;
 
     bool intra_wakes_per_record(Signal sig) const;
+
+    void classify_event_nets();
 
     const SignalSlot& slot_of(Signal s) const;
 
@@ -2866,7 +2873,10 @@ private:
         b.SetInsertPoint(cont);
     }
 
-    void emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padded, llvm::Value* trig);
+    void emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padded, llvm::Value* trig,
+                             bool eager = false);
+
+    llvm::Constant* eager_sentinel();
 
     void emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr);
 
@@ -3151,6 +3161,10 @@ private:
     llvm::FunctionCallee intra_release_fn();
     llvm::FunctionCallee intra_release_rooted_fn();
     llvm::FunctionCallee intra_reset_fn();
+    llvm::FunctionCallee intra_order_fn();
+    llvm::FunctionCallee intra_ord_count_fn();
+    llvm::FunctionCallee intra_ord_at_fn();
+    llvm::FunctionCallee intra_ord_release_fn();
 
     llvm::FunctionCallee inertial_buf_fn();
     llvm::FunctionCallee inertial_decide_fn();
@@ -3690,7 +3704,13 @@ private:
 
     void emit_intra_agg_commit(Signal sig);
 
+    void emit_intra_record_apply(Signal sig, llvm::Value* recp);
+
+    void emit_intra_ordered_commit();
+
     void emit_array_commit(Signal sig, llvm::Value* state);
+
+    uint32_t intra_agg_ctx(const SignalSlot& s);
 
     void service_any_waiters(Signal sig);
 
@@ -5147,6 +5167,17 @@ private:
     std::vector<bool>   rng_own_;
     // Per process (indexed as Module::processes()): reaches a draw.
     std::vector<bool>   rng_procs_;
+    // Per signal: read by a synthesized event net (Process::event_net), whose
+    // expression a scan of the signal's any-change bucket evaluates at once
+    // (emit_static_scan_rt). Joined over twins.
+    std::vector<bool>   eager_operand_;
+    // Per signal: written by a synthesized event net. Its scans test for empty
+    // slots, because the net first runs at seed, before any subscription lands.
+    std::vector<bool>   evnet_target_;
+    // Some event net target is a `<= @` trigger, so its operands' wakes start
+    // release moments (emit_release_moment).
+    bool                evnet_triggers_ = false;
+    llvm::GlobalVariable* eager_sentinel_gv_ = nullptr;
     // Reused scratch for staging array-NBA value/mask bytes before a push call
     // (one per process, hoisted to coro.begin so a loop of element NBAs does not
     // grow the stack). Layout: [16]mm_val [16]mm_mask [8]z_val [8]z_mask.

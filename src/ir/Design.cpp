@@ -595,6 +595,7 @@ private:
                 .starts_after_procedures = p.starts_after_procedures,
                 .reactive_home           = p.reactive_home,
                 .spawn_root              = p.spawn_root,
+                .event_net               = p.event_net,
                 .span                    = p.span,
                 .ir                      = p.ir.rebased(mapper),
                 .scope                   = fi.scope,

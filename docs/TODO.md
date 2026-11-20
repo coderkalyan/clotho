@@ -105,9 +105,11 @@ Milestones, in order; lower ones unblock higher ones:
 - [ ] **Thousands of straight-line statements over wide values** — LLVM's type legalizer
   recurses once per store of a value above 128 bits (a 4-state vector above 64 bits) in one
   block and overflows the compile thread's stack, so the JIT dies with SIGSEGV.
-- [ ] **Zero-width change of an event expression** (9.4.2, 4.6 b)) — `@(posedge v[0])`,
-  `@(m[i])` or `@(s.x)` waits on a net recomputed after its operands settle, so a select that
-  changes and changes back within one time step wakes nothing.
+- [ ] **`wait` condition true only between two updates** (9.4.3, 15.5.3) — the condition is
+  re-evaluated when the waiting process runs, so one that turns true and false again within
+  one time step does not release the wait.
+- [ ] **`iff` guard at the moment of its event** (9.4.2.3) — the guard is read when the woken
+  process runs, so a guard updated later in the same pass decides instead.
 
 ## M2 — Icarus Verilog parity
 

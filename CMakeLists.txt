@@ -1055,6 +1055,7 @@ set(CLOTHO_TEST_SOURCES
   tests/task_test.cpp
   tests/intra_assign_test.cpp
   tests/nba_update_order_test.cpp
+  tests/event_expression_update_test.cpp
   tests/continuous_assign_delay_test.cpp
   tests/net_delay_test.cpp
   tests/string_test.cpp

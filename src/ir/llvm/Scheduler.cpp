@@ -1492,6 +1492,15 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // a prior $finish left armed on the wheel.
     if (!intra_nba_sigs_.empty()) {
         b_.CreateCall(intra_reset_fn(), {});
+        // The sites whose updates commit in creation order with each other's (the
+        // signals event nets read) share one ready list, marked anew every run.
+        for (const Signal sig : intra_nba_sigs_) {
+            const SignalSlot& s = slot_of(sig);
+            if (s.nba_ordered) {
+                b_.CreateCall(intra_order_fn(),
+                              { b_.getInt32(intra_idx(sig)), b_.getInt32(intra_rec_rooted(s) ? 1 : 0) });
+            }
+        }
     }
 
     // Pre-init pass first (LRM 6.8): apply variable declaration initializers

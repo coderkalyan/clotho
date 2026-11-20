@@ -27,7 +27,8 @@ calls Eligible: a pure, deterministic function of exactly its sensitivity, whose
 writes are change-detected, and that has run since its inputs last changed.
 Woken by an update the pass then reverts, such a process recomputes what it
 already holds; woken by a net change it is woken anyway. Continuous assignments,
-port copies, `always_comb` and the synthesized event nets are this kind. An
+port copies and `always_comb` are this kind. (An event net is too, but its
+operands go another way; see Expression waits.) An
 `always @*` is not self-starting, so until its first wake its outputs need not
 reflect its inputs, and it stays an observer.
 
@@ -86,11 +87,44 @@ overrides them (`reg_out <= 'bx; ... reg_out <= ...`) every cycle, and its
 LRM requires. Counting a pure `always @*` as settled would cut it to 4.1%, but
 before its first wake its outputs need not reflect its inputs.
 
+## Expression waits
+
+The reading: an event control over an expression (`@(posedge v[0])`, `@(m[i])`,
+`@(s.x)`, `@(a | b)`) detects a change of the expression's value at each update
+of an operand, at the moment of the update (9.4: an implicit event is "a change
+of value of an expression"; 15.5.3: it "is only reevaluated on a change to an
+operand"). This is the same model as a whole-variable edge, so `@(posedge v[0])`
+and `@(posedge v)` agree. The text does not say when the re-evaluation happens;
+deferring it to when the waiting process runs (iverilog) is the other reading,
+not taken. A consequence is that the order of updates to DIFFERENT variables is
+observable: with a=1, b=0, `a <= 0; b <= 1;` takes `a | b` through 0 (an event)
+and `b <= 1; a <= 0;` does not, so those updates are performed in creation order
+(4.6 b)).
+
+The frontend lowers such a wait to a hidden net `tmp = expr` (`synth_event_net`)
+whose process is marked `Process::event_net`. The backend:
+
+- Keeps every event net its own thunk group, never fused or shared, whatever the
+  config (compute_fusion_groups). It is never queued: the seed calls its entry
+  once, before any subscription lands, so `tmp` takes the expression's initial
+  value without an event; its subscriptions on the operands carry the eager
+  sentinel (`clotho.eager_net`) in place of a wake word.
+- In a scan of an operand's any-change bucket (`eager_operand_`), calls such an
+  entry in place, the way the drain calls a thunk. Every update of an operand,
+  blocking store or NBA commit alike, re-evaluates the expression at once; `tmp`'s
+  own store then wakes the waiter on its own transition.
+- Makes every NBA to an operand, plain or timed and of any shape (scalar, array
+  element, struct leaf), an intra record (`SignalSlot::nba_ordered`), and gives
+  all such sites one shared ready list in the runtime (`rt_intra_order`). Its
+  batch discipline already orders records by creation, across variables; the NBA
+  region replays it record by record (`emit_intra_ordered_commit`), waking on
+  each.
+
+Designs without an expression wait emit what they did. An operand's NBAs cost a
+record each, as an array element's do.
+
 ## Not covered
 
-- An event expression that is not a whole variable (`@(posedge v[0])`,
-  `@(m[i])`, `@(s.x)`) waits on a synthesized net. Its continuous process
-  recomputes the expression once after its operands settle, so a select that
-  changes and changes back within one time step is never seen, for blocking
-  writes as well. An aggregate is waited on only this way, so its leaves do not
-  spill. docs/TODO.md lists the gap.
+Two more waits read their operands when the woken process runs rather than at the
+update, and so miss a value that holds only between two updates of one pass
+(docs/TODO.md): a `wait (cond)` condition (9.4.3), and an `iff` guard (9.4.2.3).

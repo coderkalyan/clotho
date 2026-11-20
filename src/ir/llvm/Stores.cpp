@@ -149,11 +149,16 @@ Ref Backend::lvalue_place_type(const Ir& ir, Index lv) const {
 void Backend::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t) {
     SignalSlot& s  = slots_[static_cast<uint32_t>(t.sig)];
     const Ref   ty = mod_.signals()[static_cast<uint32_t>(t.sig)].type;
+    // A member some handle writes (vif_rec) lands in whichever instance the handle
+    // named, so a record of any shape carries that instance (intra_ptr): its commit
+    // wakes there.
     if (contains_struct(ty)) {
         s.nba          = true;
         s.intra_masked = s.intra_masked || lvalue_has_subselect(ir, lv_idx);
+        s.intra_ptr    = s.intra_ptr || s.vif_rec;
     } else if (std::get<Type>(mod_.pool.get(ty)).kind == Type::Kind::UnpackedArray) {
         s.intra_masked = s.intra_masked || lvalue_has_subselect(ir, lv_idx);
+        s.intra_ptr    = s.intra_ptr || s.vif_rec;
     } else if (s.vif_rec) {
         // A member some handle writes: the destination is whichever instance the
         // handle named, so the record carries the pointer and the context rather
@@ -171,15 +176,14 @@ void Backend::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget&
     }
 }
 
-// Classify the plain NBAs to signals that also take timed ones. Such a write copies
-// itself onto the ready list (emit_intra_nba_ordered), so the record has to be able to
-// encode its shape: classifying it as an intra site too sets the flags the record
-// type is built from (`intra_masked`, `intra_ptr`). The set of intra targets is
-// complete only after every body has been scanned, hence a second pass.
+// Classify the plain NBAs to signals that also take timed ones, and to every signal
+// a synthesized event net reads (eager_operand_). Such a write goes onto the ready
+// list (emit_intra_nba_ordered, or the record path of an ordered signal), so the
+// record has to be able to encode its shape: classifying it as an intra site too sets
+// the flags the record type is built from (`intra_masked`, `intra_ptr`). The set of
+// intra targets is complete only after every body has been scanned, hence a second
+// pass.
 void Backend::classify_ordered_plain(const Ir& ir) {
-    if (intra_nba_sigs_.empty()) {
-        return;
-    }
     for (size_t k = 0; k < ir.inst_count(); ++k) {
         const auto idx = static_cast<Index>(k);
         if (ir.tag(idx) != Inst::Tag::StoreNb) {
@@ -188,9 +192,44 @@ void Backend::classify_ordered_plain(const Ir& ir) {
         const Index     lv_idx = ir.payload(idx).binary.l;
         const NbaTarget t      = nba_target(ir, lv_idx);
         // A string place stages an owned handle, which the record does not hold; its
-        // writes take the string path and are not copied.
-        if (is_intra_target(t.sig) && !lvalue_is_string_place(ir, lv_idx)) {
+        // writes take the string path and are not copied. No event control waits on
+        // a string.
+        if ((is_intra_target(t.sig) || eager_operand_[static_cast<uint32_t>(t.sig)]) &&
+            !lvalue_is_string_place(ir, lv_idx)) {
             classify_intra_target(ir, lv_idx, t);
+        }
+    }
+}
+
+// The signals synthesized event nets read (eager_operand_) and write (evnet_target_),
+// joined over twins: whether a store's wake evaluates a net is part of its code.
+void Backend::classify_event_nets() {
+    const auto n = mod_.signals().size();
+    eager_operand_.assign(n, false);
+    evnet_target_.assign(n, false);
+    const auto procs = mod_.processes();
+    for (uint32_t k = 0; k < procs.size(); ++k) {
+        if (!procs[k].event_net) {
+            continue;
+        }
+        for (const WaitEvent& w : procs[k].wait_events) {
+            if (w.handle == kNoWaitHandle) {
+                eager_operand_[static_cast<uint32_t>(w.signal)] = true;
+            }
+        }
+        for (const Signal s : facts_.processes[k].body.writes) {
+            evnet_target_[static_cast<uint32_t>(s)] = true;
+        }
+    }
+    for (const std::vector<Signal>& set : unit_twins_) {
+        bool op = false, tg = false;
+        for (const Signal x : set) {
+            op = op || eager_operand_[static_cast<uint32_t>(x)];
+            tg = tg || evnet_target_[static_cast<uint32_t>(x)];
+        }
+        for (const Signal x : set) {
+            eager_operand_[static_cast<uint32_t>(x)] = op;
+            evnet_target_[static_cast<uint32_t>(x)]  = tg;
         }
     }
 }
@@ -392,6 +431,7 @@ void Backend::nba_classify_ir(const Ir& ir) {
 // build_nba_state once widths are final.
 void Backend::nba_classify() {
     trigger_id_.assign(mod_.signals().size(), { -1, -1, -1 });
+    classify_event_nets();
     intra_trigger_edge_.assign(mod_.signals().size(), { false, false, false });
     for (const Process& p : mod_.processes()) {
         nba_classify_ir(p.ir);
@@ -485,12 +525,22 @@ void Backend::nba_classify() {
         }
     }
     const auto sigs = mod_.signals();
-    // A scalar block target whose intermediate updates something observes spills a
-    // superseded staged update (SignalSlot::nba_spill). An aggregate's static leaves
-    // can only be waited on through a synthesized event net, which sees the pass's
-    // final value anyway, and an intra target's updates are replayed from its own
-    // records (emit_intra_commit). Joined over twins: the stamp field and the record
-    // range are layout.
+    // A signal an event net reads keeps all its updates, of any shape, on the ordered
+    // ready list (SignalSlot::nba_ordered); classify_ordered_plain made each of its NBA
+    // sites an intra site, and the intra lists are joined over twins above.
+    for (uint32_t i = 0; i < sigs.size(); ++i) {
+        slots_[i].nba_ordered = eager_operand_[i] && is_intra_target(static_cast<Signal>(i));
+        evnet_triggers_ =
+          evnet_triggers_ ||
+          (evnet_target_[i] && (intra_trigger_edge_[i][0] || intra_trigger_edge_[i][1] || intra_trigger_edge_[i][2] ||
+                                trigger_id_[i][0] >= 0 || trigger_id_[i][1] >= 0 || trigger_id_[i][2] >= 0));
+    }
+    // Any other scalar block target whose intermediate updates something observes
+    // spills a superseded staged update (SignalSlot::nba_spill). An aggregate's static
+    // leaves can only be waited on through a synthesized event net, which makes it
+    // ordered, and an intra target's updates are replayed from its own records
+    // (emit_intra_commit). Joined over twins: the stamp field and the record range are
+    // layout.
     const std::vector<bool> waited = observed_signals();
     std::vector<bool>       spill(sigs.size(), false);
     for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -1101,8 +1151,11 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel) {
     // each site commits its ready records (last fire wins), wakes readers,
     // and returns the records to its pool.
     if (!intra_nba_sigs_.empty()) {
+        emit_intra_ordered_commit();
         for (const Signal sig : intra_nba_sigs_) {
-            emit_intra_commit(sig);
+            if (!slot_of(sig).nba_ordered) {
+                emit_intra_commit(sig);
+            }
         }
     }
     // Nonblocking event triggers (`->> e`, LRM 15.5.1): for each pending
@@ -1178,6 +1231,9 @@ llvm::StructType* Backend::intra_rec_ty(const SignalSlot& s) {
         if (s.intra_masked) {
             f.push_back(bytes);
         }
+        if (s.intra_ptr) {
+            f.push_back(ptr); // the instance a handle named (intra_agg_ctx)
+        }
         return llvm::StructType::get(ctx_, f);
     }
     f.push_back(int_ty(s.four_state ? 2 * s.width : s.width));
@@ -1229,6 +1285,12 @@ uint32_t Backend::intra_rec_z_ptr(const SignalSlot& s) const {
 
 uint32_t Backend::intra_rec_ctx(const SignalSlot& s) const {
     return intra_rec_mm_ptr(s) + (s.has_z ? 2 : 1);
+}
+
+// Index of an aggregate record's instance context, after its payload and mask; only when
+// s.intra_ptr.
+uint32_t Backend::intra_agg_ctx(const SignalSlot& s) {
+    return intra_agg_payload(s) + (s.intra_masked ? 2 : 1);
 }
 
 // Index of the trailing `[intra_trigs x i32]`; only when s.intra_trigs > 1.
@@ -2339,6 +2401,10 @@ void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructTy
             }
         }
     }
+    if (s.intra_ptr) {
+        // The instance a handle named, for the wake (emit_intra_record_apply).
+        b_.CreateAlignedStore(record_ptr(s, lv.vif_ctx), b_.CreateStructGEP(rt, rec, intra_agg_ctx(s)), a1);
+    }
 }
 
 // Arm a nonblocking intra-assignment delay (`x <= #d y`). The caller opens the
@@ -2855,6 +2921,168 @@ void Backend::emit_intra_agg_commit(Signal sig) {
     b_.CreateBr(skip);
 
     b_.SetInsertPoint(skip);
+}
+
+// Commit the ordered ready list (rt_intra_order): the updates of every signal an
+// event net reads, of any shape, in the order they were created, each applied and
+// woken on its own (emit_intra_record_apply), so an event net evaluated by the wake
+// sees every intermediate state (docs/design/nba-update-order.md). Root code: it
+// dispatches on the design-wide site number in each record. The count is read once:
+// a record a wake releases here is an update created in this region, which commits
+// in the next pass; and the list is re-read per record, since such a push may
+// reallocate it.
+void Backend::emit_intra_ordered_commit() {
+    assert(!share_active_ && "the ordered intra commit is code of root, never of a shared unit");
+    std::vector<Signal> ordered;
+    for (const Signal sig : intra_nba_sigs_) {
+        if (slot_of(sig).nba_ordered) {
+            ordered.push_back(sig);
+        }
+    }
+    if (ordered.empty()) {
+        return;
+    }
+    auto*        i32  = b_.getInt32Ty();
+    auto*        fn   = b_.GetInsertBlock()->getParent();
+    auto*        run  = llvm::BasicBlock::Create(ctx_, "iord.run", fn);
+    auto*        head = llvm::BasicBlock::Create(ctx_, "iord.head", fn);
+    auto*        body = llvm::BasicBlock::Create(ctx_, "iord.rec", fn);
+    auto*        next = llvm::BasicBlock::Create(ctx_, "iord.next", fn);
+    auto*        done = llvm::BasicBlock::Create(ctx_, "iord.done", fn);
+    auto*        skip = llvm::BasicBlock::Create(ctx_, "iord.skip", fn);
+    llvm::Value* n    = b_.CreateCall(intra_ord_count_fn(), {});
+    b_.CreateCondBr(b_.CreateICmpNE(n, b_.getInt32(0)), run, skip);
+    b_.SetInsertPoint(run);
+    b_.CreateBr(head);
+    b_.SetInsertPoint(head);
+    auto* k = b_.CreatePHI(i32, 2);
+    k->addIncoming(b_.getInt32(0), run);
+    b_.CreateCondBr(b_.CreateICmpULT(k, n), body, done);
+    b_.SetInsertPoint(body);
+    // Every intra record starts with the rt_intra_rec header, whose `idx` (field 2)
+    // names its site.
+    llvm::Value* recp = b_.CreateCall(intra_ord_at_fn(), { k });
+    llvm::Value* idx =
+      b_.CreateAlignedLoad(i32, b_.CreateStructGEP(intra_rec_ty(slot_of(ordered.front())), recp, 2), llvm::Align{ 1 });
+    auto* sw = b_.CreateSwitch(idx, next, static_cast<unsigned>(ordered.size()));
+    for (const Signal sig : ordered) {
+        auto* bb = llvm::BasicBlock::Create(ctx_, "iord.site", fn);
+        sw->addCase(b_.getInt32(intra_idx(sig)), bb);
+        b_.SetInsertPoint(bb);
+        emit_intra_record_apply(sig, recp);
+        b_.CreateBr(next);
+    }
+    b_.SetInsertPoint(next);
+    k->addIncoming(b_.CreateAdd(k, b_.getInt32(1)), next);
+    b_.CreateBr(head);
+    b_.SetInsertPoint(done);
+    b_.CreateCall(intra_ord_release_fn(), { n });
+    b_.CreateBr(skip);
+    b_.SetInsertPoint(skip);
+}
+
+// Apply one intra record of `sig` and wake on it alone: the per-record form of
+// emit_intra_commit and emit_intra_agg_commit, for the ordered list. A scalar (or a
+// handle-written member) wakes on its own old -> new transition, an array element or
+// an aggregate leaf wakes the level readers of the whole signal.
+void Backend::emit_intra_record_apply(Signal sig, llvm::Value* recp) {
+    const SignalSlot& s   = slot_of(sig);
+    auto*             i8  = b_.getInt8Ty();
+    auto*             i32 = b_.getInt32Ty();
+    auto*             ptr = raw_ptr_ty();
+    auto*             rt  = intra_rec_ty(s);
+    const llvm::Align a1{ 1 };
+    auto*             fn = b_.GetInsertBlock()->getParent();
+    if (s.is_agg) {
+        llvm::Value* dest    = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, 6), a1);
+        llvm::Value* nbytes  = b_.CreateAlignedLoad(i32, b_.CreateStructGEP(rt, recp, 7), a1);
+        llvm::Value* payload = b_.CreateStructGEP(rt, recp, intra_agg_payload(s));
+        if (!s.intra_masked) {
+            b_.CreateMemCpy(dest, llvm::MaybeAlign{ 1 }, payload, llvm::MaybeAlign{ 1 }, nbytes);
+        } else {
+            // Byte-wise masked read-modify-write, as emit_intra_agg_commit.
+            llvm::Value* mask_r = b_.CreateStructGEP(rt, recp, intra_agg_payload(s) + 1);
+            auto*        bh     = llvm::BasicBlock::Create(ctx_, "iord.bh", fn);
+            auto*        bb     = llvm::BasicBlock::Create(ctx_, "iord.bb", fn);
+            auto*        bd     = llvm::BasicBlock::Create(ctx_, "iord.bd", fn);
+            auto*        bpre   = b_.GetInsertBlock();
+            b_.CreateBr(bh);
+            b_.SetInsertPoint(bh);
+            auto* j = b_.CreatePHI(i32, 2);
+            j->addIncoming(b_.getInt32(0), bpre);
+            b_.CreateCondBr(b_.CreateICmpULT(j, nbytes), bb, bd);
+            b_.SetInsertPoint(bb);
+            llvm::Value* dj  = b_.CreateInBoundsGEP(i8, dest, { j });
+            llvm::Value* m   = b_.CreateLoad(i8, b_.CreateInBoundsGEP(i8, mask_r, { j }));
+            llvm::Value* v   = b_.CreateLoad(i8, b_.CreateInBoundsGEP(i8, payload, { j }));
+            llvm::Value* old = b_.CreateLoad(i8, dj);
+            b_.CreateStore(b_.CreateOr(b_.CreateAnd(old, b_.CreateNot(m)), b_.CreateAnd(v, m)), dj);
+            j->addIncoming(b_.CreateAdd(j, b_.getInt32(1)), b_.GetInsertBlock());
+            b_.CreateBr(bh);
+            b_.SetInsertPoint(bd);
+        }
+        if (signal_has_waiters(sig)) {
+            llvm::Value* rec_ctx =
+              s.intra_ptr ? b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_agg_ctx(s)), a1) : nullptr;
+            CtxOverride ov(*this, rec_ctx, s.anchor);
+            service_any_waiters(sig);
+        }
+        return;
+    }
+    const uint32_t    W     = s.width;
+    auto*             mmty  = int_ty(s.four_state ? 2 * W : W);
+    auto*             zty   = int_ty(W);
+    const llvm::Align mm_al = env_->llmod.getDataLayout().getABITypeAlign(mmty);
+    const llvm::Align z_al  = env_->llmod.getDataLayout().getABITypeAlign(zty);
+    llvm::Value*      dst_mm;
+    llvm::Value*      dst_z = nullptr;
+    if (s.is_array || s.intra_ptr) {
+        dst_mm = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_mm_ptr(s)), a1);
+        if (s.has_z) {
+            dst_z = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_z_ptr(s)), a1);
+        }
+    } else {
+        llvm::Value* live = storage_ptr(s);
+        dst_mm            = b_.CreateStructGEP(s.slot_ty, live, 0);
+        dst_z             = s.has_z ? b_.CreateStructGEP(s.slot_ty, live, 1) : nullptr;
+    }
+    llvm::Value* old_mm = b_.CreateAlignedLoad(mmty, dst_mm, mm_al);
+    llvm::Value* old_z  = s.has_z ? b_.CreateAlignedLoad(zty, dst_z, z_al) : nullptr;
+    llvm::Value* mm_val = b_.CreateAlignedLoad(mmty, b_.CreateStructGEP(rt, recp, 6), a1);
+    llvm::Value* z_val  = s.has_z ? b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, 7), a1) : nullptr;
+    llvm::Value* new_mm = mm_val;
+    llvm::Value* new_z  = z_val;
+    if (s.intra_masked) {
+        // The mask is one bit per storage bit, so the packed must|may word needs it
+        // doubled.
+        llvm::Value* mask  = b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, intra_rec_mask(s)), a1);
+        llvm::Value* mask2 = !s.four_state
+                               ? mask
+                               : b_.CreateOr(b_.CreateZExt(mask, mmty),
+                                             b_.CreateShl(b_.CreateZExt(mask, mmty), llvm::ConstantInt::get(mmty, W)));
+        new_mm             = b_.CreateOr(b_.CreateAnd(old_mm, b_.CreateNot(mask2)), b_.CreateAnd(mm_val, mask2));
+        if (s.has_z) {
+            new_z = b_.CreateOr(b_.CreateAnd(old_z, b_.CreateNot(mask)), b_.CreateAnd(z_val, mask));
+        }
+    }
+    b_.CreateAlignedStore(new_mm, dst_mm, mm_al);
+    if (s.has_z) {
+        b_.CreateAlignedStore(new_z, dst_z, z_al);
+    }
+    llvm::Value* rec_ctx =
+      s.intra_ptr ? b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_ctx(s)), a1) : nullptr;
+    CtxOverride ov(*this, rec_ctx, s.anchor);
+    if (s.is_array) {
+        // An array has no whole-signal word to take edge facts from; its readers wake
+        // level-only, as in emit_intra_commit.
+        if (signal_has_waiters(sig)) {
+            service_any_waiters(sig);
+        }
+        vcd_touch_array(sig);
+        return;
+    }
+    service_wait_queue(sig, old_mm, new_mm, old_z, new_z);
+    vcd_touch_signal(sig);
 }
 
 void Backend::emit_array_commit(Signal sig, llvm::Value* state) {

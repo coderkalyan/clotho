@@ -25,6 +25,7 @@ constexpr uint32_t kSeedRingShift = 1; // the ring it is queued on, two bits (Se
 constexpr uint32_t kSeedRingMask  = 3;
 constexpr uint32_t kSeedLate      = 8;  // queued after every other group, not in its turn
 constexpr uint32_t kSeedTag       = 16; // its subscription carries the reactive continuous tag
+constexpr uint32_t kSeedEager     = 32; // a synthesized event net: called in place, subscribed eagerly
 
 enum SeedRing : uint32_t { RingNone, RingActive, RingReactive, RingCont };
 
@@ -427,6 +428,18 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         }
         Row row;
         row.wake = sched_flag_ptr(k);
+        if (p.event_net) {
+            // A synthesized event net is never queued. The seed calls it once, before
+            // any subscription lands, so its target takes the expression's value from
+            // the pre-init values without waking anyone (a declaration initializer
+            // generates no event, so neither does the value it implies); after that,
+            // every update of an operand calls it in place (emit_static_scan_rt), whose
+            // subscription carries the eager sentinel instead of a wake word.
+            row.kind  = kSeedEager;
+            row_of[g] = static_cast<uint32_t>(rows.size());
+            rows.push_back(row);
+            continue;
+        }
         if (!sched_[g].thunk) {
             row.ramp = sym(procs[g]);
             row.arg  = ramp_arg(g);
@@ -675,6 +688,16 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         h->addIncoming(tagged, thunk);
         h->addIncoming(made, coro);
         b_.CreateStore(h, handle_slot(i));
+        {
+            auto* const eager = block("seed.eager");
+            auto* const rest  = block("seed.rest");
+            b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(kind, b_.getInt32(kSeedEager)), b_.getInt32(0)), eager, rest);
+            b_.SetInsertPoint(eager);
+            llvm::Value* entry = b_.CreateLoad(ptr_ty, b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), wake, 8));
+            b_.CreateCall(llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty, ptr_ty }, false), entry, { wake, w });
+            b_.CreateBr(rest);
+            b_.SetInsertPoint(rest);
+        }
         // The time-zero settle run must evaluate every member.
         auto* const flag = block("seed.flag");
         auto* const next = block("seed.next");
@@ -732,7 +755,10 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
                                                                        { b_.getInt32(0), b_.CreateAdd(j, t) }));
         auto* const  elem = wait_elem_ty();
         b_.CreateStore(h, b_.CreateStructGEP(elem, slot, 0));
-        b_.CreateStore(wake, b_.CreateStructGEP(elem, slot, 1));
+        b_.CreateStore(b_.CreateSelect(b_.CreateICmpNE(b_.CreateAnd(kind, b_.getInt32(kSeedEager)), b_.getInt32(0)),
+                                       eager_sentinel(),
+                                       wake),
+                       b_.CreateStructGEP(elem, slot, 1));
         t->addIncoming(b_.CreateAdd(t, b_.getInt32(1)), ibody);
         b_.CreateBr(ihead);
         b_.SetInsertPoint(latch);
