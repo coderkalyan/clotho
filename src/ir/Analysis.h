@@ -192,6 +192,12 @@ struct ProcessFacts {
     // list, no suspension point, no task call, no deferred store, no $strobe, and
     // no blocking write to a signal in its own sensitivity list.
     bool simple_always = false;
+    // simple_always without the self-sensitivity rule: an Always with a static
+    // sensitivity list that never parks mid-body (no suspension point, no task
+    // call, no deferred store, no $strobe). Its scheduled flag is held set from
+    // dispatch to its next wait, thunk or coroutine alike, so nothing the body
+    // does can re-queue it.
+    bool suspension_free = false;
     // Carries a deferred immediate assertion (`Severity` with defer set). Needed
     // per process, not just design-wide: the backend also asks this per fusion
     // group while lowering.

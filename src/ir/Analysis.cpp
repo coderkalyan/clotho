@@ -1824,7 +1824,11 @@ struct ValueSweep {
 // covers the unconditional disqualifiers, and the two payload-dependent ones are
 // spelled out here. Note the polarity -- an unclassified opcode stays eligible,
 // unlike the comb-fusion whitelist. See TagInfo in Analysis.h.
-bool is_simple_always(const Process& p) {
+//
+// `allow_self_store` drops the one rule about what the body writes rather than
+// how it runs (a blocking write to the process's own sensitivity): what is left
+// is ProcessFacts::suspension_free.
+bool simple_always_shape(const Process& p, bool allow_self_store) {
     if (p.activation != Activation::Always || p.wait_events.empty()) {
         return false;
     }
@@ -1857,6 +1861,9 @@ bool is_simple_always(const Process& p) {
                 // shared across instances, so a shared body would bake the wrong id.
                 return false;
             case Inst::Tag::Store: {
+                if (allow_self_store) {
+                    break;
+                }
                 // A blocking write to a signal in the process's own sensitivity
                 // list would self-retrigger, which an elided coroutine cannot
                 // service. Membership in the raw wait list is identical to
@@ -1879,6 +1886,10 @@ bool is_simple_always(const Process& p) {
     }
 
     return true;
+}
+
+bool is_simple_always(const Process& p) {
+    return simple_always_shape(p, false);
 }
 
 // Assemble the comb-fusion verdict. The CHECK ORDER IS LOAD BEARING: the
@@ -2049,9 +2060,10 @@ DesignFacts analyze(const Module& m) {
 
     // ---- Per-process shape and fusion verdicts. ----
     for (size_t k = 0; k < nproc; ++k) {
-        const Process& p                 = m.processes()[k];
-        facts.processes[k].simple_always = is_simple_always(p);
-        facts.processes[k].comb_fuse     = comb_fuse_verdict(p, facts.processes[k], body_verdict[k]);
+        const Process& p                   = m.processes()[k];
+        facts.processes[k].simple_always   = is_simple_always(p);
+        facts.processes[k].suspension_free = simple_always_shape(p, true);
+        facts.processes[k].comb_fuse       = comb_fuse_verdict(p, facts.processes[k], body_verdict[k]);
     }
 
     // ---- Value lattices, iterated to fixpoint. ----
