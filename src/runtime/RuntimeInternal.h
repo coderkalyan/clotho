@@ -12,6 +12,7 @@
 #include "Runtime.h"
 
 #include "Coverage.h"
+#include "StrStats.h"
 
 #include <algorithm>
 #include <array>
@@ -261,6 +262,7 @@ inline char* str_data(rt_string* s) {
 // the in-place paths; on the grow path the new buffer is filled before the old
 // one is freed).
 inline void str_assign(rt_string* s, const char* p, uint64_t n, const rt_alloc_site* site) {
+    ++g_strstat.write[str_bucket(n)];
     if (!str_is_heap(s)) {
         if (n <= str_inline_cap) {
             if (n != 0) {
@@ -271,6 +273,8 @@ inline void str_assign(rt_string* s, const char* p, uint64_t n, const rt_alloc_s
             return;
         }
         char* buf = static_cast<char*>(rt_alloc_checked(n + 1, site, rt_diag_now()));
+        ++g_strstat.allocs;
+        g_strstat.alloc_bytes += n + 1;
         std::memcpy(buf, p, n);
         buf[n] = 0;
         str_set_heap(s, StrHeap{ buf, n, n });
@@ -289,6 +293,10 @@ inline void str_assign(rt_string* s, const char* p, uint64_t n, const rt_alloc_s
     // Geometric growth so repeated append-style reassignment amortizes.
     const uint64_t cap = h.cap * 2 > n ? h.cap * 2 : n;
     char*          buf = static_cast<char*>(rt_alloc_checked(cap + 1, site, rt_diag_now()));
+    ++g_strstat.allocs;
+    g_strstat.alloc_bytes += cap + 1;
+    ++g_strstat.frees;
+    g_strstat.free_bytes += h.cap + 1;
     std::memcpy(buf, p, n);
     buf[n] = 0;
     buffer_free(h.ptr, h.cap + 1);

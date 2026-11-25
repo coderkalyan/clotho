@@ -558,7 +558,7 @@ llvm::Value* Backend::str_chg_snapshot(const Guarded& lv) {
     b_.CreateCall(str_init_fn(), { snap });
     b_.CreateCall(str_assign_fn(),
                   { snap, lv_string_ptr(lv, StringUse::Read),
-                    alloc_site_global(SourceText{ .where = "<change notifier>" }, "string") });
+                    alloc_site_global(SourceText{ .where = "<change notifier>" }, "string watch") });
     return snap;
 }
 

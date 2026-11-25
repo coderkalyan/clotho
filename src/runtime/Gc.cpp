@@ -76,6 +76,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <new>
 #include <type_traits>
 #include <vector>
@@ -93,6 +94,10 @@
 #endif
 
 using rt_internal::g_owned;
+using rt_internal::g_strstat;
+using rt_internal::kStrBuckets;
+using rt_internal::kStrCopyKinds;
+using rt_internal::StrStats;
 
 namespace {
 
@@ -2307,6 +2312,26 @@ void unpin_all() {
 
 // -- Finalization and reclamation --------------------------------------------
 
+// EXPERIMENT (branch string-stats). CLOCK_MONOTONIC in nanoseconds, the clock
+// `perf record -k CLOCK_MONOTONIC` stamps its samples with.
+uint64_t mono_ns() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+// EXPERIMENT (branch string-stats). Run one finalizer and record what the object
+// owned out of line: nothing, string buffers only, or a container buffer too.
+void finalize_counted(const rt_gc_map* map, void* h, bool by_collection) {
+    const uint64_t live_before = g_owned.live;
+    const uint64_t str_before  = g_strstat.free_bytes;
+    map->finalize(h);
+    const uint64_t freed     = live_before - g_owned.live;
+    const uint64_t freed_str = g_strstat.free_bytes - str_before;
+    const uint32_t owned     = (freed == 0 && freed_str == 0) ? 0 : (freed <= freed_str ? 1 : 2);
+    ++g_strstat.fin[by_collection ? 0 : 1][owned];
+}
+
 // One block's finalizable objects. `spare_live` says whether this sweep spares what the
 // collection calls live: a collection sweep passes true and asks is_marked_now(), which is
 // also what spares an OLD object in a young collection (HAZARD 2), while the teardown
@@ -2362,7 +2387,7 @@ uint64_t sweep_block_finalizable(const Block& blk, bool spare_live) {
             // rather than a double free of the managed buffers. Clearing the bit below is
             // what actually prevents it; this makes the bug loud if it ever stops working.
             *w &= ~RT_GC_FLAG_FINALIZE;
-            map->finalize(h);
+            finalize_counted(map, h, spare_live);
             // Unreachable, and its body bytes are about to become reusable, so it must
             // stop resolving from here on -- and it must stop being finalizable, which is
             // what keeps this sweep and the teardown sweep from both claiming it. No
@@ -2394,7 +2419,7 @@ uint64_t sweep_large_finalizable(bool spare_live) {
         const rt_gc_map* map = map_of(h);
         assert(map->finalize != nullptr && "FINALIZE was set from a non-null finalize");
         *w &= ~RT_GC_FLAG_FINALIZE;
-        map->finalize(h);
+        finalize_counted(map, h, spare_live);
         ++ran;
     }
     assert(ran <= g.large.size() && "one finalizer per cell at most");
@@ -2981,6 +3006,50 @@ void print_stats(uint64_t swept_at_teardown) {
                  " logged by the write barrier\n",
                  g.stats.young_collections, g.stats.full_collections, g.stats.promoted,
                  g.stats.remembered);
+
+    // EXPERIMENT (branch string-stats).
+    static const char* const kinds[kStrCopyKinds] = { "assign", "argument", "result", "nonblocking",
+                                                      "member", "watch",    "element" };
+    const auto row = [](const char* name, const uint64_t* v) {
+        std::fprintf(stderr, "str: %-12s", name);
+        for (uint32_t b = 0; b < kStrBuckets; ++b) {
+            std::fprintf(stderr, " %" PRIu64, v[b]);
+        }
+    };
+    std::fprintf(stderr, "str: counts by length: <=30 31-64 65-128 129-256 257-1024 >1024\n");
+    for (uint32_t k = 0; k < kStrCopyKinds; ++k) {
+        row(kinds[k], g_strstat.copy[k]);
+        std::fprintf(stderr, " | long bytes %" PRIu64 " | long allocs %" PRIu64 "\n",
+                     g_strstat.copy_bytes[k], g_strstat.copy_alloc[k]);
+    }
+    row("from-bytes", g_strstat.from_bytes);
+    std::fprintf(stderr, "\n");
+    row("all-writes", g_strstat.write);
+    std::fprintf(stderr, "\n");
+    row("concat", g_strstat.build);
+    std::fprintf(stderr, "\n");
+    std::fprintf(stderr,
+                 "str: buffers: %" PRIu64 " allocs / %" PRIu64 " bytes, %" PRIu64 " frees / %" PRIu64
+                 " bytes\n",
+                 g_strstat.allocs, g_strstat.alloc_bytes, g_strstat.frees, g_strstat.free_bytes);
+    std::fprintf(stderr,
+                 "str: %" PRIu64 " moves (%" PRIu64 " with a buffer), %" PRIu64 " deinits (%" PRIu64
+                 " with a buffer)\n",
+                 g_strstat.moves, g_strstat.moves_heap, g_strstat.deinits, g_strstat.deinits_heap);
+    std::fprintf(stderr,
+                 "str: in place: %" PRIu64 " putc, %" PRIu64 " recase, %" PRIu64 " append\n",
+                 g_strstat.putc, g_strstat.recase, g_strstat.append);
+    for (uint32_t p = 0; p < 2; ++p) {
+        std::fprintf(stderr,
+                     "fin: %s: %" PRIu64 " owned nothing, %" PRIu64 " strings only, %" PRIu64
+                     " a container\n",
+                     p == 0 ? "by collection" : "at teardown", g_strstat.fin[p][0],
+                     g_strstat.fin[p][1], g_strstat.fin[p][2]);
+    }
+    std::fprintf(stderr, "gc: %" PRIu64 " ns in collections, %" PRIu64 " ns of it in finalizers\n",
+                 g_strstat.collect_ns, g_strstat.finalize_ns);
+    std::fprintf(stderr, "run: window %" PRIu64 " %" PRIu64 " (CLOCK_MONOTONIC ns)\n",
+                 g_strstat.run_begin_ns, mono_ns());
     std::fflush(stderr);
 }
 
@@ -3464,6 +3533,8 @@ extern "C" void rt_gc_init(const rt_gc_config* cfg) {
     // in-process and reads the counters after a run returns, so teardown must leave
     // a usable oracle behind while a fresh run starts from zero.
     g.stats      = rt_gc_stats{};
+    g_strstat    = StrStats{};
+    g_strstat.run_begin_ns = mono_ns();
     g.mark_epoch = 1;
     // Either value would do -- nothing is OLD in a fresh run, so no OMARK is read before
     // the first full collection stamps one -- but a fixed start is what makes the parity a
@@ -3889,6 +3960,7 @@ extern "C" void rt_gc_collect_kind(uint32_t reason, uint32_t kind) {
     // bits the inlined fast path set, which the sweep is about to start clearing for
     // every object it finalizes. Retiring after the sweep would silently lose one from
     // objects_allocated per finalized object that came out of the live hole.
+    const uint64_t collect_begin = mono_ns();
     drop_hole(&g_mutator);
 
     // Both collection-scoped parities, in the one function that owns them.
@@ -3923,7 +3995,9 @@ extern "C" void rt_gc_collect_kind(uint32_t reason, uint32_t kind) {
 
     // Finalizers before reclamation: the buffers they free are inside object bodies
     // whose lines are about to be handed out again.
+    const uint64_t finalize_begin = mono_ns();
     run_finalizers();
+    g_strstat.finalize_ns += mono_ns() - finalize_begin;
     g_owned.parking = false;
     reclaim_blocks();
     reclaim_large();
@@ -3937,6 +4011,7 @@ extern "C" void rt_gc_collect_kind(uint32_t reason, uint32_t kind) {
     rearm_after_collection();
 
     account_collection(reason, kind);
+    g_strstat.collect_ns += mono_ns() - collect_begin;
     rt_gc_verify();
 }
 

@@ -1828,7 +1828,7 @@ void Backend::emit_copyin(const Function& f) {
                 b_.CreateCall(str_assign_fn(),
                               { b_.CreateStructGEP(frame_ty_, frame_, k),
                                 fn_->getArg(base),
-                                alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
+                                alloc_site_global(SourceText{ .where = "<unknown>" }, "string argument") });
             }
             continue;
         }
@@ -1920,7 +1920,7 @@ void Backend::lower_ret(Index value) {
         // Copy the result out through the trailing out-param handle BEFORE
         // releasing the body's strings (the value may be one of them).
         b_.CreateCall(str_assign_fn(), { fn_->getArg(fn_->arg_size() - 1), str_of(value),
-                                         alloc_site_global(loc_text(value), "string") });
+                                         alloc_site_global(loc_text(value), "string result") });
         deinit_body_strings();
         b_.CreateRetVoid();
         return;

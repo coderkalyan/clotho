@@ -1570,7 +1570,7 @@ void Backend::emit_string_whole_nba(const LValue& lv, Index rhs) {
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
     b_.CreateCall(str_init_fn(), { staged });
     b_.CreateCall(str_assign_fn(),
-                  { staged, str_of(rhs), alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
+                  { staged, str_of(rhs), alloc_site_global(SourceText{ .where = "<unknown>" }, "string nonblocking") });
 }
 
 // Replay a string's deferred whole-NBA records: move each staged handle into its

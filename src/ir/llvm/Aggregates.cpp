@@ -443,7 +443,7 @@ void Backend::emit_agg_deep_copy(Ref                        type,
     llvm::Value* d = sub_ptr(dst);
     llvm::Value* s = sub_ptr(src);
     if (t.kind == Type::Kind::String) {
-        b_.CreateCall(str_assign_fn(), { d, s, alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
+        b_.CreateCall(str_assign_fn(), { d, s, alloc_site_global(SourceText{ .where = "<unknown>" }, "string member") });
         return;
     }
     emit_handle_assign(d, s, type);

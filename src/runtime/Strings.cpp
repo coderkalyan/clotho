@@ -10,6 +10,10 @@
 
 using namespace rt_internal;
 
+namespace rt_internal {
+StrStats g_strstat{};
+} // namespace rt_internal
+
 namespace {
 
 // Grow s's buffer to hold at least n bytes, preserving contents and length.
@@ -22,6 +26,8 @@ void str_reserve(rt_string* s, uint64_t n, const rt_alloc_site* site) {
         }
         const uint64_t len = str_inline_cap - s->storage[31];
         char*          buf = static_cast<char*>(rt_alloc_checked(n + 1, site, rt_diag_now()));
+        ++g_strstat.allocs;
+        g_strstat.alloc_bytes += n + 1;
         std::memcpy(buf, s->storage, len);
         buf[len] = 0; // preserve the NUL at byte[len] in the new buffer
         str_set_heap(s, StrHeap{ buf, len, n });
@@ -34,6 +40,10 @@ void str_reserve(rt_string* s, uint64_t n, const rt_alloc_site* site) {
     // Geometric growth so repeated append-style reassignment amortizes.
     const uint64_t cap = h.cap * 2 > n ? h.cap * 2 : n;
     char*          buf = static_cast<char*>(rt_alloc_checked(cap + 1, site, rt_diag_now()));
+    ++g_strstat.allocs;
+    g_strstat.alloc_bytes += cap + 1;
+    ++g_strstat.frees;
+    g_strstat.free_bytes += h.cap + 1;
     std::memcpy(buf, h.ptr, h.len);
     buf[h.len] = 0;
     buffer_free(h.ptr, h.cap + 1);
@@ -94,8 +104,12 @@ extern "C" void rt_string_init(rt_string* s) {
 }
 
 extern "C" void rt_string_deinit(rt_string* s) {
+    ++g_strstat.deinits;
     if (str_is_heap(s)) {
         const StrHeap h = str_heap(s);
+        ++g_strstat.deinits_heap;
+        ++g_strstat.frees;
+        g_strstat.free_bytes += h.cap + 1;
         buffer_free(h.ptr, h.cap + 1);
     }
     s->storage[0]  = 0;
@@ -106,12 +120,24 @@ extern "C" void rt_string_assign(rt_string* dst, const rt_string* src, const rt_
     if (dst == src) {
         return;
     }
-    str_assign(dst, str_data(src), str_len(src), site);
+    const uint64_t    n             = str_len(src);
+    const StrCopyKind kind          = str_copy_kind(site);
+    const uint64_t    allocs_before = g_strstat.allocs;
+    str_assign(dst, str_data(src), n, site);
+    ++g_strstat.copy[kind][str_bucket(n)];
+    if (n > str_inline_cap) {
+        g_strstat.copy_bytes[kind] += n;
+        g_strstat.copy_alloc[kind] += g_strstat.allocs - allocs_before;
+    }
 }
 
 extern "C" void rt_string_move(rt_string* dst, rt_string* src) {
     if (dst == src) {
         return;
+    }
+    ++g_strstat.moves;
+    if (str_is_heap(src)) {
+        ++g_strstat.moves_heap;
     }
     // Ownership transfer, not a copy: release dst's own buffer, then take src's
     // handle image whole. The 32 bytes encode either form -- inline text or a
@@ -125,6 +151,7 @@ extern "C" void rt_string_move(rt_string* dst, rt_string* src) {
 }
 
 extern "C" void rt_string_assign_bytes(rt_string* dst, const char* p, uint64_t n, const rt_alloc_site* site) {
+    ++g_strstat.from_bytes[str_bucket(n)];
     str_assign(dst, p, n, site);
 }
 
@@ -156,6 +183,10 @@ extern "C" void rt_string_concat(rt_string* dst, const rt_string* const* parts, 
         // stored length is only updated after the copies, so their str_len is
         // the pre-call value too.
         const uint64_t skip = dst_at == 0 ? str_len(dst) : 0;
+        ++g_strstat.build[str_bucket(total)];
+        if (dst_at == 0) {
+            ++g_strstat.append;
+        }
         str_reserve(dst, total, site);
         char*    out = str_data(dst);
         uint64_t off = skip;
@@ -276,7 +307,12 @@ extern "C" void rt_enum_name(rt_string* dst, const uint8_t* val, uint32_t vbytes
 }
 
 extern "C" void rt_string_toupper(rt_string* dst, const rt_string* src, const rt_alloc_site* site) {
-    rt_string_assign(dst, src, site); // No-op when dst == src, then transform in place.
+    // A direct write, not rt_string_assign: this is new text, not a copy of a value.
+    if (dst == src) {
+        ++g_strstat.recase;
+    } else {
+        str_assign(dst, str_data(src), str_len(src), site);
+    }
     char*          p = str_data(dst);
     const uint64_t n = str_len(dst);
     for (uint64_t k = 0; k < n; ++k) {
@@ -285,7 +321,11 @@ extern "C" void rt_string_toupper(rt_string* dst, const rt_string* src, const rt
 }
 
 extern "C" void rt_string_tolower(rt_string* dst, const rt_string* src, const rt_alloc_site* site) {
-    rt_string_assign(dst, src, site);
+    if (dst == src) {
+        ++g_strstat.recase;
+    } else {
+        str_assign(dst, str_data(src), str_len(src), site);
+    }
     char*          p = str_data(dst);
     const uint64_t n = str_len(dst);
     for (uint64_t k = 0; k < n; ++k) {
@@ -297,6 +337,7 @@ extern "C" void rt_string_putc(rt_string* s, int32_t i, uint32_t c) {
     if (i < 0 || static_cast<uint64_t>(i) >= str_len(s) || (c & 0xffu) == 0) {
         return;
     }
+    ++g_strstat.putc;
     str_data(s)[i] = static_cast<char>(c & 0xffu);
 }
 
@@ -636,6 +677,7 @@ extern "C" void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint
                                         const rt_alloc_site* site) {
     const uint32_t nbytes = (width_bits + 7) / 8;
     const uint64_t base   = str_len(dst);
+    ++g_strstat.append;
     str_reserve(dst, base + nbytes, site);
     char*    out = str_data(dst);
     uint64_t len = base;
