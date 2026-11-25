@@ -237,6 +237,9 @@ Milestones, in order; lower ones unblock higher ones:
 - [ ] **Process fusion across instances (performance)** — groups fuse only within one
   instance, and comb-fused groups never share a subscription across instances, so a comb
   chain through many instances runs one wake per instance (docs/design/comb-fusion.md).
+- [ ] **Store elision in guarded groups and subroutines (performance)** — a store whose only
+  waiter is its own guarded fused group still walks its bucket, and one from a called function
+  is serviced in full (docs/design/store-elision.md).
 
 ### File and string I/O
 

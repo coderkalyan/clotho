@@ -709,6 +709,16 @@ llvm::Value* Backend::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
 // inside a group of the instance, the base loaded from its record. An unscoped
 // signal outside a group keeps the direct root GEP.
 llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
+    if (private_redirect_) {
+        // A private variable of the group being lowered lives in its activation
+        // (open_private_slots) until close_private_slots stores it back.
+        const auto si = static_cast<uint32_t>(&s - slots_.data());
+        for (const auto& [i, slot] : private_slots_) {
+            if (i == si) {
+                return slot;
+            }
+        }
+    }
     if (const uint32_t k = binding_of(s); k != no_bind) {
         // Another instance's (or a package's) signal: its address is a binding
         // of the own instance, filled at startup, so the code names no storage

@@ -916,6 +916,217 @@ bool Backend::signal_has_bucket(Signal sig, Edge e) const {
            trigger_id(sig, k) >= 0;
 }
 
+// Stores only their writer could observe, and variables only one group names
+// (docs/design/store-elision.md).
+//
+// A schedule group of one row whose members never park mid-body
+// (ProcessFacts::suspension_free) holds its scheduled flag set from dispatch until
+// it next waits: a thunk's entry clears it after the row returns, an always-loop
+// coroutine just before its one suspend. A wake scan that reaches only that group
+// while it runs finds the flag set, ORs trigger bits in and pushes nothing, and
+// the clear drops the bits again. Nothing reads them in between unless the group
+// is guarded, whose members test them mid-pass (regions.md 9.2). So in an
+// unguarded such group, a store to a signal whose every waiter is the group
+// itself (no dynamic or virtual-interface waiter, no `<= @` trigger) has a dead
+// snapshot, change test and scan: self_only_ord_.
+//
+// When that group is moreover the only body anywhere that names the signal (the
+// declaration initializers aside, which run before any process) and nothing else
+// reaches its storage -- no port, dump, handle, `ref`, NBA or virtual interface --
+// only the group can observe its value, and only while it runs. The value then
+// lives in the activation: copied out of the state where the activation starts
+// and back where it ends, which keeps the static lifetime of LRM 6.21, and its
+// stores are plain stores the optimizer may keep in registers: private_ord_.
+//
+// A unit's instances share one lowering, so each verdict is joined over them:
+// every instance has to name the same group ordinal, or none gets it.
+void Backend::compute_store_elision() {
+    const auto nsig = static_cast<uint32_t>(slots_.size());
+    self_only_ord_.assign(nsig, no_ord);
+    private_ord_.assign(nsig, no_ord);
+    if (!config_.self_wake_elision && !config_.privatize) {
+        return;
+    }
+    const auto all = mod_.processes();
+
+    // Per schedule group: its ordinal when its flag is held while it runs and no
+    // guard reads the bits its stores OR in, else no_ord.
+    std::vector<uint32_t> held(sched_.size(), no_ord);
+    for (uint32_t s = 0; s < sched_.size(); ++s) {
+        const SchedGroup& sg = sched_[s];
+        if (sg.rows.size() != 1 || proc_sched_anchor_[sg.front] == SignalSlot::no_anchor) {
+            continue;
+        }
+        const uint32_t g = sg.rows.front();
+        if (g < group_guarded_.size() && group_guarded_[g]) {
+            continue;
+        }
+        if (std::ranges::all_of(groups_[g], [&](uint32_t k) { return facts_.processes[k].suspension_free; })) {
+            held[s] = proc_sched_ord_[sg.front];
+        }
+    }
+
+    // Per signal: the schedule group statically subscribed to it under any edge,
+    // none, or several; and the group of the processes naming it, none, or
+    // several (`many` also for a signal a subroutine or a monitor clock names).
+    constexpr uint32_t    none = ~0u;
+    constexpr uint32_t    many = ~1u;
+    const auto            join = [](uint32_t& v, uint32_t x) { v = v == none || v == x ? x : many; };
+    std::vector<uint32_t> sub(nsig, none);
+    for (uint32_t s = 0; s < sched_.size(); ++s) {
+        for (const WaitEvent& w : sched_[s].events) {
+            join(sub[static_cast<uint32_t>(w.signal)], s);
+        }
+    }
+    std::vector<uint32_t> namer(nsig, none);
+    const auto            name_all = [&](const Ir& ir, uint32_t who) {
+        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+            const auto idx = static_cast<Index>(k);
+            if (ir.tag(idx) == Inst::Tag::Signal) {
+                join(namer[static_cast<uint32_t>(ir.payload(idx).signal)], who);
+            }
+        }
+    };
+    for (uint32_t k = 0; k < all.size(); ++k) {
+        if (all[k].activation == Activation::PreInit) {
+            continue;
+        }
+        name_all(all[k].ir, group_of_[k]);
+        for (const WaitEvent& w : all[k].wait_events) {
+            join(namer[static_cast<uint32_t>(w.signal)], group_of_[k]);
+        }
+    }
+    for (size_t f = 0; f < mod_.function_count(); ++f) {
+        const Function& fn = mod_.function(static_cast<FunctionId>(f));
+        name_all(fn.ir, many);
+    }
+    for (const AssertionMonitor& m : mod_.monitors) {
+        namer[static_cast<uint32_t>(m.clock)] = many;
+    }
+    // A body whose observation of a value is deferred past its own activation.
+    const auto defers_reads = [&](uint32_t g) {
+        return std::ranges::any_of(groups_[g], [&](uint32_t k) {
+            const Ir& ir = all[k].ir;
+            for (uint32_t i = 0; i < ir.inst_count(); ++i) {
+                const Inst::Tag t = ir.tag(static_cast<Index>(i));
+                if (t == Inst::Tag::MonitorSet || t == Inst::Tag::MonitorEmit || t == Inst::Tag::CaseViol) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    };
+
+    for (uint32_t i = 0; i < nsig; ++i) {
+        const SignalSlot& s = slots_[i];
+        if (s.anchor == SignalSlot::no_anchor) {
+            continue;
+        }
+        bool other = false;
+        for (uint32_t e = 0; e < 3; ++e) {
+            other = other || wait_dyn_gv_[i][e] != nullptr || vif_wait_[i][e] ||
+                    trigger_id(static_cast<Signal>(i), e) >= 0 ||
+                    (!intra_trigger_edge_.empty() && intra_trigger_edge_[i][e]);
+        }
+        if (other) {
+            continue;
+        }
+        const auto self_only = [&](uint32_t sg) {
+            return sg < sched_.size() && held[sg] != no_ord && proc_sched_anchor_[sched_[sg].front] == s.anchor;
+        };
+        if (config_.self_wake_elision && self_only(sub[i])) {
+            self_only_ord_[i] = held[sub[i]];
+        }
+        if (!config_.privatize || namer[i] == none || namer[i] == many) {
+            continue;
+        }
+        const uint32_t    owner = sched_of_[namer[i]];
+        const SignalInfo& info  = mod_.signal(static_cast<Signal>(i));
+        const bool plain  = !s.is_array && !s.is_string && !s.is_agg && !s.is_dynarr && !s.is_queue && !s.is_assoc &&
+                            !s.is_real && !s.nba && !s.nba_partial && !s.nba_dyn && !s.nba_block && !s.nba_agg &&
+                            !s.intra_masked && !s.intra_ptr && s.intra_trigs == 0 && s.sh_count == 0 && !s.vif_rec;
+        const bool hidden = !info.is_net && !info.is_event && info.dir == SignalInfo::Direction::Internal &&
+                            info.const_data == Ref::Invalid && !facts_.ptr_arg[i] && !facts_.ref_arg[i] &&
+                            (vif_sig_.empty() || !vif_sig_[i]) && !(design_uses_vcd_ && vcd_index_[i] >= 0);
+        if (plain && hidden && self_only(owner) && (sub[i] == none || sub[i] == owner) &&
+            !defers_reads(sched_[owner].rows.front())) {
+            private_ord_[i] = held[owner];
+        }
+    }
+
+    // Join over each unit's instances, position by position.
+    std::map<std::pair<llvm::StructType*, uint32_t>, std::vector<uint32_t>> twins;
+    for (uint32_t a = 0; a < anchors_.size(); ++a) {
+        twins[{ anchors_[a].ty, anchors_[a].unit }].push_back(a);
+    }
+    for (const auto& [key, as] : twins) {
+        if (as.size() < 2) {
+            continue;
+        }
+        for (std::vector<uint32_t>* ords : { &self_only_ord_, &private_ord_ }) {
+            const size_t npos = anchor_signals_[as.front()].size();
+            for (size_t p = 0; p < npos; ++p) {
+                const auto ord_at = [&](uint32_t a) {
+                    const Signal sig = p < anchor_signals_[a].size() ? anchor_signals_[a][p] : Signal{ ~0u };
+                    return sig == Signal{ ~0u } ? no_ord : (*ords)[static_cast<uint32_t>(sig)];
+                };
+                const uint32_t first  = ord_at(as.front());
+                const bool     agreed = std::ranges::all_of(as, [&](uint32_t a) { return ord_at(a) == first; });
+                if (agreed) {
+                    continue;
+                }
+                for (const uint32_t a : as) {
+                    if (p < anchor_signals_[a].size() && anchor_signals_[a][p] != Signal{ ~0u }) {
+                        (*ords)[static_cast<uint32_t>(anchor_signals_[a][p])] = no_ord;
+                    }
+                }
+            }
+        }
+    }
+}
+
+bool Backend::store_elided(Signal sig) const {
+    if (!in_group_body_) {
+        return false;
+    }
+    const auto i = static_cast<uint32_t>(sig);
+    if (slots_[i].anchor != own_anchor_) {
+        return false;
+    }
+    return private_ord_[i] == own_ordinal_ || self_only_ord_[i] == own_ordinal_;
+}
+
+void Backend::open_private_slots(llvm::IRBuilder<>& alloca_at) {
+    assert(private_slots_.empty() && !private_redirect_ && "private slots are opened once per activation");
+    if (own_anchor_ == SignalSlot::no_anchor) {
+        return;
+    }
+    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
+    for (const Signal sig : anchor_signals_[own_anchor_]) {
+        if (sig == Signal{ ~0u } || private_ord_[static_cast<uint32_t>(sig)] != own_ordinal_) {
+            continue;
+        }
+        const SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
+        assert(s.anchor == own_anchor_);
+        const llvm::Align align = dl.getABITypeAlign(s.storage_ty);
+        auto*             slot  = alloca_at.CreateAlloca(s.storage_ty, nullptr, "priv");
+        slot->setAlignment(align);
+        b_.CreateMemCpy(slot, align, storage_ptr(s), align, dl.getTypeAllocSize(s.storage_ty));
+        private_slots_.emplace_back(static_cast<uint32_t>(sig), slot);
+    }
+    private_redirect_ = true;
+}
+
+void Backend::close_private_slots() {
+    private_redirect_          = false;
+    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
+    for (const auto& [i, slot] : private_slots_) {
+        const SignalSlot& s = slots_[i];
+        b_.CreateMemCpy(storage_ptr(s), slot->getAlign(), slot, slot->getAlign(), dl.getTypeAllocSize(s.storage_ty));
+    }
+    private_slots_.clear();
+}
+
 // Load a signal's packed must|may state word (field 0 of the slot struct).
 llvm::Value* Backend::load_mm(Signal sig) {
     const SignalSlot& s      = slot_of(sig);
@@ -949,8 +1160,9 @@ llvm::Value* Backend::load_lv_z(const LValue& lv) {
 // $*scanf / scalar $fread): snapshot the selected storage before the write,
 // then detect the transition and service after. The snapshot is empty — and
 // servicing a no-op — for a target that never wakes anyone: a frame local, a
-// signal without waiters, or a PreInit store (variable declaration initializers
-// generate no events).
+// signal without waiters, a PreInit store (variable declaration initializers
+// generate no events), or a store whose only waiter is the group making it
+// (store_elided).
 //
 // A place that may be invalid (an element select outside its container) is
 // snapshotted through its stand-in (safe_lvalue), so the old value is defined and
@@ -986,7 +1198,7 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
         old.z  = lv.has_z ? load_lv_z(lv) : nullptr;
         return old;
     }
-    if (!g.is_signal || !signal_has_waiters(g.sig)) {
+    if (!g.is_signal || !signal_has_waiters(g.sig) || store_elided(g.sig)) {
         return {};
     }
     const LValue lv = safe_lvalue(g);

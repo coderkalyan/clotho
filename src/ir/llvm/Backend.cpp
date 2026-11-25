@@ -84,6 +84,7 @@ void Backend::run() {
     build_wait_queues();
     build_instance_ctx_layout(); // after build_wait_queues (ctx sizes need wait slots) and build_sched_flags
     build_nba_state();
+    compute_store_elision(); // after build_wait_queues and build_nba_state: reads every waiter and NBA fact
 
     // Functions and tasks: declare every one up front (so calls resolve,
     // including recursion and forward references), each where it is emitted,

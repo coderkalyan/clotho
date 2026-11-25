@@ -2471,6 +2471,22 @@ private:
 
     bool signal_has_level_waiters(Signal sig) const;
 
+    // Decide which blocking stores no process but the writer could observe and
+    // which variables one schedule group alone names (self_only_ord_,
+    // private_ord_). Runs before any body is lowered.
+    void compute_store_elision();
+
+    // A blocking store to `sig` from the body of the group being lowered that
+    // nothing else can observe: it needs no snapshot and no wake service.
+    bool store_elided(Signal sig) const;
+
+    // Give the group being lowered its private variables: a slot of the
+    // activation per variable, loaded from the instance's state where the
+    // activation starts (allocas inserted at `alloca_at`). close_private_slots
+    // stores them back where it ends.
+    void open_private_slots(llvm::IRBuilder<>& alloca_at);
+    void close_private_slots();
+
     // Whether some waiter of `sig` (a static or dynamic queue entry, a virtual
     // interface waiter, or a `<= @e` trigger) is subscribed to `edge`.
     bool signal_has_bucket(Signal sig, Edge e) const;
@@ -5256,6 +5272,22 @@ private:
     };
     std::vector<SchedGroup>             sched_;
     std::vector<uint32_t>               sched_of_;
+    // Per signal (compute_store_elision): the def-local ordinal of the schedule
+    // group that is the signal's only waiter, in the signal's own instance, when
+    // its stores from that group's body need no service; and the ordinal of the
+    // group that is the only body naming it at all, when it lives in that group's
+    // activation. no_ord otherwise. Joined over the instances of a unit, which
+    // share one lowering.
+    static constexpr uint32_t no_ord = ~0u;
+    std::vector<uint32_t>     self_only_ord_;
+    std::vector<uint32_t>     private_ord_;
+    // Set while the body of a group of an instance is being lowered: the only
+    // code store_elided may elide in, the group's own (own_anchor_, own_ordinal_).
+    bool in_group_body_ = false;
+    // The private variables of the group being lowered and their activation
+    // slots, which storage_ptr returns for them while private_redirect_ is set.
+    std::vector<std::pair<uint32_t, llvm::AllocaInst*>> private_slots_;
+    bool                                                private_redirect_ = false;
     // Per-(signal, edge) trigger colour: the wake word bit a wake of that pair
     // sets, or 0 for "no guarded group waits on it". Design-global, so it is
     // data wherever unit code needs it (the owner's record, a bucket's trigger

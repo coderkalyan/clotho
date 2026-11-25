@@ -233,6 +233,13 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         rng_slot_  = sym(rng_global_);
         own_ctx_   = own_anchor_ != SignalSlot::no_anchor ? fn_->getArg(0) : nullptr;
         sched_ptr_ = takes_flag ? fn_->getArg(2) : nullptr;
+        // Stores only this group could observe go unserviced, and its private
+        // variables live in the call (compute_store_elision).
+        in_group_body_ = own_anchor_ != SignalSlot::no_anchor;
+        {
+            llvm::IRBuilder<> at(&fn_->getEntryBlock(), fn_->getEntryBlock().begin());
+            open_private_slots(at);
+        }
         // Run each member body per activation, freeing its string temporaries
         // afterward — a thunk has no frame to persist them in (a per-call cost
         // paid only by string-using bodies). frame_slots_ is empty for a
@@ -248,6 +255,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             deinit_body_strings();
             close_guard(join);
         }
+        close_private_slots();
+        in_group_body_ = false;
         b_.CreateRetVoid();
         own_ctx_   = nullptr;
         sched_ptr_ = nullptr;
@@ -516,6 +525,14 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         b_.CreateBr(loop_bb);
         b_.SetInsertPoint(loop_bb);
         emit_defer_gen_bump(); // activation start = deferred-assertion flush point
+        // Stores only this group could observe go unserviced, and its private
+        // variables live in the activation (compute_store_elision): loaded here,
+        // stored back before the flag is re-armed, so never across the suspend.
+        in_group_body_ = own_anchor_ != SignalSlot::no_anchor;
+        {
+            llvm::IRBuilder<> at(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+            open_private_slots(at);
+        }
         const bool guarded = open_group(g_);
         for (size_t i = 0; i < members.size(); ++i) {
             select_member(members[i]);
@@ -526,6 +543,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             lower_region(ir_->root());              // member body (per trigger)
             close_guard(join);
         }
+        close_private_slots();
+        in_group_body_ = false;
         b_.CreateStore(b_.getInt64(0), sched_ptr_); // re-arm: ready to be woken
         emit_wait_suspend();                        // park until next trigger
         b_.CreateBr(loop_bb);

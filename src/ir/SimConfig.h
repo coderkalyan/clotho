@@ -165,6 +165,21 @@ struct SimulationConfig {
     // also emits no masks and no guards, so the wake sites are exactly the
     // unguarded ones. Disable for bisection / differential testing.
     bool regions = true;
+    // Skip the change check and the wake scan of a blocking store when the only
+    // process that could wake on it is the one making it: every static
+    // subscription of the signal belongs to the writing schedule group, which
+    // holds its scheduled flag set while it runs, so the scan could only OR bits
+    // into a word that is cleared again before the group waits (see
+    // compute_store_elision and docs/design/store-elision.md). Output is
+    // byte-identical either way. Disable for bisection / differential testing.
+    bool self_wake_elision = true;
+    // Keep a variable that one schedule group alone ever names in that group's
+    // activation instead of in the instance's state: loaded at activation start,
+    // stored back at its end, invisible in between, so its stores need no service
+    // and the optimizer may keep it in registers (see compute_store_elision).
+    // Output is byte-identical either way. Disable for bisection / differential
+    // testing.
+    bool privatize = true;
     // Share one compiled body across twin instances of a reused module
     // definition: thunk groups of one unit whose lowered functions print
     // identically, symbols included, collapse onto ONE function (each instance
