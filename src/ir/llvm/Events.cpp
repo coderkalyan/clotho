@@ -1273,7 +1273,7 @@ llvm::Value* Backend::wait_base(WaitPart part, Signal sig, uint32_t edge) {
         const uint32_t    elem = part == WaitPart::Static    ? pl.sta[edge].base
                                  : part == WaitPart::Dynamic ? pl.dyn[edge].base
                                                              : pl.dyn[edge].len;
-        return fixed_field_load(llvm::PointerType::getUnqual(ctx_), port_elem_ptr(s, elem));
+        return fixed_field_load(llvm::PointerType::getUnqual(ctx_), port_elem_ptr(s, elem), MemClass::Other);
     }
     if (s.anchor != SignalSlot::no_anchor) {
         taint("names a wait bucket of one instance");
@@ -1769,7 +1769,9 @@ void Backend::emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padd
     cur->addIncoming(base, entry);
     left->addIncoming(cap, entry);
     llvm::Value* h    = b_.CreateLoad(ptr, b_.CreateStructGEP(elem, cur, 0));
-    llvm::Value* fptr = b_.CreateLoad(ptr, b_.CreateStructGEP(elem, cur, 1));
+    // A waiter's flag is its group's wake word, never signal storage.
+    llvm::LoadInst* fptr = b_.CreateLoad(ptr, b_.CreateStructGEP(elem, cur, 1));
+    mark_points_to(fptr, MemClass::Other);
     if (padded) {
         auto* live = llvm::BasicBlock::Create(ctx_, "nsta.live", fn);
         b_.CreateCondBr(b_.CreateICmpNE(fptr, llvm::ConstantPointerNull::get(ptr)), live, cont);
@@ -1831,7 +1833,8 @@ void Backend::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr) {
     b_.SetInsertPoint(body);
     llvm::Value* src  = b_.CreateInBoundsGEP(elem, base, idx);
     llvm::Value* h    = b_.CreateLoad(ptr, b_.CreateStructGEP(elem, src, 0));
-    llvm::Value* fptr = b_.CreateLoad(ptr, b_.CreateStructGEP(elem, src, 1));
+    llvm::LoadInst* fptr = b_.CreateLoad(ptr, b_.CreateStructGEP(elem, src, 1));
+    mark_points_to(fptr, MemClass::Other);
     // No trigger bits: a dynamic entry is an intra-body park (`@(...)`, a
     // task wait), and a guarded group is suspension-free by construction, so
     // no entry here can name one.

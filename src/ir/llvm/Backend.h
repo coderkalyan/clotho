@@ -1009,6 +1009,28 @@ inline constexpr uint32_t kCtxShadow   = 1;
 inline constexpr uint32_t kCtxState    = 2;
 inline constexpr uint32_t kCtxFixed    = 3;
 
+// What memory an access provably touches, for the alias scopes
+// annotate_memory_classes attaches: signal storage (the state and NBA shadow
+// globals) or other memory, which is everything else Clotho addresses (instance
+// records, wake words, rings, wait queues, NBA descriptors) and never signal
+// storage. An access whose address is not traced to either has no class.
+enum class MemClass : uint8_t { Unknown, Signal, Other };
+
+// Metadata the classification starts from: kSignalMemMd on a global that is
+// signal storage, kPointsToMd ({!"signal"} or {!"other"}) on a load whose value
+// is a pointer into memory of that class, kNoSignalMemMd on a function that
+// never touches signal storage. A global without kSignalMemMd is other memory.
+inline constexpr llvm::StringLiteral kSignalMemMd   = "clotho.signal_mem";
+inline constexpr llvm::StringLiteral kPointsToMd    = "clotho.points_to";
+inline constexpr llvm::StringLiteral kNoSignalMemMd = "clotho.no_signal_mem";
+
+// Give every load, store and memory intrinsic of `m` whose address traces to one
+// class (see MemClass) that class's alias scope and the other's as `!noalias`,
+// and every call of a kNoSignalMemMd function the signal scope as `!noalias`, so
+// LLVM's alias analysis knows a store to a signal leaves the scheduler's memory
+// alone and the reverse.
+void annotate_memory_classes(llvm::Module& m);
+
 // Where the parked handles of an `expect` queue start (Backend::expect_queue_ty).
 inline constexpr uint64_t kExpectHandlesOffset = 8;
 
@@ -1891,9 +1913,14 @@ private:
     // A load of an instance-record field that fill_instance_records gives its
     // value at compile time, as the initializer of the record's global: every
     // field but the wake words and the defer counters. No code stores to one, so
-    // at tier 0 the load is `!invariant.load` and stays available across the
-    // stores between two reads of it.
-    llvm::LoadInst* fixed_field_load(llvm::Type* ty, llvm::Value* ptr);
+    // the load is `!invariant.load` and stays available across the stores
+    // between two reads of it. `points_to` is the class of the memory a pointer
+    // field points into (mark_points_to).
+    llvm::LoadInst* fixed_field_load(llvm::Type* ty, llvm::Value* ptr, MemClass points_to = MemClass::Unknown);
+
+    // Under -O, record on `load`, a load of a pointer, the class of the memory
+    // that pointer points into (see MemClass). No-op for MemClass::Unknown.
+    void mark_points_to(llvm::LoadInst* load, MemClass points_to);
 
     // A fixed field (see fixed_field_load) of the record the body being emitted
     // reaches for `a`. Never a wake word or a defer counter.

@@ -12,7 +12,11 @@
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/IntrinsicInst.h>
+#include <llvm/IR/MDBuilder.h>
+#include <llvm/IR/Operator.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/FileSystem.h>
@@ -236,6 +240,107 @@ struct BlockLayoutPass : llvm::PassInfoMixin<BlockLayoutPass> {
 
 } // namespace
 
+// The class of the memory `ptr` addresses: followed back through GEPs, phis and
+// selects, every root must be a global (signal storage when it carries
+// kSignalMemMd, other memory when not) or a load the backend marked with the
+// class its pointer points into, and all roots must agree. Anything else -- an
+// argument, a call's result, an unmarked load -- leaves the class unknown.
+static MemClass class_of(llvm::Value* ptr) {
+    // Addresses are a handful of GEPs over one base; a walk this long is not one
+    // the backend made, and unknown is always a safe answer.
+    constexpr size_t kMaxWalk = 64;
+    MemClass                              found = MemClass::Unknown;
+    llvm::SmallVector<llvm::Value*, 8>    work{ ptr };
+    llvm::SmallPtrSet<llvm::Value*, 16>   seen;
+    while (!work.empty()) {
+        llvm::Value* const v = work.pop_back_val();
+        if (!seen.insert(v).second) {
+            continue;
+        }
+        if (seen.size() > kMaxWalk) {
+            return MemClass::Unknown;
+        }
+        if (auto* gep = llvm::dyn_cast<llvm::GEPOperator>(v)) {
+            work.push_back(gep->getPointerOperand());
+            continue;
+        }
+        if (auto* phi = llvm::dyn_cast<llvm::PHINode>(v)) {
+            work.append(phi->incoming_values().begin(), phi->incoming_values().end());
+            continue;
+        }
+        if (auto* sel = llvm::dyn_cast<llvm::SelectInst>(v)) {
+            work.push_back(sel->getTrueValue());
+            work.push_back(sel->getFalseValue());
+            continue;
+        }
+        MemClass c = MemClass::Unknown;
+        if (auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(v)) {
+            c = gv->getMetadata(kSignalMemMd) != nullptr ? MemClass::Signal : MemClass::Other;
+        } else if (auto* load = llvm::dyn_cast<llvm::LoadInst>(v)) {
+            if (const llvm::MDNode* md = load->getMetadata(kPointsToMd)) {
+                c = llvm::cast<llvm::MDString>(md->getOperand(0))->getString() == "signal" ? MemClass::Signal
+                                                                                           : MemClass::Other;
+            }
+        }
+        if (c == MemClass::Unknown || (found != MemClass::Unknown && found != c)) {
+            return MemClass::Unknown;
+        }
+        found = c;
+    }
+    return found;
+}
+
+// NOTE: scoped alias metadata, not TBAA: a call can carry `!noalias` (the enqueue
+// stub, a wake helper) and TBAA has no way to say what a call leaves alone. One
+// domain with two scopes; each access is in its class's scope and `!noalias` the
+// other's.
+void backend::annotate_memory_classes(llvm::Module& m) {
+    llvm::LLVMContext&  ctx    = m.getContext();
+    llvm::MDBuilder     mdb(ctx);
+    llvm::MDNode* const domain = mdb.createAnonymousAliasScopeDomain("clotho.memory");
+    llvm::MDNode* const signal = llvm::MDNode::get(ctx, { mdb.createAnonymousAliasScope(domain, "signal") });
+    llvm::MDNode* const other  = llvm::MDNode::get(ctx, { mdb.createAnonymousAliasScope(domain, "other") });
+    const auto add = [](llvm::Instruction& inst, unsigned kind, llvm::MDNode* scopes) {
+        inst.setMetadata(kind, llvm::MDNode::concatenate(inst.getMetadata(kind), scopes));
+    };
+    const auto tag = [&](llvm::Instruction& inst, MemClass c) {
+        if (c == MemClass::Unknown) {
+            return;
+        }
+        add(inst, llvm::LLVMContext::MD_alias_scope, c == MemClass::Signal ? signal : other);
+        add(inst, llvm::LLVMContext::MD_noalias, c == MemClass::Signal ? other : signal);
+    };
+    for (llvm::Function& f : m) {
+        for (llvm::Instruction& inst : llvm::instructions(f)) {
+            if (auto* load = llvm::dyn_cast<llvm::LoadInst>(&inst)) {
+                tag(inst, class_of(load->getPointerOperand()));
+            } else if (auto* store = llvm::dyn_cast<llvm::StoreInst>(&inst)) {
+                tag(inst, class_of(store->getPointerOperand()));
+            } else if (auto* copy = llvm::dyn_cast<llvm::MemTransferInst>(&inst)) {
+                const MemClass c = class_of(copy->getRawDest());
+                tag(inst, c == class_of(copy->getRawSource()) ? c : MemClass::Unknown);
+            } else if (auto* set = llvm::dyn_cast<llvm::MemSetInst>(&inst)) {
+                tag(inst, class_of(set->getRawDest()));
+            } else if (auto* call = llvm::dyn_cast<llvm::CallBase>(&inst)) {
+                const llvm::Function* callee = call->getCalledFunction();
+                if (callee != nullptr && callee->getMetadata(kNoSignalMemMd) != nullptr) {
+                    add(inst, llvm::LLVMContext::MD_noalias, signal);
+                }
+            }
+        }
+    }
+    // The marks were only this pass's input.
+    for (llvm::Function& f : m) {
+        f.setMetadata(kNoSignalMemMd, nullptr);
+        for (llvm::Instruction& inst : llvm::instructions(f)) {
+            inst.setMetadata(kPointsToMd, nullptr);
+        }
+    }
+    for (llvm::GlobalVariable& g : m.globals()) {
+        g.setMetadata(kSignalMemMd, nullptr);
+    }
+}
+
 // Lower the coroutine intrinsics emitted for each process and clean up the
 // generated code (tier-0 pipeline: fast compile, no loop/GVN passes). CoroSplit
 // (with CoroEarly/CoroCleanup) is mandatory: without it the llvm.coro.*
@@ -370,9 +475,14 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
     built.modules.insert(built.modules.begin(), std::move(root));
 
     // Correct the over-claimed access alignments before anything downstream
-    // (verification, the coro pipeline, codegen) can act on them.
+    // (verification, the coro pipeline, codegen) can act on them, and, under -O,
+    // say which accesses touch signal storage (see Backend::fixed_field_load for
+    // why only -O).
     for (const auto& mod : built.modules) {
         clamp_unproven_align(*mod);
+        if (config.o3) {
+            annotate_memory_classes(*mod);
+        }
     }
 
     // Verify every freshly-built (pre-split) module. Coro intrinsics are still

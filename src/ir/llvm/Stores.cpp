@@ -535,6 +535,11 @@ void Backend::build_nba_state() {
         auto* fnty = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), { i32 }, false);
         nba_block_enqueue_fn_ =
           llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.nba_block_enqueue", env_->llmod);
+        // It links the block's descriptor onto the chain and touches nothing else
+        // (annotate_memory_classes, -O only).
+        if (config_.o3) {
+            nba_block_enqueue_fn_->setMetadata(kNoSignalMemMd, llvm::MDNode::get(ctx_, {}));
+        }
     }
 }
 

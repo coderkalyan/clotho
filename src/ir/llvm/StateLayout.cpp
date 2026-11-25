@@ -629,15 +629,24 @@ uint32_t Backend::binding_of(const SignalSlot& s) {
 }
 
 // A fixed field (see fixed_field_load) of the own instance's record: the parameter
-// of a thunk row, else the instance's record global.
+// of a thunk row, else the instance's record global. Of the pointer fields, the
+// first of each binding's three is the imported signal's storage; the others are
+// records, ports and queues.
 llvm::Value* Backend::own_field(uint32_t field, llvm::Type* ty) {
-    Anchor& a = anchors_[own_anchor_];
+    Anchor&  a         = anchors_[own_anchor_];
+    MemClass points_to = MemClass::Unknown;
+    if (ty->isPointerTy()) {
+        const bool storage = field >= a.ctx_bind_base && field < a.ctx_bind_base + 3 * a.n_bind &&
+                             (field - a.ctx_bind_base) % 3 == 0;
+        points_to = storage ? MemClass::Signal : MemClass::Other;
+    }
     if (own_ctx_ != nullptr) {
-        return fixed_field_load(ty, b_.CreateInBoundsGEP(a.ctx_ty, own_ctx_, { b_.getInt32(0), b_.getInt32(field) }));
+        return fixed_field_load(ty, b_.CreateInBoundsGEP(a.ctx_ty, own_ctx_, { b_.getInt32(0), b_.getInt32(field) }),
+                                points_to);
     }
     auto* gep = llvm::ConstantExpr::getInBoundsGetElementPtr(
       a.ctx_ty, ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
-    return fixed_field_load(ty, gep);
+    return fixed_field_load(ty, gep, points_to);
 }
 
 // The address of a signal's storage as a link-time constant: what a binding to
@@ -761,7 +770,8 @@ llvm::Value* Backend::vif_head_ptr(Signal sig, uint32_t edge) {
     // is an element of the signal's port.
     if (llvm::Value* port = bound_port(s); port != nullptr && port_of(s)->vif[edge] != no_port_elem) {
         const PortLayout& pl = *port_of(s);
-        return fixed_field_load(llvm::PointerType::getUnqual(ctx_), b_.CreateStructGEP(pl.ty, port, pl.vif[edge]));
+        return fixed_field_load(llvm::PointerType::getUnqual(ctx_), b_.CreateStructGEP(pl.ty, port, pl.vif[edge]),
+                                MemClass::Signal);
     }
     // Exactly storage_ptr's base rule: an instance's own group loads its
     // instance base rather than bake the instance's symbol.
@@ -816,15 +826,24 @@ llvm::Value* Backend::shadow_ptr(const SignalSlot& owner, uint32_t field) {
         if (llvm::Value* port = bound_port(owner); port != nullptr) {
             const PortLayout& pl = *port_of(owner);
             assert(field >= owner.sh_first && field - owner.sh_first < pl.n_shadow);
-            return fixed_field_load(ptr, b_.CreateStructGEP(pl.ty, port, pl.shadow + (field - owner.sh_first)));
+            return fixed_field_load(ptr, b_.CreateStructGEP(pl.ty, port, pl.shadow + (field - owner.sh_first)),
+                                    MemClass::Signal);
         }
         // An NBA target's anchor always carries a shadow struct (the
         // fields were assigned per anchor in build_state_types).
         Anchor&      a    = anchors_[owner.anchor];
-        llvm::Value* base = def_relative_for(owner) ? ctx_field(a, kCtxShadow, ptr) : b_.CreateLoad(ptr, anchor_shadow_base(a));
+        llvm::Value* base = nullptr;
+        if (def_relative_for(owner)) {
+            base = ctx_field(a, kCtxShadow, ptr);
+        } else {
+            llvm::LoadInst* const load = b_.CreateLoad(ptr, anchor_shadow_base(a));
+            mark_points_to(load, MemClass::Signal);
+            base = load;
+        }
         return b_.CreateInBoundsGEP(a.shadow_ty, base, { b_.getInt32(0), b_.getInt32(field) });
     }
-    llvm::Value* base = b_.CreateLoad(ptr, shadow_base_gv());
+    llvm::LoadInst* const base = b_.CreateLoad(ptr, shadow_base_gv());
+    mark_points_to(base, MemClass::Signal);
     return b_.CreateInBoundsGEP(shadow_ty_, base, { b_.getInt32(0), b_.getInt32(field) });
 }
 
@@ -857,12 +876,17 @@ void Backend::emit_state_global() {
                                               root_state_initializer(), "clotho.state");
     state_gv->setAlignment(llvm::Align(64));
     state_global_ = state_gv;
+    // Signal storage, for annotate_memory_classes, which only -O runs (see
+    // fixed_field_load); sym() carries the mark to every module's declaration.
+    llvm::MDNode* const signal_mem = config_.o3 ? llvm::MDNode::get(ctx_, {}) : nullptr;
+    state_gv->setMetadata(kSignalMemMd, signal_mem);
 
     for (Anchor& a : anchors_) {
         a.state_gv = new llvm::GlobalVariable(env_->llmod, a.ty, false,
                                               llvm::GlobalValue::InternalLinkage,
                                               scope_state_initializer(a),
                                               "clotho.inst." + a.name + ".state");
+        a.state_gv->setMetadata(kSignalMemMd, signal_mem);
         // ABI alignment (no explicit override): small scope structs pack
         // into shared cache lines; 64-byte over-alignment measured +1.5%
         // hazard3 sim from scattering hot signals across lines.
@@ -874,6 +898,7 @@ void Backend::emit_state_global() {
                                                    llvm::GlobalValue::InternalLinkage,
                                                    llvm::ConstantAggregateZero::get(a.shadow_ty),
                                                    "clotho.inst." + a.name + ".shadow");
+            a.shadow_gv->setMetadata(kSignalMemMd, signal_mem);
         }
     }
     if (shadow_ty_ != nullptr) {
@@ -881,6 +906,7 @@ void Backend::emit_state_global() {
                                                   llvm::GlobalValue::InternalLinkage,
                                                   llvm::ConstantAggregateZero::get(shadow_ty_),
                                                   "clotho.nba.shadow");
+        shadow_global_->setMetadata(kSignalMemMd, signal_mem);
     }
 
     const auto procs = mod_.processes();
@@ -932,20 +958,35 @@ llvm::Value* Backend::ctx_field_ptr(Anchor& a, uint32_t field) {
       a.ctx_ty, ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
 }
 
-// NOTE: tier 0 only. There `!invariant.load` lets EarlyCSE keep one load of a
-// field across the stores between its reads (hazard3: 7% fewer loads, 2.1% fewer
-// instructions simulated, 0.3% more compile). Under -O it changed no simulated
-// instruction and cost 13% more compile.
-llvm::LoadInst* Backend::fixed_field_load(llvm::Type* ty, llvm::Value* ptr) {
+// NOTE: at tier 0, `!invariant.load` lets EarlyCSE keep one load of a field
+// across the stores between its reads. Under -O it pays only together with the
+// memory classes (annotate_memory_classes): hazard3 simulates 2.7% fewer
+// instructions for 15% more compile, where either alone gains at most 0.3%.
+// The classes do nothing at tier 0, whose pipeline asks no alias analysis.
+llvm::LoadInst* Backend::fixed_field_load(llvm::Type* ty, llvm::Value* ptr, MemClass points_to) {
     llvm::LoadInst* const load = b_.CreateLoad(ty, ptr);
-    if (!config_.o3) {
-        load->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(ctx_, {}));
-    }
+    load->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(ctx_, {}));
+    mark_points_to(load, points_to);
     return load;
 }
 
+void Backend::mark_points_to(llvm::LoadInst* load, MemClass points_to) {
+    if (points_to == MemClass::Unknown || !config_.o3) {
+        return;
+    }
+    assert(load->getType()->isPointerTy() && "only a loaded pointer points into memory");
+    llvm::MDString* const name = llvm::MDString::get(ctx_, points_to == MemClass::Signal ? "signal" : "other");
+    load->setMetadata(kPointsToMd, llvm::MDNode::get(ctx_, { name }));
+}
+
+// The fixed pointer fields a body reads through ctx_field are the state and
+// shadow bases, which point into signal storage, and the instance's name.
 llvm::Value* Backend::ctx_field(Anchor& a, uint32_t field, llvm::Type* ty) {
-    return fixed_field_load(ty, ctx_field_ptr(a, field));
+    MemClass points_to = MemClass::Unknown;
+    if (ty->isPointerTy()) {
+        points_to = field == kCtxState || field == kCtxShadow ? MemClass::Signal : MemClass::Other;
+    }
+    return fixed_field_load(ty, ctx_field_ptr(a, field), points_to);
 }
 
 // The record of the instance a deferred store to `s` lands in, which its

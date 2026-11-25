@@ -230,6 +230,7 @@ llvm::Function* Backend::sym(llvm::Function* f) {
         // dso_local so codegen keeps the direct (non-GOT, non-cached)
         // addressing form it uses for local definitions.
         decl->setDSOLocal(true);
+        decl->setMetadata(kNoSignalMemMd, f->getMetadata(kNoSignalMemMd));
         it->second = decl;
     }
     return llvm::cast<llvm::Function>(it->second);
@@ -266,6 +267,7 @@ llvm::GlobalVariable* Backend::sym(llvm::GlobalVariable* g) {
                                               llvm::GlobalValue::ExternalLinkage, nullptr, g->getName());
         decl->setAlignment(g->getAlign());
         decl->setDSOLocal(true);
+        decl->setMetadata(kSignalMemMd, g->getMetadata(kSignalMemMd));
         it->second = decl;
     }
     return llvm::cast<llvm::GlobalVariable>(it->second);
