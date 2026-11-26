@@ -175,12 +175,7 @@ void Lowerer::collect_inferred_sensitivity(const Statement&            body,
         if (mode == SensitivityMode::Comb && c.written.contains(static_cast<uint32_t>(s))) {
             continue;
         }
-        if (is_string_ref(module_.signal(s).type)) {
-            // TODO: string signals in inferred (@*) sensitivity — string
-            // stores skip wait-queue servicing, so the process would
-            // never re-trigger.
-            fail("string in inferred combinational sensitivity is not supported");
-        }
+        // A string signal wakes its any-change waiters like any other (Backend::str_chg_snapshot).
         out.push_back(ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any });
     }
 }
@@ -456,11 +451,7 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
         // handle.
         fail("an event control on an expression through a virtual interface is not supported");
     }
-    if (is_string_expr(e)) {
-        // TODO: waiting on a string change (needs string-aware wait-queue
-        // servicing; string stores skip edge detection).
-        fail("string in an event control is not supported");
-    }
+
     if (e.kind == ExpressionKind::ArbitrarySymbol) {
         // `@(cb)`: waiting on a clocking block (LRM 14.15) waits on the event
         // the block triggers at its clocking event, NOT on the clock itself --
@@ -1735,7 +1726,7 @@ const Lowerer::ClockingBlockState& Lowerer::clocking_state(const ClockingBlockSy
 // Everything a process waiting on `e` has to be woken by (LRM 9.4.2, 9.4.3).
 //
 // The signals `e` reads, each as an any-change (level) event; collect_expr_reads
-// fails loudly on a string one, which the wait queues do not serve.
+// collects them, a string's included (its store fires the any-change bucket).
 //
 // A member read through a virtual interface is not one of those signals: the
 // collector sees the handle variable, not the member. They are gathered apart and
@@ -1822,6 +1813,13 @@ void Lowerer::add_callee_wait_events(const Expression& e, std::vector<ir::WaitEv
         add(entry->signal);
     };
     for (const slang::ast::ClassPropertySymbol* prop : called.props) {
+        // An event property is waited on by the notifier every trigger fires.
+        if (type_has_event(prop->getType())) {
+            if (shared_notifiers_ == nullptr || shared_notifiers_->event.index == ir::kNoNotify) {
+                fail("internal: no design-wide event notifier for '" + std::string(prop->name) + "'");
+            }
+            add(shared_notifiers_->event.signal);
+        }
         // As the pre-pass: a property of a type that has no notifier has no
         // design-wide one (WaitPropScan::note_callees).
         if (prop_can_notify(prop->getType())) {
@@ -1837,11 +1835,7 @@ void Lowerer::add_callee_wait_events(const Expression& e, std::vector<ir::WaitEv
         signals.record_read(*vs);
     }
     for (const ir::Signal sig : signals.reads) {
-        // A string signal has no wait queue to park on (collect_expr_reads
-        // refuses one the expression itself reads).
-        if (!is_string_ref(module_.signal(sig).type)) {
-            add(sig);
-        }
+        add(sig);
     }
 }
 
@@ -1919,7 +1913,8 @@ void Lowerer::register_shared_notifier(const slang::ast::Symbol& sym,
 // laid out. The events are state of the first compilation unit's static unit: they
 // belong to the design, and a design is at least one compilation unit.
 void Lowerer::declare_shared_notifiers(const RootSymbol& root) {
-    if (waited_props_ == nullptr || shared_notifiers_ == nullptr || waited_props_->shared_order.empty()) {
+    if (waited_props_ == nullptr || shared_notifiers_ == nullptr ||
+        (waited_props_->shared_order.empty() && !waited_props_->shared_events)) {
         return;
     }
     if (root.compilationUnits.empty()) {
@@ -1937,6 +1932,19 @@ void Lowerer::declare_shared_notifiers(const RootSymbol& root) {
         const ir::Signal sig = register_signal(std::move(info));
         shared_notifiers_->of.emplace(sym, SharedNotifiers::Entry{ .index = next, .signal = sig });
         ++next;
+    }
+    if (waited_props_->shared_events) {
+        // The one every event trigger fires (SignalInfo::shared_event), after the
+        // per-property ones.
+        ir::SignalInfo info;
+        info.name            = "$chg." + std::to_string(next) + ".event";
+        info.type            = module_.pool.event_type;
+        info.is_event        = true;
+        info.dir             = ir::SignalInfo::Direction::Internal;
+        info.shared_notify   = next;
+        info.shared_event    = true;
+        const ir::Signal sig = register_signal(std::move(info));
+        shared_notifiers_->event = SharedNotifiers::Entry{ .index = next, .signal = sig };
     }
 }
 

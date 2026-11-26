@@ -1673,17 +1673,26 @@ void Backend::emit_string_whole_nba(const LValue& lv, Index rhs) {
 // superseded buffer is freed exactly once — the move releases what the
 // destination held). rt_string_move re-inits the staged handle, so the record's
 // retained capacity is left as a valid empty string for the next instant.
-//
-// No wake and no VCD touch, unlike the container commit: a string is refused
-// from sensitivity lists and event controls in the frontend (so no process can
-// be waiting on one) and has no $var form.
+// A string signal something waits on is woken when a record changes its characters (LRM
+// 9.4.2): each destination is copied out before the move and compared after it, as
+// str_chg_snapshot does for a blocking write, and the signal's any-change bucket fires once
+// after the replay. No VCD touch: a string has no $var form.
 void Backend::emit_string_whole_commit(Signal sig) {
-    auto*          rt    = str_rec_ty();
-    const auto     strd  = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
-    auto*          i8    = b_.getInt8Ty();
-    const uint32_t idx   = str_buf_idx(sig);
-    llvm::Value*   base  = b_.CreateCall(nba_arr_base_fn(), { b_.getInt32(idx) });
-    llvm::Value*   count = b_.CreateCall(nba_arr_count_fn(), { b_.getInt32(idx) });
+    auto*          rt     = str_rec_ty();
+    const auto     strd   = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
+    auto*          i8     = b_.getInt8Ty();
+    const uint32_t idx    = str_buf_idx(sig);
+    const bool     waited = signal_has_waiters(sig);
+    llvm::Value*   base   = b_.CreateCall(nba_arr_base_fn(), { b_.getInt32(idx) });
+    llvm::Value*   count  = b_.CreateCall(nba_arr_count_fn(), { b_.getInt32(idx) });
+    llvm::Value*   changed = nullptr;
+    llvm::Value*   snap    = nullptr;
+    if (waited) {
+        changed = entry_alloca(b_.getInt1Ty(), "snba.changed");
+        b_.CreateStore(b_.getFalse(), changed);
+        snap = entry_alloca(str_slot_ty(), "snba.str");
+        llvm::cast<llvm::AllocaInst>(snap)->setAlignment(llvm::Align(alignof(rt_string)));
+    }
 
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* head  = llvm::BasicBlock::Create(ctx_, "snba.head", fn);
@@ -1699,10 +1708,29 @@ void Backend::emit_string_whole_commit(Signal sig) {
     llvm::Value* rec    = b_.CreateInBoundsGEP(i8, base, { b_.CreateMul(k, b_.getInt32(strd)) });
     llvm::Value* dest   = b_.CreateAlignedLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
+    if (waited) {
+        emit_str_init(snap);
+        b_.CreateCall(str_assign_fn(),
+                      { snap, dest, alloc_site_global(SourceText{ .where = "<change notifier>" }, "string") });
+    }
     b_.CreateCall(str_move_fn(), { dest, staged });
+    if (waited) {
+        llvm::Value* differs = b_.CreateICmpNE(b_.CreateCall(str_cmp_fn(), { snap, dest }), b_.getInt32(0));
+        b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt1Ty(), changed), differs), changed);
+        b_.CreateCall(str_deinit_fn(), { snap });
+    }
     k->addIncoming(b_.CreateAdd(k, b_.getInt32(1)), b_.GetInsertBlock());
     b_.CreateBr(head);
     b_.SetInsertPoint(done);
+    if (waited) {
+        auto* svc  = llvm::BasicBlock::Create(ctx_, "snba.svc", fn);
+        auto* cont = llvm::BasicBlock::Create(ctx_, "snba.cont", fn);
+        b_.CreateCondBr(b_.CreateLoad(b_.getInt1Ty(), changed), svc, cont);
+        b_.SetInsertPoint(svc);
+        service_signal_container_mutation(sig);
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
 }
 
 // Largest leaf slot byte size across an aggregate type (sizes the deferred

@@ -217,8 +217,11 @@ bool Backend::forwarded_string_store(Index j) {
     }
     switch (ir_->tag(p.binary.l)) {
         case Inst::Tag::Signal: {
-            const SignalSlot& s = slot_of(ir_->payload(p.binary.l).signal);
-            return s.is_string && !s.is_array;
+            const Signal      sig = ir_->payload(p.binary.l).signal;
+            const SignalSlot& s   = slot_of(sig);
+            // A string something waits on is compared before and after its store
+            // (str_chg_snapshot), which a concat built in place leaves no moment for.
+            return s.is_string && !s.is_array && !signal_has_waiters(sig);
         }
         case Inst::Tag::Local: {
             const uint32_t idx = ir_->payload(p.binary.l).local.index;

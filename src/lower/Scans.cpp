@@ -479,6 +479,21 @@ bool prop_can_notify(const slang::ast::Type& ty) {
     return box_can_notify(ty) || is_notified_aggregate(ty.getCanonicalType());
 }
 
+bool type_has_event(const slang::ast::Type& ty) {
+    const slang::ast::Type& ct = ty.getCanonicalType();
+    if (ct.isEvent()) {
+        return true;
+    }
+    if (const auto* fa = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+        return type_has_event(fa->elementType);
+    }
+    if (const auto* us = ct.as_if<slang::ast::UnpackedStructType>()) {
+        return std::ranges::any_of(us->membersOfType<slang::ast::FieldSymbol>(),
+                                   [](const slang::ast::FieldSymbol& f) { return type_has_event(f.getType()); });
+    }
+    return false;
+}
+
 void WaitLocalScan::handle(const slang::ast::NamedValueExpression& e) {
     out->insert(&e.symbol);
     visitDefault(e);
@@ -702,6 +717,11 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides) 
 void WaitPropScan::note_callees(const Expression& e) {
     const CalleeReads reads = callee_reads(e, out->overrides);
     for (const slang::ast::ClassPropertySymbol* prop : reads.props) {
+        // An event property has no value to classify: a trigger of any event object is
+        // its change, which one design-wide notifier serves (SharedNotifiers::event).
+        if (type_has_event(prop->getType())) {
+            out->shared_events = true;
+        }
         // A property of a type that has no notifier (an event, a covergroup handle) has
         // no design-wide one either.
         if (prop_can_notify(prop->getType())) {

@@ -1728,14 +1728,6 @@ TEST_CASE("unsupported string constructs are rejected loudly") {
             endmodule
         )", "string module ports");
     }
-    SUBCASE("string in an event control") {
-        check_rejected(R"(
-            module m;
-                string s;
-                initial @(s) $display("x");
-            endmodule
-        )", "string in an event control");
-    }
     SUBCASE("string argument to a non-%s specifier") {
         check_rejected(R"(
             module m;

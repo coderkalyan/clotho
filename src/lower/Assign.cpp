@@ -1782,6 +1782,18 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs) {
 // `y = (x = 5)`) can recover its value; the caller truncates to the LHS type.
 // Statement callers discard the return.
 ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
+    const ir::Index stored = lower_assign_body(a, b);
+    if (a.left().type->isEvent() && shared_notifiers_ != nullptr && shared_notifiers_->event.index != ir::kNoNotify) {
+        // A new handle is a change of what an `event` property names, which a subroutine
+        // some `@` or `wait` calls may read (SignalInfo::shared_event). Triggering the
+        // design-wide notifier wakes that wait to re-evaluate it.
+        const ir::SourceLoc l = loc(a);
+        b.event_trigger(b.unary(ir::Inst::Tag::Load, b.signal(shared_notifiers_->event.signal, l), l), l);
+    }
+    return stored;
+}
+
+ir::Index Lowerer::lower_assign_body(const AssignmentExpression& a, ir::Builder& b) {
     // `h.option.f = e` (LRM 19.7): runtime state of a covergroup instance, not a variable.
     if (const auto opt = cover_option_ref(a.left())) {
         return lower_cover_option_write(a, *opt, b);

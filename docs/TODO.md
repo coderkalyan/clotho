@@ -126,12 +126,8 @@ Milestones, in order; lower ones unblock higher ones:
   - [ ] **Event list mixing a class-property or virtual-interface member with a signal or
     event, and `->> @(m) e` / `x <= @(m) y` over such a member** (9.4.2, 15.5.1, 9.4.5) —
     refused; needs a per-registration fired marker in the wait node.
-  - [ ] **Event list mixing a method call with another event** — `@(c.get() or
-    posedge clk)` needs identification of the waking source.
   - [ ] **Method call as the control of `<= @(...)` or `->> @(...)`, or as a clocking
     event** — a record or a clock is not a process that can sample it.
-  - [ ] **Method that reads an `event` property or a string variable** — those have no
-    change notifier.
   - [ ] **`process::status()` in the expression** (9.7) — a thread's state has no
     change notifier.
 - [ ] **Virtual-interface wait in a `$unit` class body bound by a later top** — a
@@ -254,8 +250,6 @@ Milestones, in order; lower ones unblock higher ones:
   - [ ] **`%e`, `%f`, `%g` conversions and any `real` destination** — needs an ASCII-to-real
     scan and a real write-back.
   - [ ] **Non-literal search string** — also missing for `$test$plusargs`.
-- [ ] **Run-start reset of wait queues, observed/deferred queues and string pools** — not
-  returned to power-on between designs in one process (docs/design/cooperative-finish.md).
 - [~] **Non-literal `$sformat` / `$sformatf` format** (21.3.3) — missing pieces:
   - [ ] **`%m` and `%l`** — the scope and `library.cell` names never reach the renderer.
   - [ ] **Aggregate or container argument** — refused at compile time.
@@ -343,8 +337,6 @@ Milestones, in order; lower ones unblock higher ones:
   copy, equality, argument and `%p` positions; needs a by-value aggregate ABI.
 - [ ] **Whole aggregate element of an associative array in a by-value context** (7.8) — as a
   subroutine argument or a raw rvalue; refused in the backend.
-- [ ] **String event control / sensitivity** — `@(s)` and inferred sensitivity on a string are
-  refused.
 - [~] **Slice of an unpacked array with aggregate elements** (7.4.5) — the backend has no slice
   over aggregate element storage.
   - [ ] **Struct-bearing array slice as an actual** — refused as a subroutine argument and as an

@@ -678,6 +678,9 @@ void Backend::build_wait_queues() {
     for (const SignalInfo& s : sigs) {
         if (s.shared_notify != kNoNotify) {
             nshared = std::max(nshared, s.shared_notify + 1);
+            if (s.shared_event) {
+                chg_shared_event_ = s.shared_notify;
+            }
         }
     }
     if (nshared != 0) {
@@ -1621,6 +1624,12 @@ void Backend::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t tri
     b_.CreateStore(b_.CreateCall(wheel_now_fn(), { wheel }), event_field(obj, kEventTrig));
     vcd_touch_event_obj(obj);
     emit_event_wake_list(obj, { .kind = RT_TRACE_EVENT, .obj = obj });
+    if (chg_shared_event_ != kNoNotify) {
+        // What a subroutine reads of an event property changed (SignalInfo::shared_event):
+        // whichever handle the trigger came through.
+        llvm::Value* shared = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), chg_shared_slot(chg_shared_event_)));
+        emit_event_wake_list(shared, { .kind = RT_TRACE_EVENT, .obj = shared });
+    }
     // An event is also a control for `x <= @e v` / `->> @(e) f`, which wait on the
     // object rather than on a signal edge. Every trigger form converges here, and
     // only an object some such statement registered on has an id to fire.

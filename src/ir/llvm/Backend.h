@@ -5830,6 +5830,9 @@ private:
     // the signal.
     llvm::GlobalVariable* chg_shared_gv_ = nullptr;
     llvm::ArrayType*      chg_shared_ty_ = nullptr;
+    // The element of clotho.chg_shared every event trigger fires (SignalInfo::shared_event),
+    // or kNoNotify.
+    uint32_t chg_shared_event_ = kNoNotify;
     // The design's single detached `->> #d e` on-expiry thunk (clotho.ev_delay).
     // One rather than one-per-event: the timer node carries the handle.
     llvm::Function*                                    event_delay_thunk_ = nullptr;

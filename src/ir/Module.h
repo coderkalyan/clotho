@@ -76,6 +76,10 @@ struct SignalInfo {
     // (ChangeNotify::shared), or ~0 for any other signal. Carried by the signal so
     // that it reaches the backend with it, whatever unit the signal lands in.
     uint32_t shared_notify = ~uint32_t{ 0 };
+    // This notifier is the one every trigger of any event object fires: what a subroutine
+    // reads of an `event` property (`e.triggered`) is no value a store classifies, so a
+    // trigger is its change. Set on at most one signal.
+    bool shared_event = false;
 
     bool operator==(const SignalInfo&) const = default;
 };

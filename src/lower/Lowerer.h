@@ -260,6 +260,9 @@ bool box_can_notify(const slang::ast::Type& ty);
 // a string, a container or an aggregate (box_can_notify, and is_notified_aggregate).
 bool prop_can_notify(const slang::ast::Type& ty);
 
+// Whether a value of this type is, or holds in an unpacked aggregate, an `event`.
+bool type_has_event(const slang::ast::Type& ty);
+
 // Every value symbol a `wait` condition names. The design-wide pre-pass uses it to
 // decide which capture boxes are minted WITH a notifier; a symbol that turns out to
 // be a signal or a class property is simply never asked about again.
@@ -367,6 +370,10 @@ struct WaitedProps {
 
     void add_shared(const slang::ast::Symbol& sym);
 
+    // Some `@` or `wait` reads an `event` property through a subroutine
+    // (CalleeReads::props): the design has the one notifier every trigger fires.
+    bool shared_events = false;
+
     bool waits_local(const slang::ast::ValueSymbol& vs) const;
 
     bool waits_weak(const slang::ast::ClassType& weak) const;
@@ -410,6 +417,10 @@ struct SharedNotifiers {
         ir::Signal signal{};
     };
     ankerl::unordered_dense::map<const slang::ast::Symbol*, Entry> of;
+    // The notifier every event trigger fires, when some `@` or `wait` reads an `event`
+    // property through a subroutine (WaitedProps::shared_events); index is kNoNotify
+    // otherwise.
+    Entry event;
 };
 
 // The classes whose objects must own an RNG (LRM 18.14.2) though they declare no rand
@@ -4360,6 +4371,10 @@ private:
     void emit_cast_fatal_unless(ir::Index valid, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_cast(const CallExpression& call, ir::Builder& b, bool task_form);
+    // A packed value holding a packed tagged union whose tag names no member is not a value
+    // of the type ($cast, docs/LRM_NOTES.md note 76).
+    bool      packed_has_tagged_union(const slang::ast::Type& ct);
+    ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_sysfunc(const CallExpression& call, ir::Builder& b);
 
@@ -4371,10 +4386,6 @@ private:
     // instance of its specialization; `text` is then what follows the path. Anywhere
     // else the whole name is static text: package and `$unit` code, which sits under
     // no instance, and a subroutine reached through a virtual interface, which serves
-    // A packed value holding a packed tagged union whose tag names no member is not a value
-    // of the type ($cast, docs/LRM_NOTES.md note 76).
-    bool      packed_has_tagged_union(const slang::ast::Type& ct);
-    ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, ir::Builder& b, ir::SourceLoc l);
     // every instance.
     struct ScopeName {
         bool        in_instance = false;
@@ -4518,6 +4529,7 @@ private:
     void check_subroutine_nba_target(const Expression& lhs);
 
     ir::Index lower_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Index lower_assign_body(const AssignmentExpression& a, ir::Builder& b);
 
     void emit_dyn_array_new_expr(ir::Index                             dst,
                                  const slang::ast::NewArrayExpression& na,

@@ -583,7 +583,11 @@ llvm::Constant* Backend::chg_shared_slot(uint32_t k) {
 // slot rather than growing the stack, and the init / deinit pair is balanced
 // across the bracket so each pass copies into a fresh handle.
 llvm::Value* Backend::str_chg_snapshot(const Guarded& lv) {
-    if (lv.chg == nullptr && lv.ref_wake_fn == nullptr) {
+    // A string place of a module signal that something waits on (`@` or `wait` over the
+    // string, or over a subroutine that reads it) has no notifier object: its waiters park
+    // on the signal's own any-change bucket, which str_chg_after fires.
+    const bool signal_waited = lv.chg == nullptr && lv.is_signal && !silent_stores_ && signal_has_waiters(lv.sig);
+    if (lv.chg == nullptr && lv.ref_wake_fn == nullptr && !signal_waited) {
         return nullptr;
     }
     if (lv.chg != nullptr && !lv.chg->wants(Edge::Any)) {
@@ -630,7 +634,17 @@ void Backend::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     auto* cont = llvm::BasicBlock::Create(ctx_, "chgs.cont", fn);
     b_.CreateCondBr(changed, body, cont);
     b_.SetInsertPoint(body);
-    fire_prop_notifier(lv, Edge::Any);
+    if (lv.chg != nullptr) {
+        fire_prop_notifier(lv, Edge::Any);
+    } else {
+        // A signal's string: the owner's any-change bucket, where the write reached it
+        // through a binding or a virtual interface handle. An invalid place wrote the
+        // sink and changed nothing.
+        lv.when_valid(b_, [&](const LValue& v) {
+            CtxOverride ov(*this, v.vif_ctx, lvalue_ctx_anchor(v));
+            service_signal_container_mutation(v.sig);
+        });
+    }
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
     b_.CreateCall(str_deinit_fn(), { snap });
