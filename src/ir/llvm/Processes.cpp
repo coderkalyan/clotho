@@ -533,11 +533,89 @@ void Backend::emit_disable_poll() {
           b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), block_targets_[j].node, 5));
         auto* cont = llvm::BasicBlock::Create(ctx_, "disable.resume", fn);
         // Leaving block j also leaves every remotely-named block opened inside it,
-        // whose end blocks this branch skips (leave_blocks).
-        b_.CreateCondBr(b_.CreateICmpNE(pend, b_.getInt32(0)), leave_blocks(j + 1, block_targets_[j].end), cont);
+        // whose end blocks this branch skips (leave_blocks). A thread's outermost block
+        // is left through the landing that publishes the thread's end as KILLED.
+        llvm::BasicBlock* to = block_targets_[j].ends_thread ? disable_kill_landing(j) : block_targets_[j].end;
+        b_.CreateCondBr(b_.CreateICmpNE(pend, b_.getInt32(0)), leave_blocks(j + 1, to), cont);
 
         b_.SetInsertPoint(cont);
     }
+}
+
+// A thread that a `disable` ends reads KILLED, not FINISHED (LRM 9.7: "KILLED means the
+// process was forcibly terminated (via kill() or disable (see 9.6.2))"), where "ends" is
+// 9.6.3's "the disable construct terminates a process when applied to the named block or
+// statement being executed by the process": the block is all there is of the thread. A
+// block inside it is left and the thread goes on, an `always` goes round again, and a task
+// is not a thread, so none of those reads KILLED.
+//
+// The mark a `disable` leaves is taken at the poll above, which is the one place a thread
+// leaves its outermost block because of one; a `disable` the thread runs on itself, naming
+// a block it is lexically in, is a plain branch and ends the thread as any other fall out
+// of the block does (docs/design/process-class.md §15).
+bool Backend::thread_ends_with_block(Index blk) const {
+    if (!design_uses_status_ || pcb_ == nullptr || hdl_ == nullptr || !block_targets_.empty()) {
+        return false;
+    }
+    if (!(cur_fn_ == nullptr ? runs_once_ : cur_fn_->is_fork_child)) {
+        return false;
+    }
+    bool found = false;
+    for (const Index k : ir_->root()) {
+        if (k == blk) {
+            found = true;
+        } else if (ir_->tag(k) != Inst::Tag::RetVoid) {
+            return false;
+        }
+    }
+    return found;
+}
+
+// The exit of a thread's outermost block that a `disable` marked: set ABORT on the block, so
+// that the completion the thread reaches next publishes KILLED (rt_proc_complete decides on
+// the mark), then the block's own end.
+llvm::BasicBlock* Backend::disable_kill_landing(size_t j) {
+    OpenNamedBlock& blk = block_targets_[j];
+    if (blk.kill == nullptr) {
+        blk.kill = llvm::BasicBlock::Create(ctx_, "disable.kill", b_.GetInsertBlock()->getParent());
+        llvm::IRBuilderBase::InsertPointGuard guard(b_);
+        b_.SetInsertPoint(blk.kill);
+        llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+        b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(kProcAbort)), ctlp);
+        b_.CreateBr(blk.end);
+    }
+    return blk.kill;
+}
+
+// A fork child ends here, by a `disable` or not. The `disable` that ended it marked a node
+// of the child on the list of a block or task it was forked inside, or on the list of the
+// task it is an activation of (LRM 9.6.2: "all activities enabled within the named block or
+// task shall be terminated as well"), and the mark is what says so: every abort of the child
+// by a `disable` leaves through the polls to this epilogue, and no other thing sets one.
+// ABORT on the block makes the completion that follows publish KILLED, as a kill does.
+void Backend::emit_proc_disable_kill() {
+    if (!design_uses_status_ || pcb_ == nullptr) {
+        return;
+    }
+    llvm::Value* hit  = nullptr;
+    const auto   fold = [&](llvm::Value* node) {
+        llvm::Value* mark = b_.CreateICmpNE(
+          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5)), b_.getInt32(0));
+        hit = hit == nullptr ? mark : b_.CreateOr(hit, mark);
+    };
+    if (disable_node_ != nullptr) {
+        fold(disable_node_);
+    }
+    for (const auto& [target, node] : fork_disable_nodes_) {
+        fold(node);
+    }
+    if (hit == nullptr) {
+        return;
+    }
+    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+    b_.CreateStore(
+      b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.CreateSelect(hit, b_.getInt32(kProcAbort), b_.getInt32(0))),
+      ctlp);
 }
 
 // Whether an instruction of this tag can park the process, so a remote

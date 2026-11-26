@@ -3156,7 +3156,10 @@ void Backend::lower_named_block(Index i) {
         emit_disable_link(remote, node);
     }
 
+    // Asked before the block opens: it is the outermost one only while nothing else is.
+    const bool ends_thread = remote != kNoDisableTarget && thread_ends_with_block(i);
     block_targets_.push_back({ bi.label, remote, node, end_bb });
+    block_targets_.back().ends_thread = ends_thread;
     lower_region(ir_->region(bi.body));
     block_targets_.pop_back();
     branch_to(end_bb); // a `return` / `break` / `disable` already terminated it

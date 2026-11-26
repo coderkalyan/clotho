@@ -1884,7 +1884,8 @@ void Backend::lower_task(FunctionId id) {
         // publish FINISHED, hand its live children to its own parent, wake
         // everything in `p.await()` on it, and drop the thread's reference to the
         // block. Before the join bookkeeping below, so an awaiting thread and the
-        // joining parent are queued in that order.
+        // joining parent are queued in that order. One a `disable` ended is KILLED.
+        emit_proc_disable_kill();
         emit_proc_complete();
     }
     llvm::Value* rec    = fn_->getArg(task_record_param(f));

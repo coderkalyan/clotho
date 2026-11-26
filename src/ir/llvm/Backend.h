@@ -4997,6 +4997,16 @@ private:
 
     void emit_disable_poll();
 
+    // The landing a thread's outermost block is left through when a `disable` marked it
+    // (OpenNamedBlock::kill): ABORT on the block, then the block's end.
+    llvm::BasicBlock* disable_kill_landing(size_t j);
+
+    // Whether the thread being lowered ends when the named block `blk` does.
+    bool thread_ends_with_block(Index blk) const;
+
+    // A fork child that ends because a `disable` marked it reads KILLED (LRM 9.7).
+    void emit_proc_disable_kill();
+
     static bool tag_suspends(Inst::Tag t);
 
     // The polls after a park (a `disable` or `kill` that landed while parked), as lower_region
@@ -5582,6 +5592,11 @@ private:
             llvm::BasicBlock* landing;
         };
         std::vector<Landing> leave = {};
+        // A remotely-named block that is the whole body of a thread that ends with it (an
+        // `initial`, a fork child): a `disable` that marks it ends the thread, which reads
+        // KILLED (LRM 9.7). `kill` is the landing built for that exit, lazily.
+        bool              ends_thread = false;
+        llvm::BasicBlock* kill        = nullptr;
     };
     std::vector<OpenNamedBlock> block_targets_;
     llvm::AllocaInst*       record_           = nullptr;
