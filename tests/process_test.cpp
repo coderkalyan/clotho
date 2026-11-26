@@ -562,6 +562,112 @@ TEST_CASE("process: suspend and resume are no-ops on a completed thread") {
     CHECK(out == "status=0 t=5\n");
 }
 
+// -- kill and disable of suspended threads, and KILLED by disable (LRM 9.6.2, 9.7) ------
+//
+// LRM-pinned (iverilog 13 has no process class). 9.7: "The kill() function forcibly
+// terminates the given process ... All such processes shall be terminated before kill()
+// returns."
+
+// A thread that suspended itself and is killed runs nothing after `suspend()`.
+TEST_CASE("process: a thread killed while it is suspended by itself runs nothing more") {
+    const std::string out = run_capture(R"(
+        module t;
+          process p;
+          int n = 0;
+          initial begin
+            p = process::self();
+            p.suspend();
+            n = 1;
+            #1 n = 2;
+          end
+          initial #22 begin
+            p.kill();
+            #5 $display("t=%0t n=%0d %s", $time, n, p.status().name());
+          end
+        endmodule
+    )");
+    CHECK(out == "t=27 n=0 KILLED\n");
+}
+
+// 9.6.2: a disable that lands on a suspended thread is taken when it is resumed.
+TEST_CASE("process: a disable that lands while a thread is suspended is taken when it resumes") {
+    const std::string out = run_capture(R"(
+        module t;
+          process p;
+          int n = 0;
+          initial begin
+            begin : B
+              p = process::self();
+              p.suspend();
+              n = 1;
+            end
+            $display("after B at %0t n=%0d", $time, n);
+          end
+          initial begin
+            #5 disable B;
+            #5 p.resume();
+          end
+        endmodule
+    )");
+    CHECK(out == "after B at 10 n=0\n");
+}
+
+// A thread suspended after its #10 expired is parked with no source; disable fork and
+// kill must still end it, so that wait fork returns.
+TEST_CASE("process: disable fork and kill end a thread suspended with its wake pending") {
+    const std::string out = run_capture(R"(
+        module t;
+          process c, r;
+          initial begin
+            fork begin c = process::self(); #10 $display("c ran"); end join_none
+            #2 c.suspend();
+            #20 disable fork;
+            wait fork;
+            $display("wait fork at %0t, c %s", $time, c.status().name());
+          end
+          initial begin
+            fork begin r = process::self(); #10 $display("r ran"); end join_none
+            #2 r.suspend();
+            #30 r.kill();
+            wait fork;
+            $display("wait fork at %0t, r %s", $time, r.status().name());
+          end
+        endmodule
+    )");
+    CHECK(out == "wait fork at 22, c KILLED\nwait fork at 32, r KILLED\n");
+}
+
+// 9.7: KILLED is "via kill() or disable". A fork child ended by a disable of its block,
+// of a block it was forked in, or an initial ended by a disable of its block.
+TEST_CASE("process: a thread ended by a disable reads KILLED") {
+    const std::string out = run_capture(R"(
+        module t;
+          process c, g, i1, k;
+          initial begin : I1
+            i1 = process::self();
+            #100 $display("I1 never");
+          end
+          initial begin
+            fork begin : C c = process::self(); #100 $display("C never"); end join_none
+            begin : B
+              fork begin g = process::self(); #100 $display("g never"); end join_none
+              #50;
+            end
+            $display("after B at %0t", $time);
+          end
+          initial begin
+            fork begin k = process::self(); #100; end join_none
+            #1 disable I1;
+            disable C;
+            disable B;
+            #1 $display("c=%s g=%s i1=%s k=%s", c.status().name(), g.status().name(),
+                        i1.status().name(), k.status().name());
+          end
+        endmodule
+    )");
+    CHECK(out == "after B at 1\nc=KILLED g=KILLED i1=KILLED k=WAITING\n");
+}
+
 // -- `wait fork` (LRM 9.6.1) ---------------------------------------------------
 
 // LRM-pinned. The barrier covers the whole subtree, not just immediate children: the

@@ -1113,3 +1113,25 @@ keeps naming the same object while a handle exists.
   xoshiro256++'s fixed point, so accepting it would make every later draw zero;
   `get_randstate` cannot produce it, so it can only come from a foreign string, which
   18.14.4 leaves undefined anyway.
+
+### 15a. Suspension, kill and disable (LRM 9.6.2, 9.7)
+
+- A design that calls `suspend()` (`DesignUses::process_suspend`) polls after every park in
+  this order: `kill` mark, suspension loop (each wake restarts the sequence), then the
+  `disable` polls. A suspended thread therefore runs nothing until resumed or killed, and a
+  `disable` mark is taken when it resumes. Designs without `suspend()` are unchanged.
+- The suspension loop holds the scheduled flag set (ORed, to keep trigger colours), so no
+  force-wake pushes it. `kill` / `disable fork` push a thread whose block shows WAKE_PENDING
+  or SELF_PARKED, as `resume` does. A remote `disable` of a block holding a suspended thread
+  is taken at the `resume`.
+- A thread ended by a `disable` reads KILLED (9.6.3: "terminates a process when applied to
+  the named block or statement being executed by the process"; 9.7: KILLED is "via kill()
+  or disable"). That is a fork child that a `disable` marked (its own block, a block or task
+  it was forked in), and an `initial` or fork child whose whole body is the disabled block.
+  A block inside a thread, an `always`, and a task activation are left and the thread goes
+  on. A lexical self-`disable` of the outermost block stays FINISHED (reading unclear).
+  Only designs that read `status()` emit this (`DesignUses::process_status`).
+- Not covered: a fork branch that is directly `t();` and `disable t` reads FINISHED.
+- A thread waiting on its own status is not woken by its own first park. KILLED is
+  announced at completion, not at the kill mark: the state word already reads KILLED when
+  `kill()` returns, and every killed thread completes in the same time step.
