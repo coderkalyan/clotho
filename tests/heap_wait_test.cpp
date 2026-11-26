@@ -988,3 +988,21 @@ TEST_CASE("wait on a method that compares an event property wakes when the prope
     )";
     CHECK(run_capture(src) == "merged at 3\nend\n");
 }
+
+// LRM 9.7 over 9.4.3. A thread waiting on its own status is not woken by its own park:
+// the condition is evaluated once, when the wait begins, and not again at the park.
+TEST_CASE("a thread waiting on its own status is not woken by its own park") {
+    constexpr std::string_view src = R"(
+        module m;
+          process me;
+          int evals;
+          function automatic process::state st(process h); evals++; return h.status(); endfunction
+          initial begin
+            me = process::self();
+            wait (st(me) != process::RUNNING);
+          end
+          initial #5 $display("evals=%0d", evals);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "evals=1\n");
+}
