@@ -5082,6 +5082,8 @@ private:
 
     void emit_proc_abort_poll();
 
+    void emit_polls_with_suspend();
+
     void lower_proc_kill(llvm::Value* target, bool with_self, bool branch_on_self = true);
 
     llvm::Value* proc_wait_node();
@@ -5348,6 +5350,13 @@ private:
     // value the ABI's `proc` argument carries (null otherwise), the pooled block a
     // fork child takes, the status stores at every park, and the completion hook.
     bool design_uses_process_  = false;
+    // Any `process::suspend()` (DesignUses::process_suspend): a thread can be SUSPENDED, so
+    // the polls after a park take the suspension into account (emit_polls_with_suspend) and
+    // `kill` wakes a thread parked in it (lower_proc_kill).
+    bool design_uses_suspend_  = false;
+    // Any `process::status()` (DesignUses::process_status): a thread's end by a `disable` is
+    // published as KILLED (emit_proc_disable_kill, lower_named_block).
+    bool design_uses_status_   = false;
     // Any ReactivePend, or any process that runs in Observed. Gates the entire
     // reactive region set: both queues, the drain blocks, and the Observed run.
     // A design with neither emits none of it.

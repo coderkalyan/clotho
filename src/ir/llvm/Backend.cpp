@@ -77,6 +77,8 @@ void Backend::run() {
     // none, the walk is provably empty, and a program-only design keeps paying
     // nothing for the blocks.
     design_uses_process_ = facts_.uses.process || (has_program_initial() && design_forks());
+    design_uses_suspend_ = facts_.uses.process_suspend;
+    design_uses_status_  = facts_.uses.process_status;
     // The reactive region set (LRM 4.4.2.5 - 4.4.2.7): wanted when there is
     // pass/fail code to schedule, a process in Observed that could schedule
     // some, or a program block, whose `initial` procedures run in Reactive

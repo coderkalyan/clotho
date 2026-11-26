@@ -569,6 +569,11 @@ bool Backend::tag_suspends(Inst::Tag t) {
 // the `disable` polls -- after the parking op's own resume bookkeeping, so a `wait` has
 // compacted itself out of its buckets before we leave.
 void Backend::emit_resume_polls() {
+    // A design that suspends threads takes the suspension into the polls themselves.
+    if (design_uses_suspend_ && design_uses_process_ && pcb_ != nullptr && proc_abort_exit() != nullptr) {
+        emit_polls_with_suspend();
+        return;
+    }
     if (design_uses_disable_) {
         emit_disable_poll();
         emit_task_abort_poll();
@@ -1095,6 +1100,52 @@ void Backend::emit_proc_abort_poll() {
     emit_proc_park_while_suspended();
 }
 
+// The polls after a park, in a design where a thread can be SUSPENDED (LRM 9.7).
+//
+// A suspended thread does nothing until it is resumed or killed, so the suspension is
+// tested before the polls that would let it carry on past a `disable`: such a mark is
+// taken when the thread runs again, not while it is meant to be stopped. And every wake
+// out of the suspension loop starts the sequence again, because what woke it may be a
+// `kill`, which has to be obeyed before the statement after the park (the loop used to
+// leave as soon as the state stopped reading SUSPENDED, a killed thread's state
+// included, and run on). A thread that suspends itself is parked here too: the park of
+// `suspend()` is a park like any other.
+void Backend::emit_polls_with_suspend() {
+    llvm::BasicBlock* exit = proc_abort_exit();
+    auto*             fn   = b_.GetInsertBlock()->getParent();
+    auto*             i32  = b_.getInt32Ty();
+    auto*             top  = llvm::BasicBlock::Create(ctx_, "poll.top", fn);
+    auto*             live = llvm::BasicBlock::Create(ctx_, "proc.alive", fn);
+    auto*             park = llvm::BasicBlock::Create(ctx_, "susp.park", fn);
+    auto*             done = llvm::BasicBlock::Create(ctx_, "susp.done", fn);
+    b_.CreateBr(top);
+
+    b_.SetInsertPoint(top);
+    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+    llvm::Value* ctl  = b_.CreateLoad(i32, ctlp);
+    b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)),
+                    leave_blocks(0, exit),
+                    live);
+
+    b_.SetInsertPoint(live);
+    b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(kProcStateMask)), b_.getInt32(kProcSuspended)),
+                    park,
+                    done);
+
+    b_.SetInsertPoint(park);
+    // Record that the wake we were parked for has already been delivered, so `resume`
+    // schedules instead of waiting for a source that will not fire twice.
+    b_.CreateStore(b_.CreateOr(ctl, b_.getInt32(kProcWakePend)), ctlp);
+    emit_suspend("susp.resume", { .kind = RT_TRACE_CTL_SUSPENDED });
+    b_.CreateBr(top);
+
+    b_.SetInsertPoint(done);
+    if (design_uses_disable_) {
+        emit_disable_poll();
+        emit_task_abort_poll();
+    }
+}
+
 // `p.kill()` (LRM 9.7) and `disable fork` (LRM 9.6.3). Mark the subtree, then
 // force-wake every marked thread exactly once so each aborts at its own poll
 // point; nothing is destroyed from outside. Killing the calling thread is the one
@@ -1202,9 +1253,10 @@ void Backend::lower_proc_query(Index i) {
     }
 }
 
-// Park while this thread is SUSPENDED (LRM 9.7). Two callers: the poll after every
-// park -- a thread suspended while it was blocked notices here -- and a
-// self-suspend, which parks immediately.
+// Park while this thread is SUSPENDED (LRM 9.7), as the poll after every park of a design
+// that never suspends a thread ends. No thread of such a design can be SUSPENDED, so the
+// loop is dead there; it stays so that those designs' code does not change. A design that
+// suspends takes emit_polls_with_suspend, which re-polls after each wake.
 //
 // Nothing is desensitised: the wheel cannot cancel and a static wait bucket cannot
 // be compacted, so the source the thread was parked on stays armed. When it fires
@@ -1244,7 +1296,9 @@ void Backend::emit_proc_park_while_suspended() {
 
 // `p.suspend()` (LRM 9.7). On another thread this is one store: it stays parked
 // where it is, and its poll turns the next wake into a re-park. On THIS thread the
-// suspension "takes place immediately", so the park happens here.
+// suspension "takes place immediately", so the park happens here, in the polls every
+// park ends with: a `kill` that lands on the suspended thread is obeyed before the
+// statement after the call.
 void Backend::emit_proc_suspend(llvm::Value* pcb) {
     auto* i32  = b_.getInt32Ty();
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -1273,7 +1327,8 @@ void Backend::emit_proc_suspend(llvm::Value* pcb) {
         auto* mine = llvm::BasicBlock::Create(ctx_, "susp.self", fn);
         b_.CreateCondBr(self, mine, skip);
         b_.SetInsertPoint(mine);
-        emit_proc_park_while_suspended();
+        assert(design_uses_suspend_ && "a suspend op sets DesignUses::process_suspend");
+        emit_polls_with_suspend();
         b_.CreateBr(skip);
     } else {
         b_.CreateBr(skip);
