@@ -2952,7 +2952,8 @@ private:
 
     void emit_event_fire_guarded(llvm::Value* handle, llvm::Value* wheel, uint32_t trigger);
 
-    void emit_event_wake_list(llvm::Value* obj, const TraceCause& why);
+    // `skip_flag`: a waiter whose scheduled flag is this one is left alone (the parking thread's own node).
+    void emit_event_wake_list(llvm::Value* obj, const TraceCause& why, llvm::Value* skip_flag = nullptr);
 
     void emit_event_link(llvm::Value* obj, llvm::Value* node, llvm::Value* handle,
                          llvm::Value* flag, bool record_owner = true);
@@ -5068,7 +5069,7 @@ private:
 
     uint32_t proc_status_notify() const;
 
-    void emit_proc_status_notify(llvm::Value* pcb);
+    void emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_flag = nullptr);
 
     void emit_proc_park_notify();
 

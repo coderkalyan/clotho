@@ -1685,7 +1685,7 @@ void Backend::emit_event_fire_guarded(llvm::Value* handle, llvm::Value* wheel, u
 // One-shot nodes are NOT bulk-cleared the way a dynamic bucket is (which resets
 // its whole length on fire): each waiter unlinks itself on resume, which is also
 // what makes a multi-event wait correct without a compaction pass.
-void Backend::emit_event_wake_list(llvm::Value* obj, const TraceCause& why) {
+void Backend::emit_event_wake_list(llvm::Value* obj, const TraceCause& why, llvm::Value* skip_flag) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = event_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -1710,7 +1710,11 @@ void Backend::emit_event_wake_list(llvm::Value* obj, const TraceCause& why) {
     llvm::Value* next = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeNext));
     llvm::Value* hdl  = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeHandle));
     llvm::Value* flag = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeFlag));
-    b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateLoad(sched_word_ty(), flag), b_.getInt64(0)), wake, step);
+    llvm::Value* armed = b_.CreateICmpEQ(b_.CreateLoad(sched_word_ty(), flag), b_.getInt64(0));
+    if (skip_flag != nullptr) {
+        armed = b_.CreateAnd(armed, b_.CreateICmpNE(flag, skip_flag));
+    }
+    b_.CreateCondBr(armed, wake, step);
 
     b_.SetInsertPoint(wake);
     emit_wake_push(b_, hdl, why);

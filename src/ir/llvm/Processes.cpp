@@ -889,7 +889,7 @@ uint32_t Backend::proc_status_notify() const {
 // its own expression, so a change of a thread it does not ask about costs it one
 // re-test. A thread nothing holds a handle to has no status anybody can read, and
 // wakes nobody.
-void Backend::emit_proc_status_notify(llvm::Value* pcb) {
+void Backend::emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_flag) {
     const uint32_t k = proc_status_notify();
     if (k == kNoNotify) {
         return;
@@ -902,7 +902,7 @@ void Backend::emit_proc_status_notify(llvm::Value* pcb) {
     b_.CreateCondBr(b_.CreateICmpNE(obj, llvm::ConstantPointerNull::get(ptr)), fire, cont);
     b_.SetInsertPoint(fire);
     llvm::Value* ev = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), chg_shared_slot(k)));
-    emit_event_wake_list(ev, { .kind = RT_TRACE_EVENT, .obj = ev });
+    emit_event_wake_list(ev, { .kind = RT_TRACE_EVENT, .obj = ev }, skip_flag);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -929,7 +929,8 @@ void Backend::emit_proc_park_notify() {
       cont);
     b_.SetInsertPoint(note);
     b_.CreateStore(b_.CreateOr(ctl, b_.getInt32(kProcSeenWait)), ctlp);
-    emit_proc_status_notify(pcb_);
+    // Not the parking thread's own waiter: its park is no news to itself.
+    emit_proc_status_notify(pcb_, sched_ptr_);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
