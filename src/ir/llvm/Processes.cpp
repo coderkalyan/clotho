@@ -1110,6 +1110,14 @@ void Backend::emit_proc_abort_poll() {
 // leave as soon as the state stopped reading SUSPENDED, a killed thread's state
 // included, and run on). A thread that suspends itself is parked here too: the park of
 // `suspend()` is a park like any other.
+//
+// The loop holds the scheduled flag set across its park, as a `#delay` does. The thread has
+// been woken and has no source, so "queued" is the truthful answer to every force-wake that
+// reads the flag (a `disable` of a block it is in): none of them can push it, and a
+// `disable` mark waits for the `resume`, which is when a stopped thread may leave a block.
+// Only `resume` and `kill` push a thread parked here (lower_proc_kill). The flag is ORed
+// rather than stored over: a statically subscribed `always` carries the colour of the
+// trigger that woke it in the same word, and its guards read it when the body starts.
 void Backend::emit_polls_with_suspend() {
     llvm::BasicBlock* exit = proc_abort_exit();
     auto*             fn   = b_.GetInsertBlock()->getParent();
@@ -1136,6 +1144,9 @@ void Backend::emit_polls_with_suspend() {
     // Record that the wake we were parked for has already been delivered, so `resume`
     // schedules instead of waiting for a source that will not fire twice.
     b_.CreateStore(b_.CreateOr(ctl, b_.getInt32(kProcWakePend)), ctlp);
+    if (sched_ptr_ != nullptr) {
+        b_.CreateStore(b_.CreateOr(b_.CreateLoad(sched_word_ty(), sched_ptr_), b_.getInt64(1)), sched_ptr_);
+    }
     emit_suspend("susp.resume", { .kind = RT_TRACE_CTL_SUSPENDED });
     b_.CreateBr(top);
 
@@ -1151,6 +1162,12 @@ void Backend::emit_polls_with_suspend() {
 // point; nothing is destroyed from outside. Killing the calling thread is the one
 // activation no wake can reach -- it is running, not parked -- so it takes its
 // abort exit directly, exactly as a self-`disable` does.
+//
+// A thread parked in the suspension loop (emit_polls_with_suspend) is the other one a
+// force-wake cannot reach: it has been woken once already and re-parked with no source, so
+// the scheduled flag the wake reads says "queued" and nothing would ever push it. The
+// block's own state says where it is: WAKE_PENDING or SELF_PARKED is set only there, and
+// survives the mark. It is pushed here, as `resume` pushes it, and its poll takes the abort.
 //
 // `branch_on_self` is false for exactly one caller, `$exit` (LRM 24.7,
 // lower_program_exit): it kills SEVERAL roots in a row, and the self-branch would
@@ -1190,6 +1207,22 @@ void Backend::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_o
     b_.SetInsertPoint(wake);
     llvm::Value* hdl = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 2));
     emit_trace_abort(hdl, nullptr, RT_TRACE_ABORT_KILL);
+    if (design_uses_suspend_) {
+        auto*        push  = llvm::BasicBlock::Create(ctx_, "kill.suspended", fn);
+        auto*        force = llvm::BasicBlock::Create(ctx_, "kill.force", fn);
+        llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field(p, kPcbCtl));
+        llvm::Value* in_loop =
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcWakePend | kProcSelfPark)), b_.getInt32(0));
+        b_.CreateCondBr(in_loop, push, force);
+
+        b_.SetInsertPoint(push);
+        emit_wake_push(b_, hdl, { .kind = RT_TRACE_FORCE });
+        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()),
+                       b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 4)));
+        b_.CreateBr(step);
+
+        b_.SetInsertPoint(force);
+    }
     emit_node_force_wake(acts, hdl, step);
 
     b_.SetInsertPoint(step);
