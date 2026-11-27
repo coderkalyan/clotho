@@ -262,7 +262,8 @@ bool optimize_module(llvm::Module& m, bool o3) {
     // before a reader reaches the net its member stored.
     if (const char* const lim = std::getenv("CLOTHO_MSSA_LIMIT"); lim != nullptr) {
         const auto& options = llvm::cl::getRegisteredOptions();
-        for (const char* name : { "memssa-check-limit", "earlycse-mssa-optimization-cap" }) {
+        for (const char* name : { "memssa-check-limit", "earlycse-mssa-optimization-cap", "memdep-block-scan-limit",
+                                  "memdep-block-number-limit" }) {
             const auto it = options.find(name);
             if (it == options.end() || it->second->addOccurrence(0, name, lim)) {
                 llvm::errs() << "llvm backend: cannot set '" << name << "' to " << lim << "\n";
@@ -297,7 +298,13 @@ bool optimize_module(llvm::Module& m, bool o3) {
         // Experiment ($CLOTHO_LATE_CSE): EarlyCSE again once InstCombine has put
         // every address in one canonical form, so two GEPs of one signal become
         // one pointer and a store forwards to its reloads.
-        const std::string late = std::getenv("CLOTHO_LATE_CSE") != nullptr ? "early-cse<memssa>," : "";
+        // Experiment ($CLOTHO_GVN): GVN forwards a store to a load across the
+        // joins of 4-state diamonds, where EarlyCSE's MemorySSA check gives up.
+        // Its MemoryDependence limits come from $CLOTHO_MSSA_LIMIT.
+        std::string late = std::getenv("CLOTHO_LATE_CSE") != nullptr ? "early-cse<memssa>," : "";
+        if (std::getenv("CLOTHO_GVN") != nullptr) {
+            late += "gvn,";
+        }
         if (auto err = pb.parsePassPipeline(mpm,
                                             std::string("coro-early,"
                                             "cgscc(inline,function(sroa," + cse + ",simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
