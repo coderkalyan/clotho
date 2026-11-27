@@ -870,6 +870,12 @@ llvm::Value* Backend::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
 // inside a group of the instance, the base loaded from its record. An unscoped
 // signal outside a group keeps the direct root GEP.
 llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
+    // Experiment ($CLOTHO_LOCAL_NETS): a local net of the group being lowered.
+    if (!local_alloca_.empty()) {
+        if (const auto it = local_alloca_.find(static_cast<uint32_t>(&s - slots_.data())); it != local_alloca_.end()) {
+            return it->second;
+        }
+    }
     // Experiment ($CLOTHO_INVARIANT_BASE, comb-instance): a record's state
     // pointer and its bindings are filled at start-up and never written again,
     // so their loads are invariant and every access shares one base.

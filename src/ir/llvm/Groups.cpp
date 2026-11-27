@@ -1210,4 +1210,136 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     return entry;
 }
 
+// Experiment ($CLOTHO_LOCAL_NETS, comb-instance). A signal is local to its comb
+// group when the group's activation is its whole life:
+//  - every process that reads, writes or waits on it is a member of that group,
+//    and no function reads or writes it;
+//  - one process writes it, with a whole-signal store at the top level of its
+//    body that comes before every load of it there (so, members running in
+//    producer-before-consumer order, no read ever sees a value from an earlier
+//    activation);
+//  - nothing else can reach it: no waiters (self-wakes are off), no port, no
+//    binding or virtual-interface access, no event, packed storage only, and no
+//    VCD in the design ($dumpvars is decided at run time);
+//  - the same holds for that signal in every instance of the unit, whose code is
+//    shared.
+// Declaration initializers (PreInit) do not count: they write instance state,
+// which a local net's readers never look at.
+void Backend::classify_local_nets() {
+    const auto all  = mod_.processes();
+    const auto sigs = mod_.signals();
+    local_net_.assign(sigs.size(), 0);
+    if (!config_.comb_instance || std::getenv("CLOTHO_LOCAL_NETS") == nullptr || facts_.uses.vcd) {
+        return;
+    }
+    std::vector<int64_t> group(all.size(), -1);
+    for (uint32_t g = 0; g < groups_.size(); ++g) {
+        if (group_comb_[g]) {
+            for (const uint32_t m : groups_[g]) {
+                group[m] = g;
+            }
+        }
+    }
+    constexpr int64_t none = -2, many = -1;
+    std::vector<int64_t>  owner(sigs.size(), none);
+    std::vector<uint32_t> writers(sigs.size(), 0);
+    std::vector<uint8_t>  first_full(sigs.size(), 0);
+    const auto touch = [&](uint32_t s, int64_t g) {
+        owner[s] = owner[s] == none ? g : (owner[s] == g ? g : many);
+    };
+    for (uint32_t k = 0; k < all.size(); ++k) {
+        if (all[k].activation == Activation::PreInit) {
+            continue;
+        }
+        const int64_t g = group[k];
+        std::set<uint32_t> wrote;
+        for (const Signal s : facts_.processes[k].body.writes) {
+            touch(static_cast<uint32_t>(s), g);
+            wrote.insert(static_cast<uint32_t>(s));
+        }
+        for (const uint32_t s : wrote) {
+            ++writers[s];
+        }
+        for (const Signal s : facts_.processes[k].body.reads) {
+            touch(static_cast<uint32_t>(s), g);
+        }
+        for (const WaitEvent& w : all[k].wait_events) {
+            touch(static_cast<uint32_t>(w.signal), g);
+        }
+        if (g < 0) {
+            continue;
+        }
+        // The first top-level whole-signal store of each signal, and the first load.
+        const Ir&                         ir = all[k].ir;
+        std::map<uint32_t, uint32_t>      store_at;
+        for (const Index i : ir.root()) {
+            if (ir.tag(i) == Inst::Tag::Store && ir.tag(ir.payload(i).binary.l) == Inst::Tag::Signal) {
+                store_at.try_emplace(static_cast<uint32_t>(ir.payload(ir.payload(i).binary.l).signal),
+                                     static_cast<uint32_t>(i));
+            }
+        }
+        std::map<uint32_t, uint32_t> load_at;
+        for (uint32_t j = 0; j < ir.inst_count(); ++j) {
+            const auto i = static_cast<Index>(j);
+            if (ir.tag(i) != Inst::Tag::Load) {
+                continue;
+            }
+            const Index root = lvalue_root(ir, ir.payload(i).unary).root;
+            if (ir.tag(root) == Inst::Tag::Signal) {
+                load_at.try_emplace(static_cast<uint32_t>(ir.payload(root).signal), j);
+            }
+        }
+        for (const auto& [s, at] : store_at) {
+            const auto l = load_at.find(s);
+            first_full[s] = l == load_at.end() || l->second > at ? 1 : 0;
+        }
+    }
+    for (const BodyFacts& f : facts_.functions) {
+        for (const Signal s : f.reads) {
+            owner[static_cast<uint32_t>(s)] = many;
+        }
+        for (const Signal s : f.writes) {
+            owner[static_cast<uint32_t>(s)] = many;
+        }
+    }
+    std::vector<uint8_t> ok(sigs.size(), 0);
+    for (uint32_t s = 0; s < sigs.size(); ++s) {
+        const SignalSlot& slot = slots_[s];
+        ok[s] = owner[s] >= 0 && writers[s] == 1 && first_full[s] != 0 && !signal_has_waiters(static_cast<Signal>(s)) &&
+                !uniform(static_cast<Signal>(s)) && port_of(slot) == nullptr && !vif_sig_[s] && !sigs[s].is_event &&
+                !slot.is_array && types::storage_class(mod_.pool, sigs[s].type) == types::StorageClass::Plane &&
+                slot.storage_ty != nullptr;
+    }
+    // Agree across the instances of a unit: a signal is named by its owner's state
+    // type and its field path there.
+    std::map<std::pair<llvm::Type*, std::vector<uint32_t>>, uint8_t> unit_ok;
+    for (uint32_t s = 0; s < sigs.size(); ++s) {
+        const SignalSlot& slot = slots_[s];
+        if (slot.anchor == SignalSlot::no_anchor) {
+            continue;
+        }
+        const auto [it, fresh] = unit_ok.try_emplace({ anchors_[slot.anchor].ty, slot.path }, ok[s]);
+        if (!fresh) {
+            it->second = it->second & ok[s];
+        }
+    }
+    uint64_t n = 0, bytes = 0, local_bytes = 0;
+    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
+    for (uint32_t s = 0; s < sigs.size(); ++s) {
+        const SignalSlot& slot = slots_[s];
+        const bool local = slot.anchor == SignalSlot::no_anchor ? ok[s] != 0
+                                                                 : unit_ok[{ anchors_[slot.anchor].ty, slot.path }] != 0;
+        local_net_[s] = local ? 1 : 0;
+        const uint64_t size = slot.storage_ty != nullptr ? dl.getTypeAllocSize(slot.storage_ty) : 0;
+        bytes += size;
+        if (local) {
+            ++n;
+            local_bytes += size;
+        }
+    }
+    std::fprintf(stderr, "local-nets: %llu of %zu signals (%llu of %llu bytes of signal storage)\n",
+                 static_cast<unsigned long long>(n), sigs.size(), static_cast<unsigned long long>(local_bytes),
+                 static_cast<unsigned long long>(bytes));
+}
+
 } // namespace clotho::ir::backend

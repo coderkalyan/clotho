@@ -381,6 +381,23 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             mask_row  = b_.CreateInBoundsGEP(wake_mask_ty(), sym(wake_mask_gv_),
                                              ctx_field(a, a.ctx_wake_base, b_.getInt32Ty()), "mask.row");
         }
+        // Experiment ($CLOTHO_LOCAL_NETS): each local net a member writes lives
+        // in an alloca for this activation (classify_local_nets), so SROA makes
+        // it a value and instance state never sees it.
+        local_alloca_.clear();
+        if (config_.comb_instance && group_comb_[g_]) {
+            if (local_net_.empty()) {
+                classify_local_nets();
+            }
+            for (const uint32_t m : members) {
+                for (const Signal s : facts_.processes[m].body.writes) {
+                    const auto si = static_cast<uint32_t>(s);
+                    if (local_net_[si] != 0 && !local_alloca_.contains(si)) {
+                        local_alloca_[si] = b_.CreateAlloca(slots_[si].storage_ty, nullptr, "net");
+                    }
+                }
+            }
+        }
         // Run each member body per activation, freeing its string temporaries
         // afterward — a thunk has no frame to persist them in (a per-call cost
         // paid only by string-using bodies). frame_slots_ is empty for a
@@ -399,6 +416,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             deinit_body_strings();
             close_guard(join);
         }
+        local_alloca_.clear();
         b_.CreateRetVoid();
         if (config_.comb_instance && std::getenv("CLOTHO_CALL_NOALIAS") != nullptr) {
             annotate_signal_scope(*fn_, own_ctx_);

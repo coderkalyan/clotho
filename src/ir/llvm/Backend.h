@@ -2782,6 +2782,9 @@ private:
     void emit_trigger_failsafe(llvm::Value* flag, llvm::Value* mask);
 
     void compute_trigger_masks();
+    // Experiment ($CLOTHO_LOCAL_NETS, comb-instance): decide which signals live
+    // only within one comb group's activation (local_net_).
+    void classify_local_nets();
 
     uint8_t colour_of(const WaitEvent& w) const;
 
@@ -5933,6 +5936,11 @@ private:
     // ordered for each other). Such a group is always a schedule group of its
     // own, never one of several rows (build_sched_groups).
     std::vector<bool>                   group_comb_;
+    // Experiment ($CLOTHO_LOCAL_NETS): per signal, 1 when the net is local to its
+    // comb group, so the group keeps it in an alloca instead of instance state;
+    // while a group lowers, that alloca for each local net it writes (storage_ptr).
+    std::vector<uint8_t>                       local_net_;
+    std::unordered_map<uint32_t, llvm::Value*> local_alloca_;
     // Schedule groups (build_sched_groups): what the seed loop creates one handle
     // for and subscribes once. A coroutine group is its own; the thunk groups
     // that wait on the same events are the rows of one, which runs them in rank
