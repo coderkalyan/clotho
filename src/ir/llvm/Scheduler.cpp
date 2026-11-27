@@ -555,7 +555,7 @@ void Backend::lower_program_exit(Index i) {
         // reactive-home continuous process). 24.7 answers by where the CALLING
         // THREAD originates, and a shared body lowered once cannot name it: that
         // needs per-thread program identity in the control block (the same thing
-        // the thread-carried home region needs, docs/design/program-blocks.md §6).
+        // the thread-carried home region needs, docs/design/program-blocks.md).
         // Refused rather than guessing an instance or silently ignoring the call.
         throw BackendError{ "`$exit` in a subroutine reachable from more than one program "
                             "instance's `initial` procedures, or from an `initial` and from "
@@ -697,7 +697,7 @@ void Backend::emit_program_end(uint32_t proc_index) {
         // instance's node and NOT including it, since the node is not a thread.
         // Every marked thread is force-woken exactly once and leaves through its
         // own abort exit, so nothing is destroyed from outside and there is no
-        // second termination protocol (docs/design/process-class.md §7.1).
+        // second termination protocol (docs/design/process-class.md).
         // Before the implicit $finish below, which is the clause's own order.
         lower_proc_kill(root, /*with_self=*/false);
         b_.CreateBr(rest);
@@ -1130,7 +1130,7 @@ void Backend::ensure_reactive_queue() {
 // continuous process is a Reactive-region event like a program thread (LRM
 // 24.3.1), and 4.7 leaves the order of Reactive events open; running the
 // continuous ones ahead of any program code is what lets a program read its
-// inputs settled (docs/design/program-blocks.md §3.1).
+// inputs settled (docs/design/program-blocks.md).
 //
 // Created once, and only for a design with such a process
 // (design_uses_reactive_cont_). An overflow is reported as the reactive ring: it
@@ -1845,7 +1845,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         // Reactive-region events and 4.7 leaves their order open; settling the
         // continuous ones first is what lets a program read its inputs settled,
         // whether the copy was queued at the start of the region or woken by program
-        // code a moment ago (docs/design/program-blocks.md §3.1, docs/LRM_NOTES.md note
+        // code a moment ago (docs/design/program-blocks.md, docs/LRM_NOTES.md note
         // 50). `from_cont` says which ring the pop below takes.
         llvm::Value* ready     = b_.CreateICmpNE(rhd, rtl);
         llvm::Value* from_cont = nullptr;
@@ -2117,7 +2117,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     auto* live = llvm::BasicBlock::Create(ctx_, "wheel.ticked", fn);
     b_.CreateCondBr(b_.CreateICmpNE(ticked, b_.getInt32(0)), live, wdone);
     b_.SetInsertPoint(live);
-    // THE safepoint (docs/design/garbage-collection.md §2, F1). This is the
+    // THE safepoint (docs/design/garbage-collection.md, F1). This is the
     // drain loop's quiescent edge: the active ring, the inactive queue, the
     // NBA region and the reactive ring have all drained to reach here, so
     // every process in the design is parked at a suspend inside its own

@@ -770,7 +770,7 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 // carry only a packed integral or a dynamic array, which is why `join` refused a
 // string / real / unpacked / queue / handle local outright. `join`'s "the parent
 // outlives every child" also has one real counterexample: `kill` on a joining parent
-// (docs/design/process-class.md §11), which left a child holding a pointer into a freed
+// (docs/design/process-class.md), which left a child holding a pointer into a freed
 // coroutine frame. One storage rule for all three kinds retires both problems, and
 // costs nothing in a body whose forks capture nothing.
 struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
@@ -993,7 +993,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 break;
             case StatementKind::DisableFork:
                 // Lowerable everywhere else (LRM 9.6.3, docs/design/process-class.md
-                // §8), but not here, and the reason is identity rather than region: an
+                // ), but not here, and the reason is identity rather than region: an
                 // action block is not a thread of its own -- it is pended as a task
                 // body and runs on the monitor process's control block -- so the
                 // descendants it would end are the monitor's, which is not what the
@@ -3930,7 +3930,7 @@ private:
     // because LRM 18.17.7's own GenQueue example is left-recursive and a recursive
     // production is the clause's stated way to loop. Every production of one
     // randsequence shares one signature, so any may call any other
-    // (docs/design/randsequence.md §6):
+    // (docs/design/randsequence.md):
     //
     //   randseq.<name>( <this>, output bit $abort, <output T $result>,
     //                   <declared formals>, <captures...> )
@@ -5438,7 +5438,7 @@ private:
         // synthesized `output` formals: `$abort`, which a `break` with no enclosing
         // loop raises and every caller tests (18.17.6), and `$result`, which a
         // non-void production's `return expr` writes (18.17.7). See
-        // docs/design/randsequence.md §6.
+        // docs/design/randsequence.md.
         bool     in_randseq         = false;
         uint32_t randseq_abort      = 0;
         bool     randseq_has_result = false;

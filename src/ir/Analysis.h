@@ -19,7 +19,7 @@
 //
 // What this is NOT. Nothing here mutates the IR; `Ir` is frozen by construction
 // and Clotho deliberately has no IR-rewriting pass (see
-// docs/design/synthesis-and-lsp-scoping.md §2). Every result is a side table a
+// docs/design/synthesis-and-lsp-scoping.md). Every result is a side table a
 // consumer reads while lowering. Facts that iterate -- the monotone may-x /
 // may-z lattices -- iterate over the lattice, never over the IR.
 //
@@ -194,7 +194,7 @@ struct BodyFacts {
     // this set errs towards too many edges, never too few.
     //
     // `reads` is NOT closed over this, and must not be. A fork parent does not
-    // inherit its children's sensitivity: docs/design/fork-join.md §D
+    // inherit its children's sensitivity: docs/design/fork-join.md
     // ("Sensitivity attribution") gives each child its own subscription, and
     // absorbing a child's reads here would wake the parent on signals its own
     // body never samples.
@@ -256,16 +256,16 @@ struct DesignUses {
     // processes or functions, like `disable`. Gates the per-thread control blocks,
     // the ABI argument carrying the calling thread's block, the status stores at
     // every park and the pooled blocks fork children take -- a design that never
-    // names `process` emits none of it (docs/design/process-class.md §9).
+    // names `process` emits none of it (docs/design/process-class.md).
     bool process = false;
     // A `process` randstate op (srandom / get_randstate / set_randstate). Forces every
     // thread to OWN its generator state rather than sharing the module-wide one: the
     // target of `p.srandom()` is a handle, so which thread gets reseeded is not
-    // statically known (docs/design/process-class.md §7.4).
+    // statically known (docs/design/process-class.md).
     bool process_randstate = false;
     // A `ref` actual at some call site is a place inside a container's HEAP
     // storage -- a dynamic-array / queue element, an associative-array entry, or a
-    // member or element reached through one (docs/design/data-model.md §3.0). Only
+    // member or element reached through one (docs/design/data-model.md). Only
     // such a call can pass a witness chain, so only a design that has one
     // registers the epoch-to-name table a staleness report reads.
     bool ref_epoch = false;
@@ -291,7 +291,7 @@ struct DesignFacts {
     // May carry a nonzero x (unknown) plane. The may-plane analog of `may_z`.
     //
     // Coarse by construction: "never-x iff every operand is never-x", per
-    // docs/design/never-x-inference.md §5. Sound, and sufficient for deciding
+    // docs/design/never-x-inference.md. Sound, and sufficient for deciding
     // 2-state storage narrowing. NOT precise enough to drive a user-facing
     // diagnostic -- it does not model absorption, so `x & 1'b0` reports may-x even
     // though every semantics gives 0. A report needs the per-bit value lattice

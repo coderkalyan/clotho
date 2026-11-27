@@ -14,8 +14,8 @@ int64_t Lowerer::cover_const(const Expression& e, const char* what) {
     if (!cv.isInteger()) {
         // TODO: a non-constant bin bound or coverage option (LRM 19.5.1's
         // `bins good = {[low:high]}` over covergroup formals). It needs the bin
-        // table built per instance at construction time -- see §6.2 of the
-        // design document -- rather than folded into the static model.
+        // table built per instance at construction time -- see
+        // docs/design/functional-coverage.md -- rather than folded into the static model.
         fail(std::string("a non-constant ") + what + " is not supported");
     }
     const std::optional<int64_t> n = cv.integer().as<int64_t>();
@@ -197,7 +197,7 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
     if (!bin.getTransList().empty() || bin.isDefaultSequence) {
         // TODO: transition bins (LRM 19.5.2). A per-bin automaton over the
         // sampled-value stream with state that survives across samples, plus
-        // `default sequence`; see §11 P3 of the design document.
+        // `default sequence`; see docs/design/functional-coverage.md.
         fail("a transition coverage bin is not supported");
     }
     if (bin.getSetCoverageExpr() != nullptr) {
@@ -493,8 +493,8 @@ uint32_t Lowerer::cover_type_of(const slang::ast::CovergroupType& cgt) {
                 break;
             case SymbolKind::CoverCross:
                 // TODO: `cross` (LRM 19.6). The cartesian product of target bins
-                // plus the binsof / intersect / with select algebra; see §11 P2
-                // of the design document.
+                // plus the binsof / intersect / with select algebra; see
+                // docs/design/functional-coverage.md.
                 fail("cross coverage (LRM 19.6) is not supported");
             case SymbolKind::TransparentMember:
                 // Only a derived covergroup has these, and that is refused above.
@@ -848,7 +848,7 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
 // Activation::Observed process per covergroup TYPE walks that type's instance
 // registry and samples each one, rather than one process per instance: an
 // Observed body is resumed unconditionally at every settled point, so the cost
-// has to be per type (see §5 of the design document).
+// has to be per type (see docs/design/functional-coverage.md).
 void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_t type_idx, ir::FunctionId sample) {
     const slang::ast::TimingControl* ev = cgt.getCoverageEvent();
     if (ev == nullptr) {

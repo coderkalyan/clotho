@@ -1073,9 +1073,9 @@ ir::FunctionId Lowerer::function_id(const SubroutineSymbol& sub) {
     }
     // No per-formal type guard here: every storage class now passes in every
     // direction. `ref` aliases the actual's live storage through a fat pointer
-    // (docs/design/data-model.md §3); a Managed handle — string, dynamic array,
+    // (docs/design/data-model.md); a Managed handle — string, dynamic array,
     // queue, assoc — passes as one handle pointer with a deep copy in and a
-    // move / deep copy back (§6); an aggregate passes as one storage pointer.
+    // move / deep copy back; an aggregate passes as one storage pointer.
     // The residual restrictions are per-ACTUAL and live at the call site
     // (build_call_args) or on the formal's own type in build_function.
 
@@ -1901,7 +1901,7 @@ std::optional<ir::Index> Lowerer::lower_user_call(const CallExpression& call, ir
     // Through an INTERFACE-class handle (LRM 8.26) the same call dispatches on
     // the design-wide index of the method's name instead of a vtable slot: slot
     // numbers are per single-inheritance hierarchy, so two unrelated implementers
-    // of one interface do not agree on one (docs/design/interface-classes.md §5).
+    // of one interface do not agree on one (docs/design/interface-classes.md).
     ir::Index c;
     if (is_virtual) {
         const ir::Ref    recv  = virtual_recv_class(call);

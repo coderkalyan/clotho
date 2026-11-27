@@ -68,7 +68,7 @@ void Backend::run() {
     // after each suspend inside a targeted region -- and widens the
     // ring-overflow guard, which was fork-only until force-wake existed.
     design_uses_disable_  = facts_.uses.disable;
-    // Gates every process-control site (docs/design/process-class.md §9).
+    // Gates every process-control site (docs/design/process-class.md).
     // LRM 24.3 turns it on with no mention of `process` in the source at all:
     // when a program's `initial` procedures have all ended, that program
     // terminates their descendant threads, and that IS the `kill` subtree walk,

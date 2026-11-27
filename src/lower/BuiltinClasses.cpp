@@ -7,7 +7,7 @@ namespace clotho::lower {
 // Lower the built-in `process` class (LRM 9.7). Unlike a user class, its body is
 // not a property table: slang synthesizes only method signatures, so the object
 // carries ONE hidden `chandle` naming the thread's control block (a native,
-// untraced record — see docs/design/process-class.md §4). Everything else about
+// untraced record — see docs/design/process-class.md). Everything else about
 // the handle is an ordinary class handle: a 64-bit 2-state word, `null` == 0,
 // `==` an identity compare, storable in a variable or a class property.
 //
@@ -53,7 +53,7 @@ ir::Ref Lowerer::lower_process_class(const slang::ast::ClassType& clt) {
 // synthesized here: the key count, plus the two words of its FIFO wait queue.
 // Everything else is an ordinary class: the handle is a 64-bit 2-state word,
 // `null` is 0, `==` is identity, and it is storable in a variable, a class
-// property or a container. See docs/design/mailbox-and-semaphore.md §4.1.
+// property or a container. See docs/design/mailbox-and-semaphore.md.
 //
 // The key count is SIGNED 64-bit, not `int`: LRM 15.3.1 says the count "can
 // increase beyond keyCount when more keys are put into the semaphore than are
@@ -120,7 +120,7 @@ void Lowerer::push_sync_body(const slang::ast::ClassType& sync, std::vector<ir::
         // dynamically typed element -- a per-slot descriptor plus a run-time
         // type identity for 15.4.5's type check, 15.4.6's negative return and
         // 15.4.8's -- which is a new rt_elem kind and a new notion of type
-        // equality (docs/design/mailbox-and-semaphore.md §8).
+        // equality (docs/design/mailbox-and-semaphore.md).
         fail("the typeless std::mailbox (LRM 15.4.9) is not supported; use mailbox #(T)");
     }
     const ir::Ref elem = lower_type(mt);
@@ -224,8 +224,8 @@ bool Lowerer::is_sync_class(const slang::ast::ClassType& clt) {
 //
 // `get` waiters and `peek` waiters are separate queues because a peek consumes
 // nothing: LRM 15.4.7 unblocks every peeker while a message remains, which is
-// the one place the FIFO discipline of 15.4.5 must not apply (§6.2 of the
-// design doc).
+// the one place the FIFO discipline of 15.4.5 must not apply (see
+// docs/design/mailbox-and-semaphore.md).
 ir::Ref Lowerer::lower_mailbox_class(const slang::ast::ClassType& clt) {
     // The body first: it lowers the message type, which is what can refuse.
     std::vector<ir::FieldRow> fields;
@@ -510,7 +510,7 @@ std::optional<ir::Index> Lowerer::lower_process_method(const CallExpression&   c
 // Lower a call to a built-in synchronization method (LRM 15.3, 15.4). Each
 // expands HERE, into ordinary IR over the object's synthetic body plus the two
 // wait-queue primitives: the resource test is a frontend compare, the park /
-// wake discipline is the backend's. See docs/design/mailbox-and-semaphore.md §6.
+// wake discipline is the backend's. See docs/design/mailbox-and-semaphore.md.
 std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call,
                                                     const SubroutineSymbol& sub,
                                                     ir::Builder&            b) {
@@ -556,7 +556,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         // LRM 15.3.4 defines this on availability alone: it never joins the
         // waiting queue, so 15.3.3's FIFO rule -- which is about that queue --
         // does not constrain it, and a queued waiter does not block it. Recorded
-        // in the design doc §15; Verilator agrees.
+        // in docs/design/mailbox-and-semaphore.md; Verilator agrees.
         const ir::Index n     = count();
         const ir::Index ok    = b.binary(ir::Inst::Tag::SGe, keys(), n, l);
         const ir::Index dst   = field(kSemKeys);
@@ -599,7 +599,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
 // Lower a call to a built-in `mailbox #(T)` method (LRM 15.4). The FIFO is an
 // ordinary queue member, so `num` / the `try_*` trio are the queue tags plus one
 // bound test, and the three blocking methods wrap those in the same park /
-// retest / leave loop `semaphore::get` uses. §6.2 of the design doc.
+// retest / leave loop `semaphore::get` uses. See docs/design/mailbox-and-semaphore.md.
 std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   call,
                                                        const SubroutineSymbol& sub,
                                                        ir::Builder&            b) {

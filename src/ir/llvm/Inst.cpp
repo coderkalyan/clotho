@@ -452,7 +452,7 @@ void Backend::lower_inst(Index i) {
                   b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
                 // The element place is rooted in this handle's heap buffer, so
                 // a `ref` formed through it records the handle's relocation
-                // epoch (docs/design/data-model.md §3.1).
+                // epoch (docs/design/data-model.md).
                 llvm::Value* epoch = b_.CreateStructGEP(
                   dynarr_slot_ty(), handle, handle_epoch_field(es.array_type));
                 // LRM 7.4.5 covers "an unpacked array of any kind": an x/z
@@ -525,7 +525,7 @@ void Backend::lower_inst(Index i) {
                   b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 3));
                 // A place rooted in this ring buffer records the handle's
                 // relocation epoch, so a `ref` formed through it detects a later
-                // push / pop / insert / delete (docs/design/data-model.md §3.1).
+                // push / pop / insert / delete (docs/design/data-model.md).
                 llvm::Value* epoch = b_.CreateStructGEP(
                   queue_slot_ty(), handle, handle_epoch_field(es.array_type));
                 // An x/z index is invalid for an unpacked array of any kind
@@ -656,8 +656,8 @@ void Backend::lower_inst(Index i) {
             el.ref_wake_ctx  = hlv.ref_wake_ctx;
             // An entry's slot lives until that entry is erased, so a `ref`
             // through it records the map's relocation epoch, appended to whatever
-            // containers the MAP itself sits inside (docs/design/data-model.md
-            // §3.1) — `d[i][k]` watches the dynamic array and then the map.
+                // containers the MAP itself sits inside (docs/design/data-model.md)
+                // — `d[i][k]` watches the dynamic array and then the map.
             el.epoch_chain       = hlv.epoch_chain;
             el.epoch_chain.push_back(b_.CreateStructGEP(assoc_slot_ty(), el.assoc_handle,
                                                         handle_epoch_field(aa.assoc_type)));
@@ -823,7 +823,7 @@ void Backend::lower_inst(Index i) {
             // holds (Gc.h).
             //
             // The common case emits NO call at all: the bump sequence is inlined
-            // (emit_gc_alloc_fast, design §4.3) and reaches rt_gc_alloc_slow only
+            // (emit_gc_alloc_fast) and reaches rt_gc_alloc_slow only
             // when the mutator's current hole cannot satisfy the request. A class
             // at or above the large-object threshold has no hole to bump and keeps
             // the out-of-line rt_gc_alloc. Either way the mutator pointer costs
@@ -876,10 +876,10 @@ void Backend::lower_inst(Index i) {
             // THE place a write barrier's owner is established: every store into a
             // class property descends from here, and nothing else in this file
             // produces an object-rooted lvalue, so "no barrier for design state,
-            // statics or frame locals" holds by construction (§7).
+            // statics or frame locals" holds by construction.
             // A handle straight out of ClassNew gets the owner too, though the object
             // is young when the allocator returns it. An allocation can run a collection
-            // (design §6.1), and a property initializer or a constructor argument in the
+            // and a property initializer or a constructor argument in the
             // same statement is itself a `new`: the collection finds this object in a
             // register or on the stack, promotes it, and the store that follows lands in
             // an old object nothing has logged.
@@ -1017,7 +1017,7 @@ void Backend::lower_inst(Index i) {
                 str_chg_after(lv, snap);
                 return;
             }
-            // The generational write barrier (§7). One site covers both store
+            // The generational write barrier. One site covers both store
             // paths below -- a deferred assoc element and a plain or guarded leaf
             // -- because gc_owner is non-null for exactly the places whose storage
             // a young collection does not scan: a class property, an interior
@@ -1089,14 +1089,14 @@ void Backend::lower_inst(Index i) {
             // Every nonblocking route below stages the value in a shadow or a record
             // the NBA region replays by copy, so this is the one place to check it.
             emit_encoding_check(rhs, type_of(rhs_i).four_state, i);
-            // The barrier for a nonblocking write into a class property (§7). It is
+            // The barrier for a nonblocking write into a class property. It is
             // emitted at the STAGING site, not at the commit, because the commit is
             // the runtime's own memcpy out of a staging pool and carries no owner
             // identity. Frontend-refused today for a class property, so the owner is
             // null and this is a no-op; kept so a widening cannot skip it.
             //
             // Staging and commit ARE separated by a collection now: an allocation that has
-            // outrun its budget collects (design §6.1), in any process of the same active
+            // outrun its budget collects, in any process of the same active
             // region. What keeps the staged HANDLE alive across it is that every place one
             // can sit is a root: the block shadow is a scanned range (emit_gc_root_tables),
             // the record queues of an array element, a virtual-interface member, an
@@ -1179,7 +1179,7 @@ void Backend::lower_inst(Index i) {
             // assoc resolution so `dlv` is the final destination, and before the
             // guard so the guarded path is covered too. gc_owner is
             // non-null only when the destination's type can reach a handle, so a
-            // handle-free record copy emits nothing (§7).
+            // handle-free record copy emits nothing.
             emit_gc_barrier_for(
               dlv,
               std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(info.type)),
@@ -2677,7 +2677,7 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.is_string   = s.is_string;
     }
     // A class handle can land in this signal's storage, and a young collection reads only the
-    // state slots stored to since the last one: the stores into it are logged (§7).
+    // state slots stored to since the last one: the stores into it are logged.
     if (reaches_class_handle(s.ir_type)) {
         lv.gc_state_base = lv.base;
         lv.gc_state_sig  = sig;
@@ -2691,7 +2691,7 @@ LValue Backend::signal_lvalue(Signal sig) {
 //
 // Resolving a ref local emits the relocation-epoch check first, so an access
 // through a ref whose actual was a container element that has since moved is
-// reported rather than performed (docs/design/data-model.md §3).
+// reported rather than performed (docs/design/data-model.md).
 LValue Backend::local_lvalue(uint32_t index) {
     const FrameSlot& s    = frame_slots_[index];
     llvm::Value*     base = nullptr;

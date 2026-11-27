@@ -1330,7 +1330,7 @@ TEST_CASE("nonblocking whole-queue register and managed elements") {
 // -- Class-handle elements (LRM 7.10 with 8.3) ---------------------------------
 //
 // A handle element needs no lifecycle: the value IS the 64-bit handle, objects are
-// never freed (docs/design/classes.md §7), copying a queue copies handles (not
+// never freed (docs/design/classes.md), copying a queue copies handles (not
 // objects), and `==` on two handles is identity. So the POD element path carries it
 // as-is -- only the element-type gate had to admit it.
 

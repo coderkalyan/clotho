@@ -104,7 +104,7 @@ llvm::Constant* Backend::gc_offsets_global(const std::vector<uint32_t>& offsets,
 // `emit_variable_agg_key_bytes` writes a variable one, all as struct fields in
 // declaration order, then array elements in order, a length before a string, a
 // count before a container's elements, and `ceil(W/8)` bytes per scalar leaf with
-// no padding (assoc-keys.md §4). Keeping the same shape is what makes this program
+// no padding (assoc-keys.md). Keeping the same shape is what makes this program
 // provably the one the bytes were written by. The layout is SERIALIZED, not
 // storage: a storage walk would place a handle after a struct's padding.
 //
@@ -259,7 +259,7 @@ llvm::StructType* Backend::class_body_ty(Ref class_ref) {
 // iface_slot_count), which is what makes an entry's offset a constant at a site
 // that does not know the object's class. They are emitted only when the design
 // declares an interface class; otherwise this is byte-for-byte the descriptor
-// clotho has always emitted (docs/design/interface-classes.md §4.3, §9).
+// clotho has always emitted (docs/design/interface-classes.md).
 llvm::StructType* Backend::class_desc_ty(size_t slots) {
     auto* display = llvm::ArrayType::get(b_.getInt32Ty(), kMaxClassDepth);
     auto* vtable  = llvm::ArrayType::get(raw_ptr_ty(), slots);
@@ -486,7 +486,7 @@ std::vector<uint32_t> Backend::class_handle_offsets(Ref class_ref) {
 // This is how a container inside a class body is traced. `class C; int q[$];
 // endclass` holding handles has no handle word anywhere in its own image, so
 // clotho.classgc.<Ref>.handles is empty and the queue's elements are reachable
-// ONLY through this table (docs/design/garbage-collection.md §3.3). A
+// ONLY through this table (docs/design/garbage-collection.md). A
 // class-property container is deliberately NOT a container root: it is found from
 // its owning object, so a container inside a dead object keeps nothing alive
 // (Gc.h:242-244).
@@ -537,12 +537,12 @@ std::vector<llvm::Constant*> Backend::class_elem_leaves(Ref class_ref) {
 //
 // This is what closes the second-order leak: emit_class_body_init initialises
 // string and container properties on every `new` and, before the collector,
-// nothing ever tore them down (docs/design/garbage-collection.md §0).
+// nothing ever tore them down (docs/design/garbage-collection.md).
 //
 // The built-in `process` class is the one class that owns a native resource instead
 // of a managed property: a reference on the control block its object names, which
 // the finalizer drops and the block's weak memo of the object goes with
-// (docs/design/process-class.md §4.2).
+// (docs/design/process-class.md).
 //
 // It RUNS DURING A COLLECTION, from rt_gc_collect's finalize pass, so it must
 // not allocate (the heap is mid-sweep and the mutator's bump range is not the
@@ -802,13 +802,13 @@ void Backend::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, 
 // queue / associative array whose contents can reach a class handle. Those live in
 // the same regions and never move, so they are a constant table registered once
 // beside the handle offsets rather than an add / remove pair
-// (docs/design/garbage-collection.md §3.3). Static class properties are ordinary
+// (docs/design/garbage-collection.md). Static class properties are ordinary
 // SignalSlots, as above, so `static Cell q[$]` is covered here too.
 //
 // The third half is the NBA SHADOW of a target that can hold a handle (`h <= new C`,
 // `s.h <= x`): the value sits in the shadow from staging to the NBA commit, and no
 // signal holds it yet. Nothing separated staging from commit by a collection until an
-// allocation could collect (design §6.1), so shadows were never roots; now a handle
+// allocation could collect, so shadows were never roots; now a handle
 // that exists only there would be freed. The shadow is registered as a conservatively
 // scanned range (rt_gc_range_add) rather than described by offsets: it is a flat
 // staging struct of masks and planes beside the handle, and a stale word in it is
@@ -1123,7 +1123,7 @@ llvm::Constant* Backend::gc_config_global() {
 // from hdl_ would read up to align bytes past the end of the allocation on any
 // frame coro.begin actually moved.
 //
-// INLINED since P2 (design §6.4). `frames_head` lives in the mutator
+// INLINED since P2. `frames_head` lives in the mutator
 // (Gc.h:177-181) rather than in a runtime file-static, so the whole registration
 // is six stores into the node (`ran` and `open` among them) plus a head swap: pointer
 // surgery, not a call.
@@ -1321,7 +1321,7 @@ llvm::Constant* Backend::gc_meta_pattern(uint64_t granules, bool fin) {
 }
 
 // `new`, inlined: bump the mutator's cursor within its current hole and call out
-// only when the hole cannot satisfy the request (design §4.3). Returns the HANDLE,
+// only when the hole cannot satisfy the request. Returns the HANDLE,
 // exactly as rt_gc_alloc does, leaving the insert point on the join block.
 //
 // The two paths produce one handle value and identical observable state: the fast
@@ -1428,7 +1428,7 @@ llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
 //       not exist yet. coro.begin dominates the body, coro_cleanup_bb_ and the
 //       final suspend, so it is both the earliest legal anchor and a dominating
 //       one. CoroSplit then spills the pointer into the frame exactly as it does
-//       the registry node and the awaiter -- which is the shape design §4.3
+//       the registry node and the awaiter -- which is the shape design
 //       already names for MT ("a field seeded into the coroutine frame at
 //       resume", garbage-collection.md:434-442). One mutator today means the
 //       spilled value is the same pointer for the whole run (Gc.cpp:1688 asserts
@@ -1535,7 +1535,7 @@ void Backend::emit_gc_safepoint(llvm::Value* wheel) {
     b_.SetInsertPoint(done);
 }
 
-// The generational write barrier, inlined (docs/design/garbage-collection.md §7).
+// The generational write barrier, inlined (docs/design/garbage-collection.md).
 // `owner` is the class object that has just acquired a reference, as the body
 // pointer -- the same value HandleDeref already built, so the barrier adds no
 // inttoptr of its own.
@@ -1658,7 +1658,7 @@ void Backend::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, uint
     call->addFnAttr(llvm::Attribute::Cold);
 }
 
-// The barrier of a store of `bytes` into design state (docs/design/garbage-collection.md §7):
+// The barrier of a store of `bytes` into design state (docs/design/garbage-collection.md):
 // test the byte that says it was logged and call rt_gc_note_state_store only when it is clear. The
 // byte is found from the signal's own storage, `v.gc_state_base`, and constants of the signal's
 // definition -- where the signal and the card and flag bytes sit in its state struct -- so the code

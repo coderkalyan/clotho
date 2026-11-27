@@ -1204,7 +1204,7 @@ enum {
     rt_elem_event     = 6, // one event handle; init binds a NEW object (Table 6-7)
 };
 
-// The four trailing fields are the GC's (docs/design/garbage-collection.md §3.3).
+// The four trailing fields are the GC's (docs/design/garbage-collection.md).
 // They are APPENDED, so every existing field keeps its offset and the backend's
 // mirror (`elem_ops_ty`, ir/llvm/RuntimeAbi.cpp) changes in lockstep by growing.
 //
@@ -1220,7 +1220,7 @@ enum {
 // key bytes are the only copy of it. They are present exactly when the key type
 // can reach a class or event handle. The shape is a program (rt_key_* below), not
 // a table of offsets, because a key that holds a string or a container has no
-// fixed layout (assoc-keys.md §4): the collector walks the bytes the way the
+// fixed layout (assoc-keys.md): the collector walks the bytes the way the
 // serializer wrote them. A bare handle key is the one-word program { handle }.
 // A handle is 8 big-endian bytes and unsigned, so there is no sign flip to undo
 // (emit_key_bytes).
@@ -1293,7 +1293,7 @@ void rt_assoc_visit(const struct rt_assoc* h,
 // reallocation, a reindexing insert / delete, a length change, or a whole-value
 // replacement. Writing an existing element does NOT bump it.
 //
-// Its purpose is `ref` safety (docs/design/data-model.md §3). A `ref` whose
+// Its purpose is `ref` safety (docs/design/data-model.md). A `ref` whose
 // actual is a container element carries a witness chain: `&handle->epoch` plus
 // the epoch observed when the ref was formed, one pair per container level;
 // every dereference in the callee re-reads the field and compares. A mismatch
@@ -1592,7 +1592,7 @@ uint8_t rt_key_span_eq(const uint8_t* a, uint32_t alen, const uint8_t* b, uint32
 // else points at a heap AssocMap (an ankerl map of normalized-key-bytes ->
 // element slot bytes, plus a lazily-rebuilt sorted key index for ordered
 // traversal). Keys reach the runtime as normalized order-preserving byte spans
-// built by the backend (docs/design/dynamic-arrays.md §4a) — the runtime is
+// built by the backend (docs/design/dynamic-arrays.md) — the runtime is
 // key-kind-agnostic: it hashes the span, compares with memcmp, and sorts
 // lexicographically. Copies are eager deep copies; handles never share storage.
 typedef struct rt_assoc {
@@ -1614,7 +1614,7 @@ void* rt_assoc_get_ptr(rt_assoc* h, const uint8_t* kptr, uint32_t klen);
 // initializing) the entry if absent (LRM 7.8). Valid until the next mutation.
 // `site` locates the write for an allocation-failure report. A created entry
 // starts from the element default, NOT from the pattern default (see
-// docs/design/dynamic-arrays.md §8).
+// docs/design/dynamic-arrays.md).
 void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uint8_t* kptr, uint32_t klen,
                        const rt_alloc_site* site);
 
@@ -1983,7 +1983,7 @@ uint64_t rt_event_timer_take(void* timer);
 // A block outlives its thread while a `process` object still names it, because
 // LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact. That is the
 // whole reason the block is not simply frame-resident.
-// See docs/design/process-class.md §4.
+// See docs/design/process-class.md.
 
 // Mirror of the backend's `%clotho.pcb`. Field order and types must match it
 // exactly, like rt_event -- the two change together.

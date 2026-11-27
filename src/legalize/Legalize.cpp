@@ -270,7 +270,7 @@ class Walker {
 public:
     // `eval` is null for the base walk. When present, a `cond` whose predicate
     // folds under the pin descends only into the taken arm -- which is exactly
-    // §4A.5's "pin the trigger and fold", and it makes must_assign report
+    // the "pin the trigger and fold" rule, and it makes must_assign report
     // completeness in the PINNED world rather than the general one.
     Walker(const ir::Module&       module,
            uint32_t                proc_index,
@@ -425,7 +425,7 @@ private:
                     // reading. The base slot is the analysis's to fill, which is
                     // exactly why the pragma can still take effect here -- yosys
                     // cannot do this in its legalizer because its lowering has
-                    // already committed to a hold (§8).
+                    // already committed to a hold.
                     // `full_case` says no other selector value occurs, so the
                     // default region is UNREACHABLE and is excluded from the
                     // intersection whether or not it exists. That matters for
@@ -474,7 +474,7 @@ private:
     // `guard` is taken by value and NARROWS as the body is walked: a jump makes
     // everything after it conditional on not having jumped. That is sv2v's jump
     // variable expressed as a guard term, which is all it ever was for the shapes
-    // that do not need real state -- §5.3 predicted exactly this.
+    // that do not need real state.
     void walk(const ir::Ir& ir, std::span<const ir::Index> body, GuardId guard) {
         for (const ir::Index i : body) {
             const ir::Inst::Tag tag = ir.tag(i);
@@ -772,7 +772,7 @@ bool cone_reads(const ir::Ir& ir, ir::Index root, ir::Signal t, ankerl::unordere
 
 // Does any guard of any store to this signal test `t`?
 //
-// The clock is the trigger that appears in NO guard (§4A.5). This is position-
+// The clock is the trigger that appears in NO guard. This is position-
 // free: a reset read as data in the else arm still classifies, because appearing
 // in a guard is what matters, not appearing at all.
 bool trigger_in_guards(const ir::Ir& ir, const std::vector<GuardNode>& arena, const SignalStores& e, ir::Signal t) {

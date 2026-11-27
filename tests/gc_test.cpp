@@ -27,7 +27,7 @@ namespace {
 // $finish. That is not stylistic: $finish longjmps out of live coroutine frames
 // (Subprocess.h, cooperative-finish.md:24-28) and a collector holding a frame
 // registry across that inherits the corruption directly -- abandoned frames are
-// never unlinked (garbage-collection.md §6.3). A $finish design here would be
+// never unlinked (garbage-collection.md). A $finish design here would be
 // testing the hazard, not the collector.
 std::string run_capture(std::string_view source, ir::SimulationConfig config) {
     const LowerResult r = lower_text(source);
@@ -110,7 +110,7 @@ ir::SimulationConfig gc_cfg(bool stress, uint64_t nursery_bytes = nursery_bytes_
 // and no `delete`, so a program cannot observe reclamation: a design must print
 // the same bytes whether the collector never runs, runs when the budget is spent,
 // or runs at every safepoint, and a collector that changes observable behaviour
-// is a bug by definition (garbage-collection.md §13.1).
+// is a bug by definition (garbage-collection.md).
 //
 // The never cadence is the reference: nothing in it can be freed early, so a
 // wrong answer the two collecting cadences agree on -- a mark that misses a root
@@ -120,7 +120,7 @@ ir::SimulationConfig gc_cfg(bool stress, uint64_t nursery_bytes = nursery_bytes_
 // deterministic wrong answer.
 //
 // The comparison is on the expected text, so it is only as strong as what a case
-// prints. Inside the cases, §2's `Junk` filler hands a wrongly-freed granule
+// prints. Inside the cases, the `Junk` filler hands a wrongly-freed granule
 // straight back out overwritten with 0x5A5A5A5A, so a read of a collected object
 // sees the pattern rather than stale-but-intact bytes, and the `string` property
 // on the object under test turns the same mistake into an AddressSanitizer
@@ -149,7 +149,7 @@ void check_cadences(std::string_view source, const std::string& expected) {
 //     exited", and it is the whole cycle-collection oracle.
 //
 // `full_every` selects the collection KIND policy for the run and defaults to 0,
-// which is "let the runtime choose"; the generational cases in §7 pass
+// which is "let the runtime choose"; the generational cases pass
 // full_every_never to get a run with no full collection in it at all.
 rt_gc_stats run_stats(std::string_view source, const std::string& expected, bool stress,
                       uint64_t nursery_bytes = nursery_bytes_small, uint32_t full_every = 0) {
@@ -163,7 +163,7 @@ rt_gc_stats run_stats(std::string_view source, const std::string& expected, bool
 
 // -- 1. Observational identity ------------------------------------------------
 //
-// There is no differential oracle for a collector (garbage-collection.md §13):
+// There is no differential oracle for a collector (garbage-collection.md):
 // iverilog cannot check something the LRM makes unobservable. The substitute is
 // that the class operations keep working under a heap that is being swept
 // underneath them. Each expected string here is the behaviour class_test.cpp
@@ -249,8 +249,8 @@ TEST_CASE("gc: identity - shallow copy shares handles and separates values") {
 
 // The same operations with time in them: a blocking task that allocates and
 // suspends, an always-process that allocates per edge, and a process that loops
-// over both. Every #delay and every edge is a safepoint (garbage-collection.md
-// §6.1), so under stress this design is collected several times per iteration
+// over both. Every #delay and every edge is a safepoint (garbage-collection.md),
+// so under stress this design is collected several times per iteration
 // while handles are live in three different frames at once.
 TEST_CASE("gc: identity - allocation across suspensions in a process and a task") {
     constexpr std::string_view src = R"(
@@ -310,7 +310,7 @@ TEST_CASE("gc: identity - allocation across suspensions in a process and a task"
 
 // A static class property is ONE slot with module-signal storage
 // (declare_static_prop, lower/Types.cpp) and reaches the collector through
-// the emitted clotho.gcroots table (garbage-collection.md §5). The object is
+// the emitted clotho.gcroots table (garbage-collection.md). The object is
 // allocated inside a static METHOD and never touched by the process, so no
 // coroutine frame ever holds the handle -- the precise root table is the only
 // thing that can keep it alive, and a conservative frame hit cannot mask a
@@ -352,10 +352,10 @@ TEST_CASE("gc: an object reachable only from a static class property survives") 
 }
 
 // A module-scope handle lives in the design state buffer (@clotho.state), the
-// first row of the root table in garbage-collection.md §5. Same construction as
+// first row of the root table in garbage-collection.md. Same construction as
 // the static case: allocated in a plain function, whose locals are on the native
 // stack and therefore gone at the region boundary where the collection runs
-// (§5.1 -- non-coroutine code needs no registration because none of its frames
+// (non-coroutine code needs no registration because none of its frames
 // exist there).
 TEST_CASE("gc: an object reachable only from module-scope design state survives") {
     constexpr std::string_view src = R"(
@@ -391,7 +391,7 @@ TEST_CASE("gc: an object reachable only from module-scope design state survives"
     check_cadences(src, "55 design-state-rooted\n");
 }
 
-// The conservative frame-root path (garbage-collection.md §5.1-5.2). A suspended
+// The conservative frame-root path (garbage-collection.md). A suspended
 // process has no stack: its locals are in a heap coroutine frame whose layout
 // CoroSplit chose, reachable only through the intrusive rt_gc_frame node linked
 // at the ramp (Gc.h:107-124). Nothing else designates this object -- no design
@@ -572,7 +572,7 @@ TEST_CASE("gc: the frame-registration predicate misses no way a frame holds a ha
 // Worklist correctness. 256 links hang off one design-state handle, so marking
 // must traverse the whole chain from a single root: the mark phase is an
 // explicit bounded worklist and never recursion (TigerStyle,
-// garbage-collection.md §13), and a worklist with a fixed cap, a lost
+// garbage-collection.md), and a worklist with a fixed cap, a lost
 // grey-object push, or a depth limit collects the tail of this chain. The walk
 // is bounded at 4096 so a chain corrupted into a ring reports a wrong sum
 // instead of hanging the suite (TigerStyle).
@@ -687,7 +687,7 @@ TEST_CASE("gc: an object reachable only through a ref into a class property surv
 
 // -- 3. Containers of class handles -------------------------------------------
 //
-// P4's subject (garbage-collection.md §3.3). A container's payload is malloc'd,
+// P4's subject (garbage-collection.md). A container's payload is malloc'd,
 // not GC-heap memory, so no root path the collector had before this phase can
 // reach the handles inside it: a precise root table describes state-buffer words,
 // and a conservative frame scan finds only a pointer to a ring that
@@ -715,7 +715,7 @@ TEST_CASE("gc: an object reachable only through a ref into a class property surv
 // second.
 //
 // Both directions of getting that wrong are bugs, and they fail differently. A
-// root that is missing frees live objects, so those cases run the §2 devices --
+// root that is missing frees live objects, so those cases run the devices --
 // the Junk filler that recycles and poisons freed lines, and a `string` property
 // that turns a wrong collection into an ASan heap-use-after-free rather than a
 // value diff. A class-property container wrongly registered as a root leaks its
@@ -724,10 +724,10 @@ TEST_CASE("gc: an object reachable only through a ref into a class property surv
 
 // A module-scope `Cell q[$]` puts the rt_queue itself in the design state buffer,
 // so its storage is a root -- but the handles live in the malloc'd ring, one
-// indirection past everything the §5 root table describes. Nothing else
+// indirection past everything the root table describes. Nothing else
 // designates these four objects: they are allocated and pushed inside a plain
 // function, whose locals are on the native stack and therefore gone at the region
-// boundary where the collection runs (§5.1). A collector that registers
+// boundary where the collection runs. A collector that registers
 // state-resident containers but never walks one, or walks only q[0], hands the
 // freed line straight back to the filler and reads 0x5A5A5A5A here.
 TEST_CASE("gc: objects reachable only from a queue in design state survive") {
@@ -948,9 +948,9 @@ TEST_CASE("gc: objects reachable only from a container in a static class propert
 //
 // 32 objects rather than one, deliberately. The handles pass through this frame as
 // SSA temporaries on their way into the ring, and a stale spill is a conservative
-// root (§5.2), so one or two may be pinned by accident; 32 cannot be, and the sum
+// root, so one or two may be pinned by accident; 32 cannot be, and the sum
 // is over all of them. Reading only q[$] would let a spill mask a missing
-// registration entirely -- the trap §5.4 documents twice.
+// registration entirely -- the trap the design doc documents twice.
 TEST_CASE("gc: objects reachable only from a queue local to a suspended process survive") {
     constexpr std::string_view src = R"(
         module m;
@@ -986,7 +986,7 @@ TEST_CASE("gc: objects reachable only from a queue local to a suspended process 
             end
         endmodule
     )";
-    // Four completed activations, as in §2's posedge case: the body consumes its
+    // Four completed activations, as in the posedge case: the body consumes its
     // own trigger plus three more, and the clock has 16.
     const std::string line     = "32 528 process-local-queue process-local-queue\n";
     const std::string expected = line + line + line + line;
@@ -1423,7 +1423,7 @@ TEST_CASE("gc: objects reachable only through three levels of nested containers 
     CHECK(st.collections > 0);
 }
 
-// The shape this whole phase exists for: garbage-collection.md §3.3 names the UVM
+// The shape this whole phase exists for: garbage-collection.md names the UVM
 // component tree as the reason the collector has to walk containers at all, since
 // uvm_component holds its children in an associative array of handles. Ten
 // components: a root, three agents, two drivers each, every child holding its
@@ -1514,7 +1514,7 @@ TEST_CASE("gc: a live UVM-shaped tree of assoc children stays reachable") {
 // this is asserted on the collector's counters, with `collections` first so the
 // bound cannot pass vacuously.
 //
-// Refcounting cannot reclaim any of it -- verilator#4651, quoted in §1: "Assuming
+// Refcounting cannot reclaim any of it -- verilator#4651, quoted in the design doc: "Assuming
 // each and every component references its children and parent, currently no
 // uvm_components will ever be freed" -- and neither can a tracing collector whose
 // container-root table wrongly contains `children`, which would make every tree
@@ -1585,11 +1585,11 @@ TEST_CASE("gc: a dropped UVM-shaped tree of assoc children is reclaimed") {
 //
 //   - stopping at offset 0, which is every walk a flag bit could describe. The
 //     nonzero-offset and several-handles cases fail on it; the bare handle-key case
-//     in §3 still passes, which is why that one alone proves nothing here.
+//     still passes, which is why that one alone proves nothing here.
 //   - reusing the STORAGE offsets. An unpacked struct's storage is an LLVM struct
 //     GEP'd by field index (agg_member, ir/llvm/Aggregates.cpp), so a handle member is
 //     8-byte aligned and its predecessors are padded; the serialized span is
-//     `ceil(W/8)` per leaf with no padding at all (assoc-keys.md §2, agg_key_bytes at
+//     `ceil(W/8)` per leaf with no padding at all (assoc-keys.md, agg_key_bytes at
 //     ir/llvm/AssocArrays.cpp, agg_key_bytes). The two agree only by accident, and the mixed-width
 //     case exists to make them disagree by three bytes.
 //
@@ -2008,7 +2008,7 @@ TEST_CASE("gc: an assoc KEY holding a fixed array of handles keeps every element
 //   bit [12:0] w   13            2                   3                 4
 //   Cell c         64            8                   5                 8
 //
-// `ceil(W/8)` per leaf with no padding (assoc-keys.md §2) puts the handle at 5; the
+// `ceil(W/8)` per leaf with no padding (assoc-keys.md) puts the handle at 5; the
 // LLVM struct layout agg_member GEPs (ir/llvm/Aggregates.cpp) puts the member at 8,
 // three bytes later, because `shortint` is 2-aligned and the handle is 8-aligned.
 // A walk reusing the storage offsets reads bytes 8..15 of a 13-byte span: the tail of
@@ -2089,7 +2089,7 @@ TEST_CASE("gc: an assoc KEY handle behind mixed-width leaves uses SERIALIZED off
 
 // -- 4. Cycles are collected --------------------------------------------------
 //
-// The case reference counting cannot handle, and the reason §1 rejects it:
+// The case reference counting cannot handle, and the reason the design doc rejects it:
 // verilator#4651 records exactly this shape leaking forever under intrusive
 // refcounting. Asserting the printed output is not enough here -- the design
 // cannot see reclamation -- so these two assert on the collector's own counters.
@@ -2128,7 +2128,7 @@ TEST_CASE("gc: a dropped parent-child cycle is reclaimed") {
     CHECK(st.objects_allocated >= 120u);
     // 120 objects built, all garbage the instant make_cycle returns. The margin
     // covers the newest pair (live when the last collection ran) and any pair a
-    // stale conservative frame slot still designates (§5.2).
+    // stale conservative frame slot still designates.
     CHECK(st.finalized >= 100u);
     CHECK(st.objects_live <= 24u);
 }
@@ -2137,7 +2137,7 @@ TEST_CASE("gc: a dropped parent-child cycle is reclaimed") {
 // parent, so the whole subtree is one strongly-connected component with a second
 // path to `leaf_b` for good measure ("Assuming each and every component
 // references its children and parent, currently no uvm_components will ever be
-// freed" -- verilator#4651, quoted in garbage-collection.md §1). Dropping the
+// freed" -- verilator#4651, quoted in garbage-collection.md). Dropping the
 // root must reclaim all four, not three.
 TEST_CASE("gc: a dropped UVM-shaped component subtree is reclaimed") {
     constexpr std::string_view src = R"(
@@ -2179,9 +2179,9 @@ TEST_CASE("gc: a dropped UVM-shaped component subtree is reclaimed") {
 
 // -- 5. Steady state ----------------------------------------------------------
 //
-// The `churn` shape from garbage-collection.md §11: N allocated per cycle, M
+// The `churn` shape from garbage-collection.md: N allocated per cycle, M
 // kept live. This is what P1's acceptance criterion means by "reaches
-// steady-state RSS instead of growing linearly" (§12), measured on the
+// steady-state RSS instead of growing linearly", measured on the
 // collector's own live count rather than on process RSS -- RSS is not a usable
 // in-test signal here, because a sanitizer build's quarantine holds freed
 // memory and would report growth for a heap that is being reclaimed correctly.
@@ -2221,7 +2221,7 @@ TEST_CASE("gc: a churn loop with a bounded live set does not grow without bound"
     CHECK(st.collections >= 100u);
     CHECK(st.objects_allocated >= 3200u);
     // 4 kept live, so 64 is a 16x margin and still 50x below the allocation
-    // count. bytes_live is the same statement in the unit §12 phrases it in.
+    // count. bytes_live is the same statement in the unit the design doc phrases it in.
     CHECK(st.objects_live <= 64u);
     CHECK(st.bytes_live <= 64u * 1024u);
 }
@@ -2271,7 +2271,7 @@ TEST_CASE("gc: the nursery budget path bounds the live set") {
 // The documented second-order leak: because a class body is never freed today,
 // every string, queue, dynamic array and associative array INSIDE an object
 // leaks its own heap too -- emit_class_body_init (ir/llvm/Aggregates.cpp) has
-// no matching emit_agg_deinit call anywhere (garbage-collection.md §0). The fix
+// no matching emit_agg_deinit call anywhere (garbage-collection.md). The fix
 // is the per-class finalizer at Gc.h:91, which is that same deinit walk run at
 // sweep, and `finalized` counts the objects it ran for.
 //
@@ -2280,7 +2280,7 @@ TEST_CASE("gc: the nursery budget path bounds the live set") {
 // here would be 1600 leaked buffers. The counter is the portable oracle; the
 // end-to-end one is LeakSanitizer with the ASAN_OPTIONS=detect_leaks=0 override
 // at data_model_test.cpp:701-705 deleted, which is P1's own acceptance criterion
-// (§12) and a suite-level change, not something this case can assert.
+// and a suite-level change, not something this case can assert.
 TEST_CASE("gc: finalizers run for the managed properties of collected objects") {
     constexpr std::string_view src = R"(
         module m;
@@ -2318,14 +2318,14 @@ TEST_CASE("gc: finalizers run for the managed properties of collected objects") 
 
 // -- 7. Generational collection -----------------------------------------------
 //
-// garbage-collection.md §7. A young collection marks from the roots plus the
+// garbage-collection.md. A young collection marks from the roots plus the
 // remembered set and treats an OLD object as live WITHOUT tracing into it
 // (Gc.h:359-363). That stop is the point of the phase, and it is also the one way
 // a collector can lose a live object with every root correctly registered: the
 // old -> young edge is invisible to a young mark, and the inlined write barrier
 // (Gc.h:98-108) is the only thing that reports one.
 //
-// Two devices on top of §2's filler and `string` property:
+// Two devices on top of the filler and `string` property:
 //
 //   - `remembered > 0`, in every retention case here. A young collection that
 //     reached the object through a root retains it with the barrier deleted, so
@@ -2349,9 +2349,9 @@ TEST_CASE("gc: finalizers run for the managed properties of collected objects") 
 // process -- a property slot inside a promoted object -- and a young collection
 // that does not consult the remembered set never looks at that word.
 //
-// The store is inside a FUNCTION for the same reason §2's cases put one there: a
-// handle in the calling process's coroutine frame is conservatively pinned
-// (§5.2), which would keep the fresh object alive through any number of young
+// The store is inside a FUNCTION for the same reason the other cases put one there: a
+// handle in the calling process's coroutine frame is conservatively pinned,
+// which would keep the fresh object alive through any number of young
 // collections and let this case pass with the barrier deleted. `attach`'s locals
 // live on the machine stack of a call that has already returned by the time the
 // process next reaches a region boundary, so nothing pins them.
@@ -2423,7 +2423,7 @@ TEST_CASE("gc: a fresh object stored into a promoted object survives a young col
 
 // The same edge through a QUEUE property, which is the shape UVM has: a component
 // holding a queue of transactions it was handed. The queue's payload is malloc'd
-// rather than GC-heap memory (§3.3), so there is no GC object at the store's
+// rather than GC-heap memory, so there is no GC object at the store's
 // destination to log at all -- what has to be remembered is the OWNER, and the
 // young collection then re-walks its leaf table (Gc.h:122-126) to find the
 // element. A barrier keyed on the destination address, which is the natural
@@ -2497,7 +2497,7 @@ TEST_CASE("gc: a fresh object pushed into a queue property of a promoted object 
 // rt_assoc_visit (Runtime.h:939-941) rather than over a contiguous span (:793-798).
 // Runtime.h:874-877 licenses element relocation by raw memcpy with no descriptor
 // involvement at all, which is why the design doc's card-marking sketch preferred
-// a range mark over an owner identity (§7). An owner-remembering barrier is sound
+// a range mark over an owner identity. An owner-remembering barrier is sound
 // against that only because the owner is re-walked from scratch at the young
 // collection; nothing about where the handle was stored is retained.
 //
@@ -2575,7 +2575,7 @@ TEST_CASE("gc: a fresh object mapped into an assoc property of a promoted object
 }
 
 // The container shape where the value path proves nothing: an assoc PROPERTY whose
-// KEY is a class handle and whose value is a plain int (§3's bare handle-key case is
+// KEY is a class handle and whose value is a plain int (the bare handle-key case is
 // the same map in design state). The four fresh objects exist nowhere but in the
 // normalized key bytes of entries inside a promoted object, so a young collection
 // reaches them only by remembering the owner and then walking the key shape
@@ -3314,17 +3314,17 @@ TEST_CASE("gc: a property initializer's object survives the collection that prom
     CHECK(yg.young_collections > 0u);
 }
 
-// The claim the phase exists for (§7, §12 P3 acceptance): a young collection's
+// The claim the phase exists for (P3 acceptance): a young collection's
 // cost is independent of the stable set's size. 500 nodes in a chain hung off one
 // module-scope handle, plus eight objects allocated and dropped per cycle for 100
 // cycles under stress.
 //
 // The stable set is a chain and not a design-state queue on purpose. A queue of
-// 500 handles is a container ROOT (§3.3), so its elements are visited at every
+// 500 handles is a container ROOT, so its elements are visited at every
 // collection whether or not they are OLD and stopping at OLD saves one load per
 // element: nothing worth measuring. Behind a single root handle the young
 // collection examines exactly one word, finds OLD, and never sees the other 499
-// nodes -- which is the mechanism §7 calls "young-collection cost independent of
+// nodes -- which is the mechanism the design doc calls "young-collection cost independent of
 // stable-set size".
 //
 // What the counters can express, exactly: after a young collection objects_live
@@ -3519,7 +3519,7 @@ TEST_CASE("gc: old garbage survives young collections and is reclaimed by a full
 // allocator misbehaviour anywhere.
 //
 // No `string` property here, deliberately: one granule is the whole point of the
-// case. That costs the ASan half of §2's device, so this case's only signal is the
+// case. That costs the ASan half of the filler device, so this case's only signal is the
 // value.
 TEST_CASE("gc: a promoted object between dead young objects survives") {
     constexpr std::string_view src = R"(
@@ -3795,7 +3795,7 @@ TEST_CASE("gc: an object rooted only by an interface-class handle survives") {
 // with a finalizer for any native resource it owns. A `process` object (LRM 9.7) is a
 // handle onto a thread's control block, a native record the collector never scans; the
 // object is the collected half, and its finalizer drops the reference it holds on the
-// block and clears the block's weak memo of it (docs/design/process-class.md §4.2).
+// block and clears the block's weak memo of it (docs/design/process-class.md).
 //
 // The object used to be allocated outside the heap yet typed as a class handle, so the
 // first collection that found one in design state, a class property or a container was
@@ -4118,7 +4118,7 @@ TEST_CASE("gc: a plain nonblocking write after a delayed struct assignment fired
 
 // -- Collection from inside an allocation, and the buffers objects own ----------
 //
-// Both memory-growth holes the design doc names (§6.1, §6.5). A design that allocates
+// Both memory-growth holes the design doc names. A design that allocates
 // in a loop that never suspends reaches no region boundary, and a design whose objects
 // own large strings is charged only for the objects.
 
@@ -4308,7 +4308,7 @@ TEST_CASE("gc: a dead object beside a survivor is not read as live later") {
 
 // Staging and commit of a nonblocking assignment were never separated by a collection
 // while the only collection was a region boundary, after the NBA commit. A collection
-// from inside an allocation (§6.1) can fall between them, so every place a staged handle
+// from inside an allocation can fall between them, so every place a staged handle
 // lives must be a root: the shadow a scalar or struct-member target stages into, the
 // records of an array element, the copy a whole-container assignment makes, and the
 // records of a delayed (`<= #d`) assignment. Each handle here is held ONLY by its staging
@@ -4616,7 +4616,7 @@ TEST_CASE("gc: $strobe and $monitor arguments evaluated across emergency collect
 // pend, a trigger stamp. So these cases drop every handle a design can hold, let
 // the collector run, and then make that store happen.
 //
-// The device is §2's filler, sized for the purpose: `Junk` is exactly as large as
+// The device is the usual filler, sized for the purpose: `Junk` is exactly as large as
 // an event object, every one `fill` allocates is kept in `held`, and `check` reads
 // all of them back. An event freed too early gives its bytes to one of them, and
 // the store that follows lands in a field `check` compares. A line is only handed
@@ -4859,7 +4859,7 @@ TEST_CASE("gc: an event named only by a detached subscription survives until its
 // The write barrier, for an event stored into a class property: `h` is old by the
 // time it takes the only reference to a young object, and the run is young-only,
 // so nothing but the remembered set reaches that object afterwards. The store is
-// inside a function for §7's reason: a handle in the calling process's frame would
+// inside a function for the same reason as above: a handle in the calling process's frame would
 // be pinned and keep the object without any barrier.
 TEST_CASE("gc: a young event stored into an old object survives young collections") {
     const std::string src = event_design(EventStore::Trigger, R"(
@@ -4981,7 +4981,7 @@ TEST_CASE("gc: an object survives the collection that binding its event property
 // cannot find its handles by offset: it walks the key bytes by a shape the backend
 // emits (Runtime.h, rt_key_*; ir/llvm/GcEmit.cpp, key_shape), the way the
 // serializer wrote them. Every case below holds its objects ONLY in key bytes, runs
-// §2's filler, and reads the objects back through `first` / `next`, which decode the
+// the filler, and reads the objects back through `first` / `next`, which decode the
 // key into a variable and dereference what comes out. Each also looks every key up
 // again and deletes it, since a key that survives has to stay a findable key.
 //
@@ -5797,7 +5797,7 @@ TEST_CASE("gc: objects larger than a block survive while held and start zeroed")
     CHECK(st.owned_bytes == 0u);
 }
 
-// -- 9. Design state is read by the cards stored to (docs/design/garbage-collection.md §7) --
+// -- 9. Design state is read by the cards stored to (docs/design/garbage-collection.md) --
 //
 // A young collection reads the handle slots of the cards a store to design state logged since the
 // last collection, and no others. Each case below puts one young object into a state slot by the
@@ -6032,7 +6032,7 @@ TEST_CASE("gc: a queue copied out through an output formal into a promoted objec
     CHECK(yg.promoted > 0u);
 }
 
-// -- 10. Containers of design state are walked by the ones mutated (docs/design/garbage-collection.md §7) --
+// -- 10. Containers of design state are walked by the ones mutated (docs/design/garbage-collection.md) --
 //
 // A young collection walks the containers of design state that a mutation logged since the last collection
 // and no others. Each case puts one young object into a container by the writer under test, after the first

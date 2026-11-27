@@ -262,7 +262,7 @@ public:
     Index queue_shuffle(Index q, Ref queue_type, SourceLoc loc);
     // Associative-array operations on the handle lvalue `a` (LRM 7.8/7.9).
     // `assoc_type` is the interned Assoc type (value element + key type). See
-    // docs/design/dynamic-arrays.md §4a/§6.
+    // docs/design/dynamic-arrays.md.
     // a[key] element select producing an lvalue: a Load calls rt_assoc_get_ptr
     // (absent -> element default, no create); a Store calls rt_assoc_put_ptr.
     Index assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc, bool for_write = false);

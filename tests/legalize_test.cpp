@@ -1050,7 +1050,7 @@ TEST_CASE("full_case is ignored unless asked for") {
 }
 
 // Asked for: the base slot becomes don't-care instead of hold, so no latch. This
-// is the whole of §8's `full_case`, and it works here only because the base is a
+// is the whole of `full_case`, and it works here only because the base is a
 // property of the analysis -- yosys must do it in its frontend, since its lowering
 // has already committed to a hold by the time its legalizer runs.
 TEST_CASE("full_case honoured removes the latch") {
@@ -1141,7 +1141,7 @@ TEST_CASE("parallel_case changes nothing for a switch") {
 
 // --- jump statements ------------------------------------------------------
 //
-// §5.3 takes sv2v's encoding, whose whole content for the shapes that matter is
+// The encoding is sv2v's, whose whole content for the shapes that matter is
 // that a jump makes everything after it conditional. sv2v needs a jump VARIABLE
 // because it rewrites to Verilog and has nowhere else to put the state; an analysis
 // producing guarded lists can put it in the guard, which is what these do.
@@ -1425,7 +1425,7 @@ std::map<std::string, std::vector<std::string>> paths_of(const ir::Module& m) {
 
 } // namespace
 
-// The point of hierarchical emission, and the §7.3 requirement: a flat render calls
+// The point of hierarchical emission: a flat render calls
 // the signal `top_u1_q` and every constraint that referenced `u1.q` stops matching.
 // Per scope the leaf is what the source wrote, so the names survive.
 TEST_CASE("hierarchical emission preserves the instance tree and signal names") {

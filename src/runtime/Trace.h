@@ -8,7 +8,7 @@
 
 // The scheduler trace (docs/design/scheduler-trace.md): the scheduling events the
 // generated code and the scheduler report, and the checker that tests the rules of
-// docs/design/scheduler-rules.md §3 over them while the run goes on (TraceCheck.cpp).
+// docs/design/scheduler-rules.md over them while the run goes on (TraceCheck.cpp).
 //
 // The constants and record layouts below name no symbol, so the backend that emits
 // the events can see them in every build. The functions exist only in a

@@ -1834,7 +1834,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
         // non-static property; 10.4.2 bans NBA to automatics and dynamic-array
         // elements, and a property is neither). The aggregate NBA staging path
         // shadows a signal's storage, but an object body is a heap block with
-        // no per-object shadow (docs/design/classes.md §8). Distinct from
+        // no per-object shadow (docs/design/classes.md). Distinct from
         // `vif.sig <= x`, whose target is an interface SIGNAL, not a property;
         // that form is supported and never reaches this guard.
         fail("nonblocking assignment to a class property is not supported");

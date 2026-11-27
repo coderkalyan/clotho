@@ -211,7 +211,7 @@ std::vector<uint32_t> Backend::elem_handle_offsets(Ref elem_type, const DynElem&
 // deep-copy and free.
 //
 // This descriptor is also how a class handle inside a container is TRACED
-// (docs/design/garbage-collection.md §3.3), through the four appended fields:
+// (docs/design/garbage-collection.md), through the four appended fields:
 //
 //   bare class handle  -> nhandles 1, handles { 0 }
 //   aggregate          -> every handle reachable without leaving the element
@@ -952,7 +952,7 @@ void Backend::lower_queue_push(Index i, bool front) {
     const uint64_t bound_v = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
     llvm::Value*  bound = queue_bound_of(lvalue_of(p.op), bound_v);
     // The write barrier for a container mutation reached through a class property
-    // (§7). The barrier goes on the OWNING OBJECT rather than on the container,
+    // The barrier goes on the OWNING OBJECT rather than on the container,
     // because the container ABI carries no owner identity -- rt_queue_push_back
     // takes an rt_queue and an element image, and nothing in that call names the
     // object whose trace map is the only path to those elements (Gc.h:324-326).

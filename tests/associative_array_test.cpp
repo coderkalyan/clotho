@@ -1864,7 +1864,7 @@ TEST_CASE("three levels of nesting, and a mutating method through two entries") 
 // are watched: the map's own epoch (a delete frees the entry) and the entry's
 // container epoch (a push moves the element). The witnesses are checked
 // outermost-first, which is what makes the inner one safe to read at all — it lives
-// inside the map's payload. See docs/design/data-model.md §3.1.
+// inside the map's payload. See docs/design/data-model.md.
 TEST_CASE("ref through an associative entry sees writes and detects both levels") {
     CHECK(run_capture(R"(
         module m;

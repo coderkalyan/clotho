@@ -88,7 +88,7 @@ Design body(std::string_view stmt) {
 } // namespace
 
 // The classic shapes, both polarities. Polarity is not a special case: it is which
-// value the edge pins, and the guard folds accordingly (§4A.1).
+// value the edge pins, and the guard folds accordingly.
 TEST_CASE("active-high reset folds to true when pinned high") {
     const Design d = body("always @(posedge clk or posedge rst) if (rst) q<=0; else q<=dat;");
     CHECK(pinned_truth(d, "rst", 1) == ir::Tri::True);

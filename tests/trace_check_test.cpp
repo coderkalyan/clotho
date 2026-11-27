@@ -4,7 +4,7 @@
 //
 // A design cannot break a rule of the scheduler while the scheduler keeps it: a violation is a
 // Clotho bug. So the predicates are tested over the events directly -- the sequences of the bugs
-// the checker exists for (docs/design/scheduler-rules.md §4), which stay proven after the bugs
+// the checker exists for (docs/design/scheduler-rules.md), which stay proven after the bugs
 // are fixed -- and the run-ending mechanics through a design whose DPI-C import reports one
 // event the scheduler never made.
 
@@ -147,7 +147,7 @@ bool has(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-// The always of scheduler-rules.md §4 as the scheduler runs it with the B51 fix: it waits at its
+// The always of scheduler-rules.md as the scheduler runs it with the B51 fix: it waits at its
 // head for `clk` as a dynamic waiter, and parks mid-body at `@(posedge done)`.
 void head_wait(void* a) {
     rt_trace_waits_for(a, &clk, "clk", RT_TRACE_POS, nullptr);
@@ -455,7 +455,7 @@ TEST_CASE("trace check: a run starts clean and the counts only grow") {
 // Each sequence below is the events the scheduler and the generated code report, with the stores of
 // the NBA commit made by hand between the beginning and the end of a pass. The commit that follows
 // creation order leaves a target as the order says; the commit of each bug the rules exist for
-// (docs/design/scheduler-rules.md §4) leaves it as that bug did, and the checker names the rule.
+// (docs/design/scheduler-rules.md) leaves it as that bug did, and the checker names the rule.
 
 namespace {
 
@@ -1318,7 +1318,7 @@ TEST_CASE("trace check: a design that disables a block with a fork child inside 
 // ---- Writes and waiters (R6, R7) ----
 //
 // A write is a `change` before its wakes; each sequence below is what the brackets and the scheduler
-// report for the bugs the rules exist for (docs/design/scheduler-rules.md §4), with the bytes of the
+// report for the bugs the rules exist for (docs/design/scheduler-rules.md), with the bytes of the
 // storage a waiter lists changed by hand where the bug was a store no bracket saw.
 
 namespace {
@@ -1605,7 +1605,7 @@ TEST_CASE("trace check: a value that changed under a parked waiter with no wake 
 // ---- Regions, time zero, record identity and blocks (R1, R2, R4, R15, R17, R23, R25, B43) ----
 //
 // As above: each sequence is what the scheduler and the generated code report, for the bugs the
-// rules exist for (docs/design/scheduler-rules.md §4). A seed row names the facts of its processes in
+// rules exist for (docs/design/scheduler-rules.md). A seed row names the facts of its processes in
 // the kind of its origin, and a wake the ring it pushes onto in the bits above its cause.
 
 namespace {
@@ -3052,11 +3052,11 @@ TEST_CASE("trace check: a `<= @(a or b)` update counts an occurrence of either, 
 //
 // Each sequence is what the generated code reports of a `force`, a `release`, an `assign` or a `deassign`: the
 // store that changes an override's state, then the store that gives its target the value. Where the code ignores
-// an override, the sequence changes the target by hand, as the bug did (docs/design/scheduler-rules.md §4).
+// an override, the sequence changes the target by hand, as the bug did (docs/design/scheduler-rules.md).
 
 namespace {
 
-// The stores a design's force statements report, by what they are (docs/design/scheduler-trace.md §2.4).
+// The stores a design's force statements report, by what they are (docs/design/scheduler-trace.md).
 const rt_trace_control kForceSt{ "design.sv:20:5", RT_TRACE_OVR_FORCE_STATE };
 const rt_trace_control kAssignSt{ "design.sv:21:5", RT_TRACE_OVR_ASSIGN_STATE };
 const rt_trace_control kSiteSt{ "design.sv:22:5", RT_TRACE_OVR_SITE_STATE };

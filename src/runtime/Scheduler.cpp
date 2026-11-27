@@ -1200,7 +1200,7 @@ extern "C" void rt_sim_run(void* state, void* wheel, void (*drain)(void*, void*)
     g_diag_wheel = static_cast<const rt_wheel*>(wheel);
     // Everything the design runs below this frame -- the drain and the final blocks -- may
     // allocate a class object, and an allocation that has outrun its budget collects from
-    // inside itself, scanning the native stack up to here (garbage-collection.md §6.1).
+    // inside itself, scanning the native stack up to here (garbage-collection.md).
     rt_gc_run_enter(__builtin_frame_address(0));
     {
         const InterruptGuard sigint;
@@ -1507,7 +1507,7 @@ namespace {
 // array and never comes from here (RT_PROC_STATIC marks it, so a reference count
 // reaching zero on one is not a free). Chunks are never resized or moved, so a
 // block address stays valid across growth while a thread is parked on it or an
-// object names it. See docs/design/process-class.md §4.1.
+// object names it. See docs/design/process-class.md.
 
 constexpr uint32_t kProcChunk = 64;
 
@@ -1593,7 +1593,7 @@ extern "C" void rt_run_init(void* event_pend_head) {
     // 1. Process control blocks, first: the only pool that can hold pointers into
     // the outgoing module, since rt_proc::parent chains through blocks a dead
     // design's fork tree linked. proc_take (:5824) allocates chunks and never
-    // frees them, which is the leak docs/design/process-class.md §7 accounted for.
+    // frees them, which is the leak docs/design/process-class.md accounted for.
     // There is no static first chunk to preserve: a statically created process
     // lives in the backend's clotho.proc_pcb array, is addressed by direct GEP,
     // and is kept off the freelist by RT_PROC_STATIC (Runtime.h:1520-1530), so
@@ -1634,7 +1634,7 @@ extern "C" void rt_run_init(void* event_pend_head) {
     event_detach_ready.clear();
 
     // 4, 5. The two queues the drain prologue also resets, conditionally
-    // (docs/design/cooperative-finish.md §2). Doing it from here as well covers
+    // (docs/design/cooperative-finish.md). Doing it from here as well covers
     // the runs that take a fatal exit or never enter a drain at all.
     rt_nba_arr_reset();
     rt_intra_reset();
@@ -1778,8 +1778,8 @@ extern "C" void rt_proc_obj_retain(void* pcb) {
     static_cast<rt_proc*>(pcb)->refs += 1;
 }
 
-// The finalizer's half of the object <-> block pair (docs/design/process-class.md
-// §4.2): the object is being reclaimed, so the block's weak memo of it stops naming
+// The finalizer's half of the object <-> block pair (docs/design/process-class.md):
+// the object is being reclaimed, so the block's weak memo of it stops naming
 // it -- a later `self()` then mints a fresh object instead of returning a dead one --
 // and the reference the object held on the block drops. The block returns to the
 // pool when that was the last reference, i.e. the thread has completed too.

@@ -203,7 +203,7 @@ void Backend::emit_str_init(llvm::Value* slot) {
 }
 
 // Field index of the relocation epoch inside each container's handle slot
-// (docs/design/data-model.md §3.1). A `ref` formed through a place rooted in
+// (docs/design/data-model.md). A `ref` formed through a place rooted in
 // one of these carries `&handle[epoch_field]` so the callee can detect a
 // restructuring that happened while the ref was live.
 uint32_t Backend::handle_epoch_field(Ref type) const {
@@ -1228,14 +1228,14 @@ llvm::Constant* Backend::slot_default_const(llvm::StructType* slot_ty, uint32_t 
     return llvm::ConstantStruct::get(slot_ty, fields);
 }
 
-// The words a `ref` actual passes (docs/design/data-model.md §3): the aliased
-// storage pointer, and — for a place inside a container's heap buffer (§3.0) —
+// The words a `ref` actual passes (docs/design/data-model.md): the aliased
+// storage pointer, and — for a place inside a container's heap buffer —
 // the relocation epoch of each container the place is rooted in and that
 // epoch's value now (ref_witness_chain).
 //
 // No site record. A staleness report needs the formal's name, which is the
 // callee's own, and the container's name, which the runtime recovers from the
-// epoch pointer (§3.3) — so nothing about the report is caller knowledge that
+// epoch pointer — so nothing about the report is caller knowledge that
 // has to be shipped per call.
 //
 // `slot` is the whole storage of the selected place, whatever its class: a

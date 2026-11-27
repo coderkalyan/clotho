@@ -649,7 +649,7 @@ TEST_CASE("a module's continuous assign still runs in Active beside a program") 
 // force-woken once and leaves through its own abort exit, so what these pin is
 // the absence of its print, not any particular unwinding order.
 
-// The reproduction from docs/design/program-blocks.md §2. Program `a`'s initial
+// The reproduction from docs/design/program-blocks.md. Program `a`'s initial
 // forks a detached child that would print at 35 and then ends at 5; 24.3 requires
 // the child dead at 5. Program `b` keeps the simulation alive to 50, so nothing
 // else can mask the result -- before this, "A orphan ran" printed at 35.
@@ -1361,7 +1361,7 @@ TEST_CASE("a program initial drives an output port and the design reads it") {
 // Reactive as well, and 4.7 leaves the order of events within one region open,
 // so which goes first is Clotho's choice: every queued reactive continuous
 // process runs before any program procedural code, so the program always reads
-// its inputs settled (docs/design/program-blocks.md §3, docs/LRM_NOTES.md note
+// its inputs settled (docs/design/program-blocks.md, docs/LRM_NOTES.md note
 // 50). Before that, both kinds shared one FIFO ring, the seed order put a
 // program's `initial` ahead of its port copies, and a copy woken by a design
 // write queued behind a program thread already resumed in the same slot.
@@ -1369,8 +1369,8 @@ TEST_CASE("a program initial drives an output port and the design reads it") {
 // Oracles, measured: Verilator 5.050 prints the expected output of every case
 // here. iverilog 13 agrees except in the two cases where the program thread
 // resumes in the slot of the design write, where it prints the stale value: it
-// does not schedule program code in the Reactive region at all (§2's oracle
-// note), so the write and the read race there.
+// does not schedule program code in the Reactive region at all (see the oracle
+// note in program-blocks.md), so the write and the read race there.
 
 // The reported shape: an `initial` reading an input port at time zero must see
 // the design's declaration-initialized 1, not the port's power-on x.
@@ -1582,7 +1582,7 @@ TEST_CASE("a program reads a modport port") {
 // port-clocked block also exposes a scheduler gap that predates and outlives this
 // phase: sampling runs in Observed, which precedes Reactive, so a clock only
 // updated by the reactive-home port copy is not seen until a later pass through
-// Observed. Recorded in docs/design/program-blocks.md §4.
+// Observed. Recorded in docs/design/program-blocks.md.
 //
 // `d` is driven a full step before each edge, so the sample is the same value
 // whether the block reads the pre-edge shadow (the #1step default) or the live
@@ -1681,7 +1681,7 @@ TEST_CASE("LRM 24.3's declaration shape lowers and reads in Reactive") {
 // input and inout ports, the port shall default to a net of default net type", so
 // `input logic [7:0] d` is a net and reads `z`. slang classified such a port as a
 // variable -- reading `x` -- until patches/slang-input-port-net-kind.patch, which
-// this case pins from the clotho side (docs/design/program-blocks.md §11).
+// this case pins from the clotho side (docs/design/program-blocks.md).
 TEST_CASE("an unconnected program port keeps its undriven default") {
     CHECK(run_capture(R"(
         module t;
@@ -2104,7 +2104,7 @@ TEST_CASE("a task called only from module code still suspends into Active") {
 // slot's Observed pass. That was a SILENT one-slot-late answer, and it is now
 // two loud refusals. Both fixes and the termination argument a real one needs
 // are recorded on `program_clock_signal` and in
-// docs/design/program-blocks.md §10.
+// docs/design/program-blocks.md.
 //
 // The cases below deliberately do not need a clock reader anywhere in the
 // Active region: any Active reader's wake leaves the active ring non-empty at
@@ -2302,7 +2302,7 @@ TEST_CASE("a default clocking in a program drives ##n from a design clock") {
 // necessarily moves the net's DESIGN-side drivers' resolution into Reactive too.
 // The clause does not distinguish which driver changed, and per-driver resolution
 // regions (two resolvers folding one net) are not a thing any sentence of the LRM
-// asks for. docs/design/program-blocks.md §4 A5 records the decision.
+// asks for. docs/design/program-blocks.md A5 records the decision.
 //
 // The observable is print order, as everywhere else in this file: a design reader
 // of a reactively-resolved net cannot run until the next Active iteration, so a

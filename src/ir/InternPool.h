@@ -125,11 +125,11 @@ struct Type {
         // Associative array (LRM §7.8/7.9): a runtime-sized key->value map. Not
         // plane-sized — layout() reports width 0 and runtime storage is an
         // opaque rt_assoc handle (a pointer to an ankerl map + cached sorted key
-        // index; see docs/design/dynamic-arrays.md §4a/§6). `element` is the
+        // index; see docs/design/dynamic-arrays.md). `element` is the
         // value type; `fields_id` stashes the interned KEY type Ref; `right` is
         // 1 for a wildcard index (`[*]`, LRM 7.8.1 — `fields_id` then names a
         // canonical unsigned integral placeholder) and 0 for a typed key. Keys
-        // reach the runtime as normalized order-preserving byte spans (§4a), so
+        // reach the runtime as normalized order-preserving byte spans, so
         // the runtime never learns the key kind. `left` unused.
         Assoc,
         // Class (LRM §8): a reference type. Not plane-sized — layout() reports

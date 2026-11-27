@@ -32,7 +32,7 @@ std::vector<uint32_t> Backend::assoc_key_shape(Ref assoc_type) {
 // Whether creating an entry in this assoc stores a CLASS OR EVENT HANDLE into its
 // key storage. That is a reference the OWNING object acquires, which is why a write
 // to an `int m[Cell]` -- or an `int m[struct{Cell c; int i;}]` -- held in a class
-// property needs the write barrier even though the value it writes is an int (§7).
+// property needs the write barrier even though the value it writes is an int.
 //
 // One question, one answer: this reads the same shape the collector decodes keys
 // with, so the barrier and the tracer cannot disagree about which associative
@@ -262,8 +262,8 @@ Backend::AssocKeySpan Backend::normalize_agg_key(const Guarded& key_lv, const As
 // emit_agg_key_bytes. A plain scalar leaf still writes fixed big-endian bytes
 // (through a tiny per-leaf alloca, since rt_keybuf_append takes a pointer); a
 // STRING leaf is length-prefixed (u32 big-endian length || bytes), since raw
-// concatenation of two variable-length leaves is not injective (assoc-keys.md
-// §3) -- a bare top-level string key keeps its own unprefixed encoding
+// concatenation of two variable-length leaves is not injective (assoc-keys.md)
+// -- a bare top-level string key keeps its own unprefixed encoding
 // (normalize_assoc_key_value's info.is_string arm), since the two never mix
 // in one span.
 // `any_x_slot`: an i1* alloca the caller owns, ORed with this leaf's (or
@@ -782,7 +782,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     // A class-handle KEY is stored into the map's key bytes when put_ptr creates an
     // entry (:1759-1767 spells out the encoding), so the owner acquires a reference
     // that the VALUE path knows nothing about -- `int m[Cell]` in a class property
-    // writes an int and still needs the barrier (§7). Emitted here, on the write
+    // writes an int and still needs the barrier. Emitted here, on the write
     // resolution, because this is the one place an entry is created; a read
     // (get_ptr) adds no reference and gets nothing. assoc_put_handle is false unless the map
     // is reached through a class property, a ref or design state AND creating an entry stores a
@@ -899,7 +899,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     el.epoch_chain = lv.epoch_chain;
     // The owner travels with the resolved element: a handle stored into an assoc
     // entry lands in the map's malloc'd payload, which only the OWNING object's
-    // trace map reaches (Gc.h:324-326), so the store still needs the barrier (§7).
+    // trace map reaches (Gc.h:324-326), so the store still needs the barrier.
     carry_gc_place(el, lv);
     // Valid where the key is and, for a read, where the entry was found. The deferred
     // place itself carries no verdict here: a base inside an invalid container was
@@ -1071,7 +1071,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
     // class-handle store that never passes through Tag::Store -- `m.first(this.k)`
     // puts a handle straight into a class property. No key-type test is needed: an
     // owner survives agg_member only for a member that reaches a class handle, so a
-    // non-empty gc_owner here already proves the key variable can hold one (§7).
+    // non-empty gc_owner here already proves the key variable can hold one.
     // Inside the found block, so a miss writes nothing and logs nothing.
     // A key that is, or holds, a container or an aggregate is written as a whole, so the barrier
     // covers all of the variable.

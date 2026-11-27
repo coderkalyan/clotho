@@ -187,7 +187,7 @@ TEST_CASE("semaphore: one put satisfies two waiters in arrival order") {
     CHECK(out == "[5] A\n[5] B\ndone t=5\n");
 }
 
-// LRM-pinned (§15 of the design doc): `try_get` is defined on availability alone
+// LRM-pinned (see the design doc): `try_get` is defined on availability alone
 // (15.3.4) and never joins the waiting queue, so 15.3.3's FIFO rule -- which is
 // about that queue -- does not constrain it. A `try_get` may therefore take the key
 // a blocked waiter is waiting for. Verilator agrees.
@@ -485,7 +485,7 @@ TEST_CASE("mailbox: three blocked senders are admitted in arrival order") {
 // blocked in either a peek() or get() operation shall become unblocked." So one
 // message unblocks BOTH peekers and the receiver, and the peekers -- which consume
 // nothing -- observe it before the receiver takes it. LRM-pinned: the wake order is
-// this design's reading of that sentence (docs/design/mailbox-and-semaphore.md §15).
+// this design's reading of that sentence (docs/design/mailbox-and-semaphore.md).
 TEST_CASE("mailbox: one message unblocks every peeker and one receiver") {
     const std::string out = run_capture(R"(
         module t;
@@ -507,7 +507,7 @@ TEST_CASE("mailbox: one message unblocks every peeker and one receiver") {
 
 // A peeker is NOT subject to the arrival-order rule, because it consumes nothing
 // and so can starve nobody: it peeks the message even though two receivers arrived
-// before it. LRM-pinned -- 15.4.7 against 15.4.5, recorded in §15.
+// before it. LRM-pinned -- 15.4.7 against 15.4.5, recorded in the design doc.
 TEST_CASE("mailbox: a peeker behind two receivers still peeks") {
     const std::string out = run_capture(R"(
         module t;

@@ -208,7 +208,7 @@ endmodule
 
 // A write reached only through a call is still a write. The pin below is on the
 // FUSION DECISION rather than on a settled value, deliberately: see
-// docs/design/fork-join.md §V5.8. `compute_fusion_groups`' interior guard
+// docs/design/fork-join.md. `compute_fusion_groups`' interior guard
 // independently prevents a hidden edge from ever closing a cycle INSIDE a group,
 // so no value divergence is reachable today and manufacturing one would be a lie.
 // What is reachable, and what this locks, is that the wake graph now SEES the edge.

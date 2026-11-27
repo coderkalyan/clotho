@@ -16,7 +16,7 @@
 using namespace clotho;
 
 // The acceptance artifact for docs/design/data-model.md: the full cartesian
-// product the design doc §9 asks for, generated rather than hand-written.
+// product the design doc asks for, generated rather than hand-written.
 //
 //   axis E  the inner element type          (19 rows, `elems`)
 //   axis C  the aggregate or container       (8 rows, `conts`)
@@ -31,7 +31,7 @@ using namespace clotho;
 //              row's expected text.
 //   refused    lowering fails AND the diagnostic matches a row of `allowlist`,
 //              the explicit table of exclusions below. Every row cites
-//              data-model.md §7 or an LRM clause for why it is refused rather
+//              data-model.md or an LRM clause for why it is refused rather
 //              than missing.
 //
 // Anything else is a failure that names the cell: a refusal off the allowlist
@@ -161,14 +161,14 @@ std::string indent(std::string_view text, size_t n) {
 
 // -- Axis E: the inner element type --
 
-// Storage class per data-model.md §1, plus the two properties the exclusion
+// Storage class per data-model.md, plus the two properties the exclusion
 // allowlist tests. Plane is the absence of every flag.
 enum : unsigned {
-    t_managed = 1u << 0, // §1 Managed: a POD handle owning at most one allocation
-    t_agg     = 1u << 1, // §1 Aggregate: a recursive image addressed by GEP path
+    t_managed = 1u << 0, // Managed: a POD handle owning at most one allocation
+    t_agg     = 1u << 1, // Aggregate: a recursive image addressed by GEP path
     t_real    = 1u << 2,
-    t_handle  = 1u << 3, // §1 a class handle is a Plane with reference semantics
-    t_event   = 1u << 4, // the one deliberate exclusion, §7
+    t_handle  = 1u << 3, // a class handle is a Plane with reference semantics
+    t_event   = 1u << 4, // the one deliberate exclusion
 };
 
 struct Elem {
@@ -213,7 +213,7 @@ const Elem elems[] = {
       "$$ = 2.75;", "$display(\"%0d\", $$);", "3\n", t_real },
     { "string", "", "typedef string ET;",
       "$$ = \"hi\";", "$display(\"%s\", $$);", "hi\n", t_managed },
-    // A packed struct is a Plane (§1): member access is a part select, so this
+    // A packed struct is a Plane: member access is a part select, so this
     // row needs none of the aggregate machinery the unpacked struct row does.
     { "packed struct", "typedef struct packed { byte a; byte b; } ps_t;",
       "typedef ps_t ET;",
@@ -410,7 +410,7 @@ Formal formal_of(P p) {
 //
 // `tmp` exists so the element's literal is built once, in one place, and then
 // deposited into the container by a whole-element copy — which is itself a
-// data-model operation (§1 Copy) that every cell therefore exercises.
+// data-model operation (Copy) that every cell therefore exercises.
 //
 // An `output` formal has the caller pre-fill the slot before the callee
 // writes it. The slot must exist for the call to be legal at all (a dynamic
@@ -555,14 +555,14 @@ const Allow allowlist[] = {
       "an event array needs one object per element (LRM 15.5.5)." },
     { [](const Cell& k) { return is_event(k) && k.c->kind == C::ustruct; },
       "event struct member is not supported",
-      "§7: an event in an aggregate has no per-member trigger state (LRM 15.5)." },
+      "an event in an aggregate has no per-member trigger state (LRM 15.5)." },
     { [](const Cell& k) { return is_event(k) && k.c->kind == C::cprop; },
       "a per-instance event class property is not supported",
       "an event object per class object needs a runtime slot pool (LRM 15.5.5)." },
     { [](const Cell& k) { return is_event(k) &&
                                  (k.c->kind == C::dynarr || k.c->kind == C::queue); },
       "element type is not supported",
-      "§7: an event element needs per-element trigger state (LRM 15.5)." },
+      "an event element needs per-element trigger state (LRM 15.5)." },
     // An event passes and triggers like any other 64-bit handle, so the remaining
     // exclusions are narrow and each has its own reason.
     //
@@ -574,7 +574,7 @@ const Allow allowlist[] = {
     { [](const Cell& k) { return is_event(k) && (k.c->kind == C::assoc_int ||
                                                  k.c->kind == C::assoc_str); },
       "associative array value element type is not supported",
-      "§7: an event value element needs per-element trigger state (LRM 15.5)." },
+      "an event value element needs per-element trigger state (LRM 15.5)." },
 
     // The one gap that is not about events, tracked on its own: every NBA staging
     // buffer -- the scalar shadow slot, the aggregate image and the container-handle
@@ -582,8 +582,8 @@ const Allow allowlist[] = {
     // so a class property reaches none of them.
     { [](const Cell& k) { return k.m->kind == P::nba_target && k.c->kind == C::cprop; },
       "nonblocking assignment to a class property is not supported",
-      "§7: NBA staging is signal-keyed; a per-object shadow does not exist "
-      "(docs/design/classes.md §8)." },
+      "NBA staging is signal-keyed; a per-object shadow does not exist "
+      "(docs/design/classes.md)." },
 };
 // clang-format on
 
@@ -784,10 +784,10 @@ TEST_CASE("data model matrix: summary") {
     CHECK_MESSAGE(bad.empty(), summary);
 }
 
-// -- The other two §7 exclusions, which the matrix's axes do not reach --
+// -- The other two exclusions, which the matrix's axes do not reach --
 
 // LRM 7.8.5: "real or shortreal data types, or a type containing a real or
-// shortreal, shall be an illegal index type". Illegal, not a gap (§7), so it is
+// shortreal, shall be an illegal index type". Illegal, not a gap, so it is
 // pinned here rather than allowlisted: the matrix enumerates int and string keys
 // only. The refusal is slang's, which reaches a bare `real` key before Clotho's
 // own guard_agg_key_leaves does, so the LRM clause is cited here rather than
@@ -802,7 +802,7 @@ TEST_CASE("a real associative-array key is illegal") {
                 "index type cannot be or contain floating point types");
 }
 
-// §6: a net's value is resolved from competing drivers, which needs a bit-level
+// A net's value is resolved from competing drivers, which needs a bit-level
 // strength fold; a Managed or Aggregate type has no such fold. The refusal is
 // the LRM's (6.7.1 admits only a 4-state integral net type), so this pins that
 // the declaration is refused, not the wording of whose refusal it is.
@@ -824,9 +824,9 @@ TEST_CASE("a net of a managed or aggregate type is refused") {
                 "net");
 }
 
-// -- ref lifetime: the positive and negative epoch cases of §3 / §9 --
+// -- ref lifetime: the positive and negative epoch cases --
 
-// §3: `ref` binds the formal to the actual's storage, so a queue element written
+// `ref` binds the formal to the actual's storage, so a queue element written
 // by the callee is the caller's element (LRM 13.5.2). The queue is not mutated,
 // so the epoch the ref recorded still matches and the check is silent.
 TEST_CASE("ref to a queue element: the callee's write is the caller's element") {
@@ -849,7 +849,7 @@ TEST_CASE("ref to a queue element: the callee's write is the caller's element") 
 }
 
 // The write is visible across a #delay, which is the property that forces a
-// pointer rather than copy-in/copy-out (§3). Nothing mutates the queue while the
+// pointer rather than copy-in/copy-out. Nothing mutates the queue while the
 // ref is live, so this must work: the epoch is unchanged at the deref.
 TEST_CASE("ref to a queue element survives a task delay with no mutation") {
     const std::string out = run_capture(R"(
@@ -869,7 +869,7 @@ TEST_CASE("ref to a queue element survives a task delay with no mutation") {
     CHECK(out == "42\n");
 }
 
-// §3.1: push_back bumps the queue's epoch, because it changes len and hence the
+// push_back bumps the queue's epoch, because it changes len and hence the
 // index-to-address mapping, whether or not the buffer moved. The ref formal
 // re-reads *epoch at its next deref, finds it advanced past `expect`, and the
 // run ends in the located rt_ref_stale fatal. Out of process because the fatal
@@ -900,7 +900,7 @@ TEST_CASE("a push_back under a live ref to a queue element is a located fatal") 
     CHECK(test::design_exit_code(run) != 0);
     // The headline names the ref formal, then the container that moved under it,
     // then both epochs. The container's name is not shipped with the call: the
-    // runtime recovers 'q' from the epoch pointer the guard was watching (§3.3).
+    // runtime recovers 'q' from the epoch pointer the guard was watching.
     CHECK(run.err.find("fatal: ref '") != std::string::npos);
     CHECK(run.err.find("' is stale: 'q' was restructured (epoch ") != std::string::npos);
     CHECK(run.err.find(", ref formed at epoch ") != std::string::npos);
@@ -915,7 +915,7 @@ TEST_CASE("a push_back under a live ref to a queue element is a located fatal") 
     CHECK(run.err.find("(LRM 13.5.2)") != std::string::npos);
 }
 
-// §3.3: the container's name is recovered from the epoch pointer, through a table
+// The container's name is recovered from the epoch pointer, through a table
 // the design emits once. That table can only key on containers whose handle has a
 // fixed address -- a signal. A queue that is a CLASS PROPERTY lives in a heap
 // object body, so its epoch address is a runtime value and the lookup misses.
@@ -957,7 +957,7 @@ TEST_CASE("a stale ref to a container with no static address is reported unnamed
     CHECK(run.err.find("''") == std::string::npos);
 }
 
-// §3: a `ref` formal's frame slot and the actual's storage slot must agree on
+// A `ref` formal's frame slot and the actual's storage slot must agree on
 // shape. They are the same object seen from two sides, so if one side is the
 // packed `{i(2W), iW}` plane and the other the narrow 2-state `{iW}` slot, the
 // callee's store is the wrong width and writes past the element.
@@ -1016,7 +1016,7 @@ TEST_CASE("concurrent ref activations write only their own actual") {
     CHECK(out == "11 21\n");
 }
 
-// §3: a stable root points `epoch` at the immutable zero global and passes
+// A stable root points `epoch` at the immutable zero global and passes
 // expect == 0, so a fixed unpacked array element and a module signal are never
 // reported stale, however much any container is restructured while the ref is
 // live. That is the correct answer, and the reason the check costs a load and a
@@ -1087,7 +1087,7 @@ TEST_CASE("ref to a module signal is never stale") {
                        "21\n");
 }
 
-// §3: a Managed ref passes the handle itself, so the formal aliases the caller's
+// A Managed ref passes the handle itself, so the formal aliases the caller's
 // container rather than copying it. One case per managed kind, plus the two
 // non-Plane storage classes that reach the callee by image pointer.
 TEST_CASE("ref string: the callee's mutation is the caller's string") {
@@ -1159,7 +1159,7 @@ TEST_CASE("ref unpacked struct: the callee's member write is the caller's member
     CHECK(out == "1 6\n");
 }
 
-// A class handle is a Plane with reference semantics (§1), so `ref` of one must
+// A class handle is a Plane with reference semantics, so `ref` of one must
 // alias the handle word: reassigning the formal must retarget the caller's
 // variable, not just the object it used to point at.
 TEST_CASE("ref class handle: the callee's reassignment is the caller's handle") {

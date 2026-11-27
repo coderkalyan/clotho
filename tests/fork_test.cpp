@@ -386,7 +386,7 @@ TEST_CASE("fork: a child reads and writes a class property through the implicit 
 
 // `disable fork` (LRM 9.6.3) and `wait fork` (LRM 9.6.1) both land with the
 // `process` control blocks that carry the descendant set they need -- the behaviour
-// is pinned in tests/process_test.cpp, and docs/design/process-class.md §8 records
+// is pinned in tests/process_test.cpp, and docs/design/process-class.md records
 // why fork V3 turned out to be a corollary of LRM 9.7 rather than a phase of its own.
 // What fork keeps here is the ring-bound reasoning the detaching kinds rest on.
 

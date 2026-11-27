@@ -610,7 +610,7 @@ TEST_CASE("strings pass to task inputs by value") {
 
 // -- `output` / `inout` string formals (LRM 13.5) --
 //
-// A string is Managed (docs/design/data-model.md §6): the formal is passed as one
+// A string is Managed (docs/design/data-model.md): the formal is passed as one
 // rt_string handle pointer aimed at a caller temp, the callee deep-copies in
 // (`inout` only) and moves its frame slot back out at completion, and the frontend
 // then copies the temp into the actual. Oracle: iverilog 13 for every TASK case
@@ -1162,7 +1162,7 @@ TEST_CASE("string reassignment in a loop reuses capacity (leak smoke)") {
 //
 // An unpacked array of strings (or any aggregate with a string / container leaf)
 // copies per leaf rather than by memcpy: duplicating a handle's bytes would leave
-// two owners of one allocation (docs/design/data-model.md §6, the "Aggregate,
+// two owners of one allocation (docs/design/data-model.md, the "Aggregate,
 // managed leaf" row). No oracle: iverilog supports neither unpacked-struct nor
 // unpacked-array subroutine ports, so these follow the LRM.
 

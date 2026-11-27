@@ -330,7 +330,7 @@ const Lowerer::RandSeqCtx& Lowerer::randseq_block(const RandSequenceStatement& r
             // a GC root, where a `ref` into the box's body would be a bare
             // interior pointer held across a suspend (a production is a task) and
             // would break the moment evacuation is switched on
-            // (docs/design/garbage-collection.md §8).
+            // (docs/design/garbage-collection.md).
             ctx.captures.push_back({ sym, fn_ctx_->boxed.contains(sym) });
         }
     }

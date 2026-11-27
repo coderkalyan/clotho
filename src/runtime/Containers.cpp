@@ -944,7 +944,7 @@ namespace {
 // -- Associative arrays (LRM 7.8/7.9) --
 //
 // The map is keyed by the backend's normalized order-preserving key bytes
-// (docs/design/dynamic-arrays.md §4a), so hashing / equality / ordering are all
+// (docs/design/dynamic-arrays.md), so hashing / equality / ordering are all
 // key-kind-agnostic byte operations. The value is the element slot bytes (which
 // may carry managed sub-handles, serviced through the rt_elem_ops descriptor).
 
@@ -1130,7 +1130,7 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
     // Creating an entry changes num(), the first/next traversal order and which
     // keys resolve. Slot buffers are separately owned and do not move, so the
     // bump is conservative -- but a ref's guard checks the container, not one
-    // slot (docs/design/data-model.md section 3.1).
+    // slot (docs/design/data-model.md).
     ++h->epoch;
     return slot.data();
 }
@@ -1249,7 +1249,7 @@ extern "C" void rt_assoc_visit(const rt_assoc* h,
     }
     // The pattern default (LRM 7.9.11) is a live element image with no key: a read of
     // ANY absent index yields it, so a class handle inside it is a strong reference
-    // just as an entry's is (docs/design/garbage-collection.md §9). A null `key` is
+    // just as an entry's is (docs/design/garbage-collection.md). A null `key` is
     // the unambiguous marker for it -- std::string::data() never returns null, not
     // even for the empty string a[""] legitimately produces, so no real entry can
     // present one.

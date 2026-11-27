@@ -4,7 +4,7 @@
 //
 // The question this answers: "if `rst` were 1, what would this predicate be?"
 // That is the whole of the reset-classification rule in
-// docs/design/process-legalization.md §4A.5 -- pin the trigger asserted, fold, and
+// docs/design/process-legalization.md -- pin the trigger asserted, fold, and
 // hand the residue to the ordinary completeness test. It is also what a case
 // selector needs to decide coverage, and what `Builder` folding (S2) would need.
 //
@@ -60,7 +60,7 @@ struct EvalValue {
 
 // The LRM's three-way truth of a value (IEEE 1800-2023 §11.4.7): defined as true,
 // defined as false, or an ambiguous truth value. Deciding which is exactly the
-// reduction-OR question of §1.1, so `truth` implements that rule and not the
+// reduction-OR question, so `truth` implements that rule and not the
 // weaker "no bit may be x" reading two published sources give.
 enum class Tri : uint8_t { False, True, Unknown };
 

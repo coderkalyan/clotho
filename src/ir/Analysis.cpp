@@ -170,7 +170,7 @@ TagInfo tag_info(Inst::Tag tag) {
         case Inst::Tag::ExpectWake:
         // Process control (LRM 9.7). Every one of these needs the calling thread's
         // control block, which a thunk-elided group does not have (no frame, no
-        // handle -- docs/design/process-class.md §4.3). So the whole family forces a
+        // handle -- docs/design/process-class.md). So the whole family forces a
         // real coroutine rather than testing the payload: a body that mentions
         // `process` at all is testbench code, never the sensitivity-driven RTL shape
         // thunk elision targets. ProcWait, which parks, is in the group below.
@@ -179,7 +179,7 @@ TagInfo tag_info(Inst::Tag tag) {
         // The wait queue of a built-in `semaphore` / `mailbox` (LRM 15.3, 15.4).
         // SyncCtl leaves or wakes a queue, and both need the frame the waiter node
         // lives in, so neither can appear in a thunk-elided group either
-        // (docs/design/mailbox-and-semaphore.md §5.1). SyncWait, which parks, is in
+        // (docs/design/mailbox-and-semaphore.md). SyncWait, which parks, is in
         // the group below.
         case Inst::Tag::SyncCtl:
         // Functional coverage (LRM 19). Sampling calls into the coverage runtime and
@@ -237,7 +237,7 @@ TagInfo tag_info(Inst::Tag tag) {
         // A `disable` and the block it leaves are pure control flow, and sv2v's
         // jump encoding could carry them, but the legalizer's guard narrowing
         // models only the two bare jumps today (Break / Continue,
-        // docs/design/process-legalization.md §5.3), so claiming synthesizable
+        // docs/design/process-legalization.md), so claiming synthesizable
         // here would silently under-guard the stores after a disable.
         case Inst::Tag::NamedBlock:
         case Inst::Tag::Disable:
@@ -971,7 +971,7 @@ struct Structural {
                     // pooled blocks fork children take, the ABI argument that carries
                     // the calling thread's block, and the status stores at every park.
                     // A design that never mentions `process` emits none of it
-                    // (docs/design/process-class.md §9).
+                    // (docs/design/process-class.md).
                     // The object state codec reads no control block, so it alone does not
                     // turn the machinery on.
                     if (const ProcOp o = ir.extra_data<ProcCtlInfo>(p.extra).op;
@@ -2266,10 +2266,10 @@ DesignFacts analyze(const Module& m) {
 
     // may-x seed: an uninitialized 4-state variable powers on to x (LRM 6.6). We
     // cannot prove initialization in general -- that needs the reset-before-read
-    // temporal analysis docs/design/never-x-inference.md §6 rates as the hard part
+    // temporal analysis docs/design/never-x-inference.md rates as the hard part
     // -- so approximate soundly: a 4-state signal is may-x unless a PreInit
     // process (declaration initializers, LRM 6.8) writes it. Deliberately coarse;
-    // §8 of that doc already predicts low coverage for v1.
+    // that doc already predicts low coverage for v1.
     std::vector<bool> preinit_written(nsig, false);
     for (size_t k = 0; k < nproc; ++k) {
         if (m.processes()[k].activation != Activation::PreInit) {
