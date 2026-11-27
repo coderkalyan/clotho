@@ -3231,7 +3231,14 @@ private:
         kCensusNbaEnqueues,
         kCensusCurKind,                // What is running now: 1 first run, 2 re-run, 3 other.
         kCensusStoreBase,              // 8 counters: (commit, first, re-run, other) x (same, changed).
-        kCensusTotN = 24,
+        kCensusPureActs = kCensusStoreBase + 8, // Thunk member runs of a pure body.
+        kCensusPureSame,               // ... whose read set equals the one its last run saw.
+        kCensusImpureActs,             // Thunk member runs of a body with effects or a shared write target.
+        kCensusImpureSame,
+        kCensusUnhashed,               // Thunk member runs whose read set is not hashed (managed or huge).
+        kCensusWeightAll,              // IR ops of every thunk member run.
+        kCensusWeightPureSame,         // IR ops of the pure runs whose read set was unchanged.
+        kCensusTotN = 32,
     };
     // Per wake slot, by index of the slot's census row.
     enum CensusSlot : uint32_t {
@@ -3248,6 +3255,10 @@ private:
     // The census row of the wake slot `wake` points into.
     llvm::Value* census_row(llvm::Value* wake);
     void         emit_census_dump();
+    // At the start of thunk member m's body: hash its read set, compare with the
+    // hash its last run saw (census row field 6), count the outcome by purity.
+    void            census_read_set(uint32_t m);
+    llvm::Function* census_hash_fn();
 
     void emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, const TraceCause& why);
 
@@ -6006,6 +6017,8 @@ private:
     uint32_t                            n_wake_       = 0;
     llvm::GlobalVariable*               census_gv_     = nullptr;
     llvm::GlobalVariable*               census_tot_gv_ = nullptr;
+    // Per signal: how many processes store to it, saturating at 2.
+    std::vector<uint8_t>                census_writers_;
     // `clotho.run_once(table, count, wheel)` (run_once_fn), and the table of each
     // activation emit_run_once has built, with its row count: the Preponed table is
     // walked from two sites and built once.

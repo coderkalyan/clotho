@@ -2246,6 +2246,178 @@ llvm::Value* Backend::census_row(llvm::Value* wake) {
     return b_.CreateInBoundsGEP(row, sym(census_gv_), index);
 }
 
+// i64 clotho.census.hash(ptr p, i64 n, i64 h): fold n bytes at p into h, a word
+// at a time with a byte tail. One copy per module (linkonce_odr).
+llvm::Function* Backend::census_hash_fn() {
+    llvm::Module& m = env_->llmod;
+    if (llvm::Function* f = m.getFunction("clotho.census.hash")) {
+        return f;
+    }
+    auto* const i64  = llvm::Type::getInt64Ty(ctx_);
+    auto* const i8   = llvm::Type::getInt8Ty(ctx_);
+    auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
+    auto* const fnty = llvm::FunctionType::get(i64, { ptr, i64, i64 }, false);
+    auto* const f    = llvm::Function::Create(fnty, llvm::Function::LinkOnceODRLinkage, "clotho.census.hash", m);
+    f->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    llvm::IRBuilder<> b(ctx_);
+    auto* entry = llvm::BasicBlock::Create(ctx_, "entry", f);
+    auto* wloop = llvm::BasicBlock::Create(ctx_, "w", f);
+    auto* wbody = llvm::BasicBlock::Create(ctx_, "wb", f);
+    auto* bloop = llvm::BasicBlock::Create(ctx_, "b", f);
+    auto* bbody = llvm::BasicBlock::Create(ctx_, "bb", f);
+    auto* done  = llvm::BasicBlock::Create(ctx_, "done", f);
+    llvm::Value* const p = f->getArg(0);
+    llvm::Value* const n = f->getArg(1);
+    const auto mix = [&](llvm::Value* h, llvm::Value* w) {
+        llvm::Value* x = b.CreateMul(b.CreateXor(h, w), b.getInt64(0x9E3779B97F4A7C15ull));
+        return b.CreateXor(x, b.CreateLShr(x, 29));
+    };
+    b.SetInsertPoint(entry);
+    b.CreateBr(wloop);
+    b.SetInsertPoint(wloop);
+    auto* wi = b.CreatePHI(i64, 2);
+    auto* wh = b.CreatePHI(i64, 2);
+    wi->addIncoming(b.getInt64(0), entry);
+    wh->addIncoming(f->getArg(2), entry);
+    b.CreateCondBr(b.CreateICmpULE(b.CreateAdd(wi, b.getInt64(8)), n), wbody, bloop);
+    b.SetInsertPoint(wbody);
+    llvm::Value* const w = b.CreateAlignedLoad(i64, b.CreateGEP(i8, p, wi), llvm::Align(1));
+    wh->addIncoming(mix(wh, w), wbody);
+    wi->addIncoming(b.CreateAdd(wi, b.getInt64(8)), wbody);
+    b.CreateBr(wloop);
+    b.SetInsertPoint(bloop);
+    auto* bi = b.CreatePHI(i64, 2);
+    auto* bh = b.CreatePHI(i64, 2);
+    bi->addIncoming(wi, wloop);
+    bh->addIncoming(wh, wloop);
+    b.CreateCondBr(b.CreateICmpULT(bi, n), bbody, done);
+    b.SetInsertPoint(bbody);
+    llvm::Value* const c = b.CreateZExt(b.CreateLoad(i8, b.CreateGEP(i8, p, bi)), i64);
+    bh->addIncoming(mix(bh, c), bbody);
+    bi->addIncoming(b.CreateAdd(bi, b.getInt64(1)), bbody);
+    b.CreateBr(bloop);
+    b.SetInsertPoint(done);
+    b.CreateRet(bh);
+    return f;
+}
+
+// Census of the "skip a pure segment whose read set did not change" rule, for a
+// thunk member: a thunk body is one segment from its head wait back to it. Pure
+// means every op is TagInfo::pure or a load / blocking store / NBA, and no
+// store target has a second writing process (a skipped run would not restore
+// a value another writer overwrote). The read set is the body's direct reads.
+void Backend::census_read_set(uint32_t m) {
+    const auto all = mod_.processes();
+    const auto store_root = [](const Ir& ir, Index i) -> int64_t {
+        Index lv;
+        switch (ir.tag(i)) {
+            case Inst::Tag::Store:
+            case Inst::Tag::StoreNb:
+                lv = ir.payload(i).binary.l;
+                break;
+            case Inst::Tag::StoreNbGated:
+                lv = ir.payload(i).op_extra.op;
+                break;
+            default:
+                return -1;
+        }
+        const Index root = lvalue_root(ir, lv).root;
+        return ir.tag(root) == Inst::Tag::Signal ? static_cast<int64_t>(ir.payload(root).signal) : -1;
+    };
+    if (census_writers_.empty()) {
+        census_writers_.assign(mod_.signals().size(), 0);
+        // A declaration initializer (PreInit) runs once before every other
+        // process, so it never overwrites a later run's value.
+        for (const Process& p : all) {
+            if (p.activation == Activation::PreInit) {
+                continue;
+            }
+            std::vector<int64_t> seen;
+            for (uint32_t k = 0; k < p.ir.inst_count(); ++k) {
+                const int64_t s = store_root(p.ir, static_cast<Index>(k));
+                if (s >= 0 && std::find(seen.begin(), seen.end(), s) == seen.end()) {
+                    seen.push_back(s);
+                    uint8_t& c = census_writers_[static_cast<size_t>(s)];
+                    c = c < 2 ? c + 1 : 2;
+                }
+            }
+        }
+    }
+    const Ir& ir   = all[m].ir;
+    bool      pure = true;
+    for (uint32_t k = 0; k < ir.inst_count() && pure; ++k) {
+        const Index     i = static_cast<Index>(k);
+        const Inst::Tag t = ir.tag(i);
+        if (t == Inst::Tag::Store || t == Inst::Tag::StoreNb) {
+            const int64_t s = store_root(ir, i);
+            pure            = s < 0 || census_writers_[static_cast<size_t>(s)] < 2;
+        } else if (t != Inst::Tag::Load && !tag_info(t).pure) {
+            pure = false;
+        }
+    }
+    std::vector<Signal> reads = facts_.processes[m].body.reads;
+    std::sort(reads.begin(), reads.end());
+    reads.erase(std::unique(reads.begin(), reads.end()), reads.end());
+    const llvm::DataLayout& dl       = env_->llmod.getDataLayout();
+    bool                    hashable = true;
+    uint64_t                bytes    = 0;
+    for (const Signal s : reads) {
+        const Type& t = std::get<Type>(mod_.pool.get(mod_.signals()[static_cast<uint32_t>(s)].type));
+        const Type* leaf = &t;
+        if (t.kind == Type::Kind::UnpackedArray) {
+            leaf = &std::get<Type>(mod_.pool.get(t.element));
+        }
+        switch (leaf->kind) {
+            case Type::Kind::Logic:
+            case Type::Kind::Bit:
+            case Type::Kind::Real:
+            case Type::Kind::ShortReal:
+            case Type::Kind::PackedArray:
+                break;
+            case Type::Kind::Struct:
+                hashable = hashable && leaf->is_packed;
+                break;
+            default:
+                hashable = false;
+                break;
+        }
+        if (hashable) {
+            bytes += dl.getTypeAllocSize(slot_of(s).storage_ty);
+        }
+    }
+    // Work proxy: the member's IR ops other than signal and constant references.
+    uint64_t weight = 0;
+    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+        const Inst::Tag t = ir.tag(static_cast<Index>(k));
+        weight += t != Inst::Tag::Signal && t != Inst::Tag::Constant ? 1 : 0;
+    }
+    census_add(census_tot_ptr(kCensusWeightAll), b_.getInt64(weight));
+    if (!hashable || bytes > 4096) {
+        census_add(census_tot_ptr(kCensusUnhashed), b_.getInt64(1));
+        return;
+    }
+    llvm::Value* h = b_.getInt64(0x243F6A8885A308D3ull);
+    for (const Signal s : reads) {
+        const SignalSlot& slot = slot_of(s);
+        h = b_.CreateCall(census_hash_fn(),
+                          { storage_ptr(slot), b_.getInt64(dl.getTypeAllocSize(slot.storage_ty)), h });
+    }
+    h                    = b_.CreateOr(h, b_.getInt64(1));
+    auto* const rows     = census_gv_->getValueType();
+    auto* const slot_idx = b_.CreateZExt(wake_slot_value(m), b_.getInt64Ty());
+    auto* const last     = b_.CreateInBoundsGEP(rows, sym(census_gv_), { b_.getInt64(0), slot_idx, b_.getInt64(6) });
+    auto* const same_cnt = b_.CreateInBoundsGEP(rows, sym(census_gv_), { b_.getInt64(0), slot_idx, b_.getInt64(7) });
+    llvm::Value* const same = b_.CreateICmpEQ(b_.CreateLoad(b_.getInt64Ty(), last), h);
+    b_.CreateStore(h, last);
+    census_add(census_tot_ptr(pure ? kCensusPureActs : kCensusImpureActs), b_.getInt64(1));
+    census_add(census_tot_ptr(pure ? kCensusPureSame : kCensusImpureSame), same);
+    if (pure) {
+        census_add(same_cnt, same);
+        census_add(census_tot_ptr(kCensusWeightPureSame),
+                   b_.CreateSelect(same, b_.getInt64(weight), b_.getInt64(0)));
+    }
+}
+
 // At the end of the run: `clotho-census.bin` in the working directory holds
 // { magic, slot count, &clotho.wake }, the totals, the census rows and the wake
 // slots themselves (whose entry pointers name the thunk groups).
