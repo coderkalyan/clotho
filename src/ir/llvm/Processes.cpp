@@ -617,7 +617,9 @@ const Function* Backend::direct_task_callee() const {
     for (const Index k : ir_->root()) {
         if (ir_->tag(k) == Inst::Tag::TaskCall && callee == nullptr) {
             callee = &mod_.function(ir_->extra_data<TaskCallInfo>(ir_->payload(k).extra).func);
-        } else if (ir_->tag(k) != Inst::Tag::RetVoid) {
+        } else if (const Inst::Tag t = ir_->tag(k);
+                   t != Inst::Tag::RetVoid && t != Inst::Tag::Constant && t != Inst::Tag::ZExt && t != Inst::Tag::SExt) {
+            // What computes the arguments is no statement of the branch.
             return nullptr;
         }
     }
