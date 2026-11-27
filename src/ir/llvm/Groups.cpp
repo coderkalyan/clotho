@@ -772,6 +772,19 @@ void Backend::compute_fusion_groups() {
     // for a fused group, the member's raw list for a singleton (V1 groups: the
     // union equals the front member's set; comb groups need the true union).
     group_events_.resize(groups_.size());
+    const bool no_self_wake = config_.comb_instance && std::getenv("CLOTHO_NO_SELF_WAKE") != nullptr;
+    std::vector<std::vector<uint32_t>> writers_of;
+    if (no_self_wake) {
+        writers_of.resize(mod_.signals().size());
+        for (uint32_t k = 0; k < all.size(); ++k) {
+            for (const Signal s : facts_.processes[k].body.writes) {
+                auto& ws = writers_of[static_cast<uint32_t>(s)];
+                if (std::find(ws.begin(), ws.end(), k) == ws.end()) {
+                    ws.push_back(k);
+                }
+            }
+        }
+    }
     for (uint32_t g = 0; g < groups_.size(); ++g) {
         if (groups_[g].size() == 1) {
             // Only a statically subscribed group subscribes (the seed loop in
@@ -791,7 +804,26 @@ void Backend::compute_fusion_groups() {
         for (const uint32_t m : groups_[g]) {
             evs.insert(evs.end(), all[m].wait_events.begin(), all[m].wait_events.end());
         }
+        // Experiment ($CLOTHO_NO_SELF_WAKE, comb-instance only): an unguarded comb
+        // group runs every member in producer-before-consumer order, so a signal
+        // only its own members write never needs to wake it. Writers are direct
+        // stores; comb members make no calls (CombFuse::HasCall).
+        std::set<uint32_t> own;
+        if (no_self_wake && group_comb_[g]) {
+            const std::set<uint32_t> members(groups_[g].begin(), groups_[g].end());
+            for (const uint32_t m : groups_[g]) {
+                for (const Signal s : facts_.processes[m].body.writes) {
+                    const auto& ws = writers_of[static_cast<uint32_t>(s)];
+                    if (std::all_of(ws.begin(), ws.end(), [&](uint32_t w) { return members.contains(w); })) {
+                        own.insert(static_cast<uint32_t>(s));
+                    }
+                }
+            }
+        }
         for (const auto& [s, e] : canonical_events(evs)) {
+            if (own.contains(static_cast<uint32_t>(s))) {
+                continue;
+            }
             group_events_[g].push_back(WaitEvent{ static_cast<Signal>(s), static_cast<Edge>(e) });
         }
     }

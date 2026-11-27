@@ -277,9 +277,13 @@ bool optimize_module(llvm::Module& m, bool o3) {
         mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
     }
     else {
+        // Experiment ($CLOTHO_EARLYCSE_MEMSSA): EarlyCSE over MemorySSA asks alias
+        // analysis whether a call clobbers a load; the plain pass forgets every
+        // load at any call that may write memory.
+        const std::string cse = std::getenv("CLOTHO_EARLYCSE_MEMSSA") != nullptr ? "early-cse<memssa>" : "early-cse";
         if (auto err = pb.parsePassPipeline(mpm,
                                             std::string("coro-early,"
-                                            "cgscc(inline,function(sroa,early-cse,simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
+                                            "cgscc(inline,function(sroa," + cse + ",simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
                                             "function(simplifycfg,instcombine<no-verify-fixpoint>,dce),"
                                             "coro-cleanup") + (linked ? ",globaldce" : ""))) {
             llvm::errs() << "llvm backend: bad coroutine pipeline: " << llvm::toString(std::move(err)) << "\n";

@@ -2,7 +2,78 @@
 
 #include "ir/llvm/Backend.h"
 
+#include <cstdlib>
+
+#include <llvm/Analysis/ValueTracking.h>
+#include <llvm/IR/MDBuilder.h>
+
 namespace clotho::ir::backend {
+
+// Experiment ($CLOTHO_CALL_NOALIAS, comb-instance branch): tell LLVM that wake
+// service never touches signal state. Accesses whose base is signal state (a
+// state or shadow global, or a pointer the body loads out of its record) get
+// one alias scope; calls to the wake functions and accesses to the scheduler's
+// globals get `noalias` against it, so a store to a signal forwards to a later
+// load of it across a wake.
+static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
+    const auto is_state_gv = [](const llvm::Value* v) {
+        const auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(v);
+        if (gv == nullptr) {
+            return false;
+        }
+        const llvm::StringRef n = gv->getName();
+        return n == "clotho.state" || n.ends_with(".state") || n.ends_with(".shadow");
+    };
+    const auto is_sched_gv = [](const llvm::Value* v) {
+        const auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(v);
+        if (gv == nullptr) {
+            return false;
+        }
+        const llvm::StringRef n = gv->getName();
+        return n == "clotho.wake" || n == "clotho.wake.mask" || n == "clotho.active" ||
+               n == "clotho.active_tail" || n == "clotho.ring_mask";
+    };
+    const auto signal_mem = [&](const llvm::Value* p) {
+        const llvm::Value* u = llvm::getUnderlyingObject(p, 16);
+        if (is_state_gv(u) || (ctx != nullptr && u == ctx)) {
+            return true;
+        }
+        const auto* li = llvm::dyn_cast<llvm::LoadInst>(u);
+        return ctx != nullptr && li != nullptr && llvm::getUnderlyingObject(li->getPointerOperand(), 16) == ctx;
+    };
+    llvm::MDBuilder     mdb(fn.getContext());
+    llvm::MDNode* const domain = mdb.createAliasScopeDomain("clotho.signals");
+    llvm::MDNode* const scope  = mdb.createAliasScope("signal state", domain);
+    llvm::MDNode* const list   = llvm::MDNode::get(fn.getContext(), { scope });
+    const auto add = [&](llvm::Instruction& i, unsigned kind) {
+        i.setMetadata(kind, llvm::MDNode::concatenate(i.getMetadata(kind), list));
+    };
+    for (llvm::BasicBlock& bb : fn) {
+        for (llvm::Instruction& i : bb) {
+            const llvm::Value* ptr = nullptr;
+            if (auto* l = llvm::dyn_cast<llvm::LoadInst>(&i)) {
+                ptr = l->getPointerOperand();
+            } else if (auto* s = llvm::dyn_cast<llvm::StoreInst>(&i)) {
+                ptr = s->getPointerOperand();
+            } else if (auto* c = llvm::dyn_cast<llvm::CallInst>(&i)) {
+                const llvm::Function* f = c->getCalledFunction();
+                if (f != nullptr && (f->getName().starts_with("clotho.notify") ||
+                                     f->getName() == "clotho.nba_block_enqueue")) {
+                    add(i, llvm::LLVMContext::MD_noalias);
+                }
+                continue;
+            } else {
+                continue;
+            }
+            if (signal_mem(ptr)) {
+                add(i, llvm::LLVMContext::MD_alias_scope);
+            } else if (is_sched_gv(llvm::getUnderlyingObject(ptr, 16))) {
+                add(i, llvm::LLVMContext::MD_noalias);
+            }
+        }
+    }
+}
+
 
 // Lower one fusion group (usually a singleton). A coroutine group lowers to one
 // coroutine: the members of a fused one share one frame, one sched flag (the
@@ -283,6 +354,9 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             close_guard(join);
         }
         b_.CreateRetVoid();
+        if (config_.comb_instance && std::getenv("CLOTHO_CALL_NOALIAS") != nullptr) {
+            annotate_signal_scope(*fn_, own_ctx_);
+        }
         own_ctx_   = nullptr;
         sched_ptr_ = nullptr;
         emit_block_commits(first_block, fn_);
