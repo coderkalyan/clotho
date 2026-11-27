@@ -1947,6 +1947,23 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     b_.CreateStore(b_.CreateSelect(queued, b_.CreateOr(old, trig), b_.CreateOr(trig, b_.getInt64(1))), fptr);
     b_.CreateCondBr(queued, cont, wake);
     b_.SetInsertPoint(wake);
+    if (ready64_gv_ != nullptr) {
+        // EXPERIMENT (static-sweep): a swept group is queued by its bit alone; a
+        // slot of the sink rank (a coroutine, an unswept group) takes the ring.
+        auto* const        i64t = b_.getInt64Ty();
+        llvm::Value* const r    = b_.CreateZExt(
+          b_.CreateLoad(b_.getInt32Ty(), b_.CreateInBoundsGEP(b_.getInt32Ty(), sym(rank_of_gv_), index)), i64t);
+        auto* const bitbb  = llvm::BasicBlock::Create(ctx_, "wake.bit", b_.GetInsertBlock()->getParent());
+        auto* const pushbb = llvm::BasicBlock::Create(ctx_, "wake.ring", b_.GetInsertBlock()->getParent());
+        b_.CreateCondBr(b_.CreateICmpNE(r, b_.getInt64((n_wake_ / 64 + 1) * 64)), bitbb, pushbb);
+        b_.SetInsertPoint(bitbb);
+        llvm::Value* const wp  = b_.CreateInBoundsGEP(i64t, sym(ready64_gv_), b_.CreateLShr(r, 6));
+        llvm::Value* const bit = b_.CreateShl(b_.getInt64(1), b_.CreateAnd(r, 63));
+        b_.CreateStore(b_.CreateOr(b_.CreateLoad(i64t, wp), bit), wp);
+        b_.CreateStore(b_.getInt32(1), sym(ready_any_gv_));
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(pushbb);
+    }
     emit_wake_push(b_, b_.CreateLoad(ptr, b_.CreateStructGEP(slot_ty, slot, 1)), why);
     b_.CreateBr(cont);
 

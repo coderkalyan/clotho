@@ -5970,6 +5970,14 @@ private:
     // indexed by wake slot.
     llvm::GlobalVariable*               wake_gv_      = nullptr;
     llvm::GlobalVariable*               wake_mask_gv_ = nullptr;
+    // EXPERIMENT (static-sweep): a bitmap over sweep ranks (one 64-bit word per span
+    // of 64 groups in topological order) and each wake slot's rank. A static list's
+    // scan sets the bit when it pushes the slot's group; clotho.sweep tests the span
+    // word, then the bits. Slots that are not swept map to a sink word past the end.
+    llvm::GlobalVariable*               rank_of_gv_   = nullptr;
+    llvm::GlobalVariable*               ready64_gv_   = nullptr;
+    // Nonzero when some bit may be set: the drain sweeps when its ring empties.
+    llvm::GlobalVariable*               ready_any_gv_ = nullptr;
     uint32_t                            n_wake_       = 0;
     // `clotho.run_once(table, count, wheel)` (run_once_fn), and the table of each
     // activation emit_run_once has built, with its row count: the Preponed table is

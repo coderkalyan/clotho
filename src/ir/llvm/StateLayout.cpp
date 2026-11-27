@@ -60,6 +60,18 @@ void Backend::build_sched_flags() {
     // entry exists.
     wake_gv_ = new llvm::GlobalVariable(env_->llmod, wake_arr, false, llvm::GlobalValue::InternalLinkage,
                                         llvm::ConstantAggregateZero::get(wake_arr), "clotho.wake");
+    if (std::getenv("CLOTHO_STATIC_SWEEP") != nullptr) {
+        auto* const ranks = llvm::ArrayType::get(b_.getInt32Ty(), n_wake_);
+        rank_of_gv_ = new llvm::GlobalVariable(env_->llmod, ranks, true, llvm::GlobalValue::InternalLinkage,
+                                               llvm::ConstantAggregateZero::get(ranks), "clotho.rank_of");
+        auto* const words = llvm::ArrayType::get(b_.getInt64Ty(), n_wake_ / 64 + 2);
+        ready64_gv_ = new llvm::GlobalVariable(env_->llmod, words, false, llvm::GlobalValue::InternalLinkage,
+                                               llvm::ConstantAggregateZero::get(words), "clotho.ready64");
+        ready64_gv_->setAlignment(llvm::Align(64));
+        ready_any_gv_ = new llvm::GlobalVariable(env_->llmod, b_.getInt32Ty(), false,
+                                                 llvm::GlobalValue::InternalLinkage, b_.getInt32(0),
+                                                 "clotho.ready_any");
+    }
 }
 
 // The anchor of the instance scope that owns process `p`: no_anchor for a

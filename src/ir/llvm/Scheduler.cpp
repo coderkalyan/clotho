@@ -1577,7 +1577,8 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     auto* wdone   = llvm::BasicBlock::Create(ctx_, "wheel.done", fn);
     // The Active region is entered from its own entry edges. The loop that takes each activation back
     // to `check` is not one, so the trace sees a `region` event each time control returns to it.
-    auto* active_in = trace_on() ? llvm::BasicBlock::Create(ctx_, "active.enter", fn) : check;
+    const bool sweep_on = std::getenv("CLOTHO_STATIC_SWEEP") != nullptr;
+    auto* active_in = trace_on() || sweep_on ? llvm::BasicBlock::Create(ctx_, "active.enter", fn) : check;
     // Any thunk group present means the active queue can carry tagged thunk
     // pointers, so the drain must discriminate; a coro-only design keeps the
     // straight resume path (no per-pop tag test).
@@ -1594,12 +1595,14 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     };
     // EXPERIMENT (static-sweep branch, not for merge): one straight-line root
     // function that visits every thunk group in topological order of the
-    // blocking-write wake graph (sub_order_), tests its wake word and calls its
-    // entry directly. The ring stays as the fallback: a popped thunk whose word
-    // is already clear ran in a sweep and is skipped.
+    // blocking-write wake graph (sub_order_), tests the dense ready byte a static
+    // list's scan set when it pushed the group, and calls its entry directly. It
+    // runs once per entry into the Active region; the ring stays as the fallback
+    // for everything else, and a popped thunk whose word is already clear ran in
+    // a sweep and is skipped.
     llvm::Function* sweep_fn = nullptr;
     llvm::GlobalVariable* swept_tail = nullptr;
-    if (has_thunk && std::getenv("CLOTHO_STATIC_SWEEP") != nullptr) {
+    if (has_thunk && sweep_on) {
         std::vector<uint32_t> pos(mod_.processes().size(), ~0u);
         for (uint32_t i = 0; i < sub_order_.size(); ++i) {
             pos[sub_order_[i]] = i;
@@ -1618,18 +1621,58 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             order.emplace_back(r, g);
         }
         std::stable_sort(order.begin(), order.end());
+        // Rank k is bit k%64 of span word k/64. Every slot that is not a swept
+        // group's front maps to the sink word past the last span.
+        auto* const    i64t = b_.getInt64Ty();
+        const uint32_t sink = (n_wake_ / 64 + 1) * 64;
+        std::vector<llvm::Constant*> rank_init(n_wake_, b_.getInt32(sink));
+        for (uint32_t k = 0; k < order.size(); ++k) {
+            rank_init[wake_slot_[sched_[order[k].second].front]] = b_.getInt32(k);
+        }
+        rank_of_gv_->setInitializer(llvm::ConstantArray::get(
+          llvm::cast<llvm::ArrayType>(rank_of_gv_->getValueType()), rank_init));
         const auto ip = b_.saveIP();
         sweep_fn = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty }, false),
                                           llvm::Function::InternalLinkage, "clotho.sweep", env_->llmod);
         sweep_fn->addFnAttr(llvm::Attribute::NoInline);
         llvm::Value* const w = sweep_fn->getArg(0);
-        auto* bb = llvm::BasicBlock::Create(ctx_, "sweep", sweep_fn);
-        for (const auto& [r, g] : order) {
-            b_.SetInsertPoint(bb);
-            const uint32_t     front = sched_[g].front;
-            llvm::Constant* const flag = sched_flag_ptr(front);
-            auto* run  = llvm::BasicBlock::Create(ctx_, "run", sweep_fn);
-            auto* next = llvm::BasicBlock::Create(ctx_, "next", sweep_fn);
+        const auto n_span = static_cast<uint32_t>((order.size() + 63) / 64);
+        // The guard line: a span block, then one guard per group, in rank order.
+        // Call blocks are created after the whole line so they sit out of it.
+        std::vector<llvm::BasicBlock*> span_bb(n_span + 1);
+        std::vector<llvm::BasicBlock*> guard_bb(order.size());
+        for (uint32_t s = 0; s < n_span; ++s) {
+            span_bb[s] = llvm::BasicBlock::Create(ctx_, "span", sweep_fn);
+            for (uint32_t k = s * 64; k < std::min<size_t>(order.size(), (s + 1) * 64); ++k) {
+                guard_bb[k] = llvm::BasicBlock::Create(ctx_, "guard", sweep_fn);
+            }
+        }
+        span_bb[n_span] = llvm::BasicBlock::Create(ctx_, "done", sweep_fn);
+        auto word_ptr   = [&](uint32_t s) {
+            return llvm::ConstantExpr::getInBoundsGetElementPtr(
+              ready64_gv_->getValueType(), ready64_gv_,
+              llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(s) });
+        };
+        for (uint32_t s = 0; s < n_span; ++s) {
+            b_.SetInsertPoint(span_bb[s]);
+            b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateLoad(i64t, word_ptr(s)), b_.getInt64(0)), span_bb[s + 1],
+                            guard_bb[s * 64]);
+        }
+        for (uint32_t k = 0; k < order.size(); ++k) {
+            const uint32_t        g     = order[k].second;
+            const uint32_t        s     = k / 64;
+            llvm::Constant* const wp    = word_ptr(s);
+            const uint64_t        bit   = 1ull << (k % 64);
+            llvm::BasicBlock*     next  = k + 1 < order.size() && (k + 1) % 64 != 0 ? guard_bb[k + 1] : span_bb[s + 1];
+            auto*                 clr   = llvm::BasicBlock::Create(ctx_, "ready", sweep_fn);
+            auto*                 run   = llvm::BasicBlock::Create(ctx_, "run", sweep_fn);
+            b_.SetInsertPoint(guard_bb[k]);
+            llvm::Value* const cur = b_.CreateLoad(i64t, wp);
+            b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(cur, b_.getInt64(bit)), b_.getInt64(0)), clr, next);
+            b_.SetInsertPoint(clr);
+            b_.CreateStore(b_.CreateAnd(b_.CreateLoad(i64t, wp), b_.getInt64(~bit)), wp);
+            const uint32_t        front = sched_[g].front;
+            llvm::Constant* const flag  = sched_flag_ptr(front);
             b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(sched_word_ty(), flag), b_.getInt64(0)), run, next);
             b_.SetInsertPoint(run);
             const uint32_t ua  = group_unit_anchor_[sched_[g].rows.front()];
@@ -1638,13 +1681,12 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
                                    : llvm::ConstantPointerNull::get(ptr_ty);
             b_.CreateCall(thunk_fnty, sym(procs[g]), { flag, rec, w });
             b_.CreateBr(next);
-            bb = next;
         }
+        auto* bb = span_bb[n_span];
         b_.SetInsertPoint(bb);
         b_.CreateRetVoid();
         b_.restoreIP(ip);
-        swept_tail = new llvm::GlobalVariable(env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
-                                              b_.getInt32(0), "clotho.swept_tail");
+        swept_tail = ready_any_gv_;
     }
     // NBA region: only when the design has nonblocking assignments. Entered when
     // the active queue drains; if any update is staged it commits them all and
@@ -1662,9 +1704,11 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     auto* icheck   = has_inactive ? llvm::BasicBlock::Create(ctx_, "inactive.check", fn) : ncheck;
     auto* ipromote = has_inactive ? llvm::BasicBlock::Create(ctx_, "inactive.promote", fn) : nullptr;
     b_.CreateBr(active_in);
-    if (trace_on()) {
+    if (active_in != check) {
         b_.SetInsertPoint(active_in);
-        emit_trace_region(RT_TRACE_REG_ACTIVE);
+        if (trace_on()) {
+            emit_trace_region(RT_TRACE_REG_ACTIVE);
+        }
         b_.CreateBr(check);
     }
 
@@ -1683,30 +1727,32 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // which is what the longjmp did.
     // A design with no $finish anywhere cannot set the flag, so it gets the
     // plain edge and pays nothing at all.
-    if (design_has_finish()) {
-        auto* fincheck = llvm::BasicBlock::Create(ctx_, "active.finished", fn);
-        b_.CreateCondBr(b_.CreateICmpNE(hd, tl), body, fincheck);
+    // EXPERIMENT (static-sweep): an empty ring is not an empty Active region while
+    // a swept group's bit is set. Sweep until no scan has set one since the last;
+    // a finish still ends the instant first.
+    llvm::BasicBlock* swcheck  = sweep_fn != nullptr ? llvm::BasicBlock::Create(ctx_, "active.sweep_check", fn)
+                                                     : nullptr;
+    llvm::BasicBlock* fincheck = design_has_finish() ? llvm::BasicBlock::Create(ctx_, "active.finished", fn)
+                                                     : nullptr;
+    llvm::BasicBlock* after_fin = swcheck != nullptr ? swcheck : icheck;
+    b_.CreateCondBr(b_.CreateICmpNE(hd, tl), body, fincheck != nullptr ? fincheck : after_fin);
+    if (fincheck != nullptr) {
         b_.SetInsertPoint(fincheck);
         b_.CreateCondBr(
           b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), finishing_gv()), b_.getInt8(0)), wdone,
-          icheck);
-    } else {
-        b_.CreateCondBr(b_.CreateICmpNE(hd, tl), body, icheck);
+          after_fin);
+    }
+    if (swcheck != nullptr) {
+        auto* dosweep = llvm::BasicBlock::Create(ctx_, "active.sweep", fn);
+        b_.SetInsertPoint(swcheck);
+        b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(i32, swept_tail), b_.getInt32(0)), dosweep, icheck);
+        b_.SetInsertPoint(dosweep);
+        b_.CreateStore(b_.getInt32(0), swept_tail);
+        b_.CreateCall(sweep_fn, { wheel });
+        b_.CreateBr(check);
     }
 
     b_.SetInsertPoint(body);
-    if (sweep_fn != nullptr) {
-        // EXPERIMENT: new pushes since the last sweep start a sweep; the ring is
-        // then drained for what the sweep did not run.
-        auto* dosweep = llvm::BasicBlock::Create(ctx_, "active.sweep", fn);
-        auto* pop     = llvm::BasicBlock::Create(ctx_, "active.pop", fn);
-        b_.CreateCondBr(b_.CreateICmpNE(tl, b_.CreateLoad(i32, swept_tail)), dosweep, pop);
-        b_.SetInsertPoint(dosweep);
-        b_.CreateCall(sweep_fn, { wheel });
-        b_.CreateStore(b_.CreateLoad(i32, sym(active_tail_gv_)), swept_tail);
-        b_.CreateBr(check);
-        b_.SetInsertPoint(pop);
-    }
     // Zero-delay oscillation guard: count activations at the current instant
     // (reset when the wheel advances). A design whose active queue never drains
     // at one time step (two `always @*` writing a shared variable each is

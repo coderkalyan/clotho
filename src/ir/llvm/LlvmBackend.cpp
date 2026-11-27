@@ -199,7 +199,9 @@ struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
 // that follows it and a straight-line sequence of blocks falls through.
 struct BlockLayoutPass : llvm::PassInfoMixin<BlockLayoutPass> {
     llvm::PreservedAnalyses run(llvm::Function& f, llvm::FunctionAnalysisManager& /*fam*/) {
-        if (f.size() < 3) {
+        // EXPERIMENT (static-sweep): the sweep is created in the layout it wants,
+        // its guard line dense and every call block after it.
+        if (f.size() < 3 || f.getName() == "clotho.sweep") {
             return llvm::PreservedAnalyses::all();
         }
         llvm::SmallVector<llvm::BasicBlock*, 32>                         post;
