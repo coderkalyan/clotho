@@ -1738,7 +1738,7 @@ void Backend::lower_task(FunctionId id) {
         b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), spawn_sched_);
         for (const uint32_t target : f.fork_targets) {
             llvm::Value* node = ab.CreateAlloca(disable_node_ty(), nullptr, "fork_node");
-            emit_disable_link(target, node, spawn_sched_);
+            emit_disable_link(target, node, spawn_sched_, /*ends_thread=*/true);
             fork_disable_nodes_.emplace_back(target, node);
         }
         // The link splits the ramp's block; the initial suspend below goes at its end.
@@ -1802,7 +1802,7 @@ void Backend::lower_task(FunctionId id) {
     // the epilogue: a `disable` must see every activation that is live, and none
     // that is not (LRM 9.6.2).
     if (f.disable_target != kNoDisableTarget) {
-        emit_disable_link(f.disable_target, disable_node_);
+        emit_disable_link(f.disable_target, disable_node_, nullptr, f.is_fork_child);
     }
     emit_pcb_acts_link();
     // A fork child or a runtime-ramped body is its own thread: publish its generation.

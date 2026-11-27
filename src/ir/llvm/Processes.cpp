@@ -479,6 +479,32 @@ void Backend::lower_disable_list(uint32_t target) {
     b_.CreateCondBr(mine, step, self);
 
     b_.SetInsertPoint(self);
+    if (design_uses_status_ && design_uses_suspend_) {
+        // A thread this disable ends, parked suspended (emit_polls_with_suspend), is terminated
+        // here as a kill terminates it: KILLED at once, so a status read and an `await` see it
+        // now, and pushed to take its abort. Nothing else can push it, and it must not wait for
+        // a resume that may never come.
+        auto*        kill  = llvm::BasicBlock::Create(ctx_, "disable.kill.suspended", fn);
+        auto*        force = llvm::BasicBlock::Create(ctx_, "disable.force", fn);
+        auto*        mid   = llvm::BasicBlock::Create(ctx_, "disable.kill.check", fn);
+        llvm::Value* pcb   = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, n, 6));
+        b_.CreateCondBr(b_.CreateICmpNE(pcb, null), mid, force);
+        b_.SetInsertPoint(mid);
+        llvm::Value* ctlp = pcb_field(pcb, kPcbCtl);
+        llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), ctlp);
+        llvm::Value* in_loop = b_.CreateAnd(
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcWakePend | kProcSelfPark)), b_.getInt32(0)),
+          b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)));
+        b_.CreateCondBr(in_loop, kill, force);
+        b_.SetInsertPoint(kill);
+        b_.CreateStore(b_.CreateOr(b_.CreateAnd(ctl, b_.getInt32(~kProcStateMask)),
+                                   b_.getInt32(kProcKilled | kProcAbort)),
+                       ctlp);
+        emit_wake_push(b_, hdl, { .kind = RT_TRACE_FORCE });
+        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, n, 4)));
+        b_.CreateBr(step);
+        b_.SetInsertPoint(force);
+    }
     emit_node_force_wake(n, hdl, step);
 
     b_.SetInsertPoint(step);
@@ -2100,6 +2126,12 @@ llvm::Value* Backend::disable_slot(llvm::IRBuilder<>&     b,
 // ordinary epilogue already does.
 llvm::StructType* Backend::disable_node_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
+    // A design that suspends threads and reads statuses adds the block of the thread the node's
+    // activation ends with (kNodePcb), for the `disable` that has to terminate it where it
+    // sits suspended (lower_disable_list).
+    if (design_uses_status_ && design_uses_suspend_) {
+        return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, b_.getInt32Ty(), ptr });
+    }
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, b_.getInt32Ty() });
 }
 
@@ -2111,7 +2143,7 @@ llvm::Value* Backend::disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t) {
 
 // Link this activation at the head of its target's list. Emitted in the task
 // prologue, right after the frame exists.
-void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag) {
+void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag, bool ends_thread) {
     auto* nty  = disable_node_ty();
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -2123,6 +2155,10 @@ void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value*
     b_.CreateStore(awaiter(), b_.CreateStructGEP(nty, node, 3));
     b_.CreateStore(flag != nullptr ? flag : sched_ptr_, b_.CreateStructGEP(nty, node, 4));
     b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(nty, node, 5));
+    if (design_uses_status_ && design_uses_suspend_) {
+        b_.CreateStore(ends_thread && pcb_ != nullptr ? static_cast<llvm::Value*>(pcb_) : null,
+                       b_.CreateStructGEP(nty, node, 6));
+    }
     b_.CreateStore(old, b_.CreateStructGEP(nty, node, 0));
     b_.CreateStore(null, b_.CreateStructGEP(nty, node, 1));
 

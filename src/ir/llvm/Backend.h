@@ -5166,7 +5166,7 @@ private:
 
     llvm::Value* disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t);
 
-    void emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag = nullptr);
+    void emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag = nullptr, bool ends_thread = false);
 
     void emit_disable_unlink(uint32_t target, llvm::Value* node);
 

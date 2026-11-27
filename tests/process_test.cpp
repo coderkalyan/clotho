@@ -710,6 +710,34 @@ TEST_CASE("process: a fork branch that is a task enable ends KILLED when the tas
     CHECK(out == "h0=KILLED h1=WAITING\ntk 1 done at 55\n");
 }
 
+// LRM 9.6.2: a disable terminates the activity of the block, and 9.7 reads KILLED for a process
+// so terminated; a suspended process is not exempt. The thread is terminated when the disable
+// runs, as a kill terminates it: status KILLED and await returns at once, not at a resume.
+TEST_CASE("process: a disable ends a suspended thread at once") {
+    const std::string out = run_capture(R"(
+        module t;
+          process p, c;
+          initial begin : I
+            p = process::self();
+            #10 $display("I ran");
+          end
+          initial begin
+            fork begin : C c = process::self(); #10 $display("C ran"); end join_none
+            #2 p.suspend();
+            c.suspend();
+            #20 disable I;
+            disable C;
+            $display("p=%s c=%s at %0t", p.status().name(), c.status().name(), $time);
+            p.await();
+            c.await();
+            wait fork;
+            $display("awaited at %0t", $time);
+          end
+        endmodule
+    )");
+    CHECK(out == "p=KILLED c=KILLED at 22\nawaited at 22\n");
+}
+
 // -- `wait fork` (LRM 9.6.1) ---------------------------------------------------
 
 // LRM-pinned. The barrier covers the whole subtree, not just immediate children: the

@@ -3151,16 +3151,16 @@ void Backend::lower_named_block(Index i) {
     // 9.6.2 already prescribes for a block that is not currently executing.
     const uint32_t remote = bi.remote != 0 && hdl_ != nullptr ? bi.label : kNoDisableTarget;
     llvm::Value*   node   = nullptr;
+    // Asked before the block opens: it is the outermost one only while nothing else is.
+    const bool ends_thread = thread_ends_with_block(i);
     if (remote != kNoDisableTarget) {
         node = block_node(bi.label);
         // awaiter() is forced here rather than at the first #delay: the node
         // publishes the park slot, and a delay inside the body would create it
         // too late for that.
-        emit_disable_link(remote, node);
+        emit_disable_link(remote, node, nullptr, ends_thread);
     }
 
-    // Asked before the block opens: it is the outermost one only while nothing else is.
-    const bool ends_thread = thread_ends_with_block(i);
     block_targets_.push_back({ bi.label, remote, node, end_bb });
     block_targets_.back().ends_thread = ends_thread;
     lower_region(ir_->region(bi.body));
