@@ -870,11 +870,21 @@ llvm::Value* Backend::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
 // inside a group of the instance, the base loaded from its record. An unscoped
 // signal outside a group keeps the direct root GEP.
 llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
+    // Experiment ($CLOTHO_INVARIANT_BASE, comb-instance): a record's state
+    // pointer and its bindings are filled at start-up and never written again,
+    // so their loads are invariant and every access shares one base.
+    static const bool invariant = std::getenv("CLOTHO_INVARIANT_BASE") != nullptr;
+    const auto mark = [&](llvm::Value* v) {
+        if (auto* li = llvm::dyn_cast<llvm::LoadInst>(v); invariant && config_.comb_instance && li != nullptr) {
+            li->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(ctx_, {}));
+        }
+        return v;
+    };
     if (const uint32_t k = binding_of(s); k != no_bind) {
         // Another instance's (or a package's) signal: its address is a binding
         // of the own instance, filled at startup, so the code names no storage
         // of a neighbour.
-        return own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_));
+        return mark(own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_)));
     }
     std::vector<llvm::Value*> idx;
     idx.push_back(b_.getInt32(0));
@@ -885,7 +895,7 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
         return b_.CreateInBoundsGEP(state_ty_, sym(state_global_), idx);
     }
     Anchor&      a    = anchors_[s.anchor];
-    llvm::Value* base = def_relative_for(s) ? ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_))
+    llvm::Value* base = def_relative_for(s) ? mark(ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_)))
                                             : static_cast<llvm::Value*>(sym(a.state_gv));
     for (const uint32_t f : s.path) {
         idx.push_back(b_.getInt32(f));

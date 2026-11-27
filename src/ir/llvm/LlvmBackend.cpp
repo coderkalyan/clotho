@@ -257,6 +257,19 @@ bool optimize_module(llvm::Module& m, bool o3) {
     // no reader, which tier 0 does not sweep on its own, so it ends with a global DCE
     // exactly when something was linked.
     const bool linked = link_runtime_bitcode(m);
+    // Experiment ($CLOTHO_MSSA_LIMIT=<n>): raise MemorySSA's walk limit and
+    // EarlyCSE's clobber-query cap, which a large group function exceeds long
+    // before a reader reaches the net its member stored.
+    if (const char* const lim = std::getenv("CLOTHO_MSSA_LIMIT"); lim != nullptr) {
+        const auto& options = llvm::cl::getRegisteredOptions();
+        for (const char* name : { "memssa-check-limit", "earlycse-mssa-optimization-cap" }) {
+            const auto it = options.find(name);
+            if (it == options.end() || it->second->addOccurrence(0, name, lim)) {
+                llvm::errs() << "llvm backend: cannot set '" << name << "' to " << lim << "\n";
+                return false;
+            }
+        }
+    }
 
     llvm::PassBuilder         pb;
     llvm::LoopAnalysisManager     lam;
