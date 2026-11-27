@@ -668,6 +668,26 @@ TEST_CASE("process: a thread ended by a disable reads KILLED") {
     CHECK(out == "after B at 1\nc=KILLED g=KILLED i1=KILLED k=WAITING\n");
 }
 
+// LRM 9.6.3 and 9.7 name no exception for the thread that runs the disable: a thread that
+// disables its own outermost block is terminated by a disable and reads KILLED.
+TEST_CASE("process: a thread disabling its own outermost block reads KILLED") {
+    const std::string out = run_capture(R"(
+        module t;
+          process a, b;
+          initial begin : A
+            a = process::self();
+            #1 disable A;
+            $display("never");
+          end
+          initial begin
+            fork begin : B b = process::self(); #1 disable B; $display("never"); end join_none
+            #3 $display("a=%s b=%s", a.status().name(), b.status().name());
+          end
+        endmodule
+    )");
+    CHECK(out == "a=KILLED b=KILLED\n");
+}
+
 // -- `wait fork` (LRM 9.6.1) ---------------------------------------------------
 
 // LRM-pinned. The barrier covers the whole subtree, not just immediate children: the

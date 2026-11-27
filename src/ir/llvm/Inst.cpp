@@ -1984,7 +1984,10 @@ void Backend::lower_inst(Index i) {
             {
                 // Out of every remotely-named block opened inside the target as well.
                 const size_t j = block_index(p.label);
-                b_.CreateBr(leave_blocks(j + 1, block_targets_[j].end));
+                // A thread disabling its own outermost block ends, and reads KILLED, like
+                // any other disable of it (LRM 9.6.3, 9.7).
+                b_.CreateBr(leave_blocks(j + 1, block_targets_[j].ends_thread ? disable_kill_landing(j)
+                                                                               : block_targets_[j].end));
             }
             return;
         case Inst::Tag::DisableRemote:
@@ -3157,7 +3160,7 @@ void Backend::lower_named_block(Index i) {
     }
 
     // Asked before the block opens: it is the outermost one only while nothing else is.
-    const bool ends_thread = remote != kNoDisableTarget && thread_ends_with_block(i);
+    const bool ends_thread = thread_ends_with_block(i);
     block_targets_.push_back({ bi.label, remote, node, end_bb });
     block_targets_.back().ends_thread = ends_thread;
     lower_region(ir_->region(bi.body));

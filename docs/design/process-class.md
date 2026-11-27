@@ -1129,7 +1129,8 @@ keeps naming the same object while a handle exists.
   or disable"). That is a fork child that a `disable` marked (its own block, a block or task
   it was forked in), and an `initial` or fork child whose whole body is the disabled block.
   A block inside a thread, an `always`, and a task activation are left and the thread goes
-  on. A lexical self-`disable` of the outermost block stays FINISHED (reading unclear).
+  on. A thread disabling its own outermost block reads KILLED too: the clauses name no
+  exception for the thread that runs the `disable`.
   Only designs that read `status()` emit this (`DesignUses::process_status`).
 - Not covered: a fork branch that is directly `t();` and `disable t` reads FINISHED.
 - A thread waiting on its own status is not woken by its own first park. KILLED is

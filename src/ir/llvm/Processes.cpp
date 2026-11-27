@@ -549,10 +549,8 @@ void Backend::emit_disable_poll() {
 // block inside it is left and the thread goes on, an `always` goes round again, and a task
 // is not a thread, so none of those reads KILLED.
 //
-// The mark a `disable` leaves is taken at the poll above, which is the one place a thread
-// leaves its outermost block because of one; a `disable` the thread runs on itself, naming
-// a block it is lexically in, is a plain branch and ends the thread as any other fall out
-// of the block does (docs/design/process-class.md §15).
+// Whoever runs the `disable`, the thread itself included: a block disabling itself ends the
+// thread as a disable by another does (LRM 9.6.3, 9.7 name no exception).
 bool Backend::thread_ends_with_block(Index blk) const {
     if (!design_uses_status_ || pcb_ == nullptr || hdl_ == nullptr || !block_targets_.empty()) {
         return false;
