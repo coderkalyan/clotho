@@ -585,6 +585,19 @@ llvm::BasicBlock* Backend::disable_kill_landing(size_t j) {
     return blk.kill;
 }
 
+// The task a fork child's body is, when its body is one direct task enable and nothing else.
+const Function* Backend::direct_task_callee() const {
+    const Function* callee = nullptr;
+    for (const Index k : ir_->root()) {
+        if (ir_->tag(k) == Inst::Tag::TaskCall && callee == nullptr) {
+            callee = &mod_.function(ir_->extra_data<TaskCallInfo>(ir_->payload(k).extra).func);
+        } else if (ir_->tag(k) != Inst::Tag::RetVoid) {
+            return nullptr;
+        }
+    }
+    return callee;
+}
+
 // A fork child ends here, by a `disable` or not. The `disable` that ended it marked a node
 // of the child on the list of a block or task it was forked inside, or on the list of the
 // task it is an activation of (LRM 9.6.2: "all activities enabled within the named block or
@@ -607,10 +620,21 @@ void Backend::emit_proc_disable_kill() {
     for (const auto& [target, node] : fork_disable_nodes_) {
         fold(node);
     }
+    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+    // A branch that is directly one task enable (`fork t(); join_none`): the process is
+    // executing that statement, so a `disable` that ended the activation ended it (LRM
+    // 9.6.3). The callee says so in the block (kProcDisabledTask). Not linked at spawn: a
+    // branch that has not reached the task yet is not executing it, and the disable misses it.
+    if (const Function* callee = direct_task_callee()) {
+        if (callee->disable_target != kNoDisableTarget) {
+            llvm::Value* ended = b_.CreateICmpNE(
+              b_.CreateAnd(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(kProcDisabledTask)), b_.getInt32(0));
+            hit = hit == nullptr ? ended : b_.CreateOr(hit, ended);
+        }
+    }
     if (hit == nullptr) {
         return;
     }
-    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
     b_.CreateStore(
       b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.CreateSelect(hit, b_.getInt32(kProcAbort), b_.getInt32(0))),
       ctlp);

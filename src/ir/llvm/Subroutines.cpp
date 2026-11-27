@@ -1866,6 +1866,17 @@ void Backend::lower_task(FunctionId id) {
         auto* copy = llvm::BasicBlock::Create(ctx_, "task.copyout", fn_);
         llvm::Value* aborted =
           b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), disable_node_, 5));
+        if (design_uses_status_ && pcb_ != nullptr && !f.is_fork_child) {
+            // Tell a fork branch that is directly this task (emit_proc_disable_kill) whether a
+            // `disable` ended the activation: its thread was then terminated, not finished.
+            llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+            llvm::Value* flag = b_.CreateSelect(b_.CreateICmpNE(aborted, b_.getInt32(0)),
+                                                b_.getInt32(kProcDisabledTask), b_.getInt32(0));
+            b_.CreateStore(b_.CreateOr(b_.CreateAnd(b_.CreateLoad(b_.getInt32Ty(), ctlp),
+                                                     b_.getInt32(~kProcDisabledTask)),
+                                       flag),
+                           ctlp);
+        }
         b_.CreateCondBr(b_.CreateICmpNE(aborted, b_.getInt32(0)), skip, copy);
         b_.SetInsertPoint(copy);
         emit_copyout(f);

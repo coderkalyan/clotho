@@ -5005,6 +5005,9 @@ private:
     // Whether the thread being lowered ends when the named block `blk` does.
     bool thread_ends_with_block(Index blk) const;
 
+    // The task a fork child's body is, when that is one direct task enable, else null.
+    const Function* direct_task_callee() const;
+
     // A fork child that ends because a `disable` marked it reads KILLED (LRM 9.7).
     void emit_proc_disable_kill();
 
@@ -5054,6 +5057,8 @@ private:
     static constexpr uint32_t kProcWaitFork  = 1u << 12;
     // Announced as WAITING to whatever waits on `status()`: the next park is no news.
     static constexpr uint32_t kProcSeenWait = 1u << 13;
+    // The task activation that last returned in this thread was ended by a `disable`.
+    static constexpr uint32_t kProcDisabledTask = 1u << 14;
 
     llvm::Value* proc_arg();
 

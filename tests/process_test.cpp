@@ -688,6 +688,28 @@ TEST_CASE("process: a thread disabling its own outermost block reads KILLED") {
     CHECK(out == "a=KILLED b=KILLED\n");
 }
 
+// LRM 9.6.3: "The disable construct terminates a process when applied to the named block or
+// statement being executed by the process." A fork branch that is directly the task enable
+// is such a process. A branch that has not reached the task yet is not executing it, and
+// the disable has no effect on it (9.6.2: a block not currently executing).
+TEST_CASE("process: a fork branch that is a task enable ends KILLED when the task is disabled") {
+    const std::string out = run_capture(R"(
+        module t;
+          process h[2];
+          task automatic tk(int k); h[k] = process::self(); #50 $display("tk %0d done at %0t", k, $time); endtask
+          initial begin
+            fork
+              tk(0);
+              begin #5 tk(1); end
+            join_none
+            #1 disable tk;
+            #10 $display("h0=%s h1=%s", h[0].status().name(), h[1].status().name());
+          end
+        endmodule
+    )");
+    CHECK(out == "h0=KILLED h1=WAITING\ntk 1 done at 55\n");
+}
+
 // -- `wait fork` (LRM 9.6.1) ---------------------------------------------------
 
 // LRM-pinned. The barrier covers the whole subtree, not just immediate children: the
