@@ -1340,6 +1340,35 @@ void Backend::classify_local_nets() {
     std::fprintf(stderr, "local-nets: %llu of %zu signals (%llu of %llu bytes of signal storage)\n",
                  static_cast<unsigned long long>(n), sigs.size(), static_cast<unsigned long long>(local_bytes),
                  static_cast<unsigned long long>(bytes));
+    // Experiment ($CLOTHO_LAYOUT_DUMP=<file>): where each signal lives, for
+    // attributing data-cache traffic. One line per signal with storage:
+    // global offset size width four_state has_z local nba port array name.
+    if (const char* const path = std::getenv("CLOTHO_LAYOUT_DUMP"); path != nullptr) {
+        std::FILE* const f = std::fopen(path, "w");
+        for (uint32_t s = 0; f != nullptr && s < sigs.size(); ++s) {
+            const SignalSlot& slot = slots_[s];
+            if (slot.storage_ty == nullptr) {
+                continue;
+            }
+            llvm::StructType* ty   = slot.anchor == SignalSlot::no_anchor ? state_ty_ : anchors_[slot.anchor].ty;
+            const std::string gv   = slot.anchor == SignalSlot::no_anchor
+                                       ? std::string("clotho.state")
+                                       : (anchors_[slot.anchor].state_gv != nullptr ? anchors_[slot.anchor].state_gv->getName().str()
+                                                                                   : std::string("?"));
+            std::vector<llvm::Value*> idx{ b_.getInt32(0) };
+            for (const uint32_t i : slot.path) {
+                idx.push_back(b_.getInt32(i));
+            }
+            const uint64_t off = ty != nullptr ? dl.getIndexedOffsetInType(ty, idx) : 0;
+            std::fprintf(f, "%s %llu %llu %u %d %d %d %d %d %d %s\n", gv.c_str(), static_cast<unsigned long long>(off),
+                         static_cast<unsigned long long>(dl.getTypeAllocSize(slot.storage_ty)), slot.width,
+                         slot.four_state ? 1 : 0, slot.has_z ? 1 : 0, local_net_[s], slot.nba ? 1 : 0,
+                         port_of(slot) != nullptr ? 1 : 0, slot.is_array ? 1 : 0, sigs[s].name.c_str());
+        }
+        if (f != nullptr) {
+            std::fclose(f);
+        }
+    }
 }
 
 } // namespace clotho::ir::backend
