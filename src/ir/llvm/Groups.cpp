@@ -4,8 +4,10 @@
 #include "ir/llvm/Backend.h"
 
 #include <functional>
+#include <map>
 #include <queue>
 #include <set>
+#include <tuple>
 
 #include <llvm/Analysis/CaptureTracking.h>
 #include <llvm/IR/IRBuilder.h>
@@ -552,7 +554,9 @@ void Backend::compute_fusion_groups() {
         for (Unit& u : units) {
             const auto m = static_cast<uint32_t>(u.procs.front().size());
             for (uint32_t o = 0; o < m; ++o) {
-                if (u.ug[u.ug_of[o]].ords.size() != 1) {
+                // One group per instance takes processes out of identical-sensitivity
+                // groups too; the default keeps comb fusion to singletons.
+                if (!config_.comb_instance && u.ug[u.ug_of[o]].ords.size() != 1) {
                     continue;
                 }
                 bool ok = true;
@@ -629,6 +633,9 @@ void Backend::compute_fusion_groups() {
                     continue;
                 }
                 interior[o] = 1;
+                if (config_.comb_instance) {
+                    continue;
+                }
                 for (const auto& pj : u.procs) {
                     for (const WaitEvent& w : all[pj[o]].wait_events) {
                         if (cand_writes[static_cast<uint32_t>(w.signal)] == 0) {
@@ -657,6 +664,22 @@ void Backend::compute_fusion_groups() {
                     }
                 }
             }
+            // One group per instance: join every candidate alike in what the
+            // adjacency above requires of a pair (one seed decision, one home
+            // ring, one lowering).
+            if (config_.comb_instance) {
+                std::map<std::tuple<bool, bool, uint8_t>, uint32_t> rep;
+                for (uint32_t o = 0; o < m; ++o) {
+                    if (u.cand[o] == 0) {
+                        continue;
+                    }
+                    const Process& p = all[u.procs.front()[o]];
+                    const auto [it, fresh] = rep.try_emplace({ p.self_start, p.reactive_home, u.thunk[o] }, o);
+                    if (!fresh) {
+                        uf[find(o)] = find(it->second);
+                    }
+                }
+            }
             const std::vector<uint32_t> level = dag_levels(m, u.adj, u.cand);
             // Component members in producer-before-consumer order, then chunked
             // at the group cap; a leftover chunk of one stays a singleton.
@@ -671,15 +694,17 @@ void Backend::compute_fusion_groups() {
                 std::sort(c.begin(), c.end(), [&](uint32_t a, uint32_t b) {
                     return level[a] != level[b] ? level[a] < level[b] : a < b;
                 });
-                for (size_t off = 0; off + 1 < c.size(); off += group_cap) {
-                    const size_t end = std::min(c.size(), off + group_cap);
+                const size_t cap = config_.comb_instance ? c.size() : group_cap;
+                for (size_t off = 0; off + 1 < c.size(); off += cap) {
+                    const size_t end = std::min(c.size(), off + cap);
                     if (end - off < 2) {
                         break;
                     }
                     UnitGroup g;
                     g.comb = true;
                     for (size_t j = off; j < end; ++j) {
-                        u.ug[u.ug_of[c[j]]].ords.clear();
+                        std::vector<uint32_t>& from = u.ug[u.ug_of[c[j]]].ords;
+                        std::erase(from, c[j]);
                         g.ords.push_back(c[j]);
                     }
                     u.ug.push_back(std::move(g));
@@ -865,7 +890,7 @@ void Backend::compute_trigger_masks() {
     group_trig_mask_.assign(groups_.size(), 0);
     any_guarded_     = false;
     trig_collisions_ = 0;
-    if (!config_.regions) {
+    if (!config_.regions || config_.comb_instance) {
         return;
     }
 

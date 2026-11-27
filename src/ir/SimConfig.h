@@ -155,6 +155,11 @@ struct SimulationConfig {
     // the union sensitivity (see docs/design/comb-fusion.md for the LRM as-if
     // argument). Disable for bisection / debugging. Requires `fuse`.
     bool comb_fuse = true;
+    // Experiment (comb-instance branch, $CLOTHO_COMB_INSTANCE): every comb-fusion
+    // candidate of an instance joins ONE group in producer-before-consumer order:
+    // no group cap, no split into connected components or interior members, and
+    // no member guards. Requires `comb_fuse`.
+    bool comb_instance = std::getenv("CLOTHO_COMB_INSTANCE") != nullptr;
     // Lower a suspension-free always-process (no #delay / intra-body wait / task
     // call, and no blocking write to its own sensitivity) to a plain thunk
     // called once per activation instead of an LLVM coroutine — eliding the
