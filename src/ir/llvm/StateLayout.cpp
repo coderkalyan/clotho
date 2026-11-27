@@ -60,6 +60,13 @@ void Backend::build_sched_flags() {
     // entry exists.
     wake_gv_ = new llvm::GlobalVariable(env_->llmod, wake_arr, false, llvm::GlobalValue::InternalLinkage,
                                         llvm::ConstantAggregateZero::get(wake_arr), "clotho.wake");
+    auto* const row_ty = llvm::ArrayType::get(b_.getInt64Ty(), kCensusSlotN);
+    auto* const census = llvm::ArrayType::get(row_ty, n_wake_);
+    census_gv_ = new llvm::GlobalVariable(env_->llmod, census, false, llvm::GlobalValue::InternalLinkage,
+                                          llvm::ConstantAggregateZero::get(census), "clotho.census");
+    auto* const tot = llvm::ArrayType::get(b_.getInt64Ty(), kCensusTotN);
+    census_tot_gv_  = new llvm::GlobalVariable(env_->llmod, tot, false, llvm::GlobalValue::InternalLinkage,
+                                               llvm::ConstantAggregateZero::get(tot), "clotho.census.tot");
 }
 
 // The anchor of the instance scope that owns process `p`: no_anchor for a

@@ -3216,6 +3216,37 @@ private:
     llvm::Function* static_scan_fn(bool vcd, uint32_t edge);
     void            emit_static_scan_rt(llvm::Value* list, const TraceCause& why);
 
+    // -- Activation census (census branch only, not for merge) --
+    // Totals, by index of clotho.census.tot.
+    enum CensusTot : uint32_t {
+        kCensusStep = 0,
+        kCensusCoroDispatch,
+        kCensusScanCalls,
+        kCensusScanEntries,
+        kCensusScanQueued,
+        kCensusEffects,
+        kCensusWaitedStores,
+        kCensusWaitedChanged,
+        kCensusThunkDispatch,
+        kCensusNbaEnqueues,
+        kCensusTotN = 16,
+    };
+    // Per wake slot, by index of the slot's census row.
+    enum CensusSlot : uint32_t {
+        kCensusActs = 0,
+        kCensusReruns,
+        kCensusLast,
+        kCensusNoEffect,
+        kCensusGuardRun,
+        kCensusGuardSkip,
+        kCensusSlotN = 8,
+    };
+    llvm::Value* census_tot_ptr(uint32_t idx);
+    void         census_add(llvm::Value* ptr, llvm::Value* v);
+    // The census row of the wake slot `wake` points into.
+    llvm::Value* census_row(llvm::Value* wake);
+    void         emit_census_dump();
+
     void emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, const TraceCause& why);
 
     // Run the simulation: seed the active queue with every process, then alternate
@@ -5971,6 +6002,8 @@ private:
     llvm::GlobalVariable*               wake_gv_      = nullptr;
     llvm::GlobalVariable*               wake_mask_gv_ = nullptr;
     uint32_t                            n_wake_       = 0;
+    llvm::GlobalVariable*               census_gv_     = nullptr;
+    llvm::GlobalVariable*               census_tot_gv_ = nullptr;
     // `clotho.run_once(table, count, wheel)` (run_once_fn), and the table of each
     // activation emit_run_once has built, with its row count: the Preponed table is
     // walked from two sites and built once.

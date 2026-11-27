@@ -163,11 +163,17 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             return nullptr;
         }
         auto* run  = llvm::BasicBlock::Create(ctx_, "mem.run", fn_);
+        auto* skip = llvm::BasicBlock::Create(ctx_, "mem.skipped", fn_);
         auto* join = llvm::BasicBlock::Create(ctx_, "mem.skip", fn_);
         auto* mask = mask_value(member_mask(g, i), 0, members[i]);
         auto* bits = b_.CreateAnd(b_.CreateLoad(sched_word_ty(), sched_ptr_), mask);
-        b_.CreateCondBr(b_.CreateICmpNE(bits, b_.getInt64(0)), run, join);
+        b_.CreateCondBr(b_.CreateICmpNE(bits, b_.getInt64(0)), run, skip);
+        auto* const rowt = llvm::ArrayType::get(b_.getInt64Ty(), kCensusSlotN);
+        b_.SetInsertPoint(skip);
+        census_add(b_.CreateConstInBoundsGEP2_32(rowt, census_row(sched_ptr_), 0, kCensusGuardSkip), b_.getInt64(1));
+        b_.CreateBr(join);
         b_.SetInsertPoint(run);
+        census_add(b_.CreateConstInBoundsGEP2_32(rowt, census_row(sched_ptr_), 0, kCensusGuardRun), b_.getInt64(1));
         return join;
     };
     auto close_guard = [&](llvm::BasicBlock* join) {

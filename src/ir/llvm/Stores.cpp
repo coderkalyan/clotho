@@ -575,6 +575,8 @@ void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) 
               ctx_field(a, field, b_.getInt32Ty()),
               b_.getInt32(cur_block_id_ - static_cast<uint32_t>(group_first_block_)));
         }
+        census_add(census_tot_ptr(kCensusNbaEnqueues), b_.getInt64(1));
+        census_add(census_tot_ptr(kCensusEffects), b_.getInt64(1));
         b_.CreateCall(sym(nba_block_enqueue_fn_), { id });
     }
     std::vector<BlockSig>& sigs = block_commits_[cur_block_id_].sigs;

@@ -763,6 +763,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
     auto* finals = llvm::Function::Create(subfnty, llvm::Function::InternalLinkage, "sim_finals", env_->llmod);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", finals));
     emit_run_once(Activation::Final, finals->getArg(1), procs);
+    emit_census_dump();
     b_.CreateRetVoid();
 
     // The constant an executable's main reads beside clotho_main: rt_design
@@ -1587,10 +1588,24 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // Run the thunk group whose tagged handle is `addr`: the handle is its wake
     // slot's address, and the slot holds its entry and record beside its word.
     const auto call_thunk = [&](llvm::Value* addr) {
+        auto* const i64   = b_.getInt64Ty();
         auto* const wake  = b_.CreateIntToPtr(b_.CreateAnd(addr, ~static_cast<uint64_t>(1)), ptr_ty);
         auto* const entry = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(wake_ty(), wake, 2));
         auto* const rec   = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(wake_ty(), wake, 3));
+        // Census: an activation of the slot's group, a re-run when it already ran in
+        // this time step, and one with no effect when it changed no waited signal and
+        // staged no NBA block.
+        auto* const row  = census_row(wake);
+        auto* const rowt = llvm::ArrayType::get(i64, kCensusSlotN);
+        const auto  fld  = [&](uint32_t k) { return b_.CreateConstInBoundsGEP2_32(rowt, row, 0, k); };
+        census_add(census_tot_ptr(kCensusThunkDispatch), b_.getInt64(1));
+        census_add(fld(kCensusActs), b_.getInt64(1));
+        llvm::Value* const step = b_.CreateAdd(b_.CreateLoad(i64, census_tot_ptr(kCensusStep)), b_.getInt64(1));
+        census_add(fld(kCensusReruns), b_.CreateICmpEQ(b_.CreateLoad(i64, fld(kCensusLast)), step));
+        b_.CreateStore(step, fld(kCensusLast));
+        llvm::Value* const e0 = b_.CreateLoad(i64, census_tot_ptr(kCensusEffects));
         b_.CreateCall(thunk_fnty, entry, { wake, rec, wheel });
+        census_add(fld(kCensusNoEffect), b_.CreateICmpEQ(b_.CreateLoad(i64, census_tot_ptr(kCensusEffects)), e0));
     };
     // NBA region: only when the design has nonblocking assignments. Entered when
     // the active queue drains; if any update is staged it commits them all and
@@ -1685,6 +1700,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
 
         b_.SetInsertPoint(coro_bb);
     }
+    census_add(census_tot_ptr(kCensusCoroDispatch), b_.getInt64(1));
     b_.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });
     llvm::Value* fin = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_done), { hdl });
     b_.CreateCondBr(fin, destroy, cont);
@@ -2135,6 +2151,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     emit_gc_safepoint(wheel);
     // Time advanced: a new instant begins, so reset the oscillation counter.
     b_.CreateStore(b_.getInt64(0), sym(osc_count_gv_));
+    census_add(census_tot_ptr(kCensusStep), b_.getInt64(1));
     // Preponed (LRM 4.4.2.1) and inertial continuous-assignment delay
     // (LRM 10.3.3) both belong at the top of a new time step, ahead of the
     // active drain, and in that order: sampling precedes every update of
@@ -2203,6 +2220,50 @@ const char* Backend::dist_symbol(uint32_t fn) {
             return "rt_dist_erlang";
     }
     throw BackendError{ "internal: unknown dist op" };
+}
+
+// -- Activation census (census branch only) --
+
+llvm::Value* Backend::census_tot_ptr(uint32_t idx) {
+    return llvm::ConstantExpr::getInBoundsGetElementPtr(census_tot_gv_->getValueType(), sym(census_tot_gv_),
+                                                        llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(idx) });
+}
+
+void Backend::census_add(llvm::Value* ptr, llvm::Value* v) {
+    auto* const i64 = b_.getInt64Ty();
+    b_.CreateStore(b_.CreateAdd(b_.CreateLoad(i64, ptr), b_.CreateZExt(v, i64)), ptr);
+}
+
+llvm::Value* Backend::census_row(llvm::Value* wake) {
+    auto* const i64   = b_.getInt64Ty();
+    auto* const off   = b_.CreateSub(b_.CreatePtrToInt(wake, i64), b_.CreatePtrToInt(sym(wake_gv_), i64));
+    auto* const index = b_.CreateUDiv(off, b_.getInt64(env_->llmod.getDataLayout().getTypeAllocSize(wake_ty())));
+    auto* const row   = llvm::ArrayType::get(i64, kCensusSlotN);
+    return b_.CreateInBoundsGEP(row, sym(census_gv_), index);
+}
+
+// At the end of the run: `clotho-census.bin` in the working directory holds
+// { magic, slot count, &clotho.wake }, the totals, the census rows and the wake
+// slots themselves (whose entry pointers name the thunk groups).
+void Backend::emit_census_dump() {
+    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
+    auto* const i64 = b_.getInt64Ty();
+    llvm::Module& m = env_->llmod;
+    auto fopen  = m.getOrInsertFunction("fopen", llvm::FunctionType::get(ptr, { ptr, ptr }, false));
+    auto fwrite = m.getOrInsertFunction("fwrite", llvm::FunctionType::get(i64, { ptr, i64, i64, ptr }, false));
+    auto fclose = m.getOrInsertFunction("fclose", llvm::FunctionType::get(b_.getInt32Ty(), { ptr }, false));
+    llvm::Value* f = b_.CreateCall(fopen, { b_.CreateGlobalString("clotho-census.bin"), b_.CreateGlobalString("wb") });
+    auto* const hdr = b_.CreateAlloca(llvm::ArrayType::get(i64, 3));
+    b_.CreateStore(b_.getInt64(0x434e53), b_.CreateConstGEP2_32(hdr->getAllocatedType(), hdr, 0, 0));
+    b_.CreateStore(b_.getInt64(n_wake_), b_.CreateConstGEP2_32(hdr->getAllocatedType(), hdr, 0, 1));
+    b_.CreateStore(b_.CreatePtrToInt(sym(wake_gv_), i64), b_.CreateConstGEP2_32(hdr->getAllocatedType(), hdr, 0, 2));
+    const llvm::DataLayout& dl = m.getDataLayout();
+    const auto put = [&](llvm::Value* p, uint64_t bytes) { b_.CreateCall(fwrite, { p, b_.getInt64(1), b_.getInt64(bytes), f }); };
+    put(hdr, 24);
+    put(sym(census_tot_gv_), dl.getTypeAllocSize(census_tot_gv_->getValueType()));
+    put(sym(census_gv_), dl.getTypeAllocSize(census_gv_->getValueType()));
+    put(sym(wake_gv_), dl.getTypeAllocSize(wake_gv_->getValueType()));
+    b_.CreateCall(fclose, { f });
 }
 
 } // namespace clotho::ir::backend

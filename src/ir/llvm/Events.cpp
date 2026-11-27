@@ -1169,6 +1169,11 @@ bool Backend::service_wait_queue(Signal       sig,
       emit_edge_facts(old_mm, new_mm, slot.width, slot.four_state, old_z, new_z,
                       signal_has_bucket(sig, Edge::Positive), signal_has_bucket(sig, Edge::Negative),
                       signal_has_bucket(sig, Edge::Any));
+    census_add(census_tot_ptr(kCensusWaitedStores), b_.getInt64(1));
+    if (f.changed != nullptr) {
+        census_add(census_tot_ptr(kCensusWaitedChanged), f.changed);
+        census_add(census_tot_ptr(kCensusEffects), f.changed);
+    }
     if (trace_on()) {
         TraceSeen t = trace_seen_words(old_mm, new_mm, old_z, new_z, slot.width, slot.four_state, slot.has_z);
         t.pos       = f.pos;
@@ -1927,6 +1932,8 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     llvm::Value* const first = b_.CreateConstInBoundsGEP1_32(i32, list, kListHeader);
     llvm::Value* const slots = sym(wake_gv_);
     auto*              entry = b_.GetInsertBlock();
+    census_add(census_tot_ptr(kCensusScanCalls), b_.getInt64(1));
+    census_add(census_tot_ptr(kCensusScanEntries), count);
     // A loop that tests at its bottom and carries one pointer and one count is what
     // tier-0 code generation (which keeps every value that outlives a block in
     // memory) makes the least of: this is the shape of every wake a store makes.
@@ -1942,6 +1949,7 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     llvm::Value* const fptr  = b_.CreateStructGEP(slot_ty, slot, 0);
     llvm::Value* const old   = b_.CreateLoad(word, fptr);
     auto* const        queued = b_.CreateICmpNE(old, b_.getInt64(0));
+    census_add(census_tot_ptr(kCensusScanQueued), queued);
     // The word becomes the entry's bits OR-ed in if it was already queued, else
     // queued with them: one store, so only the push is a block of its own.
     b_.CreateStore(b_.CreateSelect(queued, b_.CreateOr(old, trig), b_.CreateOr(trig, b_.getInt64(1))), fptr);
