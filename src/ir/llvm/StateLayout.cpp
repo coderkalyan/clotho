@@ -67,6 +67,12 @@ void Backend::build_sched_flags() {
     auto* const tot = llvm::ArrayType::get(b_.getInt64Ty(), kCensusTotN);
     census_tot_gv_  = new llvm::GlobalVariable(env_->llmod, tot, false, llvm::GlobalValue::InternalLinkage,
                                                llvm::ConstantAggregateZero::get(tot), "clotho.census.tot");
+    census_load_groups();
+    if (census_gk_ != 0) {
+        auto* const gh = llvm::ArrayType::get(b_.getInt64Ty(), static_cast<uint64_t>(n_wake_) * census_gk_);
+        census_ghash_  = new llvm::GlobalVariable(env_->llmod, gh, false, llvm::GlobalValue::InternalLinkage,
+                                                  llvm::ConstantAggregateZero::get(gh), "clotho.census.ghash");
+    }
 }
 
 // The anchor of the instance scope that owns process `p`: no_anchor for a

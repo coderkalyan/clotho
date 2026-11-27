@@ -3242,7 +3242,13 @@ private:
         kCensusEdgePureSame,
         kCensusEdgeWeightAll,
         kCensusEdgeWeightPureSame,
-        kCensusTotN = 32,
+        kCensusGroupWeightAll,         // Weight of every member run the group file describes.
+        kCensusGroupSkipW,             // ... of it, ops every one of whose groups saw an unchanged support.
+        kCensusEdgeGroupWeightAll,     // The two again for members with an edge trigger.
+        kCensusEdgeGroupSkipW,
+        kCensusGroupDeadW,             // Ops in no group (dead), over described runs.
+        kCensusGroupMissing,           // Member runs with no or mismatching group description.
+        kCensusTotN = 40,
     };
     // Per wake slot, by index of the slot's census row.
     enum CensusSlot : uint32_t {
@@ -3263,6 +3269,9 @@ private:
     // hash its last run saw (census row field 6), count the outcome by purity.
     void            census_read_set(uint32_t m);
     llvm::Function* census_hash_fn();
+    // The same per output group, from the file $CENSUS_GROUPS (slices.py).
+    void            census_groups(uint32_t m);
+    void            census_load_groups();
 
     void emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, const TraceCause& why);
 
@@ -6023,6 +6032,17 @@ private:
     llvm::GlobalVariable*               census_tot_gv_ = nullptr;
     // Per signal: how many processes store to it, saturating at 2.
     std::vector<uint8_t>                census_writers_;
+    // Per process, its groups and op signatures from $CENSUS_GROUPS, and the
+    // per-(wake slot, group) last support hash, census_gk_ groups per slot.
+    struct CensusProcGroups {
+        uint64_t                                               weight = 0;
+        uint64_t                                               dead   = 0;
+        std::vector<std::pair<bool, std::vector<uint32_t>>>     groups;
+        std::vector<std::pair<uint64_t, std::vector<uint32_t>>> sigs;
+    };
+    std::unordered_map<uint32_t, CensusProcGroups> census_pg_;
+    uint32_t                                       census_gk_     = 0;
+    llvm::GlobalVariable*                          census_ghash_  = nullptr;
     // `clotho.run_once(table, count, wheel)` (run_once_fn), and the table of each
     // activation emit_run_once has built, with its row count: the Preponed table is
     // walked from two sites and built once.

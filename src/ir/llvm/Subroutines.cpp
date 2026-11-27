@@ -285,6 +285,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
                 emit_trace_member(static_cast<uint32_t>(i));
             }
             census_read_set(members[i]);
+            census_groups(members[i]);
             lower_member_body(members[i]);
             deinit_body_strings();
             close_guard(join);

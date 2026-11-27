@@ -2,6 +2,10 @@
 
 #include "ir/llvm/Backend.h"
 
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
 namespace clotho::ir::backend {
 
 // The awaiter for a process #delay: an rt_timer ({ next, on_expire }) followed
@@ -2448,6 +2452,126 @@ void Backend::emit_census_dump() {
     put(sym(census_gv_), dl.getTypeAllocSize(census_gv_->getValueType()));
     put(sym(wake_gv_), dl.getTypeAllocSize(wake_gv_->getValueType()));
     b_.CreateCall(fclose, { f });
+}
+
+// Census only: read $CENSUS_GROUPS (slices.py output) once.
+void Backend::census_load_groups() {
+    const char* const path = std::getenv("CENSUS_GROUPS");
+    if (path == nullptr || !census_pg_.empty()) {
+        return;
+    }
+    std::ifstream in(path);
+    std::string   line;
+    CensusProcGroups* cur = nullptr;
+    while (std::getline(in, line)) {
+        std::istringstream ss(line);
+        char               tag = 0;
+        ss >> tag;
+        if (tag == 'P') {
+            uint32_t id = 0, ng = 0, ns = 0;
+            cur = nullptr;
+            CensusProcGroups pg;
+            ss >> id >> pg.weight >> pg.dead >> ng >> ns;
+            cur         = &census_pg_[id];
+            *cur        = std::move(pg);
+            census_gk_  = std::max(census_gk_, ng);
+        } else if (tag == 'G' && cur != nullptr) {
+            int      sk = 0;
+            uint32_t n  = 0;
+            ss >> sk >> n;
+            std::vector<uint32_t> sup(n);
+            for (uint32_t& s : sup) {
+                ss >> s;
+            }
+            cur->groups.emplace_back(sk != 0, std::move(sup));
+        } else if (tag == 'S' && cur != nullptr) {
+            uint64_t w = 0;
+            uint32_t n = 0;
+            ss >> w >> n;
+            std::vector<uint32_t> gs(n);
+            for (uint32_t& g : gs) {
+                ss >> g;
+            }
+            cur->sigs.emplace_back(w, std::move(gs));
+        }
+    }
+}
+
+// Census only: at the start of thunk member m's body, hash each output group's
+// support, compare it with what the group's last run saw, and add the weight of
+// the ops whose every group saw an unchanged support (they could be skipped).
+void Backend::census_groups(uint32_t m) {
+    if (census_ghash_ == nullptr) {
+        return;
+    }
+    const auto all = mod_.processes();
+    const Ir&  ir  = all[m].ir;
+    uint64_t   weight = 0;
+    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+        const Inst::Tag t = ir.tag(static_cast<Index>(k));
+        weight += t != Inst::Tag::Signal && t != Inst::Tag::Constant ? 1 : 0;
+    }
+    const auto it = census_pg_.find(m);
+    if (it == census_pg_.end() || it->second.weight != weight) {
+        census_add(census_tot_ptr(kCensusGroupMissing), b_.getInt64(1));
+        return;
+    }
+    const CensusProcGroups& pg = it->second;
+    const auto hashable = [&](uint32_t s) {
+        const Type& t    = std::get<Type>(mod_.pool.get(mod_.signals()[s].type));
+        const Type* leaf = t.kind == Type::Kind::UnpackedArray ? &std::get<Type>(mod_.pool.get(t.element)) : &t;
+        switch (leaf->kind) {
+            case Type::Kind::Logic:
+            case Type::Kind::Bit:
+            case Type::Kind::Real:
+            case Type::Kind::ShortReal:
+            case Type::Kind::PackedArray:
+                return true;
+            case Type::Kind::Struct:
+                return leaf->is_packed;
+            default:
+                return false;
+        }
+    };
+    const llvm::DataLayout& dl    = env_->llmod.getDataLayout();
+    auto* const             i64   = b_.getInt64Ty();
+    auto* const             gh_ty = census_ghash_->getValueType();
+    llvm::Value* const      base  = b_.CreateMul(b_.CreateZExt(wake_slot_value(m), i64), b_.getInt64(census_gk_));
+    std::vector<llvm::Value*> same(pg.groups.size(), b_.getFalse());
+    for (size_t g = 0; g < pg.groups.size(); ++g) {
+        const auto& [skippable, sup] = pg.groups[g];
+        if (!skippable || !std::all_of(sup.begin(), sup.end(), hashable)) {
+            continue;
+        }
+        llvm::Value* h = b_.getInt64(0x243F6A8885A308D3ull);
+        for (const uint32_t s : sup) {
+            const SignalSlot& slot = slot_of(static_cast<Signal>(s));
+            h = b_.CreateCall(census_hash_fn(),
+                              { storage_ptr(slot), b_.getInt64(dl.getTypeAllocSize(slot.storage_ty)), h });
+        }
+        h = b_.CreateOr(h, b_.getInt64(1));
+        llvm::Value* const at =
+          b_.CreateInBoundsGEP(gh_ty, sym(census_ghash_), { b_.getInt64(0), b_.CreateAdd(base, b_.getInt64(g)) });
+        same[g] = b_.CreateICmpEQ(b_.CreateLoad(i64, at), h);
+        b_.CreateStore(h, at);
+    }
+    llvm::Value* skip = b_.getInt64(0);
+    for (const auto& [w, gs] : pg.sigs) {
+        llvm::Value* all_same = b_.getTrue();
+        for (const uint32_t g : gs) {
+            all_same = b_.CreateAnd(all_same, same[g]);
+        }
+        skip = b_.CreateAdd(skip, b_.CreateSelect(all_same, b_.getInt64(w), b_.getInt64(0)));
+    }
+    const bool edge = std::any_of(all[m].wait_events.begin(), all[m].wait_events.end(),
+                                  [](const WaitEvent& w) { return w.edge != Edge::Any; });
+    census_add(census_tot_ptr(kCensusGroupWeightAll), b_.getInt64(weight));
+    census_add(census_tot_ptr(kCensusGroupSkipW), skip);
+    census_add(census_tot_ptr(kCensusGroupDeadW), b_.getInt64(pg.dead));
+    if (edge) {
+        census_add(census_tot_ptr(kCensusEdgeGroupWeightAll), b_.getInt64(weight));
+        census_add(census_tot_ptr(kCensusEdgeGroupSkipW), skip);
+    }
 }
 
 } // namespace clotho::ir::backend
