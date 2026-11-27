@@ -1348,6 +1348,12 @@ public:
         allow_port_coercion_ = allow;
     }
 
+    // Whether input and output ports may hold no storage of their own
+    // (bind_value_port): off for a design lowered as written.
+    void set_merge_ports(bool merge) {
+        merge_ports_ = merge;
+    }
+
     // Point this Lowerer at the design-wide class id table. `ids` must outlive
     // every call made through this Lowerer.
     // Design-wide: some assignment can retarget an event variable, so no event's
@@ -2026,6 +2032,16 @@ private:
 
     bool needs_port_coercion(const PortConnection& pc, const PortSymbol& p);
 
+    void bind_value_port(const InstanceSymbol& inst, const PortConnection& pc, const PortSymbol& p);
+
+    bool value_port_bindable(const InstanceSymbol& inst, const PortSymbol& p);
+
+    const ValueSymbol* direct_port_target(const PortConnection& pc, const PortSymbol& p);
+
+    ir::Signal port_temp(const PortSymbol& p);
+
+    bool forced_member(const ValueSymbol& sym);
+
     bool net_is_read(const ValueSymbol& sym);
 
     bool port_driven_inside(const PortSymbol& p);
@@ -2415,7 +2431,10 @@ private:
 
     ir::Index site_const(uint32_t id, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index site_is(ir::Signal site, uint32_t id, ir::Builder& b, ir::SourceLoc l, ir::Index handle = ir::kNoIndex);
+    // `state_lv`, when given, receives the lvalue of the state signal the predicate reads, for
+    // the override mark of a store the predicate guards.
+    ir::Index site_is(ir::Signal site, uint32_t id, ir::Builder& b, ir::SourceLoc l, ir::Index handle = ir::kNoIndex,
+                      ir::Index* state_lv = nullptr);
 
     ir::Index not_forced(const ForceInfo& fi, bool also_assign, ir::Builder& b, ir::SourceLoc l,
                          ir::Index handle = ir::kNoIndex);
@@ -2437,19 +2456,27 @@ private:
     const ValueSymbol* pca_target_var(const Expression& lhs, const char* verb);
 
     // Build a continuous re-eval process that stores `a.right()` into `v` while
-    // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events.
+    // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events. A store that
+    // applies an override to a variable (`apply` ForceApply or AssignApply) is marked with the
+    // state lvalue `state_lv` names, which `pred_fn` sets (site_is) when it reads the layer's
+    // state; a store into a net site's value signal is no apply and takes no mark.
     template<typename PredFn>
-    void add_pca_reeval(const AssignmentExpression& a,
-                        ir::Signal                  v,
-                        ir::SourceLoc               l,
-                        std::vector<ir::WaitEvent>  extra,
-                        PredFn                      pred_fn) {
+    void add_pca_reeval(const AssignmentExpression&       a,
+                        ir::Signal                        v,
+                        ir::SourceLoc                     l,
+                        std::vector<ir::WaitEvent>        extra,
+                        std::optional<ir::OverrideKind>   apply,
+                        const ir::Index&                  state_lv,
+                        PredFn                            pred_fn) {
         ir::Builder     rb(module_);
         const ir::Index pred = pred_fn(rb);
         rb.open_region();
-        const ir::Index dst = rb.signal(v, l);
-        const ir::Index rhs = lower_expr(a.right(), rb);
-        rb.binary(ir::Inst::Tag::Store, dst, rhs, l);
+        const ir::Index dst   = rb.signal(v, l);
+        const ir::Index rhs   = lower_expr(a.right(), rb);
+        const ir::Index store = rb.binary(ir::Inst::Tag::Store, dst, rhs, l);
+        if (apply) {
+            rb.mark_override(store, ir::OverrideMark{ .kind = *apply, .state = state_lv });
+        }
         const ir::ExtraSlice then_r = rb.close_region();
         rb.open_region();
         const ir::ExtraSlice else_r = rb.close_region();
@@ -4374,6 +4401,10 @@ private:
     // instance of its specialization; `text` is then what follows the path. Anywhere
     // else the whole name is static text: package and `$unit` code, which sits under
     // no instance, and a subroutine reached through a virtual interface, which serves
+    // A packed value holding a packed tagged union whose tag names no member is not a value
+    // of the type ($cast, docs/LRM_NOTES.md note 76).
+    bool      packed_has_tagged_union(const slang::ast::Type& ct);
+    ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, ir::Builder& b, ir::SourceLoc l);
     // every instance.
     struct ScopeName {
         bool        in_instance = false;
@@ -4530,6 +4561,27 @@ private:
                                       uint32_t      n,
                                       ir::Builder&  b,
                                       ir::SourceLoc l);
+
+    void emit_fixed_place_into_dynarr(ir::Index     dst,
+                                      ir::Index     src_lv,
+                                      ir::Ref       src_ty,
+                                      ir::Ref       dst_ty,
+                                      uint32_t      n,
+                                      ir::Builder&  b,
+                                      ir::SourceLoc l);
+
+    void emit_fixed_place_into_container(ir::Index     dst,
+                                         ir::Ref       dst_ty,
+                                         ir::Index     src_lv,
+                                         ir::Ref       src_ty,
+                                         ir::Builder&  b,
+                                         ir::SourceLoc l);
+
+    void emit_fixed_array_into_container(ir::Index         dst,
+                                         ir::Ref           dst_ty,
+                                         const Expression& src,
+                                         ir::Builder&      b,
+                                         ir::SourceLoc     l);
 
     void emit_fixed_array_into_queue(ir::Index         dst,
                                      const Expression& src,
@@ -5997,6 +6049,7 @@ private:
     struct CoverOpts {
         uint32_t                   weight         = 1;
         uint32_t                   type_weight    = 1;
+        uint32_t                   type_goal      = 100;
         uint32_t                   goal           = 100;
         uint32_t                   at_least       = 1;
         uint32_t                   auto_bin_max   = 64; // LRM Table 19-1's default
@@ -6142,10 +6195,10 @@ private:
         // actual), not a scalar plane store. `agg_ty` is the temp's aggregate type.
         bool    is_agg = false;
         ir::Ref agg_ty = ir::Ref::Invalid;
-        // A queue output / inout formal whose actual is a BOUNDED queue, passed via a
-        // temp so the copy-back is a whole-queue assignment that truncates to the actual's
-        // bound (the callee only knows its formal's own, usually unbounded, type).
-        bool is_bounded_queue = false;
+        // A container output / inout formal passed via a temp of the formal's type,
+        // so the copy-back is a whole-container assignment to the actual
+        // (container_actual_needs_temp).
+        bool is_container = false;
     };
 
     std::vector<ir::Index> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -6158,6 +6211,17 @@ private:
     ir::Index agg_input_actual(const Expression& src, ir::Ref pty, ir::Builder& b, ir::SourceLoc l);
 
     void emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builder& b, ir::SourceLoc l);
+
+    bool place_in_container_payload(const Expression& e);
+
+    bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
+
+    void emit_container_place_copy(ir::Index     dst,
+                                   ir::Ref       dst_ty,
+                                   ir::Index     src,
+                                   ir::Ref       src_ty,
+                                   ir::Builder&  b,
+                                   ir::SourceLoc l);
 
     bool is_whole_ref_actual(const Expression& a);
 
@@ -6644,8 +6708,13 @@ private:
     const InferredClockMap* inferred_clocks_ = nullptr;
     // Port coercion (LRM 23.3.3.1); see set_allow_port_coercion.
     bool allow_port_coercion_ = false;
+    // See set_merge_ports.
+    bool merge_ports_ = true;
     // The ports build_inout_aliases coerced to inout: wire_ports copies nothing for them.
     ankerl::unordered_dense::set<const PortSymbol*> coerced_ports_;
+    // The input and output ports bind_value_port bound to the parent's own signal:
+    // wire_ports copies nothing for them. A port bound to a temporary keeps its copy.
+    ankerl::unordered_dense::set<const PortSymbol*> bound_value_ports_;
     // Every write target in this top's hierarchy, by the value symbol it roots at, and
     // the instance body each one is written in.
     ankerl::unordered_dense::map<const slang::ast::ValueSymbol*, std::vector<const Expression*>> writes_;
@@ -6709,9 +6778,12 @@ private:
     // initializers with its children's. Whatever Collect / Classify and the code after
     // the walk append goes to the top's own processes. Lazily engaged.
     std::optional<ir::Builder> preinit_;
-    // Live signal -> its Preponed shadow. LRM 16.5: assertion expressions read
-    // sampled values, and what is sampled is the VARIABLE, not the expression.
-    ankerl::unordered_dense::map<uint32_t, ir::Signal> sva_shadows_;
+    // (Sampling scope id << 32 | live signal) -> its Preponed shadow. LRM 16.5:
+    // assertion expressions read sampled values, and what is sampled is the
+    // VARIABLE, not the expression.
+    ankerl::unordered_dense::map<uint64_t, ir::Signal> sva_shadows_;
+    // Per scope id, the shadows of other instances' signals it holds so far.
+    ankerl::unordered_dense::map<uint32_t, uint32_t> sva_foreign_shadows_;
     // In creation order, so the sampling process copies them deterministically.
     std::vector<std::pair<ir::Signal, ir::Signal>> sva_shadow_pairs_;
     // Each clocking block (LRM 14) of the design, by its symbol. Filled in

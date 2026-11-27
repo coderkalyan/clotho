@@ -291,6 +291,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_vcd_upscope", &rt_vcd_upscope);
     expose("rt_vcd_var", &rt_vcd_var);
     expose("rt_vcd_array", &rt_vcd_array);
+    expose("rt_vcd_alias", &rt_vcd_alias);
     expose("rt_vcd_start", &rt_vcd_start);
     expose("rt_vcd_touch", &rt_vcd_touch);
     expose("rt_vcd_touch_range", &rt_vcd_touch_range);
@@ -333,6 +334,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     // The write barrier's out-of-line half (§7): generated code tests the owner's
     // OLD/LOGGED bits inline and names this on the taken edge only.
     expose("rt_gc_remember", &rt_gc_remember);
+    expose("rt_gc_note_ref_store", &rt_gc_note_ref_store);
+    expose("rt_gc_note_state_store", &rt_gc_note_state_store);
     expose("rt_gc_roots_add", &rt_gc_roots_add);
     expose("rt_gc_range_add", &rt_gc_range_add);
     expose("rt_gc_identity", &rt_gc_identity);
@@ -341,6 +344,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_gc_nba_container_add", &rt_gc_nba_container_add);
     expose("rt_gc_frame_link", &rt_gc_frame_link);
     expose("rt_gc_frame_unlink", &rt_gc_frame_unlink);
+    // The cold half of the resume hook of a registered frame (rt_gc_frame, Gc.h).
+    expose("rt_gc_frame_ran", &rt_gc_frame_ran);
     // The safepoint's SLOW half only. Generated code polls rt_gc_mutator::request
     // inline and names this on the taken edge alone (ir/llvm/GcEmit.cpp
     // emit_gc_safepoint), so rt_gc_safepoint itself is no longer reachable from a
@@ -350,7 +355,6 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     // Handle-bearing containers (§3.3): a container's payload is malloc'd, so
     // neither root path finds the handles inside it and the container itself has
     // to be a root when its storage is one.
-    expose("rt_gc_containers_add", &rt_gc_containers_add);
     expose("rt_gc_container_add", &rt_gc_container_add);
     expose("rt_gc_container_remove", &rt_gc_container_remove);
     // Functional coverage (LRM 19; docs/design/functional-coverage.md). Exposed
@@ -573,6 +577,9 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_trace_members", &rt_trace_members);
     expose("rt_trace_member", &rt_trace_member);
     expose("rt_trace_inertial_arm", &rt_trace_inertial_arm);
+    expose("rt_trace_override_state", &rt_trace_override_state);
+    expose("rt_trace_override_apply", &rt_trace_override_apply);
+    expose("rt_trace_override_resolve", &rt_trace_override_resolve);
     expose("rt_trace_once", &rt_trace_once);
 #endif
     // libc mem* helpers that LLVM's loop-idiom pass synthesizes under -O (a

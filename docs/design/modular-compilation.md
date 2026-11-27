@@ -92,9 +92,11 @@ bindings, RNG seeds, and covergroup and assertion instance records.
 LRM 23.3.3 splits every cross-unit edge into one of two kinds.
 
 **Value flow.** Input and output ports: "each port connection shall be a
-continuous assignment of source to sink". The assignment is a process in the
-parent's unit, reading or writing the child's port. Value flow composes through
-the scheduler.
+continuous assignment of source to sink". 23.3.3.7 also makes it "permissible
+to merge" the nets on the two sides, and Clotho binds a value port wherever one
+storage can stand for both (below); what is left is a process in the parent's
+unit, reading or writing the child's port, which composes through the
+scheduler.
 
 **Name binding.** A ref port is "treated as hierarchical references to the
 variable to which it is connected"; an inout is a bidirectional connection;
@@ -103,6 +105,59 @@ single simulated net"; an interface port is connected to an interface instance.
 Hierarchical references, package items and `$unit` items are bindings too. A
 unit imports a binding by name; the link step resolves it per instance. Binding
 composes through the linker.
+
+**Bound value ports.** An input or output port whose definition allows it
+(`Lowerer::value_port_bindable`) holds no storage of its own: it is a bound
+port, like an inout, and the parent binds a signal of its own to it. That
+decision reads the child's definition only, never a connection, so every
+instance of a definition is bound alike and its unit's IR does not depend on
+how any parent connects it. The parent binds the connected signal itself when
+the connection is that whole signal of the port's type, and otherwise a
+temporary of its own (`<port>$port`), written or read by the port copy that
+was there before; an unconnected port binds a temporary too. The parent's IR
+depends on the child's port declarations, as it already did. A port stays
+storage of the child's, copied, where one storage cannot stand for both sides:
+a program's or an interface's port, a select port, a non-integral type, a net
+that resolves, pulls or delays, an input something else drives, a forced input
+variable. A port the child declares and its parent supplies is still listed in
+its scope, as a second name of what its parent binds (`InstanceScope::aliases`).
+A design lowered as written (`lint`, `synth`, the debugger's `--as-written`)
+and an editor's partial design bind no value port.
+
+Facts from outside a definition would otherwise reach its code, and each has
+its place:
+
+- What its storage is, for a bound port: the child's code reaches whatever
+  signal each parent binds, and any of the owner signal's facts it read would
+  make the instances' code differ, so that a new instance or a parent's edit
+  changed the child's module. A signal a port is bound to (`Module::port_bound`,
+  the backend's `uniform`) therefore has one shape and one port layout whatever
+  it is: the z word its type allows (as a `ref` actual has), a wake mask, every
+  wake bucket, every id and the dump-var index in its port, and `code_key`
+  names the binding alone. What a given instance lacks there (a bucket nobody
+  subscribed to, a `<= @` trigger, a dump) is null, no_id or -1 in the record,
+  tested at run time.
+- Which edges anything waits on, for a signal a child port binds: the child's
+  waiters subscribe to the parent's signal, so the parent's wake code would
+  depend on its children's waits, and through a chain of ports on its
+  grandchildren's. Every writer of a bound signal, the owner's code and the
+  child's alike, serves all three edges (any, posedge, negedge) and whatever
+  else a port may name: a store tests whether its value changed and whether
+  the port's wake mask (the buckets, `<= @` triggers and dump this instance
+  has) is nonzero, and only then calls one shared function per module
+  (`bound_store_fn`) with the LSB planes, which classifies the edges and wakes
+  what the mask names. The code then depends on "bound to a port", a fact of
+  the units themselves. Against serving only what each instance's waiters need
+  (which shares no code between instances bound to different signals), the
+  rule and the canonical z words cost 1–2% of run time on rocket-chip, 10–13%
+  on Hazard3 and about 25% on cv32e40p, both tiers; on cv32e40p the z words
+  are about 5 points of it, the rest the change test every store to bound
+  storage makes and the shared wake function.
+- Whether a port is forced or procedurally assigned (LRM 10.6) from anywhere:
+  a forced input variable keeps its storage. The frontend joins it over every
+  instance of a definition (`forceable_`, see "Known leaks"), and it becomes a
+  summary entry of the definition with the others (Inbound facts and
+  summaries).
 
 ## Invariants
 
@@ -259,14 +314,97 @@ readings open, decided in `collapse_port_net`:
   owner, which would need the declaring module's time unit.
 
 **Input and output.** 23.3.3 makes the port "a continuous assignment from source
-to sink", and that is what Clotho lowers: the sink net keeps its own type and
-resolves its drivers, the port copy among them, as that type says. 23.3.3.7 only
-calls merging the two nets "permissible", so a design that connects dissimilar
-nets through an input or output port is conforming without it, and where the LRM
-allows both behaviors Clotho takes the cheaper. What the LRM attaches to not
-merging is warnings: Table 23-1's `warn` cells are slang's, for a port of any
-direction, and 23.3.3.6 asks for one when a uwire is on either side of a port
-whose nets are not merged (`uwire-port-not-merged`).
+to sink", and 23.3.3.7 only calls merging the two nets "permissible", so either
+is conforming, and where the LRM allows both behaviors Clotho takes the cheaper.
+A bound value port (The boundary) is the merge, made only where it cannot be
+told from the copy: the two sides are of one type and both nets or both
+variables, a net on the child's side is a plain wire or tri with no delay and no
+other driver, and a net the child drives is the parent's only driver of it. The
+one difference left is the one 23.3.3.7 leaves open: a `force` of one of two
+merged NETS reaches the other, as it would in a simulator that collapses ports.
+A variable has no collapse (LRM 10.6.2 forces the variable alone), so a forced
+port variable, a forced parent variable on an output, and a net facing a
+variable keep the copy. Elsewhere the sink net keeps its own type and resolves
+its drivers, the port copy among them, as that type says. What the LRM attaches
+to not merging is warnings: Table 23-1's `warn` cells are slang's, for a port of
+any direction, and 23.3.3.6 asks for one when a uwire is on either side of a
+port whose nets are not merged (`uwire-port-not-merged`); a uwire port is never
+merged.
+
+### Copy aliasing
+
+A continuous assignment that copies one whole signal of a unit into another of
+the same packed type (`wire b = a;`, `assign io_out = x;`) is not kept as a
+process. `alias_copies` (src/ir/CopyAlias.cpp) runs between partition and
+flatten and makes one of the two signals a second name for the other's storage
+(`UnitSignal::alias`): readers, waiters and imports by name of the alias reach
+the storage directly, and the copy process is gone. Generated by Chisel and
+other tools, such copies are a third of rocket-chip's processes.
+
+An alias is exact, not an approximation. The copy holds from time zero (LRM
+10.3.2) and every update of the source is followed by the copy's evaluation, so
+the name that loses its storage has the other's value and edges at every point
+a process observes; that is one of the orders LRM 4.7 allows, the one in which
+the copy runs at once. The conditions keep it exact:
+
+- The copy is the only write of the target anywhere: no other process or
+  function of the unit writes it, no other unit writes or forces it through an
+  import, and no child port binds it. A `force` or a procedural `assign` of
+  the target gates its drivers, so its copy is not a pure copy.
+- The copy is a plain continuous assignment: no delay, no strength-dependent
+  resolution, no conversion. always_comb, whose first evaluation follows the
+  start of every procedure (LRM 9.2.2.2), and a program's continuous
+  assignment, which runs in the Reactive region (LRM 24.3.1), are excluded.
+- A port never becomes an alias. The target becomes a name for the source's
+  storage unless it is a port; then the source becomes a name for the
+  target's, if the source is internal, written by nothing outside the unit,
+  and of the same net-or-variable kind, so the shared storage powers on the
+  way the source would have.
+
+Time zero is where the order shows. An alias has its target's value from power
+on, before any process starts, so where the two names would power on
+differently (an initialized variable, an undriven net), a process waiting on
+the alias sees no time-zero change of it. That is the schedule in which the
+copy runs before any process waits, which LRM 4.7 allows, and the one iverilog
+13 shows for such a copy.
+
+An alias keeps its scope entry (`InstanceScope::aliases`), so the VCD dump
+lists it on its target's identifier code (LRM 21.7.2.3). Which members other
+units write is the one fact from outside the unit the pass reads; matched by
+name, it can only block an alias, and it belongs with the inbound facts below.
+
+### Unread logic
+
+A process whose only effect is storing into signals nothing reads is not kept.
+`remove_unread_processes` (src/ir/UnreadProcesses.cpp) runs after copy aliasing,
+per module unit, as a mark from the signals that are read:
+
+- Roots: the unit's ports, every signal another unit names by an import (read
+  or written, matched by name), every signal a child port binds, the clocks of
+  the unit's assertion monitors, and everything a function of the unit names.
+- A process stays when it has any effect but a Store / StoreNb into a local
+  signal. A candidate has nothing else but pure instructions (`TagInfo::pure`)
+  and member selects, no loop, and is an initial block or an always block that
+  waits or is a continuous assignment (one that never finishes keeps its hang).
+  A process that stays reads what it loads, waits on or names in a side table.
+- A signal is read when a staying process reads it, and a process that stores
+  into a read signal stays and its reads count. What is left is deleted; its
+  signals keep their storage and power-on values.
+
+LLVM cannot do this. The storage escapes into the runtime and into other
+units' bindings, a store's own change check loads the old value, and what a
+deleted process saves is mostly its subscription and dispatch, which the
+scheduler holds as data. Deleting a process shifts the design-wide index the
+processes after it draw their random seed from; LRM 18.14 fixes no seed values,
+and the result is still the same on every run of the same source.
+
+The pass runs only for `build` and `run`, and not for a design that calls
+`$dumpvars`, whose whole-design form reads everything, nor under `--as-written`,
+which the debug adapter passes so a debugger sees every signal, and which also
+keeps every input and output port's storage of its own (The boundary). `lint`,
+`synth`, a poisoned design and an editor's partial one keep every process as
+written. Not yet: a port read by no parent (the per-port "read" fact of the
+summaries below), and a store into an unread signal inside a process that stays.
 
 ## Inbound facts and summaries
 
@@ -298,9 +436,9 @@ unit, which is also what the no-IR-rewriting rule asks
   member-count caps. Merged cross-instance bodies can return in a flattening,
   LTO-style `-O` mode without changing units. A group of one row is run by its
   unit's entry directly: the scheduler's handle for it is the address of the
-  process's wake pair inside the instance's record, and the entry, which is
-  handed that address, finds the record a constant below it, so no code of root
-  is per instance (see "The instance record").
+  process's wake slot, and the drain hands the entry that slot and the instance's
+  record, which it finds beside the entry in a root table, so no code of root is
+  per instance (see "The instance record").
 - Function and task signatures are uniform: the process-control and home
   parameters are always present and `ref` epoch handling never depends on
   callers, so no other unit's code changes a unit's signatures.
@@ -313,9 +451,8 @@ Every instance of a unit, a static unit's single instance included, has a
 record the unit's code receives as its first argument. It holds what differs
 between instances:
 
-- bases of the instance's state and NBA shadow, and one wake pair per process it
-  owns -- the wake word (the scheduled flag and the trigger bits it carries) and
-  the entry a thunk handle runs;
+- bases of the instance's state and NBA shadow, and the index of its first wake
+  slot (below);
 - bases of its ids in design-wide spaces (VCD variables, NBA blocks and
   buffers, triggers, RNG seeds), so code adds a unit-local ordinal;
 - its hierarchical name (`%m`, banners, covergroup scope), held as a borrowed
@@ -341,24 +478,40 @@ between instances:
   record) and the address of the signal's **port** in that record, and the record
   of an imported function's instance (landed); the record of an instance an
   interface port or `inst_refs` entry names (not yet);
-- one **port** per signal that has anything for a writer: its wake buckets (base,
-  subscriber count and trigger bits of each static one; base, length cell and
-  capacity of each dynamic one), its ids in the design-wide id spaces, its
-  dump-var index, the address of each of its shadow fields and the heads of its
-  virtual-interface waiter lists. A port is a struct whose elements are a function
-  of the signal's facts alone, so code that writes a signal of another unit reads
-  the port through its binding and names no offset of the owner's record: what the
-  owner gains elsewhere (a process, an event, a covergroup, an assertion, another
-  signal) moves the port inside the record and changes no one else's code. The
-  ports of a state type are the same for every unit of it, which a virtual
-  interface relies on. What does still reach a parent's code is the set of
-  buckets a signal it writes has (a new waiter on an edge of a port): an inbound
-  fact, joined per unit until step 4;
-- the trigger masks of the guarded groups the instance runs;
+- one **port** per signal that has anything for a writer: the address of each static
+  waiter list and the base, length cell and capacity of each dynamic bucket, its
+  ids in the design-wide id spaces, its dump-var index, the address of each of its
+  shadow fields and the heads of its virtual-interface waiter lists. A port is a
+  struct whose elements are a function of the signal's facts alone, so code that
+  writes a signal of another unit reads the port through its binding and names no
+  offset of the owner's record: what the owner gains elsewhere (a process, an
+  event, a covergroup, an assertion, another signal) moves the port inside the
+  record and changes no one else's code. The ports of a state type are the same
+  for every unit of it, which a virtual interface relies on. What does still reach
+  a parent's code is the set of lists a signal it writes has (a new waiter on an
+  edge of a port): an inbound fact, joined per unit until step 4;
 - the waiter queue of each `expect` its unit declares (LRM 16.17), as the address
   of a root global `{ count, parked handles }`: the wait and the wake of the
   statement are both unit code and read it here, so neither names a monitor's
   design-wide number (and two instances of one unit do not share a queue).
+
+The scheduler's per-process data is not in the record but in root tables indexed
+by **wake slot**, so that what a wake touches is dense (measured on rocket: the
+records were 3.4 MiB, and their ports, wake pairs and masks took half of all L1d
+misses). An instance's processes take consecutive slots from the record's wake
+base, at their def-local ordinals:
+
+- `clotho.wake`: `{ wake word, handle, entry, record }` per process, the word
+  every waker tests and sets, the handle a static list pushes and, for the front
+  of a thunk group, the entry the drain calls and the record it hands it, in the
+  line the waker has just written;
+- `clotho.wake.mask`: the own and group trigger masks of a guarded group's
+  processes, in a design that has one;
+- `clotho.wait.static`: every static waiter list, `[count, trigger bits,
+  slot...]`, constant data in subscription order. A port holds a list's address.
+
+A slot index is a design-wide number, so unit code only ever adds an ordinal to
+the base its record holds, as it does for its other id spaces.
 
 Today's per-definition `@clotho.inst.<hier>.ctx` (StateLayout.cpp) is the
 seed of it; the `abs_id` / `idval` relocations (gone: ids are record fields) and constant anchors in unit
@@ -590,8 +743,8 @@ code go.
     only that unit's code under unit-key symbols; instance storage, records,
     dispatchers, the shared queues and the wheel's trampolines are defined in
     root whichever unit asked first; the entry of a one-row schedule group is
-    unit code handed the address of its process's wake pair (a field of the
-    instance's record) and finding the record at a constant offset from it; a
+    unit code handed the address of its process's wake slot and the instance's
+    record, both from root tables the drain indexes by the handle; a
     unit's declarations of root globals carry no size. Gate
     (tests/modular_gate_test.cpp, `ir::emit_llvm_modules`, `clotho build --emit
     llvm-units`): compiling a design of several modules with several instances
@@ -614,7 +767,7 @@ code go.
     The instance records are initializers of their globals
     (`fill_instance_records`, ir/llvm/RootTables.cpp): every field of one is a
     link-time constant (the addresses of the instance's storage, the ports' wake
-    buckets and ids, the bindings, the entry of each thunk group's wake pair), so
+    lists and ids, the bindings, the index of its first wake slot), so
     `clotho_main` holds no code per instance and a record costs data only.
     The rest of root's per-instance work is tables behind one loop each
     (ir/llvm/RootTables.cpp, Vcd.cpp). The groups that run once (PreInit,
@@ -659,9 +812,11 @@ code go.
     reloaded them per block made a thunk activation of `thunk_comb` 26
     instructions where the absolute-addressing thunk is 19 (+6.3% of the run,
     callgrind: the whole difference was in the 256 per-process thunks). Handing
-    the entry the wake pair removes the trampoline, putting the state base at a
-    fixed offset off the pair takes the record's own address out of every
-    access (the record leads with the fields a body reads least), and
+    the entry its record removes the trampoline (the record was at a fixed offset
+    below the wake pair the handle named while the pairs were record fields; the
+    drain now reads it from the group's slot in clotho.wake), putting the state base at a fixed
+    offset off the record takes the record's own address out of every access,
+    and
     RematAddressPass (backend, last in the tier-0 pipeline) gives each basic
     block its own copy of a constant-index GEP so FastISel folds it into the
     access instead of spilling the address across blocks. What is left over the
