@@ -148,13 +148,13 @@ struct SimulationConfig {
     // coroutine (see compute_fusion_groups in ir/llvm/Analyses.cpp). Disable for
     // bisection / debugging; semantics are identical either way (the fused
     // member order is one of the LRM-allowed same-instant orders).
-    bool fuse = true;
+    bool fuse = std::getenv("CENSUS_NO_FUSE") == nullptr; // census branch: env toggle
     // Fuse dependent combinational processes (pure, level-sensitive, read set
     // covered by sensitivity — see comb_fuse_verdict) into rank-contiguous
     // groups running producer-before-consumer per activation, subscribed to
     // the union sensitivity (see docs/design/comb-fusion.md for the LRM as-if
     // argument). Disable for bisection / debugging. Requires `fuse`.
-    bool comb_fuse = true;
+    bool comb_fuse = std::getenv("CENSUS_NO_COMB_FUSE") == nullptr; // census branch: env toggle
     // Lower a suspension-free always-process (no #delay / intra-body wait / task
     // call, and no blocking write to its own sensitivity) to a plain thunk
     // called once per activation instead of an LLVM coroutine — eliding the
@@ -176,7 +176,7 @@ struct SimulationConfig {
     // spurious member runs happen — output is byte-identical either way. Off
     // also emits no masks and no guards, so the wake sites are exactly the
     // unguarded ones. Disable for bisection / differential testing.
-    bool regions = true;
+    bool regions = std::getenv("CENSUS_NO_REGIONS") == nullptr; // census branch: env toggle
     // Share one compiled body across twin instances of a reused module
     // definition: thunk groups of one unit whose lowered functions print
     // identically, symbols included, collapse onto ONE function (each instance
