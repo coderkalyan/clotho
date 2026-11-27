@@ -316,6 +316,45 @@ void Backend::lower_inst(Index i) {
     // access that faulted, which is this instruction; nothing else reads it.
     cur_inst_              = i;
     const Inst::Payload& p = ir_->payload(i);
+    if (census_ghash_ != nullptr) {
+        switch (ir_->tag(i)) {
+            case Inst::Tag::Display:
+            case Inst::Tag::FDisplay:
+            case Inst::Tag::StrobePend:
+            case Inst::Tag::ReactivePend:
+            case Inst::Tag::MonitorSet:
+            case Inst::Tag::MonitorEmit:
+            case Inst::Tag::MonitorOn:
+            case Inst::Tag::MonitorOff:
+            case Inst::Tag::FopenFd:
+            case Inst::Tag::FopenMcd:
+            case Inst::Tag::Fclose:
+            case Inst::Tag::Fgetc:
+            case Inst::Tag::Ungetc:
+            case Inst::Tag::Feof:
+            case Inst::Tag::Ftell:
+            case Inst::Tag::Fseek:
+            case Inst::Tag::Rewind:
+            case Inst::Tag::Fgets:
+            case Inst::Tag::Ferror:
+            case Inst::Tag::Fscanf:
+            case Inst::Tag::FreadWord:
+            case Inst::Tag::FreadMem:
+            case Inst::Tag::TimeFormat:
+            case Inst::Tag::Finish:
+            case Inst::Tag::CaseViol:
+            case Inst::Tag::Severity:
+            case Inst::Tag::Fflush:
+            case Inst::Tag::System:
+            case Inst::Tag::ReadMem:
+            case Inst::Tag::DumpFile:
+            case Inst::Tag::DumpVars:
+                census_add(census_tot_ptr(kCensusEffOps), b_.getInt64(1));
+                break;
+            default:
+                break;
+        }
+    }
     switch (ir_->tag(i)) {
         // Lvalue derivation: record a descriptor, emit no value.
         case Inst::Tag::Signal:

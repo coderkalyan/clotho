@@ -2474,7 +2474,8 @@ void Backend::census_load_groups() {
             ss >> id >> pg.weight >> pg.dead >> ng >> ns;
             cur         = &census_pg_[id];
             *cur        = std::move(pg);
-            census_gk_  = std::max(census_gk_, ng);
+            // One slot past the last group holds "the last run executed an effect".
+            census_gk_  = std::max(census_gk_, ng + 1);
         } else if (tag == 'G' && cur != nullptr) {
             int      sk = 0;
             uint32_t n  = 0;
@@ -2483,7 +2484,7 @@ void Backend::census_load_groups() {
             for (uint32_t& s : sup) {
                 ss >> s;
             }
-            cur->groups.emplace_back(sk != 0, std::move(sup));
+            cur->groups.emplace_back(static_cast<uint8_t>(sk), std::move(sup));
         } else if (tag == 'S' && cur != nullptr) {
             uint64_t w = 0;
             uint32_t n = 0;
@@ -2504,6 +2505,7 @@ void Backend::census_groups(uint32_t m) {
     if (census_ghash_ == nullptr) {
         return;
     }
+    census_e0_     = nullptr;
     const auto all = mod_.processes();
     const Ir&  ir  = all[m].ir;
     uint64_t   weight = 0;
@@ -2537,10 +2539,14 @@ void Backend::census_groups(uint32_t m) {
     auto* const             i64   = b_.getInt64Ty();
     auto* const             gh_ty = census_ghash_->getValueType();
     llvm::Value* const      base  = b_.CreateMul(b_.CreateZExt(wake_slot_value(m), i64), b_.getInt64(census_gk_));
+    const auto gh_at = [&](uint64_t g) {
+        return b_.CreateInBoundsGEP(gh_ty, sym(census_ghash_), { b_.getInt64(0), b_.CreateAdd(base, b_.getInt64(g)) });
+    };
+    llvm::Value* const quiet = b_.CreateICmpEQ(b_.CreateLoad(i64, gh_at(census_gk_ - 1)), b_.getInt64(0));
     std::vector<llvm::Value*> same(pg.groups.size(), b_.getFalse());
     for (size_t g = 0; g < pg.groups.size(); ++g) {
-        const auto& [skippable, sup] = pg.groups[g];
-        if (!skippable || !std::all_of(sup.begin(), sup.end(), hashable)) {
+        const auto& [kind, sup] = pg.groups[g];
+        if (kind == 0 || !std::all_of(sup.begin(), sup.end(), hashable)) {
             continue;
         }
         llvm::Value* h = b_.getInt64(0x243F6A8885A308D3ull);
@@ -2550,28 +2556,55 @@ void Backend::census_groups(uint32_t m) {
                               { storage_ptr(slot), b_.getInt64(dl.getTypeAllocSize(slot.storage_ty)), h });
         }
         h = b_.CreateOr(h, b_.getInt64(1));
-        llvm::Value* const at =
-          b_.CreateInBoundsGEP(gh_ty, sym(census_ghash_), { b_.getInt64(0), b_.CreateAdd(base, b_.getInt64(g)) });
-        same[g] = b_.CreateICmpEQ(b_.CreateLoad(i64, at), h);
+        llvm::Value* const at = gh_at(g);
+        same[g]               = b_.CreateICmpEQ(b_.CreateLoad(i64, at), h);
+        // An effect group repeats its last run only if that run executed no effect.
+        if (kind == 2) {
+            same[g] = b_.CreateAnd(same[g], quiet);
+        }
         b_.CreateStore(h, at);
     }
-    llvm::Value* skip = b_.getInt64(0);
+    census_e0_ = b_.CreateLoad(i64, census_tot_ptr(kCensusEffOps));
+    // `skip` lets an effect group repeat; `skip_pure` (the previous rule) never does.
+    llvm::Value* skip      = b_.getInt64(0);
+    llvm::Value* skip_pure = b_.getInt64(0);
     for (const auto& [w, gs] : pg.sigs) {
         llvm::Value* all_same = b_.getTrue();
+        bool         has_eff  = false;
         for (const uint32_t g : gs) {
             all_same = b_.CreateAnd(all_same, same[g]);
+            has_eff  = has_eff || pg.groups[g].first == 2;
         }
-        skip = b_.CreateAdd(skip, b_.CreateSelect(all_same, b_.getInt64(w), b_.getInt64(0)));
+        llvm::Value* const v = b_.CreateSelect(all_same, b_.getInt64(w), b_.getInt64(0));
+        skip                 = b_.CreateAdd(skip, v);
+        if (!has_eff) {
+            skip_pure = b_.CreateAdd(skip_pure, v);
+        }
     }
     const bool edge = std::any_of(all[m].wait_events.begin(), all[m].wait_events.end(),
                                   [](const WaitEvent& w) { return w.edge != Edge::Any; });
     census_add(census_tot_ptr(kCensusGroupWeightAll), b_.getInt64(weight));
     census_add(census_tot_ptr(kCensusGroupSkipW), skip);
+    census_add(census_tot_ptr(kCensusGroupSkipPureW), skip_pure);
     census_add(census_tot_ptr(kCensusGroupDeadW), b_.getInt64(pg.dead));
     if (edge) {
         census_add(census_tot_ptr(kCensusEdgeGroupWeightAll), b_.getInt64(weight));
         census_add(census_tot_ptr(kCensusEdgeGroupSkipW), skip);
+        census_add(census_tot_ptr(kCensusEdgeGroupSkipPureW), skip_pure);
     }
+}
+
+void Backend::census_groups_end(uint32_t m) {
+    if (census_e0_ == nullptr) {
+        return;
+    }
+    auto* const        i64   = b_.getInt64Ty();
+    llvm::Value* const base  = b_.CreateMul(b_.CreateZExt(wake_slot_value(m), i64), b_.getInt64(census_gk_));
+    llvm::Value* const at    = b_.CreateInBoundsGEP(census_ghash_->getValueType(), sym(census_ghash_),
+                                                    { b_.getInt64(0), b_.CreateAdd(base, b_.getInt64(census_gk_ - 1)) });
+    llvm::Value* const fired = b_.CreateICmpNE(b_.CreateLoad(i64, census_tot_ptr(kCensusEffOps)), census_e0_);
+    b_.CreateStore(b_.CreateZExt(fired, i64), at);
+    census_e0_ = nullptr;
 }
 
 } // namespace clotho::ir::backend

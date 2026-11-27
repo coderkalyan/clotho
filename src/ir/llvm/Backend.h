@@ -3248,6 +3248,9 @@ private:
         kCensusEdgeGroupSkipW,
         kCensusGroupDeadW,             // Ops in no group (dead), over described runs.
         kCensusGroupMissing,           // Member runs with no or mismatching group description.
+        kCensusEffOps,                 // Effect ops executed (system tasks, assertion reports).
+        kCensusGroupSkipPureW,         // kCensusGroupSkipW without letting effect groups repeat.
+        kCensusEdgeGroupSkipPureW,
         kCensusTotN = 40,
     };
     // Per wake slot, by index of the slot's census row.
@@ -3272,6 +3275,9 @@ private:
     // The same per output group, from the file $CENSUS_GROUPS (slices.py).
     void            census_groups(uint32_t m);
     void            census_load_groups();
+    // At the end of thunk member m's body: record whether the run executed an effect op.
+    void            census_groups_end(uint32_t m);
+    llvm::Value*    census_e0_ = nullptr;
 
     void emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, const TraceCause& why);
 
@@ -6037,7 +6043,8 @@ private:
     struct CensusProcGroups {
         uint64_t                                               weight = 0;
         uint64_t                                               dead   = 0;
-        std::vector<std::pair<bool, std::vector<uint32_t>>>     groups;
+        // Kind: 0 never repeats (shared target), 1 pure, 2 holds the effect ops.
+        std::vector<std::pair<uint8_t, std::vector<uint32_t>>>  groups;
         std::vector<std::pair<uint64_t, std::vector<uint32_t>>> sigs;
     };
     std::unordered_map<uint32_t, CensusProcGroups> census_pg_;

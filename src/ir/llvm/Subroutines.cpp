@@ -287,6 +287,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             census_read_set(members[i]);
             census_groups(members[i]);
             lower_member_body(members[i]);
+            census_groups_end(members[i]);
             deinit_body_strings();
             close_guard(join);
         }
