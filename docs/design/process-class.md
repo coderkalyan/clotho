@@ -1122,7 +1122,7 @@ keeps naming the same object while a handle exists.
   `disable` mark is taken when it resumes. Designs without `suspend()` are unchanged.
 - The suspension loop holds the scheduled flag set (ORed, to keep trigger colours), so no
   force-wake pushes it. `kill` / `disable fork` push a thread whose block shows WAKE_PENDING
-  or SELF_PARKED, as `resume` does. A remote `disable` of a block holding a suspended thread
+  or SELF_PARKED, as `resume` does. A `disable` of an inner block holding a suspended thread
   is taken at the `resume`.
 - A thread ended by a `disable` reads KILLED (9.6.3: "terminates a process when applied to
   the named block or statement being executed by the process"; 9.7: KILLED is "via kill()
@@ -1132,7 +1132,12 @@ keeps naming the same object while a handle exists.
   on. A thread disabling its own outermost block reads KILLED too: the clauses name no
   exception for the thread that runs the `disable`.
   Only designs that read `status()` emit this (`DesignUses::process_status`).
-- Not covered: a fork branch that is directly `t();` and `disable t` reads FINISHED.
+- A fork branch that is directly one task enable (`fork t(); join_none`) ends KILLED when
+  `disable t` ends that activation: the task's epilogue records it in the thread's block
+  (`RT_PROC_DISABLED_TASK`) and the branch reads it at completion. Not linked at spawn: a
+  branch that has not reached `t` is not executing it.
+- A `disable` that ends a thread parked suspended terminates it at once, as `kill` does
+  (the disable node carries the thread's block in designs with `suspend()` and `status()`).
 - A thread waiting on its own status is not woken by its own first park. KILLED is
   announced at completion, not at the kill mark: the state word already reads KILLED when
   `kill()` returns, and every killed thread completes in the same time step.
