@@ -3229,7 +3229,9 @@ private:
         kCensusWaitedChanged,
         kCensusThunkDispatch,
         kCensusNbaEnqueues,
-        kCensusTotN = 16,
+        kCensusCurKind,                // What is running now: 1 first run, 2 re-run, 3 other.
+        kCensusStoreBase,              // 8 counters: (commit, first, re-run, other) x (same, changed).
+        kCensusTotN = 24,
     };
     // Per wake slot, by index of the slot's census row.
     enum CensusSlot : uint32_t {

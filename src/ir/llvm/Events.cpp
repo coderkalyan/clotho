@@ -1174,6 +1174,21 @@ bool Backend::service_wait_queue(Signal       sig,
         census_add(census_tot_ptr(kCensusWaitedChanged), f.changed);
         census_add(census_tot_ptr(kCensusEffects), f.changed);
     }
+    // Census: waited stores by what ran them (0 NBA commit, 1 first run of a
+    // thunk group in this step, 2 re-run, 3 anything else) and whether they
+    // changed the value.
+    if (f.changed != nullptr) {
+        llvm::Value* kind = b_.getInt64(0);
+        if (path != RT_TRACE_CHG_COMMIT) {
+            llvm::Value* const cur = b_.CreateLoad(b_.getInt64Ty(), census_tot_ptr(kCensusCurKind));
+            kind = b_.CreateSelect(b_.CreateICmpEQ(cur, b_.getInt64(0)), b_.getInt64(3), cur);
+        }
+        llvm::Value* const idx = b_.CreateAdd(b_.CreateAdd(b_.getInt64(kCensusStoreBase), b_.CreateShl(kind, 1)),
+                                              b_.CreateZExt(f.changed, b_.getInt64Ty()));
+        llvm::Value* const ptr = b_.CreateInBoundsGEP(census_tot_gv_->getValueType(), sym(census_tot_gv_),
+                                                      { b_.getInt64(0), idx });
+        census_add(ptr, b_.getInt64(1));
+    }
     if (trace_on()) {
         TraceSeen t = trace_seen_words(old_mm, new_mm, old_z, new_z, slot.width, slot.four_state, slot.has_z);
         t.pos       = f.pos;

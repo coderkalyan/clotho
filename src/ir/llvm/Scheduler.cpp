@@ -1601,10 +1601,13 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         census_add(census_tot_ptr(kCensusThunkDispatch), b_.getInt64(1));
         census_add(fld(kCensusActs), b_.getInt64(1));
         llvm::Value* const step = b_.CreateAdd(b_.CreateLoad(i64, census_tot_ptr(kCensusStep)), b_.getInt64(1));
-        census_add(fld(kCensusReruns), b_.CreateICmpEQ(b_.CreateLoad(i64, fld(kCensusLast)), step));
+        llvm::Value* const rerun = b_.CreateICmpEQ(b_.CreateLoad(i64, fld(kCensusLast)), step);
+        census_add(fld(kCensusReruns), rerun);
         b_.CreateStore(step, fld(kCensusLast));
+        b_.CreateStore(b_.CreateAdd(b_.getInt64(1), b_.CreateZExt(rerun, i64)), census_tot_ptr(kCensusCurKind));
         llvm::Value* const e0 = b_.CreateLoad(i64, census_tot_ptr(kCensusEffects));
         b_.CreateCall(thunk_fnty, entry, { wake, rec, wheel });
+        b_.CreateStore(b_.getInt64(3), census_tot_ptr(kCensusCurKind));
         census_add(fld(kCensusNoEffect), b_.CreateICmpEQ(b_.CreateLoad(i64, census_tot_ptr(kCensusEffects)), e0));
     };
     // NBA region: only when the design has nonblocking assignments. Entered when
@@ -1701,6 +1704,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         b_.SetInsertPoint(coro_bb);
     }
     census_add(census_tot_ptr(kCensusCoroDispatch), b_.getInt64(1));
+    b_.CreateStore(b_.getInt64(3), census_tot_ptr(kCensusCurKind));
     b_.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });
     llvm::Value* fin = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_done), { hdl });
     b_.CreateCondBr(fin, destroy, cont);
