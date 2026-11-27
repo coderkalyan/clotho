@@ -2413,8 +2413,16 @@ void Backend::census_read_set(uint32_t m) {
     census_add(census_tot_ptr(pure ? kCensusPureSame : kCensusImpureSame), same);
     if (pure) {
         census_add(same_cnt, same);
-        census_add(census_tot_ptr(kCensusWeightPureSame),
-                   b_.CreateSelect(same, b_.getInt64(weight), b_.getInt64(0)));
+        llvm::Value* const wsame = b_.CreateSelect(same, b_.getInt64(weight), b_.getInt64(0));
+        census_add(census_tot_ptr(kCensusWeightPureSame), wsame);
+        const bool edge = std::any_of(all[m].wait_events.begin(), all[m].wait_events.end(),
+                                      [](const WaitEvent& w) { return w.edge != Edge::Any; });
+        if (edge) {
+            census_add(census_tot_ptr(kCensusEdgePureActs), b_.getInt64(1));
+            census_add(census_tot_ptr(kCensusEdgePureSame), same);
+            census_add(census_tot_ptr(kCensusEdgeWeightAll), b_.getInt64(weight));
+            census_add(census_tot_ptr(kCensusEdgeWeightPureSame), wsame);
+        }
     }
 }
 

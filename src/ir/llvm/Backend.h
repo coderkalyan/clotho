@@ -3238,6 +3238,10 @@ private:
         kCensusUnhashed,               // Thunk member runs whose read set is not hashed (managed or huge).
         kCensusWeightAll,              // IR ops of every thunk member run.
         kCensusWeightPureSame,         // IR ops of the pure runs whose read set was unchanged.
+        kCensusEdgePureActs,           // The pure counters again, for members with an edge trigger.
+        kCensusEdgePureSame,
+        kCensusEdgeWeightAll,
+        kCensusEdgeWeightPureSame,
         kCensusTotN = 32,
     };
     // Per wake slot, by index of the slot's census row.
