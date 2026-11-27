@@ -874,17 +874,26 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
     // pointer and its bindings are filled at start-up and never written again,
     // so their loads are invariant and every access shares one base.
     static const bool invariant = std::getenv("CLOTHO_INVARIANT_BASE") != nullptr;
-    const auto mark = [&](llvm::Value* v) {
-        if (auto* li = llvm::dyn_cast<llvm::LoadInst>(v); invariant && config_.comb_instance && li != nullptr) {
+    // `clotho.base` names whose storage a base load reaches: "own" for the state
+    // of the instance whose code this is, "foreign" for any other (a binding,
+    // another instance's state pointer). annotate_signal_scope reads it.
+    const auto mark = [&](llvm::Value* v, bool own) {
+        auto* li = llvm::dyn_cast<llvm::LoadInst>(v);
+        if (li == nullptr || !config_.comb_instance) {
+            return v;
+        }
+        if (invariant) {
             li->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(ctx_, {}));
         }
+        li->setMetadata(ctx_.getMDKindID("clotho.base"),
+                        llvm::MDNode::get(ctx_, llvm::MDString::get(ctx_, own ? "own" : "foreign")));
         return v;
     };
     if (const uint32_t k = binding_of(s); k != no_bind) {
         // Another instance's (or a package's) signal: its address is a binding
         // of the own instance, filled at startup, so the code names no storage
         // of a neighbour.
-        return mark(own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_)));
+        return mark(own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_)), false);
     }
     std::vector<llvm::Value*> idx;
     idx.push_back(b_.getInt32(0));
@@ -895,7 +904,8 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
         return b_.CreateInBoundsGEP(state_ty_, sym(state_global_), idx);
     }
     Anchor&      a    = anchors_[s.anchor];
-    llvm::Value* base = def_relative_for(s) ? mark(ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_)))
+    const bool   own  = own_anchor_ != SignalSlot::no_anchor && &a == &anchors_[own_anchor_] && ctx_override_ == nullptr;
+    llvm::Value* base = def_relative_for(s) ? mark(ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_)), own)
                                             : static_cast<llvm::Value*>(sym(a.state_gv));
     for (const uint32_t f : s.path) {
         idx.push_back(b_.getInt32(f));

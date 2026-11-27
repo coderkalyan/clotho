@@ -33,19 +33,41 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
         return n == "clotho.wake" || n == "clotho.wake.mask" || n == "clotho.active" ||
                n == "clotho.active_tail" || n == "clotho.ring_mask";
     };
-    const auto signal_mem = [&](const llvm::Value* p) {
+    // Three scopes. Own state: storage reached through a base load tagged
+    // `clotho.base` "own" (StateLayout storage_ptr). Foreign state: through one
+    // tagged "foreign" (a binding, another instance's state pointer); a foreign
+    // base never points into the own instance's state. The record: port wake
+    // service writes its dynamic-list headers. A state global (no base load) is
+    // in both state scopes, so it is disambiguated only against the record.
+    const unsigned base_kind = fn.getContext().getMDKindID("clotho.base");
+    const auto record_mem = [&](const llvm::Value* p) {
+        return ctx != nullptr && llvm::getUnderlyingObject(p, 16) == ctx;
+    };
+    // 0 not signal state, 1 own, 2 foreign, 3 either.
+    const auto state_kind = [&](const llvm::Value* p) -> int {
         const llvm::Value* u = llvm::getUnderlyingObject(p, 16);
-        if (is_state_gv(u) || (ctx != nullptr && u == ctx)) {
-            return true;
+        if (is_state_gv(u)) {
+            return 3;
         }
         const auto* li = llvm::dyn_cast<llvm::LoadInst>(u);
-        return ctx != nullptr && li != nullptr && llvm::getUnderlyingObject(li->getPointerOperand(), 16) == ctx;
+        if (li == nullptr || ctx == nullptr || llvm::getUnderlyingObject(li->getPointerOperand(), 16) != ctx) {
+            return 0;
+        }
+        const llvm::MDNode* tag = li->getMetadata(base_kind);
+        if (tag == nullptr) {
+            return 3;
+        }
+        return llvm::cast<llvm::MDString>(tag->getOperand(0))->getString() == "own" ? 1 : 2;
     };
-    llvm::MDBuilder     mdb(fn.getContext());
-    llvm::MDNode* const domain = mdb.createAliasScopeDomain("clotho.signals");
-    llvm::MDNode* const scope  = mdb.createAliasScope("signal state", domain);
-    llvm::MDNode* const list   = llvm::MDNode::get(fn.getContext(), { scope });
-    const auto add = [&](llvm::Instruction& i, unsigned kind) {
+    llvm::LLVMContext&  c      = fn.getContext();
+    llvm::MDBuilder     mdb(c);
+    llvm::MDNode* const domain  = mdb.createAliasScopeDomain("clotho.memory");
+    llvm::MDNode* const own     = llvm::MDNode::get(c, { mdb.createAliasScope("own state", domain) });
+    llvm::MDNode* const foreign = llvm::MDNode::get(c, { mdb.createAliasScope("foreign state", domain) });
+    llvm::MDNode* const rec     = llvm::MDNode::get(c, { mdb.createAliasScope("instance record", domain) });
+    llvm::MDNode* const state   = llvm::MDNode::concatenate(own, foreign);
+    llvm::MDNode* const all     = llvm::MDNode::concatenate(state, rec);
+    const auto add = [&](llvm::Instruction& i, unsigned kind, llvm::MDNode* list) {
         i.setMetadata(kind, llvm::MDNode::concatenate(i.getMetadata(kind), list));
     };
     for (llvm::BasicBlock& bb : fn) {
@@ -55,20 +77,44 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
                 ptr = l->getPointerOperand();
             } else if (auto* s = llvm::dyn_cast<llvm::StoreInst>(&i)) {
                 ptr = s->getPointerOperand();
-            } else if (auto* c = llvm::dyn_cast<llvm::CallInst>(&i)) {
-                const llvm::Function* f = c->getCalledFunction();
-                if (f != nullptr && (f->getName().starts_with("clotho.notify") ||
-                                     f->getName() == "clotho.nba_block_enqueue")) {
-                    add(i, llvm::LLVMContext::MD_noalias);
+            } else if (auto* call = llvm::dyn_cast<llvm::CallInst>(&i)) {
+                const llvm::Function* f = call->getCalledFunction();
+                if (f == nullptr) {
+                    continue;
+                }
+                // `notify` touches only wake slots and the ring; the others also
+                // write records (port lists, NBA bookkeeping), never signal state.
+                if (f->getName().starts_with("clotho.notify")) {
+                    add(i, llvm::LLVMContext::MD_noalias, all);
+                } else if (f->getName().starts_with("clotho.store.bound") ||
+                           f->getName() == "clotho.nba_block_enqueue") {
+                    add(i, llvm::LLVMContext::MD_noalias, state);
                 }
                 continue;
             } else {
                 continue;
             }
-            if (signal_mem(ptr)) {
-                add(i, llvm::LLVMContext::MD_alias_scope);
+            switch (state_kind(ptr)) {
+                case 1:
+                    add(i, llvm::LLVMContext::MD_alias_scope, own);
+                    add(i, llvm::LLVMContext::MD_noalias, llvm::MDNode::concatenate(foreign, rec));
+                    continue;
+                case 2:
+                    add(i, llvm::LLVMContext::MD_alias_scope, foreign);
+                    add(i, llvm::LLVMContext::MD_noalias, llvm::MDNode::concatenate(own, rec));
+                    continue;
+                case 3:
+                    add(i, llvm::LLVMContext::MD_alias_scope, state);
+                    add(i, llvm::LLVMContext::MD_noalias, rec);
+                    continue;
+                default:
+                    break;
+            }
+            if (record_mem(ptr)) {
+                add(i, llvm::LLVMContext::MD_alias_scope, rec);
+                add(i, llvm::LLVMContext::MD_noalias, state);
             } else if (is_sched_gv(llvm::getUnderlyingObject(ptr, 16))) {
-                add(i, llvm::LLVMContext::MD_noalias);
+                add(i, llvm::LLVMContext::MD_noalias, all);
             }
         }
     }
