@@ -284,9 +284,10 @@ broken after construction.
 
 §2.2(a). Serves simulation compile time and synthesis output quality from one
 place. Validate against simulation first: LLVM dominates compile time (rocket:
-23.3 s, 13.3 s of it ORC materialization) and tier 0 deliberately omits GVN and
-mem2reg as compile-time heavies, so cheap IR-level cleanup has nothing competing
-with it. [INFERENCE] on magnitude; measure before believing.
+23.3 s, 13.3 s of it ORC materialization, measured before tier 0 ran
+`early-cse<memssa>` and `gvn`), so IR-level folding has to be measured against
+what those passes already remove. [INFERENCE] on magnitude; measure before
+believing.
 
 Keep the fold rules in a helper callable outside `Builder` (§2.4).
 

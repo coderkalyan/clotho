@@ -94,8 +94,8 @@ path cannot become a URI) and `offset` (`:97`). The LSP's
 1-based where LSP is 0-based, which is a `+1` in one place.
 
 **The codegen knobs a debug mode needs already exist and already say so.**
-`fuse` (`SimConfig.h:119`), `comb_fuse` (`:125`), `thunk` (`:132`) and
-`dedup` (`:140`) each carry a comment of the form
+`fuse` (`SimConfig.h:151`), `comb_fuse` (`:157`), `thunk` (`:164`) and
+`dedup` (`:171`) each carry a comment of the form
 *"Disable for bisection / debugging; semantics are identical either way."*
 They are deliberately not on the CLI. §4.2.
 
@@ -527,14 +527,17 @@ from a dispatcher, and only `fuse` and `comb_fuse` form groups to share, so
 turning them off covers it.
 Above them, `inline` runs even at
 tier 0 (`ir/llvm/LlvmBackend.cpp, optimize_module`), and `sroa`/`instcombine`/`dce` destroy frame
-locals.
+locals. A net local to a comb group lives in an alloca with no storage in
+instance state, so it could not be inspected; the debugger runs with
+`SimulationConfig::as_written` (`:250`), which keeps every declared signal in
+storage (comb-fusion.md, "Local nets").
 
 So: **`clotho dap` compiles the design in a debug mode.** `SimConfig` gains
 `bool debug = false`; setting it forces `fuse`, `comb_fuse`, `thunk` and `dedup`
 off, and enables the debug emissions each phase adds. This is not
 a new idea being invented here — every one of those four fields already carries
 the comment *"Disable for bisection / debugging; semantics are identical either
-way"* (`SimConfig.h:119,125,132,140`).
+way"* (`SimConfig.h:151,157,164,171`).
 
 Two rules make this honest:
 

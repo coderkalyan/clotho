@@ -1120,7 +1120,7 @@ keeps naming the same object while a handle exists.
   this order: `kill` mark, suspension loop (each wake restarts the sequence), then the
   `disable` polls. A suspended thread therefore runs nothing until resumed or killed, and a
   `disable` mark is taken when it resumes. Designs without `suspend()` are unchanged.
-- The suspension loop holds the scheduled flag set (ORed, to keep trigger colours), so no
+- The suspension loop holds the scheduled flag set, so no
   force-wake pushes it. `kill` / `disable fork` push a thread whose block shows WAKE_PENDING
   or SELF_PARKED, as `resume` does. A `disable` of an inner block holding a suspended thread
   is taken at the `resume`.

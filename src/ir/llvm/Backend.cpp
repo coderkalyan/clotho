@@ -16,17 +16,21 @@ void Backend::run() {
     // undriven / ptr-arg bits while laying out signal slots.
     facts_ = analyze(mod_);
     build_state_types();
-    emit_state_global();  // before any body: storage_ptr resolves through the anchors
     build_rng_global();  // before any body: every call site passes an RNG pointer
     build_wheel_global(); // before any body: a function reads the clock from it
-    if (stat_on(config_.stats, Stat::Dedup)) {
-        report_dedup_stat();
-    }
     build_rng_fns();         // before compute_fusion_groups: gates thunk eligibility
     build_sched_flags();     // before compute_fusion_groups: a group is a list of def-local process ordinals
     compute_subscription_order();
     compute_fusion_groups(); // before build_wait_queues: bucket capacities count schedule-group subscriptions
-    compute_trigger_masks(); // after fusion: colours come from the group event unions
+    // The local nets come from the fusion groups, so the state structs drop their
+    // slots and the state is emitted only once the groups are known. No stage
+    // before this names a state global.
+    classify_local_nets();
+    relayout_local_nets();
+    emit_state_global(); // before any body: storage_ptr resolves through the anchors
+    if (stat_on(config_.stats, Stat::Dedup)) {
+        report_dedup_stat();
+    }
     if (stat_on(config_.stats, Stat::CombFuse)) {
         report_comb_fuse_stat();
     }

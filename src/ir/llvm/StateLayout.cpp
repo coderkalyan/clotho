@@ -2,6 +2,8 @@
 
 #include "ir/llvm/Backend.h"
 
+#include <numeric>
+
 namespace clotho::ir::backend {
 
 // Per-process wake word, one i64 per process. Bit 0 is the "scheduled"
@@ -83,12 +85,6 @@ llvm::StructType* Backend::wake_ty() {
     return llvm::StructType::get(ctx_, { sched_word_ty(), ptr, ptr, ptr });
 }
 
-// A process's own trigger bits and, for the front of a guarded group, the union of
-// its members' (member_mask, group_trig_mask_).
-llvm::StructType* Backend::wake_mask_ty() {
-    return llvm::StructType::get(ctx_, { b_.getInt64Ty(), b_.getInt64Ty() });
-}
-
 // Unit code reads the instance's slot base from its record, so it names no slot.
 llvm::Value* Backend::wake_slot_value(uint32_t m) {
     const uint32_t aid = proc_sched_anchor_[m];
@@ -101,22 +97,6 @@ llvm::Value* Backend::wake_slot_value(uint32_t m) {
         taint("names the wake slot of a process of one instance");
     }
     return b_.getInt32(wake_slot_[m]);
-}
-
-// Bits a wake site sets when it cannot name the (signal, edge) it fired
-// for: every trigger bit, so every guard in the woken group passes. Always
-// every bit, whether or not the design guards a group: that is a fact about
-// the whole design, and unit code (a park's claim of its own flag) must not
-// change when another unit gains the first guarded group. Bit 0 stays the
-// only one anything else reads, so the extra bits cost an immediate.
-uint64_t Backend::unclassified_trig_bits() const {
-    return ~1ull;
-}
-
-// Trigger bits of member `i` of group `g`: the bits of its OWN events. Zero
-// for an unguarded group, which is what makes open_guard a no-op there.
-uint64_t Backend::member_mask(uint32_t g, size_t i) const {
-    return g < group_member_mask_.size() && i < group_member_mask_[g].size() ? group_member_mask_[g][i] : 0;
 }
 
 // Constant pointer to a field of process k's wake slot.
@@ -278,15 +258,46 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
         }
     }
     const std::vector<Signal>& defined = scope.unit == InstanceScope::no_unit ? scope.signals : scope.locals;
-    std::vector<llvm::Type*>   fields;
     for (uint32_t k = 0; k < defined.size(); ++k) {
         const auto si = static_cast<uint32_t>(defined[k]);
         if (si >= slots_.size() || claimed[si]) {
             throw BackendError{ "malformed instance hierarchy: signal claimed twice" };
         }
         claimed[si] = true;
-        slots_[si].path   = { k };
         slots_[si].anchor = aid;
+    }
+    for (const InstanceScope& child : scope.children) {
+        scope_type(child, claimed, hier + "." + child.name);
+    }
+    build_scope_struct(scope, aid);
+}
+
+// The state struct of one instance scope: its signals' slots, the waiter-list
+// heads of its virtual-interface members, and its GC card and flag fields.
+// Signals local to a comb group (local_net_) get no field:
+// their path is a def-local index past the struct's last field, which keeps
+// them in the def-local signal table (anchor_signals_) and names no storage.
+void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
+    const std::vector<Signal>& defined = scope.unit == InstanceScope::no_unit ? scope.signals : scope.locals;
+    const auto dropped = [&](uint32_t si) { return si < local_net_.size() && local_net_[si] != 0; };
+    std::vector<llvm::Type*>   fields;
+    // Fields by ABI alignment, widest first, declaration order within a class,
+    // so the struct carries no padding between slots. Every access goes through
+    // the field path, so only the order moves; the order depends only on the
+    // types, so twins of a unit agree.
+    std::vector<uint32_t> order(defined.size());
+    std::iota(order.begin(), order.end(), 0u);
+    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) {
+        return dl.getABITypeAlign(slots_[static_cast<uint32_t>(defined[x])].storage_ty) >
+               dl.getABITypeAlign(slots_[static_cast<uint32_t>(defined[y])].storage_ty);
+    });
+    for (const uint32_t k : order) {
+        const auto si = static_cast<uint32_t>(defined[k]);
+        if (dropped(si)) {
+            continue;
+        }
+        slots_[si].path = { static_cast<uint32_t>(fields.size()) };
         fields.push_back(slots_[si].storage_ty);
     }
     // Waiter-list heads for members some `@(edge vif.sig)` parks on (LRM 25.9).
@@ -306,9 +317,6 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
             }
         }
     }
-    for (const InstanceScope& child : scope.children) {
-        scope_type(child, claimed, hier + "." + child.name);
-    }
     bool     any_handle = false;
     uint32_t nflags     = 0;
     for (const Signal sig : defined) {
@@ -320,15 +328,59 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
     anchors_[aid].cards_field  = cards_field;
     anchors_[aid].flags_field  = add_gc_flags(fields, nflags);
 
-    for (const auto& [def, flds, ty] : def_types_) {
+    llvm::StructType* ty = nullptr;
+    for (const auto& [def, flds, t] : def_types_) {
         if (def == scope.def_name && flds == fields) {
-            anchors_[aid].ty = ty;
-            return;
+            ty = t;
+            break;
         }
     }
-    auto* ty = llvm::StructType::create(ctx_, fields, scope.def_name + ".state");
-    def_types_.emplace_back(scope.def_name, fields, ty);
+    if (ty == nullptr) {
+        ty = llvm::StructType::create(ctx_, fields, scope.def_name + ".state");
+        def_types_.emplace_back(scope.def_name, fields, ty);
+    }
     anchors_[aid].ty = ty;
+    // Dropped signals, numbered past the last field in declaration order.
+    uint32_t next = ty->getNumElements();
+    for (const Signal sig : defined) {
+        if (dropped(static_cast<uint32_t>(sig))) {
+            slots_[static_cast<uint32_t>(sig)].path = { next++ };
+        }
+    }
+}
+
+// Rebuild every instance's state struct without the local nets
+// classify_local_nets found. Runs before emit_state_global.
+void Backend::relayout_local_nets() {
+    if (std::none_of(local_net_.begin(), local_net_.end(), [](uint8_t l) { return l != 0; })) {
+        return;
+    }
+    // The first layout's types stay in the context, unused; they give up their
+    // names so the new ones keep `<def>.state`.
+    for (auto& [def, fields, ty] : def_types_) {
+        ty->setName("");
+    }
+    def_types_.clear();
+    std::vector<const InstanceScope*> work;
+    for (const InstanceScope& top : mod_.tops()) {
+        work.push_back(&top);
+    }
+    while (!work.empty()) {
+        const InstanceScope* s = work.back();
+        work.pop_back();
+        if (s->id < anchor_of_scope_.size() && anchor_of_scope_[s->id] != SignalSlot::no_anchor) {
+            build_scope_struct(*s, anchor_of_scope_[s->id]);
+        }
+        for (const InstanceScope& c : s->children) {
+            work.push_back(&c);
+        }
+    }
+}
+
+// Whether a signal's storage was dropped from its instance's state struct.
+bool Backend::slot_dropped(const SignalSlot& s) const {
+    return s.anchor != SignalSlot::no_anchor && !s.path.empty() &&
+           s.path.front() >= anchors_[s.anchor].ty->getNumElements();
 }
 
 // Group the instances of every unit with more than one, and list for each of
@@ -786,6 +838,9 @@ llvm::Value* Backend::own_field(uint32_t field, llvm::Type* ty) {
 // The address of a signal's storage as a link-time constant: what a binding to
 // the signal holds.
 llvm::Constant* Backend::storage_address(const SignalSlot& s) {
+    if (slot_dropped(s)) {
+        throw BackendError{ "internal: address of a local net outside its comb group" };
+    }
     std::vector<llvm::Constant*> idx{ b_.getInt32(0) };
     for (const uint32_t f : s.path) {
         idx.push_back(b_.getInt32(f));
@@ -870,11 +925,36 @@ llvm::Value* Backend::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
 // inside a group of the instance, the base loaded from its record. An unscoped
 // signal outside a group keeps the direct root GEP.
 llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
+    // A local net of the group being lowered lives in the group's alloca.
+    if (!local_alloca_.empty()) {
+        if (const auto it = local_alloca_.find(static_cast<uint32_t>(&s - slots_.data())); it != local_alloca_.end()) {
+            return it->second;
+        }
+    }
+    if (slot_dropped(s)) {
+        throw BackendError{ "internal: storage of a local net outside its comb group" };
+    }
+    // A record's state pointer and its bindings are filled at start-up and never
+    // written again, so their loads are invariant: every access of a group body
+    // shares one base, and a store to a signal forwards to its later loads.
+    // `clotho.base` names whose storage a base load reaches: "own" for the state
+    // of the instance whose code this is, "foreign" for any other (a binding,
+    // another instance's state pointer). annotate_signal_scope reads it.
+    const auto mark = [&](llvm::Value* v, bool own) {
+        auto* li = llvm::dyn_cast<llvm::LoadInst>(v);
+        if (li == nullptr) {
+            return v;
+        }
+        li->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(ctx_, {}));
+        li->setMetadata(ctx_.getMDKindID("clotho.base"),
+                        llvm::MDNode::get(ctx_, llvm::MDString::get(ctx_, own ? "own" : "foreign")));
+        return v;
+    };
     if (const uint32_t k = binding_of(s); k != no_bind) {
         // Another instance's (or a package's) signal: its address is a binding
         // of the own instance, filled at startup, so the code names no storage
         // of a neighbour.
-        return own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_));
+        return mark(own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_)), false);
     }
     std::vector<llvm::Value*> idx;
     idx.push_back(b_.getInt32(0));
@@ -885,7 +965,8 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
         return b_.CreateInBoundsGEP(state_ty_, sym(state_global_), idx);
     }
     Anchor&      a    = anchors_[s.anchor];
-    llvm::Value* base = def_relative_for(s) ? ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_))
+    const bool   own  = own_anchor_ != SignalSlot::no_anchor && &a == &anchors_[own_anchor_] && ctx_override_ == nullptr;
+    llvm::Value* base = def_relative_for(s) ? mark(ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_)), own)
                                             : static_cast<llvm::Value*>(sym(a.state_gv));
     for (const uint32_t f : s.path) {
         idx.push_back(b_.getInt32(f));
@@ -1743,13 +1824,6 @@ void Backend::build_instance_ctx_layout() {
                  a.ctx_dpi_base + a.dpi_ctx_locals.size() &&
                "instances of one unit lay their records out alike");
     }
-    // Filled by fill_instance_records. Not constant, like clotho.wait.static: shared
-    // unit code names it before its contents are final.
-    if (any_guarded_) {
-        auto* const arr = llvm::ArrayType::get(wake_mask_ty(), n_wake_);
-        wake_mask_gv_   = new llvm::GlobalVariable(root_env_->llmod, arr, false, llvm::GlobalValue::InternalLinkage,
-                                                   llvm::ConstantAggregateZero::get(arr), "clotho.wake.mask");
-    }
 }
 
 // Power-up the state struct: undriven 4-state nets come up Z (LRM 6.6 —
@@ -1838,7 +1912,7 @@ llvm::Constant* Backend::scope_state_initializer(const Anchor& a) {
     const auto aid = static_cast<uint32_t>(&a - anchors_.data());
     std::vector<const SignalSlot*> by_field(a.ty->getNumElements(), nullptr);
     for (const SignalSlot& s : slots_) {
-        if (s.anchor == aid) {
+        if (s.anchor == aid && !slot_dropped(s)) {
             by_field[s.path.front()] = &s;
         }
     }

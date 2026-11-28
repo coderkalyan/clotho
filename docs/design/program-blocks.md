@@ -244,7 +244,7 @@ Design decision: **a `bool reactive_home` on `ir::Process`, not a new
 `Activation`.** `Activation` already encodes *when* a body runs and is switched
 on in nine places; the home region is orthogonal to it, and every existing
 `Activation::Always` path (subscription, `self_start` settle, comb fusion,
-trigger masks, `ProcessFacts`) must keep applying verbatim. A new enumerator
+`ProcessFacts`) must keep applying verbatim. A new enumerator
 would fork all of them. Concretely:
 
 | Site | Change |

@@ -695,35 +695,29 @@ now route through `ir::collect_callees`; see the "Closed since V2" note under §
 worth writing down because it is recorded nowhere else.** No settled-value divergence
 is reproducible from either hole. For the missing edge to produce a wrong VALUE it
 would have to defeat the held-sched-flag argument, which requires a combinational
-cycle *inside* one fused group. `compute_fusion_groups` blocks that independently,
-by two facts that compose:
-
-- Candidacy (`src/ir/llvm/`): a body holding `Call` / `CallVirtual` /
-  `TaskCall` / `TaskCallVirtual` / `Fork` is never `CombFuse::Eligible` (it scores
-  `HasCall` or `ImpureOp`), so the SOURCE of a hidden edge is never a group member.
-- The interior guard (`src/ir/llvm/`): a candidate merges only when its
-  ENTIRE sensitivity set is written by another candidate. Group members are therefore
-  triggered only by candidates, whose writes are all direct `Store`s and hence all
-  visible in the graph.
-
-Together those force the in-group candidate chain to be acyclic and fully visible: a
-hidden edge can only ever close a cycle OUTSIDE a group, where the sched flag is not
-held and ordinary re-wake-on-change still reaches the fixpoint. Confirmed
-empirically — a fork child in a loop, a value function in a loop, a task in a loop
-(control) and a fork child feeding a comb chain all produce byte-identical output
-under `{fuse=true}` and `{fuse=false}`, both before and after the fix. What the fix
-DOES change is the fusion decision: on a shape crafted to keep the members interior
-while the back edge hides in a function, the loop stops fusing, which is what
+cycle *inside* one fused group. `compute_fusion_groups` blocks that on its own,
+by candidacy: a body holding `Call` / `CallVirtual` / `TaskCall` /
+`TaskCallVirtual` / `Fork` is never `CombFuse::Eligible` (it scores `HasCall` or
+`ImpureOp`), so the SOURCE of a hidden edge is never a group member. Every edge
+between two members is a direct `Store`, hence visible in the graph, and the
+members' own cycles are excluded as nontrivial SCCs. A hidden edge can therefore
+only ever close a cycle that leaves the group through its non-member source,
+which wakes the group as an ordinary wake once the group's flag is clear again,
+and ordinary re-wake-on-change reaches the fixpoint. Confirmed empirically — a
+fork child in a loop, a value function in a loop, a task in a loop (control) and
+a fork child feeding a comb chain all produce byte-identical output under
+`{fuse=true}` and `{fuse=false}`, both before and after the fix. What the fix
+DOES change is the fusion decision: on a shape where the back edge hides in a
+function, the processes on the loop stop fusing, which is what
 `tests/comb_fusion_test.cpp` now pins. The `scan_finish` hole is latent for the
 separate reason the §V2.4 note gives — `$finish` is still a longjmp.
 
-**Residual bound, and the sentence a future reader needs: the interior guard is what
-makes this latent.** Anything that relaxes it — admitting a member whose sensitivity
-is written by a non-candidate, or admitting a callable body as a fusion candidate
-once purity closure over callees lands (the `CombFuse::HasCall` verdict exists
-precisely as a placeholder for that) — makes the hidden edge live, and a wrong
-settled value becomes reachable. Do not relax it without the complete call graph this
-change installs.
+**Residual bound, and the sentence a future reader needs: the candidacy rule is
+what makes this latent.** Admitting a callable body as a fusion candidate once
+purity closure over callees lands (the `CombFuse::HasCall` verdict exists
+precisely as a placeholder for that) makes the hidden edge live, and a wrong
+settled value becomes reachable. Do not relax it without the complete call graph
+this change installs.
 
 ## V4b scope: spawn-time initialization of a fork's own declarations (LRM 9.3.2)
 
