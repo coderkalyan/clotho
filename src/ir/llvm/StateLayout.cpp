@@ -2,6 +2,8 @@
 
 #include "ir/llvm/Backend.h"
 
+#include <numeric>
+
 namespace clotho::ir::backend {
 
 // Per-process wake word, one i64 per process. Bit 0 is the "scheduled"
@@ -285,7 +287,23 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
             throw BackendError{ "malformed instance hierarchy: signal claimed twice" };
         }
         claimed[si] = true;
-        slots_[si].path   = { k };
+    }
+    // Experiment ($CLOTHO_SORT_LAYOUT): fields by ABI alignment, widest first,
+    // declaration order within a class, so the struct carries no padding between
+    // slots. Every access goes through the field path, so only the order moves;
+    // the order depends only on the types, so twins of a unit agree.
+    std::vector<uint32_t> order(defined.size());
+    std::iota(order.begin(), order.end(), 0u);
+    if (std::getenv("CLOTHO_SORT_LAYOUT") != nullptr) {
+        const llvm::DataLayout& dl = env_->llmod.getDataLayout();
+        std::stable_sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) {
+            return dl.getABITypeAlign(slots_[static_cast<uint32_t>(defined[x])].storage_ty) >
+                   dl.getABITypeAlign(slots_[static_cast<uint32_t>(defined[y])].storage_ty);
+        });
+    }
+    for (const uint32_t k : order) {
+        const auto si = static_cast<uint32_t>(defined[k]);
+        slots_[si].path   = { static_cast<uint32_t>(fields.size()) };
         slots_[si].anchor = aid;
         fields.push_back(slots_[si].storage_ty);
     }
