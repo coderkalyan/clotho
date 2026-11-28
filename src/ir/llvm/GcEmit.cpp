@@ -852,6 +852,9 @@ void Backend::emit_gc_root_tables() {
     std::vector<std::vector<GcContainer>> cont_by_region(anchors_.size() + 1);
     const size_t root_region = anchors_.size();
     for (const SignalSlot& s : slots_) {
+        if (slot_dropped(s)) {
+            continue;
+        }
         const size_t region = s.anchor == SignalSlot::no_anchor ? root_region : s.anchor;
         assert(region < by_region.size() && "a slot named a region that does not exist");
         llvm::Type* owner = region == root_region ? state_ty_ : anchors_[s.anchor].ty;

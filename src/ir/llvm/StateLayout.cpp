@@ -280,14 +280,29 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
         }
     }
     const std::vector<Signal>& defined = scope.unit == InstanceScope::no_unit ? scope.signals : scope.locals;
-    std::vector<llvm::Type*>   fields;
     for (uint32_t k = 0; k < defined.size(); ++k) {
         const auto si = static_cast<uint32_t>(defined[k]);
         if (si >= slots_.size() || claimed[si]) {
             throw BackendError{ "malformed instance hierarchy: signal claimed twice" };
         }
         claimed[si] = true;
+        slots_[si].anchor = aid;
     }
+    for (const InstanceScope& child : scope.children) {
+        scope_type(child, claimed, hier + "." + child.name);
+    }
+    build_scope_struct(scope, aid);
+}
+
+// The state struct of one instance scope: its signals' slots, the waiter-list
+// heads of its virtual-interface members, and its GC card and flag fields.
+// Signals local to a comb group (local_net_, $CLOTHO_LOCAL_NETS) get no field:
+// their path is a def-local index past the struct's last field, which keeps
+// them in the def-local signal table (anchor_signals_) and names no storage.
+void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
+    const std::vector<Signal>& defined = scope.unit == InstanceScope::no_unit ? scope.signals : scope.locals;
+    const auto dropped = [&](uint32_t si) { return si < local_net_.size() && local_net_[si] != 0; };
+    std::vector<llvm::Type*>   fields;
     // Experiment ($CLOTHO_SORT_LAYOUT): fields by ABI alignment, widest first,
     // declaration order within a class, so the struct carries no padding between
     // slots. Every access goes through the field path, so only the order moves;
@@ -303,8 +318,10 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
     }
     for (const uint32_t k : order) {
         const auto si = static_cast<uint32_t>(defined[k]);
-        slots_[si].path   = { static_cast<uint32_t>(fields.size()) };
-        slots_[si].anchor = aid;
+        if (dropped(si)) {
+            continue;
+        }
+        slots_[si].path = { static_cast<uint32_t>(fields.size()) };
         fields.push_back(slots_[si].storage_ty);
     }
     // Waiter-list heads for members some `@(edge vif.sig)` parks on (LRM 25.9).
@@ -324,9 +341,6 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
             }
         }
     }
-    for (const InstanceScope& child : scope.children) {
-        scope_type(child, claimed, hier + "." + child.name);
-    }
     bool     any_handle = false;
     uint32_t nflags     = 0;
     for (const Signal sig : defined) {
@@ -338,15 +352,51 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
     anchors_[aid].cards_field  = cards_field;
     anchors_[aid].flags_field  = add_gc_flags(fields, nflags);
 
-    for (const auto& [def, flds, ty] : def_types_) {
+    llvm::StructType* ty = nullptr;
+    for (const auto& [def, flds, t] : def_types_) {
         if (def == scope.def_name && flds == fields) {
-            anchors_[aid].ty = ty;
-            return;
+            ty = t;
+            break;
         }
     }
-    auto* ty = llvm::StructType::create(ctx_, fields, scope.def_name + ".state");
-    def_types_.emplace_back(scope.def_name, fields, ty);
+    if (ty == nullptr) {
+        ty = llvm::StructType::create(ctx_, fields, scope.def_name + ".state");
+        def_types_.emplace_back(scope.def_name, fields, ty);
+    }
     anchors_[aid].ty = ty;
+    // Dropped signals, numbered past the last field in declaration order.
+    uint32_t next = ty->getNumElements();
+    for (const Signal sig : defined) {
+        if (dropped(static_cast<uint32_t>(sig))) {
+            slots_[static_cast<uint32_t>(sig)].path = { next++ };
+        }
+    }
+}
+
+// Experiment ($CLOTHO_LOCAL_NETS): rebuild every instance's state struct without
+// the local nets classify_local_nets found. Runs before emit_state_global.
+void Backend::relayout_local_nets() {
+    def_types_.clear();
+    std::vector<const InstanceScope*> work;
+    for (const InstanceScope& top : mod_.tops()) {
+        work.push_back(&top);
+    }
+    while (!work.empty()) {
+        const InstanceScope* s = work.back();
+        work.pop_back();
+        if (s->id < anchor_of_scope_.size() && anchor_of_scope_[s->id] != SignalSlot::no_anchor) {
+            build_scope_struct(*s, anchor_of_scope_[s->id]);
+        }
+        for (const InstanceScope& c : s->children) {
+            work.push_back(&c);
+        }
+    }
+}
+
+// Whether a signal's storage was dropped from its instance's state struct.
+bool Backend::slot_dropped(const SignalSlot& s) const {
+    return s.anchor != SignalSlot::no_anchor && !s.path.empty() &&
+           s.path.front() >= anchors_[s.anchor].ty->getNumElements();
 }
 
 // Group the instances of every unit with more than one, and list for each of
@@ -804,6 +854,9 @@ llvm::Value* Backend::own_field(uint32_t field, llvm::Type* ty) {
 // The address of a signal's storage as a link-time constant: what a binding to
 // the signal holds.
 llvm::Constant* Backend::storage_address(const SignalSlot& s) {
+    if (slot_dropped(s)) {
+        throw BackendError{ "internal: address of a local net outside its comb group" };
+    }
     std::vector<llvm::Constant*> idx{ b_.getInt32(0) };
     for (const uint32_t f : s.path) {
         idx.push_back(b_.getInt32(f));
@@ -893,6 +946,9 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
         if (const auto it = local_alloca_.find(static_cast<uint32_t>(&s - slots_.data())); it != local_alloca_.end()) {
             return it->second;
         }
+    }
+    if (slot_dropped(s)) {
+        throw BackendError{ "internal: storage of a local net outside its comb group" };
     }
     // Experiment ($CLOTHO_INVARIANT_BASE, comb-instance): a record's state
     // pointer and its bindings are filled at start-up and never written again,
@@ -1882,7 +1938,7 @@ llvm::Constant* Backend::scope_state_initializer(const Anchor& a) {
     const auto aid = static_cast<uint32_t>(&a - anchors_.data());
     std::vector<const SignalSlot*> by_field(a.ty->getNumElements(), nullptr);
     for (const SignalSlot& s : slots_) {
-        if (s.anchor == aid) {
+        if (s.anchor == aid && !slot_dropped(s)) {
             by_field[s.path.front()] = &s;
         }
     }

@@ -1846,6 +1846,10 @@ private:
     Guarded agg_elem(Guarded lv, Ref array_type, uint32_t pos);
 
     void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
+    void build_scope_struct(const InstanceScope& scope, uint32_t aid);
+    void relayout_local_nets();
+    bool slot_dropped(const SignalSlot& s) const;
+    void dump_state_layout();
 
     void collect_unit_twins();
 

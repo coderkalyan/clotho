@@ -1229,7 +1229,10 @@ void Backend::classify_local_nets() {
     const auto all  = mod_.processes();
     const auto sigs = mod_.signals();
     local_net_.assign(sigs.size(), 0);
-    if (!config_.comb_instance || std::getenv("CLOTHO_LOCAL_NETS") == nullptr || facts_.uses.vcd) {
+    // A group still subscribed to its own nets ($CLOTHO_NO_SELF_WAKE unset) would
+    // keep wake service on them, so local nets need the self-wakes gone.
+    if (!config_.comb_instance || std::getenv("CLOTHO_LOCAL_NETS") == nullptr ||
+        std::getenv("CLOTHO_NO_SELF_WAKE") == nullptr || facts_.uses.vcd) {
         return;
     }
     std::vector<int64_t> group(all.size(), -1);
@@ -1247,6 +1250,17 @@ void Backend::classify_local_nets() {
     const auto touch = [&](uint32_t s, int64_t g) {
         owner[s] = owner[s] == none ? g : (owner[s] == g ? g : many);
     };
+    // Every signal an IR body names at all (a load, a store, an event operand, a
+    // select base): runs before the wait queues and ports exist, so "only its
+    // group names it" stands in for "no waiter, no port, no other reader".
+    const auto touch_all = [&](const Ir& ir, int64_t g) {
+        for (uint32_t j = 0; j < ir.inst_count(); ++j) {
+            const auto i = static_cast<Index>(j);
+            if (ir.tag(i) == Inst::Tag::Signal) {
+                touch(static_cast<uint32_t>(ir.payload(i).signal), g);
+            }
+        }
+    };
     for (uint32_t k = 0; k < all.size(); ++k) {
         if (all[k].activation == Activation::PreInit) {
             continue;
@@ -1254,15 +1268,12 @@ void Backend::classify_local_nets() {
         const int64_t g = group[k];
         std::set<uint32_t> wrote;
         for (const Signal s : facts_.processes[k].body.writes) {
-            touch(static_cast<uint32_t>(s), g);
             wrote.insert(static_cast<uint32_t>(s));
         }
         for (const uint32_t s : wrote) {
             ++writers[s];
         }
-        for (const Signal s : facts_.processes[k].body.reads) {
-            touch(static_cast<uint32_t>(s), g);
-        }
+        touch_all(all[k].ir, g);
         for (const WaitEvent& w : all[k].wait_events) {
             touch(static_cast<uint32_t>(w.signal), g);
         }
@@ -1294,19 +1305,15 @@ void Backend::classify_local_nets() {
             first_full[s] = l == load_at.end() || l->second > at ? 1 : 0;
         }
     }
-    for (const BodyFacts& f : facts_.functions) {
-        for (const Signal s : f.reads) {
-            owner[static_cast<uint32_t>(s)] = many;
-        }
-        for (const Signal s : f.writes) {
-            owner[static_cast<uint32_t>(s)] = many;
-        }
+    for (uint32_t f = 0; f < mod_.function_count(); ++f) {
+        touch_all(mod_.function(static_cast<FunctionId>(f)).ir, many);
     }
     std::vector<uint8_t> ok(sigs.size(), 0);
     for (uint32_t s = 0; s < sigs.size(); ++s) {
         const SignalSlot& slot = slots_[s];
-        ok[s] = owner[s] >= 0 && writers[s] == 1 && first_full[s] != 0 && !signal_has_waiters(static_cast<Signal>(s)) &&
-                !uniform(static_cast<Signal>(s)) && port_of(slot) == nullptr && !vif_sig_[s] && !sigs[s].is_event &&
+        ok[s] = owner[s] >= 0 && slot.anchor != SignalSlot::no_anchor &&
+                group_unit_anchor_[static_cast<uint32_t>(owner[s])] == slot.anchor && writers[s] == 1 &&
+                first_full[s] != 0 && !uniform(static_cast<Signal>(s)) && !vif_sig_[s] && !sigs[s].is_event &&
                 !slot.is_array && types::storage_class(mod_.pool, sigs[s].type) == types::StorageClass::Plane &&
                 slot.storage_ty != nullptr;
     }
@@ -1340,35 +1347,39 @@ void Backend::classify_local_nets() {
     std::fprintf(stderr, "local-nets: %llu of %zu signals (%llu of %llu bytes of signal storage)\n",
                  static_cast<unsigned long long>(n), sigs.size(), static_cast<unsigned long long>(local_bytes),
                  static_cast<unsigned long long>(bytes));
-    // Experiment ($CLOTHO_LAYOUT_DUMP=<file>): where each signal lives, for
-    // attributing data-cache traffic. One line per signal with storage:
-    // global offset size width four_state has_z local nba port array name.
-    if (const char* const path = std::getenv("CLOTHO_LAYOUT_DUMP"); path != nullptr) {
-        std::FILE* const f = std::fopen(path, "w");
-        for (uint32_t s = 0; f != nullptr && s < sigs.size(); ++s) {
-            const SignalSlot& slot = slots_[s];
-            if (slot.storage_ty == nullptr) {
-                continue;
-            }
-            llvm::StructType* ty   = slot.anchor == SignalSlot::no_anchor ? state_ty_ : anchors_[slot.anchor].ty;
-            const std::string gv   = slot.anchor == SignalSlot::no_anchor
-                                       ? std::string("clotho.state")
-                                       : (anchors_[slot.anchor].state_gv != nullptr ? anchors_[slot.anchor].state_gv->getName().str()
-                                                                                   : std::string("?"));
-            std::vector<llvm::Value*> idx{ b_.getInt32(0) };
-            for (const uint32_t i : slot.path) {
-                idx.push_back(b_.getInt32(i));
-            }
-            const uint64_t off = ty != nullptr ? dl.getIndexedOffsetInType(ty, idx) : 0;
-            std::fprintf(f, "%s %llu %llu %u %d %d %d %d %d %d %s\n", gv.c_str(), static_cast<unsigned long long>(off),
-                         static_cast<unsigned long long>(dl.getTypeAllocSize(slot.storage_ty)), slot.width,
-                         slot.four_state ? 1 : 0, slot.has_z ? 1 : 0, local_net_[s], slot.nba ? 1 : 0,
-                         port_of(slot) != nullptr ? 1 : 0, slot.is_array ? 1 : 0, sigs[s].name.c_str());
-        }
-        if (f != nullptr) {
-            std::fclose(f);
-        }
+}
+
+// Experiment ($CLOTHO_LAYOUT_DUMP=<file>): where each signal lives, for
+// attributing data-cache traffic. One line per signal with storage in a state
+// struct: global offset size width four_state has_z local nba port array name.
+void Backend::dump_state_layout() {
+    const char* const path = std::getenv("CLOTHO_LAYOUT_DUMP");
+    std::FILE* const  f    = path != nullptr ? std::fopen(path, "w") : nullptr;
+    if (f == nullptr) {
+        return;
     }
+    const auto              sigs = mod_.signals();
+    const llvm::DataLayout& dl   = env_->llmod.getDataLayout();
+    for (uint32_t s = 0; s < sigs.size(); ++s) {
+        const SignalSlot& slot = slots_[s];
+        if (slot.storage_ty == nullptr || slot.path.empty() || slot_dropped(slot)) {
+            continue;
+        }
+        llvm::StructType* ty = slot.anchor == SignalSlot::no_anchor ? state_ty_ : anchors_[slot.anchor].ty;
+        const std::string gv = slot.anchor == SignalSlot::no_anchor ? std::string("clotho.state")
+                                                                     : anchors_[slot.anchor].state_gv->getName().str();
+        std::vector<llvm::Value*> idx{ b_.getInt32(0) };
+        for (const uint32_t i : slot.path) {
+            idx.push_back(b_.getInt32(i));
+        }
+        std::fprintf(f, "%s %llu %llu %u %d %d %d %d %d %d %s\n", gv.c_str(),
+                     static_cast<unsigned long long>(dl.getIndexedOffsetInType(ty, idx)),
+                     static_cast<unsigned long long>(dl.getTypeAllocSize(slot.storage_ty)), slot.width,
+                     slot.four_state ? 1 : 0, slot.has_z ? 1 : 0, s < local_net_.size() ? local_net_[s] : 0,
+                     slot.nba ? 1 : 0, uniform(static_cast<Signal>(s)) ? 1 : 0, slot.is_array ? 1 : 0,
+                     sigs[s].name.c_str());
+    }
+    std::fclose(f);
 }
 
 } // namespace clotho::ir::backend

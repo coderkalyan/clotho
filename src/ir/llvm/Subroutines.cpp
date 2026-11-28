@@ -386,15 +386,19 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         // it a value and instance state never sees it.
         local_alloca_.clear();
         if (config_.comb_instance && group_comb_[g_]) {
-            if (local_net_.empty()) {
-                classify_local_nets();
-            }
             for (const uint32_t m : members) {
                 for (const Signal s : facts_.processes[m].body.writes) {
                     const auto si = static_cast<uint32_t>(s);
-                    if (local_net_[si] != 0 && !local_alloca_.contains(si)) {
-                        local_alloca_[si] = b_.CreateAlloca(slots_[si].storage_ty, nullptr, "net");
+                    if (local_net_[si] == 0 || local_alloca_.contains(si)) {
+                        continue;
                     }
+                    // classify_local_nets runs before the wait queues and ports
+                    // exist; check its stand-in against them now.
+                    if (signal_has_waiters(s) || port_of(slots_[si]) != nullptr) {
+                        throw BackendError{ "internal: local net '" + mod_.signal(s).name +
+                                            "' has a waiter or a port" };
+                    }
+                    local_alloca_[si] = b_.CreateAlloca(slots_[si].storage_ty, nullptr, "net");
                 }
             }
         }
