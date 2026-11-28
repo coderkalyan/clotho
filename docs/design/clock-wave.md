@@ -5,13 +5,11 @@ per-edge wait-bucket scan and the per-process active-queue round-trip. A
 stepping stone toward a verilator-style static schedule for the synchronous
 subset (Direction B), retaining the event-driven engine everywhere else.
 
-Status: design only, and **superseded as a plan** — regions.md measures the
+Status: design only, and **superseded as a plan** — sched-cost.md measures the
 scheduling share this document estimates at ~1% (§2) and finds it 33-63%, with
-the largest bucket in NBA staging rather than dispatch, and reaches the same
-static-dispatch goal without a clock domain by compiling sensitivity lists into
-guards. Keep this document for §1 (the current dispatch map) and §5 (the
-comb-settle observer-safety hazards, which regions inherits). Its own §7
-recommendation ("profile first") is discharged in regions.md §2.
+the largest bucket in NBA staging rather than dispatch. Keep this document for
+§1 (the current dispatch map) and §5 (the comb-settle observer-safety hazards).
+Its own §7 recommendation ("profile first") is discharged in sched-cost.md §1.
 
 ---
 
@@ -49,7 +47,7 @@ thousands of instructions/cycle — **order ~1%**. Two consequences:
   of identical-sensitivity flops fuses to *one* group; its bucket has one entry;
   the scan/queue is already trivial. C only has slack to remove when a domain
   carries **many distinct-sensitivity groups** (async-reset variants, mixed
-  enables, fusion-cap overflow at >256 members) or in the distinct-sensitivity
+  enables) or in the distinct-sensitivity
   **comb-fanout** case (§5).
 - **The dominant remaining sim cost is body execution, not scheduling** — the
   4-state X-guards and `-O0`/FastISel codegen. 2-state lowering and the `-O`

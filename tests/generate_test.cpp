@@ -88,7 +88,7 @@ TEST_CASE("for-generate flattens each entry under a subscripted prefix") {
                 end
             endgenerate
         endmodule
-    )");
+    )", nullptr, ir::SystemAccess::Off, false, /*as_written=*/true);
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
 
     const std::set<std::string> names = signal_names(*r.module);

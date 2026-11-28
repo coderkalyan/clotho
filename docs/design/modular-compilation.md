@@ -388,8 +388,13 @@ per module unit, as a mark from the signals that are read:
   waits or is a continuous assignment (one that never finishes keeps its hang).
   A process that stays reads what it loads, waits on or names in a side table.
 - A signal is read when a staying process reads it, and a process that stores
-  into a read signal stays and its reads count. What is left is deleted; its
-  signals keep their storage and power-on values.
+  into a read signal stays and its reads count. What is left is deleted.
+- A local internal signal that is not read and that no staying process or
+  function names (directly or through a copy alias of it) is dead
+  (`UnitSignal::dead`): flatten gives it no flat signal, so it has no storage
+  and no scope entry. On rocket-chip that is mostly Chisel's unread wires and
+  constants, about a third of the design's state. A signal a staying process
+  still stores into keeps its storage.
 
 LLVM cannot do this. The storage escapes into the runtime and into other
 units' bindings, a store's own change check loads the old value, and what a
@@ -495,9 +500,16 @@ between instances:
   statement are both unit code and read it here, so neither names a monitor's
   design-wide number (and two instances of one unit do not share a queue).
 
+The instance's state struct holds its signals' storage. Its fields are ordered
+by ABI alignment, widest first, and in declaration order within an alignment, so
+the struct carries no padding between signals. Every access goes through a
+field path, so only the order moves, and it depends on the field types alone, so
+the instances of a unit agree. A net local to a comb group (comb-fusion.md,
+"Local nets") has no field: it lives in an alloca of its group's function.
+
 The scheduler's per-process data is not in the record but in root tables indexed
 by **wake slot**, so that what a wake touches is dense (measured on rocket: the
-records were 3.4 MiB, and their ports, wake pairs and masks took half of all L1d
+records were 3.4 MiB, and their ports and wake pairs took half of all L1d
 misses). An instance's processes take consecutive slots from the record's wake
 base, at their def-local ordinals:
 
@@ -505,10 +517,8 @@ base, at their def-local ordinals:
   every waker tests and sets, the handle a static list pushes and, for the front
   of a thunk group, the entry the drain calls and the record it hands it, in the
   line the waker has just written;
-- `clotho.wake.mask`: the own and group trigger masks of a guarded group's
-  processes, in a design that has one;
-- `clotho.wait.static`: every static waiter list, `[count, trigger bits,
-  slot...]`, constant data in subscription order. A port holds a list's address.
+- `clotho.wait.static`: every static waiter list, `[count, slot...]`, constant
+  data in subscription order. A port holds a list's address.
 
 A slot index is a design-wide number, so unit code only ever adds an ordinal to
 the base its record holds, as it does for its other id spaces.
@@ -576,7 +586,7 @@ code go.
      per extern declaration of the unit (`InstanceScope::externs`, in the unit's
      order), the address of the signal's storage and the record of the instance
      that owns it, filled at startup. A write through one wakes the owner's
-     readers from the owner's record (buckets, trigger bits, shadow, dump-var
+     readers from the owner's record (buckets, shadow, dump-var
      index), exactly as an access through a virtual interface handle does, so
      what it needs of the owner is data and not a symbol. Two declarations of
      one instance can name one signal (an inout port and the contribution a
@@ -723,20 +733,16 @@ code go.
      deferred-assertion counter of another instance), and a verifying lowering that
      makes a global in root, which the lowering it checks did not, is a difference.
    - **3d, wake and NBA as data.** A writer reads its wake buckets' base and
-     capacity from the record, a subscription carries its trigger bits, the
+     capacity from the record, a subscription is a slot in a list, the
      ring mask is a root constant (`clotho.ring_mask`) a unit loads, NBA and
      trigger ids are record base plus unit-local ordinal, and block commit
      functions live in the writer's unit (see 3e). Facts other units impose (a
      signal is waited on, forced, may carry z) stay joined per unit and part of
      its codegen key until step 4. Landed so far: an owner's scan reads its
-     buckets' subscriber count and trigger bits from the record, and trigger
-     colours (design-global, first-fit) are data wherever unit code needs them,
-     never an immediate: a guarded group's member and group masks are record
-     fields filled at startup, a writer of another instance's signal reads that
-     instance's record, and a signal of no instance has a trigger global per
-     bucket. What a park or self-start stores into the scheduled flag is every
-     trigger bit whether or not the design guards a group, so no unit's code
-     depends on that.
+     buckets' subscriber count from the record, a writer of another
+     instance's signal reads that instance's record, and a signal of no
+     instance has a global per bucket. What a park or self-start stores into the
+     scheduled flag is 0 or 1, so no unit's code depends on it.
   - **3e, root as link glue (landed).** Landed: one LLVM module per
     Design unit, named by the unit's key (`InstanceScope::unit_key`: the
     definition name, plus a body hash when several units share it) and holding
@@ -800,10 +806,10 @@ code go.
     and its continuous ring (`design_uses_reactive_`, `_reactive_cont_`: wake tags),
     the VCD dump (`design_uses_vcd_`: touches in every writer and a port field),
     the process-home argument, `may_finish_`, nonblocking event triggers and
-    detached events, deferred assertions (`any_defer_`), guarded groups
-    (`any_guarded_`: mask fields), a program `initial` (`n_prog`) -- and the facts
+    detached events, deferred assertions (`any_defer_`), a program `initial`
+    (`n_prog`) -- and the facts
     other units impose on a signal (its set of waiters, may-z, forced, event
-    monomorphism, trigger colours). What still makes a unit module depend on outside
+    monomorphism). What still makes a unit module depend on outside
     it: lowerings the taint list keeps per instance (they name `clotho.inst.<hier>.*`
     globals) and the intern pool's type and class numbers (step 5).
 

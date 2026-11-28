@@ -161,7 +161,7 @@ private:
             const Unit& u = d_.unit(fi.unit);
             fi.signals.assign(u.signals.size(), kUnresolvedSignal);
             for (uint32_t h = 0; h < u.signals.size(); ++h) {
-                if (u.signals[h].import != kLocal || u.signals[h].alias != kLocal) {
+                if (u.signals[h].import != kLocal || u.signals[h].alias != kLocal || u.signals[h].dead) {
                     continue;
                 }
                 SignalInfo info = u.signals[h].info;
@@ -208,8 +208,9 @@ private:
     // Bind every extern declaration to the definition its import names.
     void resolve() {
         for (uint32_t ii = 0; ii < insts_.size(); ++ii) {
+            const Unit& ru = d_.unit(insts_[ii].unit);
             for (uint32_t h = 0; h < insts_[ii].signals.size(); ++h) {
-                if (insts_[ii].signals[h] == kUnresolvedSignal) {
+                if (insts_[ii].signals[h] == kUnresolvedSignal && !ru.signals[h].dead) {
                     resolve_signal(ii, h);
                 }
             }
@@ -677,6 +678,9 @@ private:
                         m_.port_bound.resize(m_.signals().size(), 0);
                         m_.port_bound[static_cast<uint32_t>(fi.signals[h])] = 1;
                     }
+                    continue;
+                }
+                if (u.signals[h].dead) {
                     continue;
                 }
                 if (u.signals[h].alias != kLocal) {

@@ -574,8 +574,6 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_trace_fork", &rt_trace_fork);
     expose("rt_trace_child_done", &rt_trace_child_done);
     expose("rt_trace_join", &rt_trace_join);
-    expose("rt_trace_members", &rt_trace_members);
-    expose("rt_trace_member", &rt_trace_member);
     expose("rt_trace_inertial_arm", &rt_trace_inertial_arm);
     expose("rt_trace_override_state", &rt_trace_override_state);
     expose("rt_trace_override_apply", &rt_trace_override_apply);

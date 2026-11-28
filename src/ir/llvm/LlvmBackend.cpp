@@ -257,6 +257,26 @@ bool optimize_module(llvm::Module& m, bool o3) {
     // no reader, which tier 0 does not sweep on its own, so it ends with a global DCE
     // exactly when something was linked.
     const bool linked = link_runtime_bitcode(m);
+    // A comb group's function is one straight-line run of thousands of member
+    // bodies (rocket-chip's largest: about 7,500 loads), so the walks that find a
+    // store a load can take its value from run far past LLVM's defaults, which
+    // give up and keep the reload. Set once, as an `llc` command line would,
+    // before any module of the process is optimized (units optimize in parallel).
+    static const bool limits_set = [] {
+        const auto& options = llvm::cl::getRegisteredOptions();
+        for (const char* name : { "memssa-check-limit", "earlycse-mssa-optimization-cap", "memdep-block-scan-limit",
+                                  "memdep-block-number-limit" }) {
+            const auto it = options.find(name);
+            if (it == options.end() || it->second->addOccurrence(0, name, "100000")) {
+                llvm::errs() << "llvm backend: cannot set the LLVM option '" << name << "'\n";
+                return false;
+            }
+        }
+        return true;
+    }();
+    if (!limits_set) {
+        return false;
+    }
 
     llvm::PassBuilder         pb;
     llvm::LoopAnalysisManager     lam;
@@ -277,10 +297,14 @@ bool optimize_module(llvm::Module& m, bool o3) {
         mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
     }
     else {
+        // Store-to-load forwarding inside a group function: EarlyCSE over
+        // MemorySSA asks alias analysis whether a call clobbers a load (the plain
+        // pass forgets every load at any call), and GVN forwards across the joins
+        // of 4-state diamonds, where EarlyCSE's MemorySSA check gives up.
         if (auto err = pb.parsePassPipeline(mpm,
                                             std::string("coro-early,"
-                                            "cgscc(inline,function(sroa,early-cse,simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
-                                            "function(simplifycfg,instcombine<no-verify-fixpoint>,dce),"
+                                            "cgscc(inline,function(sroa,early-cse<memssa>,simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
+                                            "function(simplifycfg,instcombine<no-verify-fixpoint>,gvn,dce),"
                                             "coro-cleanup") + (linked ? ",globaldce" : ""))) {
             llvm::errs() << "llvm backend: bad coroutine pipeline: " << llvm::toString(std::move(err)) << "\n";
             return false;

@@ -2,7 +2,123 @@
 
 #include "ir/llvm/Backend.h"
 
+#include <llvm/Analysis/ValueTracking.h>
+#include <llvm/IR/MDBuilder.h>
+
 namespace clotho::ir::backend {
+
+// Tell LLVM what a thunk group's memory accesses can overlap, so a store to a
+// signal forwards to the group's later loads of it. Three scopes: the own
+// instance's state, other instances' state (reached through a binding or
+// another record), and the instance record. The calls a group body makes into
+// wake service (`notify`, a bound port's store service, the NBA enqueue) touch
+// wake slots, waiter lists, rings and records, never signal state, and are
+// `noalias` against the state scopes.
+static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
+    const auto is_state_gv = [](const llvm::Value* v) {
+        const auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(v);
+        if (gv == nullptr) {
+            return false;
+        }
+        const llvm::StringRef n = gv->getName();
+        return n == "clotho.state" || n.ends_with(".state") || n.ends_with(".shadow");
+    };
+    const auto is_sched_gv = [](const llvm::Value* v) {
+        const auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(v);
+        if (gv == nullptr) {
+            return false;
+        }
+        const llvm::StringRef n = gv->getName();
+        return n == "clotho.wake" || n == "clotho.wake.mask" || n == "clotho.active" ||
+               n == "clotho.active_tail" || n == "clotho.ring_mask";
+    };
+    // Three scopes. Own state: storage reached through a base load tagged
+    // `clotho.base` "own" (StateLayout storage_ptr). Foreign state: through one
+    // tagged "foreign" (a binding, another instance's state pointer); a foreign
+    // base never points into the own instance's state. The record: port wake
+    // service writes its dynamic-list headers. A state global (no base load) is
+    // in both state scopes, so it is disambiguated only against the record.
+    const unsigned base_kind = fn.getContext().getMDKindID("clotho.base");
+    const auto record_mem = [&](const llvm::Value* p) {
+        return ctx != nullptr && llvm::getUnderlyingObject(p, 16) == ctx;
+    };
+    // 0 not signal state, 1 own, 2 foreign, 3 either.
+    const auto state_kind = [&](const llvm::Value* p) -> int {
+        const llvm::Value* u = llvm::getUnderlyingObject(p, 16);
+        if (is_state_gv(u)) {
+            return 3;
+        }
+        const auto* li = llvm::dyn_cast<llvm::LoadInst>(u);
+        if (li == nullptr || ctx == nullptr || llvm::getUnderlyingObject(li->getPointerOperand(), 16) != ctx) {
+            return 0;
+        }
+        const llvm::MDNode* tag = li->getMetadata(base_kind);
+        if (tag == nullptr) {
+            return 3;
+        }
+        return llvm::cast<llvm::MDString>(tag->getOperand(0))->getString() == "own" ? 1 : 2;
+    };
+    llvm::LLVMContext&  c      = fn.getContext();
+    llvm::MDBuilder     mdb(c);
+    llvm::MDNode* const domain  = mdb.createAliasScopeDomain("clotho.memory");
+    llvm::MDNode* const own     = llvm::MDNode::get(c, { mdb.createAliasScope("own state", domain) });
+    llvm::MDNode* const foreign = llvm::MDNode::get(c, { mdb.createAliasScope("foreign state", domain) });
+    llvm::MDNode* const rec     = llvm::MDNode::get(c, { mdb.createAliasScope("instance record", domain) });
+    llvm::MDNode* const state   = llvm::MDNode::concatenate(own, foreign);
+    llvm::MDNode* const all     = llvm::MDNode::concatenate(state, rec);
+    const auto add = [&](llvm::Instruction& i, unsigned kind, llvm::MDNode* list) {
+        i.setMetadata(kind, llvm::MDNode::concatenate(i.getMetadata(kind), list));
+    };
+    for (llvm::BasicBlock& bb : fn) {
+        for (llvm::Instruction& i : bb) {
+            const llvm::Value* ptr = nullptr;
+            if (auto* l = llvm::dyn_cast<llvm::LoadInst>(&i)) {
+                ptr = l->getPointerOperand();
+            } else if (auto* s = llvm::dyn_cast<llvm::StoreInst>(&i)) {
+                ptr = s->getPointerOperand();
+            } else if (auto* call = llvm::dyn_cast<llvm::CallInst>(&i)) {
+                const llvm::Function* f = call->getCalledFunction();
+                if (f == nullptr) {
+                    continue;
+                }
+                // `notify` touches only wake slots and the ring; the others also
+                // write records (port lists, NBA bookkeeping), never signal state.
+                if (f->getName().starts_with("clotho.notify")) {
+                    add(i, llvm::LLVMContext::MD_noalias, all);
+                } else if (f->getName().starts_with("clotho.store.bound") ||
+                           f->getName() == "clotho.nba_block_enqueue") {
+                    add(i, llvm::LLVMContext::MD_noalias, state);
+                }
+                continue;
+            } else {
+                continue;
+            }
+            switch (state_kind(ptr)) {
+                case 1:
+                    add(i, llvm::LLVMContext::MD_alias_scope, own);
+                    add(i, llvm::LLVMContext::MD_noalias, llvm::MDNode::concatenate(foreign, rec));
+                    continue;
+                case 2:
+                    add(i, llvm::LLVMContext::MD_alias_scope, foreign);
+                    add(i, llvm::LLVMContext::MD_noalias, llvm::MDNode::concatenate(own, rec));
+                    continue;
+                case 3:
+                    add(i, llvm::LLVMContext::MD_alias_scope, state);
+                    add(i, llvm::LLVMContext::MD_noalias, rec);
+                    continue;
+                default:
+                    break;
+            }
+            if (record_mem(ptr)) {
+                add(i, llvm::LLVMContext::MD_alias_scope, rec);
+                add(i, llvm::LLVMContext::MD_noalias, state);
+            } else if (is_sched_gv(llvm::getUnderlyingObject(ptr, 16))) {
+                add(i, llvm::LLVMContext::MD_noalias, all);
+            }
+        }
+    }
+}
+
 
 // Lower one fusion group (usually a singleton). A coroutine group lowers to one
 // coroutine: the members of a fused one share one frame, one sched flag (the
@@ -109,73 +225,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         lower_region(ir_->root());
         runs_once_ = false;
     };
-    // A trigger mask the code being lowered tests the wake word against. An
-    // instance's own code (own_anchor_ set) loads it from clotho.wake.mask, at
-    // the wake slot its record names, where the compile put the design-global
-    // colours, so no colour reaches unit code; code that addresses absolutely
-    // (the dispatcher of a group spanning instances, an unscoped group) bakes it,
-    // which is root glue. `field` is 0 for a process's own bits and 1 for its
-    // group's, and `m` the process whose slot holds them. A thunk row finds its
-    // instance's masks once, at its entry (`mask_row`), since it tests one per
-    // member on every activation.
-    llvm::Value* mask_row   = nullptr;
-    const auto   mask_value = [&](uint64_t baked, uint32_t field, uint32_t m) -> llvm::Value* {
-        if (own_anchor_ == SignalSlot::no_anchor) {
-            return b_.getInt64(baked);
-        }
-        llvm::Value* const at =
-          mask_row != nullptr && proc_sched_anchor_[m] == own_anchor_
-            ? b_.CreateInBoundsGEP(wake_mask_ty(), mask_row, { b_.getInt32(proc_sched_ord_[m]), b_.getInt32(field) })
-            : b_.CreateInBoundsGEP(wake_mask_ty(), sym(wake_mask_gv_), { wake_slot_value(m), b_.getInt32(field) });
-        return b_.CreateLoad(b_.getInt64Ty(), at);
-    };
-    // Open the guarded region of a coroutine group: returns true when its
-    // members are guarded, having ensured the wake word carries at least one of
-    // the group's bits (emit_trigger_failsafe). A thunk row's fail-safe is its
-    // entry's.
-    auto open_group = [&](uint32_t g) -> bool {
-        if (!group_guarded_[g]) {
-            return false;
-        }
-        emit_trigger_failsafe(sched_ptr_, mask_value(group_trig_mask_[g], 1, members.front()));
-        return true;
-    };
-    // Open member `i`'s guard: run it only if one of ITS OWN events has
-    // fired. Returns the join block to branch to once the body is emitted
-    // (null when the group is unguarded).
-    //
-    // The word is re-read per member, NOT snapshotted once for the group.
-    // An earlier member's store to a group-internal signal ORs the
-    // downstream member's bit in through the already-queued arm of
-    // emit_static_scan_rt, and that edge is the whole point of running a
-    // component in topological order: the consumer must see the producer's
-    // change in THIS pass. Snapshotting at group entry loses exactly those
-    // bits, which strands every consumer fed from inside the group
-    // (comb-fusion.md's "the downstream member runs later in the same
-    // activation with final values" -- with guards, that sentence is
-    // load-bearing, not an aside).
-    auto open_guard = [&](bool guarded, uint32_t g, size_t i) -> llvm::BasicBlock* {
-        // A member sensitive to everything the group is sensitive to runs on
-        // every activation, so its guard can only ever be true: emit none.
-        // Only decidable while the masks are baked; a mask read from a record
-        // may be anything.
-        if (!guarded || (own_anchor_ == SignalSlot::no_anchor && member_mask(g, i) == group_trig_mask_[g])) {
-            return nullptr;
-        }
-        auto* run  = llvm::BasicBlock::Create(ctx_, "mem.run", fn_);
-        auto* join = llvm::BasicBlock::Create(ctx_, "mem.skip", fn_);
-        auto* mask = mask_value(member_mask(g, i), 0, members[i]);
-        auto* bits = b_.CreateAnd(b_.CreateLoad(sched_word_ty(), sched_ptr_), mask);
-        b_.CreateCondBr(b_.CreateICmpNE(bits, b_.getInt64(0)), run, join);
-        b_.SetInsertPoint(run);
-        return join;
-    };
-    auto close_guard = [&](llvm::BasicBlock* join) {
-        if (join != nullptr) {
-            b_.CreateBr(join);
-            b_.SetInsertPoint(join);
-        }
-    };
 
 
     // Coroutine elision: a suspension-free always-with-sensitivity group (see
@@ -187,12 +236,11 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // set across every row and cleared at the end, so same-instant re-triggers
     // behave as they do for a coroutine always-loop.
     //
-    // The function is a ROW, `void(ptr ctx, ptr wheel [, ptr flag])`: it takes
-    // the record of the instance it runs for (@clotho.inst.<hier>.ctx) and
-    // addresses everything of that instance through it and, when its members are
-    // guarded, the wake word whose trigger bits those guards test. It is code of
-    // its unit, so one function serves every instance whose code is the same;
-    // signals of other instances it reaches stay absolute.
+    // The function is a ROW, `void(ptr ctx, ptr wheel)`: it takes the record of
+    // the instance it runs for (@clotho.inst.<hier>.ctx) and addresses everything
+    // of that instance through it. It is code of its unit, so one function serves
+    // every instance whose code is the same; signals of other instances it
+    // reaches stay absolute.
 
     // A thunk group is not a thread: no frame, no handle, no control block, and
     // proc_arg's own contract already says such a body passes null. Reset here,
@@ -227,13 +275,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         hdl_           = nullptr;
     };
     if (thunk_group_[g_]) {
-        auto*                    ptr_ty    = llvm::PointerType::getUnqual(ctx_);
-        const bool               takes_flag = group_guarded_[g_];
-        std::vector<llvm::Type*> params{ ptr_ty, ptr_ty };
-        if (takes_flag) {
-            params.push_back(ptr_ty);
-        }
-        auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), params, false);
+        auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
+        auto* fnty   = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty, ptr_ty }, false);
         // Internal: its callers are the entry of its schedule group, in this
         // module when the group has no other row (where the body is moved into
         // the entry, emit_sched_entries), or a dispatcher in root, which promotes
@@ -242,9 +285,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         fn_->getArg(0)->setName("ctx");
         wheel_ = fn_->getArg(1);
         wheel_->setName("wheel");
-        if (takes_flag) {
-            fn_->getArg(2)->setName("flag");
-        }
         if (own_anchor_ != SignalSlot::no_anchor) {
             fn_->addParamAttr(0, llvm::Attribute::NoAlias);
         }
@@ -257,12 +297,28 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         state_     = sym(state_global_);
         rng_slot_  = sym(rng_global_);
         own_ctx_   = own_anchor_ != SignalSlot::no_anchor ? fn_->getArg(0) : nullptr;
-        sched_ptr_ = takes_flag ? fn_->getArg(2) : nullptr;
+        sched_ptr_ = nullptr;
         begin_activation();
-        if (takes_flag && own_anchor_ != SignalSlot::no_anchor) {
-            Anchor& a = anchors_[own_anchor_];
-            mask_row  = b_.CreateInBoundsGEP(wake_mask_ty(), sym(wake_mask_gv_),
-                                             ctx_field(a, a.ctx_wake_base, b_.getInt32Ty()), "mask.row");
+        // Each local net a member writes lives in an alloca for this activation
+        // (classify_local_nets), so SROA makes it a value and instance state
+        // never sees it.
+        local_alloca_.clear();
+        if (group_comb_[g_]) {
+            for (const uint32_t m : members) {
+                for (const Signal s : facts_.processes[m].body.writes) {
+                    const auto si = static_cast<uint32_t>(s);
+                    if (local_net_[si] == 0 || local_alloca_.contains(si)) {
+                        continue;
+                    }
+                    // classify_local_nets runs before the wait queues and ports
+                    // exist; check its stand-in against them now.
+                    if (signal_has_waiters(s) || port_of(slots_[si]) != nullptr) {
+                        throw BackendError{ "internal: local net '" + mod_.signal(s).name +
+                                            "' has a waiter or a port" };
+                    }
+                    local_alloca_[si] = b_.CreateAlloca(slots_[si].storage_ty, nullptr, "net");
+                }
+            }
         }
         // Run each member body per activation, freeing its string temporaries
         // afterward — a thunk has no frame to persist them in (a per-call cost
@@ -274,15 +330,12 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             build_str_temps();
             build_dynarr_temps();
             build_agg_elem_temps();
-            llvm::BasicBlock* join = open_guard(takes_flag, g_, i);
-            if (takes_flag) {
-                emit_trace_member(static_cast<uint32_t>(i));
-            }
             lower_member_body(members[i]);
             deinit_body_strings();
-            close_guard(join);
         }
+        local_alloca_.clear();
         b_.CreateRetVoid();
+        annotate_signal_scope(*fn_, own_ctx_);
         own_ctx_   = nullptr;
         sched_ptr_ = nullptr;
         emit_block_commits(first_block, fn_);
@@ -552,19 +605,13 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         b_.CreateBr(loop_bb);
         b_.SetInsertPoint(loop_bb);
         begin_activation(); // activation start = flush point
-        const bool guarded = open_group(g_);
         static_sub_body_ = true;
         for (size_t i = 0; i < members.size(); ++i) {
             select_member(members[i]);
             str_vals_     = member_strs[i];
             dynarr_ret_   = member_dynarr[i];
             agg_elem_ret_ = member_agg_elem[i];
-            llvm::BasicBlock* join = open_guard(guarded, g_, i);
-            if (guarded) {
-                emit_trace_member(static_cast<uint32_t>(i));
-            }
-            lower_region(ir_->root());              // member body (per trigger)
-            close_guard(join);
+            lower_region(ir_->root()); // member body (per trigger)
         }
         static_sub_body_ = false;
         // The park of the static subscription itself: the one park that arms the word and
@@ -1746,7 +1793,7 @@ void Backend::lower_task(FunctionId id) {
     if (f.is_fork_child && design_uses_disable_ && !f.fork_targets.empty()) {
         llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
         spawn_sched_ = ab.CreateAlloca(sched_word_ty(), nullptr, "spawn_sched");
-        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), spawn_sched_);
+        b_.CreateStore(b_.getInt64(1), spawn_sched_);
         for (const uint32_t target : f.fork_targets) {
             llvm::Value* node = ab.CreateAlloca(disable_node_ty(), nullptr, "fork_node");
             emit_disable_link(target, node, spawn_sched_, /*ends_thread=*/true);
@@ -2627,7 +2674,7 @@ void Backend::lower_task_call_inst(Index i) {
     // (lower_fork_inst): the wake stands down, only the mark lands, and the poll after the
     // call takes the exit. Every later park re-arms it before it suspends.
     if (park_claim_wanted() && sched_ptr_ != nullptr) {
-        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), sched_ptr_);
+        b_.CreateStore(b_.getInt64(1), sched_ptr_);
     }
     emit_trace_dispatch(b_, task_hdl, RT_TRACE_INLINE);
     b_.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { task_hdl });

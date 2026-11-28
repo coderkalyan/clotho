@@ -712,20 +712,6 @@ void Backend::report_comb_fuse_stat() const {
         }
         std::fprintf(stderr, "%s\n", sorted.size() > 24 ? "..." : "");
     }
-    uint64_t guarded = 0, guarded_members = 0;
-    for (uint32_t g = 0; g < group_guarded_.size(); ++g) {
-        if (group_guarded_[g]) {
-            ++guarded;
-            guarded_members += groups_[g].size();
-        }
-    }
-    if (guarded != 0 || trig_collisions_ != 0) {
-        std::fprintf(stderr,
-                     "comb-fuse: %llu guarded groups, %llu guarded members, "
-                     "%u colour collisions\n",
-                     (unsigned long long)guarded, (unsigned long long)guarded_members,
-                     trig_collisions_);
-    }
 }
 
 } // namespace clotho::ir::backend
