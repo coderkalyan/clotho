@@ -1005,6 +1005,8 @@ TEST_CASE("a thread waiting on its own status is not woken by its own park") {
         endmodule
     )";
     CHECK(run_capture(src) == "evals=1\n");
+}
+
 // A string variable a method reads is a value like any other (LRM 9.4.2, 9.4.3): a store of
 // different characters changes it, a store of the same text does not. The stores are blocking
 // and nonblocking, and the waiters sit on a function of a module string, of a class
