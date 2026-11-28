@@ -388,8 +388,13 @@ per module unit, as a mark from the signals that are read:
   waits or is a continuous assignment (one that never finishes keeps its hang).
   A process that stays reads what it loads, waits on or names in a side table.
 - A signal is read when a staying process reads it, and a process that stores
-  into a read signal stays and its reads count. What is left is deleted; its
-  signals keep their storage and power-on values.
+  into a read signal stays and its reads count. What is left is deleted.
+- A local internal signal that is not read and that no staying process or
+  function names (directly or through a copy alias of it) is dead
+  (`UnitSignal::dead`): flatten gives it no flat signal, so it has no storage
+  and no scope entry. On rocket-chip that is mostly Chisel's unread wires and
+  constants, about a third of the design's state. A signal a staying process
+  still stores into keeps its storage.
 
 LLVM cannot do this. The storage escapes into the runtime and into other
 units' bindings, a store's own change check loads the old value, and what a
