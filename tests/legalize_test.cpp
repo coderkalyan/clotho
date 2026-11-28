@@ -81,8 +81,9 @@ struct Run {
     }
 };
 
+// As the CLI lowers for anything but `build` and `run`: every declaration kept.
 Run run(std::string_view src, legalize::Options o = {}) {
-    Run r{ lower_text(src), {} };
+    Run r{ lower_text(src, nullptr, ir::SystemAccess::Off, false, /*as_written=*/true), {} };
     REQUIRE_MESSAGE(r.lowered.ok, r.lowered.diagnostic_text());
     REQUIRE(r.lowered.module != nullptr);
     const ir::DesignFacts facts = ir::analyze(*r.lowered.module);

@@ -181,3 +181,41 @@ TEST_CASE("unread logic: a delay in a block that writes only unread signals stil
         endmodule
     )") == "live at 3\nend at 100\n");
 }
+
+TEST_CASE("unread logic: a signal nothing names any more has no storage, one still named keeps it") {
+    // LRM 10.3.2, 10.4.2. k, w and ww are written only by continuous assignments
+    // nothing reads, so they go with them. kept is unread but stored into by a
+    // block that stays, and src is read only through its copy alias cpy. The
+    // output matches iverilog 13.
+    constexpr std::string_view src = R"(
+        module m;
+          logic clk = 0;
+          always #5 clk = ~clk;
+          logic [7:0] a = 3;
+          wire  [7:0] k  = 8'h11;
+          wire  [7:0] w  = a + 1;
+          wire  [7:0] ww = w ^ k;
+          logic [7:0] src = 0, cpy, kept;
+          assign cpy = src;
+          always @(posedge clk) begin src <= src + 1; kept <= a; end
+          always @(posedge clk) $display("cpy=%0d", cpy);
+          initial #22 $finish;
+        endmodule
+    )";
+    const LowerResult r = lower_text(src);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    const auto declared = [&](std::string_view name) {
+        for (const ir::SignalInfo& s : r.module->signals()) {
+            if (s.name == name) {
+                return true;
+            }
+        }
+        return false;
+    };
+    CHECK(!declared("k"));
+    CHECK(!declared("w"));
+    CHECK(!declared("ww"));
+    CHECK(declared("kept"));
+    CHECK(declared("src") != declared("cpy"));
+    CHECK(run_capture(src) == "cpy=0\ncpy=1\n");
+}
