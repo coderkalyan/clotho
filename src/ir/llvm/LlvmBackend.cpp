@@ -257,19 +257,25 @@ bool optimize_module(llvm::Module& m, bool o3) {
     // no reader, which tier 0 does not sweep on its own, so it ends with a global DCE
     // exactly when something was linked.
     const bool linked = link_runtime_bitcode(m);
-    // Experiment ($CLOTHO_MSSA_LIMIT=<n>): raise MemorySSA's walk limit and
-    // EarlyCSE's clobber-query cap, which a large group function exceeds long
-    // before a reader reaches the net its member stored.
-    if (const char* const lim = std::getenv("CLOTHO_MSSA_LIMIT"); lim != nullptr) {
+    // A comb group's function is one straight-line run of thousands of member
+    // bodies (rocket-chip's largest: about 7,500 loads), so the walks that find a
+    // store a load can take its value from run far past LLVM's defaults, which
+    // give up and keep the reload. Set once, as an `llc` command line would,
+    // before any module of the process is optimized (units optimize in parallel).
+    static const bool limits_set = [] {
         const auto& options = llvm::cl::getRegisteredOptions();
         for (const char* name : { "memssa-check-limit", "earlycse-mssa-optimization-cap", "memdep-block-scan-limit",
                                   "memdep-block-number-limit" }) {
             const auto it = options.find(name);
-            if (it == options.end() || it->second->addOccurrence(0, name, lim)) {
-                llvm::errs() << "llvm backend: cannot set '" << name << "' to " << lim << "\n";
+            if (it == options.end() || it->second->addOccurrence(0, name, "100000")) {
+                llvm::errs() << "llvm backend: cannot set the LLVM option '" << name << "'\n";
                 return false;
             }
         }
+        return true;
+    }();
+    if (!limits_set) {
+        return false;
     }
 
     llvm::PassBuilder         pb;
@@ -291,24 +297,14 @@ bool optimize_module(llvm::Module& m, bool o3) {
         mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
     }
     else {
-        // Experiment ($CLOTHO_EARLYCSE_MEMSSA): EarlyCSE over MemorySSA asks alias
-        // analysis whether a call clobbers a load; the plain pass forgets every
-        // load at any call that may write memory.
-        const std::string cse = std::getenv("CLOTHO_EARLYCSE_MEMSSA") != nullptr ? "early-cse<memssa>" : "early-cse";
-        // Experiment ($CLOTHO_LATE_CSE): EarlyCSE again once InstCombine has put
-        // every address in one canonical form, so two GEPs of one signal become
-        // one pointer and a store forwards to its reloads.
-        // Experiment ($CLOTHO_GVN): GVN forwards a store to a load across the
-        // joins of 4-state diamonds, where EarlyCSE's MemorySSA check gives up.
-        // Its MemoryDependence limits come from $CLOTHO_MSSA_LIMIT.
-        std::string late = std::getenv("CLOTHO_LATE_CSE") != nullptr ? "early-cse<memssa>," : "";
-        if (std::getenv("CLOTHO_GVN") != nullptr) {
-            late += "gvn,";
-        }
+        // Store-to-load forwarding inside a group function: EarlyCSE over
+        // MemorySSA asks alias analysis whether a call clobbers a load (the plain
+        // pass forgets every load at any call), and GVN forwards across the joins
+        // of 4-state diamonds, where EarlyCSE's MemorySSA check gives up.
         if (auto err = pb.parsePassPipeline(mpm,
                                             std::string("coro-early,"
-                                            "cgscc(inline,function(sroa," + cse + ",simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
-                                            "function(simplifycfg,instcombine<no-verify-fixpoint>," + late + "dce),"
+                                            "cgscc(inline,function(sroa,early-cse<memssa>,simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
+                                            "function(simplifycfg,instcombine<no-verify-fixpoint>,gvn,dce),"
                                             "coro-cleanup") + (linked ? ",globaldce" : ""))) {
             llvm::errs() << "llvm backend: bad coroutine pipeline: " << llvm::toString(std::move(err)) << "\n";
             return false;

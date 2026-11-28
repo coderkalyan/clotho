@@ -198,7 +198,7 @@ inline int finish() {
     std::fprintf(stderr,
                  "trace check: NBA updates created: %llu block, %llu array, %llu aggregate, %llu zero-delay, %llu timer, "
                  "%llu event; %llu NBA passes, %llu pends, %llu triggers, %llu finishes; %llu block events, %llu aborts; "
-                 "%llu forks, %llu joins, %llu member runs, %llu inertial arms; %llu override states, %llu applies, "
+                 "%llu forks, %llu joins, %llu inertial arms; %llu override states, %llu applies, "
                  "%llu resolves\n",
                  static_cast<unsigned long long>(t.creates[RT_TRACE_NBA_BLOCK]),
                  static_cast<unsigned long long>(t.creates[RT_TRACE_NBA_ARRAY]),
@@ -210,7 +210,7 @@ inline int finish() {
                  static_cast<unsigned long long>(t.triggers), static_cast<unsigned long long>(t.finishes),
                  static_cast<unsigned long long>(t.blocks), static_cast<unsigned long long>(t.aborts),
                  static_cast<unsigned long long>(t.forks), static_cast<unsigned long long>(t.joins),
-                 static_cast<unsigned long long>(t.member_runs), static_cast<unsigned long long>(t.inertial_arms),
+                 static_cast<unsigned long long>(t.inertial_arms),
                  static_cast<unsigned long long>(t.override_states), static_cast<unsigned long long>(t.override_applies),
                  static_cast<unsigned long long>(t.override_resolves));
     for (const std::string& name : suite->stale()) {

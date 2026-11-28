@@ -69,7 +69,6 @@ inline constexpr Variant kVariants[] = {
     { "fuse=false", [](ir::SimulationConfig& c) { c.fuse = false; } },
     { "comb_fuse=false", [](ir::SimulationConfig& c) { c.comb_fuse = false; } },
     { "thunk=false", [](ir::SimulationConfig& c) { c.thunk = false; } },
-    { "regions=false", [](ir::SimulationConfig& c) { c.regions = false; } },
     { "dedup=false", [](ir::SimulationConfig& c) { c.dedup = false; } },
     { "split=false", [](ir::SimulationConfig& c) { c.split = false; } },
     { "z_elision=false", [](ir::SimulationConfig& c) { c.z_elision = false; } },

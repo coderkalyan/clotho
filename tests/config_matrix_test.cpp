@@ -77,15 +77,15 @@ uint64_t skipped(const cm::Suite& suite, const std::string& why) {
 TEST_CASE("config matrix: each variant flips exactly one gate of the default configuration") {
     CHECK(cm::kVariants[0].name == "default");
     const auto gates = [](const ir::SimulationConfig& c) {
-        return std::array<bool, 9>{ c.z_elision, c.o3, c.fuse, c.comb_fuse, c.thunk, c.regions, c.dedup, c.split, c.gc_stress };
+        return std::array<bool, 8>{ c.z_elision, c.o3, c.fuse, c.comb_fuse, c.thunk, c.dedup, c.split, c.gc_stress };
     };
-    const std::array<bool, 9> base = gates(ir::SimulationConfig{});
+    const std::array<bool, 8> base = gates(ir::SimulationConfig{});
     std::set<size_t>          flipped;
     for (const cm::Variant& v : cm::kVariants) {
         CAPTURE(v.name);
         ir::SimulationConfig config;
         v.apply(config);
-        const std::array<bool, 9> now = gates(config);
+        const std::array<bool, 8> now = gates(config);
         size_t                    diff = 0;
         for (size_t k = 0; k < base.size(); ++k) {
             if (now[k] != base[k]) {

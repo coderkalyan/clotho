@@ -89,6 +89,9 @@ std::string emit_raw(std::string_view source, ir::SimulationConfig config = { .l
     std::string              text;
     llvm::raw_string_ostream os(text);
     config.lower_coro = false;
+    // As the CLI does for a design lowered as written: every declared signal
+    // keeps its storage.
+    config.as_written = true;
     REQUIRE(ir::emit_llvm(*result.module, os, config));
     return text;
 }
@@ -265,20 +268,19 @@ TEST_CASE("alu emits verifiable llvm ir") {
     CHECK(raw.find("@clotho.state = ") != std::string::npos);
     CHECK(raw.find("i16 -256") != std::string::npos);
 
-    // One process per @<module>.p<index>: two combinational assigns + one
-    // sequential always block. All three are suspension-free, so by default they
-    // lower to plain per-activation thunks -- the entry of each process's schedule
-    // group, in the module of its unit: void, taking the address of the process's
-    // wake slot, the instance record and the timing-wheel ptr, no coroutine. Under
-    // --no-thunk each is instead a switched-resume coroutine ramp returning the
-    // handle (CoroSplit then emits .resume/.destroy/.cleanup parts, which don't
-    // match "define ptr @alu.p").
+    // Two combinational assigns + one sequential always block. The assigns are the
+    // instance's one comb group (`.f2`), so they emit as two units. All are
+    // suspension-free, so by default they lower to plain per-activation thunks --
+    // the entry of each schedule group, in the module of its unit: void, taking the
+    // address of the group's wake slot, the instance record and the timing-wheel
+    // ptr, no coroutine. Under --no-thunk each is instead a switched-resume
+    // coroutine ramp returning the handle (CoroSplit then emits
+    // .resume/.destroy/.cleanup parts, which don't match "define ptr @alu.p").
     // Definitions only: declarations print without argument names.
-    CHECK(count_defs(ir, "@alu.p0.entry(", "(ptr %wake, ptr %ctx, ptr %wheel)") == 1);
     CHECK(count_defs(ir, "@alu.p1.entry(", "(ptr %wake, ptr %ctx, ptr %wheel)") == 1);
-    CHECK(count_defs(ir, "@alu.p2.entry(", "(ptr %wake, ptr %ctx, ptr %wheel)") == 1);
+    CHECK(count_defs(ir, ".f2.entry(", "(ptr %wake, ptr %ctx, ptr %wheel)") == 1);
     const std::string co = emit(kAlu, { .thunk = false });
-    CHECK(count_substr(co, "define ptr @alu.") == 3);
+    CHECK(count_substr(co, "define ptr @alu.") == 2);
     CHECK(co.find("(ptr %ctx, ptr %wheel)") != std::string::npos);
 
     // Datapath ops present.
@@ -323,12 +325,12 @@ TEST_CASE("2-state vs 4-state widths") {
     const std::string          raw = emit_raw(src);
 
     // Every signal keeps its LLVM slot type, named per (domain, width) — and
-    // the module's state struct lists them in declaration order: x, y
-    // (bit[3:0]) then z (logic[7:0]). The 2-state signals are decoupled from the
-    // packed-word paths (no ABI / NBA / array), so they get the genuine single-iW
-    // slot `%bit.4 = { i4 }`; the 4-state z keeps the i(2W) must|may word.
-    // Named-type layout survives only in the raw IR (the optimizer drops it).
-    CHECK(raw.find("%m.state = type { %bit.4, %bit.4, %logic.nz.8 }") != std::string::npos);
+    // the module's state struct lists them by alignment, widest first: z
+    // (logic[7:0], an i16) then x, y (bit[3:0]). The 2-state signals are decoupled
+    // from the packed-word paths (no ABI / NBA / array), so they get the genuine
+    // single-iW slot `%bit.4 = { i4 }`; the 4-state z keeps the i(2W) must|may
+    // word. Named-type layout survives only in the raw IR (the optimizer drops it).
+    CHECK(raw.find("%m.state = type { %logic.nz.8, %bit.4, %bit.4 }") != std::string::npos);
     CHECK(raw.find("%bit.4 = type { i4 }") != std::string::npos);
     CHECK(raw.find("%logic.nz.8 = type { i16 }") != std::string::npos);
     CHECK(raw.find("@clotho.state = ") != std::string::npos);
@@ -359,8 +361,8 @@ TEST_CASE("instance state structs replicate per instantiation as per-scope globa
     // shadow global carries the staging fields. No z sources → every slot
     // elided. Named-type layout survives only in the raw IR (the optimizer
     // drops it).
-    CHECK(raw.find("%leaf.state = type { %logic.nz.1, %logic.nz.8, %logic.nz.8 }") != std::string::npos);
-    CHECK(raw.find("%top.state = type { %logic.nz.1, %logic.nz.8, %logic.nz.8 }") != std::string::npos);
+    CHECK(raw.find("%leaf.state = type { %logic.nz.8, %logic.nz.8, %logic.nz.1 }") != std::string::npos);
+    CHECK(raw.find("%top.state = type { %logic.nz.8, %logic.nz.8, %logic.nz.1 }") != std::string::npos);
     // Whether a global is internal or external depends on whether another module
     // names it, which is not what this test is about.
     const auto global_line = [&](std::string_view name) {
@@ -2252,23 +2254,23 @@ TEST_CASE("repeated instantiation emits distinct process symbols") {
     const std::string          ir  = emit(src);
 
     // Per instance: 1 always block + 1 input-port copy (clk) + 1 output-port copy
-    // (cnt). The two clk input-port copies share the identical sensitivity
-    // (@top clk) and fuse into one unit (`.f2`); the clocked always blocks watch
-    // per-instance clk locals and stay separate. 6 processes emit as 5 distinct
-    // @top.p<N> units. All are suspension-free, so by default they are thunks, the
-    // entries of their schedule groups, which sit in the module of their unit: the
-    // two counters' always blocks are one entry named by their unit, and the fused
-    // pair is `top.p0.f2.entry`; under --no-thunk they are coroutine ramps.
-    // Definitions only (split emission re-declares cross-module symbols;
-    // declarations and calls print without argument names).
-    CHECK(count_defs(ir, "@top.", ".entry(ptr %wake") == 3);
+    // (cnt). The four port copies are comb-eligible, so they are top's one comb
+    // group (`.f4`); the clocked always blocks watch per-instance clk locals and
+    // stay separate. 6 processes emit as 2 distinct units: the group in top and the
+    // always block in counter. All are suspension-free, so by default they are
+    // thunks, the entries of their schedule groups, which sit in the module of
+    // their unit: the two counters' always blocks are one entry named by their
+    // unit, and the comb group is `top.p0.f4.entry`; under --no-thunk they are
+    // coroutine ramps. Definitions only (split emission re-declares cross-module
+    // symbols; declarations and calls print without argument names).
+    CHECK(count_defs(ir, "@top.", ".entry(ptr %wake") == 1);
     CHECK(count_defs(ir, "@counter.", ".entry(ptr %wake") == 1);
-    CHECK(count_substr(ir, ".f2.entry(ptr %wake") == 1);
+    CHECK(count_substr(ir, ".f4.entry(ptr %wake") == 1);
     const std::string co = emit(src, { .thunk = false });
     // The two counters run one ramp of their unit, named by it.
-    CHECK(count_substr(co, "define ptr @top.") == 3);
+    CHECK(count_substr(co, "define ptr @top.") == 1);
     CHECK(count_substr(co, "define ptr @counter.") == 1);
-    CHECK(count_substr(co, ".f2(ptr %ctx") == 1);
+    CHECK(count_substr(co, ".f4(ptr %ctx") == 1);
 }
 
 // A fused coroutine is ONE function over ONE frame, so unlike a thunk group it

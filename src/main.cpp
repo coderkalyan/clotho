@@ -1463,6 +1463,7 @@ int main(int argc, char** argv) {
     // Only what is simulated drops the logic nothing reads and merges ports: `lint`
     // and `synth` report on and translate the design as written.
     const bool as_written = options.as_written == true || (command != Command::Build && command != Command::Run);
+    config.as_written     = as_written;
     // `--diag-json -` puts the diagnostics on stdout as JSON, and then they are not also text.
     const bool json_to_stdout = driver->options.diagJson.has_value() && *driver->options.diagJson == "-";
     const clotho::LowerResult result = clotho::lower_driver(std::move(driver),

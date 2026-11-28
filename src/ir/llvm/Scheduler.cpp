@@ -1468,7 +1468,7 @@ void Backend::emit_zero_delay_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
     // the truth: a `#0`-parked activation is already scheduled. The promotion
     // does not consult the flag, so it still lands.
     if (park_claim_wanted() && sched_ptr_ != nullptr) {
-        b.CreateStore(b.getInt64(1 | unclassified_trig_bits()), sched_ptr_);
+        b.CreateStore(b.getInt64(1), sched_ptr_);
     }
     emit_by_home(b, [&] { emit_re_inactive_push(b, handle); }, [&] { emit_inactive_push(b, handle); });
 }

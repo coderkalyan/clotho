@@ -368,7 +368,7 @@ Three consequences, each a real cost:
    signal subscription, so this stays true by construction.
 3. **Every Observed process runs at every settled point of every time step**,
    ramping and destroying a coroutine each time, whether or not the clock moved.
-   `docs/design/regions.md` §2.1 prices a subscription wake at 65 instructions; an
+   `docs/design/sched-cost.md` §1.1 prices a subscription wake at 65 instructions; an
    Observed resume is paid unconditionally. **Therefore: one Observed process per
    covergroup *type*, not per instance** — it walks that type's instance registry
    (§7). A testbench with 200 covergroup instances of 8 types pays 8 resumes per

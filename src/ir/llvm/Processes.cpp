@@ -255,7 +255,7 @@ void Backend::lower_fork_inst(Index i) {
     // does: the wake stands down, only the mark lands, and the polls after the Fork take
     // the exit. Every later park re-arms it before suspending.
     if (!none && park_claim_wanted() && sched_ptr_ != nullptr) {
-        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), sched_ptr_);
+        b_.CreateStore(b_.getInt64(1), sched_ptr_);
     }
     uint32_t next_child = 0;
     for (const Index kid : kids) {
@@ -341,7 +341,7 @@ void Backend::lower_fork_inst(Index i) {
         // so it still lands. Every later park re-arms the flag before suspending,
         // so leaving it set here strands nothing.
         if (park_claim_wanted() && sched_ptr_ != nullptr) {
-            b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), sched_ptr_);
+            b_.CreateStore(b_.getInt64(1), sched_ptr_);
         }
         emit_suspend("fork.join.resume", { .kind = RT_TRACE_CTL_JOIN, .rec = rec });
         b_.CreateBr(cont);
@@ -439,7 +439,7 @@ void Backend::emit_node_force_wake(llvm::Value* node, llvm::Value* hdl, llvm::Ba
 
     b_.SetInsertPoint(push);
     emit_wake_push(b_, hdl, { .kind = RT_TRACE_FORCE });
-    b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, node, 4)));
+    b_.CreateStore(b_.getInt64(1), b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, node, 4)));
     b_.CreateBr(after);
 }
 
@@ -501,7 +501,7 @@ void Backend::lower_disable_list(uint32_t target) {
                                    b_.getInt32(kProcKilled | kProcAbort)),
                        ctlp);
         emit_wake_push(b_, hdl, { .kind = RT_TRACE_FORCE });
-        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, n, 4)));
+        b_.CreateStore(b_.getInt64(1), b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, n, 4)));
         b_.CreateBr(step);
         b_.SetInsertPoint(force);
     }
@@ -1078,7 +1078,7 @@ void Backend::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
 
     b_.SetInsertPoint(wake);
     emit_wake_push(b_, hdl, { .kind = RT_TRACE_AWAIT, .obj = who });
-    b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), flag);
+    b_.CreateStore(b_.getInt64(1), flag);
     b_.CreateBr(step);
 
     b_.SetInsertPoint(step);
@@ -1346,7 +1346,7 @@ void Backend::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_o
 
         b_.SetInsertPoint(push);
         emit_wake_push(b_, hdl, { .kind = RT_TRACE_FORCE });
-        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()),
+        b_.CreateStore(b_.getInt64(1),
                        b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 4)));
         b_.CreateBr(step);
 
@@ -1542,7 +1542,7 @@ void Backend::emit_proc_resume(llvm::Value* pcb) {
     b_.SetInsertPoint(push);
     llvm::Value* hdl = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 2));
     emit_wake_push(b_, hdl, { .kind = RT_TRACE_PROC });
-    b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 4)));
+    b_.CreateStore(b_.getInt64(1), b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 4)));
     b_.CreateBr(skip);
 
     b_.SetInsertPoint(skip);
@@ -1957,7 +1957,7 @@ void Backend::emit_sync_wake(llvm::Value* qhead, bool all) {
                         skip);
         b_.SetInsertPoint(push);
         emit_wake_push(b_, hdl, { .kind = RT_TRACE_SYNC, .obj = qhead });
-        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), flag);
+        b_.CreateStore(b_.getInt64(1), flag);
         b_.CreateBr(skip);
         b_.SetInsertPoint(skip);
     };
