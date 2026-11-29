@@ -414,7 +414,7 @@ TEST_CASE("ref to an unpacked-array element") {
 }
 
 // `ref` binds every storage class through the same fat pointer
-// (docs/design/data-model.md §3), so a non-integral formal aliases its actual
+// (docs/design/data-model.md), so a non-integral formal aliases its actual
 // exactly as a scalar one does: an unpacked array by its canonical image, a
 // string and a container by their handles; iverilog rejects ref ports outright.
 TEST_CASE("ref of an unpacked array aliases the actual") {

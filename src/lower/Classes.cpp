@@ -85,7 +85,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     // stops there: no property chain, no ancestor display id, no vtable, no
     // copy thunk and no randomization body, all of which describe an object that
     // cannot exist. Its own id space is the descriptor bitmap's
-    // (docs/design/interface-classes.md §4).
+    // (docs/design/interface-classes.md).
     if (clt.isInterface) {
         const uint32_t fid = module_.pool.reserve_struct_fields();
         ir::Type       t;
@@ -266,7 +266,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             idx += reserve_change_notifiers(prop, ref, prop_idx, idx);
         }
     }
-    // The rand block (docs/design/constrained-randomization.md §5): the object's
+    // The rand block (docs/design/constrained-randomization.md): the object's
     // own RNG (LRM 18.14.2), its rand_mode mask (LRM 18.8) and one cyclic-history
     // bitmap per `randc` property, appended AFTER every declared property so no
     // property index moves and the base's layout stays a prefix of this one.
@@ -492,7 +492,7 @@ uint32_t Lowerer::iface_slot(std::string_view name) {
 // reason). LRM 8.26.2 is explicit that a subclass implicitly implements
 // everything its superclass implements, so the base walk is mandatory -- and
 // omitting it is the bug Verilator 5.050 ships
-// (docs/design/interface-classes.md §11.1).
+// (docs/design/interface-classes.md).
 //
 // For an interface class this is its own `extends` closure, which is what
 // slang stores in the same list.

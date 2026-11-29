@@ -909,7 +909,7 @@ extern "C" void rt_ref_epoch_regress(const rt_ref_site* site, const void* epoch,
     fmt::print(stderr, tag, "  note:");
     fmt::print(stderr, body, " this is a bug in Clotho's epoch plumbing, not an error in the "
                              "design -- please report it with the source line above "
-                             "(docs/design/data-model.md section 3)");
+                             "(docs/design/data-model.md)");
     fmt::print(stderr, "\n");
     std::fflush(stderr);
 

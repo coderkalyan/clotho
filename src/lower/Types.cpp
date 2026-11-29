@@ -48,7 +48,7 @@ void Lowerer::guard_agg_key_leaves(const slang::ast::Type& kt, ir::Ref kr) {
     if (t.kind == ir::Type::Kind::Assoc) {
         // P3: count-prefixed leaf, `(key, value)` pairs in the nested map's own
         // sorted-key order -- canonical because two equal-content maps then
-        // produce identical bytes (assoc-keys.md §4.5). The nested map's OWN
+        // produce identical bytes (assoc-keys.md). The nested map's OWN
         // key type was already fully validated when IT was declared (every
         // legal-index-type check ran then); nothing further to check here.
         return;
@@ -76,7 +76,7 @@ void Lowerer::guard_container_element(const slang::ast::Type& et, ir::Ref er, st
     // (ir/llvm/Analyses.cpp) lists only the words types::is_object_handle
     // admits, so a chandle element's rt_elem_ops::handles table comes out empty
     // by construction: tracing one would hand the collector a foreign pointer it
-    // never allocated (docs/design/garbage-collection.md §0, "Never in scope").
+    // never allocated (docs/design/garbage-collection.md, "Never in scope").
     if (et.isClass() || et.isCHandle()) {
         return;
     }
@@ -178,7 +178,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // rt_elem_ops descriptor a queue / dynamic-array element does, so it
         // admits the same set (guard_container_element); keys reach the runtime
         // as normalized order-preserving byte spans built in the backend
-        // (docs/design/dynamic-arrays.md §4a).
+        // (docs/design/dynamic-arrays.md).
         //
         // What is special about an assoc value is only that `a[k]` is a DEFERRED
         // place: the entry's slot address depends on whether the access reads

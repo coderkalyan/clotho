@@ -891,7 +891,7 @@ llvm::Function* Backend::declare_function(FunctionId id) {
             // The actual's storage pointer and its witness chain: null for a
             // place that cannot move, else the caller's array of (&epoch,
             // expected epoch) pairs, one per container level, ended by a null
-            // epoch (§3.0). One shape for every caller, so the callee's
+            // epoch. One shape for every caller, so the callee's
             // signature never depends on how any of them binds the formal.
             params.push_back(ptr); // &actual storage
             params.push_back(ptr); // witness chain, or null
@@ -1138,7 +1138,7 @@ uint32_t Backend::formal_param_count(const Function& f, size_t k) const {
         return 1;
     }
     // A string is one rt_string handle pointer in every direction, like the other
-    // Managed types (docs/design/data-model.md §6): In deep-copies through it,
+    // Managed types (docs/design/data-model.md): In deep-copies through it,
     // out / inout moves the callee's frame slot back through it.
     if (is_string_type(f.param_types[k])) {
         return 1;
@@ -2297,7 +2297,7 @@ llvm::Value* Backend::load_vtable_callee(const VirtualCallInfo& vci, Index at) {
         // interface-method table instead, which sits at a design-wide constant
         // NEGATIVE offset from the vptr. Same instruction count as an ordinary
         // virtual call: one vptr load, one callee load, both at constant offsets
-        // (docs/design/interface-classes.md §5.3).
+        // (docs/design/interface-classes.md).
         const int64_t off = desc_field_vptr_offset(/*field=*/0) +
                             static_cast<int64_t>(vci.iface_index) * 8;
         llvm::Value* entry = b_.CreateGEP(b_.getInt8Ty(), vptr, b_.getInt64(off));
@@ -2405,7 +2405,7 @@ void Backend::lower_call_common(Index               i,
                 }
             }
         } else if (is_string_type(f.param_types[k]) && !is_agg_abi(f.param_types[k])) {
-            // One rt_string handle pointer in every direction (data-model.md §6):
+            // One rt_string handle pointer in every direction (data-model.md):
             // In passes the actual's handle and the callee deep-copies it into
             // its frame slot; out / inout passes the caller TEMP's handle, which
             // the callee moves its frame slot into at completion (the frontend

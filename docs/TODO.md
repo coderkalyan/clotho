@@ -326,7 +326,7 @@ Milestones, in order; lower ones unblock higher ones:
   a masked character record rather than a whole-string one.
 - [ ] **NBA to a class property** — `c.x <= v` and an unqualified `x <= v` inside a method, of
   any type including `string`, are refused; NBA staging is keyed by signal and an object body
-  has none. See docs/design/classes.md §8.
+  has none. See docs/design/classes.md.
 - [ ] **`string` ports** — a string port, including a string reached through a struct member or a
   container element, is refused.
 - [ ] **Queue, dynamic-array or associative-array port** (23.3.3) — a container port connection
@@ -542,7 +542,7 @@ Milestones, in order; lower ones unblock higher ones:
 - [~] **Program blocks** — open pieces of program-block support.
   - [ ] **Clocking block or concurrent assertion clocked by a program signal** (24.3.1) —
     the scheduler does not iterate from the reactive region set back through Observed;
-    see docs/design/program-blocks.md §10.
+    see docs/design/program-blocks.md.
   - [ ] **`$exit` in a subroutine no single program instance owns** (24.7) — the exiting
     program must come from the calling thread.
   - [ ] **`$exit` inside a function** (24.7) — a function has no abort exit for its caller

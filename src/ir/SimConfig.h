@@ -234,7 +234,7 @@ struct SimulationConfig {
     // (LRM 13.5.2), so restructuring the container that storage lives in --
     // pushing onto the queue an element `ref` points into, say -- leaves the
     // formal aimed at bytes that are no longer that element; the epoch check
-    // (docs/design/data-model.md §3) catches exactly that. Fatal by default
+    // (docs/design/data-model.md) catches exactly that. Fatal by default
     // because every subsequent read and write through the formal is then
     // reading or corrupting an unrelated object, so continuing computes a
     // result no part of the LRM describes. Loosening it is for triage: it
@@ -265,7 +265,7 @@ struct SimulationConfig {
     // turns a latent missing root into a deterministic failure on the first
     // collection instead of a rare corruption much later, and it is the
     // differential partner for the ordinary cadence now that there is no
-    // uncollected mode to compare against (garbage-collection.md §13).
+    // uncollected mode to compare against (garbage-collection.md).
     bool gc_stress = false;
     // Print a collection summary when the design exits (`--gc-stats`): counts,
     // bytes, and what the soft ceiling did. rt_gc_config::stats
@@ -273,13 +273,13 @@ struct SimulationConfig {
     bool gc_stats = false;
     // Bytes allocated between collections (`--gc-nursery=<bytes>`): the budget
     // whose exhaustion is what makes a collection due at the next quiescent edge
-    // (garbage-collection.md §6.1). 8 MiB is a starting point, to be replaced by
-    // whatever the §11 measurements argue for, not a derived constant.
+    // (garbage-collection.md). 8 MiB is a starting point, to be replaced by
+    // whatever the measurements argue for, not a derived constant.
     uint64_t gc_nursery_bytes = 8ull << 20;
     // Ceiling on the class heap in bytes (`--gc-heap-max=<bytes>`); 0 = no ceiling, which
     // is the default. An allocation that would pass it first collects everything the
     // design can no longer reach, and ends the run with a located fatal if the objects
-    // still do not fit (garbage-collection.md §6.1). The heap grows in 4 MiB chunks, so
+    // still do not fit (garbage-collection.md). The heap grows in 4 MiB chunks, so
     // the ceiling is the largest whole number of them that fits, and at least one. It
     // bounds the objects, not the strings and containers they own.
     uint64_t gc_heap_bytes_max = 0;
@@ -288,7 +288,7 @@ struct SimulationConfig {
     // collection reclaims garbage that has already been promoted or re-derives
     // which lines hold old survivors, so this is the knob that trades young-
     // collection cheapness against how long dead old objects linger
-    // (garbage-collection.md §7).
+    // (garbage-collection.md).
     uint32_t gc_full_every = 0;
 };
 

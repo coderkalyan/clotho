@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The checker of the scheduler trace (docs/design/scheduler-trace.md): the events of
-// Trace.h as they arrive, and rule R5 of docs/design/scheduler-rules.md §3 as predicates
+// Trace.h as they arrive, and rule R5 of docs/design/scheduler-rules.md as predicates
 // over them. Online: each call updates the state of one activation and tests the event
 // against it, and the first violation ends the run before its consequences.
 //

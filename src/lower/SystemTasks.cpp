@@ -1242,7 +1242,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
         // two unrelated interfaces can share an implementer -- which is LRM
         // 8.26.5's own `$cast(get_ref, put_ref)` example. So the fold is
         // restricted to a pair of ordinary classes, and everything else takes the
-        // run-time test (docs/design/interface-classes.md §6.2).
+        // run-time test (docs/design/interface-classes.md).
         if (!st.isClass() || (!dest_iface && !src_iface && !st.isAssignmentCompatible(dt))) {
             if (task_form) {
                 emit_cast_fatal(call, b, l);

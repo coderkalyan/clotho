@@ -1,123 +1,89 @@
-# Executables: `clotho build`
+# Executables (`clotho build`) decisions
 
-Status: **landed** for the machine clotho runs on (Linux x86-64 and AArch64
-with glibc, macOS, Windows through MinGW-w64). Cross-compilation is not built.
+Decisions for `clotho build design.sv`, which writes an executable that simulates the
+design and needs nothing where it runs beyond the C library, and nothing to build
+beyond clotho (no compiler, linker or libc dev files). Normative; code that disagrees
+is drift unless the decision here changes first. **Not yet** marks decisions the code
+does not follow. Landed for the host platform: Linux x86-64/AArch64 (glibc), macOS,
+Windows (MinGW-w64).
 
-`clotho build design.sv` writes an executable that simulates the design. It
-needs nothing installed where it runs beyond the C library, and building it
-needs nothing beyond clotho: no compiler, linker or C library development
-files. That is the point of it: a CI job builds once and runs the result, or
-copies it to any machine like the one it was built on.
-
-```
-design.sv --(front end, backend)--> one object per module --(lld, in-process)--> executable
-                                                                  ^
-                     embedded in clotho: executable runtime, compiler-rt,
-                     the C library's startup objects and static parts
-```
+Pipeline: front end + backend → one object per LLVM module → in-process lld →
+executable; the runtime, compiler-rt and C startup objects are embedded in clotho.
 
 ## One run, two hosts
 
-`run` and an executable must simulate identically, so everything a host does
-around the design goes through the runtime:
+- `run` and an executable simulate identically, so everything a host does around the
+  design goes through the runtime: `rt_run(config, design_main)` arms the run
+  (plusargs, `$system` tier, `--loose-stale-ref`, `--stop-time`) and returns the exit
+  status; the JIT and `ExeMain.cpp`'s `main` both call it.
+- The design's entry is `clotho_main`; the executable's `main` is the runtime's.
+- The backend emits `clotho_design` (`rt_design`): tick, `--allow-system` tier and
+  top name, fixed at compile time. An executable cannot be asked for a different
+  `$system` tier than it was generated for. `--stop-time` is parsed by the runtime
+  (`rt_parse_stop_time`) for both.
+- `tests/exe_test.cpp` builds every example and SVA fixture at both tiers and requires
+  the executable's stdout and exit status to equal `run`'s, and `run`'s stderr to
+  equal `build`'s compile output followed by the executable's output.
 
-- `rt_run(config, design_main)` (Runtime.h) arms a run (plusargs, `$system`
-  tier, `--loose-stale-ref`, `--stop-time`), calls the design and returns the
-  exit status. The JIT and the executable's `main` (ExeMain.cpp) both call it.
-- The design's entry is `clotho_main`, not `main`: the executable's `main` is
-  the runtime's.
-- The backend emits `clotho_design` (`rt_design`) beside it: the tick, the
-  `--allow-system` tier the design was compiled under, and the top-level name.
-  Those are fixed when the design is compiled, so an executable cannot be asked
-  for a different `$system` tier than its code was generated for.
-- `--stop-time` is parsed by the runtime (`rt_parse_stop_time`) for both.
+## Runtime links only the C library
 
-The differential test (tests/exe_test.cpp) builds every example and SVA
-fixture at both tiers and requires the executable's stdout and exit status to
-equal `run`'s, and `run`'s stderr to be what `build` printed while compiling
-followed by what the executable printed.
-
-## The executable runtime links only the C library
-
-An executable links `clotho_runtime_exe`: the runtime's own sources, compiled a
-second time against libc++'s headers so that no part of a C++ library is left
-to link. Shipping a C++ library inside clotho was rejected: libstdc++ and
-libgcc would make every clotho release carry GPL object code, and any C++
-library would have to be built for every target clotho cross-compiles to,
-where libc++'s headers are target-independent.
-
-What a header-only build cannot provide was removed from the runtime source,
-for both builds: the VCD writer's thread, mutex and condition variables are
-pthreads or Win32 (Os.h); aligned allocation is `posix_memalign` or
-`_aligned_malloc`; floating-point `std::to_chars` and `std::from_chars`, which
-live in the C++ library's compiled part, are `shortest_double` and
-`parse_double` (runtime/Strings.cpp), checked byte-identical to libstdc++'s on 26M
-doubles and 6M strings; `std::unordered_map` is ankerl's map; one guarded
-static is an atomic.
-
-The second build then sets (ExeConfig.h, CMakeLists.txt): no exceptions or
-RTTI; libc++ hardening off, as a release libstdc++ build has none; {fmt}
-header-only, without locales, with a `FMT_THROW` that names the failed
-expression instead of constructing an exception object. ExeSupport.cpp
-supplies the rest: `operator new`/`delete` over `malloc`, libc++'s
-`__libcpp_verbose_abort`, and `std::string`'s members that libc++ declares
-extern templates, instantiated from libc++'s own list as its `src/string.cpp`
-does. The archive's undefined symbols are the C library, libm, pthreads and
-compiler-rt's builtins.
+- `clotho_runtime_exe` is the runtime's sources compiled a second time against libc++
+  headers, so no C++ library is left to link. Rejected: shipping a C++ library —
+  libstdc++/libgcc would put GPL object code in every release, and any C++ library
+  must be built per cross-compile target whereas libc++ headers are
+  target-independent.
+- Runtime source (both builds) avoids what a header-only build cannot provide: VCD
+  writer thread/mutex/condvar are pthreads or Win32 (`Os.h`); aligned allocation is
+  `posix_memalign`/`_aligned_malloc`; float `std::to_chars`/`from_chars` are
+  `shortest_double`/`parse_double` (`runtime/Strings.cpp`, byte-identical to
+  libstdc++ on 26M doubles and 6M strings); `std::unordered_map` is ankerl's; the one
+  guarded static is an atomic.
+- The exe build (`ExeConfig.h`, CMake): no exceptions/RTTI, libc++ hardening off,
+  {fmt} header-only without locales and with a `FMT_THROW` naming the failed
+  expression. `ExeSupport.cpp` supplies `operator new/delete` over `malloc`,
+  `__libcpp_verbose_abort` and libc++'s extern-template `std::string` members.
+  Undefined symbols must be only libc, libm, pthreads, compiler-rt builtins.
 
 ## Linking
 
-The backend writes one object per LLVM module (module-split.md): each is
-optimized and generated on its own thread of the compile pool `run` uses, sized
-by `-j`, through the same per-module pipeline, into the scratch directory. lld
-runs inside clotho (`lld::lldMain`, src/link/Link.cpp) with the link line a
-compiler driver would build, written out per platform, and the objects as inputs
-in module order, root first. The files it needs are embedded in clotho when
-clotho is built (`#embed`, generated LinkKit.cpp) and extracted to a temporary
-directory for the link:
-
-| Platform | Embedded | Taken from the machine at link time |
-|---|---|---|
-| Linux (glibc) | runtime, compiler-rt builtins and crtbegin/crtend, glibc's `Scrt1.o`, `crti.o`, `crtn.o`, `libc_nonshared.a` | the dynamic linker, `libc.so.6` and `libm.so.6` clotho itself runs with (`dl_iterate_phdr`); a statically linked clotho, which runs with none, takes the dynamic linker from its fixed ELF ABI path and the libraries from the first standard directory (multiarch first) that has them |
-| macOS | runtime, compiler-rt builtins | none: a libSystem stub listing exactly the symbols the inputs need, each checked against this machine's libSystem |
-| Windows (MinGW-w64) | runtime, compiler-rt builtins, `crt2.o`, crtbegin/crtend, the MinGW-w64 CRT and import libraries | none |
-
-So an executable needs the C library clotho was built against, or a newer one:
-on Linux, glibc at least as new as the one that built clotho; on macOS, the
-macOS version clotho was built for.
-
-## Processor
-
-`--cpu` picks the processor for `exe`. The default is a baseline every
-machine of the kind has (`x86-64-v2`, `apple-m1`, `generic` Armv8-A), so an
-executable built on a new machine runs on an older CI runner; `native` is this
-machine exactly. The JIT keeps compiling for the host it runs on. Objects use
-an ordinary TargetMachine, not ORC's: a JIT TargetMachine on x86-64 defaults to
-the large code model, whose absolute addresses in `.text` are text relocations
-a macOS link refuses.
+- Each module is optimized and emitted to `design.<i>.o` on its own thread of the
+  `-j`-sized pool `run` uses, root first; lld runs in process (`lld::lldMain`,
+  `src/link/Link.cpp`) with the link line a compiler driver would build, per
+  platform, over the objects in module order. Link inputs are embedded at clotho
+  build time (`#embed`, generated `LinkKit.cpp`) and extracted to a temp dir.
+- Linux embeds the runtime, compiler-rt, crtbegin/crtend and glibc's `Scrt1.o`,
+  `crti.o`, `crtn.o`, `libc_nonshared.a`; at link time it takes the dynamic linker,
+  `libc.so.6`, `libm.so.6` clotho itself runs with (`dl_iterate_phdr`). A static
+  clotho uses the fixed ELF ABI path for the loader and the first standard
+  directory (multiarch first) that has the libraries. macOS embeds runtime +
+  compiler-rt and links a generated libSystem stub of exactly the needed symbols,
+  each checked against the host libSystem. Windows embeds runtime, compiler-rt,
+  `crt2.o`, crtbegin/crtend and MinGW-w64 CRT/import libs; nothing from the host.
+- An executable therefore needs a C library at least as new as the one clotho was
+  built against (glibc ≥ builder's; macOS ≥ the version clotho targets).
+- Objects use an ordinary `TargetMachine` (PIC, platform default code model), not
+  ORC's: a JIT target machine on x86-64 defaults to the large code model, whose
+  absolute addresses in `.text` are text relocations a macOS link refuses.
+- `--cpu` default is a baseline every machine of the kind has (`x86-64-v2`,
+  `apple-m1`, generic Armv8-A) so a CI-built executable runs on older runners;
+  `native` is the build machine. The JIT keeps targeting the host.
 
 ## DPI-C
 
-`--dpi-lib` objects and archives are linked in. A shared library is linked
-dynamically with an rpath to where it is; when the design has `export "DPI-C"`
-functions the executable is linked `--export-dynamic`, so the library can call
-them, which the JIT cannot offer. Windows has no such case: a DLL resolves its
-imports when it is built, so `build` refuses a DLL for a design with exports.
+- `--dpi-lib` objects/archives are linked in; a shared library links dynamically with
+  an rpath. A design with `export "DPI-C"` links the executable `--export-dynamic` so
+  the library can call back, which the JIT cannot offer. Windows DLLs resolve imports
+  at their own build time, so `build` refuses a DLL for a design with exports.
 
 ## Source locations
 
-Messages carry source locations as the compiler rendered them: relative to the
-directory `build` ran in. Run an executable from that directory, or build from
-the one it will run in, for paths that resolve. `--path-prefix-map <dir>=<new>`
-shows files under `<dir>` as `<new>` plus the rest of their path instead
-(SourceContext::shown_file), so a CI build can name sources the same way
-whatever directory the checkout is in: `--path-prefix-map "$PWD="` shows them
-relative to the checkout.
+- Messages carry locations as compiled, relative to `build`'s cwd. Run from that
+  directory or use `--path-prefix-map <dir>=<new>` (`SourceContext::shown_file`) to
+  name sources independent of checkout location (`--path-prefix-map "$PWD="`).
 
 ## Not built
 
-- Cross-compilation (`--target`): each target needs its executable runtime
-  built for it and its C library's startup files; the link itself is the same.
-- A clotho built with MSVC rather than MinGW-w64: the executable runtime's
-  flags are GCC/clang's.
+- Cross-compilation (`--target`): each target needs its own executable runtime and C
+  startup files; the link itself is unchanged.
+- A clotho built with MSVC: the executable runtime's flags are GCC/clang's.
 - A per-definition object cache for incremental builds (module-split.md).

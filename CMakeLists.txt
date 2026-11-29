@@ -259,7 +259,7 @@ FetchContent_Declare(
   # Without it `input logic [7:0] d` read x undriven instead of z, and a non-ANSI
   # `inout logic [7:0] d;` was rejected outright as a variable port with an inout
   # direction. Carries its own slang unit test. See
-  # docs/design/program-blocks.md §11.
+  # docs/design/program-blocks.md.
   #
   # slang-randseq-rule-pairing: two randsequence elaboration defects, both of
   # which silently hand the frontend the wrong AST rather than diagnosing.
@@ -268,7 +268,7 @@ FetchContent_Declare(
   # item's production; and the rule block symbol created the weight clause's
   # code block once per prod, which bound its statements N times and
   # desynchronized createRule's positional pairing for a rule with two or more
-  # code-block prods. See docs/design/randsequence.md §13.
+  # code-block prods. See docs/design/randsequence.md.
   #
   # slang-enum-cast-context: LRM 6.19.4 says "Casting to an enum type shall cause
   # a conversion of the expression to its base type", and 6.24.1 that a static

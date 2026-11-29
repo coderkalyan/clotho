@@ -530,7 +530,7 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
             // trigger forms take the handle as a value and work; the wait does
             // not, because a WaitEdge names a signal.
             // TODO: carry the handle value on a WaitEdge so `@(<any event
-            // expression>)` works; see docs/design/event-handles.md §6.
+            // expression>)` works; see docs/design/event-handles.md.
             fail("waiting on an event held in a subroutine argument or an "
                  "automatic local is not supported (triggering one is)");
         }
@@ -1248,7 +1248,7 @@ bool Lowerer::is_program_signal(const ValueSymbol& raw) {
 //
 // TODO: two candidate fixes, both larger than clause 24, so neither is taken
 // here. Recorded in full so the next person does not re-derive them
-// (docs/design/program-blocks.md §10):
+// (docs/design/program-blocks.md):
 //   1. Point `reactive.done`'s else-edge at `wheel.check`. Rejected: it HANGS.
 //      `wheel.check`'s own re-settle leaves only via `check`, and the
 //      reactive->Observed edge pops no ring entry, so it bumps no oscillation
@@ -1784,7 +1784,7 @@ const Lowerer::ClockingBlockState& Lowerer::clocking_state(const ClockingBlockSy
 // is re-read on every pass.
 //
 // Fork-captured automatics each live in a GC box (a one-field synthetic class,
-// docs/design/fork-join.md V4), not a signal, so the signal collector sees none of
+// docs/design/fork-join.md), not a signal, so the signal collector sees none of
 // them; each parks on its box's hidden change notifier instead, minted by
 // box_class_for because the design-wide pre-pass (WaitPropScan) saw this
 // expression.

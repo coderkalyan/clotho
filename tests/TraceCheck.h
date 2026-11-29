@@ -1,7 +1,7 @@
 #pragma once
 
 // Trace-check mode for the suite (docs/VERIFICATION.md, "Detectors"; docs/design/
-// scheduler-trace.md §6): in a build with CLOTHO_EXTRA_ASSERTS every design a test simulates
+// scheduler-trace.md): in a build with CLOTHO_EXTRA_ASSERTS every design a test simulates
 // is checked against the scheduler's rules while it runs, and the test that ran a design that
 // breaks one fails, naming the rule, the time, the activation, the control and the cause. The
 // checker is the runtime's (src/runtime/TraceCheck.cpp); this is the suite's side of it: the
@@ -35,7 +35,7 @@
 namespace clotho::test::trace_check {
 
 // A test case whose design breaks a rule and is understood: `bug` (a Clotho bug, with a row in
-// docs/design/scheduler-rules.md §4 or an entry in docs/TODO.md) or `rule` (the LRM allows what
+// docs/design/scheduler-rules.md or an entry in docs/TODO.md) or `rule` (the LRM allows what
 // the predicate refuses; the rule wants rewording).
 struct KnownEntry {
     std::string category;
@@ -100,9 +100,9 @@ public:
         throw std::runtime_error(
           "scheduler trace violation (" + rule + "): a design this test simulated breaks a rule of the scheduler\n" +
           report +
-          "  A Clotho bug, or a rule that needs rewording (docs/design/scheduler-rules.md §3), never a property of the\n"
+          "  A Clotho bug, or a rule that needs rewording (docs/design/scheduler-rules.md), never a property of the\n"
           "  design. Replay it with `clotho run` for locations. Once it is understood, a bug gets a row in\n"
-          "  docs/design/scheduler-rules.md §4 and an entry in tests/trace-check-known.txt.");
+          "  docs/design/scheduler-rules.md and an entry in tests/trace-check-known.txt.");
     }
 
     uint64_t                                 violations() const { return violations_; }

@@ -18,7 +18,7 @@ namespace {
 // JIT-run a module and capture stdout (mirrors string_test.cpp). Expectations
 // below are cross-checked against iverilog where its class support suffices;
 // iverilog 13 rejects handle comparison, nested member paths, and
-// self-references (see docs/design/classes.md §10).
+// self-references (see docs/design/classes.md).
 std::string run_capture(std::string_view source) {
     const LowerResult r = lower_text(source);
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
@@ -405,7 +405,7 @@ TEST_CASE("property power-on defaults by domain") {
 
 // Inherited field + own field, an inherited method run on a derived object, and
 // a non-virtual override selected by the STATIC handle type (the reference test
-// distinguishing non-virtual binding from dispatch, docs/design/classes.md §10):
+// distinguishing non-virtual binding from dispatch, docs/design/classes.md):
 // `bh` points at the derived object yet `bh.who()` calls Base::who.
 TEST_CASE("class inheritance: fields, inherited method, non-virtual override") {
     constexpr std::string_view src = R"(
@@ -2619,8 +2619,8 @@ TEST_CASE("class registration: a property whose type fails after interning must 
 
 // -- Interface classes (LRM 8.26) --
 //
-// Oracle situation, measured on this workstation (docs/design/interface-classes.md
-// §14): iverilog 13 cannot parse an `interface class` at all ("syntax error" on the
+// Oracle situation, measured on this workstation (docs/design/interface-classes.md):
+// iverilog 13 cannot parse an `interface class` at all ("syntax error" on the
 // declaration), so it is no oracle here. Verilator 5.050 implements a large subset
 // and every expectation below that it can run was cross-checked against it; the two
 // it gets WRONG against explicit LRM text are marked LRM-pinned at their case, so a
@@ -2818,7 +2818,7 @@ TEST_CASE("interface class: a diamond and an inherited parameter") {
 // implements 'I' but is missing implementation for 'f'". slang's flattened
 // `getImplementedInterfaces()` has the same blind spot -- it is written only for the
 // class carrying the `implements` clause -- which is why the interface closure here
-// unions the whole base chain (docs/design/interface-classes.md §11.1).
+// unions the whole base chain (docs/design/interface-classes.md).
 TEST_CASE("interface class: the implementation comes from a base class") {
     constexpr std::string_view src = R"(
         interface class I; pure virtual function int f(); endclass
@@ -2939,7 +2939,7 @@ TEST_CASE("interface class: a pure virtual task consumes time through the handle
 // **LRM 8.26.5 only.** Verilator 5.050 folds this to a guaranteed failure
 // (`%Warning-CASTCONST: $cast will always return zero`) and then dereferences null at
 // run time; slang emits the same wrong verdict as a warning, which clotho drops for
-// an interface operand (docs/design/interface-classes.md §6.4).
+// an interface operand (docs/design/interface-classes.md).
 TEST_CASE("interface class: $cast between two interface handles") {
     constexpr std::string_view src = R"(
         interface class PutImp; pure virtual function void put(int a); endclass

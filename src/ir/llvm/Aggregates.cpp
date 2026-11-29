@@ -199,7 +199,7 @@ Guarded Backend::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
             lv.chg_body_ty = lv.root_ty;
         }
     }
-    // The write barrier's precision knob (§7): a member that cannot reach a class
+    // The write barrier's precision knob: a member that cannot reach a class
     // handle cannot be the store that needs remembering, so `obj.count = 5` and
     // `obj.name = "x"` drop the owner here and emit nothing, while `obj.h`,
     // `obj.q` and `obj.nested.h` keep it. reaches_class_handle is the transitive
@@ -404,7 +404,7 @@ void Backend::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Val
 // This is what a BY-VALUE copy of a managed-leaf aggregate needs and what
 // emit_agg_storage_copy cannot do: duplicating the bytes of a string or
 // container leaf would leave two owners of one allocation, and the second
-// deinit would free it twice (docs/design/data-model.md §6, the "Aggregate,
+// deinit would free it twice (docs/design/data-model.md, the "Aggregate,
 // managed leaf" row). The sibling of emit_agg_init / emit_agg_deinit, walking
 // the same array loop and struct recursion.
 //

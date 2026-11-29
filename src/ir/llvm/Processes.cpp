@@ -153,7 +153,7 @@ void Backend::lower_fork_inst(Index i) {
     // A `join` record is normally a frame slot, which is sound because the parent
     // outlives every child. `kill` breaks that: the parent can be aborted with
     // children still live, and a child decrementing a freed frame's record is a
-    // use-after-free (docs/design/process-class.md §11 hazard 2). So in a design
+    // use-after-free (docs/design/process-class.md, hazard 2). So in a design
     // with process control every kind takes the heap, refcounted record.
     const bool heap   = fi.kind != ForkKind::Join || design_uses_process_;
     auto*      rty    = fork_record_ty(heap);
@@ -174,7 +174,7 @@ void Backend::lower_fork_inst(Index i) {
         // suspend between the alloc and the release for an abort to land in, and
         // it never stores a parent for a surviving child to wake. That also keeps
         // the slot -- an alloca hoisted to coro.begin -- off the one path a plain
-        // FUNCTION can reach (LRM 13.4.4, docs/design/fork-join.md §V5).
+        // FUNCTION can reach (LRM 13.4.4, docs/design/fork-join.md).
         if (design_uses_process_ && !none) {
             b_.CreateStore(rec, fork_live_slot());
         }
@@ -189,7 +189,7 @@ void Backend::lower_fork_inst(Index i) {
     // captured enclosing-frame local, rec). Each capture is an ArgDir::Ref
     // formal of every child (lower/Statements.cpp's lower_fork), passed exactly as
     // A capture is a GC box HANDLE by value, for every join kind
-    // (docs/design/fork-join.md V4), so there is no place to bind, no relocation
+    // (docs/design/fork-join.md), so there is no place to bind, no relocation
     // epoch to carry and no signal-waiter snapshot to take: a handle is a handle
     // whoever holds it, and the box stays alive off the child's own frame, which
     // is a conservative GC root.
@@ -331,7 +331,7 @@ void Backend::lower_fork_inst(Index i) {
         // emit_zero_delay_push does: the wake we are waiting for is guaranteed to
         // arrive -- the due child delivers it from its epilogue, on the abort path
         // as much as the normal one (a killed child still decrements and still
-        // wakes us, §7.1 point 1). A `kill` or `disable` landing on us meanwhile
+        // wakes us, point 1). A `kill` or `disable` landing on us meanwhile
         // must therefore stand down rather than push a second copy of this handle:
         // two copies resumed the activation twice, and the second resume jumped
         // through the frame the first one had already destroyed -- a call through
@@ -779,7 +779,7 @@ void Backend::emit_wait_abort_exit(llvm::BasicBlock* leave) {
 //   { i32 ctl, i32 refs, ptr acts, ptr waiters, ptr rng, ptr join_rec,
 //     ptr obj, ptr parent, ptr first_child, ptr next_sib, ptr prev_sib }
 //
-// See docs/design/process-class.md §4.
+// See docs/design/process-class.md.
 llvm::StructType* Backend::pcb_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     auto* i32 = b_.getInt32Ty();
@@ -988,9 +988,9 @@ void Backend::emit_proc_park_notify() {
 // The `process` object naming `pcb`, created on first demand and memoized in the
 // block. One object per thread is what makes handle identity a pointer compare:
 // `process::self() == process::self()` has to hold, and clotho compares class
-// handles with a bare icmp (docs/design/process-class.md §5.1).
+// handles with a bare icmp (docs/design/process-class.md).
 //
-// The object is a collected class body like any other (§4.2): the allocator returns
+// The object is a collected class body like any other: the allocator returns
 // the handle with the body zeroed and its metadata written, FINALIZE included, and its
 // finalizer (class_finalizer_fn) drops the reference the object takes on the block
 // below and clears the memo. The memo is weak -- a PCB is native storage the collector
@@ -1804,8 +1804,7 @@ void Backend::emit_proc_unlink_node(llvm::Value* node) {
 //
 // The node is the event waiter node plus the two queue words it is linked into,
 // which is what lets `Leave` repair the tail without assuming the head and tail
-// members are adjacent in the body. See docs/design/mailbox-and-semaphore.md
-// §5.
+// members are adjacent in the body. See docs/design/mailbox-and-semaphore.md.
 llvm::StructType* Backend::sync_node_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, ptr });
@@ -2001,7 +2000,7 @@ void Backend::emit_sync_wake(llvm::Value* qhead, bool all) {
 // came back as its head. The abort test is HERE rather than left to
 // lower_region's poll because the frontend's retest loop re-parks without
 // reaching the end of the instruction -- the shape that made a killed `await`
-// unkillable (docs/design/mailbox-and-semaphore.md §6.3).
+// unkillable (docs/design/mailbox-and-semaphore.md).
 void Backend::lower_sync_wait(Index i) {
     if (hdl_ == nullptr || sched_ptr_ == nullptr) {
         throw BackendError{ "internal: a blocking synchronization method with no thread" };

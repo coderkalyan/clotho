@@ -1375,7 +1375,7 @@ int main(int argc, char** argv) {
     // coverage model carries its own destination.
     config.coverage_report = options.coverage.value_or(config.coverage_report);
     // Class objects are always collected (LRM 8.4 makes reclamation unobservable,
-    // and docs/design/garbage-collection.md §12 records the measurements that made
+    // and docs/design/garbage-collection.md records the measurements that made
     // an uncollected mode not worth keeping). What is left on the CLI only tunes
     // the collector, and every one of these is compiled into the artifact, so a
     // `build` and the `run` of what it built must be given the same values.
@@ -1483,7 +1483,7 @@ int main(int argc, char** argv) {
     // (docs/design/cli.md), so lint is not a different pipeline -- it is that
     // pipeline with no artifact and its own exit-status rule. Its real reason to
     // exist separately is to be the home of the third severity policy
-    // (synthesis-and-lsp-scoping.md §3.4), which does not exist yet: today lint
+    // (synthesis-and-lsp-scoping.md), which does not exist yet: today lint
     // and build report identically and only their outputs differ.
     //
     // Deliberately ahead of the `ok` gate below. A design with a member that

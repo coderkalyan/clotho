@@ -10,8 +10,8 @@
 # another rule still fails the test.
 #
 #   bug    A real Clotho bug that the fix of is not landed: a row in docs/design/
-#          scheduler-rules.md §4 or an entry in docs/TODO.md says which.
+#          scheduler-rules.md or an entry in docs/TODO.md says which.
 #   rule   The LRM allows what the predicate refuses. Names the rule of
-#          docs/design/scheduler-rules.md §3 to reword.
+#          docs/design/scheduler-rules.md to reword.
 #
 # The wording of LRM clauses cited here is not yet checked against the LRM text.

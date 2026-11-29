@@ -226,7 +226,7 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
     // being open, against zero false unused-net. Reporting them would be the
     // server inventing 108 problems; the cost of silencing them is a genuinely
     // undriven net in a self-contained file going unreported, which is the
-    // right direction to err (§7 of docs/design/lsp.md).
+    // right direction to err (docs/design/lsp.md).
     if (partial) {
         engine.setSeverity(slang::diag::UndrivenNet, slang::DiagnosticSeverity::Ignored);
         engine.setSeverity(slang::diag::UndrivenPort, slang::DiagnosticSeverity::Ignored);
@@ -996,7 +996,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         // descriptor's interface regions are sized to. Only complete now, after
         // every top -- one top can declare an interface a class under the next one
         // implements -- and both stay zero for a design that declares none, which is
-        // what keeps such a design's descriptors bit-identical (§9).
+        // what keeps such a design's descriptors bit-identical (see docs/design/interface-classes.md).
         module->iface_count      = static_cast<uint32_t>(iface_ids.ids.size());
         module->iface_slot_count = static_cast<uint32_t>(iface_ids.slots.size());
     } catch (const LowerError& e) {

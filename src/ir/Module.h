@@ -315,7 +315,7 @@ struct Process {
     // would also be scheduled in the Reactive region"), and, once ports land, a
     // program port copy. Such a body is seeded and woken onto the reactive CONTINUOUS
     // ring, which the reactive drain empties before the reactive ring program code
-    // runs from (docs/design/program-blocks.md §3.1), and its parks are reactive-home;
+    // runs from (docs/design/program-blocks.md), and its parks are reactive-home;
     // nothing else about it differs from an ordinary Activation::Always process.
     //
     // A flag rather than a new Activation, because the two questions are
@@ -848,8 +848,8 @@ struct ClassDesc {
 //
 // Bin bounds are constant here because a non-constant one is refused in the
 // frontend for now: LRM 19.5.1 allows a covergroup formal in a bin range, which
-// makes the bin SET a per-instance run-time quantity. See the design document's
-// §6.2 on what lifting that costs.
+// makes the bin SET a per-instance run-time quantity. See the design document
+// on what lifting that costs.
 
 // One inclusive value range of one bin, in the coverpoint's own value space.
 struct CoverRange {
@@ -1191,7 +1191,7 @@ public:
 
     // Record that `class_ref` is the built-in `process` class (LRM 9.7). Its object
     // names a native control block, which the object's finalizer releases
-    // (docs/design/process-class.md §4.2). Keyed on the interned Ref, like
+    // (docs/design/process-class.md). Keyed on the interned Ref, like
     // set_iface_type_id, so each Lowerer that interns `std::process` registers its own.
     void set_process_class(Ref class_ref) {
         process_classes_.push_back(class_ref);

@@ -324,13 +324,13 @@ const Lowerer::RandSeqCtx& Lowerer::randseq_block(const RandSequenceStatement& r
                 continue;
             }
             // A variable a DETACHING fork also captured lives in a GC box rather
-            // than in the frame (docs/design/fork-join.md V4), so there is no
+            // than in the frame (docs/design/fork-join.md), so there is no
             // frame slot to alias. Its box HANDLE travels by value instead --
             // reference semantics come from the box, and a first-class handle is
             // a GC root, where a `ref` into the box's body would be a bare
             // interior pointer held across a suspend (a production is a task) and
             // would break the moment evacuation is switched on
-            // (docs/design/garbage-collection.md §8).
+            // (docs/design/garbage-collection.md).
             ctx.captures.push_back({ sym, fn_ctx_->boxed.contains(sym) });
         }
     }

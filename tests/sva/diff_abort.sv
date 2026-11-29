@@ -27,7 +27,7 @@
 //
 // ---------------------------------------------------------------------------
 // WHAT THE LRM ACTUALLY SAYS, because the scoping note in
-// docs/design/sva-property-layer.md §6 states it the wrong way round.
+// docs/design/sva-property-layer.md states it the wrong way round.
 // ---------------------------------------------------------------------------
 //
 // LRM 16.12.14, on the verdicts:
@@ -39,7 +39,7 @@
 //   "For ... reject_on ... and ... sync_reject_on ... the overall evaluation
 //    of the property results in FALSE."
 //
-// and on the timing, which is the part §6 gets backwards:
+// and on the timing, which is the part the scoping note gets backwards:
 //
 //   "The operators accept_on and reject_on are evaluated at the granularity
 //    of the SIMULATION TIME STEP like disable iff, but their abort condition
@@ -55,7 +55,7 @@
 // DIFFERENCES -- disable iff is the one that reads live values (16.15), not the
 // plain abort forms. The async/sync split is purely about WHEN the sampled
 // condition is looked at: at every simulation time step, or only at the ones
-// carrying a clocking event. §6's claim that "the sync_ forms sample, the plain
+// carrying a clocking event. The note's claim that "the sync_ forms sample, the plain
 // forms do not" is wrong on the LRM. See the note on under-determined corners
 // below.
 //

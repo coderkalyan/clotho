@@ -375,7 +375,7 @@ void Backend::emit_encoding_check(Plane v, bool four, Index at) {
 // The site record for one dereference of a ref formal, built in the CALLEE:
 // where the stale access is, and the callee's name for the formal. The
 // container's name is not here — the runtime resolves it from the epoch pointer
-// (rt_ref_names, §3.3), so no part of the report rides on the call.
+// (rt_ref_names), so no part of the report rides on the call.
 llvm::Constant* Backend::ref_site_global(const SourceText& at, std::string_view formal) {
     auto* const i32  = b_.getInt32Ty();
     auto* const rec  = ref_site_ty();
@@ -391,7 +391,7 @@ llvm::Constant* Backend::ref_site_global(const SourceText& at, std::string_view 
 }
 
 // Register the design's epoch-to-name table before any process runs
-// (docs/design/data-model.md §3.3). One entry per container signal, keyed by
+// (docs/design/data-model.md). One entry per container signal, keyed by
 // the address of its relocation epoch, which is the only handle a staleness
 // report holds. Signals only: their handles live in the state global at a fixed
 // address, whereas a container in a class body or inside another container's
@@ -434,8 +434,8 @@ void Backend::emit_ref_name_table() {
 }
 
 // Guard one dereference of a `ref` formal against its actual's container
-// having been restructured since the ref was formed (docs/design/data-model.md
-// §3). Emitted by local_lvalue, so it covers every read and write through the
+// having been restructured since the ref was formed (docs/design/data-model.md).
+// Emitted by local_lvalue, so it covers every read and write through the
 // formal, including those that straddle a task's suspend — which is exactly
 // when a container can move under a live ref.
 //

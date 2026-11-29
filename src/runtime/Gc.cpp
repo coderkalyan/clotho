@@ -35,18 +35,18 @@
 //
 // COLLECTION HAPPENS AT A SAFEPOINT, EXCEPT WHEN AN ALLOCATION LOOP NEVER REACHES ONE.
 // The ordinary collection runs at a scheduler region boundary, the one place with no
-// live JIT frame (design §6.1, F1): crossing the budget raises mutator.request and the
+// live JIT frame: crossing the budget raises mutator.request and the
 // next boundary collects. A loop that allocates and never suspends reaches none, so
 // once kEmergencyFactor budgets have been spent without one, the allocation slow path
 // collects from inside the allocation. That collection runs with JIT frames live, so it
 // also scans the native stack and the registers conservatively (push_stack_roots);
-// design §6.1, "Why collecting inside an allocation is sound", is the argument that this
+// the design doc ("Why collecting inside an allocation is sound") is the argument that this
 // finds everything the running code still uses. With no stack extent recorded
 // (rt_gc_run_enter) allocation never collects.
 //
 // THE SAFEPOINT IS A BYTE. Generated code polls `mutator.request` inline -- a
 // load, a test and a not-taken branch -- and calls rt_gc_safepoint_slow() only
-// when it is set (Gc.h:144-149, design §6.1-§6.2). So that byte is the whole of
+// when it is set (Gc.h:144-149). So that byte is the whole of
 // "a collection is due": charge_budget() raises it when the nursery budget runs
 // out, buffers_pressure() when owned buffers have grown by a budget, and a
 // stress-mode collection re-arms it at the end of every collection, because the
@@ -133,7 +133,7 @@ constexpr uint64_t kLargeObjectBytes = RT_GC_LARGE_OBJECT_BYTES;
 // is remotely this large, so a bigger `bytes` means the registry node or the range
 // registration is corrupt and the word-wise loop below would run off the end.
 [[maybe_unused]] constexpr uint64_t kScanBytesMax = 1ull << 32;
-// Runaway bounds for the container walk (§3.3), design limits neither. A corrupt
+// Runaway bounds for the container walk, design limits neither. A corrupt
 // element descriptor whose `inner` chain closed on itself would reinterpret element
 // bytes as containers forever, and a container handle read out of bytes that are no
 // longer the object's would name an arbitrary length. 2^28 containers is far past any
@@ -173,7 +173,7 @@ constexpr size_t kRememberedMax = 1u << 20;
 // every table, which needs no log and so loses no store. 2^20 entries is 8 MiB of vector.
 constexpr size_t kLoggedCardsMax = 1u << 20;
 
-// The growth rule that picks the kind when cfg.full_every is 0 (§7). A young
+// The growth rule that picks the kind when cfg.full_every is 0. A young
 // collection cannot reclaim old garbage, so old garbage grows monotonically between
 // full collections; a full collection once the old generation holds kFullGrowthFactor
 // times the live bytes the LAST FULL collection measured bounds floating garbage at a
@@ -191,7 +191,7 @@ constexpr uint64_t kFullGrowthFactor = 2;
 constexpr uint64_t kFullGrowthFloor  = kChunkBytes;
 
 // How many nursery budgets of allocation, with no safepoint reached, make an
-// allocation collect from inside itself (§6.1). The first budget only raises the
+// allocation collect from inside itself. The first budget only raises the
 // request flag, which a region boundary answers, so a design that suspends every so
 // often never reaches this. A design that does not suspend is bounded by this many
 // budgets of garbage above its live set, and each emergency collection is amortised
@@ -350,14 +350,14 @@ struct GcState {
     // state. A field rather than a parameter threaded through
     // mark_and_push -> trace_one -> drain, because the kind is tested in exactly ONE
     // place (mark_and_push) and every other marking function stays kind-agnostic:
-    // one marking path parameterised by kind, never two copies (§7).
+    // one marking path parameterised by kind, never two copies.
     uint32_t kind = RT_GC_KIND_FULL;
     // The remembered set: the OLD objects logged since the last collection, drained as
     // a root set at the start of the next one and cleared there. Per-mutator by
     // construction -- there is exactly one mutator, g_mutator below -- and it lives
     // here rather than in rt_gc_mutator for the reason hole_start does: no emitted
     // instruction touches it. The barrier's out-of-line half is a CALL, so the vector
-    // needs no ABI-visible layout, and §6.2's multi-threaded milestone moves it into
+    // needs no ABI-visible layout, and the multi-threaded milestone moves it into
     // the mutator beside frames_head when the mutator becomes per-thread.
     std::vector<void*> remembered;
     // Set when the remembered set hit kRememberedMax and stopped recording. The next
@@ -379,7 +379,7 @@ struct GcState {
     // old already, so what that collection adds to bytes_live beyond them is promotion.
     uint64_t retraced_bytes = 0;
 
-    // -- Pressure and emergency collection (§6.1, §6.5) --
+    // -- Pressure and emergency collection --
     //
     // Bytes charge_budget() has been handed since the last collection: every hole and every
     // large cell. rt_gc_mutator::budget_left is refilled each time it runs out, so it cannot
@@ -508,7 +508,7 @@ struct GcState {
     // which it puts back before the sentinel when it retires the rest.
     std::vector<rt_gc_frame*> open_frames;
 
-    // Containers of class handles (§3.3, Gc.h:226-268). Those of design state are in the root
+    // Containers of class handles (Gc.h:226-268). Those of design state are in the root
     // tables, borrowed as `roots` is. `containers` is the dynamically-scoped registry, keyed by
     // handle address so a removal is a hash erase rather than a scan of every live activation's
     // locals. `container_work` is the container half of the mark fixpoint.
@@ -591,7 +591,7 @@ rt_gc_mutator g_mutator{ .cursor      = nullptr,
 
 // rt_gc_alloc must never return null: the ClassNew site elides the null guard on a
 // fresh handle (ir/llvm/Inst.cpp, lower_inst), so a null return would be a silent
-// wrong-code bug rather than a diagnosable one (Gc.h:189-192, design §4.3).
+// wrong-code bug rather than a diagnosable one (Gc.h:189-192).
 [[noreturn]] void oom_fatal(uint64_t size, const rt_alloc_site* site) {
     char head[192];
     std::snprintf(head, sizeof(head),
@@ -605,7 +605,7 @@ rt_gc_mutator g_mutator{ .cursor      = nullptr,
     alloc_failed(site, head, note);
 }
 
-// --gc-heap-max, enforced (§6.1): the heap is at its ceiling, an emergency collection
+// --gc-heap-max, enforced: the heap is at its ceiling, an emergency collection
 // reclaimed everything the design can no longer reach, and this object still does not
 // fit. The live figure is what that collection measured, so the user sees how much of the
 // ceiling is theirs.
@@ -1079,7 +1079,7 @@ void charge_budget(rt_gc_mutator* mut, uint64_t bytes) {
     // (Gc.h:157-161). Raising the byte is ALL that happens here: whether the allocation
     // itself collects is decided by emergency_due() at the top of alloc_object, once
     // kEmergencyFactor budgets have gone by with no region boundary to answer this one
-    // (design §6.1).
+    // (docs/design/garbage-collection.md).
     mut->request     = 1;
     mut->budget_left = g.cfg.nursery_bytes;
     assert(mut->budget_left > 0 && "a reset budget is never immediately spent");
@@ -1214,7 +1214,7 @@ uint8_t* bump(rt_gc_mutator* mut, uint64_t size) {
     return start;
 }
 
-// -- Collection from inside an allocation (design §6.1) -----------------------
+// -- Collection from inside an allocation -------------------------------------
 
 uint32_t choose_kind();  // the collection policy, below
 uint64_t heap_bytes();   // likewise
@@ -1344,7 +1344,7 @@ uint8_t* refill_and_bump(rt_gc_mutator* mut, uint64_t size, const rt_alloc_site*
 uint8_t* alloc_small(rt_gc_mutator* mut, uint64_t size, const rt_alloc_site* site) {
     assert(size <= kLargeObjectBytes);
     assert(mut->cursor <= mut->limit && "the bump range is well-formed");
-    // The test generated code inlines (design §4.3). A null cursor fails it because
+    // The test generated code inlines. A null cursor fails it because
     // drop_hole() nulls `limit` alongside it, so the empty-hole case costs no second
     // branch here and none there.
     if (mut->cursor != nullptr && size <= static_cast<uint64_t>(mut->limit - mut->cursor)) {
@@ -1445,7 +1445,7 @@ void* alloc_object(rt_gc_mutator* mut, uint64_t size, const rt_gc_map* map,
     assert_map(map);
     assert(size == map->size && "the backend passes map->size");
 
-    // The one place an allocation collects (§6.1), and before it allocates rather than
+    // The one place an allocation collects, and before it allocates rather than
     // after: the object about to exist cannot be found half-built, and what the caller
     // holds is no different from what it holds across any call it makes.
     if (emergency_due()) {
@@ -1516,7 +1516,7 @@ void push_marked(void* handle) {
 // this collection, or OLD in a young one.
 //
 // Marking is promotion: these are sticky mark bits, a survivor is old in place with
-// nothing copied (§7), and surviving ONE collection is what makes an object old.
+// nothing copied, and surviving ONE collection is what makes an object old.
 // stats.promoted counts the first time only, which kMetaWasOld tells apart from a full
 // collection marking again an object whose mark it cleared.
 //
@@ -1526,7 +1526,7 @@ void push_marked(void* handle) {
 // collection that promoted it also TRACED it: every reference the object held at that
 // instant named an object the same collection marked, so every un-mutated out-edge of an
 // OLD object names another OLD object, which no young collection frees. The mutator is
-// stopped for the whole collection (design §6.1), so no store can slip in between
+// stopped for the whole collection, so no store can slip in between
 // "traced" and "promoted". And every reference written into the object AFTER that point
 // takes the write barrier's taken edge -- `(meta & (MARK|LOGGED)) == MARK` -- so the
 // object is in the remembered set and the next collection traces it from there, which
@@ -1543,7 +1543,7 @@ void push_marked(void* handle) {
 // And the runtime traces a remembered object through the ORDINARY path --
 // push_remembered_roots puts it on the same worklist every other object uses, so
 // trace_one walks its handle offsets AND pushes its container leaves for the element
-// walkers (§3.3). That is not incidental: a bespoke field walk over map->handles would
+// walkers. That is not incidental: a bespoke field walk over map->handles would
 // trace `old.f = fresh` and lose `old.q.push_back(fresh)`, freeing an object a live queue
 // still points at.
 //
@@ -1564,7 +1564,7 @@ void push_marked(void* handle) {
 // By induction over collections, an OLD object outside the remembered set has no
 // out-edge this collection could reach that is not already covered. Skipping it loses
 // nothing, and skipping it is what makes a young collection cost the young survivors
-// instead of the whole component tree (§7).
+// instead of the whole component tree.
 void mark_and_push(void* handle) {
     assert(handle != nullptr);
     assert(g.kind == RT_GC_KIND_YOUNG || g.kind == RT_GC_KIND_FULL);
@@ -1582,7 +1582,7 @@ void mark_and_push(void* handle) {
     push_marked(handle);
 }
 
-// -- Handle-bearing containers (design §3.3, Gc.h:226-268) --------------------
+// -- Handle-bearing containers (Gc.h:226-268) ---------------------------------
 //
 // A container's payload is malloc'd, not GC-heap memory, so neither root path finds
 // the handles inside it: a precise root table describes state-buffer words, and a
@@ -1629,7 +1629,7 @@ void push_container(void* handle, uint32_t kind, const rt_elem_ops* ops) {
 // can reach is state-resident, registered live, or inside an object no collection has
 // freed, so a non-resolving element means the descriptor is wrong rather than that the
 // bytes are stale. It stays a skip in release because a misclassified element -- a chandle
-// lowers to the same 64-bit plane (design §3.4) -- must not be traced either way.
+// lowers to the same 64-bit plane -- must not be traced either way.
 void mark_container_handle(void* child) {
     if (child == nullptr) {
         return;  // a null element is the power-on default (LRM Table 7-1)
@@ -1640,10 +1640,10 @@ void mark_container_handle(void* child) {
         return;
     }
     if (g.verifying != 0) {
-        // §13 for containers: the mark phase has already run, so every handle inside a
+        // Verify mode for containers: the mark phase has already run, so every handle inside a
         // live container is one this collection would spare -- marked, or OLD in a young
-        // collection, which is the same statement about liveness reached without a mark
-        // (§7). One predicate for both, asserted, never re-marked.
+        // collection, which is the same statement about liveness reached without a mark.
+        // One predicate for both, asserted, never re-marked.
         if (g.verifying == kVerifyUnlogged) {
             assert(is_marked_now(resolved) &&
                    "an unlogged container of design state names a young object: a mutation of it was not logged");
@@ -1768,7 +1768,7 @@ uint32_t key_u32(KeyCursor& c) {
 //
 // The ONE place the key byte order is undone. emit_key_bytes writes byte 0 as the most
 // significant and applies no sign flip, a handle being unsigned
-// (ir/llvm/AssocArrays.cpp, docs/design/assoc-keys.md §2), so the word is reassembled
+// (ir/llvm/AssocArrays.cpp, docs/design/assoc-keys.md), so the word is reassembled
 // MSB-first. Byte-wise also because nothing about a key handle is aligned: the span is
 // serialized leaf by leaf with no padding. The word is the object's identity number,
 // not its address (rt_gc_identity): a key holds its object, so the number of a key in a
@@ -1921,12 +1921,12 @@ struct AssocWalk {
 // One live element image of an associative array, plus its normalized key bytes. A
 // null `key` is the pattern default (LRM 7.9.11), a live element image with no key:
 // reading any absent index yields it, so a handle inside it is a strong reference
-// (design §9, "a handle in a live element of a traced container").
+// ("a handle in a live element of a traced container" in the design doc).
 //
 // A handle inside a KEY is a strong reference for the same reason and one the collector
 // has to decode: the key bytes are the only copy of the handle, so `m[obj] = 1` keeps
 // `obj` alive and `m.first(k)` hands it back for dereference
-// (docs/design/garbage-collection.md §3.3a). A bare `int m[C]` is the one-word case of
+// (docs/design/garbage-collection.md). A bare `int m[C]` is the one-word case of
 // the same walk and not a path of its own (ir/llvm/AssocArrays.cpp, assoc_key_shape).
 void assoc_visit_image(void* elem, const uint8_t* key, uint32_t klen, void* ctx) {
     assert(elem != nullptr && "a visited element image has an address");
@@ -2234,7 +2234,7 @@ void log_containers_in(uint32_t table, uint64_t first, uint64_t last) {
 }
 
 // One slot as a root. Precise, and needing no validation for correctness -- but a slot the
-// backend misclassified (a `chandle` lowers to the same 64-bit plane, design §3.4) would have
+// backend misclassified (a `chandle` lowers to the same 64-bit plane) would have
 // us trace a foreign DPI pointer, so a non-resolving precise root is fatal rather than
 // skipped. There is no staleness path for a root slot: design state is never recycled heap.
 void read_root_slot(const rt_gc_roots* t, uint32_t i) {
@@ -2328,8 +2328,8 @@ void push_precise_roots() {
 // Conservative scan of a byte range. Every candidate is validated against our own
 // metadata -- it must land in a live block, be RT_GC_ALIGN-aligned once walked
 // back, and have its object-start bit set -- which makes this much stronger than
-// Boehm-style conservatism (design §5.2). Hits are pinned; the pin is inert today
-// and exists so evacuation stays a policy change (§5.3).
+// Boehm-style conservatism. Hits are pinned; the pin is inert today
+// and exists so evacuation stays a policy change.
 void scan_conservative(const uint8_t* base, uint64_t bytes) {
     assert(base != nullptr || bytes == 0);
     assert(bytes <= kScanBytesMax && "an implausible conservative range length");
@@ -2591,9 +2591,9 @@ void release_dead_identities() {
     g.stats.identities = g.identity.size();
 }
 
-// -- The native stack, for a collection run from inside an allocation (§6.1) ---
+// -- The native stack, for a collection run from inside an allocation ---------
 //
-// Why this is sound is the argument in design §6.1; this is the mechanism. The stack and
+// Why this is sound is the argument in the design doc; this is the mechanism. The stack and
 // the registers are roots exactly as a suspended coroutine's frame is -- every word is
 // validated against the heap's own metadata, and a hit is pinned, which in a non-moving
 // heap is retention and nothing else -- so nothing here is new to the collector except
@@ -2664,7 +2664,7 @@ void release_parked() {
     g.parked.resize(keep);
 }
 
-// -- The remembered set (§7) --------------------------------------------------
+// -- The remembered set -------------------------------------------------------
 //
 // The barrier's record of the old-to-young edges a young collection could not
 // otherwise see. Two producers -- rt_gc_remember(), the out-of-line half of the
@@ -2735,13 +2735,13 @@ void push_remembered_roots() {
 void unpin_all() {
     for (void* h : g.pinned) {
         uint8_t* const m = meta_ptr(h);
-        // §13's pin audit: every collection-scoped pin must still be held here, and
+        // The verify mode's pin audit: every collection-scoped pin must still be held here, and
         // after this loop no object anywhere carries one -- which is the negative
         // space rt_gc_verify() then asserts across the whole heap.
         assert((*m & RT_GC_META_PINNED) != 0 && "a collection-scoped pin was cleared early");
         // Marked, or OLD and therefore live without being marked: a young collection does
         // not mark an un-remembered OLD object, so a conservative hit on one pins it and
-        // stops there (mark_and_push). One predicate covers both, which is the §13 claim
+        // stops there (mark_and_push). One predicate covers both, which is the verify-mode claim
         // it always was -- a pin names a live object.
         assert(is_marked_now(h) && "a pinned object is a live object");
         *m = static_cast<uint8_t>(*m & ~RT_GC_META_PINNED);
@@ -3070,7 +3070,7 @@ void sweep() {
 
 // Every remaining finalizer at teardown, live or not. Not needed for correctness
 // -- the process is exiting -- but it is what makes LeakSanitizer meaningful for
-// class objects, which is this work's acceptance evidence (§13).
+// class objects, which is this work's acceptance evidence.
 //
 // Deliberately NOT counted into stats.finalized: that counter means "finalized by a
 // collection", so a garbage cycle dropped mid-run bumps it and a cycle that
@@ -3164,7 +3164,7 @@ uint64_t sat_add(uint64_t a, uint64_t b) {
 
 // Measure the growth of owned buffers from here: what the collection that just ended left
 // is the baseline, one budget above it is where the next is requested, and
-// emergency_bytes above it is where the allocator is told to take the slow path (§6.5).
+// emergency_bytes above it is where the allocator is told to take the slow path.
 void arm_owned_trigger() {
     g.owned_after_gc     = g_owned.live;
     g.owned_request_at   = sat_add(g_owned.live, g.cfg.nursery_bytes);
@@ -3191,7 +3191,7 @@ void rearm_after_collection() {
     assert(g_mutator.budget_left > 0 && "rt_gc_init floors the nursery budget");
 }
 
-// -- Collection policy (§7) ---------------------------------------------------
+// -- Collection policy --------------------------------------------------------
 
 // Committed heap bytes: whole chunks plus the mappings of large objects, those kept
 // for reuse included. What --gc-heap-max limits, and what the stats report; the choice
@@ -3225,7 +3225,7 @@ uint64_t heap_bytes() {
 //      (GcState::old_bytes) and the buffers their strings and containers own, which a
 //      young collection cannot free for an old dead object either: a design whose
 //      objects are small and whose strings are large would otherwise never take a full
-//      collection, however much of its memory was dead (§6.5). The buffers are counted
+//      collection, however much of its memory was dead. The buffers are counted
 //      as the last collection left them (owned_after_gc), after its finalizers freed
 //      those of the young objects that died; g_owned.live now would hold the young
 //      budget too, and a design with a small live set would find every collection full.
@@ -3282,7 +3282,7 @@ void mark_from_roots() {
     push_nba_roots();
     push_event_roots();
     // Empty and a no-op outside an emergency collection, where it is the one root set that
-    // is not a registered structure: the design's own native stack (§6.1).
+    // is not a registered structure: the design's own native stack.
     push_stack_roots();
     drain();
     // Reaching an event can make what waits on it reachable, and that can reach another
@@ -3376,7 +3376,7 @@ void check_backend_mirror(const rt_gc_config* cfg) {
     }
 }
 
-// One summary to stderr, never stdout: §13's first acceptance criterion is
+// One summary to stderr, never stdout: the first acceptance criterion is
 // byte-identical stdout under every --gc-* setting.
 void print_stats(uint64_t swept_at_teardown) {
     std::fflush(stdout);
@@ -3417,7 +3417,7 @@ void print_stats(uint64_t swept_at_teardown) {
 
 // -- Verification -------------------------------------------------------------
 //
-// Everything below is CLOTHO_EXTRA_ASSERTS only: §13's heap-verify mode, which is
+// Everything below is CLOTHO_EXTRA_ASSERTS only: the heap-verify mode, which is
 // pair-assertion discipline (TigerStyle) applied to the whole heap rather than to one
 // function. A whole-heap walk per collection is too slow to ship.
 #ifdef CLOTHO_EXTRA_ASSERTS
@@ -3584,7 +3584,7 @@ void verify_large(VerifyTally* t) {
     assert(mapped == g.large_mapped && "the bytes of large mappings disagree with the count");
 }
 
-// §13 from the ROOT side, and the invariant no heap walk in this file can state: a
+// The verify mode from the ROOT side, and the invariant no heap walk in this file can state: a
 // freed object's metadata is zero, so it vanishes from every walk above and the only
 // remaining witness is the root that still names it.
 //
@@ -3791,7 +3791,7 @@ void verify_totals(const VerifyTally& tally) {
 
 }  // namespace
 
-// -- Owned buffers (GcBuffers.h, design §6.5) ---------------------------------
+// -- Owned buffers (GcBuffers.h) ----------------------------------------------
 
 namespace rt_internal {
 
@@ -3869,7 +3869,7 @@ extern "C" void rt_gc_init(const rt_gc_config* cfg) {
     // in-process and reads the counters after a run returns, so teardown must leave
     // a usable oracle behind while a fresh run starts from zero.
     g.stats = rt_gc_stats{};
-    // The generational state a fresh run starts from (§7): nothing is old, nothing is
+    // The generational state a fresh run starts from: nothing is old, nothing is
     // logged, and the first collection is full -- which choose_kind() reads off
     // stats.full_collections, zeroed just above, rather than from a flag of its own.
     g.kind            = RT_GC_KIND_FULL;
@@ -3877,7 +3877,7 @@ extern "C" void rt_gc_init(const rt_gc_config* cfg) {
     g.live_after_full = 0;
     g.old_bytes       = 0;
     g.retraced_bytes  = 0;
-    // The owned-buffer side of the same fresh start (§6.5), and the emergency threshold the
+    // The owned-buffer side of the same fresh start, and the emergency threshold the
     // budget implies. Zeroing the count is what makes the clamp in buffer_free matter: a
     // string a previous run left in a runtime global is freed by this one against it.
     g.emergency_bytes  = g.cfg.nursery_bytes > UINT64_MAX / kEmergencyFactor
@@ -3935,7 +3935,7 @@ extern "C" void rt_gc_shutdown(void) {
 
 extern "C" rt_gc_mutator* rt_gc_mutator_current(void) {
     // One mutator today, reached through a pointer. The indirection is the whole MT
-    // story of the allocator (Gc.h:126-136, design §4.3): a baked
+    // story of the allocator (Gc.h:126-136): a baked
     // @clotho.gc.cursor would foreclose multi-threaded simulation, so this must not
     // be "simplified" to a direct global reference at the call sites. Under one
     // mutator it returns the same pointer forever and the load folds away.
@@ -3967,7 +3967,7 @@ extern "C" void* rt_gc_alloc_slow(rt_gc_mutator* mut, uint64_t size, const rt_gc
     // the runtime's entry point and the inlined fast path's fall-through cannot drift
     // into allocating two different kinds of object.
     //
-    // (1) This is the NOT-TAKEN edge of the inlined bump test (design §4.3), so the
+    // (1) This is the NOT-TAKEN edge of the inlined bump test, so the
     // current hole genuinely could not satisfy the request. If it could have, generated
     // code's mirror of `cursor` / `limit` has drifted from these fields.
     assert((size > kLargeObjectBytes || mut->cursor == nullptr ||
@@ -4035,7 +4035,7 @@ extern "C" void rt_gc_roots_add(const rt_gc_roots* table) {
 
 // The registry head lives in the mutator now (Gc.h:178-181), which is what let the
 // backend inline this pair: seven instructions against a call, per activation of every
-// coroutine whose frame can hold a reference (design §6.4). These two entry points are
+// coroutine whose frame can hold a reference. These two entry points are
 // the out-of-line equivalents, kept for the runtime's own callers and the tests, and
 // they reach the head through rt_gc_mutator_current() for the same reason the fast path
 // loads a mutator pointer rather than a link-time constant: under N mutators the
@@ -4235,7 +4235,7 @@ extern "C" void rt_gc_safepoint_slow(void) {
     // Reaching here means a poll -- the one generated code inlines, or the one in
     // rt_gc_safepoint below -- saw `request` set, so a collection is due and this one
     // is unconditional (Gc.h:235-240). Called at a scheduler region boundary, the
-    // only place with no live JIT frame (design §6.1, F1).
+    // only place with no live JIT frame.
     assert(g_mutator.request != 0 && "the slow half is the taken branch of the poll");
     assert(g.initialized != 0 && "the poll fired with no collector; request is 0 when off");
     // Reason accounting, unchanged from the single-function safepoint: under stress
@@ -4331,7 +4331,7 @@ extern "C" void rt_gc_collect_kind(uint32_t reason, uint32_t kind) {
 
     // The stack is read, so the words a running activation may be using a buffer through
     // are known: first let go of what an earlier collection kept for them that none of
-    // them covers now, then keep what they cover from the finalizers (§6.1). Outside an
+    // them covers now, then keep what they cover from the finalizers. Outside an
     // emergency collection the set is empty and nothing is kept.
     release_parked();
     g_owned.parking = !g.inflight.empty();
@@ -4545,7 +4545,7 @@ extern "C" void rt_gc_verify(void) {
     // over, so the walk cannot see the failure the two parities exist to prevent.
     verify_roots();
     verify_cards();
-    // The container half of §13, through the same walkers with marking replaced by an
+    // The container half of the verify mode, through the same walkers with marking replaced by an
     // assertion (mark_container_handle): every non-null handle inside a live container --
     // an element handle, or one decoded out of an associative array's KEY bytes by
     // assoc_visit_image -- must resolve and must already be marked. The roots are pushed

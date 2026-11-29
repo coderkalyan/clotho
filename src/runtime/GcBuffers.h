@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // What the collector's budget knows about the heap buffers that strings and
-// containers own (docs/design/garbage-collection.md §6.5).
+// containers own (docs/design/garbage-collection.md).
 //
 // A collected object's `string`, dynamic array, queue and associative-array
 // properties own malloc'd buffers the collector never allocated, and the

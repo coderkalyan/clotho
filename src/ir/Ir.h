@@ -591,7 +591,7 @@ struct VirtualCallInfo {
     // interface-class HANDLE (LRM 8.26): `slot` is then meaningless, because slot
     // numbers are per single-inheritance hierarchy and two unrelated implementers
     // of one interface do not agree on one. kNoIface for an ordinary virtual call.
-    // See docs/design/interface-classes.md §5.
+    // See docs/design/interface-classes.md.
     uint32_t iface_index;
     // Static class type of the receiver: gives the object-body layout (the vtable
     // pointer sits at body field 0 of a polymorphic class).
@@ -619,7 +619,7 @@ enum class ForkKind : uint32_t {
 // lower_fork / lower/Subroutines.cpp's build_fork_child). They are rvalues, not places: the shared
 // variable lives in the box, which the GC keeps alive off each child's own frame,
 // so a child may outlive the activation that declared the variable. That holds for
-// every join kind, `join` included -- see docs/design/fork-join.md V4 for why the
+// every join kind, `join` included -- see docs/design/fork-join.md for why the
 // predecessor's ArgDir::Ref pointer into the parent frame was not sound even
 // there. The list is shared rather than per-child because a child that never
 // touches a capture only carries one unused scalar parameter, and one list keeps
@@ -637,7 +637,7 @@ struct ForkInfo {
 // instruction performs. Split across three tags rather than one, so value-ness and
 // suspension are properties of the TAG (which every analysis keys on) rather than of
 // the payload: ProcQuery yields a value, ProcCtl does not, ProcWait parks.
-// See docs/design/process-class.md §10.
+// See docs/design/process-class.md.
 // u32-wide (not u8) so ProcCtlInfo has no padding: the ExtraPayload concept
 // requires a unique object representation.
 enum class ProcOp : uint32_t {
@@ -957,7 +957,7 @@ struct SwitchInfo {
     //
     // Recorded rather than acted on at lowering time. yosys's load-bearing
     // full_case handling lives in its FRONTEND, so its legalizer cannot undo a hold
-    // the lowering already committed to; §8 makes the base slot a property of the
+    // the lowering already committed to; this makes the base slot a property of the
     // analysis precisely so that cannot happen here.
     uint32_t pragmas;
 };
@@ -1769,7 +1769,7 @@ struct Inst {
         // Each lowers to its rt_assoc_* runtime call; keys cross the ABI as
         // normalized order-preserving byte spans, built by a backend converter
         // keyed on the interned Assoc type (element = value, fields_id = key,
-        // right = wildcard flag). See docs/design/dynamic-arrays.md §4a/§6.
+        // right = wildcard flag). See docs/design/dynamic-arrays.md.
         // a[k] element select producing an lvalue (payload: op_extra ->
         // AssocArg, whose arg is the key value/lvalue; op is the handle lvalue).
         // A Load of it calls rt_assoc_get_ptr (absent -> element default, no
@@ -2166,7 +2166,7 @@ struct Inst {
         // suspends the parent until all children complete. `ForkKind::Join` and
         // `JoinAny` park the parent and are legal only inside a coroutine (a process
         // or a task); `JoinNone` parks nobody and is legal in a plain FUNCTION body
-        // too, which is what LRM 13.4.4 requires (docs/design/fork-join.md §V5).
+        // too, which is what LRM 13.4.4 requires (docs/design/fork-join.md).
         // LRM 9.3.2.
         Fork,
 
@@ -2619,7 +2619,7 @@ struct Inst {
         // changes the monitor digests sva_test pins.
         ClassImplements,
 
-        // -- Program control tasks (LRM 24.7, docs/design/program-blocks.md §5.2) --
+        // -- Program control tasks (LRM 24.7, docs/design/program-blocks.md) --
         // `$exit()`: a statement with no payload and no result. It terminates every
         // `initial` procedure of the program instance the CALLING THREAD originates
         // in, plus all of their descendant threads.
@@ -3408,7 +3408,7 @@ public:
 };
 
 // What the scheduler trace needs to know about a store that belongs to a force or a
-// procedural `assign` (LRM 10.6; docs/design/scheduler-trace.md §2.4, rule R14). The state
+// procedural `assign` (LRM 10.6; docs/design/scheduler-trace.md, rule R14). The state
 // of an override lives in hidden signals the frontend lowers (a variable's `<var>$force_site`
 // and `<var>$assign_site`, the `active` flag of a net's force site), and the value it gives
 // is stored by plain stores, so the backend cannot tell the stores that begin, end and apply

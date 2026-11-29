@@ -704,7 +704,7 @@ TEST_CASE("an associative array lowers") {
 
 TEST_CASE("an associative array with a class-handle value element lowers") {
     // A class handle is a plain 64-bit word: objects are never freed
-    // (docs/design/classes.md §7), so an entry needs no lifecycle beyond the POD
+    // (docs/design/classes.md), so an entry needs no lifecycle beyond the POD
     // copy, `null` is the all-zero Table 7-1 default, and `==` is the identity
     // compare a word compare gives. That is the same reasoning a queue / dynamic
     // -array element of class-handle type already relies on, so the assoc value

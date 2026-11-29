@@ -3,7 +3,7 @@
 // These check the tables clotho hands the backend, because that is the contract
 // between the two halves and it is the part libsva's own tests cannot see. The
 // temporal semantics themselves are already verified inside libsva by differential
-// and mutation testing; see docs/design/concurrent-assertions.md §11.
+// and mutation testing; see docs/design/concurrent-assertions.md.
 
 #include <doctest/doctest.h>
 
@@ -152,7 +152,7 @@ TEST_CASE("a nonoverlapping implication lowers to a trigger and an obligation") 
         for (uint32_t i = 0; i < cube.len; i++) {
             CHECK(mon.literals[cube.start + i].root < 3);
             // Clotho emits negation normal form, so no cube literal is negated:
-            // a negated term is its own atom (concurrent-assertions.md §5.3).
+            // a negated term is its own atom (concurrent-assertions.md).
             CHECK_FALSE(mon.literals[cube.start + i].negated);
         }
     }

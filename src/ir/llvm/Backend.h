@@ -432,7 +432,7 @@ struct LValueInfo {
     // Only `ref` consumes it: forming a ref through a heap-rooted place records
     // these pointers and their current values in the fat ref, so the callee detects
     // a restructuring that happened while the ref was live
-    // (docs/design/data-model.md §3.1). One entry is appended per container element
+    // (docs/design/data-model.md). One entry is appended per container element
     // select / assoc entry; subsequent member / bit steps carry the chain unchanged,
     // since those only extend `agg_path` and `bit_off`.
     //
@@ -479,7 +479,7 @@ struct LValueInfo {
     // resolved through rt_assoc_default_ptr, which always yields a live slot, so
     // there is no key span and no found-check.
     bool assoc_default = false;
-    // -- Generational write barrier (docs/design/garbage-collection.md §7) -------
+    // -- Generational write barrier (docs/design/garbage-collection.md) -------
     //
     // The class object this place lives INSIDE, as a raw body pointer, or null when
     // the place is not inside one. Non-null means a store here can put a class handle
@@ -517,8 +517,8 @@ struct LValueInfo {
     llvm::Value* gc_ref_slot  = nullptr;
     llvm::Value* gc_ref_chain = nullptr;
     // The place is inside the storage of design-state signal `gc_state_sig`, whose first byte is
-    // `gc_state_base`, and a class handle can land at or under it (docs/design/garbage-collection.md
-    // §7). Such a store is logged in the card of the region it lands in (emit_gc_state_barrier).
+    // `gc_state_base`, and a class handle can land at or under it (docs/design/garbage-collection.md).
+    // Such a store is logged in the card of the region it lands in (emit_gc_state_barrier).
     // Set at exactly one place, signal_lvalue; cleared by agg_member for a member that cannot reach
     // a handle; carried by carry_gc_place through every element step. For a place inside a
     // container's payload the card is the one of the outermost container, `epoch_chain.front()`.
@@ -1264,7 +1264,7 @@ struct FrameSlot {
     bool is_ref = false;
 };
 
-// What a call passes for a `ref` actual (docs/design/data-model.md §3). `slot`
+// What a call passes for a `ref` actual (docs/design/data-model.md). `slot`
 // aliases the actual's storage — a plane slot, a managed handle, or an aggregate
 // image. `epochs` addresses the relocation epoch of each container the actual was
 // nested inside, OUTERMOST FIRST, paired with that epoch's value at the call in
@@ -1283,7 +1283,7 @@ struct RefActual {
 // level n's epoch lives in level n-1's buffer.
 //
 // `formal` is the callee's own name for the binding, used to build the
-// per-dereference site record a staleness report prints (§3.3).
+// per-dereference site record a staleness report prints (docs/design/data-model.md).
 struct RefBinding {
     llvm::Value* slot  = nullptr;
     llvm::Value* chain = nullptr;
@@ -1554,7 +1554,7 @@ private:
     // discontinuity -- declaring one class turned the full per-activation and
     // per-tick price back on for the whole design -- whereas a design with two
     // long-lived objects and no churn should pay a not-taken branch per wheel advance
-    // and nothing per activation (docs/design/garbage-collection.md §5.2).
+    // and nothing per activation (docs/design/garbage-collection.md).
 
     // rt_gc_frame (Gc.h): { ptr prev, ptr next, ptr base, i64 bytes, i8 ran, i8 open }.
     //
@@ -1739,7 +1739,7 @@ private:
 
     llvm::Constant* null_object_global();
 
-    // -- Per-class trace map (docs/design/garbage-collection.md §3.2) ------------
+    // -- Per-class trace map (docs/design/garbage-collection.md) ------------
 
     void collect_class_handles(Ref type, uint64_t base, llvm::Type* storage,
                                std::vector<uint32_t>& out);
@@ -1761,7 +1761,7 @@ private:
 
     uint64_t gc_object_bytes(Ref class_ref);
 
-    // -- Container roots (docs/design/garbage-collection.md §3.3, Gc.h:226-268) ---
+    // -- Container roots (docs/design/garbage-collection.md, Gc.h:226-268) ---
     //
     // A container's payload is malloc'd, not GC-heap memory, so neither existing root
     // path finds the handles inside it: a precise root table describes state-buffer
@@ -2388,7 +2388,7 @@ private:
     void emit_trace_pend(llvm::Value* obj);
     void emit_trace_trigger(llvm::Value* obj, uint32_t kind);
 
-    // Report the store `store` of a force or a procedural `assign` (docs/design/scheduler-trace.md §2.4), which
+    // Report the store `store` of a force or a procedural `assign` (docs/design/scheduler-trace.md), which
     // its mark says is one (ir::OverrideMark), after it: `lv` is the lvalue it stored.
     void emit_trace_override(Index store, const OverrideMark& mark, const Guarded& lv);
 
@@ -2545,7 +2545,7 @@ private:
 
     void emit_main(const std::vector<llvm::Function*>& procs);
 
-    // -- Precise global roots (docs/design/garbage-collection.md §5) -------------
+    // -- Precise global roots (docs/design/garbage-collection.md) -------------
 
     void emit_gc_root_tables();
 
@@ -3133,7 +3133,7 @@ private:
     // procedural code. emit_wake_push reads it back to pick the reactive
     // CONTINUOUS ring, which the reactive drain empties ahead of the reactive ring,
     // so a program thread never runs while a continuous process that feeds it is
-    // still queued (docs/design/program-blocks.md §3.1).
+    // still queued (docs/design/program-blocks.md).
     //
     // A refinement of the home tag, not a third region: `(addr & 3) ==
     // kReactiveHomeTag` is still true for it, and `(addr & 7) == kReactiveContTag`
@@ -3578,7 +3578,7 @@ private:
     llvm::FunctionCallee cover_type_point_query_fn(const char* name, llvm::Type* ret);
     llvm::FunctionCallee cover_design_coverage_fn();
 
-    // -- Coroutine frame registry (docs/design/garbage-collection.md §2, F2) -----
+    // -- Coroutine frame registry (docs/design/garbage-collection.md, F2) -----
 
     bool frame_may_hold_gc_ref(const Function& f);
 
@@ -3603,7 +3603,7 @@ private:
     // callee can store a class handle through.
     bool task_call_opens_frame(const Function& tf, std::span<const Index> args);
 
-    // -- Allocation (docs/design/garbage-collection.md §4.3, F3) ------------------
+    // -- Allocation (docs/design/garbage-collection.md, F3) ------------------
 
     bool gc_alloc_is_inline(Ref class_ref);
 
@@ -3615,7 +3615,7 @@ private:
     // null for an allocation that has no statement to name.
     llvm::Value* emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site);
 
-    // -- Safepoints (docs/design/garbage-collection.md §2, F1) --------------------
+    // -- Safepoints (docs/design/garbage-collection.md, F1) --------------------
 
     llvm::Value* gc_mutator_cur();
 
@@ -3924,7 +3924,7 @@ private:
 
     // -- Associative arrays (LRM 7.8/7.9). The value element rides the dynarr
     // element slot machinery; keys are normalized to order-preserving byte spans
-    // (docs/design/dynamic-arrays.md §4a) built here from the interned key type. --
+    // (docs/design/dynamic-arrays.md) built here from the interned key type. --
 
     // The key kind facts of an assoc type: wildcard (`[*]`), string, an unpacked
     // aggregate (struct / fixed array, LRM 7.8.5), or a typed integral key of width

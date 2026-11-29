@@ -329,9 +329,9 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_gc_shutdown", &rt_gc_shutdown);
     expose("rt_gc_mutator_current", &rt_gc_mutator_current);
     expose("rt_gc_alloc", &rt_gc_alloc);
-    // The out-of-line half of the inlined bump-allocation fast path (§4.3).
+    // The out-of-line half of the inlined bump-allocation fast path.
     expose("rt_gc_alloc_slow", &rt_gc_alloc_slow);
-    // The write barrier's out-of-line half (§7): generated code tests the owner's
+    // The write barrier's out-of-line half: generated code tests the owner's
     // OLD/LOGGED bits inline and names this on the taken edge only.
     expose("rt_gc_remember", &rt_gc_remember);
     expose("rt_gc_note_ref_store", &rt_gc_note_ref_store);
@@ -352,7 +352,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     // JIT'd module -- it stays in the ABI for the runtime's own call sites and the
     // tests, which link against it directly (Gc.h:242-245).
     expose("rt_gc_safepoint_slow", &rt_gc_safepoint_slow);
-    // Handle-bearing containers (§3.3): a container's payload is malloc'd, so
+    // Handle-bearing containers: a container's payload is malloc'd, so
     // neither root path finds the handles inside it and the container itself has
     // to be a root when its storage is one.
     expose("rt_gc_container_add", &rt_gc_container_add);

@@ -81,7 +81,7 @@ inline bool is_assoc(const InternPool& pool, Ref ref) {
 
 // A heap-backed CONTAINER handle (dynamic array, queue, associative array):
 // the Managed kinds minus `string`. These share the by-pointer deep-copy
-// subroutine ABI, carry a relocation epoch (docs/design/data-model.md §3.1),
+// subroutine ABI, carry a relocation epoch (docs/design/data-model.md),
 // and hold elements described by an rt_elem_ops descriptor.
 inline bool is_container(const InternPool& pool, Ref ref) {
     switch (type_of(pool, ref).kind) {

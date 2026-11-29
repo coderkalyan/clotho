@@ -62,7 +62,7 @@ void check_rejected(std::string_view source, std::string_view needle) {
 
 // Verilator-scored: `process::self()` twice in one thread compares equal. Clotho
 // memoizes one object per control block to get this, because a class-handle `==` is
-// a bare pointer compare (docs/design/process-class.md §5.1).
+// a bare pointer compare (docs/design/process-class.md).
 TEST_CASE("process: self() is stable within a thread") {
     const std::string out = run_capture(R"(
         module t;
@@ -277,7 +277,7 @@ TEST_CASE("process: kill stops a thread and reports KILLED at once") {
     CHECK(out == "status=4 ticks=3\nafter ticks=3\n");
 }
 
-// R23 x S1 (docs/design/scheduler-rules.md §5.2). LRM-pinned: 9.7 has `kill` terminate the process,
+// R23 x S1 (docs/design/scheduler-rules.md). LRM-pinned: 9.7 has `kill` terminate the process,
 // so an `always` parked at its leading event control, which Clotho subscribes to once (S1) instead of
 // re-arming it, runs no more once killed. iverilog has no process class and Verilator cannot score an
 // always. The kill force-wakes the parked always, whose loop had no abort poll after that park: the

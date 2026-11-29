@@ -630,8 +630,8 @@ llvm::FunctionCallee Backend::nba_arr_reset_fn() {
 //   i32 nhandles, i32 nkeyshape, ptr handles, ptr keyshape, ptr copy, ptr destroy, i64 bound }.
 // Must match the runtime struct exactly.
 //
-// The last four fields are the collector's (docs/design/garbage-collection.md
-// §3.3) and are APPENDED, so every field that predates them keeps its offset and
+// The last four fields are the collector's (docs/design/garbage-collection.md)
+// and are APPENDED, so every field that predates them keeps its offset and
 // this mirror grows in lockstep by growing (Runtime.h:909-911).
 llvm::StructType* Backend::elem_ops_ty() {
     if (elem_ops_ty_ == nullptr) {
@@ -898,7 +898,7 @@ llvm::StructType* Backend::assoc_slot_ty() {
 
 // -- Associative-array runtime entry points (LRM 7.8/7.9). Keys pass as a
 // normalized byte span (ptr + i32 len); the value element lifecycle rides the
-// rt_elem_ops descriptor. See docs/design/dynamic-arrays.md §6. --
+// rt_elem_ops descriptor. See docs/design/dynamic-arrays.md. --
 // void* rt_assoc_get_ptr(rt_assoc*, const u8* kptr, u32 klen)
 llvm::FunctionCallee Backend::assoc_get_ptr_fn() {
     return rt_fn("rt_assoc_get_ptr", raw_ptr_ty(),

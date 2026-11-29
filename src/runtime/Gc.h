@@ -131,7 +131,7 @@ void rt_gc_remember(void* obj);
 // task can suspend across a collection between the call and its store.
 void rt_gc_note_ref_store(void* slot, const struct rt_ref_witness* chain, uint64_t bytes);
 
-// The write barrier of design state (docs/design/garbage-collection.md §7). A store of a
+// The write barrier of design state (docs/design/garbage-collection.md). A store of a
 // class handle into a state region -- or a mutation of a state-resident container, which
 // stores one into its payload -- has to be logged, because a young collection reads only
 // what was logged since the last collection. `addr` is the first byte stored to and `bytes`
@@ -319,7 +319,7 @@ typedef struct rt_gc_mutator {
     uint32_t             reserved;
     uint32_t             request;
     // The coroutine frame registry head, here so the link/unlink pair can be
-    // inlined, and so it is per-mutator when simulation goes multi-threaded (§6.2).
+    // inlined, and so it is per-mutator when simulation goes multi-threaded.
     struct rt_gc_frame*  frames_head;
 } rt_gc_mutator;
 
@@ -329,8 +329,8 @@ typedef struct rt_gc_mutator {
 // `heap_bytes_max` ceiling on the class heap in bytes, 0 for none. An allocation
 //                  that would take the heap past it first runs an emergency
 //                  collection, and ends the run with a located fatal if the
-//                  objects still do not fit (docs/design/garbage-collection.md
-//                  §6.1). The heap grows in whole chunks, so the ceiling is the
+//                  objects still do not fit (docs/design/garbage-collection.md).
+//                  The heap grows in whole chunks, so the ceiling is the
 //                  largest number of them that fits, and never fewer than one.
 // `stress`         collect at every safepoint, and at every allocation once the
 //                  simulation is running.
@@ -356,7 +356,7 @@ typedef struct rt_gc_config {
     int32_t  mutator_bytes;
     // One full collection per `full_every` collections; 0 lets the runtime choose
     // by heap growth. A full collection is the only thing that reclaims old
-    // garbage (§7).
+    // garbage.
     int32_t  full_every;
     int32_t  reserved;
 } rt_gc_config;
@@ -391,7 +391,7 @@ rt_gc_mutator* rt_gc_mutator_current(void);
 //
 // This is also where a collection can happen in the middle of the design: when
 // the budget has been exceeded by a large factor with no safepoint reached, the
-// allocation collects before it allocates (§6.1, "The unsuspended-allocation
+// allocation collects before it allocates ("The unsuspended-allocation
 // hole"). Everything the running code still needs is therefore found from the
 // native stack, the registers and the registered roots, so a caller must hold a
 // handle it is going to use in a register, on the stack or in a root across
@@ -453,7 +453,7 @@ void rt_gc_nba_words_add(uint32_t idx, uint32_t stride);
 void rt_gc_nba_container_add(uint32_t idx, uint32_t stride, uint32_t offset, uint32_t kind,
                              const struct rt_elem_ops* ops);
 
-// -- Containers of class handles (docs/design/garbage-collection.md §3.3) ------
+// -- Containers of class handles (docs/design/garbage-collection.md) ----------
 //
 // A container's payload is `malloc`'d, not GC-heap memory, so neither root path
 // finds the handles inside it: a precise root table describes state-buffer words,
@@ -497,7 +497,7 @@ void rt_gc_container_remove(void* handle);
 #define RT_GC_REASON_BUDGET    0u
 #define RT_GC_REASON_STRESS    1u
 #define RT_GC_REASON_EXPLICIT  2u
-// A collection run from inside an allocation (§6.1), not at a region boundary.
+// A collection run from inside an allocation, not at a region boundary.
 #define RT_GC_REASON_EMERGENCY 3u
 
 // Collection KIND, orthogonal to the reason above. A young collection marks from
@@ -560,7 +560,7 @@ void rt_gc_run_leave(void);
 
 typedef struct rt_gc_stats {
     uint64_t collections;
-    // Generational accounting (§7). `young` + `full` == `collections`;
+    // Generational accounting. `young` + `full` == `collections`;
     // `remembered` is the objects the write barrier logged over the run, which is
     // what tells a test the barrier fired at all rather than the young collection
     // having found everything through a root.
@@ -580,7 +580,7 @@ typedef struct rt_gc_stats {
     // was full; when it was young, those that ran since the last collection at a safepoint
     // and the open ones. A test asserts it does not grow with the frames parked throughout.
     uint64_t frames_read;
-    // Handle-bearing containers consulted as roots in the last collection (§3.3):
+    // Handle-bearing containers consulted as roots in the last collection:
     // a test asserting a frame-local queue kept its elements alive checks this to
     // prove the container-root path ran rather than a conservative frame word
     // having happened to pin the same object.
@@ -646,7 +646,7 @@ void* rt_gc_identity_object(uint64_t id);
 
 // Walk the heap asserting every live object's descriptor, size and handle fields
 // are self-consistent. The verify mode from
-// docs/design/garbage-collection.md §13; a no-op unless built with
+// docs/design/garbage-collection.md; a no-op unless built with
 // CLOTHO_EXTRA_ASSERTS.
 void rt_gc_verify(void);
 

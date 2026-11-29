@@ -227,7 +227,7 @@ void Lowerer::lower_call(const CallExpression& call, ir::Builder& b) {
 }
 
 // The synthetic one-field class a captured automatic of type `inner` lives in
-// (docs/design/fork-join.md V4). Interned per inner type.
+// (docs/design/fork-join.md). Interned per inner type.
 //
 // A class and not a new kind of heap cell because a class already is everything a
 // box needs: ClassNew allocates it on the GC fast path, its trace map falls out of
@@ -373,7 +373,7 @@ ir::Index Lowerer::this_handle(ir::Builder& b, ir::SourceLoc l) {
 }
 
 // Find what the body's fork children reference, and box the formals among it, before
-// the body is lowered (docs/design/fork-join.md V4).
+// the body is lowered (docs/design/fork-join.md).
 //
 // A formal and `this` are one variable for the activation, so each gets its box
 // here, at entry: one ClassNew per boxed formal per activation, paid only by a body
@@ -510,7 +510,7 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::Source
 }
 
 // The box handle a fork child's formal takes, by value: an rvalue, so nothing the
-// child holds points into the parent's activation (docs/design/fork-join.md V4).
+// child holds points into the parent's activation (docs/design/fork-join.md).
 ir::Index Lowerer::capture_handle(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l) {
     if (fn_ctx_ != nullptr) {
         if (const auto bx = fn_ctx_->boxed.find(&vs); bx != fn_ctx_->boxed.end()) {
@@ -1073,9 +1073,9 @@ ir::FunctionId Lowerer::function_id(const SubroutineSymbol& sub) {
     }
     // No per-formal type guard here: every storage class now passes in every
     // direction. `ref` aliases the actual's live storage through a fat pointer
-    // (docs/design/data-model.md §3); a Managed handle — string, dynamic array,
+    // (docs/design/data-model.md); a Managed handle — string, dynamic array,
     // queue, assoc — passes as one handle pointer with a deep copy in and a
-    // move / deep copy back (§6); an aggregate passes as one storage pointer.
+    // move / deep copy back; an aggregate passes as one storage pointer.
     // The residual restrictions are per-ACTUAL and live at the call site
     // (build_call_args) or on the formal's own type in build_function.
 
@@ -1478,7 +1478,7 @@ ir::FunctionId Lowerer::build_fork_child(const Statement&                    bod
     for (const ValueSymbol* sym : captures) {
         // The box handle, by value. Reference semantics come from the box, not
         // from the ABI, so nothing points into the parent's frame and the child
-        // may outlive it (docs/design/fork-join.md V4). box_class_for, not
+        // may outlive it (docs/design/fork-join.md). box_class_for, not
         // box_class_type: the parent minted the NOTIFIED variant for a symbol
         // some `wait` reads, and the child's stores must resolve the same
         // (class, field) change-notify entry or they would fire nothing.
@@ -1901,7 +1901,7 @@ std::optional<ir::Index> Lowerer::lower_user_call(const CallExpression& call, ir
     // Through an INTERFACE-class handle (LRM 8.26) the same call dispatches on
     // the design-wide index of the method's name instead of a vtable slot: slot
     // numbers are per single-inheritance hierarchy, so two unrelated implementers
-    // of one interface do not agree on one (docs/design/interface-classes.md §5).
+    // of one interface do not agree on one (docs/design/interface-classes.md).
     ir::Index c;
     if (is_virtual) {
         const ir::Ref    recv  = virtual_recv_class(call);

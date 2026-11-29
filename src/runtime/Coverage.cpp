@@ -26,7 +26,7 @@
 //
 // The report is a deterministic text file, ordered by (type index, instance
 // creation order) and never by pointer order, so two runs of one design diff
-// cleanly (design §9).
+// cleanly (docs/design/functional-coverage.md).
 #include "Coverage.h"
 
 #include "Runtime.h"
@@ -801,7 +801,7 @@ void cover_sites_write(std::FILE* f);
 extern "C" void rt_cover_report(void) {
     // No --coverage: write nothing. The design still samples and get_coverage()
     // still answers, because both are design-visible semantics that a reporting
-    // option must not change (design §9).
+    // option must not change (docs/design/functional-coverage.md).
     if (g_config == nullptr || g_config->report_path == nullptr || g_config->report_path[0] == '\0') {
         rt_internal::cover_sites_write(nullptr);
         return;

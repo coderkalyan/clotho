@@ -11,7 +11,7 @@ namespace clotho::ir::backend {
 // live in a separate heap buffer this table cannot address. Those elements ARE
 // traced since P4, by their own rt_elem_ops (`handles` / `inner`, elem_ops_for),
 // reached either from a container root table or from an owning object's map
-// leaves (docs/design/garbage-collection.md §3.3) -- so a container handle is a
+// leaves (docs/design/garbage-collection.md) -- so a container handle is a
 // BOUNDARY here, not a hole. reaches_class_handle answers the transitive
 // question.
 //
@@ -20,7 +20,7 @@ namespace clotho::ir::backend {
 // keeps a `chandle` out of the table: chandle lowers to a plain unsigned 64-bit
 // integer type (lower/Types.cpp, lower_type). Tracing one would hand the
 // collector a foreign DPI pointer, which it never allocated
-// (docs/design/garbage-collection.md §0, "Never in scope").
+// (docs/design/garbage-collection.md, "Never in scope").
 //
 // Explicit worklist, never recursion (TigerStyle): the storage tree of an
 // array-of-struct-of-array property is arbitrarily deep.
@@ -83,7 +83,7 @@ void Backend::collect_class_handles(Ref type, uint64_t base, llvm::Type* storage
 // than the storage question collect_class_handles answers. Since P4 a container
 // element may be a class handle, so a frame slot holding a queue of handles holds
 // a reference with no handle word inline anywhere
-// (docs/design/garbage-collection.md §3.3). It backs the frame-registration
+// (docs/design/garbage-collection.md). It backs the frame-registration
 // predicate (frame_may_hold_gc_ref) and the container-root selection in both root
 // paths, which is why a false positive here costs only a needless registration
 // while a false negative is a use-after-free.
@@ -1469,7 +1469,7 @@ size_t Backend::fork_ring_slots() const {
 //      can reach a class handle. This door was closed by fiat until P4: the shape
 //      was refused outright, so an earlier draft of this comment could argue that
 //      no container element is ever a reference. elem_ops_for now describes it
-//      instead (docs/design/garbage-collection.md §3.3), so the door is real, and
+//      instead (docs/design/garbage-collection.md), so the door is real, and
 //      it is a door of its own rather than a case of 1 and 2 because the reference
 //      is not IN the frame at all: the frame holds a handle to a malloc'd payload
 //      that holds the handles, which a conservative scan of the frame cannot
@@ -1521,7 +1521,7 @@ bool Backend::frame_may_hold_gc_ref(const Process& p) {
 //   * a call whose return type is a handle (Call), or any virtual dispatch;
 //   * a reference to a formal or a declared local of handle type (Arg / Local);
 //   * `process::self()` (ProcQuery), which reads no storage and calls nothing: its
-//     object is a collected class body (docs/design/process-class.md §4.2) that only
+//     object is a collected class body (docs/design/process-class.md) that only
 //     a handle in a frame word may keep alive across a suspend;
 //   * a wait on a declared event (Wait), whose frame-resident node names the
 //     object without the body ever reading the variable.
