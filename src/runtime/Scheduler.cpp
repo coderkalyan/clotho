@@ -850,6 +850,20 @@ extern "C" void rt_finish_coop(const char* banner, uint64_t now, int32_t arg) {
     // owner, and the drain sees rt_finishing and stops.
 }
 
+extern "C" void rt_exp_clobber_code() {
+    // 4096 blocks of 16 bytes, each a short taken jump over its own padding.
+    asm volatile(".rept 4096\n\tjmp 1f\n\t.skip 14, 0xcc\n1:\n\t.endr" ::: "memory");
+}
+
+extern "C" void rt_exp_clobber_data() {
+    alignas(64) static unsigned char buf[64 * 1024];
+    unsigned                          sum = 0;
+    for (size_t i = 0; i < sizeof buf; i += 64) {
+        sum += *static_cast<volatile unsigned char*>(&buf[i]);
+    }
+    asm volatile("" : : "r"(sum));
+}
+
 extern "C" void rt_oscillation_abort(const rt_wheel* wheel) {
     // Read `now` from the wheel here rather than materializing it in the JIT'd
     // drain loop: this abort is a cold error path, and keeping rt_wheel_now out

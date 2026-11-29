@@ -951,6 +951,26 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
         return v;
     };
     if (const uint32_t k = binding_of(s); k != no_bind) {
+        // EXPERIMENT (not for merge): CLOTHO_EXP_CONSTBIND gives a unit with one
+        // instance the bound signal's address as a constant instead of loading its
+        // binding, so exactly the binding loads go and nothing else changes.
+        static const bool const_bind = std::getenv("CLOTHO_EXP_CONSTBIND") != nullptr;
+        if (const_bind && s.anchor != SignalSlot::no_anchor) {
+            static std::unordered_map<std::string, uint32_t> instances;
+            if (instances.empty()) {
+                for (const Anchor& x : anchors_) {
+                    ++instances[x.unit_key];
+                }
+            }
+            if (instances[anchors_[own_anchor_].unit_key] == 1) {
+                Anchor&                   owner = anchors_[s.anchor];
+                std::vector<llvm::Value*> cidx{ b_.getInt32(0) };
+                for (const uint32_t f : s.path) {
+                    cidx.push_back(b_.getInt32(f));
+                }
+                return b_.CreateInBoundsGEP(owner.ty, sym(owner.state_gv), cidx);
+            }
+        }
         // Another instance's (or a package's) signal: its address is a binding
         // of the own instance, filled at startup, so the code names no storage
         // of a neighbour.
@@ -1785,11 +1805,23 @@ void Backend::build_instance_ctx_layout() {
         a.ctx_wake_base  = a.ctx_blk_base + a.n_blk;
         // The wake base, then the ports: the fields that lead are the ones every
         // body reads, and the ports of a definition are the same for every unit of it.
-        a.ctx_port_base   = a.ctx_wake_base + 1;
-        a.ctx_bind_base   = a.ctx_port_base + a.n_port;
-        a.ctx_fbind_base  = a.ctx_bind_base + 3 * a.n_bind;
-        a.ctx_name_base   = a.ctx_fbind_base + a.n_fbind;
-        a.ctx_defer_base  = a.ctx_name_base + 1;
+        // EXPERIMENT (not for merge): CLOTHO_EXP_BINDFIRST lays the bindings, the
+        // function bindings and the name before the ports, so the fields the hot path
+        // reads lead the record; the code is the same but for field offsets.
+        static const bool bind_first = std::getenv("CLOTHO_EXP_BINDFIRST") != nullptr;
+        if (bind_first) {
+            a.ctx_bind_base  = a.ctx_wake_base + 1;
+            a.ctx_fbind_base = a.ctx_bind_base + 3 * a.n_bind;
+            a.ctx_name_base  = a.ctx_fbind_base + a.n_fbind;
+            a.ctx_port_base  = a.ctx_name_base + 1;
+            a.ctx_defer_base = a.ctx_port_base + a.n_port;
+        } else {
+            a.ctx_port_base  = a.ctx_wake_base + 1;
+            a.ctx_bind_base  = a.ctx_port_base + a.n_port;
+            a.ctx_fbind_base = a.ctx_bind_base + 3 * a.n_bind;
+            a.ctx_name_base  = a.ctx_fbind_base + a.n_fbind;
+            a.ctx_defer_base = a.ctx_name_base + 1;
+        }
         a.ctx_proc_base   = a.ctx_defer_base + a.n_defer;
         a.ctx_prog_base   = a.ctx_proc_base + a.n_proc;
         a.ctx_dis_base    = a.ctx_prog_base + a.n_prog;
@@ -1804,10 +1836,17 @@ void Backend::build_instance_ctx_layout() {
                           "the record's leading fields are first_vcd, shadow, state");
             f.insert(f.end(), a.n_blk, i32);
             f.push_back(i32); // the index of the first wake slot (ctx_wake_base)
-            f.insert(f.end(), ty_ports_[a.ty].begin(), ty_ports_[a.ty].end()); // the ports (ctx_port_base)
-            f.insert(f.end(), 3 * a.n_bind, ptr);
-            f.insert(f.end(), a.n_fbind, ptr);
-            f.push_back(ptr); // the instance's name handle (ctx_name_base)
+            if (bind_first) {
+                f.insert(f.end(), 3 * a.n_bind, ptr);
+                f.insert(f.end(), a.n_fbind, ptr);
+                f.push_back(ptr); // the instance's name handle (ctx_name_base)
+                f.insert(f.end(), ty_ports_[a.ty].begin(), ty_ports_[a.ty].end());
+            } else {
+                f.insert(f.end(), ty_ports_[a.ty].begin(), ty_ports_[a.ty].end()); // the ports (ctx_port_base)
+                f.insert(f.end(), 3 * a.n_bind, ptr);
+                f.insert(f.end(), a.n_fbind, ptr);
+                f.push_back(ptr); // the instance's name handle (ctx_name_base)
+            }
             f.insert(f.end(), a.n_defer, b_.getInt64Ty());
             f.insert(f.end(), a.n_proc, i32);
             f.insert(f.end(), a.n_prog, i32);
@@ -1823,6 +1862,51 @@ void Backend::build_instance_ctx_layout() {
         assert(a.ctx_ty->getNumElements() ==
                  a.ctx_dpi_base + a.dpi_ctx_locals.size() &&
                "instances of one unit lay their records out alike");
+    }
+    // EXPERIMENT (not for merge): CLOTHO_EXP_CTX prints, per record type, the byte
+    // range of each kind of field, for attributing cache misses to fields.
+    if (std::getenv("CLOTHO_EXP_CTX") != nullptr) {
+        const llvm::DataLayout&                 dl = env_->llmod.getDataLayout();
+        std::set<llvm::StructType*>             seen;
+        for (const Anchor& a : anchors_) {
+            if (a.ctx_ty == nullptr || !seen.insert(a.ctx_ty).second) {
+                continue;
+            }
+            const llvm::StructLayout* sl  = dl.getStructLayout(a.ctx_ty);
+            const auto                at  = [&](uint32_t i) {
+                return i < a.ctx_ty->getNumElements() ? sl->getElementOffset(i).getFixedValue()
+                                                      : sl->getSizeInBytes().getFixedValue();
+            };
+            const auto range = [&](const char* kind, uint32_t lo, uint32_t hi) {
+                if (hi > lo) {
+                    std::fprintf(stderr, " %s=%llu-%llu", kind, static_cast<unsigned long long>(at(lo)),
+                                 static_cast<unsigned long long>(at(hi)));
+                }
+            };
+            std::fprintf(stderr, "CTXLAYOUT %s %s", a.unit_key.c_str(), a.ctx_ty->getName().str().c_str());
+            range("first_vcd", 0, 1);
+            range("shadow", 1, 2);
+            range("state", 2, 3);
+            range("blk", a.ctx_blk_base, a.ctx_wake_base);
+            range("wake", a.ctx_wake_base, a.ctx_port_base);
+            range("port", a.ctx_port_base, a.ctx_bind_base);
+            for (uint32_t k = 0; k < a.n_bind; ++k) {
+                // A binding is (storage, owner record, owner port), three pointers.
+                (void)k;
+            }
+            range("bind", a.ctx_bind_base, a.ctx_fbind_base);
+            range("fbind", a.ctx_fbind_base, a.ctx_name_base);
+            range("name", a.ctx_name_base, a.ctx_defer_base);
+            range("defer", a.ctx_defer_base, a.ctx_proc_base);
+            range("proc", a.ctx_proc_base, a.ctx_prog_base);
+            range("prog", a.ctx_prog_base, a.ctx_dis_base);
+            range("dis", a.ctx_dis_base, a.ctx_cov_base);
+            range("cov", a.ctx_cov_base, a.ctx_subblk_base);
+            range("subblk", a.ctx_subblk_base, a.ctx_expect_base);
+            range("expect", a.ctx_expect_base, a.ctx_dpi_base);
+            range("dpi", a.ctx_dpi_base, a.ctx_ty->getNumElements());
+            std::fprintf(stderr, " size=%llu\n", static_cast<unsigned long long>(sl->getSizeInBytes().getFixedValue()));
+        }
     }
 }
 

@@ -15,6 +15,7 @@
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/MDBuilder.h>
 #include <llvm/IR/Operator.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 
 namespace clotho::ir::backend {
 
@@ -966,6 +967,44 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     sched_ptr_   = flag;
     std::vector<llvm::Value*> args{ own_ctx_, wheel_ };
     b_.CreateCall(row->getFunctionType(), row, args);
+    // EXPERIMENT (not for merge): CLOTHO_EXP_REPEAT=N runs a comb group's row N
+    // times per activation. A comb group is a pure function of its reads, so the
+    // repeats find every store unchanged, wake nothing, and measure the same code
+    // warm.
+    if (const char* rep = std::getenv("CLOTHO_EXP_REPEAT"); rep != nullptr && group_comb_[g0]) {
+        for (int k = 1; k < std::atoi(rep); ++k) {
+            b_.CreateCall(row->getFunctionType(), row, args);
+        }
+    }
+    // EXPERIMENT (not for merge): CLOTHO_EXP_CLONE runs a comb group's row a second
+    // time as a clone at another code address: the same instructions on the data
+    // the first run just touched, with the instruction-side state of code run once
+    // a cycle. Against CLOTHO_EXP_REPEAT=2 (the row twice), the difference is what
+    // a cold front end costs a run whose data is warm.
+    if (std::getenv("CLOTHO_EXP_CLONE") != nullptr && group_comb_[g0]) {
+        llvm::ValueToValueMapTy vmap;
+        llvm::Function* const   clone = llvm::CloneFunction(row, vmap);
+        clone->setName(row->getName() + ".clone");
+        clone->setLinkage(llvm::GlobalValue::InternalLinkage);
+        clone->addFnAttr(llvm::Attribute::NoInline);
+        b_.CreateCall(clone->getFunctionType(), clone, args);
+    }
+    // EXPERIMENT (not for merge): CLOTHO_EXP_CLOBBER=<code|data>-<x|y> runs a comb
+    // group's row twice with a clobber of one kind of cache state between the runs
+    // (x) or after both (y). The clobber's own cost is the same in both; x - y is
+    // what that cold state costs the second run.
+    if (const char* cl = std::getenv("CLOTHO_EXP_CLOBBER"); cl != nullptr && group_comb_[g0]) {
+        const std::string mode(cl);
+        const char*       fn = mode.starts_with("code") ? "rt_exp_clobber_code" : "rt_exp_clobber_data";
+        const auto        clobber = [&] { b_.CreateCall(rt_fn(fn, b_.getVoidTy(), {}), {}); };
+        if (mode.ends_with("-x")) {
+            clobber();
+            b_.CreateCall(row->getFunctionType(), row, args);
+        } else {
+            b_.CreateCall(row->getFunctionType(), row, args);
+            clobber();
+        }
+    }
     if (trace_on()) {
         const SourceText at = trace_process_text(mod_.processes()[groups_[g0].front()]);
         emit_trace_thunk_park(flag, resolve_ ? at.where : fn_->getName().str());

@@ -2164,6 +2164,12 @@ uint64_t rt_wheel_now(const rt_wheel* wheel);
 // wheel itself, so the JIT'd drain loop passes only the wheel pointer.
 [[noreturn]] void rt_oscillation_abort(const rt_wheel* wheel);
 
+// EXPERIMENT (not for merge): evict the L1 instruction cache and branch target
+// buffers (4096 taken jumps over 64 KiB of code), or the L1 data cache (64 KiB
+// of loads), for the cold-state measurement of CLOTHO_EXP_CLOBBER.
+void rt_exp_clobber_code();
+void rt_exp_clobber_data();
+
 // Scheduler queue overrun: more entries were live at one instant than the
 // statically sized buffer holds, so the next push would overwrite a live one.
 // Prints a FATAL diagnostic naming the buffer and ends the simulation (never
