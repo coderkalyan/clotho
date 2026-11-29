@@ -38,12 +38,22 @@ it does.
   (`CombFuse`). Purity is a whitelist over IR tags, so a new tag defaults to
   ineligible; the read set is collected from `Load` roots and checked mechanically
   against the sensitivity list, never from the frontend's inference.
-- Every eligible candidate of an instance outside a nontrivial SCC joins **one** group:
-  no size cap, no component split, no filter on a member's sensitivity. A process
-  leaves its V1 group when it joins.
+- Every eligible candidate of an instance outside a nontrivial SCC joins the group of
+  its **segment**: no size cap, no component split. A process leaves its V1 group
+  when it joins.
+- A candidate's key is the set of the instance's comb inputs it reaches backward
+  through candidates. A comb input is a signal it waits on that another instance
+  writes, or that a comb process of its own instance left out of the group (one on a
+  cycle) writes; a register (written by a clocked or initial process of the instance)
+  ends the walk. Candidates with one key form one segment, so logic behind a child's
+  output is a group apart from logic that feeds the child and the scheduler runs the
+  child between them instead of the whole instance twice. Keys are exact, never
+  merged: merging two keys would make cycles the design does not have. A key names a
+  signal by where the unit first reads it, (ordinal, position in its wait list), so
+  keys are unit code and are joined over the instances.
 - A group is one function on one ring, so members agree on `self_start`,
-  `reactive_home` and thunk-ability; candidates are partitioned by that triple and
-  each class of two or more is a group (in practice one class holds all).
+  `reactive_home` and thunk-ability; candidates are partitioned by key and that
+  triple, and each class of two or more is a group.
   `reactive_home` matters because a program's continuous assign is reactive-home
   (LRM 24.3.1, `program-blocks.md`); fusing it with an Active-home process would
   run half the group in the wrong region. A reactive-home group stays off the thunk
@@ -55,7 +65,8 @@ it does.
   work the topo order already did. Lowers via the thunk path, or the coroutine group
   path under `--no-thunk`.
 - Accepted cost: an activation runs every member, so a stimulus touching one branch
-  of a wide group re-runs the untouched, pure, no-change branches.
+  of a wide group re-runs the untouched, pure, no-change branches. Independent cones
+  of one key share the group.
 
 ## No self-subscription
 

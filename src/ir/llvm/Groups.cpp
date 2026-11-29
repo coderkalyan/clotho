@@ -549,6 +549,13 @@ void Backend::compute_fusion_groups() {
         // cycle only the union closes (one instance wires A before B, another B
         // before A) leaves no order that works for both, so those processes stay
         // on the re-wake path too.
+        // Writers of each signal, for the segment keys below.
+        std::vector<std::vector<uint32_t>> writers(mod_.signals().size());
+        for (uint32_t k = 0; k < nprocs; ++k) {
+            for (const Signal s : facts_.processes[k].body.writes) {
+                writers[static_cast<uint32_t>(s)].push_back(k);
+            }
+        }
         for (Unit& u : units) {
             const auto m = static_cast<uint32_t>(u.procs.front().size());
             for (uint32_t o = 0; o < m; ++o) {
@@ -580,19 +587,76 @@ void Backend::compute_fusion_groups() {
                 u.cand[o] = cyclic[o] != 0 ? 0 : u.cand[o];
             }
 
-            // One group per class of what a group must agree on: one seed
-            // decision (self_start), one home ring (reactive_home), one lowering
-            // (thunk). In practice one class holds every candidate.
+            // One group per segment (docs/design/comb-fusion.md, "Eligibility and grouping"): a
+            // candidate's key is the set of the instance's comb inputs it reaches
+            // backward through candidates. A comb input is a signal it waits on that
+            // another instance writes, or that a comb process of its own instance
+            // left out of the group writes (one on a cycle); a register (written by
+            // a clocked or initial process of the instance) ends the walk. Splitting
+            // by exact key is what lets a parent's logic before and after a child
+            // run in separate groups, so the scheduler can run the child between
+            // them instead of the whole instance twice.
+            //
+            // A signal is named in a key by where the unit first reads it, (ordinal,
+            // position in its wait list): unit code, so the same in every instance.
+            // The keys are joined over the instances, as the candidates are.
             const std::vector<uint32_t> level = dag_levels(m, u.adj, u.cand);
-            std::map<std::tuple<bool, bool, uint8_t>, std::vector<uint32_t>> classes;
+            std::vector<uint32_t>       topo;
             for (uint32_t o = 0; o < m; ++o) {
                 if (u.cand[o] != 0) {
-                    const Process& p = all[u.procs.front()[o]];
-                    classes[{ p.self_start, p.reactive_home, u.thunk[o] }].push_back(o);
+                    topo.push_back(o);
                 }
             }
+            std::sort(topo.begin(), topo.end(), [&](uint32_t a, uint32_t b) {
+                return level[a] != level[b] ? level[a] < level[b] : a < b;
+            });
+            std::vector<std::vector<uint64_t>> key(m);
+            for (size_t j = 0; j < u.procs.size(); ++j) {
+                const uint32_t anchor   = u.anchors[j];
+                const auto     is_input = [&](uint32_t s) {
+                    for (const uint32_t w : writers[s]) {
+                        if (proc_sched_anchor_[w] != anchor) {
+                            return true;
+                        }
+                        if (u.cand[proc_sched_ord_[w]] == 0 && facts_.processes[w].comb_fuse == CombFuse::Eligible) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                std::map<uint32_t, uint64_t>       name;
+                std::vector<std::vector<uint64_t>> k_j(m);
+                for (const uint32_t o : topo) {
+                    const auto& evs = all[u.procs[j][o]].wait_events;
+                    for (uint32_t p = 0; p < evs.size(); ++p) {
+                        const auto s = static_cast<uint32_t>(evs[p].signal);
+                        if (is_input(s)) {
+                            const auto [it, fresh] = name.emplace(s, (static_cast<uint64_t>(o) << 32) | p);
+                            k_j[o].push_back(it->second);
+                        }
+                    }
+                }
+                for (const uint32_t o : topo) {
+                    std::sort(k_j[o].begin(), k_j[o].end());
+                    k_j[o].erase(std::unique(k_j[o].begin(), k_j[o].end()), k_j[o].end());
+                    for (const uint32_t q : u.adj[o]) {
+                        if (u.cand[q] != 0) {
+                            k_j[q].insert(k_j[q].end(), k_j[o].begin(), k_j[o].end());
+                        }
+                    }
+                    key[o].insert(key[o].end(), k_j[o].begin(), k_j[o].end());
+                }
+            }
+            using Class = std::tuple<bool, bool, uint8_t, std::vector<uint64_t>>;
+            std::map<Class, std::vector<uint32_t>> classes;
+            for (const uint32_t o : topo) {
+                std::sort(key[o].begin(), key[o].end());
+                key[o].erase(std::unique(key[o].begin(), key[o].end()), key[o].end());
+                const Process& p = all[u.procs.front()[o]];
+                classes[{ p.self_start, p.reactive_home, u.thunk[o], std::move(key[o]) }].push_back(o);
+            }
             bool merged = false;
-            for (auto& [key, c] : classes) {
+            for (auto& [cls, c] : classes) {
                 if (c.size() < 2) {
                     continue;
                 }

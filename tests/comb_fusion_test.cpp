@@ -395,6 +395,38 @@ TEST_CASE("comb fusion: independent cones of one instance are one group") {
     check_all_lowerings(src, "10 11 2 4\n10 11 22 24\n");
 }
 
+// A unit's comb logic splits into segments by the inputs it depends on
+// (docs/design/comb-fusion.md, "Eligibility and grouping"): x and the port copy feeding the
+// child read only the instance's own variable, z and w depend on the child's
+// output y, so the parent has two groups of two rather than one of four, and the
+// child can run between them. Values from iverilog 13.
+TEST_CASE("comb fusion: logic behind a child's output is a segment of its own") {
+    constexpr std::string_view src = R"(
+        module alu(input logic [7:0] x, output logic [7:0] y);
+            assign y = x + 8'd3;
+        endmodule
+        module t;
+            logic [7:0] r = 0;
+            logic [7:0] x, y, z, w;
+            assign x = r * 8'd2;
+            alu u(.x(x), .y(y));
+            assign z = y ^ r;
+            assign w = z + x;
+            initial begin
+                #1 $display("%0d %0d %0d %0d", x, y, z, w);
+                r = 8'd5;
+                #1 $display("%0d %0d %0d %0d", x, y, z, w);
+                r = 8'd100;
+                #1 $display("%0d %0d %0d %0d", x, y, z, w);
+            end
+        endmodule
+    )";
+    const std::string ir = emit(src);
+    CHECK(count_substr(ir, ".f2.entry(ptr %wake") == 2);
+    CHECK(count_substr(ir, ".f4.entry(ptr %wake") == 0);
+    check_all_lowerings(src, "0 3 3 3\n10 13 8 18\n200 203 175 119\n");
+}
+
 // A net that only its own comb group names lives in an alloca, with no slot in the
 // instance's state, unless the design keeps every declared signal (`as_written`).
 // The observable behavior is the same either way.
