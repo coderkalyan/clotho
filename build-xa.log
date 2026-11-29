@@ -1,0 +1,541 @@
+ninja: Entering directory `build-xa'
+[1/504] Building CXX object _deps/fmt-build/CMakeFiles/fmt.dir/src/os.cc.o
+[2/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Containers.cpp.o
+[3/504] Building CXX object _deps/fmt-build/CMakeFiles/fmt.dir/src/format.cc.o
+[4/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Format.cpp.o
+[5/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Queue.cpp.o
+[6/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Io.cpp.o
+[7/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Random.cpp.o
+[8/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Reports.cpp.o
+[9/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Scheduler.cpp.o
+[10/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Strings.cpp.o
+[11/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Values.cpp.o
+[12/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Vcd.cpp.o
+[13/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Svdpi.cpp.o
+[14/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Gc.cpp.o
+[15/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Coverage.cpp.o
+[16/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/Wheel.cpp.o
+[17/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/InternPool.cpp.o
+[18/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/Ir.cpp.o
+[19/504] Building CXX object CMakeFiles/clotho_runtime.dir/src/runtime/TraceCheck.cpp.o
+[20/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/Design.cpp.o
+[21/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/CopyAlias.cpp.o
+[22/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/UnreadProcesses.cpp.o
+[23/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/Builder.cpp.o
+[24/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/Partition.cpp.o
+[25/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/Typing.cpp.o
+[26/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/Printer.cpp.o
+[27/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/Analysis.cpp.o
+[28/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/Verify.cpp.o
+[29/504] Linking CXX static library _deps/slang-build/lib/libfmt.a
+[30/504] Linking CXX static library libclotho_runtime.a
+[31/504] Generating syntax
+[32/504] Generating diagnostics
+[33/504] Building CXX object CMakeFiles/clotho_ir_core.dir/src/ir/Eval.cpp.o
+[34/504] Linking CXX static library libclotho_ir_core.a
+[35/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Format.cpp.o
+[36/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Containers.cpp.o
+[37/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Queue.cpp.o
+[38/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Random.cpp.o
+[39/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Io.cpp.o
+[40/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Reports.cpp.o
+[41/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Scheduler.cpp.o
+[42/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Values.cpp.o
+[43/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Vcd.cpp.o
+[44/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Strings.cpp.o
+[45/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Svdpi.cpp.o
+[46/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Coverage.cpp.o
+[47/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Wheel.cpp.o
+[48/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/Gc.cpp.o
+[49/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/ExeMain.cpp.o
+[50/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/ExeSupport.cpp.o
+[51/504] Generating rt_queue.bc
+[52/504] Scanning /home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/build-xa/_deps/slang-build/source/AllSyntax.cpp for CXX dependencies
+[53/504] Scanning /home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/build-xa/_deps/slang-build/source/SyntaxClone.cpp for CXX dependencies
+[54/504] Scanning /home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/build-xa/_deps/slang-build/source/DiagCode.cpp for CXX dependencies
+[55/504] Scanning /home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/build-xa/_deps/slang-build/source/TokenKind.cpp for CXX dependencies
+[56/504] Scanning /home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/build-xa/_deps/slang-build/source/KnownSystemName.cpp for CXX dependencies
+[57/504] Scanning /home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/build-xa/_deps/slang-build/source/VersionInfo.cpp for CXX dependencies
+[58/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/AbstractFlowAnalysis.cpp for CXX dependencies
+[59/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/AnalysisManager.cpp for CXX dependencies
+[60/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/AnalyzedAssertion.cpp for CXX dependencies
+[61/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/AnalyzedProcedure.cpp for CXX dependencies
+[62/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/CaseDecisionDag.cpp for CXX dependencies
+[63/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/ClockInference.cpp for CXX dependencies
+[64/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/DataFlowAnalysis.cpp for CXX dependencies
+[65/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/DFAResults.cpp for CXX dependencies
+[66/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/DriverTracker.cpp for CXX dependencies
+[67/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/analysis/ValueDriver.cpp for CXX dependencies
+[68/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/diagnostics/DiagnosticClient.cpp for CXX dependencies
+[69/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/diagnostics/DiagnosticEngine.cpp for CXX dependencies
+[70/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/diagnostics/Diagnostics.cpp for CXX dependencies
+[71/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/diagnostics/JsonDiagnosticClient.cpp for CXX dependencies
+[72/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/diagnostics/TextDiagnosticClient.cpp for CXX dependencies
+[73/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/diagnostics/WaiverManager.cpp for CXX dependencies
+[74/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/driver/CompatSettings.cpp for CXX dependencies
+[75/504] Building CXX object CMakeFiles/clotho_runtime_exe.dir/src/runtime/TraceCheck.cpp.o
+[76/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/driver/Driver.cpp for CXX dependencies
+[77/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/driver/MemoryStats.cpp for CXX dependencies
+[78/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/driver/SourceLoader.cpp for CXX dependencies
+[79/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/driver/UserDefinedSubroutine.cpp for CXX dependencies
+[80/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/numeric/ConstantValue.cpp for CXX dependencies
+[81/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/numeric/Time.cpp for CXX dependencies
+[82/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/numeric/SVInt.cpp for CXX dependencies
+[83/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/Lexer.cpp for CXX dependencies
+[84/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/LexerFacts.cpp for CXX dependencies
+[85/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/NumberParser.cpp for CXX dependencies
+[86/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/Parser.cpp for CXX dependencies
+[87/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/Parser_expressions.cpp for CXX dependencies
+[88/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/Parser_members.cpp for CXX dependencies
+[89/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/Parser_statements.cpp for CXX dependencies
+[90/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/ParserBase.cpp for CXX dependencies
+[91/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/ParserMetadata.cpp for CXX dependencies
+[92/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/Preprocessor.cpp for CXX dependencies
+[93/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/Preprocessor_macros.cpp for CXX dependencies
+[94/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/Preprocessor_pragmas.cpp for CXX dependencies
+[95/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/parsing/Token.cpp for CXX dependencies
+[96/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/syntax/CSTSerializer.cpp for CXX dependencies
+[97/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/syntax/SyntaxFacts.cpp for CXX dependencies
+[98/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/syntax/SyntaxNode.cpp for CXX dependencies
+[99/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/syntax/SyntaxPrinter.cpp for CXX dependencies
+[100/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/syntax/SyntaxTree.cpp for CXX dependencies
+[101/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/text/CharInfo.cpp for CXX dependencies
+[102/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/syntax/SyntaxRewriter.cpp for CXX dependencies
+[103/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/text/Json.cpp for CXX dependencies
+[104/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/text/Glob.cpp for CXX dependencies
+[105/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/text/SourceLocation.cpp for CXX dependencies
+[106/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/text/SourceManager.cpp for CXX dependencies
+[107/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/util/BumpAllocator.cpp for CXX dependencies
+[108/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/util/IntervalMap.cpp for CXX dependencies
+[109/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/util/CommandLine.cpp for CXX dependencies
+[110/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/util/OS.cpp for CXX dependencies
+[111/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/util/SmallVector.cpp for CXX dependencies
+[112/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/util/String.cpp for CXX dependencies
+[113/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/util/Util.cpp for CXX dependencies
+[114/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/util/TimeTrace.cpp for CXX dependencies
+[115/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/ArrayMethods.cpp for CXX dependencies
+[116/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/ConversionFuncs.cpp for CXX dependencies
+[117/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/CoverageFuncs.cpp for CXX dependencies
+[118/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/EnumMethods.cpp for CXX dependencies
+[119/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/GateTypes.cpp for CXX dependencies
+[120/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/MathFuncs.cpp for CXX dependencies
+[121/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/MiscSystemFuncs.cpp for CXX dependencies
+[122/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/NonConstFuncs.cpp for CXX dependencies
+[123/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/StdPackage.cpp for CXX dependencies
+[124/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/QueryFuncs.cpp for CXX dependencies
+[125/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/StringMethods.cpp for CXX dependencies
+[126/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/builtins/SystemTasks.cpp for CXX dependencies
+[127/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/expressions/AssertionExpr.cpp for CXX dependencies
+[128/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/expressions/AssignmentExpressions.cpp for CXX dependencies
+[129/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/expressions/CallExpression.cpp for CXX dependencies
+[130/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/expressions/ConversionExpression.cpp for CXX dependencies
+[131/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/expressions/LiteralExpressions.cpp for CXX dependencies
+[132/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/expressions/MiscExpressions.cpp for CXX dependencies
+[133/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/expressions/Operator.cpp for CXX dependencies
+[134/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/expressions/OperatorExpressions.cpp for CXX dependencies
+[135/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/expressions/SelectExpressions.cpp for CXX dependencies
+[136/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/statements/ConditionalStatements.cpp for CXX dependencies
+[137/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/statements/LoopStatements.cpp for CXX dependencies
+[138/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/statements/MiscStatements.cpp for CXX dependencies
+[139/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/AttributeSymbol.cpp for CXX dependencies
+[140/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/BlockSymbols.cpp for CXX dependencies
+[141/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/CheckerSymbols.cpp for CXX dependencies
+[142/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/ClassSymbols.cpp for CXX dependencies
+[143/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/CompilationUnitSymbols.cpp for CXX dependencies
+[144/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/CoverSymbols.cpp for CXX dependencies
+[145/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/InstanceSymbols.cpp for CXX dependencies
+[146/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/MemberSymbols.cpp for CXX dependencies
+[147/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/ParameterBuilder.cpp for CXX dependencies
+[148/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/ParameterSymbols.cpp for CXX dependencies
+[149/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/PortSymbols.cpp for CXX dependencies
+[150/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/SpecifySymbols.cpp for CXX dependencies
+[151/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/SubroutineSymbols.cpp for CXX dependencies
+[152/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/SymbolBuilders.cpp for CXX dependencies
+[153/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/ValueSymbol.cpp for CXX dependencies
+[154/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/symbols/VariableSymbols.cpp for CXX dependencies
+[155/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/types/AllTypes.cpp for CXX dependencies
+[156/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/types/DeclaredType.cpp for CXX dependencies
+[157/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/types/NetType.cpp for CXX dependencies
+[158/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/types/TypePrinter.cpp for CXX dependencies
+[159/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/types/Type.cpp for CXX dependencies
+[160/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/ASTContext.cpp for CXX dependencies
+[161/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/ASTDiagMap.cpp for CXX dependencies
+[162/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/ASTSerializer.cpp for CXX dependencies
+[163/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/Bitstream.cpp for CXX dependencies
+[164/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/Compilation.cpp for CXX dependencies
+[165/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/Constraints.cpp for CXX dependencies
+[166/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/DefParamResolver.cpp for CXX dependencies
+[167/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/EvalContext.cpp for CXX dependencies
+[168/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/Expression.cpp for CXX dependencies
+[169/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/FmtHelpers.cpp for CXX dependencies
+[170/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/HierarchicalReference.cpp for CXX dependencies
+[171/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/InstanceCacheKey.cpp for CXX dependencies
+[172/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/LValue.cpp for CXX dependencies
+[173/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/Lookup.cpp for CXX dependencies
+[174/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/OpaqueInstancePath.cpp for CXX dependencies
+[175/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/Patterns.cpp for CXX dependencies
+[176/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/Scope.cpp for CXX dependencies
+[177/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/ScriptSession.cpp for CXX dependencies
+[178/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/SemanticFacts.cpp for CXX dependencies
+[179/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/SFormat.cpp for CXX dependencies
+[180/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/Statement.cpp for CXX dependencies
+[181/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/Symbol.cpp for CXX dependencies
+[182/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/SystemSubroutine.cpp for CXX dependencies
+[183/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/TimingControl.cpp for CXX dependencies
+[184/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/TypeProvider.cpp for CXX dependencies
+[185/504] Linking CXX static library libclotho_runtime_exe.a
+[186/504] Building libsva (ReleaseSafe) with zig
+[187/504] Generating RuntimeBitcodeImage.cpp
+[188/504] Scanning /home/kalyan/Documents/clotho/clotho/build/_deps/slang-src/source/ast/ValuePath.cpp for CXX dependencies
+[189/504] Generating CXX dyndep file _deps/slang-build/source/CMakeFiles/slang_slang.dir/CXX.dd
+[190/504] Building CXX object CMakeFiles/clotho_ir.dir/cmake_pch.hxx.gch
+[191/504] Generating LinkKit.cpp
+[192/504] Building CXX object CMakeFiles/clotho.dir/cmake_pch.hxx.gch
+[193/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/SyntaxClone.cpp.o
+[194/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/DiagCode.cpp.o
+[195/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/TokenKind.cpp.o
+[196/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/KnownSystemName.cpp.o
+[197/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/AllSyntax.cpp.o
+[198/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/VersionInfo.cpp.o
+[199/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/AbstractFlowAnalysis.cpp.o
+[200/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/AnalyzedAssertion.cpp.o
+[201/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/AnalysisManager.cpp.o
+[202/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/CaseDecisionDag.cpp.o
+[203/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/AnalyzedProcedure.cpp.o
+[204/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/ClockInference.cpp.o
+[205/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/DataFlowAnalysis.cpp.o
+[206/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/DFAResults.cpp.o
+[207/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/ValueDriver.cpp.o
+[208/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/diagnostics/DiagnosticClient.cpp.o
+[209/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/analysis/DriverTracker.cpp.o
+[210/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/diagnostics/Diagnostics.cpp.o
+[211/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/diagnostics/DiagnosticEngine.cpp.o
+[212/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/diagnostics/JsonDiagnosticClient.cpp.o
+[213/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/diagnostics/TextDiagnosticClient.cpp.o
+[214/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/driver/CompatSettings.cpp.o
+[215/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/diagnostics/WaiverManager.cpp.o
+[216/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/driver/Driver.cpp.o
+[217/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/driver/SourceLoader.cpp.o
+[218/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/driver/UserDefinedSubroutine.cpp.o
+[219/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/numeric/ConstantValue.cpp.o
+[220/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/numeric/SVInt.cpp.o
+[221/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/numeric/Time.cpp.o
+[222/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/Lexer.cpp.o
+[223/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/LexerFacts.cpp.o
+[224/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/NumberParser.cpp.o
+[225/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/driver/MemoryStats.cpp.o
+[226/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/Parser.cpp.o
+[227/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/Parser_expressions.cpp.o
+[228/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/Parser_statements.cpp.o
+[229/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/ParserBase.cpp.o
+[230/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/Parser_members.cpp.o
+[231/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/ParserMetadata.cpp.o
+[232/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/Preprocessor.cpp.o
+[233/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/Preprocessor_macros.cpp.o
+[234/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/Token.cpp.o
+[235/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/parsing/Preprocessor_pragmas.cpp.o
+[236/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/syntax/SyntaxFacts.cpp.o
+[237/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/syntax/SyntaxNode.cpp.o
+[238/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/syntax/SyntaxPrinter.cpp.o
+[239/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/syntax/CSTSerializer.cpp.o
+[240/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/syntax/SyntaxTree.cpp.o
+[241/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/text/CharInfo.cpp.o
+[242/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/text/Glob.cpp.o
+[243/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/text/Json.cpp.o
+[244/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/text/SourceLocation.cpp.o
+[245/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/text/SourceManager.cpp.o
+[246/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/util/BumpAllocator.cpp.o
+[247/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/util/CommandLine.cpp.o
+[248/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/util/IntervalMap.cpp.o
+[249/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/util/OS.cpp.o
+[250/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/util/SmallVector.cpp.o
+[251/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/util/String.cpp.o
+[252/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/util/TimeTrace.cpp.o
+[253/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/util/Util.cpp.o
+[254/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/ArrayMethods.cpp.o
+[255/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/ConversionFuncs.cpp.o
+[256/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/CoverageFuncs.cpp.o
+[257/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/EnumMethods.cpp.o
+[258/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/GateTypes.cpp.o
+[259/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/MathFuncs.cpp.o
+[260/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/MiscSystemFuncs.cpp.o
+[261/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/NonConstFuncs.cpp.o
+[262/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/QueryFuncs.cpp.o
+[263/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/StdPackage.cpp.o
+[264/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/StringMethods.cpp.o
+[265/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/builtins/SystemTasks.cpp.o
+[266/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/expressions/AssertionExpr.cpp.o
+[267/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/expressions/AssignmentExpressions.cpp.o
+[268/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/expressions/CallExpression.cpp.o
+[269/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/expressions/ConversionExpression.cpp.o
+[270/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/expressions/LiteralExpressions.cpp.o
+[271/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/expressions/MiscExpressions.cpp.o
+[272/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/expressions/Operator.cpp.o
+[273/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/syntax/SyntaxRewriter.cpp.o
+[274/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/expressions/SelectExpressions.cpp.o
+[275/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/expressions/OperatorExpressions.cpp.o
+[276/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/statements/ConditionalStatements.cpp.o
+[277/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/statements/LoopStatements.cpp.o
+[278/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/statements/MiscStatements.cpp.o
+[279/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/AttributeSymbol.cpp.o
+[280/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/BlockSymbols.cpp.o
+[281/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/CheckerSymbols.cpp.o
+[282/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/ClassSymbols.cpp.o
+[283/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/CompilationUnitSymbols.cpp.o
+[284/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/CoverSymbols.cpp.o
+[285/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/InstanceSymbols.cpp.o
+[286/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/ParameterBuilder.cpp.o
+[287/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/MemberSymbols.cpp.o
+[288/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/ParameterSymbols.cpp.o
+[289/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/PortSymbols.cpp.o
+[290/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/SpecifySymbols.cpp.o
+[291/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/SubroutineSymbols.cpp.o
+[292/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/SymbolBuilders.cpp.o
+[293/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/ValueSymbol.cpp.o
+[294/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/symbols/VariableSymbols.cpp.o
+[295/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/types/AllTypes.cpp.o
+[296/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/types/DeclaredType.cpp.o
+[297/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/types/NetType.cpp.o
+[298/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/types/TypePrinter.cpp.o
+[299/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/types/Type.cpp.o
+[300/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/ASTContext.cpp.o
+[301/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/ASTDiagMap.cpp.o
+[302/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/Bitstream.cpp.o
+[303/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/ASTSerializer.cpp.o
+[304/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/Constraints.cpp.o
+[305/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/DefParamResolver.cpp.o
+[306/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/Compilation.cpp.o
+[307/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/EvalContext.cpp.o
+[308/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/FmtHelpers.cpp.o
+[309/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/Expression.cpp.o
+[310/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/HierarchicalReference.cpp.o
+[311/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/InstanceCacheKey.cpp.o
+[312/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/LValue.cpp.o
+[313/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/OpaqueInstancePath.cpp.o
+[314/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/Lookup.cpp.o
+[315/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/Patterns.cpp.o
+[316/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/Scope.cpp.o
+[317/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/SemanticFacts.cpp.o
+[318/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/ScriptSession.cpp.o
+[319/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/Statement.cpp.o
+[320/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/SFormat.cpp.o
+[321/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/Symbol.cpp.o
+[322/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/SystemSubroutine.cpp.o
+[323/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/TypeProvider.cpp.o
+[324/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/TimingControl.cpp.o
+[325/504] Building CXX object _deps/slang-build/source/CMakeFiles/slang_slang.dir/ast/ValuePath.cpp.o
+[326/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Aggregates.cpp.o
+[327/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/AssocArrays.cpp.o
+[328/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Analyses.cpp.o
+[329/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Backend.cpp.o
+[330/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/CodeText.cpp.o
+[331/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Containers.cpp.o
+[332/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Dedup.cpp.o
+[333/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Dpi.cpp.o
+[334/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/ElemKernels.cpp.o
+[335/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Families.cpp.o
+[336/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Events.cpp.o
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/src/ir/llvm/Events.cpp: In member function ‘void clotho::ir::backend::Backend::emit_bound_wake(const clotho::ir::backend::PortLayout&, llvm::Value*, llvm::Value*)’:
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/src/ir/llvm/Events.cpp:1368:17: warning: unused variable ‘i64’ [-Wunused-variable]
+ 1368 |     auto* const i64  = b_.getInt64Ty();
+      |                 ^~~
+[337/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/GcEmit.cpp.o
+[338/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Groups.cpp.o
+[339/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Inst.cpp.o
+[340/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Ops.cpp.o
+[341/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/LlvmBackend.cpp.o
+[342/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Processes.cpp.o
+[343/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/RootTables.cpp.o
+[344/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/RuntimeAbi.cpp.o
+[345/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/RuntimeBitcode.cpp.o
+[346/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Sanitizers.cpp.o
+[347/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Scheduler.cpp.o
+[348/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Stores.cpp.o
+[349/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/StateLayout.cpp.o
+[350/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/SystemTasks.cpp.o
+[351/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Subroutines.cpp.o
+[352/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Trace.cpp.o
+[353/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Vcd.cpp.o
+[354/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/CoffArm64.cpp.o
+[355/504] Building CXX object CMakeFiles/clotho_ir.dir/RuntimeBitcodeImage.cpp.o
+[356/504] Building CXX object CMakeFiles/clotho.dir/src/Diagnostic.cpp.o
+[357/504] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/Jit.cpp.o
+[358/504] Building CXX object CMakeFiles/clotho.dir/src/SourceContext.cpp.o
+[359/504] Building CXX object CMakeFiles/clotho.dir/src/SourceMap.cpp.o
+[360/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Assign.cpp.o
+[361/504] Building CXX object CMakeFiles/clotho.dir/src/lower/BuiltinClasses.cpp.o
+[362/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Assertions.cpp.o
+[363/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Classes.cpp.o
+[364/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Containers.cpp.o
+[365/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Coverage.cpp.o
+[366/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Expr.cpp.o
+[367/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Hierarchy.cpp.o
+[368/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Lowerer.cpp.o
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/src/lower/Lowerer.cpp: In member function ‘clotho::lower::Lowerer::MonitorState clotho::lower::Lowerer::alloc_monitor_state(const clotho::ir::AssertionMonitor&, uint32_t, const MonitorControl*)’:
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/src/lower/Lowerer.cpp:474:80: warning: unused parameter ‘id’ [-Wunused-parameter]
+  474 |                                                    uint32_t                    id,
+      |                                                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~
+[369/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Lower.cpp.o
+[370/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Nets.cpp.o
+[371/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Random.cpp.o
+[372/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Sort.cpp.o
+[373/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Statements.cpp.o
+[374/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Scans.cpp.o
+[375/504] Building CXX object CMakeFiles/clotho.dir/src/lower/SvaMonitor.cpp.o
+[376/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Subroutines.cpp.o
+[377/504] Building CXX object CMakeFiles/clotho.dir/src/lower/SystemTasks.cpp.o
+[378/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Timing.cpp.o
+[379/504] Building CXX object CMakeFiles/clotho.dir/src/Sva.cpp.o
+[380/504] Building CXX object CMakeFiles/clotho.dir/src/lower/Types.cpp.o
+[381/504] Building CXX object CMakeFiles/clotho_link.dir/src/link/Link.cpp.o
+[382/504] Linking CXX static library _deps/slang-build/lib/libsvlang.a
+[383/504] Building CXX object CMakeFiles/clotho_link.dir/LinkKit.cpp.o
+[384/504] Linking CXX static library libclotho_ir.a
+[385/504] Linking CXX static library libclotho.a
+[386/504] Linking CXX static library libclotho_link.a
+[387/504] Building C object CMakeFiles/clotho_exe_dpi_shared.dir/tests/exe/dpi.c.o
+[388/504] Building C object CMakeFiles/clotho_dpi_shadow.dir/tests/dpi_shadow/shadow.c.o
+[389/504] Building C object CMakeFiles/clotho_exe_dpi_object.dir/tests/exe/dpi.c.o
+[390/504] Linking C shared library libclotho_exe_dpi_shared.so
+[391/504] Linking C shared library libclotho_dpi_shadow.so
+[392/504] Building CXX object CMakeFiles/clotho_legalize.dir/src/legalize/Legalize.cpp.o
+[393/504] Building CXX object CMakeFiles/clotho_legalize.dir/src/legalize/Materialize.cpp.o
+[394/504] Linking CXX static library libclotho_legalize.a
+[395/504] Building C object CMakeFiles/clotho_gc_dpi_object.dir/tests/gc_dpi/gc_dpi.c.o
+[396/504] Building C object CMakeFiles/clotho_dpi_scope_object.dir/tests/dpi_scope/dpi_scope.c.o
+[397/504] Building C object CMakeFiles/clotho_dpi_scope_task_object.dir/tests/dpi_scope/dpi_scope_task.c.o
+[398/504] Building CXX object CMakeFiles/clotho_cli.dir/src/main.cpp.o
+[399/504] Linking CXX executable clotho
+[400/504] Generating exe_dpi_object
+../tests/exe/dpi.sv:17:19: warning: unused function 'sv_note' [-Wunused-subroutine]
+    function void sv_note
+                  ^
+../tests/exe/dpi.sv:22:18: warning: unused function 'sv_twice' [-Wunused-subroutine]
+    function int sv_twice
+                 ^
+[401/504] Generating exe
+[402/504] Generating exe_dpi_shared
+../tests/exe/dpi.sv:17:19: warning: unused function 'sv_note' [-Wunused-subroutine]
+    function void sv_note
+                  ^
+../tests/exe/dpi.sv:22:18: warning: unused function 'sv_twice' [-Wunused-subroutine]
+    function int sv_twice
+                 ^
+[403/504] Generating exe_dpi_shadow
+[404/504] Building CXX object CMakeFiles/clotho_test.dir/tests/test_main.cpp.o
+[405/504] Building CXX object CMakeFiles/clotho_test.dir/tests/sva_test.cpp.o
+[406/504] Building CXX object CMakeFiles/clotho_test.dir/tests/coverage_test.cpp.o
+[407/504] Building CXX object CMakeFiles/clotho_test.dir/tests/ir_test.cpp.o
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/tests/ir_test.cpp: In function ‘void DOCTEST_ANON_FUNC_13()’:
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/tests/ir_test.cpp:202:21: warning: unused variable ‘pool’ [-Wunused-variable]
+  202 |     InternPool&     pool = m.pool;
+      |                     ^~~~
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/tests/ir_test.cpp: In function ‘void DOCTEST_ANON_FUNC_26()’:
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/tests/ir_test.cpp:359:21: warning: unused variable ‘pool’ [-Wunused-variable]
+  359 |     InternPool&     pool = m.pool;
+      |                     ^~~~
+[408/504] Building CXX object CMakeFiles/clotho_test.dir/tests/verify_test.cpp.o
+[409/504] Building CXX object CMakeFiles/clotho_test.dir/tests/operands_test.cpp.o
+[410/504] Building CXX object CMakeFiles/clotho_test.dir/tests/design_test.cpp.o
+[411/504] Building CXX object CMakeFiles/clotho_test.dir/tests/sourcemap_test.cpp.o
+[412/504] Building CXX object CMakeFiles/clotho_test.dir/tests/program_test.cpp.o
+[413/504] Building CXX object CMakeFiles/clotho_test.dir/tests/lower_test.cpp.o
+[414/504] Building CXX object CMakeFiles/clotho_test.dir/tests/clocking_test.cpp.o
+[415/504] Building CXX object CMakeFiles/clotho_test.dir/tests/function_test.cpp.o
+[416/504] Building CXX object CMakeFiles/clotho_test.dir/tests/case_test.cpp.o
+[417/504] Building CXX object CMakeFiles/clotho_test.dir/tests/task_test.cpp.o
+[418/504] Building CXX object CMakeFiles/clotho_test.dir/tests/continuous_assign_delay_test.cpp.o
+[419/504] Building CXX object CMakeFiles/clotho_test.dir/tests/intra_assign_test.cpp.o
+[420/504] Building CXX object CMakeFiles/clotho_test.dir/tests/copy_alias_test.cpp.o
+[421/504] Building CXX object CMakeFiles/clotho_test.dir/tests/port_alias_test.cpp.o
+[422/504] Building CXX object CMakeFiles/clotho_test.dir/tests/unread_logic_test.cpp.o
+[423/504] Building CXX object CMakeFiles/clotho_test.dir/tests/net_delay_test.cpp.o
+[424/504] Building CXX object CMakeFiles/clotho_test.dir/tests/string_test.cpp.o
+[425/504] Building CXX object CMakeFiles/clotho_test.dir/tests/dpi_test.cpp.o
+[426/504] Building CXX object CMakeFiles/clotho_test.dir/tests/display_test.cpp.o
+[427/504] Building CXX object CMakeFiles/clotho_test.dir/tests/strobe_test.cpp.o
+[428/504] Building CXX object CMakeFiles/clotho_test.dir/tests/generate_test.cpp.o
+[429/504] Building CXX object CMakeFiles/clotho_test.dir/tests/loop_test.cpp.o
+[430/504] Building CXX object CMakeFiles/clotho_test.dir/tests/instance_array_test.cpp.o
+[431/504] Building CXX object CMakeFiles/clotho_test.dir/tests/const_table_test.cpp.o
+[432/504] Building CXX object CMakeFiles/clotho_test.dir/tests/packed_range_test.cpp.o
+[433/504] Building CXX object CMakeFiles/clotho_test.dir/tests/z_elision_test.cpp.o
+[434/504] Building CXX object CMakeFiles/clotho_test.dir/tests/analysis_test.cpp.o
+[435/504] Building CXX object CMakeFiles/clotho_test.dir/tests/recovery_test.cpp.o
+[436/504] Building CXX object CMakeFiles/clotho_test.dir/tests/case_pragma_test.cpp.o
+[437/504] Building CXX object CMakeFiles/clotho_test.dir/tests/eval_test.cpp.o
+[438/504] Building CXX object CMakeFiles/clotho_test.dir/tests/perf_legalize_test.cpp.o
+[439/504] Building CXX object CMakeFiles/clotho_test.dir/tests/legalize_test.cpp.o
+[440/504] Building CXX object CMakeFiles/clotho_test.dir/tests/gate_test.cpp.o
+[441/504] Building CXX object CMakeFiles/clotho_test.dir/tests/net_resolution_test.cpp.o
+[442/504] Building CXX object CMakeFiles/clotho_test.dir/tests/modular_gate_test.cpp.o
+[443/504] Building CXX object CMakeFiles/clotho_test.dir/tests/twin_test.cpp.o
+[444/504] Building CXX object CMakeFiles/clotho_test.dir/tests/config_matrix_test.cpp.o
+[445/504] Building CXX object CMakeFiles/clotho_test.dir/tests/code_text_test.cpp.o
+[446/504] Building CXX object CMakeFiles/clotho_test.dir/tests/llvm_backend_test.cpp.o
+[447/504] Building CXX object CMakeFiles/clotho_test.dir/tests/real_test.cpp.o
+[448/504] Building CXX object CMakeFiles/clotho_test.dir/tests/two_state_test.cpp.o
+[449/504] Building CXX object CMakeFiles/clotho_test.dir/tests/wheel_test.cpp.o
+[450/504] Building CXX object CMakeFiles/clotho_test.dir/tests/coff_arm64_test.cpp.o
+[451/504] Building CXX object CMakeFiles/clotho_test.dir/tests/runtime_test.cpp.o
+[452/504] Building CXX object CMakeFiles/clotho_test.dir/tests/compound_test.cpp.o
+[453/504] Building CXX object CMakeFiles/clotho_test.dir/tests/final_test.cpp.o
+[454/504] Building CXX object CMakeFiles/clotho_test.dir/tests/comb_fusion_test.cpp.o
+[455/504] Building CXX object CMakeFiles/clotho_test.dir/tests/enum_test.cpp.o
+[456/504] Building CXX object CMakeFiles/clotho_test.dir/tests/sysfunc_test.cpp.o
+[457/504] Building CXX object CMakeFiles/clotho_test.dir/tests/randcase_test.cpp.o
+[458/504] Building CXX object CMakeFiles/clotho_test.dir/tests/randsequence_test.cpp.o
+[459/504] Building CXX object CMakeFiles/clotho_test.dir/tests/randomize_test.cpp.o
+[460/504] Building CXX object CMakeFiles/clotho_test.dir/tests/uwire_test.cpp.o
+[461/504] Building CXX object CMakeFiles/clotho_test.dir/tests/streaming_test.cpp.o
+[462/504] Building CXX object CMakeFiles/clotho_test.dir/tests/assign_pattern_test.cpp.o
+[463/504] Building CXX object CMakeFiles/clotho_test.dir/tests/struct_test.cpp.o
+[464/504] Building CXX object CMakeFiles/clotho_test.dir/tests/plusargs_test.cpp.o
+[465/504] Building CXX object CMakeFiles/clotho_test.dir/tests/vcd_test.cpp.o
+[466/504] Building CXX object CMakeFiles/clotho_test.dir/tests/package_test.cpp.o
+[467/504] Building CXX object CMakeFiles/clotho_test.dir/tests/inside_test.cpp.o
+[468/504] Building CXX object CMakeFiles/clotho_test.dir/tests/wait_test.cpp.o
+[469/504] Building CXX object CMakeFiles/clotho_test.dir/tests/xhier_test.cpp.o
+[470/504] Building CXX object CMakeFiles/clotho_test.dir/tests/fork_test.cpp.o
+[471/504] Building CXX object CMakeFiles/clotho_test.dir/tests/process_test.cpp.o
+[472/504] Building CXX object CMakeFiles/clotho_test.dir/tests/sync_test.cpp.o
+[473/504] Building CXX object CMakeFiles/clotho_test.dir/tests/severity_test.cpp.o
+[474/504] Building CXX object CMakeFiles/clotho_test.dir/tests/stop_time_test.cpp.o
+[475/504] Building CXX object CMakeFiles/clotho_test.dir/tests/exit_status_test.cpp.o
+[476/504] Building CXX object CMakeFiles/clotho_test.dir/tests/event_test.cpp.o
+[477/504] Building CXX object CMakeFiles/clotho_test.dir/tests/data_model_test.cpp.o
+[478/504] Building CXX object CMakeFiles/clotho_test.dir/tests/memory_bounds_test.cpp.o
+[479/504] Building CXX object CMakeFiles/clotho_test.dir/tests/dynamic_array_test.cpp.o
+[480/504] Building CXX object CMakeFiles/clotho_test.dir/tests/invalid_index_test.cpp.o
+[481/504] Building CXX object CMakeFiles/clotho_test.dir/tests/encoding_check_test.cpp.o
+[482/504] Building CXX object CMakeFiles/clotho_test.dir/tests/queue_test.cpp.o
+[483/504] Building CXX object CMakeFiles/clotho_test.dir/tests/trace_check_test.cpp.o
+[484/504] Building CXX object CMakeFiles/clotho_test.dir/tests/associative_array_test.cpp.o
+[485/504] Building CXX object CMakeFiles/clotho_test.dir/tests/array_ordering_test.cpp.o
+[486/504] Building CXX object CMakeFiles/clotho_test.dir/tests/array_locator_test.cpp.o
+[487/504] Building CXX object CMakeFiles/clotho_test.dir/tests/class_test.cpp.o
+[488/504] Building CXX object CMakeFiles/clotho_test.dir/tests/gc_test.cpp.o
+[489/504] Building CXX object CMakeFiles/clotho_test.dir/tests/gc_model_test.cpp.o
+[490/504] Building CXX object CMakeFiles/clotho_test.dir/tests/weak_reference_test.cpp.o
+[491/504] Building CXX object CMakeFiles/clotho_test.dir/tests/heap_wait_test.cpp.o
+[492/504] Building CXX object CMakeFiles/clotho_test.dir/tests/unbased_test.cpp.o
+[493/504] Building CXX object CMakeFiles/clotho_test.dir/tests/preprocess_test.cpp.o
+[494/504] Building CXX object CMakeFiles/clotho_test.dir/tests/interface_test.cpp.o
+[495/504] Building CXX object CMakeFiles/clotho_test.dir/tests/wide_select_test.cpp.o
+[496/504] Building CXX object CMakeFiles/clotho_test.dir/tests/concat_select_test.cpp.o
+[497/504] Building CXX object CMakeFiles/clotho_test.dir/tests/force_release_test.cpp.o
+[498/504] Building CXX object CMakeFiles/clotho_test.dir/tests/wide_arith_test.cpp.o
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/tests/wide_arith_test.cpp: In function ‘void DOCTEST_ANON_FUNC_81()’:
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/tests/wide_arith_test.cpp:875:21: warning: loop variable ‘<structured bindings>’ creates a copy from type ‘const std::pair<unsigned int, unsigned int>’ [-Wrange-loop-construct]
+  875 |     for (const auto [width, exp_width] : { std::pair{ 8u, 1u }, std::pair{ 65u, 1u }, std::pair{ 8u, 5u }, std::pair{ 8u, 70u },
+      |                     ^~~~~~~~~~~~~~~~~~
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/tests/wide_arith_test.cpp:875:21: note: use reference type to prevent copying
+  875 |     for (const auto [width, exp_width] : { std::pair{ 8u, 1u }, std::pair{ 65u, 1u }, std::pair{ 8u, 5u }, std::pair{ 8u, 70u },
+      |                     ^~~~~~~~~~~~~~~~~~
+      |                     &
+[499/504] Building CXX object CMakeFiles/clotho_test.dir/tests/system_test.cpp.o
+[500/504] Building CXX object CMakeFiles/clotho_test.dir/tests/diagnostic_render_test.cpp.o
+[501/504] Building CXX object CMakeFiles/clotho_test.dir/tests/exe_test.cpp.o
+[502/504] Building CXX object CMakeFiles/clotho_test.dir/tests/todo_test.cpp.o
+[503/504] Building CXX object CMakeFiles/clotho_test.dir/tests/cli_test.cpp.o
+[504/504] Linking CXX executable clotho_test

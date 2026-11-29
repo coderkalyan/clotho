@@ -1,0 +1,53 @@
+ninja: Entering directory `build'
+[1/36] Building CXX object CMakeFiles/clotho_ir.dir/cmake_pch.hxx.gch
+[2/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/AssocArrays.cpp.o
+[3/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Aggregates.cpp.o
+[4/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Backend.cpp.o
+[5/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Analyses.cpp.o
+[6/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Containers.cpp.o
+[7/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/CodeText.cpp.o
+[8/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Dedup.cpp.o
+[9/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/ElemKernels.cpp.o
+[10/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Dpi.cpp.o
+[11/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Events.cpp.o
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/src/ir/llvm/Events.cpp: In member function ‘void clotho::ir::backend::Backend::emit_bound_wake(const clotho::ir::backend::PortLayout&, llvm::Value*, llvm::Value*)’:
+/home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/src/ir/llvm/Events.cpp:1368:17: warning: unused variable ‘i64’ [-Wunused-variable]
+ 1368 |     auto* const i64  = b_.getInt64Ty();
+      |                 ^~~
+[12/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Families.cpp.o
+[13/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/GcEmit.cpp.o
+[14/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Groups.cpp.o
+[15/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Inst.cpp.o
+[16/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Ops.cpp.o
+[17/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/LlvmBackend.cpp.o
+[18/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/RuntimeAbi.cpp.o
+[19/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Processes.cpp.o
+[20/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/RootTables.cpp.o
+[21/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/RuntimeBitcode.cpp.o
+[22/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Sanitizers.cpp.o
+[23/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Scheduler.cpp.o
+[24/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Stores.cpp.o
+[25/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/StateLayout.cpp.o
+[26/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Trace.cpp.o
+[27/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/SystemTasks.cpp.o
+[28/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Subroutines.cpp.o
+[29/36] Building CXX object CMakeFiles/clotho_ir.dir/src/ir/llvm/Vcd.cpp.o
+[30/36] Linking CXX static library libclotho_ir.a
+[31/36] Linking CXX executable clotho
+[32/36] Generating exe_dpi_shadow
+[33/36] Generating exe_dpi_object
+../tests/exe/dpi.sv:17:19: warning: unused function 'sv_note' [-Wunused-subroutine]
+    function void sv_note
+                  ^
+../tests/exe/dpi.sv:22:18: warning: unused function 'sv_twice' [-Wunused-subroutine]
+    function int sv_twice
+                 ^
+[34/36] Generating exe_dpi_shared
+../tests/exe/dpi.sv:17:19: warning: unused function 'sv_note' [-Wunused-subroutine]
+    function void sv_note
+                  ^
+../tests/exe/dpi.sv:22:18: warning: unused function 'sv_twice' [-Wunused-subroutine]
+    function int sv_twice
+                 ^
+[35/36] Generating exe
+[36/36] Linking CXX executable clotho_test

@@ -1,0 +1,52 @@
+-- The C compiler identification is GNU 16.2.1
+-- The CXX compiler identification is GNU 16.2.1
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test HAVE_FFI_CALL
+-- Performing Test HAVE_FFI_CALL - Success
+-- Found FFI: /usr/lib/libffi.so
+-- Looking for histedit.h
+-- Looking for histedit.h - found
+-- Found LibEdit: /usr/include (found version "2.11")
+-- Found ZLIB: /usr/lib/libz.so (found version "1.3.2")
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Found LibXml2: /usr/lib/libxml2.so (found version "2.15.4")
+-- Found CURL: /usr/lib/libcurl.so (found version "8.22.0")
+-- Found LLVM 22.1.8 at /usr/lib/cmake/llvm
+-- slang version: 11.0.0+0
+-- Found Python: /usr/bin/python3.14 (found version "3.14.7") found components: Interpreter
+-- Build STATIC library as: svlang
+-- {fmt} version: 12.1.0
+-- Build type: Release
+-- Using remote fmt library
+-- Found system boost 1.92.0 at /usr/include
+-- Found system mimalloc library: /usr/lib/libmimalloc.so.3.5
+-- Using system mimalloc include: /usr/include
+-- Found system tomlplusplus library: /usr/include
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR - Success
+-- libc++ headers for executables: /usr/include/c++/v1 (/usr/include/c++/v1)
+-- runtime queue bitcode: built with /usr/bin/clang-22
+-- Configuring done (2.2s)
+-- Generating done (0.1s)
+CMake Warning (unused-cli):
+  Manually-specified variables were not used by the project:
+
+    FETCHCONTENT_SOURCE_DIR_GLAZE
+
+
+-- Build files have been written to: /home/kalyan/Documents/clotho/.worktrees/clotho.static-comb/build
