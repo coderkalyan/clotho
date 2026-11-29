@@ -1037,8 +1037,8 @@ inline constexpr uint32_t kCtxFixed    = 3;
 inline constexpr uint64_t kExpectHandlesOffset = 8;
 
 // The i32 words that lead a static waiter list in clotho.wait.static: the entry
-// count and the two halves of the trigger bits a wake ORs into each subscriber.
-inline constexpr uint32_t kListHeader = 3;
+// count.
+inline constexpr uint32_t kListHeader = 1;
 
 // One instance-scope occurrence: the addressing anchor for every signal the
 // scope declares. Each scope owns its own state global
@@ -1378,10 +1378,6 @@ public:
 
     llvm::IntegerType* sched_word_ty();
 
-    uint64_t unclassified_trig_bits() const;
-
-    uint64_t member_mask(uint32_t g, size_t i) const;
-
     // Constant pointer to a field of process k's wake slot in clotho.wake: 0 the wake
     // word (what sched_flag_ptr returns), 1 the handle its static subscriptions push.
     llvm::Constant* sched_wake_ptr(uint32_t k, uint32_t member);
@@ -1393,10 +1389,6 @@ public:
     // pushes; the entry and record are a thunk group's, what the drain calls and
     // hands it.
     llvm::StructType* wake_ty();
-
-    // The element of clotho.wake.mask, at the index of a process's wake slot:
-    // `{ i64 own bits, i64 group bits }` (member_mask, group_trig_mask_).
-    llvm::StructType* wake_mask_ty();
 
     // The index of process `m`'s wake slot, as the code being lowered names it: the
     // own instance's record holds the base of its slots, so unit code names no slot;
@@ -1846,6 +1838,13 @@ private:
     Guarded agg_elem(Guarded lv, Ref array_type, uint32_t pos);
 
     void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
+    // The state struct of one instance scope, without the local nets of its comb
+    // group (local_net_).
+    void build_scope_struct(const InstanceScope& scope, uint32_t aid);
+    // Rebuild the state structs once classify_local_nets has run.
+    void relayout_local_nets();
+    // A local net's slot: no field of its instance's state struct.
+    bool slot_dropped(const SignalSlot& s) const;
 
     void collect_unit_twins();
 
@@ -2324,25 +2323,11 @@ private:
     // A thunk group parks at its static control when its entry returns: `wake` is its wake slot.
     void emit_trace_thunk_park(llvm::Value* wake, const std::string& where);
 
-    // What the seed reports of a guarded group's members (S9): each member's own list (`n` entries at
-    // `list`), how many members there are (zero: the group is not guarded) and whether no two events of
-    // the group share a trigger bit.
-    struct TraceMembers {
-        llvm::Value* list;
-        llvm::Value* n;
-        llvm::Value* members;
-        llvm::Value* exact;
-    };
-
     // The seed's reports of one row: the spawn of its handle `h`, its static list (`n` entries at
-    // `list`, from the IR's wait events), its members and, when `parked_now` (an i1), its park at the
-    // static control `ctl`, which is where a group that is not queued now waits.
+    // `list`, from the IR's wait events) and, when `parked_now` (an i1), its park at the static
+    // control `ctl`, which is where a group that is not queued now waits.
     void emit_trace_seed_row(llvm::Value* h, llvm::Value* origin, llvm::Value* ctl, llvm::Value* list, llvm::Value* n,
-                             llvm::Value* parked_now, const TraceMembers& members);
-
-    // Member `index` of the guarded group being lowered starts its body (S9): a thunk row names the
-    // group by its wake slot, a coroutine by its handle.
-    void emit_trace_member(uint32_t index);
+                             llvm::Value* parked_now);
 
     // R16: the generated code armed the inertial record `rec` of site `idx` (the dense id of its target, an
     // i32) for the decision's `epoch` (an i64), `ticks` (an i64) from now.
@@ -2779,13 +2764,9 @@ private:
 
     llvm::Function* emit_unit_entry(llvm::Function* row, uint32_t g0);
 
-    void emit_trigger_failsafe(llvm::Value* flag, llvm::Value* mask);
-
-    void compute_trigger_masks();
-
-    uint8_t colour_of(const WaitEvent& w) const;
-
-    uint64_t trig_bits(Signal sig, uint32_t edge) const;
+    // Decide which signals live only within one comb group's activation
+    // (local_net_), before the state layout is final.
+    void classify_local_nets();
 
     void build_nba_state();
 
@@ -2992,7 +2973,8 @@ private:
 
     void emit_event_fire_guarded(llvm::Value* handle, llvm::Value* wheel, uint32_t trigger);
 
-    void emit_event_wake_list(llvm::Value* obj, const TraceCause& why);
+    // `skip_flag`: a waiter whose scheduled flag is this one is left alone (the parking thread's own node).
+    void emit_event_wake_list(llvm::Value* obj, const TraceCause& why, llvm::Value* skip_flag = nullptr);
 
     void emit_event_link(llvm::Value* obj, llvm::Value* node, llvm::Value* handle,
                          llvm::Value* flag, bool record_owner = true);
@@ -5098,6 +5080,19 @@ private:
 
     void emit_disable_poll();
 
+    // The landing a thread's outermost block is left through when a `disable` marked it
+    // (OpenNamedBlock::kill): ABORT on the block, then the block's end.
+    llvm::BasicBlock* disable_kill_landing(size_t j);
+
+    // Whether the thread being lowered ends when the named block `blk` does.
+    bool thread_ends_with_block(Index blk) const;
+
+    // The task a fork child's body is, when that is one direct task enable, else null.
+    const Function* direct_task_callee() const;
+
+    // A fork child that ends because a `disable` marked it reads KILLED (LRM 9.7).
+    void emit_proc_disable_kill();
+
     static bool tag_suspends(Inst::Tag t);
 
     // The polls after a park (a `disable` or `kill` that landed while parked), as lower_region
@@ -5144,6 +5139,8 @@ private:
     static constexpr uint32_t kProcWaitFork  = 1u << 12;
     // Announced as WAITING to whatever waits on `status()`: the next park is no news.
     static constexpr uint32_t kProcSeenWait = 1u << 13;
+    // The task activation that last returned in this thread was ended by a `disable`.
+    static constexpr uint32_t kProcDisabledTask = 1u << 14;
 
     llvm::Value* proc_arg();
 
@@ -5159,7 +5156,7 @@ private:
 
     uint32_t proc_status_notify() const;
 
-    void emit_proc_status_notify(llvm::Value* pcb);
+    void emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_flag = nullptr);
 
     void emit_proc_park_notify();
 
@@ -5182,6 +5179,8 @@ private:
     llvm::BasicBlock* proc_abort_exit() const;
 
     void emit_proc_abort_poll();
+
+    void emit_polls_with_suspend();
 
     void lower_proc_kill(llvm::Value* target, bool with_self, bool branch_on_self = true);
 
@@ -5249,7 +5248,7 @@ private:
 
     llvm::Value* disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t);
 
-    void emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag = nullptr);
+    void emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag = nullptr, bool ends_thread = false);
 
     void emit_disable_unlink(uint32_t target, llvm::Value* node);
 
@@ -5459,6 +5458,13 @@ private:
     // value the ABI's `proc` argument carries (null otherwise), the pooled block a
     // fork child takes, the status stores at every park, and the completion hook.
     bool design_uses_process_  = false;
+    // Any `process::suspend()` (DesignUses::process_suspend): a thread can be SUSPENDED, so
+    // the polls after a park take the suspension into account (emit_polls_with_suspend) and
+    // `kill` wakes a thread parked in it (lower_proc_kill).
+    bool design_uses_suspend_  = false;
+    // Any `process::status()` (DesignUses::process_status): a thread's end by a `disable` is
+    // published as KILLED (emit_proc_disable_kill, lower_named_block).
+    bool design_uses_status_   = false;
     // Any ReactivePend, or any process that runs in Observed. Gates the entire
     // reactive region set: both queues, the drain blocks, and the Observed run.
     // A design with neither emits none of it.
@@ -5691,6 +5697,11 @@ private:
             llvm::BasicBlock* landing;
         };
         std::vector<Landing> leave = {};
+        // A remotely-named block that is the whole body of a thread that ends with it (an
+        // `initial`, a fork child): a `disable` that marks it ends the thread, which reads
+        // KILLED (LRM 9.7). `kill` is the landing built for that exit, lazily.
+        bool              ends_thread = false;
+        llvm::BasicBlock* kill        = nullptr;
     };
     std::vector<OpenNamedBlock> block_targets_;
     llvm::AllocaInst*       record_           = nullptr;
@@ -5903,6 +5914,11 @@ private:
     // ordered for each other). Such a group is always a schedule group of its
     // own, never one of several rows (build_sched_groups).
     std::vector<bool>                   group_comb_;
+    // Per signal, 1 when the net is local to its comb group (classify_local_nets),
+    // so the group keeps it in an alloca instead of instance state; while a group
+    // lowers, that alloca for each local net it writes (storage_ptr).
+    std::vector<uint8_t>                       local_net_;
+    std::unordered_map<uint32_t, llvm::Value*> local_alloca_;
     // Schedule groups (build_sched_groups): what the seed loop creates one handle
     // for and subscribes once. A coroutine group is its own; the thunk groups
     // that wait on the same events are the rows of one, which runs them in rank
@@ -5916,31 +5932,16 @@ private:
     };
     std::vector<SchedGroup>             sched_;
     std::vector<uint32_t>               sched_of_;
-    // Per-(signal, edge) trigger colour: the wake word bit a wake of that pair
-    // sets, or 0 for "no guarded group waits on it". Design-global, so it is
-    // data wherever unit code needs it (the owner's record, a bucket's trigger
-    // global, the NBA meta table), never an immediate (compute_trigger_masks).
-    std::vector<std::array<uint8_t, 3>> trig_colour_;
-    // Per-group: guard each member on its own sensitivity, the per-member masks
-    // in member order, and the union of those masks. Empty / false / 0 for a
-    // group that runs every member unconditionally, which is every group with
-    // `regions` off.
-    std::vector<bool>                   group_guarded_;
-    std::vector<std::vector<uint64_t>>  group_member_mask_;
-    std::vector<uint64_t>               group_trig_mask_;
-    // Any group guarded at all. With none, clotho.wake.mask does not exist.
-    bool                                any_guarded_     = false;
-    uint32_t                            trig_collisions_ = 0;
     // Per-signal wait queues, indexed by Signal handle and then by edge
     // (`[signal][static_cast<uint32_t>(edge)]`: 0=pos, 1=neg, 2=any). Splitting by
     // edge hoists the edge check out of the scan into one branch per list.
     //
     // Static: the persistent subscriptions of every (signal, edge) are one list of
-    // clotho.wait.static, a constant table of i32: `[count, trig lo, trig hi,
-    // slot...]`, the subscribers' wake slot indices in subscription order and the
-    // trigger bits a wake ORs into their words. `sta_list_` is the index of the
-    // list's header, 0 (the empty list at the table's start) where the signal has
-    // no static subscriber of that edge. `sta_table_` is the table being filled.
+    // clotho.wait.static, a constant table of i32: `[count, slot...]`, the
+    // subscribers' wake slot indices in subscription order. `sta_list_` is the
+    // index of the list's header, 0 (the empty list at the table's start) where
+    // the signal has no static subscriber of that edge. `sta_table_` is the table
+    // being filled.
     //
     // Dynamic (.dyn): one-shot waiters, `{ handle, flag }` entries with a
     // `wait_dyn_len_gv_` live count, null where there are none. Where a writer
@@ -6006,11 +6007,8 @@ private:
     std::vector<uint32_t>               proc_sched_anchor_;
     std::vector<uint32_t>               proc_sched_ord_;
     std::vector<uint32_t>               wake_slot_;
-    // The wake slots of every process (clotho.wake) and, in a design with a
-    // guarded group, every process's trigger masks (clotho.wake.mask), both
-    // indexed by wake slot.
+    // The wake slots of every process (clotho.wake), indexed by wake slot.
     llvm::GlobalVariable*               wake_gv_      = nullptr;
-    llvm::GlobalVariable*               wake_mask_gv_ = nullptr;
     uint32_t                            n_wake_       = 0;
     // `clotho.run_once(table, count, wheel)` (run_once_fn), and the table of each
     // activation emit_run_once has built, with its row count: the Preponed table is

@@ -149,11 +149,11 @@ struct SimulationConfig {
     // bisection / debugging; semantics are identical either way (the fused
     // member order is one of the LRM-allowed same-instant orders).
     bool fuse = true;
-    // Fuse dependent combinational processes (pure, level-sensitive, read set
-    // covered by sensitivity — see comb_fuse_verdict) into rank-contiguous
-    // groups running producer-before-consumer per activation, subscribed to
-    // the union sensitivity (see docs/design/comb-fusion.md for the LRM as-if
-    // argument). Disable for bisection / debugging. Requires `fuse`.
+    // Fuse every combinational process of an instance (pure, level-sensitive,
+    // read set covered by sensitivity — see comb_fuse_verdict) into one group
+    // running producer-before-consumer per activation, subscribed to what its
+    // members wait on from outside it (see docs/design/comb-fusion.md for the LRM
+    // as-if argument). Disable for bisection / debugging. Requires `fuse`.
     bool comb_fuse = true;
     // Lower a suspension-free always-process (no #delay / intra-body wait / task
     // call, and no blocking write to its own sensitivity) to a plain thunk
@@ -162,21 +162,6 @@ struct SimulationConfig {
     // the thunk path in src/ir/llvm/). Disable for bisection / debugging;
     // semantics are byte-identical (same sched-flag timeline, same FIFO order).
     bool thunk = true;
-    // Guard each member of a fused group on its OWN sensitivity, instead of
-    // running every member on any union event. The per-process scheduled flag
-    // carries the trigger bits: bit 0 is the existing queued flag, bits 1..63
-    // are per-(signal, edge) colours a wake site ORs in, and a group body tests
-    // its members' masks against the word it was woken with (see
-    // compute_trigger_masks / the guard in lower_group, and
-    // docs/design/regions.md for the argument).
-    //
-    // A guard can only ever REMOVE an execution that the union subscription
-    // would have performed, and a wake path that cannot name its trigger sets
-    // every bit, so the gate off and the gate on differ only in how many
-    // spurious member runs happen — output is byte-identical either way. Off
-    // also emits no masks and no guards, so the wake sites are exactly the
-    // unguarded ones. Disable for bisection / differential testing.
-    bool regions = true;
     // Share one compiled body across twin instances of a reused module
     // definition: thunk groups of one unit whose lowered functions print
     // identically, symbols included, collapse onto ONE function (each instance
@@ -259,6 +244,10 @@ struct SimulationConfig {
     // Statistics to report (`--stat=<list>`): a mask of `Stat` bits, tested
     // with stat_on. Zero reports nothing.
     uint32_t stats = 0;
+    // Simulate the design as written (`--as-written`, and what the debugger
+    // runs): every declared signal keeps its storage, so a comb group keeps no
+    // net of its own in an alloca (classify_local_nets).
+    bool as_written = false;
     // Dynamic checks to instrument (`--sanitize=<list>`): a mask of
     // `Sanitizer` bits, tested with sanitizer_on. Zero instruments nothing,
     // which is the default — a sanitizer costs code size and simulation time.

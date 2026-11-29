@@ -803,7 +803,7 @@ TEST_CASE("a packed struct declares and carries its field table") {
             s_t y;
             initial y = x;
         endmodule
-    )");
+    )", nullptr, ir::SystemAccess::Off, false, /*as_written=*/true);
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     REQUIRE(r.module != nullptr);
 

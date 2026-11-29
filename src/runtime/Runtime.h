@@ -2047,6 +2047,10 @@ enum {
     // park is no change of state to tell a wait on `status()` about. Generated code
     // sets and clears it; the runtime only preserves it.
     RT_PROC_SEEN_WAIT = 1u << 13,
+    // The task activation that last returned in this thread was ended by a `disable`. Set and
+    // cleared by the epilogue of a task some `disable` names, so a fork branch that is
+    // directly that task can tell its thread was terminated (LRM 9.6.3). Generated code only.
+    RT_PROC_DISABLED_TASK = 1u << 14,
 };
 
 // A pooled block for a fork child, linked in as a child of `parent` (which may be

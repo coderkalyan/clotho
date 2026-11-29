@@ -255,7 +255,7 @@ void Backend::lower_fork_inst(Index i) {
     // does: the wake stands down, only the mark lands, and the polls after the Fork take
     // the exit. Every later park re-arms it before suspending.
     if (!none && park_claim_wanted() && sched_ptr_ != nullptr) {
-        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), sched_ptr_);
+        b_.CreateStore(b_.getInt64(1), sched_ptr_);
     }
     uint32_t next_child = 0;
     for (const Index kid : kids) {
@@ -341,7 +341,7 @@ void Backend::lower_fork_inst(Index i) {
         // so it still lands. Every later park re-arms the flag before suspending,
         // so leaving it set here strands nothing.
         if (park_claim_wanted() && sched_ptr_ != nullptr) {
-            b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), sched_ptr_);
+            b_.CreateStore(b_.getInt64(1), sched_ptr_);
         }
         emit_suspend("fork.join.resume", { .kind = RT_TRACE_CTL_JOIN, .rec = rec });
         b_.CreateBr(cont);
@@ -439,7 +439,7 @@ void Backend::emit_node_force_wake(llvm::Value* node, llvm::Value* hdl, llvm::Ba
 
     b_.SetInsertPoint(push);
     emit_wake_push(b_, hdl, { .kind = RT_TRACE_FORCE });
-    b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, node, 4)));
+    b_.CreateStore(b_.getInt64(1), b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, node, 4)));
     b_.CreateBr(after);
 }
 
@@ -479,6 +479,32 @@ void Backend::lower_disable_list(uint32_t target) {
     b_.CreateCondBr(mine, step, self);
 
     b_.SetInsertPoint(self);
+    if (design_uses_status_ && design_uses_suspend_) {
+        // A thread this disable ends, parked suspended (emit_polls_with_suspend), is terminated
+        // here as a kill terminates it: KILLED at once, so a status read and an `await` see it
+        // now, and pushed to take its abort. Nothing else can push it, and it must not wait for
+        // a resume that may never come.
+        auto*        kill  = llvm::BasicBlock::Create(ctx_, "disable.kill.suspended", fn);
+        auto*        force = llvm::BasicBlock::Create(ctx_, "disable.force", fn);
+        auto*        mid   = llvm::BasicBlock::Create(ctx_, "disable.kill.check", fn);
+        llvm::Value* pcb   = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, n, 6));
+        b_.CreateCondBr(b_.CreateICmpNE(pcb, null), mid, force);
+        b_.SetInsertPoint(mid);
+        llvm::Value* ctlp = pcb_field(pcb, kPcbCtl);
+        llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), ctlp);
+        llvm::Value* in_loop = b_.CreateAnd(
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcWakePend | kProcSelfPark)), b_.getInt32(0)),
+          b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)));
+        b_.CreateCondBr(in_loop, kill, force);
+        b_.SetInsertPoint(kill);
+        b_.CreateStore(b_.CreateOr(b_.CreateAnd(ctl, b_.getInt32(~kProcStateMask)),
+                                   b_.getInt32(kProcKilled | kProcAbort)),
+                       ctlp);
+        emit_wake_push(b_, hdl, { .kind = RT_TRACE_FORCE });
+        b_.CreateStore(b_.getInt64(1), b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, n, 4)));
+        b_.CreateBr(step);
+        b_.SetInsertPoint(force);
+    }
     emit_node_force_wake(n, hdl, step);
 
     b_.SetInsertPoint(step);
@@ -533,11 +559,113 @@ void Backend::emit_disable_poll() {
           b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), block_targets_[j].node, 5));
         auto* cont = llvm::BasicBlock::Create(ctx_, "disable.resume", fn);
         // Leaving block j also leaves every remotely-named block opened inside it,
-        // whose end blocks this branch skips (leave_blocks).
-        b_.CreateCondBr(b_.CreateICmpNE(pend, b_.getInt32(0)), leave_blocks(j + 1, block_targets_[j].end), cont);
+        // whose end blocks this branch skips (leave_blocks). A thread's outermost block
+        // is left through the landing that publishes the thread's end as KILLED.
+        llvm::BasicBlock* to = block_targets_[j].ends_thread ? disable_kill_landing(j) : block_targets_[j].end;
+        b_.CreateCondBr(b_.CreateICmpNE(pend, b_.getInt32(0)), leave_blocks(j + 1, to), cont);
 
         b_.SetInsertPoint(cont);
     }
+}
+
+// A thread that a `disable` ends reads KILLED, not FINISHED (LRM 9.7: "KILLED means the
+// process was forcibly terminated (via kill() or disable (see 9.6.2))"), where "ends" is
+// 9.6.3's "the disable construct terminates a process when applied to the named block or
+// statement being executed by the process": the block is all there is of the thread. A
+// block inside it is left and the thread goes on, an `always` goes round again, and a task
+// is not a thread, so none of those reads KILLED.
+//
+// Whoever runs the `disable`, the thread itself included: a block disabling itself ends the
+// thread as a disable by another does (LRM 9.6.3, 9.7 name no exception).
+bool Backend::thread_ends_with_block(Index blk) const {
+    if (!design_uses_status_ || pcb_ == nullptr || hdl_ == nullptr || !block_targets_.empty()) {
+        return false;
+    }
+    if (!(cur_fn_ == nullptr ? runs_once_ : cur_fn_->is_fork_child)) {
+        return false;
+    }
+    bool found = false;
+    for (const Index k : ir_->root()) {
+        if (k == blk) {
+            found = true;
+        } else if (ir_->tag(k) != Inst::Tag::RetVoid) {
+            return false;
+        }
+    }
+    return found;
+}
+
+// The exit of a thread's outermost block that a `disable` marked: set ABORT on the block, so
+// that the completion the thread reaches next publishes KILLED (rt_proc_complete decides on
+// the mark), then the block's own end.
+llvm::BasicBlock* Backend::disable_kill_landing(size_t j) {
+    OpenNamedBlock& blk = block_targets_[j];
+    if (blk.kill == nullptr) {
+        blk.kill = llvm::BasicBlock::Create(ctx_, "disable.kill", b_.GetInsertBlock()->getParent());
+        llvm::IRBuilderBase::InsertPointGuard guard(b_);
+        b_.SetInsertPoint(blk.kill);
+        llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+        b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(kProcAbort)), ctlp);
+        b_.CreateBr(blk.end);
+    }
+    return blk.kill;
+}
+
+// The task a fork child's body is, when its body is one direct task enable and nothing else.
+const Function* Backend::direct_task_callee() const {
+    const Function* callee = nullptr;
+    for (const Index k : ir_->root()) {
+        if (ir_->tag(k) == Inst::Tag::TaskCall && callee == nullptr) {
+            callee = &mod_.function(ir_->extra_data<TaskCallInfo>(ir_->payload(k).extra).func);
+        } else if (const Inst::Tag t = ir_->tag(k);
+                   t != Inst::Tag::RetVoid && t != Inst::Tag::Constant && t != Inst::Tag::ZExt && t != Inst::Tag::SExt) {
+            // What computes the arguments is no statement of the branch.
+            return nullptr;
+        }
+    }
+    return callee;
+}
+
+// A fork child ends here, by a `disable` or not. The `disable` that ended it marked a node
+// of the child on the list of a block or task it was forked inside, or on the list of the
+// task it is an activation of (LRM 9.6.2: "all activities enabled within the named block or
+// task shall be terminated as well"), and the mark is what says so: every abort of the child
+// by a `disable` leaves through the polls to this epilogue, and no other thing sets one.
+// ABORT on the block makes the completion that follows publish KILLED, as a kill does.
+void Backend::emit_proc_disable_kill() {
+    if (!design_uses_status_ || pcb_ == nullptr) {
+        return;
+    }
+    llvm::Value* hit  = nullptr;
+    const auto   fold = [&](llvm::Value* node) {
+        llvm::Value* mark = b_.CreateICmpNE(
+          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5)), b_.getInt32(0));
+        hit = hit == nullptr ? mark : b_.CreateOr(hit, mark);
+    };
+    if (disable_node_ != nullptr) {
+        fold(disable_node_);
+    }
+    for (const auto& [target, node] : fork_disable_nodes_) {
+        fold(node);
+    }
+    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+    // A branch that is directly one task enable (`fork t(); join_none`): the process is
+    // executing that statement, so a `disable` that ended the activation ended it (LRM
+    // 9.6.3). The callee says so in the block (kProcDisabledTask). Not linked at spawn: a
+    // branch that has not reached the task yet is not executing it, and the disable misses it.
+    if (const Function* callee = direct_task_callee()) {
+        if (callee->disable_target != kNoDisableTarget) {
+            llvm::Value* ended = b_.CreateICmpNE(
+              b_.CreateAnd(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(kProcDisabledTask)), b_.getInt32(0));
+            hit = hit == nullptr ? ended : b_.CreateOr(hit, ended);
+        }
+    }
+    if (hit == nullptr) {
+        return;
+    }
+    b_.CreateStore(
+      b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.CreateSelect(hit, b_.getInt32(kProcAbort), b_.getInt32(0))),
+      ctlp);
 }
 
 // Whether an instruction of this tag can park the process, so a remote
@@ -569,6 +697,11 @@ bool Backend::tag_suspends(Inst::Tag t) {
 // the `disable` polls -- after the parking op's own resume bookkeeping, so a `wait` has
 // compacted itself out of its buckets before we leave.
 void Backend::emit_resume_polls() {
+    // A design that suspends threads takes the suspension into the polls themselves.
+    if (design_uses_suspend_ && design_uses_process_ && pcb_ != nullptr && proc_abort_exit() != nullptr) {
+        emit_polls_with_suspend();
+        return;
+    }
     if (design_uses_disable_) {
         emit_disable_poll();
         emit_task_abort_poll();
@@ -806,7 +939,7 @@ uint32_t Backend::proc_status_notify() const {
 // its own expression, so a change of a thread it does not ask about costs it one
 // re-test. A thread nothing holds a handle to has no status anybody can read, and
 // wakes nobody.
-void Backend::emit_proc_status_notify(llvm::Value* pcb) {
+void Backend::emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_flag) {
     const uint32_t k = proc_status_notify();
     if (k == kNoNotify) {
         return;
@@ -819,7 +952,7 @@ void Backend::emit_proc_status_notify(llvm::Value* pcb) {
     b_.CreateCondBr(b_.CreateICmpNE(obj, llvm::ConstantPointerNull::get(ptr)), fire, cont);
     b_.SetInsertPoint(fire);
     llvm::Value* ev = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), chg_shared_slot(k)));
-    emit_event_wake_list(ev, { .kind = RT_TRACE_EVENT, .obj = ev });
+    emit_event_wake_list(ev, { .kind = RT_TRACE_EVENT, .obj = ev }, skip_flag);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -846,7 +979,8 @@ void Backend::emit_proc_park_notify() {
       cont);
     b_.SetInsertPoint(note);
     b_.CreateStore(b_.CreateOr(ctl, b_.getInt32(kProcSeenWait)), ctlp);
-    emit_proc_status_notify(pcb_);
+    // Not the parking thread's own waiter: its park is no news to itself.
+    emit_proc_status_notify(pcb_, sched_ptr_);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -944,7 +1078,7 @@ void Backend::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
 
     b_.SetInsertPoint(wake);
     emit_wake_push(b_, hdl, { .kind = RT_TRACE_AWAIT, .obj = who });
-    b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), flag);
+    b_.CreateStore(b_.getInt64(1), flag);
     b_.CreateBr(step);
 
     b_.SetInsertPoint(step);
@@ -1095,11 +1229,74 @@ void Backend::emit_proc_abort_poll() {
     emit_proc_park_while_suspended();
 }
 
+// The polls after a park, in a design where a thread can be SUSPENDED (LRM 9.7).
+//
+// A suspended thread does nothing until it is resumed or killed, so the suspension is
+// tested before the polls that would let it carry on past a `disable`: such a mark is
+// taken when the thread runs again, not while it is meant to be stopped. And every wake
+// out of the suspension loop starts the sequence again, because what woke it may be a
+// `kill`, which has to be obeyed before the statement after the park (the loop used to
+// leave as soon as the state stopped reading SUSPENDED, a killed thread's state
+// included, and run on). A thread that suspends itself is parked here too: the park of
+// `suspend()` is a park like any other.
+//
+// The loop holds the scheduled flag set across its park, as a `#delay` does. The thread has
+// been woken and has no source, so "queued" is the truthful answer to every force-wake that
+// reads the flag (a `disable` of a block it is in): none of them can push it, and a
+// `disable` mark waits for the `resume`, which is when a stopped thread may leave a block.
+// Only `resume` and `kill` push a thread parked here (lower_proc_kill). The flag is ORed
+// rather than stored over: a statically subscribed `always` carries the colour of the
+// trigger that woke it in the same word, and its guards read it when the body starts.
+void Backend::emit_polls_with_suspend() {
+    llvm::BasicBlock* exit = proc_abort_exit();
+    auto*             fn   = b_.GetInsertBlock()->getParent();
+    auto*             i32  = b_.getInt32Ty();
+    auto*             top  = llvm::BasicBlock::Create(ctx_, "poll.top", fn);
+    auto*             live = llvm::BasicBlock::Create(ctx_, "proc.alive", fn);
+    auto*             park = llvm::BasicBlock::Create(ctx_, "susp.park", fn);
+    auto*             done = llvm::BasicBlock::Create(ctx_, "susp.done", fn);
+    b_.CreateBr(top);
+
+    b_.SetInsertPoint(top);
+    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+    llvm::Value* ctl  = b_.CreateLoad(i32, ctlp);
+    b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)),
+                    leave_blocks(0, exit),
+                    live);
+
+    b_.SetInsertPoint(live);
+    b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(kProcStateMask)), b_.getInt32(kProcSuspended)),
+                    park,
+                    done);
+
+    b_.SetInsertPoint(park);
+    // Record that the wake we were parked for has already been delivered, so `resume`
+    // schedules instead of waiting for a source that will not fire twice.
+    b_.CreateStore(b_.CreateOr(ctl, b_.getInt32(kProcWakePend)), ctlp);
+    if (sched_ptr_ != nullptr) {
+        b_.CreateStore(b_.CreateOr(b_.CreateLoad(sched_word_ty(), sched_ptr_), b_.getInt64(1)), sched_ptr_);
+    }
+    emit_suspend("susp.resume", { .kind = RT_TRACE_CTL_SUSPENDED });
+    b_.CreateBr(top);
+
+    b_.SetInsertPoint(done);
+    if (design_uses_disable_) {
+        emit_disable_poll();
+        emit_task_abort_poll();
+    }
+}
+
 // `p.kill()` (LRM 9.7) and `disable fork` (LRM 9.6.3). Mark the subtree, then
 // force-wake every marked thread exactly once so each aborts at its own poll
 // point; nothing is destroyed from outside. Killing the calling thread is the one
 // activation no wake can reach -- it is running, not parked -- so it takes its
 // abort exit directly, exactly as a self-`disable` does.
+//
+// A thread parked in the suspension loop (emit_polls_with_suspend) is the other one a
+// force-wake cannot reach: it has been woken once already and re-parked with no source, so
+// the scheduled flag the wake reads says "queued" and nothing would ever push it. The
+// block's own state says where it is: WAKE_PENDING or SELF_PARKED is set only there, and
+// survives the mark. It is pushed here, as `resume` pushes it, and its poll takes the abort.
 //
 // `branch_on_self` is false for exactly one caller, `$exit` (LRM 24.7,
 // lower_program_exit): it kills SEVERAL roots in a row, and the self-branch would
@@ -1139,6 +1336,22 @@ void Backend::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_o
     b_.SetInsertPoint(wake);
     llvm::Value* hdl = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 2));
     emit_trace_abort(hdl, nullptr, RT_TRACE_ABORT_KILL);
+    if (design_uses_suspend_) {
+        auto*        push  = llvm::BasicBlock::Create(ctx_, "kill.suspended", fn);
+        auto*        force = llvm::BasicBlock::Create(ctx_, "kill.force", fn);
+        llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field(p, kPcbCtl));
+        llvm::Value* in_loop =
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcWakePend | kProcSelfPark)), b_.getInt32(0));
+        b_.CreateCondBr(in_loop, push, force);
+
+        b_.SetInsertPoint(push);
+        emit_wake_push(b_, hdl, { .kind = RT_TRACE_FORCE });
+        b_.CreateStore(b_.getInt64(1),
+                       b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 4)));
+        b_.CreateBr(step);
+
+        b_.SetInsertPoint(force);
+    }
     emit_node_force_wake(acts, hdl, step);
 
     b_.SetInsertPoint(step);
@@ -1202,9 +1415,10 @@ void Backend::lower_proc_query(Index i) {
     }
 }
 
-// Park while this thread is SUSPENDED (LRM 9.7). Two callers: the poll after every
-// park -- a thread suspended while it was blocked notices here -- and a
-// self-suspend, which parks immediately.
+// Park while this thread is SUSPENDED (LRM 9.7), as the poll after every park of a design
+// that never suspends a thread ends. No thread of such a design can be SUSPENDED, so the
+// loop is dead there; it stays so that those designs' code does not change. A design that
+// suspends takes emit_polls_with_suspend, which re-polls after each wake.
 //
 // Nothing is desensitised: the wheel cannot cancel and a static wait bucket cannot
 // be compacted, so the source the thread was parked on stays armed. When it fires
@@ -1244,7 +1458,9 @@ void Backend::emit_proc_park_while_suspended() {
 
 // `p.suspend()` (LRM 9.7). On another thread this is one store: it stays parked
 // where it is, and its poll turns the next wake into a re-park. On THIS thread the
-// suspension "takes place immediately", so the park happens here.
+// suspension "takes place immediately", so the park happens here, in the polls every
+// park ends with: a `kill` that lands on the suspended thread is obeyed before the
+// statement after the call.
 void Backend::emit_proc_suspend(llvm::Value* pcb) {
     auto* i32  = b_.getInt32Ty();
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -1273,7 +1489,8 @@ void Backend::emit_proc_suspend(llvm::Value* pcb) {
         auto* mine = llvm::BasicBlock::Create(ctx_, "susp.self", fn);
         b_.CreateCondBr(self, mine, skip);
         b_.SetInsertPoint(mine);
-        emit_proc_park_while_suspended();
+        assert(design_uses_suspend_ && "a suspend op sets DesignUses::process_suspend");
+        emit_polls_with_suspend();
         b_.CreateBr(skip);
     } else {
         b_.CreateBr(skip);
@@ -1325,7 +1542,7 @@ void Backend::emit_proc_resume(llvm::Value* pcb) {
     b_.SetInsertPoint(push);
     llvm::Value* hdl = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 2));
     emit_wake_push(b_, hdl, { .kind = RT_TRACE_PROC });
-    b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 4)));
+    b_.CreateStore(b_.getInt64(1), b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 4)));
     b_.CreateBr(skip);
 
     b_.SetInsertPoint(skip);
@@ -1739,7 +1956,7 @@ void Backend::emit_sync_wake(llvm::Value* qhead, bool all) {
                         skip);
         b_.SetInsertPoint(push);
         emit_wake_push(b_, hdl, { .kind = RT_TRACE_SYNC, .obj = qhead });
-        b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), flag);
+        b_.CreateStore(b_.getInt64(1), flag);
         b_.CreateBr(skip);
         b_.SetInsertPoint(skip);
     };
@@ -1910,6 +2127,12 @@ llvm::Value* Backend::disable_slot(llvm::IRBuilder<>&     b,
 // ordinary epilogue already does.
 llvm::StructType* Backend::disable_node_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
+    // A design that suspends threads and reads statuses adds the block of the thread the node's
+    // activation ends with (kNodePcb), for the `disable` that has to terminate it where it
+    // sits suspended (lower_disable_list).
+    if (design_uses_status_ && design_uses_suspend_) {
+        return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, b_.getInt32Ty(), ptr });
+    }
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, b_.getInt32Ty() });
 }
 
@@ -1921,7 +2144,7 @@ llvm::Value* Backend::disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t) {
 
 // Link this activation at the head of its target's list. Emitted in the task
 // prologue, right after the frame exists.
-void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag) {
+void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag, bool ends_thread) {
     auto* nty  = disable_node_ty();
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -1933,6 +2156,10 @@ void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value*
     b_.CreateStore(awaiter(), b_.CreateStructGEP(nty, node, 3));
     b_.CreateStore(flag != nullptr ? flag : sched_ptr_, b_.CreateStructGEP(nty, node, 4));
     b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(nty, node, 5));
+    if (design_uses_status_ && design_uses_suspend_) {
+        b_.CreateStore(ends_thread && pcb_ != nullptr ? static_cast<llvm::Value*>(pcb_) : null,
+                       b_.CreateStructGEP(nty, node, 6));
+    }
     b_.CreateStore(old, b_.CreateStructGEP(nty, node, 0));
     b_.CreateStore(null, b_.CreateStructGEP(nty, node, 1));
 

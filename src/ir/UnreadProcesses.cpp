@@ -321,6 +321,41 @@ void remove_unread_processes(Design& design) {
         if (any) {
             remove_processes(u, drop);
         }
+
+        // Signals the deletion left with no reader and no name: no remaining
+        // process or function names them (through an alias either), nothing
+        // outside the unit reaches them, and no alias takes its storage from
+        // them. They lose their storage (UnitSignal::dead).
+        std::vector<uint32_t> named(n, 0), touched;
+        Mentions              mentions(named, touched);
+        for (const Process& p : u.processes) {
+            (void)p.ir.rebased(mentions);
+            for (const WaitEvent& w : p.wait_events) {
+                if (w.handle == kNoWaitHandle) {
+                    ++named[static_cast<uint32_t>(w.signal)];
+                }
+            }
+        }
+        for (const UnitFunction& f : u.functions) {
+            if (f.import == kLocal) {
+                (void)f.fn.ir.rebased(mentions);
+            }
+        }
+        std::vector<uint8_t> keep(n, 0);
+        for (uint32_t h = 0; h < n; ++h) {
+            if (named[h] != 0 || live_sig[canon(h)] != 0) {
+                keep[h]        = 1;
+                keep[canon(h)] = 1;
+            }
+            if (u.signals[h].alias != kLocal) {
+                keep[u.signals[h].alias] = 1;
+            }
+        }
+        for (uint32_t h = 0; h < n; ++h) {
+            UnitSignal& s = u.signals[h];
+            s.dead        = keep[h] == 0 && s.import == kLocal && s.alias == kLocal &&
+                     s.info.dir == SignalInfo::Direction::Internal && !imported.contains(s.info.name);
+        }
     }
 }
 

@@ -94,7 +94,7 @@ void Backend::emit_delay_timer(llvm::Value* ticks) {
         b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(aw_ty, aw, 4));
         b_.CreateStore(aw, slot);
         if (sched_ptr_ != nullptr) {
-            b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), sched_ptr_);
+            b_.CreateStore(b_.getInt64(1), sched_ptr_);
         }
     }
     b_.CreateStore(parked_handle(b_, hdl_), b_.CreateStructGEP(aw_ty, aw, 2));
@@ -550,10 +550,10 @@ llvm::Value* Backend::event_obj_for(Signal sig) {
 // one waiter:
 //
 //   static: the persistent always-block subscriptions of a (signal, edge), one
-//     list of clotho.wait.static, `[count, trig lo, trig hi, slot...]`. The
-//     count and trigger bits are known here, the entries once the seed has
-//     planned its subscriptions (plan_static_subscribe); the table is constant
-//     data from then on, scanned by count (emit_static_scan_rt).
+//     list of clotho.wait.static, `[count, slot...]`. The count is known here,
+//     the entries once the seed has planned its subscriptions
+//     (plan_static_subscribe); the table is constant data from then on,
+//     scanned by count (emit_static_scan_rt).
 //   clotho.wait.<sig>.dyn.{pos,neg,any}  — one-shot intra-body @(edge sig)
 //     waiters for that edge, each with its own .len of live entries; serviced
 //     by a straight scan that wakes every entry (they all share the matched
@@ -581,12 +581,9 @@ void Backend::build_wait_queues() {
             if (c.sta[i][e] == 0) {
                 continue;
             }
-            const uint64_t trig = trig_bits(static_cast<Signal>(i), e);
-            sta_list_[i][e]     = static_cast<uint32_t>(sta_table_.size());
-            sta_has_[i][e]      = true;
+            sta_list_[i][e] = static_cast<uint32_t>(sta_table_.size());
+            sta_has_[i][e]  = true;
             sta_table_.push_back(c.sta[i][e]);
-            sta_table_.push_back(static_cast<uint32_t>(trig));
-            sta_table_.push_back(static_cast<uint32_t>(trig >> 32));
             sta_table_.resize(sta_table_.size() + c.sta[i][e], 0);
         }
     }
@@ -1912,7 +1909,7 @@ void Backend::emit_event_fire_guarded(llvm::Value* handle, llvm::Value* wheel, u
 // One-shot nodes are NOT bulk-cleared the way a dynamic bucket is (which resets
 // its whole length on fire): each waiter unlinks itself on resume, which is also
 // what makes a multi-event wait correct without a compaction pass.
-void Backend::emit_event_wake_list(llvm::Value* obj, const TraceCause& why) {
+void Backend::emit_event_wake_list(llvm::Value* obj, const TraceCause& why, llvm::Value* skip_flag) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = event_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -1937,11 +1934,15 @@ void Backend::emit_event_wake_list(llvm::Value* obj, const TraceCause& why) {
     llvm::Value* next = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeNext));
     llvm::Value* hdl  = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeHandle));
     llvm::Value* flag = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, n, kNodeFlag));
-    b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateLoad(sched_word_ty(), flag), b_.getInt64(0)), wake, step);
+    llvm::Value* armed = b_.CreateICmpEQ(b_.CreateLoad(sched_word_ty(), flag), b_.getInt64(0));
+    if (skip_flag != nullptr) {
+        armed = b_.CreateAnd(armed, b_.CreateICmpNE(flag, skip_flag));
+    }
+    b_.CreateCondBr(armed, wake, step);
 
     b_.SetInsertPoint(wake);
     emit_wake_push(b_, hdl, why);
-    b_.CreateStore(b_.getInt64(1 | unclassified_trig_bits()), flag);
+    b_.CreateStore(b_.getInt64(1), flag);
     b_.CreateBr(step);
 
     b_.SetInsertPoint(step);
@@ -2099,14 +2100,11 @@ void Backend::emit_dynamic_remove(Signal sig, uint32_t edge) {
 
 // -- Wait-queue scans --
 
-// Static list scan: the list's header gives the count and the trigger bits this
-// (signal, edge) contributes to each wake word (compute_trigger_masks), and each
-// entry is a subscriber's wake slot. An entry wakes its group only if the slot's
-// word is 0, then sets it -- collapsing a multi-signal sensitivity (the same group
+// Static list scan: the list's header gives the count, and each entry is a
+// subscriber's wake slot. An entry wakes its group only if the slot's word is 0,
+// then sets it -- collapsing a multi-signal sensitivity (the same group
 // subscribed under several signals) into a single wake -- and pushes the handle
-// beside the word. Note the already-queued path: it must still OR the bits in, or
-// a group woken by two of its events in one instant loses the second one's bit and
-// skips the members that were waiting for it.
+// beside the word.
 void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -2118,7 +2116,6 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     auto* cont = llvm::BasicBlock::Create(ctx_, "nsta.cont", fn);
     auto* done = llvm::BasicBlock::Create(ctx_, "nsta.done", fn);
     llvm::Value* const count = b_.CreateLoad(i32, list);
-    llvm::Value* const trig  = b_.CreateAlignedLoad(b_.getInt64Ty(), b_.CreateConstInBoundsGEP1_32(i32, list, 1), llvm::Align(4));
     llvm::Value* const first = b_.CreateConstInBoundsGEP1_32(i32, list, kListHeader);
     llvm::Value* const slots = sym(wake_gv_);
     auto*              entry = b_.GetInsertBlock();
@@ -2137,11 +2134,9 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     llvm::Value* const fptr  = b_.CreateStructGEP(slot_ty, slot, 0);
     llvm::Value* const old   = b_.CreateLoad(word, fptr);
     auto* const        queued = b_.CreateICmpNE(old, b_.getInt64(0));
-    // The word becomes the entry's bits OR-ed in if it was already queued, else
-    // queued with them: one store, so only the push is a block of its own.
-    b_.CreateStore(b_.CreateSelect(queued, b_.CreateOr(old, trig), b_.CreateOr(trig, b_.getInt64(1))), fptr);
     b_.CreateCondBr(queued, cont, wake);
     b_.SetInsertPoint(wake);
+    b_.CreateStore(b_.getInt64(1), fptr);
     emit_wake_push(b_, b_.CreateLoad(ptr, b_.CreateStructGEP(slot_ty, slot, 1)), why);
     b_.CreateBr(cont);
 

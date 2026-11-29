@@ -162,6 +162,11 @@ struct UnitSignal {
     // of its own; flatten binds every reference to it, imports by name
     // included, to the target's.
     uint32_t alias = kLocal;
+    // Nothing reads it and no body names it once remove_unread_processes has
+    // deleted its writers: flatten gives it no flat signal, so it has no storage
+    // and no scope entry. Never set on a port, an imported member, an alias or
+    // an alias's target.
+    bool dead = false;
 
     bool operator==(const UnitSignal&) const = default;
 };

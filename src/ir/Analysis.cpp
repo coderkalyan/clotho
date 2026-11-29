@@ -983,6 +983,11 @@ struct Structural {
                         op == ProcOp::RandstateSet) {
                         uses.process_randstate = true;
                     }
+                    if (const ProcOp op = ir.extra_data<ProcCtlInfo>(p.extra).op; op == ProcOp::Suspend) {
+                        uses.process_suspend = true;
+                    } else if (op == ProcOp::Status) {
+                        uses.process_status = true;
+                    }
                     break;
                 case Inst::Tag::Severity:
                     // A deferred assertion in a function or task queues its report under the

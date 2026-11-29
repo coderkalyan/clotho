@@ -9,7 +9,7 @@
 # name needs because it has spaces. A test case with several designs is listed once.
 #
 #   race   The design's output depends on an order the LRM leaves open (4.7), and a gate
-#          (fuse, comb_fuse, thunk, regions, ...) legitimately picks another. Names the
+#          (fuse, comb_fuse, thunk, dedup, ...) legitimately picks another. Names the
 #          processes that race and the variant that differs. A design must not rely on it.
 #   bug    A real Clotho bug: the gate changes what the design observes although the LRM
 #          fixes the output. One line says what differs; the bug is not fixed yet.

@@ -85,7 +85,7 @@ VCD, not only what a test prints.
   `lower_sources`; hook: `set_design_check`, Lower.h) is run in child processes of
   the test binary under the default `SimulationConfig` and under each
   semantics-preserving backend gate flipped on its own (`fuse`, `comb_fuse`, `thunk`,
-  `regions`, `dedup`, `split`, `z_elision`, `o3`, `gc_stress`), each bounded by a
+  `dedup`, `split`, `z_elision`, `o3`, `gc_stress`), each bounded by a
   stop time and a wall-clock limit. Exit status, stdout and stderr must equal the
   default run's; otherwise the lowering throws, so the test that lowered the design
   fails and names the variant, the first differing line and a command that replays
@@ -109,8 +109,7 @@ VCD, not only what a test prints.
   nothing wakes anyone, and a parked waiter's value read from design memory has not changed
   at the end of a slot without a wake), R7 (the edge and change facts of each write are
   Table 9-2's), and the region, time-zero, timer, program-region and disable/kill rules
-  of phase 4 (R1, R2, R4, R15, R17, R23, R25), and the fork and join (R22), fused-group member
-  run (S9: R5.5, R6.4), inertial update (R16), timed nonblocking update (R11) and force, release, assign and deassign (R14: an owned variable and a forced net hold the override's value, a force and a release of a net take effect at once) rules. It is on by default in such a build, for the suite and for
+  of phase 4 (R1, R2, R4, R15, R17, R23, R25), and the fork and join (R22), inertial update (R16), timed nonblocking update (R11) and force, release, assign and deassign (R14: an owned variable and a forced net hold the override's value, a force and a release of a net take effect at once) rules. It is on by default in such a build, for the suite and for
   `clotho run`; `CLOTHO_NO_TRACE_CHECK=1` turns it off. A violation ends the run (status
   99, `clotho: scheduler trace violation:` and a report naming the rule, the time, the
   target or activation, and the cause) and fails the test that ran the design, unless

@@ -5961,9 +5961,9 @@ endmodule
         CHECK(s.name.find("sva.ctl") == std::string::npos);
     }
 
-    // And a design that does call one carries exactly the five bits, once.
-    LowerResult       ctl;
-    const ir::Module& cm = lower_for_monitor(R"(
+    // And a design that does call one carries exactly the five bits, once: as
+    // written, since `build` drops the ones nothing reads.
+    const LowerResult ctl = lower_text(R"(
 module t;
   bit clk;
   bit a, b;
@@ -5971,7 +5971,9 @@ module t;
   initial $assertoff;
 endmodule
 )",
-                                             ctl);
+                                       nullptr, ir::SystemAccess::Off, false, /*as_written=*/true);
+    REQUIRE(ctl.module != nullptr);
+    const ir::Module& cm = *ctl.module;
     CHECK(ctl.ok);
     CHECK(find_signal(cm, "sva.ctl0.off") != nullptr);
     CHECK(find_signal(cm, "sva.ctl0.kill") != nullptr);

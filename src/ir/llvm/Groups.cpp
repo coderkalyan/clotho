@@ -4,8 +4,10 @@
 #include "ir/llvm/Backend.h"
 
 #include <functional>
+#include <map>
 #include <queue>
 #include <set>
+#include <tuple>
 
 #include <llvm/Analysis/CaptureTracking.h>
 #include <llvm/IR/IRBuilder.h>
@@ -538,23 +540,18 @@ void Backend::compute_fusion_groups() {
         }
     }
 
-    // -- Comb fusion.
+    // -- Comb fusion: every comb-eligible process of an instance joins one group,
+    // run in producer-before-consumer order (docs/design/comb-fusion.md).
     if (config_.fuse && config_.comb_fuse && nprocs >= 2) {
-        // Candidates: a comb-eligible singleton outside every nontrivial SCC
-        // (joined: eligible in all instances, on no cycle in any). The wake
-        // graph over ordinals is the union, over the instances, of the edges
-        // between two processes of one instance; a cycle only the union
-        // closes (one instance wires A before B, another B before A) leaves no
-        // order that works for both, so those processes stay on the re-wake path
-        // too. Edges join processes alike in self_start, reactive_home and
-        // thunkability: the group makes one seed decision and has one home
-        // ring.
+        // Candidates: comb-eligible, joined over the instances (eligible in all,
+        // on no cycle in any). The wake graph over ordinals is the union, over
+        // the instances, of the edges between two processes of one instance; a
+        // cycle only the union closes (one instance wires A before B, another B
+        // before A) leaves no order that works for both, so those processes stay
+        // on the re-wake path too.
         for (Unit& u : units) {
             const auto m = static_cast<uint32_t>(u.procs.front().size());
             for (uint32_t o = 0; o < m; ++o) {
-                if (u.ug[u.ug_of[o]].ords.size() != 1) {
-                    continue;
-                }
                 bool ok = true;
                 for (const auto& pj : u.procs) {
                     ok = ok && scc_nontrivial_[pj[o]] == 0 && facts_.processes[pj[o]].comb_fuse == CombFuse::Eligible;
@@ -567,15 +564,9 @@ void Backend::compute_fusion_groups() {
                     if (u.cand[o] == 0) {
                         continue;
                     }
-                    const uint32_t p = u.procs[j][o];
-                    for (const uint32_t q : wake_adj_[p]) {
-                        if (proc_sched_anchor_[q] != u.anchors[j]) {
-                            continue;
-                        }
-                        const uint32_t o2 = proc_sched_ord_[q];
-                        if (u.cand[o2] != 0 && all[q].self_start == all[p].self_start &&
-                            all[q].reactive_home == all[p].reactive_home && u.thunk[o2] == u.thunk[o]) {
-                            u.adj[o].push_back(o2);
+                    for (const uint32_t q : wake_adj_[u.procs[j][o]]) {
+                        if (proc_sched_anchor_[q] == u.anchors[j] && u.cand[proc_sched_ord_[q]] != 0) {
+                            u.adj[o].push_back(proc_sched_ord_[q]);
                         }
                     }
                 }
@@ -588,103 +579,34 @@ void Backend::compute_fusion_groups() {
             for (uint32_t o = 0; o < m; ++o) {
                 u.cand[o] = cyclic[o] != 0 ? 0 : u.cand[o];
             }
-        }
 
-        // Interior guard: only members whose ENTIRE sensitivity is
-        // candidate-written may merge. A member with a private external
-        // trigger (e.g. star fan-out: `assign c_i = s ^ x_i` with hot
-        // x_i) would drag the whole group awake on every private change —
-        // measured 10.9x slower than unfused on a 256-consumer star.
-        // Interior members wake only via changes propagating through the
-        // component, which is exactly the wave the fused topo order
-        // replaces. Non-interior candidates stay singletons but still
-        // provide edges/writes (their stores wake the groups they feed).
-        std::vector<uint8_t> cand_writes(static_cast<uint32_t>(mod_.signals().size()), 0);
-        for (const Unit& u : units) {
-            for (const auto& pj : u.procs) {
-                for (uint32_t o = 0; o < pj.size(); ++o) {
-                    if (u.cand[o] == 0) {
-                        continue;
-                    }
-                    const Ir& ir = all[pj[o]].ir;
-                    for (size_t j = 0; j < ir.inst_count(); ++j) {
-                        const auto idx = static_cast<Index>(j);
-                        if (ir.tag(idx) != Inst::Tag::Store) {
-                            continue;
-                        }
-                        const LvalueRoot r = lvalue_root(ir, ir.payload(idx).binary.l);
-                        if (ir.tag(r.root) == Inst::Tag::Signal) {
-                            cand_writes[static_cast<uint32_t>(ir.payload(r.root).signal)] = 1;
-                        }
-                    }
-                }
-            }
-        }
-
-        for (Unit& u : units) {
-            const auto m = static_cast<uint32_t>(u.procs.front().size());
-            std::vector<uint8_t> interior(m, 0);
-            for (uint32_t o = 0; o < m; ++o) {
-                if (u.cand[o] == 0) {
-                    continue;
-                }
-                interior[o] = 1;
-                for (const auto& pj : u.procs) {
-                    for (const WaitEvent& w : all[pj[o]].wait_events) {
-                        if (cand_writes[static_cast<uint32_t>(w.signal)] == 0) {
-                            interior[o] = 0;
-                        }
-                    }
-                }
-            }
-            // Components over all candidates, so two interior members joined
-            // through a non-interior producer land in one group.
-            std::vector<uint32_t> uf(m);
-            for (uint32_t o = 0; o < m; ++o) {
-                uf[o] = o;
-            }
-            const auto find = [&](uint32_t x) {
-                while (uf[x] != x) {
-                    uf[x] = uf[uf[x]];
-                    x     = uf[x];
-                }
-                return x;
-            };
-            for (uint32_t o = 0; o < m; ++o) {
-                for (const uint32_t o2 : u.adj[o]) {
-                    if (u.cand[o] != 0 && u.cand[o2] != 0) {
-                        uf[find(o)] = find(o2);
-                    }
-                }
-            }
+            // One group per class of what a group must agree on: one seed
+            // decision (self_start), one home ring (reactive_home), one lowering
+            // (thunk). In practice one class holds every candidate.
             const std::vector<uint32_t> level = dag_levels(m, u.adj, u.cand);
-            // Component members in producer-before-consumer order, then chunked
-            // at the group cap; a leftover chunk of one stays a singleton.
-            std::vector<std::vector<uint32_t>> comp(m);
+            std::map<std::tuple<bool, bool, uint8_t>, std::vector<uint32_t>> classes;
             for (uint32_t o = 0; o < m; ++o) {
-                if (interior[o] != 0) {
-                    comp[find(o)].push_back(o);
+                if (u.cand[o] != 0) {
+                    const Process& p = all[u.procs.front()[o]];
+                    classes[{ p.self_start, p.reactive_home, u.thunk[o] }].push_back(o);
                 }
             }
             bool merged = false;
-            for (auto& c : comp) {
+            for (auto& [key, c] : classes) {
+                if (c.size() < 2) {
+                    continue;
+                }
                 std::sort(c.begin(), c.end(), [&](uint32_t a, uint32_t b) {
                     return level[a] != level[b] ? level[a] < level[b] : a < b;
                 });
-                for (size_t off = 0; off + 1 < c.size(); off += group_cap) {
-                    const size_t end = std::min(c.size(), off + group_cap);
-                    if (end - off < 2) {
-                        break;
-                    }
-                    UnitGroup g;
-                    g.comb = true;
-                    for (size_t j = off; j < end; ++j) {
-                        u.ug[u.ug_of[c[j]]].ords.clear();
-                        g.ords.push_back(c[j]);
-                    }
-                    u.ug.push_back(std::move(g));
-                    merged = true;
+                UnitGroup g;
+                g.comb = true;
+                for (const uint32_t o : c) {
+                    std::erase(u.ug[u.ug_of[o]].ords, o);
+                    g.ords.push_back(o);
                 }
+                u.ug.push_back(std::move(g));
+                merged = true;
             }
             if (merged) {
                 std::erase_if(u.ug, [](const UnitGroup& g) { return g.ords.empty(); });
@@ -745,8 +667,21 @@ void Backend::compute_fusion_groups() {
 
     // A group subscribes the events of its members: the canonical deduped union
     // for a fused group, the member's raw list for a singleton (V1 groups: the
-    // union equals the front member's set; comb groups need the true union).
+    // union equals the front member's set). A comb group runs every member in
+    // producer-before-consumer order on each activation, so a signal only its own
+    // members write never needs to wake it: its subscription is the union less
+    // those. Writers are direct stores; comb members make no calls
+    // (CombFuse::HasCall).
     group_events_.resize(groups_.size());
+    std::vector<std::vector<uint32_t>> writers_of(mod_.signals().size());
+    for (uint32_t k = 0; k < all.size(); ++k) {
+        for (const Signal s : facts_.processes[k].body.writes) {
+            auto& ws = writers_of[static_cast<uint32_t>(s)];
+            if (std::find(ws.begin(), ws.end(), k) == ws.end()) {
+                ws.push_back(k);
+            }
+        }
+    }
     for (uint32_t g = 0; g < groups_.size(); ++g) {
         if (groups_[g].size() == 1) {
             // Only a statically subscribed group subscribes (the seed loop in
@@ -766,11 +701,24 @@ void Backend::compute_fusion_groups() {
         for (const uint32_t m : groups_[g]) {
             evs.insert(evs.end(), all[m].wait_events.begin(), all[m].wait_events.end());
         }
+        std::set<uint32_t> own;
+        if (group_comb_[g]) {
+            const std::set<uint32_t> members(groups_[g].begin(), groups_[g].end());
+            for (const uint32_t m : groups_[g]) {
+                for (const Signal s : facts_.processes[m].body.writes) {
+                    const auto& ws = writers_of[static_cast<uint32_t>(s)];
+                    if (std::all_of(ws.begin(), ws.end(), [&](uint32_t w) { return members.contains(w); })) {
+                        own.insert(static_cast<uint32_t>(s));
+                    }
+                }
+            }
+        }
         for (const auto& [s, e] : canonical_events(evs)) {
-            group_events_[g].push_back(WaitEvent{ static_cast<Signal>(s), static_cast<Edge>(e) });
+            if (!own.contains(static_cast<uint32_t>(s))) {
+                group_events_[g].push_back(WaitEvent{ static_cast<Signal>(s), static_cast<Edge>(e) });
+            }
         }
     }
-
     build_sched_groups(pos);
 }
 
@@ -828,180 +776,11 @@ void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
         }
     }
 }
-
-// Assign trigger bits, and decide which groups get member guards.
-//
-// A fused group subscribes to the UNION of its members' sensitivities and
-// runs every member per activation. That is legal (comb-fusion.md) but it
-// over-evaluates: a stimulus touching one branch of a wide component re-runs
-// the untouched branch. A guard fixes it exactly, provided the body can tell
-// which of its members' own events fired -- which is what the wake word's
-// trigger bits carry.
-//
-// The bit index of a (signal, edge) is a DESIGN-GLOBAL colour, not a
-// per-group index. That is the whole trick: a wake site scans a bucket whose
-// entries belong to several groups, and per-group indices would force a mask
-// field into wait_elem_ty -- memory spent in every design, which that type
-// deliberately refuses (see its comment). One colour per (signal, edge)
-// makes the mask a function of the pair alone at the scan site.
-//
-// Colours are assigned greedily, first-fit, so two events of the same group
-// can collide once the colour space is crowded. A collision costs PRECISION,
-// never correctness: the two events share a bit, so one fires the other's
-// members too -- exactly the over-evaluation the guard set out to remove, and
-// exactly what the unguarded emission does today. `trig_collisions_` counts
-// them for --stat.
-//
-// Whether a group is guarded is a property of its unit's code, so one verdict
-// serves every instance: guarded when its members differ in any of them. The
-// colours and masks are the design's and per instance; they reach code only as
-// data (the record's mask fields, the buckets' trigger bits).
-void Backend::compute_trigger_masks() {
-    const auto all   = mod_.processes();
-    const auto sigs  = mod_.signals();
-    trig_colour_.assign(sigs.size(), { 0, 0, 0 });
-    group_guarded_.assign(groups_.size(), false);
-    group_member_mask_.assign(groups_.size(), {});
-    group_trig_mask_.assign(groups_.size(), 0);
-    any_guarded_     = false;
-    trig_collisions_ = 0;
-    if (!config_.regions) {
-        return;
-    }
-
-    // Colours 1..63; bit 0 is the queued flag and is never a colour.
-    constexpr uint32_t first_colour = 1;
-    constexpr uint32_t last_colour  = 63;
-
-    // Identical-sensitivity groups (compute_fusion_groups phase 1) have one
-    // sensitivity for the whole group, so every member's mask would be the union
-    // and every guard would be vacuously true. Only a group whose members differ
-    // -- a comb-fused component -- can gain.
-    const auto differ = [&](uint32_t g) {
-        const auto& members = groups_[g];
-        return members.size() >= 2 && !group_events_[g].empty() &&
-               std::any_of(members.begin() + 1, members.end(), [&](uint32_t m) {
-                   return all[m].wait_events.size() != all[members.front()].wait_events.size() ||
-                          !std::equal(all[m].wait_events.begin(), all[m].wait_events.end(),
-                                      all[members.front()].wait_events.begin(),
-                                      [](const WaitEvent& x, const WaitEvent& y) {
-                                          return x.signal == y.signal && x.edge == y.edge;
-                                      });
-               });
-    };
-    std::set<std::pair<uint32_t, uint32_t>> unit_guarded;
-    for (uint32_t g = 0; g < groups_.size(); ++g) {
-        if (differ(g)) {
-            unit_guarded.emplace(group_unit_[g], group_unit_ordinal_[g]);
-        }
-    }
-
-    for (uint32_t g = 0; g < groups_.size(); ++g) {
-        const auto& members = groups_[g];
-        if (members.size() < 2 || group_events_[g].empty() ||
-            !unit_guarded.contains({ group_unit_[g], group_unit_ordinal_[g] })) {
-            continue;
-        }
-
-        // Colours already held by this group's events constrain the rest.
-        uint64_t used = 0;
-        for (const WaitEvent& w : group_events_[g]) {
-            const uint8_t c = colour_of(w);
-            if (c != 0) {
-                if ((used >> c & 1) != 0) {
-                    ++trig_collisions_;
-                }
-                used |= 1ull << c;
-            }
-        }
-        // A component wider than the colour space SHARES colours rather than
-        // giving up its guards: n events over 63 bits means about n/63 members
-        // per bit, so a change still skips most of the component instead of
-        // none of it. Precision degrades with width; it does not fall off a
-        // cliff at 64 (measured: a 64-wide fan-out went from 1.00x to 1.2x by
-        // sharing instead of bailing).
-        uint32_t rotate = first_colour;
-        for (const WaitEvent& w : group_events_[g]) {
-            if (colour_of(w) != 0) {
-                continue;
-            }
-            uint32_t c = first_colour;
-            while (c <= last_colour && (used >> c & 1) != 0) {
-                ++c;
-            }
-            if (c > last_colour) {
-                c      = rotate;
-                rotate = rotate == last_colour ? first_colour : rotate + 1;
-                ++trig_collisions_;
-            }
-            else {
-                used |= 1ull << c;
-            }
-            trig_colour_[static_cast<uint32_t>(w.signal)][static_cast<uint32_t>(w.edge)] = static_cast<uint8_t>(c);
-        }
-
-        // Per-member mask: the bits of the member's OWN events.
-        auto& masks = group_member_mask_[g];
-        masks.assign(members.size(), 0);
-        uint64_t all_bits = 0;
-        for (uint32_t i = 0; i < members.size(); ++i) {
-            for (const WaitEvent& w : all[members[i]].wait_events) {
-                masks[i] |= 1ull << colour_of(w);
-            }
-            // A member of a fused Always group always has a sensitivity, so
-            // its mask is never empty -- an empty one would mean a member
-            // that can never run.
-            if (masks[i] == 0) {
-                throw BackendError{ "internal: fused member with no trigger mask" };
-            }
-            all_bits |= masks[i];
-        }
-        group_trig_mask_[g] = all_bits;
-        group_guarded_[g]   = true;
-        any_guarded_        = true;
-    }
-}
-
-// This (signal, edge)'s colour, or 0 when it has none.
-uint8_t Backend::colour_of(const WaitEvent& w) const {
-    const uint32_t i = static_cast<uint32_t>(w.signal);
-    return i < trig_colour_.size() ? trig_colour_[i][static_cast<uint32_t>(w.edge)] : 0;
-}
-
-// Trigger bits a wake of (sig, edge) must set: the pair's colour, or none
-// when no guarded group waits on it.
-uint64_t Backend::trig_bits(Signal sig, uint32_t edge) const {
-    const uint32_t i = static_cast<uint32_t>(sig);
-    if (i >= trig_colour_.size()) {
-        return 0;
-    }
-    const uint8_t c = trig_colour_[i][edge];
-    return c == 0 ? 0ull : 1ull << c;
-}
-
-// If the wake word carries none of `mask`'s bits, some wake path pushed the
-// group without naming a trigger, so set them all and let every member run --
-// which makes a missed bit a lost optimization rather than a lost execution, in
-// a wake path this wide. It also means each member's guard is a plain test with
-// no fallback of its own.
-void Backend::emit_trigger_failsafe(llvm::Value* flag, llvm::Value* mask) {
-    auto* w    = b_.CreateLoad(sched_word_ty(), flag);
-    auto* none = b_.CreateICmpEQ(b_.CreateAnd(w, mask), b_.getInt64(0));
-    auto* set  = llvm::BasicBlock::Create(ctx_, "trig.all", fn_);
-    auto* go   = llvm::BasicBlock::Create(ctx_, "trig.go", fn_);
-    b_.CreateCondBr(none, set, go);
-    b_.SetInsertPoint(set);
-    b_.CreateStore(b_.CreateOr(w, mask), flag);
-    b_.CreateBr(go);
-    b_.SetInsertPoint(go);
-}
-
 // The function the scheduler holds for each schedule group: the coroutine ramp
 // of a coroutine group, and for a thunk group the entry that runs its rows.
 //
 //   entry(wake, record, wheel):
-//     [guarded group: the fail-safe on its trigger bits]
-//     row_1(record_1, wheel [, wake]) ... row_n(record_n, wheel [, wake])
+//     row_1(record_1, wheel) ... row_n(record_n, wheel)
 //     wake word = 0                             re-arm: ready to be woken
 //
 // A thunk group's handle is the address of its wake slot in clotho.wake (the wake
@@ -1069,18 +848,11 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         llvm::Value* const flag = sched_flag_ptr(sg.front);
         sched_ptr_              = flag;
 
-        // Only a single-row group is ever guarded.
-        if (group_guarded_[g0]) {
-            emit_trigger_failsafe(flag, b_.getInt64(group_trig_mask_[g0]));
-        }
         for (const uint32_t r : sg.rows) {
             const uint32_t aid = group_unit_anchor_[r];
             llvm::Value*   rec = aid != SignalSlot::no_anchor ? static_cast<llvm::Value*>(ensure_ctx(anchors_[aid]))
                                                               : llvm::ConstantPointerNull::get(ptr_ty);
             std::vector<llvm::Value*> args{ rec, wheel_ };
-            if (group_guarded_[r]) {
-                args.push_back(flag);
-            }
             // One function serves every row of its unit: called from here once per
             // instance, it stays a call (inlined it would be copied into each).
             if (!one) {
@@ -1111,8 +883,7 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
 
 // The entry of a group of one row, in the row's unit module: `entry(wake, record,
 // wheel)` for the instance `record` names, whose wake slot `wake` is. The entry
-// is the same code for every instance of the unit and names none: its group
-// masks, like the row's member masks, are found through the record's wake base.
+// is the same code for every instance of the unit and names none.
 llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     const uint32_t ua   = group_unit_anchor_[g0];
     auto*          ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -1129,15 +900,7 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     own_ordinal_ = proc_sched_ord_[groups_[g0].front()];
     own_ctx_     = fn_->getArg(1);
     sched_ptr_   = flag;
-    if (group_guarded_[g0]) {
-        llvm::Value* const mask = b_.CreateInBoundsGEP(wake_mask_ty(), sym(wake_mask_gv_),
-                                                       { wake_slot_value(groups_[g0].front()), b_.getInt32(1) });
-        emit_trigger_failsafe(flag, b_.CreateLoad(b_.getInt64Ty(), mask));
-    }
     std::vector<llvm::Value*> args{ own_ctx_, wheel_ };
-    if (group_guarded_[g0]) {
-        args.push_back(flag);
-    }
     b_.CreateCall(row->getFunctionType(), row, args);
     if (trace_on()) {
         const SourceText at = trace_process_text(mod_.processes()[groups_[g0].front()]);
@@ -1151,6 +914,145 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     sched_ptr_  = nullptr;
     env_        = root_env_.get();
     return entry;
+}
+
+// A signal is local to its comb group when the group's activation is its whole
+// life, so the group keeps it in an alloca and instance state has no slot for it:
+//  - every process that reads, writes or waits on it is a member of that group,
+//    and no function names it;
+//  - one process writes it, with a whole-signal store at the top level of its
+//    body that comes before every load of it there (so, members running in
+//    producer-before-consumer order, no read ever sees a value from an earlier
+//    activation);
+//  - nothing else can reach it: no waiters (a comb group does not subscribe to
+//    what only it writes), no port, no binding or virtual-interface access, no
+//    event, packed storage only, and no VCD in the design ($dumpvars is decided
+//    at run time);
+//  - the same holds for that signal in every instance of the unit, whose code is
+//    shared.
+// Declaration initializers (PreInit) do not count: they write instance state,
+// which a local net's readers never look at.
+//
+// Runs before the wait queues and the ports exist, so "only its group names it"
+// stands in for "no waiter, no port"; lower_group checks that against them.
+void Backend::classify_local_nets() {
+    const auto all  = mod_.processes();
+    const auto sigs = mod_.signals();
+    local_net_.assign(sigs.size(), 0);
+    if (facts_.uses.vcd || config_.as_written) {
+        return;
+    }
+    std::vector<int64_t> group(all.size(), -1);
+    for (uint32_t g = 0; g < groups_.size(); ++g) {
+        if (group_comb_[g]) {
+            for (const uint32_t m : groups_[g]) {
+                group[m] = g;
+            }
+        }
+    }
+    constexpr int64_t none = -2, many = -1;
+    std::vector<int64_t>  owner(sigs.size(), none);
+    std::vector<uint32_t> writers(sigs.size(), 0);
+    std::vector<uint8_t>  first_full(sigs.size(), 0);
+    const auto touch = [&](uint32_t s, int64_t g) {
+        owner[s] = owner[s] == none ? g : (owner[s] == g ? g : many);
+    };
+    // Every signal an IR body names at all: a Signal instruction or a handle in a
+    // side table (a wait's event list, a $readmem target, a virtual interface
+    // member), which Ir::rebased visits whatever tag carries it. Runs before the
+    // wait queues and ports exist, so "only its group names it" stands in for
+    // "no waiter, no port, no other reader".
+    struct Names final : HandleMapper {
+        std::function<void(uint32_t)> on;
+        uint32_t map(HandleFamily family, uint32_t handle) override {
+            if (family == HandleFamily::Signal || family == HandleFamily::Layout) {
+                on(handle);
+            }
+            return handle;
+        }
+    };
+    const auto touch_all = [&](const Ir& ir, int64_t g) {
+        Names names;
+        names.on = [&](uint32_t s) { touch(s, g); };
+        (void)ir.rebased(names);
+    };
+    for (uint32_t k = 0; k < all.size(); ++k) {
+        if (all[k].activation == Activation::PreInit) {
+            continue;
+        }
+        const int64_t g = group[k];
+        std::set<uint32_t> wrote;
+        for (const Signal s : facts_.processes[k].body.writes) {
+            wrote.insert(static_cast<uint32_t>(s));
+        }
+        for (const uint32_t s : wrote) {
+            ++writers[s];
+        }
+        touch_all(all[k].ir, g);
+        for (const WaitEvent& w : all[k].wait_events) {
+            touch(static_cast<uint32_t>(w.signal), g);
+        }
+        if (g < 0) {
+            continue;
+        }
+        // The first top-level whole-signal store of each signal, and the first load.
+        const Ir&                         ir = all[k].ir;
+        std::map<uint32_t, uint32_t>      store_at;
+        for (const Index i : ir.root()) {
+            if (ir.tag(i) == Inst::Tag::Store && ir.tag(ir.payload(i).binary.l) == Inst::Tag::Signal) {
+                store_at.try_emplace(static_cast<uint32_t>(ir.payload(ir.payload(i).binary.l).signal),
+                                     static_cast<uint32_t>(i));
+            }
+        }
+        std::map<uint32_t, uint32_t> load_at;
+        for (uint32_t j = 0; j < ir.inst_count(); ++j) {
+            const auto i = static_cast<Index>(j);
+            if (ir.tag(i) != Inst::Tag::Load) {
+                continue;
+            }
+            const Index root = lvalue_root(ir, ir.payload(i).unary).root;
+            if (ir.tag(root) == Inst::Tag::Signal) {
+                load_at.try_emplace(static_cast<uint32_t>(ir.payload(root).signal), j);
+            }
+        }
+        for (const auto& [s, at] : store_at) {
+            const auto l = load_at.find(s);
+            first_full[s] = l == load_at.end() || l->second > at ? 1 : 0;
+        }
+    }
+    for (uint32_t f = 0; f < mod_.function_count(); ++f) {
+        touch_all(mod_.function(static_cast<FunctionId>(f)).ir, many);
+    }
+    std::vector<uint8_t> ok(sigs.size(), 0);
+    for (uint32_t s = 0; s < sigs.size(); ++s) {
+        const SignalSlot& slot = slots_[s];
+        // A thunk group only: a coroutine group's lowering sets up no alloca, so
+        // it keeps every net in state.
+        ok[s] = owner[s] >= 0 && thunk_group_[static_cast<uint32_t>(owner[s])] && slot.anchor != SignalSlot::no_anchor &&
+                group_unit_anchor_[static_cast<uint32_t>(owner[s])] == slot.anchor && writers[s] == 1 &&
+                first_full[s] != 0 && !uniform(static_cast<Signal>(s)) && !vif_sig_[s] && !sigs[s].is_event &&
+                !slot.is_array && types::storage_class(mod_.pool, sigs[s].type) == types::StorageClass::Plane &&
+                slot.storage_ty != nullptr;
+    }
+    // Agree across the instances of a unit: a signal is named by its owner's state
+    // type and its field path there.
+    std::map<std::pair<llvm::Type*, std::vector<uint32_t>>, uint8_t> unit_ok;
+    for (uint32_t s = 0; s < sigs.size(); ++s) {
+        const SignalSlot& slot = slots_[s];
+        if (slot.anchor == SignalSlot::no_anchor) {
+            continue;
+        }
+        const auto [it, fresh] = unit_ok.try_emplace({ anchors_[slot.anchor].ty, slot.path }, ok[s]);
+        if (!fresh) {
+            it->second = it->second & ok[s];
+        }
+    }
+    for (uint32_t s = 0; s < sigs.size(); ++s) {
+        const SignalSlot& slot = slots_[s];
+        if (slot.anchor != SignalSlot::no_anchor && unit_ok[{ anchors_[slot.anchor].ty, slot.path }] != 0) {
+            local_net_[s] = 1;
+        }
+    }
 }
 
 } // namespace clotho::ir::backend
