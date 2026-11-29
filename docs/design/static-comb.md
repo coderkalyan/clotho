@@ -1,6 +1,7 @@
 # Static combinational schedule
 
-Status: design, not implemented. Step 1 below is the first change.
+Status: step 1 landed (compute_fusion_groups, ir/llvm/Groups.cpp); steps 2
+and 3 are design.
 
 Combinational logic is evaluated in a static order across the whole hierarchy,
 once per change wave, instead of being woken signal by signal. Each unit's comb
@@ -101,11 +102,19 @@ Frontend 212 (201 of them one node), PTW 149, DCache 129.
 
 **Step 1, segments in today's scheduler.** Each segment of each instance is a
 comb group of its own: it subscribes to what its members read from outside
-the segment, and the global subscription order (`compute_subscription_order`)
-is topological because segments break the cycles that whole-instance groups
-form through children and neighbours. Each segment then runs about once per
-wave. Nothing else changes. Gate: the re-runs go (Rocket toward one run per
-cycle), suite and corpus unchanged.
+the segment, and the scheduler is unchanged. Landed. Keys there are the
+signals an instance's candidates wait on that another instance writes, or
+that a comb process of the instance left out of fusion (one on a cycle)
+writes; a register ends the walk.
+
+Measured on rocket-chip, tier 0, one pinned core: the 4-state run went from
+49.6 s to 35.0 s (instructions 235G to 119G, L1d misses 8.5G to 6.3G, branch
+misses 0.89G to 1.0G), and the 2-state rewrite from 174.5G to 114.2G cycles.
+Rocket's segments are 31 groups; it is not run once per cycle (30 group
+activations a cycle, 7.9k instructions a cycle against 37.0k), because
+subscription order is FIFO by event arrival, not topological: a segment woken
+by a register commit can run before a child its other input depends on.
+Step 2 removes that.
 
 **Step 2, settle.** A segment is no longer woken. A writer that is not comb
 logic (an NBA commit, a procedural store, a testbench) sets the dirty bits of

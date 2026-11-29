@@ -77,19 +77,25 @@ group: clotho rejects them loudly at lowering.
 
 ## Grouping
 
-Every candidate of an instance joins ONE group:
+Every candidate of an instance joins the group of its **segment**
+(static-comb.md, "Segments"):
 
 - A candidate is a process with `CombFuse::Eligible` that is outside every
   nontrivial SCC (`scc_nontrivial_` and the cycles of the unit's own graph).
-  There is no cap on the group's size, no split into connected components, and
-  no filter on what a member's sensitivity names: a member with an input no
-  other member writes is a member like any other. A process leaves its
+  There is no cap on a group's size, and a process leaves its
   identical-sensitivity (V1) group when it joins.
+- A candidate's key is the set of the instance's comb inputs it reaches
+  backward through candidates: a signal it waits on that another instance
+  writes, or that a comb process of its own instance left out of the group
+  writes. A register ends the walk. Candidates with one key are one group, so
+  logic that depends on a child's output is a group apart from logic that
+  feeds the child, and the scheduler runs the child between them instead of
+  the whole instance twice. Keys name signals by where the unit first reads
+  them and are joined over the instances, so the groups are the unit's.
 - A group is one function pushed onto one ring, so its members agree on what
   the group decides once: `self_start` (one seed decision), `reactive_home`
   (one home ring) and thunk-ability (one lowering). Candidates are partitioned
-  by that triple and each class with two or more members is a group; in
-  practice one class holds every candidate.
+  by key and that triple, and each class with two or more members is a group.
 - `reactive_home` because a program's continuous assign is reactive-home
   (LRM 24.3.1, docs/design/program-blocks.md §3) and fusing it with an
   Active-home process would run half the group in the wrong region. A
@@ -107,8 +113,8 @@ Every candidate of an instance joins ONE group:
   `--no-thunk` — same wake-word timeline, both verified).
 - Accepted cost: an activation runs every member, so a stimulus touching one
   branch of a wide group re-runs the untouched branches (pure, no-change,
-  wasted compute). Independent cones of one instance share the group for the
-  same reason.
+  wasted compute). Independent cones of one key share the group for the same
+  reason.
 
 ## No self-subscription
 
