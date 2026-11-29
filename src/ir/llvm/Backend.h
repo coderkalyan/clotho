@@ -950,6 +950,11 @@ struct SignalSlot {
     // member takes the record path, or the two would commit out of execution
     // order (LRM 10.4.2) -- block commits run before records.
     bool vif_rec = false;
+    // The index of the signal among its scope's declarations (InstanceScope::locals): the
+    // same in every instance of a unit whatever order the layout puts the fields in
+    // (build_scope_struct, relayout_local_nets). no_local for an unscoped signal.
+    static constexpr uint32_t no_local = ~0u;
+    uint32_t                  local    = no_local;
 };
 
 // The design-wide id spaces a signal can have an id in, each dense over the
@@ -1039,6 +1044,40 @@ inline constexpr uint64_t kExpectHandlesOffset = 8;
 // The i32 words that lead a static waiter list in clotho.wait.static: the entry
 // count.
 inline constexpr uint32_t kListHeader = 1;
+
+// Where the code of a unit reaches a signal in the instance it runs for: one of the
+// instance's own signals, by its declaration index in the unit (SignalSlot::local), or one of
+// its externs, by binding index (Anchor::externs; the first declaration that names the
+// signal). A location is the same in every instance of a unit, which is what keeps direct
+// notification unit code.
+inline constexpr uint32_t kLocExtern = 1u << 31;
+inline constexpr uint32_t no_field   = ~0u;
+// The `skip` argument of a notify function that skips no child.
+inline constexpr uint32_t no_skip = ~0u;
+
+// What a change of a direct signal wakes at one location of an instance's unit
+// (docs/design/static-comb.md, "Direct notification").
+struct DirectLoc {
+    // A group subscribed to it: the def-local ordinal of the group's front process (its wake
+    // slot is the record's wake base plus the ordinal) and the edges it waits on, bit `Edge`
+    // of each.
+    struct Sub {
+        uint32_t ordinal = 0;
+        uint32_t edges   = 0;
+        bool     operator==(const Sub&) const = default;
+    };
+    std::vector<Sub> subs;
+    // The children whose port is bound to it and that wake something: (child slot, the
+    // port's binding index in the child).
+    std::vector<std::pair<uint32_t, uint32_t>> down;
+    // A signal at the location in the instance the unit's code was lowered for. Only the
+    // trace reads it: the storage a wake names.
+    Signal sig = Signal{ 0 };
+
+    bool operator==(const DirectLoc& o) const {
+        return subs == o.subs && down == o.down;
+    }
+};
 
 // One instance-scope occurrence: the addressing anchor for every signal the
 // scope declares. Each scope owns its own state global
@@ -1226,6 +1265,29 @@ struct Anchor {
     // InstanceScope::unit_key: the name of the unit's module and of its code's
     // symbols. Empty for a scope built without a unit.
     std::string unit_key;
+    // The instance tree (scope_type): the parent instance, the child slot this instance is in
+    // it (InstanceScope::children), and the instance in each of its own child slots.
+    uint32_t              parent = SignalSlot::no_anchor;
+    uint32_t              slot   = 0;
+    std::vector<uint32_t> children;
+    // Parallel to `externs`: whether every declaration that names the binding's signal
+    // imports what the parent binds to a bound port of the unit (InstanceScope::extern_port).
+    std::vector<uint8_t> bind_port;
+    // Direct notification (compute_direct_signals): what a change of a direct signal wakes
+    // at each location of the instance, and per binding whether the change goes on to the
+    // parent through the link. Per child slot: the child's ports a change reaches the
+    // instance through, as (binding index in the child, location here).
+    std::map<uint32_t, DirectLoc>             notify;
+    std::vector<uint8_t>                      up;
+    std::vector<std::map<uint32_t, uint32_t>> from_child;
+    // The record fields it adds: the record of each child slot a change is passed down to
+    // (child_field: the slot's index among them, or no_field), and the parent link, a
+    // function and the parent's record.
+    uint32_t              ctx_child_base = 0;
+    uint32_t              n_child        = 0;
+    std::vector<uint32_t> child_field;
+    uint32_t              ctx_link_base = 0;
+    bool                  link          = false;
 };
 
 // One function-frame local: its slot type and width / domain. A 2-state local is
@@ -1837,7 +1899,8 @@ private:
 
     Guarded agg_elem(Guarded lv, Ref array_type, uint32_t pos);
 
-    void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
+    void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier,
+                    uint32_t parent = SignalSlot::no_anchor, uint32_t slot = 0);
     // The state struct of one instance scope, without the local nets of its comb
     // group (local_net_).
     void build_scope_struct(const InstanceScope& scope, uint32_t aid);
@@ -2592,7 +2655,7 @@ private:
 
     static bool edge_is_handle(const WaitEdge& e);
 
-    WaitCounts wait_counts() const;
+    std::vector<std::array<uint32_t, 3>> dynamic_wait_counts() const;
 
     llvm::StructType* wait_elem_ty();
 
@@ -2941,6 +3004,54 @@ private:
 
     void emit_release_moment(Signal sig, const EdgeFacts& f, bool canon);
     void emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mask);
+
+    // -- Direct notification (docs/design/static-comb.md, "Direct notification") --
+    //
+    // The static subscriptions to a direct signal are woken by code along the instance tree
+    // instead of through the signal's port and static list. A writer's unit code calls the
+    // notify function of the location it writes (its own signal or one of its bindings); that
+    // wakes the groups of its instance subscribed there and passes the change down to the
+    // children whose port is bound to it (`inputs_changed`), and a write through a port goes
+    // on up through the instance's parent link (`child_changed`), which wakes the parent's
+    // groups, the siblings, and goes on up if the signal is the parent's port too. A change
+    // is a word of facts: bit 0 changed, bit 1 posedge, bit 2 negedge.
+    //
+    // Which signals are direct, and what each location wakes, is decided before the schedule
+    // groups (they must not share a row for a group that subscribes to a direct signal).
+    void compute_direct_signals();
+
+    bool     direct(Signal sig) const;
+    uint32_t direct_edges(Signal sig) const;
+
+    // The wake of a change of direct signal `sig` whose facts are `f`, from the code being
+    // lowered: the call of the notify function of the location it reaches `sig` at and, for
+    // a binding that goes up, of the parent link. Emits nothing where nothing is woken.
+    void emit_direct_notify(Signal sig, const EdgeFacts& f);
+
+    // One function of direct notification, declared on first use and defined by
+    // emit_notify_functions. A Loc function `(ptr record, i32 facts, i32 skip)` wakes the
+    // groups of the instance subscribed at its location and calls the children below it,
+    // except the one in slot `skip`; an Inputs function `(ptr record, i32 port, i32 facts)`
+    // is a unit's entry for a change of one of its ports its parent made; a Child function
+    // is a parent's `(ptr record, i32 port, i32 facts)` entry for a change one of the
+    // children of one slot made.
+    enum class NotifyKind : uint8_t { Loc, Inputs, Child };
+    struct NotifyFn {
+        llvm::Function* fn     = nullptr;
+        uint32_t        anchor = 0; // an instance of the unit the body is emitted for
+        NotifyKind      kind   = NotifyKind::Loc;
+        uint32_t        index  = 0; // the location of a Loc function, the child slot of a Child one
+        bool            done   = false;
+    };
+    NotifyFn*       notify_decl(uint32_t anchor, NotifyKind kind, uint32_t index);
+    llvm::Function* notify_fn(uint32_t anchor, NotifyKind kind, uint32_t index);
+    void            emit_notify_functions();
+    void            emit_notify_body(NotifyFn& n);
+    void            emit_loc_wake(Anchor& a, const DirectLoc& dl, llvm::Value* facts, llvm::Value* skip);
+    void            emit_up_call(Anchor& a, uint32_t port, llvm::Value* facts);
+    std::string     notify_name(const Anchor& a, NotifyKind kind, uint32_t index) const;
+    llvm::FunctionType* notify_fn_type();
+    llvm::Value*    own_record();
 
     // The pieces of a (signal, edge) dynamic wake bucket a writer addresses: the
     // waiters' base and their length cell.
@@ -5418,6 +5529,19 @@ private:
     // which signal another unit binds or what waits on it.
     std::vector<uint8_t> uniform_;
     bool                 uniform(Signal sig) const;
+    // Direct notification: per signal whether it is direct, and the edges its subscribers
+    // (everyone in its class: the signal and every port bound to it) wait on, bit `Edge`
+    // each. The dynamic buckets' capacities (wait_counts) are computed once, ahead of the
+    // schedule groups, since a signal with a dynamic waiter is never direct.
+    std::vector<uint8_t>                 direct_;
+    std::vector<uint8_t>                 direct_edges_;
+    // Per direct signal: whether some signal of its class is a nonblocking target, which gives
+    // its port shadow slots (build_ports).
+    std::vector<uint8_t>                 direct_nba_;
+    std::vector<std::array<uint32_t, 3>> dyn_waits_;
+    // The functions of direct notification by symbol, and the ones not yet defined.
+    std::map<std::string, NotifyFn> notify_fns_;
+    std::vector<std::string>        notify_pending_;
     // Per (signal, edge): does some `@(edge vif.sig)` park on this member? Set by
     // collect_vif_waits over the representative each such wait names, then spread
     // to every instance of the definition so the state layout stays def-uniform.

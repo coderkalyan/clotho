@@ -783,6 +783,7 @@ void Backend::compute_fusion_groups() {
             }
         }
     }
+    compute_direct_signals();
     build_sched_groups(pos);
 }
 
@@ -798,7 +799,9 @@ void Backend::compute_fusion_groups() {
 // events (everything but a comb group): a member of such a group never writes a
 // signal of that set, so no row can be woken by another's store, whatever order
 // they run in. A comb group's members wake each other by design and are ordered
-// for it, within their instance only. It is its own schedule group.
+// for it, within their instance only. It is its own schedule group. So is a group
+// that subscribes to a direct signal: rows share one wake slot and a dispatcher
+// in root, which the unit code that wakes a direct subscriber cannot name.
 void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
     const auto all = mod_.processes();
     sched_.clear();
@@ -806,7 +809,9 @@ void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
     std::map<std::tuple<EventSet, bool, bool>, uint32_t> shared;
     for (uint32_t g = 0; g < groups_.size(); ++g) {
         const Process& front = all[groups_[g].front()];
-        if (thunk_group_[g] && !group_comb_[g] && !group_events_[g].empty()) {
+        const bool direct_sub = std::any_of(group_events_[g].begin(), group_events_[g].end(),
+                                            [&](const WaitEvent& w) { return direct(w.signal); });
+        if (thunk_group_[g] && !group_comb_[g] && !group_events_[g].empty() && !direct_sub) {
             auto       key = std::make_tuple(canonical_events(group_events_[g]), front.self_start, front.reactive_home);
             const auto [it, fresh] = shared.try_emplace(std::move(key), static_cast<uint32_t>(sched_.size()));
             if (!fresh) {

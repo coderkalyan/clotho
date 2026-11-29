@@ -213,25 +213,35 @@ bool Backend::is_assoc_type(Ref type) const {
 // one unit produce identical field lists (join_twin_slots) and share one
 // identified type. Each call is one scope occurrence and records one Anchor;
 // storage_ptr addresses signals anchor-relative.
-void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier) {
+void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier,
+                         uint32_t parent, uint32_t slot) {
     const auto aid = static_cast<uint32_t>(anchors_.size());
-    anchors_.push_back(Anchor{ .name = hier, .unit = scope.unit, .unit_key = scope.unit_key });
+    anchors_.push_back(Anchor{ .name = hier, .unit = scope.unit, .unit_key = scope.unit_key, .parent = parent, .slot = slot });
     if (scope.id >= anchor_of_scope_.size()) {
         anchor_of_scope_.resize(scope.id + 1, SignalSlot::no_anchor);
     }
     anchor_of_scope_[scope.id] = aid;
-    for (const Signal e : scope.externs) {
+    for (uint32_t i = 0; i < scope.externs.size(); ++i) {
+        const Signal e = scope.externs[i];
         if (e == InstanceScope::no_extern) {
             continue;
         }
         Anchor& an = anchors_[aid];
-        // Two declarations can name one signal in one instance (an inout port
+        // Two declarations can name one flat signal in one instance (an inout port
         // and the contribution a child drives through it, when the child is the
         // net's only driver). A flat signal says nothing of which declaration the
         // code named, so the first stands for all of them: code is shared
         // between instances whose declarations alias alike (code_key).
-        an.bind_of.try_emplace(static_cast<uint32_t>(e), static_cast<uint32_t>(an.externs.size()));
+        const auto port = static_cast<uint8_t>(i < scope.extern_port.size() ? scope.extern_port[i] : 0);
+        const auto [at, fresh] =
+          an.bind_of.try_emplace(static_cast<uint32_t>(e), static_cast<uint32_t>(an.externs.size()));
         an.externs.push_back(e);
+        an.bind_port.push_back(port);
+        // A signal is a port binding only where every declaration that names it is one.
+        if (!fresh) {
+            an.bind_port[at->second] &= port;
+            an.bind_port.back() = an.bind_port[at->second];
+        }
     }
     // The functions the instance defines, and the ones its declarations import.
     // As with signals, two declarations can name one function; the first stands
@@ -263,11 +273,14 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
         if (si >= slots_.size() || claimed[si]) {
             throw BackendError{ "malformed instance hierarchy: signal claimed twice" };
         }
-        claimed[si] = true;
+        claimed[si]       = true;
         slots_[si].anchor = aid;
+        slots_[si].local  = k;
     }
-    for (const InstanceScope& child : scope.children) {
-        scope_type(child, claimed, hier + "." + child.name);
+    for (uint32_t j = 0; j < scope.children.size(); ++j) {
+        const InstanceScope& child = scope.children[j];
+        scope_type(child, claimed, hier + "." + child.name, aid, j);
+        anchors_[aid].children.push_back(anchor_of_scope_[child.id]);
     }
     build_scope_struct(scope, aid);
 }
@@ -1605,6 +1618,9 @@ void Backend::build_ports() {
         bool                          vcd      = false;
         bool                          canon    = false;
         uint32_t                      n_shadow = 0;
+        // Every signal at the position is direct, and the class has a nonblocking target.
+        bool all_direct = true;
+        bool nba        = false;
     };
     ankerl::unordered_dense::map<llvm::StructType*, std::vector<Facts>> joined;
     for (uint32_t ai = 0; ai < anchors_.size(); ++ai) {
@@ -1629,6 +1645,8 @@ void Backend::build_ports() {
             }
             f.vcd      = f.vcd || (design_uses_vcd_ && vcd_index_[si] >= 0);
             f.n_shadow = std::max(f.n_shadow, slots_[si].sh_count);
+            f.all_direct = f.all_direct && direct(sigs[pos]);
+            f.nba        = f.nba || direct_nba_[si] != 0;
             if (uniform(sigs[pos])) {
                 // The canonical port of bound storage: a wake mask, every bucket,
                 // every id, the dump-var index whenever the design dumps, and a
@@ -1641,6 +1659,21 @@ void Backend::build_ports() {
                 f.id.fill(true);
                 f.vcd      = f.vcd || design_uses_vcd_;
                 f.n_shadow = std::max(f.n_shadow, slots_[si].four_state ? 3u : 2u);
+            }
+        }
+    }
+    // What a direct signal's port needs is its dump-var index and its shadow slots: no
+    // wake mask, bucket or id, since nothing scans a list for it, and nothing is a dynamic
+    // waiter, a trigger or a nonblocking array commit of it. A port bound storage had for
+    // them (the canonical one) goes, and with it the port when nothing is left.
+    for (auto& [ty, facts] : joined) {
+        for (Facts& f : facts) {
+            if (f.all_direct && f.canon) {
+                f.canon = false;
+                f.sta.fill(false);
+                f.dyn.fill(false);
+                f.id.fill(false);
+                f.n_shadow = f.nba ? f.n_shadow : 0;
             }
         }
     }
@@ -1783,9 +1816,13 @@ void Backend::build_instance_ctx_layout() {
         a.n_port         = static_cast<uint32_t>(ty_ports_[a.ty].size());
         a.ctx_blk_base   = kCtxFixed;
         a.ctx_wake_base  = a.ctx_blk_base + a.n_blk;
-        // The wake base, then the ports: the fields that lead are the ones every
-        // body reads, and the ports of a definition are the same for every unit of it.
-        a.ctx_port_base   = a.ctx_wake_base + 1;
+        // The wake base, then what direct notification names (the records of the children a
+        // change is passed down to, the parent link), then the ports: the fields that lead
+        // are the ones every body reads, and the ports of a definition are the same for
+        // every unit of it.
+        a.ctx_child_base  = a.ctx_wake_base + 1;
+        a.ctx_link_base   = a.ctx_child_base + a.n_child;
+        a.ctx_port_base   = a.ctx_link_base + (a.link ? 2 : 0);
         a.ctx_bind_base   = a.ctx_port_base + a.n_port;
         a.ctx_fbind_base  = a.ctx_bind_base + 3 * a.n_bind;
         a.ctx_name_base   = a.ctx_fbind_base + a.n_fbind;
@@ -1804,6 +1841,11 @@ void Backend::build_instance_ctx_layout() {
                           "the record's leading fields are first_vcd, shadow, state");
             f.insert(f.end(), a.n_blk, i32);
             f.push_back(i32); // the index of the first wake slot (ctx_wake_base)
+            f.insert(f.end(), a.n_child, ptr); // the records of the children notified (ctx_child_base)
+            if (a.link) {
+                f.push_back(ptr); // the parent link: the parent's function and record (ctx_link_base)
+                f.push_back(ptr);
+            }
             f.insert(f.end(), ty_ports_[a.ty].begin(), ty_ports_[a.ty].end()); // the ports (ctx_port_base)
             f.insert(f.end(), 3 * a.n_bind, ptr);
             f.insert(f.end(), a.n_fbind, ptr);

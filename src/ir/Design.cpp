@@ -674,6 +674,7 @@ private:
                 if (imp != kLocal) {
                     const Import::Kind kind = u.imports[imp].kind;
                     s.externs.push_back(kind == Import::Kind::Representative ? InstanceScope::no_extern : fi.signals[h]);
+                    s.extern_port.push_back(kind == Import::Kind::Port ? 1 : 0);
                     if (kind == Import::Kind::Port) {
                         m_.port_bound.resize(m_.signals().size(), 0);
                         m_.port_bound[static_cast<uint32_t>(fi.signals[h])] = 1;

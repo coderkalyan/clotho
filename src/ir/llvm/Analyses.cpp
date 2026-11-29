@@ -1637,4 +1637,428 @@ bool Backend::design_has_finish() {
     return *design_has_finish_;
 }
 
+namespace {
+
+// A union-find over the things direct notification joins, each class carrying whether it is
+// generic (compute_direct_signals).
+class DirectClasses {
+public:
+    uint32_t make() {
+        parent_.push_back(static_cast<uint32_t>(parent_.size()));
+        generic_.push_back(0);
+        return static_cast<uint32_t>(parent_.size() - 1);
+    }
+
+    uint32_t find(uint32_t x) {
+        while (parent_[x] != x) {
+            parent_[x] = parent_[parent_[x]];
+            x          = parent_[x];
+        }
+        return x;
+    }
+
+    void unite(uint32_t x, uint32_t y) {
+        x = find(x);
+        y = find(y);
+        if (x != y) {
+            parent_[y] = x;
+            generic_[x] |= generic_[y];
+        }
+    }
+
+    void     poison(uint32_t x) { generic_[find(x)] = 1; }
+    bool     generic(uint32_t x) { return generic_[find(x)] != 0; }
+    uint32_t size() const { return static_cast<uint32_t>(parent_.size()); }
+
+private:
+    std::vector<uint32_t> parent_;
+    std::vector<uint8_t>  generic_;
+};
+
+bool is_select_tag(Inst::Tag t) {
+    switch (t) {
+        case Inst::Tag::BitSelect:
+        case Inst::Tag::PartSelect:
+        case Inst::Tag::DynPartSelect:
+        case Inst::Tag::ElemSelect:
+        case Inst::Tag::ArrSlice:
+        case Inst::Tag::MemberSelect:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The lvalue operand of a select, the one lvalue_root walks through.
+Index select_base_of(const Ir& ir, Index i) {
+    return ir.tag(i) == Inst::Tag::BitSelect ? ir.payload(i).binary.l : ir.payload(i).op_extra.op;
+}
+
+} // namespace
+
+bool Backend::direct(Signal sig) const {
+    const auto i = static_cast<uint32_t>(sig);
+    return i < direct_.size() && direct_[i] != 0;
+}
+
+uint32_t Backend::direct_edges(Signal sig) const {
+    return direct(sig) ? direct_edges_[static_cast<uint32_t>(sig)] : 0;
+}
+
+// Which signals are direct, and what a change of each wakes along the instance tree
+// (docs/design/static-comb.md, "Direct notification"). Runs after the fusion groups and
+// before the schedule groups: a group that subscribes to a direct signal is a schedule group
+// of one row.
+//
+// A signal is direct when everything that writes it and everything subscribed to it is
+// structural, reachable along the tree from its owner:
+//  - it is a packed scalar written by unit code only, with no dynamic waiter, trigger,
+//    virtual-interface access, intra-assignment target or pointer actual;
+//  - every process that writes or subscribes to it belongs to the instance that owns it or to
+//    a descendant whose chain of ports is bound to it.
+// Code is shared, so the decision is joined: a signal of a unit is one node whatever its
+// instance, a port of a unit is one node whatever its parent binds, and a port is joined with
+// the signal bound to it. A class of nodes is direct only if every node in it is; the join
+// is a union-find, so the fixed point the design asks for is the class itself. What a class
+// that is direct wakes must be the same in every instance of a unit too, and a unit whose
+// instances differ (a port that aliases another in one instance only) is generic.
+void Backend::compute_direct_signals() {
+    // How far the notification reaches: 1 the signal's own instance, 2 and the children
+    // below it, 3 and the parent above it.
+    constexpr int      kScope = 3;
+    constexpr uint32_t none   = SignalSlot::no_anchor;
+    const auto         sigs   = mod_.signals();
+    const auto         nsig   = static_cast<uint32_t>(sigs.size());
+    const auto         procs  = mod_.processes();
+    const auto         nanch  = static_cast<uint32_t>(anchors_.size());
+
+    dyn_waits_ = dynamic_wait_counts();
+    direct_.assign(nsig, 0);
+    direct_edges_.assign(nsig, 0);
+
+    // The nodes: a signal of a unit by its declaration, a binding of a unit by its index.
+    // A scope built without a unit is a unit of its own.
+    DirectClasses dc;
+    const uint32_t generic_node = dc.make();
+    dc.poison(generic_node);
+    const auto unit_of = [&](uint32_t a) {
+        return anchors_[a].unit != InstanceScope::no_unit ? anchors_[a].unit : (1u << 31 | a);
+    };
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> sig_nodes;
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> ext_nodes;
+    std::vector<uint32_t>                             sig_node(nsig, generic_node);
+    std::vector<std::vector<uint32_t>>                ext_node(nanch);
+    std::vector<std::vector<uint32_t>>                owned(nanch);
+    for (uint32_t s = 0; s < nsig; ++s) {
+        const SignalSlot& sl = slots_[s];
+        if (sl.anchor == none || sl.local == SignalSlot::no_local) {
+            continue;
+        }
+        const auto [it, fresh] = sig_nodes.try_emplace({ unit_of(sl.anchor), sl.local }, 0);
+        if (fresh) {
+            it->second = dc.make();
+        }
+        sig_node[s] = it->second;
+        owned[sl.anchor].push_back(s);
+    }
+    // The ports of a state type are laid out per position, so the signals at one position
+    // of a type are one class too (build_ports).
+    {
+        std::map<std::pair<llvm::StructType*, uint32_t>, uint32_t> positions;
+        for (uint32_t s = 0; s < nsig; ++s) {
+            const SignalSlot& sl = slots_[s];
+            if (sl.anchor == none || sl.local == SignalSlot::no_local) {
+                continue;
+            }
+            const auto [it, fresh] = positions.try_emplace({ anchors_[sl.anchor].ty, sl.path.front() }, sig_node[s]);
+            dc.unite(it->second, sig_node[s]);
+        }
+    }
+    std::map<uint32_t, std::vector<uint32_t>> by_unit;
+    for (uint32_t a = 0; a < nanch; ++a) {
+        by_unit[unit_of(a)].push_back(a);
+        ext_node[a].resize(anchors_[a].externs.size());
+        for (uint32_t k = 0; k < anchors_[a].externs.size(); ++k) {
+            const auto [it, fresh] = ext_nodes.try_emplace({ unit_of(a), k }, 0);
+            if (fresh) {
+                it->second = dc.make();
+            }
+            ext_node[a][k] = it->second;
+        }
+    }
+
+    // What a signal is, whoever uses it.
+    for (uint32_t s = 0; s < nsig; ++s) {
+        const SignalSlot& sl = slots_[s];
+        if (sl.anchor == none) {
+            continue;
+        }
+        bool generic = sigs[s].is_event || sl.is_array || sl.is_agg || sl.is_string || sl.is_dynarr || sl.is_queue ||
+                       sl.is_assoc || sl.storage_ty == nullptr ||
+                       types::storage_class(mod_.pool, sigs[s].type) != types::StorageClass::Plane ||
+                       facts_.ptr_arg[s] || facts_.ref_arg[s] || vif_sig_[s] || sl.vif_rec || vif_nba_[s] ||
+                       sl.intra_ptr || is_intra_target(static_cast<Signal>(s)) ||
+                       (kScope < 2 && uniform(static_cast<Signal>(s)));
+        for (uint32_t e = 0; e < 3 && !generic; ++e) {
+            generic = vif_wait_[s][e] || dyn_waits_[s][e] != 0 || trigger_id_[s][e] >= 0 || intra_trigger_edge_[s][e];
+        }
+        if (generic) {
+            dc.poison(sig_node[s]);
+        }
+    }
+
+    // Who uses it: a body of anchor `w` that writes or subscribes to `s` must be the owner's
+    // own, or reach `s` through a port binding of its instance.
+    const auto use = [&](uint32_t s, uint32_t w, bool writer) {
+        const uint32_t o = slots_[s].anchor;
+        if (o == none || w == o) {
+            return;
+        }
+        bool ok = w != none && kScope >= 2 && (!writer || kScope >= 3);
+        if (ok) {
+            const auto it = anchors_[w].bind_of.find(s);
+            ok            = it != anchors_[w].bind_of.end() && anchors_[w].bind_port[it->second] != 0;
+        }
+        if (!ok) {
+            dc.poison(sig_node[s]);
+        }
+    };
+    // Every use of a signal that is not a read or a plain store is one this does not know
+    // how to notify: the signal is generic. (A plain store is a Store, StoreNb or
+    // StoreNbGated, whose commit is unit code.)
+    const auto scan = [&](const Ir& ir, uint32_t anchor, bool silent) {
+        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+            const auto      i = static_cast<Index>(k);
+            const Inst::Tag t = ir.tag(i);
+            if (t == Inst::Tag::Load) {
+                continue;
+            }
+            bool  store  = true;
+            Index target = i;
+            if (t == Inst::Tag::Store || t == Inst::Tag::StoreNb) {
+                target = ir.payload(i).binary.l;
+            } else if (t == Inst::Tag::StoreNbGated) {
+                target = ir.payload(i).op_extra.op;
+            } else {
+                store = false;
+            }
+            if (store) {
+                const Index root = lvalue_root(ir, target).root;
+                if (ir.tag(root) == Inst::Tag::Signal && !silent) {
+                    use(static_cast<uint32_t>(ir.payload(root).signal), anchor, true);
+                }
+            }
+            ir.for_each_operand(i, [&](Index op) {
+                if ((store && op == target) || (is_select_tag(t) && op == select_base_of(ir, i))) {
+                    return;
+                }
+                const Index root = lvalue_root(ir, op).root;
+                if (ir.tag(root) == Inst::Tag::Signal) {
+                    const auto s = static_cast<uint32_t>(ir.payload(root).signal);
+                    if (slots_[s].anchor != none) {
+                        dc.poison(sig_node[s]);
+                    }
+                }
+            });
+        }
+    };
+    for (uint32_t k = 0; k < procs.size(); ++k) {
+        // A declaration initializer or a sampled value is set without an event.
+        const Activation act = procs[k].activation;
+        scan(procs[k].ir, proc_sched_anchor_[k], act == Activation::PreInit || act == Activation::Preponed);
+    }
+    for (uint32_t f = 0; f < mod_.function_count(); ++f) {
+        const Function& fn = mod_.function(static_cast<FunctionId>(f));
+        scan(fn.ir, subroutine_anchor(fn), false);
+    }
+    for (uint32_t g = 0; g < groups_.size(); ++g) {
+        for (const WaitEvent& ev : group_events_[g]) {
+            use(static_cast<uint32_t>(ev.signal), group_unit_anchor_[g], false);
+        }
+    }
+
+    // A port is joined with the signal it is bound to, and is a notification path only if
+    // it is a bound port of its unit whose parent has the signal too (as its own or as a
+    // port of its own), all the way up.
+    for (uint32_t a = 0; a < nanch; ++a) {
+        const Anchor& an = anchors_[a];
+        for (uint32_t k = 0; k < an.externs.size(); ++k) {
+            const auto     s  = static_cast<uint32_t>(an.externs[k]);
+            const uint32_t en = ext_node[a][k];
+            dc.unite(en, sig_node[s]);
+            if (kScope < 2 || an.bind_port[an.bind_of.at(s)] == 0 || an.parent == none) {
+                dc.poison(en);
+            } else if (slots_[s].anchor != an.parent) {
+                const auto it = anchors_[an.parent].bind_of.find(s);
+                if (it == anchors_[an.parent].bind_of.end() || anchors_[an.parent].bind_port[it->second] == 0) {
+                    dc.poison(en);
+                }
+            }
+        }
+    }
+
+    // Where a unit's code finds a signal in the instance of `a`: its own, or a binding.
+    const auto loc_of = [&](uint32_t a, uint32_t s) -> uint32_t {
+        if (slots_[s].anchor == a) {
+            return slots_[s].local;
+        }
+        const auto it = anchors_[a].bind_of.find(s);
+        return it != anchors_[a].bind_of.end() ? (kLocExtern | it->second) : ~0u;
+    };
+    // The groups in the order a static list wakes them: by the rank of the earliest member.
+    std::vector<uint32_t> rank(procs.size(), 0);
+    for (uint32_t i = 0; i < sub_order_.size(); ++i) {
+        rank[sub_order_[i]] = i;
+    }
+    std::vector<uint32_t> group_rank(groups_.size(), UINT32_MAX);
+    std::vector<uint32_t> by_rank(groups_.size());
+    for (uint32_t g = 0; g < groups_.size(); ++g) {
+        by_rank[g] = g;
+        for (const uint32_t m : groups_[g]) {
+            group_rank[g] = std::min(group_rank[g], rank[m]);
+        }
+    }
+    std::stable_sort(by_rank.begin(), by_rank.end(), [&](uint32_t x, uint32_t y) { return group_rank[x] < group_rank[y]; });
+
+    // What each location of each instance wakes, once the classes are known; and for a unit
+    // whose instances disagree, the unit made generic, which changes the classes again.
+    for (uint32_t round = 0;; ++round) {
+        assert(round <= by_unit.size() && "every round makes a unit generic");
+        for (uint32_t s = 0; s < nsig; ++s) {
+            direct_[s] = slots_[s].anchor != none && !dc.generic(sig_node[s]) ? 1 : 0;
+        }
+        for (Anchor& a : anchors_) {
+            a.notify.clear();
+            a.up.assign(a.externs.size(), 0);
+            a.from_child.assign(a.children.size(), {});
+            a.child_field.assign(a.children.size(), no_field);
+            a.n_child = 0;
+            a.link    = false;
+        }
+        // The groups subscribed at each location, and the edges each class waits on.
+        std::vector<uint8_t> class_edges(dc.size(), 0);
+        for (const uint32_t g : by_rank) {
+            const uint32_t a = group_unit_anchor_[g];
+            if (a == none) {
+                continue;
+            }
+            const uint32_t ordinal = proc_sched_ord_[groups_[g].front()];
+            for (const WaitEvent& ev : group_events_[g]) {
+                const auto s = static_cast<uint32_t>(ev.signal);
+                if (direct_[s] == 0) {
+                    continue;
+                }
+                const uint32_t loc = loc_of(a, s);
+                assert(loc != ~0u && "a direct signal's subscriber reaches it");
+                DirectLoc& dl  = anchors_[a].notify[loc];
+                dl.sig         = ev.signal;
+                const uint32_t bit = 1u << static_cast<uint32_t>(ev.edge);
+                class_edges[dc.find(sig_node[s])] |= static_cast<uint8_t>(bit);
+                const auto at = std::find_if(dl.subs.begin(), dl.subs.end(),
+                                             [&](const DirectLoc::Sub& x) { return x.ordinal == ordinal; });
+                if (at != dl.subs.end()) {
+                    at->edges |= bit;
+                } else {
+                    dl.subs.push_back({ ordinal, bit });
+                }
+            }
+        }
+        for (uint32_t s = 0; s < nsig; ++s) {
+            direct_edges_[s] = direct_[s] != 0 ? class_edges[dc.find(sig_node[s])] : 0;
+        }
+        // The children below a location that have something to wake, a child's own
+        // subscriptions and the ones below it settled first.
+        for (uint32_t a = nanch; a-- > 0;) {
+            Anchor& an = anchors_[a];
+            for (uint32_t j = 0; j < an.children.size(); ++j) {
+                const Anchor& ch = anchors_[an.children[j]];
+                for (uint32_t k = 0; k < ch.externs.size(); ++k) {
+                    const auto s = static_cast<uint32_t>(ch.externs[k]);
+                    if (ch.bind_of.at(s) != k || ch.bind_port[k] == 0 || direct_[s] == 0) {
+                        continue;
+                    }
+                    const auto it = ch.notify.find(kLocExtern | k);
+                    if (it == ch.notify.end() || (it->second.subs.empty() && it->second.down.empty())) {
+                        continue;
+                    }
+                    const uint32_t loc = loc_of(a, s);
+                    assert(loc != ~0u && "a direct port's parent has its signal");
+                    const auto [dl, fresh] = an.notify.try_emplace(loc);
+                    if (fresh) {
+                        dl->second.sig = static_cast<Signal>(s);
+                    }
+                    dl->second.down.emplace_back(j, k);
+                }
+            }
+        }
+        // The ports a change goes up through, and what the parent does with it.
+        if (kScope >= 3) {
+            for (uint32_t a = 0; a < nanch; ++a) {
+                Anchor& an = anchors_[a];
+                for (uint32_t k = 0; k < an.externs.size(); ++k) {
+                    const auto s = static_cast<uint32_t>(an.externs[k]);
+                    if (an.bind_of.at(s) != k || an.bind_port[k] == 0 || direct_[s] == 0 || direct_edges_[s] == 0 ||
+                        an.parent == none) {
+                        continue;
+                    }
+                    an.up[k] = 1;
+                    an.link  = true;
+                    const uint32_t loc = loc_of(an.parent, s);
+                    assert(loc != ~0u && "a direct port's parent has its signal");
+                    anchors_[an.parent].from_child[an.slot][k] = loc;
+                }
+            }
+        }
+        for (Anchor& an : anchors_) {
+            std::vector<uint8_t> used(an.children.size(), 0);
+            for (const auto& [loc, dl] : an.notify) {
+                for (const auto& [j, k] : dl.down) {
+                    used[j] = 1;
+                }
+            }
+            for (uint32_t j = 0; j < used.size(); ++j) {
+                if (used[j] != 0) {
+                    an.child_field[j] = an.n_child++;
+                }
+            }
+        }
+        bool changed = false;
+        for (const auto& [u, as] : by_unit) {
+            if (as.size() < 2 || (u >> 31) != 0) {
+                continue;
+            }
+            const Anchor& r    = anchors_[as.front()];
+            const auto    same = [&](const Anchor& x) {
+                return x.notify == r.notify && x.up == r.up && x.from_child == r.from_child &&
+                       x.child_field == r.child_field && x.link == r.link;
+            };
+            if (std::all_of(as.begin() + 1, as.end(), [&](uint32_t a) { return same(anchors_[a]); })) {
+                continue;
+            }
+            for (const uint32_t a : as) {
+                for (const uint32_t s : owned[a]) {
+                    dc.poison(sig_node[s]);
+                }
+                for (const uint32_t en : ext_node[a]) {
+                    dc.poison(en);
+                }
+            }
+            changed = true;
+        }
+        if (!changed) {
+            break;
+        }
+    }
+    std::vector<uint8_t> class_nba(dc.size(), 0);
+    for (uint32_t s = 0; s < nsig; ++s) {
+        if (slots_[s].anchor != none) {
+            class_nba[dc.find(sig_node[s])] |= slots_[s].nba ? 1 : 0;
+        }
+    }
+    direct_nba_.assign(nsig, 0);
+    for (uint32_t s = 0; s < nsig; ++s) {
+        direct_nba_[s] = direct_[s] != 0 ? class_nba[dc.find(sig_node[s])] : 0;
+    }
+}
+
 } // namespace clotho::ir::backend

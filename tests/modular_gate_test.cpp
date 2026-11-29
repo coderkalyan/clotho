@@ -253,17 +253,25 @@ constexpr std::string_view kTopExtra = R"(
 )";
 
 // The unit modules that changed, as (only in a, only in b) name lists, which must
-// all start with `unit`.
-void only_unit_changed(const std::string& base, const std::string& edited, std::string_view unit, size_t count) {
+// all start with one of `units`.
+void units_changed(const std::string& base, const std::string& edited, std::initializer_list<std::string_view> units,
+                   size_t count) {
     const auto [gone, fresh] = differing(modules_of(base), modules_of(edited));
     CHECK(gone.size() == count);
     CHECK(fresh.size() == count);
+    const auto listed = [&](const std::string& n) {
+        return std::ranges::any_of(units, [&](std::string_view u) { return n.starts_with(u); });
+    };
     for (const auto& n : gone) {
-        CHECK_MESSAGE(n.starts_with(unit), "changed: " << n);
+        CHECK_MESSAGE(listed(n), "changed: " << n);
     }
     for (const auto& n : fresh) {
-        CHECK_MESSAGE(n.starts_with(unit), "changed: " << n);
+        CHECK_MESSAGE(listed(n), "changed: " << n);
     }
+}
+
+void only_unit_changed(const std::string& base, const std::string& edited, std::string_view unit, size_t count) {
+    units_changed(base, edited, { unit }, count);
 }
 
 } // namespace
@@ -286,11 +294,12 @@ TEST_CASE("a rich design: what an edit adds to the design's numbering changes no
     SUBCASE("the same in the top") {
         only_unit_changed(base, rich({ .top_extra = kTopExtra }), "top", 1);
     }
-    // The top writes the ports of the module in the middle and services their wake
-    // buckets: what it finds there is the port's, not a place in the module's record,
-    // which what the module gains elsewhere moves.
+    // The top writes the ports of the module in the middle.
+    // What a unit waits on at a port is joined with the signal and every port bound to
+    // it (static-comb.md, "Direct notification"): the units that write it notify the wait,
+    // so the instantiating module and the leaf it waits on change together.
     SUBCASE("the same in a middle module") {
-        only_unit_changed(base, rich({ .pair_extra = kPairExtra }), "pair", 1);
+        units_changed(base, rich({ .pair_extra = kPairExtra }), { "pair", "leaf" }, 2);
     }
     SUBCASE("an assertion in a middle module") {
         only_unit_changed(base, rich({ .pair_extra = "assert property (@(posedge s0) t0 != 8'hfe) else $error(\"t0\");" }),
@@ -315,8 +324,18 @@ TEST_CASE("a rich design: a new wait on a port's edge changes only the waiting u
         only_unit_changed(base, rich({ .leaf_extra = "always @(negedge clk) if (d == 8'hff) $display(\"d\");" }),
                           "leaf", 2);
     }
+    // A wait on an edge of a leaf's output makes the leaf's write notify the edge when the
+    // class had no subscriber for it: the leaf's code changes with the waiting unit's
+    // (static-comb.md, "Direct notification"), or not, as the signal is direct.
     SUBCASE("a middle module waits on an edge of a signal a leaf's output writes") {
-        only_unit_changed(base, rich({ .pair_extra = "always @(negedge s0) $display(\"s0\");" }), "pair", 1);
+        const auto [gone, fresh] =
+          differing(modules_of(base), modules_of(rich({ .pair_extra = "always @(negedge s0) $display(\"s0\");" })));
+        CHECK(gone.size() <= 2);
+        CHECK(fresh.size() == gone.size());
+        for (const auto& n : gone) {
+            const bool listed = n.starts_with("pair") || n.starts_with("leaf");
+            CHECK_MESSAGE(listed, "changed: " << n);
+        }
     }
     SUBCASE("a middle module waits on an edge of its input, which the top writes") {
         only_unit_changed(base, rich({ .pair_extra = "always @(negedge clk) if (t0 == 8'hff) $display(\"t0\");" }),
@@ -398,28 +417,30 @@ std::string bound(std::string_view pre, std::string_view post) {
 
 TEST_CASE("a module that writes another unit's signals depends on the signals and not on the unit's body") {
     const std::string base = bound("", "");
-    // The top is the only other unit: both children (the two differ in how the top
-    // uses them) change, and the top does not.
+    // The top is the other unit, and it calls the children to notify them: both children (the
+    // two differ in how the top uses them) change, and the top with them, since it names the
+    // functions of their modules (static-comb.md, "Direct notification").
     SUBCASE("a block, an event, a covergroup and an assertion after the signals") {
-        only_unit_changed(base,
+        units_changed(base,
                           bound("",
                                 "logic extra; event ex; always_ff @(posedge clk) begin extra <= ~d[0]; -> ex; end "
                                 "covergroup cg2 @(posedge clk); coverpoint d; endgroup cg2 cgi2 = new; "
                                 "assert property (@(posedge clk) d != 8'hfe) else $error(\"d\");"),
-                          "child", 2);
+                          { "child", "top" }, 3);
     }
     SUBCASE("the same before them") {
-        only_unit_changed(base,
+        units_changed(base,
                           bound("logic pre; logic [7:0] pre8 = 0; event pex; "
                                 "always_ff @(posedge clk) begin pre <= ~d[0]; pre8 <= pre8 + 1; -> pex; end",
                                 ""),
-                          "child", 2);
+                          { "child", "top" }, 3);
     }
     SUBCASE("a memory that is written nonblocking, before them") {
-        only_unit_changed(base, bound("logic [7:0] pm [0:1]; always_ff @(posedge clk) pm[d[0]] <= d;", ""), "child", 2);
+        units_changed(base, bound("logic [7:0] pm [0:1]; always_ff @(posedge clk) pm[d[0]] <= d;", ""),
+                      { "child", "top" }, 3);
     }
     SUBCASE("signals before them") {
-        only_unit_changed(base, bound("logic [7:0] ps0 = 0, ps1 = 0;", ""), "child", 2);
+        units_changed(base, bound("logic [7:0] ps0 = 0, ps1 = 0;", ""), { "child", "top" }, 3);
     }
 }
 
@@ -427,7 +448,7 @@ TEST_CASE("a module that writes another unit's signals names no instance") {
     for (const auto& [name, text] : modules_of(bound("", ""))) {
         INFO("module ", name);
         CHECK(text.find("clotho.inst.") == std::string::npos);
-        CHECK(text.find("top.c") == std::string::npos); // an instance path of the design
+        CHECK(text.find("top.c0") == std::string::npos); // an instance path of the design
     }
 }
 

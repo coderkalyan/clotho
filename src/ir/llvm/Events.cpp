@@ -303,21 +303,13 @@ bool Backend::edge_is_handle(const WaitEdge& e) {
     return e.handle != kNoWaitHandle;
 }
 
-Backend::WaitCounts Backend::wait_counts() const {
+// The capacity of every dynamic bucket: per (signal, edge), the processes and tasks that park
+// on it. Computed once, ahead of the schedule groups (compute_direct_signals): a signal
+// something waits on dynamically is never direct. The static lists' capacities count what the
+// seed will subscribe, and wait for the schedule groups (build_wait_queues).
+std::vector<std::array<uint32_t, 3>> Backend::dynamic_wait_counts() const {
     const auto n = mod_.signals().size();
-    WaitCounts c{ std::vector<std::array<uint32_t, 3>>(n, { 0, 0, 0 }),
-                  std::vector<std::array<uint32_t, 3>>(n, { 0, 0, 0 }) };
-    // Static capacities count what the seed loop will actually subscribe:
-    // one entry per schedule group (signal, edge) — a fused group subscribes
-    // its canonical set once, not once per member, and the groups of several
-    // instances that share a wake set subscribe once between them. The scan
-    // reads every slot up to the capacity, so over-allocation would read a
-    // null flag ptr.
-    for (const SchedGroup& sg : sched_) {
-        for (const WaitEvent& w : sg.events) {
-            c.sta[static_cast<uint32_t>(w.signal)][static_cast<uint32_t>(w.edge)]++;
-        }
-    }
+    std::vector<std::array<uint32_t, 3>> dyn(n, { 0, 0, 0 });
     const auto procs = mod_.processes();
     for (uint32_t k = 0; k < procs.size(); ++k) {
         const Process& p = procs[k];
@@ -334,7 +326,7 @@ Backend::WaitCounts Backend::wait_counts() const {
                 const std::pair<Signal, uint32_t> key{ w.signal, static_cast<uint32_t>(w.edge) };
                 if (!std::ranges::contains(seen, key)) {
                     seen.push_back(key);
-                    c.dyn[static_cast<uint32_t>(w.signal)][static_cast<uint32_t>(w.edge)]++;
+                    dyn[static_cast<uint32_t>(w.signal)][static_cast<uint32_t>(w.edge)]++;
                 }
             }
         }
@@ -350,7 +342,7 @@ Backend::WaitCounts Backend::wait_counts() const {
                 const std::pair<Signal, uint32_t> key{ we.signal, we.edge };
                 if (!std::ranges::contains(seen, key)) {
                     seen.push_back(key);
-                    c.dyn[static_cast<uint32_t>(we.signal)][we.edge]++;
+                    dyn[static_cast<uint32_t>(we.signal)][we.edge]++;
                 }
             }
         }
@@ -386,7 +378,7 @@ Backend::WaitCounts Backend::wait_counts() const {
         for (uint32_t s = 0; s < n; ++s) {
             for (uint32_t e = 0; e < 3; ++e) {
                 if (task_waits[s][e]) {
-                    c.dyn[s][e] += chains;
+                    dyn[s][e] += chains;
                 }
             }
         }
@@ -440,11 +432,11 @@ Backend::WaitCounts Backend::wait_counts() const {
         }
         for (uint32_t s = 0; s < n; ++s) {
             for (uint32_t e = 0; e < 3; ++e) {
-                c.dyn[s][e] += static_cast<uint32_t>(fork_dyn[s][e]);
+                dyn[s][e] += static_cast<uint32_t>(fork_dyn[s][e]);
             }
         }
     }
-    return c;
+    return dyn;
 }
 
 // One dynamic wait-queue entry: { ptr handle, ptr flag_ptr }.
@@ -563,7 +555,20 @@ llvm::Value* Backend::event_obj_for(Signal sig) {
 // guards each whole list with a single branch on the matching transition fact.
 void Backend::build_wait_queues() {
     const auto sigs = mod_.signals();
-    WaitCounts c    = wait_counts();
+    WaitCounts c{ std::vector<std::array<uint32_t, 3>>(sigs.size(), { 0, 0, 0 }), dyn_waits_ };
+    // A static list's capacity is what the seed subscribes to it: one entry per schedule
+    // group (a fused group subscribes its canonical set once, not once per member, and the
+    // groups of several instances that share a wake set subscribe once between them). The
+    // scan reads every slot up to the count, so over-allocation would read a null flag
+    // pointer. A direct signal has no list: its subscribers are woken by code
+    // (emit_direct_notify).
+    for (const SchedGroup& sg : sched_) {
+        for (const WaitEvent& w : sg.events) {
+            if (!direct(w.signal)) {
+                c.sta[static_cast<uint32_t>(w.signal)][static_cast<uint32_t>(w.edge)]++;
+            }
+        }
+    }
 
     // A static list holds exactly its own subscribers: a scan reads the count
     // from the list's header, so twin bodies emit the same scan whatever their
@@ -740,6 +745,9 @@ int32_t Backend::trigger_id(Signal sig, uint32_t edge) const {
 // empty ones empty at run time.
 bool Backend::signal_has_waiters(Signal sig) const {
     const auto i = static_cast<uint32_t>(sig);
+    if (direct(sig)) {
+        return direct_edges(sig) != 0;
+    }
     if (uniform(sig)) {
         return true;
     }
@@ -760,12 +768,20 @@ bool Backend::signal_has_waiters(Signal sig) const {
 bool Backend::signal_has_level_waiters(Signal sig) const {
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
+    if (direct(sig)) {
+        return (direct_edges(sig) >> e & 1) != 0;
+    }
     return uniform(sig) || sta_has_[i][e] || wait_dyn_gv_[i][e] != nullptr;
 }
 
+// A direct signal's one call serves every edge, guarded by the change, so any edge a
+// subscriber waits on makes the change a fact the writer computes.
 bool Backend::signal_has_bucket(Signal sig, Edge e) const {
     const auto i = static_cast<uint32_t>(sig);
     const auto k = static_cast<uint32_t>(e);
+    if (direct(sig)) {
+        return e == Edge::Any ? direct_edges(sig) != 0 : (direct_edges(sig) >> k & 1) != 0;
+    }
     return uniform(sig) || sta_has_[i][k] || wait_dyn_gv_[i][k] != nullptr || vif_wait_[i][k] ||
            trigger_id(sig, k) >= 0;
 }
@@ -1162,7 +1178,7 @@ bool Backend::service_wait_queue(Signal       sig,
         return false;
     }
     const SignalSlot& slot = slot_of(sig);
-    if (uniform(sig) && !trace_on() && port_reachable(slot)) {
+    if (uniform(sig) && !direct(sig) && !trace_on() && port_reachable(slot)) {
         // Bound storage: the store tests only whether its value changed and
         // whether the port's wake mask names anything (a bucket, a trigger, a
         // dump), and hands the shared bound_store_fn the LSB planes, which it
@@ -1224,6 +1240,10 @@ bool Backend::service_wait_queue(Signal       sig,
 // Bound storage reached through its port has every bucket, `<= @` trigger id
 // included, and is served by emit_bound_notify.
 void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
+    if (direct(sig)) {
+        emit_direct_notify(sig, f);
+        return;
+    }
     const auto i     = static_cast<uint32_t>(sig);
     const bool canon = uniform(sig) && port_reachable(slot_of(sig));
     if (canon && !trace_on()) {
@@ -1306,6 +1326,304 @@ void Backend::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mas
     b_.CreateCall(bound_notify_fn(*port_of(s)), { port_elem_ptr(s, 0), want });
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
+}
+
+// -- Direct notification (docs/design/static-comb.md, "Direct notification") --
+
+namespace {
+
+// The bit of a facts word an edge is: 0 any change, 1 posedge, 2 negedge.
+uint32_t fact_bit(uint32_t edge) {
+    switch (static_cast<Edge>(edge)) {
+        case Edge::Any: return 1;
+        case Edge::Positive: return 2;
+        case Edge::Negative: return 4;
+    }
+    return 1;
+}
+
+} // namespace
+
+// The record of the instance whose code is being lowered.
+llvm::Value* Backend::own_record() {
+    return own_ctx_ != nullptr ? static_cast<llvm::Value*>(own_ctx_) : ensure_ctx(anchors_[own_anchor_]);
+}
+
+llvm::FunctionType* Backend::notify_fn_type() {
+    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
+    auto* const i32 = b_.getInt32Ty();
+    return llvm::FunctionType::get(b_.getVoidTy(), { ptr, i32, i32 }, false);
+}
+
+std::string Backend::notify_name(const Anchor& a, NotifyKind kind, uint32_t index) const {
+    std::string name = unit_symbol(a);
+    switch (kind) {
+        case NotifyKind::Loc:
+            name += (index & kLocExtern) != 0 ? ".notify.p" + std::to_string(index & ~kLocExtern)
+                                              : ".notify.s" + std::to_string(index);
+            break;
+        case NotifyKind::Inputs: name += ".inputs_changed"; break;
+        case NotifyKind::Child: name += ".child_changed." + std::to_string(index); break;
+    }
+    return name;
+}
+
+// The function of direct notification named by (unit of `anchor`, kind, index), made on first
+// use in the module of the unit and defined once everything is lowered
+// (emit_notify_functions): which locations wake what is a fact of the unit, so the first
+// instance to ask stands for them all. A lowering for the shared-code check, which runs
+// into a scratch module and registers nothing, names the function the real one made.
+Backend::NotifyFn* Backend::notify_decl(uint32_t anchor, NotifyKind kind, uint32_t index) {
+    const std::string name = notify_name(anchors_[anchor], kind, index);
+    if (const auto it = notify_fns_.find(name); it != notify_fns_.end()) {
+        return &it->second;
+    }
+    assert(!verifying_ && "the lowering of the instance a unit's code was shared with asks for what the first asked");
+    auto* const f = llvm::Function::Create(notify_fn_type(), llvm::Function::InternalLinkage, name,
+                                           home_env(anchor)->llmod);
+    f->addFnAttr(llvm::Attribute::NoInline);
+    f->addFnAttr(llvm::Attribute::NoUnwind);
+    notify_pending_.push_back(name);
+    return &notify_fns_.emplace(name, NotifyFn{ f, anchor, kind, index, false }).first->second;
+}
+
+llvm::Function* Backend::notify_fn(uint32_t anchor, NotifyKind kind, uint32_t index) {
+    if (verifying_) {
+        const std::string name = notify_name(anchors_[anchor], kind, index);
+        if (!notify_fns_.contains(name)) {
+            // Not what the shared code asked for: the check will say so from the call.
+            auto* const f = env_->llmod.getFunction(name);
+            return f != nullptr ? f
+                                : llvm::Function::Create(notify_fn_type(), llvm::Function::ExternalLinkage, name,
+                                                         env_->llmod);
+        }
+    }
+    return sym(notify_decl(anchor, kind, index)->fn);
+}
+
+// The parent link of the instance whose code is being lowered: its function and the
+// parent's record, called with the port a change went through and the facts of the change.
+void Backend::emit_up_call(Anchor& a, uint32_t port, llvm::Value* facts) {
+    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
+    llvm::Value* const fn  = ctx_field(a, a.ctx_link_base, ptr);
+    llvm::Value* const rec = ctx_field(a, a.ctx_link_base + 1, ptr);
+    // Filled at start-up and never written again.
+    for (llvm::Value* v : { fn, rec }) {
+        llvm::cast<llvm::LoadInst>(v)->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(ctx_, {}));
+    }
+    auto* const call = b_.CreateCall(notify_fn_type(), fn, { rec, b_.getInt32(port), facts });
+    // Like the calls of the other wake service: it touches wake slots and the rings, never
+    // signal state (annotate_signal_scope).
+    call->setMetadata("clotho.notify", llvm::MDNode::get(ctx_, {}));
+}
+
+// The wake of a change `f` of direct signal `sig` by the code being lowered: where it
+// reaches the signal (its own, or one of its bindings) decides what its unit does about it.
+void Backend::emit_direct_notify(Signal sig, const EdgeFacts& f) {
+    assert(own_anchor_ != SignalSlot::no_anchor && "a direct signal is written by the code of an instance");
+    const SignalSlot& s    = slot_of(sig);
+    Anchor&           a    = anchors_[own_anchor_];
+    uint32_t          port = no_bind;
+    uint32_t          loc  = s.local;
+    if (s.anchor != own_anchor_) {
+        port = binding_of(s);
+        assert(port != no_bind && "a direct signal is written through a binding of the instance");
+        loc = kLocExtern | port;
+    }
+    const bool wake = a.notify.contains(loc);
+    const bool up   = port != no_bind && a.up[port] != 0;
+    if (!wake && !up) {
+        return;
+    }
+    assert(f.changed != nullptr && "a change is a fact the writer of a direct signal computes");
+    auto* const i32  = b_.getInt32Ty();
+    auto* const fn   = b_.GetInsertBlock()->getParent();
+    auto* const body = llvm::BasicBlock::Create(ctx_, "direct.notify", fn);
+    auto* const cont = llvm::BasicBlock::Create(ctx_, "direct.cont", fn);
+    b_.CreateCondBr(f.changed, body, cont);
+    b_.SetInsertPoint(body);
+    // The facts of a change: it changed, and the edges it made.
+    llvm::Value* facts = b_.getInt32(1);
+    if (f.pos != nullptr) {
+        facts = b_.CreateOr(facts, b_.CreateShl(b_.CreateZExt(f.pos, i32), 1));
+    }
+    if (f.neg != nullptr) {
+        facts = b_.CreateOr(facts, b_.CreateShl(b_.CreateZExt(f.neg, i32), 2));
+    }
+    if (wake) {
+        b_.CreateCall(notify_fn_type(), notify_fn(own_anchor_, NotifyKind::Loc, loc),
+                      { own_record(), facts, b_.getInt32(no_skip) });
+    }
+    if (up) {
+        emit_up_call(a, port, facts);
+    }
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
+}
+
+// What a change at one location wakes in the instance (`a`, whose record the body being
+// emitted has): each group subscribed to an edge the facts hold, at its wake slot as a
+// static list's scan wakes one entry, and the children below the location except the one
+// in slot `skip`.
+void Backend::emit_loc_wake(Anchor& a, const DirectLoc& dl, llvm::Value* facts, llvm::Value* skip) {
+    auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
+    auto* const i32  = b_.getInt32Ty();
+    auto* const i64  = b_.getInt64Ty();
+    auto* const fn   = b_.GetInsertBlock()->getParent();
+    const auto  invariant = [&](llvm::Value* v) {
+        llvm::cast<llvm::LoadInst>(v)->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(ctx_, {}));
+        return v;
+    };
+    if (!dl.subs.empty()) {
+        auto* const        slot_ty = wake_ty();
+        llvm::Value* const slots   = sym(wake_gv_);
+        llvm::Value* const base    = invariant(ctx_field(a, a.ctx_wake_base, i32));
+        llvm::Value* const storage = trace_on() ? storage_ptr(slot_of(dl.sig)) : nullptr;
+        for (const DirectLoc::Sub& sub : dl.subs) {
+            llvm::Value* const slot =
+              b_.CreateInBoundsGEP(slot_ty, slots, b_.CreateZExt(b_.CreateAdd(base, b_.getInt32(sub.ordinal)), i64));
+            llvm::Value* const word = b_.CreateStructGEP(slot_ty, slot, 0);
+            for (uint32_t e = 0; e < 3; ++e) {
+                if ((sub.edges >> e & 1) == 0) {
+                    continue;
+                }
+                auto* const test = llvm::BasicBlock::Create(ctx_, "direct.test", fn);
+                auto* const wake = llvm::BasicBlock::Create(ctx_, "direct.wake", fn);
+                auto* const next = llvm::BasicBlock::Create(ctx_, "direct.next", fn);
+                llvm::Value* const held = b_.CreateICmpEQ(b_.CreateAnd(facts, b_.getInt32(fact_bit(e))), b_.getInt32(0));
+                b_.CreateCondBr(held, next, test);
+                b_.SetInsertPoint(test);
+                // Held at 1 from the wake to the re-arm: a group already queued is not queued twice.
+                b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(sched_word_ty(), word), b_.getInt64(0)), next, wake);
+                b_.SetInsertPoint(wake);
+                b_.CreateStore(b_.getInt64(1), word);
+                TraceCause why{ .kind = RT_TRACE_STATIC, .fact = e, .obj = storage };
+                emit_wake_push(b_, b_.CreateLoad(ptr, b_.CreateStructGEP(slot_ty, slot, 1)), why);
+                b_.CreateBr(next);
+                b_.SetInsertPoint(next);
+            }
+        }
+    }
+    for (const auto& [j, k] : dl.down) {
+        llvm::Value* const rec = invariant(ctx_field(a, a.ctx_child_base + a.child_field[j], ptr));
+        auto* const        call = llvm::BasicBlock::Create(ctx_, "direct.child", fn);
+        auto* const        next = llvm::BasicBlock::Create(ctx_, "direct.next", fn);
+        b_.CreateCondBr(b_.CreateICmpEQ(skip, b_.getInt32(j)), next, call);
+        b_.SetInsertPoint(call);
+        b_.CreateCall(notify_fn_type(), notify_fn(a.children[j], NotifyKind::Inputs, 0), { rec, b_.getInt32(k), facts });
+        b_.CreateBr(next);
+        b_.SetInsertPoint(next);
+    }
+}
+
+// The body of one function of direct notification, once everything is lowered.
+void Backend::emit_notify_body(NotifyFn& n) {
+    n.done = true;
+    Anchor&    a = anchors_[n.anchor];
+    llvm::Function* const fn = n.fn;
+    // Nothing is being lowered, but the helpers read the state of the body that is.
+    const llvm::IRBuilderBase::InsertPoint saved_ip     = b_.saveIP();
+    ModuleEnv* const                       saved_env    = env_;
+    llvm::Function* const                  saved_fn     = fn_;
+    llvm::Value* const                     saved_state  = state_;
+    const uint32_t                         saved_anchor = own_anchor_;
+    llvm::Value* const                     saved_ctx    = own_ctx_;
+    llvm::Value* const                     saved_ovr    = ctx_override_;
+    const uint32_t                         saved_ovr_a  = ctx_override_anchor_;
+    env_                 = home_env(n.anchor);
+    fn_                  = fn;
+    state_               = sym(state_global_);
+    own_anchor_          = n.anchor;
+    own_ctx_             = fn->getArg(0);
+    ctx_override_        = nullptr;
+    ctx_override_anchor_ = SignalSlot::no_anchor;
+    fn->getArg(0)->setName("record");
+    fn->getArg(1)->setName(n.kind == NotifyKind::Loc ? "facts" : "port");
+    fn->getArg(2)->setName(n.kind == NotifyKind::Loc ? "skip" : "facts");
+    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
+    switch (n.kind) {
+        case NotifyKind::Loc:
+            emit_loc_wake(a, a.notify.at(n.index), fn->getArg(1), fn->getArg(2));
+            b_.CreateRetVoid();
+            break;
+        case NotifyKind::Inputs:
+        case NotifyKind::Child: {
+            // `switch (port)`: the unit's entry for a change of one of its ports its parent made,
+            // or a parent's for a change of the port of the child in slot `index`.
+            llvm::Value* const port  = fn->getArg(1);
+            llvm::Value* const facts = fn->getArg(2);
+            auto* const        done  = llvm::BasicBlock::Create(ctx_, "done", fn);
+            auto* const        sw    = b_.CreateSwitch(port, done);
+            const auto         arm   = [&](uint32_t k, uint32_t loc, uint32_t skip) {
+                const bool     wake = a.notify.contains(loc);
+                const uint32_t port2 = (loc & kLocExtern) != 0 ? loc & ~kLocExtern : no_bind;
+                const bool     up   = n.kind == NotifyKind::Child && port2 != no_bind && a.up[port2] != 0;
+                if (!wake && !up) {
+                    return;
+                }
+                auto* const bb = llvm::BasicBlock::Create(ctx_, "port", fn);
+                sw->addCase(b_.getInt32(k), bb);
+                b_.SetInsertPoint(bb);
+                if (wake) {
+                    b_.CreateCall(notify_fn_type(), notify_fn(n.anchor, NotifyKind::Loc, loc),
+                                  { fn->getArg(0), facts, b_.getInt32(skip) });
+                }
+                if (up) {
+                    emit_up_call(a, port2, facts);
+                }
+                b_.CreateBr(done);
+            };
+            if (n.kind == NotifyKind::Inputs) {
+                for (const auto& [loc, dl] : a.notify) {
+                    if ((loc & kLocExtern) != 0) {
+                        arm(loc & ~kLocExtern, loc, no_skip);
+                    }
+                }
+            } else {
+                for (const auto& [k, loc] : a.from_child[n.index]) {
+                    arm(k, loc, n.index);
+                }
+            }
+            b_.SetInsertPoint(done);
+            b_.CreateRetVoid();
+            break;
+        }
+    }
+    ctx_override_anchor_ = saved_ovr_a;
+    ctx_override_        = saved_ovr;
+    own_ctx_             = saved_ctx;
+    own_anchor_          = saved_anchor;
+    state_               = saved_state;
+    fn_                  = saved_fn;
+    env_                 = saved_env;
+    b_.restoreIP(saved_ip);
+}
+
+// Define every function of direct notification the lowering asked for, and the ones their
+// bodies ask for, and make the parent link function of every instance that has one.
+void Backend::emit_notify_functions() {
+    for (const Anchor& a : anchors_) {
+        if (a.link) {
+            notify_decl(a.parent, NotifyKind::Child, a.slot);
+        }
+    }
+    for (size_t i = 0; i < notify_pending_.size(); ++i) {
+        const std::string name = notify_pending_[i];
+        emit_notify_body(notify_fns_.at(name));
+    }
+    notify_pending_.clear();
+    // A wake reports the storage its signal is in (the trace), so the bindings a function of
+    // an extern location names are filled in every instance of the unit.
+    if (trace_on()) {
+        for (Anchor& a : anchors_) {
+            a.bind_used.resize(a.externs.size(), 0);
+            for (const auto& [loc, dl] : a.notify) {
+                if ((loc & kLocExtern) != 0) {
+                    a.bind_used[loc & ~kLocExtern] = 1;
+                }
+            }
+        }
+    }
 }
 
 // The `<= @(edge sig)` trigger id of bound storage, from its port: no_id when

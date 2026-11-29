@@ -77,6 +77,13 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
             } else if (auto* s = llvm::dyn_cast<llvm::StoreInst>(&i)) {
                 ptr = s->getPointerOperand();
             } else if (auto* call = llvm::dyn_cast<llvm::CallInst>(&i)) {
+                // The parent link of direct notification is a call through the record; the
+                // functions it and the writers call touch wake slots and the rings, and the
+                // records of the instances they pass the change to, never signal state.
+                if (call->getMetadata("clotho.notify") != nullptr) {
+                    add(i, llvm::LLVMContext::MD_noalias, state);
+                    continue;
+                }
                 const llvm::Function* f = call->getCalledFunction();
                 if (f == nullptr) {
                     continue;
@@ -86,7 +93,8 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
                 if (f->getName().starts_with("clotho.notify")) {
                     add(i, llvm::LLVMContext::MD_noalias, all);
                 } else if (f->getName().starts_with("clotho.store.bound") ||
-                           f->getName() == "clotho.nba_block_enqueue") {
+                           f->getName() == "clotho.nba_block_enqueue" || f->getName().contains(".notify.") ||
+                           f->getName().ends_with(".inputs_changed") || f->getName().contains(".child_changed.")) {
                     add(i, llvm::LLVMContext::MD_noalias, state);
                 }
                 continue;

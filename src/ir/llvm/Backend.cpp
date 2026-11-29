@@ -210,6 +210,9 @@ void Backend::run() {
         }
     }
     env_ = root_env_.get();
+    // The functions of direct notification the stores and subroutines above asked for, now
+    // that every location a unit's instances wake is final.
+    emit_notify_functions();
     if (!shape_sets_.empty()) {
         report_dedup_shapes(group_fns);
     }

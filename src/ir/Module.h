@@ -128,6 +128,13 @@ struct InstanceScope {
     // `unit` is no_unit.
     static constexpr Signal no_extern = static_cast<Signal>(UINT32_MAX);
     std::vector<Signal>     externs;
+    // Parallel to `externs`: 1 where the declaration imports what the
+    // instantiating parent binds to one of the unit's bound ports
+    // (Import::Kind::Port), 0 for a member it reaches by name (a hierarchical
+    // reference, a package item, a child's port a port copy reads) or a layout.
+    // The backend notifies along the instance tree only through ports
+    // (docs/design/static-comb.md, "Direct notification").
+    std::vector<uint8_t> extern_port;
     // The flat function each of the unit's own function declarations is in this
     // instance, in the unit's function order: the unit's code names its
     // functions by position (a function's ordinal), and the instances of one

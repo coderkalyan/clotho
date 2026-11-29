@@ -1327,12 +1327,13 @@ TEST_CASE("event waits emit wait queues, always loops, and queue servicing") {
     CHECK(ir.find("@clotho.wait.doubled.dyn.any = ") != std::string::npos);
     CHECK(ir.find("@clotho.wait.doubled.dyn.any.len = ") != std::string::npos);
     // Both always blocks are suspension-free, so by default they lower to plain
-    // per-activation thunks (no forever wait loop); servicing still has a static
-    // and a dynamic scan from the blocking stores. The always-loop coroutine
+    // per-activation thunks (no forever wait loop); servicing still has a wake from
+    // the blocking stores (q is direct: code wakes its subscriber, with no list to
+    // scan) and a dynamic scan. The always-loop coroutine
     // form appears under --no-thunk. Labels asserted on raw IR (simplifycfg
     // merges and renames blocks).
     const std::string raw = emit_raw(src);
-    CHECK(raw.find("nsta.body") != std::string::npos);
+    CHECK(raw.find("direct.wake") != std::string::npos);
     CHECK(raw.find("dyn.head") != std::string::npos);
     CHECK(count_substr(raw, ".entry(ptr %wake") == 2);
     CHECK(raw.find("always.loop") == std::string::npos);

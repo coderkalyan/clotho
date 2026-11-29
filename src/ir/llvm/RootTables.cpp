@@ -74,6 +74,19 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
                     grew = true;
                 }
             }
+            // Direct notification reaches the records of the children a change is passed down
+            // to and of the parent a change goes up to.
+            for (uint32_t j = 0; j < a.children.size(); ++j) {
+                Anchor& child = anchors_[a.children[j]];
+                if (a.child_field[j] != no_field && child.ctx_gv == nullptr) {
+                    ensure_ctx(child);
+                    grew = true;
+                }
+            }
+            if (a.link && anchors_[a.parent].ctx_gv == nullptr) {
+                ensure_ctx(anchors_[a.parent]);
+                grew = true;
+            }
         }
     }
 
@@ -132,6 +145,19 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
         }
         // The instance's name, which its code reads for `%m` and banners.
         set(ai, a.ctx_name_base, sym(inst_path_global(ai)));
+        // The records of the children a change is passed down to, and the parent link: the
+        // function of the parent's unit that takes a change of this instance's port, and the
+        // parent's record.
+        for (uint32_t j = 0; j < a.children.size(); ++j) {
+            if (a.child_field[j] != no_field) {
+                set(ai, a.ctx_child_base + a.child_field[j], sym(anchors_[a.children[j]].ctx_gv));
+            }
+        }
+        if (a.link) {
+            const Anchor& parent = anchors_[a.parent];
+            set(ai, a.ctx_link_base, sym(notify_fns_.at(notify_name(parent, NotifyKind::Child, a.slot)).fn));
+            set(ai, a.ctx_link_base + 1, sym(parent.ctx_gv));
+        }
         // The flat ids of the `disable` targets and covergroup types it declares.
         for (uint32_t k = 0; k < a.disable_locals.size(); ++k) {
             set(ai, a.ctx_dis_base + k, b_.getInt32(a.disable_locals[k]));
@@ -631,7 +657,12 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         assert((!all[f].reactive_home || !design_uses_reactive_ || design_uses_reactive_cont_) &&
                "a continuous tag needs the continuous ring's strip");
         for (const WaitEvent& w : sched_[g].events) {
-            StaticSub       s    = plan_static_subscribe(w.signal, static_cast<uint32_t>(w.edge), wake_slot_[f]);
+            // A direct signal's subscribers are woken by code (emit_direct_notify), so there is
+            // no list entry to plan; the group still gets the handle those wakes push, and the
+            // trace still learns the subscription.
+            StaticSub       s    = direct(w.signal)
+                                     ? StaticSub{}
+                                     : plan_static_subscribe(w.signal, static_cast<uint32_t>(w.edge), wake_slot_[f]);
             llvm::Constant* name = trace_on() ? trace_string(root_env_->llmod, mod_.signal(w.signal).name) : nullptr;
             if (s.is_event) {
                 event_subs.push_back({ row_of[g], s, name });
