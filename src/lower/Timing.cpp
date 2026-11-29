@@ -1784,7 +1784,7 @@ const Lowerer::ClockingBlockState& Lowerer::clocking_state(const ClockingBlockSy
 // is re-read on every pass.
 //
 // Fork-captured automatics each live in a GC box (a one-field synthetic class,
-// docs/design/fork-join.md V4), not a signal, so the signal collector sees none of
+// docs/design/fork-join.md), not a signal, so the signal collector sees none of
 // them; each parks on its box's hidden change notifier instead, minted by
 // box_class_for because the design-wide pre-pass (WaitPropScan) saw this
 // expression.

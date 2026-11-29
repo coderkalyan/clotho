@@ -812,7 +812,7 @@ TEST_CASE("randsequence productions may return containers (LRM 18.17.7)") {
 }
 
 // A local a DETACHING fork also captured lives in a GC box rather than in the
-// frame (docs/design/fork-join.md V4), so the production takes the box HANDLE by
+// frame (docs/design/fork-join.md), so the production takes the box HANDLE by
 // value -- a first-class GC root -- and both the randsequence and the fork child
 // see LRM 9.3.2's one variable.
 TEST_CASE("randsequence shares a boxed automatic with a detached fork") {

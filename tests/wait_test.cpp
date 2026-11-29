@@ -1044,7 +1044,7 @@ TEST_CASE("inferred sensitivity re-fires when a static class property changes") 
 //
 // A fork-captured automatic is ONE variable shared by parent and children
 // (9.3.2), and it lives in a GC capture box -- a one-field synthetic class --
-// not in a signal (docs/design/fork-join.md V4). A `wait` reading one therefore
+// not in a signal (docs/design/fork-join.md). A `wait` reading one therefore
 // collected no signal at all and parked on an empty event list: a silent
 // permanent park, exactly the shape "lower: waits on static class properties and signal-resident containers" fixed for static properties. This
 // is the defect that hung the UVM sequencer/driver rendezvous: the driver's

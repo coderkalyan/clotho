@@ -317,7 +317,7 @@ TEST_CASE("fork: one task's fork, two concurrent calls, children reading its for
 // packed integral or a dynamic array); a string, real, unpacked, queue or class
 // handle was named and refused. The storage rule is now one GC box per captured
 // variable for every join kind, so the repertoire is the declared type
-// (docs/design/fork-join.md V4).
+// (docs/design/fork-join.md).
 TEST_CASE("fork: a join child captures a non-integral task local") {
     const std::string out = run_capture(R"(
         module t;
@@ -657,7 +657,7 @@ TEST_CASE("fork: join_any inside a task resumes it on the first completion") {
 // has to spell `automatic int k = j;` to get a copy -- so parent and child share one
 // `k` and the child's write is visible to the parent. Copying at spawn would lose it.
 // iverilog agrees on the sharing; Verilator copies and deviates
-// (docs/design/fork-join.md V4 records the three-way measurement).
+// (docs/design/fork-join.md records the three-way measurement).
 //
 // The storage is a per-variable GC box, which is what lets the child outlive the
 // activation the variable was declared in.

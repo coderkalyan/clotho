@@ -265,11 +265,11 @@ struct DesignUses {
     bool process_randstate = false;
     // A `process::suspend()` anywhere: a thread can then be SUSPENDED, which is what the
     // suspension loop after every park and the wake `kill` owes a thread parked in it exist
-    // for. A design that never suspends emits neither change (docs/design/process-class.md
-    // §7.3).
+    // for. A design that never suspends emits neither change (docs/design/process-class.md).
     bool process_suspend = false;
     // A `process::status()` read anywhere: the only way a thread's state is observed, so the
-    // only designs that pay for publishing KILLED where a `disable` ends a thread (§6.1).
+    // only designs that pay for publishing KILLED where a `disable` ends a thread
+    // (docs/design/process-class.md).
     bool process_status = false;
     // A `ref` actual at some call site is a place inside a container's HEAP
     // storage -- a dynamic-array / queue element, an associative-array entry, or a

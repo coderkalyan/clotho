@@ -3,7 +3,7 @@
 The per-activation cost of the event-driven engine, measured rather than
 estimated, and the one design that would remove most of the NBA share of it.
 clock-wave.md estimated the scheduling share at ~1%; this is the profile that
-document asked for before anything was built (its §7).
+document asked for before anything was built.
 
 Measured 2026-08-23, Release + LLVM 22, AMD Ryzen 5 7640U, min of 3, on the
 tree before comb groups became one per instance (comb-fusion.md). Reproduce the
@@ -14,7 +14,7 @@ cancel exactly.
 
 ## 1. One activation
 
-Per activation (map in clock-wave.md §1; the code is `emit_active_run`,
+Per activation (map in clock-wave.md; the code is `emit_active_run`,
 ir/llvm/Scheduler.cpp):
 
 - the writer's blocking store computes edge facts inline

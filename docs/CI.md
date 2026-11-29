@@ -52,8 +52,8 @@ an out-of-date known entry. The report and logs are uploaded as the
 understood and not Clotho defects to fix now, one `<category> <test> <reason>`
 line each: `race` (outcome rests on an order LRM 4.7 leaves open; each reviewed,
 and no design may rely on it), `oracle` (the test's expectation contradicts the LRM),
-`known-ran` and `trace` (a Clotho bug with a row in docs/design/scheduler-rules.md
-§4, or a rule to reword). The summary prints each category in its own section and leaves
+`known-ran` and `trace` (a Clotho bug with a row in docs/design/scheduler-rules.md,
+or a rule to reword). The summary prints each category in its own section and leaves
 those tests out of the self-check, ran and trace counts, so a non-zero count there is
 new. An entry whose test now passes, fails another way or has left the report is
 listed under "known list out of date": delete or correct it. Removing a test

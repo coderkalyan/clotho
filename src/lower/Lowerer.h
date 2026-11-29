@@ -755,7 +755,7 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 }
 
 // Every symbol a fork child references anywhere in a body: the candidates for a
-// capture box (docs/design/fork-join.md V4). Run over a body before it is lowered,
+// capture box (docs/design/fork-join.md). Run over a body before it is lowered,
 // because a boxed variable is boxed for every access, the ones before the `fork`
 // included, and so has to be known when its declaration is reached.
 //
@@ -5422,7 +5422,7 @@ private:
         const ValueSymbol* this_var = nullptr;
         // Captured automatics that live in a GC box rather than in the frame, so a
         // fork child can share them after this activation is gone (LRM 9.3.2,
-        // docs/design/fork-join.md V4). Consulted by value_lvalue BEFORE localmap: a
+        // docs/design/fork-join.md). Consulted by value_lvalue BEFORE localmap: a
         // boxed formal keeps its localmap entry, the ABI's copy-in slot, but every
         // access goes through the box.
         struct Boxed {

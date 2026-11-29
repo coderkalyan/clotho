@@ -619,7 +619,7 @@ enum class ForkKind : uint32_t {
 // lower_fork / lower/Subroutines.cpp's build_fork_child). They are rvalues, not places: the shared
 // variable lives in the box, which the GC keeps alive off each child's own frame,
 // so a child may outlive the activation that declared the variable. That holds for
-// every join kind, `join` included -- see docs/design/fork-join.md V4 for why the
+// every join kind, `join` included -- see docs/design/fork-join.md for why the
 // predecessor's ArgDir::Ref pointer into the parent frame was not sound even
 // there. The list is shared rather than per-child because a child that never
 // touches a capture only carries one unused scalar parameter, and one list keeps
