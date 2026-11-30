@@ -1,4 +1,4 @@
-# Garbage collection (tier 3; LRM 8.4)
+# Garbage collection (tier 2; fast paths tier 1; LRM 8.4)
 
 The maintainer's decisions for reclaiming class objects: object model, heap,
 roots, safepoints, generational policy, weak references, verification.
