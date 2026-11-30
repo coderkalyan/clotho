@@ -158,13 +158,22 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   the design, and flatten still copies bodies per instance.
 - Every instance has a record its unit's code receives first: bases of state,
   NBA shadow and design-wide id spaces (VCD, NBA, triggers, RNG seeds); its
-  name as a borrowed string (`inst_path`, free until a report fires);
-  per-process deferred-assertion counters (LRM 16.4.2) and indices; ids of its
-  `disable` targets and covergroup types; DPI scopes (LRM 35.5.3); `expect`
-  queues (LRM 16.17); one binding per extern declaration; and one port per
-  signal anything writes (waiter lists, ids, dump-var index, shadow fields). A
-  port is a function of the signal's facts alone, so another unit's code names
-  no offset of the owner's record.
+  name as a borrowed string (`inst_path`, an IR operand rather than text a
+  later pass rewrites, so instances of one module share their covergroup
+  types and report banners; free until a report fires); per-process
+  deferred-assertion counters (LRM 16.4.2) and indices; ids of its `disable`
+  targets and covergroup types; DPI scopes (LRM 35.5.3); `expect` queues (LRM
+  16.17); one binding per extern declaration (the address of the imported
+  signal's storage, the record of the instance that owns it and the address of
+  the signal's port in that record,
+  so a bound port's storage belongs to its owner and the child reaches it by
+  pointer); and one port per signal anything writes (waiter lists, ids,
+  dump-var index, shadow fields). A port is a function of the signal's facts
+  alone, so another unit's code names no offset of the owner's record.
+- Instance state is not nested: each instance owns a state global
+  (`@clotho.inst.<hier>.state`) holding only its own signals, and a struct
+  with its children nested as fields would bake the whole design's layout
+  offsets into a definition's code, against the first invariant above.
 - State struct fields are ordered by ABI alignment, widest first, so instances
   agree. Scheduler per-process data lives in root tables indexed by wake slot
   (`clotho.wake`, `clotho.wait.static`), not in the record: on rocket-chip the
@@ -177,7 +186,9 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   merge of instances whose subtrees lower identically (correct by
   construction whatever leaks remain; rocket-chip 558 instances to 266 units);
   statics owned by the instance whose body declares them (`Lowerer::home_of`;
-  an interface instance initializes its subroutines' statics even if uncalled,
+  a method's static is named by its class's path first, since two classes of
+  one unit can each have a method and a static of one name; an interface
+  instance initializes its subroutines' statics even if uncalled,
   since a virtual interface handle runs one body against any record); and step
   3: one layout per unit with slot facts joined over its instances, groups,
   functions and tasks lowered once from the first instance whose imports match
@@ -197,7 +208,8 @@ backend consumes (`clotho run --stat=units` reports what is still split).
 - Sharing is verified, not trusted: `SimulationConfig::verify_shared_code` (on
   with `CLOTHO_EXTRA_ASSERTS`) re-lowers every shared group, subroutine and NBA
   commit function per sharing instance and diffs the normalized printed code
-  (`CodeText`); a difference is a bake the taint list missed. Twin mode
+  (`CodeText`); a difference is a bake the taint list missed, or a root symbol
+  only the per-instance lowering creates. Twin mode
   (`set_twin_check`, docs/VERIFICATION.md) re-lowers every suite design with
   each top instantiated twice, since the check otherwise only sees units with
   two instances in the design.
