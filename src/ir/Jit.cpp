@@ -7,8 +7,10 @@
 
 #include <llvm/ExecutionEngine/JITEventListener.h>
 #include <llvm/ExecutionEngine/Orc/AbsoluteSymbols.h>
+#include <llvm/ExecutionEngine/Orc/CompileUtils.h>
 #include <llvm/ExecutionEngine/Orc/Core.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
+#include <llvm/ExecutionEngine/Orc/IRCompileLayer.h>
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h>
@@ -25,6 +27,7 @@
 #include <llvm/Support/CodeGen.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/SmallVectorMemoryBuffer.h>
 #include <llvm/Support/Threading.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -58,6 +61,37 @@ extern "C" void ___chkstk_ms(void);
 #endif
 
 namespace clotho::ir {
+
+namespace {
+
+// ORC's compiler for the unit modules: generate_object, the code generation `build`
+// runs, so `run` lays code out the same way. A target machine per module, as ORC's
+// ConcurrentIRCompiler makes, lets modules compile concurrently.
+class UnitCompiler final : public llvm::orc::IRCompileLayer::IRCompiler {
+public:
+    explicit UnitCompiler(llvm::orc::JITTargetMachineBuilder target)
+      : IRCompiler(llvm::orc::irManglingOptionsFromTargetOptions(target.getOptions()))
+      , target_(std::move(target)) {}
+
+    llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> operator()(llvm::Module& m) override {
+        auto tm = target_.createTargetMachine();
+        if (!tm) {
+            return tm.takeError();
+        }
+        auto object = generate_object(m, **tm);
+        if (!object) {
+            return object.takeError();
+        }
+        return std::make_unique<llvm::SmallVectorMemoryBuffer>(std::move(*object),
+                                                               m.getModuleIdentifier() + "-jitted-objectbuffer",
+                                                               /*RequiresNullTerminator=*/false);
+    }
+
+private:
+    llvm::orc::JITTargetMachineBuilder target_;
+};
+
+} // namespace
 
 #ifdef CLOTHO_EXTRA_ASSERTS
 namespace {
@@ -116,8 +150,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
 
     // Machine-code generation matches the IR tier: -O0 for tier 0 (the backend
     // pipeline already did the cheap cleanup; FastISel trades code quality for
-    // compile speed, the greedy allocator wins most of it back) and Aggressive
-    // under -O.
+    // compile speed, the greedy allocator wins most of it back, block placement
+    // lays out the hot path) and Aggressive under -O.
     if (!select_codegen_tier(config.o3)) {
         return -1;
     }
@@ -143,7 +177,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
         return -1;
     }
     // ORC materializes the unit modules concurrently: each is migrated to its own
-    // LLVMContext below (bitcode round-trip), so ConcurrentIRCompiler (a fresh
+    // LLVMContext below (bitcode round-trip), so UnitCompiler (a fresh
     // TargetMachine per compile call) can dispatch per-module codegen onto the
     // thread pool when lookup("clotho_main") transitively pulls in every unit.
     auto epc = llvm::orc::SelfExecutorProcessControl::Create(
@@ -154,6 +188,10 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
     builder.setExecutorProcessControl(std::move(*epc));
     builder.setSupportConcurrentCompilation(true);
+    builder.setCompileFunctionCreator([](llvm::orc::JITTargetMachineBuilder target)
+                                        -> llvm::Expected<std::unique_ptr<llvm::orc::IRCompileLayer::IRCompiler>> {
+        return std::make_unique<UnitCompiler>(std::move(target));
+    });
 
     // Register the perf jitdump listener on the object-linking layer. The
     // default LLJIT layer is RTDyldObjectLinkingLayer; supply our own so we can

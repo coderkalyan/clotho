@@ -1175,7 +1175,10 @@ bool Backend::service_wait_queue(Signal       sig,
         auto* const chg  = llvm::BasicBlock::Create(ctx_, "bound.changed", fn);
         auto* const call = llvm::BasicBlock::Create(ctx_, "bound.notify", fn);
         auto* const cont = llvm::BasicBlock::Create(ctx_, "bound.cont", fn);
-        b_.CreateCondBr(f.changed, chg, cont);
+        // Unlikely: a comb group re-evaluates every member when any of its inputs
+        // changes, so most stores leave the value as it was. Block placement then
+        // keeps the unchanged path falling through (generate_object).
+        b_.CreateCondBr(f.changed, chg, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
         b_.SetInsertPoint(chg);
         llvm::Value* const mask = b_.CreateLoad(i32, port_elem_ptr(slot, port_of(slot)->mask));
         b_.CreateCondBr(b_.CreateICmpNE(mask, b_.getInt32(0)), call, cont);
@@ -1249,7 +1252,9 @@ void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
         auto* fn   = b_.GetInsertBlock()->getParent();
         auto* body = llvm::BasicBlock::Create(ctx_, "wait.body", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "wait.cont", fn);
-        b_.CreateCondBr(fact, body, cont);
+        // Rare for the reason the bound store's test is (service_wait_queue): most
+        // stores of a comb group leave the value as it was, and an edge implies a change.
+        b_.CreateCondBr(fact, body, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
 
         b_.SetInsertPoint(body);
         if (canon) {

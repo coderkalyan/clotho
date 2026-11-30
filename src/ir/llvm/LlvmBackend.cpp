@@ -7,15 +7,18 @@
 #include <mutex>
 
 #include <llvm/ADT/DenseMap.h>
-#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/CodeGen/MachineModuleInfo.h>
+#include <llvm/CodeGen/Passes.h>
+#include <llvm/CodeGen/TargetPassConfig.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/PGOOptions.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/Threading.h>
@@ -190,50 +193,6 @@ struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
     }
 };
 
-// Tier-0 code generation lays blocks out in the order the function holds them,
-// which is the order the backend created them in: a block's successor is rarely
-// the next one, so a branch is a conditional jump and a jump, and a hot path is
-// a chain of them. Put the blocks in reverse postorder of a walk that follows a
-// terminator's last successor first, so the first successor of a branch (the
-// "then" of a `br i1` the backend builds, the body of a loop test) is the block
-// that follows it and a straight-line sequence of blocks falls through.
-struct BlockLayoutPass : llvm::PassInfoMixin<BlockLayoutPass> {
-    llvm::PreservedAnalyses run(llvm::Function& f, llvm::FunctionAnalysisManager& /*fam*/) {
-        if (f.size() < 3) {
-            return llvm::PreservedAnalyses::all();
-        }
-        llvm::SmallVector<llvm::BasicBlock*, 32>                         post;
-        llvm::SmallPtrSet<llvm::BasicBlock*, 32>                         seen;
-        llvm::SmallVector<std::pair<llvm::BasicBlock*, unsigned>, 32> stack;
-        stack.emplace_back(&f.getEntryBlock(), 0);
-        seen.insert(&f.getEntryBlock());
-        while (!stack.empty()) {
-            auto& [bb, next] = stack.back();
-            const llvm::Instruction* term = bb->getTerminator();
-            const unsigned           n    = term->getNumSuccessors();
-            if (next < n) {
-                // The last successor first, so the first is finished last and comes
-                // first in reverse postorder.
-                llvm::BasicBlock* succ = term->getSuccessor(n - 1 - next++);
-                if (seen.insert(succ).second) {
-                    stack.emplace_back(succ, 0);
-                }
-            } else {
-                post.push_back(bb);
-                stack.pop_back();
-            }
-        }
-        // Reverse postorder, entry first; blocks the walk did not reach (none but a
-        // dead block the optimizer left) keep their place after the others.
-        llvm::BasicBlock* prev = &f.getEntryBlock();
-        for (auto it = post.rbegin() + 1; it != post.rend(); ++it) {
-            (*it)->moveAfter(prev);
-            prev = *it;
-        }
-        return llvm::PreservedAnalyses::all();
-    }
-};
-
 } // namespace
 
 // Lower the coroutine intrinsics emitted for each process and clean up the
@@ -311,7 +270,6 @@ bool optimize_module(llvm::Module& m, bool o3) {
         }
         // Last, so nothing merges the copies again.
         mpm.addPass(llvm::createModuleToFunctionPassAdaptor(RematAddressPass()));
-        mpm.addPass(llvm::createModuleToFunctionPassAdaptor(BlockLayoutPass()));
     }
     mpm.run(m, mam);
     return true;
@@ -725,15 +683,48 @@ object_machine(const llvm::orc::JITTargetMachineBuilder& target, bool o3) {
     return tm;
 }
 
-// The object code of `module`, generated into memory and written out by the caller.
-static llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module, llvm::TargetMachine& tm) {
+// See the declaration. Code generation is LLVM's own pipeline for `tm`'s level, as
+// TargetMachine::addPassesToEmitFile builds it, spelled out only to add machine
+// block placement at tier 0.
+llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module, llvm::TargetMachine& tm) {
+    const bool tier0 = tm.getOptLevel() == llvm::CodeGenOptLevel::None;
+    if (tier0) {
+        // HACK, not a profile: no profile exists. Instruction selection copies the
+        // IR's branch weights onto the machine CFG's edges only when optimizing or
+        // when the target machine declares a profile in use (LLVM 22,
+        // SelectionDAGISel.cpp, maintainPGOProfile); otherwise every edge gets an
+        // equal share and block placement keeps each rare body inline. `IRUse` with
+        // no file opens that gate and nothing else: the selector's other uses of it
+        // also need a profile summary, which no module has; the only other reader in
+        // LLVM 22's code generators wants a SampleUse file (TargetPassConfig.cpp);
+        // and optimize_module's PassBuilder never sees this target machine. Recheck
+        // all three on an LLVM upgrade.
+        tm.setPGOOption(llvm::PGOOptions("", "", "", "", llvm::PGOOptions::IRUse));
+    }
     llvm::SmallVector<char, 0> object;
     llvm::raw_svector_ostream  object_os(object);
     llvm::legacy::PassManager  pm;
-    if (tm.addPassesToEmitFile(pm, object_os, nullptr, llvm::CodeGenFileType::ObjectFile)) {
+    auto* const                mmi    = new llvm::MachineModuleInfoWrapperPass(&tm);
+    llvm::TargetPassConfig*    config = tm.createPassConfig(pm);
+    pm.add(config);
+    pm.add(mmi);
+    if (tier0) {
+        // LLVM schedules block placement only above CodeGenOptLevel::None
+        // (TargetPassConfig::addMachinePasses); tier 0 runs it right after
+        // prolog/epilog insertion.
+        config->insertPass(&llvm::PrologEpilogCodeInserterID, &llvm::MachineBlockPlacementID);
+    }
+    if (config->addISelPasses()) {
+        return llvm::createStringError(llvm::inconvertibleErrorCode(),
+                                       "cannot select instructions for " + tm.getTargetTriple().str());
+    }
+    config->addMachinePasses();
+    config->setInitialized();
+    if (tm.addAsmPrinter(pm, object_os, nullptr, llvm::CodeGenFileType::ObjectFile, mmi->getMMI().getContext())) {
         return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                        "target " + tm.getTargetTriple().str() + " cannot write an object file");
     }
+    pm.add(llvm::createFreeMachineFunctionPass());
     pm.run(module);
     return object;
 }

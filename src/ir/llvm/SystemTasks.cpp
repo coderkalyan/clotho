@@ -550,10 +550,24 @@ void Backend::lower_severity(Index i) {
     llvm::Value* text = tail.empty() ? static_cast<llvm::Value*>(null) : b_.CreateGlobalString(tail);
     const std::span<const Index> args = ir_->region(info.args);
     llvm::Value*                 arr  = build_rt_args(args, ir_->words(info.signs));
+    // A report is exceptional, so its call is `cold`: LLVM's branch probabilities
+    // then make every path that only leads to one unlikely, however the source
+    // guards it, and block placement keeps those paths off the fall-through. A
+    // `cover` filing is not a report and can fire every cycle, so it stays plain.
+    const auto mark_cold = [&](llvm::CallInst* call) {
+        if (info.level != static_cast<uint32_t>(Severity::Cover)) {
+            call->addFnAttr(llvm::Attribute::Cold);
+        }
+    };
     if (info.defer == 0) {
-        b_.CreateCall(severity_fn(), { b_.getInt32(static_cast<int32_t>(info.level)),
-                                       b_.CreateGlobalString(banner), path, text, b_.CreateGlobalString(fmt),
-                                       b_.getInt32(static_cast<uint32_t>(args.size())), arr });
+        mark_cold(b_.CreateCall(severity_fn(),
+                                { b_.getInt32(static_cast<int32_t>(info.level)),
+                                  b_.CreateGlobalString(banner),
+                                  path,
+                                  text,
+                                  b_.CreateGlobalString(fmt),
+                                  b_.getInt32(static_cast<uint32_t>(args.size())),
+                                  arr }));
         return;
     }
     // Deferred immediate assertion action (LRM 16.4): queue the rendered
@@ -581,11 +595,17 @@ void Backend::lower_severity(Index i) {
     llvm::Value* gen_arg =
       gen != nullptr ? gen
                      : static_cast<llvm::Value*>(null);
-    b_.CreateCall(defer_report_fn(),
-                  { b_.getInt32(static_cast<int32_t>(info.level)),
-                    b_.getInt64(info.defer == 2 ? 1 : 0), gen_arg, gen_val,
-                    b_.CreateGlobalString(banner), path, text, b_.CreateGlobalString(fmt),
-                    b_.getInt32(static_cast<uint32_t>(args.size())), arr });
+    mark_cold(b_.CreateCall(defer_report_fn(),
+                            { b_.getInt32(static_cast<int32_t>(info.level)),
+                              b_.getInt64(info.defer == 2 ? 1 : 0),
+                              gen_arg,
+                              gen_val,
+                              b_.CreateGlobalString(banner),
+                              path,
+                              text,
+                              b_.CreateGlobalString(fmt),
+                              b_.getInt32(static_cast<uint32_t>(args.size())),
+                              arr }));
 }
 
 // Lower a $fflush: flush the descriptor operand's buffers (a constant 0 for the
