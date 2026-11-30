@@ -5,7 +5,7 @@ bodies in producer-before-consumer order: a conservative static schedule for
 combinational logic, on top of identical-sensitivity fusion (S7) and topological
 subscription order (S3) of `scheduler-rules.md`. Normative: code that disagrees is
 a bug unless the decision here is changed first. Landed; `SimulationConfig::comb_fuse`
-(`--no-comb-fuse`) disables it.
+disables it (there is no command-line flag).
 
 **Not yet** marks a decision the code does not follow today; delete the marker when
 it does.
