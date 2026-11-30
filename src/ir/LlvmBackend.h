@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <llvm/ADT/STLFunctionalExtras.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
@@ -86,11 +87,21 @@ bool optimize_module(llvm::Module& m, bool o3);
 
 // Configure LLVM's machine-code pipeline for the tier about to generate code:
 // under `o3`, LLVM's defaults for an Aggressive target machine; otherwise -O0
-// code generation with the greedy register allocator and the coalescer. Process
-// global (LLVM options), so call it before each compilation that generates code
-// and never while another one is generating code. Returns false, with the reason
-// on errs(), if this LLVM lacks one of the options.
+// code generation with the greedy register allocator and the coalescer
+// (generate_object adds block placement). Process global (LLVM options), so call
+// it before each compilation that generates code and never while another one is
+// generating code. Returns false, with the reason on errs(), if this LLVM lacks
+// one of the options.
 bool select_codegen_tier(bool o3);
+
+// The object code of `module` for `tm`, in memory: `build` writes it to a file and
+// the JIT links it, so the two cannot lay code out differently. Both tiers run
+// machine block placement on the branch weights the backend emits (`!prof`), so a
+// rare path (a store that changed its value, an X operand, a failed check) is the
+// taken jump and the common path falls through; LLVM runs it only when
+// optimizing, so at tier 0 this adds it and marks `tm` as using a profile (a hack,
+// documented at the definition).
+llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module, llvm::TargetMachine& tm);
 
 // A module and the LLVMContext it lives in. The context is declared first, so it
 // is destroyed after the module.

@@ -66,6 +66,13 @@ them in step.
   fan-out, feature gates, may-finish tests, source text, fusion groups and reuse
   counts.
 - Optimization effort is chosen for the whole design for now.
+- Clotho relies on LLVM's passes, wiring them in where its pipeline leaves them
+  out, and writes its own only when LLVM has none for the need or LLVM's costs far
+  more than a cheap one of ours. Wiring is a smaller burden than a pass to keep
+  current, debug and reason about for performance cliffs.
+- Code layout is one such: the code generator marks rare branches with `!prof`,
+  and LLVM's machine block placement lays out both tiers from them
+  (`generate_object`; at tier 0 through a documented profile hack).
 - `build` compiles each unit to its own object in parallel, as `run` does, then
   links them. **Not yet:** it links one module and compiles it serially.
 - The frontend alone decides legality and reports refusals; the code generator

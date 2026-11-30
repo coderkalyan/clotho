@@ -1,8 +1,8 @@
 # Tier-up profiling and code swap (design sketch)
 
 Captured from a 2026-07-06 design discussion; revisit before implementing.
-Tier 0 (FastISel + greedy regalloc) has landed; `default<O3>` is planned; no
-interpreter/baseline tier exists yet.
+Tier 0 (FastISel, greedy regalloc, machine block placement) has landed;
+`default<O3>` is planned; no interpreter/baseline tier exists yet.
 
 ## The general problem, and why Clotho's shape changes the answer
 
