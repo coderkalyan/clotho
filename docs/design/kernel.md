@@ -91,8 +91,10 @@ when it does.
   where a known value is required, a width or a range bound, is slang's located
   error. The constant case is `patches/slang-clog2-unknown.patch`.
 - Real math: the classic functions as LLVM intrinsics, the rest as C math calls.
-- `?:`, `&&` and `||` lower to control flow in the frontend; the optimizer
-  recovers selects. **Not yet:** control flow only for arms unsafe to speculate.
+- `&&` and `||` lower to control flow in the frontend; the optimizer recovers
+  selects. `?:` keeps the branchless packed select when both arms are safe to
+  speculate and lowers to control flow otherwise (`SelectLazy`), because an arm
+  that is not safe to speculate must not run unless chosen (LRM 11.4.11).
 
 ## Storage
 
