@@ -112,10 +112,16 @@ it does.
   ONE instance. A cycle only the union closes leaves those processes on the re-wake
   path; otherwise the member order is topological in every instance, which the held
   wake word needs.
+- The wake graph has signal granularity (a process's reads and writes resolve to the
+  base signal of the select chain), so processes touching disjoint bits of one
+  vector look cyclic, land in a nontrivial SCC and stay unfused. The graph may
+  over-approximate, which only costs a conservative SCC, but must never omit an
+  edge: a cycle fused for want of one would lose re-wakes to the held word.
 - A chain spanning instances is one group per instance, scheduled normally: a chain
   whose every stage is its own instance (combchain) gets no fusion across stages.
 - Groups of different instances waiting on the same (signal, edge) set share one
   subscription as rows of a schedule group (`module-split.md`, Partition). Only V1
   groups share: their members never write a signal of the shared set. Comb group
-  members wake each other by design and are ordered within their instance only, so
-  each comb group is a schedule group of its own.
+  members wake each other by design and are ordered within their instance only, and
+  a shared entry holds one wake word across every row, so a row's store that woke
+  another row would be dropped; each comb group is a schedule group of its own.
