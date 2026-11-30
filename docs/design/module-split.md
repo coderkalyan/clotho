@@ -45,10 +45,15 @@ does not follow.
   declaration otherwise). `sym()` must never see null — null checks go before the
   call. Internal constants with non-unique names (`rt_elem_ops` descriptors, string
   sink) duplicate per module.
-- Linkage flips Internal→External for cross-unit symbols only. GEPs of external
-  `@clotho.state` still fold to reloc+addend, so the unique-definition constant-anchor
-  shape survives, as does the `@clotho.nba.shadow_base` opacity fix (Zen4
-  memory-renaming hazard).
+- Linkage flips Internal→External for cross-unit symbols only. An instance's own
+  bodies address its storage through its record (modular-compilation.md, "Code
+  generation"); a context without that record names the owner's
+  `@clotho.inst.<hier>.state` plus a def-local offset, which folds to
+  reloc+addend. NBA staging is addressed through a loaded base pointer
+  (`@clotho.inst.<hier>.shadow_base`, `@clotho.nba.shadow_base` for unscoped
+  signals), never state plus a constant: a constant shadow-to-live distance lets
+  Zen4's memory-renaming predictor forward a shadow store to a live load of
+  another signal.
 
 ## JIT and build sides
 
