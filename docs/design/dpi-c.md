@@ -117,9 +117,9 @@ changes first.
   Fixed by scanning export directives from each scope's own syntax instead.
 - The reverse thunk reuses the import marshal helpers in reverse
   (`dpi_c_to_plane`/`dpi_vec_copyout` for input, `dpi_arg_to_c`/
-  `dpi_vec_copyin` for output copy-back); it fetches `@clotho.state`
-  directly (one flat design-state global, so there is no "which instance"
-  problem for a single instance) and seeds `$urandom` from the module-wide
+  `dpi_vec_copyin` for output copy-back); it passes the record of the instance
+  that declares the exported subroutine (the root state for a package's), so
+  one C name can serve several instances, and seeds `$urandom` from the module-wide
   `@clotho.rng` (C drove the call, so there is no calling process whose
   stream to continue, LRM 18.13).
 - Caveat, not guarded: `@clotho.state`'s array fills happen at runtime in
