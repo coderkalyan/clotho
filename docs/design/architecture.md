@@ -190,12 +190,19 @@ them in step.
   shifts the shorter side. **Not yet:** dynamic arrays are exact-size and a queue
   edit always shifts the later elements.
 - Operations that need no memory management are compiled inline; the rest call
-  the runtime. Generated code stays lean, not over-inlined. **Not yet:** every
-  container and string operation except element access and `size()` is a runtime
-  call.
-- One container engine is written once in the runtime; per-element-type behaviour
-  is generated code reached by direct calls or inlined (mechanism being
-  prototyped). **Not yet:** the runtime interprets a layout descriptor.
+  the runtime. Generated code stays lean, not over-inlined. A queue's element
+  operations are the exception (next bullet). **Not yet:** every other container
+  and string operation except element access and `size()` is a runtime call.
+- One container engine is written once, in the runtime's C++. It is also
+  compiled to LLVM bitcode that the backend links into each design module that
+  calls it, so the element descriptor each call passes is a constant the optimizer
+  folds. Per-element-type behaviour (copy and destroy) is generated code stored as
+  constant function pointers in that descriptor, and becomes a direct call once
+  inlined. Single-element operations inline, loops stay one copy per layout, and
+  sites that run once and memory management stay runtime calls
+  (`dynamic-arrays.md`, "The queue engine as linked bitcode"). **Not yet:** only
+  the queue uses it; dynamic arrays, associative arrays and strings interpret a
+  layout descriptor in the runtime.
 - Associative arrays are ordered, cache-friendly B-trees; hash indexing is added
   only if measured to be worth it. **Not yet:** a hash map with a sorted index
   rebuilt after each insert or delete.
