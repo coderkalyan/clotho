@@ -116,6 +116,18 @@ VCD, not only what a test prints.
   `tests/trace-check-known.txt` lists it as `bug` or `rule`; an entry whose test no
   longer violates fails the run. The sv-tests summary classifies the marker as `trace`.
   A shipped build emits no call and links no checker (`trace_check_test.cpp`).
+- **x/z audit.** The may-x / may-z analysis (`src/ir/Analysis.cpp`) claims of each
+  instruction whether its value can carry x and whether it can carry z; z elision lays out
+  storage by those claims, and never-x narrowing will. A build with `CLOTHO_EXTRA_ASSERTS`
+  checks the claims where the values are computed (`SimulationConfig::xz_audit`, on unless
+  `CLOTHO_NO_XZ_AUDIT=1`): a claimed-clean 4-state value with an x or z bit ends the run
+  (status 1, `internal error: a value the x/z analysis ...`, the location and the
+  instruction). A z the runtime would drop into an elided slot is an `assert` where it
+  writes (`Io.cpp`). It covers every design the suite and sv-tests run, so an unsound
+  claim is found where the value is computed even when it never reaches an output.
+  `tests/xz_fuzz_test.cpp` generates designs that put x and z at every source the analysis
+  seeds and runs them under it (`CLOTHO_XZ_FUZZ_DESIGNS`, `CLOTHO_XZ_FUZZ_FIRST` for a
+  longer campaign or a replay). The sv-tests summary classifies the report as `xz-audit`.
 - **Sanitizers.** ASan and UBSan over the full suite and test corpus.
 - **sv-tests.** Outcomes are classified as pass, refused, crash or fail; the
   crash count is zero. A pass there means only that nothing failed, not that

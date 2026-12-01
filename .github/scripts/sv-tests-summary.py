@@ -20,11 +20,16 @@ ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
               `clotho: scheduler trace violation:` in the log. Read before pass and
               rejected, since the run ended early with an exit status of its own
               (docs/design/scheduler-trace.md)
+  xz-audit    the run broke a claim of the x/z analysis: the x/z audit of a build with
+              CLOTHO_EXTRA_ASSERTS printed `internal error: a value the x/z analysis`
+              in the log (docs/design/never-x-inference.md). Always a Clotho bug, so no
+              known entry explains one. Read before everything else, for the same
+              reason as trace
 
-self-check and ran are where silent miscompiles show up. Exits 1 on any crash or
-timeout, on any self-check, ran or trace outcome not explained by the known list,
-and on an out-of-date known entry, so a nightly that exits 0 has no unexplained
-failure (docs/VERIFICATION.md).
+self-check and ran are where silent miscompiles show up. Exits 1 on any crash,
+timeout or xz-audit, on any self-check, ran or trace outcome not explained by the
+known list, and on an out-of-date known entry, so a nightly that exits 0 has no
+unexplained failure (docs/VERIFICATION.md).
 
 sv-tests-known.txt, next to this script, lists tests whose self-check, ran or
 trace outcome is understood and is not a Clotho defect to fix now. A listed test
@@ -56,6 +61,9 @@ SELF_CHECK_FAILED = re.compile(r"^\s*FAIL(ED)?\b", re.M)
 # What `clotho run` prints, in a build with the scheduler trace check, when a run breaks a rule
 # (docs/design/scheduler-trace.md); the next line names the rule and what broke it.
 TRACE_VIOLATION = re.compile(r"^clotho: scheduler trace violation:\n(.*)$", re.M)
+# What `clotho run` prints, in a build with the x/z audit, when a value breaks a claim of the
+# x/z analysis (docs/design/never-x-inference.md); the line after the location names it.
+XZ_AUDIT_VIOLATION = re.compile(r"^internal error: a value the x/z analysis (.*)$", re.M)
 
 
 def log_hits(logs_dir, pattern, group=0):
@@ -95,8 +103,11 @@ def load_known(path):
     return known
 
 
-def outcome(row, failed, traced):
-    # A run the trace check ended is a violation whatever the harness made of its exit status.
+def outcome(row, failed, traced, audited):
+    # A run the x/z audit or the trace check ended is a violation whatever the harness made of
+    # its exit status.
+    if row["TestName"] in audited:
+        return "xz-audit"
     if row["TestName"] in traced:
         return "trace"
     if row["Pass"] == "True":
@@ -116,6 +127,7 @@ def main():
         rows = [r for r in csv.DictReader(f) if r["Tool"] == "clotho"]
     failed = failed_lines(sys.argv[2])
     traced = trace_lines(sys.argv[2])
+    audited = log_hits(sys.argv[2], XZ_AUDIT_VIOLATION)
     known = load_known(KNOWN_LIST)
     by_class = {}
     by_known = {}
@@ -124,7 +136,7 @@ def main():
     for row in rows:
         name = row["TestName"]
         seen.add(name)
-        result = outcome(row, failed, traced)
+        result = outcome(row, failed, traced, audited)
         entry = known.get(name)
         if entry and KNOWN_OUTCOME[entry[0]] == result:
             by_known.setdefault(entry[0], []).append(row)
@@ -137,17 +149,19 @@ def main():
 
     print(f"## sv-tests: {counts['pass']}/{len(rows)} pass\n")
     print("| outcome | tests |\n|---|---|")
-    for name in ("pass", "self-check", "crash", "timeout", "ran", "rejected", "trace"):
+    for name in ("pass", "self-check", "crash", "timeout", "ran", "rejected", "trace", "xz-audit"):
         print(f"| {name} | {counts[name]} |")
     for name in KNOWN_OUTCOME:
         print(f"| known {name.removeprefix('known-')} | {len(by_known.get(name, []))} |")
-    for name in ("crash", "timeout", "ran", "self-check", "trace"):
+    for name in ("crash", "timeout", "ran", "self-check", "trace", "xz-audit"):
         listed = sorted(by_class.get(name, []), key=lambda r: r["TestName"])
         if not listed:
             continue
         print(f"\n### {name}\n")
         for row in listed[:LISTED]:
-            detail = {"self-check": failed, "trace": traced}.get(name, {}).get(row["TestName"], f"exit {row['ExitCode']}")
+            detail = {"self-check": failed, "trace": traced, "xz-audit": audited}.get(name, {}).get(
+                row["TestName"], f"exit {row['ExitCode']}"
+            )
             print(f"- `{row['TestName']}` ({detail})")
         if len(listed) > LISTED:
             print(f"- ... {len(listed) - LISTED} more")
@@ -162,7 +176,9 @@ def main():
         print(f"Fix or remove these entries in `{KNOWN_LIST.name}`:\n")
         for name, why in sorted(stale):
             print(f"- `{name}`: {why}")
-    unexplained = counts["crash"] + counts["timeout"] + counts["self-check"] + counts["ran"] + counts["trace"]
+    unexplained = (
+        counts["crash"] + counts["timeout"] + counts["self-check"] + counts["ran"] + counts["trace"] + counts["xz-audit"]
+    )
     return 1 if unexplained or stale else 0
 
 
