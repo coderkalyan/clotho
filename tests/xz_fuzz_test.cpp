@@ -349,30 +349,22 @@ private:
         return s;
     }
 
-    // One input of a gate: a bit of a 4-state variable, selected by a constant or by
-    // i0, or a constant x, z or clean bit. Never a 2-state variable: a gate input of
-    // type `bit` fails the IR verifier (operand-domain), a frontend bug outside what
-    // this test checks.
+    // One input of a gate: a bit of a variable (4-state or 2-state), selected by a
+    // constant or by i0, or a constant x, z or clean bit.
     std::string gate_in() {
-        std::vector<const Sig*> four;
-        for (const Sig& s : sigs_) {
-            if (s.kind <= 7) {
-                four.push_back(&s);
-            }
+        const Sig& s = any_sig();
+        switch (pick(0, 5)) {
+            case 0:
+                return "1'bx";
+            case 1:
+                return "1'bz";
+            case 2:
+                return pick(0, 1) == 0 ? "1'b0" : "1'b1";
+            case 3:
+                return std::format("{}[i0]", s.name);
+            default:
+                return std::format("{}[{}]", s.name, pick(0, s.width - 1));
         }
-        const uint32_t c = pick(0, 5);
-        if (c <= 2 || four.empty()) {
-            switch (c % 3) {
-                case 0:
-                    return "1'bx";
-                case 1:
-                    return "1'bz";
-                default:
-                    return pick(0, 1) == 0 ? "1'b0" : "1'b1";
-            }
-        }
-        const Sig& s = *four[pick(0, static_cast<uint32_t>(four.size()) - 1)];
-        return c == 3 ? std::format("{}[i0]", s.name) : std::format("{}[{}]", s.name, pick(0, s.width - 1));
     }
 
     std::string gate() {
