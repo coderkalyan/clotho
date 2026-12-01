@@ -1,0 +1,19 @@
+# Everything fetch.sh downloads, builds or generates (rocket-chip clone, JDK, mill, firtool).
+/src/
+# Generated rocket-chip RTL, the files stubs/ replaces, the vendored EICG_wrapper.v.
+/rtl/
+/rtl_replaced/
+/vsrc/
+# CoreMark clone, firmware build outputs, and the image (fetch.sh builds it).
+/coremark.hex
+/fw/cm/
+/fw/build/
+/fw/coremark.elf
+/fw/coremark.bin
+/fw/coremark.dis
+/fw/coremark.hex
+# Oracle / run artifacts.
+/iv.out
+/obj_dir/
+/splits.txt
+/hyperfine.json
