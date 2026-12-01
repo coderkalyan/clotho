@@ -3309,7 +3309,10 @@ ir::Index Lowerer::gate_output_value(const Expression& left, ir::Index val, ir::
 ir::Index Lowerer::gate_input_value(const GateInput& in, ir::Builder& b, ir::SourceLoc l, bool pass_z) {
     const ir::Ref logic1 = module_.pool.logic_type;
     if (!in.is_const) {
-        return b.unary(ir::Inst::Tag::Load, gate_bit_lvalue(in.sig, in.bit, b, l), l);
+        // The terminal is 1-bit logic (LRM 28.3.1), so a 2-state signal bit is
+        // widened to the 4-state domain the gate's operators work in.
+        const ir::Index v = b.unary(ir::Inst::Tag::Load, gate_bit_lvalue(in.sig, in.bit, b, l), l);
+        return b.convert(v, logic1, false, l);
     }
     switch (in.const_code & 3) {
         case 0b00:

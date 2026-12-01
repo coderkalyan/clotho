@@ -850,6 +850,33 @@ TEST_CASE("gate outputs on 2-state targets convert x and z to 0") {
     CHECK(out == "110\n010\n000\n000\n");
 }
 
+// A gate terminal is 1-bit logic (LRM 28.3.1), so a 2-state variable on an input
+// is read as its value: every gate, the three-state ones and a MOS switch
+// included, sees a definite 0 or 1 there (LRM 6.11.2: 2-state holds no x/z).
+// Expected values follow Tables 28-3, 28-5 and 28-6. Found by xz_fuzz_test.
+TEST_CASE("2-state variables drive gate inputs as their values") {
+    const std::string out = run_capture(R"(
+        module top;
+            bit   b1 = 1'b1, b0 = 1'b0;
+            bit   [3:0] bv = 4'b0101;
+            logic l1 = 1'b1, lx = 1'bx;
+            wire  y_and, y_or, y_xor, y_not, y_buf, y_bif1, y_nif0, y_nmos, y_vec;
+            and    (y_and, b1, l1);
+            or     (y_or, b0, lx);
+            xor    (y_xor, b1, b0);
+            not    (y_not, b0);
+            buf    (y_buf, b1);
+            bufif1 (y_bif1, l1, b1);
+            notif0 (y_nif0, b1, b0);
+            nmos   (y_nmos, b1, b1);
+            and    (y_vec, bv[2], l1);
+            initial #1 $display("%b %b %b %b %b %b %b %b %b", y_and, y_or, y_xor, y_not, y_buf, y_bif1,
+                                y_nif0, y_nmos, y_vec);
+        endmodule
+    )");
+    CHECK(out == "1 x 1 1 1 1 0 1 1\n");
+}
+
 // A 2-state member of a 4-state packed net is the only 2-state net-driver shape
 // that exists: LRM 6.7.1 restricts a net's data type to a 4-state integral type,
 // so the net (and every driver slot cut from its type) is 4-state and holds the Z
