@@ -403,6 +403,15 @@ def main():
     sp.add_argument("--mem-cap", default="8G", help="runner memory cap per run (default %(default)s)")
     sp.add_argument("--max-busy-cores", type=float, default=3.0,
                     help="refuse to run while other work keeps more cores busy (default %(default)s)")
+    sp.add_argument("--wait-quiet", type=float, default=120.0, metavar="S",
+                    help="how long to wait for the machine to quiet down before refusing "
+                         "(default %(default)s)")
+    sp.add_argument("--check-markers", action="store_true",
+                    help="also check each marker timestamp against a run stopped at that "
+                         "milestone (cases with [milestones])")
+    sp.add_argument("--scenarios", nargs="+", choices=("cold", "repeat", "edit", "long"),
+                    metavar="S", help="run only these scenarios of those each case enables "
+                                      "(cold always runs)")
     sp.add_argument("--out", metavar="JSON", help="results file (default results/<runner id>.json)")
     add_binary(sp)
 

@@ -157,17 +157,21 @@ def parse_case(case_dir, raw):
     _check(_str_list(enabled) and set(enabled) <= set(SCENARIOS) and "cold" in enabled, name,
            f"[scenarios].enabled must be a subset of {SCENARIOS} containing cold")
     rp = scenarios.get("repeat_plusargs")
-    if "repeat" in enabled:
+    if "repeat" in enabled and rp is None:
+        rp = [[f"+BENCH_RUN={i}"] for i in range(1, 5)]
+    if rp is not None:
         _check(isinstance(rp, list) and len(rp) == 4 and all(_str_list(r) for r in rp), name,
-               "[scenarios].repeat_plusargs must hold 4 plusarg lists when repeat is enabled")
-    if {"repeat", "long"} & set(enabled):
-        _check(milestones is not None, name, "repeat/long scenarios need [milestones]")
+               "[scenarios].repeat_plusargs must hold 4 plusarg lists")
+    if "long" in enabled:
+        _check(milestones is not None and len(milestones["k"]) >= 2, name,
+               "the long scenario needs [milestones] with at least two milestones")
 
     edits = raw.get("edits", {})
     _check(set(edits) <= set(EDIT_KINDS), name, f"[edits.<kind>] kinds are {EDIT_KINDS}")
     for kind, e in edits.items():
         _unknown(e, {"patch"}, name, f"[edits.{kind}]")
-        _check(isinstance(e.get("patch"), str), name, f"[edits.{kind}].patch is required")
+        _check(isinstance(e.get("patch"), str) and (case_dir / e["patch"]).is_file(), name,
+               f"[edits.{kind}].patch must name a patch file in the case directory")
     if "edit" in enabled:
         _check(edits and milestones is not None, name, "the edit scenario needs [edits.*] and [milestones]")
 
@@ -196,30 +200,32 @@ def parse_case(case_dir, raw):
 
 
 def load_cases(cases_dir, names=None, tiers=None, tags=None):
-    """Load and validate every case; return the selected ones in name order."""
+    """Load and validate the selected cases (all when no names); return them in order.
+
+    A broken case.toml only fails a survey that selects it.
+    """
+    case_dirs = {d.name: d for d in sorted(Path(cases_dir).iterdir()) if (d / "case.toml").is_file()}
+    if names:
+        missing = [n for n in names if n not in case_dirs]
+        if missing:
+            raise CaseError(f"unknown case(s): {', '.join(missing)}")
     cases = []
     errors = []
-    for case_dir in sorted(Path(cases_dir).iterdir()):
-        toml_path = case_dir / "case.toml"
-        if not toml_path.is_file():
-            continue
-        with open(toml_path, "rb") as f:
-            raw = tomllib.load(f)
+    for name in names or case_dirs:
+        toml_path = case_dirs[name] / "case.toml"
         try:
-            cases.append(parse_case(case_dir, raw))
+            with open(toml_path, "rb") as f:
+                raw = tomllib.load(f)
+            cases.append(parse_case(case_dirs[name], raw))
+        except tomllib.TOMLDecodeError as e:
+            errors.append(f"{toml_path}: {e}")
         except CaseError as e:
             errors.append(str(e))
-    by_name = {c.name: c for c in cases}
     for c in cases:
-        if c.variant_of is not None and c.variant_of not in by_name:
+        if c.variant_of is not None and c.variant_of not in case_dirs:
             errors.append(f"{c.name}: variant_of '{c.variant_of}' is not a case")
     if errors:
         raise CaseError("\n".join(errors))
-    if names:
-        missing = [n for n in names if n not in by_name]
-        if missing:
-            raise CaseError(f"unknown case(s): {', '.join(missing)}")
-        cases = [by_name[n] for n in names]
     if tiers:
         cases = [c for c in cases if c.tier in tiers]
     if tags:

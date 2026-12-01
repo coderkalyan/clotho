@@ -12,6 +12,9 @@ Statuses per (case, recipe):
 
 A case may state `expected = "refused"` for a tool; that refusal is then not a problem.
 Anything else besides ok/n/a/tool missing/needs larger runner makes the survey exit 1.
+
+A cold ok run is followed by the scenarios the case enables (scenarios.py); one that does
+not come out ok is listed under the entry's `problems` and counts the same way.
 """
 
 import datetime
@@ -19,17 +22,18 @@ import hashlib
 import json
 import os
 import platform
-import re
 import shutil
+import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from .case import CaseError, load_cases, parse_size
-from .measure import (Contended, artifact_bytes, parse_phases, text_bytes, wait_quiet)
-from .recipes import RECIPES, context, expand
+from .execute import diagnostic
+from .measure import Contended, artifact_bytes, text_bytes, wait_quiet
+from .recipes import RECIPES, expand
 from .sandbox import Limits, SandboxError, run_scoped
+from .scenarios import Job, cold, curve, edit, long_tail, marker_check, repeat
 from .tools import load_tools_local, on_path, tool_env
 
 HERE = Path(__file__).resolve().parent.parent
@@ -42,8 +46,6 @@ DEFAULT_RECIPES = ("clotho-run", "clotho-build")
 DEFAULT_REPS = 3
 GATE_REPS = 5
 SKIPS = ("n/a", "tool missing", "needs larger runner")
-DIAG_LINES = 3
-DIAG_CHARS = 300
 
 
 def fail(msg):
@@ -89,60 +91,6 @@ def runner_info(threads, mem_cap, clotho, tools_local):
     return info
 
 
-# --- classification ----------------------------------------------------------------
-
-def diagnostic(stderr):
-    """First error lines of a tool's stderr (else its last lines), for the report."""
-    lines = [l.strip() for l in stderr.splitlines() if l.strip()]
-    errs = [l for l in lines if re.search(r"\berror\b|%Error|\bfatal\b", l, re.I)]
-    picked = (errs or lines[-DIAG_LINES:])[:DIAG_LINES]
-    return " | ".join(l[:DIAG_CHARS] for l in picked)
-
-
-def is_compile_refusal(res):
-    """For a one-process `clotho run`: did it fail before simulating?"""
-    return not re.search(r"^  simulate\s", res.stderr, re.M)
-
-
-def step_record(step, res):
-    rec = {"name": step.name, "rc": res.rc, "wall_s": res.wall_s, "cpu_s": res.cpu_s,
-           "cpu_user_s": res.cpu_user_s, "cpu_sys_s": res.cpu_sys_s,
-           "max_rss_kb": res.max_rss_kb, "cgroup_peak_bytes": res.cgroup_peak_bytes}
-    if step.phases:
-        rec["phases"] = parse_phases(res.stderr)
-    return rec
-
-
-def run_steps(case, recipe, cfg, ctx, threads, env):
-    """One cold execution of the recipe's steps. Returns the rep record."""
-    limits = Limits(case.memory, threads, cfg["timeout_s"])
-    rep = {"status": "ok", "note": "", "steps": [], "check_match": None}
-    for step in recipe.steps:
-        step_env = {**(env or os.environ), **step.env} if step.env else env
-        res = run_scoped(expand(step.argv, ctx), case.dir, limits, step_env)
-        rep["steps"].append(step_record(step, res))
-        if res.timed_out:
-            rep.update(status="timeout", note=f"{step.name}: over {cfg['timeout_s']}s")
-        elif res.oom_kills:
-            rep.update(status="oom", note=f"{step.name}: killed at MemoryMax={case.memory}")
-        elif res.error:
-            rep.update(status="failed", note=f"{step.name}: {res.error}")
-        elif res.rc != 0:
-            refused = step.role == "build" or (step.role == "both" and is_compile_refusal(res))
-            rep.update(status="refused" if refused else "failed",
-                       note=f"{step.name}: rc={res.rc}: {diagnostic(res.stderr)}")
-        elif step.checked and case.check_regex:
-            m = re.search(case.check_regex, res.stdout)
-            if m:
-                rep["check_match"] = m.group(0)
-            else:
-                rep.update(status="failed", note=f"{step.name}: output does not match "
-                           f"/{case.check_regex}/: ...{res.stdout.strip()[-200:]}")
-        if rep["status"] != "ok":
-            break
-    return rep
-
-
 def static_sizes(recipe, ctx, empty_text):
     """Deterministic sizes of what the recipe built (measured on the first good rep)."""
     out = {}
@@ -175,7 +123,7 @@ def summarize(reps):
         steps[first["name"]] = s
     return {"wall_s": min(sum(s["wall_s"] for s in r["steps"]) for r in ok),
             "cpu_s": min(sum(s["cpu_s"] for s in r["steps"]) for r in ok),
-            "steps": steps}
+            "curve": curve(reps), "steps": steps}
 
 
 # --- driver ------------------------------------------------------------------------
@@ -206,7 +154,7 @@ def build_empty(clotho, threads, mem_cap):
 
 
 def survey_recipe(case, recipe, args, clotho, runner, tools_local, empty_text):
-    """Entry for one (case, recipe)."""
+    """Entry for one (case, recipe): the cold scenario, then the ones the case enables."""
     cfg = case.tool_cfg(recipe)
     if not cfg["enabled"]:
         return {"status": "n/a", "note": cfg["note"] or "disabled in case.toml"}
@@ -218,21 +166,12 @@ def survey_recipe(case, recipe, args, clotho, runner, tools_local, empty_text):
                 "note": f"needs {case.memory}/{case.threads} threads; runner has "
                         f"{args.mem_cap}/{args.threads}"}
 
-    load = wait_quiet(args.max_busy_cores)
-    work = WORK_DIR / case.name / recipe.id
-    ctx = context(case, recipe, cfg, clotho, work, args.threads)
+    load = wait_quiet(args.max_busy_cores, args.wait_quiet)
+    base = WORK_DIR / case.name / recipe.id
     reps_wanted = args.reps or (GATE_REPS if "gate" in case.tags else DEFAULT_REPS)
-    reps, static = [], {}
-    for _ in range(reps_wanted):
-        shutil.rmtree(work, ignore_errors=True)  # cold: no state from an earlier rep
-        work.mkdir(parents=True)
-        rep = run_steps(case, recipe, cfg, ctx, args.threads, env)
-        reps.append(rep)
-        if rep["status"] != "ok":
-            break  # a broken run is never repeated, let alone timed
-        if not static:
-            static = static_sizes(recipe, ctx, empty_text)
-    shutil.rmtree(work, ignore_errors=True)
+    job = Job(case, recipe, cfg, clotho, args.threads, env, reps_wanted)
+    static = {}
+    reps = cold(job, base, lambda ctx: static.update(static_sizes(recipe, ctx, empty_text)))
 
     status, note = reps[-1]["status"], reps[-1]["note"]
     entry = {"status": status, "note": note, "expected": cfg["expected"],
@@ -241,9 +180,39 @@ def survey_recipe(case, recipe, args, clotho, runner, tools_local, empty_text):
                       else runner["tools"].get(recipe.config_key)},
              "reps": reps, "min": summarize(reps), "static": static,
              "check_match": reps[-1]["check_match"]}
+    for r in reps:
+        r.pop("stdout")  # transient; results hold numbers, not program output
     refused_ok = cfg["expected"] == "refused"
     entry["unexpected"] = ((status == "refused") != refused_ok) or status not in ("ok", "refused")
+
+    if status == "ok":
+        enabled = [s for s in case.scenarios["enabled"] if not args.scenarios or s in args.scenarios]
+        if "long" in enabled:
+            entry["long"] = long_tail(case, entry["min"]["curve"])
+        if "repeat" in enabled:
+            entry["repeat"] = repeat(job, base)
+        if "edit" in enabled:
+            entry["edit"] = {kind: edit(job, base, kind) for kind in case.edits}
+        if args.check_markers and case.milestones is not None:
+            entry["marker_check"] = marker_check(job, base, reps)
+        problems = scenario_problems(entry)
+        if problems:
+            entry["problems"] = problems
+            entry["unexpected"] = True
     return entry
+
+
+def scenario_problems(entry):
+    """One line per scenario that did not come out ok."""
+    out = []
+    for name in ("long", "repeat", "marker_check"):
+        s = entry.get(name)
+        if s and s["status"] != "ok":
+            out.append(f"{name}: {s['status']}" + (f": {s['note']}" if "note" in s else ""))
+    for kind, s in entry.get("edit", {}).items():
+        if s["status"] != "ok":
+            out.append(f"edit {kind}: {s['status']}: {s.get('note', '')}")
+    return out
 
 
 def describe(name, recipe_id, e):
@@ -254,6 +223,22 @@ def describe(name, recipe_id, e):
         extra = e["static"].get("emitted_code_bytes")
         code = f"  code {extra / 1024:.0f} KiB" if extra is not None else ""
         body = f"wall {m['wall_s']:.2f}s cpu {m['cpu_s']:.2f}s  [{steps}]  rss {rss:.0f} MiB{code}"
+        if m["curve"]:
+            body += "\n    curve " + "  ".join(f"{k}:{t:.3f}s" for k, t in sorted(m["curve"].items()))
+        if "long" in e and e["long"]["status"] == "ok":
+            body += f"\n    long {e['long']['from']}->{e['long']['to']}: {e['long']['seconds']:.3f}s"
+        if "repeat" in e and e["repeat"]["status"] == "ok":
+            body += (f"\n    repeat run1 {e['repeat']['first_run_s']:.3f}s,"
+                     f" runs 2-4 min {e['repeat']['rerun_s']:.3f}s")
+        for kind, s in e.get("edit", {}).items():
+            if s["status"] == "ok":
+                body += f"\n    edit {kind}: first milestone {s['first_milestone_s']:.3f}s"
+        mc = e.get("marker_check")
+        if mc and "points" in mc:
+            body += "\n    marker check " + mc["status"] + ": " + "  ".join(
+                f"{p['k']}:{p['delta_s'] * 1000:+.0f}ms" for p in mc["points"])
+        for p in e.get("problems", []):
+            body += f"\n    PROBLEM {p}"
     else:
         body = f"{e['status']}" + (f": {e['note']}" if e.get("note") else "")
     flag = "  UNEXPECTED" if e.get("unexpected") else ""
@@ -269,8 +254,14 @@ def write_doc(path, doc):
     os.replace(tmp, path)
 
 
+def _terminated(signum, frame):
+    """Treat SIGTERM like Ctrl-C so a running scope is torn down, not orphaned."""
+    raise KeyboardInterrupt
+
+
 def run(args, clotho):
     """Entry point from perf.py. Returns the process exit status."""
+    signal.signal(signal.SIGTERM, _terminated)
     try:
         cases = load_cases(HERE / "cases", args.cases, set(args.tiers or ()), set(args.tags or ()))
     except CaseError as e:
