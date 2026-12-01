@@ -6,6 +6,7 @@ Subcommands:
   compare   gate results.json against baseline.json (exit 1 on regression)
   baseline  benchmark and write baseline.json (the manual sign-off step)
   oracles   benchmark iverilog/verilator -> oracles.json (manual, never CI)
+  survey    measure cases under recipes in capped scopes -> results/<runner>.json
 
 Methodology: hyperfine wall clock (warm cache, minimum of N runs, default 5;
 minimum is the estimator because run-time noise is one-sided); clotho
@@ -27,26 +28,19 @@ import sys
 import tomllib
 from pathlib import Path
 
+from bench import survey as bench_survey
+from bench.measure import PHASE_RES
+from bench.tools import load_tools_local, on_path, tool_env
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 BUILD_DIR = REPO / "build-perf"
 RESULTS_PATH = HERE / "results.json"
 BASELINE_PATH = HERE / "baseline.json"
 ORACLES_PATH = HERE / "oracles.json"
-# Machine-local map {tool: bindir} prepended to PATH for that tool's commands.
-# Gitignored: an oracle installed outside the system PATH is machine-specific.
-TOOLS_LOCAL_PATH = HERE / "tools.local.json"
 DEFAULT_RUNS = 5
 SANITY_TIMEOUT_S = 900
 
-# Anchored to the label column of clotho's `--time` block so a stray "compile"
-# elsewhere on stderr cannot be scraped as a timing.
-PHASE_RES = {
-    "frontend_ms": re.compile(r"^  read source\s+([0-9.]+)", re.M),
-    "analysis_ms": re.compile(r"^  analyze\s+([0-9.]+)", re.M),
-    "llvm_ms": re.compile(r"^  compile\s+([0-9.]+)", re.M),
-    "sim_ms": re.compile(r"^  simulate\s+([0-9.]+)", re.M),
-}
 
 # Gated metrics: any statistically significant regression fails compare.
 # Sim regressions are bugs; compile/wall regressions require manual sign-off.
@@ -317,28 +311,6 @@ def tool_version(tool, env):
     return lines[0].strip() if lines else "unknown"
 
 
-def load_tools_local():
-    if not TOOLS_LOCAL_PATH.is_file():
-        return {}
-    with open(TOOLS_LOCAL_PATH) as f:
-        return json.load(f)
-
-
-def tool_env(tool, tools_local):
-    """Environment for a tool's commands, with its local bindir prepended to PATH."""
-    bindir = tools_local.get(tool)
-    if not bindir:
-        return None
-    env = os.environ.copy()
-    env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
-    return env
-
-
-def on_path(bins, env):
-    path = env["PATH"] if env else None
-    return all(shutil.which(b, path=path) is not None for b in bins)
-
-
 def cmd_oracles(args):
     cases = load_cases(args.cases)
     tools_local = load_tools_local()
@@ -417,6 +389,22 @@ def main():
     sp = sub.add_parser("oracles", help="benchmark iverilog/verilator -> oracles.json")
     add_common(sp)
     sp.add_argument("--tools", nargs="+", choices=sorted(ORACLE_BINS), metavar="TOOL")
+    sp = sub.add_parser("survey", help="measure cases under recipes, each step in a capped "
+                                        "scope -> results/<runner>.json")
+    sp.add_argument("--cases", nargs="+", metavar="NAME")
+    sp.add_argument("--tiers", nargs="+", type=int, metavar="N")
+    sp.add_argument("--tags", nargs="+", metavar="TAG", help="cases carrying all of these tags")
+    sp.add_argument("--recipes", nargs="+", metavar="ID",
+                    default=list(bench_survey.DEFAULT_RECIPES),
+                    help="recipe ids, or 'all' (default: %(default)s)")
+    sp.add_argument("--reps", type=int, metavar="N",
+                    help="repeats per recipe (default: 3, or 5 for gate-tagged cases)")
+    sp.add_argument("--threads", type=int, default=4, help="threads for every tool (default %(default)s)")
+    sp.add_argument("--mem-cap", default="8G", help="runner memory cap per run (default %(default)s)")
+    sp.add_argument("--max-busy-cores", type=float, default=3.0,
+                    help="refuse to run while other work keeps more cores busy (default %(default)s)")
+    sp.add_argument("--out", metavar="JSON", help="results file (default results/<runner id>.json)")
+    add_binary(sp)
 
     args = p.parse_args()
     if args.cmd == "run":
@@ -427,6 +415,8 @@ def main():
         cmd_compare(args)
     elif args.cmd == "oracles":
         cmd_oracles(args)
+    elif args.cmd == "survey":
+        sys.exit(bench_survey.run(args, ensure_build(args)))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,9 @@ cases/*/design.sv
 results.json
 baseline.json
 oracles.json
+# Survey results (keyed by runner id) and per-run work directories.
+results/
+work/
 # Oracle tool build artifacts (runs execute in the case directory).
 cases/*/iv.out
 cases/*/obj_dir/
