@@ -31,6 +31,14 @@ Bench "tri": triangular blocking-assign combinational network. Proc i is
   reverse topo order (worst case, O(K^2) activations per edge) and reverse
   topo declaration pops in topo order (best case, K activations per edge).
   Measures wasted effort from arbitrary scheduling order.
+
+Bench "gate_rca": K independent 32-bit ripple-carry counters from XOR/AND gate
+  primitives (depth-31 carry chain). `--expect` prints the reference-model
+  checksum ("done <hex>") without generating a design.
+
+Bench "xdomain": reset-then-run 4-state overhead ceiling (x-initialized regs,
+  re-seeded at edge --release); `--two-state` emits the identical design with
+  `bit` types (same checksum). `--expect` as for gate_rca.
 """
 
 import argparse
@@ -600,12 +608,178 @@ def gen_onehot(n: int, cycles: int, order: str) -> str:
     return "\n".join(out) + "\n"
 
 
+_FNV_BASIS = 0x811C9DC5
+_FNV_PRIME = 0x01000193
+_M32 = 0xFFFFFFFF
+
+
+def _fnv_fold(vals) -> int:
+    """FNV-1a style fold over 32-bit words: h = (h ^ v) * prime mod 2^32."""
+    h = _FNV_BASIS
+    for v in vals:
+        h = ((h ^ v) * _FNV_PRIME) & _M32
+    return h
+
+
+def _fnv_verilog(h: str, names, ind: str) -> list:
+    """Verilog statements computing the _fnv_fold of NAMES into variable H."""
+    out = [f"{ind}{h} = 32'h{_FNV_BASIS:08x};"]
+    for nm in names:
+        out.append(f"{ind}{h} = ({h} ^ {nm}) * 32'h{_FNV_PRIME:08x};")
+    return out
+
+
+GATE_RCA_BITS = 32
+
+
+def gen_gate_rca(k: int, cycles: int) -> str:
+    """K independent 32-bit ripple-carry binary counters built from XOR/AND gate
+    primitives. Counter j starts at j*65537. Per counter: carry c[0] is tied to
+    1'b1; c[i+1] = and(c[i], q[i]) for i=0..30 (31 ANDs, a depth-31 chain);
+    d[0] = xor(q[0], 1'b1) (bit 0 always toggles); d[i] = xor(q[i], c[i]) for
+    i=1..31. 63 gates per counter. All K*32 one-bit FFs are updated by NBAs in
+    ONE clocked block. The finisher (separate process) prints an FNV-1a fold
+    of the K counters after exactly `cycles` posedges. Expected value:
+    expect_gate_rca."""
+    w = GATE_RCA_BITS
+    out = []
+    out.append("module top;")
+    out.append("  reg clk = 0;")
+    out.append("  reg [31:0] cyc = 0;")
+    out.append("  reg [31:0] h;")
+    for j in range(k):
+        out.append(f"  reg [{w - 1}:0] q{j} = 32'h{(j * 65537) & _M32:08x};")
+        out.append(f"  wire [{w - 1}:0] d{j}, c{j};")
+        out.append(f"  assign c{j}[0] = 1'b1;")
+        out.append(f"  xor (d{j}[0], q{j}[0], 1'b1);")
+        for i in range(1, w):
+            out.append(f"  xor (d{j}[{i}], q{j}[{i}], c{j}[{i}]);")
+        for i in range(w - 1):
+            out.append(f"  and (c{j}[{i + 1}], c{j}[{i}], q{j}[{i}]);")
+    out.append("  always #5 clk = ~clk;")
+    out.append("  always @(posedge clk) begin")
+    for j in range(k):
+        for i in range(w):
+            out.append(f"    q{j}[{i}] <= d{j}[{i}];")
+    out.append("  end")
+    out.append("  always @(posedge clk) begin")
+    out.append("    cyc <= cyc + 1;")
+    out.append(f"    if (cyc == 32'd{cycles}) begin")
+    out.extend(_fnv_verilog("h", [f"q{j}" for j in range(k)], "      "))
+    out.append('      $display("done %h", h);')
+    out.append("      $finish;")
+    out.append("    end")
+    out.append("  end")
+    out.append("endmodule")
+    return "\n".join(out) + "\n"
+
+
+def expect_gate_rca(k: int, cycles: int) -> int:
+    """Reference model: a ripple-carry counter is addition mod 2^32, so counter
+    j holds (j*65537 + cycles) mod 2^32 after `cycles` posedges."""
+    return _fnv_fold(((j * 65537 + cycles) & _M32) for j in range(k))
+
+
+def _xd_params(n: int, rounds: int, seed: int | None):
+    """Seeded constants for xdomain: per-reg reset seed value and per-round
+    (mask, shift). Shared by the generator and the reference model."""
+    rnd = random.Random(1 if seed is None else seed)
+    seeds = [rnd.getrandbits(32) for _ in range(n)]
+    params = [[(rnd.getrandbits(32), rnd.randint(1, 31)) for _ in range(rounds)]
+              for _ in range(n)]
+    return seeds, params
+
+
+def gen_xdomain(n: int, cycles: int, rounds: int, release: int, seed: int | None,
+                two_state: bool) -> str:
+    """Reset-then-run 4-state overhead ceiling. One fused clocked process holds
+    N regs r_i (x-initialized in 4-state; `bit` types, 0-initialized, with
+    --two-state). Every edge each r_i <= ROUNDS chained 9-op rounds over
+    (r_i, old r_{i+1}):
+      a=t+nb; s=a>>SH; b=a^s; e=b&M; f=~a; g=f&NM; h=e|g; c=(h<nb); t=c?h:b
+    (add, shift, xor, and, not, and, or, compare, mux). At the edge where
+    cyc == RELEASE every r_i is also re-seeded by a LATER NBA to the same var
+    (last NBA wins, LRM 4.9.3), so from there on the state is 2-state and
+    independent of the pre-release x/0 history. The finisher (separate
+    process) prints an FNV-1a fold of r_0..r_{N-1} after exactly `cycles`
+    posedges. Expected value: expect_xdomain (identical for both variants)."""
+    seeds, params = _xd_params(n, rounds, seed)
+    ty = "bit" if two_state else "reg"
+    out = []
+    out.append("module top;")
+    out.append(f"  {ty} clk = 0;")
+    out.append(f"  {ty} [31:0] cyc = 0;")
+    out.append(f"  {ty} [31:0] ck;")
+    out.append(f"  {ty} [31:0] t, a, s, b, e, f, g, h;")
+    out.append(f"  {ty} c;")
+    for i in range(n):
+        out.append(f"  {ty} [31:0] r{i};")
+    out.append("  always #5 clk = ~clk;")
+    out.append("  always @(posedge clk) begin")
+    out.append("    cyc <= cyc + 1;")
+    for i in range(n):
+        nb = f"r{(i + 1) % n}"
+        out.append(f"    t = r{i};")
+        for m, sh in params[i]:
+            out.append(f"    a = t + {nb};")
+            out.append(f"    s = a >> {sh};")
+            out.append("    b = a ^ s;")
+            out.append(f"    e = b & 32'h{m:08x};")
+            out.append("    f = ~a;")
+            out.append(f"    g = f & 32'h{~m & _M32:08x};")
+            out.append("    h = e | g;")
+            out.append(f"    c = h < {nb};")
+            out.append("    t = c ? h : b;")
+        out.append(f"    r{i} <= t;")
+    out.append(f"    if (cyc == 32'd{release}) begin")
+    for i in range(n):
+        out.append(f"      r{i} <= 32'h{seeds[i]:08x};")
+    out.append("    end")
+    out.append("  end")
+    out.append("  always @(posedge clk) begin")
+    out.append(f"    if (cyc == 32'd{cycles}) begin")
+    out.extend(_fnv_verilog("ck", [f"r{i}" for i in range(n)], "      "))
+    out.append('      $display("done %h", ck);')
+    out.append("      $finish;")
+    out.append("    end")
+    out.append("  end")
+    out.append("endmodule")
+    return "\n".join(out) + "\n"
+
+
+def expect_xdomain(n: int, cycles: int, rounds: int, release: int,
+                   seed: int | None) -> int:
+    """Reference model of gen_xdomain, written from the arithmetic definition
+    (unsigned 32-bit words). The state is undefined before edge `release`;
+    edge p == release loads the seeds; every later edge applies the round
+    function with the OLD neighbour value (NBA semantics)."""
+    assert cycles > release, "need at least one edge after the reset release"
+    seeds, params = _xd_params(n, rounds, seed)
+    state = None
+    for p in range(cycles):
+        if p == release:
+            state = list(seeds)
+        elif p > release:
+            nxt = []
+            for i in range(n):
+                t = state[i]
+                nb = state[(i + 1) % n]
+                for m, sh in params[i]:
+                    a = (t + nb) & _M32
+                    b = a ^ (a >> sh)
+                    h = (b & m) | ((~a & _M32) & (~m & _M32))
+                    t = h if h < nb else b
+                nxt.append(t)
+            state = nxt
+    return _fnv_fold(state)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("bench", choices=["regs", "tri", "chain", "thunk", "wheel",
                                       "combchain", "timers", "bigcase", "onehot",
                                       "wideff", "nbablocks", "partblocks", "nbamem",
-                                      "star", "case_inside"])
+                                      "star", "case_inside", "gate_rca", "xdomain"])
     ap.add_argument("--n", type=int, required=True,
                     help="nbablocks: number of blocks (processes)")
     ap.add_argument("--cycles", type=int, required=True)
@@ -620,6 +794,15 @@ if __name__ == "__main__":
     ap.add_argument("--width", type=int, default=32, help="nbamem: element width")
     ap.add_argument("--gap", type=int, default=8,
                     help="case_inside: insert a [lo:hi] range item every `gap` constant items (0 = none)")
+    ap.add_argument("--rounds", type=int, default=4,
+                    help="xdomain: chained 9-op rounds per reg per edge")
+    ap.add_argument("--release", type=int, default=100,
+                    help="xdomain: edge index of the reset-release re-seed")
+    ap.add_argument("--two-state", action="store_true",
+                    help="xdomain: bit types instead of reg (same checksum)")
+    ap.add_argument("--expect", action="store_true",
+                    help="gate_rca/xdomain: print the reference-model result "
+                         "('done <hex>') instead of the design")
     a = ap.parse_args()
     if a.bench == "regs":
         sys.stdout.write(gen_regs(a.n, a.cycles, a.fused, a.seed))
@@ -649,5 +832,16 @@ if __name__ == "__main__":
         sys.stdout.write(gen_star(a.n, a.cycles))
     elif a.bench == "case_inside":
         sys.stdout.write(gen_case_inside(a.n, a.cycles, a.gap))
+    elif a.bench == "gate_rca":
+        if a.expect:
+            print(f"done {expect_gate_rca(a.n, a.cycles):08x}")
+        else:
+            sys.stdout.write(gen_gate_rca(a.n, a.cycles))
+    elif a.bench == "xdomain":
+        if a.expect:
+            print(f"done {expect_xdomain(a.n, a.cycles, a.rounds, a.release, a.seed):08x}")
+        else:
+            sys.stdout.write(gen_xdomain(a.n, a.cycles, a.rounds, a.release,
+                                         a.seed, a.two_state))
     else:
         sys.stdout.write(gen_wheel(a.cycles))
