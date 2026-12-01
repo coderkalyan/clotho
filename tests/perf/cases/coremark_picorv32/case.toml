@@ -1,6 +1,7 @@
 name = "coremark_picorv32"
 description = "Stock YosysHQ picorv32 (RV32IM, no compressed ISA) running EEMBC CoreMark to its self-checking CRC, driven by picorv32's own AXI testbench (word-addressed RAM + magic-address char/exit peripherals). Firmware is bare-metal CoreMark: rdcycle timing (picorv32 has no mcycle/mcountinhibit CSR), ee_printf to the char register, freestanding crt0/libnano, exit via ebreak trap. ITER=3 ~= 5.4M cycles (MCYCLES 5366858, trap at 5512309)."
 top = "testbench"
+tier = 2
 
 [fetch]
 # fetch.sh clones the pinned core + CoreMark, stages src/picorv32.v, builds coremark.hex.
