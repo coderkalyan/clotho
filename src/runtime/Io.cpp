@@ -88,6 +88,9 @@ void write_word_planes(uint8_t* mm, uint8_t* z, uint32_t width, uint64_t must, u
     const unsigned __int128 mmv = static_cast<unsigned __int128>(must) |
                                   (static_cast<unsigned __int128>(may) << width);
     std::memcpy(mm, &mmv, (2 * width + 7) / 8);
+    // A slot without a z word was proved never-z (z elision); a z bit written into
+    // it would be dropped, so it means the may-z analysis missed this writer.
+    assert((z != nullptr || zz == 0) && "a z bit written to a slot the may-z analysis proved never-z");
     if (z != nullptr) { // null when the target's slot has no z word (z elision)
         std::memcpy(z, &zz, (width + 7) / 8);
     }
@@ -222,6 +225,12 @@ void write_word_planes_wide(uint8_t* mm, uint8_t* z, uint32_t width, uint64_t* m
     if (z != nullptr) { // null when the target's slot has no z word (z elision)
         mask_top(zz, words, width);
         std::memcpy(z, zz, (width + 7) / 8);
+    } else {
+        // As in write_word_planes: a z bit here means the may-z analysis missed
+        // this writer.
+        mask_top(zz, words, width);
+        assert(std::all_of(zz, zz + words, [](uint64_t w) { return w == 0; }) &&
+               "a z bit written to a slot the may-z analysis proved never-z");
     }
 }
 

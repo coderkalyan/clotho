@@ -1,5 +1,6 @@
 // Runtime checks: bounds, null handles, reference epochs, tagged unions and allocation sites.
 
+#include "ir/Printer.h"
 #include "ir/llvm/Backend.h"
 #include "ir/llvm/EncodingCheck.h"
 
@@ -370,6 +371,62 @@ void Backend::emit_encoding_check(Plane v, bool four, Index at) {
     (void)four;
     (void)at;
 #endif
+}
+
+// The x/z audit of instruction `i` (SimulationConfig::xz_audit): test the planes
+// of the value lower_inst just computed for it against what the value sweep
+// claims of it. Unknown bits are may & ~must (the encoding keeps must within may),
+// z bits the z plane, and x bits the unknown bits that are not z. A claim with a
+// bit against it ends the run (rt_xz_audit_violation). Only a 4-state packed value
+// is tested: a 2-state, real or string value has no plane to carry x or z, and an
+// lvalue derivation or a statement computes no value here.
+void Backend::emit_xz_audit(Index i) {
+    if (!config_.xz_audit) {
+        return;
+    }
+    const auto found = audit_bits_.find(ir_);
+    // Every body the backend lowers is a process or a function the sweep covered;
+    // one it did not would be a body whose stores no storage fact has seen.
+    assert(found != audit_bits_.end() && "the x/z audit lowers a body the value sweep never swept");
+    const ValueBits& bits = *found->second;
+    const auto       k    = static_cast<uint32_t>(i);
+    const Plane      v    = value_of(i);
+    if (v.mm == nullptr || v.fp != nullptr || !type_of(i).four_state) {
+        return;
+    }
+    const bool claim_x = !bits.x[k];
+    const bool claim_z = !bits.z[k];
+    if (!claim_x && !claim_z) {
+        return;
+    }
+    const uint32_t w       = v.mm->getType()->getIntegerBitWidth() / 2;
+    llvm::Value*   unknown = b_.CreateAnd(may_of(v, true), b_.CreateNot(must_of(v, true)));
+    llvm::Value*   z       = v.z != nullptr ? v.z : zero(w);
+    llvm::Value*   x_bad   = claim_x ? b_.CreateICmpNE(b_.CreateAnd(unknown, b_.CreateNot(z)), zero(w)) : b_.getFalse();
+    llvm::Value*   z_bad   = claim_z ? b_.CreateICmpNE(z, zero(w)) : b_.getFalse();
+    llvm::Value*   bad     = b_.CreateOr(x_bad, z_bad);
+    if (const auto* folded = llvm::dyn_cast<llvm::ConstantInt>(bad); folded != nullptr && folded->isZero()) {
+        return;
+    }
+    auto* fn   = b_.GetInsertBlock()->getParent();
+    auto* fail = llvm::BasicBlock::Create(ctx_, "xz_audit.bad", fn);
+    auto* cont = llvm::BasicBlock::Create(ctx_, "xz_audit.ok", fn);
+    auto* br   = b_.CreateCondBr(bad, fail, cont);
+    br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
+    b_.SetInsertPoint(fail);
+    llvm::Value* planes =
+      b_.CreateOr(b_.CreateZExt(x_bad, b_.getInt32Ty()), b_.CreateShl(b_.CreateZExt(z_bad, b_.getInt32Ty()), 1));
+    // rt_diag_now rather than the wheel: a function body has no wheel argument.
+    llvm::Value* now  = b_.CreateCall(rt_fn("rt_diag_now", b_.getInt64Ty(), {}), {});
+    auto*        call = b_.CreateCall(xz_audit_violation_fn(),
+                                      { null_site_global(loc_text(i), NullKind::Class),
+                                        b_.CreateGlobalString(tag_name(ir_->tag(i)), "xz_audit.inst"),
+                                        planes,
+                                        now });
+    call->addFnAttr(llvm::Attribute::NoReturn);
+    call->addFnAttr(llvm::Attribute::Cold);
+    b_.CreateUnreachable();
+    b_.SetInsertPoint(cont);
 }
 
 // The site record for one dereference of a ref formal, built in the CALLEE:

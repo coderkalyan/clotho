@@ -160,44 +160,6 @@ bool Backend::reaches_class_handle(Ref type) {
     return found;
 }
 
-// Mark every signal a virtual interface can reach. The frontend records which
-// instance scopes a `virtual` handle may name (Module::vif_scopes); an access
-// through such a handle is emitted once against a base chosen at run time, so
-// EVERY instance of the same interface definition must present the same
-// layout and the same shape. Keyed on the definition name, which is what the
-// state-type dedup keys on too.
-void Backend::compute_vif_reachable() {
-    vif_sig_.assign(mod_.signals().size(), false);
-    if (mod_.vif_scopes.empty()) {
-        return;
-    }
-    ankerl::unordered_dense::set<std::string> defs;
-    const auto                                collect_defs = [&](auto&& self, const InstanceScope& s) -> void {
-        if (std::ranges::contains(mod_.vif_scopes, s.id)) {
-            defs.insert(s.def_name);
-        }
-        for (const InstanceScope& c : s.children) {
-            self(self, c);
-        }
-    };
-    const auto mark = [&](auto&& self, const InstanceScope& s) -> void {
-        if (defs.contains(s.def_name)) {
-            for (const Signal sg : s.signals) {
-                vif_sig_[static_cast<uint32_t>(sg)] = true;
-            }
-        }
-        for (const InstanceScope& c : s.children) {
-            self(self, c);
-        }
-    };
-    for (const InstanceScope& top : mod_.tops()) {
-        collect_defs(collect_defs, top);
-    }
-    for (const InstanceScope& top : mod_.tops()) {
-        mark(mark, top);
-    }
-}
-
 // Which members a nonblocking write through a handle targets. The write names
 // one representative instance's signal; the mark is spread across the
 // definition, because the handle may name any instance and every writer of the
@@ -288,7 +250,7 @@ void Backend::spread_by_definition(std::vector<bool>& mark) {
 // Which (member, edge) pairs a `@(edge vif.sig)` parks on. The wait names one
 // representative instance's signal; every instance of that definition needs the
 // head, because the handle may name any of them, so the mark is spread by
-// definition exactly as vif_sig_ is.
+// definition exactly as DesignFacts::vif_reachable is.
 void Backend::collect_vif_waits() {
     const auto n = mod_.signals().size();
     vif_wait_.assign(n, { false, false, false });

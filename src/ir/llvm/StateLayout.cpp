@@ -383,40 +383,6 @@ bool Backend::slot_dropped(const SignalSlot& s) const {
            s.path.front() >= anchors_[s.anchor].ty->getNumElements();
 }
 
-// Group the instances of every unit with more than one, and list for each of
-// the unit's signals the flat signal every instance holds for it.
-void Backend::collect_unit_twins() {
-    ankerl::unordered_dense::map<uint32_t, std::vector<const InstanceScope*>> by_unit;
-    std::vector<const InstanceScope*>                                         work;
-    for (const InstanceScope& top : mod_.tops()) {
-        work.push_back(&top);
-    }
-    while (!work.empty()) {
-        const InstanceScope* s = work.back();
-        work.pop_back();
-        if (s->unit != InstanceScope::no_unit) {
-            by_unit[s->unit].push_back(s);
-        }
-        for (const InstanceScope& c : s->children) {
-            work.push_back(&c);
-        }
-    }
-    unit_twins_.clear();
-    for (const auto& [unit, scopes] : by_unit) {
-        if (scopes.size() < 2) {
-            continue;
-        }
-        const size_t n = scopes.front()->locals.size();
-        for (size_t k = 0; k < n; ++k) {
-            std::vector<Signal>& set = unit_twins_.emplace_back();
-            for (const InstanceScope* s : scopes) {
-                assert(s->locals.size() == n && "instances of one unit define different signals");
-                set.push_back(s->locals[k]);
-            }
-        }
-    }
-}
-
 // Give every instance of a unit the same slot shape for each of its signals.
 // z storage is a may-property, so the join is an OR: an instance whose writers
 // cannot produce z pays the z word its twin needs. A canonical shape (a `ref`
@@ -426,7 +392,7 @@ void Backend::collect_unit_twins() {
 // values (init_z, undriven_mask) stay per instance: they are initializer data,
 // not layout.
 void Backend::join_twin_slots() {
-    for (const std::vector<Signal>& set : unit_twins_) {
+    for (const std::vector<Signal>& set : facts_.unit_twins) {
         bool has_z = false;
         for (const Signal sig : set) {
             has_z = has_z || slots_[static_cast<uint32_t>(sig)].has_z;
@@ -456,7 +422,6 @@ void Backend::join_twin_slots() {
 void Backend::build_state_types() {
     const auto sigs = mod_.signals();
     slots_.resize(sigs.size());
-    collect_unit_twins();
     // Before classification: which members a handle nonblocking-writes decides
     // their staging path, and every writer of such a member must agree on it.
     collect_vif_nba();
@@ -478,7 +443,6 @@ void Backend::build_state_types() {
     // An undriven 4-state net powers up z (LRM 6.6); everything else x / 0. A
     // partially-driven packed net powers its undriven bits z per this mask.
     const std::vector<bool>& undriven = facts_.undriven;
-    compute_vif_reachable();
     collect_vif_waits();
     uniform_.assign(sigs.size(), 0);
 
@@ -582,10 +546,10 @@ void Backend::build_state_types() {
         // instance, whichever parent signal it is). Those take the CANONICAL
         // type-derived shape, the same rule an aggregate leaf follows, so that both
         // sides of an alias agree without either knowing the other.
-        uniform_[i] = i < mod_.port_bound.size() && mod_.port_bound[i] != 0 && !vif_sig_[i] && !sigs[i].is_event &&
-                      ty.kind != Type::Kind::UnpackedArray;
+        uniform_[i] = i < mod_.port_bound.size() && mod_.port_bound[i] != 0 && !facts_.vif_reachable[i] &&
+                      !sigs[i].is_event && ty.kind != Type::Kind::UnpackedArray;
         slot.has_z  = slot.four_state && (may_z[i] || slot.init_z || !slot.undriven_mask.empty() ||
-                                          ptr_arg[i] || vif_sig_[i] || uniform_[i] != 0);
+                                          ptr_arg[i] || facts_.vif_reachable[i] || uniform_[i] != 0);
         slot.slot_ty = slot_type(slot.width, slot.four_state, slot.has_z);
         if (ty.kind == Type::Kind::UnpackedArray) {
             slot.is_array   = true;

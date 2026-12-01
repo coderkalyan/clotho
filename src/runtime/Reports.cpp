@@ -761,6 +761,57 @@ extern "C" void rt_encoding_violation(const rt_null_site* site, uint64_t now) {
     std::exit(1);
 }
 
+// ---- A value the x/z analysis proved free of a plane holds one ----
+
+extern "C" void rt_xz_audit_violation(const rt_null_site* site, const char* inst, uint32_t planes, uint64_t now) {
+    // Reached only from the x/z audit (SimulationConfig::xz_audit). Fatal like
+    // rt_encoding_violation: the claim that failed is what storage was laid out by.
+    io_ensure_init();
+    std::fflush(stdout);
+    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
+    const fmt::text_style head  = styled(fmt::emphasis::bold);
+    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
+    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
+    const fmt::text_style body  = styled(fmt::emphasis::faint);
+    std::string           when;
+    append_finish_time(when, now);
+    const bool x = (planes & 1u) != 0;
+    const bool z = (planes & 2u) != 0;
+    fmt::print(stderr, label, "internal error:");
+    fmt::print(stderr,
+               head,
+               " a value the x/z analysis proved free of {} holds {}",
+               x && z ? "x and z"
+               : x    ? "x"
+                      : "z",
+               x && z ? "both"
+               : x    ? "x"
+                      : "z");
+    fmt::print(stderr, "\n");
+    fmt::print(stderr, loc, "{}", site->where);
+    fmt::print(stderr, "\n");
+    if (site->line != nullptr && site->line[0] != '\0') {
+        const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
+        print_snippet(snippet_text(site->line),
+                      site->line_no,
+                      { SnippetMark{ site->column, mark_width(site->column, site->end_column), '^' } },
+                      loc,
+                      caret);
+    }
+    fmt::print(stderr, tag, "  note:");
+    fmt::print(stderr,
+               body,
+               " at {}, computed by `{}`; the may-x / may-z analysis (src/ir/Analysis.cpp) is unsound "
+               "here; this is a bug in Clotho, not in your design",
+               when,
+               inst);
+    fmt::print(stderr, "\n");
+    std::fflush(stderr);
+    rt_vcd_close();
+    rt_finishing = 1;
+    std::exit(1);
+}
+
 // The design's epoch-to-name table, registered once before it runs.
 const rt_container_name* g_ref_names       = nullptr;
 uint64_t                 g_ref_names_count = 0;

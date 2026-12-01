@@ -244,6 +244,13 @@ llvm::FunctionCallee Backend::encoding_violation_fn() {
     return rt_fn("rt_encoding_violation", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt64Ty() });
 }
 
+// void rt_xz_audit_violation(ptr site, ptr inst, i32 planes, i64 now) — a located
+// internal error; never returns (see Runtime.h).
+llvm::FunctionCallee Backend::xz_audit_violation_fn() {
+    return rt_fn(
+      "rt_xz_audit_violation", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty(), b_.getInt64Ty() });
+}
+
 // -- A `ref` whose actual's container was restructured under it (LRM 13.5.2) --
 
 // The rt_ref_site record (Runtime.h): { ptr where, ptr line, i32 line_no,

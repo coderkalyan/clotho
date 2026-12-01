@@ -79,6 +79,21 @@ int report_encoding_violation(const char* path) {
     rt_encoding_violation(&site, 42);
 }
 
+// x/z-audit-violation mode: call the report the x/z audit reaches, as the generated
+// code would, from line 7 column 12 of a file whose text is the file's first line.
+// See xz_audit_test.cpp.
+int report_xz_audit_violation(const char* path) {
+    binary_std_streams();
+    std::string        line = clotho::test::detail::read_file(path);
+    const rt_null_site site{ .where      = "design.sv:7:12",
+                             .line       = line.c_str(),
+                             .line_no    = 7,
+                             .column     = 12,
+                             .end_column = 15,
+                             .kind       = RT_NULL_CLASS };
+    rt_xz_audit_violation(&site, "add", 1, 42);
+}
+
 #if !defined(_WIN32)
 // A config-matrix child runs designs the suite lowered but may never have run, so
 // it is held to limits no ordinary test needs: no core file (a crashed JIT's would
@@ -180,6 +195,9 @@ int main(int argc, char** argv) {
     }
     if (argc == 3 && clotho::test::encoding_violation_flag == argv[1]) {
         return report_encoding_violation(argv[2]);
+    }
+    if (argc == 3 && clotho::test::xz_audit_violation_flag == argv[1]) {
+        return report_xz_audit_violation(argv[2]);
     }
     if (argc >= 8 && clotho::test::run_variant_flag == argv[1]) {
         return run_variant(argc, argv);

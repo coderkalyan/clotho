@@ -239,6 +239,161 @@ TEST_CASE("may_x seeds an unpacked struct by its leaves, not by its Layout") {
     CHECK_FALSE(a.facts.may_x[a.sig("two")]);
 }
 
+// Soundness of may_x: each case routes an x into a sink that is initialized
+// (so the v1 register rule does not mark it may-x on its own) and asserts the
+// sink may be x. Expected values are LRM-derived; the clause is cited per case.
+
+TEST_CASE("may_x: a function result whose return variable is not assigned on every path") {
+    // LRM 13.4.1: the implicit return variable is a variable of the return type;
+    // LRM 6.8 Table 6-7: an uninitialized logic variable holds x. f(0) returns x.
+    const Analyzed a = run(R"(
+        module top;
+            function automatic logic [3:0] f(input bit a);
+                if (a) f = 4'd1;
+            endfunction
+            function logic [3:0] g(input bit a);
+                if (a) g = 4'd1;
+            endfunction
+            logic [3:0] sink_a = 4'd0, sink_s = 4'd0;
+            initial begin sink_a = f(1'b0); sink_s = g(1'b0); end
+        endmodule
+    )");
+    CHECK(a.facts.may_x[a.sig("sink_a")]);
+    CHECK(a.facts.may_x[a.sig("sink_s")]);
+}
+
+TEST_CASE("may_x: an output formal the body never assigns copies x out") {
+    // LRM 13.5: an output is copied to the actual when the subroutine returns;
+    // the formal of an automatic subroutine starts at its type default (6.8,
+    // Table 6-7: x for logic), so an unassigned one copies out x.
+    const Analyzed a = run(R"(
+        module top;
+            task automatic t(output logic [3:0] o);
+            endtask
+            function automatic void f(output logic [3:0] o);
+            endfunction
+            logic [3:0] sink_t = 4'd0, sink_f = 4'd0;
+            initial begin t(sink_t); f(sink_f); end
+        endmodule
+    )");
+    CHECK(a.facts.may_x[a.sig("sink_t")]);
+    CHECK(a.facts.may_x[a.sig("sink_f")]);
+}
+
+TEST_CASE("may_x: an out-of-range bit-select reads x even with a known index") {
+    // LRM 11.5.1: reading a bit-select whose index is out of the address bounds
+    // returns x for a 4-state vector. The index here is 2-state, so it is never
+    // x itself.
+    const Analyzed a = run(R"(
+        module top;
+            logic [7:0] v = 8'h00;
+            int i = 9;
+            logic sink = 1'b0;
+            initial sink = v[i];
+        endmodule
+    )");
+    CHECK(a.facts.may_x[a.sig("sink")]);
+}
+
+TEST_CASE("may_x: a struct initialized only by its member defaults keeps x in the other members") {
+    // LRM 7.2.2: a member default initializes only that member; the others keep
+    // their type default (6.8 Table 6-7: x for logic).
+    const Analyzed a = run(R"(
+        typedef struct { logic [3:0] a = 4'd1; logic [3:0] b; } s_t;
+        module top;
+            s_t s;
+            logic [3:0] sink = 4'd0;
+            initial sink = s.b;
+        endmodule
+    )");
+    CHECK(a.facts.may_x[a.sig("s")]);
+    CHECK(a.facts.may_x[a.sig("sink")]);
+}
+
+TEST_CASE("may_x: an x written through a virtual interface reaches the member") {
+    // LRM 25.9: a virtual interface reference names the instance's own member.
+    const Analyzed a = run(R"(
+        interface ifc;
+            logic [3:0] v = 4'd0;
+        endinterface
+        module top;
+            ifc inst();
+            virtual ifc vi;
+            logic [3:0] sink = 4'd0;
+            initial begin
+                vi = inst;
+                vi.v = 4'bxxxx;
+                sink = inst.v;
+            end
+        endmodule
+    )");
+    CHECK(a.facts.may_x[a.sig("v")]);
+    CHECK(a.facts.may_x[a.sig("sink")]);
+}
+
+TEST_CASE("may_x: $clog2 of an operand with x is x") {
+    // LRM 20.8.1 says nothing of an unknown argument; the lowering (lower_clog2)
+    // makes the whole result x, so the analysis must allow it.
+    const Analyzed a = run(R"(
+        module top;
+            logic [7:0] a = 8'bxxxx0000;
+            integer     c = 0;
+            initial c = $clog2(a);
+        endmodule
+    )");
+    CHECK(a.facts.may_x[a.sig("c")]);
+}
+
+TEST_CASE("may_x: a short-circuit operator or a lazy ?: carries the x of the branch it evaluates") {
+    // LRM 11.4.7: 1 && x is x. LRM 11.4.11: a definite condition yields the chosen
+    // operand, here a function result left x (13.4.1). Found by xz_fuzz_test (seed 13).
+    const Analyzed a = run(R"(
+        module top;
+            function automatic logic [3:0] f(input bit c);
+                if (c) f = 4'd1;
+            endfunction
+            logic [3:0] u;
+            bit         p = 1'b1;
+            logic       by_and = 1'b0;
+            logic [3:0] by_sel = 4'd0;
+            initial begin
+                by_and = p && u[0];
+                by_sel = p ? f(1'b0) : 4'd0;
+            end
+        endmodule
+    )");
+    CHECK(a.facts.may_x[a.sig("by_and")]);
+    CHECK(a.facts.may_x[a.sig("by_sel")]);
+}
+
+// Exactness of may_x: values no LRM rule lets be x must be proven clean, or every
+// consumer of the analysis loses them. Each sink is initialized by its declaration
+// and written only with such a value.
+TEST_CASE("may_x proves clean what cannot be x") {
+    const Analyzed a = run(R"(
+        module top;
+            function automatic logic [7:0] f(input logic [7:0] a);
+                logic [7:0] t = a + 8'd1;  // LRM 6.21: initialized on entry
+                f = t;                     // the return variable, written first
+            endfunction
+            logic [7:0] src = 8'd5;
+            logic [7:0] by_fn = 8'd0, by_sel = 8'd0, by_part = 8'd0;
+            logic       by_case = 1'b0;
+            initial begin
+                by_fn   = f(src);
+                by_sel  = {7'd0, src[3]};   // LRM 11.5.1: a constant index inside the vector
+                by_part = {4'd0, src[7:4]};
+                by_case = 4'bx === 4'b0;    // LRM 11.4.5: case equality is never x
+            end
+        endmodule
+    )");
+    CHECK_FALSE(a.facts.may_x[a.sig("src")]);
+    CHECK_FALSE(a.facts.may_x[a.sig("by_fn")]);
+    CHECK_FALSE(a.facts.may_x[a.sig("by_sel")]);
+    CHECK_FALSE(a.facts.may_x[a.sig("by_part")]);
+    CHECK_FALSE(a.facts.may_x[a.sig("by_case")]);
+}
+
 TEST_CASE("design-wide use flags gate scheduler machinery") {
     const Analyzed plain = run("module top; initial $finish; endmodule");
     CHECK_FALSE(plain.facts.uses.strobe);

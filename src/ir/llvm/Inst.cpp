@@ -31,6 +31,7 @@ void Backend::lower_region(std::span<const Index> region) {
         if (b_.GetInsertBlock()->getTerminator() != nullptr) {
             break;
         }
+        emit_xz_audit(i);
         // Back from a park (emit_resume_polls).
         if (tag_suspends(t)) {
             emit_resume_polls();

@@ -64,6 +64,10 @@ inline constexpr std::string_view run_design_flag = "--clotho-run-design";
 // an internal error -- so the report is tested at the function.
 inline constexpr std::string_view encoding_violation_flag = "--clotho-encoding-violation";
 
+// The argument that makes the test binary call rt_xz_audit_violation itself, with the
+// source file's text as the offending line (xz_audit_test.cpp).
+inline constexpr std::string_view xz_audit_violation_flag = "--clotho-xz-audit-violation";
+
 // The argument that puts the test binary into config-matrix child mode: lower one
 // design and simulate it under the configuration variant its next argument names
 // (ConfigMatrix.h spawns it, test_main.cpp implements it).

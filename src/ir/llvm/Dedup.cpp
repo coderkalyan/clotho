@@ -668,6 +668,41 @@ void Backend::report_finish_stat() const {
     }
 }
 
+// `--stat=never-x`: the reach of the x/z analysis over the design's 4-state
+// signals (docs/design/never-x-inference.md). A signal counts when any leaf under
+// its type is 4-state, the same test the analysis seeds by. Nets and variables
+// are counted apart, because the v1 register rule marks every net may-x.
+void Backend::report_never_x_stat() const {
+    struct Count {
+        uint64_t all = 0, no_x = 0, no_z = 0, neither = 0;
+    };
+    Count      nets, vars;
+    const auto sigs = mod_.signals();
+    for (uint32_t i = 0; i < sigs.size(); ++i) {
+        if (!types::has_four_state_leaf(mod_.pool, sigs[i].type)) {
+            continue;
+        }
+        Count&     c  = sigs[i].is_net ? nets : vars;
+        const bool nx = !facts_.may_x[i];
+        const bool nz = !facts_.may_z[i];
+        ++c.all;
+        c.no_x += nx ? 1 : 0;
+        c.no_z += nz ? 1 : 0;
+        c.neither += nx && nz ? 1 : 0;
+    }
+    const auto line = [](const char* what, const Count& c) {
+        std::fprintf(stderr,
+                     "never-x: %-9s 4-state %llu, never x %llu, never z %llu, never x or z %llu\n",
+                     what,
+                     static_cast<unsigned long long>(c.all),
+                     static_cast<unsigned long long>(c.no_x),
+                     static_cast<unsigned long long>(c.no_z),
+                     static_cast<unsigned long long>(c.neither));
+    };
+    line("nets", nets);
+    line("variables", vars);
+}
+
 void Backend::report_comb_fuse_stat() const {
     const auto all = mod_.processes();
     uint64_t   counts[static_cast<size_t>(CombFuse::Count)] = {};

@@ -1846,11 +1846,7 @@ private:
     // A local net's slot: no field of its instance's state struct.
     bool slot_dropped(const SignalSlot& s) const;
 
-    void collect_unit_twins();
-
     void join_twin_slots();
-
-    void compute_vif_reachable();
 
     void collect_vif_nba();
 
@@ -2753,6 +2749,7 @@ private:
     std::vector<uint8_t> compute_may_finish(std::vector<uint8_t>* direct_out = nullptr) const;
 
     void report_finish_stat() const;
+    void report_never_x_stat() const;
 
     void report_comb_fuse_stat() const;
 
@@ -3307,11 +3304,17 @@ private:
     llvm::StructType* null_site_ty();
     llvm::FunctionCallee null_handle_fn();
     llvm::FunctionCallee encoding_violation_fn();
+    llvm::FunctionCallee xz_audit_violation_fn();
 
     // Under CLOTHO_EXTRA_ASSERTS, check a 4-state value's invariants where it is
     // stored, passed or returned (docs/design/kernel.md, Values); emits nothing
     // otherwise. `at` locates the report.
     void emit_encoding_check(Plane v, bool four, Index at);
+
+    // With SimulationConfig::xz_audit, check instruction `i`'s value against the
+    // value sweep's claim that it carries no x / no z (DesignFacts ValueBits),
+    // after lower_inst has computed it; emits nothing otherwise.
+    void emit_xz_audit(Index i);
 
     llvm::StructType* ref_site_ty();
     llvm::StructType* ref_witness_ty();
@@ -5378,11 +5381,6 @@ private:
     // Instances of one definition share the type; a same-named definition with
     // different fields (different parameterization) gets its own entry.
     std::vector<std::tuple<std::string, std::vector<llvm::Type*>, llvm::StructType*>> def_types_;
-    // One entry per signal of a unit that has several instances: the flat
-    // signal each instance holds for it (InstanceScope::unit / locals). Every
-    // instance of a unit shares one layout, so slot facts are joined over
-    // these sets (docs/design/modular-compilation.md, invariant 4).
-    std::vector<std::vector<Signal>> unit_twins_;
     std::vector<SignalSlot> slots_;
     // Instance-scope anchors, one per scope occurrence (see Anchor); filled by
     // scope_type, symbols created by emit_state_global.
@@ -5406,10 +5404,6 @@ private:
     std::vector<std::vector<Signal>> anchor_signals_;
     // The ctx-parameterized subroutine currently being lowered, or null (BodyCtx).
     const Function* body_ctx_fn_ = nullptr;
-    // Signals reachable through a virtual interface handle (compute_vif_reachable):
-    // every signal of every instance of an interface definition some `virtual`
-    // handle names. They keep the canonical type-derived shape.
-    std::vector<bool> vif_sig_;
     // Signals a child's port is bound to (Module::port_bound) with a scalar slot,
     // set by build_state_types: the code of every unit that reaches one, its
     // owner's and the bound children's alike, sees one shape and one port layout
@@ -5446,6 +5440,9 @@ private:
     // run() and read by every stage. Replaces what used to be a dozen private
     // analyses recomputed across several walks of the instruction arrays.
     DesignFacts facts_;
+    // The per-instruction claims of each body the x/z audit checks, keyed by the
+    // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
+    ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
     bool design_uses_strobe_   = false;
     bool design_uses_monitor_  = false;
     bool design_uses_observed_ = false;

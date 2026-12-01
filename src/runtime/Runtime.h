@@ -443,6 +443,14 @@ void rt_divzero_report(const rt_null_site* site, uint64_t now);
 // error and ends the simulation with a nonzero status. Never returns.
 [[noreturn]] void rt_encoding_violation(const rt_null_site* site, uint64_t now);
 
+// A value the x/z analysis claims never carries x (`planes` bit 0) or never carries
+// z (bit 1) holds one, caught by the x/z audit (SimulationConfig::xz_audit). `inst`
+// names the instruction that computed it. A Clotho bug, not the design's: the
+// analysis is unsound there, and every storage fact derived from it is suspect.
+// Prints a located internal error and ends the simulation with a nonzero status.
+// Never returns.
+[[noreturn]] void rt_xz_audit_violation(const rt_null_site* site, const char* inst, uint32_t planes, uint64_t now);
+
 // -- A `ref` whose actual's container was restructured under it (LRM 13.5.2) --
 
 // The site of one guarded `ref` dereference, emitted by the backend as a

@@ -279,6 +279,22 @@ struct DesignUses {
     bool ref_epoch = false;
 };
 
+// The may-x / may-z verdict on every instruction's value in one body, as the
+// value sweep's fixpoint leaves them, indexed by Index. A false bit claims the
+// value never carries that plane; what may_x / may_z say of storage rests on
+// these claims, so the x/z audit (SimulationConfig::xz_audit) checks them where
+// the values are computed.
+struct ValueBits {
+    std::vector<bool> x;
+    std::vector<bool> z;
+};
+
+// What analyze() computes beyond the facts every consumer needs.
+struct AnalyzeOptions {
+    // Fill DesignFacts::process_values / function_values.
+    bool value_bits = false;
+};
+
 // Everything analyze() knows about a Module.
 //
 // Per-signal facts are parallel arrays (structure-of-arrays): a design can have
@@ -329,6 +345,20 @@ struct DesignFacts {
     // z word.
     std::vector<bool> ref_arg;
 
+    // Reachable through a virtual interface handle: a signal of an instance of
+    // an interface definition some `virtual` handle may name (Module::vif_scopes).
+    // An access through a handle is emitted once against a base chosen at run
+    // time, so every instance of the definition presents the same layout, and a
+    // write through one may land in any of them: the value sweep folds such a
+    // write into every reachable signal.
+    std::vector<bool> vif_reachable;
+
+    // The signal each instance of a multi-instance unit holds for one of the
+    // unit's signals, one set per unit signal. A unit's process groups are lowered
+    // once and run by every instance (docs/design/modular-compilation.md), so the
+    // backend joins the slot shapes over each set.
+    std::vector<std::vector<Signal>> unit_twins;
+
     // Per-bit undriven mask for a PARTIALLY driven 4-state net -- the refinement
     // of `undriven`, which is whole-signal (`w[3:0] = ...` marks all of `w`
     // driven, so its remaining bits would wrongly power on x instead of z). For a
@@ -360,6 +390,10 @@ struct DesignFacts {
     // `fn_gen` that makes a fork child own a generation counter).
     std::vector<uint8_t> fn_report;
 
+    // Per body, with AnalyzeOptions::value_bits only; empty otherwise.
+    std::vector<ValueBits> process_values;  // indexed as Module::processes()
+    std::vector<ValueBits> function_values; // indexed by FunctionId
+
     // Undriven-bit mask words of `s`, LSB-first; a set bit means undriven, hence
     // powers on to z. Empty for every signal without a partial mask -- fully
     // undriven (see `undriven`), fully driven, 2-state, or not a net.
@@ -372,6 +406,6 @@ struct DesignFacts {
 
 // Analyze a frozen module. Pure: no IR is modified and no global state is
 // touched, so the result depends only on `m`.
-[[nodiscard]] DesignFacts analyze(const Module& m);
+[[nodiscard]] DesignFacts analyze(const Module& m, AnalyzeOptions options = {});
 
 } // namespace clotho::ir

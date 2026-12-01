@@ -14,7 +14,18 @@ void Backend::run() {
     // Whole-design facts, computed once and shared by every stage below
     // (Analysis.h). Must precede build_state_types, which reads the may-z /
     // undriven / ptr-arg bits while laying out signal slots.
-    facts_ = analyze(mod_);
+    facts_ = analyze(mod_, AnalyzeOptions{ .value_bits = config_.xz_audit });
+    if (config_.xz_audit) {
+        for (size_t k = 0; k < facts_.process_values.size(); ++k) {
+            audit_bits_.emplace(&mod_.processes()[k].ir, &facts_.process_values[k]);
+        }
+        for (size_t f = 0; f < facts_.function_values.size(); ++f) {
+            audit_bits_.emplace(&mod_.function(static_cast<FunctionId>(f)).ir, &facts_.function_values[f]);
+        }
+    }
+    if (stat_on(config_.stats, Stat::NeverX)) {
+        report_never_x_stat();
+    }
     build_state_types();
     build_rng_global();  // before any body: every call site passes an RNG pointer
     build_wheel_global(); // before any body: a function reads the clock from it

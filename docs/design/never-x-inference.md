@@ -13,13 +13,16 @@ semantic deviation and off the table.
 - The may-x analysis exists as a second bit in the z-elision sweep
   (`ValueSweep`, `src/ir/Analysis.cpp`; `facts.may_x`) with the v1 register
   rule: a 4-state signal is may-x unless a PreInit process (declaration
-  initializer, LRM 6.8) writes it. Transfer is coarser than the Analysis rule
-  below: "x if any operand is x **or z**" (a Concat of z reports may-x), which
-  is sound and cannot drive a diagnostic.
-- **Not yet:** nothing reads `may_x` — storage eligibility
-  (`slot.four_state` ignoring it), the load's 2-state type, the `never_x`
-  `SimulationConfig` gate and the `--stat=never-x` coverage report are not
-  wired. The analysis is dead until they are.
+  initializer, LRM 6.8) writes the whole of it in its top-level statement list.
+  Transfer is coarser than the Analysis rule below: "x if any operand is x
+  **or z**" (a Concat of z reports may-x), which is sound and cannot drive a
+  diagnostic.
+- The x/z audit checks every claim of the sweep, may-z included, where the value
+  is computed (see Audit); `--stat=never-x` counts the 4-state signals proven
+  never x, never z and both.
+- **Not yet:** nothing reads `may_x` for storage — slot eligibility
+  (`slot.four_state` ignoring it), the load's 2-state type and a `never_x`
+  `SimulationConfig` gate (added with the first consumer it would gate).
 
 ## Soundness contract
 
@@ -36,21 +39,48 @@ semantic deviation and off the table.
 Monotone false->true bit per storage node (signals, function formals/locals/
 return), propagated per instruction, stores fold RHS into the LHS root, swept to
 fixpoint (same scaffold as may-z). Every value-preserving op is never-x iff all
-operands are. Seeds — any new X-producing construct (gate primitives,
-force/release, resolved net kinds) must seed here or the analysis is unsound:
+operands are. A result the lowering emits known is classified by its type
+(`known_result`): a 2-state, real, string or void result is clean, a 4-state one
+is may-x and may-z unless an allowlist (`known_four_state`) names the tag with
+its reason, so a wrong classification costs precision, never soundness. The
+instances of one unit share their code, so the per-instruction bits the backend
+lowers with are joined over twin bodies (`join_twin_bodies`). Seeds — any new X-producing
+construct must seed here or the analysis is unsound:
 
-1. Explicit x constants (including folded params).
-2. Uninitialized variables (default x, LRM 6.8; a net is z).
-3. Div/mod (`a/0`, `a%0` -> x, LRM 11.4.3) unless the divisor is provably
-   nonzero (v1 does not attempt it). **Load-bearing:** the 2-state div path
-   returns 0 on divide-by-zero, so a mis-lowered div would diverge.
-4. Variable-index selects (out-of-range/x index reads x, LRM 11.5.1); constant
-   in-range selects propagate the operand.
+1. Explicit x constants (including folded params) and constant-table images.
+2. Uninitialized variables (default x, LRM 6.8; a net is z): a signal no PreInit
+   process writes whole. A frame local starts at its type default on every entry
+   (`init_frame`): an output formal is always may-x (copied out at every exit),
+   any other non-input local unless the first use of it is a whole store in the
+   body's top-level statement list (`locals_written_first`).
+3. Div/mod/pow (`a/0`, `a%0` -> x, LRM 11.4.3), unconditionally. **Load-bearing:**
+   the 2-state div path returns 0 on divide-by-zero, so a mis-lowered div would
+   diverge.
+4. Packed selects outside their vector (LRM 11.5.1): a bit-select or part-select
+   is in range only at a constant offset inside the base; a runtime one, an
+   element select and an indexed part-select may read x.
 5. May-z operands into x-absorbing ops (z becomes x).
-6. Multi-driver contention (v1: any signal with more than one structural
-   driver).
-7. Top-level input ports, unless the design is closed and the driver proven
+6. Net resolution (contention, LRM 6.6), and `$clog2` of an unknown operand.
+7. Opaque writers: DPI imports, exported-subroutine formals, `$readmem`, scanf,
+   `$value$plusargs`, virtual calls, class properties and a write through a
+   virtual interface (any instance of the definition, `vif_reachable`).
+8. Top-level input ports, unless the design is closed and the driver proven
    never-x.
+
+## Audit
+
+- `SimulationConfig::xz_audit` (on with `CLOTHO_EXTRA_ASSERTS` unless
+  `CLOTHO_NO_XZ_AUDIT`): `analyze` keeps each body's per-instruction bits
+  (`ValueBits`), and after every instruction whose 4-state value is claimed free
+  of x (or z) the backend tests `may & ~must & ~z` (or `z`); a set bit calls
+  `rt_xz_audit_violation`, a located internal error naming the instruction.
+- It checks the claims, not the layout: storage keeps the shape z elision gives
+  it, so the elided layout stays the one tested. A z the runtime writes into a
+  slot without a z word is an `assert` in `write_word_planes`.
+- `tests/xz_fuzz_test.cpp` runs generated designs carrying every seed above
+  under the audit; CI runs the suite and sv-tests (`xz-audit` outcome) with it.
+- A claim can only fail where a design exercises it: the audit proves the
+  analysis sound on what ran, not in general.
 
 ## The uninitialized-register crux
 

@@ -50,6 +50,9 @@ enum class Stat : uint32_t {
     // Backend units: which fusion groups of multi-instance units still lower to
     // different code per instance (report_unit_code).
     UnitCode = 1u << 6,
+    // The x/z analysis's reach: how many 4-state signals it proves never x, never
+    // z, and both (docs/design/never-x-inference.md), nets and variables apart.
+    NeverX = 1u << 7,
 };
 
 [[nodiscard]] inline bool stat_on(uint32_t stats, Stat s) {
@@ -112,6 +115,13 @@ enum class Sanitizer : uint32_t {
 // without the checker as CLOTHO_NO_TWIN times one without twin mode.
 [[nodiscard]] inline bool trace_check_default() {
     static const bool on = std::getenv("CLOTHO_NO_TRACE_CHECK") == nullptr;
+    return on;
+}
+
+// Whether a run is audited against the x/z analysis unless the caller says otherwise: it
+// is, unless CLOTHO_NO_XZ_AUDIT is set in the environment.
+[[nodiscard]] inline bool xz_audit_default() {
+    static const bool on = std::getenv("CLOTHO_NO_XZ_AUDIT") == nullptr;
     return on;
 }
 #endif
@@ -197,6 +207,23 @@ struct SimulationConfig {
     bool trace_check = trace_check_default();
 #else
     bool trace_check = false;
+#endif
+    // Check the x/z analysis while the design runs (the x/z audit,
+    // docs/design/never-x-inference.md). The value sweep (ir/Analysis.h, ValueBits)
+    // claims of each instruction whether its value can carry x and whether it can
+    // carry z; may_x and may_z, and so z elision, rest on those claims. With this on,
+    // wherever a 4-state value is computed whose instruction is claimed free of a
+    // plane, the generated code tests that plane, and a bit there ends the run with a
+    // located internal error naming the instruction. A claim that fails is an unsound
+    // analysis, whatever the design. Storage keeps the shape the analysis gives it
+    // (z_elision), so a z dropped into an elided slot by the runtime is caught where
+    // the runtime writes it instead (Io.cpp, write_word_planes). It costs compile and
+    // simulation time: on with CLOTHO_EXTRA_ASSERTS (Debug and CI) unless
+    // CLOTHO_NO_XZ_AUDIT is set, off otherwise, and when off the backend emits nothing.
+#ifdef CLOTHO_EXTRA_ASSERTS
+    bool xz_audit = xz_audit_default();
+#else
+    bool xz_audit = false;
 #endif
     // Emit one llvm::Module per elaborated definition (unit = the definition
     // state-struct identity) holding its instances' process groups and the entry

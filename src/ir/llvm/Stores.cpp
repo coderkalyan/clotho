@@ -428,7 +428,7 @@ void Backend::nba_classify() {
     // The shadow is layout: every instance of a unit stages the same fields,
     // so a signal one instance nonblocking-writes from outside (a hierarchical
     // NBA) gets a shadow in all of them (join_twin_slots).
-    for (const std::vector<Signal>& set : unit_twins_) {
+    for (const std::vector<Signal>& set : facts_.unit_twins) {
         bool nba = false, partial = false, dyn = false, agg = false;
         for (const Signal sig : set) {
             const SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
@@ -448,7 +448,7 @@ void Backend::nba_classify() {
     // The ids a signal has are record fields at def-local ordinals, so every
     // instance of a unit must have the same ones: a buffer one instance's
     // writers need (a hierarchical NBA into one twin only) exists in all of them.
-    for (const std::vector<Signal>& set : unit_twins_) {
+    for (const std::vector<Signal>& set : facts_.unit_twins) {
         bool am = false, gm = false, im = false, ip = false;
         uint32_t it = 0;
         for (const Signal sig : set) {

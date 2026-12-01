@@ -1156,6 +1156,7 @@ set(CLOTHO_TEST_SOURCES
   tests/memory_bounds_test.cpp
   tests/invalid_index_test.cpp
   tests/encoding_check_test.cpp
+  tests/xz_audit_test.cpp
   tests/trace_check_test.cpp
   tests/queue_test.cpp
   tests/associative_array_test.cpp

@@ -1094,7 +1094,7 @@ void Backend::classify_local_nets() {
         // it keeps every net in state.
         ok[s] = owner[s] >= 0 && thunk_group_[static_cast<uint32_t>(owner[s])] && slot.anchor != SignalSlot::no_anchor &&
                 group_unit_anchor_[static_cast<uint32_t>(owner[s])] == slot.anchor && writers[s] == 1 &&
-                first_full[s] != 0 && !uniform(static_cast<Signal>(s)) && !vif_sig_[s] && !sigs[s].is_event &&
+                first_full[s] != 0 && !uniform(static_cast<Signal>(s)) && !facts_.vif_reachable[s] && !sigs[s].is_event &&
                 !slot.is_array && types::storage_class(mod_.pool, sigs[s].type) == types::StorageClass::Plane &&
                 slot.storage_ty != nullptr;
     }

@@ -451,7 +451,8 @@ void register_options(Registry& r, Options& o) {
                     "--stat",
                     o.stats,
                     "Print a compiler statistic while building, for working on clotho: dedup, "
-                    "dedup-sets, comb-fuse, finish, parallel, units or unit-code (repeatable, comma-separated)",
+                    "dedup-sets, comb-fuse, finish, parallel, units, unit-code or never-x (repeatable, "
+                    "comma-separated)",
                     "<name>",
                     slang::CommandLineFlags::CommaList);
     r.add(kBuildRun,
@@ -1344,9 +1345,11 @@ int main(int argc, char** argv) {
             config.stats |= static_cast<uint32_t>(Stat::Units);
         } else if (name == "unit-code") {
             config.stats |= static_cast<uint32_t>(Stat::UnitCode);
+        } else if (name == "never-x") {
+            config.stats |= static_cast<uint32_t>(Stat::NeverX);
         } else {
             return usage_error(std::format("unknown --stat '{}'; expected dedup, dedup-sets, comb-fuse, "
-                                           "finish, parallel, units or unit-code",
+                                           "finish, parallel, units, unit-code or never-x",
                                            name));
         }
     }

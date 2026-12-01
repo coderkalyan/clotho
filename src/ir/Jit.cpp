@@ -297,6 +297,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_pow", &rt_pow);
     expose("rt_null_handle", &rt_null_handle);
     expose("rt_encoding_violation", &rt_encoding_violation);
+    expose("rt_xz_audit_violation", &rt_xz_audit_violation);
     expose("rt_tagged_access", &rt_tagged_access);
     expose("rt_ref_check", &rt_ref_check);
     expose("rt_ref_names", &rt_ref_names);
