@@ -52,6 +52,10 @@ module tb_hazard3;
 	reg rst_n = 1'b0;
 	always #5 clk = ~clk;
 
+`ifdef BENCH_MARKS
+	bench_marker bench_marker_i (.clk(clk));
+`endif
+
 	initial begin
 		rst_n = 1'b0;
 		repeat (4) @(posedge clk);

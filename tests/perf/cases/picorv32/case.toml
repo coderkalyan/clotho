@@ -21,5 +21,21 @@ stdout_regex = "TIMEOUT"
 enabled = true
 
 [oracles.verilator]
-enabled = false
-note = "Not comparable: verilator harness drives the clock from C++ with no AXI delay randomization and ends at firmware completion, a different cycle count."
+enabled = true
+# The testbench module sits under `ifndef VERILATOR (stock picorv32 pairs it with a C++
+# harness that drives the clock without AXI delay randomization). -UVERILATOR makes
+# Verilator run this same SystemVerilog testbench, the workload the other tools run.
+args = ["-UVERILATOR"]
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in picorv32_pcpi_mul, a leaf module
+
+[edits.tb]
+patch = "edits/tb.patch"

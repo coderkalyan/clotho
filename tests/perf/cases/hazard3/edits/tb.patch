@@ -1,0 +1,10 @@
+--- a/tb_hazard3.sv
++++ b/tb_hazard3.sv
+@@ -51,6 +51,7 @@
+ 	reg clk = 1'b0;
+ 	reg rst_n = 1'b0;
+ 	always #5 clk = ~clk;
++	initial $display("bench edit: tb");
+ 
+ `ifdef BENCH_MARKS
+ 	bench_marker bench_marker_i (.clk(clk));

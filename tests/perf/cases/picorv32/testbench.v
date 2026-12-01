@@ -22,6 +22,10 @@ module testbench #(
 
 	always #5 clk = ~clk;
 
+`ifdef BENCH_MARKS
+	bench_marker bench_marker_i (.clk(clk));
+`endif
+
 	initial begin
 		repeat (100) @(posedge clk);
 		resetn <= 1;

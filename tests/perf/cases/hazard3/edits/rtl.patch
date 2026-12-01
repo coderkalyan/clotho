@@ -1,0 +1,10 @@
+--- a/src/hazard3_alu.v
++++ b/src/hazard3_alu.v
+@@ -18,6 +18,7 @@
+ 	output reg  [W_DATA-1:0]  result,
+ 	output wire               cmp
+ );
++initial $display("bench edit: rtl");
+ 
+ `include "hazard3_ops.vh"
+ 

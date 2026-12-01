@@ -13,6 +13,8 @@ script = "fetch.sh"
 probe = "src/hazard3_core.v"
 
 [clotho]
+# Hazard3 reads some of its own output ports (LRM 23.3.3.1); clotho refuses that unless told.
+args = ["--allow-port-coercion"]
 # Flat file list (fetch.sh stages hazard3.f's CPU set + headers into src/).
 # hazard3_cpu_1port.v is omitted: the testbench uses the 2-port core, and an
 # uninstantiated 1-port core would be a second top candidate.

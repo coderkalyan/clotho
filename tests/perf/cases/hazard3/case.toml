@@ -13,6 +13,8 @@ script = "fetch.sh"
 probe = "src/hazard3_core.v"
 
 [clotho]
+# Hazard3 reads some of its own output ports (LRM 23.3.3.1); clotho refuses that unless told.
+args = ["--allow-port-coercion"]
 # Flat file list (fetch.sh stages hazard3.f's CPU set + headers into src/).
 # hazard3_cpu_1port.v is omitted: the testbench uses the 2-port core, and an
 # uninstantiated 1-port core would be a second top candidate.
@@ -50,5 +52,18 @@ stdout_regex = "checksum=1d3351a6"
 enabled = true
 
 [oracles.verilator]
-enabled = false
-note = "Candidate fast oracle (the testbench is plain Verilog), but verilator is 2-state/cycle-accurate and not yet cross-checked on this case."
+enabled = true
+note = "2-state cycle-accurate; prints the same host-verified checksum as clotho (checked by the survey)."
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000, 1000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in the ALU, a leaf module
+
+[edits.tb]
+patch = "edits/tb.patch"
