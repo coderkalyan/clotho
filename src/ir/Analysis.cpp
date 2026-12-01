@@ -1068,21 +1068,63 @@ struct ValueSweep {
     std::vector<uint8_t> sig_z;
     std::vector<uint8_t> sig_x;
     std::vector<FnState> fns;
-    // The signals a virtual interface handle can reach (DesignFacts::vif_reachable):
-    // a write through a handle may land in any of them.
-    std::vector<Signal> vif_members;
-    bool                changed = false;
+    // For each member of an interface a virtual interface handle can reach, the
+    // signal every reachable instance holds for it (vif_member_sets). A write
+    // through a handle names one representative instance's signal, and so does a
+    // subroutine reached through a handle (Function::takes_iface_ctx), whose body
+    // addresses whichever instance the handle names: the bits of a set are joined
+    // every round, so a write to one is a write to all.
+    std::vector<std::vector<Signal>> vif_sets;
+    bool                             changed = false;
 
     // The body being swept: its instructions' value types (Typing.h), and the
     // per-instruction bits computed for it.
     std::span<const ValueType> types;
     std::vector<uint8_t>       val_z;
     std::vector<uint8_t>       val_x;
+    // The body being swept runs before time 0 (a PreInit process, or a function one
+    // can reach). Initializers run in an order the LRM leaves open (6.8, 10.5), so
+    // any of them may read a signal before the initializer that writes it, and see
+    // its power-on x: every signal read there may be x.
+    bool preinit = false;
+    // The pass after the fixpoint, whose per-instruction bits analyze() keeps.
+    bool final_pass = false;
 
     void mark(uint8_t& bit) {
         if (bit == 0) {
             bit     = 1;
             changed = true;
+        }
+    }
+
+    // Whether an lvalue chain holds an element select that may be invalid: a runtime
+    // index, or a constant one outside the array. An invalid select reads the type's
+    // default (LRM 7.4.5, Table 7-1).
+    bool may_be_invalid(const Ir& ir, Index lv) const {
+        for (;;) {
+            switch (ir.tag(lv)) {
+                case Inst::Tag::ElemSelect: {
+                    const auto                   es  = ir.extra_data<ElemSelect>(ir.payload(lv).op_extra.extra);
+                    const Type&                  at  = std::get<Type>(m.pool.get(es.array_type));
+                    const std::optional<int64_t> idx = const_signed_index(m, ir, es.index);
+                    if (at.kind != Type::Kind::UnpackedArray || !idx || !types::elem_position(at, *idx)) {
+                        return true;
+                    }
+                    lv = ir.payload(lv).op_extra.op;
+                    break;
+                }
+                case Inst::Tag::BitSelect:
+                    lv = ir.payload(lv).binary.l;
+                    break;
+                case Inst::Tag::PartSelect:
+                case Inst::Tag::DynPartSelect:
+                case Inst::Tag::ArrSlice:
+                case Inst::Tag::MemberSelect:
+                    lv = ir.payload(lv).op_extra.op;
+                    break;
+                default:
+                    return false;
+            }
         }
     }
 
@@ -1136,8 +1178,44 @@ struct ValueSweep {
         }
     }
 
+    // The element type of a dynamic array or queue an lvalue chain passes through,
+    // nearest the root first, or nullopt. Such an element lives in the container's
+    // heap buffer, which its writers (push_back, insert, new[] with an initializer,
+    // a whole-container copy) fill from other values without a store the sweep folds
+    // into the root, so the root's bits say nothing about it.
+    std::optional<Ref> heap_element(const Ir& ir, Index lv) const {
+        std::optional<Ref> found;
+        for (;;) {
+            switch (ir.tag(lv)) {
+                case Inst::Tag::ElemSelect: {
+                    const auto  es = ir.extra_data<ElemSelect>(ir.payload(lv).op_extra.extra);
+                    const Type& at = std::get<Type>(m.pool.get(es.array_type));
+                    if (at.kind == Type::Kind::DynArray || at.kind == Type::Kind::Queue) {
+                        found = at.element;
+                    }
+                    lv = ir.payload(lv).op_extra.op;
+                    break;
+                }
+                case Inst::Tag::BitSelect:
+                    lv = ir.payload(lv).binary.l;
+                    break;
+                case Inst::Tag::PartSelect:
+                case Inst::Tag::DynPartSelect:
+                case Inst::Tag::ArrSlice:
+                case Inst::Tag::MemberSelect:
+                    lv = ir.payload(lv).op_extra.op;
+                    break;
+                default:
+                    return found;
+            }
+        }
+    }
+
     // May-z of the storage behind an lvalue. Unknown leaves are conservatively z.
     bool storage_z(const Ir& ir, const FnState* fn, Index lv) const {
+        if (const std::optional<Ref> elem = heap_element(ir, lv)) {
+            return types::has_four_state_leaf(m.pool, *elem);
+        }
         const Index root = lvalue_root(ir, lv).root;
         switch (ir.tag(root)) {
             case Inst::Tag::Signal:
@@ -1150,6 +1228,9 @@ struct ValueSweep {
     }
 
     bool storage_x(const Ir& ir, const FnState* fn, Index lv) const {
+        if (const std::optional<Ref> elem = heap_element(ir, lv)) {
+            return types::has_four_state_leaf(m.pool, *elem);
+        }
         const Index root = lvalue_root(ir, lv).root;
         switch (ir.tag(root)) {
             case Inst::Tag::Signal:
@@ -1190,18 +1271,18 @@ struct ValueSweep {
                     }
                 }
                 break;
-            case Inst::Tag::IfaceSignal:
-                // The handle may name any instance of the interface, so the write
-                // may land in any of them.
-                for (const Signal s : vif_members) {
-                    if (rhs_z) {
-                        mark(sig_z[static_cast<uint32_t>(s)]);
-                    }
-                    if (rhs_x) {
-                        mark(sig_x[static_cast<uint32_t>(s)]);
-                    }
+            case Inst::Tag::IfaceSignal: {
+                // The member's representative signal; the vif join spreads the bits
+                // to every instance the handle may name.
+                const auto s = static_cast<uint32_t>(ir.extra_data<IfaceMember>(ir.payload(root).op_extra.extra).signal);
+                if (rhs_z) {
+                    mark(sig_z[s]);
+                }
+                if (rhs_x) {
+                    mark(sig_x[s]);
                 }
                 break;
+            }
             default:
                 // Args are read-only; a class property (HandleDeref) is no tracked
                 // storage node, and every read of one is conservatively x/z.
@@ -1288,7 +1369,8 @@ struct ValueSweep {
                     break;
                 case Inst::Tag::Signal:
                     val_z[raw] = sig_z[static_cast<uint32_t>(p.signal)];
-                    val_x[raw] = sig_x[static_cast<uint32_t>(p.signal)];
+                    val_x[raw] = sig_x[static_cast<uint32_t>(p.signal)] |
+                                 (preinit && types::has_four_state_leaf(m.pool, m.signal(p.signal).type) ? 1 : 0);
                     break;
                 case Inst::Tag::EventNew:
                     // A fresh event handle is a definite 2-state 64-bit word.
@@ -1447,8 +1529,11 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::AggCopy: {
+                    // An invalid source select (an out-of-range or x index, LRM 7.4.5)
+                    // copies the type's power-on image, which is x for a 4-state leaf.
                     const auto info = ir.extra_data<AggCopyInfo>(p.op_extra.extra);
-                    store_into(ir, fn, p.op_extra.op, storage_z(ir, fn, info.src), storage_x(ir, fn, info.src));
+                    store_into(ir, fn, p.op_extra.op, storage_z(ir, fn, info.src),
+                               storage_x(ir, fn, info.src) || may_be_invalid(ir, info.src));
                     val_x[raw] = 0;
                     break;
                 }
@@ -1524,9 +1609,13 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::Concat:
+                    // A 2-state part carries neither plane (lower_concat reads its z as
+                    // 0), whatever the bits of the place it was read from say.
                     for (const Index part : ir.region(ir.extra_data<ExtraSlice>(p.extra))) {
-                        val_z[raw] |= z_of(part);
-                        val_x[raw] |= x_of(part) | z_of(part);
+                        if (types[static_cast<uint32_t>(part)].four_state) {
+                            val_z[raw] |= z_of(part);
+                            val_x[raw] |= x_of(part) | z_of(part);
+                        }
                     }
                     break;
                 case Inst::Tag::Repl:
@@ -1541,10 +1630,15 @@ struct ValueSweep {
                 case Inst::Tag::ZExt:
                 case Inst::Tag::SExt:
                 case Inst::Tag::Trunc:
-                case Inst::Tag::ToFour:
                     // Sign extension replicates a z MSB; truncation keeps low z bits.
                     val_z[raw] = z_of(p.op_type.op);
                     val_x[raw] = operand_x(ir, i);
+                    break;
+                case Inst::Tag::ToFour:
+                    // The operand is 2-state (ir::verify), so the result is must == may
+                    // with no z (to_four).
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
                     break;
                 case Inst::Tag::ToTwo:
                     // A 4-state value assigned to a 2-state target keeps only its must
@@ -1608,12 +1702,17 @@ struct ValueSweep {
                     val_x[raw] = types[raw].four_state ? operand_x(ir, i) : 0;
                     break;
 
-                // Division-family x generators: a zero divisor yields x whatever
-                // the operands' own cleanliness (LRM 11.4.1).
+                // Division-family x generators: a zero divisor yields x whatever the
+                // operands' own cleanliness (LRM 11.4.2); a nonzero constant divisor
+                // leaves only the operands' x (lower_divmod folds the zero test).
                 case Inst::Tag::UDiv:
                 case Inst::Tag::SDiv:
                 case Inst::Tag::UMod:
-                case Inst::Tag::SMod:
+                case Inst::Tag::SMod: {
+                    const std::optional<ConstBits> d = const_bits(m, ir, p.binary.r);
+                    val_x[raw]                       = d && d->bits != 0 ? operand_x(ir, i) : 1;
+                    break;
+                }
                 case Inst::Tag::Pow:
                     val_x[raw] = 1;
                     break;
@@ -1766,21 +1865,16 @@ struct ValueSweep {
                 }
 
                 case Inst::Tag::ReadMem: {
-                    // Seed 3: the file may contain x and z digits. A 2-state memory
-                    // reads x/z as 0 and stays clean. A signal that holds the memory as
-                    // a member of a struct, or is a dynamic array or queue, has no
-                    // domain of its own, so what decides is a 4-state leaf anywhere
-                    // under its type. A class property and an interface member are not
-                    // rooted at a signal and report conservatively (HandleDeref,
-                    // IfaceSignal).
+                    // Seed 3: the file may contain x and z digits (LRM 21.4). A 2-state
+                    // memory reads x/z as 0 and stays clean. What decides is a 4-state
+                    // leaf anywhere under the target's type: a memory held as a member
+                    // of a struct, a dynamic array or queue, a frame local (a formal
+                    // included) or an interface member reached through a handle are
+                    // all folded like any other store (store_into); a class property's
+                    // reads are conservative anyway.
                     const ReadMemInfo info = ir.extra_data<ReadMemInfo>(p.op_extra.extra);
-                    const Index       root = lvalue_root(ir, info.target).root;
-                    if (ir.tag(root) == Inst::Tag::Signal) {
-                        const auto sig = static_cast<uint32_t>(ir.payload(root).signal);
-                        if (types::has_four_state_leaf(m.pool, m.signal(ir.payload(root).signal).type)) {
-                            mark(sig_z[sig]);
-                            mark(sig_x[sig]);
-                        }
+                    if (storage_four_state(ir, fn, info.target)) {
+                        store_into(ir, fn, info.target, true, true);
                     }
                     val_x[raw] = 0;
                     break;
@@ -2158,10 +2252,18 @@ std::vector<bool> locals_written_first(const Ir& ir, size_t nlocals) {
     std::vector<bool> written(nlocals, false);
     for (const Index s : ir.root()) {
         const std::optional<Index> lhs = whole_store_target(ir, s);
-        if (lhs && ir.tag(*lhs) == Inst::Tag::Local) {
-            const uint32_t l = ir.payload(*lhs).local.index;
-            written[l]       = written[l] || first_use[l] == static_cast<uint32_t>(s);
+        if (!lhs || ir.tag(*lhs) != Inst::Tag::Local) {
+            continue;
         }
+        const uint32_t l = ir.payload(*lhs).local.index;
+        // A whole copy that reads the local it writes (`s_t s = s;`) copies the
+        // power-on value: the read is an operand of the same statement.
+        bool self = false;
+        if (ir.tag(s) == Inst::Tag::AggCopy) {
+            const Index src = lvalue_root(ir, ir.extra_data<AggCopyInfo>(ir.payload(s).op_extra.extra).src).root;
+            self            = ir.tag(src) == Inst::Tag::Local && ir.payload(src).local.index == l;
+        }
+        written[l] = written[l] || (!self && first_use[l] == static_cast<uint32_t>(s));
     }
 
     return written;
@@ -2203,6 +2305,60 @@ std::vector<bool> vif_reachable(const Module& m) {
     }
 
     return reach;
+}
+
+// The sets ValueSweep::vif_sets joins: for each interface definition a handle can
+// name, the n-th declared signal of every instance of it. Instances of one
+// definition declare the same signals in the same order; if they do not (two
+// parameterizations under one name), all their signals form one set, which is
+// coarser and still sound.
+std::vector<std::vector<Signal>> vif_member_sets(const Module& m) {
+    std::vector<std::vector<Signal>> sets;
+    if (m.vif_scopes.empty()) {
+        return sets;
+    }
+    std::vector<const InstanceScope*> work;
+    std::vector<const InstanceScope*> all;
+    std::vector<std::string_view>     defs;
+    for (const InstanceScope& top : m.tops()) {
+        work.push_back(&top);
+    }
+    while (!work.empty()) {
+        const InstanceScope* s = work.back();
+        work.pop_back();
+        all.push_back(s);
+        if (std::ranges::contains(m.vif_scopes, s->id) && !std::ranges::contains(defs, std::string_view{ s->def_name })) {
+            defs.push_back(s->def_name);
+        }
+        for (const InstanceScope& c : s->children) {
+            work.push_back(&c);
+        }
+    }
+    for (const std::string_view def : defs) {
+        std::vector<const InstanceScope*> inst;
+        for (const InstanceScope* s : all) {
+            if (s->def_name == def) {
+                inst.push_back(s);
+            }
+        }
+        const size_t n       = inst.front()->signals.size();
+        const bool   aligned = std::ranges::all_of(inst, [n](const InstanceScope* s) { return s->signals.size() == n; });
+        if (!aligned) {
+            std::vector<Signal>& set = sets.emplace_back();
+            for (const InstanceScope* s : inst) {
+                set.insert(set.end(), s->signals.begin(), s->signals.end());
+            }
+            continue;
+        }
+        for (size_t k = 0; k < n; ++k) {
+            std::vector<Signal>& set = sets.emplace_back();
+            for (const InstanceScope* s : inst) {
+                set.push_back(s->signals[k]);
+            }
+        }
+    }
+
+    return sets;
 }
 
 // DesignFacts::unit_twins: group the instances of every unit with more than
@@ -2546,11 +2702,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     ValueSweep vs{ .m = m };
     vs.sig_z.assign(nsig, 0);
     vs.sig_x.assign(nsig, 0);
-    for (uint32_t i = 0; i < nsig; ++i) {
-        if (facts.vif_reachable[i]) {
-            vs.vif_members.push_back(static_cast<Signal>(i));
-        }
-    }
+    vs.vif_sets = vif_member_sets(m);
     std::vector<std::vector<ValueType>> proc_types(nproc);
     for (size_t k = 0; k < nproc; ++k) {
         proc_types[k] = value_types(m, m.processes()[k].ir);
@@ -2614,6 +2766,96 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
             }
         }
     }
+
+    // Seed 9: a virtual call runs whichever override its dispatch picks (LRM 8.20,
+    // 8.26), so the sweep cannot follow its actuals into one body: every function a
+    // vtable or an interface-class table names may be entered with x and z in any
+    // 4-state input, inout or ref formal.
+    std::vector<bool> dispatch_target(nfn, false);
+    for (const ClassDesc& cd : m.class_descs()) {
+        for (const FunctionId f : cd.slots) {
+            dispatch_target[static_cast<uint32_t>(f)] = true;
+        }
+        for (const FunctionId f : cd.iface_slots) {
+            if (f != m.iface_unreachable) {
+                dispatch_target[static_cast<uint32_t>(f)] = true;
+            }
+        }
+    }
+    for (uint32_t f = 0; f < nfn; ++f) {
+        if (!dispatch_target[f]) {
+            continue;
+        }
+        ValueSweep::FnState& fs = vs.fns[f];
+        for (size_t k = 0; k < fs.func->param_types.size(); ++k) {
+            const bool out = !fs.func->arg_dirs.empty() && fs.func->arg_dirs[k] == ArgDir::Out;
+            if (!out && types::has_four_state_leaf(m.pool, fs.func->param_types[k])) {
+                fs.param_z[k] = 1;
+                fs.param_x[k] = 1;
+            }
+        }
+    }
+
+    // The bodies that run before time 0: the PreInit processes and every function
+    // they can reach (a virtual call reaches every dispatch target). Their signal
+    // reads may see power-on x (ValueSweep::preinit).
+    std::vector<bool> preinit_fn(nfn, false);
+    {
+        std::vector<uint32_t> work;
+        bool                  virt = false;
+        const auto            reach = [&](const BodyFacts& bf) {
+            virt = virt || bf.virt_call;
+            for (const FunctionId c : bf.calls) {
+                if (!preinit_fn[static_cast<uint32_t>(c)]) {
+                    preinit_fn[static_cast<uint32_t>(c)] = true;
+                    work.push_back(static_cast<uint32_t>(c));
+                }
+            }
+        };
+        for (size_t k = 0; k < nproc; ++k) {
+            if (m.processes()[k].activation == Activation::PreInit) {
+                reach(facts.processes[k].body);
+            }
+        }
+        for (;;) {
+            while (!work.empty()) {
+                const uint32_t f = work.back();
+                work.pop_back();
+                reach(facts.functions[f]);
+            }
+            if (!virt) {
+                break;
+            }
+            virt = false;
+            for (uint32_t f = 0; f < nfn; ++f) {
+                if (dispatch_target[f] && !preinit_fn[f]) {
+                    preinit_fn[f] = true;
+                    work.push_back(f);
+                }
+            }
+            if (work.empty()) {
+                break;
+            }
+        }
+    }
+    const auto sweep_all = [&]() {
+        for (size_t k = 0; k < nproc; ++k) {
+            vs.preinit = m.processes()[k].activation == Activation::PreInit;
+            vs.sweep(m.processes()[k].ir, proc_types[k], nullptr);
+            if (options.value_bits && vs.final_pass) {
+                facts.process_values[k] = { { vs.val_x.begin(), vs.val_x.end() },
+                                            { vs.val_z.begin(), vs.val_z.end() } };
+            }
+        }
+        for (size_t f = 0; f < nfn; ++f) {
+            vs.preinit = preinit_fn[f];
+            vs.sweep(m.function(static_cast<FunctionId>(f)).ir, fn_types[f], &vs.fns[f]);
+            if (options.value_bits && vs.final_pass) {
+                facts.function_values[f] = { { vs.val_x.begin(), vs.val_x.end() },
+                                             { vs.val_z.begin(), vs.val_z.end() } };
+            }
+        }
+    };
 
     // Seed 1: a net holds its default value z (LRM 6.6) wherever nothing drives
     // it, and the backend initializes exactly those bits to z: every bit of an
@@ -2687,12 +2929,24 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
                 }
             }
         }
-        for (size_t k = 0; k < nproc; ++k) {
-            vs.sweep(m.processes()[k].ir, proc_types[k], nullptr);
+        // A write through a handle, or by a body reached through one, names the
+        // representative instance: what one instance of a member may hold, all may.
+        for (const std::vector<Signal>& set : vs.vif_sets) {
+            uint8_t x = 0, z = 0;
+            for (const Signal s : set) {
+                x |= vs.sig_x[static_cast<uint32_t>(s)];
+                z |= vs.sig_z[static_cast<uint32_t>(s)];
+            }
+            for (const Signal s : set) {
+                if (x != 0) {
+                    vs.mark(vs.sig_x[static_cast<uint32_t>(s)]);
+                }
+                if (z != 0) {
+                    vs.mark(vs.sig_z[static_cast<uint32_t>(s)]);
+                }
+            }
         }
-        for (size_t f = 0; f < nfn; ++f) {
-            vs.sweep(m.function(static_cast<FunctionId>(f)).ir, fn_types[f], &vs.fns[f]);
-        }
+        sweep_all();
     } while (vs.changed);
 
     facts.may_z = { vs.sig_z.begin(), vs.sig_z.end() };
@@ -2701,19 +2955,10 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // One more pass at the fixpoint changes no storage bit; it leaves each body's
     // per-instruction bits behind to keep.
     if (options.value_bits) {
-        const auto keep = [&vs]() {
-            return ValueBits{ { vs.val_x.begin(), vs.val_x.end() }, { vs.val_z.begin(), vs.val_z.end() } };
-        };
         facts.process_values.resize(nproc);
-        for (size_t k = 0; k < nproc; ++k) {
-            vs.sweep(m.processes()[k].ir, proc_types[k], nullptr);
-            facts.process_values[k] = keep();
-        }
         facts.function_values.resize(nfn);
-        for (size_t f = 0; f < nfn; ++f) {
-            vs.sweep(m.function(static_cast<FunctionId>(f)).ir, fn_types[f], &vs.fns[f]);
-            facts.function_values[f] = keep();
-        }
+        vs.final_pass = true;
+        sweep_all();
         assert(!vs.changed && "the value sweep had not reached its fixpoint");
         join_twin_bodies(m, facts);
     }

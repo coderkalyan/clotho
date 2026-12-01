@@ -20,9 +20,9 @@ semantic deviation and off the table.
 - The x/z audit checks every claim of the sweep, may-z included, where the value
   is computed (see Audit); `--stat=never-x` counts the 4-state signals proven
   never x, never z and both.
-- **Not yet:** nothing reads `may_x` for storage — slot eligibility
-  (`slot.four_state` ignoring it), the load's 2-state type and a `never_x`
-  `SimulationConfig` gate (added with the first consumer it would gate).
+- **Shelved:** the narrowing itself (storage, the load's 2-state type, a
+  `never_x` gate). Nothing reads `may_x`; the analysis and its audit stay because
+  z elision reads `may_z` from the same sweep.
 
 ## Soundness contract
 
@@ -49,22 +49,31 @@ construct must seed here or the analysis is unsound:
 
 1. Explicit x constants (including folded params) and constant-table images.
 2. Uninitialized variables (default x, LRM 6.8; a net is z): a signal no PreInit
-   process writes whole. A frame local starts at its type default on every entry
-   (`init_frame`): an output formal is always may-x (copied out at every exit),
-   any other non-input local unless the first use of it is a whole store in the
-   body's top-level statement list (`locals_written_first`).
-3. Div/mod/pow (`a/0`, `a%0` -> x, LRM 11.4.3), unconditionally. **Load-bearing:**
-   the 2-state div path returns 0 on divide-by-zero, so a mis-lowered div would
-   diverge.
-4. Packed selects outside their vector (LRM 11.5.1): a bit-select or part-select
+   process writes whole. Initializers run in an unspecified order (LRM 6.8,
+   10.5), so every signal read in a PreInit process, or a function one reaches,
+   may be x (`ValueSweep::preinit`). A frame local starts at its type default on
+   every entry (`init_frame`): an output formal is always may-x (copied out at
+   every exit), any other non-input local unless the first use of it is a whole
+   store in the body's top-level statement list that does not read it
+   (`locals_written_first`).
+3. Div/mod by a divisor not known nonzero, and pow (LRM 11.4.2, 11.4.3).
+   **Load-bearing:** the 2-state div path returns 0 on divide-by-zero, so a
+   mis-lowered div would diverge.
+4. Selects outside their base (LRM 11.5.1, 7.4.5): a bit-select or part-select
    is in range only at a constant offset inside the base; a runtime one, an
-   element select and an indexed part-select may read x.
+   element select and an indexed part-select may read x, and a whole copy from
+   a possibly invalid element select copies the x image.
 5. May-z operands into x-absorbing ops (z becomes x).
 6. Net resolution (contention, LRM 6.6), and `$clog2` of an unknown operand.
-7. Opaque writers: DPI imports, exported-subroutine formals, `$readmem`, scanf,
-   `$value$plusargs`, virtual calls, class properties and a write through a
-   virtual interface (any instance of the definition, `vif_reachable`).
-8. Top-level input ports, unless the design is closed and the driver proven
+7. Opaque writers: DPI imports, exported-subroutine formals, `$readmem` (any
+   4-state target root), scanf, `$value$plusargs`, class properties, the formals
+   of every virtual-dispatch target (LRM 8.20, 8.26), and container elements
+   (a dynamic-array or queue element reads by element type, in values and in
+   `storage_x/z`, since push, insert and copies fill it without a folded store).
+8. Virtual interfaces: a write through a handle, or by a subroutine reached
+   through one (`takes_iface_ctx`), names a representative instance; each
+   member's bits are joined over every instance a handle can reach.
+9. Top-level input ports, unless the design is closed and the driver proven
    never-x.
 
 ## Audit
@@ -77,10 +86,13 @@ construct must seed here or the analysis is unsound:
 - It checks the claims, not the layout: storage keeps the shape z elision gives
   it, so the elided layout stays the one tested. A z the runtime writes into a
   slot without a z word is an `assert` in `write_word_planes`.
-- `tests/xz_fuzz_test.cpp` runs generated designs carrying every seed above
-  under the audit; CI runs the suite and sv-tests (`xz-audit` outcome) with it.
+- It also checks a z the element-wise array copy (`emit_array_zdiff_copy`) would
+  drop into a slot without a z word.
+- `tests/xz_fuzz_test.cpp` runs generated designs carrying the seeds above under
+  the audit; CI runs the suite and sv-tests (`xz-audit` outcome) with it.
 - A claim can only fail where a design exercises it: the audit proves the
-  analysis sound on what ran, not in general.
+  analysis sound on what ran, not in general. The sweep's rules were reviewed
+  tag by tag against their lowerings; the findings are the seeds above.
 
 ## The uninitialized-register crux
 

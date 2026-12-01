@@ -118,6 +118,124 @@ TEST_CASE("x/z audit: a write through a virtual interface reaches the member") {
               "xxxx\nzzzz\n");
 }
 
+TEST_CASE("x/z audit: a subroutine called through a virtual interface writes the instance it names") {
+    // LRM 25.9: the handle names `b`, so `b.v` holds x, then z; `a.v` keeps 0.
+    check_run(R"(
+        interface ifc;
+            logic [3:0] v = 4'd0;
+            function automatic void setx(); v = 4'bxxxx; endfunction
+            task automatic setz(); v = 4'bzzzz; endtask
+        endinterface
+        module top;
+            ifc a();
+            ifc b();
+            virtual ifc vi;
+            logic [3:0] oa = 4'd0, ob = 4'd0;
+            initial begin
+                vi = b;
+                vi.setx(); oa = a.v; ob = b.v; $display("%b %b", oa, ob);
+                vi.setz(); oa = a.v; ob = b.v; $display("%b %b", oa, ob);
+            end
+        endmodule
+    )",
+              "0000 xxxx\n0000 zzzz\n");
+}
+
+TEST_CASE("x/z audit: $readmemh into a frame local carries the file's z") {
+    // LRM 21.4: a memory file may hold x and z digits. Found by review.
+    check_run(R"(
+        module t;
+            logic [3:0] v;
+            function automatic void load();
+                logic [3:0] mem [2];
+                $readmemh("/tmp/clotho-xz-audit-readmem.hex", mem);
+                v = mem[0];
+            endfunction
+            initial begin
+                integer fd;
+                fd = $fopen("/tmp/clotho-xz-audit-readmem.hex", "w");
+                $fwrite(fd, "z\n5\n");
+                $fclose(fd);
+                load();
+                $display("v=%b", v);
+            end
+        endmodule
+    )",
+              "v=zzzz\n");
+}
+
+TEST_CASE("x/z audit: an element pushed into a queue keeps its z") {
+    // LRM 7.10.2.7 / 7.6: push_back inserts the element, and the array copy out of
+    // the queue copies it. Found by review.
+    check_run(R"(
+        module t;
+            typedef logic [3:0] row_t [2];
+            row_t q [$];
+            row_t r;
+            row_t f;
+            logic [3:0] v;
+            initial begin
+                r[0] = 4'bz;
+                r[1] = 4'h5;
+                q.push_back(r);
+                f = q[0];
+                v = f[0];
+                $display("v=%b", v);
+            end
+        endmodule
+    )",
+              "v=zzzz\n");
+}
+
+TEST_CASE("x/z audit: an override reached by virtual dispatch receives the caller's x and z") {
+    // LRM 8.20 / 13.5.1: the override picked at run time gets a copy of the actual.
+    // Found by review.
+    check_run(R"(
+        class A;
+            virtual function logic [7:0] f(logic [7:0] a); return a; endfunction
+        endclass
+        class B extends A;
+            virtual function logic [7:0] f(logic [7:0] a); return ~a; endfunction
+        endclass
+        module t;
+            initial begin
+                A o;
+                B b;
+                logic [7:0] v;
+                b = new;
+                o = b;
+                v = o.f(8'b1x0z1x0z);
+                $display("%b", v);
+                o = new;
+                v = o.f(8'b1x0z1x0z);
+                $display("%b", v);
+            end
+        endmodule
+    )",
+              "0x1x0x1x\n1x0z1x0z\n");
+}
+
+TEST_CASE("x/z audit: an initializer that reads what it initializes reads the power-on x") {
+    // LRM 6.8 / Table 6-7: the variable holds x until its initializer has run, and
+    // LRM 6.21 for the automatic struct. Found by review.
+    check_run(R"(
+        module t;
+            typedef struct { logic [3:0] a; } s_t;
+            function automatic logic [3:0] f();
+                s_t s = s;
+                return s.a;
+            endfunction
+            logic [7:0] a = a + 8'h1;
+            logic [3:0] b = 4'd0;
+            initial begin
+                b = f();
+                $display("%b %b", a, b);
+            end
+        endmodule
+    )",
+              "xxxxxxxx xxxx\n");
+}
+
 // The report names the place, says whose bug it is, and ends the process with a
 // nonzero status. No design can reach it (a sound analysis makes no claim a value
 // breaks), so it is called directly, as the generated code would.

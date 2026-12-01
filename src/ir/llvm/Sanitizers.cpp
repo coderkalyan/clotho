@@ -404,7 +404,13 @@ void Backend::emit_xz_audit(Index i) {
     llvm::Value*   z       = v.z != nullptr ? v.z : zero(w);
     llvm::Value*   x_bad   = claim_x ? b_.CreateICmpNE(b_.CreateAnd(unknown, b_.CreateNot(z)), zero(w)) : b_.getFalse();
     llvm::Value*   z_bad   = claim_z ? b_.CreateICmpNE(z, zero(w)) : b_.getFalse();
-    llvm::Value*   bad     = b_.CreateOr(x_bad, z_bad);
+    emit_xz_audit_trap(x_bad, z_bad, i);
+}
+
+// The failing half of an x/z audit check at instruction `at`: when `x_bad` or
+// `z_bad` holds, end the run (rt_xz_audit_violation) naming the planes.
+void Backend::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index at) {
+    llvm::Value* bad = b_.CreateOr(x_bad, z_bad);
     if (const auto* folded = llvm::dyn_cast<llvm::ConstantInt>(bad); folded != nullptr && folded->isZero()) {
         return;
     }
@@ -419,8 +425,8 @@ void Backend::emit_xz_audit(Index i) {
     // rt_diag_now rather than the wheel: a function body has no wheel argument.
     llvm::Value* now  = b_.CreateCall(rt_fn("rt_diag_now", b_.getInt64Ty(), {}), {});
     auto*        call = b_.CreateCall(xz_audit_violation_fn(),
-                                      { null_site_global(loc_text(i), NullKind::Class),
-                                        b_.CreateGlobalString(tag_name(ir_->tag(i)), "xz_audit.inst"),
+                                      { null_site_global(loc_text(at), NullKind::Class),
+                                        b_.CreateGlobalString(tag_name(ir_->tag(at)), "xz_audit.inst"),
                                         planes,
                                         now });
     call->addFnAttr(llvm::Attribute::NoReturn);

@@ -331,6 +331,49 @@ TEST_CASE("may_x: an x written through a virtual interface reaches the member") 
     CHECK(a.facts.may_x[a.sig("sink")]);
 }
 
+TEST_CASE("may_x: a subroutine reached through a virtual interface writes the instance the handle names") {
+    // LRM 25.9: `vi.setx()` runs the interface's function on the instance vi names,
+    // here `b`; the function's body names one representative instance's `v`.
+    const Analyzed a = run(R"(
+        interface ifc;
+            logic [3:0] v = 4'd0;
+            function automatic void setx(); v = 4'bxxxx; endfunction
+            task automatic setz(); v = 4'bzzzz; endtask
+        endinterface
+        module top;
+            ifc a();
+            ifc b();
+            virtual ifc vi;
+            initial begin
+                vi = b;
+                vi.setx();
+                vi.setz();
+            end
+        endmodule
+    )");
+    const auto signals = a.mod().signals();
+    for (uint32_t i = 0; i < signals.size(); ++i) {
+        if (signals[i].name.ends_with(".v")) {
+            INFO(signals[i].name);
+            CHECK(a.facts.may_x[i]);
+            CHECK(a.facts.may_z[i]);
+        }
+    }
+}
+
+TEST_CASE("may_x: a declaration initializer may read a variable whose initializer has not run") {
+    // LRM 6.8 / 10.5: static initializers run before time 0 in an unspecified order,
+    // so `a` may read `b` while it still holds x. Found by review.
+    const Analyzed a = run(R"(
+        module top;
+            logic [3:0] a = g();
+            logic [3:0] b = 4'd1;
+            function logic [3:0] g(); return b; endfunction
+        endmodule
+    )");
+    CHECK(a.facts.may_x[a.sig("a")]);
+}
+
 TEST_CASE("may_x: $clog2 of an operand with x is x") {
     // LRM 20.8.1 says nothing of an unknown argument; the lowering (lower_clog2)
     // makes the whole result x, so the analysis must allow it.

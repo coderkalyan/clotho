@@ -1142,8 +1142,13 @@ void Backend::emit_array_zdiff_copy(llvm::Value*      d_base,
     b_.CreateStore(s_mm, d_mm_ptr);
     if (d_z_ptr != nullptr) {
         b_.CreateStore(s_z, d_z_ptr);
+    } else if (config_.xz_audit) {
+        // The destination was proved never-z (z elision) and has no z word, so a z
+        // in the source would be dropped here without any value passing the audit.
+        emit_xz_audit_trap(b_.getFalse(), b_.CreateICmpNE(s_z, zero(leaf_width)), cur_inst_);
     }
-    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), body);
+    // The audit check above may have split the body; the back edge leaves its last block.
+    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
     b_.CreateBr(head);
 
     b_.SetInsertPoint(done);

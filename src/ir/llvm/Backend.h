@@ -3315,6 +3315,9 @@ private:
     // value sweep's claim that it carries no x / no z (DesignFacts ValueBits),
     // after lower_inst has computed it; emits nothing otherwise.
     void emit_xz_audit(Index i);
+    // The failing half of an x/z audit check at instruction `at` (emit_xz_audit,
+    // and a z an element-wise array copy would drop into a slot with no z word).
+    void emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index at);
 
     llvm::StructType* ref_site_ty();
     llvm::StructType* ref_witness_ty();
