@@ -1,0 +1,33 @@
+name = "m_rand"
+description = "Unconstrained $urandom, $urandom_range and class randomize() (no constraints). Isolates the cost of the random-number calls and of randomize() on a constraint-free class. Checks only distribution-independent properties. Unit: one iteration (6 random calls)."
+top = "tb_rand"
+tier = 1
+
+[clotho]
+files = ["tb.sv"]
+
+# Expected value: ref.py derives it from the ranges and counts only (LRM 18.9 $urandom_range, 18.6.3 randomize() returns 1 for an unconstrained class); no checked value depends on the random numbers. Natural end: 50000000 ticks.
+# ref.py prints the expected line; the check pins it whole (no value comes from a simulator).
+[check]
+stdout_regex = "m_rand done iters=50000000 calls=300000000 randomize_ok=50000000 bad=0 range_sum_ok=1 max_sum_ok=1 deg_sum=350000000 rev_sum_ok=1 a_sum_ok=1 b_sum_ok=1 c_sum_ok=1"
+
+[limits]
+memory = "2G"
+timeout_s = 600
+
+[milestones]
+unit = "iterations"  # one change of tick per unit (bench_marker, ANY_CHANGE)
+k = [1000, 10000, 100000, 1000000, 10000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # a $display in the testbench; the case has no RTL, so no rtl edit
+
+[oracles.iverilog]
+enabled = false
+note = "iverilog 12: 'Object tb_rand.pkt has no method \"randomize(...)\".'"
+
+[oracles.verilator]
+enabled = true

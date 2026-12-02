@@ -1,0 +1,10 @@
+--- a/tb.sv
++++ b/tb.sv
+@@ -25,6 +25,7 @@
+   localparam int N = `RN_ITERS;
+ 
+   reg tick = 1'b0;
++  initial $display("bench edit: tb");
+   Pkt pkt = new;
+   int bad = 0;
+   longint calls = 0;

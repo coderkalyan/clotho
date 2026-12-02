@@ -1,0 +1,33 @@
+name = "m_mailbox"
+description = "Mailbox put/get ping-pong: a driver and 1 or 3 worker processes in a ring of mailboxes, in four phases (2 processes unbounded, 2 bounded(1), 4 unbounded, 4 bounded(1)). Isolates mailbox put/get cost and the process switches that blocking get/put on a bounded mailbox force. Unit: one round trip (the driver flips tick per round)."
+top = "tb_mailbox"
+tier = 1
+
+[clotho]
+files = ["tb.sv"]
+
+# Expected value: ref.py (pure-Python model of the same Kahn process network; each channel is a FIFO and every worker reads a then b, so the payload sequence is fixed by the program, LRM 15.4). Natural end: 4 phases x MB_ROUNDS = 40000000 ticks.
+# ref.py prints the expected line; the check pins it whole (no value comes from a simulator).
+[check]
+stdout_regex = "m_mailbox done rounds=40000000 acc=3d1425f5"
+
+[limits]
+memory = "2G"
+timeout_s = 600
+
+[milestones]
+unit = "rounds"  # one change of tick per unit (bench_marker, ANY_CHANGE)
+k = [1000, 10000, 100000, 1000000, 10000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # a $display in the testbench; the case has no RTL, so no rtl edit
+
+[oracles.iverilog]
+enabled = false
+note = "iverilog 12 rejects the typed mailbox: 'syntax error in typedef clause' on `typedef mailbox #(bit [31:0]) mbox_t;`."
+
+[oracles.verilator]
+enabled = true

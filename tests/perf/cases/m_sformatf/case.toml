@@ -1,0 +1,33 @@
+name = "m_sformatf"
+description = "$sformatf / $sformat / string concatenation with %d %h %s %0t in a hot loop, with length and byte checksums of the results. Isolates string formatting and string-building cost. Unit: one iteration (four strings)."
+top = "tb_sformatf"
+tier = 1
+
+[clotho]
+files = ["tb.sv"]
+
+# Expected value: ref.py (formats re-implemented from LRM 21.2.1 and 21.3.3: %0d, %d width 10 for 32-bit unsigned, %h 8 digits, %0h, %s, %0t with $timeformat(-9,0,"ns",0)). Natural end: 5000000 ticks.
+# ref.py prints the expected line; the check pins it whole (no value comes from a simulator).
+[check]
+stdout_regex = "m_sformatf done iters=5000000 lens=720777788 cs=65691db4"
+
+[limits]
+memory = "2G"
+timeout_s = 600
+
+[milestones]
+unit = "iterations"  # one change of tick per unit (bench_marker, ANY_CHANGE)
+k = [1000, 10000, 100000, 1000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # a $display in the testbench; the case has no RTL, so no rtl edit
+
+[oracles.iverilog]
+enabled = false
+note = "iverilog 12: 'Method getc is not a string method.'"
+
+[oracles.verilator]
+enabled = true

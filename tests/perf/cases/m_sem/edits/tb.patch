@@ -1,0 +1,10 @@
+--- a/tb.sv
++++ b/tb.sv
+@@ -29,6 +29,7 @@
+   localparam int R2 = `SEM_R2;  // critical sections per process
+ 
+   reg tick = 1'b0;
++  initial $display("bench edit: tb");
+   semaphore ring[N];
+   semaphore mtx;
+   bit [31:0] acc1 = 32'd2166136261;

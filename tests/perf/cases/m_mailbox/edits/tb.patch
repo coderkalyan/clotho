@@ -1,0 +1,10 @@
+--- a/tb.sv
++++ b/tb.sv
+@@ -21,6 +21,7 @@
+   localparam int Q = `MB_ROUNDS;  // rounds per phase
+ 
+   reg tick = 1'b0;
++  initial $display("bench edit: tb");
+   bit [31:0] acc = 32'd2166136261;
+ 
+ `ifdef BENCH_MARKS

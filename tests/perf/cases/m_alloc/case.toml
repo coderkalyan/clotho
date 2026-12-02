@@ -1,0 +1,34 @@
+name = "m_alloc"
+description = "Object allocation churn: per iteration 4 class objects (small and medium, with handles to each other, forming cycles), a ring of 64 survivors, the rest garbage. Isolates allocation and the collector's work. Unit: one iteration (4 allocations)."
+top = "tb_alloc"
+tier = 1
+
+[clotho]
+files = ["tb.sv"]
+
+# Expected value: ref.py models the program's object graph (ring of 64 surviving Medium objects, each with its Small owner and one peer link); the checksum traverses what the program keeps reachable, so it does not depend on when or whether garbage is reclaimed. bad=0 is also checked inside the run (ring slots verified every 256th iteration). Natural end: 30000000 ticks.
+# ref.py prints the expected line; the check pins it whole (no value comes from a simulator).
+[check]
+stdout_regex = "m_alloc done iters=30000000 allocs=120000000 bad=0 cs=97c0d040"
+
+[limits]
+memory = "2G"
+timeout_s = 600
+
+[milestones]
+unit = "iterations"  # one change of tick per unit (bench_marker, ANY_CHANGE)
+k = [1000, 10000, 100000, 1000000, 10000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # a $display in the testbench; the case has no RTL, so no rtl edit
+
+[oracles.iverilog]
+enabled = false
+note = "iverilog 12: 'sorry: Nested member path not yet supported for class properties.'"
+
+[oracles.verilator]
+enabled = false
+note = "Verilator's classes are reference counted: the garbage 2-cycles (t1 <-> t2, m <-> m.s) are never freed. Measured with Verilator 5.052: RSS 370 MiB at 1000000 iterations and 736 MiB at 2000000; with the cycles removed 13-14 MiB. The full run would need over 10 GB and the survey kills it at the 2G cap (status oom)."

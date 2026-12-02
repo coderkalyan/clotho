@@ -1,0 +1,33 @@
+name = "m_sem"
+description = "Semaphore get/put among 4 processes: a token ring whose order is fixed by construction, then 4 processes contending for a single-key semaphore. Isolates semaphore get/put and wake-up cost. Unit: one token pass or critical section."
+top = "tb_sem"
+tier = 1
+
+[clotho]
+files = ["tb.sv"]
+
+# Expected values: ref.py. Phase 1 has one key in the ring, so the order is 0,1,2,3,... by construction (LRM 15.3 semaphore get/put); phase 2 checks a commutative sum, the section count and one-key mutual exclusion (maxin=1). Natural end: 4*R1 + 4*R2 = 160000000 ticks.
+# ref.py prints the expected line; the check pins it whole (no value comes from a simulator).
+[check]
+stdout_regex = "m_sem done passes=80000000 acc1=920d35c5 sections=80000000 sum2=4f82e100 maxin=1"
+
+[limits]
+memory = "2G"
+timeout_s = 600
+
+[milestones]
+unit = "semaphore acquisitions"  # one change of tick per unit (bench_marker, ANY_CHANGE)
+k = [1000, 10000, 100000, 1000000, 10000000, 100000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # a $display in the testbench; the case has no RTL, so no rtl edit
+
+[oracles.iverilog]
+enabled = false
+note = "iverilog 12 has no semaphore class: 'syntax error' on `semaphore ring[N];`."
+
+[oracles.verilator]
+enabled = true

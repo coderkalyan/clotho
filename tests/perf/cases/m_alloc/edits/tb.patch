@@ -1,0 +1,10 @@
+--- a/tb.sv
++++ b/tb.sv
+@@ -51,6 +51,7 @@
+   localparam int R = 64;
+ 
+   reg tick = 1'b0;
++  initial $display("bench edit: tb");
+   Medium keep[R];
+   int bad = 0;
+   longint allocs = 0;

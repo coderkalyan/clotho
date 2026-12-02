@@ -1,0 +1,33 @@
+name = "m_fork"
+description = "fork/join churn: per iteration a fork-join of 3 children, a join_any plus disable fork (killing a slow child) and a join_none plus wait fork. Isolates process creation, join and kill cost. Unit: one iteration (three fork groups, 7 child processes)."
+top = "tb_fork"
+tier = 1
+
+[clotho]
+files = ["tb.sv"]
+
+# Expected value: ref.py. Children in each group finish at distinct delays, so the hash order is total (LRM 9.3.2 fork-join, 9.6.1 wait fork, 9.6.3 disable fork); the join_any slow child is killed before it runs (slow=0). Natural end: 5000000 ticks.
+# ref.py prints the expected line; the check pins it whole (no value comes from a simulator).
+[check]
+stdout_regex = "m_fork done iters=5000000 acc=4e9aaf05 slow=0"
+
+[limits]
+memory = "2G"
+timeout_s = 600
+
+[milestones]
+unit = "iterations"  # one change of tick per unit (bench_marker, ANY_CHANGE)
+k = [1000, 10000, 100000, 1000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # a $display in the testbench; the case has no RTL, so no rtl edit
+
+[oracles.iverilog]
+enabled = false
+note = "iverilog 12 compiles it but vvp aborts at run time: `vthread.cc: of_JOIN_DETACH: Assertion child->wt_context==0 || thr->wt_context!=child->wt_context failed`."
+
+[oracles.verilator]
+enabled = true
