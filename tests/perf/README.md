@@ -1,108 +1,155 @@
-# Performance benchmarks
+# Performance benchmark suite
 
-Tracks clotho compile time and simulation time per benchmark case, gates
-regressions against a baseline measured on the same machine, and records
-iverilog and Verilator numbers on the same cases for context. Requires
-`hyperfine` and Python 3.11+.
+Shows where Clotho's end-to-end time goes, per workload class, so performance work can
+be ranked, and gates every change against a small tagged subset. Verilator (default and
+`-O3`) and Icarus run the same cases as reference points, never as the target.
+Requires Python 3.11+ and a Linux user systemd (`systemd-run --user`).
 
-Timings are only comparable on one machine, so `baseline.json` and
-`oracles.json` are written locally by the commands below and are not part of
-the repository.
+Numbers are only comparable on one machine. Results live in gitignored files keyed by a
+runner id (host, CPU, thread count, memory cap, baseline tool versions); nothing
+measured is written into the repository.
 
 ## Usage
 
 ```sh
-tests/perf/perf.py run                # benchmark -> results.json (gitignored)
-tests/perf/perf.py compare            # gate results.json vs baseline.json
-tests/perf/perf.py baseline           # re-measure and rewrite baseline.json (sign-off)
-tests/perf/perf.py oracles            # measure iverilog/verilator -> oracles.json
+tests/perf/perf.py gate                    # measure the `gate` cases, compare with this runner's baseline
+tests/perf/perf.py baseline                # re-measure and record the baseline (the sign-off)
+tests/perf/perf.py compare --baseline A.json --results B.json
+tests/perf/perf.py survey --recipes clotho-run clotho-build verilator icarus [--cases N...] [--tiers N...]
+tests/perf/perf.py report                  # tables, ranking and curves from the newest results file
+python3 -m bench.measure                   # (from tests/perf) is another session measuring right now?
 ```
 
-All subcommands take `--runs N` (default 5) and `--cases NAME...`; `run` and
-`baseline` take `--no-build` (reuse `build-perf/clotho`) or `--clotho BIN`
-(benchmark a prebuilt binary, never rebuilt); `run` also takes `--out JSON`
-(results file, default `results.json`; used by `bench-diff.py` and
-`cloud/bench-remote.sh`); `oracles` takes `--tools TOOL...`.
+`--clotho BIN` measures a prebuilt binary; `--no-build` reuses `build-perf/clotho`.
+`survey` takes `--reps N`, `--scenarios cold repeat edit long`, `--check-markers`,
+`--threads N` (one thread count for every tool; default 4), `--mem-cap` (runner cap per
+run; default 8G) and `--out`. `bench-diff.py` and `cloud/bench-remote.sh` run the gate
+cases under two binaries and compare.
 
 ## Methodology
 
-- Clotho is built `-DCMAKE_BUILD_TYPE=Release` into `build-perf/` (the harness
-  configures/builds it automatically; the runtime is always optimized anyway).
-- Every timing is hyperfine with 1 warmup + N runs (default 5); the reported
-  number is the **minimum** — run-time noise is one-sided (log-normal-ish), so
-  min is the best estimator of the true cost.
-- One hyperfine invocation per case measures the warm-cache wall clock; the
-  command appends `--time` stderr to `splits.txt`, giving the per-run
-  read-source / analyze / compile / simulate splits from the same runs.
-  `compile_ms` = read source + analyze + compile (everything before simulation).
-- Each case is sanity-run once before timing (exit 0 + `check.stdout_regex`
-  match); a broken sim is never benchmarked.
+- **Sandbox.** Every tool step runs in `systemd-run --user --scope` with `MemoryMax`
+  (the case's `limits.memory`), `MemorySwapMax=0`, `CPUQuota` (threads x 100%),
+  `TasksMax`, `nice -n 19` and a timeout. If a scope cannot be made, the survey stops;
+  it never runs unsandboxed. Peak memory is the largest process (`wait4`) and the
+  scope's cgroup peak; CPU time is the cgroup's user + system delta.
+- **Contention.** Before each recipe the survey waits until no other process looks like
+  a measurement (hyperfine, valgrind/callgrind, `perf stat|record`, the other harnesses,
+  taskset-pinned jobs) and fewer than `--max-busy-cores` cores are busy, and refuses
+  after `--wait-quiet` seconds. Another session's measurement has priority over ours.
+- **Estimator.** The minimum over the repeats (3 for survey cases, 5 for `gate` cases):
+  run-time noise is one-sided, so the minimum estimates the cost best.
+- **No model.** The suite does not fit `compile + cycles x rate`: tier-up and caching
+  would make compile overlap simulation and make a later run depend on an earlier one.
+  Only black-box observables are compared across tools.
+- **Progress curve.** A testbench instantiates `bench/bench_marker.sv` under
+  `` `ifdef BENCH_MARKS `` (the survey defines it for a case with `[milestones]` and
+  appends the file). It prints a flushed `BENCH_MARK <k>` at every power of ten of its
+  unit: rising clock edges, or with `ANY_CHANGE` every flip of a tick signal, one per
+  transaction. The harness timestamps each line as it arrives, so one run gives the
+  whole curve (seconds from process start to milestone k, build steps included).
+  `--check-markers` stops separate runs at each milestone (`+BENCH_STOP=k`) and compares
+  them with the marker timestamps (tolerance max(5%, 50 ms)); a repeated disagreement
+  means the marker path cannot be trusted for that case.
+- **Scenarios.** Each is a literal command sequence per recipe; state a tool keeps on
+  disk lives in a work directory wiped before every repeat.
+  - *cold*: clean state, one run to completion; yields the curve.
+  - *repeat*: the same sources run 4 times with different plusargs; run 1 builds, runs
+    2 to 4 reuse whatever the tool kept. Reported: run 1, minimum of runs 2 to 4.
+  - *edit*: cold run, then the case's `rtl` or `tb` patch (in a hard-linked copy of the
+    case), then a rerun to the first milestone. The edit must change the output (so no
+    tool can skip it) and the edited design must still pass the case's check.
+  - *long*: derived, the time between the last two milestones.
+- **Sanity gate.** Every run needs exit status 0 and the output regex; a failing repeat
+  is never repeated, let alone timed. Where two tools both run a case their checked
+  output must agree.
+- **Attribution (Clotho only, never compared across tools).** The four `--time` phases
+  (read source, analyze, compile, simulate); emitted code size (the text section of the
+  `clotho build` executable less that of an empty design, the linked runtime). Build
+  artifact size is compared across tools: the executable plus any non-system shared
+  libraries it loads.
+- **Statuses.** `ok`, `refused` (the tool rejected the design; its diagnostic is
+  kept), `failed`, `timeout`, `oom`, `n/a`, `tool missing`, `needs larger runner`,
+  `unfetched`. A case a tool refuses stays in the suite, reported with the reason;
+  sources are never patched to make them run. A case states an expected refusal with
+  `expected = "refused"`; any other non-ok result makes the survey exit 1.
 
-## Regression policy
+## Regression policy (`gate`, `compare`)
 
-`compare` flags metric `M` as regressed when
-`new_min > base_min * (1 + margin)` with
-`margin = max(2%, 2 * max(spread_base, spread_new))` where
-`spread = median/min - 1` of the run samples — a robust one-sided noise
-measure (a single slow outlier run widens stddev by an order of magnitude but
-leaves `median - min` untouched), so noisy measurements widen the gate
-instead of false-failing.
+The gate measures the `gate`-tagged cases under clotho-run (cold, 5 repeats). Metric
+`M` of a case regressed when `new_min > base_min * (1 + margin)` with
+`margin = max(2%, 2 * max(spread_base, spread_new))` and `spread = median/min - 1` over
+the repeats, a one-sided noise measure a single slow outlier does not inflate.
 
 - **`sim_ms` regression on any case is a bug.** Fix before merging.
-- **`compile_ms` / `wall_ms` regressions need manual sign-off.**
+- **`compile_ms` / `wall_ms` regressions need manual sign-off.** Sign-off is running
+  `perf.py baseline` after reviewing the regression.
 
-Sign-off = run `perf.py baseline` after reviewing the regression, so the new
-numbers become the reference for later runs on that machine. `compare` exits 1
-on any regression, so a future CI job is `perf.py run && perf.py compare` on a
-pinned runner that keeps its own baseline.
+Baselines and gates only compare within one runner id. `compare` exits 1 on a
+regression, so a CI job is `perf.py gate` on a pinned runner that keeps its own baseline.
 
-## Oracles
+## Report
 
-`perf.py oracles` measures iverilog and Verilator compile and sim time per
-case, writing `oracles.json` (with tool versions, host and date). It is
-run manually when convenient — never in CI — and `compare` only prints the
-numbers as context, never gates on them. Tools missing from PATH are skipped,
-keeping existing numbers. Per-case, per-tool applicability lives in the case's
-`case.toml` (`[oracles.<tool>] enabled = false` + `note`), e.g. a feature
-iverilog does not support, or a harness that is not workload-comparable.
-
-A tool installed outside the system PATH is located via `tools.local.json`
-(gitignored; copy `tools.local.json.example`), a `{tool: bindir}` map prepended
-to PATH for that tool's commands. A tool the shell already resolves needs no
-entry.
+`perf.py report` writes `report.md` and `curves/<case>.svg` next to the results file:
+per tier, Clotho's cold time split by phase with baselines as reference columns;
+Clotho's own cost ranked per scenario, in absolute terms and per unit of work (compile
+per source line, simulation rate per milestone unit), with figures far from the rest
+flagged; clotho-run against clotho-build parity; each case's curves with the points
+where a baseline's curve crosses Clotho's; and every refused or over-cap case with its
+reason. There is no cross-tier score.
 
 ## Cases
 
-A case is a directory under `cases/` with a `case.toml`:
+A case is a directory under `cases/` with a `case.toml` (validated at load; unknown
+keys are errors). Commands run with the case directory as cwd.
 
 ```toml
 name = "picorv32"
-top = "testbench"                     # top module, used by oracle recipes
-[fetch]                               # optional: fetch sources on demand
-script = "fetch.sh"                   # pinned shallow clone into src/ (gitignored)
-probe = "src/picorv32.v"              # fetch runs when this file is missing
+tier = 2                         # 1..11, see the tier table in notes/benchmark-suite-plan.md
+tags = ["gate"]                  # `gate` = the per-change subset
+variant_of = "picorv32"          # optional: reports pair variants with their parent
+top = "testbench"
+incdirs = []                     # include dirs for the baseline tools
+
+[fetch]                          # optional: sources fetched or generated on demand
+script = "fetch.sh"              # pinned shallow clone / generator; run when `probe` is missing
+probe = "src/picorv32.v"
+
 [clotho]
 files = ["src/picorv32.v", "testbench.v"]
-args = []                             # extra clotho flags (e.g. "-O")
+args = []                        # extra clotho flags
+expected = "ok"                  # or "refused" (with a `note`)
+
 [check]
-stdout_regex = "TIMEOUT"              # sanity gate before any timing
-[oracles.verilator]
-enabled = false                       # per-case tool disable
-note = "why"
-files = ["..."]                       # optional per-tool file list override
+stdout_regex = "TIMEOUT"         # pins a value derived from an independent reference
+
+[limits]                         # defaults: memory 8G, timeout_s 900, threads 1
+memory = "4G"
+
+[milestones]
+unit = "cycles"                  # or transactions, iterations, ...
+k = [1000, 10000, 100000]        # powers of ten, below the testbench's natural end
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]                      # unified diff (-p1) against the case directory
+patch = "edits/rtl.patch"        # kinds: rtl (a leaf module), tb
+
+[oracles.verilator]              # per-tool: enabled, files, args, expected, note
+args = ["-UVERILATOR"]
 ```
 
-Commands run with the case directory as cwd (relative paths like
-`firmware/firmware.hex` resolve there).
+Fetched third-party sources are pinned by full SHA and never committed. Expected output
+comes from the LRM or the design's own definition (a reference model written before
+any simulator ran, or the firmware's own source), never from a simulator's output
+(`docs/VERIFICATION.md`).
 
-### picorv32
+A tool installed outside the system PATH is located via `tools.local.json` (gitignored;
+copy `tools.local.json.example`), a `{tool: bindir}` map.
 
-Stock `picorv32.v` (pinned YosysHQ/picorv32 @ 87c89ac via `fetch.sh`) plus a
-vendored `testbench.v` from the same SHA with the `$test$plusargs` /
-`$value$plusargs` sites disabled (clotho TODO); runs to the testbench's
-1M-cycle watchdog `TIMEOUT`, a fixed deterministic cycle count.
-`firmware/firmware.hex` is a 16-instruction program written for Clotho (a delay
-loop that prints `OK` and writes the testbench's pass flag; source in `firmware.S`), checked in so the
-case needs no toolchain. Verilator is disabled as an oracle: its harness drives the clock
-from C++ without AXI delay randomization and ends at firmware completion —
-a different workload.
+## Recipes
+
+A recipe maps a tool and a scenario step to commands (`bench/recipes.py`); adding a tool
+or a Clotho mode adds a row, not harness logic: `clotho-run`, `clotho-build`,
+`verilator`, `verilator-O3`, `icarus`.

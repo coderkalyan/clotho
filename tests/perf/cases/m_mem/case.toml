@@ -2,6 +2,7 @@ name = "m_mem"
 description = "Module-level unpacked memory array: logic [31:0] mem [0:65535] read and written with a dynamic index, 16 operations per clock edge at strides 1, 3, 17 and 101, each write read back at once (read after write) plus a second read elsewhere, folded into a checksum; the whole array is folded at the end. Isolates unpacked-array element access in 4-state logic; unit = clock cycles."
 top = "top"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["design.sv"]

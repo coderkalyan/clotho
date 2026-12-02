@@ -2,6 +2,7 @@ name = "m_mailbox"
 description = "Mailbox put/get ping-pong: a driver and 1 or 3 worker processes in a ring of mailboxes, in four phases (2 processes unbounded, 2 bounded(1), 4 unbounded, 4 bounded(1)). Isolates mailbox put/get cost and the process switches that blocking get/put on a bounded mailbox force. Unit: one round trip (the driver flips tick per round)."
 top = "tb_mailbox"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["tb.sv"]

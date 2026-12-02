@@ -2,6 +2,7 @@ name = "picorv32"
 description = "Stock picorv32 core + AXI testbench run to the 1M-cycle watchdog TIMEOUT (fixed, deterministic cycle count)."
 top = "testbench"
 tier = 2
+tags = ["gate"]
 
 [fetch]
 script = "fetch.sh"

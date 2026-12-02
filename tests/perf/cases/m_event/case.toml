@@ -2,6 +2,7 @@ name = "m_event"
 description = "Named event ping-pong between two processes: three pairs run in sequence, 10000000 round trips each (@e/@e, wait(e.triggered)/wait(e.triggered), mixed). Each round trip is two event triggers, two process wakeups and two one-unit delays. Isolates event trigger/wake cost; unit = round trips (transactions)."
 top = "top"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["design.sv"]

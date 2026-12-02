@@ -2,6 +2,7 @@ name = "m_mem_wide"
 description = "Packed-array twin of m_mem: one logic [4095:0][31:0] vector (131072 bits) with dynamic element read/write and a dynamic byte-lane part-select write, 16 operations per clock edge at strides 1, 3, 17 and 101, folded into a checksum; the whole vector is folded at the end. Isolates dynamic indexing into a very wide packed value; unit = clock cycles."
 top = "top"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["design.sv"]

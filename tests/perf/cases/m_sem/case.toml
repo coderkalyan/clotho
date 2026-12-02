@@ -2,6 +2,7 @@ name = "m_sem"
 description = "Semaphore get/put among 4 processes: a token ring whose order is fixed by construction, then 4 processes contending for a single-key semaphore. Isolates semaphore get/put and wake-up cost. Unit: one token pass or critical section."
 top = "tb_sem"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["tb.sv"]

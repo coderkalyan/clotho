@@ -2,6 +2,7 @@ name = "m_alloc"
 description = "Object allocation churn: per iteration 4 class objects (small and medium, with handles to each other, forming cycles), a ring of 64 survivors, the rest garbage. Isolates allocation and the collector's work. Unit: one iteration (4 allocations)."
 top = "tb_alloc"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["tb.sv"]

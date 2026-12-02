@@ -2,6 +2,7 @@ name = "coremark_cv32e40p"
 description = "OpenHW cv32e40p (RV32IMC integer core) running EEMBC CoreMark to its self-checking CRC. Industrial-class SystemVerilog core (packages, structs, enums, multi-dim packed arrays, unique case-inside, assignment patterns) driven by its own example testbench (mm_ram + magic-address char/exit peripherals). Firmware is bare-metal CoreMark (mcycle timing, ee_printf to the char register). ITER=10 ~= 5.0M cycles."
 top = "tb_top"
 tier = 2
+tags = ["gate"]
 
 [fetch]
 # fetch.sh clones the pinned core + CoreMark, stages src/, builds coremark.hex.

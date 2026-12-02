@@ -8,7 +8,7 @@ regression policy decides pass/fail. Exit code is compare's: 0 clean, 1 on a
 significant regression.
 
 Only the clotho binary varies between the two runs; the SV sources, cycle
-counts, hyperfine settings, and host are identical, which is what makes the
+counts, repeat count, and host are identical, which is what makes the
 delta attributable to the change under test.
 
     bench-diff.py --base main --head my-feature
@@ -66,10 +66,11 @@ def build_clotho(repo, ref, work):
 
 
 def run_perf(binary, out, cases, runs):
-    cmd = [sys.executable, str(PERF), "run", "--clotho", str(binary),
-           "--out", str(out), "--runs", str(runs)]
-    if cases:
-        cmd += ["--cases", *cases]
+    """Measure the gate cases (or --cases) under clotho-run, cold, into `out`."""
+    cmd = [sys.executable, str(PERF), "survey", "--clotho", str(binary), "--out", str(out),
+           "--reps", str(runs), "--recipes", "clotho-run", "--scenarios", "cold"]
+    cmd += ["--cases", *cases] if cases else ["--tags", "gate"]
+    out.unlink(missing_ok=True)  # a survey merges into an existing file
     subprocess.run(cmd, check=True)
 
 

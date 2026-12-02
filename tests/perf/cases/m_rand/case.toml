@@ -2,6 +2,7 @@ name = "m_rand"
 description = "Unconstrained $urandom, $urandom_range and class randomize() (no constraints). Isolates the cost of the random-number calls and of randomize() on a constraint-free class. Checks only distribution-independent properties. Unit: one iteration (6 random calls)."
 top = "tb_rand"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["tb.sv"]

@@ -2,6 +2,7 @@ name = "m_fork"
 description = "fork/join churn: per iteration a fork-join of 3 children, a join_any plus disable fork (killing a slow child) and a join_none plus wait fork. Isolates process creation, join and kill cost. Unit: one iteration (three fork groups, 7 child processes)."
 top = "tb_fork"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["tb.sv"]

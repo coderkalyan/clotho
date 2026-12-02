@@ -2,6 +2,7 @@ name = "m_vif"
 description = "Virtual-interface drive: a class holds a `virtual bus_if` handle and each clock edge drives three signals (nonblocking) and reads one through it; a module samples the same interface through its port, folds the samples into a checksum and drives the ack back. Isolates virtual-interface member access and the class-to-signal NBA path; unit = clock cycles."
 top = "top"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["design.sv"]

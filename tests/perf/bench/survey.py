@@ -275,10 +275,13 @@ def run(args, clotho):
     recipes = [RECIPES[r] for r in ids]
     tools_local = load_tools_local()
     runner = runner_info(args.threads, args.mem_cap, clotho, tools_local)
-    out = Path(args.out) if args.out else RESULTS_DIR / f"{runner['id']}.json"
+    out_dir = getattr(args, "out_dir", None) or RESULTS_DIR
+    out = Path(args.out) if args.out else out_dir / f"{getattr(args, 'prefix', '')}{runner['id']}.json"
+    args.written_path = out
 
     doc = {"schema": SCHEMA, "runner": runner, "cases": {}}
-    if out.is_file():  # merge: a partial run keeps other cases' numbers
+    # merge: a partial run keeps other cases' numbers (a gate run starts fresh)
+    if out.is_file() and not getattr(args, "fresh", False):
         with open(out) as f:
             old = json.load(f)
         if old.get("schema") == SCHEMA and old["runner"]["id"] == runner["id"]:

@@ -2,6 +2,7 @@ name = "hazard3"
 description = "Wren6991 Hazard3 RISC-V core (RV32IMACB + debug, all extensions) running a fixed multiply/divide compute kernel to a deterministic checksum. Larger and gnarlier than picorv32: AHB-Lite, C-decompressor, PMP, triggers, sequential muldiv."
 top = "tb_hazard3"
 tier = 2
+tags = ["gate"]
 
 # Header search dir for oracle front ends (iverilog etc.). Clotho's slang
 # frontend searches the including file's own directory, so it needs none.

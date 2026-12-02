@@ -57,22 +57,26 @@ sha() { [ -f "$1.sha" ] && cut -c1-12 "$1.sha" || echo "unknown"; }
   echo "head bin: $head_bin  (sha $(sha "$head_bin"))"
 } | tee "$out/env.txt"
 
+# The gate cases (tag `gate`), or --cases: clotho-run, cold, $runs repeats, one thread.
+sel=(--tags gate); [ ${#cases[@]} -gt 0 ] && sel=(--cases "${cases[@]}")
+
 run_one() {
   local label=$1 bin=$2 json=$3
   echo "[bench-remote] $label: $bin"
-  "${PIN[@]}" python3 "$PERF" run --clotho "$bin" --out "$json" --runs "$runs" \
-    ${cases[@]+--cases "${cases[@]}"}
+  "${PIN[@]}" python3 "$PERF" survey --clotho "$bin" --out "$json" --reps "$runs" \
+    --recipes clotho-run --scenarios cold --threads 1 "${sel[@]}"
 }
 
 run_one base "$base_bin" "$base_json"
 run_one head "$head_bin" "$head_json"
 
 if [ "$oracles" = 1 ]; then
-  echo "[bench-remote] oracles (iverilog, verilator)"
-  # Oracles benchmark the workload once (binary-independent); written into the
-  # perf tree's oracles.json, which compare reads as non-gating context.
-  "${PIN[@]}" python3 "$PERF" oracles --tools iverilog verilator --runs "$runs" \
-    ${cases[@]+--cases "${cases[@]}"} || echo "[bench-remote] oracles failed (non-fatal)"
+  echo "[bench-remote] baselines (verilator, verilator-O3, icarus)"
+  # Other simulators on the same workload (binary-independent), written next to the
+  # reports as non-gating context: `perf.py report --results baselines.json`.
+  "${PIN[@]}" python3 "$PERF" survey --clotho "$head_bin" --out "$out/baselines.json" \
+    --reps "$runs" --recipes verilator verilator-O3 icarus --scenarios cold --threads 1 \
+    "${sel[@]}" || echo "[bench-remote] baselines failed (non-fatal)"
 fi
 
 echo "[bench-remote] compare (gate)"
@@ -82,6 +86,6 @@ set +e
 rc=${PIPESTATUS[0]}
 set -e
 
-cp "$PERF_DIR/oracles.json" "$out/" 2>/dev/null || true
+cp "$out/baselines.json" "$out/oracles.json" 2>/dev/null || true
 echo "[bench-remote] report bundle -> $out (gate rc=$rc)"
 exit "$rc"

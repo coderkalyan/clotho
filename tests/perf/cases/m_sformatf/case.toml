@@ -2,6 +2,7 @@ name = "m_sformatf"
 description = "$sformatf / $sformat / string concatenation with %d %h %s %0t in a hot loop, with length and byte checksums of the results. Isolates string formatting and string-building cost. Unit: one iteration (four strings)."
 top = "tb_sformatf"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["tb.sv"]

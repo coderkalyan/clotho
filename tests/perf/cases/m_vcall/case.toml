@@ -2,6 +2,7 @@ name = "m_vcall"
 description = "Virtual method dispatch: 24 handles of 12 dynamic types in a 4-level class hierarchy (base, mid, sub_a/sub_b, leaf0..7; overrides chain through super.f), 32 virtual calls per clock edge folded into a running 32-bit checksum. Isolates the cost of a megamorphic virtual call and super-call chains."
 top = "top"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["design.sv"]

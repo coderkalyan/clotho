@@ -2,6 +2,7 @@ name = "m_assoc"
 description = "Associative arrays, dynamic array and queue churn: per transaction an int-keyed and a string-keyed insert/lookup/conditional delete, a dynamic-array write/read with periodic new[n](old) resize and fresh new[n], and a queue push_back/pop_front with occasional insert/delete, folded into a checksum. Isolates the runtime container engines; unit = transactions."
 top = "top"
 tier = 1
+tags = ["gate"]
 
 [clotho]
 files = ["design.sv"]
