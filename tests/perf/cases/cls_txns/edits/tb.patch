@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -276,6 +276,7 @@
+   class test;
+     task run(virtual tick_if tick, vbus_t vif);
+       env e = new(tick);
++      $display("bench edit: tb");
+       for (int unsigned a = 0; a < N_AGENTS; a++) e.add_agent(a, vif);
+       e.run();
+     endtask
