@@ -28,6 +28,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+from bench import report as bench_report
 from bench import survey as bench_survey
 from bench.measure import PHASE_RES
 from bench.tools import load_tools_local, on_path, tool_env
@@ -389,6 +390,9 @@ def main():
     sp = sub.add_parser("oracles", help="benchmark iverilog/verilator -> oracles.json")
     add_common(sp)
     sp.add_argument("--tools", nargs="+", choices=sorted(ORACLE_BINS), metavar="TOOL")
+    sp = sub.add_parser("report", help="render the survey report from a results file")
+    sp.add_argument("--results", metavar="JSON", help="default: the newest in results/")
+    sp.add_argument("--out", metavar="DIR", help="default: next to the results file")
     sp = sub.add_parser("survey", help="measure cases under recipes, each step in a capped "
                                         "scope -> results/<runner>.json")
     sp.add_argument("--cases", nargs="+", metavar="NAME")
@@ -426,6 +430,11 @@ def main():
         cmd_oracles(args)
     elif args.cmd == "survey":
         sys.exit(bench_survey.run(args, ensure_build(args)))
+    elif args.cmd == "report":
+        results = Path(args.results) if args.results else sorted(
+            (HERE / "results").glob("*.json"), key=lambda p: p.stat().st_mtime)[-1]
+        out = Path(args.out) if args.out else results.with_suffix("")
+        print(f"wrote {bench_report.report(results, out)}")
 
 
 if __name__ == "__main__":
