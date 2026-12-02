@@ -45,20 +45,56 @@ def busy_cores(window_s=1.0):
     return os.cpu_count() * (1.0 - (i1 - i0) / total) if total else 0.0
 
 
+MEASURING_RE = re.compile(
+    r"hyperfine|callgrind|valgrind|\bperf (stat|record)\b|bench-diff|bench-remote|"
+    r"perf\.py (run|baseline|oracles|survey)|taskset -c")
+
+
+def others_measuring():
+    """Command lines of other processes that look like a timing or profiling run.
+
+    Another session's measurement has priority over ours: it is pinned (taskset), under a
+    profiler, or one of the timing harnesses. Our own survey and its children are excluded
+    by process group of this interpreter's ancestry (the survey's scopes run under
+    systemd, so they are matched by the harness's own script name instead).
+    """
+    mine = {os.getpid(), os.getppid()}
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        if int(pid) in mine:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            continue
+        if not MEASURING_RE.search(cmd) or "scope_inner.py" in cmd or "systemd-run" in cmd:
+            continue
+        if "bench-suite" in cmd and "perf.py" in cmd:
+            continue  # this checkout's survey (also invoked as a parent of this process)
+        found.append(cmd[:160])
+    return found
+
+
 def wait_quiet(max_busy_cores, wait_s=120.0):
-    """Block until the machine is quiet; raise Contended if it stays busy.
+    """Block until the machine is quiet and no one else is measuring; else raise Contended.
 
     Measures current usage rather than the load average, which our own previous runs
-    inflate for minutes. Returns {"busy_cores": ..., "load1": ...} for the record.
+    inflate for minutes. Another session's timing or profiling run (others_measuring)
+    always has priority: we wait for it to finish, then re-check. Returns
+    {"busy_cores": ..., "load1": ...} for the record.
     """
     deadline = time.monotonic() + wait_s
     while True:
+        others = others_measuring()
         busy = busy_cores()
-        if busy <= max_busy_cores:
+        if not others and busy <= max_busy_cores:
             return {"busy_cores": round(busy, 2), "load1": os.getloadavg()[0]}
         if time.monotonic() >= deadline:
-            raise Contended(f"{busy:.1f} cores busy for {wait_s:.0f}s (limit {max_busy_cores}); "
-                            "refusing to benchmark on a loaded machine")
+            why = (f"another session is measuring ({others[0]})" if others
+                   else f"{busy:.1f} cores busy (limit {max_busy_cores})")
+            raise Contended(f"{why} for {wait_s:.0f}s; refusing to benchmark. "
+                            "Raise --wait-quiet to keep waiting.")
 
 
 def text_bytes(exe):
@@ -85,3 +121,11 @@ def artifact_bytes(paths):
             if not lib.startswith(SYSTEM_LIB_DIRS):
                 seen[lib] = os.path.getsize(lib)
     return sum(seen.values())
+
+
+if __name__ == "__main__":
+    # `python3 -m bench.measure`: print and exit 1 if another session is measuring.
+    import sys
+    o = others_measuring()
+    print("\n".join(o))
+    sys.exit(1 if o else 0)
