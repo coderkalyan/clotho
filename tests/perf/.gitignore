@@ -24,3 +24,9 @@ cases/*/hyperfine.json
 __pycache__/
 # Machine-local oracle tool bindirs (install-specific paths).
 tools.local.json
+!cases/m_vcall/design.sv
+!cases/m_event/design.sv
+!cases/m_vif/design.sv
+!cases/m_mem/design.sv
+!cases/m_mem_wide/design.sv
+!cases/m_assoc/design.sv

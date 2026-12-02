@@ -1,0 +1,32 @@
+name = "m_vcall"
+description = "Virtual method dispatch: 24 handles of 12 dynamic types in a 4-level class hierarchy (base, mid, sub_a/sub_b, leaf0..7; overrides chain through super.f), 32 virtual calls per clock edge folded into a running 32-bit checksum. Isolates the cost of a megamorphic virtual call and super-call chains."
+top = "top"
+tier = 1
+
+[clotho]
+files = ["design.sv"]
+
+[check]
+# Expected value from ref.py (independent pure-Python model of the class arithmetic,
+# LRM 8.15 super, 8.20 virtual methods, 11.4.3 modulo-2**32 arithmetic); never from a
+# simulator. ref.py is too slow at this size; ref.c is the same arithmetic written
+# separately and equals ref.py at 200000 and at 100 cycles (checked). Regenerate with:
+# cc -O2 -o /tmp/r ref.c && /tmp/r 20000000 32
+stdout_regex = "m_vcall calls=640000000 acc=0650967e"
+
+[oracles.iverilog]
+expected = "refused"
+note = "error: Code generation had 1 error(s)."
+
+[oracles.verilator]
+enabled = true
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [100, 1000, 10000, 100000, 1000000, 10000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # no RTL in this case; the testbench is the only edit target

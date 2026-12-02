@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -21,6 +21,7 @@
+     output bit [31:0] acc
+ );
+   event ping, pong;
++  initial $display("bench edit: rtl");
+   bit [31:0] ping_data, pong_data;
+ 
+   initial begin

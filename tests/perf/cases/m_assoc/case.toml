@@ -1,0 +1,30 @@
+name = "m_assoc"
+description = "Associative arrays, dynamic array and queue churn: per transaction an int-keyed and a string-keyed insert/lookup/conditional delete, a dynamic-array write/read with periodic new[n](old) resize and fresh new[n], and a queue push_back/pop_front with occasional insert/delete, folded into a checksum. Isolates the runtime container engines; unit = transactions."
+top = "top"
+tier = 1
+
+[clotho]
+files = ["design.sv"]
+
+[check]
+# Expected values from ref.py (independent pure-Python dict/list model; LRM 7.5.1 dynamic
+# arrays, 7.8-7.9 associative arrays, 7.10 queues, 11.4.3 modulo-2**32 arithmetic); never
+# from a simulator. Regenerate with: ./ref.py 12000000
+stdout_regex = "m_assoc txns=12000000 acc=b253c378 ai=849 as=196 dyn=42 q=911 sum=7d8c6b76 8c30237b 5590487b"
+
+[oracles.iverilog]
+expected = "refused"
+note = "design.sv:20: error: Type names are not valid expressions here. | design.sv:20: internal error: I do not know how to elaborate this expression. | design.sv:20: error: Dimensions must be constant. (associative array declaration)"
+
+[oracles.verilator]
+enabled = true
+
+[milestones]
+unit = "transactions"  # changes of `tick`, flipped once per transaction (bench_marker ANY_CHANGE)
+k = [10, 100, 1000, 10000, 100000, 1000000, 10000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # no RTL in this case; the testbench is the only edit target

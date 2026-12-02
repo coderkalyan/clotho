@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -71,6 +71,7 @@
+   // Transaction tick: one flip per completed round trip (trips of exactly one pair
+   // change per time step), in its own time step.
+   reg tick = 1'b0;
++  initial $display("bench edit: tb");
+   always @(ta or tb or tc) tick = ~tick;
+ 
+ `ifdef BENCH_MARKS

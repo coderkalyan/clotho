@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -70,6 +70,7 @@
+ module top;
+   localparam int CYCLES = 500000;
+   localparam bit [31:0] SEED = 32'h2545F491;
++  initial $display("bench edit: tb");
+ 
+   reg clk = 1'b0;
+   always #5 clk = ~clk;

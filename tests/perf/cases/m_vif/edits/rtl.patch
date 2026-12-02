@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -48,6 +48,7 @@
+     output bit done
+ );
+   int edges;
++  initial $display("bench edit: rtl");
+ 
+   initial begin
+     acc = 32'd1;

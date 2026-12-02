@@ -1,0 +1,33 @@
+name = "m_vif"
+description = "Virtual-interface drive: a class holds a `virtual bus_if` handle and each clock edge drives three signals (nonblocking) and reads one through it; a module samples the same interface through its port, folds the samples into a checksum and drives the ack back. Isolates virtual-interface member access and the class-to-signal NBA path; unit = clock cycles."
+top = "top"
+tier = 1
+
+[clotho]
+files = ["design.sv"]
+
+[check]
+# Expected values from ref.py (independent pure-Python cycle model; LRM 4.5 and 10.4.2 for
+# NBA visibility, 25.9 for virtual interfaces, 11.4.3 for modulo-2**32 arithmetic); never
+# from a simulator. Regenerate with: ./ref.py 20000000
+stdout_regex = "m_vif nvalid=17498715 acc=05bc77d0 acks=17498714"
+
+[oracles.iverilog]
+expected = "refused"
+note = "design.sv:18: syntax error | design.sv:18: error: Invalid class item. | design.sv:22: syntax error (virtual interface handle in a class)"
+
+[oracles.verilator]
+enabled = true
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [100, 1000, 10000, 100000, 1000000, 10000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in the leaf module bus_mon
+
+[edits.tb]
+patch = "edits/tb.patch"

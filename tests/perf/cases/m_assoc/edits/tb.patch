@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -12,6 +12,7 @@
+   localparam bit [31:0] SEED = 32'h1B873593;
+ 
+   reg tick = 1'b0;
++  initial $display("bench edit: tb");
+ 
+ `ifdef BENCH_MARKS
+   bench_marker #(.ANY_CHANGE(1)) bench_marker_i (.clk(tick));

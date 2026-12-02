@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -23,6 +23,7 @@
+   logic [4:0] b;
+   logic [31:0] fold;
+   logic [31:0] stride;
++  initial $display("bench edit: rtl");
+   int cyc = 0;
+ 
+   initial begin
