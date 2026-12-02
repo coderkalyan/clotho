@@ -1,0 +1,10 @@
+--- a/tb_ibex.sv
++++ b/tb_ibex.sv
+@@ -53,6 +53,7 @@
+ 
+   // The SoC's clock, whichever of the two ways it got it.
+   wire clk = dut.clk_sys;
++  initial $display("bench edit: tb");
+ 
+ `ifdef BENCH_MARKS
+   bench_marker bench_marker_i (.clk(clk));

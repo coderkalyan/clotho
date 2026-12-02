@@ -1,0 +1,15 @@
+# Fetched + staged Ibex sources and firmware sources (see fetch.sh).
+/src/
+/_clone/
+/_gen/
+/fw/common/
+/fw/port/
+/fw/cm/
+# Firmware build intermediates (coremark.hex is the committed image).
+/fw/coremark.elf
+/fw/coremark.bin
+# Run / oracle artifacts: the SoC's console log and the instruction trace, tool outputs.
+/ibex_simple_system.log
+/trace_core_*.log
+/iv.out
+/obj_dir/

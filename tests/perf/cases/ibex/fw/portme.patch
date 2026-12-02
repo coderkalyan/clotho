@@ -1,0 +1,15 @@
+--- a/port/core_portme.c
++++ b/port/core_portme.c
+@@ -179,12 +179,5 @@
+   dump_pcounts();
+ #endif
+ 
+-  CORE_TICKS elapsed = get_time();
+-  float coremark_mhz;
+-
+-  coremark_mhz = (1000000.0f * (float)ITERATIONS) / elapsed;
+-
+-  ee_printf("CoreMark / MHz: %f\n", coremark_mhz);
+-
+   p->portable_id = 0;
+ }

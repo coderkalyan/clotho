@@ -1,0 +1,6 @@
+# Fetched + staged SERV sources and firmware (see fetch.sh).
+/src/
+/_clone/
+# Oracle / run artifacts.
+/iv.out
+/obj_dir/

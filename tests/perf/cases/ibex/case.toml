@@ -1,0 +1,191 @@
+name = "ibex"
+description = "lowRISC Ibex (RV32IM, the 'small' configuration: two-stage pipeline, 3-cycle multiplier, no caches) in its examples/simple_system SoC (1 MB RAM, bus, timer, simulator-control peripheral) running EEMBC CoreMark to its self-checking CRCs. SystemVerilog with packages, enum-typed parameters, the lowRISC prim_* library (generated wrappers over generic implementations), RVFI tracer, assertion macros and DPI exports."
+top = "tb_ibex"
+tier = 2
+
+# Header search dir for oracle front ends (iverilog, verilator). Clotho's slang frontend searches
+# the including file's own directory, and fetch.sh stages every header next to its includer.
+incdirs = ["src"]
+
+[fetch]
+script = "fetch.sh"
+# Fetch runs when this file is missing (staged flat by fetch.sh, which also builds coremark.hex
+# when riscv32-unknown-elf-gcc is on PATH).
+probe = "src/ibex_top.sv"
+
+[clotho]
+# RVFI: ibex_top_tracing.sv $fatal's without it (the stock simple-system build defines it).
+args = ["-DRVFI"]
+# Clotho refuses the design (clotho lint reports exactly these four errors, nothing else): with
+# no tool define, prim_assert.sv selects its standard assertion macros (INC_ASSERT), and ibex_top.sv
+# asserts on elements of an unpacked array of a packed struct, pending_dside_accesses_q[...]:
+#   src/ibex_top.sv:1205:13: error: a concurrent assertion may only sample a variable with a packed
+#   value; a string, an event, an unpacked aggregate, and a dynamic array / queue / associative
+#   array are not supported [unsupported-construct]      (same text at 1210:13 and 1220:24, twice)
+# The sampled operand is a packed struct element. Kept as a refusal; no source is patched.
+expected = "refused"
+note = "src/ibex_top.sv:1205:13: error: a concurrent assertion may only sample a variable with a packed value; a string, an event, an unpacked aggregate, and a dynamic array / queue / associative array are not supported [unsupported-construct] (also 1210:13 and 1220:24, the latter twice)"
+# What FuseSoC resolves for lowrisc:ibex:ibex_simple_system, minus modules nothing instantiates
+# (see fetch.sh); packages first, the SoC top and the testbench last.
+files = [
+  "src/prim_util_pkg.sv",
+  "src/prim_ram_1p_pkg.sv",
+  "src/prim_ram_2p_pkg.sv",
+  "src/prim_cipher_pkg.sv",
+  "src/prim_count_pkg.sv",
+  "src/prim_mubi_pkg.sv",
+  "src/prim_secded_pkg.sv",
+  "src/ibex_pkg.sv",
+  "src/ibex_tracer_pkg.sv",
+  "src/bus.sv",
+  "src/ibex_alu.sv",
+  "src/ibex_branch_predict.sv",
+  "src/ibex_compressed_decoder.sv",
+  "src/ibex_controller.sv",
+  "src/ibex_core.sv",
+  "src/ibex_counter.sv",
+  "src/ibex_cs_registers.sv",
+  "src/ibex_csr.sv",
+  "src/ibex_decoder.sv",
+  "src/ibex_dummy_instr.sv",
+  "src/ibex_ex_block.sv",
+  "src/ibex_fetch_fifo.sv",
+  "src/ibex_icache.sv",
+  "src/ibex_id_stage.sv",
+  "src/ibex_if_stage.sv",
+  "src/ibex_load_store_unit.sv",
+  "src/ibex_lockstep.sv",
+  "src/ibex_multdiv_fast.sv",
+  "src/ibex_multdiv_slow.sv",
+  "src/ibex_pmp.sv",
+  "src/ibex_prefetch_buffer.sv",
+  "src/ibex_register_file_ff.sv",
+  "src/ibex_register_file_fpga.sv",
+  "src/ibex_register_file_latch.sv",
+  "src/ibex_top.sv",
+  "src/ibex_top_tracing.sv",
+  "src/ibex_tracer.sv",
+  "src/ibex_wb_stage.sv",
+  "src/prim_and2.sv",
+  "src/prim_buf.sv",
+  "src/prim_clock_gating.sv",
+  "src/prim_clock_mux2.sv",
+  "src/prim_count.sv",
+  "src/prim_flop.sv",
+  "src/prim_generic_and2.sv",
+  "src/prim_generic_buf.sv",
+  "src/prim_generic_clock_gating.sv",
+  "src/prim_generic_clock_mux2.sv",
+  "src/prim_generic_flop.sv",
+  "src/prim_generic_ram_1p.sv",
+  "src/prim_generic_ram_2p.sv",
+  "src/prim_lfsr.sv",
+  "src/prim_onehot_check.sv",
+  "src/prim_onehot_enc.sv",
+  "src/prim_onehot_mux.sv",
+  "src/prim_prince.sv",
+  "src/prim_ram_1p.sv",
+  "src/prim_ram_1p_adv.sv",
+  "src/prim_ram_1p_scr.sv",
+  "src/prim_ram_2p.sv",
+  "src/prim_secded_22_16_dec.sv",
+  "src/prim_secded_22_16_enc.sv",
+  "src/prim_secded_28_22_dec.sv",
+  "src/prim_secded_28_22_enc.sv",
+  "src/prim_secded_39_32_dec.sv",
+  "src/prim_secded_39_32_enc.sv",
+  "src/prim_secded_64_57_dec.sv",
+  "src/prim_secded_64_57_enc.sv",
+  "src/prim_secded_72_64_dec.sv",
+  "src/prim_secded_72_64_enc.sv",
+  "src/prim_secded_hamming_22_16_dec.sv",
+  "src/prim_secded_hamming_22_16_enc.sv",
+  "src/prim_secded_hamming_39_32_dec.sv",
+  "src/prim_secded_hamming_39_32_enc.sv",
+  "src/prim_secded_hamming_72_64_dec.sv",
+  "src/prim_secded_hamming_72_64_enc.sv",
+  "src/prim_secded_hamming_76_68_dec.sv",
+  "src/prim_secded_hamming_76_68_enc.sv",
+  "src/prim_secded_inv_22_16_dec.sv",
+  "src/prim_secded_inv_22_16_enc.sv",
+  "src/prim_secded_inv_28_22_dec.sv",
+  "src/prim_secded_inv_28_22_enc.sv",
+  "src/prim_secded_inv_39_32_dec.sv",
+  "src/prim_secded_inv_39_32_enc.sv",
+  "src/prim_secded_inv_64_57_dec.sv",
+  "src/prim_secded_inv_64_57_enc.sv",
+  "src/prim_secded_inv_72_64_dec.sv",
+  "src/prim_secded_inv_72_64_enc.sv",
+  "src/prim_secded_inv_hamming_22_16_dec.sv",
+  "src/prim_secded_inv_hamming_22_16_enc.sv",
+  "src/prim_secded_inv_hamming_39_32_dec.sv",
+  "src/prim_secded_inv_hamming_39_32_enc.sv",
+  "src/prim_secded_inv_hamming_72_64_dec.sv",
+  "src/prim_secded_inv_hamming_72_64_enc.sv",
+  "src/prim_secded_inv_hamming_76_68_dec.sv",
+  "src/prim_secded_inv_hamming_76_68_enc.sv",
+  "src/prim_subst_perm.sv",
+  "src/ram_2p.sv",
+  "src/simulator_ctrl.sv",
+  "src/timer.sv",
+  "src/ibex_simple_system.sv",
+  "tb_ibex.sv",
+]
+
+[check]
+# CoreMark's own self-check, with expected values from no simulator (ref.py):
+#  * seedcrc and the list/matrix/state CRCs are the "2K performance run" entries of the known-CRC
+#    tables in core_main.c (seeds 0, 0, 0x66, 2000 bytes of data): 0xe9f5, 0xe714, 0x1fd7, 0x8e3a.
+#  * crcfinal depends on the iteration count (file `iterations`) and comes from running the same C
+#    sources natively on the host, which must itself print "Correct operation validated".
+# The firmware prints "Correct operation validated" only if the three kernel CRCs match the
+# tables. Lines are matched in order with anything (BENCH_MARK lines) allowed in between.
+stdout_regex = 'Iterations\s*: 5\s[\s\S]*seedcrc\s*: 0xe9f5\s[\s\S]*\[0\]crclist\s*: 0xe714\s[\s\S]*\[0\]crcmatrix\s*: 0x1fd7\s[\s\S]*\[0\]crcstate\s*: 0x8e3a\s[\s\S]*\[0\]crcfinal\s*: 0xf24c\s[\s\S]*Correct operation validated'
+
+[limits]
+memory = "4G"
+
+[oracles.verilator]
+# The unmodified ibex_simple_system.sv is refused by Verilator 5.052 (its VERILATOR-only branch
+# assigns the clock and reset ports to variables that have an initial value; the error has no -Wno-):
+#   %Error-CONTASSINIT: src/ibex_simple_system.sv:57:19: Continuous assignment to variable with
+#   initial value: 'clk_sys'
+# Two tool options let Verilator simulate the unmodified sources anyway:
+#   -UVERILATOR       takes the generic branch of ibex_simple_system.sv (the one every other
+#                     simulator takes: the SoC generates its own clock and reset). It also makes
+#                     prim_assert.sv pick its standard assertion macros, as for any tool that is
+#                     not Verilator; Verilator without --assert ignores concurrent assertions.
+#   --x-initial-edge  Verilator documents it as "emulation of event driven simulators which
+#                     trigger an edge on a transition from X to 1/0". Needed: the clock gate is
+#                     closed while reset is asserted (core_busy_q resets to 0), so the CSR flops
+#                     (priv_lvl_q, ...) are only reset by the asynchronous falling edge of rst_ni
+#                     that 4-state simulators see as X->0 at time 0. Without it the core starts in
+#                     U-mode and CoreMark's first CSR access traps (illegal instruction at
+#                     PC 0x100254, `csrs 0x7c0, 1`).
+# Whether to keep this recipe or record the stock refusal instead is the suite owner's call.
+args = ["-DRVFI", "-UVERILATOR", "--x-initial-edge"]
+
+[oracles.iverilog]
+# Icarus 13 refuses the packages (first diagnostics, verbatim):
+#   src/prim_cipher_pkg.sv:23: sorry: packed array parameters are not supported yet.
+#   src/prim_mubi_pkg.sv:31: syntax error
+#   src/prim_mubi_pkg.sv:31: error: Malformed statement
+#   src/prim_mubi_pkg.sv:32: sorry: "inside" expressions not supported yet.
+#   src/ibex_pkg.sv:327: syntax error
+#   I give up.
+args = ["-DRVFI"]
+expected = "refused"
+note = "src/prim_cipher_pkg.sv:23: sorry: packed array parameters are not supported yet. | src/prim_mubi_pkg.sv:31: syntax error | src/prim_mubi_pkg.sv:32: sorry: \"inside\" expressions not supported yet. | src/ibex_pkg.sv:327: syntax error | I give up."
+
+[milestones]
+unit = "cycles"  # rising edges of the SoC clock (dut.clk_sys), from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000, 1000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in the ALU, a leaf module
+
+[edits.tb]
+patch = "edits/tb.patch"

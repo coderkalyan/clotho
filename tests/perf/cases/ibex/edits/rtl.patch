@@ -1,0 +1,10 @@
+--- a/src/ibex_alu.sv
++++ b/src/ibex_alu.sv
+@@ -32,6 +32,7 @@
+   output logic              is_equal_result_o
+ );
+   import ibex_pkg::*;
++  initial $display("bench edit: rtl");
+ 
+   logic [31:0] operand_a_rev;
+   logic [32:0] operand_b_neg;

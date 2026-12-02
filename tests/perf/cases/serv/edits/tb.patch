@@ -1,0 +1,10 @@
+--- a/tb_serv.sv
++++ b/tb_serv.sv
+@@ -38,6 +38,7 @@
+   wire q;
+ 
+   always #31 clk = ~clk;
++  initial $display("bench edit: tb");
+ 
+   initial begin
+     repeat (4) @(posedge clk);

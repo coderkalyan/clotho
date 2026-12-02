@@ -1,0 +1,80 @@
+name = "serv"
+description = "olofk/serv, the bit-serial RV32I core, in its servant SoC (RAM, timer, GPIO) running the repository's prebuilt Zephyr hello-world image until its console text is complete. One instruction takes tens of clocks, so each simulated clock does very little work and a run is a very large number of clock edges: it isolates per-activation cost. Pure-SystemVerilog self-checking bench decoding the firmware's bit-banged UART on the GPIO pin."
+top = "tb_serv"
+tier = 2
+
+[fetch]
+script = "fetch.sh"
+# Staged by fetch.sh from the pinned olofk/serv clone (RTL + sw/zephyr_hello.hex).
+probe = "src/servant.v"
+
+[clotho]
+# SERV_CLEAR_RAM: serv_rf_ram.v zeroes the register file at time 0. The upstream `sim`
+# target (servant.core, default tool icarus) defines it for 4-state simulators.
+args = ["-DSERV_CLEAR_RAM"]
+# serv.core `core`, servile.core `rtl` (minus servile_rf_mem_if.v) and servant.core `soc`
+# file lists, then the testbench. serv_rf_top.v and servile_rf_mem_if.v are left out: servant
+# never instantiates them, so they would be second top modules. tb_serv.sv is last and ends
+# by restoring `default_nettype wire (several SERV files leave it at none).
+files = [
+  "src/serv_bufreg.v",
+  "src/serv_bufreg2.v",
+  "src/serv_alu.v",
+  "src/serv_csr.v",
+  "src/serv_ctrl.v",
+  "src/serv_decode.v",
+  "src/serv_immdec.v",
+  "src/serv_mem_if.v",
+  "src/serv_rf_if.v",
+  "src/serv_rf_ram_if.v",
+  "src/serv_rf_ram.v",
+  "src/serv_state.v",
+  "src/serv_debug.v",
+  "src/serv_top.v",
+  "src/serv_aligner.v",
+  "src/serv_compdec.v",
+  "src/servile_mux.v",
+  "src/servile_arbiter.v",
+  "src/servile.v",
+  "src/servant_timer.v",
+  "src/servant_gpio.v",
+  "src/servant_mux.v",
+  "src/servant_ram.v",
+  "src/servant.v",
+  "tb_serv.sv",
+]
+
+[check]
+# Where the expected text comes from (no simulator involved):
+#  * olofk/serv README.md, "Running pre-built test software", for sw/zephyr_hello.hex: "Both
+#    should yield an output ending with ***** Booting Zephyr OS zephyr-v1.14.1-4-gc7c2d62513fe
+#    ***** / Hello World! service".
+#  * ref.py: a pure-Python RV32I + Zicsr model executes the image and decodes the GPIO stores
+#    the firmware's bit-banged UART driver makes. It yields these 84 bytes (CR LF after each
+#    line) and asserts that this regex matches the line the testbench prints.
+# tb_serv.sv compares every received byte against that text and prints the line below only on
+# a complete match; \r and \n are printed as the two characters backslash-r / backslash-n.
+stdout_regex = 'SERV UART OK: 84 bytes: \*{5} Booting Zephyr OS zephyr-v1\.14\.1-4-gc7c2d62513fe \*{5}\\r\\nHello World! service\\r\\n'
+
+[limits]
+memory = "4G"
+
+[oracles.verilator]
+args = ["-DSERV_CLEAR_RAM"]
+note = "2-state; the testbench's receiver arms only after it sees the line high, so the 0 the GPIO flop starts at is not a start bit."
+
+[oracles.iverilog]
+args = ["-DSERV_CLEAR_RAM"]
+
+[milestones]
+unit = "cycles"  # rising clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000, 1000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in the ALU, a leaf module
+
+[edits.tb]
+patch = "edits/tb.patch"

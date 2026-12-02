@@ -1,0 +1,10 @@
+--- a/src/serv_alu.v
++++ b/src/serv_alu.v
+@@ -28,6 +28,7 @@
+    input wire  [B:0] i_buf,
+    output wire [B:0] o_rd);
+ 
++   initial $display("bench edit: rtl");
+    wire [B:0]  result_add;
+    wire [B:0]  result_slt;
+ 
