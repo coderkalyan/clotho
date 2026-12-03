@@ -1,0 +1,10 @@
+--- a/tb_apb.sv
++++ b/tb_apb.sv
+@@ -97,6 +97,7 @@
+ 
+   initial begin
+     repeat (4) @(negedge clk);
++    $display("bench edit: tb");
+     presetn = 1'b1;  // changes at a falling edge, so no sampled tick sees it move
+     // directed
+     xfer(1, 8'h00, 32'hA5A5A5A5, 0); idle(0);

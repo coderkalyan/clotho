@@ -1,0 +1,10 @@
+--- a/cov_monitor.sv
++++ b/cov_monitor.sv
+@@ -90,6 +90,7 @@
+   int unsigned xl_sum;
+ 
+   initial begin
++    $display("bench edit: tb");
+     for (int j = 0; j < NTH; j++) begin
+       cgs[j] = new;
+       cgs[j].option.at_least = TH[j];

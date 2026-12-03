@@ -1,0 +1,36 @@
+name = "sva_apb_explicit"
+description = "sva_apb with an explicit `disable iff (!presetn)` on every assert property and cover property in the checker (no `default disable iff`): same slave and testbench (referenced through ../sva_apb), same model (../sva_apb/ref.py), same expected lines. Measures the assertion cost on a Clotho that ignores default disable iff (see sva_apb)."
+top = "tb_apb"
+tier = 8
+tags = []
+variant_of = "sva_apb"
+
+[clotho]
+files = ["../sva_apb/apb_slave.sv", "apb_checker.sv", "../sva_apb/tb_apb.sv"]
+
+[check]
+# The first line is the matched text (identical in every tool); the checker's line is required by a
+# lookahead, because a tool may print its own lines (Verilator's "Verilog $finish") between them.
+# Identical to sva_apb: the model (ref.py there, python3 ../sva_apb/ref.py --xfers 400000) does not
+# depend on how the reset disable is written.
+stdout_regex = 'APB_TB_DONE xfers=400011 wr=131295 rd=174835 err=93881 rdsum=2240353392 mism=0(?=[\s\S]*APB_SVA ticks=1661519 setup=400011 stable=261952 penable=661963 rose=300140 fell=300140 err=93881 bound=400011 ctrl=87614 data=87774 scratch=87089 status=87490 unmapped=50044 fail=0)'
+
+[limits]
+memory = "4G"
+
+[milestones]
+unit = "cycles"
+k = [1000, 10000, 100000, 1000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "long"]
+
+[oracles.verilator]
+# Concurrent assertions and cover actions are off by default: --assert enables assert property, and
+# --coverage-user makes cover property's action blocks run (without it every c_* counter stays 0).
+# With both, Verilator 5.052 prints every number of the expected lines. It writes coverage.dat.
+args = ["--assert", "--coverage-user"]
+
+[oracles.iverilog]
+expected = "refused"
+note = "apb_checker.sv:19: syntax error | apb_checker.sv:19: error: Invalid module item. | apb_checker.sv:20: syntax error (default clocking in the checker; Icarus 13 has no SVA)"

@@ -1,0 +1,53 @@
+name = "sva_apb"
+description = "APB3 slave peripheral (register block: CTRL, DATA with 1 wait state, read-only STATUS, SCRATCH with 2 wait states, pslverr on unmapped addresses and read-only writes) driven by a pure-SystemVerilog APB master with a deterministic directed + LCG stream (400011 transfers), and a bus-protocol checker attached with `bind`: named sequences and properties with |->, |=>, ##n, [*n], $rose/$fell/$stable, throughout and ##[m:n]; assert property with action-block counters, cover property for the non-vacuous pass counts. The checker's counts are predicted by ref.py. Companion case sva_apb_fail injects one violation."
+top = "tb_apb"
+tier = 8
+tags = []
+
+[clotho]
+# FAILS TODAY, deliberately kept (expected is left unset: wrong output is a failure, not a refusal).
+# Clotho silently ignores `default disable iff (!presetn);` (LRM 16.15), so the checker's attempts
+# also run in the 4 reset ticks. It prints ticks=1661523 (model and Verilator: 1661519) and fell=300141
+# (model: 300140; an x->0 $fell at a reset tick); every other count matches. Minimal repro with the
+# observed counts: dis_repro.sv. sva_apb_explicit is the same bench with explicit disable iff.
+files = ["apb_slave.sv", "apb_checker.sv", "tb_apb.sv"]
+note = "wrong output: default disable iff (LRM 16.15) is ignored; ticks=1661523 (expected 1661519), fell=300141 (expected 300140); see dis_repro.sv"
+
+[check]
+# The first line is the matched text (identical in every tool); the checker's line is required by a
+# lookahead, because a tool may print its own lines (Verilator's "Verilog $finish") between them.
+# Expected lines come from ref.py, a pure-Python cycle model of the bus protocol and of every
+# property's definition, written before any simulator ran the design; not from simulator output.
+# Re-derive with:  python3 ref.py --xfers 400000
+# APB_TB_DONE is the testbench's own tally (self-checked against its register model, mism=0);
+# APB_SVA is printed by the bound checker's final block. Each count is the number of attempts
+# matching the property's antecedent and consequent (cover property), so vacuous passes, whose
+# pass-action semantics differ between tools, are not part of any pinned number; `ticks` is the
+# pass counter of an assert with no antecedent (every sampled tick outside reset passes it).
+stdout_regex = 'APB_TB_DONE xfers=400011 wr=131295 rd=174835 err=93881 rdsum=2240353392 mism=0(?=[\s\S]*APB_SVA ticks=1661519 setup=400011 stable=261952 penable=661963 rose=300140 fell=300140 err=93881 bound=400011 ctrl=87614 data=87774 scratch=87089 status=87490 unmapped=50044 fail=0)'
+
+[limits]
+memory = "4G"
+
+[milestones]
+unit = "cycles"  # rising clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000, 1000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in the leaf module apb_slave
+
+[edits.tb]
+patch = "edits/tb.patch"
+
+[oracles.verilator]
+# Concurrent assertions and cover actions are off by default: --assert enables assert property, and
+# --coverage-user makes cover property's action blocks run (without it every c_* counter stays 0).
+# With both, Verilator 5.052 prints every number of the expected lines. It writes coverage.dat.
+args = ["--assert", "--coverage-user"]
+
+[oracles.iverilog]
+expected = "refused"
+note = "apb_checker.sv:19: syntax error | apb_checker.sv:19: error: Invalid module item. | apb_checker.sv:20: syntax error (default clocking in the checker; Icarus 13 has no SVA)"

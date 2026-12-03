@@ -1,0 +1,10 @@
+--- a/apb_slave.sv
++++ b/apb_slave.sv
+@@ -23,6 +23,7 @@
+   wire access = psel && penable;
+   wire mapped = idx <= 6'd3;
+   wire ro_write = pwrite && idx == 6'd2;
++  initial $display("bench edit: rtl");
+   wire err = !mapped || ro_write;
+ 
+   function automatic logic [1:0] waits(input logic [5:0] i);

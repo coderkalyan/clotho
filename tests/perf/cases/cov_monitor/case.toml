@@ -1,0 +1,49 @@
+name = "cov_monitor"
+description = "Covergroup-heavy monitor: one covergroup with value, range and array bins (bins mlen[] = {[5:8]}), transition bins (0=>1, 1=>0, 1=>2=>3), ignore_bins on two coverpoints, and two crosses (one with an ignore_bins select over binsof), instantiated five times with option.at_least = 1, 100, 1000, 2000, 3000 and sampled once per transaction of a 30000-transaction LCG stream. The testbench prints exact bin hit counts (shadow counters it keeps itself) and each instance's get_inst_coverage(covered, total); ref.py predicts both. No percentages."
+top = "cov_top"
+tier = 8
+tags = []
+
+[clotho]
+files = ["cov_monitor.sv"]
+# Clotho refuses at the first cross (`clotho lint` reports this one error; transition bins, which
+# docs/design/functional-coverage.md also lists as refused, are not reached): kept as a refusal.
+expected = "refused"
+note = "cov_monitor.sv:94:16: error: cross coverage (LRM 19.6) is not supported [unsupported-construct]"
+
+[check]
+# Expected lines come from ref.py, a pure-Python model of the stimulus and of the bin definitions
+# (LRM 19.5 bins, 19.5.2 transitions, 19.5.5 ignore_bins, 19.6 crosses, 19.11.1 bins counted),
+# written before any simulator ran the design; not from simulator output. Re-derive with:
+#   python3 ref.py --txns 30000
+# COV_BINS: shadow counters kept by the testbench per bin. COV_CG: the covergroup instances' own
+# get_inst_coverage(covered, total) per at_least threshold (bins with at least that many hits).
+stdout_regex = 'COV_BINS n=30000 addr=7663,14926,6704,707 op=7564,7552,7444,7440 trans=1946,1865,434 len=1974,5561,1842,1905,1806,1925,13110,1877 resp=24267,5733 x_op_resp=6142,1422,6090,1462,6016,1428,6019,1421 x_len_op=501,1368,451,3264,27656\s+COV_CG 1=58/58 100=58/58 1000=38/58 2000=23/58 3000=23/58'
+
+[limits]
+memory = "4G"
+
+[milestones]
+unit = "transactions"  # bench_marker flips once per sampled transaction
+k = [10, 100, 1000, 10000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # a $display at the start of the stimulus; the checked lines are unchanged
+
+[oracles.verilator]
+# Not a refusal but a wrong answer, so the case is disabled for Verilator (n/a) with the reason. With
+# -Wno-fatal Verilator 5.052 builds and runs it, prints COV_BINS exactly as ref.py (the shadow
+# counters: an independent check of the stimulus and bin definitions) but ignores every covergroup
+# construct it cannot model and prints `COV_CG 1=0/0 100=0/0 1000=0/0 2000=0/0 3000=0/0`.
+# Warnings: %Warning-COVERIGN: cov_monitor.sv:59:35: Unsupported: 'binsof' in coverage select
+# expression | cov_monitor.sv:59:58: Unsupported: '&&' in coverage select expression |
+# cov_monitor.sv:59:7: Unsupported: explicit coverage cross bins.
+enabled = false
+note = "wrong answer, not a refusal: builds with COVERIGN warnings (binsof, &&, explicit cross bins) and prints COV_CG 0/0 for every instance (get_inst_coverage returns 0/0); COV_BINS matches ref.py"
+
+[oracles.iverilog]
+expected = "refused"
+note = "cov_monitor.sv:24: syntax error | cov_monitor.sv:24: error: Invalid module item. | cov_monitor.sv:25: syntax error (covergroup)"
