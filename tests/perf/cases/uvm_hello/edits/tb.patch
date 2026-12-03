@@ -1,0 +1,10 @@
+--- a/hello.sv
++++ b/hello.sv
+@@ -27,6 +27,7 @@
+ 
+     task run_phase(uvm_phase phase);
+       phase.raise_objection(this);
++      $display("bench edit: tb");
+       `uvm_info("HELLO", "hello", UVM_LOW)
+       for (int i = 0; i < 1000; i++) begin
+         tk.tick = ~tk.tick;  // one flip per time step: the marker's unit

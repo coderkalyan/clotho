@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -21,6 +21,7 @@
+     input  logic [3:0]  a,
+     output logic [31:0] q
+ );
++  initial $display("bench edit: rtl");
+   assign q = (d ^ (d >> 7)) + {28'd0, a} + 32'd77;
+ endmodule
+ 

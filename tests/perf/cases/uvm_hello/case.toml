@@ -1,0 +1,48 @@
+name = "uvm_hello"
+description = "Hello-world UVM: a uvm_test that raises an objection, prints one uvm_info, ticks 1000 times and drops the objection. Compile-dominated: the cost is the Accellera UVM 2020.3.1 library (uvm_pkg, ~180 files), not the simulation. UVM_NO_DPI for every tool (the regex/hdl DPI part needs a C library)."
+top = "hello_top"
+tier = 7
+tags = ["gate"]
+incdirs = ["src/src"]
+
+[fetch]
+script = "fetch.sh"
+probe = "src/src/uvm_pkg.sv"
+
+[clotho]
+args = ["-DUVM_NO_DPI", "+incdir+src/src"]
+files = ["src/src/uvm_pkg.sv", "hello.sv"]
+
+[check]
+# Expected text is the test's own: the uvm_info line ("[HELLO] hello", printed by the UVM report
+# handler for id HELLO in component uvm_test_top) and UVM's final report summary, which must
+# report no errors and no fatals. The INFO count is not pinned: it includes the library's own
+# messages. Nothing here comes from a simulator's output.
+stdout_regex = 'UVM_INFO \S+ @ 0: uvm_test_top \[HELLO\] hello(?=[\s\S]*UVM_ERROR :\s+0\s+UVM_FATAL :\s+0)'
+
+[limits]
+memory = "4G"
+
+[milestones]
+unit = "transactions"  # bench_marker flips: one tick per time unit, 1000 in total
+k = [10, 100]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # an extra $display in the test class; the checked lines are unchanged
+
+[oracles.verilator]
+# The generated C++ is 2000+ files; one g++ process peaked at 2.6 GiB, so the harness's -j 2 (two
+# compilers at once) exceeds the 4G cap and the build is OOM-killed. --build-jobs 1 (a later option
+# than the harness's -j) keeps the C++ compile serial; verilation itself needs 0.5 GiB.
+args = ["-DUVM_NO_DPI", "+incdir+src/src", "--build-jobs", "1"]
+
+[oracles.iverilog]
+# Icarus 13 stops in the UVM kit itself, in the stub that UVM_NO_DPI selects (it has no `chandle`):
+#   src/src/dpi/uvm_svcmd_dpi.svh:81: syntax error
+#   I give up.
+args = ["-DUVM_NO_DPI"]
+expected = "refused"
+note = "src/src/dpi/uvm_svcmd_dpi.svh:81: syntax error | I give up. (function chandle uvm_dpi_regcomp(string regex): iverilog 13 has no chandle type)"

@@ -1,0 +1,6 @@
+# Fetched + staged UVM kit (see ../uvm_common/fetch_uvm.sh); design.sv is generated (see fetch.sh).
+/src/
+/_clone/
+# Oracle / run artifacts.
+/iv.out
+/obj_dir/
