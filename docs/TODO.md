@@ -87,6 +87,9 @@ Milestones, in order; lower ones unblock higher ones:
 - [ ] **`disable` of a target that can suspend in a callee** (9.6.2) — a target parked in a
   time-consuming task call or an `expect` cannot be aborted. A block or task whose body calls
   a subroutine that forks is refused too: those children are not in it.
+- [ ] **An `always` event control naming a variable of the block it controls** (9.4.2, 9.3.4)
+  — `always @(a or b.n) begin : b int n; ... end` is refused as a reference to an unknown
+  signal, and so is every later hierarchical reference to `b.n`.
 - [ ] **Thousands of straight-line statements over wide values** — LLVM's type legalizer
   recurses once per store of a value above 128 bits (a 4-state vector above 64 bits) in one
   block and overflows the compile thread's stack, so the JIT dies with SIGSEGV.
