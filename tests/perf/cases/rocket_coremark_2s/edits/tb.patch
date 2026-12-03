@@ -1,0 +1,10 @@
+--- a/src/tb_rocket.sv
++++ b/src/tb_rocket.sv
+@@ -35,6 +35,7 @@
+   bit clk   = 1'b0;
+   bit reset = 1'b1;
+   always #5 clk = ~clk;
++  initial $display("bench edit: tb");
+ 
+ `ifdef BENCH_MARKS
+   bench_marker bench_marker_i (.clk(clk));

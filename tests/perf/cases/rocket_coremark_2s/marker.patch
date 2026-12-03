@@ -1,0 +1,13 @@
+--- a/src/tb_rocket.sv
++++ b/src/tb_rocket.sv
+@@ -36,6 +36,10 @@
+   bit reset = 1'b1;
+   always #5 clk = ~clk;
+ 
++`ifdef BENCH_MARKS
++  bench_marker bench_marker_i (.clk(clk));
++`endif
++
+   initial begin
+     reset = 1'b1;
+     repeat (RESET_CYCLES) @(posedge clk);

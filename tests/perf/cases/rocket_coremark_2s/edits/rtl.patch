@@ -1,0 +1,10 @@
+--- a/src/rtl/AMOALU.sv
++++ b/src/rtl/AMOALU.sv
+@@ -91,6 +91,7 @@
+                 io_rhs,	// src/main/scala/rocket/AMOALU.scala:58:14
+   output bit [63:0] io_out	// src/main/scala/rocket/AMOALU.scala:58:14
+ );
++  initial $display("bench edit: rtl");
+ 
+   bit [7:0]  io_mask_0 ; assign io_mask_0 = io_mask;	// src/main/scala/rocket/AMOALU.scala:54:7
+   bit [4:0]  io_cmd_0 ; assign io_cmd_0 = io_cmd;	// src/main/scala/rocket/AMOALU.scala:54:7
