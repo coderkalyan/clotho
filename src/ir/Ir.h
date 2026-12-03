@@ -3761,6 +3761,11 @@ struct LvalueRoot {
     bool whole;
 };
 
+// The lvalue operand of a select instruction (bit / part / element / member
+// select, array slice), the one lvalue_root walks; kNoIndex for any other
+// instruction.
+Index select_base(const Ir& ir, Index i);
+
 // Walk an lvalue select chain (bit / part / element selects) to its root leaf.
 // The single walker every lvalue-classifying pass shares (NBA targeting, task
 // copy-out targets, may-z storage resolution), so they cannot drift apart when
