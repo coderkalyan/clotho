@@ -330,6 +330,14 @@ void alias_copies(Design& design);
 // "Unread logic".
 void remove_unread_processes(Design& design);
 
+// Take out of each `always` procedure's event control (Process::wait_events) the
+// variables of its unit that only that procedure's blocking assignments write,
+// a port, a named event, a signal a child port binds and a name another unit
+// writes excepted: a process never waits while it runs, so such a variable never
+// changes while it waits (LRM 9.4.2). Leaves a list it would empty unchanged.
+// See docs/design/scheduler-rules.md, S31.
+void prune_self_waits(Design& design);
+
 // Expand `design` into the flat Module: every unit copied once per instance,
 // with each extern declaration resolved to the definition its import names. The
 // Module takes over the design's pool. Instances are numbered depth-first in

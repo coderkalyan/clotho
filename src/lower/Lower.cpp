@@ -1022,9 +1022,11 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         }
         ir::alias_copies(*design);
         // A poisoned module is still analysed (`lint`), and a partial one is an
-        // editor's view of one file: both want every process as written.
+        // editor's view of one file: both want every process and event control as
+        // written.
         if (!as_written && !poisoned && !partial) {
             ir::remove_unread_processes(*design);
+            ir::prune_self_waits(*design);
         }
         module = ir::flatten(std::move(*design));
     }

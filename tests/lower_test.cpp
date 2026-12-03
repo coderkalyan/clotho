@@ -1087,7 +1087,9 @@ TEST_CASE("a task-body write does not subtract a block-level read") {
 TEST_CASE("always @* keeps an intermediate that is both read and written") {
     // LRM 9.4.2.2 (Example 2): @* excludes only identifiers appearing solely
     // as an assignment's LHS; tmp is read, so it stays sensitive -- unlike
-    // always_comb, which subtracts written signals (9.2.2.2.1 (b)).
+    // always_comb, which subtracts written signals (9.2.2.2.1 (b)). Lowered as
+    // written: build and run then drop t, which only this block writes
+    // (ir::prune_self_waits).
     const LowerResult r = lower_text(R"(
         module m(input a, input b, input c, output reg y);
             reg t;
@@ -1096,7 +1098,11 @@ TEST_CASE("always @* keeps an intermediate that is both read and written") {
                 y = t | c;
             end
         endmodule
-    )");
+    )",
+                                     nullptr,
+                                     ir::SystemAccess::Off,
+                                     false,
+                                     /*as_written=*/true);
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
 
     const ir::Process* p = find_level_process(*r.module);
