@@ -1,0 +1,10 @@
+--- a/src/design/exu/el2_exu_alu_ctl.sv
++++ b/src/design/exu/el2_exu_alu_ctl.sv
+@@ -49,6 +49,7 @@
+    output logic                  pred_correct_out,   // NPC control
+    output el2_predict_pkt_t     predict_p_out       // Predicted branch structure
+   );
++   initial $display("bench edit: rtl");
+ 
+ 
+    logic               [31:0]    zba_a_in;

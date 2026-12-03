@@ -1,0 +1,128 @@
+name = "veer_el2"
+description = "Cores-VeeR-EL2 (tag 2.0), the default target in its AXI4 build (configs/veer.config -target=default -set build_axi4): RV32IMC with Zba/Zbb/Zbc/Zbs, 64 KiB ICCM and DCCM with ECC, a 16 KiB two-way ECC instruction cache, branch predictor, PIC, DMA slave, debug module and JTAG, about 26.6k lines of SystemVerilog in 46 files (design/flist). Parameters come from a generated struct (el2_param.vh) and the wrapper takes its SRAM macros through two modports of one interface (el2_mem_if). Driven by a bench written for this suite (tb_veer.sv: clock/reset, AXI4 slaves over one RAM, the SRAM macros, serial-I/O store for console and exit) running EEMBC CoreMark (the profile-generation configuration, two iterations, 1200 bytes of data) to its self-checking CRCs. Code and constants run from the AXI RAM through the instruction cache; .data, .bss and the stack live in the DCCM."
+top = "tb_veer"
+tier = 3
+
+# Header search dirs for the oracle front ends (iverilog, verilator): el2_param.vh, el2_pdef.vh,
+# pic_map_auto.h (generated, in the snapshot) and el2_dec_csr_equ_*.svh (design/include).
+incdirs = ["src/snapshots/default", "src/design/include"]
+
+[fetch]
+# fetch.sh clones the pinned core, runs its configuration script, fetches the pinned CoreMark and
+# builds coremark.hex when riscv32-unknown-elf-gcc is on PATH.
+script = "fetch.sh"
+probe = "src/design/el2_veer_wrapper.sv"
+
+[clotho]
+# slang gives each `-v` library file its own compilation unit that does not see the macros the
+# primary files define (RV_FPGA_OPTIMIZE, TEC_RV_ICG, ... come from the generated
+# common_defines.vh), unlike the other tools. Without the last two options clotho refuses the
+# case: src/design/lib/beh_lib.sv:770:8: error: unknown macro or compiler directive
+# '`TEC_RV_ICG' (6 errors, all of this kind, all in beh_lib.sv).
+args = ["-Isrc/snapshots/default", "-Isrc/design/include", "--single-unit", "--libraries-inherit-macros"]
+# What tools/Makefile compiles (the generated defines, el2_def.sv with the el2_pkg package and the
+# generated el2_pdef.vh), then design/flist in order; flist's `-v` entries are library files,
+# whose modules are only instantiated when referenced (mem_lib.sv alone defines ~130 SRAM
+# macro modules, of which the bench uses five). design/lib/el2_mem_if.sv is the interface the
+# flist reaches through `-y design/lib`. The bench is last.
+files = [
+  "src/snapshots/default/common_defines.vh",
+  "src/design/include/el2_def.sv",
+  "src/snapshots/default/el2_pdef.vh",
+  "src/design/lib/el2_mem_if.sv",
+  "src/design/el2_veer_wrapper.sv",
+  "src/design/el2_mem.sv",
+  "src/design/el2_pic_ctrl.sv",
+  "src/design/el2_veer.sv",
+  "src/design/el2_dma_ctrl.sv",
+  "src/design/el2_pmp.sv",
+  "src/design/ifu/el2_ifu_aln_ctl.sv",
+  "src/design/ifu/el2_ifu_compress_ctl.sv",
+  "src/design/ifu/el2_ifu_ifc_ctl.sv",
+  "src/design/ifu/el2_ifu_bp_ctl.sv",
+  "src/design/ifu/el2_ifu_ic_mem.sv",
+  "src/design/ifu/el2_ifu_mem_ctl.sv",
+  "src/design/ifu/el2_ifu_iccm_mem.sv",
+  "src/design/ifu/el2_ifu.sv",
+  "src/design/dec/el2_dec_decode_ctl.sv",
+  "src/design/dec/el2_dec_gpr_ctl.sv",
+  "src/design/dec/el2_dec_ib_ctl.sv",
+  "src/design/dec/el2_dec_pmp_ctl.sv",
+  "src/design/dec/el2_dec_tlu_ctl.sv",
+  "src/design/dec/el2_dec_trigger.sv",
+  "src/design/dec/el2_dec.sv",
+  "src/design/exu/el2_exu_alu_ctl.sv",
+  "src/design/exu/el2_exu_mul_ctl.sv",
+  "src/design/exu/el2_exu_div_ctl.sv",
+  "src/design/exu/el2_exu.sv",
+  "src/design/lsu/el2_lsu.sv",
+  "src/design/lsu/el2_lsu_clkdomain.sv",
+  "src/design/lsu/el2_lsu_addrcheck.sv",
+  "src/design/lsu/el2_lsu_lsc_ctl.sv",
+  "src/design/lsu/el2_lsu_stbuf.sv",
+  "src/design/lsu/el2_lsu_bus_buffer.sv",
+  "src/design/lsu/el2_lsu_bus_intf.sv",
+  "src/design/lsu/el2_lsu_ecc.sv",
+  "src/design/lsu/el2_lsu_dccm_mem.sv",
+  "src/design/lsu/el2_lsu_dccm_ctl.sv",
+  "src/design/lsu/el2_lsu_trigger.sv",
+  "src/design/dbg/el2_dbg.sv",
+  "src/design/dmi/dmi_mux.v",
+  "src/design/dmi/dmi_wrapper.v",
+  "src/design/dmi/dmi_jtag_to_core_sync.v",
+  "src/design/dmi/rvjtag_tap.v",
+  "src/design/lib/el2_lib.sv",
+  "-v", "src/design/lib/beh_lib.sv",
+  "-v", "src/design/lib/mem_lib.sv",
+  "src/design/lib/ahb_to_axi4.sv",
+  "src/design/lib/axi4_to_ahb.sv",
+  "tb_veer.sv",
+]
+
+[check]
+# CoreMark's own self-check, with expected values from no simulator (ref.py):
+#  * seedcrc and the list/matrix/state CRCs are the "profile generation run" entries of the
+#    known-CRC tables in core_main.c (seeds 8, 8, 8, 1200 bytes of data, 400 per algorithm):
+#    0x4eaf, 0x6a79, 0x5608, 0xe5a4.
+#  * crcfinal depends on the iteration count (file `iterations`) and comes from running the same
+#    C sources and this case's port on the host, which must itself print "Correct operation
+#    validated" (ref.py): 0x8420 after two iterations.
+#  * "Total ticks" is the timed region in clock cycles: no reference exists for it, so only a
+#    number is required. The survey compares the matched text across tools, which includes that
+#    number: every tool that runs the case must print the same cycle count.
+# The firmware prints "Correct operation validated" only if the three kernel CRCs match the
+# tables. Lines are matched in order with anything (BENCH_MARK lines) allowed in between.
+stdout_regex = 'Profile generation run parameters for coremark\.\s[\s\S]*CoreMark Size\s*: 400\s[\s\S]*Total ticks\s*: \d+\s[\s\S]*Iterations\s*: 2\s[\s\S]*seedcrc\s*: 0x4eaf\s[\s\S]*\[0\]crclist\s*: 0x6a79\s[\s\S]*\[0\]crcmatrix\s*: 0x5608\s[\s\S]*\[0\]crcstate\s*: 0xe5a4\s[\s\S]*\[0\]crcfinal\s*: 0x8420\s[\s\S]*Correct operation validated'
+
+[limits]
+memory = "4G"
+
+[milestones]
+unit = "cycles"  # rising edges of the core clock, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in the ALU control, a leaf module (one instance)
+
+[edits.tb]
+patch = "edits/tb.patch"
+
+[oracles.iverilog]
+# Icarus 13 does not parse interface ports with modports (el2_veer_wrapper.sv:389
+# `el2_mem_if.veer_icache_src el2_icache_export`, el2_mem.sv:84, el2_ifu_ic_mem.sv:53, ...) nor
+# an unpacked-array localparam with an assignment pattern (el2_pic_ctrl.sv:75
+# `localparam int GW_CONFIG[...] = '{default:0}`). First
+# diagnostics, verbatim (iverilog prints its version banner first because the file list carries
+# the flist's `-v`, which is "verbose" to it):
+#   src/design/el2_veer_wrapper.sv:389: syntax error
+#   src/design/el2_veer_wrapper.sv:1: Errors in port declarations.
+#   src/design/el2_mem.sv:84: syntax error
+#   src/design/el2_mem.sv:1: Errors in port declarations.
+#   src/design/el2_pic_ctrl.sv:75: syntax error
+#   src/design/el2_pic_ctrl.sv:75: error: Invalid module item.
+# (also el2_ifu_ic_mem.sv:53, 143, 745, el2_ifu_iccm_mem.sv:41, el2_lsu_dccm_mem.sv:48)
+expected = "refused"
+note = "src/design/el2_veer_wrapper.sv:389: syntax error | src/design/el2_veer_wrapper.sv:1: Errors in port declarations. | src/design/el2_mem.sv:84: syntax error | src/design/el2_mem.sv:1: Errors in port declarations. | src/design/el2_pic_ctrl.sv:75: syntax error | src/design/el2_pic_ctrl.sv:75: error: Invalid module item."

@@ -1,0 +1,13 @@
+# Fetched, generated and staged by fetch.sh (see there).
+/src/
+/_clone/
+/_gen/
+/_perl/
+/fw/cm/
+/fw/gen/
+# Firmware build intermediates (coremark.hex is the committed image).
+/fw/coremark.elf
+/fw/coremark.bin
+# Run / oracle artifacts: tool outputs.
+/iv.out
+/obj_dir/

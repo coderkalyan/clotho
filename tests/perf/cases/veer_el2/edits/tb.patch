@@ -1,0 +1,10 @@
+--- a/tb_veer.sv
++++ b/tb_veer.sv
+@@ -197,6 +197,7 @@
+ 
+   reg clk = 1'b0;
+   always #5 clk = ~clk;
++  initial $display("bench edit: tb");
+ 
+   reg rst_l = 1'b1;
+   initial begin
