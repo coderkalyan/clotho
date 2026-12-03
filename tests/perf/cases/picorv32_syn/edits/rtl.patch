@@ -1,0 +1,10 @@
+--- a/src/picorv32_axi_net.v
++++ b/src/picorv32_axi_net.v
+@@ -4,6 +4,7 @@
+ , pcpi_insn, pcpi_rs1, pcpi_rs2, pcpi_wr, pcpi_rd, pcpi_wait, pcpi_ready, irq, eoi, trace_valid, trace_data);
+   input clk;
+   wire clk;
++  initial $display("bench edit: rtl");
+   input resetn;
+   wire resetn;
+   output trap;

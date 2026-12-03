@@ -1,0 +1,60 @@
+name = "picorv32_syn"
+description = "The picorv32 core of the picorv32 case as a gate-level netlist: picorv32_axi (ENABLE_MUL, ENABLE_DIV, ENABLE_IRQ, ENABLE_TRACE) synthesized by yosys to AND/NAND/OR/NOR/XOR/XNOR/MUX/NOT gates and D flip-flops, no cell library, flattened into one module of bit-level assigns and always blocks, with the parent's AXI testbench, firmware and 1M-cycle watchdog unchanged. Isolates the cost of a netlist of tiny bit-level processes against the same core as RTL; prints the same TIMEOUT as picorv32."
+top = "testbench"
+tier = 5
+variant_of = "picorv32"
+
+[fetch]
+# fetch.sh runs yosys on ../picorv32's pinned core and copies its testbench and firmware
+# (running ../picorv32/fetch.sh first when those sources are missing).
+script = "fetch.sh"
+probe = "src/picorv32_axi_net.v"
+
+[clotho]
+# SYNTH_TEST makes the testbench instantiate picorv32_axi without parameter overrides: the
+# netlist has them baked in (as in the upstream `make test_synth`).
+# The testbench comes first: it sets `timescale 1 ns / 1 ps, which then covers the netlist, as
+# yosys writes none. With the netlist first Clotho refuses the design: "design element does not
+# have a time scale defined but others in the design do" (its --loose-timescale accepts it).
+args = ["-DSYNTH_TEST"]
+files = ["src/testbench.v", "src/picorv32_axi_net.v"]
+
+[check]
+# Identical to cases/picorv32. Where the expected text comes from (no simulator involved):
+# firmware/firmware.S spins 200000 iterations of `addi t0,t0,-1; bnez t0,delay` before it
+# prints OK, and the picorv32 README ("Cycles per Instruction Performance", ALU reg+immediate
+# 3 cycles, branch taken 5) gives at least 200000 * (3 + 5) = 1.6M cycles for that loop on the
+# core as configured here, against the testbench's 1M-cycle watchdog. So the watchdog fires
+# first and the run prints TIMEOUT and nothing else; any other exit (an OUT-OF-BOUNDS access,
+# a trap line, an error) is a broken simulation. TIMEOUT alone cannot tell a netlist that runs
+# the firmware from one that does nothing, so fetch.sh's zero power-up state was checked
+# against the RTL: an identical AXI read trace over the first 20000 clock edges (Icarus).
+stdout_regex = "TIMEOUT"
+
+[limits]
+memory = "4G"
+
+[oracles.iverilog]
+enabled = true
+args = ["-DSYNTH_TEST"]
+# Gate-level events are slow in vvp: the cold run is minutes long.
+timeout_s = 3600
+
+[oracles.verilator]
+enabled = true
+# As in picorv32: the testbench module sits under `ifndef VERILATOR (stock picorv32 pairs it
+# with a C++ harness). -UVERILATOR makes Verilator run this SystemVerilog testbench.
+args = ["-UVERILATOR", "-DSYNTH_TEST"]
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in the netlist's one module
+
+[edits.tb]
+patch = "edits/tb.patch"

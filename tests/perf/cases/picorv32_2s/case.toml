@@ -1,0 +1,49 @@
+name = "picorv32_2s"
+description = "The 2-state twin of the picorv32 case: picorv32.v and its AXI testbench with every net and variable rewritten to `bit` (to2state.py, run by fetch.sh), the same firmware, the same 1M-cycle watchdog. Isolates the cost of 4-state values on identical logic; prints the same TIMEOUT as picorv32."
+top = "testbench"
+tier = 4
+variant_of = "picorv32"
+
+[fetch]
+# fetch.sh converts ../picorv32's sources into src/ and copies its firmware image
+# (running ../picorv32/fetch.sh first when those sources are missing).
+script = "fetch.sh"
+probe = "src/picorv32.v"
+
+[clotho]
+files = ["src/picorv32.v", "src/testbench.v"]
+
+[check]
+# Identical to cases/picorv32. Where the expected text comes from (no simulator involved):
+# firmware/firmware.S spins 200000 iterations of `addi t0,t0,-1; bnez t0,delay` before it
+# prints OK, and the picorv32 README ("Cycles per Instruction Performance", ALU reg+immediate
+# 3 cycles, branch taken 5) gives at least 200000 * (3 + 5) = 1.6M cycles for that loop on the
+# core as configured here, against the testbench's 1M-cycle watchdog. So the watchdog fires
+# first and the run prints TIMEOUT and nothing else; any other exit (an OUT-OF-BOUNDS access,
+# a trap line, an error) is a broken simulation.
+stdout_regex = "TIMEOUT"
+
+[limits]
+memory = "4G"
+
+[oracles.iverilog]
+enabled = true
+
+[oracles.verilator]
+enabled = true
+# As in picorv32: the testbench module sits under `ifndef VERILATOR (stock picorv32 pairs it
+# with a C++ harness). -UVERILATOR makes Verilator run this SystemVerilog testbench.
+args = ["-UVERILATOR"]
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in picorv32_pcpi_mul, a leaf module (the parent's edit, on the converted text)
+
+[edits.tb]
+patch = "edits/tb.patch"

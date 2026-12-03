@@ -1,0 +1,57 @@
+name = "serv_syn"
+description = "The SERV core of the serv case as a gate-level netlist: servile (serv_top with its bus mux and arbiter) synthesized by yosys to AND/NAND/OR/NOR/XOR/XNOR/MUX/NOT gates and D flip-flops, no cell library, in the servant SoC (RTL RAM, register-file RAM, timer, GPIO) running the repository's prebuilt Zephyr hello-world image, with the parent's testbench unchanged. Isolates the cost of a netlist of tiny bit-level processes against the same core as RTL; prints the same UART line as serv."
+top = "tb_serv"
+tier = 5
+variant_of = "serv"
+
+[fetch]
+# fetch.sh runs yosys on ../serv's pinned core and copies the rest of its SoC, firmware and
+# testbench (running ../serv/fetch.sh first when those sources are missing).
+script = "fetch.sh"
+probe = "src/servile_net.v"
+
+[clotho]
+# SERV_CLEAR_RAM: serv_rf_ram.v zeroes the register file at time 0, as in serv. The file order
+# is serv's with servile_net.v (the netlist, in place of the serv_*.v and servile*.v core files)
+# first; tb_serv.sv is last and ends by restoring `default_nettype wire.
+args = ["-DSERV_CLEAR_RAM"]
+files = [
+  "src/servile_net.v",
+  "src/serv_rf_ram.v",
+  "src/servant_timer.v",
+  "src/servant_gpio.v",
+  "src/servant_mux.v",
+  "src/servant_ram.v",
+  "src/servant.v",
+  "src/tb_serv.sv",
+]
+
+[check]
+# Identical to cases/serv, whose ref.py (a pure-Python RV32I + Zicsr model that executes the
+# firmware image and decodes the GPIO stores of its bit-banged UART) yields the expected text
+# and asserts that this regex matches the line the testbench prints; the SERV README documents
+# the two lines of console output. No simulator is involved. tb_serv.sv prints the line only
+# on a complete, byte-exact match; \r and \n are printed as the characters backslash-r / -n.
+stdout_regex = 'SERV UART OK: 84 bytes: \*{5} Booting Zephyr OS zephyr-v1\.14\.1-4-gc7c2d62513fe \*{5}\\r\\nHello World! service\\r\\n'
+
+[limits]
+memory = "4G"
+
+[oracles.verilator]
+args = ["-DSERV_CLEAR_RAM"]
+
+[oracles.iverilog]
+args = ["-DSERV_CLEAR_RAM"]
+
+[milestones]
+unit = "cycles"  # rising clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000, 1000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in servant_gpio, a leaf RTL module outside the netlist
+
+[edits.tb]
+patch = "edits/tb.patch"

@@ -1,0 +1,10 @@
+--- a/src/testbench.v
++++ b/src/testbench.v
+@@ -29,6 +29,7 @@
+ 	bit trap;
+ 
+ 	always #5 clk = ~clk;
++	initial $display("bench edit: tb");
+ 
+ `ifdef BENCH_MARKS
+ 	bench_marker bench_marker_i (.clk(clk));

@@ -1,0 +1,46 @@
+name = "coremark_picorv32_2s"
+description = "The 2-state twin of the coremark_picorv32 case: the stock picorv32 core (RV32IM) and its AXI testbench with every net and variable rewritten to `bit` (to2state.py, run by fetch.sh), running the parent's CoreMark image (ITER=3) to its self-checking CRC. Isolates the cost of 4-state values on identical logic and firmware; prints the same CoreMark report as coremark_picorv32."
+top = "testbench"
+tier = 4
+variant_of = "coremark_picorv32"
+
+[fetch]
+# fetch.sh converts ../coremark_picorv32's sources into src/ and copies its coremark.hex
+# (running ../coremark_picorv32/fetch.sh first when those sources are missing).
+script = "fetch.sh"
+probe = "src/picorv32.v"
+
+[clotho]
+files = ["src/picorv32.v", "src/testbench.v"]
+
+[check]
+# Identical to cases/coremark_picorv32. CoreMark (core_main.c at the pinned commit) recomputes
+# the CRCs of its list, matrix and state kernels and compares them with the values the
+# benchmark itself hard-codes for this seed set; it prints this line only when no CRC
+# differs. A wrong CRC, an illegal-instruction trap, or the watchdog TIMEOUT all fail.
+stdout_regex = "Correct operation validated"
+
+[limits]
+memory = "4G"
+
+[oracles.iverilog]
+enabled = true
+
+[oracles.verilator]
+enabled = true
+# As in picorv32: the testbench module sits under `ifndef VERILATOR (stock picorv32 pairs it
+# with a C++ harness). -UVERILATOR makes Verilator run this SystemVerilog testbench.
+args = ["-UVERILATOR"]
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000, 1000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in picorv32_pcpi_mul, a leaf module (the same edit as picorv32_2s)
+
+[edits.tb]
+patch = "edits/tb.patch"
