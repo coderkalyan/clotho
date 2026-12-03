@@ -106,10 +106,12 @@ LowerResult lower_sources(std::span<const std::string_view> args,
 // `SourceLoc` stays resolvable. `path_prefix_map` changes how the simulation's
 // messages show source paths (SourceContext::shown_file). `stats` selects the
 // frontend's `--stat` reports (ir::Stat). `as_written` lowers the design as
-// written: the processes whose results nothing reads are kept, and every input
-// and output port keeps storage of its own, where otherwise the first are
-// removed and the second merged with what they connect to; `lint`, `synth` and a
-// debugger (`--as-written`) want every signal there is.
+// written: the processes whose results nothing reads are kept, every input and
+// output port keeps storage of its own, and every `always` keeps the whole event
+// control it was written with, where otherwise the first are removed, the second
+// merged with what they connect to and the third loses the variables only its
+// own procedure writes (ir::prune_self_waits); `lint`, `synth` and a debugger
+// (`--as-written`) want every signal there is.
 LowerResult lower_driver(std::unique_ptr<slang::driver::Driver> driver,
                          Timings*                               timings             = nullptr,
                          ir::SystemAccess                       allow_system        = ir::SystemAccess::Off,

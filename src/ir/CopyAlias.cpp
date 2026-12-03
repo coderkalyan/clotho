@@ -23,25 +23,6 @@ void bump(std::vector<uint32_t>& count, uint32_t h, uint32_t by = 1) {
     count[h] = count[h] > kMany - by ? kMany : count[h] + by;
 }
 
-bool is_select(Inst::Tag t) {
-    switch (t) {
-        case Inst::Tag::BitSelect:
-        case Inst::Tag::PartSelect:
-        case Inst::Tag::DynPartSelect:
-        case Inst::Tag::ElemSelect:
-        case Inst::Tag::ArrSlice:
-        case Inst::Tag::MemberSelect:
-            return true;
-        default:
-            return false;
-    }
-}
-
-// The lvalue operand of a select, the one lvalue_root walks.
-Index select_base(const Ir& ir, Index i) {
-    return ir.tag(i) == Inst::Tag::BitSelect ? ir.payload(i).binary.l : ir.payload(i).op_extra.op;
-}
-
 // Count into `writes` every use of a signal of a body that is not a read: any
 // use of the signal, or of a select of it, by anything but a Load or a further
 // select, and every handle a side table names for a write or a virtual
@@ -62,7 +43,7 @@ void count_writes(const Ir& ir, std::vector<uint32_t>& writes) {
             continue;
         }
         ir.for_each_operand(i, [&](Index op) {
-            if (is_select(t) && op == select_base(ir, i)) {
+            if (op == select_base(ir, i)) {
                 return;
             }
             const Index root = lvalue_root(ir, op).root;

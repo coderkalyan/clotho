@@ -421,26 +421,28 @@ bool Ir::operator==(const Ir& other) const {
            same_bytes(extra_, other.extra_) && ends_ == other.ends_ && override_marks_ == other.override_marks_;
 }
 
+Index select_base(const Ir& ir, Index i) {
+    switch (ir.tag(i)) {
+        case Inst::Tag::BitSelect:
+            return ir.payload(i).binary.l;
+        case Inst::Tag::PartSelect:
+        case Inst::Tag::DynPartSelect:
+        case Inst::Tag::ElemSelect:
+        case Inst::Tag::ArrSlice:
+        case Inst::Tag::MemberSelect:
+            return ir.payload(i).op_extra.op;
+        default:
+            return kNoIndex;
+    }
+}
+
 LvalueRoot lvalue_root(const Ir& ir, Index lv) {
     bool whole = true;
-    for (;;) {
-        switch (ir.tag(lv)) {
-            case Inst::Tag::BitSelect:
-                lv    = ir.payload(lv).binary.l;
-                whole = false;
-                break;
-            case Inst::Tag::PartSelect:
-            case Inst::Tag::DynPartSelect:
-            case Inst::Tag::ElemSelect:
-            case Inst::Tag::ArrSlice:
-            case Inst::Tag::MemberSelect:
-                lv    = ir.payload(lv).op_extra.op;
-                whole = false;
-                break;
-            default:
-                return { lv, whole };
-        }
+    for (Index base = select_base(ir, lv); base != kNoIndex; base = select_base(ir, lv)) {
+        lv    = base;
+        whole = false;
     }
+    return { lv, whole };
 }
 
 namespace {

@@ -15,25 +15,6 @@
 namespace clotho::ir {
 namespace {
 
-bool is_select(Inst::Tag t) {
-    switch (t) {
-        case Inst::Tag::BitSelect:
-        case Inst::Tag::PartSelect:
-        case Inst::Tag::DynPartSelect:
-        case Inst::Tag::ElemSelect:
-        case Inst::Tag::ArrSlice:
-        case Inst::Tag::MemberSelect:
-            return true;
-        default:
-            return false;
-    }
-}
-
-// The lvalue operand of a select, the one lvalue_root walks.
-Index select_base(const Ir& ir, Index i) {
-    return ir.tag(i) == Inst::Tag::BitSelect ? ir.payload(i).binary.l : ir.payload(i).op_extra.op;
-}
-
 // Counts every signal handle a body names, through Ir::rebased, whose switch
 // lists every tag: a handle in a side table (a wait edge, a $readmem target, a
 // virtual interface member) is seen however a new tag carries it.
@@ -102,12 +83,11 @@ public:
             }
             ir.for_each_operand(i, [&](Index op) {
                 const Inst::Tag ot = ir.tag(op);
-                if (ot != Inst::Tag::Signal && !is_select(ot)) {
+                if (ot != Inst::Tag::Signal && select_base(ir, op) == kNoIndex) {
                     return;
                 }
                 const bool place = (t == Inst::Tag::Load && op == ir.payload(i).unary) ||
-                                   (store && op == ir.payload(i).binary.l) ||
-                                   (is_select(t) && op == select_base(ir, i));
+                                   (store && op == ir.payload(i).binary.l) || op == select_base(ir, i);
                 if (!place) {
                     read_root(ir, op, out);
                 }

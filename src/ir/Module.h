@@ -291,7 +291,9 @@ struct Process {
     // backend has the seed subscribe it once while the body holds no park that arms the
     // process's wake word, and otherwise waits for it at the top of the loop
     // (TagInfo::arms_wake; S1 of docs/design/scheduler-rules.md). The two are the same
-    // process to everything above the backend.
+    // process to everything above the backend. For `build` and `run` the list of an
+    // `always` procedure leaves out what only its own blocking assignments write
+    // (prune_self_waits in Design.h, S31), which can never fire while it waits.
     std::vector<WaitEvent> wait_events;
     // True for a continuously-active process (continuous assign, module-port copy,
     // always_comb / always_latch): it must evaluate once at time zero so it settles

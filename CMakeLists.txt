@@ -543,6 +543,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Design.cpp
   src/ir/CopyAlias.cpp
   src/ir/UnreadProcesses.cpp
+  src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
   src/ir/Builder.cpp
   src/ir/Printer.cpp
@@ -1129,6 +1130,7 @@ set(CLOTHO_TEST_SOURCES
   tests/compound_test.cpp
   tests/final_test.cpp
   tests/comb_fusion_test.cpp
+  tests/self_waits_test.cpp
   tests/enum_test.cpp
   tests/sysfunc_test.cpp
   tests/randcase_test.cpp
