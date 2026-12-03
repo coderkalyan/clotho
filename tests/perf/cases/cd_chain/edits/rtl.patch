@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -6,6 +6,7 @@
+ );
+   wire [3000:0] w;
+   assign w[0] = in;
++  initial $display("bench edit: rtl");
+   buf g0 (w[1], w[0]);
+   xnor g1 (w[2], w[1], side[1]);
+   xnor g2 (w[3], w[2], side[2]);

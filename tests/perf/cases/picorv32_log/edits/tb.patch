@@ -1,0 +1,10 @@
+--- a/testbench.v
++++ b/testbench.v
+@@ -22,6 +22,7 @@
+ 	wire trap;
+ 
+ 	always #5 clk = ~clk;
++	initial $display("bench edit: tb");
+ 
+ `ifdef BENCH_MARKS
+ 	bench_marker bench_marker_i (.clk(clk));

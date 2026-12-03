@@ -1,0 +1,8 @@
+# Staged from ../picorv32 by fetch.sh.
+/src/
+/firmware/
+# The dump this case writes.
+/*.vcd
+# Oracle / run artifacts.
+/iv.out
+/obj_dir/

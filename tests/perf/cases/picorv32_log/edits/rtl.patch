@@ -1,0 +1,10 @@
+--- a/src/picorv32.v
++++ b/src/picorv32.v
+@@ -2209,6 +2209,7 @@
+ 	output reg        pcpi_wait,
+ 	output reg        pcpi_ready
+ );
++	initial $display("bench edit: rtl");
+ 	reg instr_mul, instr_mulh, instr_mulhsu, instr_mulhu;
+ 	wire instr_any_mul = |{instr_mul, instr_mulh, instr_mulhsu, instr_mulhu};
+ 	wire instr_any_mulh = |{instr_mulh, instr_mulhsu, instr_mulhu};

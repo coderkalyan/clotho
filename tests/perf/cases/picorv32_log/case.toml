@@ -1,0 +1,41 @@
+name = "picorv32_log"
+description = "picorv32 with a $display per clock cycle (tier 10, observability): the parent's core, AXI testbench and firmware, run to the same 1M-cycle watchdog TIMEOUT, plus one stdout line per clock edge (cycle count, AXI read valid flags, read address and data), 1M lines. Isolates the cost of formatted output. Only testbench.v differs from the parent (one extra always block); RTL and firmware are copied from ../picorv32 by fetch.sh."
+top = "testbench"
+tier = 10
+variant_of = "picorv32"
+
+[fetch]
+script = "fetch.sh"
+probe = "src/picorv32.v"
+
+[clotho]
+files = ["src/picorv32.v", "testbench.v"]
+
+[check]
+# Same checked line as the parent: the watchdog fires after 1M cycles; anything else
+# (TRAP/ERROR) is a broken sim.
+stdout_regex = "TIMEOUT"
+
+[limits]
+memory = "4G"
+
+[oracles.iverilog]
+enabled = true
+
+[oracles.verilator]
+enabled = true
+# -UVERILATOR: as in the parent (run the SystemVerilog testbench).
+args = ["-UVERILATOR"]
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in picorv32_pcpi_mul, a leaf module (the staged copy)
+
+[edits.tb]
+patch = "edits/tb.patch"

@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -11,6 +11,7 @@
+     output [31:0] q
+ );
+   wire [31:0] mix;
++  initial $display("bench edit: rtl");
+   generate
+     if (MODE == 0) begin : m0
+       assign mix = a ^ b;

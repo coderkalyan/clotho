@@ -1,0 +1,47 @@
+name = "picorv32_dpimem"
+description = "picorv32 with the AXI memory's storage in C (tier 11, DPI): the parent's core, testbench and firmware, run to the same 1M-cycle watchdog TIMEOUT, but every memory read and write goes through DPI-C imports (dpi_mem_rd(word index), dpi_mem_wr(word index, data, strobe)) into a C array (dpi_mem.c); the firmware image is pushed into it through dpi_mem_wr at time 0. Isolates the foreign-call boundary on a real workload: one call per AXI memory access. RTL and firmware are copied from ../picorv32 by fetch.sh."
+top = "testbench"
+tier = 11
+variant_of = "picorv32"
+
+[fetch]
+script = "fetch.sh"
+probe = "dpi_mem.o"
+
+[clotho]
+# dpi_mem.o (gcc -O2 -c -fPIC, built by fetch.sh) is JIT-linked by `run` and linked into the
+# executable by `build` (docs/design/dpi-c.md, executables.md).
+files = ["src/picorv32.v", "testbench.v"]
+args = ["--dpi-lib", "dpi_mem.o"]
+
+[check]
+# Same checked line as the parent: the watchdog fires after 1M cycles; anything else
+# (TRAP/ERROR) is a broken sim.
+stdout_regex = "TIMEOUT"
+
+[limits]
+memory = "4G"
+
+[oracles.verilator]
+enabled = true
+# -UVERILATOR: as in the parent (run the SystemVerilog testbench). dpi_mem.c is compiled by
+# Verilator's own C++ build.
+files = ["src/picorv32.v", "testbench.v", "dpi_mem.c"]
+args = ["-UVERILATOR"]
+
+[oracles.iverilog]
+expected = "refused"
+note = "iverilog 13 has no DPI-C (lines 324 and 325 are the two import declarations): testbench.v:324: syntax error | testbench.v:324: error: Invalid module item. | testbench.v:325: syntax error | testbench.v:325: error: Invalid module item."
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in picorv32_pcpi_mul, a leaf module (the staged copy)
+
+[edits.tb]
+patch = "edits/tb.patch"

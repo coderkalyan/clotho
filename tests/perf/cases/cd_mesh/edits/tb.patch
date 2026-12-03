@@ -1,0 +1,10 @@
+--- a/design.sv
++++ b/design.sv
+@@ -44,6 +44,7 @@
+ 
+   reg clk = 1'b0;
+   always #5 clk = ~clk;
++  initial $display("bench edit: tb");
+ 
+ `ifdef BENCH_MARKS
+   bench_marker bench_marker_i (.clk(clk));

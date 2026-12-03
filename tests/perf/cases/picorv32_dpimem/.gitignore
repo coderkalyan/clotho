@@ -1,0 +1,7 @@
+# Staged from ../picorv32 and built by fetch.sh.
+/src/
+/firmware/
+/dpi_mem.o
+# Oracle / run artifacts.
+/iv.out
+/obj_dir/

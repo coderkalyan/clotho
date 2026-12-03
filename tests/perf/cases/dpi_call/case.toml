@@ -1,0 +1,41 @@
+name = "dpi_call"
+description = "DPI-C import round trip (tier 11): per clock edge, 8 calls of an int->int import (an LCG step) and one string->string import (FNV-1a of the key picks a name), folded into a running 32-bit checksum. Isolates the foreign-call boundary: scalar by-value calls and the string marshal. Size: 20000000 edges = 160000000 int calls + 20000000 string calls. C source dpi.c (plain C, no svdpi.h)."
+top = "tb"
+tier = 11
+
+[fetch]
+script = "fetch.sh"
+probe = "dpi.o"
+
+[clotho]
+# dpi.o (gcc -O2 -c -fPIC, built by fetch.sh) is JIT-linked by `run` and linked into the
+# executable by `build` (docs/design/dpi-c.md, executables.md).
+files = ["tb.sv"]
+args = ["--dpi-lib", "dpi.o"]
+
+[check]
+# Expected line from ref.py (pure-Python restatement of dpi.c's two functions and the testbench's
+# fold; ref.py --selftest checks the restatement against a gcc build of dpi.c), never from a
+# simulator. Re-derive with: python3 ref.py --cycles 20000000 --calls 8
+stdout_regex = "DPI_CALL cycles=20000000 int_calls=160000000 str_calls=20000000 acc=922b34c5"
+
+[limits]
+memory = "4G"
+
+[oracles.verilator]
+enabled = true
+files = ["tb.sv", "dpi.c"]
+
+[oracles.iverilog]
+expected = "refused"
+note = "iverilog 13 has no DPI-C (lines 6 and 7 are the two import declarations): tb.sv:6: syntax error | tb.sv:6: error: Invalid module item. | tb.sv:7: syntax error | tb.sv:7: error: Invalid module item."
+
+[milestones]
+unit = "cycles"  # rising clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000, 1000000, 10000000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.tb]
+patch = "edits/tb.patch"  # no RTL in this case; the testbench is the only edit target

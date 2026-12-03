@@ -1,0 +1,42 @@
+name = "picorv32_vcd"
+description = "picorv32 with a full VCD dump (tier 10, observability): the parent's core, AXI testbench and firmware, run to the same 1M-cycle watchdog TIMEOUT, with $dumpfile/$dumpvars(0, testbench) on, so every signal of the design is written to picorv32_vcd.vcd (gitignored, written in the case directory). Isolates the cost of dumping a waveform. Only testbench.v differs from the parent (the stock bench's +vcd branch made unconditional); RTL and firmware are copied from ../picorv32 by fetch.sh."
+top = "testbench"
+tier = 10
+variant_of = "picorv32"
+
+[fetch]
+script = "fetch.sh"
+probe = "src/picorv32.v"
+
+[clotho]
+files = ["src/picorv32.v", "testbench.v"]
+
+[check]
+# Same checked line as the parent: the watchdog fires after 1M cycles; anything else
+# (TRAP/ERROR) is a broken sim.
+stdout_regex = "TIMEOUT"
+
+[limits]
+memory = "4G"
+
+[oracles.iverilog]
+enabled = true
+
+[oracles.verilator]
+enabled = true
+# -UVERILATOR: as in the parent (run the SystemVerilog testbench). --trace: Verilator emits
+# a VCD for $dumpfile/$dumpvars only when tracing is compiled in.
+args = ["-UVERILATOR", "--trace"]
+
+[milestones]
+unit = "cycles"  # clock edges of the testbench, from time 0 (bench_marker.sv)
+k = [1000, 10000, 100000]
+
+[scenarios]
+enabled = ["cold", "repeat", "edit", "long"]
+
+[edits.rtl]
+patch = "edits/rtl.patch"  # a $display in picorv32_pcpi_mul, a leaf module (the staged copy)
+
+[edits.tb]
+patch = "edits/tb.patch"
