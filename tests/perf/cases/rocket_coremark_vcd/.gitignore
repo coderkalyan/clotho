@@ -1,0 +1,7 @@
+# Staged from ../rocket_coremark by fetch.sh.
+/coremark.hex
+# The dump this case writes.
+/*.vcd
+# Oracle / run artifacts.
+/iv.out
+/obj_dir/
