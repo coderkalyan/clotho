@@ -236,6 +236,9 @@ Milestones, in order; lower ones unblock higher ones:
 - [ ] **compiler-rt's `memset` may replace the C library's on macOS and Windows
   (performance)** — libsva bundles Zig's compiler-rt and keeps its C library names to itself
   only in an ELF archive; what a Mach-O or COFF link does with them is not measured.
+- [ ] **Large code model in the JIT (performance)** — `run` takes LLVM's JIT default, a 64-bit
+  `movabs` per global and call; measure small + PIC (as `build` uses) or medium on the suite
+  (runtime calls need JITLink stubs), `.text` and CoreMark cycles.
 
 ### File and string I/O
 
