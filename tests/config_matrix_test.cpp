@@ -159,6 +159,25 @@ TEST_CASE("config matrix: a difference is located by its stream and first line")
           "variant `boom`");
 }
 
+TEST_CASE("config matrix: the $finish(2) resource numbers are not a difference, the line is") {
+    test::DesignRun base;
+    base.status           = 0;
+    base.err              = "$finish called at 10 s\n  Memory: 151676 KB  CPU time: 0.027 seconds\n";
+    test::DesignRun other = base;
+    other.err             = "$finish called at 10 s\n  Memory: 152412 KB  CPU time: 0.030 seconds\n";
+    CHECK(cm::difference(base, other).empty());
+
+    // Without the line, or with anything else on it changed, the runs differ.
+    other.err = "$finish called at 10 s\n";
+    CHECK(cm::difference(base, other) ==
+          "stderr differs at line 2: default `  Memory: N KB  CPU time: N seconds`, variant <end of output>");
+    other.err = "$finish called at 20 s\n  Memory: 151676 KB  CPU time: 0.027 seconds\n";
+    CHECK(cm::difference(base, other) ==
+          "stderr differs at line 1: default `$finish called at 10 s`, variant `$finish called at 20 s`");
+    other.err = "$finish called at 10 s\n  Memory: 151676 KB  CPU time: 0.027 minutes\n";
+    CHECK(!cm::difference(base, other).empty());
+}
+
 TEST_CASE("config matrix: a design that reaches outside the process is skipped, and counted by why") {
     const cm::Paused paused;
     cm::Suite        suite({}, {});

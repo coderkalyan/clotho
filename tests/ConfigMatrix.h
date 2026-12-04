@@ -183,8 +183,44 @@ inline std::string first_difference(std::string_view base, std::string_view othe
     }
 }
 
+// `err` with the numbers of each $finish(2) resource line ("  Memory: <n> KB  CPU
+// time: <s> seconds", runtime/Scheduler.cpp finish_report) replaced by `N`. They
+// measure the process, which differs between any two runs; the line itself, and
+// where it is, still count.
+inline std::string mask_resource_lines(std::string_view err) {
+    constexpr std::string_view memory = "  Memory: ";
+    constexpr std::string_view middle = " KB  CPU time: ";
+    constexpr std::string_view tail   = " seconds";
+    const auto                 digits = [](std::string_view s, bool point) {
+        return !s.empty() && std::all_of(s.begin(), s.end(), [&](char c) {
+            return std::isdigit(static_cast<unsigned char>(c)) != 0 || (point && c == '.');
+        });
+    };
+    std::string out;
+    out.reserve(err.size());
+    for (size_t at = 0; at < err.size();) {
+        const size_t           nl   = err.find('\n', at);
+        const size_t           end  = nl == std::string_view::npos ? err.size() : nl;
+        const std::string_view line = err.substr(at, end - at);
+        const size_t           mid  = line.find(middle);
+        if (line.starts_with(memory) && line.ends_with(tail) && mid != std::string_view::npos &&
+            digits(line.substr(memory.size(), mid - memory.size()), false) &&
+            digits(line.substr(mid + middle.size(), line.size() - tail.size() - mid - middle.size()), true)) {
+            out += std::string(memory) + "N" + std::string(middle) + "N" + std::string(tail);
+        } else {
+            out += line;
+        }
+        if (nl != std::string_view::npos) {
+            out += '\n';
+        }
+        at = end + 1;
+    }
+    return out;
+}
+
 // What differs between the default run and another one, or empty when nothing the
-// design can observe does: exit status, stdout and stderr.
+// design can observe does: exit status, stdout and stderr, the last with the
+// $finish(2) resource numbers masked (mask_resource_lines).
 inline std::string difference(const DesignRun& base, const DesignRun& other) {
     std::string out;
     const auto  add = [&out](const std::string& part) {
@@ -196,8 +232,10 @@ inline std::string difference(const DesignRun& base, const DesignRun& other) {
     if (base.out != other.out) {
         add("stdout " + first_difference(base.out, other.out));
     }
-    if (base.err != other.err) {
-        add("stderr " + first_difference(base.err, other.err));
+    const std::string base_err  = mask_resource_lines(base.err);
+    const std::string other_err = mask_resource_lines(other.err);
+    if (base_err != other_err) {
+        add("stderr " + first_difference(base_err, other_err));
     }
     return out;
 }
