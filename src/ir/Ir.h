@@ -2603,7 +2603,7 @@ struct Inst {
         //
         // Statement that PARKS the calling thread on a queue, -> 1 when it resumed
         // as that queue's head (the frontend ANDs that with its own resource test).
-        // Like ProcWait it joins tag_suspends and blocks the thunk path.
+        // Like ProcWait it suspends (TagInfo::suspends) and blocks the thunk path.
         SyncWait,
         // Statement, zero-time: leave a queue (`Leave`, which also hands off to the
         // new head) or wake it (`WakeHead` / `WakeAll`).

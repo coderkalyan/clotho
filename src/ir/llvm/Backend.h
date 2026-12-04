@@ -5120,10 +5120,8 @@ private:
     // A fork child that ends because a `disable` marked it reads KILLED (LRM 9.7).
     void emit_proc_disable_kill();
 
-    static bool tag_suspends(Inst::Tag t);
-
     // The polls after a park (a `disable` or `kill` that landed while parked), as lower_region
-    // emits them after an op for which tag_suspends holds.
+    // emits them after an op that suspends (TagInfo::suspends).
     void emit_resume_polls();
 
     llvm::Value* emit_abort_pending();

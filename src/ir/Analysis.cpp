@@ -20,8 +20,10 @@ TagInfo tag_info(Inst::Tag tag) {
     constexpr TagInfo none{};
     constexpr TagInfo pure{ .pure = true };
     constexpr TagInfo blocks{ .blocks_thunk = true };
-    // `arms` is `blocks` plus a park that arms the process's wake word (TagInfo::arms_wake).
-    constexpr TagInfo arms{ .blocks_thunk = true, .arms_wake = true };
+    // `parks` is `blocks` plus a park (TagInfo::suspends); `arms` is a park that also arms
+    // the process's wake word (TagInfo::arms_wake).
+    constexpr TagInfo parks{ .blocks_thunk = true, .suspends = true };
+    constexpr TagInfo arms{ .blocks_thunk = true, .arms_wake = true, .suspends = true };
     // `synth` is pure + maps to hardware, the common case for dataflow ops.
     // `hw` is synthesizable but not pure (the stores).
     constexpr TagInfo synth{ .pure = true, .synthesizable = true };
@@ -131,20 +133,24 @@ TagInfo tag_info(Inst::Tag tag) {
         case Inst::Tag::NetPull:
             return pure;
 
-        // -- Unconditionally blocks thunk elision. --
-        // Suspension points and scheduling side effects. A named-event trigger
-        // wakes waiters and `.triggered` reads per-event state, both outside the
-        // pure-function-of-signal-reads model thunk elision assumes.
+        // -- Blocks thunk elision, and parks without arming the wake word. --
+        // A `#delay`, a task call (the callee may park) and a fork (its join).
         case Inst::Tag::Delay:
         case Inst::Tag::TaskCall:
         case Inst::Tag::TaskCallVirtual:
+        case Inst::Tag::Fork:
+            return parks;
+
+        // -- Unconditionally blocks thunk elision. --
+        // Scheduling side effects. A named-event trigger
+        // wakes waiters and `.triggered` reads per-event state, both outside the
+        // pure-function-of-signal-reads model thunk elision assumes.
         case Inst::Tag::EventNew:
         case Inst::Tag::EventTrigger:
         case Inst::Tag::EventTriggerNb:
         case Inst::Tag::EventTriggerNbDelayed:
         case Inst::Tag::EventTriggerNbEvent:
         case Inst::Tag::EventTriggered:
-        case Inst::Tag::Fork:
         // Frame-resident RNG: the per-process stream lives in the coroutine frame
         // (LRM 18.13 thread stability), which an elided coroutine has no room for.
         // $random / $dist_* stay eligible -- explicit seed var or global stream.
@@ -192,10 +198,10 @@ TagInfo tag_info(Inst::Tag tag) {
         case Inst::Tag::CoverCtl:
             return blocks;
 
-        // -- Blocks thunk elision, and arms the wake word. --
+        // -- Blocks thunk elision, parks, and arms the wake word. --
         // Each parks the process in a queue of its own and stores 0 into its wake word
-        // first (TagInfo::arms_wake). A `#delay`, a join and a task call also suspend,
-        // but leave the word set, so they stay in the group above.
+        // first (TagInfo::arms_wake). A `#delay`, a join and a task call also park,
+        // but leave the word set, so they are `parks` above.
         //   Wait: an event control, or a `wait` (a loop around one).
         //   ExpectWait: an `expect` (LRM 16.17), in the queue of its monitor.
         //   ProcWait: `wait fork` and `await` (LRM 9.6.1, 9.7), whose waiters are lists

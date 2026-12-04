@@ -33,7 +33,7 @@ void Backend::lower_region(std::span<const Index> region) {
         }
         emit_xz_audit(i);
         // Back from a park (emit_resume_polls).
-        if (tag_suspends(t)) {
+        if (tag_info(t).suspends) {
             emit_resume_polls();
         }
     }
