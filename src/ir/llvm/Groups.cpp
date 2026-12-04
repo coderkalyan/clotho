@@ -35,12 +35,46 @@ EventSet canonical_events(const std::vector<WaitEvent>& evs) {
     return key;
 }
 
+// Whether one run of a body may store some signal more than once: two stores with
+// one root, or any store in a body with a loop, which may repeat it. Coarse on
+// purpose, since a false yes only gates a member that did not need it; a store of
+// a frame local is no event and does not count.
+bool may_store_twice(const Ir& ir) {
+    bool                  loop = false;
+    std::vector<uint32_t> roots;
+    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+        const auto i = static_cast<Index>(k);
+        switch (ir.tag(i)) {
+            case Inst::Tag::Loop:
+                loop = true;
+                break;
+            case Inst::Tag::Store: {
+                const Index root = lvalue_root(ir, ir.payload(i).binary.l).root;
+                if (ir.tag(root) == Inst::Tag::Signal) {
+                    roots.push_back(static_cast<uint32_t>(ir.payload(root).signal));
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    if (loop && !roots.empty()) {
+        return true;
+    }
+    std::sort(roots.begin(), roots.end());
+    return std::adjacent_find(roots.begin(), roots.end()) != roots.end();
+}
+
 // A fusion group of a unit: def-local process ordinals in the order the group
 // runs them. The same list instantiates in every instance of the unit.
 struct UnitGroup {
     std::vector<uint32_t> ords;
     // Formed by comb fusion (more than one member, different sensitivities).
     bool comb = false;
+    // Parallel to `ords` in a comb group: each member's trigger bit in the group's
+    // wake word, 0 for a member that is not gated (Backend::trig_bit_).
+    std::vector<uint32_t> bits;
 };
 
 // The processes of one unit's instances, by def-local ordinal, and what the
@@ -375,6 +409,9 @@ void Backend::compute_fusion_groups() {
     group_unit_anchor_.clear();
     thunk_group_.clear();
     comb_group_sizes_.clear();
+    trig_bit_.assign(nprocs, 0);
+    comb_gated_   = 0;
+    comb_evicted_ = 0;
 
     // Position of each process in sub_order_ (its scheduled rank).
     std::vector<uint32_t> pos(nprocs, 0);
@@ -663,12 +700,29 @@ void Backend::compute_fusion_groups() {
                 std::sort(c.begin(), c.end(), [&](uint32_t a, uint32_t b) {
                     return level[a] != level[b] ? level[a] < level[b] : a < b;
                 });
+                // Gated members: one whose body may store a signal twice in a run runs
+                // only when its own trigger fired, and holds one bit of the group's wake
+                // word for it (trig_bit_). A member past the word's bits leaves the group
+                // and runs on its own subscription, as it would unfused.
                 UnitGroup g;
-                g.comb = true;
+                g.comb         = true;
+                uint32_t gated = 0;
                 for (const uint32_t o : c) {
+                    bool twice = false;
+                    for (const auto& pj : u.procs) {
+                        twice = twice || may_store_twice(all[pj[o]].ir);
+                    }
                     std::erase(u.ug[u.ug_of[o]].ords, o);
+                    if (twice && gated == kTriggerBits) {
+                        ++comb_evicted_;
+                        u.ug.push_back({ { o }, false, {} });
+                        continue;
+                    }
+                    gated += twice ? 1 : 0;
                     g.ords.push_back(o);
+                    g.bits.push_back(twice ? 1u << gated : 0u);
                 }
+                comb_gated_ += gated;
                 u.ug.push_back(std::move(g));
                 merged = true;
             }
@@ -690,6 +744,7 @@ void Backend::compute_fusion_groups() {
         bool                  comb;
         bool                  thunk;
         std::vector<uint32_t> procs;
+        std::vector<uint32_t> bits;
     };
     std::vector<Placed> placed;
     for (uint32_t ui = 0; ui < units.size(); ++ui) {
@@ -699,8 +754,13 @@ void Backend::compute_fusion_groups() {
                   [&](const UnitGroup& a, const UnitGroup& b) { return first_ord(a) < first_ord(b); });
         for (size_t j = 0; j < u.procs.size(); ++j) {
             for (uint32_t t = 0; t < u.ug.size(); ++t) {
-                Placed p{ .unit = ui, .ordinal = t, .anchor = u.anchors[j], .comb = u.ug[t].comb,
-                          .thunk = u.thunk[u.ug[t].ords.front()] != 0, .procs = {} };
+                Placed p{ .unit    = ui,
+                          .ordinal = t,
+                          .anchor  = u.anchors[j],
+                          .comb    = u.ug[t].comb,
+                          .thunk   = u.thunk[u.ug[t].ords.front()] != 0,
+                          .procs   = {},
+                          .bits    = u.ug[t].bits };
                 for (const uint32_t o : u.ug[t].ords) {
                     p.procs.push_back(u.procs[j][o]);
                 }
@@ -715,8 +775,9 @@ void Backend::compute_fusion_groups() {
     groups_.reserve(placed.size());
     for (Placed& p : placed) {
         const auto g = static_cast<uint32_t>(groups_.size());
-        for (const uint32_t k : p.procs) {
-            group_of_[k] = g;
+        for (size_t i = 0; i < p.procs.size(); ++i) {
+            group_of_[p.procs[i]] = g;
+            trig_bit_[p.procs[i]] = p.bits.empty() ? 0 : p.bits[i];
         }
         group_unit_.push_back(p.unit);
         group_unit_ordinal_.push_back(p.ordinal);
@@ -728,6 +789,7 @@ void Backend::compute_fusion_groups() {
         }
         groups_.push_back(std::move(p.procs));
     }
+    triggers_ = std::any_of(trig_bit_.begin(), trig_bit_.end(), [](uint32_t b) { return b != 0; });
 
     // A group subscribes the events of its members: the canonical deduped union
     // for a fused group, the member's raw list for a singleton (V1 groups: the
@@ -1040,6 +1102,10 @@ void Backend::classify_local_nets() {
         names.on = [&](uint32_t s) { touch(s, g); };
         (void)ir.rebased(names);
     };
+    // A gated member may skip an activation (trig_bit_), so a net it writes keeps its
+    // value across activations, and one it reads must be the stored value: either
+    // way the net needs its state slot.
+    std::vector<uint8_t> gated(sigs.size(), 0);
     for (uint32_t k = 0; k < all.size(); ++k) {
         if (all[k].activation == Activation::PreInit) {
             continue;
@@ -1055,6 +1121,14 @@ void Backend::classify_local_nets() {
         touch_all(all[k].ir, g);
         for (const WaitEvent& w : all[k].wait_events) {
             touch(static_cast<uint32_t>(w.signal), g);
+        }
+        if (trig_bit_[k] != 0) {
+            Names names;
+            names.on = [&](uint32_t s) { gated[s] = 1; };
+            (void)all[k].ir.rebased(names);
+            for (const WaitEvent& w : all[k].wait_events) {
+                gated[static_cast<uint32_t>(w.signal)] = 1;
+            }
         }
         if (g < 0) {
             continue;
@@ -1092,11 +1166,12 @@ void Backend::classify_local_nets() {
         const SignalSlot& slot = slots_[s];
         // A thunk group only: a coroutine group's lowering sets up no alloca, so
         // it keeps every net in state.
-        ok[s] = owner[s] >= 0 && thunk_group_[static_cast<uint32_t>(owner[s])] && slot.anchor != SignalSlot::no_anchor &&
-                group_unit_anchor_[static_cast<uint32_t>(owner[s])] == slot.anchor && writers[s] == 1 &&
-                first_full[s] != 0 && !uniform(static_cast<Signal>(s)) && !facts_.vif_reachable[s] && !sigs[s].is_event &&
-                !slot.is_array && types::storage_class(mod_.pool, sigs[s].type) == types::StorageClass::Plane &&
-                slot.storage_ty != nullptr;
+        ok[s] =
+          owner[s] >= 0 && thunk_group_[static_cast<uint32_t>(owner[s])] && slot.anchor != SignalSlot::no_anchor &&
+          group_unit_anchor_[static_cast<uint32_t>(owner[s])] == slot.anchor && writers[s] == 1 && first_full[s] != 0 &&
+          gated[s] == 0 && !uniform(static_cast<Signal>(s)) && !facts_.vif_reachable[s] && !sigs[s].is_event &&
+          !slot.is_array && types::storage_class(mod_.pool, sigs[s].type) == types::StorageClass::Plane &&
+          slot.storage_ty != nullptr;
     }
     // Agree across the instances of a unit: a signal is named by its owner's state
     // type and its field path there.
@@ -1117,6 +1192,85 @@ void Backend::classify_local_nets() {
             local_net_[s] = 1;
         }
     }
+}
+
+uint32_t Backend::trigger_mask(uint32_t g, Signal sig) const {
+    uint32_t mask = 0;
+    for (const uint32_t m : groups_[g]) {
+        if (trig_bit_[m] == 0) {
+            continue;
+        }
+        for (const WaitEvent& w : mod_.processes()[m].wait_events) {
+            if (w.signal == sig) {
+                mask |= trig_bit_[m];
+                break;
+            }
+        }
+    }
+    return mask;
+}
+
+// A gated member runs exactly when the LRM would run it unfused (9.4.2): an event
+// on one of the signals it waits on happened since the group last ran. An event
+// from outside the group set the member's bit in the group's wake word, through the
+// static list entry the group subscribed with (trigger_mask), whether or not the
+// group was queued already; one from an earlier member's store is in that signal's
+// changed flag, which every changing store sets, including one a later store of the
+// same activation reverts (LRM 4.3). Members run producer-before-consumer, so every
+// store of a member's in-group input precedes the member.
+void Backend::open_group_triggers(const std::vector<uint32_t>& members) {
+    group_trig_ = nullptr;
+    chg_track_.clear();
+    if (std::none_of(members.begin(), members.end(), [&](uint32_t m) { return trig_bit_[m] != 0; })) {
+        return;
+    }
+    // The thunk path keeps sched_ptr_ null, since a row touches no flag but the one
+    // its entry holds; the word is read here only.
+    llvm::Value* word = sched_ptr_;
+    if (word == nullptr && own_anchor_ != SignalSlot::no_anchor) {
+        materialize_group_ctx();
+        word       = sched_ptr_;
+        sched_ptr_ = nullptr;
+    } else if (word == nullptr) {
+        word = sched_flag_ptr(members.front());
+    }
+    group_trig_ = b_.CreateLoad(sched_word_ty(), word, "trig");
+    std::set<uint32_t> written;
+    for (const uint32_t m : members) {
+        if (trig_bit_[m] != 0) {
+            for (const WaitEvent& w : mod_.processes()[m].wait_events) {
+                const auto s = static_cast<uint32_t>(w.signal);
+                if (written.contains(s) && !chg_track_.contains(s)) {
+                    chg_track_[s] = entry_alloca(b_.getInt1Ty(), "chg");
+                }
+            }
+        }
+        for (const Signal s : facts_.processes[m].body.writes) {
+            written.insert(static_cast<uint32_t>(s));
+        }
+    }
+    for (const auto& [s, slot] : chg_track_) {
+        b_.CreateStore(b_.getFalse(), slot);
+    }
+}
+
+void Backend::close_group_triggers() {
+    group_trig_ = nullptr;
+    chg_track_.clear();
+}
+
+llvm::Value* Backend::member_runs(uint32_t m) {
+    if (trig_bit_[m] == 0) {
+        return nullptr;
+    }
+    assert(group_trig_ != nullptr && "a gated member's group opened its triggers");
+    llvm::Value* run = b_.CreateICmpNE(b_.CreateAnd(group_trig_, b_.getInt64(trig_bit_[m])), b_.getInt64(0));
+    for (const WaitEvent& w : mod_.processes()[m].wait_events) {
+        if (const auto it = chg_track_.find(static_cast<uint32_t>(w.signal)); it != chg_track_.end()) {
+            run = b_.CreateOr(run, b_.CreateLoad(b_.getInt1Ty(), it->second));
+        }
+    }
+    return run;
 }
 
 } // namespace clotho::ir::backend
