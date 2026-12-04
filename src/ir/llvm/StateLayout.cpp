@@ -10,11 +10,10 @@ namespace clotho::ir::backend {
 // flag: non-zero while the process is already queued to run this instant,
 // which is how a persistent (always-block) wait entry avoids being woken
 // more than once per instant when several of its sensitivity signals change
-// together. Bits 1..63 are TRIGGER bits: a wake site ORs in the colour of
-// the (signal, edge) it fired for (compute_trigger_masks), so a fused
-// group's body can tell which of its members' own sensitivities actually
-// fired and skip the rest. A site that cannot name its trigger sets every
-// bit, so an unclassified wake runs every member exactly as before.
+// together. Bits 1..kTriggerBits are TRIGGER bits of a comb group's gated
+// members (trig_bit_): a static list entry ORs in the bits of the members that
+// wait on its signal (trigger_mask), so the group's row runs a gated member only
+// when one of its own signals fired. The seed's time-zero run sets every bit.
 //
 // The whole word is tested against zero, never against one, and cleared to
 // zero to re-arm -- so the queued/not-queued discipline is unchanged by the

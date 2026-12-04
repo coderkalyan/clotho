@@ -746,6 +746,10 @@ void Backend::report_comb_fuse_stat() const {
             std::fprintf(stderr, "%u ", sorted[i]);
         }
         std::fprintf(stderr, "%s\n", sorted.size() > 24 ? "..." : "");
+        std::fprintf(stderr,
+                     "comb-fuse: %u gated members, %u left out for want of a trigger bit (per unit)\n",
+                     comb_gated_,
+                     comb_evicted_);
     }
 }
 

@@ -127,7 +127,7 @@ void Backend::emit_entry(llvm::Value* q, llvm::Value* slot_idx, llvm::Value* han
 // transition), so it is ignored here -- every event subscription is recorded once, on
 // the one list. The object is the one the variable's own handle names when the links
 // are made, which a declaration initializer (`event e2 = e1`) may have changed.
-Backend::StaticSub Backend::plan_static_subscribe(Signal sig, uint32_t edge, uint32_t wake_slot) {
+Backend::StaticSub Backend::plan_static_subscribe(Signal sig, uint32_t edge, uint32_t wake_slot, uint32_t trigger) {
     const auto i = static_cast<uint32_t>(sig);
     StaticSub  sub;
     if (mod_.signal(sig).is_event) {
@@ -140,7 +140,9 @@ Backend::StaticSub Backend::plan_static_subscribe(Signal sig, uint32_t edge, uin
     }
     const uint32_t list = sta_list_[i][edge];
     assert(list != 0 && sta_next_[i][edge] < sta_table_[list] && "a subscription has an entry of its list");
-    sta_table_[list + kListHeader + sta_next_[i][edge]++] = wake_slot;
+    assert((trigger & 1u) == 0 && "bit 0 of a wake word is the queued flag, which every entry sets");
+    assert((triggers_ || trigger == 0) && "trigger bits only where some comb member is gated");
+    sta_table_[list + kListHeader + sta_next_[i][edge]++] = wake_slot | (static_cast<uint64_t>(trigger) << 32);
     return sub;
 }
 
@@ -550,10 +552,10 @@ llvm::Value* Backend::event_obj_for(Signal sig) {
 // one waiter:
 //
 //   static: the persistent always-block subscriptions of a (signal, edge), one
-//     list of clotho.wait.static, `[count, slot...]`. The count is known here,
-//     the entries once the seed has planned its subscriptions
-//     (plan_static_subscribe); the table is constant data from then on,
-//     scanned by count (emit_static_scan_rt).
+//     list of clotho.wait.static, `[count, entry...]` with each entry a wake slot
+//     and the trigger bits it sets there. The count is known here, the entries
+//     once the seed has planned its subscriptions (plan_static_subscribe); the
+//     table is constant data from then on, scanned by count (emit_static_scan_rt).
 //   clotho.wait.<sig>.dyn.{pos,neg,any}  — one-shot intra-body @(edge sig)
 //     waiters for that edge, each with its own .len of live entries; serviced
 //     by a straight scan that wakes every entry (they all share the matched
@@ -591,7 +593,7 @@ void Backend::build_wait_queues() {
     // marked constant though nothing writes it: shared unit code names it, and the
     // shared-code check reads a constant of the module it compares as its contents,
     // which are not final while the units are lowered.
-    auto* const table_ty = llvm::ArrayType::get(b_.getInt32Ty(), sta_table_.size());
+    auto* const table_ty = llvm::ArrayType::get(sta_word_ty(), sta_table_.size());
     sta_table_gv_ = new llvm::GlobalVariable(env_->llmod, table_ty, false, llvm::GlobalValue::InternalLinkage,
                                              llvm::ConstantAggregateZero::get(table_ty), "clotho.wait.static");
     sta_table_gv_->setAlignment(llvm::Align(8));
@@ -851,7 +853,13 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
         old.z  = lv.has_z ? load_lv_z(lv) : nullptr;
         return old;
     }
-    if (!g.is_signal || !signal_has_waiters(g.sig)) {
+    llvm::Value* track = nullptr;
+    if (g.is_signal) {
+        if (const auto it = chg_track_.find(static_cast<uint32_t>(g.sig)); it != chg_track_.end()) {
+            track = it->second;
+        }
+    }
+    if (!g.is_signal || (track == nullptr && !signal_has_waiters(g.sig))) {
         return {};
     }
     const LValue lv = safe_lvalue(g);
@@ -859,7 +867,7 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
     // Loading and comparing the whole slot, as below, is O(width) for a one-bit
     // store: 16 Kbytes of loads and a 131072-bit compare for a 64 Kbit 4-state
     // vector. wide_window_snapshot takes just the words the store can touch.
-    if (lv.wide_dyn) {
+    if (lv.wide_dyn && track == nullptr) {
         if (std::optional<WideWindow> win = wide_window_snapshot(lv)) {
             ServiceSnapshot old;
             old.wide = std::move(win);
@@ -867,8 +875,10 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
         }
     }
     ServiceSnapshot old;
-    old.mm = load_lv_mm(lv);
-    if (lv.has_z && signal_has_level_waiters(lv.sig)) {
+    old.mm    = load_lv_mm(lv);
+    old.track = track;
+    // A tracked signal's reader is a level waiter, for which x <-> z is a change.
+    if (lv.has_z && (track != nullptr || signal_has_level_waiters(lv.sig))) {
         old.z = load_lv_z(lv);
     }
     return old;
@@ -906,13 +916,25 @@ void Backend::service_after_write(const Guarded& g, ServiceSnapshot old) {
             service_change_notify(lv, old.mm, load_lv_mm(lv), old.z,
                                   old.z != nullptr ? load_lv_z(lv) : nullptr);
         } else if (old.mm != nullptr) {
+            llvm::Value* const new_mm = load_lv_mm(lv);
+            llvm::Value* const new_z  = old.z != nullptr ? load_lv_z(lv) : nullptr;
+            if (old.track != nullptr) {
+                // Every changing store is an event for the gated reader (LRM 4.3),
+                // one that reverts later in this activation included.
+                const EdgeFacts f =
+                  emit_edge_facts(old.mm, new_mm, lv.store_width, lv.four_state, old.z, new_z, false, false, true);
+                b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt1Ty(), old.track), f.changed), old.track);
+                if (!signal_has_waiters(lv.sig)) {
+                    vcd_touch_lvalue(lv);
+                    return;
+                }
+            }
             // A dumped scalar's touch may ride on the Any bucket's scan, made only
             // on a change (the flush ignores a touch without one either way).
             const int32_t fold = design_uses_vcd_ && !silent_stores_ && lv.is_signal && !slot_of(lv.sig).is_array
                                    ? vcd_index_[static_cast<uint32_t>(lv.sig)]
                                    : -1;
-            if (service_wait_queue(lv.sig, old.mm, load_lv_mm(lv), old.z, old.z != nullptr ? load_lv_z(lv) : nullptr,
-                                   RT_TRACE_CHG_STORE, fold)) {
+            if (service_wait_queue(lv.sig, old.mm, new_mm, old.z, new_z, RT_TRACE_CHG_STORE, fold)) {
                 return;
             }
         }
@@ -2107,21 +2129,25 @@ void Backend::emit_dynamic_remove(Signal sig, uint32_t edge) {
 
 // Static list scan: the list's header gives the count, and each entry is a
 // subscriber's wake slot. An entry wakes its group only if the slot's word is 0,
-// then sets it -- collapsing a multi-signal sensitivity (the same group
-// subscribed under several signals) into a single wake -- and pushes the handle
-// beside the word.
+// then sets it -- collapsing a multi-signal sensitivity (the same group subscribed
+// under several signals) into a single wake -- and pushes the handle beside the
+// word. In a design with gated comb members (triggers_) an entry is i64, the slot
+// in its low half and the trigger bits it sets in the word in its high half, and
+// they land whether or not the group is queued already: a queued group still has
+// to learn which of its gated members this event asks to run (trig_bit_).
 void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
-    auto* ptr  = llvm::PointerType::getUnqual(ctx_);
-    auto* i32  = b_.getInt32Ty();
-    auto* word = sched_word_ty();
+    auto*              ptr     = llvm::PointerType::getUnqual(ctx_);
+    auto*              i32     = b_.getInt32Ty();
+    auto*              ety     = sta_word_ty();
+    auto*              word    = sched_word_ty();
     auto* slot_ty = wake_ty();
-    auto* fn   = b_.GetInsertBlock()->getParent();
-    auto* body = llvm::BasicBlock::Create(ctx_, "nsta.body", fn);
-    auto* wake = llvm::BasicBlock::Create(ctx_, "nsta.wake", fn);
-    auto* cont = llvm::BasicBlock::Create(ctx_, "nsta.cont", fn);
-    auto* done = llvm::BasicBlock::Create(ctx_, "nsta.done", fn);
-    llvm::Value* const count = b_.CreateLoad(i32, list);
-    llvm::Value* const first = b_.CreateConstInBoundsGEP1_32(i32, list, kListHeader);
+    auto*              fn      = b_.GetInsertBlock()->getParent();
+    auto*              body    = llvm::BasicBlock::Create(ctx_, "nsta.body", fn);
+    auto*              wake    = llvm::BasicBlock::Create(ctx_, "nsta.wake", fn);
+    auto*              cont    = llvm::BasicBlock::Create(ctx_, "nsta.cont", fn);
+    auto*              done    = llvm::BasicBlock::Create(ctx_, "nsta.done", fn);
+    llvm::Value* const count   = b_.CreateZExtOrTrunc(b_.CreateLoad(ety, list), i32);
+    llvm::Value* const first   = b_.CreateConstInBoundsGEP1_32(ety, list, kListHeader);
     llvm::Value* const slots = sym(wake_gv_);
     auto*              entry = b_.GetInsertBlock();
     // A loop that tests at its bottom and carries one pointer and one count is what
@@ -2134,24 +2160,43 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     auto* left = b_.CreatePHI(i32, 2);
     cur->addIncoming(first, entry);
     left->addIncoming(count, entry);
-    llvm::Value* const index = b_.CreateZExt(b_.CreateLoad(i32, cur), b_.getInt64Ty());
-    llvm::Value* const slot  = b_.CreateInBoundsGEP(slot_ty, slots, index);
-    llvm::Value* const fptr  = b_.CreateStructGEP(slot_ty, slot, 0);
-    llvm::Value* const old   = b_.CreateLoad(word, fptr);
-    auto* const        queued = b_.CreateICmpNE(old, b_.getInt64(0));
-    b_.CreateCondBr(queued, cont, wake);
+    llvm::Value* const sub = b_.CreateLoad(ety, cur);
+    llvm::Value* const index =
+      triggers_ ? b_.CreateAnd(sub, b_.getInt64(0xffffffffu)) : b_.CreateZExt(sub, b_.getInt64Ty());
+    llvm::Value* const trigger = triggers_ ? b_.CreateLShr(sub, b_.getInt64(32)) : nullptr;
+    llvm::Value* const slot    = b_.CreateInBoundsGEP(slot_ty, slots, index);
+    llvm::Value* const fptr    = b_.CreateStructGEP(slot_ty, slot, 0);
+    llvm::Value* const old     = b_.CreateLoad(word, fptr);
+    auto* const        queued  = b_.CreateICmpNE(old, b_.getInt64(0));
+    llvm::BasicBlock*  bits    = cont;
+    if (triggers_) {
+        bits = llvm::BasicBlock::Create(ctx_, "nsta.bits", fn);
+    }
+    b_.CreateCondBr(queued, bits, wake);
     b_.SetInsertPoint(wake);
-    b_.CreateStore(b_.getInt64(1), fptr);
+    b_.CreateStore(triggers_ ? b_.CreateOr(trigger, b_.getInt64(1)) : b_.getInt64(1), fptr);
     emit_wake_push(b_, b_.CreateLoad(ptr, b_.CreateStructGEP(slot_ty, slot, 1)), why);
     b_.CreateBr(cont);
+    if (triggers_) {
+        b_.SetInsertPoint(bits);
+        auto* const set = llvm::BasicBlock::Create(ctx_, "nsta.set", fn);
+        b_.CreateCondBr(b_.CreateICmpEQ(trigger, b_.getInt64(0)), cont, set);
+        b_.SetInsertPoint(set);
+        b_.CreateStore(b_.CreateOr(old, trigger), fptr);
+        b_.CreateBr(cont);
+    }
 
     b_.SetInsertPoint(cont);
-    cur->addIncoming(b_.CreateConstInBoundsGEP1_32(i32, cur, 1), cont);
+    cur->addIncoming(b_.CreateConstInBoundsGEP1_32(ety, cur, 1), cont);
     llvm::Value* next = b_.CreateSub(left, b_.getInt32(1));
     left->addIncoming(next, cont);
     b_.CreateCondBr(b_.CreateICmpNE(next, b_.getInt32(0)), body, done);
 
     b_.SetInsertPoint(done);
+}
+
+llvm::IntegerType* Backend::sta_word_ty() {
+    return triggers_ ? b_.getInt64Ty() : b_.getInt32Ty();
 }
 
 namespace {

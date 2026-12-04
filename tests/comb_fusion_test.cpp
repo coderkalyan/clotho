@@ -55,6 +55,14 @@ void check_all_lowerings(std::string_view source, const std::string& expected) {
     CHECK(run_capture(source, { .fuse = false, .thunk = false }) == expected);
 }
 
+// check_all_lowerings plus comb fusion off: for the cases where a member run its
+// own trigger did not ask for is the thing under test, so the unfused schedule is
+// the reference.
+void check_with_unfused(std::string_view source, const std::string& expected) {
+    check_all_lowerings(source, expected);
+    CHECK(run_capture(source, { .comb_fuse = false }) == expected);
+}
+
 // Lower to LLVM IR text, for the cases that pin a FUSION DECISION rather than a
 // value: a fused group of N > 1 members emits one `.fN` unit, so counting those
 // symbols is how a test observes what compute_fusion_groups decided.
@@ -622,4 +630,640 @@ module top;
 endmodule
 )";
     check_all_lowerings(src, "21 09\n11 21\n");
+}
+
+// A member a group runs although its own trigger did not fire must not make an
+// event (B52): a body that stores one signal twice would change it and revert it.
+// Written from the LRM by an author with no knowledge of the implementation,
+// 2026-12-03, each checked against Icarus Verilog 13, which agrees on every one.
+
+TEST_CASE("comb fusion: gated member, baseline") {
+    // An upstream input changes but its output does not, so the downstream procedure that writes its output twice
+    // must not run: posedge, negedge and @(y) counters stay put. LRM 4.3, 4.5, 4.9.3, 6.8, 9.4, 9.4.2, 9.4.2.2.
+    check_with_unfused(R"sv(
+module top;
+  logic a = 0, b = 1, c = 1;
+  logic t, y;
+  int pos = 0, neg = 0, ev = 0;
+  always @* t = a | (b & c);
+  always @* begin : p2
+    y = 0;
+    if (t & b) y = 1;
+  end
+  always @(posedge y) pos = pos + 1;
+  always @(negedge y) neg = neg + 1;
+  always @(y) ev = ev + 1;
+  task show(input string s);
+    $display("%s t=%0d y=%0d pos=%0d neg=%0d ev=%0d", s, t, y, pos, neg, ev);
+  endtask
+  initial begin
+    #1 c = 0; #1 show("c=0");
+    c = 1;    #1 show("c=1");
+    a = 1;    #1 show("a=1");
+    a = 0;    #1 show("a=0");
+    c = 0;    #1 show("c=0");
+    a = 1;    #1 show("a=1");
+    c = 1;    #1 show("c=1");
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(c=0 t=0 y=0 pos=0 neg=1 ev=1
+c=1 t=1 y=1 pos=1 neg=1 ev=2
+a=1 t=1 y=1 pos=1 neg=1 ev=2
+a=0 t=1 y=1 pos=1 neg=1 ev=2
+c=0 t=0 y=0 pos=1 neg=2 ev=3
+a=1 t=1 y=1 pos=2 neg=2 ev=4
+c=1 t=1 y=1 pos=2 neg=2 ev=4
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, direct read") {
+    // The double-writing procedure also reads the changed input, so it runs, and its glitch adds one posedge and
+    // one negedge. LRM 4.3, 4.5, 4.7, 4.9.3, 9.4.2, 9.4.2.2.
+    check_with_unfused(R"sv(
+module top;
+  logic a = 0, b = 1, c = 1;
+  logic t, y;
+  int pos = 0, neg = 0, ev = 0, ev0;
+  always @* t = a | (b & c);
+  always @* begin : p2
+    y = 0;
+    if (t & (b | a)) y = 1;
+  end
+  always @(posedge y) pos = pos + 1;
+  always @(negedge y) neg = neg + 1;
+  always @(y) ev = ev + 1;
+  task show(input string s, input int lo, input int hi);
+    $display("%s t=%0d y=%0d pos=%0d neg=%0d ev_step_in_%0d_%0d=%0d", s, t, y, pos, neg, lo, hi,
+             ev - ev0 >= lo && ev - ev0 <= hi);
+  endtask
+  initial begin
+    #1 ev0 = ev; c = 0; #1 show("c=0", 1, 1);
+    ev0 = ev; c = 1;    #1 show("c=1", 1, 1);
+    ev0 = ev; a = 1;    #1 show("a=1", 1, 2);
+    ev0 = ev; a = 0;    #1 show("a=0", 1, 2);
+    ev0 = ev; a = 1;    #1 show("a=1", 1, 2);
+    ev0 = ev; c = 0;    #1 show("c=0", 0, 0);
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(c=0 t=0 y=0 pos=0 neg=1 ev_step_in_1_1=1
+c=1 t=1 y=1 pos=1 neg=1 ev_step_in_1_1=1
+a=1 t=1 y=1 pos=2 neg=2 ev_step_in_1_2=1
+a=0 t=1 y=1 pos=3 neg=3 ev_step_in_1_2=1
+a=1 t=1 y=1 pos=4 neg=4 ev_step_in_1_2=1
+c=0 t=1 y=1 pos=4 neg=4 ev_step_in_0_0=1
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, chain3") {
+    // Three stages: the middle one runs but its output does not change, so the last, double-writing one must not
+    // run. LRM 4.3, 4.5, 9.4.2, 9.4.2.2.
+    check_with_unfused(R"sv(
+module top;
+  logic a = 0, b = 1, c = 0;
+  logic t1, t2, y;
+  int n2 = 0, e1 = 0, pos = 0, neg = 0, ev = 0;
+  always @* t1 = a ^ b;
+  always @* begin : s2
+    t2 = t1 | c;
+    n2 = n2 + 1;
+  end
+  always @* begin : s3
+    y = 0;
+    if (t2) y = 1;
+  end
+  always @(t1) e1 = e1 + 1;
+  always @(posedge y) pos = pos + 1;
+  always @(negedge y) neg = neg + 1;
+  always @(y) ev = ev + 1;
+  task show(input string s);
+    $display("%s t1=%0d t2=%0d y=%0d n2=%0d e1=%0d pos=%0d neg=%0d ev=%0d",
+             s, t1, t2, y, n2, e1, pos, neg, ev);
+  endtask
+  initial begin
+    #1 b = 0; #1 show("b=0");
+    c = 1;    #1 show("c=1");
+    a = 1;    #1 show("a=1");
+    b = 1;    #1 show("b=1");
+    a = 0;    #1 show("a=0");
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(b=0 t1=0 t2=0 y=0 n2=1 e1=1 pos=0 neg=1 ev=1
+c=1 t1=0 t2=1 y=1 n2=2 e1=1 pos=1 neg=1 ev=2
+a=1 t1=1 t2=1 y=1 n2=3 e1=2 pos=1 neg=1 ev=2
+b=1 t1=0 t2=1 y=1 n2=4 e1=3 pos=1 neg=1 ev=2
+a=0 t1=1 t2=1 y=1 n2=5 e1=4 pos=1 neg=1 ev=2
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, fanout") {
+    // One producer with two readers: only the reader whose input changed runs. LRM 4.3, 4.5, 9.4.2, 9.4.2.2.
+    check_with_unfused(R"sv(
+module top;
+  logic a = 0, b = 0;
+  logic t, u, y1, y2;
+  int r1 = 0, r2 = 0, pos1 = 0, neg1 = 0, pos2 = 0, neg2 = 0;
+  always @* begin : prod
+    t = a | b;
+    u = a & b;
+  end
+  always @* begin : d1
+    r1 = r1 + 1;
+    y1 = 0;
+    if (t) y1 = 1;
+  end
+  always @* begin : d2
+    r2 = r2 + 1;
+    y2 = 1;
+    if (!u) y2 = 0;
+  end
+  always @(posedge y1) pos1 = pos1 + 1;
+  always @(negedge y1) neg1 = neg1 + 1;
+  always @(posedge y2) pos2 = pos2 + 1;
+  always @(negedge y2) neg2 = neg2 + 1;
+  task show(input string s);
+    $display("%s t=%0d u=%0d y1=%0d y2=%0d r1=%0d r2=%0d pos1=%0d neg1=%0d pos2=%0d neg2=%0d",
+             s, t, u, y1, y2, r1, r2, pos1, neg1, pos2, neg2);
+  endtask
+  initial begin
+    #1 a = 1; #1 show("a=1");
+    b = 1;    #1 show("b=1");
+    a = 0;    #1 show("a=0");
+    b = 0;    #1 show("b=0");
+    b = 1;    #1 show("b=1");
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(a=1 t=1 u=0 y1=1 y2=0 r1=1 r2=1 pos1=1 neg1=1 pos2=1 neg2=1
+b=1 t=1 u=1 y1=1 y2=1 r1=1 r2=2 pos1=1 neg1=1 pos2=2 neg2=1
+a=0 t=1 u=0 y1=1 y2=0 r1=1 r2=3 pos1=1 neg1=1 pos2=2 neg2=2
+b=0 t=0 u=0 y1=0 y2=0 r1=2 r2=3 pos1=1 neg1=2 pos2=2 neg2=2
+b=1 t=1 u=0 y1=1 y2=0 r1=3 r2=3 pos1=2 neg1=2 pos2=2 neg2=2
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, glitch in") {
+    // An input set to 1 and back to 0 within another procedure's single run still wakes the reader. LRM 4.3, 4.5,
+    // 4.7, 4.9.3, 9.4.2, 9.4.2.1, 9.4.2.2.
+    check_with_unfused(R"sv(
+module top;
+  logic s = 0, k = 0, g = 0;
+  logic y;
+  int np = 0, nd = 0, pos = 0, neg = 0, nd0, pos0, neg0;
+  always @(s) begin : P
+    g = 1;
+    g = 0;
+    np = np + 1;
+  end
+  always @* begin : D
+    nd = nd + 1;
+    y = 0;
+    if (g | k) y = 1;
+  end
+  always @(posedge y) pos = pos + 1;
+  always @(negedge y) neg = neg + 1;
+  task snap; nd0 = nd; pos0 = pos; neg0 = neg; endtask
+  task glitchstep(input string st);
+    $display("%s g=%0d y=%0d np=%0d D_step_in_1_2=%0d edges_eq_D_step=%0d", st, g, y, np,
+             nd - nd0 >= 1 && nd - nd0 <= 2, pos - pos0 == nd - nd0 && neg - neg0 == nd - nd0);
+  endtask
+  initial begin
+    #1 k = 1;
+    #1 $display("k=1 g=%0d y=%0d np=%0d nd=%0d pos=%0d neg=%0d", g, y, np, nd, pos, neg);
+    snap; s = 1; #1 glitchstep("s=1");
+    snap; s = 0; #1 glitchstep("s=0");
+    snap; k = 0;
+    #1 $display("k=0 g=%0d y=%0d np=%0d D_step=%0d pos_step=%0d neg_step=%0d", g, y, np,
+                nd - nd0, pos - pos0, neg - neg0);
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(k=1 g=0 y=1 np=0 nd=1 pos=1 neg=1
+s=1 g=0 y=1 np=1 D_step_in_1_2=1 edges_eq_D_step=1
+s=0 g=0 y=1 np=2 D_step_in_1_2=1 edges_eq_D_step=1
+k=0 g=0 y=0 np=2 D_step=1 pos_step=0 neg_step=1
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, vector") {
+    // A vector reset to 0 then rebuilt, watched by @(out) and by posedge and negedge on the whole vector. LRM 4.3,
+    // 4.5, 4.7, 9.4.2, 9.4.2.2.
+    check_with_unfused(R"sv(
+module top;
+  logic [3:0] x = 4'b0000;
+  logic [3:0] w, out;
+  int pos = 0, neg = 0, ev = 0, ev0;
+  always @* w = x & 4'b0111;
+  always @* begin : p2
+    out = 4'b0000;
+    out = {w[2:0], w[0] | w[1]};
+  end
+  always @(posedge out) pos = pos + 1;
+  always @(negedge out) neg = neg + 1;
+  always @(out) ev = ev + 1;
+  task show(input int lo, input int hi);
+    $display("x=%b w=%b out=%b pos=%0d neg=%0d ev_step_in_%0d_%0d=%0d", x, w, out, pos, neg,
+             lo, hi, ev - ev0 >= lo && ev - ev0 <= hi);
+  endtask
+  initial begin
+    #1 ev0 = ev; x = 4'b1000; #1 show(1, 1);
+    ev0 = ev; x = 4'b1001;    #1 show(1, 1);
+    ev0 = ev; x = 4'b0001;    #1 show(0, 0);
+    ev0 = ev; x = 4'b0011;    #1 show(1, 2);
+    ev0 = ev; x = 4'b1011;    #1 show(0, 0);
+    ev0 = ev; x = 4'b0010;    #1 show(1, 2);
+    ev0 = ev; x = 4'b1010;    #1 show(0, 0);
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(x=1000 w=0000 out=0000 pos=0 neg=1 ev_step_in_1_1=1
+x=1001 w=0001 out=0011 pos=1 neg=1 ev_step_in_1_1=1
+x=0001 w=0001 out=0011 pos=1 neg=1 ev_step_in_0_0=1
+x=0011 w=0011 out=0111 pos=2 neg=2 ev_step_in_1_2=1
+x=1011 w=0011 out=0111 pos=2 neg=2 ev_step_in_0_0=1
+x=0010 w=0010 out=0101 pos=3 neg=3 ev_step_in_1_2=1
+x=1010 w=0010 out=0101 pos=3 neg=3 ev_step_in_0_0=1
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, bitloop") {
+    // A loop writing each bit once: @(v) counts once per change. LRM 4.3, 4.5, 6.8, 9.4.2, 9.4.2.2.
+    check_with_unfused(R"sv(
+module top;
+  logic [3:0] x = 4'b0000, w = 4'b0000, v = 4'b0000;
+  int r = 0, ev = 0;
+  always @* w = x & 4'b0111;
+  always @* begin : p2
+    r = r + 1;
+    for (int i = 0; i < 4; i++) v[i] = w[3 - i];
+  end
+  always @(v) ev = ev + 1;
+  task show;
+    $display("x=%b w=%b v=%b r=%0d ev=%0d", x, w, v, r, ev);
+  endtask
+  initial begin
+    #1 x = 4'b0001; #1 show;
+    x = 4'b1001;    #1 show;
+    x = 4'b0011;    #1 show;
+    x = 4'b1011;    #1 show;
+    x = 4'b0010;    #1 show;
+    x = 4'b1010;    #1 show;
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(x=0001 w=0001 v=1000 r=1 ev=1
+x=1001 w=0001 v=1000 r=1 ev=1
+x=0011 w=0011 v=1100 r=2 ev=2
+x=1011 w=0011 v=1100 r=2 ev=2
+x=0010 w=0010 v=0100 r=3 ev=3
+x=1010 w=0010 v=0100 r=3 ev=3
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, accum") {
+    // An accumulator reset then rebuilt, with its upstream unchanged and changed. LRM 4.3, 4.5, 4.7, 6.8, 9.4.2,
+    // 9.4.2.2.
+    check_with_unfused(R"sv(
+module top;
+  logic [3:0] x = 4'b0011, m = 4'b0001, w = 4'b0001;
+  int acc = 1, r = 0, ev = 0, ev0;
+  always @* w = x & m;
+  always @* begin : p2
+    r = r + 1;
+    acc = 0;
+    for (int i = 0; i < 4; i++) acc = acc + w[i];
+  end
+  always @(acc) ev = ev + 1;
+  task show(input string s, input int lo, input int hi);
+    $display("%s w=%b acc=%0d r=%0d ev_step_in_%0d_%0d=%0d", s, w, acc, r, lo, hi,
+             ev - ev0 >= lo && ev - ev0 <= hi);
+  endtask
+  initial begin
+    #1 ev0 = ev; m = 4'b0101; #1 show("m=0101", 0, 0);
+    ev0 = ev; m = 4'b0111;    #1 show("m=0111", 1, 3);
+    ev0 = ev; x = 4'b1011;    #1 show("x=1011", 0, 0);
+    ev0 = ev; m = 4'b1111;    #1 show("m=1111", 1, 4);
+    ev0 = ev; x = 4'b0000;    #1 show("x=0000", 1, 1);
+    ev0 = ev; x = 4'b0100;    #1 show("x=0100", 1, 1);
+    ev0 = ev; m = 4'b0111;    #1 show("m=0111", 0, 0);
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(m=0101 w=0001 acc=1 r=0 ev_step_in_0_0=1
+m=0111 w=0011 acc=2 r=1 ev_step_in_1_3=1
+x=1011 w=0011 acc=2 r=1 ev_step_in_0_0=1
+m=1111 w=1011 acc=3 r=2 ev_step_in_1_4=1
+x=0000 w=0000 acc=0 r=3 ev_step_in_1_1=1
+x=0100 w=0100 acc=1 r=4 ev_step_in_1_1=1
+m=0111 w=0100 acc=1 r=4 ev_step_in_0_0=1
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, explicit") {
+    // Explicit sensitivity lists, including a listed variable the body never reads. LRM 4.3, 4.5, 6.8, 9.4.2,
+    // 9.4.2.1.
+    check_with_unfused(R"sv(
+module top;
+  logic a = 0, b = 1, c = 1, t = 1, y = 1, z = 1;
+  int py = 0, ny = 0, ey = 0, pz = 0, nz = 0;
+  always @(a or b or c) t = a | (b & c);
+  always @(t, b) begin : p2
+    y = 0;
+    if (t & b) y = 1;
+  end
+  always @(t or a) begin : p3
+    z = 0;
+    if (t) z = 1;
+  end
+  always @(posedge y) py = py + 1;
+  always @(negedge y) ny = ny + 1;
+  always @(y) ey = ey + 1;
+  always @(posedge z) pz = pz + 1;
+  always @(negedge z) nz = nz + 1;
+  task show(input string s);
+    $display("%s t=%0d y=%0d z=%0d py=%0d ny=%0d ey=%0d pz=%0d nz=%0d", s, t, y, z, py, ny, ey, pz, nz);
+  endtask
+  initial begin
+    #1 a = 1; #1 show("a=1");
+    c = 0;    #1 show("c=0");
+    b = 0;    #1 show("b=0");
+    b = 1;    #1 show("b=1");
+    c = 1;    #1 show("c=1");
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(a=1 t=1 y=1 z=1 py=0 ny=0 ey=0 pz=1 nz=1
+c=0 t=1 y=1 z=1 py=0 ny=0 ey=0 pz=1 nz=1
+b=0 t=1 y=0 z=1 py=0 ny=1 ey=1 pz=1 nz=1
+b=1 t=1 y=1 z=1 py=1 ny=1 ey=2 pz=1 nz=1
+c=1 t=1 y=1 z=1 py=1 ny=1 ey=2 pz=1 nz=1
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, assign") {
+    // The producer is a continuous assignment. LRM 4.3, 4.9.1, 9.4.2, 9.4.2.2, 10.3.2, 12.4.
+    check_with_unfused(R"sv(
+module top;
+  logic a, b, c;
+  logic t, y;
+  int pos = 0, neg = 0, ev = 0;
+  assign t = a | (b & c);
+  always @* begin : p2
+    y = 0;
+    if (t & b) y = 1;
+  end
+  always @(posedge y) pos = pos + 1;
+  always @(negedge y) neg = neg + 1;
+  always @(y) ev = ev + 1;
+  task show(input string s);
+    $display("%s t=%0d y=%0d pos=%0d neg=%0d ev=%0d", s, t, y, pos, neg, ev);
+  endtask
+  initial begin
+    #1 b = 1; #1 show("b=1");
+    c = 1;    #1 show("c=1");
+    a = 1;    #1 show("a=1");
+    a = 0;    #1 show("a=0");
+    c = 0;    #1 show("c=0");
+    a = 1;    #1 show("a=1");
+    c = 1;    #1 show("c=1");
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(b=1 t=x y=0 pos=0 neg=1 ev=1
+c=1 t=1 y=1 pos=1 neg=1 ev=2
+a=1 t=1 y=1 pos=1 neg=1 ev=2
+a=0 t=1 y=1 pos=1 neg=1 ev=2
+c=0 t=0 y=0 pos=1 neg=2 ev=3
+a=1 t=1 y=1 pos=2 neg=2 ev=4
+c=1 t=1 y=1 pos=2 neg=2 ev=4
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, instances") {
+    // Three instances of one module: only the instance whose input changed runs. LRM 4.3, 4.5, 6.8, 9.4.2, 9.4.2.2,
+    // 23.6.
+    check_with_unfused(
+      R"sv(
+module pat;
+  logic a = 0, b = 1, c = 1, t = 1, y = 1;
+  int r = 0, pos = 0, neg = 0, ev = 0;
+  always @* t = a | (b & c);
+  always @* begin : p2
+    r = r + 1;
+    y = 0;
+    if (t & b) y = 1;
+  end
+  always @(posedge y) pos = pos + 1;
+  always @(negedge y) neg = neg + 1;
+  always @(y) ev = ev + 1;
+endmodule
+
+module top;
+  pat u0(), u1(), u2();
+  task show(input string s);
+    $display("%s | u0 y=%0d r=%0d pos=%0d neg=%0d ev=%0d | u1 y=%0d r=%0d pos=%0d neg=%0d ev=%0d | u2 y=%0d r=%0d pos=%0d neg=%0d ev=%0d",
+             s, u0.y, u0.r, u0.pos, u0.neg, u0.ev, u1.y, u1.r, u1.pos, u1.neg, u1.ev,
+             u2.y, u2.r, u2.pos, u2.neg, u2.ev);
+  endtask
+  initial begin
+    #1 u1.a = 1; #1 show("u1.a=1");
+    u0.c = 0;    #1 show("u0.c=0");
+    u1.c = 0;    #1 show("u1.c=0");
+    u0.a = 1;    #1 show("u0.a=1");
+    u2.a = 1;    #1 show("u2.a=1");
+    u1.a = 0;    #1 show("u1.a=0");
+    $finish;
+  end
+endmodule
+)sv",
+      R"sv(u1.a=1 | u0 y=1 r=0 pos=0 neg=0 ev=0 | u1 y=1 r=0 pos=0 neg=0 ev=0 | u2 y=1 r=0 pos=0 neg=0 ev=0
+u0.c=0 | u0 y=0 r=1 pos=0 neg=1 ev=1 | u1 y=1 r=0 pos=0 neg=0 ev=0 | u2 y=1 r=0 pos=0 neg=0 ev=0
+u1.c=0 | u0 y=0 r=1 pos=0 neg=1 ev=1 | u1 y=1 r=0 pos=0 neg=0 ev=0 | u2 y=1 r=0 pos=0 neg=0 ev=0
+u0.a=1 | u0 y=1 r=2 pos=1 neg=1 ev=2 | u1 y=1 r=0 pos=0 neg=0 ev=0 | u2 y=1 r=0 pos=0 neg=0 ev=0
+u2.a=1 | u0 y=1 r=2 pos=1 neg=1 ev=2 | u1 y=1 r=0 pos=0 neg=0 ev=0 | u2 y=1 r=0 pos=0 neg=0 ev=0
+u1.a=0 | u0 y=1 r=2 pos=1 neg=1 ev=2 | u1 y=0 r=1 pos=0 neg=1 ev=1 | u2 y=1 r=0 pos=0 neg=0 ev=0
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, reader runs") {
+    // A downstream procedure counts its runs in a static variable of its named block. LRM 4.3, 4.5, 6.8, 6.21,
+    // 9.4.2, 9.4.2.2, 23.6.
+    check_with_unfused(R"sv(
+module top;
+  logic a = 0, b = 1, c = 1, t = 1, y = 1, z = 0;
+  always @* t = a | (b & c);
+  always @* begin : p2
+    y = 0;
+    if (t & b) y = 1;
+  end
+  always @* begin : q
+    static int runs = 0;
+    runs = runs + 1;
+    z = ~y;
+  end
+  task show(input string s);
+    $display("%s t=%0d y=%0d z=%0d q.runs=%0d", s, t, y, z, top.q.runs);
+  endtask
+  initial begin
+    #1 a = 1; #1 show("a=1");
+    c = 0;    #1 show("c=0");
+    b = 0;    #1 show("b=0");
+    b = 1;    #1 show("b=1");
+    a = 0;    #1 show("a=0");
+    c = 1;    #1 show("c=1");
+    a = 1;    #1 show("a=1");
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(a=1 t=1 y=1 z=0 q.runs=0
+c=0 t=1 y=1 z=0 q.runs=0
+b=0 t=1 y=0 z=1 q.runs=1
+b=1 t=1 y=1 z=0 q.runs=2
+a=0 t=0 y=0 z=1 q.runs=3
+c=1 t=1 y=1 z=0 q.runs=4
+a=1 t=1 y=1 z=0 q.runs=4
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, case default") {
+    // A default store followed by a case arm. LRM 4.3, 4.5, 4.7, 9.4.2, 9.4.2.2.
+    check_with_unfused(R"sv(
+module top;
+  logic [1:0] idx = 2'd0, s = 2'd0;
+  logic mode = 0, en = 1;
+  logic [3:0] oh = 4'b0001;
+  int r = 0, pos = 0, neg = 0, ev = 0, ev0;
+  always @* s = mode ? 2'd3 : idx;
+  always @* begin : dec
+    r = r + 1;
+    oh = 4'b0000;
+    case (s)
+      2'd0: oh[0] = en;
+      2'd1: oh[1] = en;
+      2'd2: oh[2] = en;
+      default: oh[3] = en;
+    endcase
+  end
+  always @(posedge oh) pos = pos + 1;
+  always @(negedge oh) neg = neg + 1;
+  always @(oh) ev = ev + 1;
+  task show(input string st, input int lo, input int hi);
+    $display("%s s=%0d oh=%b r=%0d pos=%0d neg=%0d ev_step_in_%0d_%0d=%0d", st, s, oh, r, pos, neg,
+             lo, hi, ev - ev0 >= lo && ev - ev0 <= hi);
+  endtask
+  initial begin
+    #1 ev0 = ev; mode = 1; #1 show("mode=1", 1, 2);
+    ev0 = ev; idx = 2'd1;  #1 show("idx=1", 0, 0);
+    ev0 = ev; idx = 2'd2;  #1 show("idx=2", 0, 0);
+    ev0 = ev; mode = 0;    #1 show("mode=0", 1, 2);
+    ev0 = ev; idx = 2'd0;  #1 show("idx=0", 1, 2);
+    ev0 = ev; mode = 1;    #1 show("mode=1", 1, 2);
+    ev0 = ev; idx = 2'd1;  #1 show("idx=1", 0, 0);
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(mode=1 s=3 oh=1000 r=1 pos=0 neg=1 ev_step_in_1_2=1
+idx=1 s=3 oh=1000 r=1 pos=0 neg=1 ev_step_in_0_0=1
+idx=2 s=3 oh=1000 r=1 pos=0 neg=1 ev_step_in_0_0=1
+mode=0 s=2 oh=0100 r=2 pos=0 neg=1 ev_step_in_1_2=1
+idx=0 s=0 oh=0001 r=3 pos=1 neg=1 ev_step_in_1_2=1
+mode=1 s=3 oh=1000 r=4 pos=1 neg=2 ev_step_in_1_2=1
+idx=1 s=3 oh=1000 r=4 pos=1 neg=2 ev_step_in_0_0=1
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, same value") {
+    // The procedure is woken but rewrites the values its outputs hold, so nothing fires downstream. LRM 4.3, 6.21,
+    // 9.4.2, 9.4.2.2, 10.4.1, 23.6.
+    check_with_unfused(R"sv(
+module top;
+  logic a = 0, b = 1, c = 1, t = 1, y = 1, z = 0;
+  int pos = 0, neg = 0, ev = 0;
+  always @* t = a | (b & c);
+  always @* begin : p2
+    static int runs = 0;
+    runs = runs + 1;
+    y = t & b;
+    if (a | c) y = t & b;
+  end
+  always @* begin : q
+    static int runs = 0;
+    runs = runs + 1;
+    z = ~y;
+  end
+  always @(posedge y) pos = pos + 1;
+  always @(negedge y) neg = neg + 1;
+  always @(y) ev = ev + 1;
+  task show(input string s);
+    $display("%s t=%0d y=%0d z=%0d p2.runs=%0d q.runs=%0d pos=%0d neg=%0d ev=%0d",
+             s, t, y, z, top.p2.runs, top.q.runs, pos, neg, ev);
+  endtask
+  initial begin
+    #1 a = 1; #1 show("a=1");
+    c = 0;    #1 show("c=0");
+    b = 0;    #1 show("b=0");
+    b = 1;    #1 show("b=1");
+    c = 1;    #1 show("c=1");
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(a=1 t=1 y=1 z=0 p2.runs=1 q.runs=0 pos=0 neg=0 ev=0
+c=0 t=1 y=1 z=0 p2.runs=2 q.runs=0 pos=0 neg=0 ev=0
+b=0 t=1 y=0 z=1 p2.runs=3 q.runs=1 pos=0 neg=1 ev=1
+b=1 t=1 y=1 z=0 p2.runs=4 q.runs=2 pos=1 neg=1 ev=2
+c=1 t=1 y=1 z=0 p2.runs=5 q.runs=2 pos=1 neg=1 ev=2
+)sv");
+}
+
+TEST_CASE("comb fusion: gated member, reader glitch") {
+    // A change of y that reverts within one run still wakes its reader. LRM 4.3, 4.5, 4.7, 6.21, 9.4.2, 9.4.2.2,
+    // 23.6.
+    check_with_unfused(R"sv(
+module top;
+  logic a = 0, b = 1, c = 1, t = 1, y = 1, z = 0;
+  int q0;
+  always @* t = a | (b & c);
+  always @* begin : p2
+    y = 0;
+    if (t & (b | a)) y = 1;
+  end
+  always @* begin : q
+    static int runs = 0;
+    runs = runs + 1;
+    z = ~y;
+  end
+  initial begin
+    #1 c = 0;
+    #1 $display("c=0 t=%0d y=%0d z=%0d q.runs=%0d", t, y, z, top.q.runs);
+    c = 1;
+    #1 $display("c=1 t=%0d y=%0d z=%0d q.runs=%0d", t, y, z, top.q.runs);
+    q0 = top.q.runs; a = 1;
+    #1 $display("a=1 t=%0d y=%0d q_step_in_1_2=%0d", t, y,
+                top.q.runs - q0 >= 1 && top.q.runs - q0 <= 2);
+    q0 = top.q.runs; c = 0;
+    #1 $display("c=0 t=%0d y=%0d q_step=%0d", t, y, top.q.runs - q0);
+    $finish;
+  end
+endmodule
+)sv",
+                       R"sv(c=0 t=0 y=0 z=1 q.runs=1
+c=1 t=1 y=1 z=0 q.runs=2
+a=1 t=1 y=1 q_step_in_1_2=1
+c=0 t=1 y=1 q_step=0
+)sv");
 }
