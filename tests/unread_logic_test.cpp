@@ -6,6 +6,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Subprocess.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
@@ -219,3 +220,77 @@ TEST_CASE("unread logic: a signal nothing names any more has no storage, one sti
     CHECK(declared("src") != declared("cpy"));
     CHECK(run_capture(src) == "cpy=0\ncpy=1\n");
 }
+
+#if !defined(_WIN32)
+
+// Processes that wake each other in a cycle, with nothing outside the cycle
+// reading the signals, still drive the scheduler and must not be removed.
+// Decision (project owner): Clotho keeps every process that lies on a cycle of
+// wakes among otherwise-removable processes. The oracle for the cases below is
+// the LRM reading plus Clotho's documented response to a time step that never
+// settles: exit status 1, stderr naming "zero-delay oscillation: delta-cycle
+// activation limit exceeded", nothing further on stdout, no final blocks. Each
+// cycle starts at #1 because at time 0 the order of initial vs always is open
+// (LRM 4.7, 9.2); "reached 2" at #2 must never print. iverilog 13 (-g2012) also
+// loops forever on these three designs.
+namespace {
+
+constexpr std::string_view oscillation_diagnostic = "zero-delay oscillation: delta-cycle activation limit exceeded";
+
+void check_oscillates(std::string_view src) {
+    const clotho::test::DesignRun run = clotho::test::run_design_captured(src);
+    CHECK(clotho::test::design_exit_code(run) == 1);
+    CHECK(run.out.empty());
+    CHECK_MESSAGE(run.err.find(oscillation_diagnostic) != std::string::npos, run.err);
+}
+
+} // namespace
+
+TEST_CASE("unread logic: two processes waking each other through nonblocking assignments never settle") {
+    // LRM 4.5: NBA updates move to the Active region only once Active and
+    // Inactive are empty, so both processes are back at their event controls
+    // (9.4.2) when each update lands; every update wakes the other process and
+    // time 1 never ends. Removing the unread pair would let the run reach 2.
+    check_oscillates(R"(
+module top;
+  logic a = 0, b = 0;
+  always @(a) b <= !b;
+  always @(b) a <= !a;
+  initial #1 a = 1;
+  initial #2 $display("reached 2");
+endmodule
+)");
+}
+
+TEST_CASE("unread logic: a process waking itself through a nonblocking assignment never settles") {
+    // LRM 4.5, 9.4.2: the NBA update of `a` lands after the process has
+    // returned to @(a), so it wakes the process again, forever, at time 1.
+    check_oscillates(R"(
+module top;
+  logic a = 0;
+  always @(a) a <= !a;
+  initial #1 a = 1;
+  initial #2 $display("reached 2");
+endmodule
+)");
+}
+
+TEST_CASE("unread logic: two processes waking each other through blocking assignments oscillate") {
+    // LRM 4.7 lets a simulator suspend a process partway, so a schedule in
+    // which a blocking write lands while the other process is not yet waiting
+    // (9.4.2) misses the wake and terminates; running each body to its event
+    // control keeps the wakes going forever. Both outcomes are LRM-allowed.
+    // Clotho's scheduler does not suspend mid-body, so with the processes kept
+    // (project decision above) it oscillates; this pins that choice.
+    check_oscillates(R"(
+module top;
+  logic a = 0, b = 0;
+  always @(a) b = !b;
+  always @(b) a = !a;
+  initial #1 a = 1;
+  initial #2 $display("reached 2");
+endmodule
+)");
+}
+
+#endif // !defined(_WIN32)
