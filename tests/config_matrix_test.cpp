@@ -258,6 +258,44 @@ TEST_CASE("config matrix: a default run that reaches the time limit is skipped, 
     CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30));
 }
 
+TEST_CASE("config matrix: a variant left out for a design is not run, and is counted by why") {
+    const cm::Paused paused;
+
+    // A design that watches collection: its referent is unreachable before #1, so a
+    // collection by then clears the reference and none leaves it (LRM 8.30). gc_stress
+    // collects at every safepoint; the default budget is not spent. Run under
+    // gc_stress, the check would report the difference.
+    constexpr std::string_view weak = R"(
+module t;
+  class C; int v; endclass
+  std::weak_reference #(C) w;
+  initial begin
+    C c;
+    c = new;
+    w = new(c);
+    c = null;
+    #1 $display("cleared=%0d", w.get() == null);
+  end
+endmodule
+)";
+    cm::Suite                  gc(only("gc_stress=true"), {});
+    gc.begin_test("weak");
+    CHECK(check(gc, weak).empty());
+    CHECK(gc.stats().variant_skipped.at("gc_stress=true: observes collection through std::weak_reference (LRM 8.30)") ==
+          1);
+    CHECK(gc.stats().checked == 1);
+
+    // A test's exclusion holds until it is lifted, and the same design is checked
+    // again once it is.
+    cm::Suite self(only("selftest=differ"), {});
+    self.begin_test("excluded");
+    self.exclude("selftest=differ", "the test of the exclusion");
+    CHECK(check(self, kClean).empty());
+    CHECK(self.stats().variant_skipped.at("selftest=differ: the test of the exclusion") == 1);
+    self.include("selftest=differ");
+    CHECK(contains(check(self, kClean), "behaves differently under 1 of 1 variants"));
+}
+
 TEST_CASE("config matrix: a replay that cannot lower the design is skipped") {
     const cm::Paused paused;
     cm::Suite        suite(only("fuse=false"), {});

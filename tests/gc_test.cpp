@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "ConfigMatrix.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Jit.h"
@@ -3672,7 +3673,11 @@ TEST_CASE("gc: a design with a small live set takes young collections after the 
             end
         endmodule
     )";
-    const rt_gc_stats          st  = run_stats(src, "1200000 1199999\n", cadence_ordinary, nursery_bytes_default);
+    // Under the matrix's gc_stress variant, 1.2 million allocations each meet a
+    // collection; the case is about the policy's cadence, which that variant replaces.
+    const test::config_matrix::WithoutVariant without(
+      "gc_stress=true", "a collection-policy case that allocates 1.2 million objects (gc_test)");
+    const rt_gc_stats st = run_stats(src, "1200000 1199999\n", cadence_ordinary, nursery_bytes_default);
     CHECK(st.collections >= 8u);
     CHECK(st.full_collections == 1u);
     CHECK(st.young_collections == st.collections - 1u);

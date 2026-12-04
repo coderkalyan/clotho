@@ -90,9 +90,12 @@ VCD, not only what a test prints.
   default run's; otherwise the lowering throws, so the test that lowered the design
   fails and names the variant, the first differing line and a command that replays
   it. A design that reaches outside the process (files, `$system`, DPI-C, plusargs,
-  VCD) or whose default run does not repeat is skipped and counted by reason. A
-  difference is legitimate only where the LRM leaves the order open (4.7): such
-  test cases, and known bugs, are listed by name in
+  VCD) or whose default run does not repeat is skipped and counted by reason. One
+  variant is left out, and counted, where it cannot be compared: `gc_stress` for a
+  design that uses `std::weak_reference`, which a collection clears at a time LRM
+  8.30 leaves open, and a variant a test case leaves out for its scope with a reason
+  (`WithoutVariant`). A difference is legitimate only where the LRM leaves the order
+  open (4.7): such test cases, and known bugs, are listed by name in
   `tests/config-matrix-known.txt` as `race` or `bug`, and an entry whose test no
   longer differs fails the run. `CLOTHO_CONFIG_MATRIX_TIMEOUT` (seconds per child)
   and `CLOTHO_CONFIG_MATRIX_LOG` (one line per design) tune it. It costs a process
