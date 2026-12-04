@@ -2722,20 +2722,22 @@ private:
 
     // -- Branch feedback (docs/design/feedback.md) --
     //
-    // With `config_.feedback_report` set, every counted branch (feedback::branch_sites)
-    // bumps one counter per edge it takes. An owner holds the counters of the code one
-    // module holds for one unit (or for one instance of no unit, or root), so the code
-    // a unit's instances share names the same counters in every instance, and a body
-    // is keyed by its ordinal in the owner, which is the same in every instance.
+    // With `config_.feedback_report` set, every body bumps the probes its layout
+    // places (feedback::layout_body), and the map states each branch edge's count
+    // from them. An owner holds the counters of the code one module holds for one
+    // unit (or for one instance of no unit, or root), so the code a unit's instances
+    // share names the same counters in every instance, and a body is keyed by its
+    // ordinal in the owner, which is the same in every instance.
 
     // Lay out every owner's counters and define their arrays, before any body lowers.
     void plan_feedback();
 
-    // The counted site of the branch `inst` of the body being lowered, or null.
-    const feedback::BranchSite* feedback_site(Index inst) const;
+    // Whether the body being lowered has the probe (`inst`, `kind`, `edge`).
+    bool has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
 
-    // Bump edge `edge` of `site`, a site of the body being lowered, at the insert point.
-    void emit_feedback_edge(const feedback::BranchSite& site, uint32_t edge);
+    // Bump the probe (`inst`, `kind`, `edge`) of the body being lowered at the insert
+    // point; nothing when the body has no such probe.
+    void emit_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0);
 
     // The symbol of a function or task (`kind` is ".fn." or ".task."): its
     // instance's name and its own, made unique across every module.
