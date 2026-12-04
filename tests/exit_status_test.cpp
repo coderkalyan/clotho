@@ -574,4 +574,23 @@ TEST_CASE("exit status: `clotho run` exits 1 after a $fatal and 0 after $finish(
     CHECK(run_cli(s, with_body("$error(\"e\");")).code == 0);
 }
 
+// Two suspension-free procedures that wake each other forever at one time step.
+// Both are thunks, so the activations chain from one thunk's return to the next
+// (threaded dispatch, scheduler-rules.md S32) and never pass the drain loop: the
+// activation limit has to be counted on that path too, or the run never ends. The
+// last display reads both variables, so neither procedure is dead code.
+TEST_CASE("exit status: a zero-delay oscillation between thunks ends the run with status 1") {
+    const clotho::test::DesignRun run =
+      clotho::test::run_design_captured("module m;\n"
+                                        "  logic a = 0, b = 0;\n"
+                                        "  always @(a) b = !b;\n"
+                                        "  always @(b) a = !a;\n"
+                                        "  initial #1 a = 1;\n"
+                                        "  initial #2 $display(\"unreachable: a=%b b=%b\", a, b);\n"
+                                        "endmodule\n");
+    CHECK(run.err.find("zero-delay oscillation: delta-cycle activation limit exceeded") != std::string::npos);
+    CHECK(run.out.empty());
+    CHECK(clotho::test::design_exit_code(run) == 1);
+}
+
 #endif // !defined(_WIN32)

@@ -3086,6 +3086,13 @@ private:
 
     void ensure_active_queue();
 
+    // Threaded dispatch of the active queue (Scheduler.cpp): root's
+    // `ptr clotho.active_next()`, which pops the next activation when the active
+    // drain is running a chain and it is a thunk, and the return of a thunk entry
+    // that tail-calls that activation's entry or returns to the drain.
+    llvm::Function* active_next_fn();
+    void            emit_thunk_return();
+
     void ensure_inactive_queue();
 
     // Buffer selectors for rt_ring_overflow's diagnostic. Kept in step with the
@@ -5883,6 +5890,10 @@ private:
     llvm::GlobalVariable*               active_head_gv_    = nullptr;
     llvm::GlobalVariable*               active_tail_gv_    = nullptr;
     llvm::GlobalVariable*               osc_count_gv_      = nullptr;
+    // Set by the active drain around a thunk call: only then may a thunk's return
+    // pop the active queue (emit_thunk_return); other callers see it clear.
+    llvm::GlobalVariable*               active_chain_gv_   = nullptr;
+    llvm::Function*                     active_next_fn_    = nullptr;
     llvm::GlobalVariable*               inactive_gv_       = nullptr;
     llvm::GlobalVariable*               inactive_top_gv_   = nullptr;
     // The reactive region set (LRM 4.4.2.6 / 4.4.2.7), duals of the two above:
