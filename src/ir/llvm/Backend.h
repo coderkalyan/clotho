@@ -666,7 +666,9 @@ public:
         auto* fn   = b.GetInsertBlock()->getParent();
         auto* then = llvm::BasicBlock::Create(b.getContext(), "valid.do", fn);
         auto* cont = llvm::BasicBlock::Create(b.getContext(), "valid.cont", fn);
-        b.CreateCondBr(valid_, then, cont);
+        // An invalid select (an index out of range or unknown) is the rare path, as
+        // the X paths are: block placement keeps the valid path falling through.
+        b.CreateCondBr(valid_, then, cont, llvm::MDBuilder(b.getContext()).createBranchWeights(1u << 20, 1));
         b.SetInsertPoint(then);
         emit(lv);
         b.CreateBr(cont);
@@ -688,7 +690,7 @@ public:
         auto* then = llvm::BasicBlock::Create(b.getContext(), "valid.read", fn);
         auto* none = llvm::BasicBlock::Create(b.getContext(), "valid.default", fn);
         auto* cont = llvm::BasicBlock::Create(b.getContext(), "valid.cont", fn);
-        b.CreateCondBr(valid_, then, none);
+        b.CreateCondBr(valid_, then, none, llvm::MDBuilder(b.getContext()).createBranchWeights(1u << 20, 1));
         b.SetInsertPoint(then);
         const Plane value = read(lv);
         auto*       end   = b.GetInsertBlock();
@@ -4241,7 +4243,9 @@ private:
         auto* yes  = llvm::BasicBlock::Create(ctx_, "sel.plain", fn);
         auto* no   = llvm::BasicBlock::Create(ctx_, "sel.masked", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "sel.cont", fn);
-        b_.CreateCondBr(cond, yes, no);
+        // The mask path is the rare one (an index out of range or unknown), as in
+        // Guarded::when_valid.
+        b_.CreateCondBr(cond, yes, no, llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
         b_.SetInsertPoint(yes);
         fast();
         b_.CreateBr(cont);
@@ -4257,7 +4261,7 @@ private:
         auto* yes  = llvm::BasicBlock::Create(ctx_, "sel.plain", fn);
         auto* no   = llvm::BasicBlock::Create(ctx_, "sel.masked", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "sel.cont", fn);
-        b_.CreateCondBr(cond, yes, no);
+        b_.CreateCondBr(cond, yes, no, llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
         b_.SetInsertPoint(yes);
         const Plane a     = fast();
         auto*       a_end = b_.GetInsertBlock();
