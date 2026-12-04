@@ -963,6 +963,103 @@ void Backend::ensure_active_queue() {
                                               llvm::ConstantInt::get(i64, 0), "clotho.osc_count");
 }
 
+// Threaded dispatch of the active queue. The drain's one indirect call site runs
+// every thunk, so its target is predicted from the history of the previous
+// thunk's body, which says little about which thunk comes next. A thunk entry
+// instead returns through emit_thunk_return: it asks clotho.active_next for the
+// next activation and tail-calls it from a jump of its own, whose target the
+// predictor learns per predecessor. The queue order is the drain's.
+//
+// clotho.active_next pops the head only when it is a thunk and the active drain
+// set clotho.active_chain around the call that started the chain. Anything else
+// -- an empty queue, a coroutine, a thunk run by another region's drain, an
+// activation count at the oscillation limit -- returns null and leaves the queue
+// to the drain loop, which handles it as before (its own count then aborts).
+// The count of each popped activation is taken here, as the drain takes it, and
+// with the trace on the checker sees the dispatch here, as there: one it refuses
+// is popped and runs nothing, so the chain returns to the drain.
+llvm::Function* Backend::active_next_fn() {
+    if (active_next_fn_ != nullptr) {
+        return active_next_fn_;
+    }
+    ensure_active_queue();
+    auto*         ptr  = llvm::PointerType::getUnqual(ctx_);
+    auto*         i8   = llvm::Type::getInt8Ty(ctx_);
+    auto*         i32  = llvm::Type::getInt32Ty(ctx_);
+    auto*         i64  = llvm::Type::getInt64Ty(ctx_);
+    llvm::Module& root = root_env_->llmod;
+    active_chain_gv_   = new llvm::GlobalVariable(
+      root, i8, false, llvm::GlobalValue::InternalLinkage, llvm::ConstantInt::get(i8, 0), "clotho.active_chain");
+    auto* f = llvm::Function::Create(
+      llvm::FunctionType::get(ptr, {}, false), llvm::Function::InternalLinkage, "clotho.active_next", root);
+    f->addFnAttr(llvm::Attribute::NoInline);
+    f->addFnAttr(llvm::Attribute::NoUnwind);
+    active_next_fn_ = f;
+
+    const auto        block = [&](const char* name) { return llvm::BasicBlock::Create(ctx_, name, f); };
+    auto*             entry = block("entry");
+    auto*             head  = block("next.head");
+    auto*             slot  = block("next.slot");
+    auto*             count = block("next.count");
+    auto*             pop   = block("next.pop");
+    auto*             none  = block("next.none");
+    llvm::IRBuilder<> tb(entry);
+    tb.CreateCondBr(tb.CreateICmpNE(tb.CreateLoad(i8, active_chain_gv_), tb.getInt8(0)), head, none);
+
+    tb.SetInsertPoint(head);
+    llvm::Value* const hd = tb.CreateLoad(i32, active_head_gv_);
+    tb.CreateCondBr(tb.CreateICmpNE(hd, tb.CreateLoad(i32, active_tail_gv_)), slot, none);
+
+    tb.SetInsertPoint(slot);
+    llvm::Value* const idx = tb.CreateAnd(hd, tb.getInt32(active_mask_));
+    llvm::Value* const hdl =
+      tb.CreateLoad(ptr, tb.CreateInBoundsGEP(queue_arr_ty_, active_gv_, { tb.getInt32(0), idx }));
+    llvm::Value* const addr = tb.CreatePtrToInt(hdl, i64);
+    tb.CreateCondBr(tb.CreateTrunc(addr, tb.getInt1Ty()), count, none);
+
+    tb.SetInsertPoint(count);
+    llvm::Value* const n = tb.CreateAdd(tb.CreateLoad(i64, osc_count_gv_), tb.getInt64(1));
+    tb.CreateCondBr(tb.CreateICmpUGT(n, tb.getInt64(kOscillationLimit)),
+                    none,
+                    pop,
+                    llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
+
+    tb.SetInsertPoint(pop);
+    tb.CreateStore(n, osc_count_gv_);
+    tb.CreateStore(tb.CreateAdd(hd, tb.getInt32(1)), active_head_gv_);
+    llvm::Value* const next = tb.CreateIntToPtr(tb.CreateAnd(addr, ~static_cast<uint64_t>(1)), ptr);
+    ModuleEnv* const   home = env_;
+    env_                    = root_env_.get();
+    llvm::Value* const go   = emit_trace_dispatch(tb, hdl, RT_TRACE_RING);
+    env_                    = home;
+    tb.CreateRet(go != nullptr ? tb.CreateSelect(go, next, llvm::ConstantPointerNull::get(ptr)) : next);
+
+    tb.SetInsertPoint(none);
+    tb.CreateRet(llvm::ConstantPointerNull::get(ptr));
+    return f;
+}
+
+// The return of a thunk entry (emit_sched_entries, emit_unit_entry): tail-call the
+// next activation clotho.active_next hands out, or return to the drain.
+void Backend::emit_thunk_return() {
+    auto* const        ptr  = llvm::PointerType::getUnqual(ctx_);
+    llvm::Value* const next = b_.CreateCall(sym(active_next_fn()), {});
+    auto* const        fn   = b_.GetInsertBlock()->getParent();
+    auto* const        tail = llvm::BasicBlock::Create(ctx_, "chain.next", fn);
+    auto* const        done = llvm::BasicBlock::Create(ctx_, "chain.done", fn);
+    b_.CreateCondBr(b_.CreateICmpEQ(next, llvm::ConstantPointerNull::get(ptr)), done, tail);
+
+    b_.SetInsertPoint(tail);
+    llvm::Value* const entry = b_.CreateLoad(ptr, b_.CreateStructGEP(wake_ty(), next, 2));
+    llvm::Value* const rec   = b_.CreateLoad(ptr, b_.CreateStructGEP(wake_ty(), next, 3));
+    auto* const        call  = b_.CreateCall(fn->getFunctionType(), entry, { next, rec, wheel_ });
+    call->setTailCallKind(llvm::CallInst::TCK_MustTail);
+    b_.CreateRetVoid();
+
+    b_.SetInsertPoint(done);
+    b_.CreateRetVoid();
+}
+
 // The inactive queue: same shape and capacity as the active queue, holding
 // handles parked on a zero delay (#0). Promoted into the active queue at the
 // same instant, after active drains and before NBA (see emit_active_run).
@@ -1684,7 +1781,15 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         b_.CreateCondBr(b_.CreateTrunc(addr, b_.getInt1Ty()), thunk_bb, coro_bb);
 
         b_.SetInsertPoint(thunk_bb);
+        // The thunk returns here at the end of its chain (emit_thunk_return), which
+        // only this call lets it start.
+        if (active_chain_gv_ != nullptr) {
+            b_.CreateStore(b_.getInt8(1), active_chain_gv_);
+        }
         call_thunk(addr);
+        if (active_chain_gv_ != nullptr) {
+            b_.CreateStore(b_.getInt8(0), active_chain_gv_);
+        }
         b_.CreateBr(cont);
 
         b_.SetInsertPoint(coro_bb);

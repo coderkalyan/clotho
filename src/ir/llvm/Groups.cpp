@@ -931,7 +931,7 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
             emit_trace_thunk_park(flag, resolve_ ? at.where : fn_->getName().str());
         }
         b_.CreateStore(b_.getInt64(0), flag); // re-arm: ready to be woken
-        b_.CreateRetVoid();
+        emit_thunk_return();
         fns[s] = fn_;
     }
     // A row that only its own entry runs becomes that entry's body. A dispatcher in
@@ -971,7 +971,7 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
         emit_trace_thunk_park(flag, resolve_ ? at.where : fn_->getName().str());
     }
     b_.CreateStore(b_.getInt64(0), flag); // re-arm: ready to be woken
-    b_.CreateRetVoid();
+    emit_thunk_return();
     llvm::Function* const entry = fn_;
     own_anchor_ = SignalSlot::no_anchor;
     own_ctx_    = nullptr;
