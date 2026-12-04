@@ -81,6 +81,8 @@ def load_cases(names):
             continue
         with open(toml_path, "rb") as f:
             cfg = tomllib.load(f)
+        if "top" not in cfg:
+            fail(f"{toml_path}: no `top`")
         cfg["_dir"] = case_dir
         cases.append(cfg)
     if names:
@@ -157,7 +159,9 @@ def measure_clotho(case, clotho, runs):
     name = case["name"]
     cwd = case["_dir"]
     files = case["clotho"]["files"]
-    args = case["clotho"].get("args", [])
+    # The case's top, so a module the sources define but the testbench never
+    # instantiates is not elaborated as a second top (LRM 23.3.1).
+    args = ["--top", case["top"], *case["clotho"].get("args", [])]
     regex = case.get("check", {}).get("stdout_regex")
 
     sanity_run([str(clotho), "run", *args, *files], cwd, regex, f"{name}/clotho")

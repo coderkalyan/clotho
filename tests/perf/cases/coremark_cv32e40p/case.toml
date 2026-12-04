@@ -8,7 +8,7 @@ script = "fetch.sh"
 probe = "src/cv32e40p_core.sv"
 
 [clotho]
-args = ["--top", "tb_top", "+define+VERILATOR"]
+args = ["+define+VERILATOR"]
 files = [
   "tb/tb_top.sv",
   "tb/cv32e40p_tb_subsystem.sv",

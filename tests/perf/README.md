@@ -77,13 +77,13 @@ A case is a directory under `cases/` with a `case.toml`:
 
 ```toml
 name = "picorv32"
-top = "testbench"                     # top module, used by oracle recipes
+top = "testbench"                     # required: clotho's --top, and the oracle recipes' top
 [fetch]                               # optional: fetch sources on demand
 script = "fetch.sh"                   # pinned shallow clone into src/ (gitignored)
 probe = "src/picorv32.v"              # fetch runs when this file is missing
 [clotho]
 files = ["src/picorv32.v", "testbench.v"]
-args = []                             # extra clotho flags (e.g. "-O")
+args = []                             # extra clotho flags (e.g. "-O"); --top comes from `top`
 [check]
 stdout_regex = "TIMEOUT"              # sanity gate before any timing
 [oracles.verilator]
