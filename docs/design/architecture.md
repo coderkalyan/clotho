@@ -72,10 +72,11 @@ them in step.
   current, debug and reason about for performance cliffs.
 - Code layout is one such. The code generator states facts, not shapes: a call
   that is exceptional by what it does (a severity report) is `cold`, and a guard
-  that is rare by construction (a store's change test) carries `!prof`. LLVM's
-  branch probabilities spread both to every path, and its machine block placement
-  lays out both tiers from them (`generate_object`; at tier 0 through a
-  documented profile hack). Data-dependent RTL branches carry no hint.
+  that is rare by construction (a store's change test, an invalid select's path)
+  carries `!prof`. LLVM's branch probabilities spread both to every path, and its
+  machine block placement lays out both tiers from them (`generate_object`; at
+  tier 0 through a documented profile hack). Data-dependent RTL branches carry no
+  hint.
 - `build` compiles each unit to its own object in parallel, as `run` does, then
   links them. **Not yet:** it links one module and compiles it serially.
 - The frontend alone decides legality and reports refusals; the code generator
