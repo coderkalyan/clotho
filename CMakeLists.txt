@@ -551,6 +551,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Verify.cpp
   src/ir/Analysis.cpp
   src/ir/Eval.cpp
+  src/ir/Feedback.cpp
 )
 target_include_directories(clotho_ir_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(clotho_ir_core PUBLIC unordered_dense::unordered_dense)
