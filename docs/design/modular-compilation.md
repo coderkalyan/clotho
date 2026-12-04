@@ -121,11 +121,14 @@ backend consumes (`clotho run --stat=units` reports what is still split).
 - `remove_unread_processes` (`src/ir/UnreadProcesses.cpp`) deletes a process
   whose only effect is storing into signals nothing reads, and gives such
   signals no storage or scope entry (about a third of rocket-chip's state). LLVM
-  cannot: storage escapes into the runtime and other units' bindings. Deleting
-  a process shifts the design-wide index its successors draw random seeds from,
-  which LRM 18.14 allows. It runs only for `build` and `run`, not under
-  `$dumpvars` or `--as-written`. **Not yet:** ports read by no parent, and
-  stores into unread signals inside a surviving process.
+  cannot: storage escapes into the runtime and other units' bindings. A process
+  on a cycle of wakes among such processes stays (`keep_wake_cycles`): through a
+  nonblocking assignment the cycle never lets its time step end (LRM 4.5), and a
+  blocking-only cycle, which a 4.7 schedule may end, is kept as well rather than
+  rely on that reading. Deleting a process shifts the design-wide index its
+  successors draw random seeds from, which LRM 18.14 allows. It runs only for
+  `build` and `run`, not under `$dumpvars` or `--as-written`. **Not yet:** ports
+  read by no parent, and stores into unread signals inside a surviving process.
 - `prune_self_waits` (`src/ir/SelfWaits.cpp`) takes out of an `always`
   procedure's event control the variables only its own blocking assignments
   write (LRM 9.4.2; `scheduler-rules.md` S31). Unit-local like the two above: a

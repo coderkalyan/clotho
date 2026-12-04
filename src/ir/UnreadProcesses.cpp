@@ -1,9 +1,12 @@
 // remove_unread_processes: delete the processes of a unit whose results nothing
 // reads (docs/design/modular-compilation.md, "Unread logic").
 
+#include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
@@ -41,8 +44,12 @@ struct BodyUses {
     // Signals the body reads: loaded, named by a side table, or used as a place
     // by anything but a load, a store's target or a select of one.
     std::vector<uint32_t> reads;
-    // Local signals the body stores into with Store / StoreNb.
+    // Local signals the body stores into with Store / StoreNb, and the subset
+    // stored into with StoreNb.
     std::vector<uint32_t> writes;
+    std::vector<uint32_t> nb_writes;
+    // Signals the process waits on (its wait list); filled by the caller.
+    std::vector<uint32_t> waits;
     // Whether the body's only effects are those stores: every other
     // instruction is a pure value op (TagInfo::pure) and no loop can keep it
     // from finishing.
@@ -59,6 +66,8 @@ public:
     void scan(const Ir& ir, BodyUses& out) {
         out.reads.clear();
         out.writes.clear();
+        out.nb_writes.clear();
+        out.waits.clear();
         out.store_only = true;
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto      i = static_cast<Index>(k);
@@ -74,6 +83,9 @@ public:
                 if (ir.tag(root) == Inst::Tag::Signal &&
                     u_.signals[static_cast<uint32_t>(ir.payload(root).signal)].import == kLocal) {
                     out.writes.push_back(static_cast<uint32_t>(ir.payload(root).signal));
+                    if (t == Inst::Tag::StoreNb) {
+                        out.nb_writes.push_back(static_cast<uint32_t>(ir.payload(root).signal));
+                    }
                 } else if (ir.tag(root) != Inst::Tag::Local) {
                     out.store_only = false;
                 }
@@ -136,6 +148,107 @@ bool body_dumps(const Ir& ir) {
         }
     }
     return false;
+}
+
+// Clears `removable` for every removable process on a cycle of wakes among
+// removable processes. Each such body finishes, but together they can wake one
+// another forever in one time step, and deleting them would end a run the LRM
+// does not end: an update made in the NBA region reaches only processes waiting
+// at their event controls (4.5), so a cycle through a nonblocking assignment wakes
+// around forever. A cycle of blocking assignments may also end, by a schedule that
+// suspends a body before its event control (4.7); the project keeps those too,
+// rather than depend on that reading. Edge P -> Q: P stores into a signal Q waits
+// on. A body's own blocking store is no edge to itself, since it is not waiting
+// while it runs (9.4.2); its own nonblocking store is. `canon` maps a handle to
+// its storage's.
+template<class Canon>
+void keep_wake_cycles(const std::vector<BodyUses>& body,
+                      std::vector<uint8_t>&        removable,
+                      uint32_t                     nsig,
+                      Canon&&                      canon) {
+    const auto                         np = static_cast<uint32_t>(body.size());
+    std::vector<std::vector<uint32_t>> waiters(nsig);
+    for (uint32_t k = 0; k < np; ++k) {
+        if (removable[k] != 0) {
+            for (const uint32_t h : body[k].waits) {
+                waiters[canon(h)].push_back(k);
+            }
+        }
+    }
+    std::vector<std::vector<uint32_t>> succ(np);
+    std::vector<uint8_t>               self(np, 0);
+    for (uint32_t k = 0; k < np; ++k) {
+        if (removable[k] == 0) {
+            continue;
+        }
+        for (const uint32_t h : body[k].writes) {
+            for (const uint32_t q : waiters[canon(h)]) {
+                if (q != k) {
+                    succ[k].push_back(q);
+                }
+            }
+        }
+        for (const uint32_t h : body[k].nb_writes) {
+            for (const uint32_t q : waiters[canon(h)]) {
+                if (q == k) {
+                    self[k] = 1;
+                }
+            }
+        }
+    }
+
+    // Tarjan's strongly connected components, iterative.
+    constexpr uint32_t                         unvisited = UINT32_MAX;
+    std::vector<uint32_t>                      index(np, unvisited), low(np, 0), stack;
+    std::vector<uint8_t>                       on_stack(np, 0);
+    std::vector<std::pair<uint32_t, uint32_t>> frames; // (node, next successor)
+    uint32_t                                   next_index = 0;
+    for (uint32_t root = 0; root < np; ++root) {
+        if (removable[root] == 0 || index[root] != unvisited) {
+            continue;
+        }
+        frames.emplace_back(root, 0);
+        index[root] = low[root] = next_index++;
+        stack.push_back(root);
+        on_stack[root] = 1;
+        while (!frames.empty()) {
+            auto& [v, e] = frames.back();
+            if (e < succ[v].size()) {
+                const uint32_t w = succ[v][e++];
+                if (index[w] == unvisited) {
+                    index[w] = low[w] = next_index++;
+                    stack.push_back(w);
+                    on_stack[w] = 1;
+                    frames.emplace_back(w, 0);
+                } else if (on_stack[w] != 0) {
+                    low[v] = std::min(low[v], index[w]);
+                }
+                continue;
+            }
+            const uint32_t done = v;
+            frames.pop_back();
+            if (!frames.empty()) {
+                low[frames.back().first] = std::min(low[frames.back().first], low[done]);
+            }
+            if (low[done] != index[done]) {
+                continue;
+            }
+            // `done` roots a component: everything above it on the stack.
+            size_t first = stack.size();
+            while (stack[first - 1] != done) {
+                --first;
+            }
+            --first;
+            const bool cyclic = stack.size() - first > 1 || self[done] != 0;
+            for (size_t i = first; i < stack.size(); ++i) {
+                on_stack[stack[i]] = 0;
+                if (cyclic) {
+                    removable[stack[i]] = 0;
+                }
+            }
+            stack.resize(first);
+        }
+    }
 }
 
 } // namespace
@@ -240,6 +353,33 @@ void remove_unread_processes(Design& design) {
                 flushes[t.flush_proc] = 1;
             }
         }
+        // Each process's uses, and whether it is removable by itself: an initial
+        // block, or an always block that waits on something or is a continuous
+        // assignment, whose only effect is storing. Such a body always finishes;
+        // what can keep a time step from ending is a set of them waking one
+        // another, which keep_wake_cycles keeps. Which region a body runs in
+        // (reactive_home) and whether it could spawn (spawn_root, a call's
+        // question) do not matter to a body with no effect.
+        std::vector<BodyUses> body(np);
+        std::vector<uint8_t>  removable(np, 0);
+        for (uint32_t k = 0; k < np; ++k) {
+            const Process& p = u.processes[k];
+            BodyUses&      b = body[k];
+            scanner.scan(p.ir, b);
+            for (const WaitEvent& w : p.wait_events) {
+                if (w.handle == kNoWaitHandle) {
+                    b.reads.push_back(static_cast<uint32_t>(w.signal));
+                    b.waits.push_back(static_cast<uint32_t>(w.signal));
+                } else {
+                    b.store_only = false;
+                }
+            }
+            removable[k] = b.store_only && flushes[k] == 0 &&
+                           (p.activation == Activation::Initial ||
+                            (p.activation == Activation::Always && (!p.wait_events.empty() || p.self_start)));
+        }
+        keep_wake_cycles(body, removable, n, canon);
+
         // Per removable process, its reads (CSR) and, per signal, the removable
         // processes storing into it. Every other process is live from the start.
         std::vector<uint8_t>               live_proc(np, 0);
@@ -247,31 +387,15 @@ void remove_unread_processes(Design& design) {
         std::vector<uint32_t>              read_sig;
         std::vector<std::vector<uint32_t>> writers(n);
         for (uint32_t k = 0; k < np; ++k) {
-            const Process& p = u.processes[k];
-            scanner.scan(p.ir, uses);
-            for (const WaitEvent& w : p.wait_events) {
-                if (w.handle == kNoWaitHandle) {
-                    uses.reads.push_back(static_cast<uint32_t>(w.signal));
-                } else {
-                    uses.store_only = false;
-                }
-            }
-            // An initial block, or an always block that waits on something or is
-            // a continuous assignment: a body that never finishes is not here, so
-            // deleting one cannot turn a hang into progress. Which region a body
-            // runs in (reactive_home) and whether it could spawn (spawn_root, a
-            // call's question) do not matter to a body with no effect.
-            const bool removable = uses.store_only && flushes[k] == 0 &&
-                                   (p.activation == Activation::Initial ||
-                                    (p.activation == Activation::Always && (!p.wait_events.empty() || p.self_start)));
-            if (removable) {
-                read_sig.insert(read_sig.end(), uses.reads.begin(), uses.reads.end());
-                for (const uint32_t h : uses.writes) {
+            const BodyUses& b = body[k];
+            if (removable[k] != 0) {
+                read_sig.insert(read_sig.end(), b.reads.begin(), b.reads.end());
+                for (const uint32_t h : b.writes) {
                     writers[canon(h)].push_back(k);
                 }
             } else {
                 live_proc[k] = 1;
-                for (const uint32_t h : uses.reads) {
+                for (const uint32_t h : b.reads) {
                     mark(h);
                 }
             }
