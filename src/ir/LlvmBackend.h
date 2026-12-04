@@ -28,6 +28,7 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 
+#include "Feedback.h"
 #include "Module.h"
 #include "SimConfig.h"
 #include "Timing.h"
@@ -37,9 +38,12 @@ namespace clotho::ir {
 // The lowered design: modules[0] is the root module (state globals, scheduler
 // machinery, functions, the `clotho_main` entry rt_run calls), followed by one
 // module per elaborated-definition unit holding its single-scope process groups
-// (config.split; a single root module otherwise).
+// (config.split; a single root module otherwise). `feedback` says what each
+// feedback counter the modules define means; empty unless
+// `config.feedback_report` asked for counters.
 struct BuiltDesign {
     std::vector<std::unique_ptr<llvm::Module>> modules;
+    feedback::Map                              feedback;
 };
 
 // The machine Clotho runs on as a compilation target: its triple, CPU and CPU

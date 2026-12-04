@@ -583,6 +583,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/ElemKernels.cpp
   src/ir/llvm/Events.cpp
   src/ir/llvm/Families.cpp
+  src/ir/llvm/Feedback.cpp
   src/ir/llvm/GcEmit.cpp
   src/ir/llvm/Groups.cpp
   src/ir/llvm/Inst.cpp
@@ -1083,6 +1084,7 @@ set(CLOTHO_TEST_SOURCES
   tests/test_main.cpp
   tests/sva_test.cpp
   tests/coverage_test.cpp
+  tests/feedback_test.cpp
   tests/ir_test.cpp
   tests/verify_test.cpp
   tests/design_test.cpp

@@ -394,6 +394,7 @@ struct Options {
     std::vector<std::string>   dpi_libs;
     std::vector<std::string>   path_prefix_maps;
     std::optional<bool>        perf_jitdump;
+    std::optional<std::string> feedback;
     std::optional<std::string> sidecar;
     std::optional<std::string> target;
     std::optional<std::string> hierarchy;
@@ -606,6 +607,13 @@ void register_options(Registry& r, Options& o) {
                     o.perf_jitdump,
                     "Let `perf` see names for the design's compiled code (writes a jitdump under "
                     "$JITDUMPDIR); for profiling clotho");
+    r.add_developer(bit(Command::Run),
+                    "--feedback",
+                    o.feedback,
+                    "Count which way each branch of the design goes and write the counts here, by "
+                    "source location, when the run ends; for working on clotho's optimizer",
+                    "<file>",
+                    slang::CommandLineFlags::FilePath);
     r.add(kAny, "-h,--help", o.help, "Show this help and exit");
     r.add(kAny, "--help-all", o.help_all, "Show every option, slang's included, and exit");
     r.add(kAny, "--version", o.version, "Show version information and exit");
@@ -1377,6 +1385,7 @@ int main(int argc, char** argv) {
     // than looked up at startup, for the reason check_scope records: the emitted
     // coverage model carries its own destination.
     config.coverage_report = options.coverage.value_or(config.coverage_report);
+    config.feedback_report = options.feedback.value_or(config.feedback_report);
     // Class objects are always collected (LRM 8.4 makes reclamation unobservable,
     // and docs/design/garbage-collection.md records the measurements that made
     // an uncollected mode not worth keeping). What is left on the CLI only tunes

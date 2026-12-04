@@ -344,7 +344,8 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
     try {
         Backend be(m, ctx, *root, config, resolve);
         be.run();
-        built.modules = be.take_unit_modules();
+        built.modules  = be.take_unit_modules();
+        built.feedback = be.take_feedback();
     } catch (const BackendError& e) {
         report_backend_error(e, resolve);
         return {};

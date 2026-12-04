@@ -85,6 +85,8 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   missing/unknown unit, zero, or > 64 bits of fs is a usage error. `--perf-jitdump`,
   `--loose-stale-ref` (R): a `ref` whose storage was restructured is reported once per
   site and simulation continues, instead of the located fatal (data-model.md).
+  `--feedback <file>` (R): count the edges each data-dependent branch takes and write
+  them by source location when the run ends (feedback.md).
 - `+<text>` (R): plusarg (LRM 21.6), in order. A `+arg` other than slang's
   `+define+`, `+incdir+`, `+libext+` is a plusarg; `--` ends plusarg interpretation
   (the escape for a `+` command created via `--cmd-rename`).
@@ -110,7 +112,7 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   options; `<command> --help` = that command's options; `--help-all` = everything,
   tagged `[build|run]` (no tag = every source-reading command), including slang's and
   Verilog-style `+incdir/+define/+libext`. Developer options (`--stat`, `--gc-*`,
-  `--loose-stale-ref`, `--as-written`, `--perf-jitdump`) use `Registry::add_developer`
+  `--loose-stale-ref`, `--as-written`, `--perf-jitdump`, `--feedback`) use `Registry::add_developer`
   and appear only in `--help-all`. Common source options are read from slang's own
   registration (`kCommonSourceOptions` names them) so they cannot drift. Layout: 100
   columns, spellings ≤ 32 columns, descriptions wrap.

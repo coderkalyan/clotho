@@ -1371,6 +1371,10 @@ public:
     }
 
     std::vector<std::unique_ptr<llvm::Module>> take_unit_modules();
+    // What each feedback counter the modules define means (BuiltDesign::feedback).
+    feedback::Map take_feedback() {
+        return std::move(feedback_);
+    }
 
     void run();
 
@@ -2715,6 +2719,23 @@ private:
 
     // The module a function is emitted into: its unit's, else root.
     ModuleEnv* subroutine_env(FunctionId id);
+
+    // -- Branch feedback (docs/design/feedback.md) --
+    //
+    // With `config_.feedback_report` set, every counted branch (feedback::branch_sites)
+    // bumps one counter per edge it takes. An owner holds the counters of the code one
+    // module holds for one unit (or for one instance of no unit, or root), so the code
+    // a unit's instances share names the same counters in every instance, and a body
+    // is keyed by its ordinal in the owner, which is the same in every instance.
+
+    // Lay out every owner's counters and define their arrays, before any body lowers.
+    void plan_feedback();
+
+    // The counted site of the branch `inst` of the body being lowered, or null.
+    const feedback::BranchSite* feedback_site(Index inst) const;
+
+    // Bump edge `edge` of `site`, a site of the body being lowered, at the insert point.
+    void emit_feedback_edge(const feedback::BranchSite& site, uint32_t edge);
 
     // The symbol of a function or task (`kind` is ".fn." or ".task."): its
     // instance's name and its own, made unique across every module.
@@ -5446,6 +5467,15 @@ private:
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
+    // Branch feedback: the map plan_feedback lays out, each owner's counter array
+    // (parallel to feedback_.owners), and the owner and body of each lowered Ir.
+    struct FeedbackBody {
+        uint32_t owner = 0;
+        uint32_t body  = 0;
+    };
+    feedback::Map                                         feedback_;
+    std::vector<llvm::GlobalVariable*>                    feedback_gvs_;
+    ankerl::unordered_dense::map<const Ir*, FeedbackBody> feedback_of_;
     bool design_uses_strobe_   = false;
     bool design_uses_monitor_  = false;
     bool design_uses_observed_ = false;

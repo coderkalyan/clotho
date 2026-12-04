@@ -2954,12 +2954,19 @@ void Backend::lower_cond(Index i) {
     llvm::MDNode* weights =
       regs.unlikely ? llvm::MDBuilder(ctx_).createBranchWeights(1, 2000) : nullptr;
     b_.CreateCondBr(take, then_bb, else_bb, weights);
+    const feedback::BranchSite* const site = feedback_site(i);
 
     b_.SetInsertPoint(then_bb);
+    if (site != nullptr) {
+        emit_feedback_edge(*site, 0);
+    }
     lower_region(ir_->region(regs.then_));
     branch_to(cont_bb);
 
     b_.SetInsertPoint(else_bb);
+    if (site != nullptr) {
+        emit_feedback_edge(*site, 1);
+    }
     lower_region(ir_->region(regs.else_));
     branch_to(cont_bb);
 
@@ -2999,7 +3006,8 @@ void Backend::lower_switch(Index i) {
     auto* default_bb = llvm::BasicBlock::Create(ctx_, "case.default", fn_);
     auto* cont_bb    = llvm::BasicBlock::Create(ctx_, "case.end", fn_);
 
-    llvm::SwitchInst* sw = b_.CreateSwitch(key, default_bb, n_arms);
+    llvm::SwitchInst*                 sw   = b_.CreateSwitch(key, default_bb, n_arms);
+    const feedback::BranchSite* const site = feedback_site(i);
     for (uint32_t a = 0; a < n_arms; ++a) {
         const auto arm = ir_->extra_data<SwitchArm>(
           static_cast<ExtraIndex>(static_cast<uint32_t>(info.arms.start) + a * arm_len));
@@ -3012,11 +3020,17 @@ void Backend::lower_switch(Index i) {
         }
 
         b_.SetInsertPoint(arm_bb);
+        if (site != nullptr) {
+            emit_feedback_edge(*site, a);
+        }
         lower_region(ir_->region(arm.body));
         branch_to(cont_bb);
     }
 
     b_.SetInsertPoint(default_bb);
+    if (site != nullptr) {
+        emit_feedback_edge(*site, n_arms);
+    }
     lower_region(ir_->region(info.default_));
     branch_to(cont_bb);
 
@@ -3042,6 +3056,7 @@ void Backend::lower_select_lazy(Index i) {
     auto* else_bb = llvm::BasicBlock::Create(ctx_, "sel.else", fn_);
     auto* cont_bb = llvm::BasicBlock::Create(ctx_, "sel.end", fn_);
     b_.CreateCondBr(take, then_bb, else_bb);
+    const feedback::BranchSite* const site = feedback_site(i);
 
     // A string arm carries a borrowed rt_string handle pointer rather than a
     // Plane, so its merge is one pointer PHI. That is sound because
@@ -3066,6 +3081,9 @@ void Backend::lower_select_lazy(Index i) {
     const bool four = type_of(i).four_state;
 
     b_.SetInsertPoint(then_bb);
+    if (site != nullptr) {
+        emit_feedback_edge(*site, 0);
+    }
     lower_region(ir_->region(sel.then_));
     const Plane       tv       = is_str || is_real ? Plane{} : value_of(sel.then_val);
     llvm::Value*      ts       = is_str ? str_of(sel.then_val) : nullptr;
@@ -3074,6 +3092,9 @@ void Backend::lower_select_lazy(Index i) {
     branch_to(cont_bb);
 
     b_.SetInsertPoint(else_bb);
+    if (site != nullptr) {
+        emit_feedback_edge(*site, 1);
+    }
     lower_region(ir_->region(sel.else_));
     const Plane       ev       = is_str || is_real ? Plane{} : value_of(sel.else_val);
     llvm::Value*      es       = is_str ? str_of(sel.else_val) : nullptr;
@@ -3127,7 +3148,22 @@ void Backend::lower_loop(Index i) {
     b_.SetInsertPoint(head_bb);
     lower_region(ir_->region(lp.cond));
     llvm::Value* take = b_.CreateICmpNE(must_of(lp.pred), zero(1));
-    b_.CreateCondBr(take, body_bb, exit_bb);
+    // Counted, the test's two edges get blocks of their own: the body is also
+    // entered by a do-while's first pass and the exit by `break`, which are not
+    // outcomes of the test.
+    if (const feedback::BranchSite* const site = feedback_site(i)) {
+        auto* take_bb  = llvm::BasicBlock::Create(ctx_, "loop.take", fn_);
+        auto* leave_bb = llvm::BasicBlock::Create(ctx_, "loop.leave", fn_);
+        b_.CreateCondBr(take, take_bb, leave_bb);
+        b_.SetInsertPoint(take_bb);
+        emit_feedback_edge(*site, 0);
+        b_.CreateBr(body_bb);
+        b_.SetInsertPoint(leave_bb);
+        emit_feedback_edge(*site, 1);
+        b_.CreateBr(exit_bb);
+    } else {
+        b_.CreateCondBr(take, body_bb, exit_bb);
+    }
 
     b_.SetInsertPoint(body_bb);
     loop_targets_.push_back({ step_bb, exit_bb });

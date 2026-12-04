@@ -285,6 +285,12 @@ struct SimulationConfig {
     // a `build` and the `run` of what it built are given the same file (LRM 19,
     // docs/design/functional-coverage.md).
     std::string coverage_report;
+    // Where to write the branch-feedback report (`--feedback=<file>`, `run` only);
+    // empty, the default, instruments nothing. Each data-dependent branch counts
+    // the edges it takes, per definition, and the report lists them by source
+    // location (docs/design/feedback.md). The counters cost simulation time and
+    // never change what the design computes.
+    std::string feedback_report;
     // Stop the simulation at this absolute simulation time, in femtoseconds
     // (`--stop-time`); unset runs until $finish or until no event remains.
     std::optional<uint64_t> stop_time_fs;
