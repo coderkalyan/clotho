@@ -257,6 +257,23 @@ void Backend::run() {
     for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
         apply_profile(env->llmod, profile_);
     }
+    // A unit's code can be compiled again within the run, as a copy that binds to
+    // this compilation's data (docs/design/TIERING.md, "Swapping code"). A global
+    // whose address can matter is therefore never local to its unit module, and is
+    // named for the module too; a constant whose address cannot (`unnamed_addr`)
+    // stays local, and a copy may hold one of its own.
+    for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
+        const std::string suffix = "." + env->llmod.getModuleIdentifier();
+        for (llvm::GlobalVariable& gv : env->llmod.globals()) {
+            if (!gv.hasLocalLinkage() || (gv.isConstant() && gv.hasGlobalUnnamedAddr())) {
+                continue;
+            }
+            gv.setName((gv.hasName() ? gv.getName().str() : std::string("g")) + suffix);
+            gv.setLinkage(llvm::GlobalValue::ExternalLinkage);
+            gv.setVisibility(llvm::GlobalValue::HiddenVisibility);
+            gv.setDSOLocal(true);
+        }
+    }
     // The scratch modules of the verification (see verify_modules_): nothing
     // below run() reads what lowering cached in them.
     verify_envs_.clear();
