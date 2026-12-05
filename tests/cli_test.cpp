@@ -433,7 +433,10 @@ TEST_CASE("cli: --help-all lists every option, tagged with the commands that tak
                                                  "--gc-full-every",
                                                  "--loose-stale-ref",
                                                  "--as-written",
-                                                 "--perf-jitdump" });
+                                                 "--perf-jitdump",
+                                                 "--feedback",
+                                                 "--feedback-save",
+                                                 "--feedback-use" });
     // Whatever a command's own help lists, `--help-all` lists too, and
     // `--help-all` after a command is the same list.
     const std::vector<std::string> everything = listed_options(all.out);
