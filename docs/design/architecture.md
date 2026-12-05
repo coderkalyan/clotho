@@ -62,7 +62,8 @@ them in step.
   soon as it is complete. **Not yet:** serial up to finished modules.
 - Compiled code is cached at the per-definition IR level. **Not yet:** no cache.
 - A body's code depends on design-wide facts only through an explicit list of
-  inputs that is part of its cache key. **Not yet:** bodies depend on waiter
+  inputs that is part of its cache key; the wake bits of its bound ports
+  (`PortLayout::need`, `all`) are one. **Not yet:** bodies depend on waiter
   fan-out, feature gates, may-finish tests, source text, fusion groups and reuse
   counts.
 - Optimization effort is chosen for the whole design for now.

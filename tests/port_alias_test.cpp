@@ -1262,3 +1262,95 @@ TEST_CASE("port alias: a store-only process feeding an output through a copy ali
     )");
     CHECK(out == "1\n");
 }
+
+TEST_CASE("port alias: instances of one child wake different waiter kinds on their bound outputs") {
+    // LRM 23.3.3, 9.4.2 (Table 9-2), 10.4.2: four instances of one child write
+    // their bound output ports with the same code. The parent waits on each bound
+    // signal differently: a static posedge of bit 0 on `a`, an event control in a
+    // procedure body on `b`, a static any-change waiter on `c`, nothing on `d`. No
+    // instance has every kind, so every instance must wake its own waiters. The
+    // clocks are offset so each print has its own time. The child's time-0 write
+    // takes `a[0]` from x to 0 (negedge), the `@(b)` loop starts at 1 and `@(c)`
+    // ignores time 0. `a` gives posedges at 0->1 and 2->3 only. Oracle: iverilog 13
+    // output, verified.
+    const std::string out = run_capture(R"(
+        module cnt(input logic clk, output logic [7:0] q);
+          initial q = 8'd0;
+          always @(posedge clk) q <= q + 8'd1;
+        endmodule
+
+        module tb;
+          logic ca = 0, cb = 0, cc = 0, cd = 0;
+          logic [7:0] a, b, c, d;
+          cnt ua(.clk(ca), .q(a));
+          cnt ub(.clk(cb), .q(b));
+          cnt uc(.clk(cc), .q(c));
+          cnt ud(.clk(cd), .q(d));
+          always #10 ca = ~ca;
+          initial begin #2; forever #10 cb = ~cb; end
+          initial begin #4; forever #10 cc = ~cc; end
+          initial begin #6; forever #10 cd = ~cd; end
+          always @(posedge a[0]) $display("t=%0t posedge a[0] a=%0d", $time, a);
+          initial begin
+            #1;
+            forever begin
+              @(b);
+              $display("t=%0t b changed b=%0d", $time, b);
+            end
+          end
+          always @(c) if ($time > 0) $display("t=%0t c changed c=%0d", $time, c);
+          initial begin
+            #80 $display("t=%0t a=%0d b=%0d c=%0d d=%0d", $time, a, b, c, d);
+            $finish(0);
+          end
+        endmodule
+    )");
+    CHECK(out == "t=10 posedge a[0] a=1\n"
+                 "t=12 b changed b=1\n"
+                 "t=14 c changed c=1\n"
+                 "t=32 b changed b=2\n"
+                 "t=34 c changed c=2\n"
+                 "t=50 posedge a[0] a=3\n"
+                 "t=52 b changed b=3\n"
+                 "t=54 c changed c=3\n"
+                 "t=72 b changed b=4\n"
+                 "t=74 c changed c=4\n"
+                 "t=80 a=4 b=4 c=4 d=4\n");
+}
+
+TEST_CASE("port alias: only the second instance's bound output has a waiter") {
+    // LRM 23.3.3, 9.4.2 (Table 9-2), 10.4.2: two instances of one child on one
+    // clock. Nothing waits on the first instance's `x`. An event control in a
+    // procedure body waits on `posedge y[1]` of the second instance's signal. The
+    // waiter starts at 1, after the child's time-0 write. y[1] rises at 1->2 (t=30)
+    // and 5->6 (t=110). It falls at 3->4 and holds through 2->3 and 6->7, so there
+    // are no wakes then. Oracle: iverilog 13 output, verified.
+    const std::string out = run_capture(R"(
+        module cnt(input logic clk, output logic [7:0] q);
+          initial q = 8'd0;
+          always @(posedge clk) q <= q + 8'd1;
+        endmodule
+
+        module tb;
+          logic clk = 0;
+          logic [7:0] x, y;
+          cnt u0(.clk(clk), .q(x));
+          cnt u1(.clk(clk), .q(y));
+          always #10 clk = ~clk;
+          initial begin
+            #1;
+            forever begin
+              @(posedge y[1]);
+              $display("t=%0t posedge y[1] y=%0d", $time, y);
+            end
+          end
+          initial begin
+            #140 $display("t=%0t x=%0d y=%0d", $time, x, y);
+            $finish(0);
+          end
+        endmodule
+    )");
+    CHECK(out == "t=30 posedge y[1] y=2\n"
+                 "t=110 posedge y[1] y=6\n"
+                 "t=140 x=7 y=7\n");
+}

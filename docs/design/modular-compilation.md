@@ -46,14 +46,17 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   non-integral types, resolving, pulling or delaying nets, an input something
   else drives, a forced input variable). `lint`, `synth`, `--as-written` and an
   editor's partial design bind none.
-- Facts from outside a definition reach its code only as data. A bound signal
-  has one uniform shape and port layout (`Module::port_bound`); what an
-  instance lacks is null/no_id/-1, tested at run time. Every writer of bound
-  storage tests change and the port's wake mask, then calls one shared function
-  per module (`bound_store_fn`) that classifies all three edges: 1-2% of run
-  time on rocket-chip, 10-13% on Hazard3, ~25% on cv32e40p against
-  per-instance specialization, which shares no code. Force and procedural
-  assignment of a port (LRM 10.6) is a joined summary entry.
+- Facts from outside a definition reach its code as data or as joined summary
+  entries. A bound signal has one uniform shape and port layout
+  (`Module::port_bound`); what an instance lacks is null/no_id/-1, tested at run
+  time. Every writer of bound storage tests change and the port's wake mask, then
+  calls one shared function per module (`bound_store_fn`) that classifies all
+  three edges: 1-2% of run time on rocket-chip, 10-13% on Hazard3, ~25% on
+  cv32e40p against per-instance specialization, which shares no code. The mask's
+  bits are also a joined summary entry per port (`PortLayout::need`, `all`, under
+  `port_wake_needs`): the wake code tests only the buckets, triggers and dump some
+  binding has, and runs untested an Any bucket every binding has. Force and
+  procedural assignment of a port (LRM 10.6) is a joined summary entry too.
 
 ## Invariants
 

@@ -1015,6 +1015,16 @@ struct PortLayout {
     static constexpr uint32_t mask_dyn  = 3;
     static constexpr uint32_t mask_trig = 6;
     static constexpr uint32_t mask_vcd  = 9;
+    // Of a canonical port, joined over the signals at its position in every
+    // instance of the definition (build_ports, wake_mask): the mask bits some
+    // binding sets (`need`) and the bits every binding sets (`all`). The wake code
+    // tests only bits in `need`, and of `all` runs untested the Any bits, which
+    // every change satisfies; a bit no binding sets can never pass its test. A
+    // joined summary of the unit's context (docs/design/modular-compilation.md).
+    // Without SimulationConfig::port_wake_needs every bit is needed and none is
+    // assumed, which is the code the record's mask alone decides.
+    uint32_t need = ~0u;
+    uint32_t all  = 0;
 };
 
 // The force / procedural-assign state signals a StoreNbGated names (LRM 10.6):
@@ -1922,6 +1932,10 @@ private:
 
     // `s`'s port layout, or null when nothing of it is reached from outside.
     const PortLayout* port_of(const SignalSlot& s) const;
+
+    // The wake mask of canonical port layout `pl` for signal `si` (PortLayout::mask):
+    // the bits for the buckets, triggers and dump index `si` has.
+    uint32_t wake_mask(uint32_t si, const PortLayout& pl) const;
 
     // Whether the body being lowered reaches `s`'s port: through the own record,
     // an installed instance context, or a binding.
@@ -5630,10 +5644,10 @@ private:
     std::vector<uint8_t> vcd_hidden_;
     // The shared static scans (static_scan_fn) per LLVM module and shape.
     std::map<std::tuple<llvm::Module*, bool, uint32_t>, llvm::Function*> static_scan_fns_;
-    // bound_notify_fn per LLVM module and port layout.
-    std::map<std::pair<llvm::Module*, llvm::StructType*>, llvm::Function*> bound_notify_fns_;
-    // bound_store_fn per LLVM module, port layout and plane count.
-    std::map<std::tuple<llvm::Module*, llvm::StructType*, bool>, llvm::Function*> bound_store_fns_;
+    // bound_notify_fn per LLVM module, port layout and joined wake bits (need, all).
+    std::map<std::tuple<llvm::Module*, llvm::StructType*, uint32_t, uint32_t>, llvm::Function*> bound_notify_fns_;
+    // bound_store_fn per LLVM module, port layout, plane count and joined wake bits.
+    std::map<std::tuple<llvm::Module*, llvm::StructType*, bool, uint32_t, uint32_t>, llvm::Function*> bound_store_fns_;
     // The dump-var touch of the store being serviced, while service_wait_queue
     // offers it to the Any bucket's scan; `taken` once a scan carries it.
     struct VcdFold {

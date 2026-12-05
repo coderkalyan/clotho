@@ -66,14 +66,15 @@ struct Variant {
 // change what is reported rather than what runs.
 inline constexpr Variant kVariants[] = {
     { "default", [](ir::SimulationConfig&) {} },
-    { "fuse=false", [](ir::SimulationConfig& c) { c.fuse = false; } },
-    { "comb_fuse=false", [](ir::SimulationConfig& c) { c.comb_fuse = false; } },
-    { "thunk=false", [](ir::SimulationConfig& c) { c.thunk = false; } },
-    { "dedup=false", [](ir::SimulationConfig& c) { c.dedup = false; } },
-    { "split=false", [](ir::SimulationConfig& c) { c.split = false; } },
-    { "z_elision=false", [](ir::SimulationConfig& c) { c.z_elision = false; } },
-    { "o3=true", [](ir::SimulationConfig& c) { c.o3 = true; } },
-    { "gc_stress=true", [](ir::SimulationConfig& c) { c.gc_stress = true; } },
+    { "fuse=false", [](ir::SimulationConfig& c) { c.fuse                       = false; } },
+    { "comb_fuse=false", [](ir::SimulationConfig& c) { c.comb_fuse             = false; } },
+    { "thunk=false", [](ir::SimulationConfig& c) { c.thunk                     = false; } },
+    { "dedup=false", [](ir::SimulationConfig& c) { c.dedup                     = false; } },
+    { "split=false", [](ir::SimulationConfig& c) { c.split                     = false; } },
+    { "z_elision=false", [](ir::SimulationConfig& c) { c.z_elision             = false; } },
+    { "o3=true", [](ir::SimulationConfig& c) { c.o3                            = true; } },
+    { "gc_stress=true", [](ir::SimulationConfig& c) { c.gc_stress              = true; } },
+    { "port_wake_needs=false", [](ir::SimulationConfig& c) { c.port_wake_needs = false; } },
 };
 
 // The variant `selftest=differ` is the check's own test double: it runs the design
