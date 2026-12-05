@@ -1,8 +1,9 @@
-# Tier-up profiling and code swap (design sketch)
+# Tier-up, code swap and deoptimization (design sketch)
 
-Captured from a 2026-07-06 design discussion; revisit before implementing.
-Tier 0 (FastISel, greedy regalloc, machine block placement) has landed;
-`default<O3>` is planned; no interpreter/baseline tier exists yet.
+Captured from design discussions (2026-07-06, 2026-12-04); revisit before
+implementing each piece. Tier 0 (FastISel, greedy regalloc, machine block
+placement) and `-O` (`default<O3>`) exist as whole-run choices; branch feedback
+(`feedback.md`) exists; no in-run swap, interpreter or baseline tier yet.
 
 ## The general problem, and why Clotho's shape changes the answer
 
@@ -38,13 +39,11 @@ Tier 0 (FastISel, greedy regalloc, machine block placement) has landed;
 - This is a codegen contract ("steady-state suspends carry no live frame
   state") the backend should start honoring deliberately, not accidentally.
 
-## Profiling needs no codegen support
+## Profiling
 
-- The scheduler already touches every activation — the active-queue push
-  (with its `proc_sched` dedup) and wheel ticks can bump a per-process counter
-  for free. Resume-count correlates well with work in event-driven sim;
-  back-edge counters matter only for processes doing large delay-free internal
-  loops, which are rare and scheduler-bounded.
+- Superseded by `feedback.md`: exact IR-keyed counters, which a tier-1 compile
+  reads as branch weights. The scheduler's activation counts remain a cheap
+  "when to promote" signal on top.
 
 ## Staging
 
@@ -60,3 +59,41 @@ Tier 0 (FastISel, greedy regalloc, machine block placement) has landed;
 - An interpreter/baseline tier slots in *under* this unchanged: same
   scheduler-dispatch swap point, with interpreter-owned frames actually easing
   migration rather than complicating it.
+
+## Deoptimization
+
+- A tier-1 compile may speculate on **assumptions**, each keyed by the IR site the
+  feedback uses: control (an arm that never ran becomes an exit), value (a signal
+  constant, never x/z, in a narrow range), dispatch (a monomorphic virtual call).
+  Each compiled function records which assumptions it rests on and where each is
+  checked. Assumptions come only from profile data.
+- **One mechanism: exit to a tier-0 continuation.** A failing guard leaves tier 1
+  with "continue at IR instruction i with these values"; the target is the rest of
+  the body lowered at tier 0 from i on, the live values its parameters (the rest of
+  the current region, then of each enclosing one). Continuations are compiled when
+  a guard first fails. A guard at a body's entry is the cheapest case, not a
+  separate path. Restarting a body from the top was rejected: it only works for
+  pure bodies, so non-pure bodies could never be speculated on.
+- What makes exits cheap here: design state is in memory with one layout in every
+  tier, and variables are places with joins through memory, so the values live in
+  SSA at a guard are the few temporaries of the current straight-line stretch.
+  Side effects before the guard already happened exactly as tier 0 would have done
+  them, so stores, wakes, staged NBAs and `$display` need no undo. LLVM carries the
+  live values with `llvm.experimental.guard` / `"deopt"` operand bundles.
+- **Lazy invalidation** for assumptions on rarely written state: the store to a
+  watched signal (a bit in the wake mask bound ports already load) repoints the
+  dependent thunks' entries to tier 0 at once, so no stale code runs later in the
+  same time step; a parked coroutine checks at its resume.
+- Deopt requests queue to the end-of-time-step safepoint, which swaps the code
+  back or to a recompile without the failed assumption. Per-site deopt counts are
+  feedback: past a few, the site is not speculated on again.
+- Testing: every guard compiled as failing (output equals tier 0's); seeded random
+  failure combined with the forced swap cadence; a checking mode that evaluates
+  each assumption against what tier 0 computes.
+- **Open:** (1) memory effects must not move across a guard (a store of design
+  state sunk or hoisted past it leaves the continuation the wrong memory); check
+  LLVM's semantics for guards and deopt bundles, or make guards state barriers.
+  (2) A coroutine's continuation is a tier-0 coroutine whose frame is seeded from
+  the bundle, the same migration as tier-up generalized to any guard. (3) Locals
+  that tier 1 promotes to registers join the bundle and grow the live set. Measure
+  the cost of never-failing guards in hot comb code before committing to the shape.
