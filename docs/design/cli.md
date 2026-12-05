@@ -86,7 +86,8 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   `--loose-stale-ref` (R): a `ref` whose storage was restructured is reported once per
   site and simulation continues, instead of the located fatal (data-model.md).
   `--feedback <file>` (R): count the edges each data-dependent branch takes and write
-  them by source location when the run ends (feedback.md).
+  them by source location when the run ends (feedback.md). `--feedback-save <file>`
+  (R) saves the raw counts; `--feedback-use <file>` (B,R) lays code out from them.
 - `+<text>` (R): plusarg (LRM 21.6), in order. A `+arg` other than slang's
   `+define+`, `+incdir+`, `+libext+` is a plusarg; `--` ends plusarg interpretation
   (the escape for a `+` command created via `--cmd-rename`).

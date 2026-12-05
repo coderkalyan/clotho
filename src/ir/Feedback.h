@@ -19,8 +19,12 @@
 #include <compare>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Ir.h"
@@ -57,6 +61,9 @@ enum class ProbeKind : uint8_t {
     BlockEnd,
     // Entries to the loop `inst`, where the flow before it is not known.
     LoopEntry,
+    // Executions reaching `inst`, where the flow before it is not known and a
+    // branch the code generator adds at `inst` needs it (GenSite).
+    Reach,
 };
 
 // One counter of a body, and the point in the code that bumps it.
@@ -90,17 +97,47 @@ struct BodyLayout {
     std::vector<Probe> probes;
     // In instruction order.
     std::vector<BranchSite> sites;
+    // The executions reaching each instruction that can host a GenSite, sorted.
+    std::vector<std::pair<Index, Expr>> reach;
 };
 
 // Lay out `ir`'s probes. `may_end_run(i)` says whether the call `i` can end the run
 // (a callee that reaches `$finish`), after which its caller does not go on.
-BodyLayout layout_body(const Ir& ir, const std::function<bool(Index)>& may_end_run);
+// `hosts_gen(i)` says whether the code generator can add a branch at `i` (a GenSite),
+// whose count of executions reaching `i` the layout then states.
+BodyLayout layout_body(const Ir&                         ir,
+                       const std::function<bool(Index)>& may_end_run,
+                       const std::function<bool(Index)>& hosts_gen);
+
+// The executions reaching `inst` in `layout`, or null when it records none.
+const Expr* find_reach(const BodyLayout& layout, Index inst);
+
+// A branch the code generator adds while lowering `inst` on a fact the design's
+// activity decides (a store's value changed, a wake bucket's edge happened), the
+// `ordinal`th it adds there. Only its taken edge has a probe; the other is the
+// executions reaching `inst` less that, exact when the branch runs once per
+// execution of `inst` and an upper bound when a guard can skip it.
+struct GenSite {
+    Index    inst    = Index{ 0 };
+    uint32_t ordinal = 0;
+    // Owner-relative counter index of the taken edge.
+    uint32_t slot = 0;
+};
 
 // The probe of `kind` at `inst` (edge `edge`), or null when there is none.
 const Probe* find_probe(std::span<const Probe> probes, Index inst, ProbeKind kind, uint32_t edge = 0);
 
 // The value of `e` for a body whose counters are `counters`.
 uint64_t evaluate(const Expr& e, std::span<const uint64_t> counters);
+
+// Every site's edge counts for a body whose counters are `counters`, parallel to
+// `layout.sites`.
+std::vector<std::vector<uint64_t>> edge_counts(const BodyLayout& layout, std::span<const uint64_t> counters);
+
+// What a saved profile is checked against: changes whenever the body's probes or
+// reported branches do, so counters saved from another version of a body are
+// never read as this one's.
+uint64_t fingerprint(const BodyLayout& layout);
 
 // A body of an owner: a process or a subroutine, by an ordinal local to the owner.
 struct BodyKey {
@@ -120,6 +157,9 @@ struct Body {
     BodyLayout layout;
     // Where each site is, parallel to `layout.sites`.
     std::vector<std::string> site_where;
+    // The branches the code generator added, as it lowered them, and where each is.
+    std::vector<GenSite>     gen;
+    std::vector<std::string> gen_where;
 };
 
 // The unit of storage: one array of 64-bit counters, named by `symbol`, shared by
@@ -142,5 +182,29 @@ struct Profile {
 
 // The human-readable report of `profile` (see docs/design/feedback.md, "Report").
 std::string format_report(const Map& map, const Profile& profile);
+
+// The raw counters of a run, by owner and body, for a later compilation of the same
+// design (`--feedback-save`, `--feedback-use`):
+//
+//   clotho-profile 0
+//   body <owner symbol> <process|function> <ordinal> <fingerprint, hex> <n> <count> ...
+//   gen <inst> <ordinal> <taken count>           (the body above's GenSites)
+std::string format_profile(const Map& map, const Profile& profile);
+
+// One body's counters as saved.
+struct SavedBody {
+    uint64_t              fingerprint = 0;
+    std::vector<uint64_t> counts;
+    // Taken counts of its GenSites, by (inst, ordinal).
+    std::map<std::pair<uint32_t, uint32_t>, uint64_t> gen;
+};
+
+// A saved profile, by owner symbol and body.
+struct SavedProfile {
+    std::map<std::pair<std::string, BodyKey>, SavedBody> bodies;
+};
+
+// Read a format_profile text; nullopt, with the reason in `error`, when it is not one.
+std::optional<SavedProfile> parse_profile(std::string_view text, std::string& error);
 
 } // namespace clotho::ir::feedback

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <charconv>
 #include <cinttypes>
 #include <cstdio>
 #include <optional>
@@ -86,15 +87,17 @@ struct Exits {
 // the run, a probe counts the executions that went on.
 class Planner {
 public:
-    Planner(const Ir& ir, const std::function<bool(Index)>& may_end_run)
+    Planner(const Ir& ir, const std::function<bool(Index)>& may_end_run, const std::function<bool(Index)>& hosts_gen)
       : ir_(ir)
-      , may_end_run_(may_end_run) {}
+      , may_end_run_(may_end_run)
+      , hosts_gen_(hosts_gen) {}
 
     BodyLayout run() {
         Exits top;
         walk(ir_.root(), std::nullopt, top);
         std::ranges::sort(out_.probes, {}, [](const Probe& p) { return std::tuple(p.inst, p.kind, p.edge); });
         std::ranges::sort(out_.sites, {}, &BranchSite::inst);
+        std::ranges::sort(out_.reach, {}, &std::pair<Index, Expr>::first);
         return std::move(out_);
     }
 
@@ -207,6 +210,14 @@ private:
             case Inst::Tag::Finish:
                 return Expr{};
             default:
+                // A branch the code generator may add here derives its common edge
+                // from the executions reaching the instruction.
+                if (hosts_gen_(i)) {
+                    if (!reach) {
+                        reach = probe(i, ProbeKind::Reach);
+                    }
+                    out_.reach.emplace_back(i, *reach);
+                }
                 if (tag_info(ir_.tag(i)).suspends || may_end_run_(i)) {
                     return probe(i, ProbeKind::After);
                 }
@@ -216,6 +227,7 @@ private:
 
     const Ir&                         ir_;
     const std::function<bool(Index)>& may_end_run_;
+    const std::function<bool(Index)>& hosts_gen_;
     BodyLayout                        out_;
 };
 
@@ -261,8 +273,15 @@ void append_edge(std::string& out, const BranchSite& s, size_t e, uint64_t n) {
 
 } // namespace
 
-BodyLayout layout_body(const Ir& ir, const std::function<bool(Index)>& may_end_run) {
-    return Planner(ir, may_end_run).run();
+BodyLayout layout_body(const Ir&                         ir,
+                       const std::function<bool(Index)>& may_end_run,
+                       const std::function<bool(Index)>& hosts_gen) {
+    return Planner(ir, may_end_run, hosts_gen).run();
+}
+
+const Expr* find_reach(const BodyLayout& layout, Index inst) {
+    const auto it = std::ranges::lower_bound(layout.reach, inst, {}, &std::pair<Index, Expr>::first);
+    return it != layout.reach.end() && it->first == inst ? &it->second : nullptr;
 }
 
 const Probe* find_probe(std::span<const Probe> probes, Index inst, ProbeKind kind, uint32_t edge) {
@@ -282,6 +301,42 @@ uint64_t evaluate(const Expr& e, std::span<const uint64_t> counters) {
     // does not account for.
     assert(sum >= 0 && "a derived edge count is not negative");
     return static_cast<uint64_t>(sum);
+}
+
+std::vector<std::vector<uint64_t>> edge_counts(const BodyLayout& layout, std::span<const uint64_t> counters) {
+    assert(counters.size() == layout.probes.size() && "one counter per probe");
+    std::vector<std::vector<uint64_t>> out;
+    out.reserve(layout.sites.size());
+    for (const BranchSite& site : layout.sites) {
+        std::vector<uint64_t>& edges = out.emplace_back();
+        edges.reserve(site.edges.size());
+        for (const Expr& e : site.edges) {
+            edges.push_back(evaluate(e, counters));
+        }
+    }
+    return out;
+}
+
+uint64_t fingerprint(const BodyLayout& layout) {
+    // FNV-1a over what the counters mean: each probe's place and each reported
+    // branch's place, kind and edge count.
+    uint64_t   h   = 0xcbf29ce484222325ull;
+    const auto mix = [&](uint64_t v) {
+        for (int k = 0; k < 8; ++k) {
+            h ^= (v >> (8 * k)) & 0xff;
+            h *= 0x100000001b3ull;
+        }
+    };
+    for (const Probe& p : layout.probes) {
+        mix(static_cast<uint32_t>(p.inst));
+        mix((static_cast<uint64_t>(p.kind) << 32) | p.edge);
+        mix(p.slot);
+    }
+    for (const BranchSite& s : layout.sites) {
+        mix(static_cast<uint32_t>(s.inst));
+        mix((static_cast<uint64_t>(s.kind) << 32) | s.edges.size());
+    }
+    return h;
 }
 
 std::string format_report(const Map& map, const Profile& profile) {
@@ -311,9 +366,119 @@ std::string format_report(const Map& map, const Profile& profile) {
                 }
                 out += "\n";
             }
+            for (size_t g = 0; g < body.gen.size(); ++g) {
+                const GenSite& site  = body.gen[g];
+                const uint64_t taken = counts[site.slot];
+                out += "    " + body.gen_where[g] + " change taken " + std::to_string(taken) + " not ";
+                // The rest of the executions reaching the instruction (an upper bound
+                // when a guard can skip the branch).
+                const Expr* reach = find_reach(body.layout, site.inst);
+                if (reach == nullptr) {
+                    out += "?\n";
+                    continue;
+                }
+                const uint64_t all = evaluate(*reach, mine);
+                out += std::to_string(all > taken ? all - taken : 0) + "\n";
+            }
         }
     }
     return out;
+}
+
+std::string format_profile(const Map& map, const Profile& profile) {
+    assert(profile.counts.size() == map.owners.size() && "a profile is read for every owner");
+    std::string out = "clotho-profile 0\n";
+    char        hex[32];
+    for (size_t o = 0; o < map.owners.size(); ++o) {
+        const Owner& owner = map.owners[o];
+        for (const Body& body : owner.bodies) {
+            const bool process = body.key.kind == BodyKey::Kind::Process;
+            std::snprintf(hex, sizeof(hex), "%016" PRIx64, fingerprint(body.layout));
+            out += "body " + owner.symbol + (process ? " process " : " function ") + std::to_string(body.key.ordinal) +
+                   " " + hex + " " + std::to_string(body.layout.probes.size());
+            for (size_t k = 0; k < body.layout.probes.size(); ++k) {
+                out += " " + std::to_string(profile.counts[o][body.base + k]);
+            }
+            out += "\n";
+            for (const GenSite& g : body.gen) {
+                out += "gen " + std::to_string(static_cast<uint32_t>(g.inst)) + " " + std::to_string(g.ordinal) + " " +
+                       std::to_string(profile.counts[o][g.slot]) + "\n";
+            }
+        }
+    }
+    return out;
+}
+
+std::optional<SavedProfile> parse_profile(std::string_view text, std::string& error) {
+    SavedProfile saved;
+    SavedBody*   last    = nullptr;
+    size_t       line_no = 0;
+    const auto   fail    = [&](const std::string& why) {
+        error = "line " + std::to_string(line_no) + ": " + why;
+        return std::nullopt;
+    };
+    while (!text.empty()) {
+        const size_t           eol  = text.find('\n');
+        const std::string_view line = text.substr(0, eol);
+        text.remove_prefix(eol == std::string_view::npos ? text.size() : eol + 1);
+        ++line_no;
+        std::vector<std::string_view> tok;
+        for (size_t at = 0; at < line.size();) {
+            const size_t end = std::min(line.find(' ', at), line.size());
+            if (end > at) {
+                tok.push_back(line.substr(at, end - at));
+            }
+            at = end + 1;
+        }
+        if (tok.empty()) {
+            continue;
+        }
+        if (line_no == 1) {
+            if (tok.size() != 2 || tok[0] != "clotho-profile" || tok[1] != "0") {
+                return fail("not a clotho-profile 0 file");
+            }
+            continue;
+        }
+        const auto number = [](std::string_view s, int base, uint64_t& v) {
+            const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v, base);
+            return ec == std::errc{} && p == s.data() + s.size();
+        };
+        uint64_t ordinal = 0;
+        uint64_t fp      = 0;
+        uint64_t n       = 0;
+        if (tok[0] == "gen") {
+            uint64_t inst  = 0;
+            uint64_t taken = 0;
+            if (last == nullptr || tok.size() != 4 || !number(tok[1], 10, inst) || !number(tok[2], 10, ordinal) ||
+                !number(tok[3], 10, taken)) {
+                return fail("not a gen line of a body");
+            }
+            last->gen[std::pair(static_cast<uint32_t>(inst), static_cast<uint32_t>(ordinal))] = taken;
+            continue;
+        }
+        if (tok.size() < 6 || tok[0] != "body" || (tok[2] != "process" && tok[2] != "function") ||
+            !number(tok[3], 10, ordinal) || !number(tok[4], 16, fp) || !number(tok[5], 10, n) || tok.size() != 6 + n) {
+            return fail("not a body line");
+        }
+        SavedBody body{ .fingerprint = fp, .counts = std::vector<uint64_t>(n) };
+        for (size_t k = 0; k < n; ++k) {
+            if (!number(tok[6 + k], 10, body.counts[k])) {
+                return fail("a count is not a number");
+            }
+        }
+        const BodyKey key{ .kind    = tok[2] == "process" ? BodyKey::Kind::Process : BodyKey::Kind::Function,
+                           .ordinal = static_cast<uint32_t>(ordinal) };
+        const auto [bit, fresh] = saved.bodies.emplace(std::pair(std::string(tok[1]), key), std::move(body));
+        if (!fresh) {
+            return fail("a body appears twice");
+        }
+        last = &bit->second;
+    }
+    if (line_no == 0) {
+        error = "empty";
+        return std::nullopt;
+    }
+    return saved;
 }
 
 } // namespace clotho::ir::feedback

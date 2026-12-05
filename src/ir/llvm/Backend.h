@@ -2729,8 +2729,35 @@ private:
     // share names the same counters in every instance, and a body is keyed by its
     // ordinal in the owner, which is the same in every instance.
 
-    // Lay out every owner's counters and define their arrays, before any body lowers.
+    // Lay out every body's probes; when collecting, define each owner's counter
+    // array, and with `config_.feedback_use`, read each body's saved edge counts.
+    // Before any body lowers.
     void plan_feedback();
+
+    // The saved edge counts of the branch `inst` of the body being lowered
+    // (`config_.feedback_use`), or null when the profile has none for it.
+    const std::vector<uint64_t>* profile_edges(Index inst) const;
+
+    // `counts` as branch weights, scaled into LLVM's 32-bit range.
+    llvm::MDNode* profile_weights(std::span<const uint64_t> counts);
+
+    // A branch the code generator adds on a fact the design's activity decides (a
+    // store's change, a wake bucket's edge): its weights, the profile's when it has
+    // them and `fallback` otherwise, and its taken edge's counter when collecting
+    // (feedback::GenSite). Keyed by the instruction being lowered and the order of
+    // such branches within it, which every instance and compilation agree on.
+    struct GenBranch {
+        llvm::MDNode* weights = nullptr;
+        int64_t       slot    = -1;
+        uint32_t      owner   = 0;
+    };
+    GenBranch gen_branch(llvm::MDNode* fallback);
+
+    // Bump `g`'s taken counter at the insert point (the head of its taken edge).
+    void emit_gen_taken(const GenBranch& g);
+
+    // Grow each owner's counter array to hold the GenSites lowering added.
+    void finalize_feedback();
 
     // Whether the body being lowered has the probe (`inst`, `kind`, `edge`).
     bool has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
@@ -5476,6 +5503,24 @@ private:
     feedback::Map                                         feedback_;
     std::vector<llvm::GlobalVariable*>                    feedback_gvs_;
     ankerl::unordered_dense::map<const Ir*, FeedbackBody> feedback_of_;
+    // A saved profile's counts for one body, shared by every Ir of the body: its
+    // reported branches' edges by instruction (sorted), the executions reaching each
+    // instruction that can host a GenSite, and its GenSites' taken counts.
+    struct ProfileBody {
+        std::vector<Index>                                insts;
+        std::vector<std::vector<uint64_t>>                edges;
+        std::map<uint32_t, uint64_t>                      reach;
+        std::map<std::pair<uint32_t, uint32_t>, uint64_t> gen;
+    };
+    std::vector<std::unique_ptr<ProfileBody>>                   profile_bodies_;
+    ankerl::unordered_dense::map<const Ir*, const ProfileBody*> profile_of_;
+    // The instruction lower_region is lowering and how many GenSites it has added
+    // so far; gen_inst_ is kNoGenInst outside one (a commit function, a dispatcher).
+    static constexpr uint32_t kNoGenInst = UINT32_MAX;
+    uint32_t                  gen_inst_  = kNoGenInst;
+    uint32_t                  gen_seq_   = 0;
+    // Each owner's GenSites by (body, inst, ordinal) -> index in its Body::gen.
+    std::vector<std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t>> gen_of_;
     bool design_uses_strobe_   = false;
     bool design_uses_monitor_  = false;
     bool design_uses_observed_ = false;

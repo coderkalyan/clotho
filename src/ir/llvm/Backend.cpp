@@ -250,6 +250,8 @@ void Backend::run() {
     // Export thunks come last: they reference @clotho.state (created in
     // emit_main) and every SV function's declaration.
     emit_dpi_exports();
+    // Every body is lowered: the counter arrays hold the branches lowering added.
+    finalize_feedback();
     // The scratch modules of the verification (see verify_modules_): nothing
     // below run() reads what lowering cached in them.
     verify_envs_.clear();

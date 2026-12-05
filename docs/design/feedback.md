@@ -54,6 +54,19 @@ the code does not follow today.
   a process parked when the run ends, killed or aborted while parked, or ending
   the run from a callee leaves the counts exact. A named block that a remote
   `disable` can leave counts its arrivals at the end.
+- Branches the code generator adds on a fact the design's activity decides are
+  counted too (`feedback::GenSite`): a store's changed-value test and each wake
+  bucket's edge test. Clotho does not guess how often a design's stores change a
+  value; the profile says. Such a branch is keyed by the instruction whose
+  lowering adds it and its order among those, so instances and compilations
+  agree. Only its taken edge has a probe: the other is the executions reaching
+  the instruction less that, which the layout states for every instruction with
+  an effect (a `Reach` probe where the flow before it is not known). It is exact
+  when the branch runs once per execution and an upper bound when a guard skips
+  it. **Not yet:** the tests of nonblocking-assignment commits and of the
+  scheduler, which are emitted outside any body. Guards that are rare by
+  construction (x paths, bounds, report and collector slow paths) keep static
+  weights and get no probe.
 - Collection is opt-in (`--feedback <file>`, `run` only). Without it the backend
   emits nothing. With it, each probe runs one load, add and store; an edge probe
   sits at the head of a block reached only by that edge, which a loop's passing
@@ -78,11 +91,22 @@ owner <symbol> probes <n> increments <n>
     <file:line:col> check then <n> else <n>
     <file:line:col> loop continue <n> exit <n>
     <file:line:col> switch arm0 <n> ... default <n>
+    <file:line:col> change taken <n> not <n>
 ```
+
+## Profile use
+
+- `run --feedback-save <file>` writes the raw counters per owner and body, each
+  body with a fingerprint of its layout (`feedback::format_profile`). Keys are
+  IR keys, so a profile saved by `run` applies to `build` of the same design.
+- `--feedback-use <file>` (`run`, `build`) lays each body out again and joins it
+  with the saved counters; a body whose fingerprint differs gets nothing. Each
+  reported branch and GenSite gets its counted edges as branch weights, replacing
+  any static guess, and block placement orders blocks by ext-TSP over them at
+  either tier (`select_codegen_tier`).
 
 ## Not yet
 
-- `build`: an executable writes its raw arrays and a fingerprint of the map at
-  exit, and a later compilation joins them with the map it builds itself.
-- A consumer: the counts turn into `!prof` branch weights at the next
-  compilation, or feed a layout pass of Clotho's own.
+- `build`: an executable writes its raw arrays at exit, for a later compilation.
+- Function entry counts, hot/cold splitting and function order from the profile.
+- Tier-up within one run, from the live counters.

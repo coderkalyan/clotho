@@ -1177,9 +1177,12 @@ bool Backend::service_wait_queue(Signal       sig,
         auto* const cont = llvm::BasicBlock::Create(ctx_, "bound.cont", fn);
         // Unlikely: a comb group re-evaluates every member when any of its inputs
         // changes, so most stores leave the value as it was. Block placement then
-        // keeps the unchanged path falling through (generate_object).
-        b_.CreateCondBr(f.changed, chg, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
+        // keeps the unchanged path falling through (generate_object). A profile's
+        // counts replace the guess, and with feedback on the change is counted.
+        const GenBranch g = gen_branch(llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
+        b_.CreateCondBr(f.changed, chg, cont, g.weights);
         b_.SetInsertPoint(chg);
+        emit_gen_taken(g);
         llvm::Value* const mask = b_.CreateLoad(i32, port_elem_ptr(slot, port_of(slot)->mask));
         b_.CreateCondBr(b_.CreateICmpNE(mask, b_.getInt32(0)), call, cont);
         b_.SetInsertPoint(call);
@@ -1254,9 +1257,11 @@ void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
         auto* cont = llvm::BasicBlock::Create(ctx_, "wait.cont", fn);
         // Rare for the reason the bound store's test is (service_wait_queue): most
         // stores of a comb group leave the value as it was, and an edge implies a change.
-        b_.CreateCondBr(fact, body, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
+        const GenBranch g = gen_branch(llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
+        b_.CreateCondBr(fact, body, cont, g.weights);
 
         b_.SetInsertPoint(body);
+        emit_gen_taken(g);
         if (canon) {
             service_static_queue(sig, e);
             service_dynamic_queue(sig, e);

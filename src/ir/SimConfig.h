@@ -291,6 +291,15 @@ struct SimulationConfig {
     // location (docs/design/feedback.md). The counters cost simulation time and
     // never change what the design computes.
     std::string feedback_report;
+    // Where to save the run's raw feedback counters (`--feedback-save=<file>`, `run`
+    // only), for a later compilation's `feedback_use`. Instruments like
+    // `feedback_report`; either one turns the counters on.
+    std::string feedback_save;
+    // A profile saved by `feedback_save` to compile with (`--feedback-use=<file>`):
+    // each branch it covers gets its counted edge weights, and block placement lays
+    // the code out from them (docs/design/feedback.md). A body whose layout no longer
+    // matches what was saved gets none. Changes code layout, never semantics.
+    std::string feedback_use;
     // Stop the simulation at this absolute simulation time, in femtoseconds
     // (`--stop-time`); unset runs until $finish or until no event remains.
     std::optional<uint64_t> stop_time_fs;

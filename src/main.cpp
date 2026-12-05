@@ -395,6 +395,8 @@ struct Options {
     std::vector<std::string>   path_prefix_maps;
     std::optional<bool>        perf_jitdump;
     std::optional<std::string> feedback;
+    std::optional<std::string> feedback_save;
+    std::optional<std::string> feedback_use;
     std::optional<std::string> sidecar;
     std::optional<std::string> target;
     std::optional<std::string> hierarchy;
@@ -612,6 +614,20 @@ void register_options(Registry& r, Options& o) {
                     o.feedback,
                     "Count which way each branch of the design goes and write the counts here, by "
                     "source location, when the run ends; for working on clotho's optimizer",
+                    "<file>",
+                    slang::CommandLineFlags::FilePath);
+    r.add_developer(bit(Command::Run),
+                    "--feedback-save",
+                    o.feedback_save,
+                    "Save the run's branch counts here for a later --feedback-use; for working on "
+                    "clotho's optimizer",
+                    "<file>",
+                    slang::CommandLineFlags::FilePath);
+    r.add_developer(kBuildRun,
+                    "--feedback-use",
+                    o.feedback_use,
+                    "Lay the compiled code out from branch counts a run saved with --feedback-save; "
+                    "for working on clotho's optimizer",
                     "<file>",
                     slang::CommandLineFlags::FilePath);
     r.add(kAny, "-h,--help", o.help, "Show this help and exit");
@@ -1386,6 +1402,8 @@ int main(int argc, char** argv) {
     // coverage model carries its own destination.
     config.coverage_report = options.coverage.value_or(config.coverage_report);
     config.feedback_report = options.feedback.value_or(config.feedback_report);
+    config.feedback_save   = options.feedback_save.value_or(config.feedback_save);
+    config.feedback_use    = options.feedback_use.value_or(config.feedback_use);
     // Class objects are always collected (LRM 8.4 makes reclamation unobservable,
     // and docs/design/garbage-collection.md records the measurements that made
     // an uncollected mode not worth keeping). What is left on the CLI only tunes

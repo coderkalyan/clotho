@@ -275,7 +275,7 @@ bool optimize_module(llvm::Module& m, bool o3) {
     return true;
 }
 
-bool select_codegen_tier(bool o3) {
+bool select_codegen_tier(bool o3, bool profiled) {
     // NOTE: LLVM picks the register-allocation pipeline from the target machine's
     // optimization level alone; the only way to have tier 0's -O0 code generation
     // (FastISel) feed the greedy allocator is LLVM's own command-line options,
@@ -296,7 +296,7 @@ bool select_codegen_tier(bool o3) {
         { "disable-copyprop", "true" },
     };
     const auto& options = llvm::cl::getRegisteredOptions();
-    for (const auto& [name, value] : kTier0) {
+    const auto  set     = [&](llvm::StringRef name, llvm::StringRef value, bool on) {
         const auto it = options.find(name);
         if (it == options.end()) {
             llvm::errs() << "llvm backend: this LLVM has no code generation option '" << name << "'\n";
@@ -304,12 +304,21 @@ bool select_codegen_tier(bool o3) {
         }
         llvm::cl::Option* const option = it->second;
         option->reset();
-        if (!o3 && option->addOccurrence(0, name, value)) {
+        if (on && option->addOccurrence(0, name, value)) {
             llvm::errs() << "llvm backend: cannot set code generation option '" << name << "' to " << value << "\n";
             return false;
         }
+        return true;
+    };
+    for (const auto& [name, value] : kTier0) {
+        if (!set(name, value, !o3)) {
+            return false;
+        }
     }
-    return true;
+    // With a measured profile (`feedback_use`), block placement orders blocks by the
+    // ext-TSP objective over the profile's edge counts, at either tier: the order BOLT
+    // picks from an exact profile.
+    return set("enable-ext-tsp-block-placement", "true", profiled);
 }
 
 llvm::Expected<llvm::orc::JITTargetMachineBuilder> host_target() {
@@ -739,7 +748,7 @@ bool emit_objects(const Module&                             m,
                   const LocResolver&                        resolve) {
     assert(config.lower_coro && "an object needs the coroutines lowered");
     const auto t_llvm = std::chrono::steady_clock::now();
-    if (!select_codegen_tier(config.o3)) {
+    if (!select_codegen_tier(config.o3, !config.feedback_use.empty())) {
         return false;
     }
     auto layout = object_machine(target, config.o3);

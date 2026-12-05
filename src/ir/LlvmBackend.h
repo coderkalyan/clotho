@@ -92,11 +92,12 @@ bool optimize_module(llvm::Module& m, bool o3);
 // Configure LLVM's machine-code pipeline for the tier about to generate code:
 // under `o3`, LLVM's defaults for an Aggressive target machine; otherwise -O0
 // code generation with the greedy register allocator and the coalescer
-// (generate_object adds block placement). Process global (LLVM options), so call
-// it before each compilation that generates code and never while another one is
-// generating code. Returns false, with the reason on errs(), if this LLVM lacks
-// one of the options.
-bool select_codegen_tier(bool o3);
+// (generate_object adds block placement). `profiled` (a `feedback_use` profile)
+// has block placement order blocks by ext-TSP over the profile's counts. Process
+// global (LLVM options), so call it before each compilation that generates code
+// and never while another one is generating code. Returns false, with the reason
+// on errs(), if this LLVM lacks one of the options.
+bool select_codegen_tier(bool o3, bool profiled);
 
 // The object code of `module` for `tm`, in memory: `build` writes it to a file and
 // the JIT links it, so the two cannot lay code out differently. Both tiers run

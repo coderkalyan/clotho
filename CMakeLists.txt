@@ -1085,6 +1085,7 @@ set(CLOTHO_TEST_SOURCES
   tests/sva_test.cpp
   tests/coverage_test.cpp
   tests/feedback_test.cpp
+  tests/feedback_profile_test.cpp
   tests/ir_test.cpp
   tests/verify_test.cpp
   tests/design_test.cpp

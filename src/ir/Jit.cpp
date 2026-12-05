@@ -93,10 +93,22 @@ private:
     llvm::orc::JITTargetMachineBuilder target_;
 };
 
+// Write `text` to `path`, or say on stderr that `option`'s file cannot be opened.
+void write_text(const std::string& text, const std::string& path, const char* option) {
+    std::FILE* const f = std::fopen(path.c_str(), "wb");
+    if (f == nullptr) {
+        std::fprintf(stderr, "%s: cannot open '%s'\n", option, path.c_str());
+        return;
+    }
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+}
+
 // Read every owner's counters out of the linked design after the run and write
-// the report to `path` (docs/design/feedback.md). A lookup that fails means the
-// backend defined no array it promised, which is a bug, not a report to skip.
-void write_feedback_report(llvm::orc::LLJIT& jit, const feedback::Map& map, const std::string& path) {
+// the report and the saved profile the config asks for (docs/design/feedback.md).
+// A lookup that fails means the backend defined no array it promised, which is a
+// bug, not a report to skip.
+void write_feedback(llvm::orc::LLJIT& jit, const feedback::Map& map, const SimulationConfig& config) {
     feedback::Profile profile;
     profile.counts.reserve(map.owners.size());
     for (const feedback::Owner& owner : map.owners) {
@@ -110,14 +122,12 @@ void write_feedback_report(llvm::orc::LLJIT& jit, const feedback::Map& map, cons
         const auto* counts = addr->toPtr<const uint64_t*>();
         profile.counts.emplace_back(counts, counts + owner.counters);
     }
-    const std::string text = feedback::format_report(map, profile);
-    std::FILE* const  f    = std::fopen(path.c_str(), "wb");
-    if (f == nullptr) {
-        std::fprintf(stderr, "--feedback: cannot open '%s'\n", path.c_str());
-        return;
+    if (!config.feedback_report.empty()) {
+        write_text(feedback::format_report(map, profile), config.feedback_report, "--feedback");
     }
-    std::fwrite(text.data(), 1, text.size(), f);
-    std::fclose(f);
+    if (!config.feedback_save.empty()) {
+        write_text(feedback::format_profile(map, profile), config.feedback_save, "--feedback-save");
+    }
 }
 
 } // namespace
@@ -181,7 +191,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     // pipeline already did the cheap cleanup; FastISel trades code quality for
     // compile speed, the greedy allocator wins most of it back, block placement
     // lays out the hot path) and Aggressive under -O.
-    if (!select_codegen_tier(config.o3)) {
+    if (!select_codegen_tier(config.o3, !config.feedback_use.empty())) {
         return -1;
     }
     jtmb->setCodeGenOptLevel(config.o3 ? llvm::CodeGenOptLevel::Aggressive
@@ -815,8 +825,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     if (timings != nullptr) {
         timings->sim_ms += ms_since(t_sim);
     }
-    if (!config.feedback_report.empty()) {
-        write_feedback_report(**jit, built.feedback, config.feedback_report);
+    if (!config.feedback_report.empty() || !config.feedback_save.empty()) {
+        write_feedback(**jit, built.feedback, config);
     }
 #ifdef CLOTHO_EXTRA_ASSERTS
     // The run is over and nothing of the design is on this stack, so the hook may throw.
