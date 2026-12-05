@@ -89,6 +89,12 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
 // (optimize_module then re-verify).
 bool optimize_module(llvm::Module& m, bool o3);
 
+// Weight every branch of `m` whose site (`!clotho.site`, tagged with any feedback
+// on) `weights` has counts for, replacing whatever weights lowering guessed. For
+// a compilation laid out by a profile, before optimize_module: `--feedback-use`
+// with a saved one, or a recompile with a run's counters.
+void apply_profile(llvm::Module& m, const feedback::Weights& weights);
+
 // Configure LLVM's machine-code pipeline for the tier about to generate code:
 // under `o3`, LLVM's defaults for an Aggressive target machine; otherwise -O0
 // code generation with the greedy register allocator and the coalescer

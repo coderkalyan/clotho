@@ -4,6 +4,8 @@
 
 #include "ir/llvm/Backend.h"
 
+#include <llvm/IR/MDBuilder.h>
+
 namespace clotho::ir::backend {
 
 void Backend::plan_feedback() {
@@ -39,8 +41,8 @@ void Backend::plan_feedback() {
     uint32_t used    = 0;
     uint32_t stale   = 0;
     uint32_t missing = 0;
-    // A body's weights, shared by its instances' Irs, by (owner symbol, key).
-    std::map<std::pair<std::string, feedback::BodyKey>, const ProfileBody*> weights_of;
+    // Each body's site node, shared by its instances' Irs, by (owner symbol, key).
+    std::map<std::pair<std::string, feedback::BodyKey>, llvm::MDNode*> site_body;
 
     // The module each owner's array is defined in, and each owner's bodies by key.
     std::vector<ModuleEnv*>                             envs;
@@ -70,34 +72,27 @@ void Backend::plan_feedback() {
         // of its own (unit_symbol), and code of no instance is root's.
         std::string symbol =
           (anchor != SignalSlot::no_anchor ? unit_symbol(anchors_[anchor]) : std::string(kRootSymbol)) + ".fb";
-        if (use) {
-            const auto key_of = std::pair(symbol, key);
-            auto [wit, fresh] = weights_of.try_emplace(key_of, nullptr);
-            if (fresh) {
-                const auto sit = saved.bodies.find(key_of);
-                if (sit == saved.bodies.end()) {
+        const auto key_of = std::pair(symbol, key);
+        auto [sit, fresh] = site_body.try_emplace(key_of, nullptr);
+        if (fresh) {
+            sit->second =
+              llvm::MDNode::get(ctx_,
+                                { llvm::MDString::get(ctx_, symbol),
+                                  llvm::ConstantAsMetadata::get(b_.getInt32(static_cast<uint32_t>(key.kind))),
+                                  llvm::ConstantAsMetadata::get(b_.getInt32(key.ordinal)) });
+            if (use) {
+                const auto saved_it = saved.bodies.find(key_of);
+                if (saved_it == saved.bodies.end()) {
                     ++missing;
-                } else if (sit->second.fingerprint != feedback::fingerprint(layout) ||
-                           sit->second.counts.size() != layout.probes.size()) {
-                    ++stale;
-                } else {
+                } else if (std::optional<feedback::BodyWeights> w = feedback::weights_of(layout, saved_it->second)) {
                     ++used;
-                    auto pb   = std::make_unique<ProfileBody>();
-                    pb->edges = feedback::edge_counts(layout, sit->second.counts);
-                    for (const feedback::BranchSite& s : layout.sites) {
-                        pb->insts.push_back(s.inst);
-                    }
-                    for (const auto& [inst, expr] : layout.reach) {
-                        pb->reach.emplace(static_cast<uint32_t>(inst), feedback::evaluate(expr, sit->second.counts));
-                    }
-                    pb->gen     = sit->second.gen;
-                    wit->second = profile_bodies_.emplace_back(std::move(pb)).get();
+                    profile_.bodies.emplace(key_of, std::move(*w));
+                } else {
+                    ++stale;
                 }
             }
-            if (wit->second != nullptr) {
-                profile_of_.emplace(&ir, wit->second);
-            }
         }
+        site_body_of_.emplace(&ir, sit->second);
         if (!collect) {
             return;
         }
@@ -180,46 +175,49 @@ void Backend::plan_feedback() {
     }
 }
 
-const std::vector<uint64_t>* Backend::profile_edges(Index inst) const {
-    const auto it = profile_of_.find(ir_);
-    if (it == profile_of_.end()) {
-        return nullptr;
+namespace {
+
+// A site's generated-branch ordinal when it reports one of the IR's branches.
+constexpr uint32_t kIrSite = UINT32_MAX;
+
+constexpr llvm::StringLiteral kSiteKind = "clotho.site";
+
+} // namespace
+
+void Backend::tag_site(llvm::Instruction* br, Index inst, std::span<const uint32_t> case_arms) {
+    const auto it = site_body_of_.find(ir_);
+    if (it == site_body_of_.end()) {
+        return;
     }
-    const ProfileBody& pb = *it->second;
-    const auto         at = std::ranges::lower_bound(pb.insts, inst);
-    if (at == pb.insts.end() || *at != inst) {
-        return nullptr;
+    llvm::SmallVector<llvm::Metadata*, 4> ops{ it->second,
+                                               llvm::ConstantAsMetadata::get(b_.getInt32(static_cast<uint32_t>(inst))),
+                                               llvm::ConstantAsMetadata::get(b_.getInt32(kIrSite)) };
+    if (!case_arms.empty()) {
+        llvm::SmallVector<llvm::Metadata*, 16> arms;
+        for (const uint32_t a : case_arms) {
+            arms.push_back(llvm::ConstantAsMetadata::get(b_.getInt32(a)));
+        }
+        ops.push_back(llvm::MDNode::get(ctx_, arms));
     }
-    return &pb.edges[static_cast<size_t>(at - pb.insts.begin())];
+    br->setMetadata(kSiteKind, llvm::MDNode::get(ctx_, ops));
 }
 
-llvm::MDNode* Backend::profile_weights(std::span<const uint64_t> counts) {
-    const uint64_t                 most  = counts.empty() ? 0 : *std::ranges::max_element(counts);
-    const uint64_t                 scale = most / UINT32_MAX + 1;
-    llvm::SmallVector<uint32_t, 4> weights;
-    for (const uint64_t n : counts) {
-        weights.push_back(static_cast<uint32_t>(n / scale));
-    }
-    return llvm::MDBuilder(ctx_).createBranchWeights(weights);
-}
-
-Backend::GenBranch Backend::gen_branch(llvm::MDNode* fallback) {
-    GenBranch g{ .weights = fallback };
+Backend::GenBranch Backend::gen_cond_br(llvm::Value*      cond,
+                                        llvm::BasicBlock* taken,
+                                        llvm::BasicBlock* other,
+                                        llvm::MDNode*     fallback) {
+    llvm::BranchInst* const br = b_.CreateCondBr(cond, taken, other, fallback);
+    GenBranch               g;
     if (gen_inst_ == kNoGenInst) {
         return g;
     }
     const uint32_t ordinal = gen_seq_++;
-    if (const auto pit = profile_of_.find(ir_); pit != profile_of_.end()) {
-        const ProfileBody& pb  = *pit->second;
-        const auto         git = pb.gen.find(std::pair(gen_inst_, ordinal));
-        const auto         rit = pb.reach.find(gen_inst_);
-        if (git != pb.gen.end() && rit != pb.reach.end()) {
-            // The common edge is what reached the instruction less the taken edge;
-            // an upper bound when a guard can skip the branch, which is fine for a weight.
-            const uint64_t taken     = git->second;
-            const uint64_t counts[2] = { taken, rit->second > taken ? rit->second - taken : 0 };
-            g.weights                = profile_weights(counts);
-        }
+    if (const auto sit = site_body_of_.find(ir_); sit != site_body_of_.end()) {
+        br->setMetadata(kSiteKind,
+                        llvm::MDNode::get(ctx_,
+                                          { sit->second,
+                                            llvm::ConstantAsMetadata::get(b_.getInt32(gen_inst_)),
+                                            llvm::ConstantAsMetadata::get(b_.getInt32(ordinal)) }));
     }
     if (const auto fit = feedback_of_.find(ir_); fit != feedback_of_.end()) {
         const uint32_t   o     = fit->second.owner;
@@ -292,3 +290,88 @@ void Backend::emit_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t
 }
 
 } // namespace clotho::ir::backend
+
+namespace clotho::ir {
+
+namespace {
+
+// `counts` as branch weights, scaled into LLVM's 32-bit range.
+llvm::MDNode* branch_weights(llvm::LLVMContext& ctx, std::span<const uint64_t> counts) {
+    const uint64_t                 most  = counts.empty() ? 0 : *std::ranges::max_element(counts);
+    const uint64_t                 scale = most / UINT32_MAX + 1;
+    llvm::SmallVector<uint32_t, 4> weights;
+    for (const uint64_t n : counts) {
+        weights.push_back(static_cast<uint32_t>(n / scale));
+    }
+    return llvm::MDBuilder(ctx).createBranchWeights(weights);
+}
+
+uint32_t md_u32(const llvm::MDOperand& op) {
+    return static_cast<uint32_t>(llvm::mdconst::extract<llvm::ConstantInt>(op)->getZExtValue());
+}
+
+} // namespace
+
+void apply_profile(llvm::Module& m, const feedback::Weights& weights) {
+    if (weights.bodies.empty()) {
+        return;
+    }
+    llvm::LLVMContext& ctx  = m.getContext();
+    const unsigned     kind = ctx.getMDKindID(backend::kSiteKind);
+    // The last body looked up: a function's sites mostly name one.
+    const llvm::MDNode*          last_body = nullptr;
+    const feedback::BodyWeights* bw        = nullptr;
+    for (llvm::Function& f : m) {
+        for (llvm::BasicBlock& bb : f) {
+            llvm::Instruction* const term = bb.getTerminator();
+            const llvm::MDNode*      site = term != nullptr ? term->getMetadata(kind) : nullptr;
+            if (site == nullptr) {
+                continue;
+            }
+            const auto* body = llvm::cast<llvm::MDNode>(site->getOperand(0));
+            if (body != last_body) {
+                last_body         = body;
+                const auto symbol = llvm::cast<llvm::MDString>(body->getOperand(0))->getString();
+                const auto it     = weights.bodies.find(std::pair(
+                  symbol.str(),
+                  feedback::BodyKey{ .kind    = static_cast<feedback::BodyKey::Kind>(md_u32(body->getOperand(1))),
+                                     .ordinal = md_u32(body->getOperand(2)) }));
+                bw                = it != weights.bodies.end() ? &it->second : nullptr;
+            }
+            if (bw == nullptr) {
+                continue;
+            }
+            const uint32_t inst = md_u32(site->getOperand(1));
+            const uint32_t gen  = md_u32(site->getOperand(2));
+            if (gen != backend::kIrSite) {
+                if (const auto git = bw->gen.find(std::pair(inst, gen)); git != bw->gen.end()) {
+                    term->setMetadata(llvm::LLVMContext::MD_prof, branch_weights(ctx, git->second));
+                }
+                continue;
+            }
+            const auto sit = bw->sites.find(inst);
+            if (sit == bw->sites.end()) {
+                continue;
+            }
+            const std::vector<uint64_t>& edges = sit->second;
+            if (site->getNumOperands() < 4) {
+                term->setMetadata(llvm::LLVMContext::MD_prof, branch_weights(ctx, edges));
+                continue;
+            }
+            // A switch's successors are its default, then one per case value; an
+            // arm's count is shared among the values that select it.
+            const auto* const               arms = llvm::cast<llvm::MDNode>(site->getOperand(3));
+            llvm::SmallVector<uint32_t, 16> values_of(edges.size(), 0);
+            for (const llvm::MDOperand& a : arms->operands()) {
+                ++values_of[md_u32(a)];
+            }
+            llvm::SmallVector<uint64_t, 16> counts{ edges.back() };
+            for (const llvm::MDOperand& a : arms->operands()) {
+                counts.push_back(edges[md_u32(a)] / values_of[md_u32(a)]);
+            }
+            term->setMetadata(llvm::LLVMContext::MD_prof, branch_weights(ctx, counts));
+        }
+    }
+}
+
+} // namespace clotho::ir

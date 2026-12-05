@@ -2964,12 +2964,8 @@ void Backend::lower_cond(Index i) {
     auto* cont_bb = llvm::BasicBlock::Create(ctx_, "endif", fn_);
     // A cold branch (violation check) biases weights toward the else path so
     // codegen lays the then-block out of line. A profile's counts replace that guess.
-    llvm::MDNode* weights =
-      regs.unlikely ? llvm::MDBuilder(ctx_).createBranchWeights(1, 2000) : nullptr;
-    if (const std::vector<uint64_t>* counts = profile_edges(i)) {
-        weights = profile_weights(*counts);
-    }
-    b_.CreateCondBr(take, then_bb, else_bb, weights);
+    llvm::MDNode* weights = regs.unlikely ? llvm::MDBuilder(ctx_).createBranchWeights(1, 2000) : nullptr;
+    tag_site(b_.CreateCondBr(take, then_bb, else_bb, weights), i);
 
     b_.SetInsertPoint(then_bb);
     emit_feedback_probe(i, feedback::ProbeKind::Edge, 0);
@@ -3017,14 +3013,8 @@ void Backend::lower_switch(Index i) {
     auto* default_bb = llvm::BasicBlock::Create(ctx_, "case.default", fn_);
     auto* cont_bb    = llvm::BasicBlock::Create(ctx_, "case.end", fn_);
 
-    llvm::SwitchInst*                  sw     = b_.CreateSwitch(key, default_bb, n_arms);
-    const std::vector<uint64_t>* const counts = profile_edges(i);
-    // A profile's weights in the switch's successor order: default, then one per
-    // case value, an arm's count shared among the values that select it.
-    std::vector<uint64_t> case_weights;
-    if (counts != nullptr) {
-        case_weights.push_back((*counts)[n_arms]);
-    }
+    llvm::SwitchInst*     sw = b_.CreateSwitch(key, default_bb, n_arms);
+    std::vector<uint32_t> case_arms;
     for (uint32_t a = 0; a < n_arms; ++a) {
         const auto arm = ir_->extra_data<SwitchArm>(
           static_cast<ExtraIndex>(static_cast<uint32_t>(info.arms.start) + a * arm_len));
@@ -3034,9 +3024,7 @@ void Backend::lower_switch(Index i) {
         for (size_t k = 0; k + 1 < kw.size(); k += 2) {
             const uint64_t val = static_cast<uint64_t>(kw[k]) | (static_cast<uint64_t>(kw[k + 1]) << 32);
             sw->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(kty), val), arm_bb);
-            if (counts != nullptr) {
-                case_weights.push_back((*counts)[a] / (kw.size() / 2));
-            }
+            case_arms.push_back(a);
         }
 
         b_.SetInsertPoint(arm_bb);
@@ -3045,9 +3033,7 @@ void Backend::lower_switch(Index i) {
         branch_to(cont_bb);
     }
 
-    if (counts != nullptr) {
-        sw->setMetadata(llvm::LLVMContext::MD_prof, profile_weights(case_weights));
-    }
+    tag_site(sw, i, case_arms);
     b_.SetInsertPoint(default_bb);
     emit_feedback_probe(i, feedback::ProbeKind::Edge, n_arms);
     lower_region(ir_->region(info.default_));
@@ -3074,11 +3060,7 @@ void Backend::lower_select_lazy(Index i) {
     auto* then_bb = llvm::BasicBlock::Create(ctx_, "sel.then", fn_);
     auto* else_bb = llvm::BasicBlock::Create(ctx_, "sel.else", fn_);
     auto* cont_bb = llvm::BasicBlock::Create(ctx_, "sel.end", fn_);
-    llvm::MDNode* weights = nullptr;
-    if (const std::vector<uint64_t>* counts = profile_edges(i)) {
-        weights = profile_weights(*counts);
-    }
-    b_.CreateCondBr(take, then_bb, else_bb, weights);
+    tag_site(b_.CreateCondBr(take, then_bb, else_bb), i);
 
     // A string arm carries a borrowed rt_string handle pointer rather than a
     // Plane, so its merge is one pointer PHI. That is sound because
@@ -3167,22 +3149,18 @@ void Backend::lower_loop(Index i) {
     // definite 1, so an X/Z condition exits the loop.
     b_.SetInsertPoint(head_bb);
     lower_region(ir_->region(lp.cond));
-    llvm::Value*  take    = b_.CreateICmpNE(must_of(lp.pred), zero(1));
-    llvm::MDNode* weights = nullptr;
-    if (const std::vector<uint64_t>* counts = profile_edges(i)) {
-        weights = profile_weights(*counts);
-    }
+    llvm::Value* take = b_.CreateICmpNE(must_of(lp.pred), zero(1));
     // Counted, the test's passing edge gets a block of its own: a do-while's first
     // pass also enters the body, and is not an outcome of the test. The exits are
     // the loop's tests less its continues (feedback::layout_body).
     if (has_feedback_probe(i, feedback::ProbeKind::Edge, 0)) {
         auto* take_bb = llvm::BasicBlock::Create(ctx_, "loop.take", fn_);
-        b_.CreateCondBr(take, take_bb, exit_bb, weights);
+        tag_site(b_.CreateCondBr(take, take_bb, exit_bb), i);
         b_.SetInsertPoint(take_bb);
         emit_feedback_probe(i, feedback::ProbeKind::Edge, 0);
         b_.CreateBr(body_bb);
     } else {
-        b_.CreateCondBr(take, body_bb, exit_bb, weights);
+        tag_site(b_.CreateCondBr(take, body_bb, exit_bb), i);
     }
 
     b_.SetInsertPoint(body_bb);

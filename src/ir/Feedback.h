@@ -16,6 +16,7 @@
 // body already has (flow conservation), and the map states every edge's count as
 // a sum of counters.
 
+#include <array>
 #include <compare>
 #include <cstdint>
 #include <functional>
@@ -206,5 +207,25 @@ struct SavedProfile {
 
 // Read a format_profile text; nullopt, with the reason in `error`, when it is not one.
 std::optional<SavedProfile> parse_profile(std::string_view text, std::string& error);
+
+// What a profile says one body's branches did, for a compilation that lays the body
+// out by it: each reported branch's edge counts by instruction, and each GenSite's
+// taken and not-taken counts by (instruction, ordinal).
+struct BodyWeights {
+    std::map<uint32_t, std::vector<uint64_t>>                        sites;
+    std::map<std::pair<uint32_t, uint32_t>, std::array<uint64_t, 2>> gen;
+};
+
+// The weights of every profiled body, by owner symbol and body key.
+struct Weights {
+    std::map<std::pair<std::string, BodyKey>, BodyWeights> bodies;
+};
+
+// The weights of a run's counters (an in-process recompile).
+Weights weights_of(const Map& map, const Profile& profile);
+
+// The weights a saved body gives a body laid out as `layout`; nullopt when the
+// body changed since it was saved (its fingerprint differs).
+std::optional<BodyWeights> weights_of(const BodyLayout& layout, const SavedBody& saved);
 
 } // namespace clotho::ir::feedback

@@ -481,4 +481,63 @@ std::optional<SavedProfile> parse_profile(std::string_view text, std::string& er
     return saved;
 }
 
+namespace {
+
+// A GenSite's taken and not-taken counts, the latter the executions reaching its
+// instruction less the taken ones (an upper bound when a guard can skip the
+// branch); nullopt when the layout does not count what reaches it.
+std::optional<std::array<uint64_t, 2>> gen_counts(const BodyLayout&         layout,
+                                                  Index                     inst,
+                                                  uint64_t                  taken,
+                                                  std::span<const uint64_t> counters) {
+    const Expr* reach = find_reach(layout, inst);
+    if (reach == nullptr) {
+        return std::nullopt;
+    }
+    const uint64_t all = evaluate(*reach, counters);
+    return std::array<uint64_t, 2>{ taken, all > taken ? all - taken : 0 };
+}
+
+} // namespace
+
+Weights weights_of(const Map& map, const Profile& profile) {
+    assert(profile.counts.size() == map.owners.size() && "a profile is read for every owner");
+    Weights w;
+    for (size_t o = 0; o < map.owners.size(); ++o) {
+        const Owner&                    owner  = map.owners[o];
+        const std::span<const uint64_t> counts = profile.counts[o];
+        for (const Body& body : owner.bodies) {
+            const std::span<const uint64_t> mine = counts.subspan(body.base, body.layout.probes.size());
+            BodyWeights&                    bw   = w.bodies[std::pair(owner.symbol, body.key)];
+            const auto                      e    = edge_counts(body.layout, mine);
+            for (size_t s = 0; s < body.layout.sites.size(); ++s) {
+                bw.sites[static_cast<uint32_t>(body.layout.sites[s].inst)] = e[s];
+            }
+            for (const GenSite& g : body.gen) {
+                if (const auto c = gen_counts(body.layout, g.inst, counts[g.slot], mine)) {
+                    bw.gen[std::pair(static_cast<uint32_t>(g.inst), g.ordinal)] = *c;
+                }
+            }
+        }
+    }
+    return w;
+}
+
+std::optional<BodyWeights> weights_of(const BodyLayout& layout, const SavedBody& saved) {
+    if (saved.fingerprint != fingerprint(layout) || saved.counts.size() != layout.probes.size()) {
+        return std::nullopt;
+    }
+    BodyWeights bw;
+    const auto  e = edge_counts(layout, saved.counts);
+    for (size_t s = 0; s < layout.sites.size(); ++s) {
+        bw.sites[static_cast<uint32_t>(layout.sites[s].inst)] = e[s];
+    }
+    for (const auto& [key, taken] : saved.gen) {
+        if (const auto c = gen_counts(layout, static_cast<Index>(key.first), taken, saved.counts)) {
+            bw.gen[key] = *c;
+        }
+    }
+    return bw;
+}
+
 } // namespace clotho::ir::feedback

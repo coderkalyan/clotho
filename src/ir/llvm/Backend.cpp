@@ -250,8 +250,13 @@ void Backend::run() {
     // Export thunks come last: they reference @clotho.state (created in
     // emit_main) and every SV function's declaration.
     emit_dpi_exports();
-    // Every body is lowered: the counter arrays hold the branches lowering added.
+    // Every body is lowered: the counter arrays hold the branches lowering added,
+    // and a saved profile weights the branches it counted.
     finalize_feedback();
+    apply_profile(root_env_->llmod, profile_);
+    for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
+        apply_profile(env->llmod, profile_);
+    }
     // The scratch modules of the verification (see verify_modules_): nothing
     // below run() reads what lowering cached in them.
     verify_envs_.clear();

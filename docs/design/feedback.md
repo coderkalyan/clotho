@@ -100,10 +100,16 @@ owner <symbol> probes <n> increments <n>
   body with a fingerprint of its layout (`feedback::format_profile`). Keys are
   IR keys, so a profile saved by `run` applies to `build` of the same design.
 - `--feedback-use <file>` (`run`, `build`) lays each body out again and joins it
-  with the saved counters; a body whose fingerprint differs gets nothing. Each
-  reported branch and GenSite gets its counted edges as branch weights, replacing
-  any static guess, and block placement orders blocks by ext-TSP over them at
-  either tier (`select_codegen_tier`).
+  with the saved counters (`feedback::weights_of`); a body whose fingerprint
+  differs gets nothing. Each reported branch and GenSite gets its counted edges
+  as branch weights, replacing any static guess, and block placement orders
+  blocks by ext-TSP over them at either tier (`select_codegen_tier`).
+- Weights are applied after lowering, not during it. With any feedback on,
+  lowering tags each such branch `!clotho.site !{body, inst, gen}` (body
+  `!{owner symbol, kind, ordinal}`, `gen` the GenSite ordinal or `~0`, and a
+  switch's arm per case value), and `apply_profile` weights the tagged branches
+  a `feedback::Weights` covers. A saved profile and a run's live counters
+  (`weights_of(map, profile)`, for a recompile within the run) take one path.
 
 ## Not yet
 
