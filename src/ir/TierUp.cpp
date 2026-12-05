@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <map>
+#include <mutex>
 #include <unordered_map>
 
 #include <llvm/Bitcode/BitcodeReader.h>
@@ -13,6 +14,8 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/Format.h>
 #include <llvm/Support/SmallVectorMemoryBuffer.h>
+#include <llvm/Support/ThreadPool.h>
+#include <llvm/Support/Threading.h>
 #include <llvm/Support/raw_ostream.h>
 
 #include "ir/Timing.h"
@@ -28,7 +31,8 @@ TierUp::TierUp(llvm::orc::LLJIT&                  jit,
   , map_(map)
   , after_(*config.tier_up_after)
   , stress_(config.tier_up_stress)
-  , stats_(stat_on(config.stats, Stat::TierUp)) {}
+  , stats_(stat_on(config.stats, Stat::TierUp))
+  , jobs_(config.compile_jobs) {}
 
 std::unique_ptr<TierUp> TierUp::create(llvm::orc::LLJIT&                  jit,
                                        llvm::orc::JITTargetMachineBuilder target,
@@ -75,6 +79,8 @@ std::unique_ptr<TierUp> TierUp::create(llvm::orc::LLJIT&                  jit,
 }
 
 TierUp::~TierUp() {
+    // A compile the run no longer needs: the modules not yet started are skipped.
+    cancel_.store(true, std::memory_order_relaxed);
     if (thread_.joinable()) {
         thread_.join();
     }
@@ -140,11 +146,6 @@ void TierUp::compile() {
         error_ = "this LLVM cannot generate code at the optimizing tier";
         return;
     }
-    auto tm = target_.createTargetMachine();
-    if (!tm) {
-        error_ = llvm::toString(tm.takeError());
-        return;
-    }
     auto jd = jit_.createJITDylib("clotho.swap");
     if (!jd) {
         error_ = llvm::toString(jd.takeError());
@@ -158,41 +159,64 @@ void TierUp::compile() {
     for (const SwapEntry& e : entries_) {
         by_module[e.module].push_back(e.symbol);
     }
-    for (const ModuleBitcode& unit : bitcode_) {
-        const auto it = by_module.find(unit.name);
-        if (it == by_module.end()) {
-            continue;
+    // One unit per task, as the first compilation does: a context and a target
+    // machine each, and ORC links concurrently.
+    std::mutex  error_mu;
+    const auto  fail = [&](std::string message) {
+        const std::lock_guard<std::mutex> lock(error_mu);
+        if (error_.empty()) {
+            error_ = std::move(message);
+        }
+    };
+    const auto compile_unit = [&](const ModuleBitcode& unit, const std::vector<std::string>& entries) {
+        if (cancel_.load(std::memory_order_relaxed)) {
+            return;
+        }
+        auto tm = target_.createTargetMachine();
+        if (!tm) {
+            fail(llvm::toString(tm.takeError()));
+            return;
         }
         llvm::LLVMContext           ctx;
         const llvm::MemoryBufferRef buf(llvm::StringRef(unit.bytes.data(), unit.bytes.size()), unit.name);
         auto                        parsed = llvm::parseBitcodeFile(buf, ctx);
         if (!parsed) {
-            error_ = "'" + unit.name + "': " + llvm::toString(parsed.takeError());
+            fail("'" + unit.name + "': " + llvm::toString(parsed.takeError()));
             return;
         }
         llvm::Module& m = **parsed;
         apply_profile(m, weights);
-        make_swap_copy(m, it->second, counters);
+        make_swap_copy(m, entries, counters);
         if (!optimize_module(m, true)) {
-            error_ = "'" + unit.name + "': optimize failed";
+            fail("'" + unit.name + "': optimize failed");
             return;
         }
         if (llvm::verifyModule(m, &llvm::errs())) {
-            error_ = "'" + unit.name + "': fails verification";
+            fail("'" + unit.name + "': fails verification");
             return;
         }
         auto object = generate_object(m, **tm);
         if (!object) {
-            error_ = "'" + unit.name + "': " + llvm::toString(object.takeError());
+            fail("'" + unit.name + "': " + llvm::toString(object.takeError()));
             return;
         }
-        if (auto err =
-              jit_.addObjectFile(*jd,
-                                 std::make_unique<llvm::SmallVectorMemoryBuffer>(
-                                   std::move(*object), unit.name + ".swap", /*RequiresNullTerminator=*/false))) {
-            error_ = "'" + unit.name + "': " + llvm::toString(std::move(err));
-            return;
+        if (auto err = jit_.addObjectFile(*jd,
+                                          std::make_unique<llvm::SmallVectorMemoryBuffer>(
+                                            std::move(*object), unit.name + ".swap", /*RequiresNullTerminator=*/false))) {
+            fail("'" + unit.name + "': " + llvm::toString(std::move(err)));
         }
+    };
+    {
+        llvm::DefaultThreadPool pool(llvm::hardware_concurrency(jobs_));
+        for (const ModuleBitcode& unit : bitcode_) {
+            if (const auto it = by_module.find(unit.name); it != by_module.end()) {
+                pool.async([&, it] { compile_unit(unit, it->second); });
+            }
+        }
+        pool.wait();
+    }
+    if (!error_.empty() || cancel_.load(std::memory_order_relaxed)) {
+        return;
     }
     new_.reserve(entries_.size());
     for (const SwapEntry& e : entries_) {

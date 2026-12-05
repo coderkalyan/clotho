@@ -80,13 +80,15 @@ The first in-run swap covers comb thunks, which have no frame to migrate.
   the run's counters (`apply_profile`), its counter stores are dropped, and it is
   optimized and generated at O3, then linked into a JITDylib of its own that
   links against the main one, so its entries' names do not collide.
-- **When.** A compile runs on its own thread, one at a time, as no other code
+- **When.** A recompile runs off the sim thread, one at a time, as no other code
   generation does during a run (`select_codegen_tier` sets process-global
-  options). The sim thread installs a finished one at the next time-step
-  boundary (`rt_wheel_advance`, every region drained, no thunk running, no timer
-  fired yet) by rewriting the slots that hold an old entry. The trigger is a
-  developer option (`--tier-up`): after a number of time steps, or a stress mode
-  that alternates the two tiers at every boundary, whose output must not change.
+  options); its units compile on a pool of `compile_jobs` threads, and the end
+  of the run skips the units not yet started. The sim thread installs a finished
+  one at the next time-step boundary (`rt_wheel_advance`, every region drained,
+  no thunk running, no timer fired yet) by rewriting the slots that hold an old
+  entry. The trigger is a developer option (`--tier-up`): after a number of time
+  steps, or a stress mode that alternates the two tiers at every boundary, whose
+  output must not change.
 
 ## Deoptimization
 

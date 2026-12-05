@@ -77,6 +77,8 @@ private:
     const uint64_t                     after_;
     const bool                         stress_;
     const bool                         stats_;
+    // Compile threads (SimulationConfig::compile_jobs; 0 is the machine's).
+    const unsigned jobs_;
 
     Slot*    slots_   = nullptr;
     uint64_t n_slots_ = 0;
@@ -88,6 +90,8 @@ private:
     uint64_t          steps_ = 0;
     std::thread       thread_;
     std::atomic<bool> done_{ false };
+    // Set when the run ends: a compile still running skips the units not started.
+    std::atomic<bool> cancel_{ false };
     std::string       error_;
     double            compile_ms_ = 0.0;
 
