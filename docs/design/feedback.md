@@ -47,6 +47,13 @@ the code does not follow today.
   before its first branch), a branch counts every edge and a loop its entries.
   **Not yet:** the edge left without a probe is chosen by the last profile (the
   hottest), which leaves most executions with no increment at all.
+- A thunk group runs each member from its start once per activation, so one
+  counter at the group's start counts every member's executions: an `Entry` probe
+  of the body names it (`Body::entry_from`), and `read_profile` fills the slot.
+  Without this, each member of a fused comb group counted itself, and Rocket's
+  largest group (3724 members) ran 3722 identical increments per activation. A
+  member after one that can end the run, or a body its instances group
+  differently, counts by itself.
 - Flow that does not fall through is accounted: `break`, `continue` and a lexical
   `disable` go to their targets; `return`, `$finish` and an abort leave the body.
   An op that can park (`TagInfo::suspends`) and a call whose callee can reach

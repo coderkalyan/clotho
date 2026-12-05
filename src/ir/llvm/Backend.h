@@ -2760,6 +2760,10 @@ private:
     // Bump `g`'s taken counter at the insert point (the head of its taken edge).
     void emit_gen_taken(const GenBranch& g);
 
+    // Bump the counter of the thunk group `g`'s activations, which its members'
+    // Entry probes read (feedback::Body::entry_from), when it has one.
+    void emit_group_count(uint32_t g);
+
     // Grow each owner's counter array to hold the GenSites lowering added.
     void finalize_feedback();
 
@@ -5513,6 +5517,13 @@ private:
     feedback::Weights                                      profile_;
     // Each unit entry of a group of one row (emit_sched_entries), sorted.
     std::vector<SwapEntry> swap_entries_;
+    // Each thunk group's activation counter, by group: an owner and a slot, or
+    // slot -1 for none.
+    struct FeedbackCounter {
+        uint32_t owner = 0;
+        int64_t  slot  = -1;
+    };
+    std::vector<FeedbackCounter> group_fb_;
     // The instruction lower_region is lowering and how many GenSites it has added
     // so far; gen_inst_ is kNoGenInst outside one (a commit function, a dispatcher).
     static constexpr uint32_t kNoGenInst = UINT32_MAX;

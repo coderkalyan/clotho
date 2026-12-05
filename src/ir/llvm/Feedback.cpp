@@ -45,34 +45,96 @@ void Backend::plan_feedback() {
     // Each body's site node, shared by its instances' Irs, by (owner symbol, key).
     std::map<std::pair<std::string, feedback::BodyKey>, llvm::MDNode*> site_body;
 
+    // An instance of a unit shares the unit's owner; one of no unit is an owner of
+    // its own (unit_symbol), and code of no instance is root's.
+    const auto owner_symbol = [&](uint32_t anchor) {
+        return (anchor != SignalSlot::no_anchor ? unit_symbol(anchors_[anchor]) : std::string(kRootSymbol)) + ".fb";
+    };
+    // A call returns to its caller unless the callee can end the run, which the
+    // call's lowering tests for (emit_finish_check) with the same answer.
+    const auto may_end_run = [&](const Ir& ir, Index i) {
+        switch (ir.tag(i)) {
+            case Inst::Tag::Call:
+                return callee_may_finish(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
+            case Inst::Tag::CallVirtual:
+                return virtual_call_may_finish();
+            default:
+                return false;
+        }
+    };
+
+    // A thunk group runs each of its members from the start once per activation, so
+    // the executions of each are the group's activations, one counter at the
+    // group's start counting them for all: a fused comb group would otherwise
+    // count each of its thousands of members on its own. That holds up to the
+    // first member that can leave the group early (end the run); the later ones
+    // count their own. The members of each process's group by def-local ordinal,
+    // empty for one counted by itself. Every instance of a body must agree, since
+    // the layout is the body's: one that does not counts by itself everywhere.
+    const auto procs = mod_.processes();
+    using Members    = std::vector<uint32_t>;
+    std::vector<Members> entry_group(procs.size());
+    for (uint32_t g = 0; g < groups_.size(); ++g) {
+        if (!thunk_group_[g]) {
+            continue;
+        }
+        Members ords;
+        for (const uint32_t m : groups_[g]) {
+            ords.push_back(proc_sched_ord_[m]);
+        }
+        for (const uint32_t m : groups_[g]) {
+            entry_group[m]  = ords;
+            const Ir& ir    = procs[m].ir;
+            bool      leave = false;
+            for (uint32_t i = 0; i < ir.inst_count() && !leave; ++i) {
+                const auto      idx = static_cast<Index>(i);
+                const Inst::Tag t   = ir.tag(idx);
+                leave               = t == Inst::Tag::Finish || t == Inst::Tag::DisableAbort || t == Inst::Tag::Ret ||
+                                      t == Inst::Tag::RetVoid || may_end_run(ir, idx);
+            }
+            if (leave) {
+                break;
+            }
+        }
+    }
+    {
+        std::map<std::pair<std::string, uint32_t>, std::optional<Members>> agreed;
+        for (uint32_t k = 0; k < procs.size(); ++k) {
+            const auto [it, fresh] =
+              agreed.try_emplace(std::pair(owner_symbol(process_anchor(procs[k])), proc_sched_ord_[k]), entry_group[k]);
+            if (!fresh && it->second != entry_group[k]) {
+                it->second = std::nullopt;
+            }
+        }
+        for (uint32_t k = 0; k < procs.size(); ++k) {
+            const auto& a = agreed.at(std::pair(owner_symbol(process_anchor(procs[k])), proc_sched_ord_[k]));
+            if (!a) {
+                entry_group[k].clear();
+            }
+        }
+    }
+    // Each group counter by owner and members.
+    std::map<std::pair<uint32_t, Members>, uint32_t> group_counter;
+
     // The module each owner's array is defined in, and each owner's bodies by key.
     std::vector<ModuleEnv*>                             envs;
     std::vector<std::map<feedback::BodyKey, uint32_t>>  body_of;
     ankerl::unordered_dense::map<std::string, uint32_t> owner_of;
-    const auto add = [&](uint32_t anchor, feedback::BodyKey key, const Ir& ir, SourceSpan span, ModuleEnv* env) {
-        // A call returns to its caller unless the callee can end the run, which the
-        // call's lowering tests for (emit_finish_check) with the same answer.
-        const auto may_end_run = [&](Index i) {
-            switch (ir.tag(i)) {
-                case Inst::Tag::Call:
-                    return callee_may_finish(ir.extra_data<CallInfo>(ir.payload(i).extra).func);
-                case Inst::Tag::CallVirtual:
-                    return virtual_call_may_finish();
-                default:
-                    return false;
-            }
-        };
+    const auto                                          add = [&](uint32_t          anchor,
+                                                                  feedback::BodyKey key,
+                                                                  const Ir&         ir,
+                                                                  SourceSpan        span,
+                                                                  ModuleEnv*        env,
+                                                                  const Members&    group) {
         // Any instruction with an effect can lower to a branch on whether a store
         // changed what it wrote (service_after_write).
         const auto           hosts_gen = [&](Index i) { return !tag_info(ir.tag(i)).pure; };
-        feedback::BodyLayout layout    = feedback::layout_body(ir, may_end_run, hosts_gen);
+        const auto           ends      = [&](Index i) { return may_end_run(ir, i); };
+        feedback::BodyLayout layout    = feedback::layout_body(ir, ends, hosts_gen, !group.empty());
         if (layout.sites.empty() && layout.reach.empty()) {
             return;
         }
-        // An instance of a unit shares the unit's owner; one of no unit is an owner
-        // of its own (unit_symbol), and code of no instance is root's.
-        std::string symbol =
-          (anchor != SignalSlot::no_anchor ? unit_symbol(anchors_[anchor]) : std::string(kRootSymbol)) + ".fb";
+        std::string symbol = owner_symbol(anchor);
         const auto key_of = std::pair(symbol, key);
         auto [sit, fresh] = site_body.try_emplace(key_of, nullptr);
         if (fresh) {
@@ -114,6 +176,13 @@ void Backend::plan_feedback() {
                 body.site_where.push_back(where(SourceSpan{ ir.loc(s.inst), ir.end(s.inst) }));
             }
             owner.counters += static_cast<uint32_t>(layout.probes.size());
+            if (!group.empty()) {
+                const auto [git, fresh_group] = group_counter.try_emplace(std::pair(o, group), owner.counters);
+                if (fresh_group) {
+                    ++owner.counters;
+                }
+                body.entry_from = git->second;
+            }
             body.layout = std::move(layout);
             owner.bodies.push_back(std::move(body));
         } else {
@@ -131,10 +200,14 @@ void Backend::plan_feedback() {
         feedback_of_.emplace(&ir, FeedbackBody{ .owner = o, .body = bit->second });
     };
 
-    const auto procs = mod_.processes();
     for (uint32_t k = 0; k < procs.size(); ++k) {
         const uint32_t a = process_anchor(procs[k]);
-        add(a, { feedback::BodyKey::Kind::Process, proc_sched_ord_[k] }, procs[k].ir, procs[k].span, home_env(a));
+        add(a,
+            { feedback::BodyKey::Kind::Process, proc_sched_ord_[k] },
+            procs[k].ir,
+            procs[k].span,
+            home_env(a),
+            entry_group[k]);
     }
     for (uint32_t f = 0; f < mod_.function_count(); ++f) {
         const auto      id = static_cast<FunctionId>(f);
@@ -146,7 +219,7 @@ void Backend::plan_feedback() {
         // instance agrees on; root's are never shared, so by their id.
         const uint32_t a       = subroutine_anchor(fn);
         const uint32_t ordinal = a != SignalSlot::no_anchor ? subroutine_home_[f].ordinal : f;
-        add(a, { feedback::BodyKey::Kind::Function, ordinal }, fn.ir, fn.span, subroutine_env(id));
+        add(a, { feedback::BodyKey::Kind::Function, ordinal }, fn.ir, fn.span, subroutine_env(id), Members{});
     }
     if (use) {
         std::fprintf(stderr,
@@ -154,6 +227,23 @@ void Backend::plan_feedback() {
                      used,
                      stale,
                      missing);
+    }
+    // The counter each thunk group bumps at its start, if any member reads it.
+    group_fb_.assign(groups_.size(), FeedbackCounter{});
+    for (uint32_t g = 0; g < groups_.size(); ++g) {
+        const Members& ords = entry_group[groups_[g].front()];
+        const auto     oit  = owner_of.find(owner_symbol(process_anchor(procs[groups_[g].front()])));
+        if (!thunk_group_[g] || oit == owner_of.end()) {
+            continue;
+        }
+        Members all;
+        for (const uint32_t m : groups_[g]) {
+            all.push_back(proc_sched_ord_[m]);
+        }
+        assert((ords.empty() || ords == all) && "a counted member names its own group");
+        if (const auto cit = group_counter.find(std::pair(oit->second, all)); cit != group_counter.end()) {
+            group_fb_[g] = FeedbackCounter{ .owner = oit->second, .slot = static_cast<int64_t>(cit->second) };
+        }
     }
 
     feedback_gvs_.reserve(feedback_.owners.size());
@@ -174,6 +264,16 @@ void Backend::plan_feedback() {
         assert(gv->getName() == owner.symbol && "an owner's symbol names nothing else");
         feedback_gvs_.push_back(gv);
     }
+}
+
+void Backend::emit_group_count(uint32_t g) {
+    if (g >= group_fb_.size() || group_fb_[g].slot < 0) {
+        return;
+    }
+    const FeedbackCounter& c    = group_fb_[g];
+    llvm::Value* const     slot = b_.CreateConstInBoundsGEP1_32(
+      b_.getInt64Ty(), sym(feedback_gvs_[c.owner]), static_cast<uint32_t>(c.slot), "fb.group");
+    b_.CreateStore(b_.CreateAdd(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getInt64(1)), slot);
 }
 
 namespace {

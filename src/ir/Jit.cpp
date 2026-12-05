@@ -110,8 +110,8 @@ void write_text(const std::string& text, const std::string& path, const char* op
 // A lookup that fails means the backend defined no array it promised, which is a
 // bug, not a report to skip.
 void write_feedback(llvm::orc::LLJIT& jit, const feedback::Map& map, const SimulationConfig& config) {
-    feedback::Profile profile;
-    profile.counts.reserve(map.owners.size());
+    std::vector<const uint64_t*> arrays;
+    arrays.reserve(map.owners.size());
     for (const feedback::Owner& owner : map.owners) {
         auto addr = jit.lookup(owner.symbol);
         if (!addr) {
@@ -120,9 +120,9 @@ void write_feedback(llvm::orc::LLJIT& jit, const feedback::Map& map, const Simul
             assert(false && "every owner's counter array is linked");
             return;
         }
-        const auto* counts = addr->toPtr<const uint64_t*>();
-        profile.counts.emplace_back(counts, counts + owner.counters);
+        arrays.push_back(addr->toPtr<const uint64_t*>());
     }
+    const feedback::Profile profile = feedback::read_profile(map, arrays);
     if (!config.feedback_report.empty()) {
         write_text(feedback::format_report(map, profile), config.feedback_report, "--feedback");
     }

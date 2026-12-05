@@ -65,6 +65,9 @@ enum class ProbeKind : uint8_t {
     // Executions reaching `inst`, where the flow before it is not known and a
     // branch the code generator adds at `inst` needs it (GenSite).
     Reach,
+    // Executions of the body, counted outside it (`Body::entry_from`): nothing in
+    // the body bumps this slot, and read_profile fills it.
+    Entry,
 };
 
 // One counter of a body, and the point in the code that bumps it.
@@ -105,10 +108,13 @@ struct BodyLayout {
 // Lay out `ir`'s probes. `may_end_run(i)` says whether the call `i` can end the run
 // (a callee that reaches `$finish`), after which its caller does not go on.
 // `hosts_gen(i)` says whether the code generator can add a branch at `i` (a GenSite),
-// whose count of executions reaching `i` the layout then states.
+// whose count of executions reaching `i` the layout then states. With
+// `entry_counted`, the body's executions are counted outside it, as an `Entry`
+// probe, so its start is a point whose count is known.
 BodyLayout layout_body(const Ir&                         ir,
                        const std::function<bool(Index)>& may_end_run,
-                       const std::function<bool(Index)>& hosts_gen);
+                       const std::function<bool(Index)>& hosts_gen,
+                       bool                              entry_counted = false);
 
 // The executions reaching `inst` in `layout`, or null when it records none.
 const Expr* find_reach(const BodyLayout& layout, Index inst);
@@ -161,6 +167,10 @@ struct Body {
     // The branches the code generator added, as it lowered them, and where each is.
     std::vector<GenSite>     gen;
     std::vector<std::string> gen_where;
+    // With an `Entry` probe: the owner-relative counter that counts the body's
+    // executions (the activations of the thunk group that runs it, which runs
+    // every member from its start), copied into the Entry slot by read_profile.
+    int64_t entry_from = -1;
 };
 
 // The unit of storage: one array of 64-bit counters, named by `symbol`, shared by
@@ -176,10 +186,15 @@ struct Map {
     std::vector<Owner> owners;
 };
 
-// The counters of one run, parallel to `Map::owners` and each owner's counters.
+// The counters of one run, parallel to `Map::owners` and each owner's counters,
+// each body's `Entry` slot filled.
 struct Profile {
     std::vector<std::vector<uint64_t>> counts;
 };
+
+// The profile of the counter arrays `arrays` (parallel to `map.owners`, each
+// `owner.counters` long), as the code left them.
+Profile read_profile(const Map& map, std::span<const uint64_t* const> arrays);
 
 // The human-readable report of `profile` (see docs/design/feedback.md, "Report").
 std::string format_report(const Map& map, const Profile& profile);

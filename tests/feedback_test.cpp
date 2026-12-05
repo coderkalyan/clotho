@@ -1298,3 +1298,30 @@ TEST_CASE("feedback: a disabled task call resumes its caller after the call") {
     // -> then 1; else 3.
     CHECK(site(report, line_of(src, "// [dpost]"), "cond") == Counts{ { "then", 1 }, { "else", 3 } });
 }
+
+// The members of one comb group are counted by the group's activations, so each
+// member's branch must still come out as that member's own (expected values from
+// an oracle agent, LRM 9.2.2.2: one run at time 0, then one per change of `a`).
+TEST_CASE("feedback: comb blocks fused into one group count their own branches") {
+    const std::string src    = R"(
+        module top;
+            logic [3:0] a = 0;
+            logic b0, b1, b2;
+            always_comb if (a == 4'd3) b0 = 1; else b0 = 0;   // [c0]
+            always_comb if (a > 4'd4) b1 = 1; else b1 = 0;    // [c1]
+            always_comb if (a[0]) b2 = 1; else b2 = 0;        // [c2]
+            initial begin
+                for (int i = 0; i < 8; i++) begin
+                    a = i;
+                    #1;
+                end
+                $display("%b%b%b", b2, b1, b0);
+                $finish;
+            end
+        endmodule
+    )";
+    const std::string report = report_of(src);
+    CHECK(site(report, line_of(src, "// [c0]"), "cond") == Counts{ { "then", 1 }, { "else", 7 } });
+    CHECK(site(report, line_of(src, "// [c1]"), "cond") == Counts{ { "then", 3 }, { "else", 5 } });
+    CHECK(site(report, line_of(src, "// [c2]"), "cond") == Counts{ { "then", 4 }, { "else", 4 } });
+}

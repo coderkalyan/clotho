@@ -117,10 +117,7 @@ void TierUp::step(void* self) {
 void TierUp::start() {
     // The counters as the run left them: the sim thread writes them, so the
     // compile reads this copy.
-    profile_.counts.clear();
-    for (size_t o = 0; o < map_.owners.size(); ++o) {
-        profile_.counts.emplace_back(counters_[o], counters_[o] + map_.owners[o].counters);
-    }
+    profile_ = feedback::read_profile(map_, counters_);
     if (stress_) {
         compile();
         install();

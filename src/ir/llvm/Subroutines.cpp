@@ -299,6 +299,9 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         own_ctx_   = own_anchor_ != SignalSlot::no_anchor ? fn_->getArg(0) : nullptr;
         sched_ptr_ = nullptr;
         begin_activation();
+        // With feedback on: one count of the activation stands for each member's
+        // executions (plan_feedback).
+        emit_group_count(g_);
         // Each local net a member writes lives in an alloca for this activation
         // (classify_local_nets), so SROA makes it a value and instance state
         // never sees it.

@@ -87,14 +87,19 @@ struct Exits {
 // the run, a probe counts the executions that went on.
 class Planner {
 public:
-    Planner(const Ir& ir, const std::function<bool(Index)>& may_end_run, const std::function<bool(Index)>& hosts_gen)
+    Planner(const Ir&                         ir,
+            const std::function<bool(Index)>& may_end_run,
+            const std::function<bool(Index)>& hosts_gen,
+            bool                              entry_counted)
       : ir_(ir)
       , may_end_run_(may_end_run)
-      , hosts_gen_(hosts_gen) {}
+      , hosts_gen_(hosts_gen)
+      , entry_counted_(entry_counted) {}
 
     BodyLayout run() {
-        Exits top;
-        walk(ir_.root(), std::nullopt, top);
+        Exits      top;
+        const Flow start = entry_counted_ ? Flow(probe(Index{ 0 }, ProbeKind::Entry)) : std::nullopt;
+        walk(ir_.root(), start, top);
         std::ranges::sort(out_.probes, {}, [](const Probe& p) { return std::tuple(p.inst, p.kind, p.edge); });
         std::ranges::sort(out_.sites, {}, &BranchSite::inst);
         std::ranges::sort(out_.reach, {}, &std::pair<Index, Expr>::first);
@@ -229,6 +234,7 @@ private:
     const std::function<bool(Index)>& may_end_run_;
     const std::function<bool(Index)>& hosts_gen_;
     BodyLayout                        out_;
+    const bool                        entry_counted_;
 };
 
 const char* kind_name(BranchKind k) {
@@ -275,8 +281,28 @@ void append_edge(std::string& out, const BranchSite& s, size_t e, uint64_t n) {
 
 BodyLayout layout_body(const Ir&                         ir,
                        const std::function<bool(Index)>& may_end_run,
-                       const std::function<bool(Index)>& hosts_gen) {
-    return Planner(ir, may_end_run, hosts_gen).run();
+                       const std::function<bool(Index)>& hosts_gen,
+                       bool                              entry_counted) {
+    return Planner(ir, may_end_run, hosts_gen, entry_counted).run();
+}
+
+Profile read_profile(const Map& map, std::span<const uint64_t* const> arrays) {
+    assert(arrays.size() == map.owners.size() && "an array per owner");
+    Profile profile;
+    profile.counts.reserve(map.owners.size());
+    for (size_t o = 0; o < map.owners.size(); ++o) {
+        const Owner&           owner  = map.owners[o];
+        std::vector<uint64_t>& counts = profile.counts.emplace_back(arrays[o], arrays[o] + owner.counters);
+        for (const Body& body : owner.bodies) {
+            if (body.entry_from < 0) {
+                continue;
+            }
+            const Probe* entry = find_probe(body.layout.probes, Index{ 0 }, ProbeKind::Entry, 0);
+            assert(entry != nullptr && "a body counted outside has an Entry probe");
+            counts[body.base + entry->slot] = counts[static_cast<size_t>(body.entry_from)];
+        }
+    }
+    return profile;
 }
 
 const Expr* find_reach(const BodyLayout& layout, Index inst) {
@@ -345,13 +371,20 @@ std::string format_report(const Map& map, const Profile& profile) {
     for (size_t o = 0; o < map.owners.size(); ++o) {
         const Owner&                 owner  = map.owners[o];
         const std::vector<uint64_t>& counts = profile.counts[o];
-        // What the run paid: how many probes the owner's code has, and how many times
-        // they were bumped.
+        // What the run paid: how many counters the owner's code bumps, and how many
+        // times. An Entry slot is a copy of a counter that is bumped already.
+        uint64_t probes     = owner.counters;
         uint64_t increments = 0;
         for (const uint64_t n : counts) {
             increments += n;
         }
-        out += "owner " + owner.symbol + " probes " + std::to_string(owner.counters) + " increments " +
+        for (const Body& body : owner.bodies) {
+            if (body.entry_from >= 0) {
+                --probes;
+                increments -= counts[body.base + find_probe(body.layout.probes, Index{ 0 }, ProbeKind::Entry, 0)->slot];
+            }
+        }
+        out += "owner " + owner.symbol + " probes " + std::to_string(probes) + " increments " +
                std::to_string(increments) + "\n";
         for (const Body& body : owner.bodies) {
             const bool process = body.key.kind == BodyKey::Kind::Process;
