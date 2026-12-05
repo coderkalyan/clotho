@@ -1189,7 +1189,13 @@ bool Backend::service_wait_queue(Signal       sig,
         // whether the port's wake mask names anything (a bucket, a trigger, a
         // dump), and hands the shared bound_store_fn the LSB planes, which it
         // classifies into edges. The dump-var touch rides along, so the caller
-        // makes none.
+        // makes none. A port none of whose bindings sets a bit wakes nothing and
+        // touches no dump here; one every binding sets a bit of needs no mask test
+        // (PortLayout::need, all).
+        const PortLayout& pl = *port_of(slot);
+        if (pl.need == 0) {
+            return true;
+        }
         const EdgeFacts f =
           emit_edge_facts(old_mm, new_mm, slot.width, slot.four_state, old_z, new_z, false, false, true);
         auto* const i32  = b_.getInt32Ty();
@@ -1202,8 +1208,12 @@ bool Backend::service_wait_queue(Signal       sig,
         // keeps the unchanged path falling through (generate_object).
         b_.CreateCondBr(f.changed, chg, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
         b_.SetInsertPoint(chg);
-        llvm::Value* const mask = b_.CreateLoad(i32, port_elem_ptr(slot, port_of(slot)->mask));
-        b_.CreateCondBr(b_.CreateICmpNE(mask, b_.getInt32(0)), call, cont);
+        llvm::Value* const mask = b_.CreateLoad(i32, port_elem_ptr(slot, pl.mask));
+        if (pl.all != 0) {
+            b_.CreateBr(call);
+        } else {
+            b_.CreateCondBr(b_.CreateICmpNE(mask, b_.getInt32(0)), call, cont);
+        }
         b_.SetInsertPoint(call);
         // The LSB of each plane (must, then may for a 4-state slot): bits 0-1 the
         // old value's, 2-3 the new one's.
@@ -1216,7 +1226,7 @@ bool Backend::service_wait_queue(Signal       sig,
             return b_.CreateOr(bits, b_.CreateShl(b_.CreateZExt(may, i32), b_.getInt32(1)));
         };
         llvm::Value* const edges = b_.CreateOr(lsb(old_mm), b_.CreateShl(lsb(new_mm), b_.getInt32(2)));
-        b_.CreateCall(bound_store_fn(*port_of(slot), slot.four_state), { port_elem_ptr(slot, 0), mask, edges });
+        b_.CreateCall(bound_store_fn(pl, slot.four_state), { port_elem_ptr(slot, 0), mask, edges });
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
         return true;
@@ -1308,12 +1318,17 @@ void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
 // The wake of a change `f` of bound storage `sig` reached through its port: the
 // change's edge facts masked by the port's wake mask (`mask`, loaded here when
 // null), and one call of the module's shared bound_notify_fn when anything is
-// left, so a store site holds no more code than one with a single bucket.
+// left, so a store site holds no more code than one with a single bucket. Nothing
+// when no binding of the port has a bucket or trigger (PortLayout::need).
 void Backend::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mask) {
     assert(f.changed != nullptr && f.pos != nullptr && f.neg != nullptr && "bound storage classifies every edge");
+    const SignalSlot& s  = slot_of(sig);
+    const PortLayout& pl = *port_of(s);
+    if ((pl.need & ~(1u << PortLayout::mask_vcd)) == 0) {
+        return;
+    }
     // Bit e of `edges` is Edge e's fact; spread over the mask's three groups it
     // keeps the buckets and triggers this change satisfies and the port fills.
-    const SignalSlot& s     = slot_of(sig);
     auto* const       i32   = b_.getInt32Ty();
     llvm::Value*      edges = b_.CreateOr(
       b_.CreateZExt(f.pos, i32),
@@ -1322,7 +1337,7 @@ void Backend::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mas
     edges = b_.CreateOr(edges, b_.CreateOr(b_.CreateShl(edges, b_.getInt32(PortLayout::mask_dyn)),
                                            b_.CreateShl(edges, b_.getInt32(PortLayout::mask_trig))));
     if (mask == nullptr) {
-        mask = b_.CreateLoad(i32, port_elem_ptr(s, port_of(s)->mask));
+        mask = b_.CreateLoad(i32, port_elem_ptr(s, pl.mask));
     }
     llvm::Value* const want = b_.CreateAnd(edges, mask);
     auto* const        fn   = b_.GetInsertBlock()->getParent();
@@ -1330,7 +1345,7 @@ void Backend::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mas
     auto* const        cont = llvm::BasicBlock::Create(ctx_, "bound.cont", fn);
     b_.CreateCondBr(b_.CreateICmpNE(want, b_.getInt32(0)), body, cont);
     b_.SetInsertPoint(body);
-    b_.CreateCall(bound_notify_fn(*port_of(s)), { port_elem_ptr(s, 0), want });
+    b_.CreateCall(bound_notify_fn(pl), { port_elem_ptr(s, 0), want });
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -1366,7 +1381,7 @@ void Backend::fire_port_trigger(Signal sig, uint32_t edge) {
 // scans the static bucket, the dynamic one and fires the trigger `want` names.
 llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
     llvm::Module* const m   = &env_->llmod;
-    const auto          key = std::make_pair(m, pl.ty);
+    const auto          key = std::make_tuple(m, pl.ty, pl.need, pl.all);
     if (const auto it = bound_notify_fns_.find(key); it != bound_notify_fns_.end()) {
         return it->second;
     }
@@ -1388,7 +1403,9 @@ llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
 
 // The body of bound_notify_fn at the insertion point: from the port `port` and the
 // wanted wakes `want`, the release moment, then per edge the static scan, the
-// dynamic scan and the trigger.
+// dynamic scan and the trigger. Only for what some binding of the port has
+// (PortLayout::need); a callee reached only on a change has the Any bit in `want`,
+// so an Any bucket or trigger every binding has runs untested (PortLayout::all).
 void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want) {
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* const i32  = b_.getInt32Ty();
@@ -1405,21 +1422,32 @@ void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Val
         b_.SetInsertPoint(cont);
     };
     const auto has = [&](uint32_t bit) { return b_.CreateICmpNE(b_.CreateAnd(want, b_.getInt32(bit)), b_.getInt32(0)); };
+    const auto wake = [&](uint32_t bit, bool any, const char* label, auto&& emit) {
+        if ((pl.need & bit) == 0) {
+            return;
+        }
+        if (any && (pl.all & bit) == bit) {
+            emit();
+            return;
+        }
+        when(has(bit), label, emit);
+    };
     if (!intra_trigger_edge_.empty()) {
-        when(has(7u << PortLayout::mask_trig), "moment", [&] { b_.CreateCall(intra_moment_fn(), {}); });
+        wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(intra_moment_fn(), {}); });
     }
     // Any, then the edges, as service_wake_buckets scans them.
     for (const uint32_t e : { static_cast<uint32_t>(Edge::Any), static_cast<uint32_t>(Edge::Positive),
                               static_cast<uint32_t>(Edge::Negative) }) {
-        when(has(1u << (PortLayout::mask_sta + e)), "sta", [&] {
+        const bool any = e == static_cast<uint32_t>(Edge::Any);
+        wake(1u << (PortLayout::mask_sta + e), any, "sta", [&] {
             emit_static_scan_rt(elem(ptr, pl.sta[e]), { .kind = RT_TRACE_STATIC, .fact = e });
         });
-        when(has(1u << (PortLayout::mask_dyn + e)), "dyn", [&] {
+        wake(1u << (PortLayout::mask_dyn + e), any, "dyn", [&] {
             emit_dynamic_scan_rt(elem(ptr, pl.dyn[e].base), elem(ptr, pl.dyn[e].len),
                                  { .kind = RT_TRACE_DYNAMIC, .fact = e });
         });
         if (!trigger_id_.empty()) {
-            when(has(1u << (PortLayout::mask_trig + e)), "trig", [&] {
+            wake(1u << (PortLayout::mask_trig + e), any, "trig", [&] {
                 emit_trigger_fire(elem(i32, pl.id[static_cast<uint32_t>(IdFamily::TrigPos) + e]));
             });
         }
@@ -1434,7 +1462,7 @@ void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Val
 // (emit_bound_wake), and touches the dump-var index of a dumped signal.
 llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
     llvm::Module* const m   = &env_->llmod;
-    const auto          key = std::make_tuple(m, pl.ty, four);
+    const auto          key = std::make_tuple(m, pl.ty, four, pl.need, pl.all);
     if (const auto it = bound_store_fns_.find(key); it != bound_store_fns_.end()) {
         return it->second;
     }
@@ -1470,17 +1498,29 @@ llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
     };
-    when(b_.CreateICmpNE(want, b_.getInt32(0)), "wake", [&] { emit_bound_wake(pl, port, want); });
-    if (pl.vcd != no_port_elem) {
-        llvm::Value* const dumped = b_.CreateICmpNE(b_.CreateAnd(mask, b_.getInt32(1u << PortLayout::mask_vcd)),
-                                                    b_.getInt32(0));
-        when(dumped, "dumped", [&] {
+    // `edges` always has the Any bit: a binding mask with an Any bit makes `want`
+    // nonzero. What no binding has is not emitted (PortLayout::need, all).
+    const uint32_t any_bits = (1u << (PortLayout::mask_sta + static_cast<uint32_t>(Edge::Any))) |
+                              (1u << (PortLayout::mask_dyn + static_cast<uint32_t>(Edge::Any))) |
+                              (1u << (PortLayout::mask_trig + static_cast<uint32_t>(Edge::Any)));
+    const uint32_t vcd_bit  = 1u << PortLayout::mask_vcd;
+    if ((pl.all & any_bits) != 0) {
+        emit_bound_wake(pl, port, want);
+    } else if ((pl.need & ~vcd_bit) != 0) {
+        when(b_.CreateICmpNE(want, b_.getInt32(0)), "wake", [&] { emit_bound_wake(pl, port, want); });
+    }
+    if (pl.vcd != no_port_elem && (pl.need & vcd_bit) != 0) {
+        const auto touch = [&] {
             emit_guarded_vcd_touch(vcd_touch_fn(), [&] {
-                return llvm::SmallVector<llvm::Value*, 2>{
-                    b_.CreateLoad(i32, b_.CreateStructGEP(pl.ty, port, pl.vcd))
-                };
+                return llvm::SmallVector<llvm::Value*, 2>{ b_.CreateLoad(i32,
+                                                                         b_.CreateStructGEP(pl.ty, port, pl.vcd)) };
             });
-        });
+        };
+        if ((pl.all & vcd_bit) != 0) {
+            touch();
+        } else {
+            when(b_.CreateICmpNE(b_.CreateAnd(mask, b_.getInt32(vcd_bit)), b_.getInt32(0)), "dumped", touch);
+        }
     }
     b_.CreateRetVoid();
     return f;
