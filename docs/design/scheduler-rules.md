@@ -30,7 +30,7 @@ scheduler is written in Rust and shares no code with the backend.
   Catches a gated speedup that changes an order-independent design (B25, B43); blind
   to ungated speedups. Landed as config-matrix mode (`tests/ConfigMatrix.h`, opt-in
   `CLOTHO_CONFIG_MATRIX=1`, `docs/VERIFICATION.md`), covering `fuse`, `comb_fuse`,
-  `thunk`, `dedup`, `split`, `z_elision`, `o3`, `gc_stress`; legitimately
+  `thunk`, `dedup`, `split`, `z_elision`, `o3`, `gc_stress`, `tier_up`; legitimately
   order-dependent designs go in `tests/config-matrix-known.txt`. **Not yet:** this
   document's earlier claim that `comb_fuse` and `o3` are never set in a test is stale
   and was not re-audited.

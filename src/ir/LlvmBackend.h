@@ -35,15 +35,28 @@
 
 namespace clotho::ir {
 
+// A unit's entry a recompile can replace (docs/design/TIERING.md, "Swapping
+// code"): the entry of a schedule group of one row, which its instances' wake
+// slots hold, by the module that defines it and its symbol.
+struct SwapEntry {
+    std::string module;
+    std::string symbol;
+};
+
+// Root's `{ptr slots, i64 count}` of the `clotho.wake` table, defined only under
+// `config.tier_up_after`: where the host repoints a slot at a recompiled entry.
+inline constexpr const char* kSwapWakeSymbol = "clotho.swap.wake";
+
 // The lowered design: modules[0] is the root module (state globals, scheduler
 // machinery, functions, the `clotho_main` entry rt_run calls), followed by one
 // module per elaborated-definition unit holding its single-scope process groups
 // (config.split; a single root module otherwise). `feedback` says what each
 // feedback counter the modules define means; empty unless
-// `config.feedback_report` asked for counters.
+// `config.feedback_report` asked for counters. `swap_entries` are sorted.
 struct BuiltDesign {
     std::vector<std::unique_ptr<llvm::Module>> modules;
     feedback::Map                              feedback;
+    std::vector<SwapEntry>                     swap_entries;
 };
 
 // The machine Clotho runs on as a compilation target: its triple, CPU and CPU
@@ -126,6 +139,12 @@ struct OwnedModule {
 // concurrently with the calls for other modules.
 using ModuleConsumer = llvm::function_ref<llvm::Error(size_t index, OwnedModule&& optimized)>;
 
+// A built module written to bitcode, under the identifier it goes by.
+struct ModuleBitcode {
+    llvm::SmallVector<char, 0> bytes;
+    std::string                name;
+};
+
 // The per-module half of compilation, shared by `run` (the consumer hands the module
 // to the JIT) and `build` (it generates an object), so the two cannot drift. The
 // modules of `built`, an unoptimized build_modules_unoptimized result, are written
@@ -136,10 +155,22 @@ using ModuleConsumer = llvm::function_ref<llvm::Error(size_t index, OwnedModule&
 // optimize_module (`config.o3`), verified, and passed to `consume`. The first
 // failure is returned, with its reason, and modules not yet started are
 // skipped. `config.stats` `parallel` reports the phase's timings on stderr.
+// `keep`, if given, receives the unoptimized bitcode, in module order, for a
+// recompile within the run.
 llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                                       std::unique_ptr<llvm::LLVMContext> build_ctx,
                                       const SimulationConfig&            config,
-                                      ModuleConsumer                     consume);
+                                      ModuleConsumer                     consume,
+                                      std::vector<ModuleBitcode>*        keep = nullptr);
+
+// Turn `m`, a unit module read back from its unoptimized bitcode, into the code of
+// a recompile that replaces `entries` (docs/design/TIERING.md, "Swapping code"):
+// it keeps the bodies `entries` reach, and every other definition binds to the
+// module's first compilation, which stays linked: a global becomes a declaration
+// (a constant one `available_externally`), an external function
+// `available_externally`, and what the entries do not reach goes. The stores to
+// the feedback counters `counters` name are dropped, so the copy counts nothing.
+void make_swap_copy(llvm::Module& m, std::span<const std::string> entries, std::span<const std::string> counters);
 
 // Lower every process in `m` to an LLVM function and write textual LLVM IR for
 // the host target to `os`. Returns false (and writes the reason to

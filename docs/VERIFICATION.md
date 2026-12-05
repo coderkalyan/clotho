@@ -85,7 +85,8 @@ VCD, not only what a test prints.
   `lower_sources`; hook: `set_design_check`, Lower.h) is run in child processes of
   the test binary under the default `SimulationConfig` and under each
   semantics-preserving backend gate flipped on its own (`fuse`, `comb_fuse`, `thunk`,
-  `dedup`, `split`, `z_elision`, `o3`, `gc_stress`), each bounded by a
+  `dedup`, `split`, `z_elision`, `o3`, `gc_stress`, and `tier_up` under stress, which
+  swaps recompiled comb thunks in and out at every time step), each bounded by a
   stop time and a wall-clock limit. Exit status, stdout and stderr must equal the
   default run's; otherwise the lowering throws, so the test that lowered the design
   fails and names the variant, the first differing line and a command that replays

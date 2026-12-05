@@ -278,6 +278,18 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
         slots[wake_slot_[sched_[g].front]] = llvm::ConstantStruct::get(wty, { word0, null, sym(procs[g]), rec });
     }
     wake_gv_->setInitializer(llvm::ConstantArray::get(llvm::cast<llvm::ArrayType>(wake_gv_->getValueType()), slots));
+    // Where the host swaps a unit entry for a recompiled one (docs/design/TIERING.md,
+    // "Swapping code"): the slots and their count, by a name it can look up.
+    if (config_.tier_up_after.has_value()) {
+        auto* const ty  = llvm::StructType::get(ctx_, { llvm::PointerType::getUnqual(ctx_), b_.getInt64Ty() });
+        auto* const tab = new llvm::GlobalVariable(root_env_->llmod,
+                                                   ty,
+                                                   true,
+                                                   llvm::GlobalValue::ExternalLinkage,
+                                                   llvm::ConstantStruct::get(ty, { wake_gv_, b_.getInt64(n_wake_) }),
+                                                   kSwapWakeSymbol);
+        tab->setDSOLocal(true);
+    }
     // The static waiter lists, whose entries the seed's subscriptions planned.
     for (uint32_t si = 0; si < sta_list_.size(); ++si) {
         for (uint32_t e = 0; e < 3; ++e) {

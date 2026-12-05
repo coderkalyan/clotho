@@ -598,17 +598,19 @@ add_library(clotho_ir STATIC
   src/ir/llvm/StateLayout.cpp
   src/ir/llvm/Stores.cpp
   src/ir/llvm/Subroutines.cpp
+  src/ir/llvm/Swap.cpp
   src/ir/llvm/SystemTasks.cpp
   src/ir/llvm/Trace.cpp
   src/ir/llvm/Vcd.cpp
   src/ir/Jit.cpp
+  src/ir/TierUp.cpp
   src/ir/CoffArm64.cpp
 )
 target_include_directories(clotho_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${LLVM_INCLUDE_DIRS})
 # Every src/ir/llvm/ file opens with the internal Backend.h, which pulls in most of
 # LLVM; precompiling it once spares each file parsing LLVM again.
 target_precompile_headers(clotho_ir PRIVATE src/ir/llvm/Backend.h)
-set_source_files_properties(src/ir/Jit.cpp src/ir/CoffArm64.cpp TARGET_DIRECTORY clotho_ir PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+set_source_files_properties(src/ir/Jit.cpp src/ir/TierUp.cpp src/ir/CoffArm64.cpp TARGET_DIRECTORY clotho_ir PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 # A machine with ROCm installed has a second LLVM under /opt/rocm, and
 # find_package picks it over the system one. That copy is built without RTTI, so
 # the backend emits references to `typeinfo for llvm::CallbackVH` that nothing
@@ -1086,6 +1088,7 @@ set(CLOTHO_TEST_SOURCES
   tests/coverage_test.cpp
   tests/feedback_test.cpp
   tests/feedback_profile_test.cpp
+  tests/tier_up_test.cpp
   tests/ir_test.cpp
   tests/verify_test.cpp
   tests/design_test.cpp

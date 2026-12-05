@@ -1376,6 +1376,11 @@ public:
         return std::move(feedback_);
     }
 
+    // The unit entries a recompile can replace (BuiltDesign::swap_entries).
+    std::vector<SwapEntry> take_swap_entries() {
+        return std::move(swap_entries_);
+    }
+
     void run();
 
     void build_sched_flags();
@@ -5506,6 +5511,8 @@ private:
     // with any feedback on, and a saved profile's weights (`config_.feedback_use`).
     ankerl::unordered_dense::map<const Ir*, llvm::MDNode*> site_body_of_;
     feedback::Weights                                      profile_;
+    // Each unit entry of a group of one row (emit_sched_entries), sorted.
+    std::vector<SwapEntry> swap_entries_;
     // The instruction lower_region is lowering and how many GenSites it has added
     // so far; gen_inst_ is kNoGenInst outside one (a commit function, a dispatcher).
     static constexpr uint32_t kNoGenInst = UINT32_MAX;

@@ -53,6 +53,9 @@ enum class Stat : uint32_t {
     // The x/z analysis's reach: how many 4-state signals it proves never x, never
     // z, and both (docs/design/never-x-inference.md), nets and variables apart.
     NeverX = 1u << 7,
+    // Tier-up (`tier_up_after`): what the recompile replaced, how long it took,
+    // where it was installed, and under stress how often the tiers alternated.
+    TierUp = 1u << 8,
 };
 
 [[nodiscard]] inline bool stat_on(uint32_t stats, Stat s) {
@@ -300,6 +303,17 @@ struct SimulationConfig {
     // the code out from them (docs/design/feedback.md). A body whose layout no longer
     // matches what was saved gets none. Changes code layout, never semantics.
     std::string feedback_use;
+    // Recompile each unit's comb thunks at O3 during the run, weighted by the
+    // run's counters, and swap them in at a time-step boundary (`--tier-up`, `run`
+    // only; docs/design/TIERING.md, "Swapping code"). Off when unset; otherwise
+    // the compile starts once this many time steps have ended, on its own thread,
+    // and is installed at the first boundary after it is done. Turns the counters
+    // on, as `feedback_report` does. Changes speed, never what the design computes.
+    std::optional<uint64_t> tier_up_after;
+    // With `tier_up_after`: the boundary that starts the compile waits for it,
+    // and every boundary after alternates the two tiers' entries
+    // (`--tier-up=stress`), so both run interleaved through the rest of the run.
+    bool tier_up_stress = false;
     // Stop the simulation at this absolute simulation time, in femtoseconds
     // (`--stop-time`); unset runs until $finish or until no event remains.
     std::optional<uint64_t> stop_time_fs;

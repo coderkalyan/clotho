@@ -35,6 +35,7 @@
 
 #include "LlvmBackend.h"
 #include "CoffArm64.h"
+#include "TierUp.h"
 #include "runtime/Runtime.h"
 #include "runtime/Gc.h"
 #include "runtime/Coverage.h"
@@ -196,6 +197,9 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
     jtmb->setCodeGenOptLevel(config.o3 ? llvm::CodeGenOptLevel::Aggressive
                                        : llvm::CodeGenOptLevel::None);
+    // A recompile within the run generates its code at the optimizing tier.
+    llvm::orc::JITTargetMachineBuilder swap_target = *jtmb;
+    swap_target.setCodeGenOptLevel(llvm::CodeGenOptLevel::Aggressive);
 
     llvm::orc::LLJITBuilder builder;
     builder.setJITTargetMachineBuilder(std::move(*jtmb));
@@ -771,11 +775,18 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     jd.addGenerator(std::move(*builtins));
 
     // Every module is optimized on the pool and handed to ORC, which compiles them
-    // when `clotho_main` is looked up below.
-    if (auto err = for_each_optimized_module(built, std::move(ctx), config, [&](size_t, OwnedModule&& unit) {
-            llvm::orc::ThreadSafeContext tsc(std::move(unit.ctx));
-            return (*jit)->addIRModule(llvm::orc::ThreadSafeModule(std::move(unit.module), std::move(tsc)));
-        })) {
+    // when `clotho_main` is looked up below. A tier-up keeps their unoptimized
+    // bitcode to recompile from.
+    std::vector<ModuleBitcode> kept;
+    if (auto err = for_each_optimized_module(
+          built,
+          std::move(ctx),
+          config,
+          [&](size_t, OwnedModule&& unit) {
+              llvm::orc::ThreadSafeContext tsc(std::move(unit.ctx));
+              return (*jit)->addIRModule(llvm::orc::ThreadSafeModule(std::move(unit.module), std::move(tsc)));
+          },
+          config.tier_up_after.has_value() ? &kept : nullptr)) {
         llvm::errs() << "jit: " << llvm::toString(std::move(err)) << "\n";
         return -1;
     }
@@ -791,6 +802,14 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
     if (stat) {
         fprintf(stderr, "PARALLEL_STAT lookup(clotho_main) [ORC codegen]: %.1f ms\n", ms_since(t_lookup));
+    }
+    std::unique_ptr<TierUp> tier;
+    if (config.tier_up_after.has_value()) {
+        tier = TierUp::create(
+          **jit, std::move(swap_target), std::move(kept), std::move(built.swap_entries), built.feedback, config);
+        if (tier == nullptr) {
+            return -1;
+        }
     }
 
     auto* fn = sym->toPtr<int32_t (*)()>();
@@ -815,6 +834,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
         .has_stop_time   = config.stop_time_fs.has_value() ? 1 : 0,
         .stop_fs         = config.stop_time_fs.value_or(0),
         .tick_fs         = m.tick_fs,
+        .step_hook       = tier != nullptr ? &TierUp::step : nullptr,
+        .step_hook_arg   = tier.get(),
     };
 
     // Simulation phase: run the compiled design. A $finish does not unwind

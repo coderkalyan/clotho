@@ -239,6 +239,9 @@ Milestones, in order; lower ones unblock higher ones:
 - [ ] **Large code model in the JIT (performance)** — `run` takes LLVM's JIT default, a 64-bit
   `movabs` per global and call; measure small + PIC (as `build` uses) or medium on the suite
   (runtime calls need JITLink stubs), `.text` and CoreMark cycles.
+- [ ] **`--tier-up` swaps only single-row comb thunks (performance)** — a multi-row group's
+  root dispatcher calls its rows directly and a coroutine's ramp sits in constant tables and
+  live frames; both keep their first compilation (TIERING.md, "Swapping code").
 
 ### File and string I/O
 

@@ -354,7 +354,8 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
         Backend be(m, ctx, *root, config, resolve);
         be.run();
         built.modules  = be.take_unit_modules();
-        built.feedback = be.take_feedback();
+        built.feedback     = be.take_feedback();
+        built.swap_entries = be.take_swap_entries();
     } catch (const BackendError& e) {
         report_backend_error(e, resolve);
         return {};
@@ -401,12 +402,6 @@ BuiltDesign build_modules(const Module& m, llvm::LLVMContext& ctx, const llvm::T
     return built;
 }
 
-// A built module written to bitcode, under the identifier it goes by.
-struct ModuleBitcode {
-    llvm::SmallVector<char, 0> bytes;
-    std::string                name;
-};
-
 // Every module of `built`, in order, as bitcode; `built` is left empty. A
 // read-only traversal of the context the modules share, so it is done on one
 // thread: nothing is written into the context's uniquing tables, but concurrent
@@ -449,7 +444,8 @@ static bool reload_modules(BuiltDesign& built, llvm::LLVMContext* shared,
 llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                                       std::unique_ptr<llvm::LLVMContext> build_ctx,
                                       const SimulationConfig&            config,
-                                      ModuleConsumer                     consume) {
+                                      ModuleConsumer                     consume,
+                                      std::vector<ModuleBitcode>*        keep) {
     const bool stat = stat_on(config.stats, Stat::Parallel);
 
     // Each buffer below is reparsed into its own fresh LLVMContext, so optimize_module,
@@ -458,7 +454,7 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
     // holds them go now: only the bitcode is needed, and a large design's IR is
     // many times its bitcode.
     const auto                       t_serialize = std::chrono::steady_clock::now();
-    const std::vector<ModuleBitcode> bitcode     = serialize_modules(built);
+    std::vector<ModuleBitcode>       bitcode     = serialize_modules(built);
     build_ctx.reset();
     if (stat) {
         fprintf(stderr, "PARALLEL_STAT serialize: %.1f ms\n", ms_since(t_serialize));
@@ -545,6 +541,9 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
     }
     if (!first_err.empty()) {
         return llvm::createStringError(llvm::inconvertibleErrorCode(), first_err);
+    }
+    if (keep != nullptr) {
+        *keep = std::move(bitcode);
     }
     return llvm::Error::success();
 }

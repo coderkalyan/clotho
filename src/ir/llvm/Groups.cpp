@@ -940,7 +940,10 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         if (row->hasOneUse() && row->hasLocalLinkage()) {
             absorb_sole_callee(llvm::cast<llvm::CallInst>(row->user_back()));
         }
+        swap_entries_.push_back(
+          SwapEntry{ .module = entry->getParent()->getModuleIdentifier(), .symbol = entry->getName().str() });
     }
+    std::ranges::sort(swap_entries_, {}, [](const SwapEntry& e) { return std::tie(e.module, e.symbol); });
     env_ = root_env_.get();
     return fns;
 }

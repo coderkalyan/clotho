@@ -9,7 +9,8 @@
 namespace clotho::ir::backend {
 
 void Backend::plan_feedback() {
-    const bool collect = !config_.feedback_report.empty() || !config_.feedback_save.empty();
+    const bool collect =
+      !config_.feedback_report.empty() || !config_.feedback_save.empty() || config_.tier_up_after.has_value();
     const bool use     = !config_.feedback_use.empty();
     if (!collect && !use) {
         return;

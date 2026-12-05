@@ -74,6 +74,11 @@ inline constexpr Variant kVariants[] = {
     { "z_elision=false", [](ir::SimulationConfig& c) { c.z_elision = false; } },
     { "o3=true", [](ir::SimulationConfig& c) { c.o3 = true; } },
     { "gc_stress=true", [](ir::SimulationConfig& c) { c.gc_stress = true; } },
+    { "tier_up=stress",
+      [](ir::SimulationConfig& c) {
+          c.tier_up_after  = 0;
+          c.tier_up_stress = true;
+      } },
 };
 
 // The variant `selftest=differ` is the check's own test double: it runs the design

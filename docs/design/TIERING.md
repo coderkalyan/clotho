@@ -3,7 +3,8 @@
 Captured from design discussions (2026-07-06, 2026-12-04); revisit before
 implementing each piece. Tier 0 (FastISel, greedy regalloc, machine block
 placement) and `-O` (`default<O3>`) exist as whole-run choices; branch feedback
-(`feedback.md`) exists; no in-run swap, interpreter or baseline tier yet.
+(`feedback.md`) exists; an in-run swap exists for comb thunks only ("Swapping
+code", `--tier-up`); no interpreter or baseline tier yet.
 
 ## The general problem, and why Clotho's shape changes the answer
 
@@ -59,6 +60,33 @@ placement) and `-O` (`default<O3>`) exist as whole-run choices; branch feedback
 - An interpreter/baseline tier slots in *under* this unchanged: same
   scheduler-dispatch swap point, with interpreter-owned frames actually easing
   migration rather than complicating it.
+
+## Swapping code
+
+The first in-run swap covers comb thunks, which have no frame to migrate.
+
+- **What swaps.** A schedule group of one row of a unit runs through the unit's
+  `<row>.entry`, whose address is in one place only: field 2 of each of its
+  instances' `clotho.wake` slots, which the drain reads on every dispatch. A
+  multi-row group's root dispatcher calls its rows directly, and a coroutine's
+  ramp sits in constant tables and live frames, so neither swaps yet.
+- **What compiles.** `run_jit` keeps each unit module's bitcode from before
+  optimization. A tier-1 copy of a unit keeps the bodies its entries reach;
+  every other definition binds to tier 0's: a global becomes a declaration (a
+  constant `available_externally`), an external function `available_externally`.
+  A unit module therefore has no local global whose address can matter
+  (`Backend::run` exports them under a name of the module's); an `unnamed_addr`
+  constant stays local, and the copy may hold its own. The copy is weighted by
+  the run's counters (`apply_profile`), its counter stores are dropped, and it is
+  optimized and generated at O3, then linked into a JITDylib of its own that
+  links against the main one, so its entries' names do not collide.
+- **When.** A compile runs on its own thread, one at a time, as no other code
+  generation does during a run (`select_codegen_tier` sets process-global
+  options). The sim thread installs a finished one at the next time-step
+  boundary (`rt_wheel_advance`, every region drained, no thunk running, no timer
+  fired yet) by rewriting the slots that hold an old entry. The trigger is a
+  developer option (`--tier-up`): after a number of time steps, or a stress mode
+  that alternates the two tiers at every boundary, whose output must not change.
 
 ## Deoptimization
 
