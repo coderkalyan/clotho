@@ -657,6 +657,10 @@ constexpr uint64_t kNoStopTick = RuntimeWheel::never;
 // The last tick that runs once `--stop-time` has armed one (rt_run).
 uint64_t g_stop_tick = kNoStopTick;
 
+// The host's step hook and its argument (rt_run_config::step_hook).
+void (*g_step_hook)(void*) = nullptr;
+void* g_step_hook_arg      = nullptr;
+
 // Set by the SIGINT handler rt_sim_run installs and read at the time-step
 // boundary. volatile sig_atomic_t is the one type the language lets a signal
 // handler write.
@@ -701,6 +705,11 @@ extern "C" int rt_wheel_advance(rt_wheel* wheel, void* ctx) {
         g_halt = Halt::Trace;
         return 0;
     }
+#endif
+    if (g_step_hook != nullptr) [[unlikely]] {
+        g_step_hook(g_step_hook_arg);
+    }
+#ifdef CLOTHO_EXTRA_ASSERTS
     // Time moves to the next tick before the timers of that tick fire, so the checker knows the
     // time a timer wake happens at. An idle wheel moves to no tick.
     if (const uint64_t next = w.next_tick(); !w.empty()) {
@@ -1060,6 +1069,7 @@ void sim_teardown() {
     rt_intra_reset();
     // A stop time belongs to the run it was armed for.
     g_stop_tick = kNoStopTick;
+    g_step_hook = nullptr;
     // Functional coverage (LRM 19): drop the model and every instance now that
     // the report is written. The model is emitted as JIT-owned constant data, so
     // holding a pointer to it past the run would dangle the moment the host tears
@@ -1856,6 +1866,8 @@ int32_t rt_run(const rt_run_config* config, int32_t (*design_main)(void)) {
     g_system_access  = config->system_access;
     g_ref_stale_warn = config->loose_stale_ref;
     g_stop_tick      = kNoStopTick;
+    g_step_hook      = config->step_hook;
+    g_step_hook_arg  = config->step_hook_arg;
     if (config->has_stop_time != 0) {
         // A unitless design has no tick size to divide by: it counts in
         // femtoseconds, as rt_timeformat_init does.
