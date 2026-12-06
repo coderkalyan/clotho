@@ -181,11 +181,12 @@ public:
         out.insts        = n;
         path_guard(ir, n);
         need_.assign(n, g_false());
+        need_true_.assign(n, 0);
         shape_and_places(ir, out);
         propagate(ir, n);
         for (uint32_t k = 0; k < n; ++k) {
             const auto i = static_cast<Index>(k);
-            if (ir.tag(i) != Inst::Tag::Load || need_[k].is_false()) {
+            if (ir.tag(i) != Inst::Tag::Load || (need_true_[k] == 0 && need_[k].is_false())) {
                 continue;
             }
             const Index root = lvalue_root(ir, ir.payload(i).unary).root;
@@ -194,7 +195,7 @@ public:
             }
             const uint32_t h = canon_[static_cast<uint32_t>(ir.payload(root).signal)];
             auto [it, fresh] = out.need.try_emplace(h, g_false());
-            it->second       = g_or(std::move(it->second), need_[k]);
+            it->second       = g_or(std::move(it->second), need_of(k));
             ++out.loads[h];
         }
     }
@@ -203,7 +204,9 @@ private:
     // The guard of the path to each instruction: every enclosing cond arm, switch
     // arm and lazy select arm. Loops, named blocks and the rest add nothing.
     void path_guard(const Ir& ir, uint32_t n) {
-        pg_.assign(n, g_false());
+        // Instructions of one region share its guard, stored once.
+        pg_.clear();
+        pg_of_.assign(n, 0);
         struct Frame {
             std::span<const Index> region;
             Guard                  guard;
@@ -215,11 +218,13 @@ private:
         while (!work.empty()) {
             Frame f = std::move(work.back());
             work.pop_back();
+            const auto slot = static_cast<uint32_t>(pg_.size());
+            pg_.push_back(f.guard);
             for (const Index i : f.region) {
                 ++steps;
                 assert(steps <= n && "an instruction is in one region");
-                pg_[static_cast<uint32_t>(i)] = f.guard;
-                const Inst::Payload& p        = ir.payload(i);
+                pg_of_[static_cast<uint32_t>(i)] = slot;
+                const Inst::Payload& p           = ir.payload(i);
                 switch (ir.tag(i)) {
                     case Inst::Tag::Cond: {
                         const Regions r = ir.extra_data<Regions>(p.op_extra.extra);
@@ -340,10 +345,27 @@ private:
         }
     }
 
+    // The guard under which an instruction's result is used; "always" is kept as
+    // a flag, since most values in a body are, and a guard is a vector of vectors.
+    const Guard& need_of(uint32_t k) const {
+        static const Guard always = g_true();
+        return need_true_[k] != 0 ? always : need_[k];
+    }
+
     void need_add(Index i, const Guard& g) {
-        Guard& n = need_[static_cast<uint32_t>(i)];
-        if (!g.is_false()) {
-            n = g_or(std::move(n), g);
+        const auto k = static_cast<uint32_t>(i);
+        if (need_true_[k] != 0 || g.is_false()) {
+            return;
+        }
+        if (g.is_true()) {
+            need_true_[k] = 1;
+            need_[k]      = Guard{};
+            return;
+        }
+        need_[k] = g_or(std::move(need_[k]), g);
+        if (need_[k].is_true()) {
+            need_true_[k] = 1;
+            need_[k]      = Guard{};
         }
     }
 
@@ -352,8 +374,8 @@ private:
     // value before the value.
     void propagate(const Ir& ir, uint32_t n) {
         for (uint32_t k = n; k-- > 0;) {
-            const auto i = static_cast<Index>(k);
-            Guard      g = is_root(ir.tag(i)) ? pg_[k] : need_[k];
+            const auto   i = static_cast<Index>(k);
+            const Guard& g = is_root(ir.tag(i)) ? pg_[pg_of_[k]] : need_of(k);
             if (g.is_false()) {
                 continue;
             }
@@ -386,7 +408,9 @@ private:
 
     const std::vector<uint32_t>& canon_;
     std::vector<Guard>           pg_;
+    std::vector<uint32_t>        pg_of_;
     std::vector<Guard>           need_;
+    std::vector<uint8_t>         need_true_;
 };
 
 class Counts final : public HandleMapper {
