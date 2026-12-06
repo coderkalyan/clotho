@@ -3707,6 +3707,7 @@ public:
 
 private:
     friend class Builder;
+    friend class BodyEditor;
 
     // A slice reinterpreted as a run of instruction indices.
     std::span<const Index> index_slice(ExtraSlice s) const {
