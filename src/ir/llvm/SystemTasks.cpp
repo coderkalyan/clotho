@@ -988,6 +988,7 @@ std::tuple<llvm::Value*, llvm::Value*, uint32_t, uint32_t> Backend::string_dest(
     // A never-z target (z elision) has no z word; pass null and the runtime
     // skips the z write.
     const LValue lv = safe_lvalue(g);
+    spec_unguarded(lv);
     llvm::Value* mm = lv_mm_ptr(lv);
     llvm::Value* z =
       lv.has_z ? lv_z_ptr(lv) : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
@@ -1122,6 +1123,7 @@ void Backend::lower_scanf(Index i) {
             // word (parsed x/z digits drop to 0 per LRM 6.3.1). An invalid
             // target hands the runtime a scratch slot (safe_lvalue).
             const LValue dest = safe_lvalue(lv);
+            spec_unguarded(dest);
             llvm::Value* mm   = lv_mm_ptr(dest);
             llvm::Value* z    = dest.has_z ? lv_z_ptr(dest) : nul;
             b_.CreateStore(mm, b_.CreateStructGEP(sty, elt, 0));
@@ -1199,6 +1201,7 @@ void Backend::lower_value_plusargs(Index i) {
 
     // An invalid target hands the runtime a scratch slot (safe_lvalue).
     const LValue      dest = safe_lvalue(lv);
+    spec_unguarded(dest);
     llvm::StructType* sty  = scan_arg_struct_ty();
     llvm::Value*      arg  = b_.CreateAlloca(sty, nullptr, "plusarg_val");
     llvm::Value*      mm   = lv_mm_ptr(dest);
@@ -1583,6 +1586,7 @@ void Backend::lower_fread_word(Index i) {
     // slot sets flags bit2 so the runtime writes only the iW value word. An
     // invalid target hands the runtime a scratch slot (safe_lvalue).
     const LValue dest = safe_lvalue(lv);
+    spec_unguarded(dest);
     llvm::Value* mm   = lv_mm_ptr(dest);
     llvm::Value* z =
       dest.has_z ? lv_z_ptr(dest) : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));

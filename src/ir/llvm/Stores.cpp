@@ -1387,7 +1387,9 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
     // 2-state target: stage the single iW value into the iW shadow. No z.
     if (!s.four_state) {
         if (!s.nba_partial) {
-            b_.CreateStore(must_of(rhs, false), mp);
+            llvm::Value* const v = must_of(rhs, false);
+            b_.CreateStore(v, mp);
+            spec_nb_guard(lv, v, nullptr);
         } else {
             stage_partial(lv, s, rhs);
         }
@@ -1402,6 +1404,7 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
         if (s.has_z) {
             b_.CreateStore(rhs.z, shadow_ptr(s, s.sh_z_field));
         }
+        spec_nb_guard(lv, rhs.mm, s.has_z ? rhs.z : nullptr);
     } else {
         stage_partial(lv, s, rhs);
     }

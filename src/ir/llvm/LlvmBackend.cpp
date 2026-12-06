@@ -210,6 +210,9 @@ struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
 // string is rejected. Exposed (not file-local) so Jit.cpp can run it per
 // module after a bitcode context migration (parallel compilation).
 bool optimize_module(llvm::Module& m, bool o3) {
+    // Guard experiment: a module the recompile did not resolve reads its
+    // placeholders as the first compilation does.
+    spec::strip(m);
     // The runtime's own functions the module calls come in first, so the pipeline
     // inlines them and folds what they are called with. A queue that is only pushed
     // and popped inline can leave its descriptor, and the kernels it points at, with
@@ -358,6 +361,7 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
         built.census       = be.take_census();
         built.swap_entries = be.take_swap_entries();
         built.stability    = be.take_stability();
+        built.spec         = be.take_spec();
     } catch (const BackendError& e) {
         report_backend_error(e, resolve);
         return {};

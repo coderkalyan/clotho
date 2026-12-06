@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
@@ -29,7 +30,9 @@ public:
                                           std::vector<ModuleBitcode>         bitcode,
                                           std::vector<SwapEntry>             entries,
                                           const feedback::Map&               map,
-                                          const SimulationConfig&            config);
+                                          const SimulationConfig&            config,
+                                          spec::Design                       spec,
+                                          const stability::Layout&           layout);
 
     // Waits for a compile still running when the run ended.
     ~TierUp();
@@ -55,7 +58,8 @@ private:
     TierUp(llvm::orc::LLJIT&                  jit,
            llvm::orc::JITTargetMachineBuilder target,
            const feedback::Map&               map,
-           const SimulationConfig&            config);
+           const SimulationConfig&            config,
+           const stability::Layout&           layout);
 
     // Snapshot the counters, then compile: on a thread of its own, or under
     // stress here, so the swap lands at this boundary.
@@ -67,6 +71,16 @@ private:
     void install();
     // Under stress: point the installed slots at the other compilation.
     void alternate();
+    // Guard experiment (ir/SpecSites.h): on the sim thread, decide which sites
+    // assume which value; at install, check memory still holds them; on a fire,
+    // point every swapped slot back at its first compilation.
+    void        plan_spec_sites();
+    bool        check_spec_values();
+    static void on_fire(void* self, uint32_t site);
+    static void on_watch(void* self, uint32_t site);
+    // The address each site reaches in each instance, or empty when one cannot be found.
+    std::vector<const uint8_t*> site_addresses(uint32_t site);
+    llvm::APInt                 read_value(const uint8_t* addr, uint32_t bits) const;
 
     llvm::orc::LLJIT&                  jit_;
     llvm::orc::JITTargetMachineBuilder target_;
@@ -87,6 +101,20 @@ private:
     std::chrono::steady_clock::time_point install_t_{};
     std::chrono::steady_clock::time_point last_t_{};
     uint64_t                              install_steps_ = 0;
+
+    spec::Design             spec_design_;
+    const stability::Layout& spec_layout_;
+    spec::Plan               spec_plan_;
+    spec::Stats              spec_stats_;
+    // Per speculated site: its addresses, for the check at install.
+    std::unordered_map<uint32_t, std::vector<const uint8_t*>> spec_addrs_;
+    uint64_t                                                  spec_fires_      = 0;
+    uint32_t                                                  spec_first_fire_ = 0;
+    uint64_t                                                  spec_fire_step_  = 0;
+    bool                                                      spec_reverted_   = false;
+    // Watch mode: every site whose compare saw a different value.
+    std::vector<uint8_t> spec_watched_;
+    uint64_t             spec_watch_calls_ = 0;
 
     Slot*    slots_   = nullptr;
     uint64_t n_slots_ = 0;

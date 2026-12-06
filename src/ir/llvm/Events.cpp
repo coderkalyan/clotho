@@ -818,6 +818,8 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
         // waiter can exist yet anyway.
         return {};
     }
+    // Guard experiment: a write no compare covers (outside a sunk store's bracket).
+    spec_unguarded(g);
     if (g.ref_wake_fn != nullptr && !g.is_string) {
         // A write through a `ref` formal: the old words, and the thunk the call passed to wake
         // the actual's waiters (null at run time when it has none).

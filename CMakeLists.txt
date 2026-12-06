@@ -589,6 +589,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Events.cpp
   src/ir/llvm/Families.cpp
   src/ir/llvm/Census.cpp
+  src/ir/llvm/SpecSites.cpp
   src/ir/llvm/Feedback.cpp
   src/ir/llvm/GcEmit.cpp
   src/ir/llvm/Groups.cpp
@@ -611,6 +612,7 @@ add_library(clotho_ir STATIC
   src/ir/Jit.cpp
   src/ir/TierUp.cpp
   src/ir/Census.cpp
+  src/ir/SpecSites.cpp
   src/ir/CoffArm64.cpp
 )
 target_include_directories(clotho_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${LLVM_INCLUDE_DIRS})

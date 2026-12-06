@@ -1125,6 +1125,10 @@ void Backend::lower_inst(Index i) {
             // index defers a memcpy record; everything else (a plain signal,
             // scalar select, or aggregate static leaf) uses the block shadow.
             lv.when_valid(b_, [&](const LValue& v) {
+                // Guard experiment: a staging no compare follows.
+                if (gated || !spec_nb_covered(v)) {
+                    spec_unguarded(v);
+                }
                 if (gated) {
                     // A force target is a whole integral or real variable, which
                     // stages in its block unless it is also a timed-NBA target, which
@@ -2792,7 +2796,7 @@ Plane Backend::lower_load(const LValue& lv) {
 
     // 2-state slot: the stored word IS the iW value.
     if (!lv.four_state) {
-        llvm::Value* v = b_.CreateLoad(int_ty(w), lv_mm_ptr(lv));
+        llvm::Value* v = spec_load(lv, 0, b_.CreateLoad(int_ty(w), lv_mm_ptr(lv)));
         if (selects_whole(lv)) {
             return two_val(v);
         }
@@ -2807,9 +2811,10 @@ Plane Backend::lower_load(const LValue& lv) {
         return two_val(cast(b_.CreateLShr(v, off), lv.width, false));
     }
 
-    llvm::Value*   mm = b_.CreateLoad(int_ty(2 * w), lv_mm_ptr(lv));
+    llvm::Value* mm = spec_load(lv, 0, b_.CreateLoad(int_ty(2 * w), lv_mm_ptr(lv)));
     // A never-z slot stores no z word; its z plane is a constant zero.
-    llvm::Value* z = lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(w), lv_z_ptr(lv))) : zero(w);
+    llvm::Value* z =
+      lv.has_z ? spec_load(lv, 1, b_.CreateLoad(int_ty(w), lv_z_ptr(lv))) : static_cast<llvm::Value*>(zero(w));
     if (selects_whole(lv)) {
         return { mm, z };
     }
@@ -2947,9 +2952,15 @@ Plane Backend::load_guarded(const Guarded& g) {
 // servicing run only where the select is valid; an invalid write is a no-op.
 void Backend::store_guarded(const Guarded& g, Plane rhs) {
     g.when_valid(b_, [&](const LValue& lv) {
-        const ServiceSnapshot old = service_snapshot(lv);
-        lower_store(lv, rhs);
-        service_after_write(lv, old);
+        const auto bracket = [&] {
+            const ServiceSnapshot old = service_snapshot(lv);
+            lower_store(lv, rhs);
+            service_after_write(lv, old);
+        };
+        // Guard experiment: under its compare, which a recompile resolves.
+        if (!spec_sunk_store(lv, rhs, bracket)) {
+            bracket();
+        }
     });
 }
 

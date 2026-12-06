@@ -32,6 +32,7 @@
 #include "Feedback.h"
 #include "Module.h"
 #include "SimConfig.h"
+#include "SpecSites.h"
 #include "Stability.h"
 #include "Timing.h"
 
@@ -63,6 +64,7 @@ struct BuiltDesign {
     census::Map                                census;
     std::vector<SwapEntry>                     swap_entries;
     stability::Layout                          stability;
+    spec::Design                               spec; // guard experiment
 };
 
 // The machine Clotho runs on as a compilation target: its triple, CPU and CPU

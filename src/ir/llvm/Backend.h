@@ -1408,6 +1408,11 @@ public:
         return std::move(stability_);
     }
 
+    // Guard experiment (BuiltDesign::spec).
+    spec::Design take_spec() {
+        return std::move(spec_design_);
+    }
+
     void run();
 
     void build_sched_flags();
@@ -3024,6 +3029,36 @@ private:
     void         finalize_spec_guards();
     bool         spec_guards_ = std::getenv("CLOTHO_SPEC_GUARDS") != nullptr;
     std::map<std::pair<std::string, uint64_t>, uint32_t> spec_guard_keys_;
+
+    // Guard experiment (CLOTHO_SPEC_SITES, ir/SpecSites.h): the site of word `field`
+    // of `lv`'s storage, or spec::kNoSite for one it does not cover; a load's
+    // placeholder; a blocking store emitted by `emit` under its compare, false when
+    // the store is not covered; a nonblocking staging's compare after it; a write
+    // no compare covers; the sites' names, once lowering is done.
+    uint32_t     spec_site(const LValueInfo& lv, uint32_t field);
+    uint32_t     spec_intern(uint32_t records, uint32_t ctx_off, llvm::GlobalVariable* gv, uint64_t off, uint32_t bits);
+    uint32_t     spec_records(uint32_t anchor, bool shared);
+    llvm::Value* spec_load(const LValueInfo& lv, uint32_t field, llvm::Value* v);
+    llvm::Value* spec_ne(uint32_t site, llvm::Value* v, bool sunk);
+    bool         spec_sunk_store(const LValue& lv, Plane rhs, const std::function<void()>& emit);
+    bool         spec_nb_covered(const LValueInfo& lv) const;
+    void         spec_nb_guard(const LValueInfo& lv, llvm::Value* mm, llvm::Value* z);
+    void         spec_unguarded(const LValueInfo& lv);
+    void         spec_write(uint32_t site, spec::WriteKind kind);
+    void         finalize_spec_sites();
+    const bool   spec_sites_ = std::getenv("CLOTHO_SPEC_SITES") != nullptr;
+    // While a sunk store's bracket lowers: its writes are covered.
+    bool spec_in_sunk_ = false;
+    // While a thunk group's body lowers, and which group.
+    bool         spec_thunk_body_ = false;
+    uint32_t     spec_group_      = 0;
+    spec::Design spec_design_;
+    // Per write: the thunk group whose body it is in, or ~0.
+    std::vector<uint32_t>                                                                         spec_write_group_;
+    std::vector<llvm::GlobalVariable*>                                                            spec_site_gv_;
+    std::map<std::tuple<uint32_t, uint32_t, llvm::GlobalVariable*, uint64_t, uint32_t>, uint32_t> spec_site_ids_;
+    std::map<uint64_t, uint32_t>                                                                  spec_records_of_;
+    std::vector<std::vector<uint32_t>>                                                            spec_record_anchors_;
 
     // Append the wake thunk and context for ref actual `lv` to `argv` (design_ref_wake_ only).
     // True when the callee wakes at each write, so the call must not service at its return.

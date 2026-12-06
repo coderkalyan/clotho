@@ -1927,7 +1927,8 @@ llvm::Constant* Backend::scope_state_initializer(const Anchor& a) {
 // stability"), nor a local net, which has no slot. The state globals stay local
 // to root; one exported constant array holds their addresses for the host.
 void Backend::plan_stability() {
-    if (config_.stability_report.empty()) {
+    // Guard experiment: the speculation plan reads the layout (ir/SpecSites.h).
+    if (config_.stability_report.empty() && !spec_sites_) {
         return;
     }
     const llvm::DataLayout&                                    dl = root_env_->llmod.getDataLayout();

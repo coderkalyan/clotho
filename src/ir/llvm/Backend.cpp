@@ -291,6 +291,7 @@ void Backend::run() {
     verify_modules_.clear();
     // After the renames above: the layout names state globals by their final symbol.
     plan_stability();
+    finalize_spec_sites();
 }
 
 // Use a global (defined in whichever unit created it) as an operand in the

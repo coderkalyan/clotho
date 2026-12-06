@@ -3,10 +3,16 @@
 
 #include "ir/TierUp.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
+#include <sstream>
+#include <string_view>
 #include <unordered_map>
 
 #include <llvm/Bitcode/BitcodeReader.h>
@@ -26,7 +32,8 @@ namespace clotho::ir {
 TierUp::TierUp(llvm::orc::LLJIT&                  jit,
                llvm::orc::JITTargetMachineBuilder target,
                const feedback::Map&               map,
-               const SimulationConfig&            config)
+               const SimulationConfig&            config,
+               const stability::Layout&           layout)
   : jit_(jit)
   , target_(std::move(target))
   , map_(map)
@@ -34,17 +41,26 @@ TierUp::TierUp(llvm::orc::LLJIT&                  jit,
   , stress_(config.tier_up_stress)
   , stats_(stat_on(config.stats, Stat::TierUp))
   , jobs_(config.compile_jobs)
-  , spec_apply_(std::getenv("CLOTHO_SPEC_APPLY") != nullptr) {}
+  , spec_apply_(std::getenv("CLOTHO_SPEC_APPLY") != nullptr)
+  , spec_layout_(layout) {}
 
 std::unique_ptr<TierUp> TierUp::create(llvm::orc::LLJIT&                  jit,
                                        llvm::orc::JITTargetMachineBuilder target,
                                        std::vector<ModuleBitcode>         bitcode,
                                        std::vector<SwapEntry>             entries,
                                        const feedback::Map&               map,
-                                       const SimulationConfig&            config) {
-    std::unique_ptr<TierUp> t(new TierUp(jit, std::move(target), map, config));
+                                       const SimulationConfig&            config,
+                                       spec::Design                       spec,
+                                       const stability::Layout&           layout) {
+    std::unique_ptr<TierUp> t(new TierUp(jit, std::move(target), map, config, layout));
     t->bitcode_       = std::move(bitcode);
     t->entries_       = std::move(entries);
+    t->spec_design_   = std::move(spec);
+    if (t->spec_design_.on) {
+        spec::set_fire_handler(&TierUp::on_fire, t.get());
+        spec::set_watch_handler(&TierUp::on_watch, t.get());
+        t->spec_watched_.assign(t->spec_design_.sites.size(), 0);
+    }
     const auto lookup = [&](const std::string& name) -> void* {
         auto addr = jit.lookup(name);
         if (!addr) {
@@ -83,6 +99,37 @@ std::unique_ptr<TierUp> TierUp::create(llvm::orc::LLJIT&                  jit,
 TierUp::~TierUp() {
     // A compile the run no longer needs: the modules not yet started are skipped.
     cancel_.store(true, std::memory_order_relaxed);
+    if (spec_design_.on) {
+        spec::set_fire_handler(nullptr, nullptr);
+        spec::set_watch_handler(nullptr, nullptr);
+        // Watch mode: the slots some compare saw change, as CLOTHO_SPEC_EXCLUDE reads them.
+        if (spec_plan_.watch) {
+            std::set<std::string> keys;
+            for (uint32_t s = 0; s < spec_watched_.size(); ++s) {
+                if (spec_watched_[s] != 0) {
+                    for (const uint32_t r : spec_plan_.rows.at(s)) {
+                        const stability::Key& k = spec_layout_.keys[spec_layout_.rows[r].key];
+                        keys.insert(k.unit + " " + k.signal);
+                    }
+                }
+            }
+            if (const char* const out = std::getenv("CLOTHO_SPEC_WATCH_OUT"); out != nullptr) {
+                std::ofstream os(out);
+                for (const std::string& k : keys) {
+                    os << k << "\n";
+                }
+            }
+            llvm::errs() << "tier-up: watch saw " << spec_watch_calls_ << " differing stores to " << keys.size()
+                         << " slots\n";
+        }
+        if (stats_) {
+            llvm::errs() << "tier-up: speculation fired " << spec_fires_ << " times";
+            if (spec_fires_ != 0) {
+                llvm::errs() << ", first at site " << spec_first_fire_ << " in step " << spec_fire_step_;
+            }
+            llvm::errs() << "\n";
+        }
+    }
     if (const char* const ctl = std::getenv("CLOTHO_PERF_CTL"); ctl != nullptr && state_ == State::Installed) {
         if (std::FILE* const f = std::fopen(ctl, "w")) {
             std::fputs("disable\n", f);
@@ -140,6 +187,10 @@ void TierUp::start() {
     // The counters as the run left them: the sim thread writes them, so the
     // compile reads this copy.
     profile_ = feedback::read_profile(map_, counters_);
+    // Guard experiment: the plan reads instance state, so here on the sim thread.
+    if (spec_design_.on) {
+        plan_spec_sites();
+    }
     // CLOTHO_SPEC_SYNC (proof of concept): compile here and install at this
     // boundary, so both arms of an A/B swap at the same step.
     if (stress_ || std::getenv("CLOTHO_SPEC_SYNC") != nullptr) {
@@ -224,6 +275,15 @@ void TierUp::compile() {
             spec_.pairs += s.pairs;
             spec_.pairs_skipped += s.pairs_skipped;
         }
+        if (spec_design_.on) {
+            spec::Stats s;
+            spec::resolve(m, spec_plan_, s);
+            const std::lock_guard<std::mutex> lock(error_mu);
+            spec_stats_.loads += s.loads;
+            spec_stats_.loads_kept += s.loads_kept;
+            spec_stats_.sunk += s.sunk;
+            spec_stats_.guarded += s.guarded;
+        }
         if (!optimize_module(m, o3)) {
             fail("'" + unit.name + "': optimize failed");
             return;
@@ -284,6 +344,13 @@ void TierUp::install() {
         state_ = State::Off;
         return;
     }
+    // Guard experiment: the assumed values must still hold, as no guard saw the
+    // writes between the plan and now.
+    if (spec_design_.on && !check_spec_values()) {
+        llvm::errs() << "tier-up: a speculated value changed before the install; not installed\n";
+        state_ = State::Off;
+        return;
+    }
     std::unordered_map<void*, size_t> index_of;
     for (size_t e = 0; e < old_.size(); ++e) {
         index_of.emplace(old_[e], e);
@@ -315,15 +382,288 @@ void TierUp::install() {
             llvm::errs() << "tier-up: speculation replaced " << spec_.loads << " loads (" << spec_.conflicts
                          << " conflicts), " << spec_.pairs << " store pairs (" << spec_.pairs_skipped << " skipped)\n";
         }
+        if (spec_design_.on) {
+            llvm::errs() << "tier-up: speculation " << spec_plan_.value.size() << " sites, " << spec_stats_.loads
+                         << " loads replaced (" << spec_stats_.loads_kept << " kept), " << spec_stats_.sunk
+                         << " sunk store compares, " << spec_stats_.guarded << " staging compares"
+                         << (spec_plan_.guards ? "" : " (guards off)") << "\n";
+        }
     }
 }
 
 void TierUp::alternate() {
+    if (spec_reverted_) {
+        return;
+    }
     on_new_ = !on_new_;
     for (const auto& [slot, e] : swapped_) {
         slot->entry = on_new_ ? new_[e] : old_[e];
     }
     ++alternations_;
+}
+
+std::vector<const uint8_t*> TierUp::site_addresses(uint32_t site) {
+    const spec::Site&           s = spec_design_.sites[site];
+    std::vector<const uint8_t*> out;
+    const auto                  lookup = [&](const std::string& name) -> const uint8_t* {
+        if (name.empty()) {
+            return nullptr;
+        }
+        auto addr = jit_.lookup(name);
+        if (!addr) {
+            llvm::consumeError(addr.takeError());
+            return nullptr;
+        }
+        return addr->toPtr<const uint8_t*>();
+    };
+    if (s.records == spec::kAbsolute) {
+        const uint8_t* const base = lookup(s.global);
+        if (base == nullptr) {
+            return {};
+        }
+        out.push_back(base + s.off);
+        return out;
+    }
+    for (const std::string& record : spec_design_.record_groups[s.records]) {
+        const uint8_t* const rec = lookup(record);
+        if (rec == nullptr) {
+            return {};
+        }
+        const uint8_t* base = nullptr;
+        std::memcpy(&base, rec + s.ctx_off, sizeof base);
+        if (base == nullptr) {
+            return {};
+        }
+        out.push_back(base + s.off);
+    }
+    return out;
+}
+
+llvm::APInt TierUp::read_value(const uint8_t* addr, uint32_t bits) const {
+    std::vector<uint64_t> words((bits + 63) / 64, 0);
+    std::memcpy(words.data(), addr, (bits + 7) / 8);
+    return llvm::APInt(bits, words);
+}
+
+// Which sites assume a value. A slot (a stability layout row) is a candidate when
+// the oracle (CLOTHO_SPEC_ORACLE, a step-exact stability report) saw it last change
+// before CLOTHO_SPEC_CUT, or CLOTHO_SPEC_FORCE ("<unit> <signal>;...") names it.
+// A candidate is dropped when a write no compare covers can reach it, or a sunk
+// store of a dispatcher row can (the rows after it run on); a site speculates when
+// every slot it reaches is a candidate and holds one value in every instance; a
+// covered write whose site does not speculate drops its slots, to a fixed point.
+void TierUp::plan_spec_sites() {
+    const char* const mode = std::getenv("CLOTHO_SPEC_MODE");
+    if (mode != nullptr && std::string_view(mode) == "none") {
+        return;
+    }
+    spec_plan_.guards               = mode == nullptr || std::string_view(mode) != "noguard";
+    spec_plan_.watch                = mode != nullptr && std::string_view(mode) == "watch";
+    const stability::Layout& layout = spec_layout_;
+    auto                     table  = jit_.lookup(stability::kStatesSymbol);
+    if (!table) {
+        llvm::errs() << "tier-up: " << llvm::toString(table.takeError()) << "\n";
+        return;
+    }
+    const auto* const bases = table->toPtr<const uint8_t* const*>();
+    struct Span {
+        const uint8_t* lo;
+        const uint8_t* hi;
+        uint32_t       row;
+    };
+    std::vector<Span> spans;
+    for (uint32_t r = 0; r < layout.rows.size(); ++r) {
+        const stability::Row& row = layout.rows[r];
+        const uint8_t* const  lo  = bases[row.state] + row.offset;
+        spans.push_back({ lo, lo + row.bytes, r });
+    }
+    std::ranges::sort(spans, {}, &Span::lo);
+    const auto row_of = [&](const uint8_t* a) -> int64_t {
+        auto it = std::ranges::upper_bound(spans, a, {}, &Span::lo);
+        if (it == spans.begin()) {
+            return -1;
+        }
+        --it;
+        return a < it->hi ? static_cast<int64_t>(it->row) : -1;
+    };
+
+    // Candidates by key.
+    std::unordered_map<std::string, uint32_t> key_index;
+    for (uint32_t k = 0; k < layout.keys.size(); ++k) {
+        key_index.emplace(layout.keys[k].unit + " " + layout.keys[k].signal, k);
+    }
+    std::vector<uint8_t> stable_key(layout.keys.size(), 0);
+    const uint64_t       cut =
+      std::getenv("CLOTHO_SPEC_CUT") != nullptr ? std::strtoull(std::getenv("CLOTHO_SPEC_CUT"), nullptr, 10) : 0;
+    if (const char* const oracle = std::getenv("CLOTHO_SPEC_ORACLE"); oracle != nullptr) {
+        std::ifstream in(oracle);
+        std::string   line;
+        while (std::getline(in, line)) {
+            std::istringstream ls(line);
+            std::string        unit, signal, w1, w3, w5, w7, last;
+            uint64_t           n1 = 0, n3 = 0;
+            std::string        stable;
+            if (!(ls >> unit >> signal >> w1 >> n1 >> w3 >> n3 >> w5 >> stable >> w7 >> last) || w1 != "instances") {
+                continue;
+            }
+            const auto it = key_index.find(unit + " " + signal);
+            if (it != key_index.end() && (last == "never" || std::strtoull(last.c_str(), nullptr, 10) < cut)) {
+                stable_key[it->second] = 1;
+            }
+        }
+    }
+    if (const char* const force = std::getenv("CLOTHO_SPEC_FORCE"); force != nullptr) {
+        std::istringstream fs(force);
+        std::string        item;
+        while (std::getline(fs, item, ';')) {
+            if (const auto it = key_index.find(item); it != key_index.end()) {
+                stable_key[it->second] = 1;
+            } else {
+                llvm::errs() << "tier-up: CLOTHO_SPEC_FORCE: no key '" << item << "'\n";
+            }
+        }
+    }
+    if (const char* const exclude = std::getenv("CLOTHO_SPEC_EXCLUDE"); exclude != nullptr) {
+        std::ifstream in(exclude);
+        std::string   line;
+        while (std::getline(in, line)) {
+            if (const auto it = key_index.find(line); it != key_index.end()) {
+                stable_key[it->second] = 0;
+            }
+        }
+    }
+    std::vector<uint8_t> cand(layout.rows.size(), 0);
+    for (uint32_t r = 0; r < layout.rows.size(); ++r) {
+        cand[r] = stable_key[layout.rows[r].key];
+    }
+
+    // Every site's slots, and its value when all its instances agree.
+    const size_t                             n = spec_design_.sites.size();
+    std::vector<std::vector<const uint8_t*>> addrs(n);
+    std::vector<std::vector<uint32_t>>       rows(n);
+    std::vector<uint8_t>                     placed(n, 0), agree(n, 0);
+    std::vector<llvm::APInt>                 value(n);
+    for (uint32_t s = 0; s < n; ++s) {
+        addrs[s] = site_addresses(s);
+        if (addrs[s].empty()) {
+            continue;
+        }
+        placed[s] = 1;
+        agree[s]  = 1;
+        for (const uint8_t* const a : addrs[s]) {
+            const int64_t r = row_of(a);
+            if (r < 0) {
+                agree[s] = 0; // storage the layout does not sample: never speculated
+                continue;
+            }
+            rows[s].push_back(static_cast<uint32_t>(r));
+            const llvm::APInt v = read_value(a, spec_design_.sites[s].bits);
+            if (a == addrs[s].front()) {
+                value[s] = v;
+            } else if (v != value[s]) {
+                agree[s] = 0;
+            }
+        }
+    }
+    size_t unplaced = 0;
+    for (const spec::Write& w : spec_design_.writes) {
+        if (!placed[w.site]) {
+            ++unplaced;
+            continue;
+        }
+        const bool drop = w.kind == spec::WriteKind::Unguarded || (!w.swapped && !w.once) ||
+                          (w.kind == spec::WriteKind::Sunk && w.multi_row);
+        if (drop) {
+            for (const uint32_t r : rows[w.site]) {
+                cand[r] = 0;
+            }
+        }
+    }
+    if (unplaced != 0) {
+        llvm::errs() << "tier-up: " << unplaced << " writes reach storage the plan cannot place; no speculation\n";
+        return;
+    }
+    const auto speculates = [&](uint32_t s) {
+        return placed[s] && agree[s] && !rows[s].empty() &&
+               std::ranges::all_of(rows[s], [&](uint32_t r) { return cand[r] != 0; });
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const spec::Write& w : spec_design_.writes) {
+            if (w.kind != spec::WriteKind::Unguarded && !speculates(w.site)) {
+                for (const uint32_t r : rows[w.site]) {
+                    changed |= cand[r] != 0;
+                    cand[r] = 0;
+                }
+            }
+        }
+    }
+    for (uint32_t s = 0; s < n; ++s) {
+        if (speculates(s)) {
+            spec_plan_.value.emplace(s, value[s]);
+            spec_plan_.rows.emplace(s, rows[s]);
+            spec_addrs_.emplace(s, addrs[s]);
+        }
+    }
+    if (stats_) {
+        size_t ncand = 0;
+        for (const uint8_t c : cand) {
+            ncand += c;
+        }
+        llvm::errs() << "tier-up: speculation plan: " << ncand << " of " << layout.rows.size() << " slots, "
+                     << spec_plan_.value.size() << " of " << n << " sites\n";
+    }
+}
+
+bool TierUp::check_spec_values() {
+    for (const auto& [site, addrs] : spec_addrs_) {
+        for (const uint8_t* const a : addrs) {
+            if (read_value(a, spec_design_.sites[site].bits) != spec_plan_.value.at(site)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Synchronous, inside the design's code: the drain reads a slot's entry on every
+// dispatch, so the next activation of anything runs the first compilation.
+void TierUp::on_fire(void* self, uint32_t site) {
+    TierUp& t = *static_cast<TierUp*>(self);
+    if (t.spec_fires_++ == 0) {
+        t.spec_first_fire_ = site;
+        t.spec_fire_step_  = t.steps_;
+        // Which slot fired, its assumed value and what each instance holds now
+        // (after a sunk store, the new value; at a staging, still the old one).
+        if (std::getenv("CLOTHO_SPEC_DEBUG") != nullptr) {
+            const spec::Site& s = t.spec_design_.sites[site];
+            llvm::errs() << "tier-up: fire at site " << site << " ("
+                         << (s.records == spec::kAbsolute ? s.global : "records " + std::to_string(s.records)) << " +"
+                         << s.off << ", i" << s.bits << "), assumed "
+                         << llvm::toString(t.spec_plan_.value.at(site), 16, false) << ", holds";
+            for (const uint8_t* const a : t.spec_addrs_.at(site)) {
+                llvm::errs() << " " << llvm::toString(t.read_value(a, s.bits), 16, false);
+            }
+            for (const uint32_t r : t.spec_plan_.rows.at(site)) {
+                const stability::Key& k = t.spec_layout_.keys[t.spec_layout_.rows[r].key];
+                llvm::errs() << " [" << k.unit << " " << k.signal << "]";
+            }
+            llvm::errs() << "\n";
+        }
+    }
+    if (t.spec_reverted_) {
+        return;
+    }
+    for (const auto& [slot, e] : t.swapped_) {
+        slot->entry = t.old_[e];
+    }
+    t.spec_reverted_ = true;
+}
+
+void TierUp::on_watch(void* self, uint32_t site) {
+    TierUp& t = *static_cast<TierUp*>(self);
+    ++t.spec_watch_calls_;
+    t.spec_watched_[site] = 1;
 }
 
 } // namespace clotho::ir

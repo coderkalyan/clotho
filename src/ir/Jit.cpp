@@ -712,6 +712,9 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("clotho_census_write", &clotho_census_write);
     expose("clotho_census_addr", &clotho_census_addr);
     expose("clotho_spec_fire", &clotho_spec_fire);
+    expose("clotho_spec_fire2", &clotho_spec_fire2);
+    expose("clotho_spec_watch", &clotho_spec_watch);
+    expose("clotho_spec_broken", &clotho_spec_broken);
 #if defined(__MINGW32__)
     // Symbols a MinGW target emits that live in the static CRT and libgcc, where
     // the process-symbol generator below cannot see them: the 128-bit division
@@ -846,8 +849,14 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
     std::unique_ptr<TierUp> tier;
     if (config.tier_up_after.has_value()) {
-        tier = TierUp::create(
-          **jit, std::move(swap_target), std::move(kept), std::move(built.swap_entries), built.feedback, config);
+        tier = TierUp::create(**jit,
+                              std::move(swap_target),
+                              std::move(kept),
+                              std::move(built.swap_entries),
+                              built.feedback,
+                              config,
+                              std::move(built.spec),
+                              built.stability);
         if (tier == nullptr) {
             return -1;
         }

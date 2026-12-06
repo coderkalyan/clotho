@@ -304,6 +304,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             fn_->addParamAttr(0, llvm::Attribute::NoAlias);
         }
         reset_thunk_state();
+        spec_thunk_body_ = true;
+        spec_group_      = g_;
         b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
         // The `state` callees still take is the root's. A thunk group cannot
         // reach a draw (compute_fusion_groups excludes one that can), so the RNG
@@ -356,6 +358,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         }
         close_group_triggers();
         local_alloca_.clear();
+        spec_thunk_body_ = false;
         b_.CreateRetVoid();
         annotate_signal_scope(*fn_, own_ctx_);
         own_ctx_   = nullptr;
