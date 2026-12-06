@@ -78,9 +78,10 @@ TEST_CASE("config matrix: each variant flips exactly one gate of the default con
     CHECK(cm::kVariants[0].name == "default");
     // Tier-up under stress is one gate: the stress mode is what swaps at every step.
     const auto gates = [](const ir::SimulationConfig& c) {
-        return std::array<bool, 10>{ c.z_elision, c.o3,    c.fuse,      c.comb_fuse,      c.thunk,
-                                     c.dedup,     c.split, c.gc_stress, c.port_wake_needs,
-                                     c.tier_up_after.has_value() && c.tier_up_stress };
+        return std::array<bool, 10>{
+            c.z_elision, c.o3,    c.fuse,      c.comb_fuse,       c.thunk,
+            c.dedup,     c.split, c.gc_stress, c.port_wake_needs, c.tier_up_after.has_value() && c.tier_up_stress
+        };
     };
     const std::array<bool, 10> base = gates(ir::SimulationConfig{});
     std::set<size_t>          flipped;
@@ -88,7 +89,7 @@ TEST_CASE("config matrix: each variant flips exactly one gate of the default con
         CAPTURE(v.name);
         ir::SimulationConfig config;
         v.apply(config);
-        const std::array<bool, 10> now = gates(config);
+        const std::array<bool, 10> now  = gates(config);
         size_t                    diff = 0;
         for (size_t k = 0; k < base.size(); ++k) {
             if (now[k] != base[k]) {
