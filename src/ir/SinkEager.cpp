@@ -126,14 +126,22 @@ private:
         return out;
     }
 
-    // The test a predicate literal stands for: the predicate is a definite 1. A
-    // literal that also admits an unknown predicate, or the false side, has no test
-    // here, and dropping it only makes the condition true more often.
+    // The test a predicate literal stands for. An `if` or `&&` predicate is needed
+    // when it is a definite 1. A `?:` predicate is needed for its first arm unless
+    // it is definitely 0 and for its second unless it is definitely 1, which is
+    // true or unknown, and false or unknown (LRM 11.4.11). A literal of any other
+    // set has no test here, and dropping it only makes the condition true more often.
     std::optional<Index> predicate_test(BodyEditor& ed, const Ir& src, const Lit& l, std::vector<Signal>& loaded) {
-        if (l.mask != kPredTrue) {
+        const bool select = key_kind(l.key) == KeyKind::Select;
+        if (l.mask != kPredTrue && !(select && (l.mask == (kPredTrue | kPredX) || l.mask == (kPredFalse | kPredX)))) {
             return std::nullopt;
         }
-        return ed.copy_value(src, pred_value(l.key), loaded);
+        const std::optional<Index> value = ed.copy_value(src, key_value(l.key), loaded);
+        if (!value || l.mask == kPredTrue) {
+            return value;
+        }
+        const Index side = l.mask == (kPredTrue | kPredX) ? *value : ed.logic_not(*value);
+        return ed.logic_or(side, ed.is_unknown(*value));
     }
 
     // The test an arm of a switch stands for: the selector is one of the arm's
@@ -147,7 +155,7 @@ private:
         if (arm_index + 1 >= l.dom) {
             return std::nullopt;
         }
-        const Index          sw   = pred_value(l.key);
+        const Index          sw   = key_value(l.key);
         const Inst::Payload& p    = src.payload(sw);
         const SwitchInfo     info = src.extra_data<SwitchInfo>(p.op_extra.extra);
         if (info.sel_width == 0 || info.sel_width > 63) {
@@ -188,8 +196,9 @@ private:
         for (const Term& term : g.terms) {
             std::optional<Index> all;
             for (const Lit& l : term) {
-                const std::optional<Index> test =
-                  is_pred_key(l.key) ? predicate_test(ed, src, l, loaded) : switch_test(ed, src, l, loaded);
+                const std::optional<Index> test = key_kind(l.key) == KeyKind::Switch
+                                                    ? switch_test(ed, src, l, loaded)
+                                                    : predicate_test(ed, src, l, loaded);
                 if (test) {
                     all = all ? ed.logic_and(*all, *test) : *test;
                 }

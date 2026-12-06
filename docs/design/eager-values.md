@@ -93,9 +93,11 @@ if (open) { the statements the process had }
 The **condition** is built from each reader's guard: the tests the guard's terms
 pass through, joined with `&&` within a term and `||` across terms and readers. A
 test is a predicate that is a definite 1 (the `then` side of an `if`, the right
-side of `&&` or `||`) or a switch arm whose keys are plain values; the other
-literals of a term (the `else` sides, an arm of `?:`, a default arm, a key with x
-or z bits) are dropped. Dropping a literal can only make the condition true more
+side of `&&` or `||`), an arm of `?:` (the first arm is needed unless the
+predicate is definitely 0, the second unless it is definitely 1, so the test is
+"true or unknown" and "false or unknown", LRM 11.4.11), or a switch arm whose
+keys are plain values; the other literals of a term (the `else` sides of an `if`,
+a default arm, a key with x or z bits) are dropped. Dropping a literal can only make the condition true more
 often, so the process never skips a run its readers needed. A reader that is itself
 gated adds its own condition to its terms, which is how a chain of values follows
 the guard of the last reader. The tests are copies of the instructions that
@@ -129,10 +131,8 @@ A gated process reads signals it does not wait on, so comb fusion does not take 
 
 ## Not yet
 
-- A guard from `?:` (an arm needed unless the predicate is definitely the other
-  value) is not a test, so a value read only in a ternary arm stays eager.
-- The default arm of a case and the `else` sides are not tests: a value read only
-  there stays eager unless another arm reads it.
+- The default arm of a case and the `else` side of an `if` are not tests: a value
+  read only there stays eager unless another arm reads it.
 - Guards from masking (`x & {N{s}}`, `x | {N{s}}`, one-hot AND-OR trees) are not
   recognised; they read as unguarded.
 - A reader in another unit: a child output the parent reads conditionally is

@@ -38,6 +38,8 @@ public:
     // The value of a whole signal, `!a`, as new instructions.
     Index load_signal(Signal s);
     Index logic_not(Index a);
+    // `$isunknown(a)`, a definite 1-bit.
+    Index is_unknown(Index a);
 
     // `value === key`: a definite 1-bit, 1 only when `value`, `width` bits wide and
     // 4-state or not, is exactly `key`.

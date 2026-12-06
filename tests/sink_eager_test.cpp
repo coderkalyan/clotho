@@ -317,6 +317,48 @@ TEST_CASE("sink: a ternary with an unknown predicate still merges both arms") {
     // LRM 11.4.11, Table 11-20: with an unknown predicate the arms are merged bit by
     // bit, a bit both arms agree on kept and the others x.
     CHECK(run(design) == "00000000\n0000xxxx\n00001111\n00000000\n");
+    // The value is read only in the first arm, so it is computed when the predicate
+    // is not definitely 0.
+    CHECK(has(stat(design), "eager: sink unit m: 1 process(es) gated"));
+}
+
+TEST_CASE("sink: each arm of a ternary is computed when its side can be taken") {
+    const std::string design = R"(
+        module m(input logic [7:0] a, b, input logic s, output logic [7:0] y);
+            logic [7:0] t1, t2;
+            assign t1 = a + b;
+            assign t2 = a - b;
+            assign y  = s ? t1 : t2;
+        endmodule
+        module tb;
+            logic [7:0] a, b;
+            logic       s;
+            wire  [7:0] y;
+            m dut(.*);
+            initial begin
+                a = 8'd5; b = 8'd3; s = 1'b1;
+                #1 $display("%b", y);
+                s = 1'b0;
+                #1 $display("%b", y);
+                a = 8'd9;
+                #1 $display("%b", y);
+                s = 1'b1;
+                #1 $display("%b", y);
+                s = 1'bx;
+                #1 $display("%b", y);
+                a = 8'd1;
+                #1 $display("%b", y);
+                s = 1'b0;
+                #1 $display("%b", y);
+                $finish;
+            end
+        endmodule
+    )";
+    // t1 = a + b, t2 = a - b: 8; 2; 6 after a changes while the second arm is taken;
+    // 12 once the first is taken again; then with s unknown the arms merge bit by bit
+    // (LRM 11.4.11): 0c with 06, and 04 with fe; last t2 = fe.
+    CHECK(run(design) == "00001000\n00000010\n00000110\n00001100\n0000x1x0\nxxxxx1x0\n11111110\n");
+    CHECK(has(stat(design), "eager: sink unit m: 2 process(es) gated"));
 }
 
 TEST_CASE("sink: a value every reader needs is left alone") {

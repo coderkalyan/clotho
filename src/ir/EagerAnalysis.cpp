@@ -362,8 +362,8 @@ private:
                 case Inst::Tag::Select: {
                     const Select s = ir.extra_data<Select>(p.op_extra.extra);
                     need_add(p.op_extra.op, g);
-                    need_add(s.a, g_and(g, g_lit(pred_key(p.op_extra.op), kPredDom, kPredTrue | kPredX)));
-                    need_add(s.b, g_and(g, g_lit(pred_key(p.op_extra.op), kPredDom, kPredFalse | kPredX)));
+                    need_add(s.a, g_and(g, g_lit(select_key(p.op_extra.op), kPredDom, kPredTrue | kPredX)));
+                    need_add(s.b, g_and(g, g_lit(select_key(p.op_extra.op), kPredDom, kPredFalse | kPredX)));
                     continue;
                 }
                 case Inst::Tag::SelectLazy: {

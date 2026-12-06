@@ -40,6 +40,7 @@ Shape shape_of(Inst::Tag t) {
         case T::RedAnd:
         case T::RedOr:
         case T::RedXor:
+        case T::IsUnknown:
             return Shape::Unary;
         case T::Eq:
         case T::Ne:
@@ -230,6 +231,10 @@ Index BodyEditor::case_equal(Index value, uint32_t width, bool four_state, uint6
 Index BodyEditor::load_signal(Signal s) {
     const Index place = emit(Inst::Tag::Signal, Inst::Payload{ .signal = s }, SourceLoc{ 0 });
     return emit(Inst::Tag::Load, Inst::Payload{ .unary = place }, SourceLoc{ 0 });
+}
+
+Index BodyEditor::is_unknown(Index a) {
+    return emit(Inst::Tag::IsUnknown, Inst::Payload{ .unary = a }, SourceLoc{ 0 });
 }
 
 Index BodyEditor::logic_not(Index a) {

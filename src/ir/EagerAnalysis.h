@@ -58,21 +58,31 @@ constexpr uint64_t kPredFalse = 1;
 constexpr uint64_t kPredTrue  = 2;
 constexpr uint64_t kPredX     = 4;
 
-// Keys: a predicate by its value index, a switch by its own index.
+// What a literal's condition is, and the instruction that computes it. A key names
+// a condition by the instruction index of its value in the body the guard belongs
+// to, times four, plus its kind: the predicate of a cond or a lazy select, the
+// instruction of a switch, or the predicate of a `?:`. Kept apart because the
+// first admits only a definite value (an unknown predicate takes the else side,
+// LRM 12.4) and the last needs both arms for an unknown one (LRM 11.4.11).
+enum class KeyKind : uint8_t { Pred = 0, Switch = 1, Select = 2 };
+
+constexpr uint32_t make_key(Index i, KeyKind kind) {
+    return static_cast<uint32_t>(i) * 4 + static_cast<uint32_t>(kind);
+}
 constexpr uint32_t pred_key(Index i) {
-    return static_cast<uint32_t>(i) * 2;
+    return make_key(i, KeyKind::Pred);
 }
 constexpr uint32_t switch_key(Index i) {
-    return static_cast<uint32_t>(i) * 2 + 1;
+    return make_key(i, KeyKind::Switch);
 }
-
-// The condition a literal tests: a predicate's value instruction, in the body the
-// guard belongs to. A switch key names the switch instruction instead.
-constexpr bool is_pred_key(uint32_t key) {
-    return (key & 1) == 0;
+constexpr uint32_t select_key(Index i) {
+    return make_key(i, KeyKind::Select);
 }
-constexpr Index pred_value(uint32_t key) {
-    return static_cast<Index>(key / 2);
+constexpr KeyKind key_kind(uint32_t key) {
+    return static_cast<KeyKind>(key & 3);
+}
+constexpr Index key_value(uint32_t key) {
+    return static_cast<Index>(key / 4);
 }
 
 struct BodyScan {
