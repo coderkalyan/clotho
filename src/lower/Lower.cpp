@@ -1027,9 +1027,13 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         if (!as_written && !poisoned && !partial) {
             ir::remove_unread_processes(*design);
             ir::prune_self_waits(*design);
-            if (ir::stat_on(stats, ir::Stat::Eager)) {
+            const bool eager_stat = ir::stat_on(stats, ir::Stat::Eager);
+            if (eager_stat) {
                 std::fputs(ir::describe_eager(*design).c_str(), stderr);
             }
+            std::string sunk;
+            ir::sink_eager(*design, eager_stat ? &sunk : nullptr);
+            std::fputs(sunk.c_str(), stderr);
         }
         module = ir::flatten(std::move(*design));
     }

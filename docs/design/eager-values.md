@@ -4,9 +4,8 @@ A combinational process computes its result whenever an input changes. A reader
 may need that result only on some paths: one arm of a `case`, the right side of
 `&&`, the taken side of a `?:`. The producer still runs, and for a value built by
 a loop (a population count, a carry-less multiply) it is most of the cost. This
-document defines which values are such, and what `--stat=eager` reports. It
-records no transformation: the report is the first step, and what it finds
-decides the next.
+document defines which values are such, what `--stat=eager` reports, and how
+`sink_eager` stops computing them where nothing needs them.
 
 ## Report
 
@@ -77,11 +76,69 @@ A guard larger than its bounds is true. Loops add no guard, and neither does a
 `break`, `continue` or `disable`: code after one is treated as always run. Every
 such approximation makes a value more needed, never less.
 
+## Sinking
+
+`sink_eager` runs after the report, with the other unit passes, so for `build` and
+`run` only, never `--as-written`, and not when the design dumps. For each
+combinational process whose values are all conditionally needed or unread, it
+computes the condition under which some reader needs one of them and wraps the
+process's statements in it:
+
+```
+<tests copied from the readers>
+flag = 1
+if (open) { the statements the process had }
+```
+
+The **condition** is built from each reader's guard: the tests the guard's terms
+pass through, joined with `&&` within a term and `||` across terms and readers. A
+test is a predicate that is a definite 1 (the `then` side of an `if`, the right
+side of `&&` or `||`) or a switch arm whose keys are plain values; the other
+literals of a term (the `else` sides, an arm of `?:`, a default arm, a key with x
+or z bits) are dropped. Dropping a literal can only make the condition true more
+often, so the process never skips a run its readers needed. A reader that is itself
+gated adds its own condition to its terms, which is how a chain of values follows
+the guard of the last reader. The tests are copies of the instructions that
+compute the predicates in the reader's body, so a predicate means the same thing
+there: an unknown predicate is not a definite 1 and takes the `else` side
+(LRM 12.4).
+
+The process waits on every signal the condition reads, so it runs when a guard
+changes. A reader that runs before the process has caught up reads the old value
+and reads again when the process stores the new one, as it does when a value
+settles through any chain of combinational processes (LRM 4.7).
+
+**The first activation of a reader.** An `always @*` does not run at time zero
+(LRM 9.2.2.2 gives that to `always_comb`), so a reader may have nothing to start
+it but the change of a value the process computes. Until every reader that is not
+self-starting has been activated, `open` is true and the process computes as it
+always did: each activation of a process sets its `flag`, a signal that starts at
+0 and only ever becomes 1, and `open` includes `!flag` of each such reader. The
+process reads those flags without waiting on them, which keeps a loop out of the
+wake graph; a stale 0 only keeps it open longer.
+
+A process is not gated when a reader is not a combinational node (an
+edge-triggered or impure reader may sample the value when the guard does not
+hold), when a reader that is itself conditionally needed could not be gated, when
+no test can be copied (anything but constants, loads of whole signals and pure
+operators), or when the condition reads a signal that the process or anything
+downstream of it writes, which would close a loop that is not in the design.
+
+A gated process reads signals it does not wait on, so comb fusion does not take it
+(the verdict is `ReadOutsideSens`); it runs on its own subscription.
+
 ## Not yet
 
+- A guard from `?:` (an arm needed unless the predicate is definitely the other
+  value) is not a test, so a value read only in a ternary arm stays eager.
+- The default arm of a case and the `else` sides are not tests: a value read only
+  there stays eager unless another arm reads it.
 - Guards from masking (`x & {N{s}}`, `x | {N{s}}`, one-hot AND-OR trees) are not
   recognised; they read as unguarded.
-- Cross-unit demand: a child output the parent reads conditionally is reported,
-  but a child port read conditionally by every parent is not joined over the
-  instances of the unit.
-- No transformation.
+- A reader in another unit: a child output the parent reads conditionally is
+  reported, and the child's own processes stay eager; so do the inputs a parent
+  drives a child with, which the child reads conditionally.
+- A reader that is edge-triggered (`cond-clocked`).
+- The activation itself: the process still wakes when its inputs change and tests
+  its condition. Inlining a value read by one reader into that reader's arm would
+  remove the wake too.
