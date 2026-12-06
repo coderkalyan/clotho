@@ -126,9 +126,6 @@ no test can be copied (anything but constants, loads of whole signals and pure
 operators), or when the condition reads a signal that the process or anything
 downstream of it writes, which would close a loop that is not in the design.
 
-A gated process reads signals it does not wait on, so comb fusion does not take it
-(the verdict is `ReadOutsideSens`); it runs on its own subscription.
-
 ## Not yet
 
 - The default arm of a case and the `else` side of an `if` are not tests: a value
