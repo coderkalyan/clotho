@@ -233,6 +233,9 @@ Milestones, in order; lower ones unblock higher ones:
   "Unread logic").
 - [ ] **Stores into unread signals in live processes (performance)** — a process that stays
   still computes and stores the values of the unread signals it writes.
+- [ ] **Stores that leave their slot unchanged (performance)** — a nonblocking commit and a
+  blocking store to a waited signal write the slot even when mm and z are unchanged, though
+  both load the old value already; whether a store behind that compare pays is unmeasured.
 - [ ] **Eager combinational values (performance)** — `sink_eager` gates a comb process by its
   readers' guards (an `if` or case arm, a ternary arm, the right of `&&`); not a default arm, an
   edge-triggered reader or a reader in another unit, and the process still wakes (eager-values.md).

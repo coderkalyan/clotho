@@ -150,7 +150,10 @@ a deoptimization, never a wrong answer.
   comparisons.
 - A change that reverts between two samples is not seen. The jitter makes
   seeing a periodic one a matter of probability, not phase; one never seen costs
-  its guard's deoptimization.
+  its guard's deoptimization. Sampling every step (`--stability-period 1`) does
+  not close this: a value that changes and changes back within one time step
+  (a combinational glitch across delta cycles) looks stable at every boundary,
+  so only its guard can tell.
 - Opt-in (`--stability <file>`, `run` only). Without it nothing is sampled. The
   report, for people and tests:
 
