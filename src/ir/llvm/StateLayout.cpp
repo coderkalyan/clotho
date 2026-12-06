@@ -3,6 +3,7 @@
 #include "ir/llvm/Backend.h"
 
 #include <numeric>
+#include <set>
 
 namespace clotho::ir::backend {
 
@@ -1917,6 +1918,69 @@ llvm::Constant* Backend::scope_state_initializer(const Anchor& a) {
         }
     }
     return state_init_fields(a.ty, by_field);
+}
+
+// Value stability samples every scalar slot of instance state: its state global,
+// byte offset and size, under the key the code of its unit names it by, (unit,
+// offset), since every instance of a unit has one layout. Unpacked arrays,
+// strings and aggregates are not sampled (docs/design/feedback.md, "Value
+// stability"), nor a local net, which has no slot. The state globals stay local
+// to root; one exported constant array holds their addresses for the host.
+void Backend::plan_stability() {
+    if (config_.stability_report.empty()) {
+        return;
+    }
+    const llvm::DataLayout&                                    dl = root_env_->llmod.getDataLayout();
+    std::map<std::pair<std::string, uint32_t>, uint32_t>       key_of;
+    std::map<llvm::GlobalVariable*, uint32_t>                  state_of;
+    std::vector<llvm::Constant*>                               addresses;
+    std::set<std::pair<const llvm::GlobalVariable*, uint32_t>> seen;
+    for (size_t k = 0; k < slots_.size(); ++k) {
+        const SignalSlot& s = slots_[k];
+        if (s.slot_ty == nullptr || s.is_array || s.is_string || s.is_agg || slot_dropped(s)) {
+            continue;
+        }
+        const bool            scoped = s.anchor != SignalSlot::no_anchor;
+        llvm::GlobalVariable* gv     = scoped ? anchors_[s.anchor].state_gv : state_global_;
+        llvm::Type*           ty     = scoped ? static_cast<llvm::Type*>(anchors_[s.anchor].ty) : state_ty_;
+        if (gv == nullptr || ty == nullptr || s.path.empty()) {
+            continue;
+        }
+        uint64_t offset = 0;
+        for (const uint32_t f : s.path) {
+            auto* const st = llvm::cast<llvm::StructType>(ty);
+            offset += dl.getStructLayout(st)->getElementOffset(f);
+            ty = st->getElementType(f);
+        }
+        if (!seen.emplace(gv, static_cast<uint32_t>(offset)).second) {
+            continue;
+        }
+        const auto [sit, fresh_state] = state_of.try_emplace(gv, static_cast<uint32_t>(addresses.size()));
+        if (fresh_state) {
+            assert(gv->getParent() == &root_env_->llmod && "instance state is root's");
+            addresses.push_back(gv);
+            stability_.states.push_back(gv->getName().str());
+        }
+        const std::string unit  = scoped ? unit_symbol(anchors_[s.anchor]) : std::string(kRootSymbol);
+        const auto        bytes = static_cast<uint32_t>(dl.getTypeStoreSize(ty));
+        const auto [it, fresh]  = key_of.try_emplace(std::pair(unit, static_cast<uint32_t>(offset)),
+                                                     static_cast<uint32_t>(stability_.keys.size()));
+        if (fresh) {
+            stability_.keys.push_back(stability::Key{ .unit   = unit,
+                                                      .signal = mod_.signal(static_cast<Signal>(k)).name,
+                                                      .offset = static_cast<uint32_t>(offset),
+                                                      .bytes  = bytes });
+        }
+        stability_.rows.push_back(stability::Row{
+          .state = sit->second, .offset = static_cast<uint32_t>(offset), .bytes = bytes, .key = it->second });
+    }
+    auto* const ty = llvm::ArrayType::get(llvm::PointerType::getUnqual(ctx_), addresses.size());
+    new llvm::GlobalVariable(root_env_->llmod,
+                             ty,
+                             true,
+                             llvm::GlobalValue::ExternalLinkage,
+                             llvm::ConstantArray::get(ty, addresses),
+                             stability::kStatesSymbol);
 }
 
 } // namespace clotho::ir::backend

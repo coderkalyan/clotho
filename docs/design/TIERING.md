@@ -64,6 +64,9 @@ tiers), so replacing what produces one does not rename it.
 - Superseded by `feedback.md`: exact IR-keyed counters, which an optimized
   compile reads as branch weights. The scheduler's activation counts remain a
   cheap "when to promote" signal on top.
+- Value assumptions are chosen from value stability (`feedback.md`, "Value
+  stability"): instance state sampled at time-step boundaries, each signal's
+  changes between samples counted, joined over the instances of its unit.
 
 ## Staging
 

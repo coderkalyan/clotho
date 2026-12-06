@@ -399,6 +399,8 @@ struct Options {
     std::optional<std::string> feedback_save;
     std::optional<std::string> feedback_use;
     std::optional<std::string> tier_up;
+    std::optional<std::string> stability;
+    std::optional<uint64_t>    stability_period;
     std::optional<std::string> sidecar;
     std::optional<std::string> target;
     std::optional<std::string> hierarchy;
@@ -456,7 +458,7 @@ void register_options(Registry& r, Options& o) {
                     "--stat",
                     o.stats,
                     "Print a compiler statistic while building, for working on clotho: dedup, "
-                    "dedup-sets, comb-fuse, finish, parallel, units, unit-code or never-x (repeatable, "
+                    "dedup-sets, comb-fuse, finish, parallel, units, unit-code, never-x, tier-up or eager (repeatable, "
                     "comma-separated)",
                     "<name>",
                     slang::CommandLineFlags::CommaList);
@@ -640,6 +642,20 @@ void register_options(Registry& r, Options& o) {
                     "at the first step and then alternates baseline and optimized code at every step. For working on "
                     "clotho's optimizer",
                     "<steps|stress>");
+    r.add_developer(bit(Command::Run),
+                    "--stability",
+                    o.stability,
+                    "Sample the design's state at time steps and write here, when the run ends, how "
+                    "often each signal changed between samples; for working on clotho's optimizer",
+                    "<file>",
+                    slang::CommandLineFlags::FilePath);
+    r.add_developer(bit(Command::Run),
+                    "--stability-period",
+                    o.stability_period,
+                    "With --stability: sample about every this many time steps, each interval drawn "
+                    "from half to one and a half times it, in place of the interval the overhead "
+                    "budget gives; 1 samples every step",
+                    "<steps>");
     r.add(kAny, "-h,--help", o.help, "Show this help and exit");
     r.add(kAny, "--help-all", o.help_all, "Show every option, slang's included, and exit");
     r.add(kAny, "--version", o.version, "Show version information and exit");
@@ -1383,9 +1399,11 @@ int main(int argc, char** argv) {
             config.stats |= static_cast<uint32_t>(Stat::NeverX);
         } else if (name == "tier-up") {
             config.stats |= static_cast<uint32_t>(Stat::TierUp);
+        } else if (name == "eager") {
+            config.stats |= static_cast<uint32_t>(Stat::Eager);
         } else {
             return usage_error(std::format("unknown --stat '{}'; expected dedup, dedup-sets, comb-fuse, "
-                                           "finish, parallel, units, unit-code, never-x or tier-up",
+                                           "finish, parallel, units, unit-code, never-x, tier-up or eager",
                                            name));
         }
     }
@@ -1426,6 +1444,8 @@ int main(int argc, char** argv) {
     if (const char* const spec = std::getenv("CLOTHO_SPEC_FILE"); spec != nullptr && *spec != '\0') {
         config.spec_file = spec;
     }
+    config.stability_report = options.stability.value_or(config.stability_report);
+    config.stability_period = options.stability_period;
     if (options.tier_up.has_value()) {
         if (*options.tier_up == "stress") {
             config.tier_up_after  = 0;

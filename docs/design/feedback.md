@@ -119,6 +119,51 @@ owner <symbol> probes <n> increments <n>
   a `feedback::Weights` covers. A saved profile and a run's live counters
   (`weights_of(map, profile)`, for a recompile within the run) take one path.
 
+## Value stability
+
+Which signals keep their value, for the optimized tier's value speculation
+(`TIERING.md`, "Deoptimization"). The profile only predicts: the speculating
+code guards each assumption, so a signal the profile wrongly calls stable costs
+a deoptimization, never a wrong answer.
+
+- Observed by sampling, not counted at writers. At time-step boundaries the host
+  compares every sampled slot of instance state with its copy from the previous
+  sample and counts a change where the bytes differ. Reading memory covers every
+  write path by construction (blocking stores, nonblocking commits, bound ports,
+  the runtime, DPI, force), which a counter at each writer would have to repeat
+  per path; nothing is emitted into the design's code.
+- The backend states the slots (`stability::Layout`, `BuiltDesign::stability`):
+  each slot's state global, byte offset and size, under the key the code of its
+  unit names it by, (unit, offset), since every instance of a unit has one
+  layout. A key is stable when every instance of it is: unit code is shared.
+  **Not yet:** unpacked arrays, strings and aggregates are not sampled; a local
+  net has no slot.
+- The interval adapts to an overhead budget: after each sample, the next
+  interval is the sample's cost over the budget's share of the time a step took
+  in the interval before (`kBudget`, 1% of simulation time, a design parameter).
+  Each interval is drawn uniformly from half to one and a half times that, from
+  a generator with a fixed seed, so a signal that changes periodically cannot
+  stay in phase with the samples. The adapted interval follows the machine's
+  speed, so where a run samples does too; `--stability-period`
+  (`SimulationConfig::stability_period`) fixes the interval the draws are made
+  around, and a run then samples at the same steps every time, for tests and
+  comparisons.
+- A change that reverts between two samples is not seen. The jitter makes
+  seeing a periodic one a matter of probability, not phase; one never seen costs
+  its guard's deoptimization.
+- Opt-in (`--stability <file>`, `run` only). Without it nothing is sampled. The
+  report, for people and tests:
+
+```
+clotho-stability 0
+samples <n> steps <n> time <first>..<last> sampling-ms <ms>
+<unit> <signal> instances <n> changes <n> stable <always|samples since the last change> last <never|time of the sample that saw it>
+```
+
+A key is named by its unit and the signal of its first instance, which carries
+that instance's path (`leaf a.n` for a signal `n` of unit `leaf` whose first
+instance is `a`).
+
 ## Not yet
 
 - `build`: an executable writes its raw arrays at exit, for a later compilation.

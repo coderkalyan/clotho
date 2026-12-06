@@ -57,6 +57,9 @@ enum class Stat : uint32_t {
     // where it was installed, and under stress how often baseline and optimized
     // code alternated.
     TierUp = 1u << 8,
+    // Eager values: which combinational values their readers need only on some
+    // paths (docs/design/eager-values.md). A report on the units, before flatten.
+    Eager = 1u << 9,
 };
 
 [[nodiscard]] inline bool stat_on(uint32_t stats, Stat s) {
@@ -331,6 +334,15 @@ struct SimulationConfig {
     // Speculation proof of concept (env CLOTHO_SPEC_FILE): the census's file of
     // folding loads and redundant stores, which lowering tags.
     std::string spec_file;
+    // Where to write the value stability report (`--stability=<file>`, `run`
+    // only): instance state is sampled at time-step boundaries and each signal's
+    // changes between samples counted (feedback.md, "Value stability"). Empty:
+    // nothing is sampled. Changes speed, never what the design computes.
+    std::string stability_report;
+    // A fixed sampling interval in time steps, which each interval is drawn
+    // around; unset, the interval follows the overhead budget. For tests, whose
+    // runs must sample at the same steps whatever the machine's speed.
+    std::optional<uint64_t> stability_period;
     // Stop the simulation at this absolute simulation time, in femtoseconds
     // (`--stop-time`); unset runs until $finish or until no event remains.
     std::optional<uint64_t> stop_time_fs;

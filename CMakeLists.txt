@@ -543,6 +543,10 @@ add_library(clotho_ir_core STATIC
   src/ir/Design.cpp
   src/ir/CopyAlias.cpp
   src/ir/UnreadProcesses.cpp
+  src/ir/EagerAnalysis.cpp
+  src/ir/EagerReport.cpp
+  src/ir/BodyEditor.cpp
+  src/ir/SinkEager.cpp
   src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
   src/ir/Builder.cpp
@@ -552,6 +556,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Analysis.cpp
   src/ir/Eval.cpp
   src/ir/Feedback.cpp
+  src/ir/Stability.cpp
 )
 target_include_directories(clotho_ir_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(clotho_ir_core PUBLIC unordered_dense::unordered_dense)
@@ -1091,6 +1096,7 @@ set(CLOTHO_TEST_SOURCES
   tests/feedback_test.cpp
   tests/feedback_profile_test.cpp
   tests/tier_up_test.cpp
+  tests/stability_test.cpp
   tests/ir_test.cpp
   tests/verify_test.cpp
   tests/design_test.cpp
@@ -1100,6 +1106,8 @@ set(CLOTHO_TEST_SOURCES
   tests/program_test.cpp
   tests/clocking_test.cpp
   tests/case_test.cpp
+  tests/eager_report_test.cpp
+  tests/sink_eager_test.cpp
   tests/function_test.cpp
   tests/task_test.cpp
   tests/intra_assign_test.cpp

@@ -1027,6 +1027,13 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         if (!as_written && !poisoned && !partial) {
             ir::remove_unread_processes(*design);
             ir::prune_self_waits(*design);
+            const bool eager_stat = ir::stat_on(stats, ir::Stat::Eager);
+            if (eager_stat) {
+                std::fputs(ir::describe_eager(*design).c_str(), stderr);
+            }
+            std::string sunk;
+            ir::sink_eager(*design, eager_stat ? &sunk : nullptr);
+            std::fputs(sunk.c_str(), stderr);
         }
         module = ir::flatten(std::move(*design));
     }
@@ -1594,7 +1601,8 @@ LowerResult lower_text(std::string_view source,
                        Timings*         timings,
                        ir::SystemAccess allow_system,
                        bool             allow_port_coercion,
-                       bool             as_written) {
+                       bool             as_written,
+                       uint32_t         stats) {
     const auto t_parse = std::chrono::steady_clock::now();
 
     // `SyntaxTree::fromText` uses slang's process-wide default SourceManager, so
@@ -1612,7 +1620,7 @@ LowerResult lower_text(std::string_view source,
     }
 
     LowerResult result =
-      lower_compilation(cr, std::move(ctx), timings, allow_system, false, {}, allow_port_coercion, 0, as_written);
+      lower_compilation(cr, std::move(ctx), timings, allow_system, false, {}, allow_port_coercion, stats, as_written);
     check_design(result,
                  LowerInputs{ .entry               = LowerInputs::Entry::Text,
                               .text                = source,
