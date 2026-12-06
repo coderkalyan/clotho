@@ -123,12 +123,14 @@ LowerResult lower_driver(std::unique_ptr<slang::driver::Driver> driver,
 // Lower a SystemVerilog source fragment held in memory. If `timings` is non-null,
 // the front-end and analysis phase durations are accumulated into it.
 // `as_written` as for lower_driver: a test that inspects how a construct lowers,
-// rather than what a design does, lowers the design as written.
+// rather than what a design does, lowers the design as written. `stats` as for
+// lower_driver: a test of a compiler report selects it here.
 LowerResult lower_text(std::string_view source,
                        Timings*         timings             = nullptr,
                        ir::SystemAccess allow_system        = ir::SystemAccess::Off,
                        bool             allow_port_coercion = false,
-                       bool             as_written          = false);
+                       bool             as_written          = false,
+                       uint32_t         stats               = 0);
 
 // Lower an editor's in-memory buffer, named `path` so its diagnostics can be
 // attributed back to the file the client has open.

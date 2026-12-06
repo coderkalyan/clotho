@@ -1594,7 +1594,8 @@ LowerResult lower_text(std::string_view source,
                        Timings*         timings,
                        ir::SystemAccess allow_system,
                        bool             allow_port_coercion,
-                       bool             as_written) {
+                       bool             as_written,
+                       uint32_t         stats) {
     const auto t_parse = std::chrono::steady_clock::now();
 
     // `SyntaxTree::fromText` uses slang's process-wide default SourceManager, so
@@ -1612,7 +1613,7 @@ LowerResult lower_text(std::string_view source,
     }
 
     LowerResult result =
-      lower_compilation(cr, std::move(ctx), timings, allow_system, false, {}, allow_port_coercion, 0, as_written);
+      lower_compilation(cr, std::move(ctx), timings, allow_system, false, {}, allow_port_coercion, stats, as_written);
     check_design(result,
                  LowerInputs{ .entry               = LowerInputs::Entry::Text,
                               .text                = source,
