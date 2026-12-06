@@ -556,6 +556,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Analysis.cpp
   src/ir/Eval.cpp
   src/ir/Feedback.cpp
+  src/ir/Stability.cpp
 )
 target_include_directories(clotho_ir_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(clotho_ir_core PUBLIC unordered_dense::unordered_dense)
@@ -1093,6 +1094,7 @@ set(CLOTHO_TEST_SOURCES
   tests/feedback_test.cpp
   tests/feedback_profile_test.cpp
   tests/tier_up_test.cpp
+  tests/stability_test.cpp
   tests/ir_test.cpp
   tests/verify_test.cpp
   tests/design_test.cpp

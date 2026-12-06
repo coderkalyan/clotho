@@ -325,6 +325,15 @@ struct SimulationConfig {
     // and every boundary after alternates the baseline and optimized entries
     // (`--tier-up=stress`), so both run interleaved through the rest of the run.
     bool tier_up_stress = false;
+    // Where to write the value stability report (`--stability=<file>`, `run`
+    // only): instance state is sampled at time-step boundaries and each signal's
+    // changes between samples counted (feedback.md, "Value stability"). Empty:
+    // nothing is sampled. Changes speed, never what the design computes.
+    std::string stability_report;
+    // A fixed sampling interval in time steps, which each interval is drawn
+    // around; unset, the interval follows the overhead budget. For tests, whose
+    // runs must sample at the same steps whatever the machine's speed.
+    std::optional<uint64_t> stability_period;
     // Stop the simulation at this absolute simulation time, in femtoseconds
     // (`--stop-time`); unset runs until $finish or until no event remains.
     std::optional<uint64_t> stop_time_fs;
