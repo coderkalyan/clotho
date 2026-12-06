@@ -543,6 +543,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Design.cpp
   src/ir/CopyAlias.cpp
   src/ir/UnreadProcesses.cpp
+  src/ir/EagerReport.cpp
   src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
   src/ir/Builder.cpp
@@ -1098,6 +1099,7 @@ set(CLOTHO_TEST_SOURCES
   tests/program_test.cpp
   tests/clocking_test.cpp
   tests/case_test.cpp
+  tests/eager_report_test.cpp
   tests/function_test.cpp
   tests/task_test.cpp
   tests/intra_assign_test.cpp

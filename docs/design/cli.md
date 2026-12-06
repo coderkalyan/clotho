@@ -53,11 +53,13 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   (`read source`, `analyze`, `compile`, `simulate`); `tests/perf/perf.py` scrapes them.
 - `-O` (B,R): `default<O3>` plus aggressive machine codegen.
 - `--stat <list>` (B,R): `dedup`, `dedup-sets`, `comb-fuse`, `finish`, `parallel`,
-  `units`, `unit-code`, `never-x`, `tier-up`. A compiler statistic; fires at compile
+  `units`, `unit-code`, `never-x`, `tier-up`, `eager`. A compiler statistic; fires at compile
   time, prints to stderr, changes no code. `parallel` only where a compile pool runs;
   `units` reports instances per specialization and which still do not lower to
   identical unit IR; `never-x` counts the 4-state signals the x/z analysis proves never
-  x, never z and both; `tier-up` reports what `--tier-up` swapped, when and in what time.
+  x, never z and both; `tier-up` reports what `--tier-up` swapped, when and in what time;
+  `eager` lists the combinational values their readers need only on some paths
+  (`eager-values.md`).
 - `--sanitize <list>` (B,R): instrumentation reported to stderr, non-fatal, never
   changing computed results: `bounds` (any out-of-range index incl. x/z, empty-queue
   pop), `divzero` (2-state divide/modulo by zero still yields 0 — LRM 11.4.3's x made

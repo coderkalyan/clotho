@@ -456,7 +456,7 @@ void register_options(Registry& r, Options& o) {
                     "--stat",
                     o.stats,
                     "Print a compiler statistic while building, for working on clotho: dedup, "
-                    "dedup-sets, comb-fuse, finish, parallel, units, unit-code or never-x (repeatable, "
+                    "dedup-sets, comb-fuse, finish, parallel, units, unit-code, never-x, tier-up or eager (repeatable, "
                     "comma-separated)",
                     "<name>",
                     slang::CommandLineFlags::CommaList);
@@ -1383,9 +1383,11 @@ int main(int argc, char** argv) {
             config.stats |= static_cast<uint32_t>(Stat::NeverX);
         } else if (name == "tier-up") {
             config.stats |= static_cast<uint32_t>(Stat::TierUp);
+        } else if (name == "eager") {
+            config.stats |= static_cast<uint32_t>(Stat::Eager);
         } else {
             return usage_error(std::format("unknown --stat '{}'; expected dedup, dedup-sets, comb-fuse, "
-                                           "finish, parallel, units, unit-code, never-x or tier-up",
+                                           "finish, parallel, units, unit-code, never-x, tier-up or eager",
                                            name));
         }
     }

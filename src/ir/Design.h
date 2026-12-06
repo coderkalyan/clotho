@@ -338,6 +338,12 @@ void remove_unread_processes(Design& design);
 // See docs/design/scheduler-rules.md, S31.
 void prune_self_waits(Design& design);
 
+// The `--stat=eager` report (docs/design/eager-values.md): per module unit, the
+// combinational values a process stores that their readers need only on some
+// paths, and what else reads them. Reads the design; changes nothing. Reports
+// nothing for a design that dumps, which reads every signal.
+std::string describe_eager(const Design& design);
+
 // Expand `design` into the flat Module: every unit copied once per instance,
 // with each extern declaration resolved to the definition its import names. The
 // Module takes over the design's pool. Instances are numbered depth-first in

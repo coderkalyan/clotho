@@ -57,6 +57,9 @@ enum class Stat : uint32_t {
     // where it was installed, and under stress how often baseline and optimized
     // code alternated.
     TierUp = 1u << 8,
+    // Eager values: which combinational values their readers need only on some
+    // paths (docs/design/eager-values.md). A report on the units, before flatten.
+    Eager = 1u << 9,
 };
 
 [[nodiscard]] inline bool stat_on(uint32_t stats, Stat s) {

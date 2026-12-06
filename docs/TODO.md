@@ -233,6 +233,9 @@ Milestones, in order; lower ones unblock higher ones:
   "Unread logic").
 - [ ] **Stores into unread signals in live processes (performance)** — a process that stays
   still computes and stores the values of the unread signals it writes.
+- [ ] **Eager combinational values (performance)** — a comb process computes its value on
+  every input change though its readers need it only under a guard (a case arm, a ternary arm,
+  the right of `&&`); `--stat=eager` lists them, nothing sinks them yet (eager-values.md).
 - [ ] **compiler-rt's `memset` may replace the C library's on macOS and Windows
   (performance)** — libsva bundles Zig's compiler-rt and keeps its C library names to itself
   only in an ELF archive; what a Mach-O or COFF link does with them is not measured.
