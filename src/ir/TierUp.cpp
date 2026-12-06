@@ -1,5 +1,5 @@
-// A recompile of the units' comb-thunk entries within a run (docs/design/TIERING.md,
-// "Swapping code").
+// A recompile of the design's thunk entries and dispatchers within a run
+// (docs/design/TIERING.md, "Swapping code").
 
 #include "ir/TierUp.h"
 

@@ -3,7 +3,7 @@
 Captured from design discussions (2026-07-06, 2026-12-04); revisit before
 implementing each piece. Baseline code and LLVM O3 mode exist as whole-run
 choices; branch feedback (`feedback.md`) exists; an in-run swap to optimized code
-exists for comb thunks only ("Swapping code", `--tier-up`); no interpreter yet.
+exists for thunks only ("Swapping code", `--tier-up`); no interpreter yet.
 
 ## Names
 
@@ -82,23 +82,30 @@ tiers), so replacing what produces one does not rename it.
 
 ## Swapping code
 
-The first in-run swap covers comb thunks, which have no frame to migrate.
+The in-run swap covers thunks, which have no frame to migrate.
 
-- **What swaps.** A schedule group of one row of a unit runs through the unit's
-  `<row>.entry`, whose address is in one place only: field 2 of each of its
-  instances' `clotho.wake` slots, which the drain reads on every dispatch. A
-  multi-row group's root dispatcher calls its rows directly, and a coroutine's
-  ramp sits in constant tables and live frames, so neither swaps yet.
-- **What compiles.** `run_jit` keeps each unit module's bitcode from before
-  optimization. The optimized copy of a unit keeps the bodies its entries reach;
-  every other definition binds to the baseline's: a global becomes a declaration
-  (a constant `available_externally`), an external function `available_externally`.
-  A unit module therefore has no local global whose address can matter
-  (`Backend::run` exports them under a name of the module's); an `unnamed_addr`
-  constant stays local, and the copy may hold its own. The copy is weighted by
-  the run's counters (`apply_profile`), its counter stores are dropped, and it is
-  compiled for now with LLVM O3 mode's pipeline, then linked into a JITDylib of
-  its own that links against the main one, so its entries' names do not collide.
+- **What swaps.** A thunk schedule group runs through one function whose address
+  is in one place only: field 2 of each of its `clotho.wake` slots, which the
+  drain reads on every dispatch. For a group of one row of a unit that is the
+  unit's `<row>.entry`; for a group of several rows (S10 of
+  `scheduler-rules.md`), the root dispatcher that calls each row directly. A
+  dispatcher is recompiled with its rows: each row is an entry of its unit's
+  copy, so the copy defines it, and the recompiled dispatcher's calls bind to
+  those definitions first. Baseline code keeps its direct calls and shared
+  subscriptions. A coroutine's ramp sits in constant tables and live frames, so
+  it does not swap yet.
+- **What compiles.** `run_jit` keeps each module's bitcode from before
+  optimization. The optimized copy of a module keeps the bodies its entries
+  reach; every other definition binds to the baseline's: a global becomes a
+  declaration (a constant `available_externally`), an external function
+  `available_externally`. A unit module therefore has no local global whose
+  address can matter (`Backend::run` exports them under a name of the module's),
+  and under `--tier-up` neither has root, whose dispatchers name records, wake
+  words and the active queue; an `unnamed_addr` constant stays local, and the copy
+  may hold its own. The copy is weighted by the run's counters
+  (`apply_profile`), its counter stores are dropped, and it is compiled for now
+  with LLVM O3 mode's pipeline, then linked into a JITDylib of its own that links
+  against the main one, so its entries' names do not collide.
   **Not yet:** measured against the baseline pipeline with the same layout.
 - **When.** A recompile runs off the sim thread, one at a time, as no other code
   generation does during a run (`select_codegen` sets process-global options);

@@ -86,7 +86,7 @@ VCD, not only what a test prints.
   the test binary under the default `SimulationConfig` and under each
   semantics-preserving backend gate flipped on its own (`fuse`, `comb_fuse`, `thunk`,
   `dedup`, `split`, `z_elision`, `o3`, `gc_stress`, `port_wake_needs`, and `tier_up`
-  under stress, which swaps recompiled comb thunks in and out at every time step),
+  under stress, which swaps recompiled thunks and dispatchers in and out at every time step),
   each bounded by a stop time and a wall-clock limit. Exit status, stdout and stderr
   must equal the default run's, but for the memory and CPU-time numbers of a
   `$finish(2)` resource line, which measure the process; otherwise the lowering
