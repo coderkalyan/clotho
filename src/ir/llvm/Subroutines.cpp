@@ -314,6 +314,9 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         own_ctx_   = own_anchor_ != SignalSlot::no_anchor ? fn_->getArg(0) : nullptr;
         sched_ptr_ = nullptr;
         begin_activation();
+        // With feedback on: one count of the activation stands for each member's
+        // executions (plan_feedback).
+        emit_group_count(g_);
         // Each local net a member writes lives in an alloca for this activation
         // (classify_local_nets), so SROA makes it a value and instance state
         // never sees it.
@@ -1335,7 +1338,7 @@ void Backend::init_frame() {
 // 1% of them on a string with a buffer). Sound because every caller is about to
 // drop the storage, so nothing reads a string this leaves un-reset. The slot
 // addresses are formed again in the release block rather than carried into it:
-// tier-0 code generation spills a value that lives across blocks.
+// baseline code generation spills a value that lives across blocks.
 void Backend::deinit_body_strings() {
     const auto each_string = [&](const auto& visit) {
         for (uint32_t i = 0; i < frame_slots_.size(); ++i) {
@@ -1554,7 +1557,7 @@ void Backend::lower_function(FunctionId id) {
         // handle result is void at the ABI (it returns through a trailing out-param).
         b_.CreateRetVoid();
     } else if (auto* rty = llvm::dyn_cast<llvm::StructType>(fn_->getReturnType())) {
-        // A 4-state result's two planes, loaded one at a time: tier-0 code
+        // A 4-state result's two planes, loaded one at a time: baseline code
         // generation has no fast path for a load of the whole struct.
         llvm::Value* agg = llvm::UndefValue::get(rty);
         for (unsigned plane = 0; plane < 2; ++plane) {

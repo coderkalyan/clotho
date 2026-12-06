@@ -1387,6 +1387,15 @@ public:
     }
 
     std::vector<std::unique_ptr<llvm::Module>> take_unit_modules();
+    // What each feedback counter the modules define means (BuiltDesign::feedback).
+    feedback::Map take_feedback() {
+        return std::move(feedback_);
+    }
+
+    // The unit entries a recompile can replace (BuiltDesign::swap_entries).
+    std::vector<SwapEntry> take_swap_entries() {
+        return std::move(swap_entries_);
+    }
 
     void run();
 
@@ -2745,6 +2754,55 @@ private:
 
     // The module a function is emitted into: its unit's, else root.
     ModuleEnv* subroutine_env(FunctionId id);
+
+    // -- Branch feedback (docs/design/feedback.md) --
+    //
+    // With `config_.feedback_report` set, every body bumps the probes its layout
+    // places (feedback::layout_body), and the map states each branch edge's count
+    // from them. An owner holds the counters of the code one module holds for one
+    // unit (or for one instance of no unit, or root), so the code a unit's instances
+    // share names the same counters in every instance, and a body is keyed by its
+    // ordinal in the owner, which is the same in every instance.
+
+    // Lay out every body's probes; when collecting, define each owner's counter
+    // array, and with `config_.feedback_use`, read each body's saved weights.
+    // Before any body lowers.
+    void plan_feedback();
+
+    // Tag the branch `br` lowering the reported branch `inst` of the body being
+    // lowered with its site (`!clotho.site`), by which apply_profile weights it
+    // after lowering, from a saved profile or a run's counters. `case_arms` gives a
+    // switch's arm for each of its case values in order. Nothing outside feedback.
+    void tag_site(llvm::Instruction* br, Index inst, std::span<const uint32_t> case_arms = {});
+
+    // A branch the code generator adds on a fact the design's activity decides (a
+    // store's change, a wake bucket's edge), from the insert point to `taken` or
+    // `other` on `cond`, weighted `fallback` until a profile says otherwise: its
+    // taken edge's counter when collecting (feedback::GenSite), and its site's
+    // tag. Keyed by the instruction being lowered and the order of such branches
+    // within it, which every instance and compilation agree on.
+    struct GenBranch {
+        int64_t  slot  = -1;
+        uint32_t owner = 0;
+    };
+    GenBranch gen_cond_br(llvm::Value* cond, llvm::BasicBlock* taken, llvm::BasicBlock* other, llvm::MDNode* fallback);
+
+    // Bump `g`'s taken counter at the insert point (the head of its taken edge).
+    void emit_gen_taken(const GenBranch& g);
+
+    // Bump the counter of the thunk group `g`'s activations, which its members'
+    // Entry probes read (feedback::Body::entry_from), when it has one.
+    void emit_group_count(uint32_t g);
+
+    // Grow each owner's counter array to hold the GenSites lowering added.
+    void finalize_feedback();
+
+    // Whether the body being lowered has the probe (`inst`, `kind`, `edge`).
+    bool has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
+
+    // Bump the probe (`inst`, `kind`, `edge`) of the body being lowered at the insert
+    // point; nothing when the body has no such probe.
+    void emit_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0);
 
     // The symbol of a function or task (`kind` is ".fn." or ".task."): its
     // instance's name and its own, made unique across every module.
@@ -5153,10 +5211,8 @@ private:
     // A fork child that ends because a `disable` marked it reads KILLED (LRM 9.7).
     void emit_proc_disable_kill();
 
-    static bool tag_suspends(Inst::Tag t);
-
     // The polls after a park (a `disable` or `kill` that landed while parked), as lower_region
-    // emits them after an op for which tag_suspends holds.
+    // emits them after an op that suspends (TagInfo::suspends).
     void emit_resume_polls();
 
     llvm::Value* emit_abort_pending();
@@ -5500,6 +5556,35 @@ private:
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
+    // Branch feedback: the map plan_feedback lays out, each owner's counter array
+    // (parallel to feedback_.owners), and the owner and body of each lowered Ir.
+    struct FeedbackBody {
+        uint32_t owner = 0;
+        uint32_t body  = 0;
+    };
+    feedback::Map                                         feedback_;
+    std::vector<llvm::GlobalVariable*>                    feedback_gvs_;
+    ankerl::unordered_dense::map<const Ir*, FeedbackBody> feedback_of_;
+    // Each lowered Ir's body as its sites name it (`!{owner symbol, kind, ordinal}`),
+    // with any feedback on, and a saved profile's weights (`config_.feedback_use`).
+    ankerl::unordered_dense::map<const Ir*, llvm::MDNode*> site_body_of_;
+    feedback::Weights                                      profile_;
+    // Each unit entry of a group of one row (emit_sched_entries), sorted.
+    std::vector<SwapEntry> swap_entries_;
+    // Each thunk group's activation counter, by group: an owner and a slot, or
+    // slot -1 for none.
+    struct FeedbackCounter {
+        uint32_t owner = 0;
+        int64_t  slot  = -1;
+    };
+    std::vector<FeedbackCounter> group_fb_;
+    // The instruction lower_region is lowering and how many GenSites it has added
+    // so far; gen_inst_ is kNoGenInst outside one (a commit function, a dispatcher).
+    static constexpr uint32_t kNoGenInst = UINT32_MAX;
+    uint32_t                  gen_inst_  = kNoGenInst;
+    uint32_t                  gen_seq_   = 0;
+    // Each owner's GenSites by (body, inst, ordinal) -> index in its Body::gen.
+    std::vector<std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t>> gen_of_;
     bool design_uses_strobe_   = false;
     bool design_uses_monitor_  = false;
     bool design_uses_observed_ = false;

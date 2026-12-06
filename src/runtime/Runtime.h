@@ -702,6 +702,12 @@ typedef struct rt_run_config {
     int32_t  has_stop_time;
     uint64_t stop_fs;
     uint64_t tick_fs;
+    // Called with `step_hook_arg` at every boundary between two time steps that
+    // the run goes on past (rt_wheel_advance): every region of the step that
+    // settled is drained and no timer of the next has fired. The JIT swaps code
+    // here (docs/design/TIERING.md); null calls nothing.
+    void (*step_hook)(void*);
+    void* step_hook_arg;
 } rt_run_config;
 
 // Run a compiled design: arm the runtime from `config`, call `design_main` (the

@@ -14,6 +14,13 @@ void Backend::lower_region(std::span<const Index> region) {
     ++cur_seg_epoch_;
     for (Index i : region) {
         const Inst::Tag t = ir_->tag(i);
+        // The executions reaching `i`, where the flow before it does not give them
+        // and a branch its lowering adds needs them (feedback::GenSite).
+        emit_feedback_probe(i, feedback::ProbeKind::Reach);
+        // The branches `i`'s own lowering adds are keyed by it, in order; a nested
+        // region's instructions key their own.
+        const uint32_t outer_inst = std::exchange(gen_inst_, static_cast<uint32_t>(i));
+        const uint32_t outer_seq  = std::exchange(gen_seq_, 0);
         try {
             lower_inst(i);
         } catch (BackendError& e) {
@@ -26,16 +33,22 @@ void Backend::lower_region(std::span<const Index> region) {
             if (!e.span.valid()) {
                 e.span = SourceSpan{ ir_->loc(i), ir_->end(i) };
             }
+            gen_inst_ = outer_inst;
+            gen_seq_  = outer_seq;
             throw;
         }
+        gen_inst_ = outer_inst;
+        gen_seq_  = outer_seq;
         if (b_.GetInsertBlock()->getTerminator() != nullptr) {
             break;
         }
         emit_xz_audit(i);
         // Back from a park (emit_resume_polls).
-        if (tag_suspends(t)) {
+        if (tag_info(t).suspends) {
             emit_resume_polls();
         }
+        // The executions that go on past a park or a call that can end the run.
+        emit_feedback_probe(i, feedback::ProbeKind::After);
     }
     ++cur_seg_epoch_;
 }
@@ -2950,16 +2963,17 @@ void Backend::lower_cond(Index i) {
     auto* else_bb = llvm::BasicBlock::Create(ctx_, "else", fn_);
     auto* cont_bb = llvm::BasicBlock::Create(ctx_, "endif", fn_);
     // A cold branch (violation check) biases weights toward the else path so
-    // codegen lays the then-block out of line.
-    llvm::MDNode* weights =
-      regs.unlikely ? llvm::MDBuilder(ctx_).createBranchWeights(1, 2000) : nullptr;
-    b_.CreateCondBr(take, then_bb, else_bb, weights);
+    // codegen lays the then-block out of line. A profile's counts replace that guess.
+    llvm::MDNode* weights = regs.unlikely ? llvm::MDBuilder(ctx_).createBranchWeights(1, 2000) : nullptr;
+    tag_site(b_.CreateCondBr(take, then_bb, else_bb, weights), i);
 
     b_.SetInsertPoint(then_bb);
+    emit_feedback_probe(i, feedback::ProbeKind::Edge, 0);
     lower_region(ir_->region(regs.then_));
     branch_to(cont_bb);
 
     b_.SetInsertPoint(else_bb);
+    emit_feedback_probe(i, feedback::ProbeKind::Edge, 1);
     lower_region(ir_->region(regs.else_));
     branch_to(cont_bb);
 
@@ -2999,7 +3013,8 @@ void Backend::lower_switch(Index i) {
     auto* default_bb = llvm::BasicBlock::Create(ctx_, "case.default", fn_);
     auto* cont_bb    = llvm::BasicBlock::Create(ctx_, "case.end", fn_);
 
-    llvm::SwitchInst* sw = b_.CreateSwitch(key, default_bb, n_arms);
+    llvm::SwitchInst*     sw = b_.CreateSwitch(key, default_bb, n_arms);
+    std::vector<uint32_t> case_arms;
     for (uint32_t a = 0; a < n_arms; ++a) {
         const auto arm = ir_->extra_data<SwitchArm>(
           static_cast<ExtraIndex>(static_cast<uint32_t>(info.arms.start) + a * arm_len));
@@ -3009,14 +3024,18 @@ void Backend::lower_switch(Index i) {
         for (size_t k = 0; k + 1 < kw.size(); k += 2) {
             const uint64_t val = static_cast<uint64_t>(kw[k]) | (static_cast<uint64_t>(kw[k + 1]) << 32);
             sw->addCase(llvm::ConstantInt::get(llvm::cast<llvm::IntegerType>(kty), val), arm_bb);
+            case_arms.push_back(a);
         }
 
         b_.SetInsertPoint(arm_bb);
+        emit_feedback_probe(i, feedback::ProbeKind::Edge, a);
         lower_region(ir_->region(arm.body));
         branch_to(cont_bb);
     }
 
+    tag_site(sw, i, case_arms);
     b_.SetInsertPoint(default_bb);
+    emit_feedback_probe(i, feedback::ProbeKind::Edge, n_arms);
     lower_region(ir_->region(info.default_));
     branch_to(cont_bb);
 
@@ -3041,7 +3060,7 @@ void Backend::lower_select_lazy(Index i) {
     auto* then_bb = llvm::BasicBlock::Create(ctx_, "sel.then", fn_);
     auto* else_bb = llvm::BasicBlock::Create(ctx_, "sel.else", fn_);
     auto* cont_bb = llvm::BasicBlock::Create(ctx_, "sel.end", fn_);
-    b_.CreateCondBr(take, then_bb, else_bb);
+    tag_site(b_.CreateCondBr(take, then_bb, else_bb), i);
 
     // A string arm carries a borrowed rt_string handle pointer rather than a
     // Plane, so its merge is one pointer PHI. That is sound because
@@ -3066,6 +3085,7 @@ void Backend::lower_select_lazy(Index i) {
     const bool four = type_of(i).four_state;
 
     b_.SetInsertPoint(then_bb);
+    emit_feedback_probe(i, feedback::ProbeKind::Edge, 0);
     lower_region(ir_->region(sel.then_));
     const Plane       tv       = is_str || is_real ? Plane{} : value_of(sel.then_val);
     llvm::Value*      ts       = is_str ? str_of(sel.then_val) : nullptr;
@@ -3074,6 +3094,7 @@ void Backend::lower_select_lazy(Index i) {
     branch_to(cont_bb);
 
     b_.SetInsertPoint(else_bb);
+    emit_feedback_probe(i, feedback::ProbeKind::Edge, 1);
     lower_region(ir_->region(sel.else_));
     const Plane       ev       = is_str || is_real ? Plane{} : value_of(sel.else_val);
     llvm::Value*      es       = is_str ? str_of(sel.else_val) : nullptr;
@@ -3118,6 +3139,8 @@ void Backend::lower_loop(Index i) {
     auto* step_bb = llvm::BasicBlock::Create(ctx_, "loop.step", fn_);
     auto* exit_bb = llvm::BasicBlock::Create(ctx_, "loop.exit", fn_);
 
+    // Entries, where the flow before the loop does not give their count.
+    emit_feedback_probe(i, feedback::ProbeKind::LoopEntry);
     // do-while runs the body before the first test; every other loop tests
     // first. `continue` -> step, `break` -> exit, innermost loop only.
     b_.CreateBr(lp.bottom_test ? body_bb : head_bb);
@@ -3127,7 +3150,18 @@ void Backend::lower_loop(Index i) {
     b_.SetInsertPoint(head_bb);
     lower_region(ir_->region(lp.cond));
     llvm::Value* take = b_.CreateICmpNE(must_of(lp.pred), zero(1));
-    b_.CreateCondBr(take, body_bb, exit_bb);
+    // Counted, the test's passing edge gets a block of its own: a do-while's first
+    // pass also enters the body, and is not an outcome of the test. The exits are
+    // the loop's tests less its continues (feedback::layout_body).
+    if (has_feedback_probe(i, feedback::ProbeKind::Edge, 0)) {
+        auto* take_bb = llvm::BasicBlock::Create(ctx_, "loop.take", fn_);
+        tag_site(b_.CreateCondBr(take, take_bb, exit_bb), i);
+        b_.SetInsertPoint(take_bb);
+        emit_feedback_probe(i, feedback::ProbeKind::Edge, 0);
+        b_.CreateBr(body_bb);
+    } else {
+        tag_site(b_.CreateCondBr(take, body_bb, exit_bb), i);
+    }
 
     b_.SetInsertPoint(body_bb);
     loop_targets_.push_back({ step_bb, exit_bb });
@@ -3180,6 +3214,8 @@ void Backend::lower_named_block(Index i) {
     branch_to(end_bb); // a `return` / `break` / `disable` already terminated it
 
     b_.SetInsertPoint(end_bb);
+    // Arrivals here, where a remote `disable` makes them more than the flow shows.
+    emit_feedback_probe(i, feedback::ProbeKind::BlockEnd);
     // Leaving the region, normally or by a disable: this activation is no longer
     // inside it, and its mark must not survive into a later entry.
     if (remote != kNoDisableTarget) {

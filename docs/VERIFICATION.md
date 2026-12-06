@@ -85,14 +85,15 @@ VCD, not only what a test prints.
   `lower_sources`; hook: `set_design_check`, Lower.h) is run in child processes of
   the test binary under the default `SimulationConfig` and under each
   semantics-preserving backend gate flipped on its own (`fuse`, `comb_fuse`, `thunk`,
-  `dedup`, `split`, `z_elision`, `o3`, `gc_stress`, `port_wake_needs`), each bounded
-  by a stop time and a wall-clock limit. Exit status, stdout and stderr must equal the
-  default run's, but for the memory and CPU-time numbers of a `$finish(2)` resource
-  line, which measure the process; otherwise the lowering throws, so the test that
-  lowered the design fails and names the variant, the first differing line and a
-  command that replays it. A design that reaches outside the process (files,
-  `$system`, DPI-C, plusargs, VCD) or whose default run does not repeat is skipped
-  and counted by reason. One
+  `dedup`, `split`, `z_elision`, `o3`, `gc_stress`, `port_wake_needs`, and `tier_up`
+  under stress, which swaps recompiled comb thunks in and out at every time step),
+  each bounded by a stop time and a wall-clock limit. Exit status, stdout and stderr
+  must equal the default run's, but for the memory and CPU-time numbers of a
+  `$finish(2)` resource line, which measure the process; otherwise the lowering
+  throws, so the test that lowered the design fails and names the variant, the first
+  differing line and a command that replays it. A design that reaches outside the
+  process (files, `$system`, DPI-C, plusargs, VCD) or whose default run does not
+  repeat is skipped and counted by reason. One
   variant is left out, and counted, where it cannot be compared: `gc_stress` for a
   design that uses `std::weak_reference`, which a collection clears at a time LRM
   8.30 leaves open, and a variant a test case leaves out for its scope with a reason

@@ -147,6 +147,9 @@ void Backend::run() {
         env_         = subroutine_env(static_cast<FunctionId>(i));
         fn_decls_[i] = declare_function(static_cast<FunctionId>(i));
     }
+    // After plan_subroutines and build_sched_flags: a body's feedback key is its
+    // ordinal in its unit.
+    plan_feedback();
     env_ = root_env_.get();
     // Before any body: a vtable thunk and an export thunk name the record of an
     // instance, which main fills only if it exists by then.
@@ -247,6 +250,30 @@ void Backend::run() {
     // Export thunks come last: they reference @clotho.state (created in
     // emit_main) and every SV function's declaration.
     emit_dpi_exports();
+    // Every body is lowered: the counter arrays hold the branches lowering added,
+    // and a saved profile weights the branches it counted.
+    finalize_feedback();
+    apply_profile(root_env_->llmod, profile_);
+    for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
+        apply_profile(env->llmod, profile_);
+    }
+    // A unit's code can be compiled again within the run, as a copy that binds to
+    // this compilation's data (docs/design/TIERING.md, "Swapping code"). A global
+    // whose address can matter is therefore never local to its unit module, and is
+    // named for the module too; a constant whose address cannot (`unnamed_addr`)
+    // stays local, and a copy may hold one of its own.
+    for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
+        const std::string suffix = "." + env->llmod.getModuleIdentifier();
+        for (llvm::GlobalVariable& gv : env->llmod.globals()) {
+            if (!gv.hasLocalLinkage() || (gv.isConstant() && gv.hasGlobalUnnamedAddr())) {
+                continue;
+            }
+            gv.setName((gv.hasName() ? gv.getName().str() : std::string("g")) + suffix);
+            gv.setLinkage(llvm::GlobalValue::ExternalLinkage);
+            gv.setVisibility(llvm::GlobalValue::HiddenVisibility);
+            gv.setDSOLocal(true);
+        }
+    }
     // The scratch modules of the verification (see verify_modules_): nothing
     // below run() reads what lowering cached in them.
     verify_envs_.clear();

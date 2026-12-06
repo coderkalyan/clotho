@@ -668,26 +668,8 @@ void Backend::emit_proc_disable_kill() {
       ctlp);
 }
 
-// Whether an instruction of this tag can park the process, so a remote
-// `disable` may have landed by the time it returns.
-bool Backend::tag_suspends(Inst::Tag t) {
-    switch (t) {
-        case Inst::Tag::Delay:
-        case Inst::Tag::Wait:
-        case Inst::Tag::TaskCall:
-        case Inst::Tag::TaskCallVirtual:
-        case Inst::Tag::Fork:
-        case Inst::Tag::ExpectWait:
-        case Inst::Tag::ProcWait:
-        case Inst::Tag::SyncWait:
-            return true;
-        default:
-            return false;
-    }
-}
-
-// The polls after a park, which lower_region emits after every op for which tag_suspends
-// holds, and an always that waits at its head (waits_at_head) after its list.
+// The polls after a park, which lower_region emits after every op that suspends
+// (TagInfo::suspends), and an always that waits at its head (waits_at_head) after its list.
 //
 // A remote `disable` may have landed on an enclosing block while we were suspended (LRM
 // 9.6.2). Emitted only inside a remotely-named block, and only after an op that can park, so

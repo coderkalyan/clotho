@@ -53,10 +53,11 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   (`read source`, `analyze`, `compile`, `simulate`); `tests/perf/perf.py` scrapes them.
 - `-O` (B,R): `default<O3>` plus aggressive machine codegen.
 - `--stat <list>` (B,R): `dedup`, `dedup-sets`, `comb-fuse`, `finish`, `parallel`,
-  `units`, `unit-code`, `never-x`. A compiler statistic; fires at compile time, prints to
-  stderr, changes no code. `parallel` only where a compile pool runs; `units` reports
-  instances per specialization and which still do not lower to identical unit IR;
-  `never-x` counts the 4-state signals the x/z analysis proves never x, never z and both.
+  `units`, `unit-code`, `never-x`, `tier-up`. A compiler statistic; fires at compile
+  time, prints to stderr, changes no code. `parallel` only where a compile pool runs;
+  `units` reports instances per specialization and which still do not lower to
+  identical unit IR; `never-x` counts the 4-state signals the x/z analysis proves never
+  x, never z and both; `tier-up` reports what `--tier-up` swapped, when and in what time.
 - `--sanitize <list>` (B,R): instrumentation reported to stderr, non-fatal, never
   changing computed results: `bounds` (any out-of-range index incl. x/z, empty-queue
   pop), `divzero` (2-state divide/modulo by zero still yields 0 — LRM 11.4.3's x made
@@ -85,6 +86,13 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   missing/unknown unit, zero, or > 64 bits of fs is a usage error. `--perf-jitdump`,
   `--loose-stale-ref` (R): a `ref` whose storage was restructured is reported once per
   site and simulation continues, instead of the located fatal (data-model.md).
+  `--feedback <file>` (R): count the edges each data-dependent branch takes and write
+  them by source location when the run ends (feedback.md). `--feedback-save <file>`
+  (R) saves the raw counts; `--feedback-use <file>` (B,R) lays code out from them.
+  `--tier-up <steps|stress>` (R): counts as `--feedback` does, and once that many time
+  steps have ended recompiles the comb thunks at O3 from the counts on a thread and
+  swaps them in at a step boundary; `stress` swaps at the first and alternates the
+  tiers at every later one (TIERING.md, "Swapping code").
 - `+<text>` (R): plusarg (LRM 21.6), in order. A `+arg` other than slang's
   `+define+`, `+incdir+`, `+libext+` is a plusarg; `--` ends plusarg interpretation
   (the escape for a `+` command created via `--cmd-rename`).
@@ -110,7 +118,7 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   options; `<command> --help` = that command's options; `--help-all` = everything,
   tagged `[build|run]` (no tag = every source-reading command), including slang's and
   Verilog-style `+incdir/+define/+libext`. Developer options (`--stat`, `--gc-*`,
-  `--loose-stale-ref`, `--as-written`, `--perf-jitdump`) use `Registry::add_developer`
+  `--loose-stale-ref`, `--as-written`, `--perf-jitdump`, `--feedback`) use `Registry::add_developer`
   and appear only in `--help-all`. Common source options are read from slang's own
   registration (`kCommonSourceOptions` names them) so they cannot drift. Layout: 100
   columns, spellings ≤ 32 columns, descriptions wrap.

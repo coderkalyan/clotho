@@ -141,7 +141,7 @@ void clamp_unproven_align(llvm::Module& m) {
     }
 }
 
-// Tier-0 instruction selection (FastISel) folds an address computation into the
+// Baseline instruction selection (FastISel) folds an address computation into the
 // load or store that uses it only inside one basic block. An address EarlyCSE
 // computed once for several blocks is a value live across them: it holds a
 // register through all of them or is spilled where it is made and reloaded in
@@ -196,7 +196,7 @@ struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
 } // namespace
 
 // Lower the coroutine intrinsics emitted for each process and clean up the
-// generated code (tier-0 pipeline: fast compile, no loop/GVN passes). CoroSplit
+// generated code (the baseline pipeline: fast compile, no loop/GVN passes). CoroSplit
 // (with CoroEarly/CoroCleanup) is mandatory: without it the llvm.coro.*
 // intrinsics survive to codegen and the module won't compile. The pre-split
 // sroa/early-cse/simplifycfg/instcombine run inside the CGSCC nest (after
@@ -213,7 +213,7 @@ bool optimize_module(llvm::Module& m, bool o3) {
     // The runtime's own functions the module calls come in first, so the pipeline
     // inlines them and folds what they are called with. A queue that is only pushed
     // and popped inline can leave its descriptor, and the kernels it points at, with
-    // no reader, which tier 0 does not sweep on its own, so it ends with a global DCE
+    // no reader, which the baseline pipeline does not sweep on its own, so it ends with a global DCE
     // exactly when something was linked.
     const bool linked = link_runtime_bitcode(m);
     // A comb group's function is one straight-line run of thousands of member
@@ -250,9 +250,9 @@ bool optimize_module(llvm::Module& m, bool o3) {
 
     llvm::ModulePassManager mpm;
     if (o3) {
-        // Aggressive tier: LLVM's full default<O3> pipeline, which contains
+        // LLVM O3 mode: LLVM's full default<O3> pipeline, which contains
         // the mandatory coro passes (CoroEarly / CoroSplit in the CGSCC nest /
-        // CoroCleanup) plus the loop/GVN/vectorizer stack tier 0 omits.
+        // CoroCleanup) plus the loop/GVN/vectorizer stack the baseline omits.
         mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
     }
     else {
@@ -275,28 +275,28 @@ bool optimize_module(llvm::Module& m, bool o3) {
     return true;
 }
 
-bool select_codegen_tier(bool o3) {
+bool select_codegen(bool o3, bool profiled) {
     // NOTE: LLVM picks the register-allocation pipeline from the target machine's
-    // optimization level alone; the only way to have tier 0's -O0 code generation
-    // (FastISel) feed the greedy allocator is LLVM's own command-line options,
-    // which are process-global. They are set as an `llc` command line would set
-    // them, and every one is reset to LLVM's default under -O, so a process that
-    // compiles at both tiers in turn gets each tier exactly. Two compilations at
-    // different tiers must not overlap in one process.
+    // optimization level alone; the only way to have the baseline's -O0 code
+    // generation (FastISel) feed the greedy allocator is LLVM's own command-line
+    // options, which are process-global. They are set as an `llc` command line
+    // would set them, and every one is reset to LLVM's default under LLVM O3 mode,
+    // so a process that compiles both ways in turn gets each exactly. Two
+    // compilations of different kinds must not overlap in one process.
     //
     // The greedy allocator and the coalescer cut the instructions hazard3 executes
     // by about a quarter for about a tenth more compile time (measurements in the
     // commit that added this). The other passes the optimized allocation pipeline
     // brings in -- machine scheduling, LICM and copy propagation -- cost compile
     // time and bought no instructions, so they stay off.
-    static constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> kTier0[] = {
+    static constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> kBaseline[] = {
         { "optimize-regalloc", "true" },
         { "enable-misched", "false" },
         { "disable-machine-licm", "true" },
         { "disable-copyprop", "true" },
     };
     const auto& options = llvm::cl::getRegisteredOptions();
-    for (const auto& [name, value] : kTier0) {
+    const auto  set     = [&](llvm::StringRef name, llvm::StringRef value, bool on) {
         const auto it = options.find(name);
         if (it == options.end()) {
             llvm::errs() << "llvm backend: this LLVM has no code generation option '" << name << "'\n";
@@ -304,12 +304,21 @@ bool select_codegen_tier(bool o3) {
         }
         llvm::cl::Option* const option = it->second;
         option->reset();
-        if (!o3 && option->addOccurrence(0, name, value)) {
+        if (on && option->addOccurrence(0, name, value)) {
             llvm::errs() << "llvm backend: cannot set code generation option '" << name << "' to " << value << "\n";
             return false;
         }
+        return true;
+    };
+    for (const auto& [name, value] : kBaseline) {
+        if (!set(name, value, !o3)) {
+            return false;
+        }
     }
-    return true;
+    // With a profile's weights, block placement orders blocks by the ext-TSP
+    // objective over the profile's edge counts, with either pipeline: the order BOLT
+    // picks from an exact profile.
+    return set("enable-ext-tsp-block-placement", "true", profiled);
 }
 
 llvm::Expected<llvm::orc::JITTargetMachineBuilder> host_target() {
@@ -344,7 +353,9 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
     try {
         Backend be(m, ctx, *root, config, resolve);
         be.run();
-        built.modules = be.take_unit_modules();
+        built.modules  = be.take_unit_modules();
+        built.feedback     = be.take_feedback();
+        built.swap_entries = be.take_swap_entries();
     } catch (const BackendError& e) {
         report_backend_error(e, resolve);
         return {};
@@ -391,12 +402,6 @@ BuiltDesign build_modules(const Module& m, llvm::LLVMContext& ctx, const llvm::T
     return built;
 }
 
-// A built module written to bitcode, under the identifier it goes by.
-struct ModuleBitcode {
-    llvm::SmallVector<char, 0> bytes;
-    std::string                name;
-};
-
 // Every module of `built`, in order, as bitcode; `built` is left empty. A
 // read-only traversal of the context the modules share, so it is done on one
 // thread: nothing is written into the context's uniquing tables, but concurrent
@@ -439,7 +444,8 @@ static bool reload_modules(BuiltDesign& built, llvm::LLVMContext* shared,
 llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                                       std::unique_ptr<llvm::LLVMContext> build_ctx,
                                       const SimulationConfig&            config,
-                                      ModuleConsumer                     consume) {
+                                      ModuleConsumer                     consume,
+                                      std::vector<ModuleBitcode>*        keep) {
     const bool stat = stat_on(config.stats, Stat::Parallel);
 
     // Each buffer below is reparsed into its own fresh LLVMContext, so optimize_module,
@@ -448,7 +454,7 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
     // holds them go now: only the bitcode is needed, and a large design's IR is
     // many times its bitcode.
     const auto                       t_serialize = std::chrono::steady_clock::now();
-    const std::vector<ModuleBitcode> bitcode     = serialize_modules(built);
+    std::vector<ModuleBitcode>       bitcode     = serialize_modules(built);
     build_ctx.reset();
     if (stat) {
         fprintf(stderr, "PARALLEL_STAT serialize: %.1f ms\n", ms_since(t_serialize));
@@ -535,6 +541,9 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
     }
     if (!first_err.empty()) {
         return llvm::createStringError(llvm::inconvertibleErrorCode(), first_err);
+    }
+    if (keep != nullptr) {
+        *keep = std::move(bitcode);
     }
     return llvm::Error::success();
 }
@@ -685,10 +694,10 @@ object_machine(const llvm::orc::JITTargetMachineBuilder& target, bool o3) {
 
 // See the declaration. Code generation is LLVM's own pipeline for `tm`'s level, as
 // TargetMachine::addPassesToEmitFile builds it, spelled out only to add machine
-// block placement at tier 0.
+// block placement for baseline code.
 llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module, llvm::TargetMachine& tm) {
-    const bool tier0 = tm.getOptLevel() == llvm::CodeGenOptLevel::None;
-    if (tier0) {
+    const bool baseline = tm.getOptLevel() == llvm::CodeGenOptLevel::None;
+    if (baseline) {
         // HACK, not a profile: no profile exists. Instruction selection copies the
         // IR's branch weights onto the machine CFG's edges only when optimizing or
         // when the target machine declares a profile in use (LLVM 22,
@@ -708,9 +717,9 @@ llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module,
     llvm::TargetPassConfig*    config = tm.createPassConfig(pm);
     pm.add(config);
     pm.add(mmi);
-    if (tier0) {
+    if (baseline) {
         // LLVM schedules block placement only above CodeGenOptLevel::None
-        // (TargetPassConfig::addMachinePasses); tier 0 runs it right after
+        // (TargetPassConfig::addMachinePasses); baseline code runs it right after
         // prolog/epilog insertion.
         config->insertPass(&llvm::PrologEpilogCodeInserterID, &llvm::MachineBlockPlacementID);
     }
@@ -738,7 +747,7 @@ bool emit_objects(const Module&                             m,
                   const LocResolver&                        resolve) {
     assert(config.lower_coro && "an object needs the coroutines lowered");
     const auto t_llvm = std::chrono::steady_clock::now();
-    if (!select_codegen_tier(config.o3)) {
+    if (!select_codegen(config.o3, !config.feedback_use.empty())) {
         return false;
     }
     auto layout = object_machine(target, config.o3);

@@ -1,5 +1,7 @@
 #include "Jit.h"
 
+#include <cassert>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -33,6 +35,7 @@
 
 #include "LlvmBackend.h"
 #include "CoffArm64.h"
+#include "TierUp.h"
 #include "runtime/Runtime.h"
 #include "runtime/Gc.h"
 #include "runtime/Coverage.h"
@@ -91,6 +94,43 @@ private:
     llvm::orc::JITTargetMachineBuilder target_;
 };
 
+// Write `text` to `path`, or say on stderr that `option`'s file cannot be opened.
+void write_text(const std::string& text, const std::string& path, const char* option) {
+    std::FILE* const f = std::fopen(path.c_str(), "wb");
+    if (f == nullptr) {
+        std::fprintf(stderr, "%s: cannot open '%s'\n", option, path.c_str());
+        return;
+    }
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+}
+
+// Read every owner's counters out of the linked design after the run and write
+// the report and the saved profile the config asks for (docs/design/feedback.md).
+// A lookup that fails means the backend defined no array it promised, which is a
+// bug, not a report to skip.
+void write_feedback(llvm::orc::LLJIT& jit, const feedback::Map& map, const SimulationConfig& config) {
+    std::vector<const uint64_t*> arrays;
+    arrays.reserve(map.owners.size());
+    for (const feedback::Owner& owner : map.owners) {
+        auto addr = jit.lookup(owner.symbol);
+        if (!addr) {
+            llvm::errs() << "jit: feedback counters '" << owner.symbol << "': " << llvm::toString(addr.takeError())
+                         << "\n";
+            assert(false && "every owner's counter array is linked");
+            return;
+        }
+        arrays.push_back(addr->toPtr<const uint64_t*>());
+    }
+    const feedback::Profile profile = feedback::read_profile(map, arrays);
+    if (!config.feedback_report.empty()) {
+        write_text(feedback::format_report(map, profile), config.feedback_report, "--feedback");
+    }
+    if (!config.feedback_save.empty()) {
+        write_text(feedback::format_profile(map, profile), config.feedback_save, "--feedback-save");
+    }
+}
+
 } // namespace
 
 #ifdef CLOTHO_EXTRA_ASSERTS
@@ -148,15 +188,19 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
 
     const unsigned n_jobs = llvm::hardware_concurrency(config.compile_jobs).compute_thread_count();
 
-    // Machine-code generation matches the IR tier: -O0 for tier 0 (the backend
-    // pipeline already did the cheap cleanup; FastISel trades code quality for
-    // compile speed, the greedy allocator wins most of it back, block placement
-    // lays out the hot path) and Aggressive under -O.
-    if (!select_codegen_tier(config.o3)) {
+    // Machine-code generation matches the IR pipeline: -O0 for baseline code (the
+    // backend pipeline already did the cheap cleanup; FastISel trades code quality
+    // for compile speed, the greedy allocator wins most of it back, block placement
+    // lays out the hot path) and Aggressive in LLVM O3 mode.
+    if (!select_codegen(config.o3, !config.feedback_use.empty())) {
         return -1;
     }
     jtmb->setCodeGenOptLevel(config.o3 ? llvm::CodeGenOptLevel::Aggressive
                                        : llvm::CodeGenOptLevel::None);
+    // An optimized recompile within the run generates its code as LLVM O3 mode does
+    // (docs/design/TIERING.md, "Swapping code").
+    llvm::orc::JITTargetMachineBuilder swap_target = *jtmb;
+    swap_target.setCodeGenOptLevel(llvm::CodeGenOptLevel::Aggressive);
 
     llvm::orc::LLJITBuilder builder;
     builder.setJITTargetMachineBuilder(std::move(*jtmb));
@@ -732,11 +776,18 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     jd.addGenerator(std::move(*builtins));
 
     // Every module is optimized on the pool and handed to ORC, which compiles them
-    // when `clotho_main` is looked up below.
-    if (auto err = for_each_optimized_module(built, std::move(ctx), config, [&](size_t, OwnedModule&& unit) {
-            llvm::orc::ThreadSafeContext tsc(std::move(unit.ctx));
-            return (*jit)->addIRModule(llvm::orc::ThreadSafeModule(std::move(unit.module), std::move(tsc)));
-        })) {
+    // when `clotho_main` is looked up below. A tier-up keeps their unoptimized
+    // bitcode to recompile from.
+    std::vector<ModuleBitcode> kept;
+    if (auto err = for_each_optimized_module(
+          built,
+          std::move(ctx),
+          config,
+          [&](size_t, OwnedModule&& unit) {
+              llvm::orc::ThreadSafeContext tsc(std::move(unit.ctx));
+              return (*jit)->addIRModule(llvm::orc::ThreadSafeModule(std::move(unit.module), std::move(tsc)));
+          },
+          config.tier_up_after.has_value() ? &kept : nullptr)) {
         llvm::errs() << "jit: " << llvm::toString(std::move(err)) << "\n";
         return -1;
     }
@@ -752,6 +803,14 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
     if (stat) {
         fprintf(stderr, "PARALLEL_STAT lookup(clotho_main) [ORC codegen]: %.1f ms\n", ms_since(t_lookup));
+    }
+    std::unique_ptr<TierUp> tier;
+    if (config.tier_up_after.has_value()) {
+        tier = TierUp::create(
+          **jit, std::move(swap_target), std::move(kept), std::move(built.swap_entries), built.feedback, config);
+        if (tier == nullptr) {
+            return -1;
+        }
     }
 
     auto* fn = sym->toPtr<int32_t (*)()>();
@@ -776,6 +835,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
         .has_stop_time   = config.stop_time_fs.has_value() ? 1 : 0,
         .stop_fs         = config.stop_time_fs.value_or(0),
         .tick_fs         = m.tick_fs,
+        .step_hook       = tier != nullptr ? &TierUp::step : nullptr,
+        .step_hook_arg   = tier.get(),
     };
 
     // Simulation phase: run the compiled design. A $finish does not unwind
@@ -785,6 +846,9 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     const int32_t rc    = rt_run(&run_config, fn);
     if (timings != nullptr) {
         timings->sim_ms += ms_since(t_sim);
+    }
+    if (!config.feedback_report.empty() || !config.feedback_save.empty()) {
+        write_feedback(**jit, built.feedback, config);
     }
 #ifdef CLOTHO_EXTRA_ASSERTS
     // The run is over and nothing of the design is on this stack, so the hook may throw.

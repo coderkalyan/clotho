@@ -1205,9 +1205,11 @@ bool Backend::service_wait_queue(Signal       sig,
         auto* const cont = llvm::BasicBlock::Create(ctx_, "bound.cont", fn);
         // Unlikely: a comb group re-evaluates every member when any of its inputs
         // changes, so most stores leave the value as it was. Block placement then
-        // keeps the unchanged path falling through (generate_object).
-        b_.CreateCondBr(f.changed, chg, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
+        // keeps the unchanged path falling through (generate_object). A profile's
+        // counts replace the guess, and with feedback on the change is counted.
+        const GenBranch g = gen_cond_br(f.changed, chg, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
         b_.SetInsertPoint(chg);
+        emit_gen_taken(g);
         llvm::Value* const mask = b_.CreateLoad(i32, port_elem_ptr(slot, pl.mask));
         if (pl.all != 0) {
             b_.CreateBr(call);
@@ -1286,9 +1288,10 @@ void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
         auto* cont = llvm::BasicBlock::Create(ctx_, "wait.cont", fn);
         // Rare for the reason the bound store's test is (service_wait_queue): most
         // stores of a comb group leave the value as it was, and an edge implies a change.
-        b_.CreateCondBr(fact, body, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
+        const GenBranch g = gen_cond_br(fact, body, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
 
         b_.SetInsertPoint(body);
+        emit_gen_taken(g);
         if (canon) {
             service_static_queue(sig, e);
             service_dynamic_queue(sig, e);
@@ -2191,7 +2194,7 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     llvm::Value* const slots = sym(wake_gv_);
     auto*              entry = b_.GetInsertBlock();
     // A loop that tests at its bottom and carries one pointer and one count is what
-    // tier-0 code generation (which keeps every value that outlives a block in
+    // baseline code generation (which keeps every value that outlives a block in
     // memory) makes the least of: this is the shape of every wake a store makes.
     b_.CreateCondBr(b_.CreateICmpNE(count, b_.getInt32(0)), body, done);
 

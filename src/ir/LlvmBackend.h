@@ -28,18 +28,35 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 
+#include "Feedback.h"
 #include "Module.h"
 #include "SimConfig.h"
 #include "Timing.h"
 
 namespace clotho::ir {
 
+// A unit's entry a recompile can replace (docs/design/TIERING.md, "Swapping
+// code"): the entry of a schedule group of one row, which its instances' wake
+// slots hold, by the module that defines it and its symbol.
+struct SwapEntry {
+    std::string module;
+    std::string symbol;
+};
+
+// Root's `{ptr slots, i64 count}` of the `clotho.wake` table, defined only under
+// `config.tier_up_after`: where the host repoints a slot at a recompiled entry.
+inline constexpr const char* kSwapWakeSymbol = "clotho.swap.wake";
+
 // The lowered design: modules[0] is the root module (state globals, scheduler
 // machinery, functions, the `clotho_main` entry rt_run calls), followed by one
 // module per elaborated-definition unit holding its single-scope process groups
-// (config.split; a single root module otherwise).
+// (config.split; a single root module otherwise). `feedback` says what each
+// feedback counter the modules define means; empty unless
+// `config.feedback_report` asked for counters. `swap_entries` are sorted.
 struct BuiltDesign {
     std::vector<std::unique_ptr<llvm::Module>> modules;
+    feedback::Map                              feedback;
+    std::vector<SwapEntry>                     swap_entries;
 };
 
 // The machine Clotho runs on as a compilation target: its triple, CPU and CPU
@@ -78,29 +95,37 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
                                       const SimulationConfig&    config  = {},
                                       const LocResolver&         resolve = {});
 
-// Link the runtime bitcode a module calls into it (ir/llvm/RuntimeBitcode.h), then run
-// Clotho's coroutine-lowering pipeline (Tier 0 or, under `o3`, LLVM's
-// default<O3>) on one module in place. Returns false (reason on errs()) only
-// if the pipeline string is rejected; see build_modules for the call sequence
-// (optimize_module then re-verify).
+// Link the runtime bitcode a module calls into it (ir/llvm/RuntimeBitcode.h), then
+// run Clotho's baseline pipeline (coroutine lowering and a short cleanup) or, under
+// `o3` (LLVM O3 mode), LLVM's default<O3> on one module in place. Returns false
+// (reason on errs()) only if the pipeline string is rejected; see build_modules
+// for the call sequence (optimize_module then re-verify).
 bool optimize_module(llvm::Module& m, bool o3);
 
-// Configure LLVM's machine-code pipeline for the tier about to generate code:
-// under `o3`, LLVM's defaults for an Aggressive target machine; otherwise -O0
-// code generation with the greedy register allocator and the coalescer
-// (generate_object adds block placement). Process global (LLVM options), so call
-// it before each compilation that generates code and never while another one is
-// generating code. Returns false, with the reason on errs(), if this LLVM lacks
+// Weight every branch of `m` whose site (`!clotho.site`, tagged with any feedback
+// on) `weights` has counts for, replacing whatever weights lowering guessed. For
+// a compilation laid out by a profile, before optimize_module: `--feedback-use`
+// with a saved one, or a recompile with a run's counters.
+void apply_profile(llvm::Module& m, const feedback::Weights& weights);
+
+// Configure LLVM's machine-code pipeline for the code about to be generated: under
+// `o3` (LLVM O3 mode), LLVM's defaults for an Aggressive target machine; otherwise
+// the baseline's -O0 code generation with the greedy register allocator and the
+// coalescer (generate_object adds block placement). `profiled` (a profile's
+// weights: `feedback_use`, or an optimized recompile) has block placement order
+// blocks by ext-TSP over the profile's counts. Process global (LLVM options), so
+// call it before each compilation that generates code and never while another one
+// is generating code. Returns false, with the reason on errs(), if this LLVM lacks
 // one of the options.
-bool select_codegen_tier(bool o3);
+bool select_codegen(bool o3, bool profiled);
 
 // The object code of `module` for `tm`, in memory: `build` writes it to a file and
-// the JIT links it, so the two cannot lay code out differently. Both tiers run
-// machine block placement on the branch weights the backend emits (`!prof`), so a
-// rare path (a store that changed its value, an X operand, a failed check) is the
-// taken jump and the common path falls through; LLVM runs it only when
-// optimizing, so at tier 0 this adds it and marks `tm` as using a profile (a hack,
-// documented at the definition).
+// the JIT links it, so the two cannot lay code out differently. Baseline code and
+// LLVM O3 mode both run machine block placement on the branch weights the backend
+// emits (`!prof`), so a rare path (a store that changed its value, an X operand, a
+// failed check) is the taken jump and the common path falls through; LLVM runs it
+// only when optimizing, so for baseline code this adds it and marks `tm` as using
+// a profile (a hack, documented at the definition).
 llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module, llvm::TargetMachine& tm);
 
 // A module and the LLVMContext it lives in. The context is declared first, so it
@@ -115,6 +140,12 @@ struct OwnedModule {
 // concurrently with the calls for other modules.
 using ModuleConsumer = llvm::function_ref<llvm::Error(size_t index, OwnedModule&& optimized)>;
 
+// A built module written to bitcode, under the identifier it goes by.
+struct ModuleBitcode {
+    llvm::SmallVector<char, 0> bytes;
+    std::string                name;
+};
+
 // The per-module half of compilation, shared by `run` (the consumer hands the module
 // to the JIT) and `build` (it generates an object), so the two cannot drift. The
 // modules of `built`, an unoptimized build_modules_unoptimized result, are written
@@ -125,10 +156,22 @@ using ModuleConsumer = llvm::function_ref<llvm::Error(size_t index, OwnedModule&
 // optimize_module (`config.o3`), verified, and passed to `consume`. The first
 // failure is returned, with its reason, and modules not yet started are
 // skipped. `config.stats` `parallel` reports the phase's timings on stderr.
+// `keep`, if given, receives the unoptimized bitcode, in module order, for a
+// recompile within the run.
 llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                                       std::unique_ptr<llvm::LLVMContext> build_ctx,
                                       const SimulationConfig&            config,
-                                      ModuleConsumer                     consume);
+                                      ModuleConsumer                     consume,
+                                      std::vector<ModuleBitcode>*        keep = nullptr);
+
+// Turn `m`, a unit module read back from its unoptimized bitcode, into the code of
+// a recompile that replaces `entries` (docs/design/TIERING.md, "Swapping code"):
+// it keeps the bodies `entries` reach, and every other definition binds to the
+// module's first compilation, which stays linked: a global becomes a declaration
+// (a constant one `available_externally`), an external function
+// `available_externally`, and what the entries do not reach goes. The stores to
+// the feedback counters `counters` name are dropped, so the copy counts nothing.
+void make_swap_copy(llvm::Module& m, std::span<const std::string> entries, std::span<const std::string> counters);
 
 // Lower every process in `m` to an LLVM function and write textual LLVM IR for
 // the host target to `os`. Returns false (and writes the reason to

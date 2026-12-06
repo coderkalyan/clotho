@@ -166,8 +166,8 @@ and statement stepping is the one item that needs new per-statement emission.
   `SimulationConfig::as_written` (every declared signal keeps storage; a comb
   group's local net would otherwise live in an alloca and be uninspectable,
   comb-fusion.md), and enables each phase's debug emissions. Machine codegen is
-  already `CodeGenOptLevel::None` unless `o3`, but tier-0 `inline` and
-  `sroa`/`instcombine`/`dce` still destroy frame locals. Debug mode changes
+  already `CodeGenOptLevel::None` unless `o3`, but the baseline pipeline's
+  `inline` and `sroa`/`instcombine`/`dce` still destroy frame locals. Debug mode changes
   performance and observability, never semantics: the existing suite must pass
   identically with it on. The adapter names the mode in an `output` event at
   launch and `clotho run --debug` (a `run`/`build`-scoped option needing a

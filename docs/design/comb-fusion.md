@@ -129,7 +129,7 @@ it does.
 - Instance state orders fields by ABI alignment, widest first, then declaration
   order: no padding between signals (`modular-compilation.md`, "The instance record").
 - A group body is a long straight line of loads and stores of instance state, so the
-  tier-0 pipeline runs `early-cse<memssa>` and `gvn` with MemorySSA/MemoryDependence
+  baseline pipeline runs `early-cse<memssa>` and `gvn` with MemorySSA/MemoryDependence
   limits raised to 100000. The instance record's base loads are `!invariant.load`; a
   thunk group's body carries scoped `noalias` for three scopes (own state, foreign
   state, the record), with its wake calls `noalias` against state.

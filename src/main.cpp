@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -394,6 +395,10 @@ struct Options {
     std::vector<std::string>   dpi_libs;
     std::vector<std::string>   path_prefix_maps;
     std::optional<bool>        perf_jitdump;
+    std::optional<std::string> feedback;
+    std::optional<std::string> feedback_save;
+    std::optional<std::string> feedback_use;
+    std::optional<std::string> tier_up;
     std::optional<std::string> sidecar;
     std::optional<std::string> target;
     std::optional<std::string> hierarchy;
@@ -606,6 +611,35 @@ void register_options(Registry& r, Options& o) {
                     o.perf_jitdump,
                     "Let `perf` see names for the design's compiled code (writes a jitdump under "
                     "$JITDUMPDIR); for profiling clotho");
+    r.add_developer(bit(Command::Run),
+                    "--feedback",
+                    o.feedback,
+                    "Count which way each branch of the design goes and write the counts here, by "
+                    "source location, when the run ends; for working on clotho's optimizer",
+                    "<file>",
+                    slang::CommandLineFlags::FilePath);
+    r.add_developer(bit(Command::Run),
+                    "--feedback-save",
+                    o.feedback_save,
+                    "Save the run's branch counts here for a later --feedback-use; for working on "
+                    "clotho's optimizer",
+                    "<file>",
+                    slang::CommandLineFlags::FilePath);
+    r.add_developer(kBuildRun,
+                    "--feedback-use",
+                    o.feedback_use,
+                    "Lay the compiled code out from branch counts a run saved with --feedback-save; "
+                    "for working on clotho's optimizer",
+                    "<file>",
+                    slang::CommandLineFlags::FilePath);
+    r.add_developer(bit(Command::Run),
+                    "--tier-up",
+                    o.tier_up,
+                    "Recompile the design's comb thunks as optimized code from the run's branch "
+                    "counts, once this many time steps have ended, and swap them in; `stress` swaps "
+                    "at the first step and then alternates baseline and optimized code at every step. For working on "
+                    "clotho's optimizer",
+                    "<steps|stress>");
     r.add(kAny, "-h,--help", o.help, "Show this help and exit");
     r.add(kAny, "--help-all", o.help_all, "Show every option, slang's included, and exit");
     r.add(kAny, "--version", o.version, "Show version information and exit");
@@ -1347,9 +1381,11 @@ int main(int argc, char** argv) {
             config.stats |= static_cast<uint32_t>(Stat::UnitCode);
         } else if (name == "never-x") {
             config.stats |= static_cast<uint32_t>(Stat::NeverX);
+        } else if (name == "tier-up") {
+            config.stats |= static_cast<uint32_t>(Stat::TierUp);
         } else {
             return usage_error(std::format("unknown --stat '{}'; expected dedup, dedup-sets, comb-fuse, "
-                                           "finish, parallel, units, unit-code or never-x",
+                                           "finish, parallel, units, unit-code, never-x or tier-up",
                                            name));
         }
     }
@@ -1377,6 +1413,24 @@ int main(int argc, char** argv) {
     // than looked up at startup, for the reason check_scope records: the emitted
     // coverage model carries its own destination.
     config.coverage_report = options.coverage.value_or(config.coverage_report);
+    config.feedback_report = options.feedback.value_or(config.feedback_report);
+    config.feedback_save   = options.feedback_save.value_or(config.feedback_save);
+    config.feedback_use    = options.feedback_use.value_or(config.feedback_use);
+    if (options.tier_up.has_value()) {
+        if (*options.tier_up == "stress") {
+            config.tier_up_after  = 0;
+            config.tier_up_stress = true;
+        } else {
+            uint64_t   steps   = 0;
+            const auto end     = options.tier_up->data() + options.tier_up->size();
+            const auto [p, ec] = std::from_chars(options.tier_up->data(), end, steps);
+            if (ec != std::errc{} || p != end || options.tier_up->empty()) {
+                return usage_error(
+                  std::format("invalid --tier-up '{}': expected a number of time steps or 'stress'", *options.tier_up));
+            }
+            config.tier_up_after = steps;
+        }
+    }
     // Class objects are always collected (LRM 8.4 makes reclamation unobservable,
     // and docs/design/garbage-collection.md records the measurements that made
     // an uncollected mode not worth keeping). What is left on the CLI only tunes

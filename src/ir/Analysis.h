@@ -81,6 +81,13 @@ struct TagInfo {
     // arming park that this table does not name.
     bool arms_wake = false;
 
+    // Can park the process mid-body: execution may stop here and resume later, or never
+    // (the run ends, a `kill` or a remote `disable` lands while parked). Implies
+    // `blocks_thunk`. The backend polls for an abort after one (Backend::emit_resume_polls),
+    // and branch feedback counts the activations that continue past one
+    // (docs/design/feedback.md).
+    bool suspends = false;
+
     // Maps to hardware. This is the process-legalization WHITELIST and it defaults
     // to false, so an unclassified opcode makes its process unsynthesizable rather
     // than silently legalizing into the wrong thing -- the same fail-safe polarity

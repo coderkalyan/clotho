@@ -53,6 +53,10 @@ enum class Stat : uint32_t {
     // The x/z analysis's reach: how many 4-state signals it proves never x, never
     // z, and both (docs/design/never-x-inference.md), nets and variables apart.
     NeverX = 1u << 7,
+    // Tier-up (`tier_up_after`): what the recompile replaced, how long it took,
+    // where it was installed, and under stress how often baseline and optimized
+    // code alternated.
+    TierUp = 1u << 8,
 };
 
 [[nodiscard]] inline bool stat_on(uint32_t stats, Stat s) {
@@ -148,11 +152,11 @@ struct SimulationConfig {
     // off, which is what the tests A/B. They are deliberately NOT on the CLI —
     // an operator has no reason to reach for one.
     bool z_elision = true;
-    // Opt-in aggressive tier: replace the tier-0 coroutine pipeline with
-    // LLVM's default<O3> module pipeline (which includes the coro passes) and
-    // raise machine codegen from None (FastISel, greedy allocator) to Aggressive.
-    // Costs compile time; wins simulation time on long traces
-    // (docs/design/TIERING.md, select_codegen_tier).
+    // LLVM O3 mode (`-O`): replace the baseline coroutine pipeline with LLVM's
+    // default<O3> module pipeline (which includes the coro passes) and raise
+    // machine codegen from None (FastISel, greedy allocator) to Aggressive. Costs
+    // compile time; wins simulation time on long traces. Transitional: outside the
+    // tier ladder and to be removed (docs/design/TIERING.md, "Names").
     bool o3 = false;
     // Fuse always-processes with identical canonical sensitivity into one
     // coroutine (see compute_fusion_groups in ir/llvm/Analyses.cpp). Disable for
@@ -292,6 +296,32 @@ struct SimulationConfig {
     // a `build` and the `run` of what it built are given the same file (LRM 19,
     // docs/design/functional-coverage.md).
     std::string coverage_report;
+    // Where to write the branch-feedback report (`--feedback=<file>`, `run` only);
+    // empty, the default, instruments nothing. Each data-dependent branch counts
+    // the edges it takes, per definition, and the report lists them by source
+    // location (docs/design/feedback.md). The counters cost simulation time and
+    // never change what the design computes.
+    std::string feedback_report;
+    // Where to save the run's raw feedback counters (`--feedback-save=<file>`, `run`
+    // only), for a later compilation's `feedback_use`. Instruments like
+    // `feedback_report`; either one turns the counters on.
+    std::string feedback_save;
+    // A profile saved by `feedback_save` to compile with (`--feedback-use=<file>`):
+    // each branch it covers gets its counted edge weights, and block placement lays
+    // the code out from them (docs/design/feedback.md). A body whose layout no longer
+    // matches what was saved gets none. Changes code layout, never semantics.
+    std::string feedback_use;
+    // Recompile each unit's comb thunks as optimized code during the run, weighted
+    // by the run's counters, and swap them in at a time-step boundary (`--tier-up`,
+    // `run` only; docs/design/TIERING.md, "Swapping code"). Off when unset; otherwise
+    // the compile starts once this many time steps have ended, on its own thread,
+    // and is installed at the first boundary after it is done. Turns the counters
+    // on, as `feedback_report` does. Changes speed, never what the design computes.
+    std::optional<uint64_t> tier_up_after;
+    // With `tier_up_after`: the boundary that starts the compile waits for it,
+    // and every boundary after alternates the baseline and optimized entries
+    // (`--tier-up=stress`), so both run interleaved through the rest of the run.
+    bool tier_up_stress = false;
     // Stop the simulation at this absolute simulation time, in femtoseconds
     // (`--stop-time`); unset runs until $finish or until no event remains.
     std::optional<uint64_t> stop_time_fs;
