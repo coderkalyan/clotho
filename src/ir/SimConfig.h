@@ -322,6 +322,15 @@ struct SimulationConfig {
     // and every boundary after alternates the baseline and optimized entries
     // (`--tier-up=stress`), so both run interleaved through the rest of the run.
     bool tier_up_stress = false;
+    // Steady-state census (experiment, src/ir/Census.h; env CLOTHO_CENSUS=<file>,
+    // CLOTHO_CENSUS_T1 / _T2 in ticks): the report file, empty for off, and the
+    // times the two windows start.
+    std::string census_report;
+    uint64_t    census_t1 = 0;
+    uint64_t    census_t2 = 0;
+    // Speculation proof of concept (env CLOTHO_SPEC_FILE): the census's file of
+    // folding loads and redundant stores, which lowering tags.
+    std::string spec_file;
     // Stop the simulation at this absolute simulation time, in femtoseconds
     // (`--stop-time`); unset runs until $finish or until no event remains.
     std::optional<uint64_t> stop_time_fs;

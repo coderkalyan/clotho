@@ -4,6 +4,7 @@
 #include "ir/TierUp.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -32,7 +33,8 @@ TierUp::TierUp(llvm::orc::LLJIT&                  jit,
   , after_(*config.tier_up_after)
   , stress_(config.tier_up_stress)
   , stats_(stat_on(config.stats, Stat::TierUp))
-  , jobs_(config.compile_jobs) {}
+  , jobs_(config.compile_jobs)
+  , spec_apply_(std::getenv("CLOTHO_SPEC_APPLY") != nullptr) {}
 
 std::unique_ptr<TierUp> TierUp::create(llvm::orc::LLJIT&                  jit,
                                        llvm::orc::JITTargetMachineBuilder target,
@@ -81,17 +83,37 @@ std::unique_ptr<TierUp> TierUp::create(llvm::orc::LLJIT&                  jit,
 TierUp::~TierUp() {
     // A compile the run no longer needs: the modules not yet started are skipped.
     cancel_.store(true, std::memory_order_relaxed);
+    if (const char* const ctl = std::getenv("CLOTHO_PERF_CTL"); ctl != nullptr && state_ == State::Installed) {
+        if (std::FILE* const f = std::fopen(ctl, "w")) {
+            std::fputs("disable\n", f);
+            std::fclose(f);
+        }
+    }
     if (thread_.joinable()) {
         thread_.join();
     }
     if (stats_ && stress_ && state_ == State::Installed) {
         llvm::errs() << "tier-up: " << alternations_ << " alternations\n";
     }
+    if (stats_ && state_ == State::Installed) {
+        const double   ms    = std::chrono::duration<double, std::milli>(last_t_ - install_t_).count();
+        const uint64_t steps = steps_ - install_steps_;
+        llvm::errs() << "tier-up: after install " << steps << " steps in " << llvm::format("%.1f", ms) << " ms, "
+                     << llvm::format("%.1f", steps != 0 ? ms * 1e6 / static_cast<double>(steps) : 0.0)
+                     << " ns/step\n";
+    }
 }
 
 void TierUp::step(void* self) {
     TierUp& t = *static_cast<TierUp*>(self);
     ++t.steps_;
+    switch (t.state_) {
+        case State::Installed:
+            t.last_t_ = std::chrono::steady_clock::now();
+            break;
+        default:
+            break;
+    }
     switch (t.state_) {
         case State::Waiting:
             if (t.steps_ >= t.after_) {
@@ -118,7 +140,9 @@ void TierUp::start() {
     // The counters as the run left them: the sim thread writes them, so the
     // compile reads this copy.
     profile_ = feedback::read_profile(map_, counters_);
-    if (stress_) {
+    // CLOTHO_SPEC_SYNC (proof of concept): compile here and install at this
+    // boundary, so both arms of an A/B swap at the same step.
+    if (stress_ || std::getenv("CLOTHO_SPEC_SYNC") != nullptr) {
         compile();
         install();
         return;
@@ -182,6 +206,15 @@ void TierUp::compile() {
             return;
         }
         llvm::Module& m = **parsed;
+        if (spec_apply_) {
+            SpecStats s;
+            apply_speculation(m, s);
+            const std::lock_guard<std::mutex> lock(error_mu);
+            spec_.loads += s.loads;
+            spec_.conflicts += s.conflicts;
+            spec_.pairs += s.pairs;
+            spec_.pairs_skipped += s.pairs_skipped;
+        }
         apply_profile(m, weights);
         make_swap_copy(m, entries, counters);
         if (!optimize_module(m, true)) {
@@ -191,6 +224,16 @@ void TierUp::compile() {
         if (llvm::verifyModule(m, &llvm::errs())) {
             fail("'" + unit.name + "': fails verification");
             return;
+        }
+        // Proof of concept: write the optimized copy of the units whose name holds
+        // CLOTHO_SPEC_DUMP_UNIT into the directory CLOTHO_SPEC_DUMP.
+        if (const char* dir = std::getenv("CLOTHO_SPEC_DUMP"), *want = std::getenv("CLOTHO_SPEC_DUMP_UNIT");
+            dir != nullptr && want != nullptr && unit.name.find(want) != std::string::npos) {
+            std::error_code      ec;
+            llvm::raw_fd_ostream os(std::string(dir) + "/" + unit.name + (spec_apply_ ? ".B.ll" : ".A.ll"), ec);
+            if (!ec) {
+                m.print(os, nullptr);
+            }
         }
         auto object = generate_object(m, **tm);
         if (!object) {
@@ -247,9 +290,24 @@ void TierUp::install() {
     }
     on_new_ = true;
     state_  = State::Installed;
+    install_t_     = std::chrono::steady_clock::now();
+    last_t_        = install_t_;
+    install_steps_ = steps_;
+    // Proof of concept: `perf stat|record -D -1 --control fifo:<CLOTHO_PERF_CTL>`
+    // counts from the install on.
+    if (const char* const ctl = std::getenv("CLOTHO_PERF_CTL"); ctl != nullptr) {
+        if (std::FILE* const f = std::fopen(ctl, "w")) {
+            std::fputs("enable\n", f);
+            std::fclose(f);
+        }
+    }
     if (stats_) {
         llvm::errs() << "tier-up: " << entries_.size() << " entries compiled in " << llvm::format("%.1f", compile_ms_)
                      << " ms, installed after step " << steps_ << " in " << swapped_.size() << " slots\n";
+        if (spec_apply_) {
+            llvm::errs() << "tier-up: speculation replaced " << spec_.loads << " loads (" << spec_.conflicts
+                         << " conflicts), " << spec_.pairs << " store pairs (" << spec_.pairs_skipped << " skipped)\n";
+        }
     }
 }
 

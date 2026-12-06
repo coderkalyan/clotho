@@ -4,6 +4,7 @@
 // time-step boundary (docs/design/TIERING.md, "Swapping code").
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <thread>
@@ -79,6 +80,13 @@ private:
     const bool                         stats_;
     // Compile threads (SimulationConfig::compile_jobs; 0 is the machine's).
     const unsigned jobs_;
+    // Speculation proof of concept (CLOTHO_SPEC_APPLY): what the recompile replaced,
+    // and the steps and time after the install.
+    const bool                            spec_apply_;
+    SpecStats                             spec_;
+    std::chrono::steady_clock::time_point install_t_{};
+    std::chrono::steady_clock::time_point last_t_{};
+    uint64_t                              install_steps_ = 0;
 
     Slot*    slots_   = nullptr;
     uint64_t n_slots_ = 0;

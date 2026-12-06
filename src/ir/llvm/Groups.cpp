@@ -866,9 +866,12 @@ void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
     sched_.clear();
     sched_of_.assign(groups_.size(), 0);
     std::map<std::tuple<EventSet, bool, bool>, uint32_t> shared;
+    // Speculation proof of concept (CLOTHO_SPEC_NO_SHARE): every group its own
+    // schedule group, so each row gets a unit entry the tier-up can swap.
+    const bool share = std::getenv("CLOTHO_SPEC_NO_SHARE") == nullptr;
     for (uint32_t g = 0; g < groups_.size(); ++g) {
         const Process& front = all[groups_[g].front()];
-        if (thunk_group_[g] && !group_comb_[g] && !group_events_[g].empty()) {
+        if (share && thunk_group_[g] && !group_comb_[g] && !group_events_[g].empty()) {
             auto       key = std::make_tuple(canonical_events(group_events_[g]), front.self_start, front.reactive_home);
             const auto [it, fresh] = shared.try_emplace(std::move(key), static_cast<uint32_t>(sched_.size()));
             if (!fresh) {
@@ -946,6 +949,12 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         const uint32_t ua  = group_unit_anchor_[g0];
         const bool     one = sg.rows.size() == 1;
         if (one && ua != SignalSlot::no_anchor) {
+            // Census (experiment): the members of a group a recompile can swap.
+            for (const uint32_t m : groups_[g0]) {
+                if (const auto cit = census_of_.find(&mod_.processes()[m].ir); cit != census_of_.end()) {
+                    census_.bodies[cit->second].swap = true;
+                }
+            }
             llvm::Function*& entry = unit_entry[group_fns[g0]];
             if (entry == nullptr) {
                 entry = emit_unit_entry(group_fns[g0], g0);

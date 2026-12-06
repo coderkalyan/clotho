@@ -918,6 +918,12 @@ void Backend::service_after_write(const Guarded& g, ServiceSnapshot old) {
         } else if (old.mm != nullptr) {
             llvm::Value* const new_mm = load_lv_mm(lv);
             llvm::Value* const new_z  = old.z != nullptr ? load_lv_z(lv) : nullptr;
+            // Speculation proof of concept: a store the census found redundant
+            // leaves the slot as it was (apply_speculation).
+            if (spec_store_here()) {
+                spec_tag_pair(old.mm, new_mm);
+                spec_tag_pair(old.z, new_z);
+            }
             if (old.track != nullptr) {
                 // Every changing store is an event for the gated reader (LRM 4.3),
                 // one that reverts later in this activation included.

@@ -20,6 +20,8 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1390,6 +1392,10 @@ public:
     // What each feedback counter the modules define means (BuiltDesign::feedback).
     feedback::Map take_feedback() {
         return std::move(feedback_);
+    }
+
+    census::Map take_census() {
+        return std::move(census_);
     }
 
     // The unit entries a recompile can replace (BuiltDesign::swap_entries).
@@ -2768,6 +2774,21 @@ private:
     // array, and with `config_.feedback_use`, read each body's saved weights.
     // Before any body lowers.
     void plan_feedback();
+
+    // Steady-state census (experiment, ir/Census.h): lay out every body's counters
+    // before any body lowers, then instrument each instruction around its lowering.
+    void         plan_census();
+    void         emit_census_pre(Index i);
+    void         emit_census_post(Index i);
+    llvm::Value* census_slot(uint32_t owner, uint32_t slot);
+    void         emit_census_addr(uint32_t owner, uint32_t slot, llvm::Value* addr);
+
+    // Speculation proof of concept (ir/Census.h): read CLOTHO_SPEC_FILE, then tag
+    // the folding loads' values and the redundant stores' old/new snapshots.
+    void plan_spec();
+    void emit_spec_tags(Index i);
+    void spec_tag_pair(llvm::Value* old_v, llvm::Value* new_v);
+    bool spec_store_here() const;
 
     // Tag the branch `br` lowering the reported branch `inst` of the body being
     // lowered with its site (`!clotho.site`), by which apply_profile weights it
@@ -5563,6 +5584,21 @@ private:
         uint32_t body  = 0;
     };
     feedback::Map                                         feedback_;
+    census::Map                                           census_;
+    std::vector<llvm::GlobalVariable*>                    census_gvs_;
+    ankerl::unordered_dense::map<const Ir*, uint32_t>     census_of_;
+    struct SpecPart {
+        uint32_t    bits = 0;
+        bool        fp   = false;
+        llvm::APInt value;
+    };
+    struct SpecBody {
+        std::unordered_map<uint32_t, std::vector<SpecPart>> loads;
+        std::unordered_set<uint32_t>                        stores;
+    };
+    std::map<std::string, SpecBody>                         spec_bodies_;
+    ankerl::unordered_dense::map<const Ir*, const SpecBody*> spec_of_;
+    uint32_t                                                spec_pairs_ = 0;
     std::vector<llvm::GlobalVariable*>                    feedback_gvs_;
     ankerl::unordered_dense::map<const Ir*, FeedbackBody> feedback_of_;
     // Each lowered Ir's body as its sites name it (`!{owner symbol, kind, ordinal}`),

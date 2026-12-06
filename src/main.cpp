@@ -1416,6 +1416,16 @@ int main(int argc, char** argv) {
     config.feedback_report = options.feedback.value_or(config.feedback_report);
     config.feedback_save   = options.feedback_save.value_or(config.feedback_save);
     config.feedback_use    = options.feedback_use.value_or(config.feedback_use);
+    if (const char* const census = std::getenv("CLOTHO_CENSUS"); census != nullptr && *census != '\0') {
+        config.census_report = census;
+        const char* const t1 = std::getenv("CLOTHO_CENSUS_T1");
+        const char* const t2 = std::getenv("CLOTHO_CENSUS_T2");
+        config.census_t1     = t1 != nullptr ? std::strtoull(t1, nullptr, 10) : 0;
+        config.census_t2     = t2 != nullptr ? std::strtoull(t2, nullptr, 10) : UINT64_MAX;
+    }
+    if (const char* const spec = std::getenv("CLOTHO_SPEC_FILE"); spec != nullptr && *spec != '\0') {
+        config.spec_file = spec;
+    }
     if (options.tier_up.has_value()) {
         if (*options.tier_up == "stress") {
             config.tier_up_after  = 0;

@@ -150,6 +150,8 @@ void Backend::run() {
     // After plan_subroutines and build_sched_flags: a body's feedback key is its
     // ordinal in its unit.
     plan_feedback();
+    plan_census();
+    plan_spec();
     env_ = root_env_.get();
     // Before any body: a vtable thunk and an export thunk name the record of an
     // instance, which main fills only if it exists by then.

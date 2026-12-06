@@ -28,6 +28,7 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 
+#include "Census.h"
 #include "Feedback.h"
 #include "Module.h"
 #include "SimConfig.h"
@@ -56,6 +57,7 @@ inline constexpr const char* kSwapWakeSymbol = "clotho.swap.wake";
 struct BuiltDesign {
     std::vector<std::unique_ptr<llvm::Module>> modules;
     feedback::Map                              feedback;
+    census::Map                                census;
     std::vector<SwapEntry>                     swap_entries;
 };
 
@@ -172,6 +174,14 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
 // `available_externally`, and what the entries do not reach goes. The stores to
 // the feedback counters `counters` name are dropped, so the copy counts nothing.
 void make_swap_copy(llvm::Module& m, std::span<const std::string> entries, std::span<const std::string> counters);
+
+// Speculation proof of concept (ir/Census.h): in a recompile's copy, replace every
+// load lowering tagged with its census value, and every redundant store's old
+// snapshot with its new one where the new one dominates the old one's uses.
+struct SpecStats {
+    uint64_t loads = 0, conflicts = 0, pairs = 0, pairs_skipped = 0;
+};
+void apply_speculation(llvm::Module& m, SpecStats& stats);
 
 // Lower every process in `m` to an LLVM function and write textual LLVM IR for
 // the host target to `os`. Returns false (and writes the reason to

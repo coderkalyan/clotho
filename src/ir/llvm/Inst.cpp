@@ -17,6 +17,7 @@ void Backend::lower_region(std::span<const Index> region) {
         // The executions reaching `i`, where the flow before it does not give them
         // and a branch its lowering adds needs them (feedback::GenSite).
         emit_feedback_probe(i, feedback::ProbeKind::Reach);
+        emit_census_pre(i);
         // The branches `i`'s own lowering adds are keyed by it, in order; a nested
         // region's instructions key their own.
         const uint32_t outer_inst = std::exchange(gen_inst_, static_cast<uint32_t>(i));
@@ -42,6 +43,8 @@ void Backend::lower_region(std::span<const Index> region) {
         if (b_.GetInsertBlock()->getTerminator() != nullptr) {
             break;
         }
+        emit_census_post(i);
+        emit_spec_tags(i);
         emit_xz_audit(i);
         // Back from a park (emit_resume_polls).
         if (tag_info(t).suspends) {

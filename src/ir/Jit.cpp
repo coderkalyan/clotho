@@ -33,6 +33,7 @@
 #include <llvm/Support/Threading.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include "Census.h"
 #include "LlvmBackend.h"
 #include "CoffArm64.h"
 #include "TierUp.h"
@@ -672,6 +673,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("memcpy", &std::memcpy);
     expose("memmove", &std::memmove);
     expose("memcmp", &std::memcmp);
+    expose("clotho_census_write", &clotho_census_write);
+    expose("clotho_census_addr", &clotho_census_addr);
 #if defined(__MINGW32__)
     // Symbols a MinGW target emits that live in the static CRT and libgcc, where
     // the process-symbol generator below cannot see them: the 128-bit division
@@ -812,6 +815,22 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
             return -1;
         }
     }
+    const bool census_on = !config.census_report.empty();
+    if (census_on) {
+        std::vector<uint64_t*> arrays;
+        std::vector<uint32_t>  sizes;
+        for (const census::Owner& owner : built.census.owners) {
+            auto addr = (*jit)->lookup(owner.symbol);
+            if (!addr) {
+                llvm::errs() << "jit: census counters '" << owner.symbol << "': " << llvm::toString(addr.takeError())
+                             << "\n";
+                return -1;
+            }
+            arrays.push_back(addr->toPtr<uint64_t*>());
+            sizes.push_back(std::max<uint32_t>(owner.counters, 1));
+        }
+        census::arm(config.census_t1, config.census_t2, std::move(arrays), std::move(sizes));
+    }
 
     auto* fn = sym->toPtr<int32_t (*)()>();
     if (timings != nullptr) {
@@ -835,7 +854,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
         .has_stop_time   = config.stop_time_fs.has_value() ? 1 : 0,
         .stop_fs         = config.stop_time_fs.value_or(0),
         .tick_fs         = m.tick_fs,
-        .step_hook       = tier != nullptr ? &TierUp::step : nullptr,
+        .step_hook       = tier != nullptr ? &TierUp::step : census_on ? &census::step : nullptr,
         .step_hook_arg   = tier.get(),
     };
 
@@ -849,6 +868,19 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
     if (!config.feedback_report.empty() || !config.feedback_save.empty()) {
         write_feedback(**jit, built.feedback, config);
+    }
+    if (census_on) {
+        write_text(census::report(built.census,
+                                  [&](const std::string& name) -> const void* {
+                                      auto addr = (*jit)->lookup(name);
+                                      if (!addr) {
+                                          llvm::consumeError(addr.takeError());
+                                          return nullptr;
+                                      }
+                                      return addr->toPtr<const void*>();
+                                  }),
+                   config.census_report,
+                   "census");
     }
 #ifdef CLOTHO_EXTRA_ASSERTS
     // The run is over and nothing of the design is on this stack, so the hook may throw.
