@@ -106,6 +106,11 @@ struct Plan {
     // from the assumed one calls clotho_spec_watch, and the run goes on correct
     // (finds the slots that change within a time step, which sampling misses).
     bool watch = false;
+    // CLOTHO_SPEC_EXIT: what a guard that exits to generic code at once would
+    // leave: no broken byte, and loads fold after a sunk store of their slot too
+    // (a passing guard left memory at the value). Unsound after a fire here, as
+    // nothing exits yet; for measuring with none.
+    bool exit_model = false;
 };
 
 void resolve(llvm::Module& m, const Plan& plan, Stats& stats);

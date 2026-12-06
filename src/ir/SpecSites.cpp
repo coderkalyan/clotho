@@ -140,7 +140,7 @@ void resolve(llvm::Module& m, const Plan& plan, Stats& stats) {
         for (llvm::CallInst* const call : c.nes) {
             const uint32_t site = site_of(*call);
             const bool     sunk = llvm::cast<llvm::ConstantInt>(call->getArgOperand(2))->isOne();
-            if (sunk && speculated(site)) {
+            if (sunk && speculated(site) && !plan.exit_model) {
                 const std::vector<uint32_t>& rows = plan.rows.at(site);
                 written.insert(rows.begin(), rows.end());
             }
@@ -175,7 +175,7 @@ void resolve(llvm::Module& m, const Plan& plan, Stats& stats) {
             } else if (plan.guards && speculated(site)) {
                 llvm::IRBuilder<> b(call);
                 ne = b.CreateICmpNE(call->getArgOperand(1), llvm::ConstantInt::get(ctx, plan.value.at(site)));
-                if (sunk) {
+                if (sunk && !plan.exit_model) {
                     ne = b.CreateOr(ne, b.CreateICmpNE(b.CreateLoad(i8, broken), b.getInt8(0)));
                 }
                 ++(sunk ? stats.sunk : stats.guarded);

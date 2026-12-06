@@ -459,6 +459,7 @@ void TierUp::plan_spec_sites() {
     }
     spec_plan_.guards               = mode == nullptr || std::string_view(mode) != "noguard";
     spec_plan_.watch                = mode != nullptr && std::string_view(mode) == "watch";
+    spec_plan_.exit_model           = std::getenv("CLOTHO_SPEC_EXIT") != nullptr;
     const stability::Layout& layout = spec_layout_;
     auto                     table  = jit_.lookup(stability::kStatesSymbol);
     if (!table) {
