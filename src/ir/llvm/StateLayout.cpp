@@ -10,11 +10,10 @@ namespace clotho::ir::backend {
 // flag: non-zero while the process is already queued to run this instant,
 // which is how a persistent (always-block) wait entry avoids being woken
 // more than once per instant when several of its sensitivity signals change
-// together. Bits 1..63 are TRIGGER bits: a wake site ORs in the colour of
-// the (signal, edge) it fired for (compute_trigger_masks), so a fused
-// group's body can tell which of its members' own sensitivities actually
-// fired and skip the rest. A site that cannot name its trigger sets every
-// bit, so an unclassified wake runs every member exactly as before.
+// together. Bits 1..kTriggerBits are TRIGGER bits of a comb group's gated
+// members (trig_bit_): a static list entry ORs in the bits of the members that
+// wait on its signal (trigger_mask), so the group's row runs a gated member only
+// when one of its own signals fired. The seed's time-zero run sets every bit.
 //
 // The whole word is tested against zero, never against one, and cleared to
 // zero to re-arm -- so the queued/not-queued discipline is unchanged by the
@@ -1685,6 +1684,43 @@ void Backend::build_ports() {
             port_field_[si] = at[pos].second;
         }
     }
+
+    // The wake bits each canonical port's code decides from (PortLayout::need,
+    // all): joined over every signal the layout serves, in every instance, so the
+    // code shared by the instances is right for each of them.
+    if (!config_.port_wake_needs) {
+        return;
+    }
+    std::vector<uint8_t> seen(port_layouts_.size(), 0);
+    for (uint32_t si = 0; si < n; ++si) {
+        if (port_idx_[si] == no_port || slots_[si].anchor == SignalSlot::no_anchor) {
+            continue;
+        }
+        PortLayout& pl = port_layouts_[port_idx_[si]];
+        if (pl.mask == no_port_elem) {
+            continue;
+        }
+        const uint32_t mask = wake_mask(si, pl);
+        if (seen[port_idx_[si]] == 0) {
+            seen[port_idx_[si]] = 1;
+            pl.need             = 0;
+            pl.all              = ~0u;
+        }
+        pl.need |= mask;
+        pl.all &= mask;
+    }
+}
+
+uint32_t Backend::wake_mask(uint32_t si, const PortLayout& pl) const {
+    uint32_t mask = 0;
+    for (uint32_t e = 0; e < 3; ++e) {
+        const uint32_t trig = static_cast<uint32_t>(IdFamily::TrigPos) + e;
+        mask |= (sta_list_[si][e] != 0 ? 1u : 0u) << (PortLayout::mask_sta + e);
+        mask |= (wait_dyn_gv_[si][e] != nullptr ? 1u : 0u) << (PortLayout::mask_dyn + e);
+        mask |= (id_val_[si][trig] != no_id ? 1u : 0u) << (PortLayout::mask_trig + e);
+    }
+    mask |= (pl.vcd != no_port_elem && vcd_index_[si] >= 0 ? 1u : 0u) << PortLayout::mask_vcd;
+    return mask;
 }
 
 // Compute each instance context's type (see Anchor): shared per unit, fields

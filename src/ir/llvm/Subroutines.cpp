@@ -225,7 +225,22 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         lower_region(ir_->root());
         runs_once_ = false;
     };
-
+    // Lower one member under its trigger (member_runs): a gated member of a comb
+    // group runs only when one of its own signals changed, any other every time.
+    const auto run_member = [&](uint32_t m, auto&& lower) {
+        llvm::Value* const run = member_runs(m);
+        if (run == nullptr) {
+            lower();
+            return;
+        }
+        auto* const body = llvm::BasicBlock::Create(ctx_, "member.run", fn_);
+        auto* const next = llvm::BasicBlock::Create(ctx_, "member.next", fn_);
+        b_.CreateCondBr(run, body, next);
+        b_.SetInsertPoint(body);
+        lower();
+        branch_to(next);
+        b_.SetInsertPoint(next);
+    };
 
     // Coroutine elision: a suspension-free always-with-sensitivity group (see
     // is_simple_always) carries no state across activations, so instead of a
@@ -327,15 +342,19 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         // afterward — a thunk has no frame to persist them in (a per-call cost
         // paid only by string-using bodies). frame_slots_ is empty for a
         // process, so deinit_body_strings frees exactly this member's temps.
+        open_group_triggers(members);
         for (size_t i = 0; i < members.size(); ++i) {
-            select_member(members[i]);
-            str_vals_.assign(ir_->inst_count(), nullptr);
-            build_str_temps();
-            build_dynarr_temps();
-            build_agg_elem_temps();
-            lower_member_body(members[i]);
-            deinit_body_strings();
+            run_member(members[i], [&] {
+                select_member(members[i]);
+                str_vals_.assign(ir_->inst_count(), nullptr);
+                build_str_temps();
+                build_dynarr_temps();
+                build_agg_elem_temps();
+                lower_member_body(members[i]);
+                deinit_body_strings();
+            });
         }
+        close_group_triggers();
         local_alloca_.clear();
         b_.CreateRetVoid();
         annotate_signal_scope(*fn_, own_ctx_);
@@ -609,13 +628,17 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         b_.SetInsertPoint(loop_bb);
         begin_activation(); // activation start = flush point
         static_sub_body_ = true;
+        open_group_triggers(members);
         for (size_t i = 0; i < members.size(); ++i) {
-            select_member(members[i]);
-            str_vals_     = member_strs[i];
-            dynarr_ret_   = member_dynarr[i];
-            agg_elem_ret_ = member_agg_elem[i];
-            lower_region(ir_->root()); // member body (per trigger)
+            run_member(members[i], [&] {
+                select_member(members[i]);
+                str_vals_     = member_strs[i];
+                dynarr_ret_   = member_dynarr[i];
+                agg_elem_ret_ = member_agg_elem[i];
+                lower_region(ir_->root()); // member body (per trigger)
+            });
         }
+        close_group_triggers();
         static_sub_body_ = false;
         // The park of the static subscription itself: the one park that arms the word and
         // is not a body's (emit_arm_wake_word).

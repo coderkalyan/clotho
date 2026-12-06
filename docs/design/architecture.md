@@ -62,7 +62,8 @@ them in step.
   soon as it is complete. **Not yet:** serial up to finished modules.
 - Compiled code is cached at the per-definition IR level. **Not yet:** no cache.
 - A body's code depends on design-wide facts only through an explicit list of
-  inputs that is part of its cache key. **Not yet:** bodies depend on waiter
+  inputs that is part of its cache key; the wake bits of its bound ports
+  (`PortLayout::need`, `all`) are one. **Not yet:** bodies depend on waiter
   fan-out, feature gates, may-finish tests, source text, fusion groups and reuse
   counts.
 - Optimization effort is chosen for the whole design for now.
@@ -72,11 +73,11 @@ them in step.
   current, debug and reason about for performance cliffs.
 - Code layout is one such. The code generator states facts, not shapes: a call
   that is exceptional by what it does (a severity report) is `cold`, and a guard
-  that is rare by construction (a store's change test) carries `!prof`. LLVM's
-  branch probabilities spread both to every path, and its machine block placement
-  lays out baseline code and LLVM O3 mode from them (`generate_object`; baseline
-  code through a documented profile hack). Data-dependent RTL branches carry no
-  hint.
+  that is rare by construction (a store's change test, an invalid select's path)
+  carries `!prof`. LLVM's branch probabilities spread both to every path, and its
+  machine block placement lays out baseline code and LLVM O3 mode from them
+  (`generate_object`; baseline code through a documented profile hack).
+  Data-dependent RTL branches carry no hint.
 - `build` compiles each unit to its own object in parallel, as `run` does, then
   links them. **Not yet:** it links one module and compiles it serially.
 - The frontend alone decides legality and reports refusals; the code generator

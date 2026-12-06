@@ -66,14 +66,15 @@ struct Variant {
 // change what is reported rather than what runs.
 inline constexpr Variant kVariants[] = {
     { "default", [](ir::SimulationConfig&) {} },
-    { "fuse=false", [](ir::SimulationConfig& c) { c.fuse = false; } },
-    { "comb_fuse=false", [](ir::SimulationConfig& c) { c.comb_fuse = false; } },
-    { "thunk=false", [](ir::SimulationConfig& c) { c.thunk = false; } },
-    { "dedup=false", [](ir::SimulationConfig& c) { c.dedup = false; } },
-    { "split=false", [](ir::SimulationConfig& c) { c.split = false; } },
-    { "z_elision=false", [](ir::SimulationConfig& c) { c.z_elision = false; } },
-    { "o3=true", [](ir::SimulationConfig& c) { c.o3 = true; } },
-    { "gc_stress=true", [](ir::SimulationConfig& c) { c.gc_stress = true; } },
+    { "fuse=false", [](ir::SimulationConfig& c) { c.fuse                       = false; } },
+    { "comb_fuse=false", [](ir::SimulationConfig& c) { c.comb_fuse             = false; } },
+    { "thunk=false", [](ir::SimulationConfig& c) { c.thunk                     = false; } },
+    { "dedup=false", [](ir::SimulationConfig& c) { c.dedup                     = false; } },
+    { "split=false", [](ir::SimulationConfig& c) { c.split                     = false; } },
+    { "z_elision=false", [](ir::SimulationConfig& c) { c.z_elision             = false; } },
+    { "o3=true", [](ir::SimulationConfig& c) { c.o3                            = true; } },
+    { "gc_stress=true", [](ir::SimulationConfig& c) { c.gc_stress              = true; } },
+    { "port_wake_needs=false", [](ir::SimulationConfig& c) { c.port_wake_needs = false; } },
     { "tier_up=stress",
       [](ir::SimulationConfig& c) {
           c.tier_up_after  = 0;
@@ -188,8 +189,44 @@ inline std::string first_difference(std::string_view base, std::string_view othe
     }
 }
 
+// `err` with the numbers of each $finish(2) resource line ("  Memory: <n> KB  CPU
+// time: <s> seconds", runtime/Scheduler.cpp finish_report) replaced by `N`. They
+// measure the process, which differs between any two runs; the line itself, and
+// where it is, still count.
+inline std::string mask_resource_lines(std::string_view err) {
+    constexpr std::string_view memory = "  Memory: ";
+    constexpr std::string_view middle = " KB  CPU time: ";
+    constexpr std::string_view tail   = " seconds";
+    const auto                 digits = [](std::string_view s, bool point) {
+        return !s.empty() && std::all_of(s.begin(), s.end(), [&](char c) {
+            return std::isdigit(static_cast<unsigned char>(c)) != 0 || (point && c == '.');
+        });
+    };
+    std::string out;
+    out.reserve(err.size());
+    for (size_t at = 0; at < err.size();) {
+        const size_t           nl   = err.find('\n', at);
+        const size_t           end  = nl == std::string_view::npos ? err.size() : nl;
+        const std::string_view line = err.substr(at, end - at);
+        const size_t           mid  = line.find(middle);
+        if (line.starts_with(memory) && line.ends_with(tail) && mid != std::string_view::npos &&
+            digits(line.substr(memory.size(), mid - memory.size()), false) &&
+            digits(line.substr(mid + middle.size(), line.size() - tail.size() - mid - middle.size()), true)) {
+            out += std::string(memory) + "N" + std::string(middle) + "N" + std::string(tail);
+        } else {
+            out += line;
+        }
+        if (nl != std::string_view::npos) {
+            out += '\n';
+        }
+        at = end + 1;
+    }
+    return out;
+}
+
 // What differs between the default run and another one, or empty when nothing the
-// design can observe does: exit status, stdout and stderr.
+// design can observe does: exit status, stdout and stderr, the last with the
+// $finish(2) resource numbers masked (mask_resource_lines).
 inline std::string difference(const DesignRun& base, const DesignRun& other) {
     std::string out;
     const auto  add = [&out](const std::string& part) {
@@ -201,8 +238,10 @@ inline std::string difference(const DesignRun& base, const DesignRun& other) {
     if (base.out != other.out) {
         add("stdout " + first_difference(base.out, other.out));
     }
-    if (base.err != other.err) {
-        add("stderr " + first_difference(base.err, other.err));
+    const std::string base_err  = mask_resource_lines(base.err);
+    const std::string other_err = mask_resource_lines(other.err);
+    if (base_err != other_err) {
+        add("stderr " + first_difference(base_err, other_err));
     }
     return out;
 }
@@ -269,6 +308,18 @@ inline std::string skip_reason(const ir::Module& m) {
     return why;
 }
 
+// Why `m` is not run under `variant` while the other variants still compare it, or
+// empty when it is. `gc_stress` changes only when the collector runs, which is
+// output-neutral unless the design watches collection: a weak reference is cleared
+// by the collection that finds its referent unreachable, at a time LRM 8.30 leaves
+// to the implementation.
+inline std::string variant_skip_reason(const ir::Module& m, std::string_view variant) {
+    if (variant == "gc_stress=true" && !m.weak_classes().empty()) {
+        return "gc_stress=true: observes collection through std::weak_reference (LRM 8.30)";
+    }
+    return {};
+}
+
 // A test case whose design legitimately or knowingly differs under some variant
 // (tests/config-matrix-known.txt): `race` or `bug`.
 using KnownEntry = known_list::Entry;
@@ -303,6 +354,9 @@ struct Outcome {
     std::string           replay;      // command that reruns the first mismatching variant
     size_t                variants = 0; // variants compared with the default
     double                seconds  = 0; // wall time of all the runs
+    // Variants the design was not run under, as "variant: why" (variant_skip_reason,
+    // WithoutVariant).
+    std::vector<std::string> variant_skips;
 };
 
 struct Stats {
@@ -311,6 +365,7 @@ struct Stats {
     uint64_t                        unlisted = 0; // designs that differ, thrown to the test
     std::map<std::string, uint64_t> known;        // designs that differ and a known entry covers, by category
     std::map<std::string, uint64_t> skipped;      // designs not compared, by reason
+    std::map<std::string, uint64_t> variant_skipped; // variant runs left out, by "variant: why"
     double                          seconds = 0;  // wall time spent in children
 };
 
@@ -342,10 +397,26 @@ public:
         test_.clear();
     }
 
+    // Leave `variant` out for the designs checked until `include` (WithoutVariant).
+    void exclude(std::string variant, std::string why) {
+        if (find_variant(variant) == nullptr || variant == "default") {
+            throw std::runtime_error("config matrix: '" + variant + "' is not a variant");
+        }
+        excluded_.emplace_back(std::move(variant), std::move(why));
+    }
+
+    void include(std::string_view variant) {
+        const auto it =
+          std::find_if(excluded_.rbegin(), excluded_.rend(), [&](const auto& e) { return e.first == variant; });
+        if (it != excluded_.rend()) {
+            excluded_.erase(std::next(it).base());
+        }
+    }
+
     // Run `result`'s design under the variants and throw if it does not behave as
     // under the default configuration, unless the current test is a known entry.
     void check(const LowerResult& result, const LowerInputs& inputs) {
-        const std::string key = cache_key(inputs);
+        const std::string key = cache_key(inputs, excluded_);
         if (!key.empty()) {
             const auto it = cache_.find(key);
             if (it != cache_.end()) {
@@ -366,12 +437,18 @@ public:
 
 private:
     // A design that came from text is the same design when the text and the flags
-    // are; the others name files, which can change under the same name.
-    static std::string cache_key(const LowerInputs& in) {
+    // are, and is checked alike when the same variants are left out; the others name
+    // files, which can change under the same name.
+    static std::string cache_key(const LowerInputs&                                      in,
+                                 const std::vector<std::pair<std::string, std::string>>& excluded) {
         if (in.entry != LowerInputs::Entry::Text) {
             return {};
         }
-        return std::to_string(static_cast<int>(in.allow_system)) + (in.allow_port_coercion ? "c" : "-") + std::string(in.text);
+        std::string key = std::to_string(static_cast<int>(in.allow_system)) + (in.allow_port_coercion ? "c" : "-");
+        for (const auto& [variant, why] : excluded) {
+            key += variant + ";";
+        }
+        return key + "|" + std::string(in.text);
     }
 
     // The inputs of the child that replays a design, and the temp file holding its
@@ -488,6 +565,16 @@ private:
             if (name == "default") {
                 continue;
             }
+            std::string why = variant_skip_reason(*result.module, name);
+            for (const auto& [variant, reason] : excluded_) {
+                if (why.empty() && variant == name) {
+                    why = variant + ": " + reason;
+                }
+            }
+            if (!why.empty()) {
+                out.variant_skips.push_back(std::move(why));
+                continue;
+            }
             ++out.variants;
             const DesignRun other = run(job, name);
             std::string     what;
@@ -565,6 +652,9 @@ private:
     }
 
     void report(const Outcome& o, bool repeat) {
+        for (const std::string& why : o.variant_skips) {
+            ++stats_.variant_skipped[why];
+        }
         if (!o.skipped.empty()) {
             ++stats_.skipped[o.skipped];
             log("skip", o.skipped, o);
@@ -597,6 +687,7 @@ private:
     std::set<std::string>                  differed_;
     std::vector<std::string>               stale_;
     std::string                            test_;
+    std::vector<std::pair<std::string, std::string>> excluded_; // (variant, why), WithoutVariant
     Stats                                  stats_;
 };
 
@@ -657,6 +748,29 @@ public:
     Paused& operator=(const Paused&) = delete;
 };
 
+// Leaves one variant out for the designs a scope lowers, the others still compare
+// them: for a test case whose design the variant cannot run within the limit, with
+// the reason. It counts in the summary like variant_skip_reason's.
+class WithoutVariant {
+public:
+    WithoutVariant(std::string variant, std::string why)
+      : variant_(std::move(variant)) {
+        if (installed()) {
+            installed()->exclude(variant_, std::move(why));
+        }
+    }
+    ~WithoutVariant() {
+        if (installed()) {
+            installed()->include(variant_);
+        }
+    }
+    WithoutVariant(const WithoutVariant&)            = delete;
+    WithoutVariant& operator=(const WithoutVariant&) = delete;
+
+private:
+    std::string variant_;
+};
+
 inline void begin_test(const char* name) {
     if (installed()) {
         installed()->begin_test(name);
@@ -682,6 +796,10 @@ inline int finish() {
                  static_cast<unsigned long long>(s.repeated), s.seconds);
     for (const auto& [why, n] : s.skipped) {
         std::fprintf(stderr, "config matrix: %llu designs skipped: %s\n", static_cast<unsigned long long>(n), why.c_str());
+    }
+    for (const auto& [why, n] : s.variant_skipped) {
+        std::fprintf(
+          stderr, "config matrix: %llu variant runs left out, %s\n", static_cast<unsigned long long>(n), why.c_str());
     }
     for (const auto& [category, n] : s.known) {
         std::fprintf(stderr, "config matrix: %llu designs differ and are listed as %s\n", static_cast<unsigned long long>(n),

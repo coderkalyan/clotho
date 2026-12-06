@@ -202,15 +202,10 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
                 put(pl->vcd, b_.getInt32(~0u));
             }
             if (pl->mask != no_port_elem) {
-                uint32_t mask = 0;
-                for (uint32_t e = 0; e < 3; ++e) {
-                    const uint32_t trig = static_cast<uint32_t>(IdFamily::TrigPos) + e;
-                    mask |= (sta_list_[si][e] != 0 ? 1u : 0u)
-                            << (PortLayout::mask_sta + e);
-                    mask |= (wait_dyn_gv_[si][e] != nullptr ? 1u : 0u) << (PortLayout::mask_dyn + e);
-                    mask |= (id_val_[si][trig] != no_id ? 1u : 0u) << (PortLayout::mask_trig + e);
-                }
-                mask |= (pl->vcd != no_port_elem && vcd_index_[si] >= 0 ? 1u : 0u) << PortLayout::mask_vcd;
+                const uint32_t mask = wake_mask(si, *pl);
+                // The code of the port's writers was emitted for the joined bits.
+                assert((mask & ~pl->need) == 0 && (pl->all & ~mask) == 0 &&
+                       "an instance's wake mask lies within its port's joined bits");
                 put(pl->mask, b_.getInt32(mask));
             }
             for (uint32_t k = 0; k < s.sh_count && k < pl->n_shadow; ++k) {
@@ -300,8 +295,8 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
     {
         std::vector<llvm::Constant*> words;
         words.reserve(sta_table_.size());
-        for (const uint32_t w : sta_table_) {
-            words.push_back(b_.getInt32(w));
+        for (const uint64_t w : sta_table_) {
+            words.push_back(llvm::ConstantInt::get(sta_word_ty(), w));
         }
         sta_table_gv_->setInitializer(
           llvm::ConstantArray::get(llvm::cast<llvm::ArrayType>(sta_table_gv_->getValueType()), words));
@@ -643,7 +638,9 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         assert((!all[f].reactive_home || !design_uses_reactive_ || design_uses_reactive_cont_) &&
                "a continuous tag needs the continuous ring's strip");
         for (const WaitEvent& w : sched_[g].events) {
-            StaticSub       s    = plan_static_subscribe(w.signal, static_cast<uint32_t>(w.edge), wake_slot_[f]);
+            // Only a comb group has gated members, and it is a schedule group of its own.
+            const uint32_t  trig = trigger_mask(sched_[g].rows.front(), w.signal);
+            StaticSub       s    = plan_static_subscribe(w.signal, static_cast<uint32_t>(w.edge), wake_slot_[f], trig);
             llvm::Constant* name = trace_on() ? trace_string(root_env_->llmod, mod_.signal(w.signal).name) : nullptr;
             if (s.is_event) {
                 event_subs.push_back({ row_of[g], s, name });
@@ -844,12 +841,12 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
             emit_trace_seed_row(h, tfield(0, ptr_ty), tfield(1, ptr_ty), tfield(2, ptr_ty), tfield(3, i32),
                                 b_.CreateICmpEQ(ring_of(kind), b_.getInt32(RingNone)));
         }
-        // The time-zero settle run must evaluate every member.
+        // The time-zero settle run must evaluate every member: every trigger bit set.
         auto* const flag = block("seed.flag");
         auto* const next = block("seed.next");
         b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(kind, b_.getInt32(kSeedFlag)), b_.getInt32(0)), flag, next);
         b_.SetInsertPoint(flag);
-        b_.CreateStore(b_.getInt64(1), wake);
+        b_.CreateStore(b_.getInt64(~uint64_t{ 0 }), wake);
         b_.CreateBr(next);
         b_.SetInsertPoint(next);
         // A group that starts late is queued below; every other in its turn.

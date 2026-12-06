@@ -147,7 +147,7 @@ struct SimulationConfig {
     // (Analysis.h) proves never carry z. Semantics are identical either way.
     //
     // This and the feature gates below (`fuse`, `comb_fuse`, `thunk`, `dedup`,
-    // `split`) exist for differential testing:
+    // `split`, `port_wake_needs`) exist for differential testing:
     // an as-if optimization must produce byte-identical output with the gate
     // off, which is what the tests A/B. They are deliberately NOT on the CLI —
     // an operator has no reason to reach for one.
@@ -183,6 +183,13 @@ struct SimulationConfig {
     // gate is literal post-lowering IR identity, so semantics are byte-identical
     // either way. Disable for bisection / debugging.
     bool dedup = true;
+    // Emit a bound port's wake code for the bits its bindings can set, joined over
+    // every instance (PortLayout::need / all, docs/design/modular-compilation.md):
+    // a bit no binding sets is not tested, and an Any-edge bit every binding sets
+    // runs untested. Off, the code tests every bit against the record's mask. A
+    // removed test could never pass and a dropped one always did, so semantics are
+    // byte-identical either way.
+    bool port_wake_needs = true;
     // Check the code a unit's groups share. A group is lowered once, from the
     // first instance of its unit whose imports are alike, and every other
     // instance runs that code with its own record; a lowering that bakes

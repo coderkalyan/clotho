@@ -13,15 +13,21 @@ it does.
 ## Legality (LRM 9.4.2, 4.7)
 
 - A group subscribes to what its members wait on from outside the group and runs
-  every member per activation. A member whose own trigger didn't fire still runs;
-  that is unobservable (as-if) only when its body is a **pure deterministic function
-  of its reads** (whitelisted IR tags: no `$display`, file I/O, task, `$random`,
-  `$time`, string heap ops), its **read set ⊆ sensitivity** (else it samples a signal
-  the unfused schedule never would, e.g. `always @(a) c = b;`), and every write is
-  **change-detected** (`old != new` gates the wake in `service_wait_queue` and the
-  NBA service). Unchanged reads recompute identical values, so no wakes and nothing
-  downstream can tell; a pure body also cannot newly diverge or trap, and
-  read-modify-write part-selects rewrite equal bits.
+  its members per activation. An ungated member whose own trigger didn't fire
+  still runs; that is unobservable (as-if) only when its body is a **pure
+  deterministic function of its reads** (whitelisted IR tags: no `$display`, file
+  I/O, task, `$random`, `$time`, string heap ops), its **read set ⊆ sensitivity**
+  (else it samples a signal the unfused schedule never would, e.g.
+  `always @(a) c = b;`), it **stores each signal at most once per run**, and every
+  write is **change-detected** (`old != new` gates the wake in `service_wait_queue`
+  and the NBA service). Unchanged reads recompute identical values and store them
+  once, so no wakes and nothing downstream can tell; a pure body also cannot newly
+  diverge or trap, and read-modify-write part-selects rewrite equal bits.
+- A member that may store one signal twice in a run (`y = 0; if (c) y = 1;`, an
+  accumulator, any store under a loop) is **gated**: such a run makes a change and
+  reverts it, and each change is an event (LRM 4.3, 9.4.2), so a run its own trigger
+  did not ask for would wake observers the unfused schedule never wakes (B52). It
+  runs exactly when one of its own signals had an event since the group last ran.
 - Collapsed delta waves are legal: unfused, unequal-depth reconvergence can evaluate
   a join twice per instant; topo order evaluates it once with final inputs, one of
   the schedules 4.7 allows for same-instant active events. External observers keep
@@ -31,6 +37,33 @@ it does.
   sensitivities, NBA writers, function calls (no purity closure), string and
   unpacked-array writers (their change detection is unverified: `UnsupportedWrite`).
   Multi-driver nets can't appear in a group; lowering rejects them.
+
+## Gated members
+
+- `may_store_twice` (`Groups.cpp`) decides gating from the body alone: two stores
+  with one root signal, or any store in a body that holds a loop. Coarse on purpose:
+  gating a member that needed none costs a test, never a wrong value.
+- Each gated member of a group holds one bit of the group's wake word, bits 1 to
+  `kTriggerBits` (31); bit 0 stays the queued flag (S2). A gated member past the
+  31st leaves the group and runs on its own subscription, as it would unfused
+  (`comb_evicted_` counts them for `--stat=comb-fuse`).
+- An event from outside the group: the group's static list entry for a signal
+  carries the bits of its gated members that wait on it (`trigger_mask`), in the
+  entry's high half, and the scan ORs them into the word whether or not the group
+  is queued already. Entries are i64 only in a design with a gated member
+  (`triggers_`); any other keeps i32 entries and the scan it had. An event from
+  inside: every store of a signal that a gated member reads from an earlier member
+  records `old != new` in an i1 for this activation (`chg_track_`, set in
+  `service_after_write`), so a change a later store reverts still counts. Members
+  run producer-before-consumer, so every such store precedes the member that reads
+  it.
+- The row loads the word once, at the activation's start, before its entry
+  re-arms it to 0. A store of a member to a signal the group also subscribes (one a
+  process outside the group writes too) sets bits in the held word; they are
+  dropped with it, and the changed flag already carries them.
+- A seeded time-zero run (S4) presets the word to all ones, so every member runs.
+- A net a gated member reads or writes is never a local net: a skipped member
+  leaves the value of the activation before.
 
 ## Eligibility and grouping
 

@@ -666,7 +666,9 @@ public:
         auto* fn   = b.GetInsertBlock()->getParent();
         auto* then = llvm::BasicBlock::Create(b.getContext(), "valid.do", fn);
         auto* cont = llvm::BasicBlock::Create(b.getContext(), "valid.cont", fn);
-        b.CreateCondBr(valid_, then, cont);
+        // An invalid select (an index out of range or unknown) is the rare path, as
+        // the X paths are: block placement keeps the valid path falling through.
+        b.CreateCondBr(valid_, then, cont, llvm::MDBuilder(b.getContext()).createBranchWeights(1u << 20, 1));
         b.SetInsertPoint(then);
         emit(lv);
         b.CreateBr(cont);
@@ -688,7 +690,7 @@ public:
         auto* then = llvm::BasicBlock::Create(b.getContext(), "valid.read", fn);
         auto* none = llvm::BasicBlock::Create(b.getContext(), "valid.default", fn);
         auto* cont = llvm::BasicBlock::Create(b.getContext(), "valid.cont", fn);
-        b.CreateCondBr(valid_, then, none);
+        b.CreateCondBr(valid_, then, none, llvm::MDBuilder(b.getContext()).createBranchWeights(1u << 20, 1));
         b.SetInsertPoint(then);
         const Plane value = read(lv);
         auto*       end   = b.GetInsertBlock();
@@ -1013,6 +1015,16 @@ struct PortLayout {
     static constexpr uint32_t mask_dyn  = 3;
     static constexpr uint32_t mask_trig = 6;
     static constexpr uint32_t mask_vcd  = 9;
+    // Of a canonical port, joined over the signals at its position in every
+    // instance of the definition (build_ports, wake_mask): the mask bits some
+    // binding sets (`need`) and the bits every binding sets (`all`). The wake code
+    // tests only bits in `need`, and of `all` runs untested the Any bits, which
+    // every change satisfies; a bit no binding sets can never pass its test. A
+    // joined summary of the unit's context (docs/design/modular-compilation.md).
+    // Without SimulationConfig::port_wake_needs every bit is needed and none is
+    // assumed, which is the code the record's mask alone decides.
+    uint32_t need = ~0u;
+    uint32_t all  = 0;
 };
 
 // The force / procedural-assign state signals a StoreNbGated names (LRM 10.6):
@@ -1036,9 +1048,13 @@ inline constexpr uint32_t kCtxFixed    = 3;
 // Where the parked handles of an `expect` queue start (Backend::expect_queue_ty).
 inline constexpr uint64_t kExpectHandlesOffset = 8;
 
-// The i32 words that lead a static waiter list in clotho.wait.static: the entry
-// count.
+// The words that lead a static waiter list in clotho.wait.static (sta_word_ty): the
+// entry count.
 inline constexpr uint32_t kListHeader = 1;
+
+// The wake-word bits a comb group gives its gated members (Backend::trig_bit_),
+// bits 1..kTriggerBits: a static list entry carries them in its high half.
+inline constexpr uint32_t kTriggerBits = 31;
 
 // One instance-scope occurrence: the addressing anchor for every signal the
 // scope declares. Each scope owns its own state global
@@ -1926,6 +1942,10 @@ private:
     // `s`'s port layout, or null when nothing of it is reached from outside.
     const PortLayout* port_of(const SignalSlot& s) const;
 
+    // The wake mask of canonical port layout `pl` for signal `si` (PortLayout::mask):
+    // the bits for the buckets, triggers and dump index `si` has.
+    uint32_t wake_mask(uint32_t si, const PortLayout& pl) const;
+
     // Whether the body being lowered reaches `s`'s port: through the own record,
     // an installed instance context, or a binding.
     bool port_reachable(const SignalSlot& s);
@@ -2420,8 +2440,18 @@ private:
     };
 
     // Subscribe the group whose wake slot is `wake_slot` to (sig, edge): the next
-    // entry of the signal's static waiter list, or a node of an event's.
-    StaticSub plan_static_subscribe(Signal sig, uint32_t edge, uint32_t wake_slot);
+    // entry of the signal's static waiter list, or a node of an event's. `trigger`
+    // is the wake-word bits the entry sets beside bit 0 (trigger_mask).
+    StaticSub plan_static_subscribe(Signal sig, uint32_t edge, uint32_t wake_slot, uint32_t trigger);
+
+    // The trigger bits of the gated members of fusion group `g` that wait on `sig`
+    // (trig_bit_): what an event on `sig` sets in the group's wake word. 0 for a
+    // group with no gated member.
+    uint32_t trigger_mask(uint32_t g, Signal sig) const;
+
+    // The word of clotho.wait.static: i64 in a design with gated comb members
+    // (triggers_), whose entries carry trigger bits, i32 otherwise.
+    llvm::IntegerType* sta_word_ty();
 
     void emit_dynamic_register(Signal sig, uint32_t edge);
 
@@ -2823,6 +2853,17 @@ private:
     // (local_net_), before the state layout is final.
     void classify_local_nets();
 
+    // While a comb group with gated members lowers: open, at the activation's start,
+    // the trigger word and one changed flag per signal a gated member reads from an
+    // earlier member (chg_track_); close them at its end.
+    void open_group_triggers(const std::vector<uint32_t>& members);
+    void close_group_triggers();
+
+    // Whether member `m` of the group being lowered runs this activation: an event on
+    // one of its own signals set its trigger bit, or an earlier member's store changed
+    // a signal it waits on. Null for an ungated member, which always runs.
+    llvm::Value* member_runs(uint32_t m);
+
     void build_nba_state();
 
     void block_register(Signal sig, const llvm::APInt& mask, bool dynamic);
@@ -2934,6 +2975,10 @@ private:
         // `z` hold the old words.
         llvm::Value* ref_fn  = nullptr;
         llvm::Value* ref_ctx = nullptr;
+        // A signal a gated member of the comb group being lowered reads from this
+        // member: the i1 slot (chg_track_) the write's change sets. `mm` and `z` hold
+        // the old words whether or not the signal has waiters.
+        llvm::Value* track = nullptr;
     };
 
     // Append the wake thunk and context for ref actual `lv` to `argv` (design_ref_wake_ only).
@@ -3112,6 +3157,13 @@ private:
     size_t fork_ring_slots() const;
 
     void ensure_active_queue();
+
+    // Threaded dispatch of the active queue (Scheduler.cpp): root's
+    // `ptr clotho.active_next()`, which pops the next activation when the active
+    // drain is running a chain and it is a thunk, and the return of a thunk entry
+    // that tail-calls that activation's entry or returns to the drain.
+    llvm::Function* active_next_fn();
+    void            emit_thunk_return();
 
     void ensure_inactive_queue();
 
@@ -4299,7 +4351,9 @@ private:
         auto* yes  = llvm::BasicBlock::Create(ctx_, "sel.plain", fn);
         auto* no   = llvm::BasicBlock::Create(ctx_, "sel.masked", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "sel.cont", fn);
-        b_.CreateCondBr(cond, yes, no);
+        // The mask path is the rare one (an index out of range or unknown), as in
+        // Guarded::when_valid.
+        b_.CreateCondBr(cond, yes, no, llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
         b_.SetInsertPoint(yes);
         fast();
         b_.CreateBr(cont);
@@ -4315,7 +4369,7 @@ private:
         auto* yes  = llvm::BasicBlock::Create(ctx_, "sel.plain", fn);
         auto* no   = llvm::BasicBlock::Create(ctx_, "sel.masked", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "sel.cont", fn);
-        b_.CreateCondBr(cond, yes, no);
+        b_.CreateCondBr(cond, yes, no, llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
         b_.SetInsertPoint(yes);
         const Plane a     = fast();
         auto*       a_end = b_.GetInsertBlock();
@@ -5675,10 +5729,10 @@ private:
     std::vector<uint8_t> vcd_hidden_;
     // The shared static scans (static_scan_fn) per LLVM module and shape.
     std::map<std::tuple<llvm::Module*, bool, uint32_t>, llvm::Function*> static_scan_fns_;
-    // bound_notify_fn per LLVM module and port layout.
-    std::map<std::pair<llvm::Module*, llvm::StructType*>, llvm::Function*> bound_notify_fns_;
-    // bound_store_fn per LLVM module, port layout and plane count.
-    std::map<std::tuple<llvm::Module*, llvm::StructType*, bool>, llvm::Function*> bound_store_fns_;
+    // bound_notify_fn per LLVM module, port layout and joined wake bits (need, all).
+    std::map<std::tuple<llvm::Module*, llvm::StructType*, uint32_t, uint32_t>, llvm::Function*> bound_notify_fns_;
+    // bound_store_fn per LLVM module, port layout, plane count and joined wake bits.
+    std::map<std::tuple<llvm::Module*, llvm::StructType*, bool, uint32_t, uint32_t>, llvm::Function*> bound_store_fns_;
     // The dump-var touch of the store being serviced, while service_wait_queue
     // offers it to the Any bucket's scan; `taken` once a scan carries it.
     struct VcdFold {
@@ -5935,6 +5989,10 @@ private:
     llvm::GlobalVariable*               active_head_gv_    = nullptr;
     llvm::GlobalVariable*               active_tail_gv_    = nullptr;
     llvm::GlobalVariable*               osc_count_gv_      = nullptr;
+    // Set by the active drain around a thunk call: only then may a thunk's return
+    // pop the active queue (emit_thunk_return); other callers see it clear.
+    llvm::GlobalVariable*               active_chain_gv_   = nullptr;
+    llvm::Function*                     active_next_fn_    = nullptr;
     llvm::GlobalVariable*               inactive_gv_       = nullptr;
     llvm::GlobalVariable*               inactive_top_gv_   = nullptr;
     // The reactive region set (LRM 4.4.2.6 / 4.4.2.7), duals of the two above:
@@ -5983,6 +6041,10 @@ private:
     // Sizes of the groups the comb-fusion pass formed (measurement only, for
     // the `--stat=comb-fuse` probe).
     std::vector<uint32_t>               comb_group_sizes_;
+    // Gated comb members (trig_bit_) and members left out of their comb group for
+    // want of a trigger bit, counted per unit (measurement only, `--stat=comb-fuse`).
+    uint32_t comb_gated_   = 0;
+    uint32_t comb_evicted_ = 0;
     // Fusion groups (compute_fusion_groups): each is ONE function lowered from a
     // unit's code, never mixing instances. groups_[g] lists the member process
     // indices in the unit's order; group_of_ maps a process to its group;
@@ -5999,6 +6061,21 @@ private:
     // ordered for each other). Such a group is always a schedule group of its
     // own, never one of several rows (build_sched_groups).
     std::vector<bool>                   group_comb_;
+    // Per process: the wake-word bit (1..kTriggerBits) of a gated comb-group
+    // member, 0 for any other process. A member is gated when its body may store
+    // one signal more than once in a run, so a run its own trigger did not ask for
+    // could make a change that reverts, which is an event (LRM 4.3, 9.4.2); it runs
+    // only when one of its signals changed (docs/design/comb-fusion.md, "Gated
+    // members").
+    std::vector<uint32_t> trig_bit_;
+    // Some comb member of the design is gated: only then do static list entries
+    // carry trigger bits, so a design without one pays nothing for them.
+    bool triggers_ = false;
+    // While a comb group with gated members lowers: its trigger word, loaded at the
+    // activation's start, and per signal a gated member reads from an earlier member,
+    // an i1 slot that a changing store of the signal sets (service_after_write).
+    llvm::Value*                               group_trig_ = nullptr;
+    std::unordered_map<uint32_t, llvm::Value*> chg_track_;
     // Per signal, 1 when the net is local to its comb group (classify_local_nets),
     // so the group keeps it in an alloca instead of instance state; while a group
     // lowers, that alloca for each local net it writes (storage_ptr).
@@ -6022,18 +6099,19 @@ private:
     // edge hoists the edge check out of the scan into one branch per list.
     //
     // Static: the persistent subscriptions of every (signal, edge) are one list of
-    // clotho.wait.static, a constant table of i32: `[count, slot...]`, the
-    // subscribers' wake slot indices in subscription order. `sta_list_` is the
-    // index of the list's header, 0 (the empty list at the table's start) where
-    // the signal has no static subscriber of that edge. `sta_table_` is the table
-    // being filled.
+    // clotho.wait.static, a constant table of sta_word_ty: `[count, entry...]`, each
+    // entry a subscriber's wake slot index and, in the high half of an i64 entry,
+    // the trigger bits it sets in the slot's word (trigger_mask), in subscription
+    // order. `sta_list_` is the index of the list's header, 0 (the empty list at
+    // the table's start) where the signal has no static subscriber of that edge.
+    // `sta_table_` is the table being filled.
     //
     // Dynamic (.dyn): one-shot waiters, `{ handle, flag }` entries with a
     // `wait_dyn_len_gv_` live count, null where there are none. Where a writer
     // finds either is the signal's port (PortLayout). Built in build_wait_queues;
     // serviced by service_static_queue / service_dynamic_queue.
     std::vector<std::array<uint32_t, 3>>               sta_list_;
-    std::vector<uint32_t>                              sta_table_;
+    std::vector<uint64_t>                              sta_table_;
     llvm::GlobalVariable*                              sta_table_gv_ = nullptr;
     // Next free entry per (signal, edge) list, handed out by the seed's
     // subscriptions (plan_static_subscribe).

@@ -78,17 +78,17 @@ TEST_CASE("config matrix: each variant flips exactly one gate of the default con
     CHECK(cm::kVariants[0].name == "default");
     // Tier-up under stress is one gate: the stress mode is what swaps at every step.
     const auto gates = [](const ir::SimulationConfig& c) {
-        return std::array<bool, 9>{ c.z_elision, c.o3,        c.fuse,      c.comb_fuse,
-                                    c.thunk,     c.dedup,     c.split,     c.gc_stress,
-                                    c.tier_up_after.has_value() && c.tier_up_stress };
+        return std::array<bool, 10>{ c.z_elision, c.o3,    c.fuse,      c.comb_fuse,      c.thunk,
+                                     c.dedup,     c.split, c.gc_stress, c.port_wake_needs,
+                                     c.tier_up_after.has_value() && c.tier_up_stress };
     };
-    const std::array<bool, 9> base = gates(ir::SimulationConfig{});
+    const std::array<bool, 10> base = gates(ir::SimulationConfig{});
     std::set<size_t>          flipped;
     for (const cm::Variant& v : cm::kVariants) {
         CAPTURE(v.name);
         ir::SimulationConfig config;
         v.apply(config);
-        const std::array<bool, 9> now = gates(config);
+        const std::array<bool, 10> now = gates(config);
         size_t                    diff = 0;
         for (size_t k = 0; k < base.size(); ++k) {
             if (now[k] != base[k]) {
@@ -160,6 +160,25 @@ TEST_CASE("config matrix: a difference is located by its stream and first line")
     CHECK(cm::difference(base, other) ==
           "stdout differs at line 2: default `2`, variant `3`; stderr differs at line 1: default <end of output>, "
           "variant `boom`");
+}
+
+TEST_CASE("config matrix: the $finish(2) resource numbers are not a difference, the line is") {
+    test::DesignRun base;
+    base.status           = 0;
+    base.err              = "$finish called at 10 s\n  Memory: 151676 KB  CPU time: 0.027 seconds\n";
+    test::DesignRun other = base;
+    other.err             = "$finish called at 10 s\n  Memory: 152412 KB  CPU time: 0.030 seconds\n";
+    CHECK(cm::difference(base, other).empty());
+
+    // Without the line, or with anything else on it changed, the runs differ.
+    other.err = "$finish called at 10 s\n";
+    CHECK(cm::difference(base, other) ==
+          "stderr differs at line 2: default `  Memory: N KB  CPU time: N seconds`, variant <end of output>");
+    other.err = "$finish called at 20 s\n  Memory: 151676 KB  CPU time: 0.027 seconds\n";
+    CHECK(cm::difference(base, other) ==
+          "stderr differs at line 1: default `$finish called at 10 s`, variant `$finish called at 20 s`");
+    other.err = "$finish called at 10 s\n  Memory: 151676 KB  CPU time: 0.027 minutes\n";
+    CHECK(!cm::difference(base, other).empty());
 }
 
 TEST_CASE("config matrix: a design that reaches outside the process is skipped, and counted by why") {
@@ -259,6 +278,44 @@ TEST_CASE("config matrix: a default run that reaches the time limit is skipped, 
     CHECK(check(suite, "module t; int x = 0; initial forever x = $urandom; endmodule").empty());
     CHECK(skipped(suite, "the default run reached the time limit") == 1);
     CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(30));
+}
+
+TEST_CASE("config matrix: a variant left out for a design is not run, and is counted by why") {
+    const cm::Paused paused;
+
+    // A design that watches collection: its referent is unreachable before #1, so a
+    // collection by then clears the reference and none leaves it (LRM 8.30). gc_stress
+    // collects at every safepoint; the default budget is not spent. Run under
+    // gc_stress, the check would report the difference.
+    constexpr std::string_view weak = R"(
+module t;
+  class C; int v; endclass
+  std::weak_reference #(C) w;
+  initial begin
+    C c;
+    c = new;
+    w = new(c);
+    c = null;
+    #1 $display("cleared=%0d", w.get() == null);
+  end
+endmodule
+)";
+    cm::Suite                  gc(only("gc_stress=true"), {});
+    gc.begin_test("weak");
+    CHECK(check(gc, weak).empty());
+    CHECK(gc.stats().variant_skipped.at("gc_stress=true: observes collection through std::weak_reference (LRM 8.30)") ==
+          1);
+    CHECK(gc.stats().checked == 1);
+
+    // A test's exclusion holds until it is lifted, and the same design is checked
+    // again once it is.
+    cm::Suite self(only("selftest=differ"), {});
+    self.begin_test("excluded");
+    self.exclude("selftest=differ", "the test of the exclusion");
+    CHECK(check(self, kClean).empty());
+    CHECK(self.stats().variant_skipped.at("selftest=differ: the test of the exclusion") == 1);
+    self.include("selftest=differ");
+    CHECK(contains(check(self, kClean), "behaves differently under 1 of 1 variants"));
 }
 
 TEST_CASE("config matrix: a replay that cannot lower the design is skipped") {
