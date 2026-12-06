@@ -53,6 +53,10 @@ public:
     // The report (feedback.md, "Value stability").
     std::string report() const;
 
+    // Experiment (ir/SpecSites.h): the simulation time of the sample that last saw
+    // row `row` change, or nothing when none has.
+    std::optional<uint64_t> last_change_time(uint32_t row) const;
+
 private:
     void     sample(uint64_t now);
     uint64_t next_interval();

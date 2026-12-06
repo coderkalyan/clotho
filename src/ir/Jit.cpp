@@ -884,6 +884,9 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
             return -1;
         }
     }
+    if (tier != nullptr) {
+        tier->set_sampler(sampler.get());
+    }
     StepHooks hooks{ .tier = tier.get(), .sampler = sampler.get(), .census = census_on };
 
     auto* fn = sym->toPtr<int32_t (*)()>();

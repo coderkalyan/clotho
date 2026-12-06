@@ -104,19 +104,23 @@ TierUp::~TierUp() {
         spec::set_watch_handler(nullptr, nullptr);
         // Watch mode: the slots some compare saw change, as CLOTHO_SPEC_EXCLUDE reads them.
         if (spec_plan_.watch) {
-            std::set<std::string> keys;
+            // Each slot with the first step a compare saw it differ.
+            std::map<std::string, uint64_t> keys;
             for (uint32_t s = 0; s < spec_watched_.size(); ++s) {
                 if (spec_watched_[s] != 0) {
                     for (const uint32_t r : spec_plan_.rows.at(s)) {
                         const stability::Key& k = spec_layout_.keys[spec_layout_.rows[r].key];
-                        keys.insert(k.unit + " " + k.signal);
+                        const auto [it, fresh]  = keys.try_emplace(k.unit + " " + k.signal, spec_watched_[s]);
+                        it->second              = std::min(it->second, spec_watched_[s]);
                     }
                 }
             }
             if (const char* const out = std::getenv("CLOTHO_SPEC_WATCH_OUT"); out != nullptr) {
                 std::ofstream os(out);
-                for (const std::string& k : keys) {
+                std::ofstream steps(std::string(out) + ".steps");
+                for (const auto& [k, step] : keys) {
                     os << k << "\n";
+                    steps << step << " " << k << "\n";
                 }
             }
             llvm::errs() << "tier-up: watch saw " << spec_watch_calls_ << " differing stores to " << keys.size()
@@ -524,18 +528,32 @@ void TierUp::plan_spec_sites() {
             }
         }
     }
+    std::vector<uint8_t> excluded(layout.keys.size(), 0);
     if (const char* const exclude = std::getenv("CLOTHO_SPEC_EXCLUDE"); exclude != nullptr) {
         std::ifstream in(exclude);
         std::string   line;
         while (std::getline(in, line)) {
             if (const auto it = key_index.find(line); it != key_index.end()) {
-                stable_key[it->second] = 0;
+                excluded[it->second] = 1;
             }
         }
     }
+    // CLOTHO_SPEC_LIVE: each slot from this run's own sampler (`--stability`), as a
+    // product would select: no sample saw it change since CLOTHO_SPEC_CUT.
+    const bool live = std::getenv("CLOTHO_SPEC_LIVE") != nullptr;
+    if (live && spec_sampler_ == nullptr) {
+        llvm::errs() << "tier-up: CLOTHO_SPEC_LIVE needs --stability; no speculation\n";
+        return;
+    }
     std::vector<uint8_t> cand(layout.rows.size(), 0);
     for (uint32_t r = 0; r < layout.rows.size(); ++r) {
-        cand[r] = stable_key[layout.rows[r].key];
+        const uint32_t k = layout.rows[r].key;
+        if (live) {
+            const std::optional<uint64_t> t = spec_sampler_->last_change_time(r);
+            cand[r]                         = (!t.has_value() || *t < cut) && excluded[k] == 0;
+        } else {
+            cand[r] = stable_key[k] != 0 && excluded[k] == 0;
+        }
     }
 
     // Every site's slots, and its value when all its instances agree.
@@ -664,7 +682,9 @@ void TierUp::on_fire(void* self, uint32_t site) {
 void TierUp::on_watch(void* self, uint32_t site) {
     TierUp& t = *static_cast<TierUp*>(self);
     ++t.spec_watch_calls_;
-    t.spec_watched_[site] = 1;
+    if (t.spec_watched_[site] == 0) {
+        t.spec_watched_[site] = t.steps_;
+    }
 }
 
 } // namespace clotho::ir

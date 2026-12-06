@@ -43,6 +43,11 @@ public:
     // rt_run_config::step_hook, with this as its argument. On the sim thread.
     static void step(void* self);
 
+    // Experiment: this run's stability sampler, for CLOTHO_SPEC_LIVE.
+    void set_sampler(const stability::Sampler* sampler) {
+        spec_sampler_ = sampler;
+    }
+
 private:
     // One `clotho.wake` slot (StateLayout's wake_ty).
     struct Slot {
@@ -112,8 +117,9 @@ private:
     uint32_t                                                  spec_first_fire_ = 0;
     uint64_t                                                  spec_fire_step_  = 0;
     bool                                                      spec_reverted_   = false;
-    // Watch mode: every site whose compare saw a different value.
-    std::vector<uint8_t> spec_watched_;
+    // Watch mode: per site, the first step its compare saw a different value (0: none).
+    std::vector<uint64_t>      spec_watched_;
+    const stability::Sampler* spec_sampler_ = nullptr;
     uint64_t             spec_watch_calls_ = 0;
 
     Slot*    slots_   = nullptr;

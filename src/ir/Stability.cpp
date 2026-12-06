@@ -111,6 +111,13 @@ void Sampler::sample(uint64_t now) {
     last_step_   = steps_;
 }
 
+std::optional<uint64_t> Sampler::last_change_time(uint32_t row) const {
+    if (last_change_[row] == kNever) {
+        return std::nullopt;
+    }
+    return last_time_of_[row];
+}
+
 std::string Sampler::report() const {
     // Per key: instances, changes over all of them, and the latest change any
     // instance had (the sample that saw it and that sample's time).
