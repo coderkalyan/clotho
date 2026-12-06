@@ -543,6 +543,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Design.cpp
   src/ir/CopyAlias.cpp
   src/ir/UnreadProcesses.cpp
+  src/ir/EagerAnalysis.cpp
   src/ir/EagerReport.cpp
   src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
