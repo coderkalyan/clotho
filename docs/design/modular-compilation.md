@@ -219,7 +219,7 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   (`set_twin_check`, docs/VERIFICATION.md) re-lowers every suite design with
   each top instantiated twice, since the check otherwise only sees units with
   two instances in the design.
-- Tier-0 entry: the entry takes its record from the wake slot (no root
+- Baseline entry: the entry takes its record from the wake slot (no root
   trampoline) and `RematAddressPass` rematerializes constant GEPs per block for
   FastISel; one spilled incoming pointer remains (21 against 19 instructions,
   +1.8% on `thunk_comb`), and a record-relative body cannot be cheaper.

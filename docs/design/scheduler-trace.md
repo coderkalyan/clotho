@@ -227,11 +227,11 @@ buckets. Figures are estimates except where a measurement is named.
 
 | Item | Estimate | Basis |
 |---|---|---|
-| Call from generated code | ~2 ns | ~1.8 ns per by-value call at tier 0 (`dpi-c.md`) |
+| Call from generated code | ~2 ns | ~1.8 ns per by-value call from baseline code (`dpi-c.md`) |
 | Checker work per event | 5-15 ns | one lookup by handle and a state store; a park also copies L, ~5 ns per entry |
 | Phase 1, per activation (park, wake, dispatch, resume) | ~50 ns | ~70 ns per activation on `combchain` (`comb-fusion.md`), so under 2× on scheduler-bound runs |
 | Phases 2-3 | +20-40 ns per serviced store and per NBA; per slot ~10 ns plus a hash of each waited signal's bytes | 2-3× on scheduler-bound runs; the hash is the cost to watch for waited memories (the 15% budget, below) |
-| Compile, per site | ~4 IR lines, ~0.14 M host instructions, ~50 µs | ~34k host instructions per IR line at tier 0 (`dynamic-arrays.md`) |
+| Compile, per site | ~4 IR lines, ~0.14 M host instructions, ~50 µs | ~34k host instructions per IR line for baseline code (`dynamic-arrays.md`) |
 | B51 design | ~20 sites: +1 ms on a 40.7 ms compile; ~15 activations add under 10 µs to the 0.63 ms simulate | `clotho run --time` of that design: 72 ms split into read 18.7, analyze 12.3, compile 40.7, simulate 0.63 |
 | Suite | measured +2% to +6% (see Status) | the suite is LLVM-bound: an unoptimized frontend moves it 1.1× (`CMakeLists.txt`) |
 | Memory | ~64 bytes per live activation plus its L; one hash per waited signal (phase 3) | |

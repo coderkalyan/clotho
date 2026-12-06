@@ -218,7 +218,7 @@ llvm::SmallVector<llvm::Value*, 2> access_pointers(llvm::Instruction& inst) {
 // the call's operands, each return continues after the call, and the callee's static
 // allocas join the caller's entry block, where SROA promotes them. This is what LLVM's
 // inliner would do to the call, without its per-call-site cost model and without
-// running the tier-0 function passes over the callee once on its own and again in
+// running the baseline function passes over the callee once on its own and again in
 // the caller.
 //
 // A noalias argument becomes what the inliner keeps of it: a scope that every access
@@ -859,7 +859,7 @@ void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
 // A group of one row is the unit's code: its entry sits in the row's unit
 // module, once per row function however many instances run it, and runs the row
 // with the record it is handed. A row that only its entry runs is moved into it
-// once every entry exists (absorb_sole_callee), so the tier-0 pipeline sees one
+// once every entry exists (absorb_sole_callee), so the baseline pipeline sees one
 // function per group, not a body and a wrapper for its inliner to merge. No code
 // of root is per instance. Several rows span units: the dispatcher is link glue
 // in root, which names each row's record itself, and its calls are the cost of

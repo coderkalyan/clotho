@@ -54,7 +54,8 @@ enum class Stat : uint32_t {
     // z, and both (docs/design/never-x-inference.md), nets and variables apart.
     NeverX = 1u << 7,
     // Tier-up (`tier_up_after`): what the recompile replaced, how long it took,
-    // where it was installed, and under stress how often the tiers alternated.
+    // where it was installed, and under stress how often baseline and optimized
+    // code alternated.
     TierUp = 1u << 8,
 };
 
@@ -151,11 +152,11 @@ struct SimulationConfig {
     // off, which is what the tests A/B. They are deliberately NOT on the CLI —
     // an operator has no reason to reach for one.
     bool z_elision = true;
-    // Opt-in aggressive tier: replace the tier-0 coroutine pipeline with
-    // LLVM's default<O3> module pipeline (which includes the coro passes) and
-    // raise machine codegen from None (FastISel, greedy allocator) to Aggressive.
-    // Costs compile time; wins simulation time on long traces
-    // (docs/design/TIERING.md, select_codegen_tier).
+    // LLVM O3 mode (`-O`): replace the baseline coroutine pipeline with LLVM's
+    // default<O3> module pipeline (which includes the coro passes) and raise
+    // machine codegen from None (FastISel, greedy allocator) to Aggressive. Costs
+    // compile time; wins simulation time on long traces. Transitional: outside the
+    // tier ladder and to be removed (docs/design/TIERING.md, "Names").
     bool o3 = false;
     // Fuse always-processes with identical canonical sensitivity into one
     // coroutine (see compute_fusion_groups in ir/llvm/Analyses.cpp). Disable for
@@ -303,15 +304,15 @@ struct SimulationConfig {
     // the code out from them (docs/design/feedback.md). A body whose layout no longer
     // matches what was saved gets none. Changes code layout, never semantics.
     std::string feedback_use;
-    // Recompile each unit's comb thunks at O3 during the run, weighted by the
-    // run's counters, and swap them in at a time-step boundary (`--tier-up`, `run`
-    // only; docs/design/TIERING.md, "Swapping code"). Off when unset; otherwise
+    // Recompile each unit's comb thunks as optimized code during the run, weighted
+    // by the run's counters, and swap them in at a time-step boundary (`--tier-up`,
+    // `run` only; docs/design/TIERING.md, "Swapping code"). Off when unset; otherwise
     // the compile starts once this many time steps have ended, on its own thread,
     // and is installed at the first boundary after it is done. Turns the counters
     // on, as `feedback_report` does. Changes speed, never what the design computes.
     std::optional<uint64_t> tier_up_after;
     // With `tier_up_after`: the boundary that starts the compile waits for it,
-    // and every boundary after alternates the two tiers' entries
+    // and every boundary after alternates the baseline and optimized entries
     // (`--tier-up=stress`), so both run interleaved through the rest of the run.
     bool tier_up_stress = false;
     // Stop the simulation at this absolute simulation time, in femtoseconds

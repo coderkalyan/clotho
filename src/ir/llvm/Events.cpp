@@ -2128,7 +2128,7 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     llvm::Value* const slots = sym(wake_gv_);
     auto*              entry = b_.GetInsertBlock();
     // A loop that tests at its bottom and carries one pointer and one count is what
-    // tier-0 code generation (which keeps every value that outlives a block in
+    // baseline code generation (which keeps every value that outlives a block in
     // memory) makes the least of: this is the shape of every wake a store makes.
     b_.CreateCondBr(b_.CreateICmpNE(count, b_.getInt32(0)), body, done);
 

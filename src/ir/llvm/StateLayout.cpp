@@ -171,7 +171,7 @@ llvm::Constant* Backend::str_empty_const() {
 // optimizer can merge the fill with its neighbours or delete it. No alignment
 // is claimed: a staged nonblocking record holds its handle unaligned.
 //
-// NOTE: word stores, not llvm.memset. Tier-0 code generation (FastISel) lowers
+// NOTE: word stores, not llvm.memset. Baseline code generation (FastISel) lowers
 // the intrinsic to a call to libc's memset whatever its length, which measured
 // 4.6% MORE instructions than calling rt_string_init on a UVM sequence loop.
 void Backend::emit_str_init(llvm::Value* slot) {

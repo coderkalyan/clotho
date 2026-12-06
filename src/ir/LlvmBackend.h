@@ -95,11 +95,11 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
                                       const SimulationConfig&    config  = {},
                                       const LocResolver&         resolve = {});
 
-// Link the runtime bitcode a module calls into it (ir/llvm/RuntimeBitcode.h), then run
-// Clotho's coroutine-lowering pipeline (Tier 0 or, under `o3`, LLVM's
-// default<O3>) on one module in place. Returns false (reason on errs()) only
-// if the pipeline string is rejected; see build_modules for the call sequence
-// (optimize_module then re-verify).
+// Link the runtime bitcode a module calls into it (ir/llvm/RuntimeBitcode.h), then
+// run Clotho's baseline pipeline (coroutine lowering and a short cleanup) or, under
+// `o3` (LLVM O3 mode), LLVM's default<O3> on one module in place. Returns false
+// (reason on errs()) only if the pipeline string is rejected; see build_modules
+// for the call sequence (optimize_module then re-verify).
 bool optimize_module(llvm::Module& m, bool o3);
 
 // Weight every branch of `m` whose site (`!clotho.site`, tagged with any feedback
@@ -108,23 +108,24 @@ bool optimize_module(llvm::Module& m, bool o3);
 // with a saved one, or a recompile with a run's counters.
 void apply_profile(llvm::Module& m, const feedback::Weights& weights);
 
-// Configure LLVM's machine-code pipeline for the tier about to generate code:
-// under `o3`, LLVM's defaults for an Aggressive target machine; otherwise -O0
-// code generation with the greedy register allocator and the coalescer
-// (generate_object adds block placement). `profiled` (a `feedback_use` profile)
-// has block placement order blocks by ext-TSP over the profile's counts. Process
-// global (LLVM options), so call it before each compilation that generates code
-// and never while another one is generating code. Returns false, with the reason
-// on errs(), if this LLVM lacks one of the options.
-bool select_codegen_tier(bool o3, bool profiled);
+// Configure LLVM's machine-code pipeline for the code about to be generated: under
+// `o3` (LLVM O3 mode), LLVM's defaults for an Aggressive target machine; otherwise
+// the baseline's -O0 code generation with the greedy register allocator and the
+// coalescer (generate_object adds block placement). `profiled` (a profile's
+// weights: `feedback_use`, or an optimized recompile) has block placement order
+// blocks by ext-TSP over the profile's counts. Process global (LLVM options), so
+// call it before each compilation that generates code and never while another one
+// is generating code. Returns false, with the reason on errs(), if this LLVM lacks
+// one of the options.
+bool select_codegen(bool o3, bool profiled);
 
 // The object code of `module` for `tm`, in memory: `build` writes it to a file and
-// the JIT links it, so the two cannot lay code out differently. Both tiers run
-// machine block placement on the branch weights the backend emits (`!prof`), so a
-// rare path (a store that changed its value, an X operand, a failed check) is the
-// taken jump and the common path falls through; LLVM runs it only when
-// optimizing, so at tier 0 this adds it and marks `tm` as using a profile (a hack,
-// documented at the definition).
+// the JIT links it, so the two cannot lay code out differently. Baseline code and
+// LLVM O3 mode both run machine block placement on the branch weights the backend
+// emits (`!prof`), so a rare path (a store that changed its value, an X operand, a
+// failed check) is the taken jump and the common path falls through; LLVM runs it
+// only when optimizing, so for baseline code this adds it and marks `tm` as using
+// a profile (a hack, documented at the definition).
 llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module, llvm::TargetMachine& tm);
 
 // A module and the LLVMContext it lives in. The context is declared first, so it

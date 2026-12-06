@@ -80,7 +80,7 @@ the code does not follow today.
   edge gets for it. The increments make LLVM optimize the profiled code less
   well; that is acceptable, because the profile, not the profiled run, is the
   product. The counter arrays are `dso_local` definitions, so under a small code
-  model an optimizing tier bumps one with a single pc-relative `inc`.
+  model optimizing instruction selection bumps one with a single pc-relative `inc`.
 - One thread runs every process, so plain increments count exactly. **Not yet:**
   a per-worker or relaxed scheme once processes run on several threads.
 
@@ -110,7 +110,8 @@ owner <symbol> probes <n> increments <n>
   with the saved counters (`feedback::weights_of`); a body whose fingerprint
   differs gets nothing. Each reported branch and GenSite gets its counted edges
   as branch weights, replacing any static guess, and block placement orders
-  blocks by ext-TSP over them at either tier (`select_codegen_tier`).
+  blocks by ext-TSP over them, in baseline code and LLVM O3 mode alike
+  (`select_codegen`).
 - Weights are applied after lowering, not during it. With any feedback on,
   lowering tags each such branch `!clotho.site !{body, inst, gen}` (body
   `!{owner symbol, kind, ordinal}`, `gen` the GenSite ordinal or `~0`, and a

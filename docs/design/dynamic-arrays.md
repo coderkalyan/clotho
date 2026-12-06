@@ -163,8 +163,8 @@ into a `localparam`).
   nothing else), `ON` (configure error; linux-x64 CI uses it so a regression fails
   rather than degrades), `OFF`.
 - Link (`link_runtime_bitcode`, before the pipeline): inlining costs compile time at
-  every site (about 34k host instructions per IR line at tier 0; 25 lines for an
-  inlined push), so only sites that may run more than once get it. A call is marked
+  every site (about 34k host instructions per IR line for baseline code; 25 lines
+  for an inlined push), so only sites that may run more than once get it. A call is marked
   `cold` (`Backend::queue_engine_call`) when outside every loop of a process that
   starts once and ends (`initial`, program `initial`, `final`); subroutines,
   `always` and anything in a loop are unmarked. A module with no unmarked call is
@@ -175,7 +175,7 @@ into a `localparam`).
   element type). Insert, delete and append loop over elements, so each is copied
   once per element descriptor (`CloneAndPruneFunctionInto`) or per stride for plain
   bytes, and left `noinline`: same instruction count as inlining everywhere at
-  `-O`, 0.73x vs 0.77x at the default tier, and faster to compile.
+  `-O`, 0.73x vs 0.77x for baseline code, and faster to compile.
   `rt_queue_grow`/`rt_queue_drop_tail` stay runtime calls.
 - **Element kernels** (`ir/llvm/ElemKernels.cpp`): for an element that owns heap,
   the backend generates the descriptor's `copy` (construct a copy into an

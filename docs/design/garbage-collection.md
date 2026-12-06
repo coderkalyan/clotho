@@ -169,7 +169,7 @@ configuration does not.
   barrier +5 instructions (find owner's metadata by arithmetic); worse for
   8-32 KiB objects (a 12 KiB object wastes a quarter of each block). Linking
   libsva's bundled compiler-rt had replaced libc's `memcpy`/`memset` family with
-  a byte-loop `memset` that every default-tier `new` called; libsva now keeps
+  a byte-loop `memset` that every baseline-code `new` called; libsva now keeps
   those names to itself in an ELF archive (24-byte alloc 101 to 59 instr).
 
 ## Roots

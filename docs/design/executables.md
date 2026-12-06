@@ -21,9 +21,10 @@ executable; the runtime, compiler-rt and C startup objects are embedded in cloth
   top name, fixed at compile time. An executable cannot be asked for a different
   `$system` tier than it was generated for. `--stop-time` is parsed by the runtime
   (`rt_parse_stop_time`) for both.
-- `tests/exe_test.cpp` builds every example and SVA fixture at both tiers and requires
-  the executable's stdout and exit status to equal `run`'s, and `run`'s stderr to
-  equal `build`'s compile output followed by the executable's output.
+- `tests/exe_test.cpp` builds every example and SVA fixture as baseline code and in
+  LLVM O3 mode and requires the executable's stdout and exit status to equal
+  `run`'s, and `run`'s stderr to equal `build`'s compile output followed by the
+  executable's output.
 
 ## Runtime links only the C library
 

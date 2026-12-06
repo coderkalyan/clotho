@@ -188,16 +188,17 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
 
     const unsigned n_jobs = llvm::hardware_concurrency(config.compile_jobs).compute_thread_count();
 
-    // Machine-code generation matches the IR tier: -O0 for tier 0 (the backend
-    // pipeline already did the cheap cleanup; FastISel trades code quality for
-    // compile speed, the greedy allocator wins most of it back, block placement
-    // lays out the hot path) and Aggressive under -O.
-    if (!select_codegen_tier(config.o3, !config.feedback_use.empty())) {
+    // Machine-code generation matches the IR pipeline: -O0 for baseline code (the
+    // backend pipeline already did the cheap cleanup; FastISel trades code quality
+    // for compile speed, the greedy allocator wins most of it back, block placement
+    // lays out the hot path) and Aggressive in LLVM O3 mode.
+    if (!select_codegen(config.o3, !config.feedback_use.empty())) {
         return -1;
     }
     jtmb->setCodeGenOptLevel(config.o3 ? llvm::CodeGenOptLevel::Aggressive
                                        : llvm::CodeGenOptLevel::None);
-    // A recompile within the run generates its code at the optimizing tier.
+    // An optimized recompile within the run generates its code as LLVM O3 mode does
+    // (docs/design/TIERING.md, "Swapping code").
     llvm::orc::JITTargetMachineBuilder swap_target = *jtmb;
     swap_target.setCodeGenOptLevel(llvm::CodeGenOptLevel::Aggressive);
 

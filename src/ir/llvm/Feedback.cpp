@@ -251,8 +251,8 @@ void Backend::plan_feedback() {
         const feedback::Owner& owner = feedback_.owners[o];
         auto* const            ty    = llvm::ArrayType::get(b_.getInt64Ty(), owner.counters);
         // External: the JIT reads the counters back by this name after the run.
-        // Defined here, so local to whatever links it: under a small code model an
-        // optimizing tier bumps a counter with one `inc` of a pc-relative address.
+        // Defined here, so local to whatever links it: under a small code model
+        // instruction selection that optimizes bumps a counter with one `inc` of a pc-relative address.
         auto* const gv = new llvm::GlobalVariable(envs[o]->llmod,
                                                   ty,
                                                   false,

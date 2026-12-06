@@ -139,8 +139,8 @@ void TierUp::compile() {
     }
     // Process-global options, so no other compile may overlap this one: the design
     // finished compiling before the run started, and a recompile runs alone.
-    if (!select_codegen_tier(true, !weights.bodies.empty())) {
-        error_ = "this LLVM cannot generate code at the optimizing tier";
+    if (!select_codegen(true, !weights.bodies.empty())) {
+        error_ = "this LLVM cannot generate code as LLVM O3 mode does";
         return;
     }
     auto jd = jit_.createJITDylib("clotho.swap");

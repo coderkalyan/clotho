@@ -635,9 +635,9 @@ void register_options(Registry& r, Options& o) {
     r.add_developer(bit(Command::Run),
                     "--tier-up",
                     o.tier_up,
-                    "Recompile the design's comb thunks at the optimizing tier from the run's branch "
+                    "Recompile the design's comb thunks as optimized code from the run's branch "
                     "counts, once this many time steps have ended, and swap them in; `stress` swaps "
-                    "at the first step and then alternates the tiers at every step. For working on "
+                    "at the first step and then alternates baseline and optimized code at every step. For working on "
                     "clotho's optimizer",
                     "<steps|stress>");
     r.add(kAny, "-h,--help", o.help, "Show this help and exit");
