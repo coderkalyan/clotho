@@ -995,6 +995,17 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         b_.CreateStore(b_.getInt64(0), flag); // re-arm: ready to be woken
         emit_thunk_return();
         fns[s] = fn_;
+        // Swapped as one: the dispatcher, whose slot holds it, and each row it calls
+        // that its unit's copy must define for the recompiled calls to bind to (a row
+        // local to root is copied with the dispatcher anyway).
+        swap_entries_.push_back(
+          SwapEntry{ .module = fn_->getParent()->getModuleIdentifier(), .symbol = fn_->getName().str() });
+        for (const uint32_t r : sg.rows) {
+            if (!group_fns[r]->hasLocalLinkage()) {
+                swap_entries_.push_back(SwapEntry{ .module = group_fns[r]->getParent()->getModuleIdentifier(),
+                                                   .symbol = group_fns[r]->getName().str() });
+            }
+        }
     }
     // A row that only its own entry runs becomes that entry's body. A dispatcher in
     // root calls a row through a declaration, which gave the row external linkage.
@@ -1005,7 +1016,11 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         swap_entries_.push_back(
           SwapEntry{ .module = entry->getParent()->getModuleIdentifier(), .symbol = entry->getName().str() });
     }
-    std::ranges::sort(swap_entries_, {}, [](const SwapEntry& e) { return std::tie(e.module, e.symbol); });
+    // A row of several instances' dispatchers is listed once.
+    const auto key = [](const SwapEntry& e) { return std::tie(e.module, e.symbol); };
+    std::ranges::sort(swap_entries_, {}, key);
+    const auto dup = std::ranges::unique(swap_entries_, {}, key);
+    swap_entries_.erase(dup.begin(), dup.end());
     env_ = root_env_.get();
     return fns;
 }

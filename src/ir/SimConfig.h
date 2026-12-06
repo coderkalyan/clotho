@@ -314,7 +314,7 @@ struct SimulationConfig {
     // the code out from them (docs/design/feedback.md). A body whose layout no longer
     // matches what was saved gets none. Changes code layout, never semantics.
     std::string feedback_use;
-    // Recompile each unit's comb thunks as optimized code during the run, weighted
+    // Recompile the design's thunks as optimized code during the run, weighted
     // by the run's counters, and swap them in at a time-step boundary (`--tier-up`,
     // `run` only; docs/design/TIERING.md, "Swapping code"). Off when unset; otherwise
     // the compile starts once this many time steps have ended, on its own thread,

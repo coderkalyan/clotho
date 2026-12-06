@@ -1,7 +1,7 @@
 #pragma once
 
-// A recompile of the units' comb-thunk entries within a run, swapped in at a
-// time-step boundary (docs/design/TIERING.md, "Swapping code").
+// A recompile of the design's thunk entries and dispatchers within a run, swapped
+// in at a time-step boundary (docs/design/TIERING.md, "Swapping code").
 
 #include <atomic>
 #include <memory>

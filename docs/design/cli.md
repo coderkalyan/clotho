@@ -92,7 +92,7 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   them by source location when the run ends (feedback.md). `--feedback-save <file>`
   (R) saves the raw counts; `--feedback-use <file>` (B,R) lays code out from them.
   `--tier-up <steps|stress>` (R): counts as `--feedback` does, and once that many time
-  steps have ended recompiles the comb thunks at O3 from the counts on a thread and
+  steps have ended recompiles the thunks at O3 from the counts on a thread and
   swaps them in at a step boundary; `stress` swaps at the first and alternates the
   tiers at every later one (TIERING.md, "Swapping code"). `--stability <file>` (R):
   sample instance state at time-step boundaries and write how often each signal

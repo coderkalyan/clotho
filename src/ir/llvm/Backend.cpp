@@ -261,10 +261,18 @@ void Backend::run() {
     // this compilation's data (docs/design/TIERING.md, "Swapping code"). A global
     // whose address can matter is therefore never local to its unit module, and is
     // named for the module too; a constant whose address cannot (`unnamed_addr`)
-    // stays local, and a copy may hold one of its own.
+    // stays local, and a copy may hold one of its own. Under tier-up the same holds
+    // for root, whose dispatchers of several rows are recompiled with their rows.
+    std::vector<llvm::Module*> exported;
     for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
-        const std::string suffix = "." + env->llmod.getModuleIdentifier();
-        for (llvm::GlobalVariable& gv : env->llmod.globals()) {
+        exported.push_back(&env->llmod);
+    }
+    if (config_.tier_up_after.has_value()) {
+        exported.push_back(&root_env_->llmod);
+    }
+    for (llvm::Module* const m : exported) {
+        const std::string suffix = "." + m->getModuleIdentifier();
+        for (llvm::GlobalVariable& gv : m->globals()) {
             if (!gv.hasLocalLinkage() || (gv.isConstant() && gv.hasGlobalUnnamedAddr())) {
                 continue;
             }
