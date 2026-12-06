@@ -93,3 +93,5 @@ std::string report(const Map& map, const std::function<const void*(const std::st
 
 extern "C" void clotho_census_write(void* addr);
 extern "C" void clotho_census_addr(uint64_t site, void* addr);
+// Guard experiment: a guarded signal changed while its watch flag was set.
+extern "C" void clotho_spec_fire(uint32_t key);

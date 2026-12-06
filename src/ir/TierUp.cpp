@@ -163,7 +163,12 @@ void TierUp::compile() {
     }
     // Process-global options, so no other compile may overlap this one: the design
     // finished compiling before the run started, and a recompile runs alone.
-    if (!select_codegen(true, !weights.bodies.empty())) {
+    // Proof of concept: CLOTHO_SPEC_BASELINE recompiles with the baseline pipeline
+    // and code generation in place of LLVM O3 mode's.
+    const bool                         o3     = std::getenv("CLOTHO_SPEC_BASELINE") == nullptr;
+    llvm::orc::JITTargetMachineBuilder target = target_;
+    target.setCodeGenOptLevel(o3 ? llvm::CodeGenOptLevel::Aggressive : llvm::CodeGenOptLevel::None);
+    if (!select_codegen(o3, !weights.bodies.empty())) {
         error_ = "this LLVM cannot generate code as LLVM O3 mode does";
         return;
     }
@@ -193,7 +198,7 @@ void TierUp::compile() {
         if (cancel_.load(std::memory_order_relaxed)) {
             return;
         }
-        auto tm = target_.createTargetMachine();
+        auto tm = target.createTargetMachine();
         if (!tm) {
             fail(llvm::toString(tm.takeError()));
             return;
@@ -206,6 +211,10 @@ void TierUp::compile() {
             return;
         }
         llvm::Module& m = **parsed;
+        apply_profile(m, weights);
+        make_swap_copy(m, entries, counters);
+        // After the copy drops what the entries do not reach, so the count is of
+        // the code that swaps.
         if (spec_apply_) {
             SpecStats s;
             apply_speculation(m, s);
@@ -215,9 +224,7 @@ void TierUp::compile() {
             spec_.pairs += s.pairs;
             spec_.pairs_skipped += s.pairs_skipped;
         }
-        apply_profile(m, weights);
-        make_swap_copy(m, entries, counters);
-        if (!optimize_module(m, true)) {
+        if (!optimize_module(m, o3)) {
             fail("'" + unit.name + "': optimize failed");
             return;
         }

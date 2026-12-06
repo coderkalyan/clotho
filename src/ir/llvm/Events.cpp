@@ -859,10 +859,18 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
             track = it->second;
         }
     }
-    if (!g.is_signal || (track == nullptr && !signal_has_waiters(g.sig))) {
+    // Guard experiment: a guarded signal is snapshotted whether or not it has waiters.
+    int64_t guard = g.is_signal && spec_guards_ && !silent_stores_ ? spec_guard_key(slot_of(g.sig)) : -1;
+    if (!g.is_signal || (track == nullptr && guard < 0 && !signal_has_waiters(g.sig))) {
         return {};
     }
     const LValue lv = safe_lvalue(g);
+    if (lv.wide_dyn) {
+        guard = -1;
+        if (track == nullptr && !signal_has_waiters(g.sig)) {
+            return {};
+        }
+    }
     // A store through the wide-select path writes only the words around its offset.
     // Loading and comparing the whole slot, as below, is O(width) for a one-bit
     // store: 16 Kbytes of loads and a 131072-bit compare for a 64 Kbit 4-state
@@ -877,9 +885,15 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
     ServiceSnapshot old;
     old.mm    = load_lv_mm(lv);
     old.track = track;
+    old.guard = guard;
     // A tracked signal's reader is a level waiter, for which x <-> z is a change.
     if (lv.has_z && (track != nullptr || signal_has_level_waiters(lv.sig))) {
         old.z = load_lv_z(lv);
+    }
+    // A guard sees every change of the value, x <-> z included, without handing the
+    // z word to waiters that do not read it.
+    if (guard >= 0 && lv.has_z && old.z == nullptr) {
+        old.guard_z = load_lv_z(lv);
     }
     return old;
 }
@@ -918,6 +932,13 @@ void Backend::service_after_write(const Guarded& g, ServiceSnapshot old) {
         } else if (old.mm != nullptr) {
             llvm::Value* const new_mm = load_lv_mm(lv);
             llvm::Value* const new_z  = old.z != nullptr ? load_lv_z(lv) : nullptr;
+            if (old.guard >= 0) {
+                llvm::Value* const guard_z = old.z != nullptr        ? old.z
+                                             : old.guard_z != nullptr ? old.guard_z
+                                                                      : nullptr;
+                emit_spec_guard(old.guard, old.mm, new_mm, guard_z,
+                                guard_z == nullptr ? nullptr : new_z != nullptr ? new_z : load_lv_z(lv));
+            }
             // Speculation proof of concept: a store the census found redundant
             // leaves the slot as it was (apply_speculation).
             if (spec_store_here()) {

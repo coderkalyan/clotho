@@ -359,3 +359,7 @@ extern "C" void clotho_census_addr(uint64_t site, void* addr) {
         v.push_back(addr);
     }
 }
+
+extern "C" void clotho_spec_fire(uint32_t key) {
+    std::fprintf(stderr, "spec guard fired: key %u\n", key);
+}

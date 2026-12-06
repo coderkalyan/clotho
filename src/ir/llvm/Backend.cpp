@@ -255,6 +255,7 @@ void Backend::run() {
     // Every body is lowered: the counter arrays hold the branches lowering added,
     // and a saved profile weights the branches it counted.
     finalize_feedback();
+    finalize_spec_guards();
     apply_profile(root_env_->llmod, profile_);
     for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
         apply_profile(env->llmod, profile_);

@@ -3000,7 +3000,21 @@ private:
         // member: the i1 slot (chg_track_) the write's change sets. `mm` and `z` hold
         // the old words whether or not the signal has waiters.
         llvm::Value* track = nullptr;
+        // Speculation guard experiment (CLOTHO_SPEC_GUARDS): the watch key of the
+        // written signal, or -1. `mm` and `z` then hold the old words even when the
+        // signal has no waiters.
+        int64_t      guard   = -1;
+        llvm::Value* guard_z = nullptr;
     };
+
+    // Guard experiment: the watch key (unit, byte offset) of a scalar state slot, or
+    // -1 for one the guards do not cover; the guard itself; the watch array.
+    int64_t      spec_guard_key(const SignalSlot& s);
+    void         emit_spec_guard(int64_t key, llvm::Value* old_mm, llvm::Value* new_mm, llvm::Value* old_z,
+                                 llvm::Value* new_z);
+    void         finalize_spec_guards();
+    bool         spec_guards_ = std::getenv("CLOTHO_SPEC_GUARDS") != nullptr;
+    std::map<std::pair<std::string, uint64_t>, uint32_t> spec_guard_keys_;
 
     // Append the wake thunk and context for ref actual `lv` to `argv` (design_ref_wake_ only).
     // True when the callee wakes at each write, so the call must not service at its return.

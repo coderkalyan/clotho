@@ -675,6 +675,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("memcmp", &std::memcmp);
     expose("clotho_census_write", &clotho_census_write);
     expose("clotho_census_addr", &clotho_census_addr);
+    expose("clotho_spec_fire", &clotho_spec_fire);
 #if defined(__MINGW32__)
     // Symbols a MinGW target emits that live in the static CRT and libgcc, where
     // the process-symbol generator below cannot see them: the 128-bit division
@@ -861,8 +862,20 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     // Simulation phase: run the compiled design. A $finish does not unwind
     // anything here -- it returns through the design's own frames and the drain
     // loop stops -- so this is an ordinary call.
+    // Experiment: `perf stat -D -1 --control fifo:<CLOTHO_PERF_CTL_SIM>` counts the
+    // simulation phase only.
+    const auto perf_ctl = [](const char* what) {
+        if (const char* const ctl = std::getenv("CLOTHO_PERF_CTL_SIM"); ctl != nullptr) {
+            if (std::FILE* const f = std::fopen(ctl, "w")) {
+                std::fputs(what, f);
+                std::fclose(f);
+            }
+        }
+    };
+    perf_ctl("enable\n");
     const auto    t_sim = std::chrono::steady_clock::now();
     const int32_t rc    = rt_run(&run_config, fn);
+    perf_ctl("disable\n");
     if (timings != nullptr) {
         timings->sim_ms += ms_since(t_sim);
     }

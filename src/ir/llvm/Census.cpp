@@ -544,3 +544,71 @@ void apply_speculation(llvm::Module& m, SpecStats& stats) {
 }
 
 } // namespace clotho::ir
+
+namespace clotho::ir::backend {
+
+// Guard experiment (CLOTHO_SPEC_GUARDS): the cost of a speculation guard on every
+// write that can change a scalar state slot, watch flags all clear.
+int64_t Backend::spec_guard_key(const SignalSlot& s) {
+    if (s.slot_ty == nullptr || s.is_array || s.is_string || s.is_agg || slot_dropped(s) || s.path.empty()) {
+        return -1;
+    }
+    const bool  scoped = s.anchor != SignalSlot::no_anchor;
+    llvm::Type* ty     = scoped ? static_cast<llvm::Type*>(anchors_[s.anchor].ty) : state_ty_;
+    if (ty == nullptr) {
+        return -1;
+    }
+    const llvm::DataLayout& dl     = root_env_->llmod.getDataLayout();
+    uint64_t                offset = 0;
+    for (const uint32_t f : s.path) {
+        auto* const st = llvm::cast<llvm::StructType>(ty);
+        offset += dl.getStructLayout(st)->getElementOffset(f);
+        ty = st->getElementType(f);
+    }
+    const std::string unit = scoped ? unit_symbol(anchors_[s.anchor]) : std::string(kRootSymbol);
+    const auto [it, fresh] =
+      spec_guard_keys_.try_emplace(std::pair(unit, offset), static_cast<uint32_t>(spec_guard_keys_.size()));
+    return it->second;
+}
+
+void Backend::emit_spec_guard(int64_t key, llvm::Value* old_mm, llvm::Value* new_mm, llvm::Value* old_z,
+                              llvm::Value* new_z) {
+    llvm::Value* changed = b_.CreateICmpNE(old_mm, new_mm);
+    if (old_z != nullptr && new_z != nullptr) {
+        changed = b_.CreateOr(changed, b_.CreateICmpNE(old_z, new_z));
+    }
+    auto* const fn   = b_.GetInsertBlock()->getParent();
+    auto* const chk  = llvm::BasicBlock::Create(ctx_, "guard.changed", fn);
+    auto* const fire = llvm::BasicBlock::Create(ctx_, "guard.fire", fn);
+    auto* const cont = llvm::BasicBlock::Create(ctx_, "guard.cont", fn);
+    b_.CreateCondBr(changed, chk, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
+    b_.SetInsertPoint(chk);
+    llvm::Constant* const watch = env_->llmod.getOrInsertGlobal("clotho.spec.watch", b_.getInt8Ty());
+    llvm::Value* const    w     = b_.CreateLoad(b_.getInt8Ty(), b_.CreateConstGEP1_64(b_.getInt8Ty(), watch, key));
+    b_.CreateCondBr(b_.CreateICmpNE(w, b_.getInt8(0)), fire, cont, llvm::MDBuilder(ctx_).createUnlikelyBranchWeights());
+    b_.SetInsertPoint(fire);
+    b_.CreateCall(rt_fn("clotho_spec_fire", b_.getVoidTy(), { b_.getInt32Ty() }),
+                  { b_.getInt32(static_cast<uint32_t>(key)) });
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
+}
+
+void Backend::finalize_spec_guards() {
+    if (!spec_guards_) {
+        return;
+    }
+    llvm::Module& root = root_env_->llmod;
+    auto* const   ty   = llvm::ArrayType::get(b_.getInt8Ty(), std::max<size_t>(spec_guard_keys_.size(), 1));
+    auto* const   gv   = new llvm::GlobalVariable(root, ty, false, llvm::GlobalValue::ExternalLinkage,
+                                                  llvm::ConstantAggregateZero::get(ty));
+    if (llvm::GlobalVariable* const old = root.getNamedGlobal("clotho.spec.watch")) {
+        gv->takeName(old);
+        old->replaceAllUsesWith(gv);
+        old->eraseFromParent();
+    } else {
+        gv->setName("clotho.spec.watch");
+    }
+    std::fprintf(stderr, "spec guards: %zu watch keys\n", spec_guard_keys_.size());
+}
+
+} // namespace clotho::ir::backend
