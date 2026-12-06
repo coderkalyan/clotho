@@ -30,3 +30,5 @@ tools.local.json
 !cases/m_mem/design.sv
 !cases/m_mem_wide/design.sv
 !cases/m_assoc/design.sv
+# The gate baseline for this runner (a measurement).
+baseline/
