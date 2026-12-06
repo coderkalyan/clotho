@@ -131,6 +131,38 @@ void write_feedback(llvm::orc::LLJIT& jit, const feedback::Map& map, const Simul
     }
 }
 
+// Everything the host runs at a time-step boundary (rt_run_config::step_hook).
+struct StepHooks {
+    TierUp*             tier    = nullptr;
+    stability::Sampler* sampler = nullptr;
+
+    static void step(void* self) {
+        const StepHooks& h = *static_cast<const StepHooks*>(self);
+        if (h.sampler != nullptr) {
+            h.sampler->step(rt_diag_now());
+        }
+        if (h.tier != nullptr) {
+            TierUp::step(h.tier);
+        }
+    }
+};
+
+// The sampler over `layout`, its state globals' addresses read from the table
+// root exports (stability::kStatesSymbol); null, with the reason on errs(), when
+// the table is missing, which means the backend did not define what it promised.
+std::unique_ptr<stability::Sampler> make_sampler(llvm::orc::LLJIT&        jit,
+                                                 const stability::Layout& layout,
+                                                 const SimulationConfig&  config) {
+    auto addr = jit.lookup(stability::kStatesSymbol);
+    if (!addr) {
+        llvm::errs() << "jit: " << stability::kStatesSymbol << ": " << llvm::toString(addr.takeError()) << "\n";
+        return nullptr;
+    }
+    const auto* const           table = addr->toPtr<const uint8_t* const*>();
+    std::vector<const uint8_t*> bases(table, table + layout.states.size());
+    return std::make_unique<stability::Sampler>(layout, std::move(bases), config.stability_period);
+}
+
 } // namespace
 
 #ifdef CLOTHO_EXTRA_ASSERTS
@@ -812,6 +844,14 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
             return -1;
         }
     }
+    std::unique_ptr<stability::Sampler> sampler;
+    if (!config.stability_report.empty()) {
+        sampler = make_sampler(**jit, built.stability, config);
+        if (sampler == nullptr) {
+            return -1;
+        }
+    }
+    StepHooks hooks{ .tier = tier.get(), .sampler = sampler.get() };
 
     auto* fn = sym->toPtr<int32_t (*)()>();
     if (timings != nullptr) {
@@ -835,8 +875,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
         .has_stop_time   = config.stop_time_fs.has_value() ? 1 : 0,
         .stop_fs         = config.stop_time_fs.value_or(0),
         .tick_fs         = m.tick_fs,
-        .step_hook       = tier != nullptr ? &TierUp::step : nullptr,
-        .step_hook_arg   = tier.get(),
+        .step_hook       = tier != nullptr || sampler != nullptr ? &StepHooks::step : nullptr,
+        .step_hook_arg   = &hooks,
     };
 
     // Simulation phase: run the compiled design. A $finish does not unwind
@@ -849,6 +889,9 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
     if (!config.feedback_report.empty() || !config.feedback_save.empty()) {
         write_feedback(**jit, built.feedback, config);
+    }
+    if (sampler != nullptr) {
+        write_text(sampler->report(), config.stability_report, "--stability");
     }
 #ifdef CLOTHO_EXTRA_ASSERTS
     // The run is over and nothing of the design is on this stack, so the hook may throw.

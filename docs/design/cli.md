@@ -94,7 +94,10 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   `--tier-up <steps|stress>` (R): counts as `--feedback` does, and once that many time
   steps have ended recompiles the comb thunks at O3 from the counts on a thread and
   swaps them in at a step boundary; `stress` swaps at the first and alternates the
-  tiers at every later one (TIERING.md, "Swapping code").
+  tiers at every later one (TIERING.md, "Swapping code"). `--stability <file>` (R):
+  sample instance state at time-step boundaries and write how often each signal
+  changed between samples when the run ends (feedback.md, "Value stability");
+  `--stability-period <steps>` (R) fixes the interval the samples are drawn around.
 - `+<text>` (R): plusarg (LRM 21.6), in order. A `+arg` other than slang's
   `+define+`, `+incdir+`, `+libext+` is a plusarg; `--` ends plusarg interpretation
   (the escape for a `+` command created via `--cmd-rename`).

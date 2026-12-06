@@ -1397,6 +1397,11 @@ public:
         return std::move(swap_entries_);
     }
 
+    // The slots value stability samples (BuiltDesign::stability).
+    stability::Layout take_stability() {
+        return std::move(stability_);
+    }
+
     void run();
 
     void build_sched_flags();
@@ -2796,6 +2801,10 @@ private:
 
     // Grow each owner's counter array to hold the GenSites lowering added.
     void finalize_feedback();
+
+    // The state slots value stability samples, once every state global exists
+    // (docs/design/feedback.md, "Value stability"); nothing unless asked for.
+    void plan_stability();
 
     // Whether the body being lowered has the probe (`inst`, `kind`, `edge`).
     bool has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
@@ -5571,6 +5580,7 @@ private:
     feedback::Weights                                      profile_;
     // Each unit entry of a group of one row (emit_sched_entries), sorted.
     std::vector<SwapEntry> swap_entries_;
+    stability::Layout      stability_;
     // Each thunk group's activation counter, by group: an owner and a slot, or
     // slot -1 for none.
     struct FeedbackCounter {

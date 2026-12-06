@@ -356,6 +356,7 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
         built.modules  = be.take_unit_modules();
         built.feedback     = be.take_feedback();
         built.swap_entries = be.take_swap_entries();
+        built.stability    = be.take_stability();
     } catch (const BackendError& e) {
         report_backend_error(e, resolve);
         return {};

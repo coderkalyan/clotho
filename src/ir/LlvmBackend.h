@@ -31,6 +31,7 @@
 #include "Feedback.h"
 #include "Module.h"
 #include "SimConfig.h"
+#include "Stability.h"
 #include "Timing.h"
 
 namespace clotho::ir {
@@ -53,10 +54,13 @@ inline constexpr const char* kSwapWakeSymbol = "clotho.swap.wake";
 // (config.split; a single root module otherwise). `feedback` says what each
 // feedback counter the modules define means; empty unless
 // `config.feedback_report` asked for counters. `swap_entries` are sorted.
+// `stability` lists the state slots value stability samples; empty unless
+// `config.stability_report` asks for it.
 struct BuiltDesign {
     std::vector<std::unique_ptr<llvm::Module>> modules;
     feedback::Map                              feedback;
     std::vector<SwapEntry>                     swap_entries;
+    stability::Layout                          stability;
 };
 
 // The machine Clotho runs on as a compilation target: its triple, CPU and CPU
