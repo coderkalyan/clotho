@@ -120,6 +120,10 @@ struct UnitDemand {
     std::vector<uint8_t>               cls;
     std::vector<uint8_t>               child_bound;
     std::vector<std::vector<uint32_t>> writers;
+    // Per canonical signal, the processes that load it or read it in a way a guard
+    // does not describe, in ascending order. Everything that asks who reads a
+    // signal goes through this, not through a sweep of every process.
+    std::vector<std::vector<uint32_t>> readers;
     // Internal signals the report does not follow.
     uint32_t other = 0;
 

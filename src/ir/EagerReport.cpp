@@ -47,7 +47,7 @@ void report_unit(const Design& design, uint32_t ui, const eager::Scope& scope, T
         }
         bool     only_comb = true, chain = false;
         uint32_t terms = 0, sites = 0, procs = 0;
-        for (uint32_t k = 0; k < np; ++k) {
+        for (const uint32_t k : d.readers[h]) {
             if (d.read_need(h, k) == kUnread) {
                 continue;
             }

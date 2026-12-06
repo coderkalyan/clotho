@@ -578,6 +578,22 @@ UnitDemand analyze_unit(const Design& design, uint32_t ui, const Scope& scope) {
         }
     }
 
+    std::vector<std::vector<uint32_t>> readers(n);
+    for (uint32_t k = 0; k < np; ++k) {
+        for (const auto& [h, g] : body[k].need) {
+            readers[h].push_back(k);
+        }
+        for (const uint32_t h : body[k].uncond) {
+            if (!body[k].need.contains(h)) {
+                readers[h].push_back(k);
+            }
+        }
+    }
+    for (auto& r : readers) {
+        std::ranges::sort(r);
+        r.erase(std::unique(r.begin(), r.end()), r.end());
+    }
+
     UnitDemand d{ .canon       = std::move(canon),
                   .body        = std::move(body),
                   .comb        = std::move(comb),
@@ -585,6 +601,7 @@ UnitDemand analyze_unit(const Design& design, uint32_t ui, const Scope& scope) {
                   .cls         = std::move(cls),
                   .child_bound = std::move(child_bound),
                   .writers     = std::move(writers),
+                  .readers     = std::move(readers),
                   .other       = other };
     for (uint32_t round = 0, changed = 1; changed != 0; ++round) {
         assert(round <= 2 * n + 2 && "demand only rises, so the sweeps are bounded");
@@ -594,8 +611,11 @@ UnitDemand analyze_unit(const Design& design, uint32_t ui, const Scope& scope) {
                 continue;
             }
             uint8_t need = observed[h] != 0 ? kAlways : kUnread;
-            for (uint32_t k = 0; k < np && need < kAlways; ++k) {
+            for (const uint32_t k : d.readers[h]) {
                 need = std::max(need, d.read_need(h, k));
+                if (need == kAlways) {
+                    break;
+                }
             }
             if (need > d.cls[h]) {
                 d.cls[h] = need;

@@ -27,9 +27,8 @@ std::vector<std::vector<uint32_t>> successors(const UnitDemand& d) {
     std::vector<std::vector<uint32_t>> succ(np);
     for (uint32_t k = 0; k < np; ++k) {
         for (const uint32_t h : d.body[k].writes) {
-            for (uint32_t r = 0; r < np; ++r) {
-                const BodyScan& b = d.body[r];
-                if (r != k && (b.need.contains(h) || std::ranges::find(b.uncond, h) != b.uncond.end())) {
+            for (const uint32_t r : d.readers[h]) {
+                if (r != k) {
                     succ[k].push_back(r);
                 }
             }
@@ -105,7 +104,7 @@ private:
             if (d_.cls[h] != kCond) {
                 continue;
             }
-            for (uint32_t r = 0; r < np_; ++r) {
+            for (const uint32_t r : d_.readers[h]) {
                 if (d_.read_need(h, r) != kUnread && d_.process_need(r) == kCond && settled[r] == 0) {
                     return false;
                 }
@@ -235,7 +234,7 @@ private:
             if (d_.cls[h] != kCond) {
                 continue;
             }
-            for (uint32_t r = 0; r < np_; ++r) {
+            for (const uint32_t r : d_.readers[h]) {
                 if (d_.read_need(h, r) == kUnread) {
                     continue;
                 }
@@ -270,12 +269,14 @@ private:
         }
         // The condition reads signals that must not depend on this process, or
         // sinking would close a loop that is not in the design.
-        const std::vector<uint8_t> downstream = reachable(succ_, k);
-        for (const Signal s : loaded) {
-            const uint32_t h = d_.canon[static_cast<uint32_t>(s)];
-            for (uint32_t q = 0; q < np_; ++q) {
-                if (downstream[q] != 0 && std::ranges::find(d_.body[q].writes, h) != d_.body[q].writes.end()) {
-                    return false;
+        if (!loaded.empty()) {
+            const std::vector<uint8_t> downstream = reachable(succ_, k);
+            for (const Signal s : loaded) {
+                const uint32_t h = d_.canon[static_cast<uint32_t>(s)];
+                for (const uint32_t q : d_.writers[h]) {
+                    if (downstream[q] != 0 && std::ranges::find(d_.body[q].writes, h) != d_.body[q].writes.end()) {
+                        return false;
+                    }
                 }
             }
         }
