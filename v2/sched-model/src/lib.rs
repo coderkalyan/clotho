@@ -14,9 +14,12 @@
 //! scheduler as an [`EdgeSet`].
 //!
 //! [`Design`] holds the static facts about each node. A planner that compiles
-//! schedules reads only these, and the reference interpreter asserts that every
-//! run stays within them, so what holds for the facts holds for any compute
-//! they describe.
+//! schedules reads only these, and [`simulate`] asserts that every run stays
+//! within them, so what holds for the facts holds for any compute they describe.
+
+mod reference;
+
+pub use reference::{Choose, End, Error, Fifo, Limits, Run, Seeded, Step, simulate};
 
 /// A signal: anything whose changes are events (a variable, a net, a named
 /// event).
