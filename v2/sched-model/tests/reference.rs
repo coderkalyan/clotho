@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use Act::{Finish, Log, Sched, Store, StoreArg, Trigger};
 use sched_model::{
     Choose, Compute, Design, EdgeSet, Effects, End, Error, Exit, Fifo, Limits, Node, NodeId, Park,
-    ParkId, ProcId, Region, Run, Seeded, SigId, Step, When, simulate,
+    ParkId, ProcId, Region, Run, Seeded, SigId, When, simulate,
 };
 
 const SEEDS: u64 = 64;
@@ -65,27 +65,39 @@ struct Script {
     bodies: Vec<(Vec<Act>, Exit)>,
     vals: Vec<V>,
     log: Vec<&'static str>,
+    /// Every run, with its time.
+    runs: Vec<(NodeId, u64)>,
+    /// Every event, in order.
+    events: Vec<(SigId, EdgeSet)>,
+}
+
+impl Script {
+    fn event(&mut self, fx: &mut dyn Effects<V>, sig: SigId, edges: EdgeSet) {
+        self.events.push((sig, edges));
+        fx.event(sig, edges);
+    }
+
+    fn store(&mut self, fx: &mut dyn Effects<V>, sig: SigId, v: V) {
+        let old = std::mem::replace(&mut self.vals[sig.0 as usize], v);
+        let edges = classify(old, v);
+        if edges != EdgeSet::EMPTY {
+            self.event(fx, sig, edges);
+        }
+    }
 }
 
 impl Compute for Script {
     type Arg = V;
 
     fn run(&mut self, node: NodeId, arg: Option<V>, fx: &mut impl Effects<V>) -> Exit {
-        let Script { bodies, vals, log } = self;
-        let (acts, exit) = &bodies[node.0 as usize];
-        let mut store = |sig: SigId, v: V, fx: &mut dyn Effects<V>| {
-            let old = std::mem::replace(&mut vals[sig.0 as usize], v);
-            let edges = classify(old, v);
-            if edges != EdgeSet::EMPTY {
-                fx.event(sig, edges);
-            }
-        };
-        for &act in acts {
+        self.runs.push((node, fx.now()));
+        let (acts, exit) = self.bodies[node.0 as usize].clone();
+        for act in acts {
             match act {
-                Log(label) => log.push(label),
-                Store(sig, v) => store(sig, v, fx),
-                StoreArg(sig) => store(sig, arg.expect("an update carries its value"), fx),
-                Trigger(sig) => fx.event(sig, ANY),
+                Log(label) => self.log.push(label),
+                Store(sig, v) => self.store(fx, sig, v),
+                StoreArg(sig) => self.store(fx, sig, arg.expect("an update carries its value")),
+                Trigger(sig) => self.event(fx, sig, ANY),
                 Sched(n, delay, region, value) => fx.schedule(n, delay, region, value),
                 Finish => {
                     fx.finish();
@@ -93,7 +105,7 @@ impl Compute for Script {
                 }
             }
         }
-        *exit
+        exit
     }
 }
 
@@ -208,6 +220,8 @@ impl Tb {
                 .collect(),
             vals: vec![V::X; self.sigs as usize],
             log: Vec::new(),
+            runs: Vec::new(),
+            events: Vec::new(),
         };
         simulate(&self.design, script, choose, self.limits.unwrap_or(LIMITS))
     }
@@ -230,12 +244,10 @@ fn logs<T>(runs: &[(Run<Script>, T)]) -> BTreeSet<Vec<&'static str>> {
 }
 
 fn ran_at(run: &Run<Script>, node: NodeId) -> Vec<u64> {
-    run.trace
-        .iter()
-        .filter_map(|step| match *step {
-            Step::Run { time, node: n } if n == node => Some(time),
-            _ => None,
-        })
+    let runs = &run.compute.runs;
+    runs.iter()
+        .filter(|&&(n, _)| n == node)
+        .map(|&(_, t)| t)
         .collect()
 }
 
@@ -258,14 +270,8 @@ fn nba_updates_follow_execution_order() {
         tb.def(q0, &[Sched(upd_b, 0, Region::Nba, Some(V::One))], Exit::End);
         (tb, a)
     }) {
-        let on_a: Vec<EdgeSet> = run
-            .trace
-            .iter()
-            .filter_map(|step| match *step {
-                Step::Event { sig, edges, .. } if sig == a => Some(edges),
-                _ => None,
-            })
-            .collect();
+        let events = &run.compute.events;
+        let on_a: Vec<EdgeSet> = events.iter().filter(|e| e.0 == a).map(|e| e.1).collect();
         assert_eq!(on_a, [ANY | EdgeSet::NEG, ANY | EdgeSet::POS]);
         assert_eq!(run.compute.vals[a.0 as usize], V::One);
     }

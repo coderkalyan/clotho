@@ -7,19 +7,25 @@
 //! The 4.5 reference algorithm, followed literally. Choices the LRM leaves
 //! open (4.7, 9.2.3) go to a [`Choose`], so one design can be run under many
 //! legal orders.
+//!
+//! Cost: a pick, a schedule and a run's bookkeeping are O(1); an event is
+//! O(parks waiting on its signal). Memory is the design plus the events in
+//! flight; the scheduler keeps no history, since compute sees every run and
+//! every event it reports.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::{Compute, Design, EdgeSet, Effects, Exit, Node, NodeId, ParkId, Region, SigId};
 
 /// Picks among the events the LRM lets run next.
 pub trait Choose {
-    /// Returns an index below `n`, which is at least 2.
+    /// Returns an index below `n`, which is at least 2. Candidate 0 is the
+    /// oldest NBA update if the region holds one, else the oldest event.
     fn pick(&mut self, n: usize) -> usize;
 }
 
-/// Always picks the first candidate: candidates in the order they were
-/// scheduled.
+/// Always picks candidate 0: NBA updates first, then events in the order
+/// they were scheduled.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fifo;
 
@@ -58,27 +64,6 @@ pub struct Limits {
     pub runs_per_slot: u64,
 }
 
-/// One observable step, in execution order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// A node started running.
-    Run {
-        /// Simulation time.
-        time: u64,
-        /// The node.
-        node: NodeId,
-    },
-    /// A running node reported an event.
-    Event {
-        /// Simulation time.
-        time: u64,
-        /// The signal.
-        sig: SigId,
-        /// Its kinds.
-        edges: EdgeSet,
-    },
-}
-
 /// Why simulation ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -112,8 +97,6 @@ pub struct Run<C> {
     pub result: Result<End, Error>,
     /// The time it ended at.
     pub time: u64,
-    /// Every step, in execution order.
-    pub trace: Vec<Step>,
     /// The compute, with whatever state it ended in.
     pub compute: C,
 }
@@ -135,12 +118,11 @@ pub fn simulate<C: Compute>(
     let mut sim = Sim {
         core: Core {
             design,
+            waiters: waiters(design),
             now: 0,
             slot: Slot::new(),
             future: BTreeMap::new(),
             procs: vec![Proc::Pending; design.processes.len()],
-            nba_seq: 0,
-            trace: Vec::new(),
         },
         compute,
         choose,
@@ -156,9 +138,23 @@ pub fn simulate<C: Compute>(
     Run {
         result,
         time: sim.core.now,
-        trace: sim.core.trace,
         compute: sim.compute,
     }
+}
+
+/// For each signal, the parks that wait on it, with what they accept.
+fn waiters(design: &Design) -> Vec<Vec<(ParkId, EdgeSet)>> {
+    let mut by_sig: Vec<Vec<(ParkId, EdgeSet)>> = Vec::new();
+    for (k, park) in design.parks.iter().enumerate() {
+        for &(sig, accepts) in &park.waits {
+            let s = sig.0 as usize;
+            if by_sig.len() <= s {
+                by_sig.resize_with(s + 1, Vec::new);
+            }
+            by_sig[s].push((ParkId(k as u32), accepts));
+        }
+    }
+    by_sig
 }
 
 /// The regions 4.5 iterates over while the active region set runs, the Active
@@ -177,19 +173,33 @@ const REACTIVE_LOOP: [Region; 3] = [Region::Reactive, Region::ReInactive, Region
 struct Event<A> {
     node: NodeId,
     arg: Option<A>,
-    /// For a nonblocking assignment update, its creation number (4.6 b).
-    nba: Option<u64>,
 }
 
-/// The regions of one time slot, each in the order events were scheduled.
+/// The events of one region. Nonblocking assignment updates are kept apart,
+/// in creation order (4.6 b); every other event in scheduling order.
+struct Queue<A> {
+    nba: VecDeque<Event<A>>,
+    other: VecDeque<Event<A>>,
+}
+
+impl<A> Queue<A> {
+    fn is_empty(&self) -> bool {
+        self.nba.is_empty() && self.other.is_empty()
+    }
+}
+
+/// The regions of one time slot.
 struct Slot<A> {
-    regions: [Vec<Event<A>>; Region::COUNT],
+    regions: [Queue<A>; Region::COUNT],
 }
 
 impl<A> Slot<A> {
     fn new() -> Self {
         Self {
-            regions: std::array::from_fn(|_| Vec::new()),
+            regions: std::array::from_fn(|_| Queue {
+                nba: VecDeque::new(),
+                other: VecDeque::new(),
+            }),
         }
     }
 
@@ -203,8 +213,15 @@ impl<A> Slot<A> {
         let (&into, rest) = regions.split_first().expect("nonempty");
         debug_assert!(self.regions[into.index()].is_empty());
         if let Some(r) = rest.iter().find(|r| !self.regions[r.index()].is_empty()) {
-            let moved = std::mem::take(&mut self.regions[r.index()]);
-            self.regions[into.index()] = moved;
+            let (into, from) = (into.index(), r.index());
+            let moved = std::mem::replace(
+                &mut self.regions[from],
+                Queue {
+                    nba: VecDeque::new(),
+                    other: VecDeque::new(),
+                },
+            );
+            self.regions[into] = moved;
         }
     }
 }
@@ -231,46 +248,49 @@ enum Phase {
 /// Scheduler state that a running node's effects change.
 struct Core<'d, A> {
     design: &'d Design,
+    /// Indexed by [`SigId`]; see [`waiters`].
+    waiters: Vec<Vec<(ParkId, EdgeSet)>>,
     now: u64,
     slot: Slot<A>,
     future: BTreeMap<u64, Slot<A>>,
     procs: Vec<Proc>,
-    nba_seq: u64,
-    trace: Vec<Step>,
 }
 
 impl<A> Core<'_, A> {
     fn push(&mut self, node: NodeId, delay: u64, region: Region, arg: Option<A>) {
-        let nba = region.is_nba().then(|| {
-            self.nba_seq += 1;
-            self.nba_seq
-        });
         let slot = if delay == 0 {
             &mut self.slot
         } else {
             let at = self.now.checked_add(delay).expect("checked by schedule");
             self.future.entry(at).or_insert_with(Slot::new)
         };
-        slot.regions[region.index()].push(Event { node, arg, nba });
+        let queue = &mut slot.regions[region.index()];
+        let event = Event { node, arg };
+        if region.is_nba() {
+            queue.nba.push_back(event);
+        } else {
+            queue.other.push_back(event);
+        }
     }
 
     /// 4.5 update event: "schedule evaluation event for any process sensitive to
     /// the object". A process is sensitive only while parked (9.4.2, 15.5.2),
     /// and resumes once (9.4.2.1), so a wake unparks it.
     fn wake(&mut self, sig: SigId, edges: EdgeSet) {
-        for p in 0..self.procs.len() {
-            let Proc::Parked(k) = self.procs[p] else {
+        let design = self.design;
+        let Some(parks) = self.waiters.get(sig.0 as usize) else {
+            return;
+        };
+        for i in 0..parks.len() {
+            let (k, accepts) = self.waiters[sig.0 as usize][i];
+            let park = &design.parks[k.0 as usize];
+            // A park no node may reach can resume a node of no process.
+            let Some(p) = design.nodes[park.resume.0 as usize].process else {
                 continue;
             };
-            let park = &self.design.parks[k.0 as usize];
-            if park
-                .waits
-                .iter()
-                .any(|&(s, accepts)| s == sig && accepts.intersects(edges))
-            {
-                self.procs[p] = Proc::Pending;
-                let region = self.design.processes[p];
-                self.push(park.resume, 0, region, None);
+            if accepts.intersects(edges) && self.procs[p.0 as usize] == Proc::Parked(k) {
+                self.procs[p.0 as usize] = Proc::Pending;
+                self.push(park.resume, 0, design.processes[p.0 as usize], None);
             }
         }
     }
@@ -308,8 +328,6 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
             "{:?} reported an undeclared event {edges:?} on {sig:?}",
             self.node
         );
-        let time = self.core.now;
-        self.core.trace.push(Step::Event { time, sig, edges });
         match self.phase {
             // 9.2.3: no scheduled event runs after the final procedures, so
             // there is nothing to wake.
@@ -372,7 +390,7 @@ impl<C: Compute> Sim<'_, '_, C> {
             if self.time_slot()? {
                 break End::Finish;
             }
-            debug_assert!(self.core.slot.regions.iter().all(Vec::is_empty));
+            debug_assert!(self.core.slot.regions.iter().all(Queue::is_empty));
             match self.core.future.pop_first() {
                 Some((time, slot)) => {
                     self.core.now = time;
@@ -412,8 +430,7 @@ impl<C: Compute> Sim<'_, '_, C> {
 
     /// 4.5 execute_region. Returns whether `$finish` ran.
     fn region(&mut self, region: Region) -> Result<bool, Error> {
-        while let Some(i) = self.next(region) {
-            let event = self.core.slot.regions[region.index()].remove(i);
+        while let Some(event) = self.next(region) {
             if self.run(event.node, event.arg, Phase::Slot(region))? {
                 return Ok(true);
             }
@@ -427,21 +444,24 @@ impl<C: Compute> Sim<'_, '_, C> {
     /// Interpretation: 4.6 b orders the updates among themselves only. An
     /// evaluation event an update scheduled, or any other event moved into
     /// the region, may run between two updates.
-    fn next(&mut self, region: Region) -> Option<usize> {
+    ///
+    /// The candidates are the oldest update, if any, then every other event in
+    /// scheduling order. A pick of another event swaps it with the oldest, so
+    /// [`Fifo`] keeps scheduling order and every pick is O(1).
+    fn next(&mut self, region: Region) -> Option<Event<C::Arg>> {
         let queue = &self.core.slot.regions[region.index()];
-        let oldest = queue
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| e.nba.map(|seq| (seq, i)))
-            .min()
-            .map(|(_, i)| i);
-        let candidates: Vec<usize> = (0..queue.len())
-            .filter(|&i| queue[i].nba.is_none() || Some(i) == oldest)
-            .collect();
-        match candidates.len() {
-            0 => None,
-            n => Some(candidates[self.pick(n)]),
+        let has_nba = usize::from(!queue.nba.is_empty());
+        let n = has_nba + queue.other.len();
+        if n == 0 {
+            return None;
         }
+        let k = self.pick(n);
+        let queue = &mut self.core.slot.regions[region.index()];
+        if k < has_nba {
+            return queue.nba.pop_front();
+        }
+        queue.other.swap(0, k - has_nba);
+        queue.other.pop_front()
     }
 
     /// An index below `n` from the chooser, if there is a choice.
@@ -459,10 +479,11 @@ impl<C: Compute> Sim<'_, '_, C> {
     fn finals(&mut self) -> Result<(), Error> {
         // Final procedures run after the last slot, outside its budget.
         self.slot_runs = 0;
-        let mut left = self.core.design.finals.clone();
+        let mut left: VecDeque<NodeId> = self.core.design.finals.iter().copied().collect();
         while !left.is_empty() {
             let k = self.pick(left.len());
-            let node = left.remove(k);
+            left.swap(0, k);
+            let node = left.pop_front().expect("nonempty");
             if self.run(node, None, Phase::Final)? {
                 break;
             }
@@ -472,7 +493,6 @@ impl<C: Compute> Sim<'_, '_, C> {
 
     /// Runs one node and applies how it ended. Returns whether `$finish` ran.
     fn run(&mut self, node: NodeId, arg: Option<C::Arg>, phase: Phase) -> Result<bool, Error> {
-        let time = self.core.now;
         self.runs += 1;
         self.slot_runs += 1;
         if self.runs > self.limits.runs {
@@ -490,7 +510,6 @@ impl<C: Compute> Sim<'_, '_, C> {
                 "{node:?} runs but {p:?} is not pending"
             );
         }
-        self.core.trace.push(Step::Run { time, node });
         let mut fx = Fx {
             core: &mut self.core,
             node,

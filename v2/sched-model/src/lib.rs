@@ -19,7 +19,7 @@
 
 mod reference;
 
-pub use reference::{Choose, End, Error, Fifo, Limits, Run, Seeded, Step, simulate};
+pub use reference::{Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
 
 /// A signal: anything whose changes are events (a variable, a net, a named
 /// event).
@@ -205,17 +205,21 @@ impl Design {
                 .get(n.0 as usize)
                 .unwrap_or_else(|| panic!("{n:?} out of range"))
         };
-        for (p, &region) in self.processes.iter().enumerate() {
+        let mut starts = vec![0u32; self.processes.len()];
+        for &n in &self.initial {
+            let p = node(n)
+                .process
+                .unwrap_or_else(|| panic!("initial {n:?} is not a process segment"));
+            *starts
+                .get_mut(p.0 as usize)
+                .unwrap_or_else(|| panic!("initial {n:?}: {p:?} out of range")) += 1;
+        }
+        for (p, (&region, &count)) in self.processes.iter().zip(&starts).enumerate() {
             assert!(
                 matches!(region, Region::Active | Region::Reactive),
                 "process {p} resumes in {region:?}"
             );
-            let starts = self
-                .initial
-                .iter()
-                .filter(|&&n| node(n).process == Some(ProcId(p as u32)))
-                .count();
-            assert_eq!(starts, 1, "process {p} needs exactly one initial node");
+            assert_eq!(count, 1, "process {p} needs exactly one initial node");
         }
         for (i, n) in self.nodes.iter().enumerate() {
             if let Some(p) = n.process {
@@ -245,12 +249,6 @@ impl Design {
                     "node {i} parks at {k:?}, which resumes another process"
                 );
             }
-        }
-        for &n in &self.initial {
-            assert!(
-                node(n).process.is_some(),
-                "initial {n:?} is not a process segment"
-            );
         }
         for &n in &self.finals {
             assert!(
