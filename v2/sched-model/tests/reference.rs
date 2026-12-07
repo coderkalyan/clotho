@@ -12,10 +12,10 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
-use Act::{Finish, Log, Sched, Store, StoreArg, Trigger};
+use Act::{Count, Finish, Interrupt, Log, Sched, Spawn, Store, StoreArg, Trigger};
 use sched_model::{
     Choose, Compute, ControlId, Delay, Design, EdgeSet, Effects, End, Error, EventControl, EventId,
-    Exit, Fifo, Limits, Node, NodeId, ProcessId, Region, Run, Seeded, simulate,
+    Exit, Fifo, InstanceId, Limits, Node, NodeId, ProcessId, Region, Run, Seeded, simulate,
 };
 
 const SEEDS: u64 = 64;
@@ -60,16 +60,38 @@ enum Act {
     /// Schedules a node `delay` later into a region, with a value.
     Sched(NodeId, u64, Region, Option<V>),
     Finish,
+    /// Starts an instance at the node and keeps its handle.
+    Spawn(NodeId),
+    /// Interrupts an instance, moving it to the node if one is given.
+    Interrupt(Who, Option<NodeId>),
+    /// Adds to a counter: compute's own bookkeeping, as a lowering of `join`
+    /// keeps.
+    Count(usize, i64),
+}
+
+/// An instance named in a test.
+#[derive(Clone, Copy, Debug)]
+enum Who {
+    /// The i-th instance any node spawned.
+    Spawned(usize),
+    /// The instance started from a template's initial node, which has the
+    /// template's number.
+    Initial(ProcessId),
 }
 
 struct Script {
     bodies: Vec<(Vec<Act>, Exit)>,
+    /// Indexed by node: a counter that, unless zero when the node runs, makes
+    /// it wait at the control again without doing anything.
+    gates: Vec<Option<(usize, ControlId)>>,
     vals: Vec<V>,
     log: Vec<&'static str>,
     /// Every run, with its time.
     runs: Vec<(NodeId, u64)>,
     /// Every event, in order.
     events: Vec<(EventId, EdgeSet)>,
+    handles: Vec<InstanceId>,
+    counters: Vec<i64>,
 }
 
 impl Script {
@@ -90,8 +112,19 @@ impl Script {
 impl Compute for Script {
     type Arg = V;
 
-    fn run(&mut self, node: NodeId, arg: Option<V>, fx: &mut impl Effects<V>) -> Exit {
+    fn run(
+        &mut self,
+        node: NodeId,
+        _: Option<InstanceId>,
+        arg: Option<V>,
+        fx: &mut impl Effects<V>,
+    ) -> Exit {
         self.runs.push((node, fx.now()));
+        if let Some((counter, k)) = self.gates[node.0 as usize]
+            && self.counters[counter] != 0
+        {
+            return Exit::Wait(k);
+        }
         let (acts, exit) = self.bodies[node.0 as usize].clone();
         for act in acts {
             match act {
@@ -104,6 +137,18 @@ impl Compute for Script {
                     fx.finish();
                     break;
                 }
+                Spawn(n) => {
+                    let instance = fx.spawn(n);
+                    self.handles.push(instance);
+                }
+                Interrupt(who, then) => {
+                    let instance = match who {
+                        Who::Spawned(i) => self.handles[i],
+                        Who::Initial(p) => InstanceId(u64::from(p.0)),
+                    };
+                    fx.interrupt(instance, then);
+                }
+                Count(counter, delta) => self.counters[counter] += delta,
             }
         }
         exit
@@ -115,6 +160,8 @@ impl Compute for Script {
 struct Tb {
     design: Design,
     bodies: Vec<Option<(Vec<Act>, Exit)>>,
+    gates: Vec<Option<(usize, ControlId)>>,
+    counters: usize,
     event_count: u32,
     /// [`LIMITS`] if unset.
     limits: Option<Limits>,
@@ -132,6 +179,7 @@ impl Tb {
             ..Node::default()
         });
         self.bodies.push(None);
+        self.gates.push(None);
         NodeId(self.design.nodes.len() as u32 - 1)
     }
 
@@ -140,13 +188,30 @@ impl Tb {
         self.new_node(None)
     }
 
-    /// A process resuming in `region` and its segments; the first is initial.
+    /// A template resuming in `region` and its segments; the first is its
+    /// initial node.
     fn segments<const N: usize>(&mut self, region: Region) -> [NodeId; N] {
-        self.design.process_regions.push(region);
-        let p = ProcessId(self.design.process_regions.len() as u32 - 1);
-        let nodes = std::array::from_fn(|_| self.new_node(Some(p)));
+        let nodes = self.template(region);
         self.design.initial.push(nodes[0]);
         nodes
+    }
+
+    /// A template with no initial node, resuming in `region`, and its segments.
+    fn template<const N: usize>(&mut self, region: Region) -> [NodeId; N] {
+        self.design.process_regions.push(region);
+        let p = ProcessId(self.design.process_regions.len() as u32 - 1);
+        std::array::from_fn(|_| self.new_node(Some(p)))
+    }
+
+    fn counter(&mut self) -> usize {
+        self.counters += 1;
+        self.counters - 1
+    }
+
+    /// Makes `n` wait at `k` again, doing nothing, unless `counter` is zero.
+    fn gate(&mut self, n: NodeId, counter: usize, k: ControlId) {
+        self.gates[n.0 as usize] = Some((counter, k));
+        self.design.nodes[n.0 as usize].may_wait.push(k);
     }
 
     fn control(&mut self, events: &[(EventId, EdgeSet)], resume: NodeId) -> ControlId {
@@ -174,7 +239,9 @@ impl Tb {
                     let delay = NonZeroU64::new(delay).map_or(Delay::Zero, Delay::Const);
                     facts.may_schedule.push((target, region, delay));
                 }
-                Log(_) | Finish => {}
+                Spawn(target) => facts.may_spawn.push(target),
+                Interrupt(_, then) => facts.may_interrupt.extend(then),
+                Log(_) | Finish | Count(..) => {}
             }
         }
         if let Exit::Wait(k) = exit {
@@ -219,10 +286,13 @@ impl Tb {
                 .enumerate()
                 .map(|(i, b)| b.unwrap_or_else(|| panic!("node {i} has no body")))
                 .collect(),
+            gates: self.gates,
             vals: vec![V::X; self.event_count as usize],
             log: Vec::new(),
             runs: Vec::new(),
             events: Vec::new(),
+            handles: Vec::new(),
+            counters: vec![0; self.counters],
         };
         simulate(&self.design, script, choose, self.limits.unwrap_or(LIMITS))
     }
@@ -676,5 +746,388 @@ fn a_constant_delay_is_checked_exactly() {
     tb.def(p0, &[Sched(p1, 5, Region::Active, None)], Exit::Yield);
     tb.body(p0, &[Sched(p1, 3, Region::Active, None)], Exit::Yield);
     tb.def(p1, &[], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+/// 9.3.2: forked processes "shall not start executing until the parent
+/// process is blocked or terminates". A run is never interrupted, so a child
+/// spawned mid-run starts after it, in the current slot.
+#[test]
+fn a_spawned_instance_starts_once_the_spawning_run_ends() {
+    let runs = each_seed(|| {
+        let mut tb = Tb::default();
+        let [c0] = tb.template(Region::Active);
+        tb.def(c0, &[Log("child")], Exit::End);
+        let [p0] = tb.segments(Region::Active);
+        tb.def(
+            p0,
+            &[Log("parent"), Spawn(c0), Log("parent again")],
+            Exit::End,
+        );
+        (tb, c0)
+    });
+    let expected = BTreeSet::from([vec!["parent", "parent again", "child"]]);
+    assert_eq!(logs(&runs), expected);
+    assert!(runs.iter().all(|(run, c0)| ran_at(run, *c0) == [0]));
+}
+
+/// 4.5: an instance of a program template runs in the Reactive region, after
+/// the active region set of its slot, wherever it was spawned from.
+#[test]
+fn a_spawned_instance_runs_in_its_templates_region() {
+    let runs = each_seed(|| {
+        let mut tb = Tb::default();
+        let [c0] = tb.template(Region::Reactive);
+        tb.def(c0, &[Log("program child")], Exit::End);
+        let [p0, p1] = tb.segments(Region::Active);
+        let acts = [Spawn(c0), Sched(p1, 0, Region::Inactive, None)];
+        tb.def(p0, &acts, Exit::Yield);
+        tb.def(p1, &[Log("module #0")], Exit::End);
+        (tb, ())
+    });
+    let expected = BTreeSet::from([vec!["module #0", "program child"]]);
+    assert_eq!(logs(&runs), expected);
+}
+
+/// 9.4.2: an event resumes every process waiting on it, each instance of a
+/// template included.
+#[test]
+fn an_event_wakes_every_instance_waiting_at_a_control() {
+    for (run, t1) in each_seed(|| {
+        let mut tb = Tb::default();
+        let e = tb.event();
+        let [t0, t1] = tb.template(Region::Active);
+        let k = tb.control(&[(e, ANY)], t1);
+        tb.def(t0, &[], Exit::Wait(k));
+        tb.def(t1, &[Log("woken")], Exit::End);
+        let [p0, p1] = tb.segments(Region::Active);
+        let acts = [Spawn(t0), Spawn(t0), Sched(p1, 1, Region::Active, None)];
+        tb.def(p0, &acts, Exit::Yield);
+        tb.def(p1, &[Trigger(e)], Exit::End);
+        (tb, t1)
+    }) {
+        assert_eq!(run.compute.log, ["woken", "woken"]);
+        assert_eq!(ran_at(&run, t1), [1, 1]);
+    }
+}
+
+/// 9.7: `kill()` "forcibly terminates the given process". An interrupted
+/// waiting instance is not woken; an interrupted pending one does not run,
+/// and its slot, left empty, is not entered (4.5: "move to the first
+/// nonempty time slot").
+#[test]
+fn an_interrupted_instance_neither_wakes_nor_runs() {
+    for (run, ()) in each_seed(|| {
+        let mut tb = Tb::default();
+        let e = tb.event();
+        let [t0, t1] = tb.template(Region::Active);
+        let k = tb.control(&[(e, ANY)], t1);
+        tb.def(t0, &[], Exit::Wait(k));
+        tb.def(t1, &[Log("woken")], Exit::End);
+        let [d0, d1] = tb.template(Region::Active);
+        tb.def(d0, &[Sched(d1, 5, Region::Active, None)], Exit::Yield);
+        tb.def(d1, &[Log("delayed")], Exit::End);
+        let [p0, p1, p2] = tb.segments(Region::Active);
+        let acts = [
+            Spawn(t0),
+            Spawn(t0),
+            Spawn(d0),
+            Sched(p1, 1, Region::Active, None),
+        ];
+        tb.def(p0, &acts, Exit::Yield);
+        let acts = [
+            Interrupt(Who::Spawned(0), None),
+            Interrupt(Who::Spawned(2), None),
+            Sched(p2, 1, Region::Active, None),
+        ];
+        tb.def(p1, &acts, Exit::Yield);
+        tb.def(p2, &[Trigger(e)], Exit::End);
+        (tb, ())
+    }) {
+        assert_eq!(run.compute.log, ["woken"]);
+        assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
+    }
+}
+
+/// Instances are never reused (9.7 handles): interrupting one that has ended
+/// leaves a later instance of the same template alone.
+#[test]
+fn a_handle_to_an_ended_instance_interrupts_nothing() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [t0, t1] = tb.template(Region::Active);
+    let k = tb.control(&[(e, ANY)], t1);
+    tb.def(t0, &[Log("started")], Exit::Wait(k));
+    tb.def(t1, &[Log("woken")], Exit::End);
+    let [p0, p1, p2, p3] = tb.segments(Region::Active);
+    tb.def(
+        p0,
+        &[Spawn(t0), Trigger(e), Sched(p1, 1, Region::Active, None)],
+        Exit::Yield,
+    );
+    // At time 1 the first instance has been woken and ended.
+    let acts = [Trigger(e), Sched(p2, 1, Region::Active, None)];
+    tb.def(p1, &acts, Exit::Yield);
+    let acts = [
+        Spawn(t0),
+        Interrupt(Who::Spawned(0), None),
+        Sched(p3, 1, Region::Active, None),
+    ];
+    tb.def(p2, &acts, Exit::Yield);
+    tb.def(p3, &[Trigger(e)], Exit::End);
+    let run = tb.run(&mut Fifo);
+    assert_eq!(run.compute.log, ["started", "woken", "started", "woken"]);
+}
+
+/// Table 9-1: after `fork ... join` the parent "blocks until all the processes
+/// spawned by this fork terminate", forcibly or not (9.7: KILLED is a
+/// termination). Lowered onto spawn, interrupt and an event: the children and
+/// the killer count down and trigger `done`; the parent waits on `done` until
+/// the count is zero. One child ends at 3, the other is killed at 1.
+#[test]
+fn fork_join_lowers_onto_spawn_interrupt_and_events() {
+    for (run, p1) in each_seed(|| {
+        let mut tb = Tb::default();
+        let (done, never) = (tb.event(), tb.event());
+        let left = tb.counter();
+        let [a0, a1] = tb.template(Region::Active);
+        tb.def(a0, &[Sched(a1, 3, Region::Active, None)], Exit::Yield);
+        tb.def(a1, &[Count(left, -1), Trigger(done)], Exit::End);
+        let [b0, b1] = tb.template(Region::Active);
+        let kb = tb.control(&[(never, ANY)], b1);
+        tb.def(b0, &[], Exit::Wait(kb));
+        tb.def(b1, &[], Exit::End);
+        let [p0, p1] = tb.segments(Region::Active);
+        let k = tb.control(&[(done, ANY)], p1);
+        tb.def(p0, &[Spawn(a0), Spawn(b0), Count(left, 2)], Exit::Wait(k));
+        tb.def(p1, &[Log("joined")], Exit::End);
+        tb.gate(p1, left, k);
+        let [k0, k1] = tb.segments(Region::Active);
+        tb.def(k0, &[Sched(k1, 1, Region::Active, None)], Exit::Yield);
+        let acts = [
+            Interrupt(Who::Spawned(1), None),
+            Count(left, -1),
+            Trigger(done),
+        ];
+        tb.def(k1, &acts, Exit::End);
+        (tb, p1)
+    }) {
+        assert_eq!(run.compute.log, ["joined"]);
+        assert_eq!(ran_at(&run, p1), [1, 3]);
+    }
+}
+
+/// 9.6.2, Example 3: disabling a named block another process is executing
+/// makes it continue after the block. Lowered onto an interrupt with a
+/// continuation: the process waiting inside the block moves to the node after
+/// it, and no longer waits.
+///
+/// ```text
+/// initial begin begin : blk @(e) $display("in"); end $display("after"); end
+/// initial begin #1 disable p.blk; #1 -> e; end
+/// ```
+#[test]
+fn disable_of_a_block_lowers_onto_an_interrupt_with_a_continuation() {
+    for (run, after) in each_seed(|| {
+        let mut tb = Tb::default();
+        let e = tb.event();
+        let [p0, p1, after] = tb.segments(Region::Active);
+        let process = tb.design.nodes[p0.0 as usize].process.expect("a process");
+        let k = tb.control(&[(e, ANY)], p1);
+        tb.def(p0, &[], Exit::Wait(k));
+        tb.def(p1, &[Log("in")], Exit::End);
+        tb.def(after, &[Log("after")], Exit::End);
+        let [q0, q1, q2] = tb.segments(Region::Active);
+        tb.def(q0, &[Sched(q1, 1, Region::Active, None)], Exit::Yield);
+        let acts = [
+            Interrupt(Who::Initial(process), Some(after)),
+            Sched(q2, 1, Region::Active, None),
+        ];
+        tb.def(q1, &acts, Exit::Yield);
+        tb.def(q2, &[Trigger(e)], Exit::End);
+        (tb, after)
+    }) {
+        assert_eq!(run.compute.log, ["after"]);
+        assert_eq!(ran_at(&run, after), [1]);
+    }
+}
+
+/// 4.4.2.9: starting a process from the Postponed region schedules into an
+/// earlier region of the slot.
+#[test]
+fn a_spawn_in_the_postponed_region_is_an_error() {
+    let mut tb = Tb::default();
+    let [c0] = tb.template(Region::Active);
+    tb.def(c0, &[Log("child")], Exit::End);
+    let post = tb.node();
+    tb.def(post, &[Spawn(c0)], Exit::End);
+    postponed(&mut tb, post);
+    let run = tb.run(&mut Fifo);
+    assert_eq!(
+        run.result,
+        Err(Error::PostponedSchedule(c0, Region::Active))
+    );
+    assert!(run.compute.log.is_empty());
+}
+
+/// A running instance ends itself by how its run ends; interrupting it is a
+/// broken contract.
+#[test]
+#[should_panic(expected = "interrupted its own instance")]
+fn interrupting_the_running_instance_panics() {
+    let mut tb = Tb::default();
+    let [p0, p1] = tb.segments(Region::Active);
+    let process = tb.design.nodes[p0.0 as usize].process.expect("a process");
+    tb.def(p0, &[Interrupt(Who::Initial(process), Some(p1))], Exit::End);
+    tb.def(p1, &[], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+/// 9.6.3 and 9.7: `fork ... join_none; disable fork;` terminates the children
+/// before they start, so they never run; an instance moved before it starts
+/// runs only where it was moved.
+#[test]
+fn an_instance_interrupted_before_it_starts_never_runs_there() {
+    let runs = each_seed(|| {
+        let mut tb = Tb::default();
+        let [c0, moved] = tb.template(Region::Active);
+        tb.def(c0, &[Log("started")], Exit::End);
+        tb.def(moved, &[Log("moved")], Exit::End);
+        let [p0] = tb.segments(Region::Active);
+        let acts = [
+            Spawn(c0),
+            Spawn(c0),
+            Interrupt(Who::Spawned(0), None),
+            Interrupt(Who::Spawned(1), Some(moved)),
+        ];
+        tb.def(p0, &acts, Exit::End);
+        (tb, ())
+    });
+    assert_eq!(logs(&runs), BTreeSet::from([vec!["moved"]]));
+}
+
+/// Of three instances waiting at one control, interrupting the first and then
+/// the last (which took the first's place in the list) leaves exactly the
+/// middle one to be woken (9.7 kill, 9.4.2).
+#[test]
+fn interrupting_waiting_instances_in_any_order_leaves_the_rest_waiting() {
+    for (run, ()) in each_seed(|| {
+        let mut tb = Tb::default();
+        let e = tb.event();
+        let [t0, t1] = tb.template(Region::Active);
+        let k = tb.control(&[(e, ANY)], t1);
+        tb.def(t0, &[], Exit::Wait(k));
+        tb.def(t1, &[Log("woken")], Exit::End);
+        let [p0, p1, p2] = tb.segments(Region::Active);
+        let acts = [
+            Spawn(t0),
+            Spawn(t0),
+            Spawn(t0),
+            Sched(p1, 1, Region::Active, None),
+        ];
+        tb.def(p0, &acts, Exit::Yield);
+        let acts = [
+            Interrupt(Who::Spawned(0), None),
+            Interrupt(Who::Spawned(2), None),
+            Sched(p2, 1, Region::Active, None),
+        ];
+        tb.def(p1, &acts, Exit::Yield);
+        tb.def(p2, &[Trigger(e)], Exit::End);
+        (tb, ())
+    }) {
+        assert_eq!(run.compute.log, ["woken"]);
+    }
+}
+
+/// 4.4.2.9: moving a live instance from the Postponed region schedules into
+/// an earlier region of the slot; moving one that has ended schedules
+/// nothing, so it is no error.
+#[test]
+fn a_move_in_the_postponed_region_is_an_error_only_if_it_schedules() {
+    let build = |live: bool| {
+        let mut tb = Tb::default();
+        let e = tb.event();
+        let [t0, t1] = tb.template(Region::Active);
+        let k = tb.control(&[(e, ANY)], t1);
+        // The instance waits, or ends at once.
+        let exit = if live { Exit::Wait(k) } else { Exit::End };
+        tb.def(t0, &[], exit);
+        tb.def(t1, &[], Exit::End);
+        let post = tb.node();
+        tb.def(post, &[Interrupt(Who::Spawned(0), Some(t1))], Exit::End);
+        let [p0] = tb.segments(Region::Active);
+        let acts = [Spawn(t0), Sched(post, 0, Region::Postponed, None)];
+        tb.def(p0, &acts, Exit::End);
+        (tb, t1)
+    };
+    let (tb, t1) = build(true);
+    let run = tb.run(&mut Fifo);
+    assert_eq!(
+        run.result,
+        Err(Error::PostponedSchedule(t1, Region::Active))
+    );
+    let (tb, _) = build(false);
+    assert_eq!(tb.run(&mut Fifo).result, Ok(End::Quiescent));
+}
+
+/// The contract of spawn and interrupt, like that of events and schedules:
+/// a run that leaves its node's facts panics.
+#[test]
+#[should_panic(expected = "spawned undeclared")]
+fn an_undeclared_spawn_panics() {
+    let mut tb = Tb::default();
+    let [c0] = tb.template(Region::Active);
+    tb.def(c0, &[], Exit::End);
+    let [p0] = tb.segments(Region::Active);
+    tb.body(p0, &[Spawn(c0)], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+#[test]
+#[should_panic(expected = "moved an instance to undeclared")]
+fn an_undeclared_move_panics() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [w0, w1] = tb.segments(Region::Active);
+    let process = tb.design.nodes[w0.0 as usize].process.expect("a process");
+    let k = tb.control(&[(e, ANY)], w1);
+    tb.def(w0, &[], Exit::Wait(k));
+    tb.def(w1, &[], Exit::End);
+    let [q0, q1] = tb.segments(Region::Active);
+    tb.def(q0, &[Sched(q1, 1, Region::Active, None)], Exit::Yield);
+    tb.body(q1, &[Interrupt(Who::Initial(process), Some(w1))], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+/// Moving an instance to a node of another template would resume it where
+/// that template, not its own, resumes.
+#[test]
+#[should_panic(expected = "of another template")]
+fn a_move_to_another_templates_node_panics() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [w0, w1] = tb.segments(Region::Active);
+    let process = tb.design.nodes[w0.0 as usize].process.expect("a process");
+    let k = tb.control(&[(e, ANY)], w1);
+    tb.def(w0, &[], Exit::Wait(k));
+    tb.def(w1, &[], Exit::End);
+    let [q0, q1, elsewhere] = tb.segments(Region::Active);
+    tb.def(q0, &[Sched(q1, 1, Region::Active, None)], Exit::Yield);
+    tb.def(
+        q1,
+        &[Interrupt(Who::Initial(process), Some(elsewhere))],
+        Exit::End,
+    );
+    tb.def(elsewhere, &[], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+#[test]
+#[should_panic(expected = "of no process")]
+fn a_spawn_target_of_no_process_is_malformed() {
+    let mut tb = Tb::default();
+    let n = tb.logger("no process");
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[Spawn(n)], Exit::End);
     tb.run(&mut Fifo);
 }

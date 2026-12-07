@@ -44,11 +44,21 @@ pub struct NodeId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ControlId(pub u32);
 
-/// A static process (9.2): one thread of control, waiting at most at one
-/// event control. The scheduler knows only where it resumes; the rest of what
-/// a process is stays in [`Compute`].
+/// A process template (6.1, 9.2): the code one thread of control runs. A
+/// template with an initial node ([`Design::initial`]) gets one instance at
+/// time 0; any template may get more at run time ([`Effects::spawn`]). The
+/// scheduler knows only where an instance resumes; the rest of what a process
+/// is stays in [`Compute`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProcessId(pub u32);
+
+/// A running process: an instance of a [`ProcessId`] template, waiting at
+/// most at one event control. Never reused, so a handle to an instance that
+/// has ended refers to nothing. The instance started from a template's
+/// initial node has the template's number; spawned ones are numbered after
+/// every template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InstanceId(pub u64);
 
 /// The kinds of one event, or the kinds a wait accepts.
 ///
@@ -195,14 +205,16 @@ pub struct Design {
     pub nodes: Vec<Node>,
     /// Indexed by [`ControlId`].
     pub controls: Vec<EventControl>,
-    /// Indexed by [`ProcessId`]: the region a wake resumes the process in.
-    /// Active for a module process, Reactive for a program or checker process.
+    /// Indexed by [`ProcessId`]: the region a wake resumes an instance of the
+    /// template in. Active for a module process, Reactive for a program or
+    /// checker process.
     pub process_regions: Vec<Region>,
-    /// The first node of each process, scheduled in the process's region at
-    /// time 0 (4.5). Every process here is static and starts at the beginning
-    /// of simulation (9.2: "The initial and always procedures are enabled at
-    /// the beginning of a simulation"); one whose first statement is an event
-    /// control has a first node that only waits.
+    /// The initial node of each template that has one, scheduled in the
+    /// template's region at time 0 (4.5). An initial or always procedure
+    /// starts at the beginning of simulation (9.2: "The initial and always
+    /// procedures are enabled at the beginning of a simulation"); one whose
+    /// first statement is an event control has an initial node that only
+    /// waits.
     pub initial: Vec<NodeId>,
     /// Final procedures (9.2.3), run once when simulation ends.
     pub finals: Vec<NodeId>,
@@ -211,16 +223,20 @@ pub struct Design {
 /// What one node may do when it runs.
 #[derive(Clone, Debug, Default)]
 pub struct Node {
-    /// The process this node is a segment of. `None` for an NBA update, a
+    /// The template this node is a segment of. `None` for an NBA update, a
     /// `->>` trigger or a final procedure.
     pub process: Option<ProcessId>,
     /// Events a run may report, each with every kind it may have.
     pub may_events: Few<(EventId, EdgeSet)>,
     /// Nodes a run may schedule, into which region, with which delays. A node of
-    /// a process may schedule only its own process's nodes: its continuation.
+    /// a process may schedule only its own template's nodes: its continuation.
     pub may_schedule: Few<(NodeId, Region, Delay)>,
     /// Event controls a run may end waiting at.
     pub may_wait: Few<ControlId>,
+    /// Nodes a run may start a new instance at ([`Effects::spawn`]).
+    pub may_spawn: Few<NodeId>,
+    /// Nodes a run may move another instance to ([`Effects::interrupt`]).
+    pub may_interrupt: Few<NodeId>,
 }
 
 /// An event control (9.4.2): the process resumes once, at `resume`, on the
@@ -239,10 +255,10 @@ impl Design {
     /// # Panics
     ///
     /// On an identifier out of range, a process region other than Active or
-    /// Reactive, a process without exactly one initial node, a node scheduling
-    /// another process's node, a control resuming another process, a Preponed
-    /// or Pre-Active schedule in the current slot, or a final procedure that is
-    /// a process segment.
+    /// Reactive, a template with more than one initial node, a node scheduling
+    /// another template's node, a spawn or interrupt target of no template, a
+    /// control resuming another template, a Preponed or Pre-Active schedule in
+    /// the current slot, or a final procedure that is a process segment.
     pub fn validate(&self) {
         let node = |n: NodeId| {
             self.nodes
@@ -263,7 +279,7 @@ impl Design {
                 matches!(region, Region::Active | Region::Reactive),
                 "process {p} resumes in {region:?}"
             );
-            assert_eq!(count, 1, "process {p} needs exactly one initial node");
+            assert!(count <= 1, "process {p} has {count} initial nodes");
         }
         for (i, n) in self.nodes.iter().enumerate() {
             if let Some(p) = n.process {
@@ -281,6 +297,12 @@ impl Design {
                 assert!(
                     !matches!(region, Region::Preponed | Region::PreActive) || !delay.may_be_zero(),
                     "node {i} may schedule {target:?} into the current slot's {region:?}"
+                );
+            }
+            for &target in n.may_spawn.iter().chain(&n.may_interrupt) {
+                assert!(
+                    node(target).process.is_some(),
+                    "node {i} may start or move an instance at {target:?} of no process"
                 );
             }
             for &k in &n.may_wait {
@@ -309,12 +331,14 @@ pub trait Compute {
     /// side.
     type Arg;
 
-    /// Runs `node` with the data it was scheduled with (`None` for an initial
-    /// node or a wake), reports its effects in program order, and says how it
+    /// Runs `node` for `instance` (`None` for a node of no process) with the
+    /// data it was scheduled with (`None` for a first node, a wake or an
+    /// interrupt), reports its effects in program order, and says how it
     /// ended. After [`Effects::finish`] it reports nothing more and returns.
     fn run(
         &mut self,
         node: NodeId,
+        instance: Option<InstanceId>,
         arg: Option<Self::Arg>,
         fx: &mut impl Effects<Self::Arg>,
     ) -> Exit;
@@ -344,4 +368,17 @@ pub trait Effects<A> {
     fn now(&self) -> u64;
     /// `$finish` (20.2).
     fn finish(&mut self);
+    /// Starts a new instance of the template `node` belongs to, at `node`, in
+    /// the template's region of the current slot. The instance runs no earlier
+    /// than the end of this run, since a run is never interrupted (so the
+    /// children of a fork start once the parent blocks, 9.3.2).
+    fn spawn(&mut self, node: NodeId) -> InstanceId;
+    /// Ends whatever `instance` is pending or waiting on. With `then`, a node
+    /// of its template, it continues there in its region of the current slot;
+    /// without, it ends. An instance that has ended is left alone. Everything
+    /// 9.6 and 9.7 do to another process (`kill`, `disable fork`, `disable` of
+    /// a block or task, `suspend`, `resume`, the bookkeeping of `join`, `wait
+    /// fork`, `await` and `status`) is compute built on this, `spawn` and
+    /// events; the running instance ends itself by how its run ends instead.
+    fn interrupt(&mut self, instance: InstanceId, then: Option<NodeId>);
 }
