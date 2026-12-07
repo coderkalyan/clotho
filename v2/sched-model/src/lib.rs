@@ -9,7 +9,7 @@
 //!
 //! The scheduler sees compute only through its effects. A node reports the
 //! events its stores caused and the events it scheduled, and says where its
-//! process parks next. Values, expressions and 4-state live behind [`Compute`]:
+//! process waits next. Values, expressions and 4-state live behind [`Compute`]:
 //! edge classification (Table 9-2) happens at the store and reaches the
 //! scheduler as an [`EdgeSet`].
 //!
@@ -17,14 +17,16 @@
 //! schedules reads only these, and [`simulate`] asserts that every run stays
 //! within them, so what holds for the facts holds for any compute they describe.
 
+#![feature(variant_count)]
+
 mod reference;
 
 pub use reference::{Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
 
-/// A signal: anything whose changes are events (a variable, a net, a named
-/// event).
+/// An event an event control can wait on (9.4.2): the implicit event of a
+/// variable or net, which occurs on each change of its value, or a named event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SigId(pub u32);
+pub struct EventId(pub u32);
 
 /// A node: compute that runs to completion without suspending. A segment of a
 /// process between two suspension points, an NBA update, a `->>` trigger or a
@@ -32,21 +34,25 @@ pub struct SigId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub u32);
 
-/// A point where a process waits on events.
+/// An event control (9.4.2): a point where a process waits on events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ParkId(pub u32);
+pub struct ControlId(pub u32);
 
-/// A process (6.1 and 9.2): one thread of control, parked at most at one point.
+/// A static process (9.2): one thread of control, waiting at most at one
+/// event control. The scheduler knows only where it resumes; the rest of what
+/// a process is stays in [`Compute`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ProcId(pub u32);
+pub struct ProcessId(pub u32);
 
 /// The kinds of one event, or the kinds a wait accepts.
 ///
-/// An event always has [`EdgeSet::ANY`], and [`EdgeSet::POS`] or
-/// [`EdgeSet::NEG`] when the store's least significant bit made that edge
-/// (9.4.2, Table 9-2). A wait on `@(s)` accepts `ANY`, on `@(posedge s)`
-/// `POS`, on `@(negedge s)` `NEG`, on `@(edge s)` [`EdgeSet::EDGE`]; it is
-/// satisfied by an event that has any of the kinds it accepts.
+/// Every event has [`EdgeSet::ANY`]. It also has [`EdgeSet::POS`] or
+/// [`EdgeSet::NEG`] when the least significant bit made that edge (9.4.2,
+/// Table 9-2). `ANY` is wider than [`EdgeSet::EDGE`]: x↔z, a change of any
+/// other bit, and a named event's trigger have `ANY` and no edge. A wait on
+/// `@(e)` accepts `ANY`, on `@(posedge e)` `POS`, on `@(negedge e)` `NEG`, on
+/// `@(edge e)` `EDGE`; it is satisfied by an event that has any kind it
+/// accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EdgeSet(u8);
 
@@ -60,9 +66,9 @@ impl EdgeSet {
     /// A negedge.
     pub const NEG: Self = Self(4);
     /// `edge`: a posedge or a negedge.
-    pub const EDGE: Self = Self(6);
+    pub const EDGE: Self = Self(Self::POS.0 | Self::NEG.0);
     /// Every kind; the facts of a store whose edges are not known statically.
-    pub const ALL: Self = Self(7);
+    pub const ALL: Self = Self(Self::ANY.0 | Self::EDGE.0);
 
     /// Whether `self` and `other` share a kind.
     pub const fn intersects(self, other: Self) -> bool {
@@ -110,7 +116,7 @@ pub enum Region {
 
 impl Region {
     /// The number of regions.
-    pub const COUNT: usize = 9;
+    pub const COUNT: usize = std::mem::variant_count::<Region>();
 
     /// Position in execution order.
     pub const fn index(self) -> usize {
@@ -146,19 +152,22 @@ impl When {
     }
 }
 
-/// Static facts about a design: every node's possible effects, the parks, and
+/// Static facts about a design: every node's possible effects, the controls, and
 /// what runs at the start and the end of simulation.
 #[derive(Clone, Debug, Default)]
 pub struct Design {
     /// Indexed by [`NodeId`].
     pub nodes: Vec<Node>,
-    /// Indexed by [`ParkId`].
-    pub parks: Vec<Park>,
-    /// Indexed by [`ProcId`]: the region a wake resumes the process in. Active
-    /// for a module process, Reactive for a program or checker process.
-    pub processes: Vec<Region>,
-    /// One node per process, scheduled in the process's region at time 0 (4.5,
-    /// "schedule all initialization events into time zero slot").
+    /// Indexed by [`ControlId`].
+    pub controls: Vec<EventControl>,
+    /// Indexed by [`ProcessId`]: the region a wake resumes the process in.
+    /// Active for a module process, Reactive for a program or checker process.
+    pub process_regions: Vec<Region>,
+    /// The first node of each process, scheduled in the process's region at
+    /// time 0 (4.5). Every process here is static and starts at the beginning
+    /// of simulation (9.2: "The initial and always procedures are enabled at
+    /// the beginning of a simulation"); one whose first statement is an event
+    /// control has a first node that only waits.
     pub initial: Vec<NodeId>,
     /// Final procedures (9.2.3), run once when simulation ends.
     pub finals: Vec<NodeId>,
@@ -169,22 +178,22 @@ pub struct Design {
 pub struct Node {
     /// The process this node is a segment of. `None` for an NBA update, a
     /// `->>` trigger or a final procedure.
-    pub process: Option<ProcId>,
+    pub process: Option<ProcessId>,
     /// Events a run may report, each with every kind it may have.
-    pub may_events: Vec<(SigId, EdgeSet)>,
+    pub may_events: Vec<(EventId, EdgeSet)>,
     /// Nodes a run may schedule, into which region, with which delays. A node of
     /// a process may schedule only its own process's nodes: its continuation.
     pub may_schedule: Vec<(NodeId, Region, When)>,
-    /// Parks a run may end at.
-    pub may_park: Vec<ParkId>,
+    /// Event controls a run may end waiting at.
+    pub may_wait: Vec<ControlId>,
 }
 
 /// An event control (9.4.2): the process resumes once, at `resume`, on the
-/// first event satisfying one of `waits` (9.4.2.1).
+/// first event satisfying one of `events` (9.4.2.1).
 #[derive(Clone, Debug)]
-pub struct Park {
-    /// Each signal with the kinds that wake on it.
-    pub waits: Vec<(SigId, EdgeSet)>,
+pub struct EventControl {
+    /// Each event with the kinds that wake on it.
+    pub events: Vec<(EventId, EdgeSet)>,
     /// The node the process continues at.
     pub resume: NodeId,
 }
@@ -196,7 +205,7 @@ impl Design {
     ///
     /// On an identifier out of range, a process region other than Active or
     /// Reactive, a process without exactly one initial node, a node scheduling
-    /// another process's node, a park resuming another process, a Preponed
+    /// another process's node, a control resuming another process, a Preponed
     /// schedule in the current slot, or a final procedure that is a process
     /// segment.
     pub fn validate(&self) {
@@ -205,7 +214,7 @@ impl Design {
                 .get(n.0 as usize)
                 .unwrap_or_else(|| panic!("{n:?} out of range"))
         };
-        let mut starts = vec![0u32; self.processes.len()];
+        let mut starts = vec![0u32; self.process_regions.len()];
         for &n in &self.initial {
             let p = node(n)
                 .process
@@ -214,7 +223,7 @@ impl Design {
                 .get_mut(p.0 as usize)
                 .unwrap_or_else(|| panic!("initial {n:?}: {p:?} out of range")) += 1;
         }
-        for (p, (&region, &count)) in self.processes.iter().zip(&starts).enumerate() {
+        for (p, (&region, &count)) in self.process_regions.iter().zip(&starts).enumerate() {
             assert!(
                 matches!(region, Region::Active | Region::Reactive),
                 "process {p} resumes in {region:?}"
@@ -224,7 +233,7 @@ impl Design {
         for (i, n) in self.nodes.iter().enumerate() {
             if let Some(p) = n.process {
                 assert!(
-                    (p.0 as usize) < self.processes.len(),
+                    (p.0 as usize) < self.process_regions.len(),
                     "node {i}: {p:?} out of range"
                 );
             }
@@ -239,14 +248,14 @@ impl Design {
                     "node {i} may schedule {target:?} into the current slot's Preponed"
                 );
             }
-            for &k in &n.may_park {
-                let park = self
-                    .parks
+            for &k in &n.may_wait {
+                let control = self
+                    .controls
                     .get(k.0 as usize)
                     .unwrap_or_else(|| panic!("node {i}: {k:?} out of range"));
                 assert!(
-                    n.process.is_some() && node(park.resume).process == n.process,
-                    "node {i} parks at {k:?}, which resumes another process"
+                    n.process.is_some() && node(control.resume).process == n.process,
+                    "node {i} may wait at {k:?}, which resumes another process"
                 );
             }
         }
@@ -279,8 +288,8 @@ pub trait Compute {
 /// How a run ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
-    /// The process parked at an event control.
-    Wait(ParkId),
+    /// The process waits at an event control.
+    Wait(ControlId),
     /// The process scheduled its own continuation (`#d`, `#0`).
     Yield,
     /// The process, or the node that is no process segment, is done.
@@ -289,11 +298,14 @@ pub enum Exit {
 
 /// The effects a running node reports to the scheduler.
 pub trait Effects<A> {
-    /// A store changed `sig`, or `sig` is a named event that was triggered.
-    fn event(&mut self, sig: SigId, edges: EdgeSet);
+    /// A store changed the value of the variable or net `id`, or the named
+    /// event `id` was triggered.
+    fn event(&mut self, id: EventId, edges: EdgeSet);
     /// Schedules `node` with `arg` into `region` of the slot `delay` after now.
     fn schedule(&mut self, node: NodeId, delay: u64, region: Region, arg: Option<A>);
-    /// The current simulation time.
+    /// The current simulation time; read-only. Time advances only when the
+    /// scheduler moves to the next nonempty slot (4.5); compute decides which
+    /// slots get events through `schedule`'s delay.
     fn now(&self) -> u64;
     /// `$finish` (20.2).
     fn finish(&mut self);

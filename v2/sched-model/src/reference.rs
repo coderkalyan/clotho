@@ -9,13 +9,13 @@
 //! legal orders.
 //!
 //! Cost: a pick, a schedule and a run's bookkeeping are O(1); an event is
-//! O(parks waiting on its signal). Memory is the design plus the events in
+//! O(event controls that wait on it). Memory is the design plus the events in
 //! flight; the scheduler keeps no history, since compute sees every run and
 //! every event it reports.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::{Compute, Design, EdgeSet, Effects, Exit, Node, NodeId, ParkId, Region, SigId};
+use crate::{Compute, ControlId, Design, EdgeSet, Effects, EventId, Exit, Node, NodeId, Region};
 
 /// Picks among the events the LRM lets run next.
 pub trait Choose {
@@ -80,8 +80,9 @@ pub enum Error {
     RunLimit,
     /// [`Limits::runs_per_slot`].
     SlotLimit,
-    /// The signal changed in the Postponed region (4.4.2.9).
-    PostponedWrite(SigId),
+    /// A store in the Postponed region changed the variable or net, or
+    /// triggered the named event (4.4.2.9).
+    PostponedWrite(EventId),
     /// The Postponed region scheduled the node into an earlier region of its
     /// slot (4.4.2.9).
     PostponedSchedule(NodeId, Region),
@@ -106,7 +107,7 @@ pub struct Run<C> {
 /// # Panics
 ///
 /// If `design` is malformed ([`Design::validate`]) or a run leaves its node's
-/// facts: an undeclared event or schedule, a park not in `may_park`, or an
+/// facts: an undeclared event or schedule, a control not in `may_wait`, or an
 /// [`Exit`] that disagrees with the run's schedules.
 pub fn simulate<C: Compute>(
     design: &Design,
@@ -122,7 +123,7 @@ pub fn simulate<C: Compute>(
             now: 0,
             slot: Slot::new(),
             future: BTreeMap::new(),
-            procs: vec![Proc::Pending; design.processes.len()],
+            procs: vec![State::Pending; design.process_regions.len()],
         },
         compute,
         choose,
@@ -132,7 +133,8 @@ pub fn simulate<C: Compute>(
     };
     for &n in &design.initial {
         let p = design.nodes[n.0 as usize].process.expect("validated");
-        sim.core.push(n, 0, design.processes[p.0 as usize], None);
+        sim.core
+            .push(n, 0, design.process_regions[p.0 as usize], None);
     }
     let result = sim.simulation();
     Run {
@@ -142,19 +144,19 @@ pub fn simulate<C: Compute>(
     }
 }
 
-/// For each signal, the parks that wait on it, with what they accept.
-fn waiters(design: &Design) -> Vec<Vec<(ParkId, EdgeSet)>> {
-    let mut by_sig: Vec<Vec<(ParkId, EdgeSet)>> = Vec::new();
-    for (k, park) in design.parks.iter().enumerate() {
-        for &(sig, accepts) in &park.waits {
-            let s = sig.0 as usize;
-            if by_sig.len() <= s {
-                by_sig.resize_with(s + 1, Vec::new);
+/// For each event, the event controls that wait on it, with what they accept.
+fn waiters(design: &Design) -> Vec<Vec<(ControlId, EdgeSet)>> {
+    let mut by_event: Vec<Vec<(ControlId, EdgeSet)>> = Vec::new();
+    for (k, control) in design.controls.iter().enumerate() {
+        for &(id, accepts) in &control.events {
+            let e = id.0 as usize;
+            if by_event.len() <= e {
+                by_event.resize_with(e + 1, Vec::new);
             }
-            by_sig[s].push((ParkId(k as u32), accepts));
+            by_event[e].push((ControlId(k as u32), accepts));
         }
     }
-    by_sig
+    by_event
 }
 
 /// The regions 4.5 iterates over while the active region set runs, the Active
@@ -227,11 +229,11 @@ impl<A> Slot<A> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Proc {
+enum State {
     /// An event to run one of its nodes is scheduled or running.
     Pending,
     /// Waiting at an event control.
-    Parked(ParkId),
+    Waiting(ControlId),
     /// Done.
     Ended,
 }
@@ -248,12 +250,12 @@ enum Phase {
 /// Scheduler state that a running node's effects change.
 struct Core<'d, A> {
     design: &'d Design,
-    /// Indexed by [`SigId`]; see [`waiters`].
-    waiters: Vec<Vec<(ParkId, EdgeSet)>>,
+    /// Indexed by [`EventId`]; see [`waiters`].
+    waiters: Vec<Vec<(ControlId, EdgeSet)>>,
     now: u64,
     slot: Slot<A>,
     future: BTreeMap<u64, Slot<A>>,
-    procs: Vec<Proc>,
+    procs: Vec<State>,
 }
 
 impl<A> Core<'_, A> {
@@ -274,23 +276,28 @@ impl<A> Core<'_, A> {
     }
 
     /// 4.5 update event: "schedule evaluation event for any process sensitive to
-    /// the object". A process is sensitive only while parked (9.4.2, 15.5.2),
-    /// and resumes once (9.4.2.1), so a wake unparks it.
-    fn wake(&mut self, sig: SigId, edges: EdgeSet) {
+    /// the object". A process is sensitive only while it waits (9.4.2, 15.5.2),
+    /// and resumes once (9.4.2.1), so a wake ends its wait.
+    fn wake(&mut self, id: EventId, edges: EdgeSet) {
         let design = self.design;
-        let Some(parks) = self.waiters.get(sig.0 as usize) else {
+        let Some(waiting) = self.waiters.get(id.0 as usize) else {
             return;
         };
-        for i in 0..parks.len() {
-            let (k, accepts) = self.waiters[sig.0 as usize][i];
-            let park = &design.parks[k.0 as usize];
-            // A park no node may reach can resume a node of no process.
-            let Some(p) = design.nodes[park.resume.0 as usize].process else {
+        for i in 0..waiting.len() {
+            let (k, accepts) = self.waiters[id.0 as usize][i];
+            let control = &design.controls[k.0 as usize];
+            // A control no node may reach can resume a node of no process.
+            let Some(p) = design.nodes[control.resume.0 as usize].process else {
                 continue;
             };
-            if accepts.intersects(edges) && self.procs[p.0 as usize] == Proc::Parked(k) {
-                self.procs[p.0 as usize] = Proc::Pending;
-                self.push(park.resume, 0, design.processes[p.0 as usize], None);
+            if accepts.intersects(edges) && self.procs[p.0 as usize] == State::Waiting(k) {
+                self.procs[p.0 as usize] = State::Pending;
+                self.push(
+                    control.resume,
+                    0,
+                    design.process_regions[p.0 as usize],
+                    None,
+                );
             }
         }
     }
@@ -309,7 +316,7 @@ struct Fx<'a, 'd, A> {
 }
 
 impl<A> Effects<A> for Fx<'_, '_, A> {
-    fn event(&mut self, sig: SigId, edges: EdgeSet) {
+    fn event(&mut self, id: EventId, edges: EdgeSet) {
         assert!(
             !self.finished,
             "{:?} reported an event after $finish",
@@ -317,15 +324,15 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
         );
         assert!(
             edges.contains(EdgeSet::ANY),
-            "{:?} reported an event on {sig:?} without ANY",
+            "{:?} reported an event on {id:?} without ANY",
             self.node
         );
         assert!(
             self.facts
                 .may_events
                 .iter()
-                .any(|&(s, may)| s == sig && may.contains(edges)),
-            "{:?} reported an undeclared event {edges:?} on {sig:?}",
+                .any(|&(e, may)| e == id && may.contains(edges)),
+            "{:?} reported an undeclared event {edges:?} on {id:?}",
             self.node
         );
         match self.phase {
@@ -333,9 +340,9 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
             // there is nothing to wake.
             Phase::Final => {}
             Phase::Slot(Region::Postponed) => {
-                self.error.get_or_insert(Error::PostponedWrite(sig));
+                self.error.get_or_insert(Error::PostponedWrite(id));
             }
-            Phase::Slot(_) => self.core.wake(sig, edges),
+            Phase::Slot(_) => self.core.wake(id, edges),
         }
     }
 
@@ -506,7 +513,7 @@ impl<C: Compute> Sim<'_, '_, C> {
         if let Some(p) = facts.process {
             assert_eq!(
                 self.core.procs[p.0 as usize],
-                Proc::Pending,
+                State::Pending,
                 "{node:?} runs but {p:?} is not pending"
             );
         }
@@ -538,19 +545,19 @@ impl<C: Compute> Sim<'_, '_, C> {
         let state = match exit {
             Exit::Wait(k) => {
                 assert!(
-                    facts.may_park.contains(&k),
-                    "{node:?} parked at undeclared {k:?}"
+                    facts.may_wait.contains(&k),
+                    "{node:?} waits at undeclared {k:?}"
                 );
-                assert_eq!(own, 0, "{node:?} parked but scheduled its process");
-                Proc::Parked(k)
+                assert_eq!(own, 0, "{node:?} waits but scheduled its process");
+                State::Waiting(k)
             }
             Exit::Yield => {
                 assert_eq!(own, 1, "{node:?} yielded without exactly one continuation");
-                Proc::Pending
+                State::Pending
             }
             Exit::End => {
                 assert_eq!(own, 0, "{node:?} ended but scheduled its process");
-                Proc::Ended
+                State::Ended
             }
         };
         self.core.procs[p.0 as usize] = state;

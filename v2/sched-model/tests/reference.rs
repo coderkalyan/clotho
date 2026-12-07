@@ -13,8 +13,8 @@ use std::collections::BTreeSet;
 
 use Act::{Finish, Log, Sched, Store, StoreArg, Trigger};
 use sched_model::{
-    Choose, Compute, Design, EdgeSet, Effects, End, Error, Exit, Fifo, Limits, Node, NodeId, Park,
-    ParkId, ProcId, Region, Run, Seeded, SigId, When, simulate,
+    Choose, Compute, ControlId, Design, EdgeSet, Effects, End, Error, EventControl, EventId, Exit,
+    Fifo, Limits, Node, NodeId, ProcessId, Region, Run, Seeded, When, simulate,
 };
 
 const SEEDS: u64 = 64;
@@ -51,11 +51,11 @@ fn classify(from: V, to: V) -> EdgeSet {
 enum Act {
     Log(&'static str),
     /// A blocking store.
-    Store(SigId, V),
+    Store(EventId, V),
     /// Stores the value the node was scheduled with: an NBA update.
-    StoreArg(SigId),
+    StoreArg(EventId),
     /// `-> e`.
-    Trigger(SigId),
+    Trigger(EventId),
     /// Schedules a node `delay` later into a region, with a value.
     Sched(NodeId, u64, Region, Option<V>),
     Finish,
@@ -68,20 +68,20 @@ struct Script {
     /// Every run, with its time.
     runs: Vec<(NodeId, u64)>,
     /// Every event, in order.
-    events: Vec<(SigId, EdgeSet)>,
+    events: Vec<(EventId, EdgeSet)>,
 }
 
 impl Script {
-    fn event(&mut self, fx: &mut dyn Effects<V>, sig: SigId, edges: EdgeSet) {
-        self.events.push((sig, edges));
-        fx.event(sig, edges);
+    fn event(&mut self, fx: &mut dyn Effects<V>, id: EventId, edges: EdgeSet) {
+        self.events.push((id, edges));
+        fx.event(id, edges);
     }
 
-    fn store(&mut self, fx: &mut dyn Effects<V>, sig: SigId, v: V) {
-        let old = std::mem::replace(&mut self.vals[sig.0 as usize], v);
+    fn store(&mut self, fx: &mut dyn Effects<V>, id: EventId, v: V) {
+        let old = std::mem::replace(&mut self.vals[id.0 as usize], v);
         let edges = classify(old, v);
         if edges != EdgeSet::EMPTY {
-            self.event(fx, sig, edges);
+            self.event(fx, id, edges);
         }
     }
 }
@@ -95,9 +95,9 @@ impl Compute for Script {
         for act in acts {
             match act {
                 Log(label) => self.log.push(label),
-                Store(sig, v) => self.store(fx, sig, v),
-                StoreArg(sig) => self.store(fx, sig, arg.expect("an update carries its value")),
-                Trigger(sig) => self.event(fx, sig, ANY),
+                Store(id, v) => self.store(fx, id, v),
+                StoreArg(id) => self.store(fx, id, arg.expect("an update carries its value")),
+                Trigger(id) => self.event(fx, id, ANY),
                 Sched(n, delay, region, value) => fx.schedule(n, delay, region, value),
                 Finish => {
                     fx.finish();
@@ -114,18 +114,18 @@ impl Compute for Script {
 struct Tb {
     design: Design,
     bodies: Vec<Option<(Vec<Act>, Exit)>>,
-    sigs: u32,
+    event_count: u32,
     /// [`LIMITS`] if unset.
     limits: Option<Limits>,
 }
 
 impl Tb {
-    fn sig(&mut self) -> SigId {
-        self.sigs += 1;
-        SigId(self.sigs - 1)
+    fn event(&mut self) -> EventId {
+        self.event_count += 1;
+        EventId(self.event_count - 1)
     }
 
-    fn new_node(&mut self, process: Option<ProcId>) -> NodeId {
+    fn new_node(&mut self, process: Option<ProcessId>) -> NodeId {
         self.design.nodes.push(Node {
             process,
             ..Node::default()
@@ -141,19 +141,19 @@ impl Tb {
 
     /// A process resuming in `region` and its segments; the first is initial.
     fn segments<const N: usize>(&mut self, region: Region) -> [NodeId; N] {
-        self.design.processes.push(region);
-        let p = ProcId(self.design.processes.len() as u32 - 1);
+        self.design.process_regions.push(region);
+        let p = ProcessId(self.design.process_regions.len() as u32 - 1);
         let nodes = std::array::from_fn(|_| self.new_node(Some(p)));
         self.design.initial.push(nodes[0]);
         nodes
     }
 
-    fn park(&mut self, waits: &[(SigId, EdgeSet)], resume: NodeId) -> ParkId {
-        self.design.parks.push(Park {
-            waits: waits.to_vec(),
+    fn control(&mut self, events: &[(EventId, EdgeSet)], resume: NodeId) -> ControlId {
+        self.design.controls.push(EventControl {
+            events: events.to_vec(),
             resume,
         });
-        ParkId(self.design.parks.len() as u32 - 1)
+        ControlId(self.design.controls.len() as u32 - 1)
     }
 
     /// Sets a body without declaring its facts.
@@ -167,8 +167,8 @@ impl Tb {
         let facts = &mut self.design.nodes[n.0 as usize];
         for &act in acts {
             match act {
-                Store(sig, _) | StoreArg(sig) => facts.may_events.push((sig, EdgeSet::ALL)),
-                Trigger(sig) => facts.may_events.push((sig, ANY)),
+                Store(id, _) | StoreArg(id) => facts.may_events.push((id, EdgeSet::ALL)),
+                Trigger(id) => facts.may_events.push((id, ANY)),
                 Sched(target, delay, region, _) => {
                     let when = if delay == 0 { When::Now } else { When::Later };
                     facts.may_schedule.push((target, region, when));
@@ -177,7 +177,7 @@ impl Tb {
             }
         }
         if let Exit::Wait(k) = exit {
-            facts.may_park.push(k);
+            facts.may_wait.push(k);
         }
     }
 
@@ -188,17 +188,17 @@ impl Tb {
         n
     }
 
-    /// A nonblocking assignment update of `sig` that logs `label`.
-    fn update(&mut self, sig: SigId, label: &'static str) -> NodeId {
+    /// A nonblocking assignment update of `id` that logs `label`.
+    fn update(&mut self, id: EventId, label: &'static str) -> NodeId {
         let n = self.node();
-        self.def(n, &[Log(label), StoreArg(sig)], Exit::End);
+        self.def(n, &[Log(label), StoreArg(id)], Exit::End);
         n
     }
 
-    /// A process parked at time 0 on `waits` that then logs `label`.
-    fn waiter(&mut self, waits: &[(SigId, EdgeSet)], label: &'static str) -> NodeId {
+    /// A process waiting from time 0 on `events` that then logs `label`.
+    fn waiter(&mut self, events: &[(EventId, EdgeSet)], label: &'static str) -> NodeId {
         let [w0, w1] = self.segments(Region::Active);
-        let k = self.park(waits, w1);
+        let k = self.control(events, w1);
         self.def(w0, &[], Exit::Wait(k));
         self.def(w1, &[Log(label)], Exit::End);
         w1
@@ -218,7 +218,7 @@ impl Tb {
                 .enumerate()
                 .map(|(i, b)| b.unwrap_or_else(|| panic!("node {i} has no body")))
                 .collect(),
-            vals: vec![V::X; self.sigs as usize],
+            vals: vec![V::X; self.event_count as usize],
             log: Vec::new(),
             runs: Vec::new(),
             events: Vec::new(),
@@ -257,7 +257,7 @@ fn ran_at(run: &Run<Script>, node: NodeId) -> Vec<u64> {
 fn nba_updates_follow_execution_order() {
     for (run, a) in each_seed(|| {
         let mut tb = Tb::default();
-        let (a, b) = (tb.sig(), tb.sig());
+        let (a, b) = (tb.event(), tb.event());
         let (upd_a, upd_b) = (tb.update(a, "a"), tb.update(b, "b"));
         let [p0] = tb.segments(Region::Active);
         let nbas = [
@@ -300,7 +300,7 @@ fn active_order_is_open() {
 fn active_set_regions_run_in_order() {
     let runs = each_seed(|| {
         let mut tb = Tb::default();
-        let a = tb.sig();
+        let a = tb.event();
         tb.waiter(&[(a, ANY)], "w1");
         let upd = tb.update(a, "a");
         let obs = tb.logger("obs");
@@ -332,7 +332,7 @@ fn active_set_regions_run_in_order() {
 fn woken_process_may_run_between_nba_updates() {
     let runs = each_seed(|| {
         let mut tb = Tb::default();
-        let (a, b) = (tb.sig(), tb.sig());
+        let (a, b) = (tb.event(), tb.event());
         tb.waiter(&[(a, ANY)], "w1");
         let (upd_a, upd_b) = (tb.update(a, "a"), tb.update(b, "b"));
         let [p0] = tb.segments(Region::Active);
@@ -354,7 +354,7 @@ fn woken_process_may_run_between_nba_updates() {
 fn reactive_set_empties_before_active_resumes() {
     let runs = each_seed(|| {
         let mut tb = Tb::default();
-        let (a, b) = (tb.sig(), tb.sig());
+        let (a, b) = (tb.event(), tb.event());
         tb.waiter(&[(a, ANY)], "w1");
         let upd_b = tb.update(b, "b");
         let [r0, r1] = tb.segments(Region::Reactive);
@@ -376,7 +376,7 @@ fn reactive_set_empties_before_active_resumes() {
 fn preponed_first_postponed_last() {
     for (run, (p1, post)) in each_seed(|| {
         let mut tb = Tb::default();
-        let a = tb.sig();
+        let a = tb.event();
         let upd = tb.update(a, "a");
         let (pre, post) = (tb.logger("pre"), tb.logger("post"));
         let [p0, p1] = tb.segments(Region::Active);
@@ -406,7 +406,7 @@ fn postponed(tb: &mut Tb, post: NodeId) {
 #[test]
 fn postponed_write_is_an_error() {
     let mut tb = Tb::default();
-    let a = tb.sig();
+    let a = tb.event();
     let post = tb.node();
     tb.def(post, &[Store(a, V::One)], Exit::End);
     postponed(&mut tb, post);
@@ -472,13 +472,13 @@ fn delay_past_the_last_time_is_an_error() {
 fn wait_starts_at_the_event_control() {
     for (run, w2) in each_seed(|| {
         let mut tb = Tb::default();
-        let e = tb.sig();
+        let e = tb.event();
         let [p0, p1] = tb.segments(Region::Active);
         let acts = [Trigger(e), Sched(p1, 2, Region::Active, None)];
         tb.def(p0, &acts, Exit::Yield);
         tb.def(p1, &[Trigger(e)], Exit::End);
         let [w0, w1, w2] = tb.segments(Region::Active);
-        let k = tb.park(&[(e, ANY)], w2);
+        let k = tb.control(&[(e, ANY)], w2);
         tb.def(w0, &[Sched(w1, 1, Region::Active, None)], Exit::Yield);
         tb.def(w1, &[], Exit::Wait(k));
         tb.def(w2, &[], Exit::End);
@@ -493,7 +493,7 @@ fn wait_starts_at_the_event_control() {
 fn wait_resumes_once() {
     let runs = each_seed(|| {
         let mut tb = Tb::default();
-        let (a, b) = (tb.sig(), tb.sig());
+        let (a, b) = (tb.event(), tb.event());
         tb.waiter(&[(a, ANY), (b, ANY)], "w1");
         let [p0, p1] = tb.segments(Region::Active);
         tb.def(p0, &[Sched(p1, 1, Region::Active, None)], Exit::Yield);
@@ -509,7 +509,7 @@ fn wait_resumes_once() {
 fn edge_waits_resume_on_their_edge() {
     for (run, (pos, neg)) in each_seed(|| {
         let mut tb = Tb::default();
-        let a = tb.sig();
+        let a = tb.event();
         let pos = tb.waiter(&[(a, EdgeSet::POS)], "pos");
         let neg = tb.waiter(&[(a, EdgeSet::NEG)], "neg");
         let [p0, p1, p2, p3] = tb.segments(Region::Active);
@@ -592,7 +592,7 @@ fn zero_delay_loop_reaches_the_slot_limit() {
 #[should_panic(expected = "undeclared event")]
 fn undeclared_event_panics() {
     let mut tb = Tb::default();
-    let a = tb.sig();
+    let a = tb.event();
     let [p0] = tb.segments(Region::Active);
     tb.body(p0, &[Store(a, V::One)], Exit::End);
     tb.run(&mut Fifo);
