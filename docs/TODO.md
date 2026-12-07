@@ -231,6 +231,9 @@ Milestones, in order; lower ones unblock higher ones:
 - [ ] **Unread output ports (performance)** — logic whose only reader is an output port no
   parent reads still runs; needs the per-port "read" summary (docs/design/modular-compilation.md,
   "Unread logic").
+- [ ] **Constant nets (performance)** — a signal whose only drivers are constants (a constant
+  `assign`, a constant port connection) is stored and loaded at run time, and logic computed only
+  from such signals runs; no fixpoint folds them (synthesis-and-lsp-scoping.md).
 - [ ] **Stores into unread signals in live processes (performance)** — a process that stays
   still computes and stores the values of the unread signals it writes.
 - [ ] **Stores that leave their slot unchanged (performance)** — a nonblocking commit and a
