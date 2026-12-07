@@ -35,23 +35,28 @@ impl Choose for Fifo {
     }
 }
 
-/// Picks pseudo-randomly from a seed (xorshift64*).
+/// Picks pseudo-randomly from a seed with SplitMix64 (Steele, Lea and Flood,
+/// "Fast splittable pseudorandom number generators", OOPSLA 2014; constants
+/// as in Vigna's reference `splitmix64.c` and Java's `SplittableRandom`). The
+/// state is a counter, so every seed gives a full-period stream.
 #[derive(Clone, Copy, Debug)]
 pub struct Seeded(u64);
 
 impl Seeded {
-    /// A chooser for `seed`; every seed, 0 included, is valid.
+    /// A chooser for `seed`; every seed is valid.
     pub fn new(seed: u64) -> Self {
-        Self(seed ^ 0x9e37_79b9_7f4a_7c15)
+        Self(seed)
     }
 }
 
 impl Choose for Seeded {
     fn pick(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n as u64) as usize
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z % n as u64) as usize
     }
 }
 
