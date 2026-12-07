@@ -584,6 +584,29 @@ void TierUp::plan_spec_sites() {
             }
         }
     }
+    // Static slots: every write stores the constant the slot holds now, or nothing
+    // writes it after initialization. They need no profile and no guard: no write
+    // can move them.
+    std::vector<uint8_t> static_row(layout.rows.size(), 1);
+    for (const spec::Write& w : spec_design_.writes) {
+        if (!placed[w.site]) {
+            continue;
+        }
+        const bool same = w.constant && agree[w.site] != 0 && w.value.getBitWidth() == value[w.site].getBitWidth() &&
+                          w.value == value[w.site];
+        if (!same) {
+            for (const uint32_t r : rows[w.site]) {
+                static_row[r] = 0;
+            }
+        }
+    }
+    // CLOTHO_SPEC_CLASS: `static` speculates on static slots only, `dynamic` on the rest.
+    if (const char* const cls = std::getenv("CLOTHO_SPEC_CLASS"); cls != nullptr) {
+        const bool want_static = std::string_view(cls) == "static";
+        for (uint32_t r = 0; r < layout.rows.size(); ++r) {
+            cand[r] = want_static ? static_row[r] : (cand[r] != 0 && static_row[r] == 0);
+        }
+    }
     size_t unplaced = 0;
     for (const spec::Write& w : spec_design_.writes) {
         if (!placed[w.site]) {
@@ -594,7 +617,9 @@ void TierUp::plan_spec_sites() {
                           (w.kind == spec::WriteKind::Sunk && w.multi_row);
         if (drop) {
             for (const uint32_t r : rows[w.site]) {
-                cand[r] = 0;
+                if (static_row[r] == 0) {
+                    cand[r] = 0;
+                }
             }
         }
     }
@@ -625,12 +650,15 @@ void TierUp::plan_spec_sites() {
         }
     }
     if (stats_) {
-        size_t ncand = 0;
-        for (const uint8_t c : cand) {
-            ncand += c;
+        size_t ncand = 0, nstatic = 0, cand_static = 0;
+        for (uint32_t r = 0; r < cand.size(); ++r) {
+            ncand += cand[r];
+            nstatic += static_row[r];
+            cand_static += cand[r] != 0 && static_row[r] != 0;
         }
-        llvm::errs() << "tier-up: speculation plan: " << ncand << " of " << layout.rows.size() << " slots, "
-                     << spec_plan_.value.size() << " of " << n << " sites\n";
+        llvm::errs() << "tier-up: speculation plan: " << ncand << " of " << layout.rows.size() << " slots ("
+                     << cand_static << " static; " << nstatic << " static in all), " << spec_plan_.value.size()
+                     << " of " << n << " sites\n";
     }
 }
 

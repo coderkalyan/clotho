@@ -3044,7 +3044,7 @@ private:
     bool         spec_nb_covered(const LValueInfo& lv) const;
     void         spec_nb_guard(const LValueInfo& lv, llvm::Value* mm, llvm::Value* z);
     void         spec_unguarded(const LValueInfo& lv);
-    void         spec_write(uint32_t site, spec::WriteKind kind);
+    void         spec_write(uint32_t site, spec::WriteKind kind, llvm::Value* stored = nullptr);
     void         finalize_spec_sites();
     const bool   spec_sites_ = std::getenv("CLOTHO_SPEC_SITES") != nullptr;
     // While a sunk store's bracket lowers: its writes are covered.

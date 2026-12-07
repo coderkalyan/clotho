@@ -65,6 +65,9 @@ struct Write {
     bool multi_row = false;
     // In a body that runs once (initial, final).
     bool once = false;
+    // The stored word is a compile-time constant, `value`.
+    bool        constant = false;
+    llvm::APInt value;
 };
 
 struct Design {

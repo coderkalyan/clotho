@@ -127,12 +127,20 @@ llvm::Value* Backend::spec_ne(uint32_t site, llvm::Value* v, bool sunk) {
     return b_.CreateCall(f, { b_.getInt32(site), v, b_.getInt1(sunk) });
 }
 
-void Backend::spec_write(uint32_t site, spec::WriteKind kind) {
+void Backend::spec_write(uint32_t site, spec::WriteKind kind, llvm::Value* stored) {
     if (site == spec::kNoSite) {
         return;
     }
-    spec_design_.writes.push_back(
-      spec::Write{ .site = site, .kind = kind, .swapped = spec_thunk_body_, .multi_row = false, .once = runs_once_ });
+    spec::Write w;
+    w.site    = site;
+    w.kind    = kind;
+    w.swapped = spec_thunk_body_;
+    w.once    = runs_once_;
+    if (auto* const c = llvm::dyn_cast_or_null<llvm::ConstantInt>(stored)) {
+        w.constant = true;
+        w.value    = c->getValue();
+    }
+    spec_design_.writes.push_back(std::move(w));
     spec_write_group_.push_back(spec_thunk_body_ ? spec_group_ : ~0u);
 }
 
@@ -218,8 +226,8 @@ bool Backend::spec_sunk_store(const LValue& lv, Plane rhs, const std::function<v
                   { b_.getInt32(mm_site), b_.getInt32(z_site) });
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
-    spec_write(mm_site, spec::WriteKind::Sunk);
-    spec_write(z_site, spec::WriteKind::Sunk);
+    spec_write(mm_site, spec::WriteKind::Sunk, mm);
+    spec_write(z_site, spec::WriteKind::Sunk, with_z ? rhs.z : nullptr);
     return true;
 }
 
@@ -262,8 +270,8 @@ void Backend::spec_nb_guard(const LValueInfo& lv, llvm::Value* mm, llvm::Value* 
                   { b_.getInt32(mm_site), b_.getInt32(z_site) });
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
-    spec_write(mm_site, spec::WriteKind::Guarded);
-    spec_write(z_site, spec::WriteKind::Guarded);
+    spec_write(mm_site, spec::WriteKind::Guarded, mm);
+    spec_write(z_site, spec::WriteKind::Guarded, z);
 }
 
 // After the renames of Backend::run: the globals by their final names, and which
