@@ -89,28 +89,46 @@ impl std::ops::BitOr for EdgeSet {
     }
 }
 
-/// The simulation regions of a time slot (4.4.2), in execution order. The PLI
-/// regions (4.4.3) are absent: nothing in Clotho schedules into them.
+/// The regions of a time slot, simulation (4.4.2) and PLI (4.4.3), in the
+/// order 4.5 visits them. Preponed and Postponed are both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Region {
-    /// 4.4.2.1. Runs first in its slot; only an earlier slot can schedule into it.
+    /// 4.4.2.1, 4.4.3.1. Runs first in its slot; only an earlier slot can
+    /// schedule into it.
     Preponed,
+    /// 4.4.3.2. Runs once, after Preponed; only an earlier slot can schedule
+    /// into it.
+    PreActive,
     /// 4.4.2.2. Events run in any order.
     Active,
     /// 4.4.2.3. `#0` in the active region set.
     Inactive,
+    /// 4.4.3.3.
+    PreNba,
     /// 4.4.2.4. Nonblocking assignment updates of the active region set.
     Nba,
+    /// 4.4.3.4.
+    PostNba,
+    /// 4.4.3.5.
+    PreObserved,
     /// 4.4.2.5. Property evaluation.
     Observed,
+    /// 4.4.3.6.
+    PostObserved,
     /// 4.4.2.6. Program, checker and action block code; events run in any order.
     Reactive,
     /// 4.4.2.7. `#0` in the reactive region set.
     ReInactive,
+    /// 4.4.3.7.
+    PreReNba,
     /// 4.4.2.8. Nonblocking assignment updates of the reactive region set.
     ReNba,
-    /// 4.4.2.9. Runs last in its slot; may not write or schedule into an earlier
-    /// region of the slot.
+    /// 4.4.3.8.
+    PostReNba,
+    /// 4.4.3.9. Runs when every region from Active to Post-Re-NBA is empty.
+    PrePostponed,
+    /// 4.4.2.9, 4.4.3.10. Runs last in its slot; may not write or schedule into
+    /// an earlier region of the slot.
     Postponed,
 }
 
@@ -206,8 +224,8 @@ impl Design {
     /// On an identifier out of range, a process region other than Active or
     /// Reactive, a process without exactly one initial node, a node scheduling
     /// another process's node, a control resuming another process, a Preponed
-    /// schedule in the current slot, or a final procedure that is a process
-    /// segment.
+    /// or Pre-Active schedule in the current slot, or a final procedure that is
+    /// a process segment.
     pub fn validate(&self) {
         let node = |n: NodeId| {
             self.nodes
@@ -244,8 +262,8 @@ impl Design {
                     "node {i} schedules {target:?} of another process"
                 );
                 assert!(
-                    region != Region::Preponed || when == When::Later,
-                    "node {i} may schedule {target:?} into the current slot's Preponed"
+                    !matches!(region, Region::Preponed | Region::PreActive) || when == When::Later,
+                    "node {i} may schedule {target:?} into the current slot's {region:?}"
                 );
             }
             for &k in &n.may_wait {

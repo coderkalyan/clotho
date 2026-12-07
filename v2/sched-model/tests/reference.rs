@@ -396,6 +396,73 @@ fn preponed_first_postponed_last() {
     }
 }
 
+/// 4.5 with the PLI regions (4.4.3): Pre-Active runs after Preponed; the
+/// Pre- and Post- regions run beside their simulation regions; the reactive
+/// set after Post-Observed; Pre-Postponed once all of those are empty. Each
+/// list is scheduled in reverse, so the order comes from the regions.
+#[test]
+fn pli_regions_run_in_order() {
+    let active_set = [
+        (Region::PreNba, "pre-nba"),
+        (Region::Nba, "nba"),
+        (Region::PostNba, "post-nba"),
+        (Region::PreObserved, "pre-observed"),
+        (Region::Observed, "observed"),
+        (Region::PostObserved, "post-observed"),
+        (Region::PrePostponed, "pre-postponed"),
+        (Region::Postponed, "postponed"),
+    ];
+    let reactive_set = [
+        (Region::ReInactive, "re-inactive"),
+        (Region::PreReNba, "pre-re-nba"),
+        (Region::ReNba, "re-nba"),
+        (Region::PostReNba, "post-re-nba"),
+    ];
+    let schedule = |tb: &mut Tb, label, set: &[(Region, &'static str)]| {
+        let mut acts = vec![Log(label)];
+        for &(region, name) in set.iter().rev() {
+            acts.push(Sched(tb.logger(name), 0, region, None));
+        }
+        acts
+    };
+    for (run, ()) in each_seed(|| {
+        let mut tb = Tb::default();
+        let pre_active = tb.logger("pre-active");
+        let [p0, p1] = tb.segments(Region::Active);
+        let later = [
+            Sched(p1, 5, Region::Active, None),
+            Sched(pre_active, 5, Region::PreActive, None),
+        ];
+        tb.def(p0, &later, Exit::Yield);
+        let acts = schedule(&mut tb, "p1", &active_set);
+        tb.def(p1, &acts, Exit::End);
+        let [r0, r1] = tb.segments(Region::Reactive);
+        tb.def(r0, &[Sched(r1, 5, Region::Reactive, None)], Exit::Yield);
+        let acts = schedule(&mut tb, "r1", &reactive_set);
+        tb.def(r1, &acts, Exit::End);
+        (tb, ())
+    }) {
+        let expected = [
+            "pre-active",
+            "p1",
+            "pre-nba",
+            "nba",
+            "post-nba",
+            "pre-observed",
+            "observed",
+            "post-observed",
+            "r1",
+            "re-inactive",
+            "pre-re-nba",
+            "re-nba",
+            "post-re-nba",
+            "pre-postponed",
+            "postponed",
+        ];
+        assert_eq!(run.compute.log, expected);
+    }
+}
+
 /// A process that schedules `post` into the Postponed region of time 0.
 fn postponed(tb: &mut Tb, post: NodeId) {
     let [p0] = tb.segments(Region::Active);

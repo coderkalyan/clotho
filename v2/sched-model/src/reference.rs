@@ -160,16 +160,27 @@ fn waiters(design: &Design) -> Vec<Vec<(ControlId, EdgeSet)>> {
 }
 
 /// The regions 4.5 iterates over while the active region set runs, the Active
-/// region first.
-const ACTIVE_LOOP: [Region; 4] = [
+/// region first: [Active ... Post-Observed].
+const ACTIVE_LOOP: [Region; 8] = [
     Region::Active,
     Region::Inactive,
+    Region::PreNba,
     Region::Nba,
+    Region::PostNba,
+    Region::PreObserved,
     Region::Observed,
+    Region::PostObserved,
 ];
 
-/// The reactive region set, the Reactive region first.
-const REACTIVE_LOOP: [Region; 3] = [Region::Reactive, Region::ReInactive, Region::ReNba];
+/// The reactive region set, the Reactive region first: [Reactive ...
+/// Post-Re-NBA].
+const REACTIVE_LOOP: [Region; 5] = [
+    Region::Reactive,
+    Region::ReInactive,
+    Region::PreReNba,
+    Region::ReNba,
+    Region::PostReNba,
+];
 
 /// A scheduled event.
 struct Event<A> {
@@ -413,10 +424,14 @@ impl<C: Compute> Sim<'_, '_, C> {
     /// 4.5 execute_time_slot. Returns whether `$finish` ran.
     fn time_slot(&mut self) -> Result<bool, Error> {
         self.slot_runs = 0;
-        if self.region(Region::Preponed)? {
+        if self.region(Region::Preponed)? || self.region(Region::PreActive)? {
             return Ok(true);
         }
-        while self.core.slot.any(&ACTIVE_LOOP) || self.core.slot.any(&REACTIVE_LOOP) {
+        let pre_postponed = Region::PrePostponed.index();
+        while self.core.slot.any(&ACTIVE_LOOP)
+            || self.core.slot.any(&REACTIVE_LOOP)
+            || !self.core.slot.regions[pre_postponed].is_empty()
+        {
             while self.core.slot.any(&ACTIVE_LOOP) {
                 if self.region(Region::Active)? {
                     return Ok(true);
@@ -430,6 +445,9 @@ impl<C: Compute> Sim<'_, '_, C> {
                     return Ok(true);
                 }
                 self.core.slot.promote(&REACTIVE_LOOP);
+            }
+            if !self.core.slot.any(&ACTIVE_LOOP) && self.region(Region::PrePostponed)? {
+                return Ok(true);
             }
         }
         self.region(Region::Postponed)
