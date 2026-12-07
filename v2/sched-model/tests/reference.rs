@@ -150,7 +150,7 @@ impl Tb {
 
     fn control(&mut self, events: &[(EventId, EdgeSet)], resume: NodeId) -> ControlId {
         self.design.controls.push(EventControl {
-            events: events.to_vec(),
+            events: events.into(),
             resume,
         });
         ControlId(self.design.controls.len() as u32 - 1)

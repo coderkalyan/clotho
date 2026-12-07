@@ -15,7 +15,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::{Compute, ControlId, Design, EdgeSet, Effects, EventId, Exit, Node, NodeId, Region};
+use crate::{
+    Compute, ControlId, Design, EdgeSet, Effects, EventId, Exit, Few, Node, NodeId, Region,
+};
 
 /// Picks among the events the LRM lets run next.
 pub trait Choose {
@@ -150,13 +152,13 @@ pub fn simulate<C: Compute>(
 }
 
 /// For each event, the event controls that wait on it, with what they accept.
-fn waiters(design: &Design) -> Vec<Vec<(ControlId, EdgeSet)>> {
-    let mut by_event: Vec<Vec<(ControlId, EdgeSet)>> = Vec::new();
+fn waiters(design: &Design) -> Vec<Few<(ControlId, EdgeSet)>> {
+    let mut by_event: Vec<Few<(ControlId, EdgeSet)>> = Vec::new();
     for (k, control) in design.controls.iter().enumerate() {
         for &(id, accepts) in &control.events {
             let e = id.0 as usize;
             if by_event.len() <= e {
-                by_event.resize_with(e + 1, Vec::new);
+                by_event.resize_with(e + 1, Few::new);
             }
             by_event[e].push((ControlId(k as u32), accepts));
         }
@@ -267,7 +269,7 @@ enum Phase {
 struct Core<'d, A> {
     design: &'d Design,
     /// Indexed by [`EventId`]; see [`waiters`].
-    waiters: Vec<Vec<(ControlId, EdgeSet)>>,
+    waiters: Vec<Few<(ControlId, EdgeSet)>>,
     now: u64,
     slot: Slot<A>,
     future: BTreeMap<u64, Slot<A>>,

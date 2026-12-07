@@ -22,6 +22,10 @@
 mod reference;
 
 pub use reference::{Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
+pub use smallvec::SmallVec;
+
+/// A list that is almost always one or two long, kept inline up to two.
+pub type Few<T> = SmallVec<[T; 2]>;
 
 /// An event an event control can wait on (9.4.2): the implicit event of a
 /// variable or net, which occurs on each change of its value, or a named event.
@@ -198,12 +202,12 @@ pub struct Node {
     /// `->>` trigger or a final procedure.
     pub process: Option<ProcessId>,
     /// Events a run may report, each with every kind it may have.
-    pub may_events: Vec<(EventId, EdgeSet)>,
+    pub may_events: Few<(EventId, EdgeSet)>,
     /// Nodes a run may schedule, into which region, with which delays. A node of
     /// a process may schedule only its own process's nodes: its continuation.
-    pub may_schedule: Vec<(NodeId, Region, When)>,
+    pub may_schedule: Few<(NodeId, Region, When)>,
     /// Event controls a run may end waiting at.
-    pub may_wait: Vec<ControlId>,
+    pub may_wait: Few<ControlId>,
 }
 
 /// An event control (9.4.2): the process resumes once, at `resume`, on the
@@ -211,7 +215,7 @@ pub struct Node {
 #[derive(Clone, Debug)]
 pub struct EventControl {
     /// Each event with the kinds that wake on it.
-    pub events: Vec<(EventId, EdgeSet)>,
+    pub events: Few<(EventId, EdgeSet)>,
     /// The node the process continues at.
     pub resume: NodeId,
 }
