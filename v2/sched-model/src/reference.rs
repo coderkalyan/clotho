@@ -21,9 +21,10 @@ use crate::{
 
 /// Picks among the events the LRM lets run next.
 pub trait Choose {
-    /// Returns an index below `n`, which is at least 2. Candidate 0 is the
-    /// oldest NBA update if the region holds one, else the oldest event.
-    fn pick(&mut self, n: usize) -> usize;
+    /// Returns an index below `n`, which is at least 2; `node(i)` is the node
+    /// of candidate `i`. Candidate 0 is the oldest NBA update if the region
+    /// holds one, else the oldest event.
+    fn pick(&mut self, n: usize, node: &dyn Fn(usize) -> NodeId) -> usize;
 }
 
 /// Always picks candidate 0: NBA updates first, then events in the order
@@ -32,7 +33,7 @@ pub trait Choose {
 pub struct Fifo;
 
 impl Choose for Fifo {
-    fn pick(&mut self, _: usize) -> usize {
+    fn pick(&mut self, _: usize, _: &dyn Fn(usize) -> NodeId) -> usize {
         0
     }
 }
@@ -52,7 +53,7 @@ impl Seeded {
 }
 
 impl Choose for Seeded {
-    fn pick(&mut self, n: usize) -> usize {
+    fn pick(&mut self, n: usize, _: &dyn Fn(usize) -> NodeId) -> usize {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -60,6 +61,16 @@ impl Choose for Seeded {
         z ^= z >> 31;
         (z % n as u64) as usize
     }
+}
+
+/// An index below `n` from `choose`, if there is a choice.
+fn pick(choose: &mut dyn Choose, n: usize, node: &dyn Fn(usize) -> NodeId) -> usize {
+    if n == 1 {
+        return 0;
+    }
+    let k = choose.pick(n, node);
+    assert!(k < n, "chooser picked {k} of {n}");
+    k
 }
 
 /// Bounds on a simulation; reaching one is an [`Error`].
@@ -341,15 +352,7 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
             self.node
         );
         assert!(
-            edges.contains(EdgeSet::ANY),
-            "{:?} reported an event on {id:?} without ANY",
-            self.node
-        );
-        assert!(
-            self.facts
-                .may_events
-                .iter()
-                .any(|&(e, may)| e == id && may.contains(edges)),
+            self.facts.may_report(id, edges),
             "{:?} reported an undeclared event {edges:?} on {id:?}",
             self.node
         );
@@ -367,10 +370,7 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
     fn schedule(&mut self, node: NodeId, delay: u64, region: Region, arg: Option<A>) {
         assert!(!self.finished, "{:?} scheduled after $finish", self.node);
         assert!(
-            self.facts
-                .may_schedule
-                .iter()
-                .any(|&(n, r, when)| n == node && r == region && when.admits(delay)),
+            self.facts.may_schedule_after(node, region, delay),
             "{:?} scheduled undeclared {node:?} into {region:?} after {delay}",
             self.node
         );
@@ -487,23 +487,17 @@ impl<C: Compute> Sim<'_, '_, C> {
         if n == 0 {
             return None;
         }
-        let k = self.pick(n);
+        let node = |i: usize| match i.checked_sub(has_nba) {
+            None => queue.nba[0].node,
+            Some(j) => queue.other[j].node,
+        };
+        let k = pick(&mut *self.choose, n, &node);
         let queue = &mut self.core.slot.regions[region.index()];
         if k < has_nba {
             return queue.nba.pop_front();
         }
         queue.other.swap(0, k - has_nba);
         queue.other.pop_front()
-    }
-
-    /// An index below `n` from the chooser, if there is a choice.
-    fn pick(&mut self, n: usize) -> usize {
-        if n == 1 {
-            return 0;
-        }
-        let k = self.choose.pick(n);
-        assert!(k < n, "chooser picked {k} of {n}");
-        k
     }
 
     /// 9.2.3: every final procedure once, in an arbitrary order, until one
@@ -513,7 +507,7 @@ impl<C: Compute> Sim<'_, '_, C> {
         self.slot_runs = 0;
         let mut left: VecDeque<NodeId> = self.core.design.finals.iter().copied().collect();
         while !left.is_empty() {
-            let k = self.pick(left.len());
+            let k = pick(&mut *self.choose, left.len(), &|i| left[i]);
             left.swap(0, k);
             let node = left.pop_front().expect("nonempty");
             if self.run(node, None, Phase::Final)? {

@@ -220,6 +220,25 @@ pub struct EventControl {
     pub resume: NodeId,
 }
 
+impl Node {
+    /// Whether a run may report an event on `id` with kinds `edges`: every
+    /// event has `ANY`, and its kinds are among those declared for `id`.
+    pub fn may_report(&self, id: EventId, edges: EdgeSet) -> bool {
+        edges.contains(EdgeSet::ANY)
+            && self
+                .may_events
+                .iter()
+                .any(|&(e, may)| e == id && may.contains(edges))
+    }
+
+    /// Whether a run may schedule `node` into `region` after `delay`.
+    pub fn may_schedule_after(&self, node: NodeId, region: Region, delay: u64) -> bool {
+        self.may_schedule
+            .iter()
+            .any(|&(n, r, when)| n == node && r == region && when.admits(delay))
+    }
+}
+
 impl Design {
     /// Checks that the facts are well formed.
     ///
