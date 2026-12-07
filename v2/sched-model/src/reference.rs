@@ -371,7 +371,7 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
             self.facts
                 .may_schedule
                 .iter()
-                .any(|&(n, r, when)| n == node && r == region && when.admits(delay)),
+                .any(|&(n, r, d)| n == node && r == region && d.admits(delay)),
             "{:?} scheduled undeclared {node:?} into {region:?} after {delay}",
             self.node
         );
