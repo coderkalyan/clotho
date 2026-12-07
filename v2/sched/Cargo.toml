@@ -1,0 +1,13 @@
+[package]
+name = "sched"
+version = "0.0.0"
+description = "Scheduler compiled from the sched-model reference by static facts"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sched-model = { path = "../sched-model" }
+
+[lints]
+workspace = true

@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "sched"
+version = "0.0.0"
+dependencies = [
+ "sched-model",
+]
+
+[[package]]
 name = "sched-model"
 version = "0.0.0"
 dependencies = [
