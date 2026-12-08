@@ -129,7 +129,7 @@ pub fn simulate<C: Compute>(
             waiters: waiters(design),
             now: 0,
             slot: Slot::new(),
-            future: BTreeMap::new(),
+            later: BTreeMap::new(),
             procs: vec![State::Pending; design.process_regions.len()],
         },
         compute,
@@ -272,19 +272,20 @@ struct Core<'d, A> {
     waiters: Vec<Few<(ControlId, EdgeSet)>>,
     now: u64,
     slot: Slot<A>,
-    future: BTreeMap<u64, Slot<A>>,
+    /// Events of later slots, in creation order. A flat list per time, since a
+    /// full [`Slot`] per distinct time would cost every region's queues.
+    later: BTreeMap<u64, Vec<(NodeId, Region, Option<A>)>>,
     procs: Vec<State>,
 }
 
 impl<A> Core<'_, A> {
     fn push(&mut self, node: NodeId, delay: u64, region: Region, arg: Option<A>) {
-        let slot = if delay == 0 {
-            &mut self.slot
-        } else {
+        if delay > 0 {
             let at = self.now.checked_add(delay).expect("checked by schedule");
-            self.future.entry(at).or_insert_with(Slot::new)
-        };
-        let queue = &mut slot.regions[region.index()];
+            self.later.entry(at).or_default().push((node, region, arg));
+            return;
+        }
+        let queue = &mut self.slot.regions[region.index()];
         let event = Event { node, arg };
         if region.is_nba() {
             queue.nba.push_back(event);
@@ -370,7 +371,7 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
             self.facts
                 .may_schedule
                 .iter()
-                .any(|&(n, r, when)| n == node && r == region && when.admits(delay)),
+                .any(|&(n, r, d)| n == node && r == region && d.admits(delay)),
             "{:?} scheduled undeclared {node:?} into {region:?} after {delay}",
             self.node
         );
@@ -416,12 +417,12 @@ impl<C: Compute> Sim<'_, '_, C> {
                 break End::Finish;
             }
             debug_assert!(self.core.slot.regions.iter().all(Queue::is_empty));
-            match self.core.future.pop_first() {
-                Some((time, slot)) => {
-                    self.core.now = time;
-                    self.core.slot = slot;
-                }
-                None => break End::Quiescent,
+            let Some((time, events)) = self.core.later.pop_first() else {
+                break End::Quiescent;
+            };
+            self.core.now = time;
+            for (node, region, arg) in events {
+                self.core.push(node, 0, region, arg);
             }
         };
         self.finals()?;

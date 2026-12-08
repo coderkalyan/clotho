@@ -21,6 +21,8 @@
 
 mod reference;
 
+use std::num::NonZeroU64;
+
 pub use reference::{Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
 pub use smallvec::SmallVec;
 
@@ -152,25 +154,36 @@ impl Region {
     }
 }
 
-/// Which delays a scheduling site may use, known statically.
+/// The delay a scheduling site uses, as far as it is known statically.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum When {
+pub enum Delay {
     /// Zero: the current slot.
-    Now,
-    /// Positive: a later slot.
-    Later,
-    /// Either; a delay expression not known statically (`#(d)`).
-    Either,
+    Zero,
+    /// Always this many time units: a constant delay, including one a
+    /// parameter fixes at elaboration (`#5`, `#(HALF)`).
+    Const(NonZeroU64),
+    /// Any; a delay expression whose value is not known statically (`#(d)`).
+    Dynamic,
 }
 
-impl When {
+impl Delay {
     /// Whether `delay` is one this site may use.
     pub const fn admits(self, delay: u64) -> bool {
         match self {
-            When::Now => delay == 0,
-            When::Later => delay > 0,
-            When::Either => true,
+            Delay::Zero => delay == 0,
+            Delay::Const(d) => delay == d.get(),
+            Delay::Dynamic => true,
         }
+    }
+
+    /// Whether this site may schedule into the current slot.
+    pub const fn may_be_zero(self) -> bool {
+        matches!(self, Delay::Zero | Delay::Dynamic)
+    }
+
+    /// Whether this site may schedule into a later slot.
+    pub const fn may_be_later(self) -> bool {
+        matches!(self, Delay::Const(_) | Delay::Dynamic)
     }
 }
 
@@ -205,7 +218,7 @@ pub struct Node {
     pub may_events: Few<(EventId, EdgeSet)>,
     /// Nodes a run may schedule, into which region, with which delays. A node of
     /// a process may schedule only its own process's nodes: its continuation.
-    pub may_schedule: Few<(NodeId, Region, When)>,
+    pub may_schedule: Few<(NodeId, Region, Delay)>,
     /// Event controls a run may end waiting at.
     pub may_wait: Few<ControlId>,
 }
@@ -259,14 +272,14 @@ impl Design {
                     "node {i}: {p:?} out of range"
                 );
             }
-            for &(target, region, when) in &n.may_schedule {
+            for &(target, region, delay) in &n.may_schedule {
                 let t = node(target);
                 assert!(
                     t.process.is_none() || t.process == n.process,
                     "node {i} schedules {target:?} of another process"
                 );
                 assert!(
-                    !matches!(region, Region::Preponed | Region::PreActive) || when == When::Later,
+                    !matches!(region, Region::Preponed | Region::PreActive) || !delay.may_be_zero(),
                     "node {i} may schedule {target:?} into the current slot's {region:?}"
                 );
             }

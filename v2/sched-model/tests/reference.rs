@@ -10,11 +10,12 @@
 //! occurs.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 
 use Act::{Finish, Log, Sched, Store, StoreArg, Trigger};
 use sched_model::{
-    Choose, Compute, ControlId, Design, EdgeSet, Effects, End, Error, EventControl, EventId, Exit,
-    Fifo, Limits, Node, NodeId, ProcessId, Region, Run, Seeded, When, simulate,
+    Choose, Compute, ControlId, Delay, Design, EdgeSet, Effects, End, Error, EventControl, EventId,
+    Exit, Fifo, Limits, Node, NodeId, ProcessId, Region, Run, Seeded, simulate,
 };
 
 const SEEDS: u64 = 64;
@@ -170,8 +171,8 @@ impl Tb {
                 Store(id, _) | StoreArg(id) => facts.may_events.push((id, EdgeSet::ALL)),
                 Trigger(id) => facts.may_events.push((id, ANY)),
                 Sched(target, delay, region, _) => {
-                    let when = if delay == 0 { When::Now } else { When::Later };
-                    facts.may_schedule.push((target, region, when));
+                    let delay = NonZeroU64::new(delay).map_or(Delay::Zero, Delay::Const);
+                    facts.may_schedule.push((target, region, delay));
                 }
                 Log(_) | Finish => {}
             }
@@ -662,5 +663,18 @@ fn undeclared_event_panics() {
     let a = tb.event();
     let [p0] = tb.segments(Region::Active);
     tb.body(p0, &[Store(a, V::One)], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+/// A constant delay is a fact about the value: a run that uses another delay
+/// at that site breaks the contract.
+#[test]
+#[should_panic(expected = "scheduled undeclared")]
+fn a_constant_delay_is_checked_exactly() {
+    let mut tb = Tb::default();
+    let [p0, p1] = tb.segments(Region::Active);
+    tb.def(p0, &[Sched(p1, 5, Region::Active, None)], Exit::Yield);
+    tb.body(p0, &[Sched(p1, 3, Region::Active, None)], Exit::Yield);
+    tb.def(p1, &[], Exit::End);
     tb.run(&mut Fifo);
 }
