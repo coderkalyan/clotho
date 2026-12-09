@@ -23,7 +23,7 @@ mod reference;
 
 use std::num::NonZeroU64;
 
-pub use reference::{Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
+pub use reference::{Candidate, Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
 pub use smallvec::SmallVec;
 
 /// A list that is almost always one or two long, kept inline up to two.

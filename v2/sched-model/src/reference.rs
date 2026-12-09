@@ -24,9 +24,22 @@ use crate::{
 
 /// Picks among the events the LRM lets run next.
 pub trait Choose {
-    /// Returns an index below `n`, which is at least 2. Candidate 0 is the
-    /// oldest NBA update if the region holds one, else the oldest event.
-    fn pick(&mut self, n: usize) -> usize;
+    /// Returns an index below `n`, which is at least 2; `candidate(i)` is
+    /// candidate `i`. Candidate 0 is the oldest NBA update if the region holds
+    /// one, else the oldest event.
+    fn pick(&mut self, n: usize, candidate: &dyn Fn(usize) -> Candidate) -> usize;
+}
+
+/// An event the reference may run next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// The node it runs.
+    pub node: NodeId,
+    /// The instance it runs for; `None` for a node of no process.
+    pub instance: Option<InstanceId>,
+    /// Whether it still stands. An interrupt leaves an instance's old event
+    /// behind; picking it runs nothing.
+    pub live: bool,
 }
 
 /// Always picks candidate 0: NBA updates first, then events in the order
@@ -35,7 +48,7 @@ pub trait Choose {
 pub struct Fifo;
 
 impl Choose for Fifo {
-    fn pick(&mut self, _: usize) -> usize {
+    fn pick(&mut self, _: usize, _: &dyn Fn(usize) -> Candidate) -> usize {
         0
     }
 }
@@ -55,7 +68,7 @@ impl Seeded {
 }
 
 impl Choose for Seeded {
-    fn pick(&mut self, n: usize) -> usize {
+    fn pick(&mut self, n: usize, _: &dyn Fn(usize) -> Candidate) -> usize {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -715,23 +728,31 @@ impl<C: Compute> Sim<'_, '_, C> {
         if n == 0 {
             return None;
         }
-        let k = self.pick(n);
+        let k = if n == 1 {
+            0
+        } else {
+            let core = &self.core;
+            let candidate = |i: usize| {
+                let (_, event) = match i.checked_sub(has_nba) {
+                    None => &queue.nba[0],
+                    Some(j) => &queue.other[j],
+                };
+                Candidate {
+                    node: event.node,
+                    instance: event.instance.map(|(i, _)| i),
+                    live: core.live(event),
+                }
+            };
+            let k = self.choose.pick(n, &candidate);
+            assert!(k < n, "chooser picked {k} of {n}");
+            k
+        };
         let queue = &mut self.core.slot.regions[region.index()];
         if k < has_nba {
             return queue.nba.pop_front();
         }
         queue.other.swap(0, k - has_nba);
         queue.other.pop_front()
-    }
-
-    /// An index below `n` from the chooser, if there is a choice.
-    fn pick(&mut self, n: usize) -> usize {
-        if n == 1 {
-            return 0;
-        }
-        let k = self.choose.pick(n);
-        assert!(k < n, "chooser picked {k} of {n}");
-        k
     }
 
     /// 9.2.3: every final procedure once, in an arbitrary order, until one
@@ -741,7 +762,18 @@ impl<C: Compute> Sim<'_, '_, C> {
         self.slot_runs = 0;
         let mut left: VecDeque<NodeId> = self.core.design.finals.iter().copied().collect();
         while !left.is_empty() {
-            let k = self.pick(left.len());
+            let k = if left.len() == 1 {
+                0
+            } else {
+                let candidate = |i: usize| Candidate {
+                    node: left[i],
+                    instance: None,
+                    live: true,
+                };
+                let k = self.choose.pick(left.len(), &candidate);
+                assert!(k < left.len(), "chooser picked {k} of {}", left.len());
+                k
+            };
             left.swap(0, k);
             let node = left.pop_front().expect("nonempty");
             let event = Event {

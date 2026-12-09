@@ -14,8 +14,9 @@ use std::num::NonZeroU64;
 
 use Act::{Count, Finish, Interrupt, Log, Sched, Spawn, Store, StoreArg, Trigger};
 use sched_model::{
-    Choose, Compute, ControlId, Delay, Design, EdgeSet, Effects, End, Error, EventControl, EventId,
-    Exit, Fifo, InstanceId, Limits, Node, NodeId, ProcessId, Region, Run, Seeded, simulate,
+    Candidate, Choose, Compute, ControlId, Delay, Design, EdgeSet, Effects, End, Error,
+    EventControl, EventId, Exit, Fifo, InstanceId, Limits, Node, NodeId, ProcessId, Region, Run,
+    Seeded, simulate,
 };
 
 const SEEDS: u64 = 64;
@@ -1261,6 +1262,58 @@ fn an_undeclared_kill_panics() {
     tb.body(q0, &[Interrupt(Who::Initial(process), None)], Exit::End);
     tb.design.nodes[q0.0 as usize].may_end = true;
     tb.run(&mut Fifo);
+}
+
+/// Records every choice it is offered and takes the oldest.
+struct Record(Vec<Vec<Candidate>>);
+
+impl Choose for Record {
+    fn pick(&mut self, n: usize, candidate: &dyn Fn(usize) -> Candidate) -> usize {
+        self.0.push((0..n).map(candidate).collect());
+        0
+    }
+}
+
+/// The chooser sees each candidate's node and instance, and whether an
+/// interrupt has left it stale.
+#[test]
+fn the_chooser_sees_candidates_and_their_staleness() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [w0, w1] = tb.segments(Region::Active);
+    let process = tb.design.nodes[w0.0 as usize].process.expect("a process");
+    let k = tb.control(&[(e, ANY)], w1);
+    tb.def(w0, &[], Exit::Wait(k));
+    tb.def(w1, &[Log("woken")], Exit::End);
+    let after = tb.logger("after");
+    let [q0, q1] = tb.segments(Region::Active);
+    tb.def(q0, &[Sched(q1, 1, Region::Active, None)], Exit::Yield);
+    // Wakes w, then ends it: its resume event stays queued, stale.
+    tb.def(
+        q1,
+        &[
+            Trigger(e),
+            Interrupt(Who::Initial(process), None),
+            Sched(after, 0, Region::Active, None),
+        ],
+        Exit::End,
+    );
+    let mut record = Record(Vec::new());
+    let run = tb.run(&mut record);
+    assert_eq!(run.compute.log, ["after"]);
+    let instance = InstanceId(u64::from(process.0));
+    assert!(record.0.contains(&vec![
+        Candidate {
+            node: w1,
+            instance: Some(instance),
+            live: false,
+        },
+        Candidate {
+            node: after,
+            instance: None,
+            live: true,
+        },
+    ]));
 }
 
 #[test]
