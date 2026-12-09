@@ -137,20 +137,6 @@ const REGIONS: [Region; Region::COUNT] = [
     Region::Postponed,
 ];
 
-/// The region an event queued in `region` runs from: 4.5 moves the active
-/// region set into Active and the reactive set into Reactive; the others run
-/// where they are queued.
-fn runs_in(region: Region) -> Region {
-    use Region::*;
-    match region {
-        Active | Inactive | PreNba | Nba | PostNba | PreObserved | Observed | PostObserved => {
-            Active
-        }
-        Reactive | ReInactive | PreReNba | ReNba | PostReNba => Reactive,
-        Preponed | PreActive | PrePostponed | Postponed => region,
-    }
-}
-
 fn bit(region: Region) -> u32 {
     1 << region.index()
 }
@@ -259,7 +245,7 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
     }
     for facts in &design.nodes {
         for &(target, region, _) in &facts.may_schedule {
-            runs[target.0 as usize] |= bit(runs_in(region));
+            runs[target.0 as usize] |= bit(region.runs_in());
         }
         for &target in facts.may_spawn.iter().chain(&facts.may_interrupt) {
             runs[target.0 as usize] |= bit(region_of(target).expect("validated"));
