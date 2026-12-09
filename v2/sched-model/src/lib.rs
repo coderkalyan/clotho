@@ -19,12 +19,14 @@
 
 #![feature(variant_count)]
 
+pub mod engine;
 mod reference;
 pub mod slot;
 
 use std::num::NonZeroU64;
 
-pub use reference::{Candidate, Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
+pub use engine::{Candidate, End, Error, Limits, Run};
+pub use reference::{Choose, Fifo, Seeded, simulate};
 pub use smallvec::SmallVec;
 
 /// A list that is almost always one or two long, kept inline up to two.
