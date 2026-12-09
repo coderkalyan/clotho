@@ -4,9 +4,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The 4.5 reference algorithm, followed literally. Choices the LRM leaves
-//! open (4.7, 9.2.3) go to a [`Choose`], so one design can be run under many
-//! legal orders.
+//! The 4.5 reference algorithm; its time slot loop is [`crate::slot`]'s
+//! positions, whose doc derives them from 4.5. Choices the LRM leaves open
+//! (4.7, 9.2.3) go to a [`Choose`], so one design can be run under many legal
+//! orders.
 //!
 //! Cost: a pick, a schedule, a spawn, an interrupt and a run's bookkeeping
 //! are O(1), the interrupt amortized; an event is O(event controls that wait
@@ -17,6 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+use crate::slot::{At, after, order};
 use crate::{
     Compute, ControlId, Design, EdgeSet, Effects, EventId, Exit, Few, InstanceId, Node, NodeId,
     ProcessId, Region,
@@ -184,29 +186,6 @@ fn waiters(design: &Design) -> Vec<Few<(ControlId, EdgeSet)>> {
     by_event
 }
 
-/// The regions 4.5 iterates over while the active region set runs, the Active
-/// region first: [Active ... Post-Observed].
-const ACTIVE_LOOP: [Region; 8] = [
-    Region::Active,
-    Region::Inactive,
-    Region::PreNba,
-    Region::Nba,
-    Region::PostNba,
-    Region::PreObserved,
-    Region::Observed,
-    Region::PostObserved,
-];
-
-/// The reactive region set, the Reactive region first: [Reactive ...
-/// Post-Re-NBA].
-const REACTIVE_LOOP: [Region; 5] = [
-    Region::Reactive,
-    Region::ReInactive,
-    Region::PreReNba,
-    Region::ReNba,
-    Region::PostReNba,
-];
-
 /// A scheduled event. An event of an instance carries the ticket the instance
 /// held when it was scheduled; an interrupt gives the instance a new one, so
 /// the old event is dropped when reached instead of searched for.
@@ -248,26 +227,25 @@ impl<A> Slot<A> {
         }
     }
 
-    fn any(&self, regions: &[Region]) -> bool {
-        regions.iter().any(|r| !self.regions[r.index()].is_empty())
+    fn holds(&self, region: Region) -> bool {
+        !self.regions[region.index()].is_empty()
     }
 
-    /// 4.5: "R = first nonempty region in [...]; move events in R to the
-    /// <first> region".
-    fn promote(&mut self, regions: &[Region]) {
-        let (&into, rest) = regions.split_first().expect("nonempty");
-        debug_assert!(self.regions[into.index()].is_empty());
-        if let Some(r) = rest.iter().find(|r| !self.regions[r.index()].is_empty()) {
-            let (into, from) = (into.index(), r.index());
-            let moved = std::mem::replace(
-                &mut self.regions[from],
-                Queue {
-                    nba: VecDeque::new(),
-                    other: VecDeque::new(),
-                },
-            );
-            self.regions[into] = moved;
+    /// 4.5 "move events in R to the <first> region" of R's set.
+    fn promote(&mut self, from: Region) {
+        let into = from.runs_in();
+        if into == from {
+            return;
         }
+        debug_assert!(!self.holds(into));
+        let moved = std::mem::replace(
+            &mut self.regions[from.index()],
+            Queue {
+                nba: VecDeque::new(),
+                other: VecDeque::new(),
+            },
+        );
+        self.regions[into.index()] = moved;
     }
 }
 
@@ -669,36 +647,19 @@ impl<C: Compute> Sim<'_, '_, C> {
         Ok(end)
     }
 
-    /// 4.5 execute_time_slot. Returns whether `$finish` ran.
+    /// 4.5 execute_time_slot, by its positions ([`crate::slot`]). Returns
+    /// whether `$finish` ran.
     fn time_slot(&mut self) -> Result<bool, Error> {
         self.slot_runs = 0;
-        if self.region(Region::Preponed)? || self.region(Region::PreActive)? {
-            return Ok(true);
-        }
-        let pre_postponed = Region::PrePostponed.index();
-        while self.core.slot.any(&ACTIVE_LOOP)
-            || self.core.slot.any(&REACTIVE_LOOP)
-            || !self.core.slot.regions[pre_postponed].is_empty()
-        {
-            while self.core.slot.any(&ACTIVE_LOOP) {
-                if self.region(Region::Active)? {
-                    return Ok(true);
-                }
-                self.core.slot.promote(&ACTIVE_LOOP);
-            }
-            // 4.5: once the reactive region set runs, the active region set
-            // does not resume until the reactive set is empty.
-            while self.core.slot.any(&REACTIVE_LOOP) {
-                if self.region(Region::Reactive)? {
-                    return Ok(true);
-                }
-                self.core.slot.promote(&REACTIVE_LOOP);
-            }
-            if !self.core.slot.any(&ACTIVE_LOOP) && self.region(Region::PrePostponed)? {
+        let mut at = At::Preponed;
+        while let Some(&from) = order(at).iter().find(|&&r| self.core.slot.holds(r)) {
+            self.core.slot.promote(from);
+            if self.region(from.runs_in())? {
                 return Ok(true);
             }
+            at = after(from);
         }
-        self.region(Region::Postponed)
+        Ok(false)
     }
 
     /// 4.5 execute_region. Returns whether `$finish` ran.
