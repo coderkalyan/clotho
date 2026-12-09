@@ -261,6 +261,14 @@ pub struct Node {
     pub may_spawn: Few<NodeId>,
     /// Nodes a run may move another instance to ([`Effects::interrupt`]).
     pub may_interrupt: Few<NodeId>,
+    /// Templates whose instances a run may end ([`Effects::interrupt`]
+    /// without a continuation).
+    pub may_kill: Few<ProcessId>,
+    /// Whether a run may end its own instance ([`Exit::End`]). A node of no
+    /// process always ends, and needs no fact for it.
+    pub may_end: bool,
+    /// Whether a run may call `$finish` ([`Effects::finish`]).
+    pub may_finish: bool,
 }
 
 /// An event control (9.4.2): the process resumes once, at `resume`, on the

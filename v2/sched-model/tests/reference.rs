@@ -163,6 +163,9 @@ struct Tb {
     gates: Vec<Option<(usize, ControlId)>>,
     counters: usize,
     event_count: u32,
+    /// Nodes `def` declared to end a spawned handle, whose template is known
+    /// only once the design is complete.
+    kills_spawned: Vec<NodeId>,
     /// [`LIMITS`] if unset.
     limits: Option<Limits>,
 }
@@ -240,12 +243,17 @@ impl Tb {
                     facts.may_schedule.push((target, region, delay));
                 }
                 Spawn(target) => facts.may_spawn.push(target),
-                Interrupt(_, then) => facts.may_interrupt.extend(then),
-                Log(_) | Finish | Count(..) => {}
+                Interrupt(_, Some(then)) => facts.may_interrupt.push(then),
+                Interrupt(Who::Initial(p), None) => facts.may_kill.push(p),
+                Interrupt(Who::Spawned(_), None) => self.kills_spawned.push(n),
+                Finish => facts.may_finish = true,
+                Log(_) | Count(..) => {}
             }
         }
-        if let Exit::Wait(k) = exit {
-            facts.may_wait.push(k);
+        match exit {
+            Exit::Wait(k) => facts.may_wait.push(k),
+            Exit::End => facts.may_end |= facts.process.is_some(),
+            Exit::Yield => {}
         }
     }
 
@@ -278,7 +286,12 @@ impl Tb {
         self.design.finals.push(n);
     }
 
-    fn run(self, choose: &mut dyn Choose) -> Run<Script> {
+    fn run(mut self, choose: &mut dyn Choose) -> Run<Script> {
+        // A spawned handle may be of any template.
+        let templates = self.design.process_regions.len() as u32;
+        for &n in &self.kills_spawned {
+            self.design.nodes[n.0 as usize].may_kill = (0..templates).map(ProcessId).collect();
+        }
         let script = Script {
             bodies: self
                 .bodies
@@ -1212,6 +1225,41 @@ fn a_move_to_another_templates_node_panics() {
         Exit::End,
     );
     tb.def(elsewhere, &[], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+#[test]
+#[should_panic(expected = "ended its instance undeclared")]
+fn an_undeclared_end_panics() {
+    let mut tb = Tb::default();
+    let [p0] = tb.segments(Region::Active);
+    tb.body(p0, &[], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+#[test]
+#[should_panic(expected = "called $finish undeclared")]
+fn an_undeclared_finish_panics() {
+    let mut tb = Tb::default();
+    let n = tb.node();
+    tb.body(n, &[Finish], Exit::End);
+    tb.design.finals.push(n);
+    tb.run(&mut Fifo);
+}
+
+#[test]
+#[should_panic(expected = "undeclared ProcessId")]
+fn an_undeclared_kill_panics() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [w0, w1] = tb.segments(Region::Active);
+    let process = tb.design.nodes[w0.0 as usize].process.expect("a process");
+    let k = tb.control(&[(e, ANY)], w1);
+    tb.def(w0, &[], Exit::Wait(k));
+    tb.def(w1, &[], Exit::End);
+    let [q0] = tb.segments(Region::Active);
+    tb.body(q0, &[Interrupt(Who::Initial(process), None)], Exit::End);
+    tb.design.nodes[q0.0 as usize].may_end = true;
     tb.run(&mut Fifo);
 }
 

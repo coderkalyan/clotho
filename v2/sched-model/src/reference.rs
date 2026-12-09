@@ -532,6 +532,11 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
     }
 
     fn finish(&mut self) {
+        assert!(
+            self.facts.may_finish,
+            "{:?} called $finish undeclared",
+            self.node
+        );
         self.finished = true;
     }
 
@@ -568,19 +573,31 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
             "{:?} interrupted its own instance",
             self.node
         );
-        if let Some(node) = then {
-            assert!(
-                self.facts.may_interrupt.contains(&node),
-                "{:?} moved an instance to undeclared {node:?}",
-                self.node
-            );
-            if let Some(live) = self.core.instances.get(&instance) {
-                assert_eq!(
-                    self.core.design.nodes[node.0 as usize].process,
-                    Some(live.template),
-                    "{:?} moved {instance:?} to {node:?} of another template",
+        match then {
+            Some(node) => {
+                assert!(
+                    self.facts.may_interrupt.contains(&node),
+                    "{:?} moved an instance to undeclared {node:?}",
                     self.node
                 );
+                if let Some(live) = self.core.instances.get(&instance) {
+                    assert_eq!(
+                        self.core.design.nodes[node.0 as usize].process,
+                        Some(live.template),
+                        "{:?} moved {instance:?} to {node:?} of another template",
+                        self.node
+                    );
+                }
+            }
+            None => {
+                if let Some(live) = self.core.instances.get(&instance) {
+                    assert!(
+                        self.facts.may_kill.contains(&live.template),
+                        "{:?} ended {instance:?} of undeclared {:?}",
+                        self.node,
+                        live.template
+                    );
+                }
             }
         }
         // Moving an instance that has ended schedules nothing.
@@ -809,6 +826,7 @@ impl<C: Compute> Sim<'_, '_, C> {
                 assert_eq!(own, 1, "{node:?} yielded without exactly one continuation");
             }
             Exit::End => {
+                assert!(facts.may_end, "{node:?} ended its instance undeclared");
                 assert_eq!(own, 0, "{node:?} ended but scheduled its process");
                 self.core.instances.remove(&instance);
             }
