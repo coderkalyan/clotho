@@ -110,7 +110,8 @@ impl std::ops::BitOr for EdgeSet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Region {
     /// 4.4.2.1, 4.4.3.1. Runs first in its slot; only an earlier slot can
-    /// schedule into it.
+    /// schedule into it. May not write or schedule into another region of
+    /// the slot.
     Preponed,
     /// 4.4.3.2. Runs once, after Preponed; only an earlier slot can schedule
     /// into it.
@@ -125,7 +126,7 @@ pub enum Region {
     Nba,
     /// 4.4.3.4.
     PostNba,
-    /// 4.4.3.5.
+    /// 4.4.3.5. May not write or schedule into the slot.
     PreObserved,
     /// 4.4.2.5. Property evaluation.
     Observed,
@@ -161,6 +162,29 @@ impl Region {
     /// are performed in the order the statements executed (4.6 b).
     pub const fn is_nba(self) -> bool {
         matches!(self, Region::Nba | Region::ReNba)
+    }
+
+    /// Whether code running in this region may change a variable or net, or
+    /// trigger a named event: not in Preponed (4.4.3.1), Pre-Observed
+    /// (4.4.3.5) or Postponed (4.4.2.9).
+    pub const fn may_write(self) -> bool {
+        !matches!(
+            self,
+            Region::Preponed | Region::PreObserved | Region::Postponed
+        )
+    }
+
+    /// Whether code running in this region may schedule into `into` of its
+    /// own slot. Preponed may not schedule into another region of the slot
+    /// (4.4.3.1), Pre-Observed into none (4.4.3.5), Postponed into none
+    /// before it (4.4.2.9).
+    pub const fn may_schedule_now(self, into: Region) -> bool {
+        match self {
+            Region::Preponed => matches!(into, Region::Preponed),
+            Region::PreObserved => false,
+            Region::Postponed => matches!(into, Region::Postponed),
+            _ => true,
+        }
     }
 }
 

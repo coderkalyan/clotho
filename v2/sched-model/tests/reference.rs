@@ -549,7 +549,7 @@ fn postponed_write_is_an_error() {
     tb.def(post, &[Store(a, V::One)], Exit::End);
     postponed(&mut tb, post);
     let run = tb.run(&mut Fifo);
-    assert_eq!(run.result, Err(Error::PostponedWrite(a)));
+    assert_eq!(run.result, Err(Error::IllegalWrite(Region::Postponed, a)));
 }
 
 /// 4.4.2.9: so is scheduling into an earlier region of the slot.
@@ -561,9 +561,94 @@ fn postponed_schedule_into_earlier_region_is_an_error() {
     tb.def(post, &[Sched(late, 0, Region::Active, None)], Exit::End);
     postponed(&mut tb, post);
     let run = tb.run(&mut Fifo);
-    let expected = Error::PostponedSchedule(late, Region::Active);
+    let expected = Error::IllegalSchedule(Region::Postponed, late, Region::Active);
     assert_eq!(run.result, Err(expected));
     assert!(run.compute.log.is_empty());
+}
+
+/// A process that schedules `node` into `region` after `delay`.
+fn scheduled(tb: &mut Tb, node: NodeId, delay: u64, region: Region) {
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[Sched(node, delay, region, None)], Exit::End);
+}
+
+/// 4.4.3.1: a write in the Preponed region is illegal.
+#[test]
+fn preponed_write_is_an_error() {
+    let mut tb = Tb::default();
+    let a = tb.event();
+    let pre = tb.node();
+    tb.def(pre, &[Store(a, V::One)], Exit::End);
+    scheduled(&mut tb, pre, 1, Region::Preponed);
+    let run = tb.run(&mut Fifo);
+    assert_eq!(
+        (run.result, run.time),
+        (Err(Error::IllegalWrite(Region::Preponed, a)), 1)
+    );
+}
+
+/// 4.4.3.1: so is scheduling into another region of the slot; a later slot
+/// is not the current one.
+#[test]
+fn preponed_may_schedule_only_into_a_later_slot() {
+    for (delay, expected) in [(0, &[][..]), (1, &["late"][..])] {
+        let mut tb = Tb::default();
+        let late = tb.logger("late");
+        let pre = tb.node();
+        tb.def(pre, &[Sched(late, delay, Region::Active, None)], Exit::End);
+        scheduled(&mut tb, pre, 1, Region::Preponed);
+        let run = tb.run(&mut Fifo);
+        let result = match delay {
+            0 => Err(Error::IllegalSchedule(
+                Region::Preponed,
+                late,
+                Region::Active,
+            )),
+            _ => Ok(End::Quiescent),
+        };
+        assert_eq!(run.result, result);
+        assert_eq!(run.compute.log, expected);
+    }
+}
+
+/// 4.4.3.5: a write in the Pre-Observed region is illegal.
+#[test]
+fn pre_observed_write_is_an_error() {
+    let mut tb = Tb::default();
+    let a = tb.event();
+    let pre = tb.node();
+    tb.def(pre, &[Store(a, V::One)], Exit::End);
+    scheduled(&mut tb, pre, 0, Region::PreObserved);
+    let run = tb.run(&mut Fifo);
+    assert_eq!(run.result, Err(Error::IllegalWrite(Region::PreObserved, a)));
+}
+
+/// 4.4.3.5: so is scheduling into any region of the slot, even one after it;
+/// a later slot is not the current one.
+#[test]
+fn pre_observed_may_schedule_only_into_a_later_slot() {
+    for (delay, expected) in [(0, &[][..]), (1, &["late"][..])] {
+        let mut tb = Tb::default();
+        let late = tb.logger("late");
+        let pre = tb.node();
+        tb.def(
+            pre,
+            &[Sched(late, delay, Region::Postponed, None)],
+            Exit::End,
+        );
+        scheduled(&mut tb, pre, 0, Region::PreObserved);
+        let run = tb.run(&mut Fifo);
+        let result = match delay {
+            0 => Err(Error::IllegalSchedule(
+                Region::PreObserved,
+                late,
+                Region::Postponed,
+            )),
+            _ => Ok(End::Quiescent),
+        };
+        assert_eq!(run.result, result);
+        assert_eq!(run.compute.log, expected);
+    }
 }
 
 /// 9.4.1: `#10` resumes the process 10 time units later.
@@ -965,7 +1050,11 @@ fn a_spawn_in_the_postponed_region_is_an_error() {
     let run = tb.run(&mut Fifo);
     assert_eq!(
         run.result,
-        Err(Error::PostponedSchedule(c0, Region::Active))
+        Err(Error::IllegalSchedule(
+            Region::Postponed,
+            c0,
+            Region::Active
+        ))
     );
     assert!(run.compute.log.is_empty());
 }
@@ -1064,7 +1153,11 @@ fn a_move_in_the_postponed_region_is_an_error_only_if_it_schedules() {
     let run = tb.run(&mut Fifo);
     assert_eq!(
         run.result,
-        Err(Error::PostponedSchedule(t1, Region::Active))
+        Err(Error::IllegalSchedule(
+            Region::Postponed,
+            t1,
+            Region::Active
+        ))
     );
     let (tb, _) = build(false);
     assert_eq!(tb.run(&mut Fifo).result, Ok(End::Quiescent));

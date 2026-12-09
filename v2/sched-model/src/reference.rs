@@ -90,12 +90,12 @@ pub enum Error {
     RunLimit,
     /// [`Limits::runs_per_slot`].
     SlotLimit,
-    /// A store in the Postponed region changed the variable or net, or
-    /// triggered the named event (4.4.2.9).
-    PostponedWrite(EventId),
-    /// The Postponed region scheduled the node into an earlier region of its
-    /// slot (4.4.2.9).
-    PostponedSchedule(NodeId, Region),
+    /// A store in a region that may not write ([`Region::may_write`])
+    /// changed the variable or net, or triggered the named event.
+    IllegalWrite(Region, EventId),
+    /// Code in the first region scheduled the node into the second region of
+    /// the same slot, which [`Region::may_schedule_now`] forbids.
+    IllegalSchedule(Region, NodeId, Region),
     /// The node was scheduled past the last time a 64-bit `time` holds (6.11,
     /// 9.4.1). The LRM does not say what happens there, so it is refused.
     TimeOverflow(NodeId),
@@ -203,11 +203,15 @@ struct Event<A> {
     arg: Option<A>,
 }
 
-/// The events of one region. Nonblocking assignment updates are kept apart,
-/// in creation order (4.6 b); every other event in scheduling order.
+/// The events of one region, each with the region it was scheduled into. 4.5
+/// moves the events of the active and reactive region sets into Active and
+/// Reactive to run them, but an event's code runs in its own region (4.4.3.5
+/// restricts what Pre-Observed code may do). Nonblocking assignment updates
+/// are kept apart, in creation order (4.6 b); every other event in
+/// scheduling order.
 struct Queue<A> {
-    nba: VecDeque<Event<A>>,
-    other: VecDeque<Event<A>>,
+    nba: VecDeque<(Region, Event<A>)>,
+    other: VecDeque<(Region, Event<A>)>,
 }
 
 impl<A> Queue<A> {
@@ -318,9 +322,9 @@ impl<A> Core<'_, A> {
         }
         let queue = &mut self.slot.regions[region.index()];
         if region.is_nba() {
-            queue.nba.push_back(event);
+            queue.nba.push_back((region, event));
         } else {
-            queue.other.push_back(event);
+            queue.other.push_back((region, event));
         }
     }
 
@@ -474,8 +478,8 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
             // 9.2.3: no scheduled event runs after the final procedures, so
             // there is nothing to wake.
             Phase::Final => {}
-            Phase::Slot(Region::Postponed) => {
-                self.error.get_or_insert(Error::PostponedWrite(id));
+            Phase::Slot(from) if !from.may_write() => {
+                self.error.get_or_insert(Error::IllegalWrite(from, id));
             }
             Phase::Slot(_) => self.core.wake(id, edges),
         }
@@ -497,9 +501,9 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
         }
         match self.phase {
             Phase::Final => {}
-            Phase::Slot(Region::Postponed) if delay == 0 && region != Region::Postponed => {
+            Phase::Slot(from) if delay == 0 && !from.may_schedule_now(region) => {
                 self.error
-                    .get_or_insert(Error::PostponedSchedule(node, region));
+                    .get_or_insert(Error::IllegalSchedule(from, node, region));
             }
             Phase::Slot(_) if self.core.now.checked_add(delay).is_none() => {
                 self.error.get_or_insert(Error::TimeOverflow(node));
@@ -547,9 +551,9 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
         match self.phase {
             // 9.2.3: nothing scheduled runs after the final procedures.
             Phase::Final => {}
-            Phase::Slot(Region::Postponed) => {
+            Phase::Slot(from) if !from.may_schedule_now(region) => {
                 self.error
-                    .get_or_insert(Error::PostponedSchedule(node, region));
+                    .get_or_insert(Error::IllegalSchedule(from, node, region));
             }
             Phase::Slot(_) => self.core.start(instance, node),
         }
@@ -579,21 +583,21 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
                 );
             }
         }
-        match self.phase {
-            Phase::Final => {}
-            // Moving an instance that has ended schedules nothing.
-            Phase::Slot(Region::Postponed)
-                if then.is_some() && self.core.instances.contains_key(&instance) =>
-            {
-                let node = then.expect("some");
-                let template = self.core.design.nodes[node.0 as usize]
-                    .process
-                    .expect("validated");
-                let region = self.core.design.process_regions[template.0 as usize];
+        // Moving an instance that has ended schedules nothing.
+        let moved = then.filter(|_| self.core.instances.contains_key(&instance));
+        let moved = moved.map(|node| {
+            let template = self.core.design.nodes[node.0 as usize]
+                .process
+                .expect("validated");
+            (node, self.core.design.process_regions[template.0 as usize])
+        });
+        match (self.phase, moved) {
+            (Phase::Final, _) => {}
+            (Phase::Slot(from), Some((node, region))) if !from.may_schedule_now(region) => {
                 self.error
-                    .get_or_insert(Error::PostponedSchedule(node, region));
+                    .get_or_insert(Error::IllegalSchedule(from, node, region));
             }
-            Phase::Slot(_) => self.core.interrupt(instance, then),
+            (Phase::Slot(_), _) => self.core.interrupt(instance, then),
         }
     }
 }
@@ -669,8 +673,8 @@ impl<C: Compute> Sim<'_, '_, C> {
 
     /// 4.5 execute_region. Returns whether `$finish` ran.
     fn region(&mut self, region: Region) -> Result<bool, Error> {
-        while let Some(event) = self.next(region) {
-            if self.run(event, Phase::Slot(region))? {
+        while let Some((from, event)) = self.next(region) {
+            if self.run(event, Phase::Slot(from))? {
                 return Ok(true);
             }
         }
@@ -687,7 +691,7 @@ impl<C: Compute> Sim<'_, '_, C> {
     /// The candidates are the oldest update, if any, then every other event in
     /// scheduling order. A pick of another event swaps it with the oldest, so
     /// [`Fifo`] keeps scheduling order and every pick is O(1).
-    fn next(&mut self, region: Region) -> Option<Event<C::Arg>> {
+    fn next(&mut self, region: Region) -> Option<(Region, Event<C::Arg>)> {
         let queue = &self.core.slot.regions[region.index()];
         let has_nba = usize::from(!queue.nba.is_empty());
         let n = has_nba + queue.other.len();
