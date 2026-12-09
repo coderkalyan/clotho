@@ -287,7 +287,8 @@ impl Design {
     /// # Panics
     ///
     /// On an identifier out of range, a process region other than Active or
-    /// Reactive, a template with more than one initial node, a node scheduling
+    /// Reactive, a template with more than one initial node, an event a node
+    /// may report without `ANY` (every report has it), a node scheduling
     /// another template's node, a spawn or interrupt target of no template, a
     /// control resuming another template, a Preponed or Pre-Active schedule in
     /// the current slot, or a final procedure that is a process segment.
@@ -318,6 +319,12 @@ impl Design {
                 assert!(
                     (p.0 as usize) < self.process_regions.len(),
                     "node {i}: {p:?} out of range"
+                );
+            }
+            for &(id, kinds) in &n.may_events {
+                assert!(
+                    kinds.contains(EdgeSet::ANY),
+                    "node {i} may report {id:?} as {kinds:?}, without ANY"
                 );
             }
             for &(target, region, delay) in &n.may_schedule {

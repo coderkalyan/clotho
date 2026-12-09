@@ -1325,3 +1325,18 @@ fn a_spawn_target_of_no_process_is_malformed() {
     tb.def(p0, &[Spawn(n)], Exit::End);
     tb.run(&mut Fifo);
 }
+
+/// Every report carries ANY, so a declared event without it is one no run
+/// could report.
+#[test]
+#[should_panic(expected = "without ANY")]
+fn a_declared_event_without_any_is_malformed() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[], Exit::End);
+    tb.design.nodes[p0.0 as usize]
+        .may_events
+        .push((e, EdgeSet::POS));
+    tb.run(&mut Fifo);
+}
