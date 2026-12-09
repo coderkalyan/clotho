@@ -51,6 +51,13 @@ impl B {
         (p, n)
     }
 
+    /// A template with no initial node, in `region`, and its first node.
+    fn template(&mut self, region: Region) -> (ProcessId, NodeId) {
+        self.d.process_regions.push(region);
+        let p = ProcessId(self.d.process_regions.len() as u32 - 1);
+        (p, self.node(Some(p)))
+    }
+
     fn writes(&mut self, n: NodeId, e: EventId, kinds: EdgeSet) {
         self.d.nodes[n.0 as usize].may_events.push((e, kinds));
     }
@@ -423,4 +430,62 @@ fn a_dynamic_delay_joins_the_pass_and_the_slot() {
     b.schedules(n, t, Region::Active, Delay::Dynamic);
     let plan = b.plan();
     assert_eq!(plan.dominator(t), Some(Dominator::Entry));
+}
+
+/// A spawned instance is placed like any other: its first node under the
+/// node that spawns it, in the same pass; a forked child's waits under the
+/// writer of what it waits on.
+///
+/// ```text
+/// always @(posedge clk) fork begin @(negedge clk); q = 1; end join_none
+/// ```
+#[test]
+fn a_spawned_instance_is_placed_under_its_spawner() {
+    let mut b = B::default();
+    let (clk, q, started) = (b.event(), b.event(), b.event());
+    let tick = b.clock(clk);
+    let parent = b.always(Region::Active, &[(clk, EdgeSet::POS)], &[]);
+    let (p, child) = b.template(Region::Active);
+    let resumed = b.node(Some(p));
+    b.writes(child, started, ALL);
+    b.waits(child, &[(clk, EdgeSet::NEG)], resumed);
+    b.writes(resumed, q, ALL);
+    b.d.nodes[parent.0 as usize].may_spawn.push(child);
+    let watcher = b.always(Region::Active, &[(started, ANY)], &[]);
+    let plan = b.plan();
+    assert_eq!(plan.dominator(child), under(&plan, parent));
+    assert_eq!(plan.dominator(resumed), under(&plan, tick));
+    assert_eq!(plan.dominator(watcher), under(&plan, child));
+}
+
+/// A program child spawned from a module process starts in a Reactive pass,
+/// and what it writes wakes module processes in a later Active pass; an
+/// instance moved by an interrupt continues under the interrupter, in its
+/// pass.
+#[test]
+fn spawns_and_interrupts_start_where_their_targets_resume() {
+    let mut b = B::default();
+    let (x, y) = (b.event(), b.event());
+    let (_, p0) = b.process(Region::Active);
+    let (_, program_child) = b.template(Region::Reactive);
+    b.writes(program_child, x, ALL);
+    b.d.nodes[p0.0 as usize].may_spawn.push(program_child);
+    let on_x = b.always(Region::Active, &[(x, ANY)], &[]);
+    let (q, _) = b.process(Region::Active);
+    let after = b.node(Some(q));
+    b.writes(after, y, ALL);
+    let (_, killer) = b.process(Region::Active);
+    b.d.nodes[killer.0 as usize].may_interrupt.push(after);
+    let on_y = b.always(Region::Active, &[(y, ANY)], &[]);
+    let plan = b.plan();
+    assert_eq!(
+        plan.dominator(program_child),
+        Some(Dominator::Root(Root::Region(Region::Reactive)))
+    );
+    assert_eq!(
+        plan.dominator(on_x),
+        Some(Dominator::Root(Root::Region(Region::Active)))
+    );
+    assert_eq!(plan.dominator(after), under(&plan, killer));
+    assert_eq!(plan.dominator(on_y), under(&plan, after));
 }

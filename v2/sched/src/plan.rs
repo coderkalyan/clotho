@@ -17,7 +17,8 @@
 //!   P, reaches (e, k, P), which reaches the resume node of every event control
 //!   of a process in P that accepts k on e;
 //! - a node reaches what it may schedule with delay 0 into the region it runs
-//!   in.
+//!   in, and what it may spawn or move an instance to when that node's
+//!   template resumes there.
 //!
 //! Anything that crosses a boundary starts a new pass, so it is an edge from
 //! that pass's root instead. Each root is one pass: the region's pass at time
@@ -244,8 +245,9 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
             .process
             .map(|p| design.process_regions[p.0 as usize])
     };
-    // The regions each node may run from: where its process resumes for a
-    // first node or a wake, where it was scheduled to otherwise.
+    // The regions each node may run from: where its template resumes for a
+    // first node, a wake, a spawn or an interrupt's continuation; where it was
+    // scheduled to otherwise.
     let mut runs = vec![0u32; design.nodes.len()];
     for &n in &design.initial {
         runs[n.0 as usize] |= bit(region_of(n).expect("validated"));
@@ -258,6 +260,9 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
     for facts in &design.nodes {
         for &(target, region, _) in &facts.may_schedule {
             runs[target.0 as usize] |= bit(runs_in(region));
+        }
+        for &target in facts.may_spawn.iter().chain(&facts.may_interrupt) {
+            runs[target.0 as usize] |= bit(region_of(target).expect("validated"));
         }
     }
     let mut edges = Vec::new();
@@ -302,6 +307,18 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
                 if here & !bit(region) != 0 {
                     edges.push((l.root(Root::Region(region)), target.0));
                 }
+            }
+        }
+        // A spawn, or an interrupt that moves an instance, makes the target
+        // pending in its template's region of the current slot: a delay-0
+        // schedule there.
+        for &target in facts.may_spawn.iter().chain(&facts.may_interrupt) {
+            let region = region_of(target).expect("validated");
+            if here & bit(region) != 0 {
+                edges.push((n as u32, target.0));
+            }
+            if here & !bit(region) != 0 {
+                edges.push((l.root(Root::Region(region)), target.0));
             }
         }
     }

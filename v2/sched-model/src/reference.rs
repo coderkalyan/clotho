@@ -8,15 +8,18 @@
 //! open (4.7, 9.2.3) go to a [`Choose`], so one design can be run under many
 //! legal orders.
 //!
-//! Cost: a pick, a schedule and a run's bookkeeping are O(1); an event is
-//! O(event controls that wait on it). Memory is the design plus the events in
-//! flight; the scheduler keeps no history, since compute sees every run and
-//! every event it reports.
+//! Cost: a pick, a schedule, a spawn, an interrupt and a run's bookkeeping
+//! are O(1), the interrupt amortized; an event is O(event controls that wait
+//! on it, plus instances it wakes). Memory is the design plus the live
+//! instances and the events in flight, no more than half of a later slot's
+//! events left stale by interrupts; the scheduler keeps no history, since
+//! compute sees every run and every event it reports.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::{
-    Compute, ControlId, Design, EdgeSet, Effects, EventId, Exit, Few, Node, NodeId, Region,
+    Compute, ControlId, Design, EdgeSet, Effects, EventId, Exit, Few, InstanceId, Node, NodeId,
+    ProcessId, Region,
 };
 
 /// Picks among the events the LRM lets run next.
@@ -130,7 +133,10 @@ pub fn simulate<C: Compute>(
             now: 0,
             slot: Slot::new(),
             later: BTreeMap::new(),
-            procs: vec![State::Pending; design.process_regions.len()],
+            instances: HashMap::new(),
+            waiting: vec![Vec::new(); design.controls.len()],
+            next_instance: design.process_regions.len() as u64,
+            next_ticket: 0,
         },
         compute,
         choose,
@@ -140,8 +146,7 @@ pub fn simulate<C: Compute>(
     };
     for &n in &design.initial {
         let p = design.nodes[n.0 as usize].process.expect("validated");
-        sim.core
-            .push(n, 0, design.process_regions[p.0 as usize], None);
+        sim.core.start(InstanceId(u64::from(p.0)), n);
     }
     let result = sim.simulation();
     Run {
@@ -189,9 +194,12 @@ const REACTIVE_LOOP: [Region; 5] = [
     Region::PostReNba,
 ];
 
-/// A scheduled event.
+/// A scheduled event. An event of an instance carries the ticket the instance
+/// held when it was scheduled; an interrupt gives the instance a new one, so
+/// the old event is dropped when reached instead of searched for.
 struct Event<A> {
     node: NodeId,
+    instance: Option<(InstanceId, u64)>,
     arg: Option<A>,
 }
 
@@ -246,14 +254,30 @@ impl<A> Slot<A> {
     }
 }
 
+/// A live instance. One that has ended is removed.
+struct Instance {
+    template: ProcessId,
+    state: State,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
-    /// An event to run one of its nodes is scheduled or running.
-    Pending,
-    /// Waiting at an event control.
-    Waiting(ControlId),
-    /// Done.
-    Ended,
+    /// Its one event, with this ticket, is scheduled or running; in the later
+    /// slot at the given time, if not in the current one.
+    Pending(u64, Option<u64>),
+    /// Waiting at an event control, at this position in its list.
+    Waiting(ControlId, u32),
+}
+
+/// The events of a later time slot, in creation order, with their regions; a
+/// flat list, since a full [`Slot`] per distinct time would cost every
+/// region's queues. `stale` counts the events an interrupt left behind, which
+/// are compacted away once they are half the list, so stale events never
+/// outnumber live ones: an instance killed long before its timeout costs
+/// nothing until then.
+struct Later<A> {
+    events: Vec<(Region, Event<A>)>,
+    stale: usize,
 }
 
 /// Where a node runs.
@@ -272,21 +296,27 @@ struct Core<'d, A> {
     waiters: Vec<Few<(ControlId, EdgeSet)>>,
     now: u64,
     slot: Slot<A>,
-    /// Events of later slots, in creation order. A flat list per time, since a
-    /// full [`Slot`] per distinct time would cost every region's queues.
-    later: BTreeMap<u64, Vec<(NodeId, Region, Option<A>)>>,
-    procs: Vec<State>,
+    /// Indexed by time.
+    later: BTreeMap<u64, Later<A>>,
+    instances: HashMap<InstanceId, Instance>,
+    /// Indexed by [`ControlId`]: the instances waiting there.
+    waiting: Vec<Vec<InstanceId>>,
+    next_instance: u64,
+    next_ticket: u64,
 }
 
 impl<A> Core<'_, A> {
-    fn push(&mut self, node: NodeId, delay: u64, region: Region, arg: Option<A>) {
+    fn push(&mut self, delay: u64, region: Region, event: Event<A>) {
         if delay > 0 {
             let at = self.now.checked_add(delay).expect("checked by schedule");
-            self.later.entry(at).or_default().push((node, region, arg));
+            let slot = self.later.entry(at).or_insert_with(|| Later {
+                events: Vec::new(),
+                stale: 0,
+            });
+            slot.events.push((region, event));
             return;
         }
         let queue = &mut self.slot.regions[region.index()];
-        let event = Event { node, arg };
         if region.is_nba() {
             queue.nba.push_back(event);
         } else {
@@ -294,30 +324,115 @@ impl<A> Core<'_, A> {
         }
     }
 
+    /// Whether `event` still stands: an interrupt leaves an instance's old
+    /// event behind with a ticket the instance no longer holds.
+    fn live(&self, event: &Event<A>) -> bool {
+        event.instance.is_none_or(|(i, ticket)| {
+            self.instances
+                .get(&i)
+                .is_some_and(|live| matches!(live.state, State::Pending(t, _) if t == ticket))
+        })
+    }
+
+    /// A new ticket for `instance`, which becomes pending with it, in the
+    /// later slot at `at` if one is given.
+    fn ticket(&mut self, instance: InstanceId, at: Option<u64>) -> u64 {
+        self.next_ticket += 1;
+        let ticket = self.next_ticket;
+        self.instances
+            .get_mut(&instance)
+            .expect("a live instance")
+            .state = State::Pending(ticket, at);
+        ticket
+    }
+
+    /// Counts one more stale event in the later slot at `at`, and drops the
+    /// stale ones once they are half of it.
+    fn stale_at(&mut self, at: u64) {
+        let Some(slot) = self.later.get_mut(&at) else {
+            return;
+        };
+        slot.stale += 1;
+        if 2 * slot.stale < slot.events.len() {
+            return;
+        }
+        let mut slot = self.later.remove(&at).expect("present");
+        slot.events.retain(|(_, e)| self.live(e));
+        if !slot.events.is_empty() {
+            slot.stale = 0;
+            self.later.insert(at, slot);
+        }
+    }
+
+    /// Makes `instance` pending at `node` in its region of the current slot.
+    fn resume(&mut self, instance: InstanceId, node: NodeId) {
+        let template = self.instances[&instance].template;
+        let region = self.design.process_regions[template.0 as usize];
+        let ticket = self.ticket(instance, None);
+        let event = Event {
+            node,
+            instance: Some((instance, ticket)),
+            arg: None,
+        };
+        self.push(0, region, event);
+    }
+
+    /// Creates `instance` of `node`'s template, pending at `node`.
+    fn start(&mut self, instance: InstanceId, node: NodeId) {
+        let template = self.design.nodes[node.0 as usize]
+            .process
+            .expect("validated");
+        let state = State::Pending(0, None);
+        self.instances
+            .insert(instance, Instance { template, state });
+        self.resume(instance, node);
+    }
+
     /// 4.5 update event: "schedule evaluation event for any process sensitive to
     /// the object". A process is sensitive only while it waits (9.4.2, 15.5.2),
     /// and resumes once (9.4.2.1), so a wake ends its wait.
     fn wake(&mut self, id: EventId, edges: EdgeSet) {
         let design = self.design;
-        let Some(waiting) = self.waiters.get(id.0 as usize) else {
+        let Some(controls) = self.waiters.get(id.0 as usize) else {
             return;
         };
-        for i in 0..waiting.len() {
+        for i in 0..controls.len() {
             let (k, accepts) = self.waiters[id.0 as usize][i];
-            let control = &design.controls[k.0 as usize];
-            // A control no node may reach can resume a node of no process.
-            let Some(p) = design.nodes[control.resume.0 as usize].process else {
+            if !accepts.intersects(edges) {
                 continue;
-            };
-            if accepts.intersects(edges) && self.procs[p.0 as usize] == State::Waiting(k) {
-                self.procs[p.0 as usize] = State::Pending;
-                self.push(
-                    control.resume,
-                    0,
-                    design.process_regions[p.0 as usize],
-                    None,
-                );
             }
+            let resume = design.controls[k.0 as usize].resume;
+            for instance in std::mem::take(&mut self.waiting[k.0 as usize]) {
+                self.resume(instance, resume);
+            }
+        }
+    }
+
+    /// Ends what `instance` is pending or waiting on; see
+    /// [`Effects::interrupt`].
+    fn interrupt(&mut self, instance: InstanceId, then: Option<NodeId>) {
+        let Some(live) = self.instances.get(&instance) else {
+            return;
+        };
+        let state = live.state;
+        if let State::Waiting(k, at) = state {
+            let waiting = &mut self.waiting[k.0 as usize];
+            debug_assert_eq!(waiting[at as usize], instance);
+            waiting.swap_remove(at as usize);
+            // The instance that took its place now sits at `at`.
+            if let Some(&moved) = waiting.get(at as usize) {
+                let live = self.instances.get_mut(&moved).expect("a waiting instance");
+                live.state = State::Waiting(k, at);
+            }
+        }
+        match then {
+            Some(node) => self.resume(instance, node),
+            None => {
+                self.instances.remove(&instance);
+            }
+        }
+        if let State::Pending(_, Some(at)) = state {
+            self.stale_at(at);
         }
     }
 }
@@ -326,9 +441,10 @@ impl<A> Core<'_, A> {
 struct Fx<'a, 'd, A> {
     core: &'a mut Core<'d, A>,
     node: NodeId,
+    instance: Option<InstanceId>,
     facts: &'d Node,
     phase: Phase,
-    /// Schedules of the running process's own nodes.
+    /// Schedules of the running instance's own continuation.
     own: u32,
     finished: bool,
     error: Option<Error>,
@@ -375,7 +491,8 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
             "{:?} scheduled undeclared {node:?} into {region:?} after {delay}",
             self.node
         );
-        if self.core.design.nodes[node.0 as usize].process.is_some() {
+        let own = self.core.design.nodes[node.0 as usize].process.is_some();
+        if own {
             self.own += 1;
         }
         match self.phase {
@@ -387,7 +504,22 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
             Phase::Slot(_) if self.core.now.checked_add(delay).is_none() => {
                 self.error.get_or_insert(Error::TimeOverflow(node));
             }
-            Phase::Slot(_) => self.core.push(node, delay, region, arg),
+            Phase::Slot(_) => {
+                let instance = own.then(|| {
+                    let instance = self.instance.expect("validated: own node");
+                    let at = (delay > 0).then(|| self.core.now + delay);
+                    (instance, self.core.ticket(instance, at))
+                });
+                self.core.push(
+                    delay,
+                    region,
+                    Event {
+                        node,
+                        instance,
+                        arg,
+                    },
+                );
+            }
         }
     }
 
@@ -397,6 +529,72 @@ impl<A> Effects<A> for Fx<'_, '_, A> {
 
     fn finish(&mut self) {
         self.finished = true;
+    }
+
+    fn spawn(&mut self, node: NodeId) -> InstanceId {
+        assert!(!self.finished, "{:?} spawned after $finish", self.node);
+        assert!(
+            self.facts.may_spawn.contains(&node),
+            "{:?} spawned undeclared {node:?}",
+            self.node
+        );
+        let instance = InstanceId(self.core.next_instance);
+        self.core.next_instance += 1;
+        let template = self.core.design.nodes[node.0 as usize]
+            .process
+            .expect("validated");
+        let region = self.core.design.process_regions[template.0 as usize];
+        match self.phase {
+            // 9.2.3: nothing scheduled runs after the final procedures.
+            Phase::Final => {}
+            Phase::Slot(Region::Postponed) => {
+                self.error
+                    .get_or_insert(Error::PostponedSchedule(node, region));
+            }
+            Phase::Slot(_) => self.core.start(instance, node),
+        }
+        instance
+    }
+
+    fn interrupt(&mut self, instance: InstanceId, then: Option<NodeId>) {
+        assert!(!self.finished, "{:?} interrupted after $finish", self.node);
+        assert_ne!(
+            Some(instance),
+            self.instance,
+            "{:?} interrupted its own instance",
+            self.node
+        );
+        if let Some(node) = then {
+            assert!(
+                self.facts.may_interrupt.contains(&node),
+                "{:?} moved an instance to undeclared {node:?}",
+                self.node
+            );
+            if let Some(live) = self.core.instances.get(&instance) {
+                assert_eq!(
+                    self.core.design.nodes[node.0 as usize].process,
+                    Some(live.template),
+                    "{:?} moved {instance:?} to {node:?} of another template",
+                    self.node
+                );
+            }
+        }
+        match self.phase {
+            Phase::Final => {}
+            // Moving an instance that has ended schedules nothing.
+            Phase::Slot(Region::Postponed)
+                if then.is_some() && self.core.instances.contains_key(&instance) =>
+            {
+                let node = then.expect("some");
+                let template = self.core.design.nodes[node.0 as usize]
+                    .process
+                    .expect("validated");
+                let region = self.core.design.process_regions[template.0 as usize];
+                self.error
+                    .get_or_insert(Error::PostponedSchedule(node, region));
+            }
+            Phase::Slot(_) => self.core.interrupt(instance, then),
+        }
     }
 }
 
@@ -412,17 +610,25 @@ struct Sim<'d, 'c, C: Compute> {
 impl<C: Compute> Sim<'_, '_, C> {
     /// 4.5 execute_simulation, then the final procedures (9.2.3).
     fn simulation(&mut self) -> Result<End, Error> {
-        let end = loop {
+        let end = 'slots: loop {
             if self.time_slot()? {
                 break End::Finish;
             }
             debug_assert!(self.core.slot.regions.iter().all(Queue::is_empty));
-            let Some((time, events)) = self.core.later.pop_first() else {
-                break End::Quiescent;
+            // 4.5: "move to the first nonempty time slot". An interrupt removes
+            // an instance's event, so a slot left with only those is empty.
+            let (time, events) = loop {
+                let Some((time, mut slot)) = self.core.later.pop_first() else {
+                    break 'slots End::Quiescent;
+                };
+                slot.events.retain(|(_, e)| self.core.live(e));
+                if !slot.events.is_empty() {
+                    break (time, slot.events);
+                }
             };
             self.core.now = time;
-            for (node, region, arg) in events {
-                self.core.push(node, 0, region, arg);
+            for (region, event) in events {
+                self.core.push(0, region, event);
             }
         };
         self.finals()?;
@@ -464,7 +670,7 @@ impl<C: Compute> Sim<'_, '_, C> {
     /// 4.5 execute_region. Returns whether `$finish` ran.
     fn region(&mut self, region: Region) -> Result<bool, Error> {
         while let Some(event) = self.next(region) {
-            if self.run(event.node, event.arg, Phase::Slot(region))? {
+            if self.run(event, Phase::Slot(region))? {
                 return Ok(true);
             }
         }
@@ -517,7 +723,12 @@ impl<C: Compute> Sim<'_, '_, C> {
             let k = self.pick(left.len());
             left.swap(0, k);
             let node = left.pop_front().expect("nonempty");
-            if self.run(node, None, Phase::Final)? {
+            let event = Event {
+                node,
+                instance: None,
+                arg: None,
+            };
+            if self.run(event, Phase::Final)? {
                 break;
             }
         }
@@ -525,7 +736,23 @@ impl<C: Compute> Sim<'_, '_, C> {
     }
 
     /// Runs one node and applies how it ended. Returns whether `$finish` ran.
-    fn run(&mut self, node: NodeId, arg: Option<C::Arg>, phase: Phase) -> Result<bool, Error> {
+    fn run(&mut self, event: Event<C::Arg>, phase: Phase) -> Result<bool, Error> {
+        // An event an interrupt made stale is dropped unrun.
+        if !self.core.live(&event) {
+            return Ok(false);
+        }
+        let Event {
+            node,
+            instance,
+            arg,
+        } = event;
+        let design = self.core.design;
+        let facts = &design.nodes[node.0 as usize];
+        assert_eq!(
+            instance.is_some(),
+            facts.process.is_some(),
+            "{node:?} runs without its instance"
+        );
         self.runs += 1;
         self.slot_runs += 1;
         if self.runs > self.limits.runs {
@@ -534,25 +761,18 @@ impl<C: Compute> Sim<'_, '_, C> {
         if self.slot_runs > self.limits.runs_per_slot {
             return Err(Error::SlotLimit);
         }
-        let design = self.core.design;
-        let facts = &design.nodes[node.0 as usize];
-        if let Some(p) = facts.process {
-            assert_eq!(
-                self.core.procs[p.0 as usize],
-                State::Pending,
-                "{node:?} runs but {p:?} is not pending"
-            );
-        }
+        let instance = instance.map(|(i, _)| i);
         let mut fx = Fx {
             core: &mut self.core,
             node,
+            instance,
             facts,
             phase,
             own: 0,
             finished: false,
             error: None,
         };
-        let exit = self.compute.run(node, arg, &mut fx);
+        let exit = self.compute.run(node, instance, arg, &mut fx);
         let (own, finished, error) = (fx.own, fx.finished, fx.error);
         if let Some(error) = error {
             return Err(error);
@@ -560,7 +780,7 @@ impl<C: Compute> Sim<'_, '_, C> {
         if finished {
             return Ok(true);
         }
-        let Some(p) = facts.process else {
+        let Some(instance) = instance else {
             assert_eq!(
                 exit,
                 Exit::End,
@@ -568,25 +788,27 @@ impl<C: Compute> Sim<'_, '_, C> {
             );
             return Ok(false);
         };
-        let state = match exit {
+        match exit {
             Exit::Wait(k) => {
                 assert!(
                     facts.may_wait.contains(&k),
                     "{node:?} waits at undeclared {k:?}"
                 );
                 assert_eq!(own, 0, "{node:?} waits but scheduled its process");
-                State::Waiting(k)
+                let waiting = &mut self.core.waiting[k.0 as usize];
+                let at = u32::try_from(waiting.len()).expect("waiters fit in u32");
+                waiting.push(instance);
+                let live = self.core.instances.get_mut(&instance).expect("running");
+                live.state = State::Waiting(k, at);
             }
             Exit::Yield => {
                 assert_eq!(own, 1, "{node:?} yielded without exactly one continuation");
-                State::Pending
             }
             Exit::End => {
                 assert_eq!(own, 0, "{node:?} ended but scheduled its process");
-                State::Ended
+                self.core.instances.remove(&instance);
             }
-        };
-        self.core.procs[p.0 as usize] = state;
+        }
         Ok(false)
     }
 }
