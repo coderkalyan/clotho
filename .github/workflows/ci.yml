@@ -7,8 +7,10 @@ on:
   push:
     # A documentation-only push should not spend six platforms' worth of
     # minutes. GitHub skips the run only when every changed path matches.
-    paths-ignore: ["docs/**", "**/*.md"]
+    # v2/ (the Rust rewrite) has its own workflow, v2.yml.
+    paths-ignore: ["docs/**", "**/*.md", "v2/**", ".github/workflows/v2.yml"]
   pull_request:
+    paths-ignore: ["v2/**", ".github/workflows/v2.yml"]
   schedule:
     - cron: "0 7 * * *"
   workflow_dispatch:
