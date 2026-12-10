@@ -82,7 +82,8 @@ fn targets(
             out.push(m);
         }
     }
-    for &m in facts.may_spawn.iter().chain(&facts.may_interrupt) {
+    let spawns = facts.may_spawn.iter().map(|&(m, _)| m);
+    for m in spawns.chain(facts.may_interrupt.iter().copied()) {
         if resumes_in(m) == Some(region) {
             out.push(m);
         }
@@ -245,7 +246,7 @@ mod tests {
     use std::collections::HashMap;
     use std::num::NonZeroU64;
 
-    use sched_model::{EdgeSet, EventControl, EventId, Few, Node, ProcessId};
+    use sched_model::{EdgeSet, EventControl, EventId, Few, Node, ProcessId, Spawns};
 
     use super::*;
 
@@ -327,7 +328,7 @@ mod tests {
             }
             if rng.below(4) == 0 {
                 let m = procs[rng.below(procs.len() as u64) as usize];
-                d.nodes[n].may_spawn.push(NodeId(m as u32));
+                d.nodes[n].may_spawn.push((NodeId(m as u32), Spawns::Once));
             }
             if rng.below(5) == 0 {
                 let m = procs[rng.below(procs.len() as u64) as usize];

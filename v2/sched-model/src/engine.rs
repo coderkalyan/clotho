@@ -24,7 +24,7 @@ use std::collections::{HashMap, VecDeque};
 use crate::slot::{At, after, order};
 use crate::{
     Compute, ControlId, Design, EdgeSet, Effects, EventId, Exit, Few, InstanceId, Node, NodeId,
-    ProcessId, Region,
+    ProcessId, Region, Spawns,
 };
 
 /// Bounds on a simulation; reaching one is an [`Error`].
@@ -205,6 +205,9 @@ pub struct Fx<'a, S> {
     phase: Phase,
     /// Schedules of the running instance's own continuation.
     own: u32,
+    /// The [`Spawns::Always`] and [`Spawns::Once`] targets the run spawned
+    /// at.
+    spawned: Few<NodeId>,
     finished: bool,
     error: Option<Error>,
 }
@@ -226,6 +229,7 @@ impl<'a, S> Fx<'a, S> {
             facts: &design.nodes[node.0 as usize],
             phase,
             own: 0,
+            spawned: Few::new(),
             finished: false,
             error: None,
         }
@@ -244,6 +248,15 @@ impl<'a, S> Fx<'a, S> {
     /// The first rule the run broke; its effect was not applied.
     pub fn error(&self) -> Option<Error> {
         self.error
+    }
+
+    /// A [`Spawns::Always`] target the run did not spawn at.
+    pub fn unspawned(&self) -> Option<NodeId> {
+        self.facts
+            .may_spawn
+            .iter()
+            .find(|&&(m, count)| count == Spawns::Always && !self.spawned.contains(&m))
+            .map(|&(m, _)| m)
     }
 
     fn region_of(&self, node: NodeId) -> Region {
@@ -330,16 +343,24 @@ impl<A, S: State<A>> Effects<A> for Fx<'_, S> {
 
     fn spawn(&mut self, node: NodeId) -> InstanceId {
         assert!(!self.finished, "{:?} spawned after $finish", self.node);
-        assert!(
-            self.facts.may_spawn.contains(&node),
-            "{:?} spawned undeclared {node:?}",
-            self.node
-        );
+        let declared = self.facts.may_spawn.iter().find(|&&(m, _)| m == node);
+        let Some(&(_, count)) = declared else {
+            panic!("{:?} spawned undeclared {node:?}", self.node);
+        };
+        if count != Spawns::Many {
+            assert!(
+                !self.spawned.contains(&node),
+                "{:?} spawned {node:?} twice, declared {count:?}",
+                self.node
+            );
+            self.spawned.push(node);
+        }
         let instance = self.state.fresh_instance();
         let region = self.region_of(node);
         match self.phase {
-            // 9.2.3: nothing scheduled runs after the final procedures.
-            Phase::Final => {}
+            // A final procedure declares no spawn target, so its spawns
+            // panicked as undeclared above.
+            Phase::Final => unreachable!("validated: a final procedure may not spawn"),
             Phase::Slot(from) if !from.may_schedule_now(region) => {
                 self.error
                     .get_or_insert(Error::IllegalSchedule(from, node, region));
@@ -644,11 +665,15 @@ impl<C: Compute> Cx<'_, '_, C> {
         let mut fx = Fx::new(&mut live, design, node, instance, phase);
         let exit = self.compute.run(node, instance, arg, &mut fx);
         let (own, finished, error) = (fx.own(), fx.finished(), fx.error());
+        let unspawned = fx.unspawned();
         if let Some(error) = error {
             return Err(error);
         }
         if finished {
             return Ok(true);
+        }
+        if let Some(m) = unspawned {
+            panic!("{node:?} did not spawn {m:?}, declared always");
         }
         let Some(instance) = instance else {
             assert_eq!(
