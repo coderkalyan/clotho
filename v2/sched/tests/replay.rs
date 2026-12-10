@@ -6,15 +6,20 @@
 
 //! Random designs, explored, run and replayed through the reference run for
 //! run: every region, constant, zero and dynamic delays, waits on edges,
+//! effects the facts declare and no run has,
 //! loops through an event's writer and waiter, spawns of any template, kills
 //! and moves of initial and spawned instances, final procedures and
 //! `$finish`, under caps that merge states.
 
 mod common;
 
+use std::num::NonZeroU64;
+
 use common::{Act, Tb, replayed};
 use sched::{Plan, Schedule, Settings};
-use sched_model::{ControlId, EdgeSet, EventControl, EventId, Exit, NodeId, ProcessId, Region};
+use sched_model::{
+    ControlId, Delay, EdgeSet, EventControl, EventId, Exit, NodeId, ProcessId, Region, Spawns,
+};
 
 /// SplitMix64.
 struct Rng(u64);
@@ -89,6 +94,60 @@ fn constant_where_early(acts: &[Act], dynamic: &mut Vec<NodeId>) {
     for act in acts {
         if let Act::Sched(m, _, Region::Preponed | Region::PreActive, _) = *act {
             dynamic.retain(|&d| d != m);
+        }
+    }
+}
+
+/// A control resuming at `resume`, on one event or on two.
+fn control(rng: &mut Rng, tb: &mut Tb, events: &[EventId], resume: NodeId) -> ControlId {
+    let mut on = || {
+        let kinds = rng.pick(&[EdgeSet::ANY, EdgeSet::POS, EdgeSet::NEG]);
+        (rng.pick(events), kinds)
+    };
+    let (first, second) = (on(), on());
+    let two = rng.below(4) == 0 && first.0 != second.0;
+    tb.design.controls.push(EventControl {
+        events: [first].into_iter().chain(two.then_some(second)).collect(),
+        resume,
+    });
+    ControlId(tb.design.controls.len() as u32 - 1)
+}
+
+/// Declares an effect of `n`, a segment of a process, that no run of it has,
+/// as a branch not taken does; `next` is a segment of the same template.
+fn declare_more(
+    rng: &mut Rng,
+    tb: &mut Tb,
+    events: &[EventId],
+    n: NodeId,
+    next: NodeId,
+    spawnable: &[NodeId],
+) {
+    let at = n.0 as usize;
+    match rng.below(5) {
+        0 => tb.design.nodes[at].may_end = true,
+        1 => {
+            let k = control(rng, tb, events, next);
+            tb.design.nodes[at].may_wait.push(k);
+        }
+        2 => {
+            let delay = NonZeroU64::new(1 + rng.below(3)).expect("positive");
+            let site = (next, Region::Active, Delay::Const(delay));
+            tb.design.nodes[at].may_schedule.push(site);
+        }
+        3 => {
+            let m = rng.pick(spawnable);
+            let spawns = &mut tb.design.nodes[at].may_spawn;
+            if spawns.iter().all(|&(target, _)| target != m) {
+                spawns.push((m, rng.pick(&[Spawns::Once, Spawns::Many])));
+            }
+        }
+        _ => {
+            for (_, count) in tb.design.nodes[at].may_spawn.iter_mut() {
+                if *count == Spawns::Always {
+                    *count = Spawns::Once;
+                }
+            }
         }
     }
 }
@@ -182,18 +241,13 @@ fn design(rng: &mut Rng) -> Tb {
                 acts.push(act);
             }
             let exit = match rng.below(5) {
-                0 | 1 => {
-                    let kinds = rng.pick(&[EdgeSet::ANY, EdgeSet::POS, EdgeSet::NEG]);
-                    tb.design.controls.push(EventControl {
-                        events: [(rng.pick(&events), kinds)].into_iter().collect(),
-                        resume: next,
-                    });
-                    Exit::Wait(ControlId(tb.design.controls.len() as u32 - 1))
-                }
+                0 | 1 => Exit::Wait(control(rng, &mut tb, &events, next)),
                 2 | 3 => {
-                    // `#d`, `#0` into the inactive region, or a zero-delay
-                    // continuation in the same region.
-                    let (delay, into) = match rng.below(3) {
+                    // `#d`, `#0` into the inactive region, a zero-delay
+                    // continuation in the same region, or one in a nonblocking
+                    // assignment region.
+                    let nba = [Region::Nba, Region::ReNba];
+                    let (delay, into) = match rng.below(4) {
                         0 => (1 + rng.below(3), region),
                         1 => (
                             0,
@@ -203,9 +257,10 @@ fn design(rng: &mut Rng) -> Tb {
                                 Region::ReInactive
                             },
                         ),
-                        _ => (0, region),
+                        2 => (0, region),
+                        _ => (rng.below(3), rng.pick(&nba)),
                     };
-                    if delay > 0 && rng.below(3) == 0 {
+                    if rng.below(3) == 0 {
                         dynamic.push(next);
                     }
                     acts.push(Act::Sched(next, delay, into, None));
@@ -215,6 +270,9 @@ fn design(rng: &mut Rng) -> Tb {
             };
             constant_where_early(&acts, &mut dynamic);
             tb.def(n, &acts, exit, &dynamic);
+            if rng.below(3) == 0 {
+                declare_more(rng, &mut tb, &events, n, next, &spawnable);
+            }
         }
     }
 
