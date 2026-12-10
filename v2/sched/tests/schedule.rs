@@ -13,7 +13,7 @@ use std::num::NonZeroU64;
 
 use common::{Act, Tb, replayed};
 use sched::{Cell, Graph, Next, Plan, Presence, Schedule, Settings, Step};
-use sched_model::{Delay, EdgeSet, End, Error, EventId, Exit, NodeId, ProcessId, Region};
+use sched_model::{Delay, EdgeSet, End, Error, EventId, Exit, NodeId, ProcessId, Region, Spawns};
 
 const WIDE: Settings = Settings {
     settle: 2,
@@ -664,11 +664,68 @@ fn a_finish_after_forking_the_continuation_ends_the_run() {
 /// `initial fork <clock> join_none`, `initial #32 $finish;` and a waiter on
 /// its posedge. 9.3.2: the forked process starts at 0, when its parent ends;
 /// 9.4.1 and Table 9-2: posedges at 5, 15 and 25. The spawn is a source. A
-/// fork every run reaches starts the clock for sure, so no slot tests it.
+/// fork every run reaches starts the clock for sure, so no slot tests it;
+/// one under `if (en)` may not (with en = 0, no clock runs), and the one test
+/// of whether its first event is pending fixes where it is.
 #[test]
 fn a_forked_clock_is_static_once_known() {
+    let edges = [("edge", 5), ("edge", 15), ("edge", 25)];
+    for (count, en, tests) in [
+        (Spawns::Always, true, 0),
+        (Spawns::Once, true, 1),
+        (Spawns::Once, false, 1),
+    ] {
+        let mut tb = Tb::default();
+        let clk = tb.event();
+        let [c0, c1] = tb.template();
+        tb.def(
+            c0,
+            &[Act::Sched(c1, 5, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        tb.def(
+            c1,
+            &[Act::Toggle(clk), Act::Sched(c1, 5, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        let [i0] = tb.process();
+        tb.def(i0, &[Act::Spawn(c0)], Exit::End, &[]);
+        tb.design.nodes[i0.0 as usize].may_spawn[0].1 = count;
+        if !en {
+            tb.bodies[i0.0 as usize].0.clear();
+        }
+        let [f0, f1] = tb.process();
+        tb.def(
+            f0,
+            &[Act::Sched(f1, 32, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        tb.def(f1, &[Act::Finish], Exit::End, &[]);
+        let [w0, w1] = tb.process();
+        let k = tb.control(clk, EdgeSet::POS, w1);
+        tb.def(w0, &[], Exit::Wait(k), &[]);
+        tb.def(w1, &[Act::Log("edge")], Exit::Wait(k), &[]);
+        let schedule = explore(&tb, &WIDE);
+        let run = replayed(&tb, &schedule);
+        let expected = if en { &edges[..] } else { &[] };
+        assert_eq!(run.compute.log, expected, "{count:?}, en = {en}");
+        assert_eq!((run.result, run.time), (Ok(End::Finish), 32));
+        assert_eq!(schedule.graphs.len(), 1);
+        assert_eq!(root_tests(&schedule), tests, "{count:?}");
+    }
+}
+
+/// The clock under `if (en) fork ... join_none` beside
+/// `initial forever #5 $display("tick");`: every slot the forked clock's
+/// event may be in already holds the other's, which selects the time without
+/// a test. 9.4.1: both run at 5 and 10, in an order 4.7 leaves open;
+/// `$finish` at 12. The forked clock is still tested once.
+#[test]
+fn a_forked_clock_beside_a_sure_one_is_tested_once() {
     let mut tb = Tb::default();
-    let clk = tb.event();
     let [c0, c1] = tb.template();
     tb.def(
         c0,
@@ -678,30 +735,44 @@ fn a_forked_clock_is_static_once_known() {
     );
     tb.def(
         c1,
-        &[Act::Toggle(clk), Act::Sched(c1, 5, Region::Active, None)],
+        &[Act::Log("forked"), Act::Sched(c1, 5, Region::Active, None)],
         Exit::Yield,
         &[],
     );
     let [i0] = tb.process();
     tb.def(i0, &[Act::Spawn(c0)], Exit::End, &[]);
+    tb.design.nodes[i0.0 as usize].may_spawn[0].1 = Spawns::Once;
+    let [t0, t1] = tb.process();
+    tb.def(
+        t0,
+        &[Act::Sched(t1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        t1,
+        &[Act::Log("tick"), Act::Sched(t1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
     let [f0, f1] = tb.process();
     tb.def(
         f0,
-        &[Act::Sched(f1, 32, Region::Active, None)],
+        &[Act::Sched(f1, 12, Region::Active, None)],
         Exit::Yield,
         &[],
     );
     tb.def(f1, &[Act::Finish], Exit::End, &[]);
-    let [w0, w1] = tb.process();
-    let k = tb.control(clk, EdgeSet::POS, w1);
-    tb.def(w0, &[], Exit::Wait(k), &[]);
-    tb.def(w1, &[Act::Log("edge")], Exit::Wait(k), &[]);
     let schedule = explore(&tb, &WIDE);
     let run = replayed(&tb, &schedule);
-    assert_eq!(run.compute.log, [("edge", 5), ("edge", 15), ("edge", 25)]);
-    assert_eq!((run.result, run.time), (Ok(End::Finish), 32));
-    assert_eq!(schedule.graphs.len(), 1);
-    assert_eq!(root_tests(&schedule), 0);
+    let mut log = run.compute.log.clone();
+    log.sort_unstable();
+    assert_eq!(
+        log,
+        [("forked", 5), ("forked", 10), ("tick", 5), ("tick", 10)]
+    );
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 12));
+    assert_eq!(root_tests(&schedule), 1);
 }
 
 /// `initial #(1) $display("tick");` as a template that two initial blocks
@@ -919,6 +990,53 @@ fn a_timeline_holds_the_instance_that_forked_it() {
     assert_eq!(log, ticks);
     assert_eq!((run.result, run.time), (Ok(End::Finish), 15));
     assert_eq!(graph_tests(forked_graph(&schedule, c1)), 0);
+}
+
+/// A program block's `initial begin @(e); $display("p"); @(f); end` (the
+/// reactive region), and a module's `initial begin #1 e = 0; <forks of the
+/// program's body after @(e)> end` and `initial #5 e = ~e;`; f is never
+/// written. 9.4.2: writing e's own value at 1 is no event, so the process
+/// still waits on e when the forks display at 1; the toggle at 5 resumes it.
+/// Its resume cell, which it may hold at 1, also holds the forks' events: two
+/// forks (a spawned class) or one (a source), and a test of the cell says
+/// nothing of where the process is.
+#[test]
+fn a_cell_shared_with_others_refines_no_instance() {
+    for forks in [2, 1] {
+        let mut tb = Tb::default();
+        let (e, f) = (tb.event(), tb.event());
+        let [p0, p1, p2] = tb.process();
+        let p = tb.design.nodes[p0.0 as usize].process.expect("a process");
+        tb.design.process_regions[p.0 as usize] = Region::Reactive;
+        let on_e = tb.control(e, EdgeSet::ANY, p1);
+        let on_f = tb.control(f, EdgeSet::ANY, p2);
+        tb.def(p0, &[], Exit::Wait(on_e), &[]);
+        tb.def(p1, &[Act::Log("p")], Exit::Wait(on_f), &[]);
+        tb.def(p2, &[], Exit::End, &[]);
+        let [i0, i1] = tb.process();
+        tb.def(
+            i0,
+            &[Act::Sched(i1, 1, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        let mut acts = vec![Act::Spawn(p1); forks];
+        acts.push(Act::Store(e, 0));
+        tb.def(i1, &acts, Exit::End, &[]);
+        let [t0, t1] = tb.process();
+        tb.def(
+            t0,
+            &[Act::Sched(t1, 5, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        tb.def(t1, &[Act::Toggle(e)], Exit::End, &[]);
+        let run = replayed(&tb, &explore(&tb, &WIDE));
+        let mut expected = vec![("p", 1); forks];
+        expected.push(("p", 5));
+        assert_eq!(run.compute.log, expected, "{forks} forks");
+        assert_eq!((run.result, run.time), (Ok(End::Quiescent), 5));
+    }
 }
 
 /// `l` waits on x, then forks `#15 $display("spawned")`, then waits on y;
