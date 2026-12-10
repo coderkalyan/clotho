@@ -17,6 +17,7 @@ mod explore;
 mod interp;
 mod ir;
 mod plan;
+mod sources;
 mod walk;
 
 pub use explore::Settings;
