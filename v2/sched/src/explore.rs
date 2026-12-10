@@ -22,7 +22,9 @@
 //! walk's order. A cell holds an event for sure when the instance's only
 //! position is there: its creating run held it for sure, and its facts allow
 //! one outcome. Which state follows a pass branches only on what selects the
-//! next pass or time: whether a cell that may hold an event does. Keys stay
+//! next pass or time, whether a cell that may hold an event does, and on what
+//! fixes where an instance is: a cell that one slot alone may hold an event
+//! in holds one only if that slot's instance is pending there. Keys stay
 //! within the largest constant delay and positions are finite, so exploration
 //! ends; the cap ([`Settings::cap`]) bounds how many states it takes.
 //!
@@ -71,8 +73,9 @@ pub struct Settings {
     /// are is merged into it, and once it has twice as many, every new state
     /// into the first of its kind. A graph so holds at most twice the cap,
     /// plus one state per kind, and what it merged is tested at run time.
-    /// Each set of forking delays is explored first precisely, with spawn
-    /// sites as sources; if a graph reaches the cap, again without.
+    /// Each set of forking delays is explored first precisely: with spawn
+    /// sites as sources and tests that fix where an instance is; if a graph
+    /// reaches the cap, again without either.
     pub cap: usize,
     /// Spawn sites a precise exploration tracks as sources, beyond the
     /// initial nodes: a site whose node runs at most once per instance tells
@@ -275,6 +278,10 @@ struct Explorer<'a> {
     far: Option<NonZeroU64>,
     /// The instances tracked apart, and the templates with a spawned class.
     sources: Sources,
+    /// Whether a test may be added to fix where an instance is, and whether
+    /// one was.
+    refining: bool,
+    refined: bool,
     /// For the root timeline's graph and for every other one.
     interference: [Option<Interference>; 2],
     graphs: Vec<Building>,
@@ -293,8 +300,8 @@ impl Schedule {
     pub fn new(design: &Design, plan: &Plan, settings: &Settings) -> Self {
         assert!(settings.settle >= 1, "a loop runs at least once");
         assert!(settings.cap >= 1, "a graph holds a state");
-        // Precisely first; without sources if that reaches the cap, unless
-        // it had none.
+        // Precisely first; without sources and tests that fix where an
+        // instance is if that reaches the cap, unless it used neither.
         let exact = |far: Option<NonZeroU64>| match Explorer::explore(
             design, plan, settings, true, false, far,
         ) {
@@ -323,7 +330,8 @@ impl Schedule {
 
 /// An exploration that stopped at the cap.
 struct Capped {
-    /// Whether it tracked a spawn site as a source: one without is the same.
+    /// Whether it tracked a spawn site as a source or added a test to fix
+    /// where an instance is: one without either is the same.
     refined: bool,
 }
 
@@ -365,7 +373,8 @@ fn gcd(a: u64, b: u64) -> u64 {
 impl<'a> Explorer<'a> {
     /// Explores every graph. Unless `merge`, stops once a graph reaches the
     /// cap; constant delays of `far` or longer start a timeline. Unless
-    /// `precise`, every spawned instance is of its target's spawned class.
+    /// `precise`, every spawned instance is of its target's spawned class and
+    /// no test is added to fix where an instance is.
     fn explore(
         design: &'a Design,
         plan: &'a Plan,
@@ -383,6 +392,8 @@ impl<'a> Explorer<'a> {
             cap: settings.cap,
             far,
             sources,
+            refining: precise,
+            refined: false,
             interference: [None, None],
             graphs: Vec::new(),
             by_start: HashMap::new(),
@@ -433,7 +444,9 @@ impl<'a> Explorer<'a> {
             // a long delay: stop, and explore again with far delays forking.
             if !merge && x.graphs[g.0 as usize].states.len() >= x.cap {
                 let sites = x.sources.list.len() > design.initial.len();
-                return Err(Capped { refined: sites });
+                return Err(Capped {
+                    refined: x.refined || sites,
+                });
             }
             x.queued.remove(&(g, s));
             x.process(g, s);
@@ -748,39 +761,121 @@ impl Explorer<'_> {
             .collect()
     }
 
+    /// The one slot that may hold an event in `cell`, if no other slot and no
+    /// key of `abs.events` (nodes of no process, the spawned class, a log's
+    /// updates) may.
+    fn holder(&self, abs: &Abs, cell: Cell) -> Option<usize> {
+        if abs.events.iter().any(|k| k.cell() == cell) {
+            return None;
+        }
+        let at = |s: &usize| {
+            abs.tracked[*s]
+                .iter()
+                .any(|&p| matches!(p, Pos::Pending(k) if k.cell() == cell))
+        };
+        // A node's cell holds only its template's instances; a log, any.
+        let (mut of_template, mut all);
+        let holders: &mut dyn Iterator<Item = usize> =
+            match cell.node.and_then(|n| self.template(n)) {
+                Some(p) => {
+                    of_template = self.slots(abs.forker, p).filter(at);
+                    &mut of_template
+                }
+                None => {
+                    all = (0..abs.tracked.len()).filter(at);
+                    &mut all
+                }
+            };
+        match (holders.next(), holders.next()) {
+            (Some(s), None) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The `then` branch of a test of `cell`: the cell holds a live event, an
+    /// instance holds at most one, and only its holder can have put one
+    /// there, so the holder is pending there.
+    fn refine(&self, mut abs: Abs, cell: Cell) -> Abs {
+        if let Some(s) = self.holder(&abs, cell) {
+            abs.tracked[s].retain(|&p| matches!(p, Pos::Pending(k) if k.cell() == cell));
+        }
+        abs
+    }
+
+    /// A cell of `keys` whose test would fix where its holder is: the holder
+    /// may be pending there or elsewhere. None if exploration is not precise;
+    /// a cell found makes the exploration refined.
+    fn refinable(&mut self, abs: &Abs, keys: impl Iterator<Item = Key>) -> Option<Cell> {
+        if !self.refining {
+            return None;
+        }
+        let cell = keys.map(Key::cell).find(|&cell| {
+            self.holder(abs, cell).is_some_and(|s| {
+                abs.tracked[s]
+                    .iter()
+                    .any(|&p| !matches!(p, Pos::Pending(k) if k.cell() == cell))
+            })
+        });
+        self.refined |= cell.is_some();
+        cell
+    }
+
+    /// A test of `cell`, with the branch taken if it holds an event and the
+    /// branch taken if not; none if both are the same.
+    fn test(&mut self, g: GraphId, cell: Cell, then: Next, otherwise: Next) -> Next {
+        if then == otherwise {
+            return then;
+        }
+        let cell = self.graphs[g.0 as usize].cell(cell);
+        Next::If {
+            cell,
+            then: Box::new(then),
+            otherwise: Box::new(otherwise),
+        }
+    }
+
     /// 4.5's choice of the next pass among `order[at..]`: the first region
-    /// whose cells hold an event. Tests only cells that may hold one; a
-    /// tested cell that holds none is known empty from there on.
+    /// whose cells hold an event. Tests only cells that may hold one, in a
+    /// chain that selects the region; then, once the region is certain, at
+    /// most one cell whose test fixes where an instance is. A tested cell
+    /// that holds none is known empty from there on; one that holds one
+    /// refines its holder.
     fn choose(&mut self, g: GraphId, abs: Abs, order: &[Region], at: usize) -> Next {
         let now: Vec<Key> = abs.keys().into_iter().filter(|k| k.delta == 0).collect();
         let sure = Self::sure(&abs);
         for (i, &region) in order.iter().enumerate().skip(at) {
-            let Some(first) = now.iter().find(|k| k.region == region) else {
+            let due = || now.iter().copied().filter(move |k| k.region == region);
+            let Some(first) = due().next() else {
                 continue;
             };
-            if now
-                .iter()
-                .any(|k| k.region == region && sure.contains(&k.cell()))
-            {
-                return Next::Goto(self.state(g, abs, Kind::Pass(region)));
+            if due().any(|k| sure.contains(&k.cell())) {
+                let Some(cell) = self.refinable(&abs, due()) else {
+                    return Next::Goto(self.state(g, abs, Kind::Pass(region)));
+                };
+                let held = self.refine(abs.clone(), cell);
+                let then = Next::Goto(self.state(g, held, Kind::Pass(region)));
+                let mut empty = abs;
+                empty.remove(|k| k.cell() == cell);
+                let otherwise = Next::Goto(self.state(g, empty, Kind::Pass(region)));
+                return self.test(g, cell, then, otherwise);
             }
             let cell = first.cell();
-            let then = Next::Goto(self.state(g, abs.clone(), Kind::Pass(region)));
+            let held = self.refine(abs.clone(), cell);
+            let then = if Self::sure(&held).contains(&cell) {
+                self.choose(g, held, order, i)
+            } else {
+                Next::Goto(self.state(g, held, Kind::Pass(region)))
+            };
             let mut empty = abs;
             empty.remove(|k| k.cell() == cell);
             let otherwise = self.choose(g, empty, order, i);
-            let cell = self.graphs[g.0 as usize].cell(cell);
-            return Next::If {
-                cell,
-                then: Box::new(then),
-                otherwise: Box::new(otherwise),
-            };
+            return self.test(g, cell, then, otherwise);
         }
         Next::Goto(self.state(g, abs, Kind::End))
     }
 
     /// The slot's end: time advances to the first later slot holding an
-    /// event.
+    /// event. Tests cells as `choose` does.
     fn advance(&mut self, g: GraphId, abs: Abs) -> Next {
         let Some(delta) = abs.keys().iter().map(|k| k.delta).min() else {
             return Next::Done;
@@ -793,19 +888,27 @@ impl Explorer<'_> {
             .collect();
         let sure = Self::sure(&abs);
         if keys.iter().any(|k| sure.contains(&k.cell())) {
-            return self.take(g, abs, delta);
+            let Some(cell) = self.refinable(&abs, keys.iter().copied()) else {
+                return self.take(g, abs, delta);
+            };
+            let held = self.refine(abs.clone(), cell);
+            let then = self.take(g, held, delta);
+            let mut empty = abs;
+            empty.remove(|k| k.cell() == cell);
+            let otherwise = self.take(g, empty, delta);
+            return self.test(g, cell, then, otherwise);
         }
         let cell = keys[0].cell();
-        let then = self.take(g, abs.clone(), delta);
+        let held = self.refine(abs.clone(), cell);
+        let then = if Self::sure(&held).contains(&cell) {
+            self.advance(g, held)
+        } else {
+            self.take(g, held, delta)
+        };
         let mut empty = abs;
         empty.remove(|k| k.cell() == cell);
         let otherwise = self.advance(g, empty);
-        let cell = self.graphs[g.0 as usize].cell(cell);
-        Next::If {
-            cell,
-            then: Box::new(then),
-            otherwise: Box::new(otherwise),
-        }
+        self.test(g, cell, then, otherwise)
     }
 
     /// Advances by `delta`, which no event of `abs` precedes.
