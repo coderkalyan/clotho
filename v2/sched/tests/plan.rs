@@ -13,6 +13,7 @@ use std::num::NonZeroU64;
 use sched::{Dominator, Plan, Root};
 use sched_model::{
     ControlId, Delay, Design, EdgeSet, EventControl, EventId, Few, Node, NodeId, ProcessId, Region,
+    Spawns,
 };
 
 const ANY: EdgeSet = EdgeSet::ANY;
@@ -473,7 +474,9 @@ fn a_spawned_instance_is_placed_under_its_spawner() {
     b.writes(child, started, ALL);
     b.waits(child, &[(clk, EdgeSet::NEG)], resumed);
     b.writes(resumed, q, ALL);
-    b.d.nodes[parent.0 as usize].may_spawn.push(child);
+    b.d.nodes[parent.0 as usize]
+        .may_spawn
+        .push((child, Spawns::Once));
     let watcher = b.always(Region::Active, &[(started, ANY)], &[]);
     let plan = b.plan();
     assert_eq!(plan.dominator(child), under(&plan, parent));
@@ -492,7 +495,9 @@ fn spawns_and_interrupts_start_where_their_targets_resume() {
     let (_, p0) = b.process(Region::Active);
     let (_, program_child) = b.template(Region::Reactive);
     b.writes(program_child, x, ALL);
-    b.d.nodes[p0.0 as usize].may_spawn.push(program_child);
+    b.d.nodes[p0.0 as usize]
+        .may_spawn
+        .push((program_child, Spawns::Once));
     let on_x = b.always(Region::Active, &[(x, ANY)], &[]);
     let (q, _) = b.process(Region::Active);
     let after = b.node(Some(q));

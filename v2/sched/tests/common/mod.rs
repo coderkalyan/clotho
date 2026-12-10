@@ -16,7 +16,7 @@ use std::rc::Rc;
 use sched::{Schedule, execute};
 use sched_model::{
     Candidate, Choose, Compute, ControlId, Delay, Design, EdgeSet, Effects, EventControl, EventId,
-    Exit, InstanceId, Limits, Node, NodeId, ProcessId, Region, Run, simulate,
+    Exit, InstanceId, Limits, Node, NodeId, ProcessId, Region, Run, Spawns, simulate,
 };
 
 pub const LIMITS: Limits = Limits {
@@ -181,6 +181,14 @@ impl Tb {
         nodes
     }
 
+    /// A process in Active with `N` segments and no initial node: only a
+    /// spawn starts one.
+    pub fn template<const N: usize>(&mut self) -> [NodeId; N] {
+        let nodes = self.process();
+        self.design.initial.pop();
+        nodes
+    }
+
     /// An event control on `on` accepting `kinds`, resuming at `resume`.
     pub fn control(&mut self, on: EventId, kinds: EdgeSet, resume: NodeId) -> ControlId {
         self.design.controls.push(EventControl {
@@ -216,7 +224,12 @@ impl Tb {
                 Act::Finish => facts.may_finish = true,
                 Act::Kill(p) | Act::KillSpawned(p) => facts.may_kill.push(p),
                 Act::Move(_, n) | Act::MoveSpawned(_, n) => facts.may_interrupt.push(n),
-                Act::Spawn(n) => facts.may_spawn.push(n),
+                // A body's acts all run: one spawn of a target is `Always`,
+                // two are `Many`.
+                Act::Spawn(n) => match facts.may_spawn.iter_mut().find(|(m, _)| *m == n) {
+                    Some(entry) => entry.1 = Spawns::Many,
+                    None => facts.may_spawn.push((n, Spawns::Always)),
+                },
                 Act::Log(_) => {}
             }
         }

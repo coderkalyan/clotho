@@ -251,7 +251,8 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
         for &(target, region, _) in &facts.may_schedule {
             runs[target.0 as usize] |= bit(region.runs_in());
         }
-        for &target in facts.may_spawn.iter().chain(&facts.may_interrupt) {
+        let spawns = facts.may_spawn.iter().map(|&(m, _)| m);
+        for target in spawns.chain(facts.may_interrupt.iter().copied()) {
             runs[target.0 as usize] |= bit(region_of(target).expect("validated"));
         }
     }
@@ -302,7 +303,8 @@ fn edges(design: &Design, l: &Layout) -> Vec<(u32, u32)> {
         // A spawn, or an interrupt that moves an instance, makes the target
         // pending in its template's region of the current slot: a delay-0
         // schedule there.
-        for &target in facts.may_spawn.iter().chain(&facts.may_interrupt) {
+        let spawns = facts.may_spawn.iter().map(|&(m, _)| m);
+        for target in spawns.chain(facts.may_interrupt.iter().copied()) {
             let region = region_of(target).expect("validated");
             if here & bit(region) != 0 {
                 edges.push((n as u32, target.0));

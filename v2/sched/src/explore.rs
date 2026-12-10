@@ -343,7 +343,7 @@ impl<'a> Explorer<'a> {
         }
         let mut spawnable = vec![false; templates];
         for facts in &design.nodes {
-            for &m in &facts.may_spawn {
+            for &(m, _) in &facts.may_spawn {
                 let p = design.nodes[m.0 as usize].process.expect("validated");
                 spawnable[p.0 as usize] = true;
             }
@@ -484,7 +484,7 @@ impl Explorer<'_> {
                 .may_schedule
                 .iter()
                 .map(|&(m, _, _)| m)
-                .chain(f.may_spawn.iter().copied())
+                .chain(f.may_spawn.iter().map(|&(m, _)| m))
                 .chain(f.may_interrupt.iter().copied())
                 .chain(self.satisfies(n).map(|(_, m, _)| m))
                 .collect::<Vec<_>>();
@@ -977,7 +977,7 @@ impl Explorer<'_> {
             };
             fx.schedule(m, delay, region, None);
         }
-        for &m in &facts.may_spawn {
+        for &(m, _) in &facts.may_spawn {
             fx.spawn(m);
         }
         for &m in &facts.may_interrupt {
