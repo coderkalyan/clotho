@@ -20,8 +20,9 @@
 //! loop, each claiming which cells may hold an event there; a state is a pass
 //! of one region in the current slot, or the end of the slot. Which state
 //! follows is decided by [`Next`], which tests only whether a cell holds an
-//! event, and only where that selects what runs next; region order and time
-//! advance are the graph's edges, not a loop at run time.
+//! event, and only where that selects what runs next or fixes where an
+//! instance is; region order and time advance are the graph's edges, not a
+//! loop at run time.
 //!
 //! A pass runs a [`Walk`]: run items in an order the plan proves complete, so
 //! that a region is empty when its walk ends, without a pending bit per node.
@@ -179,7 +180,7 @@ impl Pass {
 }
 
 /// The edge out of a state, chosen by whether cells hold live events.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
     /// To a state of the same slot.
     Goto(StateId),
@@ -199,7 +200,7 @@ pub enum Next {
 }
 
 /// Time advance by a static amount.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Advance {
     /// How far.
     pub delta: NonZeroU64,
