@@ -155,7 +155,7 @@ pub enum Step {
     End(Next),
 }
 
-/// 4.5's "move events in R to the <first> region" and "execute_region" for
+/// 4.5's `move events in R to the <first> region` and `execute_region` for
 /// that region.
 #[derive(Clone, Debug)]
 pub struct Pass {
