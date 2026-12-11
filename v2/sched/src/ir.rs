@@ -4,33 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A schedule: the reference's 4.5 loop specialized to a design's facts.
-//!
-//! A **timeline** is a set of pending events whose times are known relative to
-//! one another: a base time, and each event's offset Δ from it. Simulation
-//! starts with one, the root. What a run makes pending joins the run's
-//! timeline, except a schedule whose delay the facts do not fix
-//! ([`sched_model::Delay::Dynamic`]), whose offset to the others is not known
-//! statically, or one far enough that a capped exploration keeps it out of
-//! the graph ([`Schedule::far`]): those start a new timeline ([`lands`]).
-//!
-//! A timeline runs in a [`Graph`]. Its **cells** are where an event can be
-//! pending: one per (Δ, region, node), and in a nonblocking assignment region
-//! one log in creation order (4.6 b). Its **states** are positions in 4.5's
-//! loop, each claiming which cells may hold an event there; a state is a pass
-//! of one region in the current slot, or the end of the slot. Which state
-//! follows is decided by [`Next`], which tests only whether a cell holds an
-//! event, and only where that selects what runs next or fixes where an
-//! instance is; region order and time advance are the graph's edges, not a
-//! loop at run time.
-//!
-//! A pass runs a [`Walk`]: run items in an order the plan proves complete, so
-//! that a region is empty when its walk ends, without a pending bit per node.
-//!
-//! When several timelines have events in one slot, a run-time slot phase runs
-//! 4.5 over the union of their next regions, and merges their nonblocking
-//! assignment logs by creation order. With a single timeline none of that
-//! runs: the slot is the timeline's path through its graph.
+//! A schedule: the reference's 4.5 loop specialized to a design's facts. The
+//! model it follows is the crate's documentation.
 
 use std::num::NonZeroU64;
 
@@ -42,7 +17,8 @@ pub struct Schedule {
     /// The root timeline's graph is the first; it starts at its
     /// [`Graph::start`] at time 0, its cells holding the initial nodes.
     pub graphs: Vec<Graph>,
-    /// Where a schedule starts a new timeline.
+    /// Where a schedule starts a new timeline; empty if the design has one
+    /// timeline, the root.
     pub dynamic: Vec<Dynamic>,
     /// Constant delays this long or longer start a timeline too. Set when
     /// exploration reaches its cap, so that no graph's Δ grows with the
@@ -86,6 +62,9 @@ pub struct StateId(pub u32);
 pub struct WalkId(pub u32);
 
 /// The new timeline a schedule of `node` into `region` starts ([`lands`]).
+/// [`Schedule::dynamic`] has one per `(node, region)` a schedule may start a
+/// timeline at. Every such schedule starts a timeline of its own, so several
+/// may run one graph at once, each with its own cells.
 #[derive(Clone, Debug)]
 pub struct Dynamic {
     /// The node scheduled.
@@ -93,21 +72,23 @@ pub struct Dynamic {
     /// The region it is scheduled into.
     pub region: Region,
     /// The graph the timeline runs in, from its start, with the event in the
-    /// cell for (0, `region`, `node`).
+    /// cell for (0, `region`, `node`), or in the log (0, `region`) of a
+    /// nonblocking assignment region.
     pub graph: GraphId,
 }
 
 /// The states one timeline can be in, and where its events can be pending.
 #[derive(Clone, Debug)]
 pub struct Graph {
-    /// Indexed by [`CellId`].
+    /// Indexed by [`CellId`]; no cell is listed twice.
     pub cells: Vec<Cell>,
     /// Indexed by [`StateId`].
     pub states: Vec<State>,
     /// Indexed by [`WalkId`]. A walk is shared by every state and item that
     /// runs it.
     pub walks: Vec<Walk>,
-    /// Where a timeline goes when it starts, at its base time: its first
+    /// Where a timeline goes when it starts, at its base time: for one a run
+    /// starts in the current slot, as soon as that run returns. Its first
     /// cells are known then, not when it was created, since an interrupt may
     /// leave them stale in between.
     pub start: Next,
@@ -130,7 +111,7 @@ pub struct Cell {
 #[derive(Clone, Debug)]
 pub struct State {
     /// The cells that may hold a live event on entry; every other cell holds
-    /// none. A [`Presence::Definite`] one holds one.
+    /// none. A [`Presence::Definite`] one holds at least one.
     pub claims: Vec<(CellId, Presence)>,
     /// What the timeline does here.
     pub step: Step,
@@ -141,7 +122,7 @@ pub struct State {
 pub enum Presence {
     /// Depending on values: whether a run reached the site that scheduled it.
     Maybe,
-    /// Always.
+    /// Always: at least one.
     Definite,
 }
 
@@ -163,12 +144,18 @@ pub struct Pass {
     /// Postponed run where they are; a region of the active or reactive set
     /// is promoted into Active or Reactive first ([`Pass::region`]).
     pub from: Region,
-    /// The cells of `from` with the cells of [`Pass::region`] they move to;
-    /// none if `from` runs where it is.
+    /// The cells of `from` with the cells of [`Pass::region`] they move to,
+    /// before the walk; none if `from` runs where it is. A destination holds
+    /// no live event before, and a source none after.
     pub promote: Vec<(CellId, CellId)>,
-    /// The pass. When it ends, the region holds no live event in this timeline.
+    /// The pass, run in waves: a wave runs the walk's items in order, and the
+    /// pass ends after a wave in which no [`Item::Loop`] left a live event in
+    /// its cells. Every event the pass runs runs as code of `from`. When the
+    /// pass ends, the cells at Δ = 0 in [`Pass::region`] hold no live event
+    /// in this timeline; what it scheduled into `from` again waits for the
+    /// next promotion.
     pub walk: WalkId,
-    /// Where the timeline goes after the pass, in this slot or at its end.
+    /// Where the timeline goes after the pass: a state of this slot.
     pub next: Next,
 }
 
@@ -204,29 +191,30 @@ pub enum Next {
 pub struct Advance {
     /// How far.
     pub delta: NonZeroU64,
-    /// Each cell at or past `delta` with the cell it becomes. Cells before
-    /// `delta` hold no live event.
+    /// Each cell at or past `delta` with the cell it becomes, all at once.
+    /// No other cell holds a live event.
     pub moves: Vec<(CellId, CellId)>,
     /// Taken once the cells have moved, in the new slot.
     pub then: Next,
 }
 
-/// One pass's code: items in order. The items of the components a component
-/// dominates directly follow its own, so code generation can nest their
-/// tests under it.
+/// One pass's code: items in order.
 pub type Walk = Vec<Item>;
 
 /// One item of a walk.
 #[derive(Clone, Debug)]
 pub enum Item {
     /// Runs every live event the cell holds when the item starts, in any
-    /// order (4.7).
+    /// order (4.7); what runs make pending in it meanwhile waits for a later
+    /// item or wave.
     Run(CellId),
-    /// Runs every live event the log holds, in creation order (4.6 b).
+    /// Runs every live event the log holds when the item starts, in creation
+    /// order (4.6 b).
     Log(CellId),
-    /// Repeats the walk while one of its cells holds a live event, at most
-    /// `settle` times; whatever it leaves is run by the next wave of the
-    /// pass.
+    /// Repeats the walk at most `settle` times, testing before each time
+    /// whether one of its cells, nested loops' included, holds a live event,
+    /// and stopping if none does. Whatever it leaves makes the pass run
+    /// another wave.
     Loop {
         /// The loop's items.
         walk: WalkId,
