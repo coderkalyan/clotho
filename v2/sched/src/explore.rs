@@ -39,6 +39,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU64;
+use std::rc::Rc;
 
 use sched_model::engine::{Fx, Phase, State as EngineState};
 use sched_model::slot::{At, after, order};
@@ -124,7 +125,7 @@ struct Abs {
     events: BTreeSet<Key>,
     /// Indexed by slot: its instance's positions. Slot `s` below the number
     /// of sources is source `s`'s instance; the last is the forker's.
-    tracked: Vec<BTreeSet<Pos>>,
+    tracked: Vec<Positions>,
     /// The template of the forker: in a timeline a schedule of an instance of
     /// a template with several sources or a spawned class started, that
     /// instance, whichever it is; it is its own slot, as which source or
@@ -135,32 +136,38 @@ struct Abs {
     spawned_wait: BTreeSet<ControlId>,
 }
 
+/// A slot's positions. States that hold the same set share it, so a state
+/// costs a pointer per slot, and a set is copied only when it changes.
+type Positions = Rc<BTreeSet<Pos>>;
+
+/// Adds `p` to `set`, copying a shared set only if it grows.
+fn add(set: &mut Positions, p: Pos) {
+    if !set.contains(&p) {
+        Rc::make_mut(set).insert(p);
+    }
+}
+
 impl Abs {
     /// Joins `other` into `self`; returns whether `self` grew.
     fn join(&mut self, other: &Abs) -> bool {
-        let before = (
-            self.events.len(),
-            self.spawned_wait.len(),
-            self.tracked.iter().map(BTreeSet::len).sum::<usize>(),
-        );
+        let before = (self.events.len(), self.spawned_wait.len());
         self.events.extend(other.events.iter().copied());
         self.spawned_wait.extend(other.spawned_wait.iter().copied());
+        let mut grew = (self.events.len(), self.spawned_wait.len()) != before;
         for (mine, theirs) in self.tracked.iter_mut().zip(&other.tracked) {
-            mine.extend(theirs.iter().copied());
+            if !Rc::ptr_eq(mine, theirs) && !theirs.is_subset(mine) {
+                Rc::make_mut(mine).extend(theirs.iter().copied());
+                grew = true;
+            }
         }
-        let after = (
-            self.events.len(),
-            self.spawned_wait.len(),
-            self.tracked.iter().map(BTreeSet::len).sum::<usize>(),
-        );
-        before != after
+        grew
     }
 
     /// Every key an event may be pending at.
     fn keys(&self) -> BTreeSet<Key> {
         let mut keys = self.events.clone();
         for positions in &self.tracked {
-            for p in positions {
+            for p in positions.iter() {
                 if let Pos::Pending(k) = *p {
                     keys.insert(k);
                 }
@@ -173,8 +180,11 @@ impl Abs {
     /// with no position; the caller says what that means.
     fn remove(&mut self, drop: impl Fn(Key) -> bool) {
         self.events.retain(|&k| !drop(k));
+        let dropped = |p: &Pos| matches!(*p, Pos::Pending(k) if drop(k));
         for positions in &mut self.tracked {
-            positions.retain(|&p| !matches!(p, Pos::Pending(k) if drop(k)));
+            if positions.iter().any(dropped) {
+                Rc::make_mut(positions).retain(|p| !dropped(p));
+            }
         }
     }
 
@@ -182,13 +192,13 @@ impl Abs {
     fn rekey(&mut self, f: impl Fn(Key) -> Key) {
         self.events = self.events.iter().map(|&k| f(k)).collect();
         for positions in &mut self.tracked {
-            *positions = positions
-                .iter()
-                .map(|&p| match p {
+            if positions.iter().any(|p| matches!(p, Pos::Pending(_))) {
+                let rekeyed = positions.iter().map(|&p| match p {
                     Pos::Pending(k) => Pos::Pending(f(k)),
                     other => other,
-                })
-                .collect();
+                });
+                *positions = Rc::new(rekeyed.collect());
+            }
         }
     }
 }
@@ -404,19 +414,20 @@ impl<'a> Explorer<'a> {
 
         // Initial instances are pending at their initial node; a site's has
         // not started, and the root has no forker.
+        let unborn = Rc::new(BTreeSet::from([Pos::Unborn]));
         let tracked = x
             .sources
             .list
             .iter()
             .map(|s| match s.origin {
-                Origin::Initial(n) => BTreeSet::from([Pos::Pending(Key {
+                Origin::Initial(n) => Rc::new(BTreeSet::from([Pos::Pending(Key {
                     delta: 0,
                     region: design.process_regions[s.template.0 as usize],
                     node: n,
-                })]),
-                Origin::Site { .. } => BTreeSet::from([Pos::Unborn]),
+                })])),
+                Origin::Site { .. } => unborn.clone(),
             })
-            .chain([BTreeSet::from([Pos::Ended])])
+            .chain([Rc::new(BTreeSet::from([Pos::Ended]))])
             .collect();
         let root = Abs {
             tracked,
@@ -594,7 +605,7 @@ impl Explorer<'_> {
             // Born there, while it may be unborn: unborn is not live, so a
             // move's rule would miss it.
             if s < sources && i.born[s] && positions.contains(&Pos::Unborn) {
-                positions.insert(Pos::Away);
+                add(positions, Pos::Away);
             }
             loop {
                 let before = positions.len();
@@ -602,21 +613,23 @@ impl Explorer<'_> {
                     .iter()
                     .any(|&p| !matches!(p, Pos::Ended | Pos::Unborn));
                 if live && i.kill[p] {
-                    positions.insert(Pos::Ended);
+                    add(positions, Pos::Ended);
                 }
                 if live && i.moves[p] {
-                    positions.insert(Pos::Away);
+                    add(positions, Pos::Away);
                 }
                 if positions
                     .iter()
                     .any(|&q| matches!(q, Pos::Waiting(k) if i.wakes.contains(&k)))
                 {
-                    positions.insert(Pos::Away);
+                    add(positions, Pos::Away);
                 }
                 if positions.contains(&Pos::Away) {
-                    positions.extend(i.waits[p].iter().map(|&k| Pos::Waiting(k)));
+                    for &k in &i.waits[p] {
+                        add(positions, Pos::Waiting(k));
+                    }
                     if i.ends[p] {
-                        positions.insert(Pos::Ended);
+                        add(positions, Pos::Ended);
                     }
                 }
                 if positions.len() == before {
@@ -631,11 +644,12 @@ impl Explorer<'_> {
     /// here.
     fn forked(&self, m: NodeId, r: Region) -> Abs {
         let slots = self.sources.list.len() + 1;
+        let away = Rc::new(BTreeSet::from([Pos::Away]));
         let mut abs = Abs {
-            tracked: vec![BTreeSet::from([Pos::Away]); slots],
+            tracked: std::iter::repeat_n(away, slots).collect(),
             ..Abs::default()
         };
-        abs.tracked[slots - 1] = BTreeSet::from([Pos::Ended]);
+        abs.tracked[slots - 1] = Rc::new(BTreeSet::from([Pos::Ended]));
         let key = Key {
             delta: 0,
             region: r,
@@ -653,7 +667,7 @@ impl Explorer<'_> {
                 slots - 1
             }
         };
-        abs.tracked[forker] = BTreeSet::from([Pos::Pending(key)]);
+        abs.tracked[forker] = Rc::new(BTreeSet::from([Pos::Pending(key)]));
         abs
     }
 
@@ -797,7 +811,8 @@ impl Explorer<'_> {
     /// there, so the holder is pending there.
     fn refine(&self, mut abs: Abs, cell: Cell) -> Abs {
         if let Some(s) = self.holder(&abs, cell) {
-            abs.tracked[s].retain(|&p| matches!(p, Pos::Pending(k) if k.cell() == cell));
+            Rc::make_mut(&mut abs.tracked[s])
+                .retain(|&p| matches!(p, Pos::Pending(k) if k.cell() == cell));
         }
         abs
     }
@@ -996,7 +1011,7 @@ impl Explorer<'_> {
         let entries: Vec<NodeId> = entries.into_iter().collect();
         let mut waiting: BTreeSet<ControlId> = abs.spawned_wait.clone();
         for positions in &abs.tracked {
-            for &p in positions {
+            for &p in positions.iter() {
                 if let Pos::Waiting(k) = p {
                     waiting.insert(k);
                 }
@@ -1020,7 +1035,7 @@ impl Explorer<'_> {
             abs.join(&next);
         } else {
             for &s in &born {
-                abs.tracked[s].clear();
+                abs.tracked[s] = Positions::default();
             }
         }
         loop {
@@ -1040,7 +1055,7 @@ impl Explorer<'_> {
         // pass is reached; any position keeps the state well formed.
         for positions in &mut abs.tracked {
             if positions.is_empty() {
-                positions.insert(Pos::Ended);
+                add(positions, Pos::Ended);
             }
         }
         self.interfere(&mut abs, self.graphs[g.0 as usize].root);
@@ -1160,16 +1175,19 @@ impl Explorer<'_> {
             // Sure to run: its only position is here, so nothing before it
             // in the walk moved or ended it.
             let sure = abs.tracked[s].len() == 1;
-            if !abs.tracked[s].remove(&Pos::Pending(key)) {
+            if !abs.tracked[s].contains(&Pos::Pending(key)) {
                 continue;
             }
+            Rc::make_mut(&mut abs.tracked[s]).remove(&Pos::Pending(key));
             let instance = Some(slot_id(s));
             let born = born.as_deref_mut().filter(|_| sure);
             self.effects(abs, n, from, instance, born);
             let positions = &mut abs.tracked[s];
-            positions.extend(facts.may_wait.iter().map(|&k| Pos::Waiting(k)));
+            for &k in &facts.may_wait {
+                add(positions, Pos::Waiting(k));
+            }
             if facts.may_end {
-                positions.insert(Pos::Ended);
+                add(positions, Pos::Ended);
             }
         }
         if abs.events.remove(&key) {
@@ -1339,7 +1357,7 @@ impl EngineState<()> for AbsState<'_, '_> {
             };
             for s in x.slots(self.abs.forker, w.process) {
                 if self.abs.tracked[s].contains(&Pos::Waiting(w.control)) {
-                    self.abs.tracked[s].insert(Pos::Pending(woken));
+                    add(&mut self.abs.tracked[s], Pos::Pending(woken));
                 }
             }
             if self.abs.spawned_wait.contains(&w.control) {
@@ -1367,7 +1385,7 @@ impl EngineState<()> for AbsState<'_, '_> {
         };
         match (own.map(|i| self.x.class(i)), pos) {
             (Some(Class::Slot(s)), pos) => {
-                self.abs.tracked[s].insert(pos);
+                add(&mut self.abs.tracked[s], pos);
             }
             (_, Pos::Pending(key)) => {
                 self.abs.events.insert(key);
@@ -1409,7 +1427,7 @@ impl EngineState<()> for AbsState<'_, '_> {
         for &parent in parents {
             match x.sources.child.get(&(parent, self.node, target)) {
                 Some(&c) => {
-                    self.abs.tracked[c].insert(Pos::Pending(key));
+                    add(&mut self.abs.tracked[c], Pos::Pending(key));
                     (children, last) = (children + 1, c);
                 }
                 None => class = true,
@@ -1437,10 +1455,10 @@ impl EngineState<()> for AbsState<'_, '_> {
         });
         match (self.x.class(instance), moved) {
             (Class::Slot(s), Some(key)) => {
-                self.abs.tracked[s].insert(Pos::Pending(key));
+                add(&mut self.abs.tracked[s], Pos::Pending(key));
             }
             (Class::Slot(s), None) => {
-                self.abs.tracked[s].insert(Pos::Ended);
+                add(&mut self.abs.tracked[s], Pos::Ended);
             }
             (_, Some(key)) => {
                 self.abs.events.insert(key);
