@@ -9,9 +9,11 @@
 
 mod common;
 
+use std::num::NonZeroU64;
+
 use common::{Act, Tb, replayed};
 use sched::{Next, Plan, Schedule, Settings, Step};
-use sched_model::{EdgeSet, End, Error, EventId, Exit, ProcessId, Region};
+use sched_model::{Delay, EdgeSet, End, Error, EventId, Exit, ProcessId, Region};
 
 const WIDE: Settings = Settings { settle: 2 };
 
@@ -81,6 +83,71 @@ fn constant_delays_are_static() {
     }
 }
 
+/// `initial begin x <= #(d) 1; x <= 2; end` with d = 0. 9.4.5: the first
+/// update is scheduled into the NBA region of the slot d later, here the
+/// current one, but from a timeline of its own, as d is not known
+/// statically. 4.6 b: updates are performed in the order created, so 1 then
+/// 2, across timelines.
+#[test]
+fn a_zero_dynamic_delay_shares_the_slot_in_creation_order() {
+    let mut tb = Tb::default();
+    let x = tb.event();
+    let u1 = tb.node(None);
+    let u2 = tb.node(None);
+    tb.def(u1, &[Act::StoreArg(x)], Exit::End, &[]);
+    tb.def(u2, &[Act::StoreArg(x)], Exit::End, &[]);
+    let [p0] = tb.process();
+    tb.def(
+        p0,
+        &[
+            Act::Sched(u1, 0, Region::Nba, Some(1)),
+            Act::Sched(u2, 0, Region::Nba, Some(2)),
+        ],
+        Exit::End,
+        &[u1],
+    );
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.vals[x.0 as usize], 2);
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
+}
+
+/// `initial #(d) $finish;` with d = 23 and `initial forever #5
+/// $display("tick");`. 9.4.1: ticks at 5, 10, 15 and 20; 20.2: `$finish` at
+/// 23 stops the clock running in the root timeline.
+#[test]
+fn a_dynamic_watchdog_stops_a_static_clock() {
+    let mut tb = Tb::default();
+    let [c0, c1] = tb.process();
+    tb.def(
+        c0,
+        &[Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        c1,
+        &[Act::Log("tick"), Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 23, Region::Active, None)],
+        Exit::Yield,
+        &[f1],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(
+        run.compute.log,
+        [("tick", 5), ("tick", 10), ("tick", 15), ("tick", 20)]
+    );
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 23));
+}
+
 /// `initial begin #5 $display("late"); end`, killed at 0 by another initial
 /// procedure (9.7 `kill`): it never resumes. 4.5: a slot holding only the
 /// killed process's event is not entered, so simulation ends at 0.
@@ -101,6 +168,75 @@ fn a_killed_process_never_resumes() {
     let run = replayed(&tb, &schedule);
     assert!(run.compute.log.is_empty());
     assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
+}
+
+/// `initial begin @(x) $display("x"); @(y) $display("y"); end`, with
+/// `x <= #(d) 1` (d = 3) and `#10 y = 1` elsewhere. 9.4.2: the update at 3
+/// wakes the process, in the update's timeline; it then waits on y, and the
+/// store at 10, in the root timeline, wakes it again.
+#[test]
+fn a_process_woken_in_another_timeline_is_woken_again_here() {
+    let mut tb = Tb::default();
+    let (x, y) = (tb.event(), tb.event());
+    let [w0, w1, w2] = tb.process();
+    let on_x = tb.control(x, EdgeSet::ANY, w1);
+    let on_y = tb.control(y, EdgeSet::ANY, w2);
+    tb.def(w0, &[], Exit::Wait(on_x), &[]);
+    tb.def(w1, &[Act::Log("x")], Exit::Wait(on_y), &[]);
+    tb.def(w2, &[Act::Log("y")], Exit::End, &[]);
+    let ux = tb.node(None);
+    tb.def(ux, &[Act::StoreArg(x)], Exit::End, &[]);
+    let [p0, p1] = tb.process();
+    tb.def(
+        p0,
+        &[
+            Act::Sched(ux, 3, Region::Nba, Some(1)),
+            Act::Sched(p1, 10, Region::Active, None),
+        ],
+        Exit::Yield,
+        &[ux],
+    );
+    tb.def(p1, &[Act::Store(y, 1)], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.log, [("x", 3), ("y", 10)]);
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 10));
+}
+
+/// A Pre-Postponed event `a` writes x, which wakes p into Active, and
+/// schedules `b` into Pre-Postponed with a delay the facts leave open, here
+/// 0. 4.5: execute_region(Pre-Postponed) runs until the region is empty, so
+/// `b` runs before the active region set resumes.
+#[test]
+fn pre_postponed_runs_to_empty_before_active_resumes() {
+    let mut tb = Tb::default();
+    let x = tb.event();
+    let b = tb.node(None);
+    tb.def(b, &[Act::Log("b")], Exit::End, &[]);
+    let a = tb.node(None);
+    tb.def(
+        a,
+        &[
+            Act::Store(x, 1),
+            Act::Sched(b, 0, Region::PrePostponed, None),
+        ],
+        Exit::End,
+        &[b],
+    );
+    let [s0] = tb.process();
+    tb.def(
+        s0,
+        &[Act::Sched(a, 0, Region::PrePostponed, None)],
+        Exit::End,
+        &[],
+    );
+    let [p0, p1] = tb.process();
+    let on_x = tb.control(x, EdgeSet::ANY, p1);
+    tb.def(p0, &[], Exit::Wait(on_x), &[]);
+    tb.def(p1, &[Act::Log("p")], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.labels(), ["b", "p"]);
 }
 
 /// `initial begin #2; forever @(e) e = ~e; end` (P),
@@ -256,6 +392,33 @@ fn preponed_may_not_write_and_schedules_only_later() {
     }
 }
 
+/// A continuation with a constant and a dynamic site, as `if (c) #1; else
+/// #(d);` declares. A dynamic 1 is a delay the constant site admits, so it
+/// stays in the timeline; a dynamic 3 is none, so it starts a timeline. Either
+/// way 9.4.1: `b` runs that long after 0. The cell the constant site fills
+/// may hold nothing, so it is no `Definite` claim.
+#[test]
+fn a_continuation_with_a_constant_and_a_dynamic_site() {
+    for delay in [1, 3] {
+        let mut tb = Tb::default();
+        let [a, b] = tb.process();
+        tb.def(
+            a,
+            &[Act::Sched(b, delay, Region::Active, None)],
+            Exit::Yield,
+            &[b],
+        );
+        let one = Delay::Const(NonZeroU64::new(1).expect("positive"));
+        tb.design.nodes[a.0 as usize]
+            .may_schedule
+            .push((b, Region::Active, one));
+        tb.def(b, &[Act::Log("b")], Exit::End, &[]);
+        let run = replayed(&tb, &explore(&tb, &WIDE));
+        assert_eq!(run.compute.log, [("b", delay)]);
+        assert_eq!((run.result, run.time), (Ok(End::Quiescent), delay));
+    }
+}
+
 /// 9.2.3: each final procedure runs once after the last slot, in an order the
 /// LRM leaves open; the reference follows the schedule's.
 #[test]
@@ -271,4 +434,25 @@ fn final_procedures_run_once_each() {
     let mut labels = run.compute.labels();
     labels.sort_unstable();
     assert_eq!(labels, ["f0", "f1"]);
+}
+
+/// 20.2: `$finish` ends simulation where it runs. A run that started its
+/// continuation in a new timeline at 0 (a dynamic 0 no fixed site admits),
+/// scheduled it again (`#0`), then called `$finish`, ends at 0; neither
+/// continuation runs.
+#[test]
+fn a_finish_after_forking_the_continuation_ends_the_run() {
+    let mut tb = Tb::default();
+    let [a, b] = tb.process();
+    let acts = [
+        Act::Sched(b, 0, Region::Active, None),
+        Act::Sched(b, 0, Region::Inactive, None),
+        Act::Finish,
+    ];
+    tb.def(a, &acts, Exit::Yield, &[b]);
+    tb.design.nodes[a.0 as usize].may_schedule[1].2 = Delay::Zero;
+    tb.def(b, &[Act::Log("b")], Exit::End, &[]);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    assert!(run.compute.log.is_empty());
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 0));
 }

@@ -5,9 +5,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Random designs, explored, run and replayed through the reference run for
-//! run: every region, constant and zero delays, waits on edges, loops through
-//! an event's writer and waiter, spawns of any template, kills and moves of
-//! initial and spawned instances, final procedures and `$finish`.
+//! run: every region, constant, zero and dynamic delays, waits on edges,
+//! loops through an event's writer and waiter, spawns of any template, kills
+//! and moves of initial and spawned instances, final procedures and
+//! `$finish`.
 
 mod common;
 
@@ -43,7 +44,7 @@ struct Template {
 /// zero only where the current slot may be scheduled into. Outside the
 /// nonblocking assignment regions the argument is the node's own, so that
 /// two of its events, which may run in either order (4.7), are alike.
-fn free_schedule(rng: &mut Rng, m: NodeId) -> Act {
+fn free_schedule(rng: &mut Rng, m: NodeId, dynamic: &mut Vec<NodeId>) -> Act {
     use Region::*;
     let region = rng.pick(&[
         Preponed,
@@ -70,12 +71,26 @@ fn free_schedule(rng: &mut Rng, m: NodeId) -> Act {
     } else {
         rng.below(4)
     };
+    if !early && rng.below(4) == 0 {
+        dynamic.push(m);
+    }
     let arg = if region.is_nba() {
         rng.below(2) as u8
     } else {
         (m.0 % 2) as u8
     };
     Act::Sched(m, delay, region, Some(arg))
+}
+
+/// `Tb::def` takes a target's every schedule as dynamic if one is: keep the
+/// targets a node schedules into Preponed or Pre-Active, where only a
+/// constant delay may go, constant.
+fn constant_where_early(acts: &[Act], dynamic: &mut Vec<NodeId>) {
+    for act in acts {
+        if let Act::Sched(m, _, Region::Preponed | Region::PreActive, _) = *act {
+            dynamic.retain(|&d| d != m);
+        }
+    }
 }
 
 fn design(rng: &mut Rng) -> Tb {
@@ -105,6 +120,7 @@ fn design(rng: &mut Rng) -> Tb {
     }
 
     for &n in &free {
+        let mut dynamic = Vec::new();
         let mut acts = Vec::new();
         for _ in 0..rng.below(3) {
             acts.push(match rng.below(4) {
@@ -113,11 +129,12 @@ fn design(rng: &mut Rng) -> Tb {
                 2 => Act::Log("free"),
                 _ => {
                     let m = rng.pick(&free);
-                    free_schedule(rng, m)
+                    free_schedule(rng, m, &mut dynamic)
                 }
             });
         }
-        tb.def(n, &acts, Exit::End, &[]);
+        constant_where_early(&acts, &mut dynamic);
+        tb.def(n, &acts, Exit::End, &dynamic);
     }
 
     for t in 0..templates.len() {
@@ -131,6 +148,7 @@ fn design(rng: &mut Rng) -> Tb {
         for i in 0..templates[t].nodes.len() {
             let n = templates[t].nodes[i];
             let next = templates[t].nodes[(i + 1) % templates[t].nodes.len()];
+            let mut dynamic = Vec::new();
             let mut acts = Vec::new();
             for _ in 0..rng.below(4) {
                 let act = match rng.below(9) {
@@ -139,7 +157,7 @@ fn design(rng: &mut Rng) -> Tb {
                     3 => Act::Log("run"),
                     4 if !free.is_empty() => {
                         let m = rng.pick(&free);
-                        free_schedule(rng, m)
+                        free_schedule(rng, m, &mut dynamic)
                     }
                     5 if !spawnable.is_empty() => Act::Spawn(rng.pick(&spawnable)),
                     6 if !others.is_empty() => {
@@ -187,12 +205,16 @@ fn design(rng: &mut Rng) -> Tb {
                         ),
                         _ => (0, region),
                     };
+                    if delay > 0 && rng.below(3) == 0 {
+                        dynamic.push(next);
+                    }
                     acts.push(Act::Sched(next, delay, into, None));
                     Exit::Yield
                 }
                 _ => Exit::End,
             };
-            tb.def(n, &acts, exit, &[]);
+            constant_where_early(&acts, &mut dynamic);
+            tb.def(n, &acts, exit, &dynamic);
         }
     }
 
