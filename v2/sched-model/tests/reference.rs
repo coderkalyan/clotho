@@ -14,8 +14,9 @@ use std::num::NonZeroU64;
 
 use Act::{Count, Finish, Interrupt, Log, Sched, Spawn, Store, StoreArg, Trigger};
 use sched_model::{
-    Choose, Compute, ControlId, Delay, Design, EdgeSet, Effects, End, Error, EventControl, EventId,
-    Exit, Fifo, InstanceId, Limits, Node, NodeId, ProcessId, Region, Run, Seeded, simulate,
+    Candidate, Choose, Compute, ControlId, Delay, Design, EdgeSet, Effects, End, Error,
+    EventControl, EventId, Exit, Fifo, InstanceId, Limits, Node, NodeId, ProcessId, Region, Run,
+    Seeded, simulate,
 };
 
 const SEEDS: u64 = 64;
@@ -163,6 +164,9 @@ struct Tb {
     gates: Vec<Option<(usize, ControlId)>>,
     counters: usize,
     event_count: u32,
+    /// Nodes `def` declared to end a spawned handle, whose template is known
+    /// only once the design is complete.
+    kills_spawned: Vec<NodeId>,
     /// [`LIMITS`] if unset.
     limits: Option<Limits>,
 }
@@ -240,12 +244,17 @@ impl Tb {
                     facts.may_schedule.push((target, region, delay));
                 }
                 Spawn(target) => facts.may_spawn.push(target),
-                Interrupt(_, then) => facts.may_interrupt.extend(then),
-                Log(_) | Finish | Count(..) => {}
+                Interrupt(_, Some(then)) => facts.may_interrupt.push(then),
+                Interrupt(Who::Initial(p), None) => facts.may_kill.push(p),
+                Interrupt(Who::Spawned(_), None) => self.kills_spawned.push(n),
+                Finish => facts.may_finish = true,
+                Log(_) | Count(..) => {}
             }
         }
-        if let Exit::Wait(k) = exit {
-            facts.may_wait.push(k);
+        match exit {
+            Exit::Wait(k) => facts.may_wait.push(k),
+            Exit::End => facts.may_end |= facts.process.is_some(),
+            Exit::Yield => {}
         }
     }
 
@@ -278,7 +287,12 @@ impl Tb {
         self.design.finals.push(n);
     }
 
-    fn run(self, choose: &mut dyn Choose) -> Run<Script> {
+    fn run(mut self, choose: &mut dyn Choose) -> Run<Script> {
+        // A spawned handle may be of any template.
+        let templates = self.design.process_regions.len() as u32;
+        for &n in &self.kills_spawned {
+            self.design.nodes[n.0 as usize].may_kill = (0..templates).map(ProcessId).collect();
+        }
         let script = Script {
             bodies: self
                 .bodies
@@ -549,7 +563,7 @@ fn postponed_write_is_an_error() {
     tb.def(post, &[Store(a, V::One)], Exit::End);
     postponed(&mut tb, post);
     let run = tb.run(&mut Fifo);
-    assert_eq!(run.result, Err(Error::PostponedWrite(a)));
+    assert_eq!(run.result, Err(Error::IllegalWrite(Region::Postponed, a)));
 }
 
 /// 4.4.2.9: so is scheduling into an earlier region of the slot.
@@ -561,9 +575,94 @@ fn postponed_schedule_into_earlier_region_is_an_error() {
     tb.def(post, &[Sched(late, 0, Region::Active, None)], Exit::End);
     postponed(&mut tb, post);
     let run = tb.run(&mut Fifo);
-    let expected = Error::PostponedSchedule(late, Region::Active);
+    let expected = Error::IllegalSchedule(Region::Postponed, late, Region::Active);
     assert_eq!(run.result, Err(expected));
     assert!(run.compute.log.is_empty());
+}
+
+/// A process that schedules `node` into `region` after `delay`.
+fn scheduled(tb: &mut Tb, node: NodeId, delay: u64, region: Region) {
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[Sched(node, delay, region, None)], Exit::End);
+}
+
+/// 4.4.3.1: a write in the Preponed region is illegal.
+#[test]
+fn preponed_write_is_an_error() {
+    let mut tb = Tb::default();
+    let a = tb.event();
+    let pre = tb.node();
+    tb.def(pre, &[Store(a, V::One)], Exit::End);
+    scheduled(&mut tb, pre, 1, Region::Preponed);
+    let run = tb.run(&mut Fifo);
+    assert_eq!(
+        (run.result, run.time),
+        (Err(Error::IllegalWrite(Region::Preponed, a)), 1)
+    );
+}
+
+/// 4.4.3.1: so is scheduling into another region of the slot; a later slot
+/// is not the current one.
+#[test]
+fn preponed_may_schedule_only_into_a_later_slot() {
+    for (delay, expected) in [(0, &[][..]), (1, &["late"][..])] {
+        let mut tb = Tb::default();
+        let late = tb.logger("late");
+        let pre = tb.node();
+        tb.def(pre, &[Sched(late, delay, Region::Active, None)], Exit::End);
+        scheduled(&mut tb, pre, 1, Region::Preponed);
+        let run = tb.run(&mut Fifo);
+        let result = match delay {
+            0 => Err(Error::IllegalSchedule(
+                Region::Preponed,
+                late,
+                Region::Active,
+            )),
+            _ => Ok(End::Quiescent),
+        };
+        assert_eq!(run.result, result);
+        assert_eq!(run.compute.log, expected);
+    }
+}
+
+/// 4.4.3.5: a write in the Pre-Observed region is illegal.
+#[test]
+fn pre_observed_write_is_an_error() {
+    let mut tb = Tb::default();
+    let a = tb.event();
+    let pre = tb.node();
+    tb.def(pre, &[Store(a, V::One)], Exit::End);
+    scheduled(&mut tb, pre, 0, Region::PreObserved);
+    let run = tb.run(&mut Fifo);
+    assert_eq!(run.result, Err(Error::IllegalWrite(Region::PreObserved, a)));
+}
+
+/// 4.4.3.5: so is scheduling into any region of the slot, even one after it;
+/// a later slot is not the current one.
+#[test]
+fn pre_observed_may_schedule_only_into_a_later_slot() {
+    for (delay, expected) in [(0, &[][..]), (1, &["late"][..])] {
+        let mut tb = Tb::default();
+        let late = tb.logger("late");
+        let pre = tb.node();
+        tb.def(
+            pre,
+            &[Sched(late, delay, Region::Postponed, None)],
+            Exit::End,
+        );
+        scheduled(&mut tb, pre, 0, Region::PreObserved);
+        let run = tb.run(&mut Fifo);
+        let result = match delay {
+            0 => Err(Error::IllegalSchedule(
+                Region::PreObserved,
+                late,
+                Region::Postponed,
+            )),
+            _ => Ok(End::Quiescent),
+        };
+        assert_eq!(run.result, result);
+        assert_eq!(run.compute.log, expected);
+    }
 }
 
 /// 9.4.1: `#10` resumes the process 10 time units later.
@@ -965,7 +1064,11 @@ fn a_spawn_in_the_postponed_region_is_an_error() {
     let run = tb.run(&mut Fifo);
     assert_eq!(
         run.result,
-        Err(Error::PostponedSchedule(c0, Region::Active))
+        Err(Error::IllegalSchedule(
+            Region::Postponed,
+            c0,
+            Region::Active
+        ))
     );
     assert!(run.compute.log.is_empty());
 }
@@ -1064,7 +1167,11 @@ fn a_move_in_the_postponed_region_is_an_error_only_if_it_schedules() {
     let run = tb.run(&mut Fifo);
     assert_eq!(
         run.result,
-        Err(Error::PostponedSchedule(t1, Region::Active))
+        Err(Error::IllegalSchedule(
+            Region::Postponed,
+            t1,
+            Region::Active
+        ))
     );
     let (tb, _) = build(false);
     assert_eq!(tb.run(&mut Fifo).result, Ok(End::Quiescent));
@@ -1123,11 +1230,113 @@ fn a_move_to_another_templates_node_panics() {
 }
 
 #[test]
+#[should_panic(expected = "ended its instance undeclared")]
+fn an_undeclared_end_panics() {
+    let mut tb = Tb::default();
+    let [p0] = tb.segments(Region::Active);
+    tb.body(p0, &[], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+#[test]
+#[should_panic(expected = "called $finish undeclared")]
+fn an_undeclared_finish_panics() {
+    let mut tb = Tb::default();
+    let n = tb.node();
+    tb.body(n, &[Finish], Exit::End);
+    tb.design.finals.push(n);
+    tb.run(&mut Fifo);
+}
+
+#[test]
+#[should_panic(expected = "undeclared ProcessId")]
+fn an_undeclared_kill_panics() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [w0, w1] = tb.segments(Region::Active);
+    let process = tb.design.nodes[w0.0 as usize].process.expect("a process");
+    let k = tb.control(&[(e, ANY)], w1);
+    tb.def(w0, &[], Exit::Wait(k));
+    tb.def(w1, &[], Exit::End);
+    let [q0] = tb.segments(Region::Active);
+    tb.body(q0, &[Interrupt(Who::Initial(process), None)], Exit::End);
+    tb.design.nodes[q0.0 as usize].may_end = true;
+    tb.run(&mut Fifo);
+}
+
+/// Records every choice it is offered and takes the oldest.
+struct Record(Vec<Vec<Candidate>>);
+
+impl Choose for Record {
+    fn pick(&mut self, n: usize, candidate: &dyn Fn(usize) -> Candidate) -> usize {
+        self.0.push((0..n).map(candidate).collect());
+        0
+    }
+}
+
+/// The chooser sees each candidate's node and instance, and whether an
+/// interrupt has left it stale.
+#[test]
+fn the_chooser_sees_candidates_and_their_staleness() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [w0, w1] = tb.segments(Region::Active);
+    let process = tb.design.nodes[w0.0 as usize].process.expect("a process");
+    let k = tb.control(&[(e, ANY)], w1);
+    tb.def(w0, &[], Exit::Wait(k));
+    tb.def(w1, &[Log("woken")], Exit::End);
+    let after = tb.logger("after");
+    let [q0, q1] = tb.segments(Region::Active);
+    tb.def(q0, &[Sched(q1, 1, Region::Active, None)], Exit::Yield);
+    // Wakes w, then ends it: its resume event stays queued, stale.
+    tb.def(
+        q1,
+        &[
+            Trigger(e),
+            Interrupt(Who::Initial(process), None),
+            Sched(after, 0, Region::Active, None),
+        ],
+        Exit::End,
+    );
+    let mut record = Record(Vec::new());
+    let run = tb.run(&mut record);
+    assert_eq!(run.compute.log, ["after"]);
+    let instance = InstanceId(u64::from(process.0));
+    assert!(record.0.contains(&vec![
+        Candidate {
+            node: w1,
+            instance: Some(instance),
+            live: false,
+        },
+        Candidate {
+            node: after,
+            instance: None,
+            live: true,
+        },
+    ]));
+}
+
+#[test]
 #[should_panic(expected = "of no process")]
 fn a_spawn_target_of_no_process_is_malformed() {
     let mut tb = Tb::default();
     let n = tb.logger("no process");
     let [p0] = tb.segments(Region::Active);
     tb.def(p0, &[Spawn(n)], Exit::End);
+    tb.run(&mut Fifo);
+}
+
+/// Every report carries ANY, so a declared event without it is one no run
+/// could report.
+#[test]
+#[should_panic(expected = "without ANY")]
+fn a_declared_event_without_any_is_malformed() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [p0] = tb.segments(Region::Active);
+    tb.def(p0, &[], Exit::End);
+    tb.design.nodes[p0.0 as usize]
+        .may_events
+        .push((e, EdgeSet::POS));
     tb.run(&mut Fifo);
 }

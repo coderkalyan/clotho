@@ -23,7 +23,7 @@ mod reference;
 
 use std::num::NonZeroU64;
 
-pub use reference::{Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
+pub use reference::{Candidate, Choose, End, Error, Fifo, Limits, Run, Seeded, simulate};
 pub use smallvec::SmallVec;
 
 /// A list that is almost always one or two long, kept inline up to two.
@@ -110,7 +110,8 @@ impl std::ops::BitOr for EdgeSet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Region {
     /// 4.4.2.1, 4.4.3.1. Runs first in its slot; only an earlier slot can
-    /// schedule into it.
+    /// schedule into it. May not write or schedule into another region of
+    /// the slot.
     Preponed,
     /// 4.4.3.2. Runs once, after Preponed; only an earlier slot can schedule
     /// into it.
@@ -125,7 +126,7 @@ pub enum Region {
     Nba,
     /// 4.4.3.4.
     PostNba,
-    /// 4.4.3.5.
+    /// 4.4.3.5. May not write or schedule into the slot.
     PreObserved,
     /// 4.4.2.5. Property evaluation.
     Observed,
@@ -161,6 +162,29 @@ impl Region {
     /// are performed in the order the statements executed (4.6 b).
     pub const fn is_nba(self) -> bool {
         matches!(self, Region::Nba | Region::ReNba)
+    }
+
+    /// Whether code running in this region may change a variable or net, or
+    /// trigger a named event: not in Preponed (4.4.3.1), Pre-Observed
+    /// (4.4.3.5) or Postponed (4.4.2.9).
+    pub const fn may_write(self) -> bool {
+        !matches!(
+            self,
+            Region::Preponed | Region::PreObserved | Region::Postponed
+        )
+    }
+
+    /// Whether code running in this region may schedule into `into` of its
+    /// own slot. Preponed may not schedule into another region of the slot
+    /// (4.4.3.1), Pre-Observed into none (4.4.3.5), Postponed into none
+    /// before it (4.4.2.9).
+    pub const fn may_schedule_now(self, into: Region) -> bool {
+        match self {
+            Region::Preponed => matches!(into, Region::Preponed),
+            Region::PreObserved => false,
+            Region::Postponed => matches!(into, Region::Postponed),
+            _ => true,
+        }
     }
 }
 
@@ -237,6 +261,14 @@ pub struct Node {
     pub may_spawn: Few<NodeId>,
     /// Nodes a run may move another instance to ([`Effects::interrupt`]).
     pub may_interrupt: Few<NodeId>,
+    /// Templates whose instances a run may end ([`Effects::interrupt`]
+    /// without a continuation).
+    pub may_kill: Few<ProcessId>,
+    /// Whether a run may end its own instance ([`Exit::End`]). A node of no
+    /// process always ends, and needs no fact for it.
+    pub may_end: bool,
+    /// Whether a run may call `$finish` ([`Effects::finish`]).
+    pub may_finish: bool,
 }
 
 /// An event control (9.4.2): the process resumes once, at `resume`, on the
@@ -255,7 +287,8 @@ impl Design {
     /// # Panics
     ///
     /// On an identifier out of range, a process region other than Active or
-    /// Reactive, a template with more than one initial node, a node scheduling
+    /// Reactive, a template with more than one initial node, an event a node
+    /// may report without `ANY` (every report has it), a node scheduling
     /// another template's node, a spawn or interrupt target of no template, a
     /// control resuming another template, a Preponed or Pre-Active schedule in
     /// the current slot, or a final procedure that is a process segment.
@@ -286,6 +319,12 @@ impl Design {
                 assert!(
                     (p.0 as usize) < self.process_regions.len(),
                     "node {i}: {p:?} out of range"
+                );
+            }
+            for &(id, kinds) in &n.may_events {
+                assert!(
+                    kinds.contains(EdgeSet::ANY),
+                    "node {i} may report {id:?} as {kinds:?}, without ANY"
                 );
             }
             for &(target, region, delay) in &n.may_schedule {
