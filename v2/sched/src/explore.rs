@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Builds a [`Schedule`] by running the reference's 4.5 loop on abstract
+//! states of one timeline.
+//!
+//! An abstract state is what the facts say about a timeline at a point of
+//! 4.5's loop, relative to its current slot:
+//!
+//! - the keys (Δ, region, node) where an event of a node of no process, or of
+//!   a spawned instance, may be pending;
+//! - for each template with an initial node, the positions its one instance
+//!   may be at: pending at a key, waiting at a control, or ended;
+//! - the controls spawned instances may wait at.
+//!
+//! A pass's successor follows the facts of the nodes its walk can run, in the
+//! walk's order. A cell holds an event for sure when the instance's only
+//! position is there: its creating run held it for sure, and its facts allow
+//! one outcome. Which state follows a pass branches only on what selects the
+//! next pass or time: whether a cell that may hold an event does. Keys stay
+//! within the largest constant delay and positions are finite, so exploration
+//! ends.
+//!
+//! A schedule whose delay the facts leave open starts a timeline of its own
+//! ([`lands`]), which this explorer does not explore: [`Schedule::new`]
+//! refuses a design with one.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::num::NonZeroU64;
+
+use sched_model::engine::{Fx, Phase, State as EngineState};
+use sched_model::slot::{At, after, order};
+use sched_model::{
+    ControlId, Delay, Design, EdgeSet, Effects, EventId, InstanceId, NodeId, ProcessId, Region,
+};
+
+use crate::ir::{
+    Advance, Cell, CellId, Graph, GraphId, Item, Next, Pass, Presence, Schedule, State, StateId,
+    Step, Walk, WalkId, lands,
+};
+use crate::plan::Plan;
+use crate::walk::{self, Start};
+
+/// Settings for [`Schedule::new`].
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    /// How many times a loop of nodes repeats in one wave of its pass, at
+    /// least 1.
+    pub settle: u32,
+}
+
+/// Where an event may be pending, relative to the timeline's current slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Key {
+    delta: u64,
+    region: Region,
+    node: NodeId,
+}
+
+impl Key {
+    /// The cell holding it: a nonblocking assignment region keeps one log.
+    fn cell(self) -> Cell {
+        Cell {
+            delta: self.delta,
+            region: self.region,
+            node: (!self.region.is_nba()).then_some(self.node),
+        }
+    }
+}
+
+/// Where a tracked instance may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Pos {
+    Pending(Key),
+    Waiting(ControlId),
+    Ended,
+}
+
+/// What the facts say about one timeline.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct Abs {
+    /// Keys where an event of a node of no process or of a spawned instance
+    /// may be pending.
+    events: BTreeSet<Key>,
+    /// Indexed by tracked template: its instance's positions.
+    tracked: Vec<BTreeSet<Pos>>,
+    /// Controls a spawned instance may wait at.
+    spawned_wait: BTreeSet<ControlId>,
+}
+
+impl Abs {
+    /// Joins `other` into `self`; returns whether `self` grew.
+    fn join(&mut self, other: &Abs) -> bool {
+        let before = (
+            self.events.len(),
+            self.spawned_wait.len(),
+            self.tracked.iter().map(BTreeSet::len).sum::<usize>(),
+        );
+        self.events.extend(other.events.iter().copied());
+        self.spawned_wait.extend(other.spawned_wait.iter().copied());
+        for (mine, theirs) in self.tracked.iter_mut().zip(&other.tracked) {
+            mine.extend(theirs.iter().copied());
+        }
+        let after = (
+            self.events.len(),
+            self.spawned_wait.len(),
+            self.tracked.iter().map(BTreeSet::len).sum::<usize>(),
+        );
+        before != after
+    }
+
+    /// Every key an event may be pending at.
+    fn keys(&self) -> BTreeSet<Key> {
+        let mut keys = self.events.clone();
+        for positions in &self.tracked {
+            for p in positions {
+                if let Pos::Pending(k) = *p {
+                    keys.insert(k);
+                }
+            }
+        }
+        keys
+    }
+
+    /// Drops the events at the keys `drop` selects. An instance may be left
+    /// with no position; the caller says what that means.
+    fn remove(&mut self, drop: impl Fn(Key) -> bool) {
+        self.events.retain(|&k| !drop(k));
+        for positions in &mut self.tracked {
+            positions.retain(|&p| !matches!(p, Pos::Pending(k) if drop(k)));
+        }
+    }
+
+    /// Rewrites every key by `f`.
+    fn rekey(&mut self, f: impl Fn(Key) -> Key) {
+        self.events = self.events.iter().map(|&k| f(k)).collect();
+        for positions in &mut self.tracked {
+            *positions = positions
+                .iter()
+                .map(|&p| match p {
+                    Pos::Pending(k) => Pos::Pending(f(k)),
+                    other => other,
+                })
+                .collect();
+        }
+    }
+}
+
+/// The kind of state: a pass of the events of a region, or the slot's end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Kind {
+    Pass(Region),
+    End,
+}
+
+/// What a pass's walk depends on: its region, entries, log, and the controls
+/// instances may wait at.
+type WalkKey = (Region, Vec<NodeId>, Option<Vec<NodeId>>, Vec<ControlId>);
+
+/// A graph under construction.
+struct Building {
+    cells: Vec<Cell>,
+    index: HashMap<Cell, CellId>,
+    walks: Vec<Walk>,
+    /// Walks by what they start with.
+    walk_memo: HashMap<WalkKey, WalkId>,
+    /// Each state's abstract state and kind, and its IR once processed.
+    states: Vec<(Abs, Kind, Option<State>)>,
+    by_key: HashMap<(Abs, Kind), StateId>,
+    start: Option<Next>,
+}
+
+impl Building {
+    fn new() -> Self {
+        Self {
+            cells: Vec::new(),
+            index: HashMap::new(),
+            walks: Vec::new(),
+            walk_memo: HashMap::new(),
+            states: Vec::new(),
+            by_key: HashMap::new(),
+            start: None,
+        }
+    }
+
+    fn cell(&mut self, c: Cell) -> CellId {
+        *self.index.entry(c).or_insert_with(|| {
+            self.cells.push(c);
+            CellId(self.cells.len() as u32 - 1)
+        })
+    }
+}
+
+struct Explorer<'a> {
+    design: &'a Design,
+    plan: &'a Plan,
+    settle: u32,
+    /// Indexed by template: its index among tracked templates.
+    tracked: Vec<Option<usize>>,
+    /// Indexed by template: whether it may have spawned instances.
+    spawnable: Vec<bool>,
+    graphs: Vec<Building>,
+    work: Vec<(GraphId, StateId)>,
+    /// The states in `work`.
+    queued: HashSet<(GraphId, StateId)>,
+}
+
+impl Schedule {
+    /// Explores `design`'s schedule from its facts and `plan`.
+    ///
+    /// # Panics
+    ///
+    /// If `settings.settle` is 0, or a schedule's delay is
+    /// [`Delay::Dynamic`].
+    pub fn new(design: &Design, plan: &Plan, settings: &Settings) -> Self {
+        assert!(settings.settle >= 1, "a loop runs at least once");
+        let forks = design
+            .nodes
+            .iter()
+            .flat_map(|f| f.may_schedule.iter())
+            .any(|&(_, _, d)| d == Delay::Dynamic);
+        assert!(!forks, "a Dynamic delay starts a timeline");
+        Explorer::explore(design, plan, settings)
+    }
+}
+
+impl<'a> Explorer<'a> {
+    /// Explores the root's graph.
+    fn explore(design: &'a Design, plan: &'a Plan, settings: &Settings) -> Schedule {
+        let templates = design.process_regions.len();
+        let mut tracked = vec![None; templates];
+        let mut count = 0;
+        for &n in &design.initial {
+            let p = design.nodes[n.0 as usize].process.expect("validated");
+            tracked[p.0 as usize] = Some(count);
+            count += 1;
+        }
+        let mut spawnable = vec![false; templates];
+        for facts in &design.nodes {
+            for &m in &facts.may_spawn {
+                let p = design.nodes[m.0 as usize].process.expect("validated");
+                spawnable[p.0 as usize] = true;
+            }
+        }
+        let mut x = Explorer {
+            design,
+            plan,
+            settle: settings.settle,
+            tracked,
+            spawnable,
+            graphs: Vec::new(),
+            work: Vec::new(),
+            queued: HashSet::new(),
+        };
+
+        let mut root = Abs {
+            tracked: vec![BTreeSet::new(); count],
+            ..Abs::default()
+        };
+        for &n in &design.initial {
+            let p = design.nodes[n.0 as usize].process.expect("validated");
+            let key = Key {
+                delta: 0,
+                region: design.process_regions[p.0 as usize],
+                node: n,
+            };
+            root.tracked[x.tracked[p.0 as usize].expect("tracked")].insert(Pos::Pending(key));
+        }
+        x.graph(root);
+        while let Some((g, s)) = x.work.pop() {
+            x.queued.remove(&(g, s));
+            x.process(g, s);
+        }
+        let graphs = x
+            .graphs
+            .into_iter()
+            .map(|b| Graph {
+                cells: b.cells,
+                states: b
+                    .states
+                    .into_iter()
+                    .map(|(_, _, s)| s.expect("processed"))
+                    .collect(),
+                walks: b.walks,
+                start: b.start.expect("started"),
+            })
+            .collect();
+        Schedule {
+            graphs,
+            dynamic: Vec::new(),
+            far: None,
+        }
+    }
+}
+
+impl Explorer<'_> {
+    fn template(&self, n: NodeId) -> Option<ProcessId> {
+        self.design.nodes[n.0 as usize].process
+    }
+
+    fn region_of(&self, p: ProcessId) -> Region {
+        self.design.process_regions[p.0 as usize]
+    }
+
+    /// The tracked instance that runs node `n`, if `n`'s template has one.
+    fn tracked_of(&self, n: NodeId) -> Option<usize> {
+        self.template(n).and_then(|p| self.tracked[p.0 as usize])
+    }
+
+    /// The root timeline's graph, starting at `abs`.
+    fn graph(&mut self, abs: Abs) -> GraphId {
+        self.graphs.push(Building::new());
+        let g = GraphId(self.graphs.len() as u32 - 1);
+        let start = self.choose(g, abs, order(At::Preponed), 0);
+        self.graphs[g.0 as usize].start = Some(start);
+        g
+    }
+
+    /// Queues state `s` of graph `g` for processing, once.
+    fn queue(&mut self, g: GraphId, s: StateId) {
+        if self.queued.insert((g, s)) {
+            self.work.push((g, s));
+        }
+    }
+
+    /// The state for `abs` and `kind` in graph `g`.
+    fn state(&mut self, g: GraphId, abs: Abs, kind: Kind) -> StateId {
+        let b = &mut self.graphs[g.0 as usize];
+        if let Some(&s) = b.by_key.get(&(abs.clone(), kind)) {
+            return s;
+        }
+        let s = StateId(b.states.len() as u32);
+        b.states.push((abs.clone(), kind, None));
+        b.by_key.insert((abs, kind), s);
+        self.queue(g, s);
+        s
+    }
+
+    /// The cells `abs` says hold an event for sure: those some instance's
+    /// every position is in.
+    fn sure(abs: &Abs) -> BTreeSet<Cell> {
+        abs.tracked
+            .iter()
+            .filter_map(|positions| {
+                let mut cells = positions.iter().map(|&p| match p {
+                    Pos::Pending(k) => Some(k.cell()),
+                    _ => None,
+                });
+                let first = cells.next()??;
+                cells.all(|c| c == Some(first)).then_some(first)
+            })
+            .collect()
+    }
+
+    /// The cells `abs` may hold events in, with their presence.
+    fn claims(&mut self, g: GraphId, abs: &Abs) -> Vec<(CellId, Presence)> {
+        let sure = Self::sure(abs);
+        let cells: BTreeSet<Cell> = abs.keys().into_iter().map(Key::cell).collect();
+        let b = &mut self.graphs[g.0 as usize];
+        cells
+            .into_iter()
+            .map(|c| {
+                let p = if sure.contains(&c) {
+                    Presence::Definite
+                } else {
+                    Presence::Maybe
+                };
+                (b.cell(c), p)
+            })
+            .collect()
+    }
+
+    /// 4.5's choice of the next pass among `order[at..]`: the first region
+    /// whose cells hold an event. Tests only cells that may hold one; a
+    /// tested cell that holds none is known empty from there on.
+    fn choose(&mut self, g: GraphId, abs: Abs, order: &[Region], at: usize) -> Next {
+        let now: Vec<Key> = abs.keys().into_iter().filter(|k| k.delta == 0).collect();
+        let sure = Self::sure(&abs);
+        for (i, &region) in order.iter().enumerate().skip(at) {
+            let Some(first) = now.iter().find(|k| k.region == region) else {
+                continue;
+            };
+            if now
+                .iter()
+                .any(|k| k.region == region && sure.contains(&k.cell()))
+            {
+                return Next::Goto(self.state(g, abs, Kind::Pass(region)));
+            }
+            let cell = first.cell();
+            let then = Next::Goto(self.state(g, abs.clone(), Kind::Pass(region)));
+            let mut empty = abs;
+            empty.remove(|k| k.cell() == cell);
+            let otherwise = self.choose(g, empty, order, i);
+            let cell = self.graphs[g.0 as usize].cell(cell);
+            return Next::If {
+                cell,
+                then: Box::new(then),
+                otherwise: Box::new(otherwise),
+            };
+        }
+        Next::Goto(self.state(g, abs, Kind::End))
+    }
+
+    /// The slot's end: time advances to the first later slot holding an
+    /// event.
+    fn advance(&mut self, g: GraphId, abs: Abs) -> Next {
+        let Some(delta) = abs.keys().iter().map(|k| k.delta).min() else {
+            return Next::Done;
+        };
+        let delta = NonZeroU64::new(delta).expect("the slot's regions are empty");
+        let keys: Vec<Key> = abs
+            .keys()
+            .into_iter()
+            .filter(|k| k.delta == delta.get())
+            .collect();
+        let sure = Self::sure(&abs);
+        if keys.iter().any(|k| sure.contains(&k.cell())) {
+            return self.take(g, abs, delta);
+        }
+        let cell = keys[0].cell();
+        let then = self.take(g, abs.clone(), delta);
+        let mut empty = abs;
+        empty.remove(|k| k.cell() == cell);
+        let otherwise = self.advance(g, empty);
+        let cell = self.graphs[g.0 as usize].cell(cell);
+        Next::If {
+            cell,
+            then: Box::new(then),
+            otherwise: Box::new(otherwise),
+        }
+    }
+
+    /// Advances by `delta`, which no event of `abs` precedes.
+    fn take(&mut self, g: GraphId, abs: Abs, delta: NonZeroU64) -> Next {
+        let d = delta.get();
+        let shift = |k: Key| Key {
+            delta: k.delta - d,
+            ..k
+        };
+        let cells: BTreeSet<Cell> = abs.keys().into_iter().map(Key::cell).collect();
+        let b = &mut self.graphs[g.0 as usize];
+        let moves = cells
+            .into_iter()
+            .map(|c| {
+                let to = Cell {
+                    delta: c.delta - d,
+                    ..c
+                };
+                (b.cell(c), b.cell(to))
+            })
+            .collect();
+        let mut shifted = abs;
+        shifted.rekey(shift);
+        let then = self.choose(g, shifted, order(At::Preponed), 0);
+        Next::Advance(Box::new(Advance { delta, moves, then }))
+    }
+
+    fn process(&mut self, g: GraphId, s: StateId) {
+        let (abs, kind) = {
+            let (abs, kind, _) = &self.graphs[g.0 as usize].states[s.0 as usize];
+            (abs.clone(), *kind)
+        };
+        let claims = self.claims(g, &abs);
+        let step = match kind {
+            Kind::End => Step::End(self.advance(g, abs)),
+            Kind::Pass(from) => Step::Pass(self.pass(g, abs, from)),
+        };
+        self.graphs[g.0 as usize].states[s.0 as usize].2 = Some(State { claims, step });
+    }
+
+    /// A pass of the events of `from`, and where it leads.
+    fn pass(&mut self, g: GraphId, mut abs: Abs, from: Region) -> Pass {
+        let run = from.runs_in();
+        let at_from = |k: Key| k.delta == 0 && k.region == from;
+        let mut promote = Vec::new();
+        let mut log = None;
+        // A promoted log's events run from the log item, not as entries.
+        let mut entries: BTreeSet<NodeId> = BTreeSet::new();
+        if from != run {
+            let b = &mut self.graphs[g.0 as usize];
+            let promoted: Vec<Key> = abs.keys().into_iter().filter(|&k| at_from(k)).collect();
+            if from.is_nba() {
+                let nodes: BTreeSet<NodeId> = promoted.iter().map(|k| k.node).collect();
+                log = Some(nodes.into_iter().collect::<Vec<_>>());
+                let into = |region| Cell {
+                    delta: 0,
+                    region,
+                    node: None,
+                };
+                promote.push((b.cell(into(from)), b.cell(into(run))));
+            } else {
+                for &key in &promoted {
+                    let to = Key { region: run, ..key };
+                    promote.push((b.cell(key.cell()), b.cell(to.cell())));
+                    entries.insert(key.node);
+                }
+            }
+            // In the region the pass runs in, so that what the pass schedules
+            // into `from` again is told apart.
+            abs.rekey(|k| {
+                if at_from(k) {
+                    Key { region: run, ..k }
+                } else {
+                    k
+                }
+            });
+        } else {
+            entries.extend(
+                abs.keys()
+                    .into_iter()
+                    .filter(|k| k.delta == 0 && k.region == run)
+                    .map(|k| k.node),
+            );
+        }
+        let entries: Vec<NodeId> = entries.into_iter().collect();
+        let mut waiting: BTreeSet<ControlId> = abs.spawned_wait.clone();
+        for positions in &abs.tracked {
+            for &p in positions {
+                if let Pos::Waiting(k) = p {
+                    waiting.insert(k);
+                }
+            }
+        }
+        let waiting: Vec<ControlId> = waiting.into_iter().collect();
+        let walk = self.walk(g, run, entries, log.clone(), waiting);
+
+        // The walk's effects, in its order, repeated to a fixpoint: loops,
+        // waves and the log's order all only add.
+        let log = log.unwrap_or_default();
+        loop {
+            let mut next = abs.clone();
+            self.transfer(g, walk, &mut next, from, &log);
+            if !abs.join(&next) {
+                break;
+            }
+        }
+        // The pass empties its region; what it scheduled into `from` again
+        // waits for the next promotion. What a region may not make pending
+        // in the current slot, `Fx` left out.
+        abs.remove(|k| k.delta == 0 && k.region == run);
+        // An instance left with no position was pending in the region in
+        // every outcome: the pass never ends (a zero-delay loop reaches the
+        // slot limit), or its run calls `$finish`. Nothing that follows the
+        // pass is reached; any position keeps the state well formed.
+        for positions in &mut abs.tracked {
+            if positions.is_empty() {
+                positions.insert(Pos::Ended);
+            }
+        }
+        let next = self.choose(g, abs, order(after(from)), 0);
+        Pass {
+            from,
+            promote,
+            walk,
+            next,
+        }
+    }
+
+    fn walk(
+        &mut self,
+        g: GraphId,
+        region: Region,
+        entries: Vec<NodeId>,
+        log: Option<Vec<NodeId>>,
+        waiting: Vec<ControlId>,
+    ) -> WalkId {
+        let key = (region, entries, log, waiting);
+        if let Some(&w) = self.graphs[g.0 as usize].walk_memo.get(&key) {
+            return w;
+        }
+        let (design, plan, settle) = (self.design, self.plan, self.settle);
+        let b = &mut self.graphs[g.0 as usize];
+        let waits = &key.3;
+        let start = Start {
+            region,
+            entries: &key.1,
+            log: key.2.as_deref(),
+            waiting: &|k| waits.binary_search(&k).is_ok(),
+        };
+        let mut cell = |c: Cell| {
+            *b.index.entry(c).or_insert_with(|| {
+                b.cells.push(c);
+                CellId(b.cells.len() as u32 - 1)
+            })
+        };
+        let walk = walk::build(design, plan, &start, settle, &mut cell, &mut b.walks);
+        b.walk_memo.insert(key, walk);
+        walk
+    }
+
+    /// The effects of walk `w`'s items on `abs`, in order, each run as code
+    /// of `from`. A loop's members, or the log's events in another order, may
+    /// run again: the caller repeats the walk until nothing grows, and the
+    /// effects only add.
+    fn transfer(&self, g: GraphId, w: WalkId, abs: &mut Abs, from: Region, log: &[NodeId]) {
+        let b = &self.graphs[g.0 as usize];
+        let key = |node| Key {
+            delta: 0,
+            region: from.runs_in(),
+            node,
+        };
+        for item in &b.walks[w.0 as usize] {
+            match *item {
+                Item::Run(c) => {
+                    let node = b.cells[c.0 as usize].node.expect("a node's cell");
+                    self.run(abs, node, key(node), from);
+                }
+                Item::Log(_) => {
+                    for &n in log {
+                        self.run(abs, n, key(n), from);
+                    }
+                }
+                Item::Loop { walk, .. } => {
+                    self.transfer(g, walk, abs, from, log);
+                }
+            }
+        }
+    }
+
+    /// The effects of running `n`, pending at `key`, for each instance that
+    /// may be pending there: the tracked one of its template, and spawned
+    /// ones or, for a node of no process, its events.
+    fn run(&self, abs: &mut Abs, n: NodeId, key: Key, from: Region) {
+        let facts = &self.design.nodes[n.0 as usize];
+        if let Some(t) = self
+            .tracked_of(n)
+            .filter(|&t| abs.tracked[t].contains(&Pos::Pending(key)))
+        {
+            abs.tracked[t].remove(&Pos::Pending(key));
+            let p = self.template(n).expect("a tracked node's template");
+            self.effects(abs, n, from, Some(tracked_id(p)));
+            let positions = &mut abs.tracked[t];
+            positions.extend(facts.may_wait.iter().map(|&k| Pos::Waiting(k)));
+            if facts.may_end {
+                positions.insert(Pos::Ended);
+            }
+        }
+        if abs.events.remove(&key) {
+            let running = self.template(n).map(|p| self.running_id(p));
+            self.effects(abs, n, from, running);
+            if running.is_some() {
+                abs.spawned_wait.extend(facts.may_wait.iter().copied());
+            }
+        }
+    }
+
+    /// Calls every effect `n`'s facts declare, for `instance`, through the
+    /// reference's [`Fx`]: what its checks and region rules forbid is left
+    /// out, and the rest lands where the reference puts it.
+    fn effects(&self, abs: &mut Abs, n: NodeId, from: Region, instance: Option<InstanceId>) {
+        let facts = &self.design.nodes[n.0 as usize];
+        let mut state = AbsState { x: self, abs };
+        let mut fx = Fx::new(&mut state, self.design, n, instance, Phase::Slot(from));
+        for &(e, kinds) in &facts.may_events {
+            fx.event(e, kinds);
+        }
+        for &(m, region, delay) in &facts.may_schedule {
+            let delay = match delay {
+                Delay::Zero => 0,
+                Delay::Const(c) => c.get(),
+                Delay::Dynamic => unreachable!("refused by Schedule::new"),
+            };
+            fx.schedule(m, delay, region, None);
+        }
+        for &m in &facts.may_spawn {
+            fx.spawn(m);
+        }
+        for &m in &facts.may_interrupt {
+            let p = self.template(m).expect("validated");
+            for target in self.others(p, instance) {
+                fx.interrupt(target, Some(m));
+            }
+        }
+        for &p in &facts.may_kill {
+            for target in self.others(p, instance) {
+                fx.interrupt(target, None);
+            }
+        }
+    }
+
+    /// The instances of template `p` a run for `running` may interrupt: its
+    /// tracked one, and spawned ones.
+    fn others(
+        &self,
+        p: ProcessId,
+        running: Option<InstanceId>,
+    ) -> impl Iterator<Item = InstanceId> {
+        let tracked = self.tracked[p.0 as usize]
+            .is_some()
+            .then(|| tracked_id(p))
+            .filter(|&i| Some(i) != running);
+        let spawned = self.spawnable[p.0 as usize].then(|| self.spawned_id(p));
+        tracked.into_iter().chain(spawned)
+    }
+
+    /// The id the explorer gives spawned instances of `p`.
+    fn spawned_id(&self, p: ProcessId) -> InstanceId {
+        InstanceId(self.templates() + u64::from(p.0))
+    }
+
+    /// The id the explorer gives a spawned instance of `p` that is running,
+    /// told apart from the others so `Fx` sees it interrupt them.
+    fn running_id(&self, p: ProcessId) -> InstanceId {
+        InstanceId(2 * self.templates() + u64::from(p.0))
+    }
+
+    fn templates(&self) -> u64 {
+        self.design.process_regions.len() as u64
+    }
+
+    /// The template and class an explorer instance id stands for.
+    fn class(&self, id: InstanceId) -> Class {
+        let t = self.templates();
+        match id.0 {
+            i if i < t => Class::Tracked(ProcessId(i as u32)),
+            i if i < 3 * t => Class::Spawned(ProcessId((i % t) as u32)),
+            _ => Class::Fresh,
+        }
+    }
+}
+
+/// The id the explorer gives the tracked instance of `p`: the reference's.
+fn tracked_id(p: ProcessId) -> InstanceId {
+    InstanceId(u64::from(p.0))
+}
+
+/// What an explorer instance id stands for.
+enum Class {
+    /// The tracked instance of the template.
+    Tracked(ProcessId),
+    /// A spawned instance of the template.
+    Spawned(ProcessId),
+    /// One a spawn just made, before it starts.
+    Fresh,
+}
+
+/// The reference's state as the facts describe it: every effect is one a run
+/// may make, so each adds a position or a key and none removes one.
+struct AbsState<'x, 'a> {
+    x: &'x Explorer<'a>,
+    abs: &'x mut Abs,
+}
+
+impl AbsState<'_, '_> {
+    /// The positions of `p`'s tracked instance.
+    fn tracked(&mut self, p: ProcessId) -> &mut BTreeSet<Pos> {
+        let t = self.x.tracked[p.0 as usize].expect("a tracked template");
+        &mut self.abs.tracked[t]
+    }
+}
+
+impl EngineState<()> for AbsState<'_, '_> {
+    /// Keys are relative to the current slot.
+    fn now(&self) -> u64 {
+        0
+    }
+
+    fn template(&self, instance: InstanceId) -> Option<ProcessId> {
+        match self.x.class(instance) {
+            Class::Tracked(p) => {
+                let t = self.x.tracked[p.0 as usize].expect("a tracked template");
+                self.abs.tracked[t]
+                    .iter()
+                    .any(|&q| q != Pos::Ended)
+                    .then_some(p)
+            }
+            Class::Spawned(p) => Some(p),
+            Class::Fresh => None,
+        }
+    }
+
+    /// An instance waiting at a satisfied control may resume, in this
+    /// timeline, where its template resumes.
+    fn wake(&mut self, id: EventId, edges: EdgeSet) {
+        for w in self.x.plan.wakes(id) {
+            if !w.accepts.intersects(edges) {
+                continue;
+            }
+            let woken = Key {
+                delta: 0,
+                region: self.x.region_of(w.process),
+                node: self.x.plan.node[w.resume as usize],
+            };
+            if let Some(t) = self.x.tracked[w.process.0 as usize]
+                && self.abs.tracked[t].contains(&Pos::Waiting(w.control))
+            {
+                self.abs.tracked[t].insert(Pos::Pending(woken));
+            }
+            if self.abs.spawned_wait.contains(&w.control) {
+                self.abs.events.insert(woken);
+            }
+        }
+    }
+
+    fn push(
+        &mut self,
+        by: &sched_model::Node,
+        delay: u64,
+        region: Region,
+        node: NodeId,
+        own: Option<InstanceId>,
+        _: Option<()>,
+    ) {
+        let delta = lands(by, node, region, delay, None).expect("no schedule starts a timeline");
+        let pos = Pos::Pending(Key {
+            delta,
+            region,
+            node,
+        });
+        match (own.map(|i| self.x.class(i)), pos) {
+            (Some(Class::Tracked(p)), pos) => {
+                self.tracked(p).insert(pos);
+            }
+            (_, Pos::Pending(key)) => {
+                self.abs.events.insert(key);
+            }
+            _ => {}
+        }
+    }
+
+    fn fresh_instance(&mut self) -> InstanceId {
+        InstanceId(u64::MAX)
+    }
+
+    fn start(&mut self, _: InstanceId, node: NodeId) {
+        let p = self.x.template(node).expect("validated");
+        self.abs.events.insert(Key {
+            delta: 0,
+            region: self.x.region_of(p),
+            node,
+        });
+    }
+
+    fn interrupt(&mut self, instance: InstanceId, then: Option<NodeId>) {
+        let Some(p) = self.template(instance) else {
+            return;
+        };
+        let moved = then.map(|node| Key {
+            delta: 0,
+            region: self.x.region_of(p),
+            node,
+        });
+        match (self.x.class(instance), moved) {
+            (Class::Tracked(_), Some(key)) => {
+                self.tracked(p).insert(Pos::Pending(key));
+            }
+            (Class::Tracked(_), None) => {
+                self.tracked(p).insert(Pos::Ended);
+            }
+            (_, Some(key)) => {
+                self.abs.events.insert(key);
+            }
+            (_, None) => {}
+        }
+    }
+}
