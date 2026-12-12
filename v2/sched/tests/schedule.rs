@@ -12,12 +12,13 @@ mod common;
 use std::num::NonZeroU64;
 
 use common::{Act, Tb, replayed};
-use sched::{Next, Plan, Schedule, Settings, Step};
-use sched_model::{Delay, EdgeSet, End, Error, EventId, Exit, ProcessId, Region};
+use sched::{Cell, Graph, Next, Plan, Presence, Schedule, Settings, Step};
+use sched_model::{Delay, EdgeSet, End, Error, EventId, Exit, NodeId, ProcessId, Region};
 
 const WIDE: Settings = Settings {
     settle: 2,
     cap: 1 << 16,
+    sources: 64,
 };
 
 fn explore(tb: &Tb, settings: &Settings) -> Schedule {
@@ -27,11 +28,38 @@ fn explore(tb: &Tb, settings: &Settings) -> Schedule {
 
 /// Whether `next` tests a cell at run time.
 fn tests(next: &Next) -> bool {
+    count_tests(next) > 0
+}
+
+/// How many cell tests `next` holds.
+fn count_tests(next: &Next) -> usize {
     match next {
-        Next::If { .. } => true,
-        Next::Advance(a) => tests(&a.then),
-        Next::Goto(_) | Next::Done => false,
+        Next::If {
+            then, otherwise, ..
+        } => 1 + count_tests(then) + count_tests(otherwise),
+        Next::Advance(a) => count_tests(&a.then),
+        Next::Goto(_) | Next::Done => 0,
     }
+}
+
+/// How many cell tests the root graph holds, over its start and every state.
+fn root_tests(schedule: &Schedule) -> usize {
+    graph_tests(&schedule.graphs[0])
+}
+
+/// How many cell tests `graph` holds, over its start and every state.
+fn graph_tests(graph: &Graph) -> usize {
+    let steps = graph.states.iter().map(|state| match &state.step {
+        Step::Pass(pass) => &pass.next,
+        Step::End(next) => next,
+    });
+    count_tests(&graph.start) + steps.map(count_tests).sum::<usize>()
+}
+
+/// The graph of the timeline a forking schedule of `node` starts.
+fn forked_graph(schedule: &Schedule, node: NodeId) -> &Graph {
+    let d = schedule.dynamic.iter().find(|d| d.node == node);
+    &schedule.graphs[d.expect("a forked timeline").graph.0 as usize]
 }
 
 /// `initial forever #5 clk = ~clk;`, `initial #32 $finish;` and
@@ -154,7 +182,7 @@ fn the_cap_bounds_states_and_keeps_every_time() {
     );
     tb.def(f1, &[Act::Finish], Exit::End, &[]);
     let cap = 2;
-    let schedule = explore(&tb, &Settings { settle: 2, cap });
+    let schedule = explore(&tb, &Settings { cap, ..WIDE });
     assert!(schedule.graphs.len() <= 1 + schedule.dynamic.len());
     assert!(
         schedule
@@ -216,7 +244,7 @@ fn a_far_delay_forks_alone_whatever_its_length_or_the_precision() {
         tb.def(f1, &[Act::Finish], Exit::End, &[]);
         (tb, f1)
     };
-    let settings = Settings { settle: 2, cap: 8 };
+    let settings = Settings { cap: 8, ..WIDE };
     let size = |s: &Schedule| -> (usize, usize) {
         let states = s.graphs.iter().map(|g| g.states.len()).sum();
         let cells = s.graphs.iter().map(|g| g.cells.len()).sum();
@@ -281,7 +309,7 @@ fn only_the_delays_the_cap_needs_fork() {
     );
     tb.def(f1, &[Act::Finish], Exit::End, &[]);
     let cap = 32;
-    let schedule = explore(&tb, &Settings { settle: 2, cap });
+    let schedule = explore(&tb, &Settings { cap, ..WIDE });
     let forked: Vec<_> = schedule.dynamic.iter().map(|d| d.node).collect();
     assert_eq!(forked, [f1]);
     assert!(schedule.graphs.iter().all(|g| g.states.len() < cap));
@@ -630,4 +658,499 @@ fn a_finish_after_forking_the_continuation_ends_the_run() {
     let run = replayed(&tb, &explore(&tb, &WIDE));
     assert!(run.compute.log.is_empty());
     assert_eq!((run.result, run.time), (Ok(End::Finish), 0));
+}
+
+/// A clock `forever #5 clk = ~clk;` started by
+/// `initial fork <clock> join_none`, `initial #32 $finish;` and a waiter on
+/// its posedge. 9.3.2: the forked process starts at 0, when its parent ends;
+/// 9.4.1 and Table 9-2: posedges at 5, 15 and 25. The spawn is a source. A
+/// fork every run reaches starts the clock for sure, so no slot tests it.
+#[test]
+fn a_forked_clock_is_static_once_known() {
+    let mut tb = Tb::default();
+    let clk = tb.event();
+    let [c0, c1] = tb.template();
+    tb.def(
+        c0,
+        &[Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        c1,
+        &[Act::Toggle(clk), Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let [i0] = tb.process();
+    tb.def(i0, &[Act::Spawn(c0)], Exit::End, &[]);
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 32, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let [w0, w1] = tb.process();
+    let k = tb.control(clk, EdgeSet::POS, w1);
+    tb.def(w0, &[], Exit::Wait(k), &[]);
+    tb.def(w1, &[Act::Log("edge")], Exit::Wait(k), &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.log, [("edge", 5), ("edge", 15), ("edge", 25)]);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 32));
+    assert_eq!(schedule.graphs.len(), 1);
+    assert_eq!(root_tests(&schedule), 0);
+}
+
+/// `initial #(1) $display("tick");` as a template that two initial blocks
+/// each fork once, besides its own initial instance: at most three
+/// instances, one per source. 9.3.2: the forked ones start at 0; each
+/// displays at 1.
+#[test]
+fn instances_from_several_sources_of_one_template_each_run() {
+    let mut tb = Tb::default();
+    let [t0, t1] = tb.process();
+    tb.def(
+        t0,
+        &[Act::Sched(t1, 1, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(t1, &[Act::Log("tick")], Exit::End, &[]);
+    for _ in 0..2 {
+        let [i0] = tb.process();
+        tb.def(i0, &[Act::Spawn(t0)], Exit::End, &[]);
+    }
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.log, [("tick", 1); 3]);
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
+}
+
+/// Spawns no source bounds (9.3.2: each starts its process at once), before
+/// `$finish` at 37: `always #10 fork #15 $display; join_none`, whose
+/// processes overlap (displays at 15, 25 and 35); a body that forks one
+/// displaying process twice (two at 0); and a forked process that displays,
+/// then forks itself again after `#5` (at 0, 5, ..., 35).
+#[test]
+fn unbounded_spawns_start_an_instance_each() {
+    let looped = |tb: &mut Tb| {
+        let [s0, s1] = tb.template();
+        tb.def(
+            s0,
+            &[Act::Sched(s1, 15, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        tb.def(s1, &[Act::Log("spawned")], Exit::End, &[]);
+        let [l0] = tb.process();
+        tb.def(
+            l0,
+            &[Act::Spawn(s0), Act::Sched(l0, 10, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        vec![15, 25, 35]
+    };
+    let twice = |tb: &mut Tb| {
+        let [s0] = tb.template();
+        tb.def(s0, &[Act::Log("spawned")], Exit::End, &[]);
+        let [i0] = tb.process();
+        tb.def(i0, &[Act::Spawn(s0), Act::Spawn(s0)], Exit::End, &[]);
+        vec![0, 0]
+    };
+    let recursive = |tb: &mut Tb| {
+        let [s0, s1] = tb.template();
+        tb.def(
+            s0,
+            &[Act::Log("spawned"), Act::Sched(s1, 5, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        tb.def(s1, &[Act::Spawn(s0)], Exit::End, &[]);
+        let [i0] = tb.process();
+        tb.def(i0, &[Act::Spawn(s0)], Exit::End, &[]);
+        vec![0, 5, 10, 15, 20, 25, 30, 35]
+    };
+    let cases: [fn(&mut Tb) -> Vec<u64>; 3] = [looped, twice, recursive];
+    for case in cases {
+        let mut tb = Tb::default();
+        let times = case(&mut tb);
+        let [f0, f1] = tb.process();
+        tb.def(
+            f0,
+            &[Act::Sched(f1, 37, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        tb.def(f1, &[Act::Finish], Exit::End, &[]);
+        let run = replayed(&tb, &explore(&tb, &WIDE));
+        let expected: Vec<_> = times.into_iter().map(|t| ("spawned", t)).collect();
+        assert_eq!(run.compute.log, expected);
+    }
+}
+
+/// `initial begin #(d) fork begin : b @(x); end $display("after"); #5
+/// $display("later"); join_none end`, with d = 3 not known statically, and
+/// `initial #10 disable <b>;`. 9.3.2: the fork starts the process at 3, in
+/// the delay's timeline, where it waits on x, never written; 9.6.2:
+/// disabling the block at 10 continues the process after it, in the root
+/// timeline, which holds its `#5` too.
+#[test]
+fn an_instance_born_in_another_timeline_is_moved_here() {
+    let mut tb = Tb::default();
+    let x = tb.event();
+    let [b0, b1, b2] = tb.template();
+    let on_x = tb.control(x, EdgeSet::ANY, b1);
+    tb.def(b0, &[], Exit::Wait(on_x), &[]);
+    tb.def(
+        b1,
+        &[Act::Log("after"), Act::Sched(b2, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(b2, &[Act::Log("later")], Exit::End, &[]);
+    let [q0, q1] = tb.process();
+    tb.def(
+        q0,
+        &[Act::Sched(q1, 3, Region::Active, None)],
+        Exit::Yield,
+        &[q1],
+    );
+    tb.def(q1, &[Act::Spawn(b0)], Exit::End, &[]);
+    let [r0, r1] = tb.process();
+    tb.def(
+        r0,
+        &[Act::Sched(r1, 10, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let p = tb.design.nodes[b0.0 as usize].process.expect("a template");
+    tb.def(r1, &[Act::MoveSpawned(p, b1)], Exit::End, &[]);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    assert_eq!(run.compute.log, [("after", 10), ("later", 15)]);
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 15));
+}
+
+/// `initial begin #(d); fork forever #5 $display("tick"); join_none end`,
+/// with d = 3 not known statically, and `initial #20 $finish;`. 9.3.2: the
+/// clock starts at 3, in the delay's timeline; 9.4.1: it displays at 8, 13
+/// and 18. Its birth there is sure and nothing elsewhere may start it again,
+/// so its timeline tests no cell.
+#[test]
+fn a_clock_forked_after_a_dynamic_delay_is_static_in_its_timeline() {
+    let mut tb = Tb::default();
+    let [c0, c1] = tb.template();
+    tb.def(
+        c0,
+        &[Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        c1,
+        &[Act::Log("tick"), Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let [q0, q1] = tb.process();
+    tb.def(
+        q0,
+        &[Act::Sched(q1, 3, Region::Active, None)],
+        Exit::Yield,
+        &[q1],
+    );
+    tb.def(q1, &[Act::Spawn(c0)], Exit::End, &[]);
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 20, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.log, [("tick", 8), ("tick", 13), ("tick", 18)]);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 20));
+    assert_eq!(graph_tests(forked_graph(&schedule, q1)), 0);
+}
+
+/// Two initial blocks each `fork begin #(d); forever #5 $display("tick"); end
+/// join_none`, with d = 3 not known statically, and `initial #15 $finish;`.
+/// 9.3.2 and 9.4.1: each process starts at 0 and displays at 3, 8 and 13, in
+/// the timeline its delay starts. The two timelines share one graph, which
+/// holds the one process that forked it, so it tests no cell.
+#[test]
+fn a_timeline_holds_the_instance_that_forked_it() {
+    let mut tb = Tb::default();
+    let [c0, c1] = tb.template();
+    tb.def(
+        c0,
+        &[Act::Sched(c1, 3, Region::Active, None)],
+        Exit::Yield,
+        &[c1],
+    );
+    tb.def(
+        c1,
+        &[Act::Log("tick"), Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    for _ in 0..2 {
+        let [i0] = tb.process();
+        tb.def(i0, &[Act::Spawn(c0)], Exit::End, &[]);
+    }
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 15, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    let mut log = run.compute.log.clone();
+    log.sort_unstable();
+    let ticks = [3, 3, 8, 8, 13, 13].map(|t| ("tick", t));
+    assert_eq!(log, ticks);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 15));
+    assert_eq!(graph_tests(forked_graph(&schedule, c1)), 0);
+}
+
+/// `l` waits on x, then forks `#15 $display("spawned")`, then waits on y;
+/// neither is written. Another process moves `l` back to its fork at 10, 20
+/// and 30 (sched-model's move: the continuation 9.6.2's `disable` of a
+/// block around the wait gives), so each forks again while the last is
+/// alive: displays at 25 and 35 before `$finish` at 37.
+#[test]
+fn a_fork_a_move_reaches_again_starts_overlapping_instances() {
+    let mut tb = Tb::default();
+    let (x, y) = (tb.event(), tb.event());
+    let [c0, c1] = tb.template();
+    tb.def(
+        c0,
+        &[Act::Sched(c1, 15, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(c1, &[Act::Log("spawned")], Exit::End, &[]);
+    let [l0, l1, l2] = tb.process();
+    let l = tb.design.nodes[l0.0 as usize].process.expect("a process");
+    let on_x = tb.control(x, EdgeSet::ANY, l1);
+    let on_y = tb.control(y, EdgeSet::ANY, l2);
+    tb.def(l0, &[], Exit::Wait(on_x), &[]);
+    tb.def(l1, &[Act::Spawn(c0)], Exit::Wait(on_y), &[]);
+    tb.def(l2, &[], Exit::End, &[]);
+    let [r0, r1] = tb.process();
+    tb.def(
+        r0,
+        &[Act::Sched(r1, 10, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        r1,
+        &[Act::Move(l, l1), Act::Sched(r1, 10, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 37, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    assert_eq!(run.compute.log, [("spawned", 25), ("spawned", 35)]);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 37));
+}
+
+/// `initial begin @(e); fork $display("c"); join_none end`, with the forked
+/// process in a program block (the reactive region), and
+/// `initial #1 e = 0;`. 9.4.2: writing e's own value is no event, so the
+/// process never resumes and never forks: nothing displays. Its fork is in
+/// every run of its segment, but whether that segment runs at 1 depends on
+/// a value, so the forked process's cell is no `Definite` claim.
+#[test]
+fn a_fork_whose_run_may_not_happen_starts_nothing_for_sure() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let [c0] = tb.template();
+    let c = tb.design.nodes[c0.0 as usize].process.expect("a template");
+    tb.design.process_regions[c.0 as usize] = Region::Reactive;
+    tb.def(c0, &[Act::Log("c")], Exit::End, &[]);
+    let [w0, w1] = tb.process();
+    let on_e = tb.control(e, EdgeSet::ANY, w1);
+    tb.def(w0, &[], Exit::Wait(on_e), &[]);
+    tb.def(w1, &[Act::Spawn(c0)], Exit::End, &[]);
+    let [i0, i1] = tb.process();
+    tb.def(
+        i0,
+        &[Act::Sched(i1, 1, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(i1, &[Act::Store(e, 0)], Exit::End, &[]);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    assert!(run.compute.log.is_empty());
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
+}
+
+/// A process whose continuation at 2 is in the nonblocking assignment region
+/// (created at 1) and forks a displaying process into the reactive region,
+/// and an update into the same region at 2 (created at 0) that kills it, as
+/// sched-model lets a node of no process. 4.6 b: the log runs in creation
+/// order, so the update kills the process first (9.7: a killed process's
+/// pending event never runs) and nothing displays. The fork's run comes
+/// first in node order, so a run from the log is never sure.
+#[test]
+fn a_run_from_the_log_is_never_sure() {
+    let mut tb = Tb::default();
+    let [c0] = tb.template();
+    let c = tb.design.nodes[c0.0 as usize].process.expect("a template");
+    tb.design.process_regions[c.0 as usize] = Region::Reactive;
+    tb.def(c0, &[Act::Log("c")], Exit::End, &[]);
+    let [p0, p1, p2] = tb.process();
+    let p = tb.design.nodes[p0.0 as usize].process.expect("a process");
+    tb.def(
+        p0,
+        &[Act::Sched(p1, 1, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        p1,
+        &[Act::Sched(p2, 1, Region::Nba, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(p2, &[Act::Spawn(c0)], Exit::End, &[]);
+    let update = tb.node(None);
+    tb.def(update, &[Act::Kill(p)], Exit::End, &[]);
+    let [q0] = tb.process();
+    tb.def(
+        q0,
+        &[Act::Sched(update, 2, Region::Nba, Some(0))],
+        Exit::End,
+        &[],
+    );
+    assert!(p2.0 < update.0, "the fork's run comes first in node order");
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    assert!(run.compute.log.is_empty());
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
+}
+
+/// A program block's `initial begin #1 fork forever #5 $display("tick");
+/// join_none end` (the reactive region), a module's
+/// `initial begin #(d) kill <it>; end` with d = 1 not known statically, and
+/// `initial #20 $finish;`. 4.5: at 1 the active region, where the kill runs
+/// in the delay's timeline, comes before the reactive one, so the process
+/// is killed before it forks (9.7) and nothing displays. A fork another
+/// timeline may stop first is not sure.
+#[test]
+fn a_fork_another_timeline_may_stop_is_not_sure() {
+    let mut tb = Tb::default();
+    let [c0, c1] = tb.template();
+    tb.def(
+        c0,
+        &[Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        c1,
+        &[Act::Log("tick"), Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let [q0, q1] = tb.process();
+    let q = tb.design.nodes[q0.0 as usize].process.expect("a process");
+    tb.design.process_regions[q.0 as usize] = Region::Reactive;
+    tb.def(
+        q0,
+        &[Act::Sched(q1, 1, Region::Reactive, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(q1, &[Act::Spawn(c0)], Exit::End, &[]);
+    let [r0, r1] = tb.process();
+    tb.def(
+        r0,
+        &[Act::Sched(r1, 1, Region::Active, None)],
+        Exit::Yield,
+        &[r1],
+    );
+    tb.def(r1, &[Act::Kill(q)], Exit::End, &[]);
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 20, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    assert!(run.compute.log.is_empty());
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 20));
+}
+
+/// Two initial blocks fork `begin #1; disable <the last forked>; fork
+/// $display("c"); join_none end`, one of them after a `#0` (the inactive
+/// region), with the inner fork in a program block (the reactive region).
+/// Both forked processes are pending at 1 in one cell, sure, the one forked
+/// last created its event last. 4.7 leaves their order open: if the one
+/// forked first runs first it ends the other, which never forks, and one
+/// displays; otherwise the last forked ends nothing, and both display.
+/// Either way one of them runs and forks, so the display's cell is claimed
+/// `Definite`, whichever the explorer took to run first.
+#[test]
+fn instances_of_one_cell_that_stop_each_other_fork_soundly() {
+    let mut tb = Tb::default();
+    let [c0] = tb.template();
+    let c = tb.design.nodes[c0.0 as usize].process.expect("a template");
+    tb.design.process_regions[c.0 as usize] = Region::Reactive;
+    tb.def(c0, &[Act::Log("c")], Exit::End, &[]);
+    let [t0, t1] = tb.template();
+    let t = tb.design.nodes[t0.0 as usize].process.expect("a template");
+    tb.def(
+        t0,
+        &[Act::Sched(t1, 1, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(t1, &[Act::KillSpawned(t), Act::Spawn(c0)], Exit::End, &[]);
+    let [a0, a1] = tb.process();
+    tb.def(
+        a0,
+        &[Act::Sched(a1, 0, Region::Inactive, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(a1, &[Act::Spawn(t0)], Exit::End, &[]);
+    let [b0] = tb.process();
+    tb.def(b0, &[Act::Spawn(t0)], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let graph = &schedule.graphs[0];
+    let display = Cell {
+        delta: 0,
+        region: Region::Reactive,
+        node: Some(c0),
+    };
+    let claimed = graph
+        .states
+        .iter()
+        .flat_map(|s| &s.claims)
+        .any(|&(cell, p)| graph.cells[cell.0 as usize] == display && p == Presence::Definite);
+    assert!(claimed, "the display's cell is claimed Definite");
+    let run = replayed(&tb, &schedule);
+    let displays = run.compute.log.len();
+    assert!(matches!(displays, 1 | 2), "{:?}", run.compute.log);
+    assert!(run.compute.log.iter().all(|&entry| entry == ("c", 1)));
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
 }
