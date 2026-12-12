@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Schedules explored from designs' facts, run and replayed through the
+//! reference. Expected values come from the clause each test cites.
+
+mod common;
+
+use common::{Act, Tb, replayed};
+use sched::{Next, Plan, Schedule, Settings, Step};
+use sched_model::{EdgeSet, End, Error, EventId, Exit, ProcessId, Region};
+
+const WIDE: Settings = Settings { settle: 2 };
+
+fn explore(tb: &Tb, settings: &Settings) -> Schedule {
+    tb.design.validate();
+    Schedule::new(&tb.design, &Plan::new(&tb.design), settings)
+}
+
+/// Whether `next` tests a cell at run time.
+fn tests(next: &Next) -> bool {
+    match next {
+        Next::If { .. } => true,
+        Next::Advance(a) => tests(&a.then),
+        Next::Goto(_) | Next::Done => false,
+    }
+}
+
+/// `initial forever #5 clk = ~clk;`, `initial #32 $finish;` and
+/// `initial forever @(posedge clk) $display("edge");`. 9.4.1: clk toggles
+/// every 5 from 0, so 0→1, a posedge (Table 9-2), at 5, 15 and 25; 20.2:
+/// `$finish` at 32. Every delay is constant, so the schedule is one timeline
+/// whose edges test no cell: the only run-time test is whether the store
+/// woke the waiter.
+#[test]
+fn constant_delays_are_static() {
+    let mut tb = Tb::default();
+    let clk = tb.event();
+    let [c0, c1] = tb.process();
+    tb.def(
+        c0,
+        &[Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        c1,
+        &[Act::Toggle(clk), Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 32, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let [w0, w1] = tb.process();
+    let k = tb.control(clk, EdgeSet::POS, w1);
+    tb.def(w0, &[], Exit::Wait(k), &[]);
+    tb.def(w1, &[Act::Log("edge")], Exit::Wait(k), &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.log, [("edge", 5), ("edge", 15), ("edge", 25)]);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 32));
+
+    assert_eq!(schedule.graphs.len(), 1);
+    let graph = &schedule.graphs[0];
+    assert!(!tests(&graph.start));
+    for state in &graph.states {
+        let next = match &state.step {
+            Step::Pass(pass) => &pass.next,
+            Step::End(next) => next,
+        };
+        assert!(!tests(next), "{state:?}");
+    }
+}
+
+/// `initial begin #5 $display("late"); end`, killed at 0 by another initial
+/// procedure (9.7 `kill`): it never resumes. 4.5: a slot holding only the
+/// killed process's event is not entered, so simulation ends at 0.
+#[test]
+fn a_killed_process_never_resumes() {
+    let mut tb = Tb::default();
+    let [t0, t1] = tb.process();
+    tb.def(
+        t0,
+        &[Act::Sched(t1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(t1, &[Act::Log("late")], Exit::End, &[]);
+    let [k0] = tb.process();
+    tb.def(k0, &[Act::Kill(ProcessId(0))], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert!(run.compute.log.is_empty());
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
+}
+
+/// `initial begin #2; forever @(e) e = ~e; end` (P),
+/// `initial begin @(e); f = 1; end` (Q),
+/// `initial #1 begin e = 1; if (c) f = 1; end` with c = 0 (S), and
+/// `initial @(f) $display("f");` (R). P's loop holds e's kind vertex, so it
+/// dominates Q though P does not run at 1. 9.4.2: at 1, S wakes Q, Q's store
+/// wakes R, and R displays in the same slot.
+#[test]
+fn a_node_dominated_through_an_event_runs_after_its_waker() {
+    let mut tb = Tb::default();
+    let (e, f) = (tb.event(), tb.event());
+    let [p0, pa, p1] = tb.process();
+    let on_e = tb.control(e, EdgeSet::ANY, p1);
+    tb.def(
+        p0,
+        &[Act::Sched(pa, 2, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(pa, &[], Exit::Wait(on_e), &[]);
+    tb.def(p1, &[Act::Toggle(e)], Exit::Wait(on_e), &[]);
+    let [q0, q1] = tb.process();
+    let q_on_e = tb.control(e, EdgeSet::ANY, q1);
+    tb.def(q0, &[], Exit::Wait(q_on_e), &[]);
+    tb.def(q1, &[Act::Store(f, 1)], Exit::End, &[]);
+    let [s0, s1] = tb.process();
+    tb.def(
+        s0,
+        &[Act::Sched(s1, 1, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(s1, &[Act::Store(e, 1)], Exit::End, &[]);
+    tb.design.nodes[s1.0 as usize]
+        .may_events
+        .push((f, EdgeSet::ALL));
+    let [r0, r1] = tb.process();
+    let on_f = tb.control(f, EdgeSet::ANY, r1);
+    tb.def(r0, &[], Exit::Wait(on_f), &[]);
+    tb.def(r1, &[Act::Log("f")], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.log, [("f", 1)]);
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
+}
+
+/// `always a = ~a;`: a process that continues with zero delay in its own
+/// region never lets the slot end (4.5), so it reaches the slot limit.
+#[test]
+fn a_zero_delay_loop_reaches_the_slot_limit() {
+    let mut tb = Tb::default();
+    let a = tb.event();
+    let [p0] = tb.process();
+    tb.def(
+        p0,
+        &[Act::Toggle(a), Act::Sched(p0, 0, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!((run.result, run.time), (Err(Error::SlotLimit), 0));
+}
+
+/// A segment whose only way out is `$finish` (20.2).
+#[test]
+fn a_segment_that_can_only_finish() {
+    let mut tb = Tb::default();
+    let [p0] = tb.process();
+    tb.def(p0, &[Act::Finish], Exit::Yield, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 0));
+}
+
+/// A Postponed or Pre-Observed event that writes x, which a process waits
+/// on. 4.4.2.9, 4.4.3.5: a write there is an error; one that leaves the value
+/// as it was is none, and nothing is woken. Pre-Observed runs promoted into
+/// the Active region, and is still Pre-Observed code.
+#[test]
+fn a_read_only_write_is_an_error_and_a_no_op_is_not() {
+    for region in [Region::Postponed, Region::PreObserved] {
+        for (v, expected) in [
+            (1, Err(Error::IllegalWrite(region, EventId(0)))),
+            (0, Ok(End::Quiescent)),
+        ] {
+            let mut tb = Tb::default();
+            let x = tb.event();
+            let n = tb.node(None);
+            tb.def(n, &[Act::Store(x, v)], Exit::End, &[]);
+            let [p0] = tb.process();
+            tb.def(p0, &[Act::Sched(n, 0, region, None)], Exit::End, &[]);
+            let [w0, w1] = tb.process();
+            let on_x = tb.control(x, EdgeSet::ANY, w1);
+            tb.def(w0, &[], Exit::Wait(on_x), &[]);
+            tb.def(w1, &[Act::Log("woken")], Exit::End, &[]);
+            let schedule = explore(&tb, &WIDE);
+            let run = replayed(&tb, &schedule);
+            assert!(run.compute.log.is_empty());
+            assert_eq!((run.result, run.time), (expected, 0));
+        }
+    }
+}
+
+/// 4.4.3.1: Preponed code may not write, nor schedule into another region of
+/// its slot; a later slot is not the current one. The Preponed node runs at
+/// 1, scheduled from 0.
+#[test]
+fn preponed_may_not_write_and_schedules_only_later() {
+    let x = EventId(0);
+    let cases = [
+        (
+            Act::Store(x, 1),
+            Err(Error::IllegalWrite(Region::Preponed, x)),
+            1,
+            &[][..],
+        ),
+        (
+            Act::Sched(sched_model::NodeId(0), 0, Region::Active, None),
+            Err(Error::IllegalSchedule(
+                Region::Preponed,
+                sched_model::NodeId(0),
+                Region::Active,
+            )),
+            1,
+            &[][..],
+        ),
+        (
+            Act::Sched(sched_model::NodeId(0), 1, Region::Active, None),
+            Ok(End::Quiescent),
+            2,
+            &[("late", 2)][..],
+        ),
+    ];
+    for (act, expected, time, log) in cases {
+        let mut tb = Tb::default();
+        let late = tb.node(None);
+        tb.def(late, &[Act::Log("late")], Exit::End, &[]);
+        assert_eq!(tb.event(), x);
+        let pre = tb.node(None);
+        tb.def(pre, &[act], Exit::End, &[]);
+        let [p0] = tb.process();
+        tb.def(
+            p0,
+            &[Act::Sched(pre, 1, Region::Preponed, None)],
+            Exit::End,
+            &[],
+        );
+        let run = replayed(&tb, &explore(&tb, &WIDE));
+        assert_eq!((run.result, run.time), (expected, time));
+        assert_eq!(run.compute.log, log);
+    }
+}
+
+/// 9.2.3: each final procedure runs once after the last slot, in an order the
+/// LRM leaves open; the reference follows the schedule's.
+#[test]
+fn final_procedures_run_once_each() {
+    let mut tb = Tb::default();
+    let [p0] = tb.process();
+    tb.def(p0, &[], Exit::End, &[]);
+    let finals = [tb.node(None), tb.node(None)];
+    tb.def(finals[0], &[Act::Log("f0")], Exit::End, &[]);
+    tb.def(finals[1], &[Act::Log("f1")], Exit::End, &[]);
+    tb.design.finals.extend(finals);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    let mut labels = run.compute.labels();
+    labels.sort_unstable();
+    assert_eq!(labels, ["f0", "f1"]);
+}
