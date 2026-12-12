@@ -10,11 +10,14 @@
 //! [`sched_model::Design`]: the graph of what can make what pending in one
 //! pass, its strongly connected components in topological order, each
 //! component's dominator, and the event controls each event may wake.
-//! [`Schedule`] is the reference's 4.5 loop specialized to the facts.
+//! [`Schedule`] is the reference's 4.5 loop specialized to the facts, and
+//! [`execute`] runs one over compute.
 
+mod interp;
 mod ir;
 mod plan;
 
+pub use interp::execute;
 pub use ir::{
     Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Presence, Schedule, State,
     StateId, Step, Walk, WalkId, lands,
