@@ -15,7 +15,10 @@ use common::{Act, Tb, replayed};
 use sched::{Next, Plan, Schedule, Settings, Step};
 use sched_model::{Delay, EdgeSet, End, Error, EventId, Exit, ProcessId, Region};
 
-const WIDE: Settings = Settings { settle: 2 };
+const WIDE: Settings = Settings {
+    settle: 2,
+    cap: 1 << 16,
+};
 
 fn explore(tb: &Tb, settings: &Settings) -> Schedule {
     tb.design.validate();
@@ -110,6 +113,178 @@ fn a_zero_dynamic_delay_shares_the_slot_in_creation_order() {
     let run = replayed(&tb, &schedule);
     assert_eq!(run.compute.vals[x.0 as usize], 2);
     assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
+}
+
+/// Chains of events of no process, `#2`, `#3`, `#5`, `#7` and `#11` apart,
+/// each logging its period, and `initial #41 $finish;`, under a cap of 2: a
+/// graph per timeline a schedule may start, each holding at most twice the
+/// cap plus one state per kind (a pass of each of the 17 regions, and a
+/// slot's end). 9.4.1 still fixes every time; chains due at one time run in
+/// any order (4.7), and no chain is due at 41.
+#[test]
+fn the_cap_bounds_states_and_keeps_every_time() {
+    let periods = [2, 3, 5, 7, 11];
+    let labels = ["2", "3", "5", "7", "11"];
+    let mut tb = Tb::default();
+    for (&period, &label) in periods.iter().zip(&labels) {
+        let tick = tb.node(None);
+        tb.def(
+            tick,
+            &[
+                Act::Log(label),
+                Act::Sched(tick, period, Region::Active, None),
+            ],
+            Exit::End,
+            &[],
+        );
+        let [p0] = tb.process();
+        tb.def(
+            p0,
+            &[Act::Sched(tick, period, Region::Active, None)],
+            Exit::End,
+            &[],
+        );
+    }
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 41, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let cap = 2;
+    let schedule = explore(&tb, &Settings { settle: 2, cap });
+    assert!(schedule.graphs.len() <= 1 + schedule.dynamic.len());
+    assert!(
+        schedule
+            .graphs
+            .iter()
+            .all(|g| g.states.len() <= 2 * cap + 18)
+    );
+    let run = replayed(&tb, &schedule);
+    let mut log = run.compute.log.clone();
+    log.sort_by_key(|&(label, t)| (t, label));
+    let mut expected: Vec<(&str, u64)> = periods
+        .iter()
+        .zip(&labels)
+        .flat_map(|(&p, &label)| {
+            (1..)
+                .map(move |k| (label, k * p))
+                .take_while(|&(_, t)| t < 41)
+        })
+        .collect();
+    expected.sort_by_key(|&(label, t)| (t, label));
+    assert_eq!(log, expected);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 41));
+}
+
+/// `initial forever #P $display("tick");` and `initial #(N) $finish;` under
+/// a cap of 8, with a time unit of 1 or 1000 ticks (3.14.3: delays count the
+/// global precision). Past the cap the watchdog runs in a timeline of its
+/// own and the clock stays, whatever N, its divisibility by P, or the
+/// precision, and the schedule grows with none of them. 9.4.1, 20.2: ticks
+/// at every multiple of P below N, and the end at N (not a multiple of P, so
+/// no tick shares its slot).
+#[test]
+fn a_far_delay_forks_alone_whatever_its_length_or_the_precision() {
+    let design = |period: u64, n: u64, unit: u64| {
+        let mut tb = Tb::default();
+        let [c0, c1] = tb.process();
+        tb.def(
+            c0,
+            &[Act::Sched(c1, period * unit, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        tb.def(
+            c1,
+            &[
+                Act::Log("tick"),
+                Act::Sched(c1, period * unit, Region::Active, None),
+            ],
+            Exit::Yield,
+            &[],
+        );
+        let [f0, f1] = tb.process();
+        tb.def(
+            f0,
+            &[Act::Sched(f1, n * unit, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        tb.def(f1, &[Act::Finish], Exit::End, &[]);
+        (tb, f1)
+    };
+    let settings = Settings { settle: 2, cap: 8 };
+    let size = |s: &Schedule| -> (usize, usize) {
+        let states = s.graphs.iter().map(|g| g.states.len()).sum();
+        let cells = s.graphs.iter().map(|g| g.cells.len()).sum();
+        (states, cells)
+    };
+    let forked = |s: &Schedule| -> Vec<_> { s.dynamic.iter().map(|d| d.node).collect() };
+    let (near, watchdog) = design(5, 1_002, 1);
+    let schedule = explore(&near, &settings);
+    assert_eq!(forked(&schedule), [watchdog]);
+    for (n, unit) in [(100_002, 1), (1_002, 1_000)] {
+        let other = explore(&design(5, n, unit).0, &settings);
+        assert_eq!(size(&schedule), size(&other));
+    }
+    // gcd(10, 100003) = 1: the watchdog's length must not shorten the
+    // clock's grain.
+    let (coprime, watchdog) = design(10, 100_003, 1);
+    assert_eq!(forked(&explore(&coprime, &settings)), [watchdog]);
+    let run = replayed(&near, &schedule);
+    let ticks: Vec<_> = (1..=200).map(|k| ("tick", 5 * k)).collect();
+    assert_eq!(run.compute.log, ticks);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 1_002));
+}
+
+/// At a fine precision: `always #1.667 clk = ~clk;` (1667 ticks),
+/// `forever begin @(posedge clk); #1 d = ~d; end` (1000 ticks) and
+/// `initial #1ms $finish;`, under a cap of 32. The watchdog alone keeps the
+/// exploration over the cap: it forks, and the clock and the drive, whose
+/// delays share no grain, stay exact: no graph merges.
+#[test]
+fn only_the_delays_the_cap_needs_fork() {
+    let mut tb = Tb::default();
+    let (clk, d) = (tb.event(), tb.event());
+    let [c0, c1] = tb.process();
+    tb.def(
+        c0,
+        &[Act::Sched(c1, 1667, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        c1,
+        &[Act::Toggle(clk), Act::Sched(c1, 1667, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let [p0, p1, p2] = tb.process();
+    let on_clk = tb.control(clk, EdgeSet::POS, p1);
+    tb.def(p0, &[], Exit::Wait(on_clk), &[]);
+    tb.def(
+        p1,
+        &[Act::Sched(p2, 1000, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(p2, &[Act::Toggle(d)], Exit::Wait(on_clk), &[]);
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 1_000_000_000, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let cap = 32;
+    let schedule = explore(&tb, &Settings { settle: 2, cap });
+    let forked: Vec<_> = schedule.dynamic.iter().map(|d| d.node).collect();
+    assert_eq!(forked, [f1]);
+    assert!(schedule.graphs.iter().all(|g| g.states.len() < cap));
 }
 
 /// `initial #(d) $finish;` with d = 23 and `initial forever #5
