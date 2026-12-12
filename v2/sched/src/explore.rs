@@ -23,15 +23,16 @@
 //! one outcome. Which state follows a pass branches only on what selects the
 //! next pass or time: whether a cell that may hold an event does. Keys stay
 //! within the largest constant delay and positions are finite, so exploration
-//! ends.
+//! ends; the cap ([`Settings::cap`]) bounds how many states it takes.
 //!
 //! Timelines started by a schedule that forks ([`lands`]: a `Dynamic` value
-//! no fixed site admits) run concurrently with the one explored, so their
-//! nodes interfere: they may kill, move or wake its instances, and an
-//! instance that left for one may come back by waiting at a control. The
-//! root's interfering nodes are those reachable from the targets of such
-//! schedules; any other timeline's are every node a root reaches. A design
-//! with no such schedule has one timeline and no interference.
+//! no fixed site admits, or a constant delay of the far bound or more) run
+//! concurrently with the one explored, so their nodes interfere: they may
+//! kill, move or wake its instances, and an instance that left for one may
+//! come back by waiting at a control. The root's interfering nodes are those
+//! reachable from the targets of such schedules; any other timeline's are
+//! every node a root reaches. A design with no such schedule has one
+//! timeline and no interference.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU64;
@@ -55,6 +56,19 @@ pub struct Settings {
     /// How many times a loop of nodes repeats in one wave of its pass, at
     /// least 1.
     pub settle: u32,
+    /// States per graph, at least 1. A design whose every graph stays below
+    /// it is explored exactly. Otherwise its longest constant delays start a
+    /// timeline of their own, as a `Dynamic` delay may: one more at a time,
+    /// while the longest left spans the cap or more steps of the grain of
+    /// those left (their greatest common divisor), and the first set that
+    /// keeps every graph below the cap wins. If none does, all of those fork,
+    /// so a graph holds events at fewer than the cap distinct offsets ahead,
+    /// whatever the time precision; and once a graph has this many states, a
+    /// new state that differs from an existing one only in where instances
+    /// are is merged into it, and once it has twice as many, every new state
+    /// into the first of its kind. A graph so holds at most twice the cap,
+    /// plus one state per kind, and what it merged is tested at run time.
+    pub cap: usize,
 }
 
 /// Where an event may be pending, relative to the timeline's current slot.
@@ -198,6 +212,11 @@ struct Building {
     start: Option<Next>,
     /// Whether the root timeline runs here.
     root: bool,
+    /// The first state of each shape: its abstract state but for where
+    /// instances are, and its kind.
+    shapes: HashMap<(BTreeSet<Key>, BTreeSet<ControlId>, Kind), StateId>,
+    /// The first state of each kind.
+    kinds: HashMap<Kind, StateId>,
 }
 
 impl Building {
@@ -211,6 +230,8 @@ impl Building {
             by_key: HashMap::new(),
             start: None,
             root,
+            shapes: HashMap::new(),
+            kinds: HashMap::new(),
         }
     }
 
@@ -226,6 +247,9 @@ struct Explorer<'a> {
     design: &'a Design,
     plan: &'a Plan,
     settle: u32,
+    cap: usize,
+    /// Constant delays this long or longer start a timeline.
+    far: Option<NonZeroU64>,
     /// Indexed by template: its index among tracked templates.
     tracked: Vec<Option<usize>>,
     /// Indexed by template: whether it may have spawned instances.
@@ -244,16 +268,71 @@ impl Schedule {
     ///
     /// # Panics
     ///
-    /// If `settings.settle` is 0.
+    /// If `settings.settle` or `settings.cap` is 0.
     pub fn new(design: &Design, plan: &Plan, settings: &Settings) -> Self {
         assert!(settings.settle >= 1, "a loop runs at least once");
-        Explorer::explore(design, plan, settings)
+        assert!(settings.cap >= 1, "a graph holds a state");
+        if let Some(schedule) = Explorer::explore(design, plan, settings, false, None) {
+            return schedule;
+        }
+        // Fork only as many of the longest delays as exact exploration
+        // needs; merge only if forking all `far` allows is not enough.
+        let far = far(design, settings.cap);
+        for &from in &far {
+            if let Some(schedule) = Explorer::explore(design, plan, settings, false, Some(from)) {
+                return schedule;
+            }
+        }
+        Explorer::explore(design, plan, settings, true, far.last().copied())
+            .expect("a merging exploration ends")
     }
 }
 
+/// The constant delays that may start a timeline of their own, longest
+/// first: without them, a graph that merges states would join one position
+/// per cycle of a long delay. The longest delays go, while the longest left
+/// spans `cap` or more steps of the grain of those left (their greatest
+/// common divisor): what stays puts every key at one of fewer than `cap`
+/// offsets, whatever the time precision, and a long delay never shortens the
+/// grain of the short ones.
+fn far(design: &Design, cap: usize) -> Vec<NonZeroU64> {
+    let mut delays: Vec<u64> = design
+        .nodes
+        .iter()
+        .flat_map(|n| n.may_schedule.iter())
+        .filter_map(|&(_, _, d)| match d {
+            Delay::Const(c) => Some(c.get()),
+            Delay::Zero | Delay::Dynamic => None,
+        })
+        .collect();
+    delays.sort_unstable();
+    delays.dedup();
+    let mut far = Vec::new();
+    while let Some(&longest) = delays.last() {
+        let grain = delays.iter().fold(0, |g, &d| gcd(g, d));
+        if u128::from(longest) < cap as u128 * u128::from(grain) {
+            break;
+        }
+        far.push(NonZeroU64::new(longest).expect("a constant delay"));
+        delays.pop();
+    }
+    far
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
 impl<'a> Explorer<'a> {
-    /// Explores every graph.
-    fn explore(design: &'a Design, plan: &'a Plan, settings: &Settings) -> Schedule {
+    /// Explores every graph. Unless `merge`, stops with `None` once a graph
+    /// reaches the cap; constant delays of `far` or longer start a timeline.
+    fn explore(
+        design: &'a Design,
+        plan: &'a Plan,
+        settings: &Settings,
+        merge: bool,
+        far: Option<NonZeroU64>,
+    ) -> Option<Schedule> {
         let templates = design.process_regions.len();
         let mut tracked = vec![None; templates];
         let mut count = 0;
@@ -273,6 +352,8 @@ impl<'a> Explorer<'a> {
             design,
             plan,
             settle: settings.settle,
+            cap: settings.cap,
+            far,
             tracked,
             spawnable,
             interference: [None, None],
@@ -314,6 +395,11 @@ impl<'a> Explorer<'a> {
             });
         }
         while let Some((g, s)) = x.work.pop() {
+            // A graph that merges states may join one position per cycle of
+            // a long delay: stop, and explore again with far delays forking.
+            if !merge && x.graphs[g.0 as usize].states.len() >= x.cap {
+                return None;
+            }
             x.queued.remove(&(g, s));
             x.process(g, s);
         }
@@ -331,18 +417,22 @@ impl<'a> Explorer<'a> {
                 start: b.start.expect("started"),
             })
             .collect();
-        Schedule {
+        Some(Schedule {
             graphs,
             dynamic,
-            far: None,
-        }
+            far,
+        })
     }
 }
 
 impl Explorer<'_> {
     /// Whether a schedule site with `delay` may start a timeline.
     fn forks(&self, delay: Delay) -> bool {
-        delay == Delay::Dynamic
+        match delay {
+            Delay::Zero => false,
+            Delay::Const(c) => self.far.is_some_and(|far| c >= far),
+            Delay::Dynamic => true,
+        }
     }
 
     fn template(&self, n: NodeId) -> Option<ProcessId> {
@@ -518,20 +608,39 @@ impl Explorer<'_> {
         g
     }
 
-    /// Queues state `s` of graph `g` for processing, once.
+    /// Queues state `s` of graph `g` for (re)processing, once.
     fn queue(&mut self, g: GraphId, s: StateId) {
         if self.queued.insert((g, s)) {
             self.work.push((g, s));
         }
     }
 
-    /// The state for `abs` and `kind` in graph `g`.
+    /// The state for `abs` and `kind` in graph `g`. Past the cap a new state
+    /// is merged into an existing one (see [`Settings::cap`]), and the merged
+    /// state explored again.
     fn state(&mut self, g: GraphId, abs: Abs, kind: Kind) -> StateId {
+        let cap = self.cap;
         let b = &mut self.graphs[g.0 as usize];
         if let Some(&s) = b.by_key.get(&(abs.clone(), kind)) {
             return s;
         }
+        let shape = (abs.events.clone(), abs.spawned_wait.clone(), kind);
+        let into = match b.states.len() / cap {
+            0 => None,
+            1 => b.shapes.get(&shape).copied(),
+            _ => b.kinds.get(&kind).copied(),
+        };
+        if let Some(s) = into {
+            // Found again by shape or kind, so neither the merged state nor
+            // what merged into it is kept as a key.
+            if b.states[s.0 as usize].0.join(&abs) {
+                self.queue(g, s);
+            }
+            return s;
+        }
         let s = StateId(b.states.len() as u32);
+        b.shapes.entry(shape).or_insert(s);
+        b.kinds.entry(kind).or_insert(s);
         b.states.push((abs.clone(), kind, None));
         b.by_key.insert((abs, kind), s);
         self.queue(g, s);
@@ -1007,7 +1116,7 @@ impl EngineState<()> for AbsState<'_, '_> {
         own: Option<InstanceId>,
         _: Option<()>,
     ) {
-        let pos = match lands(by, node, region, delay, None) {
+        let pos = match lands(by, node, region, delay, self.x.far) {
             Some(delta) => Pos::Pending(Key {
                 delta,
                 region,
