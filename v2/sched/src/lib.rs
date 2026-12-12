@@ -16,6 +16,8 @@
 mod interp;
 mod ir;
 mod plan;
+#[cfg_attr(not(test), expect(dead_code, reason = "the explorer builds walks"))]
+mod walk;
 
 pub use interp::execute;
 pub use ir::{
