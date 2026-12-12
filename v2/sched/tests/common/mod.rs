@@ -49,6 +49,12 @@ pub enum Act {
     Move(ProcessId, NodeId),
     /// Starts an instance at the node.
     Spawn(NodeId),
+    /// Ends the instance of the template spawned last, unless none was or it
+    /// is the one running.
+    KillSpawned(ProcessId),
+    /// Moves the instance of the template spawned last to the node, which is
+    /// of that template, unless none was or it is the one running.
+    MoveSpawned(ProcessId, NodeId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +64,10 @@ pub struct Script {
     pub counters: Vec<u32>,
     /// Each label logged, with its time.
     pub log: Vec<(&'static str, u64)>,
+    /// Indexed by node: its template.
+    pub templates: Vec<Option<ProcessId>>,
+    /// Each instance spawned, with its template, in spawn order.
+    pub spawned: Vec<(ProcessId, InstanceId)>,
 }
 
 impl Script {
@@ -76,6 +86,12 @@ impl Script {
             fx.event(id, EdgeSet::ANY | edge);
         }
     }
+
+    /// The instance of `p` spawned last, unless it is `running`.
+    fn last_spawned(&self, p: ProcessId, running: Option<InstanceId>) -> Option<InstanceId> {
+        let (_, i) = *self.spawned.iter().rev().find(|&&(q, _)| q == p)?;
+        (Some(i) != running).then_some(i)
+    }
 }
 
 impl Compute for Script {
@@ -84,7 +100,7 @@ impl Compute for Script {
     fn run(
         &mut self,
         node: NodeId,
-        _: Option<InstanceId>,
+        instance: Option<InstanceId>,
         arg: Option<u8>,
         fx: &mut impl Effects<u8>,
     ) -> Exit {
@@ -112,7 +128,19 @@ impl Compute for Script {
                 Act::Kill(p) => fx.interrupt(InstanceId(u64::from(p.0)), None),
                 Act::Move(p, n) => fx.interrupt(InstanceId(u64::from(p.0)), Some(n)),
                 Act::Spawn(n) => {
-                    fx.spawn(n);
+                    let p = self.templates[n.0 as usize].expect("a process segment");
+                    let i = fx.spawn(n);
+                    self.spawned.push((p, i));
+                }
+                Act::KillSpawned(p) => {
+                    if let Some(i) = self.last_spawned(p, instance) {
+                        fx.interrupt(i, None);
+                    }
+                }
+                Act::MoveSpawned(p, n) => {
+                    if let Some(i) = self.last_spawned(p, instance) {
+                        fx.interrupt(i, Some(n));
+                    }
                 }
             }
         }
@@ -186,8 +214,8 @@ impl Tb {
                         .push((target, Region::Active, Delay::Zero));
                 }
                 Act::Finish => facts.may_finish = true,
-                Act::Kill(p) => facts.may_kill.push(p),
-                Act::Move(_, n) => facts.may_interrupt.push(n),
+                Act::Kill(p) | Act::KillSpawned(p) => facts.may_kill.push(p),
+                Act::Move(_, n) | Act::MoveSpawned(_, n) => facts.may_interrupt.push(n),
                 Act::Spawn(n) => facts.may_spawn.push(n),
                 Act::Log(_) => {}
             }
@@ -205,6 +233,8 @@ impl Tb {
             vals: vec![0; self.events as usize],
             counters: vec![0; self.counters],
             log: Vec::new(),
+            templates: self.design.nodes.iter().map(|n| n.process).collect(),
+            spawned: Vec::new(),
         }
     }
 }

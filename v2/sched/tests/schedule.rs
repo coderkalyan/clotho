@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: MPL-2.0
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Schedules explored from designs' facts, run and replayed through the
+//! reference. Expected values come from the clause each test cites.
+
+mod common;
+
+use common::{Act, Tb, replayed};
+use sched::{Next, Plan, Schedule, Settings, Step};
+use sched_model::{EdgeSet, End, Error, EventId, Exit, ProcessId, Region};
+
+const WIDE: Settings = Settings { settle: 2 };
+
+fn explore(tb: &Tb, settings: &Settings) -> Schedule {
+    tb.design.validate();
+    Schedule::new(&tb.design, &Plan::new(&tb.design), settings)
+}
+
+/// Whether `next` tests a cell at run time.
+fn tests(next: &Next) -> bool {
+    match next {
+        Next::If { .. } => true,
+        Next::Advance(a) => tests(&a.then),
+        Next::Goto(_) | Next::Done => false,
+    }
+}
+
+/// `initial forever #5 clk = ~clk;`, `initial #32 $finish;` and
+/// `initial forever @(posedge clk) $display("edge");`. 9.4.1: clk toggles
+/// every 5 from 0, so 0→1, a posedge (Table 9-2), at 5, 15 and 25; 20.2:
+/// `$finish` at 32. Every delay is constant, so the schedule is one timeline
+/// whose edges test no cell: the only run-time test is whether the store
+/// woke the waiter.
+#[test]
+fn constant_delays_are_static() {
+    let mut tb = Tb::default();
+    let clk = tb.event();
+    let [c0, c1] = tb.process();
+    tb.def(
+        c0,
+        &[Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        c1,
+        &[Act::Toggle(clk), Act::Sched(c1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let [f0, f1] = tb.process();
+    tb.def(
+        f0,
+        &[Act::Sched(f1, 32, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(f1, &[Act::Finish], Exit::End, &[]);
+    let [w0, w1] = tb.process();
+    let k = tb.control(clk, EdgeSet::POS, w1);
+    tb.def(w0, &[], Exit::Wait(k), &[]);
+    tb.def(w1, &[Act::Log("edge")], Exit::Wait(k), &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.log, [("edge", 5), ("edge", 15), ("edge", 25)]);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 32));
+
+    assert_eq!(schedule.graphs.len(), 1);
+    let graph = &schedule.graphs[0];
+    assert!(!tests(&graph.start));
+    for state in &graph.states {
+        let next = match &state.step {
+            Step::Pass(pass) => &pass.next,
+            Step::End(next) => next,
+        };
+        assert!(!tests(next), "{state:?}");
+    }
+}
+
+/// `initial begin #5 $display("late"); end`, killed at 1 by another initial
+/// procedure (9.7 `kill`), when its event is pending: it never resumes. 4.5: a
+/// slot holding only the killed process's event is not entered, so simulation
+/// ends at 1.
+#[test]
+fn a_killed_process_never_resumes() {
+    let mut tb = Tb::default();
+    let [t0, t1] = tb.process();
+    tb.def(
+        t0,
+        &[Act::Sched(t1, 5, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(t1, &[Act::Log("late")], Exit::End, &[]);
+    let [k0, k1] = tb.process();
+    tb.def(
+        k0,
+        &[Act::Sched(k1, 1, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(k1, &[Act::Kill(ProcessId(0))], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert!(run.compute.log.is_empty());
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
+}
+
+/// `initial begin #2; forever @(e) e = ~e; end` (P),
+/// `initial begin @(e); f = 1; end` (Q),
+/// `initial #1 begin e = 1; if (c) f = 1; end` with c = 0 (S), and
+/// `initial @(f) $display("f");` (R). P's loop holds e's kind vertex, so it
+/// dominates Q though P does not run at 1. 9.4.2: at 1, S wakes Q, Q's store
+/// wakes R, and R displays in the same slot.
+#[test]
+fn a_node_dominated_through_an_event_runs_after_its_waker() {
+    let mut tb = Tb::default();
+    let (e, f) = (tb.event(), tb.event());
+    let [p0, pa, p1] = tb.process();
+    let on_e = tb.control(e, EdgeSet::ANY, p1);
+    tb.def(
+        p0,
+        &[Act::Sched(pa, 2, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(pa, &[], Exit::Wait(on_e), &[]);
+    tb.def(p1, &[Act::Toggle(e)], Exit::Wait(on_e), &[]);
+    let [q0, q1] = tb.process();
+    let q_on_e = tb.control(e, EdgeSet::ANY, q1);
+    tb.def(q0, &[], Exit::Wait(q_on_e), &[]);
+    tb.def(q1, &[Act::Store(f, 1)], Exit::End, &[]);
+    let [s0, s1] = tb.process();
+    tb.def(
+        s0,
+        &[Act::Sched(s1, 1, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(s1, &[Act::Store(e, 1)], Exit::End, &[]);
+    tb.design.nodes[s1.0 as usize]
+        .may_events
+        .push((f, EdgeSet::ALL));
+    let [r0, r1] = tb.process();
+    let on_f = tb.control(f, EdgeSet::ANY, r1);
+    tb.def(r0, &[], Exit::Wait(on_f), &[]);
+    tb.def(r1, &[Act::Log("f")], Exit::End, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!(run.compute.log, [("f", 1)]);
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
+}
+
+/// A process whose segment runs in the nonblocking assignment region, as
+/// sched-model lets a continuation, schedules a store to e and waits on e.
+/// 4.4.2.4: the region's events run before what they make pending in Active,
+/// so the store finds the process waiting and resumes it (9.4.2).
+#[test]
+fn a_wait_made_from_the_log_is_woken_in_the_pass() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let u = tb.node(None);
+    tb.def(u, &[Act::Store(e, 1)], Exit::End, &[]);
+    let [p0, p1, p2] = tb.process();
+    let on_e = tb.control(e, EdgeSet::ANY, p2);
+    tb.def(
+        p0,
+        &[Act::Sched(p1, 0, Region::Nba, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(
+        p1,
+        &[Act::Sched(u, 0, Region::Active, None)],
+        Exit::Wait(on_e),
+        &[],
+    );
+    tb.def(p2, &[Act::Log("woken")], Exit::End, &[]);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    assert_eq!(run.compute.log, [("woken", 0)]);
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
+}
+
+/// A segment of p in the nonblocking assignment region waits on e, before an
+/// update there that writes e, which comes first in node order. 4.6 b: the
+/// events run in creation order, so the update resumes p (9.4.2), which then
+/// displays after a further `#1`.
+#[test]
+fn an_update_wakes_a_wait_made_before_it_in_the_log() {
+    let mut tb = Tb::default();
+    let e = tb.event();
+    let u = tb.node(None);
+    tb.def(u, &[Act::Store(e, 1)], Exit::End, &[]);
+    let [p0, p1, p2, p3] = tb.process();
+    let on_e = tb.control(e, EdgeSet::ANY, p2);
+    let into = |n, delay, region| Act::Sched(n, delay, region, None);
+    tb.def(
+        p0,
+        &[into(p1, 0, Region::Nba), into(u, 0, Region::Nba)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(p1, &[], Exit::Wait(on_e), &[]);
+    tb.def(p2, &[into(p3, 1, Region::Active)], Exit::Yield, &[]);
+    tb.def(p3, &[Act::Log("p")], Exit::End, &[]);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    assert_eq!(run.compute.log, [("p", 1)]);
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
+}
+
+/// An event that toggles e and schedules itself again in its region, three
+/// times in all, and `initial begin @(e); #1 $display("p"); end`. With a loop
+/// that repeats once in a wave, the second toggle comes in a second wave,
+/// after p waits, whichever runs first. 9.4.2, 9.4.1: p displays at 1.
+#[test]
+fn a_loop_wakes_in_a_later_wave_what_waits_after_it() {
+    for loop_first in [false, true] {
+        let mut tb = Tb::default();
+        let e = tb.event();
+        tb.counters = 1;
+        let early = loop_first.then(|| (tb.node(None), tb.process::<1>()));
+        let [p0, p1, p2] = tb.process();
+        let (l, [s0]) = early.unwrap_or_else(|| (tb.node(None), tb.process::<1>()));
+        let on_e = tb.control(e, EdgeSet::ANY, p1);
+        tb.def(l, &[Act::Toggle(e), Act::Again(l, 0, 3)], Exit::End, &[]);
+        tb.def(
+            s0,
+            &[Act::Sched(l, 0, Region::Active, None)],
+            Exit::End,
+            &[],
+        );
+        tb.def(p0, &[], Exit::Wait(on_e), &[]);
+        tb.def(
+            p1,
+            &[Act::Sched(p2, 1, Region::Active, None)],
+            Exit::Yield,
+            &[],
+        );
+        tb.def(p2, &[Act::Log("p")], Exit::End, &[]);
+        let settings = Settings { settle: 1 };
+        let run = replayed(&tb, &explore(&tb, &settings));
+        assert_eq!(run.compute.log, [("p", 1)]);
+        assert_eq!((run.result, run.time), (Ok(End::Quiescent), 1));
+    }
+}
+
+/// p: `initial begin #0 : a0 $display("a0"); <a1 in the nonblocking assignment
+/// region> $display("a1"); end`, as sched-model lets a continuation, and a
+/// segment of q in that region that moves p back to a0. 4.6 b: the region's
+/// events run in creation order, so q's runs first; p's own is then stale, and
+/// p runs a0 again. In node order p's event runs first.
+#[test]
+fn an_instance_is_moved_from_the_log_before_its_own_event_there() {
+    let mut tb = Tb::default();
+    let [z, a0, a1] = tb.process();
+    let p = tb.design.nodes[z.0 as usize].process.expect("a process");
+    let into = |n, region| [Act::Sched(n, 0, region, None)];
+    tb.def(z, &into(a0, Region::Inactive), Exit::Yield, &[]);
+    tb.def(
+        a0,
+        &[Act::Log("a0"), Act::Sched(a1, 0, Region::Nba, None)],
+        Exit::Yield,
+        &[],
+    );
+    tb.def(a1, &[Act::Log("a1")], Exit::End, &[]);
+    let [q0, q1] = tb.process();
+    tb.def(q0, &into(q1, Region::Nba), Exit::Yield, &[]);
+    tb.def(q1, &[Act::Move(p, a0)], Exit::End, &[]);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    assert_eq!(run.compute.labels(), ["a0", "a0", "a1"]);
+    assert_eq!((run.result, run.time), (Ok(End::Quiescent), 0));
+}
+
+/// `always a = ~a;`: a process that continues with zero delay in its own
+/// region never lets the slot end (4.5), so it reaches the slot limit.
+#[test]
+fn a_zero_delay_loop_reaches_the_slot_limit() {
+    let mut tb = Tb::default();
+    let a = tb.event();
+    let [p0] = tb.process();
+    tb.def(
+        p0,
+        &[Act::Toggle(a), Act::Sched(p0, 0, Region::Active, None)],
+        Exit::Yield,
+        &[],
+    );
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!((run.result, run.time), (Err(Error::SlotLimit), 0));
+}
+
+/// A segment whose only way out is `$finish` (20.2).
+#[test]
+fn a_segment_that_can_only_finish() {
+    let mut tb = Tb::default();
+    let [p0] = tb.process();
+    tb.def(p0, &[Act::Finish], Exit::Yield, &[]);
+    let schedule = explore(&tb, &WIDE);
+    let run = replayed(&tb, &schedule);
+    assert_eq!((run.result, run.time), (Ok(End::Finish), 0));
+}
+
+/// A Postponed or Pre-Observed event that writes x, which a process waits
+/// on. 4.4.2.9, 4.4.3.5: a write there is an error. Compute reports a write
+/// only if it changes the value, so one that does not is not seen, and wakes
+/// nothing. Pre-Observed runs promoted into the Active region, and is still
+/// Pre-Observed code.
+#[test]
+fn a_write_in_a_read_only_region_is_an_error_if_reported() {
+    for region in [Region::Postponed, Region::PreObserved] {
+        for (v, expected) in [
+            (1, Err(Error::IllegalWrite(region, EventId(0)))),
+            (0, Ok(End::Quiescent)),
+        ] {
+            let mut tb = Tb::default();
+            let x = tb.event();
+            let n = tb.node(None);
+            tb.def(n, &[Act::Store(x, v)], Exit::End, &[]);
+            let [p0] = tb.process();
+            tb.def(p0, &[Act::Sched(n, 0, region, None)], Exit::End, &[]);
+            let [w0, w1] = tb.process();
+            let on_x = tb.control(x, EdgeSet::ANY, w1);
+            tb.def(w0, &[], Exit::Wait(on_x), &[]);
+            tb.def(w1, &[Act::Log("woken")], Exit::End, &[]);
+            let schedule = explore(&tb, &WIDE);
+            let run = replayed(&tb, &schedule);
+            assert!(run.compute.log.is_empty());
+            assert_eq!((run.result, run.time), (expected, 0));
+        }
+    }
+}
+
+/// 4.4.3.1: Preponed code may not write, nor schedule into another region of
+/// its slot; a later slot is not the current one. The Preponed node runs at
+/// 1, scheduled from 0.
+#[test]
+fn preponed_may_not_write_and_schedules_only_later() {
+    let x = EventId(0);
+    let cases = [
+        (
+            Act::Store(x, 1),
+            Err(Error::IllegalWrite(Region::Preponed, x)),
+            1,
+            &[][..],
+        ),
+        (
+            Act::Sched(sched_model::NodeId(0), 0, Region::Active, None),
+            Err(Error::IllegalSchedule(
+                Region::Preponed,
+                sched_model::NodeId(0),
+                Region::Active,
+            )),
+            1,
+            &[][..],
+        ),
+        (
+            Act::Sched(sched_model::NodeId(0), 1, Region::Active, None),
+            Ok(End::Quiescent),
+            2,
+            &[("late", 2)][..],
+        ),
+    ];
+    for (act, expected, time, log) in cases {
+        let mut tb = Tb::default();
+        let late = tb.node(None);
+        tb.def(late, &[Act::Log("late")], Exit::End, &[]);
+        assert_eq!(tb.event(), x);
+        let pre = tb.node(None);
+        tb.def(pre, &[act], Exit::End, &[]);
+        let [p0] = tb.process();
+        tb.def(
+            p0,
+            &[Act::Sched(pre, 1, Region::Preponed, None)],
+            Exit::End,
+            &[],
+        );
+        let run = replayed(&tb, &explore(&tb, &WIDE));
+        assert_eq!((run.result, run.time), (expected, time));
+        assert_eq!(run.compute.log, log);
+    }
+}
+
+/// 9.2.3: each final procedure runs once after the last slot, in an order the
+/// LRM leaves open; the reference follows the schedule's.
+#[test]
+fn final_procedures_run_once_each() {
+    let mut tb = Tb::default();
+    let [p0] = tb.process();
+    tb.def(p0, &[], Exit::End, &[]);
+    let finals = [tb.node(None), tb.node(None)];
+    tb.def(finals[0], &[Act::Log("f0")], Exit::End, &[]);
+    tb.def(finals[1], &[Act::Log("f1")], Exit::End, &[]);
+    tb.design.finals.extend(finals);
+    let run = replayed(&tb, &explore(&tb, &WIDE));
+    let mut labels = run.compute.labels();
+    labels.sort_unstable();
+    assert_eq!(labels, ["f0", "f1"]);
+}
