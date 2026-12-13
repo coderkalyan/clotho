@@ -13,7 +13,8 @@
 //! - the keys (Δ, region, node) where an event of a node of no process, or of
 //!   a spawned instance, may be pending;
 //! - for each template with an initial node, the positions its one instance
-//!   may be at: pending at a key, waiting at a control, or ended;
+//!   may be at: pending at a key, pending in another timeline, waiting at a
+//!   control, or ended;
 //! - the controls spawned instances may wait at.
 //!
 //! A pass's successor follows the facts of the nodes its walk can run, in the
@@ -24,9 +25,13 @@
 //! within the largest constant delay and positions are finite, so exploration
 //! ends.
 //!
-//! A schedule whose delay the facts leave open starts a timeline of its own
-//! ([`lands`]), which this explorer does not explore: [`Schedule::new`]
-//! refuses a design with one.
+//! Timelines started by a schedule that forks ([`lands`]: a `Dynamic` value
+//! no fixed site admits) run concurrently with the one explored, so their
+//! nodes interfere: they may kill, move or wake its instances, and an
+//! instance that left for one may come back by waiting at a control. The
+//! root's interfering nodes are those reachable from the targets of such
+//! schedules; any other timeline's are every node a root reaches. A design
+//! with no such schedule has one timeline and no interference.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU64;
@@ -38,8 +43,8 @@ use sched_model::{
 };
 
 use crate::ir::{
-    Advance, Cell, CellId, Graph, GraphId, Item, Next, Pass, Presence, Schedule, State, StateId,
-    Step, Walk, WalkId, lands,
+    Advance, Cell, CellId, Dynamic, Graph, GraphId, Item, Next, Pass, Presence, Schedule, State,
+    StateId, Step, Walk, WalkId, lands,
 };
 use crate::plan::Plan;
 use crate::walk::{self, Start};
@@ -75,6 +80,8 @@ impl Key {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Pos {
     Pending(Key),
+    /// Pending in another timeline.
+    Away,
     Waiting(ControlId),
     Ended,
 }
@@ -149,6 +156,24 @@ impl Abs {
     }
 }
 
+/// What nodes running in other timelines may do to this one.
+#[derive(Default)]
+struct Interference {
+    /// Indexed by template: whether one may end an instance of it.
+    kill: Vec<bool>,
+    /// Indexed by template: whether one may move an instance of it.
+    moves: Vec<bool>,
+    /// Controls one may satisfy.
+    wakes: BTreeSet<ControlId>,
+    /// Indexed by template: the controls an instance of it running there
+    /// may wait at.
+    waits: Vec<BTreeSet<ControlId>>,
+    /// Indexed by template: whether an instance of it running there may end.
+    ends: Vec<bool>,
+    /// Every control an instance running there may wait at.
+    any_wait: BTreeSet<ControlId>,
+}
+
 /// The kind of state: a pass of the events of a region, or the slot's end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
@@ -171,10 +196,12 @@ struct Building {
     states: Vec<(Abs, Kind, Option<State>)>,
     by_key: HashMap<(Abs, Kind), StateId>,
     start: Option<Next>,
+    /// Whether the root timeline runs here.
+    root: bool,
 }
 
 impl Building {
-    fn new() -> Self {
+    fn new(root: bool) -> Self {
         Self {
             cells: Vec::new(),
             index: HashMap::new(),
@@ -183,6 +210,7 @@ impl Building {
             states: Vec::new(),
             by_key: HashMap::new(),
             start: None,
+            root,
         }
     }
 
@@ -202,7 +230,10 @@ struct Explorer<'a> {
     tracked: Vec<Option<usize>>,
     /// Indexed by template: whether it may have spawned instances.
     spawnable: Vec<bool>,
+    /// For the root timeline's graph and for every other one.
+    interference: [Option<Interference>; 2],
     graphs: Vec<Building>,
+    by_start: HashMap<Abs, GraphId>,
     work: Vec<(GraphId, StateId)>,
     /// The states in `work`.
     queued: HashSet<(GraphId, StateId)>,
@@ -213,22 +244,15 @@ impl Schedule {
     ///
     /// # Panics
     ///
-    /// If `settings.settle` is 0, or a schedule's delay is
-    /// [`Delay::Dynamic`].
+    /// If `settings.settle` is 0.
     pub fn new(design: &Design, plan: &Plan, settings: &Settings) -> Self {
         assert!(settings.settle >= 1, "a loop runs at least once");
-        let forks = design
-            .nodes
-            .iter()
-            .flat_map(|f| f.may_schedule.iter())
-            .any(|&(_, _, d)| d == Delay::Dynamic);
-        assert!(!forks, "a Dynamic delay starts a timeline");
         Explorer::explore(design, plan, settings)
     }
 }
 
 impl<'a> Explorer<'a> {
-    /// Explores the root's graph.
+    /// Explores every graph.
     fn explore(design: &'a Design, plan: &'a Plan, settings: &Settings) -> Schedule {
         let templates = design.process_regions.len();
         let mut tracked = vec![None; templates];
@@ -251,10 +275,13 @@ impl<'a> Explorer<'a> {
             settle: settings.settle,
             tracked,
             spawnable,
+            interference: [None, None],
             graphs: Vec::new(),
+            by_start: HashMap::new(),
             work: Vec::new(),
             queued: HashSet::new(),
         };
+        x.interference = x.interference();
 
         let mut root = Abs {
             tracked: vec![BTreeSet::new(); count],
@@ -269,7 +296,23 @@ impl<'a> Explorer<'a> {
             };
             root.tracked[x.tracked[p.0 as usize].expect("tracked")].insert(Pos::Pending(key));
         }
-        x.graph(root);
+        x.graph(root, true);
+        let mut dynamic = Vec::new();
+        let targets: BTreeSet<(NodeId, Region)> = design
+            .nodes
+            .iter()
+            .flat_map(|f| f.may_schedule.iter())
+            .filter(|&&(_, _, d)| x.forks(d))
+            .map(|&(m, r, _)| (m, r))
+            .collect();
+        for (m, r) in targets {
+            let graph = x.graph(x.forked(m, r), false);
+            dynamic.push(Dynamic {
+                node: m,
+                region: r,
+                graph,
+            });
+        }
         while let Some((g, s)) = x.work.pop() {
             x.queued.remove(&(g, s));
             x.process(g, s);
@@ -290,13 +333,18 @@ impl<'a> Explorer<'a> {
             .collect();
         Schedule {
             graphs,
-            dynamic: Vec::new(),
+            dynamic,
             far: None,
         }
     }
 }
 
 impl Explorer<'_> {
+    /// Whether a schedule site with `delay` may start a timeline.
+    fn forks(&self, delay: Delay) -> bool {
+        delay == Delay::Dynamic
+    }
+
     fn template(&self, n: NodeId) -> Option<ProcessId> {
         self.design.nodes[n.0 as usize].process
     }
@@ -310,10 +358,161 @@ impl Explorer<'_> {
         self.template(n).and_then(|p| self.tracked[p.0 as usize])
     }
 
-    /// The root timeline's graph, starting at `abs`.
-    fn graph(&mut self, abs: Abs) -> GraphId {
-        self.graphs.push(Building::new());
+    /// The controls `n`'s events may satisfy.
+    fn satisfies(&self, n: NodeId) -> impl Iterator<Item = (ControlId, NodeId, ProcessId)> + '_ {
+        self.design.nodes[n.0 as usize]
+            .may_events
+            .iter()
+            .flat_map(move |&(e, kinds)| {
+                self.plan
+                    .wakes(e)
+                    .iter()
+                    .filter(move |w| w.accepts.intersects(kinds))
+                    .map(|w| (w.control, self.plan.node[w.resume as usize], w.process))
+            })
+    }
+
+    /// The interference on the root's graph and on every other graph.
+    fn interference(&self) -> [Option<Interference>; 2] {
+        let d = self.design;
+        let seeds: BTreeSet<NodeId> = d
+            .nodes
+            .iter()
+            .flat_map(|f| f.may_schedule.iter())
+            .filter(|&&(_, _, delay)| self.forks(delay))
+            .map(|&(m, _, _)| m)
+            .collect();
+        if seeds.is_empty() {
+            return [None, None];
+        }
+        // Everything a run in another timeline can lead to there.
+        let mut root = seeds.clone();
+        let mut work: Vec<NodeId> = seeds.into_iter().collect();
+        while let Some(n) = work.pop() {
+            let f = &d.nodes[n.0 as usize];
+            let next = f
+                .may_schedule
+                .iter()
+                .map(|&(m, _, _)| m)
+                .chain(f.may_spawn.iter().copied())
+                .chain(f.may_interrupt.iter().copied())
+                .chain(self.satisfies(n).map(|(_, m, _)| m))
+                .collect::<Vec<_>>();
+            for m in next {
+                if root.insert(m) {
+                    work.push(m);
+                }
+            }
+        }
+        let all: BTreeSet<NodeId> = (0..d.nodes.len() as u32)
+            .map(NodeId)
+            .filter(|&n| self.plan.dominator(n).is_some())
+            .collect();
+        [Some(self.summarize(&root)), Some(self.summarize(&all))]
+    }
+
+    fn summarize(&self, nodes: &BTreeSet<NodeId>) -> Interference {
+        let templates = self.design.process_regions.len();
+        let mut i = Interference {
+            kill: vec![false; templates],
+            moves: vec![false; templates],
+            waits: vec![BTreeSet::new(); templates],
+            ends: vec![false; templates],
+            ..Interference::default()
+        };
+        for &n in nodes {
+            let f = &self.design.nodes[n.0 as usize];
+            for &p in &f.may_kill {
+                i.kill[p.0 as usize] = true;
+            }
+            for &m in &f.may_interrupt {
+                i.moves[self.template(m).expect("validated").0 as usize] = true;
+            }
+            i.wakes.extend(self.satisfies(n).map(|(k, _, _)| k));
+            i.any_wait.extend(f.may_wait.iter().copied());
+            if let Some(p) = f.process {
+                i.waits[p.0 as usize].extend(f.may_wait.iter().copied());
+                i.ends[p.0 as usize] |= f.may_end;
+            }
+        }
+        i
+    }
+
+    /// Adds what other timelines may do to `abs`.
+    fn interfere(&self, abs: &mut Abs, root: bool) {
+        let Some(i) = &self.interference[usize::from(!root)] else {
+            return;
+        };
+        abs.spawned_wait.extend(i.any_wait.iter().copied());
+        for (p, slot) in self.tracked.iter().enumerate() {
+            let Some(t) = *slot else { continue };
+            let positions = &mut abs.tracked[t];
+            loop {
+                let before = positions.len();
+                let live = positions.iter().any(|&p| p != Pos::Ended);
+                if live && i.kill[p] {
+                    positions.insert(Pos::Ended);
+                }
+                if live && i.moves[p] {
+                    positions.insert(Pos::Away);
+                }
+                if positions
+                    .iter()
+                    .any(|&q| matches!(q, Pos::Waiting(k) if i.wakes.contains(&k)))
+                {
+                    positions.insert(Pos::Away);
+                }
+                if positions.contains(&Pos::Away) {
+                    positions.extend(i.waits[p].iter().map(|&k| Pos::Waiting(k)));
+                    if i.ends[p] {
+                        positions.insert(Pos::Ended);
+                    }
+                }
+                if positions.len() == before {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The state of a timeline a forking schedule of `m` into `r` starts.
+    fn forked(&self, m: NodeId, r: Region) -> Abs {
+        let tracked = self.tracked.iter().flatten().count();
+        let mut abs = Abs {
+            tracked: vec![BTreeSet::from([Pos::Away]); tracked],
+            ..Abs::default()
+        };
+        let key = Key {
+            delta: 0,
+            region: r,
+            node: m,
+        };
+        match (self.template(m), self.tracked_of(m)) {
+            (Some(p), Some(t)) if !self.spawnable[p.0 as usize] => {
+                abs.tracked[t] = BTreeSet::from([Pos::Pending(key)]);
+            }
+            (_, Some(t)) => {
+                abs.tracked[t].insert(Pos::Pending(key));
+                abs.events.insert(key);
+            }
+            (_, None) => {
+                abs.events.insert(key);
+            }
+        }
+        abs
+    }
+
+    /// The graph a timeline starting at `abs` runs in.
+    fn graph(&mut self, mut abs: Abs, root: bool) -> GraphId {
+        self.interfere(&mut abs, root);
+        if !root && let Some(&g) = self.by_start.get(&abs) {
+            return g;
+        }
+        self.graphs.push(Building::new(root));
         let g = GraphId(self.graphs.len() as u32 - 1);
+        if !root {
+            self.by_start.insert(abs.clone(), g);
+        }
         let start = self.choose(g, abs, order(At::Preponed), 0);
         self.graphs[g.0 as usize].start = Some(start);
         g
@@ -550,6 +749,7 @@ impl Explorer<'_> {
                 positions.insert(Pos::Ended);
             }
         }
+        self.interfere(&mut abs, self.graphs[g.0 as usize].root);
         let next = self.choose(g, abs, order(after(from)), 0);
         Pass {
             from,
@@ -661,7 +861,10 @@ impl Explorer<'_> {
             let delay = match delay {
                 Delay::Zero => 0,
                 Delay::Const(c) => c.get(),
-                Delay::Dynamic => unreachable!("refused by Schedule::new"),
+                // A value no fixed site admits: it forks, as any such does.
+                Delay::Dynamic => (1..)
+                    .find(|&v| lands(facts, m, region, v, None).is_none())
+                    .expect("finitely many sites"),
             };
             fx.schedule(m, delay, region, None);
         }
@@ -804,12 +1007,14 @@ impl EngineState<()> for AbsState<'_, '_> {
         own: Option<InstanceId>,
         _: Option<()>,
     ) {
-        let delta = lands(by, node, region, delay, None).expect("no schedule starts a timeline");
-        let pos = Pos::Pending(Key {
-            delta,
-            region,
-            node,
-        });
+        let pos = match lands(by, node, region, delay, None) {
+            Some(delta) => Pos::Pending(Key {
+                delta,
+                region,
+                node,
+            }),
+            None => Pos::Away,
+        };
         match (own.map(|i| self.x.class(i)), pos) {
             (Some(Class::Tracked(p)), pos) => {
                 self.tracked(p).insert(pos);
