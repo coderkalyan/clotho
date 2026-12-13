@@ -20,6 +20,7 @@
 #![feature(variant_count)]
 
 mod reference;
+pub mod slot;
 
 use std::num::NonZeroU64;
 
@@ -184,6 +185,20 @@ impl Region {
             Region::PreObserved => false,
             Region::Postponed => matches!(into, Region::Postponed),
             _ => true,
+        }
+    }
+
+    /// The region an event queued in this one runs from: 4.5 moves the active
+    /// region set into Active and the reactive set into Reactive; the others
+    /// run where they are queued.
+    pub const fn runs_in(self) -> Region {
+        use Region::*;
+        match self {
+            Active | Inactive | PreNba | Nba | PostNba | PreObserved | Observed | PostObserved => {
+                Active
+            }
+            Reactive | ReInactive | PreReNba | ReNba | PostReNba => Reactive,
+            Preponed | PreActive | PrePostponed | Postponed => self,
         }
     }
 }
