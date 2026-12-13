@@ -124,8 +124,8 @@ pub trait Queues<A>: Sized {
     /// events of `region` it would run next.
     fn holds(&self, region: Region) -> bool;
 
-    /// 4.5 "move events in R to the <first> region" of R's set and
-    /// "execute_region" of it, for R = `from`: runs, through [`Exec::run`],
+    /// 4.5 `move events in R to the <first> region` of R's set and
+    /// `execute_region` of it, for R = `from`: runs, through [`Exec::run`],
     /// the events of `from` the store held when the pass began and what they
     /// make pending in the region it runs in. A store of several timelines
     /// may leave events a run adds to `from` in a new timeline for the next
