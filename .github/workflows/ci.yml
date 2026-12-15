@@ -36,7 +36,9 @@ env:
   LLVM_RELEASE: "22.1.8"
   MSYS2_LLVM_PKGREL: "3"
   CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_MAXSIZE: 5G
+  # One build's objects take about 0.1 GB on every platform; a run holds at most
+  # the restored build and its own before the trim.
+  CCACHE_MAXSIZE: 500M
   # The frontend and backend precompile their internal headers; ccache only
   # caches files built against a PCH with this sloppiness
   # (https://ccache.dev/manual/4.7.4.html#_precompiled_headers).
@@ -314,9 +316,12 @@ jobs:
           restore-keys: ccache-${{ matrix.name }}/
 
       # ccache updates an entry's time on every hit, so the trim below can tell
-      # what this run used from what it restored.
+      # what this run used from what it restored. The statistics are kept in the
+      # cache directory; zero them so they describe this run.
       - name: Mark the start of the build
-        run: echo "CACHE_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "CACHE_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          ccache --zero-stats
 
       # -- build and test ---------------------------------------------------
       - name: Configure
