@@ -1,7 +1,7 @@
 # Continuous integration
 
 `.github/workflows/ci.yml` builds clotho and runs the correctness suite
-(`clotho_test`) plus a CLI smoke run on six targets. The performance cases under
+(`clotho_test`) plus a CLI smoke run on five targets. The performance cases under
 `tests/perf/` are deliberately excluded — they are measurement, not pass/fail.
 
 ## Triggers
@@ -13,7 +13,7 @@ where a platform regression would otherwise escape:
 | trigger | platforms |
 |---|---|
 | push to a feature branch, pull request | linux-x64 |
-| push to `main`, push to a `ci/*` branch, nightly (07:00 UTC), `workflow_dispatch` | all six, plus linux-x64-sanitize |
+| push to `main`, push to a `ci/*` branch, nightly (07:00 UTC), `workflow_dispatch` | all five, plus linux-x64-sanitize |
 
 `ci/*` exists because GitHub only offers `workflow_dispatch` for workflows that
 already exist on the default branch — without it there is no way to exercise the
@@ -72,7 +72,7 @@ both the CMake package and the development libraries:
 | platform | source of LLVM 22 |
 |---|---|
 | linux-x64, linux-arm64 | `apt.llvm.org` `llvm-22-dev` (the repo publishes amd64 and arm64) |
-| macos-arm64, macos-x64 | Homebrew `llvm@22` |
+| macos-arm64 | Homebrew `llvm@22` |
 | windows-x64, windows-arm64 | MSYS2 `CLANG64` / `CLANGARM64`, whose `llvm` package is 22.1.8 |
 
 Windows deliberately does *not* use LLVM's own release tarball. The only
@@ -140,6 +140,11 @@ that tries is rejected outright with no jobs scheduled at all.
 windows-arm64 included (106 of 106 ctest entries).
 
 Only windows-arm64 is advisory (`continue-on-error`); every other target gates.
+
+**macOS on Intel is not built.** Homebrew stopped building bottles for it in
+September 2026, so `brew install` compiled LLVM and its dependencies from source
+and ran into GitHub's six-hour job limit; LLVM publishes no x86_64 macOS release
+of 22; and GitHub retires its Intel macOS runners in 2027.
 
 **windows-arm64 never built libsva** before `c7978f9d`: every run from
 2026-10-19, when Zig entered CI, until then crashed (exit `0xC0000005`) in the
