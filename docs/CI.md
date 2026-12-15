@@ -87,11 +87,20 @@ the same LLVM 22.1.8 as a MinGW-w64/UCRT build, so none of those arise — and
 it is a ~600 MB pacman install rather than an 862 MB download plus a 3.5 GB
 extraction.
 
-What is cached is `ccache` and the FetchContent sources — slang is pinned to a
+What is cached is `ccache`, the FetchContent sources — slang is pinned to a
 SHA, so its clone cannot be shallow, and it dominates cold-build time far more
-than LLVM acquisition does. Caches live in GitHub's own Actions cache service,
-scoped per ref: a branch restores from its own ref or the default branch, never
-from a sibling, so a new branch cold-builds once until `main` has a cache.
+than LLVM acquisition does — and Zig's build of libsva, keyed on the Zig and
+libsva pins. Caches live in GitHub's own Actions cache service, 10 GB per
+repository, scoped per ref: a branch restores from its own ref or the default
+branch, never from a sibling, so a new branch cold-builds once until `main` has
+a cache.
+
+Every run restores; only `main` and `ci/*` save, so pull requests and feature
+branches add nothing. A save happens even when the tests fail. Before saving,
+ccache is trimmed to the entries this build used (ccache updates an entry's time
+on every hit), so the saved cache is one build's worth however many commits fed
+it. Entries are immutable, so each save adds one; the `prune-caches` job keeps the
+newest entry of each cache on the ref and deletes the rest.
 
 ccache cannot be trusted with `#embed`: it keys a translation unit on its
 preprocessed text and headers, not on the bytes `#embed` reads, so a cached
