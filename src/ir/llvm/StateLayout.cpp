@@ -1687,8 +1687,14 @@ void Backend::build_ports() {
     }
 
     // The wake bits each canonical port's code decides from (PortLayout::need,
-    // all): joined over every signal the layout serves, in every instance, so the
-    // code shared by the instances is right for each of them.
+    // all). Code that stores to a port is shared two ways: the instances of the
+    // port's own unit share their code, and the instances of a unit that imports
+    // the signal share theirs, reaching whatever signal binding k names in each
+    // through the record (bound_port). The layout of a parent's signal is per
+    // position in the parent, so two instances of one child can be bound to
+    // signals of different layouts, and code lowered for the first must be right
+    // for the second. So the bits are joined over every signal of the layout, and
+    // then over every layout a binding ordinal of a unit names in any instance.
     if (!config_.port_wake_needs) {
         return;
     }
@@ -1709,6 +1715,49 @@ void Backend::build_ports() {
         }
         pl.need |= mask;
         pl.all &= mask;
+    }
+
+    std::vector<uint32_t> root(port_layouts_.size());
+    std::iota(root.begin(), root.end(), 0u);
+    const auto find = [&](uint32_t p) {
+        while (root[p] != p) {
+            root[p] = root[root[p]];
+            p       = root[p];
+        }
+        return p;
+    };
+    // Per unit, the layout its binding k names in the first instance seen.
+    ankerl::unordered_dense::map<uint32_t, std::vector<uint32_t>> first;
+    for (const Anchor& a : anchors_) {
+        if (a.unit == InstanceScope::no_unit) {
+            continue;
+        }
+        std::vector<uint32_t>& at = first[a.unit];
+        if (at.size() < a.externs.size()) {
+            at.resize(a.externs.size(), no_port);
+        }
+        for (uint32_t k = 0; k < a.externs.size(); ++k) {
+            const auto si = static_cast<uint32_t>(a.externs[k]);
+            if (slots_[si].anchor == SignalSlot::no_anchor || port_idx_[si] == no_port ||
+                port_layouts_[port_idx_[si]].mask == no_port_elem) {
+                continue;
+            }
+            if (at[k] == no_port) {
+                at[k] = port_idx_[si];
+            } else {
+                root[find(port_idx_[si])] = find(at[k]);
+            }
+        }
+    }
+    std::vector<uint32_t> need(port_layouts_.size(), 0);
+    std::vector<uint32_t> all(port_layouts_.size(), ~0u);
+    for (uint32_t p = 0; p < port_layouts_.size(); ++p) {
+        need[find(p)] |= port_layouts_[p].need;
+        all[find(p)] &= port_layouts_[p].all;
+    }
+    for (uint32_t p = 0; p < port_layouts_.size(); ++p) {
+        port_layouts_[p].need = need[find(p)];
+        port_layouts_[p].all  = all[find(p)];
     }
 }
 

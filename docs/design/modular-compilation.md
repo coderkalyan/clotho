@@ -55,8 +55,12 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   cv32e40p against per-instance specialization, which shares no code. The mask's
   bits are also a joined summary entry per port (`PortLayout::need`, `all`, under
   `port_wake_needs`): the wake code tests only the buckets, triggers and dump some
-  binding has, and runs untested an Any bucket every binding has. Force and
-  procedural assignment of a port (LRM 10.6) is a joined summary entry too.
+  binding has, and runs untested an Any bucket every binding has. The join covers
+  every port the shared code can reach: the port's own position in every instance,
+  and every port a unit's binding ordinal names in any of its instances, since a
+  parent's ports are laid out per parent position and two instances of one child
+  can be bound to ports of different layouts. Force and procedural assignment of
+  a port (LRM 10.6) is a joined summary entry too.
 
 ## Invariants
 
