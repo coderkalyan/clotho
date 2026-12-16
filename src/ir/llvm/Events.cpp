@@ -1396,6 +1396,7 @@ llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
     f->addFnAttr(llvm::Attribute::NoInline);
     f->addFnAttr(llvm::Attribute::NoUnwind);
     bound_notify_fns_.emplace(key, f);
+    module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
@@ -1477,6 +1478,7 @@ llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
     f->addFnAttr(llvm::Attribute::NoInline);
     f->addFnAttr(llvm::Attribute::NoUnwind);
     bound_store_fns_.emplace(key, f);
+    module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
@@ -2279,6 +2281,7 @@ llvm::Function* Backend::static_scan_fn(bool vcd, uint32_t edge) {
     }
     llvm::Function* const f = shared_fn(*m, llvm::FunctionType::get(b_.getVoidTy(), params, false), name);
     static_scan_fns_.emplace(key, f);
+    module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));

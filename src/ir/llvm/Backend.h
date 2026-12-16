@@ -5745,6 +5745,9 @@ private:
     std::map<std::tuple<llvm::Module*, llvm::StructType*, uint32_t, uint32_t>, llvm::Function*> bound_notify_fns_;
     // bound_store_fn per LLVM module, port layout, plane count and joined wake bits.
     std::map<std::tuple<llvm::Module*, llvm::StructType*, bool, uint32_t, uint32_t>, llvm::Function*> bound_store_fns_;
+    // Every function the three caches above hold, in whichever module: the helpers the
+    // shared-code check compares by their code (CodeText::Helpers).
+    ankerl::unordered_dense::set<const llvm::Function*> module_helpers_;
     // The dump-var touch of the store being serviced, while service_wait_queue
     // offers it to the Any bucket's scan; `taken` once a scan carries it.
     struct VcdFold {

@@ -72,9 +72,10 @@ std::string window(const std::string& s, size_t at) {
 
 } // namespace
 
-CodeText::CodeText(llvm::Function* fn)
+CodeText::CodeText(llvm::Function* fn, const Helpers& helpers)
   : fn_(fn)
-  , mst_(fn->getParent(), /*ShouldInitializeAllMetadata=*/false) {
+  , mst_(fn->getParent(), /*ShouldInitializeAllMetadata=*/false)
+  , module_helpers_(helpers) {
     std::string text;
     {
         llvm::raw_string_ostream os(text);
@@ -129,7 +130,8 @@ static bool is_sink(const llvm::GlobalVariable& gv) {
 }
 
 // The private constants of the function's own module that its instructions name,
-// directly or through other constants.
+// directly or through other constants, and the backend's helpers in that module it
+// calls (Helpers), with what they name in turn.
 void CodeText::gather(const llvm::Constant* c, ankerl::unordered_dense::set<const llvm::Constant*>& seen) {
     if (!seen.insert(c).second) {
         return;
@@ -138,6 +140,21 @@ void CodeText::gather(const llvm::Constant* c, ankerl::unordered_dense::set<cons
         if (gv->getParent() == fn_->getParent() && gv->hasLocalLinkage() && gv->hasInitializer() && (gv->isConstant() || is_sink(*gv))) {
             constants_.emplace(operand_token(gv), gv);
             gather(gv->getInitializer(), seen);
+        }
+        return;
+    }
+    if (const auto* f = llvm::dyn_cast<llvm::Function>(c)) {
+        if (f != fn_ && f->getParent() == fn_->getParent() && !f->isDeclaration() && module_helpers_.contains(f)) {
+            helpers_.emplace(operand_token(f), f);
+            for (const llvm::BasicBlock& bb : *f) {
+                for (const llvm::Instruction& inst : bb) {
+                    for (const llvm::Use& u : inst.operands()) {
+                        if (const auto* sub = llvm::dyn_cast<llvm::Constant>(u.get())) {
+                            gather(sub, seen);
+                        }
+                    }
+                }
+            }
         }
         return;
     }
@@ -180,6 +197,22 @@ std::string CodeText::token(std::string_view tok, unsigned depth) {
     if (tok.front() == '@') {
         if (depth == 0 && tok == own_) {
             return "@FN";
+        }
+        if (const auto h = helpers_.find(std::string(tok)); h != helpers_.end() && depth < max_depth) {
+            // A helper that calls itself, directly or around a cycle, names the one
+            // whose text is being made.
+            const auto [held, fresh] = content_.try_emplace(h->first, "SELF");
+            if (fresh) {
+                std::string body;
+                {
+                    llvm::raw_string_ostream os(body);
+                    h->second->Value::print(os, mst_);
+                }
+                const std::string inner = rewrite(body, depth + 1);
+                held->second =
+                  std::format("fn#{:x}", ankerl::unordered_dense::detail::wyhash::hash(inner.data(), inner.size()));
+            }
+            return "@{" + held->second + "}";
         }
         const auto it = constants_.find(std::string(tok));
         if (it == constants_.end() || depth >= max_depth) {
