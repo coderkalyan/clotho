@@ -3337,7 +3337,7 @@ private:
     // layout (the bound_notify_fns_ / bound_store_fns_ caches).
     llvm::Function* bound_notify_fn(const PortLayout& pl);
     llvm::Function* bound_store_fn(const PortLayout& pl, bool four);
-    void            emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want);
+    void            emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want, llvm::Value* x);
 
     void emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, const TraceCause& why);
 

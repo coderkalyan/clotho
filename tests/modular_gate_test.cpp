@@ -266,6 +266,34 @@ void only_unit_changed(const std::string& base, const std::string& edited, std::
     }
 }
 
+// The unit modules that changed, counted by definition (the name up to its first
+// `.`) as "name:count" in name order, on each side: exactly `units`.
+void units_changed(const std::string&                                         base,
+                   const std::string&                                         edited,
+                   std::initializer_list<std::pair<std::string_view, size_t>> units) {
+    const auto [gone, fresh] = differing(modules_of(base), modules_of(edited));
+    const auto spell         = [](const std::map<std::string, size_t>& n) {
+        std::string out;
+        for (const auto& [name, count] : n) {
+            out += (out.empty() ? "" : " ") + name + ":" + std::to_string(count);
+        }
+        return out;
+    };
+    const auto by_definition = [&](const std::vector<std::string>& names) {
+        std::map<std::string, size_t> n;
+        for (const auto& name : names) {
+            ++n[name.substr(0, name.find('.'))];
+        }
+        return spell(n);
+    };
+    std::map<std::string, size_t> want;
+    for (const auto& [unit, count] : units) {
+        want[std::string(unit)] = count;
+    }
+    CHECK(by_definition(gone) == spell(want));
+    CHECK(by_definition(fresh) == spell(want));
+}
+
 } // namespace
 
 TEST_CASE("a rich design: an edit to one definition changes its units' modules only") {
@@ -288,9 +316,11 @@ TEST_CASE("a rich design: what an edit adds to the design's numbering changes no
     }
     // The top writes the ports of the module in the middle and services their wake
     // buckets: what it finds there is the port's, not a place in the module's record,
-    // which what the module gains elsewhere moves.
+    // which what the module gains elsewhere moves. The edit also waits on `posedge s0`,
+    // which no binding of leaf #(1)'s `ev_seen` waited on, so that unit's stores to the
+    // port test the new bit (S33, `PortLayout::need`).
     SUBCASE("the same in a middle module") {
-        only_unit_changed(base, rich({ .pair_extra = kPairExtra }), "pair", 1);
+        units_changed(base, rich({ .pair_extra = kPairExtra }), { { "pair", 1 }, { "leaf", 1 } });
     }
     SUBCASE("an assertion in a middle module") {
         only_unit_changed(base, rich({ .pair_extra = "assert property (@(posedge s0) t0 != 8'hfe) else $error(\"t0\");" }),
@@ -304,23 +334,29 @@ TEST_CASE("a rich design: what an edit adds to the design's numbering changes no
     }
 }
 
-// A port's storage is its parent's, and every writer of it services all three edges
-// through its port whatever waits there (modular-compilation.md, "The boundary"),
-// so a wait on a port's edge, from either side of the port, changes the waiting
-// unit's code and no writer's.
-TEST_CASE("a rich design: a new wait on a port's edge changes only the waiting unit") {
+// A port's storage is its parent's, and every writer of it services the edges some
+// binding of the port waits on (modular-compilation.md, "The boundary"; S33 in
+// scheduler-rules.md): those bits are a joined summary entry of the writer's key. So
+// a wait on an edge of a port, from either side of it, changes the waiting unit's
+// code and, when no binding waited on that edge before, the code of the units that
+// write the port.
+TEST_CASE("a rich design: a new wait on a port's edge changes the waiting unit and the port's writers") {
     // Each waiting process prints, so unread-logic removal keeps it.
     const std::string base = rich({});
     SUBCASE("a leaf waits on an edge of its input, which the top writes") {
-        only_unit_changed(base, rich({ .leaf_extra = "always @(negedge clk) if (d == 8'hff) $display(\"d\");" }),
-                          "leaf", 2);
+        units_changed(base,
+                      rich({ .leaf_extra = "always @(negedge clk) if (d == 8'hff) $display(\"d\");" }),
+                      { { "leaf", 2 }, { "top", 1 } });
     }
+    // s0 is leaf #(1)'s `ev_seen` in l0; leaf #(2) is bound to s2 only.
     SUBCASE("a middle module waits on an edge of a signal a leaf's output writes") {
-        only_unit_changed(base, rich({ .pair_extra = "always @(negedge s0) $display(\"s0\");" }), "pair", 1);
+        units_changed(
+          base, rich({ .pair_extra = "always @(negedge s0) $display(\"s0\");" }), { { "pair", 1 }, { "leaf", 1 } });
     }
     SUBCASE("a middle module waits on an edge of its input, which the top writes") {
-        only_unit_changed(base, rich({ .pair_extra = "always @(negedge clk) if (t0 == 8'hff) $display(\"t0\");" }),
-                          "pair", 1);
+        units_changed(base,
+                      rich({ .pair_extra = "always @(negedge clk) if (t0 == 8'hff) $display(\"t0\");" }),
+                      { { "pair", 1 }, { "top", 1 } });
     }
 }
 

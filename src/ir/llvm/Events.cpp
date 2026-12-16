@@ -1184,20 +1184,31 @@ bool Backend::service_wait_queue(Signal       sig,
         return false;
     }
     const SignalSlot& slot = slot_of(sig);
-    if (uniform(sig) && !trace_on() && port_reachable(slot)) {
+    if (uniform(sig) && port_reachable(slot)) {
         // Bound storage: the store tests only whether its value changed and
         // whether the port's wake mask names anything (a bucket, a trigger, a
         // dump), and hands the shared bound_store_fn the LSB planes, which it
         // classifies into edges. The dump-var touch rides along, so the caller
         // makes none. A port none of whose bindings sets a bit wakes nothing and
         // touches no dump here; one every binding sets a bit of needs no mask test
-        // (PortLayout::need, all).
-        const PortLayout& pl = *port_of(slot);
-        if (pl.need == 0) {
+        // (PortLayout::need, all). Traced, the same code runs: the store reports
+        // its change first, as every bracket does, and hands its storage to the
+        // wakes (docs/design/scheduler-trace.md, `change`).
+        const PortLayout&  pl = *port_of(slot);
+        llvm::Value* const x  = trace_on() ? storage_ptr(slot) : nullptr;
+        if (pl.need == 0 && x == nullptr) {
             return true;
         }
         const EdgeFacts f =
           emit_edge_facts(old_mm, new_mm, slot.width, slot.four_state, old_z, new_z, false, false, true);
+        if (x != nullptr) {
+            TraceSeen t = trace_seen_words(old_mm, new_mm, old_z, new_z, slot.width, slot.four_state, slot.has_z);
+            t.any       = f.changed;
+            emit_trace_change(path, sig, x, t);
+            if (pl.need == 0) {
+                return true;
+            }
+        }
         auto* const i32  = b_.getInt32Ty();
         auto* const fn   = b_.GetInsertBlock()->getParent();
         auto* const chg  = llvm::BasicBlock::Create(ctx_, "bound.changed", fn);
@@ -1228,7 +1239,11 @@ bool Backend::service_wait_queue(Signal       sig,
             return b_.CreateOr(bits, b_.CreateShl(b_.CreateZExt(may, i32), b_.getInt32(1)));
         };
         llvm::Value* const edges = b_.CreateOr(lsb(old_mm), b_.CreateShl(lsb(new_mm), b_.getInt32(2)));
-        b_.CreateCall(bound_store_fn(pl, slot.four_state), { port_elem_ptr(slot, 0), mask, edges });
+        llvm::SmallVector<llvm::Value*, 4> args{ port_elem_ptr(slot, 0), mask, edges };
+        if (x != nullptr) {
+            args.push_back(x);
+        }
+        b_.CreateCall(bound_store_fn(pl, slot.four_state), args);
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
         return true;
@@ -1259,11 +1274,11 @@ bool Backend::service_wait_queue(Signal       sig,
 
 // Fire each of `sig`'s per-edge buckets that exists behind one branch on its fact.
 // Bound storage reached through its port has every bucket, `<= @` trigger id
-// included, and is served by emit_bound_notify.
+// included, and is served by emit_bound_notify, traced or not.
 void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
     const auto i     = static_cast<uint32_t>(sig);
     const bool canon = uniform(sig) && port_reachable(slot_of(sig));
-    if (canon && !trace_on()) {
+    if (canon) {
         emit_bound_notify(sig, f, nullptr);
         return;
     }
@@ -1348,7 +1363,12 @@ void Backend::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mas
     auto* const        cont = llvm::BasicBlock::Create(ctx_, "bound.cont", fn);
     b_.CreateCondBr(b_.CreateICmpNE(want, b_.getInt32(0)), body, cont);
     b_.SetInsertPoint(body);
-    b_.CreateCall(bound_notify_fn(pl), { port_elem_ptr(s, 0), want });
+    llvm::SmallVector<llvm::Value*, 3> args{ port_elem_ptr(s, 0), want };
+    if (trace_on()) {
+        // The storage the writer reaches, which the trace's wakes name.
+        args.push_back(storage_ptr(s));
+    }
+    b_.CreateCall(bound_notify_fn(pl), args);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -1378,21 +1398,28 @@ void Backend::fire_port_trigger(Signal sig, uint32_t edge) {
 }
 
 // The wake of a bound signal's change, shared by every store site of the module
-// with port layout `pl` (service_wake_buckets): (port ptr, want i32), `want` the
-// change's edge facts masked by the port's wake mask (PortLayout::mask). Starts
-// the change's release moment when it satisfies a `<= @` trigger, then per edge
-// scans the static bucket, the dynamic one and fires the trigger `want` names.
+// with port layout `pl` (service_wake_buckets): (port ptr, want i32[, traced
+// storage ptr]), `want` the change's edge facts masked by the port's wake mask
+// (PortLayout::mask). Starts the change's release moment when it satisfies a
+// `<= @` trigger, then per edge scans the static bucket, the dynamic one and fires
+// the trigger `want` names.
 llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
     llvm::Module* const m   = &env_->llmod;
     const auto          key = std::make_tuple(m, pl.ty, pl.need, pl.all);
     if (const auto it = bound_notify_fns_.find(key); it != bound_notify_fns_.end()) {
         return it->second;
     }
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    auto* const i32 = b_.getInt32Ty();
+    auto* const              ptr = llvm::PointerType::getUnqual(ctx_);
+    auto* const              i32 = b_.getInt32Ty();
+    std::vector<llvm::Type*> params{ ptr, i32 };
+    if (trace_on()) {
+        params.push_back(ptr);
+    }
     // Named alike in every module; LLVM numbers a second layout's within one.
-    llvm::Function* const f = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr, i32 }, false),
-                                                     llvm::Function::InternalLinkage, "clotho.notify.bound", *m);
+    llvm::Function* const f = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), params, false),
+                                                     llvm::Function::InternalLinkage,
+                                                     "clotho.notify.bound",
+                                                     *m);
     f->addFnAttr(llvm::Attribute::NoInline);
     f->addFnAttr(llvm::Attribute::NoUnwind);
     bound_notify_fns_.emplace(key, f);
@@ -1400,7 +1427,7 @@ llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
-    emit_bound_wake(pl, f->getArg(0), f->getArg(1));
+    emit_bound_wake(pl, f->getArg(0), f->getArg(1), trace_on() ? f->getArg(2) : nullptr);
     b_.CreateRetVoid();
     return f;
 }
@@ -1410,7 +1437,9 @@ llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
 // dynamic scan and the trigger. Only for what some binding of the port has
 // (PortLayout::need); a callee reached only on a change has the Any bit in `want`,
 // so an Any bucket or trigger every binding has runs untested (PortLayout::all).
-void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want) {
+// `x`, traced, is the storage the writer reached, which the wakes report; null
+// otherwise.
+void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want, llvm::Value* x) {
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* const i32  = b_.getInt32Ty();
     auto* const i64  = b_.getInt64Ty();
@@ -1444,11 +1473,11 @@ void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Val
                               static_cast<uint32_t>(Edge::Negative) }) {
         const bool any = e == static_cast<uint32_t>(Edge::Any);
         wake(1u << (PortLayout::mask_sta + e), any, "sta", [&] {
-            emit_static_scan_rt(elem(ptr, pl.sta[e]), { .kind = RT_TRACE_STATIC, .fact = e });
+            emit_static_scan_rt(elem(ptr, pl.sta[e]), { .kind = RT_TRACE_STATIC, .fact = e, .obj = x });
         });
         wake(1u << (PortLayout::mask_dyn + e), any, "dyn", [&] {
-            emit_dynamic_scan_rt(elem(ptr, pl.dyn[e].base), elem(ptr, pl.dyn[e].len),
-                                 { .kind = RT_TRACE_DYNAMIC, .fact = e });
+            emit_dynamic_scan_rt(
+              elem(ptr, pl.dyn[e].base), elem(ptr, pl.dyn[e].len), { .kind = RT_TRACE_DYNAMIC, .fact = e, .obj = x });
         });
         if (!trigger_id_.empty()) {
             wake(1u << (PortLayout::mask_trig + e), any, "trig", [&] {
@@ -1460,9 +1489,9 @@ void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Val
 
 // A changed store to bound storage, shared by every such store site of the module
 // with port layout `pl` and plane count `four` (service_wait_queue): (port ptr,
-// mask i32, lsb i32), `mask` the port's nonzero wake mask, `lsb` the old (bits
-// 0-1) and new (bits 2-3) value's LSB planes. Classifies the edges as
-// emit_edge_facts does for the whole value, wakes what the mask names
+// mask i32, lsb i32[, traced storage ptr]), `mask` the port's nonzero wake mask,
+// `lsb` the old (bits 0-1) and new (bits 2-3) value's LSB planes. Classifies the
+// edges as emit_edge_facts does for the whole value, wakes what the mask names
 // (emit_bound_wake), and touches the dump-var index of a dumped signal.
 llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
     llvm::Module* const m   = &env_->llmod;
@@ -1470,11 +1499,17 @@ llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
     if (const auto it = bound_store_fns_.find(key); it != bound_store_fns_.end()) {
         return it->second;
     }
-    auto* const i32 = b_.getInt32Ty();
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
+    auto* const              i32 = b_.getInt32Ty();
+    auto* const              ptr = llvm::PointerType::getUnqual(ctx_);
+    std::vector<llvm::Type*> params{ ptr, i32, i32 };
+    if (trace_on()) {
+        params.push_back(ptr);
+    }
     // Named alike in every module; LLVM numbers a second shape's within one.
-    llvm::Function* const f = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr, i32, i32 }, false),
-                                                     llvm::Function::InternalLinkage, "clotho.store.bound", *m);
+    llvm::Function* const f = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), params, false),
+                                                     llvm::Function::InternalLinkage,
+                                                     "clotho.store.bound",
+                                                     *m);
     f->addFnAttr(llvm::Attribute::NoInline);
     f->addFnAttr(llvm::Attribute::NoUnwind);
     bound_store_fns_.emplace(key, f);
@@ -1485,6 +1520,7 @@ llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
     llvm::Value* const port = f->getArg(0);
     llvm::Value* const mask = f->getArg(1);
     llvm::Value* const lsb  = f->getArg(2);
+    llvm::Value* const x    = trace_on() ? f->getArg(3) : nullptr;
     // A one-bit value of the slot's planes: must, then may for a 4-state slot.
     llvm::Type* const  bit  = b_.getIntNTy(four ? 2 : 1);
     const EdgeFacts    e    = emit_edge_facts(b_.CreateTrunc(lsb, bit), b_.CreateTrunc(b_.CreateLShr(lsb, 2), bit), 1, four,
@@ -1510,9 +1546,9 @@ llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
                               (1u << (PortLayout::mask_trig + static_cast<uint32_t>(Edge::Any)));
     const uint32_t vcd_bit  = 1u << PortLayout::mask_vcd;
     if ((pl.all & any_bits) != 0) {
-        emit_bound_wake(pl, port, want);
+        emit_bound_wake(pl, port, want, x);
     } else if ((pl.need & ~vcd_bit) != 0) {
-        when(b_.CreateICmpNE(want, b_.getInt32(0)), "wake", [&] { emit_bound_wake(pl, port, want); });
+        when(b_.CreateICmpNE(want, b_.getInt32(0)), "wake", [&] { emit_bound_wake(pl, port, want, x); });
     }
     if (pl.vcd != no_port_elem && (pl.need & vcd_bit) != 0) {
         const auto touch = [&] {
