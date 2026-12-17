@@ -47,7 +47,7 @@
 
 namespace clotho::dap {
 
-namespace {
+namespace impl { // sveval build workaround: glaze reflection needs linkage under clang 22
 
 // The framing layer is shared with the language server (src/transport); these
 // are the only names this file takes from it.
@@ -795,7 +795,8 @@ void Adapter::on_cancel(const Request& request) {
     ack(request);
 }
 
-} // namespace
+} // namespace impl
+using namespace impl;
 
 [[noreturn]] void serve(std::string_view version, std::string_view argv0) {
     Adapter adapter(version, argv0);

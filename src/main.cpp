@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -522,6 +523,25 @@ int main(int argc, char** argv) {
     // slang's -j/--threads sizes its parser; the same count sizes the LLVM
     // compile pool, so the tool has one thread knob rather than two.
     config.compile_jobs = driver->options.numThreads.value_or(0);
+    // sveval measurement patch, not for commit: SVEVAL_CLOTHO_GATES=nofuse,nocombfuse,nothunk
+    // turns off the as-if scheduling optimizations the CLI deliberately does not expose.
+    if (const char* gates = std::getenv("SVEVAL_CLOTHO_GATES")) {
+        const std::string_view g = gates;
+        size_t                 at = 0;
+        while (at <= g.size()) {
+            const size_t           end  = std::min(g.find(',', at), g.size());
+            const std::string_view name = g.substr(at, end - at);
+            if (name == "nofuse") {
+                config.fuse      = false;
+                config.comb_fuse = false; // requires fuse
+            } else if (name == "nocombfuse") {
+                config.comb_fuse = false;
+            } else if (name == "nothunk") {
+                config.thunk = false;
+            }
+            at = end + 1;
+        }
+    }
     for (const std::string& name : options.stats) {
         if (name == "dedup") {
             config.stats |= static_cast<uint32_t>(Stat::Dedup);
