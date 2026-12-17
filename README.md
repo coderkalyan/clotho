@@ -1,124 +1,194 @@
-# clotho
+# Clotho
 
-A SystemVerilog simulator that JIT-compiles the design to native code.
+**A fast, open SystemVerilog simulator.**
 
-clotho reads SystemVerilog, elaborates it with [slang](https://sv-lang.com/),
-lowers it through its own IR to LLVM IR, compiles that with the LLVM ORC JIT,
-and runs the result against an event-driven scheduler. There is no interpreter
-and no generated C++ to build: `clotho run design.sv` goes from source to a
-running simulation in one process.
-
-Targeting IEEE 1800-2023 (the LRM) in full. Not there yet — `docs/TODO.md`
-lists what is still missing, by milestone. Anything clotho does not
-implement fails loudly; it never silently accepts a construct it cannot
-correctly simulate.
-
-## Status
-
-Working today: Verilog-2005 RTL, the SystemVerilog data model (packed and
-unpacked aggregates, dynamic arrays, queues, associative arrays, strings,
-classes), processes and fine-grained timing control, interfaces, packages,
-generate, gates and net resolution, immediate and concurrent assertions,
-DPI-C import and export, and VCD output. A language server and a debug adapter
-exist but are not in release builds yet (see "Building"). See `docs/TODO.md` for
-what is missing and `docs/design/` for how the interesting parts work.
-
-## Building
-
-Requirements: a C++23 compiler (clang is what we test), CMake 3.20+, Ninja,
-LLVM 22 development libraries with lld, compiler-rt's builtins and libc++'s
-headers (on Debian or Ubuntu: `llvm-22-dev liblld-22-dev libclang-rt-22-dev
-libc++-22-dev`), and Python 3 (slang's build needs an interpreter). slang,
-doctest and unordered\_dense are fetched by CMake at configure time, and glaze
-with the `CLOTHO_LSP` and `CLOTHO_DAP` options below.
+Clotho is an event-driven, four-state SystemVerilog simulator that JIT-compiles
+your design to native code with LLVM. It pairs an interpreter's quick turnaround
+with native-code execution: there is no generated C++ and no build step, so one
+command takes you from source to a running simulation.
 
 ```sh
+clotho run tb.sv rtl.sv
+```
+
+When the design settles, `clotho build` turns it into a standalone executable
+for long regressions and CI.
+
+> [!WARNING]
+> Clotho is **alpha** software. It already covers much of SystemVerilog and runs
+> real-world designs such as picorv32, Ibex, VeeR EL2 and Rocket Chip, but not
+> the full language yet. [`docs/TODO.md`](docs/TODO.md) lists what is missing.
+
+## Features
+
+- **IEEE 1800-2023 SystemVerilog**, plus Verilog-2005: RTL, interfaces,
+  packages, generate, classes, queues, dynamic and associative arrays, strings,
+  `fork`/`join`, mailboxes and semaphores.
+- **Verification constructs**: immediate and concurrent assertions (SVA),
+  functional coverage, DPI-C import and export.
+- **Waveforms**: VCD output through `$dumpfile` and `$dumpvars`.
+- **Standalone executables**: `clotho build` produces a binary that needs only
+  the C library. Build it once in CI and run it as many times as you like.
+- **Runs on** Linux (x64, arm64), macOS (arm64, x64) and Windows (x64).
+
+## Quick start
+
+Save this as `counter.sv`:
+
+```systemverilog
+`timescale 1ns/1ps
+
+module counter (
+  input  logic       clk, rst,
+  output logic [7:0] count
+);
+  always_ff @(posedge clk)
+    if (rst) count <= '0;
+    else     count <= count + 1;
+endmodule
+
+module tb;
+  logic clk = 0, rst = 1;
+  logic [7:0] count;
+
+  counter dut (.*);
+
+  always #5 clk = ~clk;
+
+  initial begin
+    $dumpfile("counter.vcd");
+    $dumpvars(0, tb);
+    @(negedge clk) rst = 0;
+    repeat (20) @(negedge clk);
+    $display("count = %0d", count);
+    $finish;
+  end
+endmodule
+```
+
+Then simulate it:
+
+```console
+$ clotho run counter.sv
+count = 20
+counter.sv:26: $finish called at 210 ns
+```
+
+Open `counter.vcd` in any waveform viewer, such as
+[Riptide](https://riptide.ksriram.dev/) (from the same author, early alpha),
+[Surfer](https://surfer-project.org/) or [GTKWave](https://gtkwave.github.io/gtkwave/).
+
+## Usage
+
+```
+clotho run   [options] <files>... [+plusargs]   compile and simulate
+clotho build [options] <files>... -o <exe>      compile to a standalone simulator
+clotho lint  [options] <files>...               check the design without running it
+```
+
+All files given share one compilation unit. The usual simulator options work:
+
+```sh
+clotho run -I include/ -D WIDTH=32 --top tb tb.sv rtl.sv +seed=7
+clotho run -f files.f --stop-time 1ms
+clotho run -O tb.sv rtl.sv          # optimize harder: slower startup, faster simulation
+```
+
+Build once, run many times:
+
+```sh
+clotho build -O tb.sv rtl.sv -o sim
+./sim +seed=1
+./sim +seed=2 --stop-time 500us
+```
+
+A few options worth knowing:
+
+| Option | What it does |
+|---|---|
+| `--top <name>` | Choose the top-level module instead of detecting it |
+| `-G <name>=<value>` | Override a top-level parameter |
+| `--stop-time <time>` | End the run at a simulation time, e.g. `100ns`, `5us` |
+| `--sanitize bounds,divzero` | Report out-of-range indexes and divides by zero as they happen |
+| `--coverage <file>` | Write the functional coverage report |
+| `--dpi-lib <path>` | Link C code the design imports through DPI-C |
+| `--time` | Show how long parsing, compiling and simulating took |
+
+Run `clotho <command> --help` for the full list, or `clotho --help-all` for
+everything.
+
+## Building from source
+
+There are no binary releases yet. You need:
+
+- a C++23 compiler (Clang is tested), CMake 3.20+ and Ninja
+- LLVM 22 with lld, compiler-rt builtins and libc++ headers
+  (Debian/Ubuntu: `llvm-22-dev liblld-22-dev libclang-rt-22-dev libc++-22-dev`)
+- Python 3
+- Zig 0.16+ and a [libsva](https://github.com/coderkalyan/libsva) checkout, for
+  concurrent assertions
+
+slang and the other C++ dependencies are fetched by CMake.
+
+```sh
+git clone https://github.com/coderkalyan/clotho
+git clone https://github.com/coderkalyan/libsva    # next to clotho/
+cd clotho
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target clotho_cli
 ./build/clotho run examples/initial.v
 ```
 
-Concurrent assertions are compiled by [libsva](https://github.com/coderkalyan/libsva),
-a separate Zig library, so a full build also needs Zig 0.16+ and a libsva
-checkout beside this one (or `-DCLOTHO_LIBSVA_DIR=<path>`). Build without it
-with `-DCLOTHO_SVA=OFF`; everything except `assert property` and its relatives
-still works.
+Build options:
 
-The default build type is Debug, which builds the frontend unoptimized with
-every assertion live; use `RelWithDebInfo` or `Release` for anything you intend
-to measure. CI covers Linux x64/arm64, macOS arm64/x64 and Windows x64 under
-MSYS2 CLANG64; Windows arm64 is advisory.
+| Option | Effect |
+|---|---|
+| `-DCLOTHO_SVA=OFF` | Build without libsva and Zig; everything except concurrent assertions still works |
+| `-DCLOTHO_LIBSVA_DIR=<path>` | Use a libsva checkout somewhere other than `../libsva` |
+| `-DCLOTHO_LSP=ON` | Include the experimental language server, `clotho lsp` |
+| `-DCLOTHO_DAP=ON` | Include the experimental debug adapter, `clotho dap` |
 
-Unfinished features are on in Debug builds and off otherwise: `clotho synth`,
-`clotho lsp` (language server) and `clotho dap` (debug adapter) do not exist in
-a Release build. Turn one on with `-DCLOTHO_SYNTH=ON`, `-DCLOTHO_LSP=ON` or
-`-DCLOTHO_DAP=ON`. The server options also fetch and build glaze, the JSON
-library they use.
+Use `Release` or `RelWithDebInfo` for real work. The default build type,
+`Debug`, keeps every internal check on, which makes the compiler slow. It also
+turns on the experimental commands.
 
-## Using it
+## How it works
 
-```
-clotho run     compile the design and simulate it
-clotho build   compile the design into an executable that simulates it without clotho
-clotho lint    check the design and report problems, without compiling or running
-clotho lsp     language server over stdio (Debug builds, or -DCLOTHO_LSP=ON)
-clotho dap     debug adapter over stdio (Debug builds, or -DCLOTHO_DAP=ON)
-```
-
-An executable from `clotho build` needs neither clotho nor a compiler where it
-runs, only the C library: build it once in CI and run it as often as you like.
-It takes plusargs and `--stop-time` as `clotho run` does:
-
-```sh
-clotho build -O tb.sv rtl.sv -o sim
-./sim +seed=7 --stop-time 1ms
-```
-
-By default it is compiled for a processor every machine of its kind has; pass
-`--cpu native` for exactly the one building it. See
-`docs/design/executables.md`.
-
-## Testing
-
-```sh
-cmake --build build --target clotho_test
-ctest --test-dir build -j 8                        # the whole suite, in parallel
-./build/clotho_test -sf='*/class_test.cpp'         # one file
-./build/clotho_test -tc='*virtual*'                # cases by name
-```
-
-The suite is doctest-based and lives in `tests/`. `tests/perf/` is a benchmark
-harness (`perf.py`) that measures compile and simulation time per case, gates
-regressions against a baseline measured on the same machine, and can measure
-the same cases under iverilog and Verilator for context.
+Clotho parses and elaborates SystemVerilog with [slang](https://sv-lang.com/),
+lowers the design through its own IR to LLVM IR, and compiles that with the LLVM
+ORC JIT. The generated code runs against an event-driven scheduler that follows
+the LRM's stratified event regions. [`docs/design/`](docs/design/) explains how
+each part works.
 
 ## Contributing
 
-Issues and pull requests are welcome; see `CONTRIBUTING.md`. Contributions
-require agreeing to the Clotho Contributor License Agreement.
+Issues and pull requests are welcome. Start with
+[`CONTRIBUTING.md`](CONTRIBUTING.md). Contributions require agreeing to the
+Clotho Contributor License Agreement.
+
+To build and run the test suite:
+
+```sh
+cmake --build build --target clotho_test
+ctest --test-dir build -j 8
+```
 
 ## License
 
 Copyright (C) 2026 Kalyan Sriram.
 
 Clotho is licensed under the GNU General Public License, version 3 only
-(`GPL-3.0-only`, see `LICENSE.txt`). The runtime in `src/runtime/`, which is
-linked into every simulation, is licensed under the Mozilla Public License 2.0
-(`MPL-2.0`, see `src/runtime/LICENSE`), so a design simulated or compiled by
-Clotho can be distributed under any terms its authors choose. A distributed
-binary that contains the runtime must tell its recipients where to get the
-runtime's source (MPL-2.0 section 3.2); for an unmodified runtime, a link to the
-Clotho release is enough. Such a binary also carries the third-party notices the
-runtime's dependencies require; see `THIRD_PARTY_NOTICES.md`.
+(`GPL-3.0-only`, see [`LICENSE.txt`](LICENSE.txt)).
+
+The runtime in `src/runtime/` is licensed under the Mozilla Public License 2.0
+(`MPL-2.0`, see [`src/runtime/LICENSE`](src/runtime/LICENSE)).
 
 The license covers Clotho itself. Designs and testbenches you run with Clotho,
 and the output Clotho produces from them, are yours.
 
 The patches to slang in `patches/` are licensed under the MIT License (see
-`patches/LICENSE`), the same terms as slang itself, so they can go upstream.
-
-Third-party components and their licenses are listed in
-`THIRD_PARTY_NOTICES.md`.
+[`patches/LICENSE`](patches/LICENSE)). Third-party components and their licenses
+are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 These terms apply to every revision in this repository's history, including
 revisions that predate the license files, with two exceptions. Third-party files
