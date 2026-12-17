@@ -1305,6 +1305,20 @@ int main(int argc, char** argv) {
 
     SimulationConfig config;
     config.o3 = options.o3 == true;
+    // MEASUREMENT ONLY, NOT FOR COMMIT.
+    if (const char* e = std::getenv("CLOTHO_EXP_PRIV")) {
+        config.privatize = e[0] == '1';
+    }
+    if (const char* e = std::getenv("CLOTHO_EXP_SELF")) {
+        config.self_wake_elision = e[0] == '1';
+    }
+    if (const char* e = std::getenv("CLOTHO_EXP_RANK")) {
+        config.rank_order = e[0] == '1';
+    }
+    if (const char* e = std::getenv("CLOTHO_EXP_OUTLINE")) {
+        config.outline_notify = e[0] == '1' || e[0] == '2';
+        config.outline_desc   = e[0] == '2';
+    }
     // llvm-raw is the pre-pipeline dump; every other path needs runnable shape.
     config.lower_coro   = emit != Emit::LlvmRaw;
     config.perf_jitdump = options.perf_jitdump == true;

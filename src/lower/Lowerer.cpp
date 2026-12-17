@@ -403,6 +403,11 @@ ir::Ref Lowerer::string_value_ref(std::string_view text) {
 // carries no signedness: the opcode or the instruction data that reads a value
 // says how.
 ir::Ref Lowerer::make_int_type(uint32_t width, bool is_four) {
+    // MEASUREMENT-ONLY (remove before commit): lower every integral type as 2-state.
+    static const bool exp_two_state = std::getenv("CLOTHO_EXP_2STATE") != nullptr;
+    if (exp_two_state) {
+        is_four = false;
+    }
     check_value_width(width, is_four, cur_range_);
     return module_.pool.int_type(width, is_four);
 }

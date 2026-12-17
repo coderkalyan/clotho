@@ -437,6 +437,8 @@ void Backend::lower_finish(Index i) {
     // either side of that push would be different code.
     ensure_active_queue();
     b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(active_tail_gv_)), sym(active_head_gv_));
+    // And the groups ready by rank, which the drain pops ahead of the ring.
+    emit_ready_clear(b_);
     // Same for the reactive rings and the batch: a $fatal in an action block
     // would otherwise leave the rest of this instant's pass/fail code queued,
     // and the reactive drain tests the finish flag only on its empty edge.

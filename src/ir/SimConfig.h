@@ -180,6 +180,22 @@ struct SimulationConfig {
     // Output is byte-identical either way. Disable for bisection / differential
     // testing.
     bool privatize = true;
+    // Dispatch the statically subscribed groups the active region has ready in
+    // topological rank (the order compute_subscription_order gives the
+    // blocking-write wake graph) from a bitmap, instead of first-woken-first from
+    // the active ring, so a consumer never runs ahead of a producer that is also
+    // ready (see assign_ranks and docs/design/rank-order.md). Every other handle
+    // still goes through the ring. The order of active-region events is open
+    // (LRM 4.7), so both settings are compliant; they may differ in the order of
+    // same-instant output and in how often a process re-runs within an instant.
+    bool rank_order = true;
+    // EXPERIMENT (not for commit as is): emit a blocking store's static wake scan
+    // as a call to one shared function per module instead of inline, trading a
+    // call per changed store for code size.
+    bool outline_notify = false;
+    // EXPERIMENT: with outline_notify, pass a port's bucket triple by address and
+    // fold a changed store's dump-var touch into the Any bucket's call.
+    bool outline_desc = false;
     // Share one compiled body across twin instances of a reused module
     // definition: thunk groups of one unit whose lowered functions print
     // identically, symbols included, collapse onto ONE function (each instance

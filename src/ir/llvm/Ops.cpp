@@ -980,6 +980,13 @@ Plane Backend::lower_arith(Inst::Tag tag, Plane a, Plane b, bool four) {
     auto* wide = int_ty(2 * w);
 
     llvm::Value* unknown = b_.CreateICmpNE(xz_mask(a, b, w), zero(w));
+    exp_xcount(0);
+    if (exp_xsel()) {
+        llvm::Value* am = must_of(a, four);
+        llvm::Value* bm = must_of(b, four);
+        llvm::Value* r  = tag == Inst::Tag::Add ? b_.CreateAdd(am, bm) : tag == Inst::Tag::Sub ? b_.CreateSub(am, bm) : lower_mul(am, bm);
+        return { b_.CreateSelect(unknown, x_mm(w), packed(r, r, zero(w)).mm), zero(w) };
+    }
 
     auto* x_bb   = llvm::BasicBlock::Create(ctx_, "arith.x", fn_);
     auto* val_bb = llvm::BasicBlock::Create(ctx_, "arith.val", fn_);
@@ -1089,6 +1096,21 @@ Plane Backend::lower_divmod(Inst::Tag tag, Plane a, Plane b, bool four) {
     llvm::Value* unknown = b_.CreateICmpNE(xz_mask(a, b, w), zero(w));
     llvm::Value* divzero = b_.CreateICmpEQ(bm, zero(w));
     llvm::Value* cold    = b_.CreateOr(unknown, divzero);
+    exp_xcount(1);
+    if (exp_xsel() && w <= wide_arith_bits) {
+        // A divisor of 1 where the result is x anyway keeps the divide defined.
+        llvm::Value* sb = b_.CreateSelect(cold, llvm::ConstantInt::get(int_ty(w), 1), bm);
+        llvm::Value* r  = nullptr;
+        if (!sign) {
+            r = is_div ? b_.CreateUDiv(am, sb) : b_.CreateURem(am, sb);
+        } else {
+            llvm::Value* neg1 = b_.CreateICmpEQ(sb, llvm::ConstantInt::getAllOnesValue(int_ty(w)));
+            llvm::Value* safe = b_.CreateSelect(neg1, llvm::ConstantInt::get(int_ty(w), 1), sb);
+            r = is_div ? b_.CreateSelect(neg1, b_.CreateNeg(am), b_.CreateSDiv(am, safe))
+                       : b_.CreateSelect(neg1, zero(w), b_.CreateSRem(am, safe));
+        }
+        return { b_.CreateSelect(cold, x_mm(w), packed(r, r, zero(w)).mm), zero(w) };
+    }
 
     auto* x_bb   = llvm::BasicBlock::Create(ctx_, "divmod.x", fn_);
     auto* val_bb = llvm::BasicBlock::Create(ctx_, "divmod.val", fn_);
@@ -1178,6 +1200,7 @@ Plane Backend::lower_pow(Plane a, bool a_four, Plane b, bool b_four, bool base_s
     auto* end_bb = llvm::BasicBlock::Create(ctx_, "pow.end", fn_);
 
     llvm::Value*      unknown = b_.CreateOr(any_unknown(a, a_four), any_unknown(b, b_four));
+    exp_xcount(2);
     llvm::BranchInst* br      = b_.CreateCondBr(unknown, x_bb, val_bb);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
@@ -1248,6 +1271,12 @@ Plane Backend::lower_bitwise(Inst::Tag tag, Plane a, Plane b, bool four) {
     // path.
     llvm::Value* u     = xz_mask(a, b, w);
     llvm::Value* known = b_.CreateICmpEQ(u, zero(w));
+    exp_xcount(5);
+    if (exp_xsel()) {
+        // The general formula, exact for known operands too (u = 0 gives must = may = a ^ b).
+        llvm::Value* k = b_.CreateXor(must_of(a, four), must_of(b, four));
+        return { packed(b_.CreateAnd(b_.CreateNot(u), k), b_.CreateOr(u, k), zero(w)).mm, zero(w) };
+    }
 
     auto* fast_bb = llvm::BasicBlock::Create(ctx_, "xor.known", fn_);
     auto* slow_bb = llvm::BasicBlock::Create(ctx_, "xor.x", fn_);
@@ -1879,7 +1908,7 @@ Plane Backend::lower_logical(Inst::Tag tag, Plane a, bool a_four, Plane b, bool 
           llvm::Value* at = b_.CreateICmpNE(must_of(a, true), zero(wa));
           llvm::Value* bt = b_.CreateICmpNE(must_of(b, true), zero(wb));
           return tag == Inst::Tag::Land ? b_.CreateAnd(at, bt) : b_.CreateOr(at, bt);
-      });
+      }, 4);
 }
 
 Plane Backend::lower_lnot(Plane a, bool four) {

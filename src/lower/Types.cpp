@@ -359,8 +359,10 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // bounds are meaningless — each member's domain lives in its own
         // field-table type, so no flattened whole-struct domain exists; the
         // element stays void so no consumer can mistake it for one.
-        t.element =
-          is_packed ? (ct.isFourState() ? module_.pool.logic_type : module_.pool.bit_type) : module_.pool.void_type;
+        // MEASUREMENT-ONLY (remove before commit): CLOTHO_EXP_2STATE makes packed aggregates 2-state.
+        t.element = is_packed ? (ct.isFourState() && std::getenv("CLOTHO_EXP_2STATE") == nullptr ? module_.pool.logic_type
+                                                                                               : module_.pool.bit_type)
+                              : module_.pool.void_type;
         t.left      = is_packed ? ct.getBitWidth() - 1 : 0;
         t.right     = 0;
         t.fields_id = module_.pool.intern_struct_fields(std::move(fields));
@@ -403,7 +405,8 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         t.kind      = ir::Type::Kind::Struct;
         t.is_packed = true;
         t.is_union  = true;
-        t.element   = ct.isFourState() ? module_.pool.logic_type : module_.pool.bit_type;
+        t.element   = ct.isFourState() && std::getenv("CLOTHO_EXP_2STATE") == nullptr ? module_.pool.logic_type
+                                                                                      : module_.pool.bit_type;
         t.left      = ct.getBitWidth() - 1;
         t.right     = 0;
         t.fields_id = module_.pool.intern_struct_fields(std::move(fields));
@@ -471,7 +474,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         t.kind      = ir::Type::Kind::Struct;
         t.is_packed = true;
         t.is_union  = true;
-        t.element   = four ? module_.pool.logic_type : module_.pool.bit_type;
+        t.element   = four && std::getenv("CLOTHO_EXP_2STATE") == nullptr ? module_.pool.logic_type : module_.pool.bit_type;
         t.left      = max_width + tag_bits - 1;
         t.right     = 0;
         t.fields_id = module_.pool.intern_struct_fields(std::move(fields));
@@ -539,6 +542,11 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
 
 // Intern an integer literal, preserving x/z bits.
 ir::Ref Lowerer::lower_int_literal(const IntegerLiteral& lit) {
+    // MEASUREMENT-ONLY (remove before commit): under CLOTHO_EXP_2STATE an x/z
+    // literal (a casez/casex wildcard) keeps its 4-state type.
+    if (std::getenv("CLOTHO_EXP_2STATE") != nullptr && lit.getValue().hasUnknown()) {
+        return svint_to_ref(lit.getValue(), module_.pool.int_type(lit.getValue().getBitWidth(), true));
+    }
     return svint_to_ref(lit.getValue(), lower_type(*lit.type));
 }
 

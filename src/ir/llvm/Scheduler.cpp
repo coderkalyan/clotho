@@ -690,6 +690,7 @@ void Backend::emit_program_end(uint32_t proc_index) {
     if (active_head_gv_ != nullptr) {
         b_.CreateStore(b_.CreateLoad(i32, sym(active_tail_gv_)), sym(active_head_gv_));
     }
+    emit_ready_clear(b_);
     if (reactive_head_gv_ != nullptr) {
         b_.CreateStore(b_.CreateLoad(i32, sym(reactive_tail_gv_)), sym(reactive_head_gv_));
     }
@@ -1412,6 +1413,206 @@ void Backend::emit_wake_push(llvm::IRBuilder<>& b, llvm::Value* parked) {
     b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), tp);
 }
 
+// Rank order (docs/design/rank-order.md). Number the schedule groups that hold
+// static subscriptions in the order the seed subscribes them -- the topological
+// order of the blocking-write wake graph (compute_subscription_order) -- active-home
+// groups first, reactive-home ones after them. A rank is a group's slot in
+// clotho.rank.handles and its bit in the ready bitmap. The seed fills the slot and
+// writes the rank into each of the group's bucket entries, so a rank is root data:
+// the code of a unit never holds one, and a change of the order recompiles root
+// alone.
+void Backend::assign_ranks() {
+    const auto all = mod_.processes();
+    sched_rank_.assign(sched_.size(), no_rank);
+    std::vector<bool>     seen(sched_.size(), false);
+    std::vector<uint32_t> reactive;
+    uint32_t              next = 0;
+    for (const uint32_t k : sub_order_) {
+        const uint32_t g = sched_of_[group_of_[k]];
+        const uint32_t f = sched_[g].front;
+        // The groups the seed subscribes (emit_seed), in its order.
+        if (seen[g] || all[f].activation != Activation::Always || all[f].wait_events.empty()) {
+            continue;
+        }
+        seen[g] = true;
+        if (all[f].reactive_home && design_uses_reactive_) {
+            reactive.push_back(g);
+            continue;
+        }
+        sched_rank_[g] = next++;
+    }
+    rank_split_ = next;
+    for (const uint32_t g : reactive) {
+        sched_rank_[g] = next++;
+    }
+    n_ranks_ = next;
+
+    auto* const ptr_ty  = llvm::PointerType::getUnqual(ctx_);
+    auto* const i64     = b_.getInt64Ty();
+    auto* const handles = llvm::ArrayType::get(ptr_ty, std::max<uint32_t>(n_ranks_, 1));
+    rank_handles_gv_    = new llvm::GlobalVariable(root_env_->llmod, handles, false, llvm::GlobalValue::InternalLinkage,
+                                                   llvm::ConstantAggregateZero::get(handles), "clotho.rank.handles");
+    if (!config_.rank_order) {
+        return;
+    }
+    // One bit per active rank, and one summary bit per word of those, so a refill
+    // finds the lowest ready word with two count-trailing-zeros whatever the rank
+    // count up to 2^18, past which the summary is scanned a word at a time.
+    const uint32_t words = std::max<uint32_t>((rank_split_ + 63) / 64, 1);
+    const uint32_t sums  = (words + 63) / 64;
+    auto* const    rdy   = llvm::ArrayType::get(i64, words);
+    auto* const    sum   = llvm::ArrayType::get(i64, sums);
+    ready_gv_     = new llvm::GlobalVariable(root_env_->llmod, rdy, false, llvm::GlobalValue::InternalLinkage,
+                                             llvm::ConstantAggregateZero::get(rdy), "clotho.ready");
+    ready_sum_gv_ = new llvm::GlobalVariable(root_env_->llmod, sum, false, llvm::GlobalValue::InternalLinkage,
+                                             llvm::ConstantAggregateZero::get(sum), "clotho.ready.sum");
+    // The word the drain is working through (emit_ready_pop): its remaining bits,
+    // and the handle slot of its rank 0.
+    ready_batch_gv_ = new llvm::GlobalVariable(root_env_->llmod, i64, false, llvm::GlobalValue::InternalLinkage,
+                                               llvm::ConstantInt::get(i64, 0), "clotho.ready.batch");
+    ready_base_gv_  = new llvm::GlobalVariable(root_env_->llmod, ptr_ty, false, llvm::GlobalValue::InternalLinkage,
+                                               llvm::ConstantPointerNull::get(ptr_ty), "clotho.ready.base");
+    if (design_uses_reactive_) {
+        // The split is a design-wide count, so the wake that tests against it
+        // reads it rather than holding it.
+        rank_split_gv_ = new llvm::GlobalVariable(root_env_->llmod, i64, true, llvm::GlobalValue::InternalLinkage,
+                                                  llvm::ConstantInt::get(i64, rank_split_), "clotho.rank.split");
+    }
+    // `$finish` empties the bitmap from the code of any unit, which does not know
+    // its size: a function of root's does.
+    ready_clear_fn_ = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), false),
+                                             llvm::Function::InternalLinkage, "clotho.ready.clear", root_env_->llmod);
+    llvm::IRBuilder<>     b(llvm::BasicBlock::Create(ctx_, "entry", ready_clear_fn_));
+    const llvm::DataLayout& dl = root_env_->llmod.getDataLayout();
+    b.CreateMemSet(ready_gv_, b.getInt8(0), dl.getTypeAllocSize(rdy), llvm::Align(8));
+    b.CreateMemSet(ready_sum_gv_, b.getInt8(0), dl.getTypeAllocSize(sum), llvm::Align(8));
+    b.CreateStore(b.getInt64(0), ready_batch_gv_);
+    b.CreateRetVoid();
+}
+
+// Make the group of rank `rank` (an i64) ready. A reactive-home group, and every
+// group with rank_order off, goes on its ring through its handle, which
+// emit_wake_push routes by its tag; an active-home one sets its bit and its word's
+// summary bit.
+void Backend::emit_rank_wake(llvm::IRBuilder<>& b, llvm::Value* rank) {
+    auto* const ptr_ty   = llvm::PointerType::getUnqual(ctx_);
+    auto* const i64      = b.getInt64Ty();
+    const auto  via_ring = [&] {
+        llvm::Value* h = b.CreateLoad(ptr_ty, b.CreateInBoundsGEP(ptr_ty, sym(rank_handles_gv_), rank));
+        emit_wake_push(b, h);
+    };
+    if (!config_.rank_order) {
+        via_ring();
+        return;
+    }
+    auto* const  fn   = b.GetInsertBlock()->getParent();
+    llvm::BasicBlock* join = nullptr;
+    if (design_uses_reactive_) {
+        auto* const ring = llvm::BasicBlock::Create(ctx_, "rank.ring", fn);
+        auto* const bit  = llvm::BasicBlock::Create(ctx_, "rank.bit", fn);
+        join             = llvm::BasicBlock::Create(ctx_, "rank.done", fn);
+        b.CreateCondBr(b.CreateICmpUGE(rank, b.CreateLoad(i64, sym(rank_split_gv_))), ring, bit);
+        b.SetInsertPoint(ring);
+        via_ring();
+        b.CreateBr(join);
+        b.SetInsertPoint(bit);
+    }
+    auto* const  one  = llvm::ConstantInt::get(i64, 1);
+    auto* const  six  = llvm::ConstantInt::get(i64, 6);
+    auto* const  low  = llvm::ConstantInt::get(i64, 63);
+    llvm::Value* w    = b.CreateLShr(rank, six);
+    llvm::Value* word = b.CreateInBoundsGEP(i64, sym(ready_gv_), w);
+    b.CreateStore(b.CreateOr(b.CreateLoad(i64, word), b.CreateShl(one, b.CreateAnd(rank, low))), word);
+    llvm::Value* sum = b.CreateInBoundsGEP(i64, sym(ready_sum_gv_), b.CreateLShr(w, six));
+    b.CreateStore(b.CreateOr(b.CreateLoad(i64, sum), b.CreateShl(one, b.CreateAnd(w, low))), sum);
+    if (join != nullptr) {
+        b.CreateBr(join);
+        b.SetInsertPoint(join);
+    }
+}
+
+// Whether any active rank is ready: the word being worked through, or any word
+// the summary names.
+llvm::Value* Backend::emit_ready_any(llvm::IRBuilder<>& b) {
+    auto* const  i64 = b.getInt64Ty();
+    const auto   n   = llvm::cast<llvm::ArrayType>(ready_sum_gv_->getValueType())->getNumElements();
+    llvm::Value* any = b.CreateLoad(i64, sym(ready_batch_gv_));
+    for (uint64_t s = 0; s < n; ++s) {
+        any = b.CreateOr(any, b.CreateLoad(i64, b.CreateConstInBoundsGEP1_64(i64, sym(ready_sum_gv_), s)));
+    }
+    return b.CreateICmpNE(any, b.getInt64(0));
+}
+
+void Backend::emit_ready_clear(llvm::IRBuilder<>& b) {
+    if (ready_clear_fn_ != nullptr) {
+        b.CreateCall(sym(ready_clear_fn_), {});
+    }
+}
+
+// Pop the next ready active rank and return its handle, with the insert point on
+// the path that found one; branches to `none` when nothing is ready.
+//
+// The drain takes a whole bitmap word at a time: a refill moves the lowest ready
+// word into clotho.ready.batch and clears it and its summary bit, and each pop
+// then takes the batch's lowest bit, so a dispatch costs a count-trailing-zeros,
+// a clear-lowest-bit and a load. A group woken while a batch is being worked
+// through lands in the bitmap and runs once the batch is done: within a batch
+// the order is rank order, and across batches it is too for every rank above the
+// batch's word. A lower rank woken meanwhile waits for the batch to end, which
+// LRM 4.7 allows; it costs at most a re-run the strict order would have saved.
+llvm::Value* Backend::emit_ready_pop(llvm::BasicBlock* none) {
+    auto* const ptr_ty = llvm::PointerType::getUnqual(ctx_);
+    auto* const i64    = b_.getInt64Ty();
+    auto* const fn     = b_.GetInsertBlock()->getParent();
+    const auto  n      = llvm::cast<llvm::ArrayType>(ready_sum_gv_->getValueType())->getNumElements();
+    auto* const take   = llvm::BasicBlock::Create(ctx_, "ready.take", fn);
+    auto* const head   = llvm::BasicBlock::Create(ctx_, "ready.head", fn);
+    auto* const test   = llvm::BasicBlock::Create(ctx_, "ready.test", fn);
+    auto* const found  = llvm::BasicBlock::Create(ctx_, "ready.refill", fn);
+    auto* const out    = llvm::BasicBlock::Create(ctx_, "ready.out", fn);
+    const auto  cttz   = [&](llvm::Value* v) { return b_.CreateIntrinsic(llvm::Intrinsic::cttz, { i64 }, { v, b_.getTrue() }); };
+    const auto  blsr   = [&](llvm::Value* v) { return b_.CreateAnd(v, b_.CreateSub(v, b_.getInt64(1))); };
+
+    llvm::Value* bt = b_.CreateLoad(i64, sym(ready_batch_gv_));
+    auto* const  entry = b_.GetInsertBlock();
+    b_.CreateCondBr(b_.CreateICmpNE(bt, b_.getInt64(0)), take, head);
+
+    // The batch's lowest bit.
+    b_.SetInsertPoint(take);
+    b_.CreateStore(blsr(bt), sym(ready_batch_gv_));
+    llvm::Value* base = b_.CreateLoad(ptr_ty, sym(ready_base_gv_));
+    llvm::Value* hb   = b_.CreateLoad(ptr_ty, b_.CreateInBoundsGEP(ptr_ty, base, cttz(bt)));
+    b_.CreateBr(out);
+
+    // Refill: the first summary word with a bit names the lowest ready word.
+    b_.SetInsertPoint(head);
+    auto* const s = b_.CreatePHI(i64, 2);
+    s->addIncoming(b_.getInt64(0), entry);
+    b_.CreateCondBr(b_.CreateICmpULT(s, b_.getInt64(n)), test, none);
+    b_.SetInsertPoint(test);
+    llvm::Value* sp = b_.CreateInBoundsGEP(i64, sym(ready_sum_gv_), s);
+    llvm::Value* sv = b_.CreateLoad(i64, sp);
+    s->addIncoming(b_.CreateAdd(s, b_.getInt64(1)), test);
+    b_.CreateCondBr(b_.CreateICmpNE(sv, b_.getInt64(0)), found, head);
+    b_.SetInsertPoint(found);
+    llvm::Value* w  = b_.CreateOr(b_.CreateShl(s, b_.getInt64(6)), cttz(sv));
+    llvm::Value* wp = b_.CreateInBoundsGEP(i64, sym(ready_gv_), w);
+    llvm::Value* v  = b_.CreateLoad(i64, wp);
+    b_.CreateStore(b_.getInt64(0), wp);
+    b_.CreateStore(blsr(sv), sp);
+    llvm::Value* wbase = b_.CreateInBoundsGEP(ptr_ty, sym(rank_handles_gv_), b_.CreateShl(w, b_.getInt64(6)));
+    b_.CreateStore(wbase, sym(ready_base_gv_));
+    b_.CreateStore(blsr(v), sym(ready_batch_gv_));
+    llvm::Value* hr = b_.CreateLoad(ptr_ty, b_.CreateInBoundsGEP(ptr_ty, wbase, cttz(v)));
+    b_.CreateBr(out);
+
+    b_.SetInsertPoint(out);
+    auto* const h = b_.CreatePHI(ptr_ty, 2);
+    h->addIncoming(hb, take);
+    h->addIncoming(hr, found);
+    return h;
+}
+
 // A #0 parks in the inactive queue, or in its reactive dual when the body
 // running it belongs to the reactive region set (LRM 4.4.2.7): a suspended
 // action block, or a suspended program `initial`, has to come back in
@@ -1552,9 +1753,24 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     auto* ipromote = has_inactive ? llvm::BasicBlock::Create(ctx_, "inactive.promote", fn) : nullptr;
     b_.CreateBr(check);
 
-    // Drain the active ring: while head != tail, pop active[head++ & mask]
-    // and resume it.
+    // Drain: the lowest-rank ready group first (rank order, emit_ready_pop), then
+    // the active ring: while head != tail, pop active[head++ & mask]. Either one
+    // feeds the one dispatch below, which calls or resumes the handle. The ring
+    // holds every handle that has no rank: a dynamic waiter, a timer, a fork child,
+    // a promoted #0 batch, the seed's time-zero runs.
+    auto* ring = llvm::BasicBlock::Create(ctx_, "active.ring", fn);
+    auto* rpop = llvm::BasicBlock::Create(ctx_, "active.ring.pop", fn);
     b_.SetInsertPoint(check);
+    llvm::Value*      ranked    = nullptr;
+    llvm::BasicBlock* ranked_bb = nullptr;
+    if (ready_gv_ != nullptr) {
+        ranked    = emit_ready_pop(ring);
+        ranked_bb = b_.GetInsertBlock();
+        b_.CreateBr(body);
+    } else {
+        b_.CreateBr(ring);
+    }
+    b_.SetInsertPoint(ring);
     llvm::Value* hd = b_.CreateLoad(i32, sym(active_head_gv_));
     llvm::Value* tl = b_.CreateLoad(i32, sym(active_tail_gv_));
     // The $finish test sits on the queue-EMPTY edge, not after each resume: a
@@ -1569,16 +1785,28 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // plain edge and pays nothing at all.
     if (design_has_finish()) {
         auto* fincheck = llvm::BasicBlock::Create(ctx_, "active.finished", fn);
-        b_.CreateCondBr(b_.CreateICmpNE(hd, tl), body, fincheck);
+        b_.CreateCondBr(b_.CreateICmpNE(hd, tl), rpop, fincheck);
         b_.SetInsertPoint(fincheck);
         b_.CreateCondBr(
           b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), finishing_gv()), b_.getInt8(0)), wdone,
           icheck);
     } else {
-        b_.CreateCondBr(b_.CreateICmpNE(hd, tl), body, icheck);
+        b_.CreateCondBr(b_.CreateICmpNE(hd, tl), rpop, icheck);
     }
 
+    b_.SetInsertPoint(rpop);
+    b_.CreateStore(b_.CreateAdd(hd, b_.getInt32(1)), sym(active_head_gv_));
+    llvm::Value* idx    = b_.CreateAnd(hd, b_.getInt32(active_mask_));
+    llvm::Value* slot   = b_.CreateInBoundsGEP(queue_arr_ty_, sym(active_gv_), { b_.getInt32(0), idx });
+    llvm::Value* popped = b_.CreateLoad(ptr_ty, slot);
+    b_.CreateBr(body);
+
     b_.SetInsertPoint(body);
+    auto* hdl = b_.CreatePHI(ptr_ty, 2);
+    hdl->addIncoming(popped, rpop);
+    if (ranked != nullptr) {
+        hdl->addIncoming(ranked, ranked_bb);
+    }
     // Zero-delay oscillation guard: count activations at the current instant
     // (reset when the wheel advances). A design whose active queue never drains
     // at one time step (two `always @*` writing a shared variable each is
@@ -1596,10 +1824,6 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         b_.CreateUnreachable();
         b_.SetInsertPoint(osc_ok);
     }
-    b_.CreateStore(b_.CreateAdd(hd, b_.getInt32(1)), sym(active_head_gv_));
-    llvm::Value* idx  = b_.CreateAnd(hd, b_.getInt32(active_mask_));
-    llvm::Value* slot = b_.CreateInBoundsGEP(queue_arr_ty_, sym(active_gv_), { b_.getInt32(0), idx });
-    llvm::Value* hdl  = b_.CreateLoad(ptr_ty, slot);
     if (has_thunk) {
         // Low bit set => a tagged thunk pointer: call it directly (no frame,
         // nothing to destroy). Clear => a coroutine handle: resume/done/
@@ -1708,7 +1932,11 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         auto*        settled = llvm::BasicBlock::Create(ctx_, "observed.settled", fn);
         llvm::Value* ohd     = b_.CreateLoad(i32, sym(active_head_gv_));
         llvm::Value* otl     = b_.CreateLoad(i32, sym(active_tail_gv_));
-        b_.CreateCondBr(b_.CreateICmpNE(ohd, otl), check, settled);
+        llvm::Value* opending = b_.CreateICmpNE(ohd, otl);
+        if (ready_gv_ != nullptr) {
+            opending = b_.CreateOr(opending, emit_ready_any(b_));
+        }
+        b_.CreateCondBr(opending, check, settled);
         b_.SetInsertPoint(settled);
     }
     // Observed region (LRM 4.4.2.4): emit every report queued while the
@@ -1929,7 +2157,11 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         auto*        rsettled = llvm::BasicBlock::Create(ctx_, "reactive.settled", fn);
         llvm::Value* rahd     = b_.CreateLoad(i32, sym(active_head_gv_));
         llvm::Value* ratl     = b_.CreateLoad(i32, sym(active_tail_gv_));
-        b_.CreateCondBr(b_.CreateICmpNE(rahd, ratl), check, rsettled);
+        llvm::Value* rpending = b_.CreateICmpNE(rahd, ratl);
+        if (ready_gv_ != nullptr) {
+            rpending = b_.CreateOr(rpending, emit_ready_any(b_));
+        }
+        b_.CreateCondBr(rpending, check, rsettled);
         b_.SetInsertPoint(rsettled);
     }
     // Postponed region (LRM §21.7): final (`assert final`) deferred assertion

@@ -31,6 +31,10 @@ void Backend::run() {
     if (stat_on(config_.stats, Stat::CombFuse)) {
         report_comb_fuse_stat();
     }
+    // MEASUREMENT-ONLY (remove before commit).
+    if (std::getenv("CLOTHO_EXP_ALIASSTAT") != nullptr) {
+        report_alias_stat();
+    }
     may_finish_ = compute_may_finish(); // before any body: lower_call reads it
     if (stat_on(config_.stats, Stat::Finish)) {
         report_finish_stat();
@@ -85,6 +89,7 @@ void Backend::run() {
     build_instance_ctx_layout(); // after build_wait_queues (ctx sizes need wait slots) and build_sched_flags
     build_nba_state();
     compute_store_elision(); // after build_wait_queues and build_nba_state: reads every waiter and NBA fact
+    assign_ranks(); // after the schedule groups and the reactive gate, before any wake site lowers
 
     // Functions and tasks: declare every one up front (so calls resolve,
     // including recursion and forward references), each where it is emitted,

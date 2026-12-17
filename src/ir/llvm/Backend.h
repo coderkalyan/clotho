@@ -2255,6 +2255,12 @@ private:
 
     llvm::StructType* wait_elem_ty();
 
+    // A static bucket entry: { ptr flag, i64 rank }. The scheduled flag of the
+    // subscribed group, and its rank (assign_ranks), which names its handle in
+    // clotho.rank.handles and its bit in the ready bitmap. The rank is data, so
+    // no unit's code holds one.
+    llvm::StructType* wait_sta_elem_ty();
+
     llvm::StructType* event_obj_ty();
 
     llvm::StructType* event_node_ty();
@@ -2416,6 +2422,7 @@ private:
     void report_finish_stat() const;
 
     void report_comb_fuse_stat() const;
+    void report_alias_stat() const;
 
     void compute_fusion_groups();
 
@@ -2816,6 +2823,19 @@ private:
 
     void emit_wake_push(llvm::IRBuilder<>& b, llvm::Value* parked);
 
+    // Rank order (docs/design/rank-order.md). assign_ranks numbers the statically
+    // subscribed schedule groups in subscription order and makes the tables;
+    // emit_rank_wake makes the group of rank `rank` ready (the bitmap, or its ring
+    // when the group is reactive-home or rank_order is off); emit_ready_any tests
+    // the bitmap for a ready group; emit_ready_clear empties it ($finish).
+    void         assign_ranks();
+    void         emit_rank_wake(llvm::IRBuilder<>& b, llvm::Value* rank);
+    llvm::Value* emit_ready_any(llvm::IRBuilder<>& b);
+    void         emit_ready_clear(llvm::IRBuilder<>& b);
+    // Pop the lowest-rank ready group and return its handle; branches to
+    // `none` when the bitmap is empty. Emitted into sim_drain only.
+    llvm::Value* emit_ready_pop(llvm::BasicBlock* none);
+
     void emit_zero_delay_push(llvm::IRBuilder<>& b, llvm::Value* handle);
 
     void emit_region_push(llvm::IRBuilder<>& b, llvm::Value* handle);
@@ -2859,6 +2879,9 @@ private:
     }
 
     void emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padded, llvm::Value* trig);
+    void emit_static_scan_inline(llvm::Value* base, llvm::Value* cap, bool padded, llvm::Value* trig);
+    llvm::Function* static_scan_fn(bool padded, bool trig_zero);
+    llvm::Function* static_scan_desc_fn(bool vcd);
 
     void emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr);
 
@@ -4418,8 +4441,34 @@ private:
     // `fast_bit()` and splats it across both planes. `unknown` is the only read of
     // the may plane, so once it is statically false (2-state) the guard folds away
     // and just the hot op survives. Mirrors the arithmetic guard.
+    // MEASUREMENT-ONLY (remove before commit): CLOTHO_EXP_XSEL replaces the x/z
+    // guard branches of 4-state operators with a select; CLOTHO_EXP_XCOUNT calls
+    // clotho_prof_xg(kind) at every guard so a linked counter can tally them
+    // (kinds: 0 add/sub/mul, 1 div/mod, 2 pow, 3 ordered compare, 4 &&/||, 5 xor).
+    static bool exp_xsel() {
+        static const bool on = std::getenv("CLOTHO_EXP_XSEL") != nullptr;
+        return on;
+    }
+    void exp_xcount(int kind) {
+        static const bool on = std::getenv("CLOTHO_EXP_XCOUNT") != nullptr;
+        if (on) {
+            llvm::FunctionCallee f = env_->llmod.getOrInsertFunction(
+              "clotho_prof_xg", llvm::FunctionType::get(b_.getVoidTy(), { b_.getInt32Ty() }, false));
+            b_.CreateCall(f, { b_.getInt32(kind) });
+        }
+    }
+
     template <class ColdF, class FastF>
-    Plane branchy_bit(llvm::Value* unknown, ColdF cold_mm, FastF fast_bit) {
+    Plane branchy_bit(llvm::Value* unknown, ColdF cold_mm, FastF fast_bit, int kind = 3) {
+        if (auto* k = llvm::dyn_cast<llvm::ConstantInt>(unknown); k == nullptr || !k->isZero()) {
+            exp_xcount(kind);
+        }
+        if (exp_xsel()) {
+            llvm::Value* x_mm   = cold_mm();
+            llvm::Value* c      = fast_bit();
+            llvm::Value* val_mm = bit_plane(c, c).mm;
+            return { b_.CreateSelect(unknown, x_mm, val_mm), zero(1) };
+        }
         auto* x_bb   = llvm::BasicBlock::Create(ctx_, "bit.x", fn_);
         auto* val_bb = llvm::BasicBlock::Create(ctx_, "bit.val", fn_);
         auto* end_bb = llvm::BasicBlock::Create(ctx_, "bit.end", fn_);
@@ -5182,6 +5231,34 @@ private:
     uint32_t cur_sub_ordinal_ = 0;
     // (anchor, ctx field, first block id) triples main stores at startup.
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> ctx_blk_fills_;
+    // Rank order (assign_ranks): each schedule group's rank, or no_rank for one
+    // with no static subscription; the count of ranks and of the active-home
+    // ones, which take [0, rank_split_) and the bitmap; the handle of each rank
+    // (filled by the seed); the ready bitmap, one bit per active rank, and its
+    // summary, one bit per bitmap word; and the function that empties both.
+    static constexpr uint32_t no_rank = ~0u;
+    std::vector<uint32_t>     sched_rank_;
+    uint32_t                  n_ranks_         = 0;
+    uint32_t                  rank_split_      = 0;
+    llvm::GlobalVariable*     rank_handles_gv_ = nullptr;
+    llvm::GlobalVariable*     ready_gv_        = nullptr;
+    llvm::GlobalVariable*     ready_sum_gv_    = nullptr;
+    llvm::Function*           ready_clear_fn_  = nullptr;
+    // rank_split_, as data, for a wake in a design with reactive-home groups.
+    llvm::GlobalVariable* rank_split_gv_ = nullptr;
+    // The bitmap word the drain is working through: its untaken bits, and the
+    // handle slot of its first rank (emit_ready_pop).
+    llvm::GlobalVariable* ready_batch_gv_ = nullptr;
+    llvm::GlobalVariable* ready_base_gv_  = nullptr;
+    // The shared static-scan functions (outline_notify), per module and shape.
+    std::map<std::tuple<llvm::Module*, bool, bool>, llvm::Function*> static_scan_fns_;
+    std::map<std::pair<llvm::Module*, bool>, llvm::Function*>        static_scan_desc_fns_;
+    // EXPERIMENT (outline_notify): a dump-var touch the next Any-bucket service of
+    // `vcd_fold_sig_` may perform inside its out-of-line call instead of at the
+    // store; vcd_folded_ says it did.
+    Signal  vcd_fold_sig_  = Signal{ 0 };
+    int32_t vcd_fold_base_ = -1;
+    bool    vcd_folded_    = false;
     // The shared timer callback (pushes a woken handle onto the active queue) and
     // the active/inactive queue globals, all built once per module. The inactive
     // queue holds processes parked on a zero delay (#0): drained into active at

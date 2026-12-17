@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <algorithm>
 #include <cassert>
 
@@ -142,6 +143,16 @@ Index Builder::unary(Inst::Tag tag, Index op, SourceLoc loc) {
 }
 
 Index Builder::binary(Inst::Tag tag, Index l, Index r, SourceLoc loc) {
+    // MEASUREMENT-ONLY (remove before commit): an x/z literal kept 4-state under
+    // CLOTHO_EXP_2STATE is narrowed to the 2-state target it is stored into.
+    static const bool exp_two_state = std::getenv("CLOTHO_EXP_2STATE") != nullptr;
+    if (exp_two_state && (tag == Inst::Tag::Store || tag == Inst::Tag::StoreNb)) {
+        const ValueType lt = type_of(l);
+        const ValueType rt = type_of(r);
+        if (rt.four_state && !lt.four_state && !rt.is_string && !rt.is_real) {
+            r = to_two(r, pool_.int_type(rt.width, false), loc);
+        }
+    }
     return emit({ tag, Inst::Payload{ .binary = { l, r } } }, loc);
 }
 
@@ -176,6 +187,12 @@ Index Builder::trunc(Index op, Ref type, SourceLoc loc) {
 }
 
 Index Builder::to_four(Index op, Ref type, SourceLoc loc) {
+    // MEASUREMENT-ONLY (remove before commit): with every integral type 2-state,
+    // a to-4-state conversion is a plain conversion.
+    static const bool exp_two_state = std::getenv("CLOTHO_EXP_2STATE") != nullptr;
+    if (exp_two_state && !type_of(op).four_state && !value_type_of(pool_, type).four_state) {
+        return convert(op, type, false, loc);
+    }
     return emit({ Inst::Tag::ToFour, Inst::Payload{ .op_type = { op, type } } }, loc);
 }
 

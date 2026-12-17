@@ -1087,6 +1087,7 @@ set(CLOTHO_TEST_SOURCES
   tests/comb_fusion_test.cpp
   tests/region_test.cpp
   tests/store_elision_test.cpp
+  tests/rank_order_test.cpp
   tests/enum_test.cpp
   tests/sysfunc_test.cpp
   tests/randcase_test.cpp

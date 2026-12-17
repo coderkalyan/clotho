@@ -734,11 +734,24 @@ void Backend::emit_block_commit_body(uint32_t id) {
         }
         // The wake a blocking store to this signal makes (edge facts, the buckets of
         // its instance's record, `<= @e` triggers), then its dump-var touch.
+        // EXPERIMENT (outline_notify): the Any bucket's out-of-line call may take
+        // the dump-var touch (see service_after_write).
+        const bool fold = config_.outline_desc && design_uses_vcd_ && vcd_index_[static_cast<uint32_t>(bs.sig)] >= 0;
+        if (fold) {
+            vcd_fold_sig_  = bs.sig;
+            vcd_fold_base_ = vcd_index_[static_cast<uint32_t>(bs.sig)];
+            vcd_folded_    = false;
+        }
         service_wait_queue(bs.sig, old_mm, new_mm, old_z, new_z);
+        const bool folded = fold && vcd_folded_;
+        vcd_fold_base_    = -1;
+        vcd_folded_       = false;
         // Mark a dumped scalar target dirty in the VCD set. Commit is
         // unconditional, so a no-change commit over-touches; the flush diff
         // suppresses it.
-        vcd_touch_signal(bs.sig);
+        if (!folded) {
+            vcd_touch_signal(bs.sig);
+        }
     }
 }
 

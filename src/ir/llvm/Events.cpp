@@ -149,7 +149,7 @@ Backend::StaticSub Backend::plan_static_subscribe(Signal sig, uint32_t edge) {
     }
     const uint32_t slot = sta_next_[i][edge]++;
     sub.slot            = llvm::ConstantExpr::getInBoundsGetElementPtr(
-      wait_elem_ty(), sym(wait_sta_gv_[i][edge]), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(slot) });
+      wait_sta_elem_ty(), sym(wait_sta_gv_[i][edge]), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(slot) });
     return sub;
 }
 
@@ -432,6 +432,14 @@ Backend::WaitCounts Backend::wait_counts() const {
 llvm::StructType* Backend::wait_elem_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(ctx_, { ptr, ptr });
+}
+
+// A static (persistent) bucket entry: { ptr flag, i64 rank }. Unlike a dynamic
+// entry it holds no handle: the group is named by its rank, whose handle the
+// seed stored in clotho.rank.handles and whose ready bit the scan sets
+// (emit_rank_wake). Same 16 bytes as { handle, flag }.
+llvm::StructType* Backend::wait_sta_elem_ty() {
+    return llvm::StructType::get(ctx_, { llvm::PointerType::getUnqual(ctx_), b_.getInt64Ty() });
 }
 
 // The event object (LRM 15.5). One per statically-declared named event, laid
@@ -852,7 +860,7 @@ void Backend::build_wait_queues() {
         for (uint32_t e = 0; e < 3; ++e) {
             const std::string base = "clotho.wait." + sigs[i].name + "." ;
             if (c.sta[i][e] > 0) {
-                auto* arr           = llvm::ArrayType::get(elem, c.sta[i][e]);
+                auto* arr           = llvm::ArrayType::get(wait_sta_elem_ty(), c.sta[i][e]);
                 wait_sta_ty_[i][e]  = arr;
                 wait_sta_cap_[i][e] = c.sta[i][e];
                 wait_sta_gv_[i][e]  = new llvm::GlobalVariable(
@@ -1237,8 +1245,24 @@ void Backend::service_after_write(const Guarded& g, ServiceSnapshot old) {
             service_change_notify(lv, old.mm, load_lv_mm(lv), old.z,
                                   old.z != nullptr ? load_lv_z(lv) : nullptr);
         } else if (old.mm != nullptr) {
+            // EXPERIMENT (outline_notify): offer this store's dump-var touch to the
+            // Any bucket's out-of-line call (service_static_queue), which runs
+            // exactly when the value changed.
+            const bool fold = config_.outline_desc && design_uses_vcd_ && !silent_stores_ && lv.is_signal &&
+                              !slot_of(lv.sig).is_array && vcd_index_[static_cast<uint32_t>(lv.sig)] >= 0;
+            if (fold) {
+                vcd_fold_sig_  = lv.sig;
+                vcd_fold_base_ = vcd_index_[static_cast<uint32_t>(lv.sig)];
+                vcd_folded_    = false;
+            }
             service_wait_queue(lv.sig, old.mm, load_lv_mm(lv), old.z,
                                old.z != nullptr ? load_lv_z(lv) : nullptr);
+            const bool folded = fold && vcd_folded_;
+            vcd_fold_base_    = -1;
+            vcd_folded_       = false;
+            if (folded) {
+                return;
+            }
         }
         // Mark the signal changed for the VCD dirty set. Independent of wait-queue
         // servicing: a dumped signal with no waiters still needs a touch.
@@ -1691,9 +1715,24 @@ llvm::Value* Backend::static_trig_bits(Signal sig, uint32_t edge) {
 // any other writer bakes the per-definition maximum (null-checked when twins
 // differ). The trigger bits are data for every writer (static_trig_bits).
 void Backend::service_static_queue(Signal sig, uint32_t edge) {
-    const auto        i    = static_cast<uint32_t>(sig);
-    const SignalSlot& s    = slots_[i];
-    llvm::Value*      base = wait_base(WaitPart::Static, sig, edge);
+    const auto        i = static_cast<uint32_t>(sig);
+    const SignalSlot& s = slots_[i];
+    // EXPERIMENT (outline_notify): a body that reaches the bucket through the
+    // signal's port passes the port's {base, trig, cap} triple by address, and the
+    // shared function reads it; an Any bucket may also carry the store's dump-var
+    // touch (vcd_fold_sig_).
+    if (config_.outline_notify && config_.outline_desc && port_reachable(s) && s.anchor != SignalSlot::no_anchor &&
+        wait_sta_gv_[i][edge] != nullptr) {
+        llvm::Value* const desc = port_elem_ptr(s, port_of(s)->sta[edge].base);
+        if (vcd_fold_base_ >= 0 && vcd_fold_sig_ == sig && edge == static_cast<uint32_t>(Edge::Any)) {
+            b_.CreateCall(static_scan_desc_fn(true), { desc, vcd_index_value(sig, vcd_fold_base_) });
+            vcd_folded_ = true;
+        } else {
+            b_.CreateCall(static_scan_desc_fn(false), { desc });
+        }
+        return;
+    }
+    llvm::Value* base = wait_base(WaitPart::Static, sig, edge);
     if (port_reachable(s)) {
         emit_static_scan_rt(base, b_.CreateLoad(b_.getInt32Ty(), port_elem_ptr(s, port_of(s)->sta[edge].cap)), false,
                             static_trig_bits(sig, edge));
@@ -2142,10 +2181,86 @@ void Backend::emit_dynamic_remove(Signal sig, uint32_t edge) {
 // one's bit and skips the members that were waiting for it. With a constant 0
 // that path is empty and the emission is exactly the unguarded scan.
 void Backend::emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padded, llvm::Value* trig) {
+    if (!config_.outline_notify) {
+        emit_static_scan_inline(base, cap, padded, trig);
+        return;
+    }
+    auto* const none      = llvm::dyn_cast<llvm::ConstantInt>(trig);
+    const bool  trig_zero = none != nullptr && none->isZero();
+    b_.CreateCall(static_scan_fn(padded, trig_zero), { base, cap, trig });
+}
+
+// One copy of the scan per module and shape, called from every store site that
+// would otherwise inline it (outline_notify). Internal and never inlined: the
+// point is that the store sites share it.
+llvm::Function* Backend::static_scan_fn(bool padded, bool trig_zero) {
+    llvm::Module* const m   = b_.GetInsertBlock()->getModule();
+    const auto          key = std::make_tuple(m, padded, trig_zero);
+    if (const auto it = static_scan_fns_.find(key); it != static_scan_fns_.end()) {
+        return it->second;
+    }
+    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
+    auto* const ty  = llvm::FunctionType::get(b_.getVoidTy(), { ptr, b_.getInt32Ty(), b_.getInt64Ty() }, false);
+    auto* const f   = llvm::Function::Create(ty, llvm::Function::InternalLinkage,
+                                             std::string("clotho.notify.sta") + (padded ? ".pad" : "") +
+                                               (trig_zero ? "" : ".trig"),
+                                             m);
+    f->addFnAttr(llvm::Attribute::NoInline);
+    f->addFnAttr(llvm::Attribute::NoUnwind);
+    static_scan_fns_.emplace(key, f);
+    const llvm::IRBuilderBase::InsertPointGuard guard(b_);
+    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
+    llvm::Value* const trig = trig_zero ? static_cast<llvm::Value*>(b_.getInt64(0)) : f->getArg(2);
+    emit_static_scan_inline(f->getArg(0), f->getArg(1), padded, trig);
+    b_.CreateRetVoid();
+    return f;
+}
+
+// The port-descriptor form of static_scan_fn: one argument, the address of a
+// port's {ptr base, i64 trig, i32 cap} triple (laid out consecutively by
+// build_ports), read here instead of at every store site. With `vcd` it also
+// takes the store's dump-var index and touches it after the scan: the caller
+// only reaches it when the signal changed, which is when a touch matters.
+llvm::Function* Backend::static_scan_desc_fn(bool vcd) {
+    llvm::Module* const m   = b_.GetInsertBlock()->getModule();
+    const auto          key = std::make_pair(m, vcd);
+    if (const auto it = static_scan_desc_fns_.find(key); it != static_scan_desc_fns_.end()) {
+        return it->second;
+    }
+    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
+    auto* const i64 = b_.getInt64Ty();
+    auto* const i32 = b_.getInt32Ty();
+    std::vector<llvm::Type*> params{ ptr };
+    if (vcd) {
+        params.push_back(i32);
+    }
+    auto* const ty = llvm::FunctionType::get(b_.getVoidTy(), params, false);
+    auto* const f  = llvm::Function::Create(ty, llvm::Function::InternalLinkage,
+                                            vcd ? "clotho.notify.port.vcd" : "clotho.notify.port", m);
+    f->addFnAttr(llvm::Attribute::NoInline);
+    f->addFnAttr(llvm::Attribute::NoUnwind);
+    static_scan_desc_fns_.emplace(key, f);
+    const llvm::IRBuilderBase::InsertPointGuard guard(b_);
+    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
+    auto* const  triple = llvm::StructType::get(ctx_, { ptr, i64, i32 });
+    llvm::Value* desc   = f->getArg(0);
+    llvm::Value* base   = b_.CreateLoad(ptr, b_.CreateStructGEP(triple, desc, 0));
+    llvm::Value* trig   = b_.CreateLoad(i64, b_.CreateStructGEP(triple, desc, 1));
+    llvm::Value* cap    = b_.CreateLoad(i32, b_.CreateStructGEP(triple, desc, 2));
+    emit_static_scan_inline(base, cap, false, trig);
+    if (vcd) {
+        llvm::Value* const idx = f->getArg(1);
+        emit_guarded_vcd_touch(vcd_touch_fn(), [&] { return llvm::SmallVector<llvm::Value*, 2>{ idx }; });
+    }
+    b_.CreateRetVoid();
+    return f;
+}
+
+void Backend::emit_static_scan_inline(llvm::Value* base, llvm::Value* cap, bool padded, llvm::Value* trig) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
     auto* word = sched_word_ty();
-    auto* elem = wait_elem_ty();
+    auto* elem = wait_sta_elem_ty();
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* body = llvm::BasicBlock::Create(ctx_, "nsta.body", fn);
     auto* wake = llvm::BasicBlock::Create(ctx_, "nsta.wake", fn);
@@ -2163,8 +2278,10 @@ void Backend::emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padd
     auto* left = b_.CreatePHI(i32, 2);
     cur->addIncoming(base, entry);
     left->addIncoming(cap, entry);
-    llvm::Value* h    = b_.CreateLoad(ptr, b_.CreateStructGEP(elem, cur, 0));
-    llvm::Value* fptr = b_.CreateLoad(ptr, b_.CreateStructGEP(elem, cur, 1));
+    llvm::Value* fptr = b_.CreateLoad(ptr, b_.CreateStructGEP(elem, cur, 0));
+    // The rank is read only on the path that queues: an already-queued group,
+    // the common case for its second and later events, never needs it.
+    const auto rank = [&] { return b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(elem, cur, 1)); };
     if (padded) {
         auto* live = llvm::BasicBlock::Create(ctx_, "nsta.live", fn);
         b_.CreateCondBr(b_.CreateICmpNE(fptr, llvm::ConstantPointerNull::get(ptr)), live, cont);
@@ -2176,7 +2293,7 @@ void Backend::emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padd
     if (none != nullptr && none->isZero()) {
         b_.CreateCondBr(queued, cont, wake);
         b_.SetInsertPoint(wake);
-        emit_wake_push(b_, h);
+        emit_rank_wake(b_, rank());
         b_.CreateStore(b_.getInt64(1), fptr);
     } else {
         // The word becomes the entry's bits OR-ed in if it was already queued, else
@@ -2184,7 +2301,7 @@ void Backend::emit_static_scan_rt(llvm::Value* base, llvm::Value* cap, bool padd
         b_.CreateStore(b_.CreateSelect(queued, b_.CreateOr(old, trig), b_.CreateOr(trig, b_.getInt64(1))), fptr);
         b_.CreateCondBr(queued, cont, wake);
         b_.SetInsertPoint(wake);
-        emit_wake_push(b_, h);
+        emit_rank_wake(b_, rank());
     }
     b_.CreateBr(cont);
 

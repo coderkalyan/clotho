@@ -45,6 +45,11 @@ struct Unit {
     std::vector<uint8_t>               thunk;  // ordinal -> lowers into a thunk
     std::vector<uint8_t>               cand;   // ordinal -> may join a comb group
     std::vector<std::vector<uint32_t>> adj;    // wake edges between ordinals, over every instance
+    // MEASUREMENT-ONLY (remove before commit): candidacy before the cycle cut,
+    // interior verdict, and interior members of the ordinal's component.
+    std::vector<uint8_t>               cand0;
+    std::vector<uint8_t>               interior;
+    std::vector<uint32_t>              comp_interior;
 };
 
 // The nodes of `adj` (over 0..n-1, restricted to `live`) that sit on a cycle: a
@@ -417,6 +422,7 @@ void Backend::compute_fusion_groups() {
                 a.erase(std::unique(a.begin(), a.end()), a.end());
             }
             const std::vector<uint8_t> cyclic = cyclic_nodes(m, u.adj, u.cand);
+            u.cand0                           = u.cand;
             for (uint32_t o = 0; o < m; ++o) {
                 u.cand[o] = cyclic[o] != 0 ? 0 : u.cand[o];
             }
@@ -518,9 +524,136 @@ void Backend::compute_fusion_groups() {
                     merged = true;
                 }
             }
+            u.interior = interior;
+            u.comp_interior.assign(m, 0);
+            for (uint32_t o = 0; o < m; ++o) {
+                if (interior[o] != 0) {
+                    u.comp_interior[o] = static_cast<uint32_t>(comp[find(o)].size());
+                }
+            }
             if (merged) {
                 std::erase_if(u.ug, [](const UnitGroup& g) { return g.ords.empty(); });
             }
+        }
+    }
+    // MEASUREMENT-ONLY (remove before commit): why each always process ends in a
+    // group of one, by the exact state the comb-fusion pass reached, counted once
+    // per instance.
+    if (std::getenv("CLOTHO_EXP_FUSESTAT") != nullptr && config_.fuse && config_.comb_fuse) {
+        const char* names[] = { "not a candidate (ineligible, SCC, or V1-merged)", "cut: cycle in the unit's union graph",
+                                "candidate, not interior", "interior, no candidate wake edge in its instance",
+                                "interior, only interior member of its component", "interior, leftover chunk" };
+        uint64_t n[6] = {}, tiny[6] = {};
+        // For "candidate, not interior": what writes the first sensitivity signal
+        // that no candidate writes. Writer kinds per signal, from blocking Store
+        // and StoreNb roots, over flat processes classified by their unit state.
+        const auto           nsig = static_cast<uint32_t>(mod_.signals().size());
+        std::vector<uint8_t> is_cand(nprocs, 0), in_v1(nprocs, 0);
+        for (const Unit& u : units) {
+            const auto m = static_cast<uint32_t>(u.procs.front().size());
+            std::vector<uint32_t> size(m, 0);
+            for (const UnitGroup& g : u.ug) {
+                for (const uint32_t o : g.ords) {
+                    size[o] = static_cast<uint32_t>(g.ords.size());
+                }
+            }
+            for (const auto& pj : u.procs) {
+                for (uint32_t o = 0; o < m; ++o) {
+                    is_cand[pj[o]] = !u.cand.empty() && u.cand[o] != 0 ? 1 : 0;
+                    bool comb_grp  = false;
+                    for (const UnitGroup& g : u.ug) {
+                        if (g.comb && std::find(g.ords.begin(), g.ords.end(), o) != g.ords.end()) {
+                            comb_grp = true;
+                        }
+                    }
+                    in_v1[pj[o]] = size[o] > 1 && !comb_grp ? 1 : 0;
+                }
+            }
+        }
+        // Bits: 1 candidate store, 2 V1-group store, 4 other blocking store, 8 NBA store.
+        std::vector<uint8_t> wk(nsig, 0);
+        for (uint32_t k = 0; k < nprocs; ++k) {
+            const Ir& ir = all[k].ir;
+            for (size_t j = 0; j < ir.inst_count(); ++j) {
+                const auto idx = static_cast<Index>(j);
+                const auto tag = ir.tag(idx);
+                if (tag != Inst::Tag::Store && tag != Inst::Tag::StoreNb) {
+                    continue;
+                }
+                const LvalueRoot r = lvalue_root(ir, ir.payload(idx).binary.l);
+                if (ir.tag(r.root) != Inst::Tag::Signal) {
+                    continue;
+                }
+                const auto s = static_cast<uint32_t>(ir.payload(r.root).signal);
+                wk[s] |= tag == Inst::Tag::StoreNb ? 8 : is_cand[k] != 0 ? 1 : in_v1[k] != 0 ? 2 : 4;
+            }
+        }
+        const char* wnames[] = { "input written by a V1-grouped process", "input written by another non-candidate",
+                                 "input written only by NBAs", "input never stored (top input / constant)" };
+        uint64_t wn[4] = {};
+        const auto writer_kind = [&](uint32_t k) {
+            for (const WaitEvent& w : all[k].wait_events) {
+                const uint8_t b = wk[static_cast<uint32_t>(w.signal)];
+                if ((b & 1) != 0) {
+                    continue;
+                }
+                return (b & 2) != 0 ? 0 : (b & 4) != 0 ? 1 : (b & 8) != 0 ? 2 : 3;
+            }
+            return 3;
+        };
+        for (const Unit& u : units) {
+            const auto            m = static_cast<uint32_t>(u.procs.front().size());
+            std::vector<uint32_t> size(m, 0), indeg(m, 0);
+            for (const UnitGroup& g : u.ug) {
+                for (const uint32_t o : g.ords) {
+                    size[o] = static_cast<uint32_t>(g.ords.size());
+                }
+            }
+            for (uint32_t o = 0; o < m; ++o) {
+                for (const uint32_t o2 : u.adj[o]) {
+                    indeg[o2] += u.cand[o] != 0 && u.cand[o2] != 0 ? 1 : 0;
+                }
+            }
+            for (uint32_t o = 0; o < m; ++o) {
+                if (size[o] != 1 || all[u.procs.front()[o]].activation != Activation::Always) {
+                    continue;
+                }
+                uint32_t outdeg = 0;
+                for (const uint32_t o2 : u.adj[o]) {
+                    outdeg += u.cand[o] != 0 && u.cand[o2] != 0 ? 1 : 0;
+                }
+                int r = 0;
+                if (u.cand0.empty() || u.cand0[o] == 0) {
+                    r = 0;
+                } else if (u.cand[o] == 0) {
+                    r = 1;
+                } else if (u.interior.empty() || u.interior[o] == 0) {
+                    r = 2;
+                } else if (outdeg + indeg[o] == 0) {
+                    r = 3;
+                } else if (u.comp_interior[o] <= 1) {
+                    r = 4;
+                } else {
+                    r = 5;
+                }
+                n[r] += u.procs.size();
+                if (r == 2) {
+                    for (const auto& pj : u.procs) {
+                        wn[writer_kind(pj[o])]++;
+                    }
+                }
+                if (all[u.procs.front()[o]].ir.inst_count() <= 8) {
+                    tiny[r] += u.procs.size();
+                }
+            }
+        }
+        std::fprintf(stderr, "fusestat: always processes left in a group of one, by reason:\n");
+        for (int r = 0; r < 6; ++r) {
+            std::fprintf(stderr, "  %-52s %8llu (<=8 IR insts: %llu)\n", names[r], (unsigned long long)n[r],
+                         (unsigned long long)tiny[r]);
+        }
+        for (int w = 0; w < 4; ++w) {
+            std::fprintf(stderr, "    not interior because: %-40s %8llu\n", wnames[w], (unsigned long long)wn[w]);
         }
     }
 

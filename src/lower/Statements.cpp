@@ -1842,7 +1842,10 @@ Lowerer::CaseCompareType Lowerer::common_case_type(const CaseStatement& c) {
         }
     }
 
-    return { make_int_type(width, four), width, four, signd };
+    // MEASUREMENT-ONLY (remove before commit): keep the 4-state compare type under
+    // CLOTHO_EXP_2STATE so casez/casex wildcards survive.
+    return { std::getenv("CLOTHO_EXP_2STATE") != nullptr ? module_.pool.int_type(width, four) : make_int_type(width, four),
+             width, four, signd };
 }
 
 // Whether a range bound is (possibly conversion-wrapped) the `$` literal.
@@ -1892,7 +1895,8 @@ Lowerer::CaseCompareType Lowerer::common_inside_type(const CaseStatement& c) {
             fold(vr.right());
         }
     }
-    return { make_int_type(width, four), width, four, signd };
+    return { std::getenv("CLOTHO_EXP_2STATE") != nullptr ? module_.pool.int_type(width, four) : make_int_type(width, four),
+             width, four, signd };
 }
 
 // Predicate for one case-inside range_list member (LRM 11.4.13 / 12.5.4).

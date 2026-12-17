@@ -71,6 +71,14 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     if (members.size() > 1) {
         name += ".f" + std::to_string(members.size());
     }
+    // MEASUREMENT-ONLY (remove before commit): map each group symbol to its processes.
+    if (std::getenv("CLOTHO_EXP_NAMES") != nullptr) {
+        std::fprintf(stderr, "EXPNAME %s", name.c_str());
+        for (const uint32_t m : members) {
+            std::fprintf(stderr, " %u", m);
+        }
+        std::fprintf(stderr, "\n");
+    }
 
     // Per-member table setup, run before lowering anything of that member.
     const auto select_member = [&](uint32_t m) {

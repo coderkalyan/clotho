@@ -365,15 +365,16 @@ void Backend::emit_run_once(Activation which, llvm::Value* wheel, const std::vec
 // The seed. Every group the drain runs (not the ones that run once, above) has a row
 // of `clotho.seed.rows`, in the order the groups were created in:
 //
-//   { ramp, first argument, wake word, kind, subscriptions }
+//   { ramp, first argument, wake word, kind, subscriptions, rank }
 //
 // `clotho.seed` makes the group's handle (the ramp's frame, or for a thunk group, with
 // no ramp, the address of its wake pair with bit 0 set), sets its wake word if it
 // starts now, and queues it on its ring in its turn. The groups that start after every
 // other body (always_comb, LRM 9.2.2.2) are queued afterwards, in `clotho.seed.late`
 // order, and the buckets then take the subscriptions: `clotho.seed.slots` lists, row
-// after row, the slot of each static bucket that holds the group's { handle, flag }
-// entry. A persistent event waiter is linked onto its object in `clotho.seed.events`
+// after row, the slot of each static bucket that holds the group's { flag, rank }
+// entry, and the group's handle goes into clotho.rank.handles at its rank (assign_ranks).
+// A persistent event waiter is linked onto its object in `clotho.seed.events`
 // order, which is the order of the waiter list the straight-line code made.
 //
 // Nothing is decided at run time that the compile did not: which slot a subscription
@@ -392,6 +393,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         llvm::Constant* wake = nullptr;
         uint32_t        kind = 0;
         uint32_t        subs = 0;
+        uint32_t        rank = no_rank;
     };
     std::vector<Row>      rows;
     std::vector<uint32_t> row_of(procs.size(), ~0u);
@@ -427,6 +429,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         }
         Row row;
         row.wake = sched_flag_ptr(k);
+        row.rank = sched_rank_[g];
         if (!sched_[g].thunk) {
             row.ramp = sym(procs[g]);
             row.arg  = ramp_arg(g);
@@ -541,13 +544,13 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
     }
 
     // The tables.
-    auto* const row_ty = llvm::StructType::get(ctx_, { ptr_ty, ptr_ty, ptr_ty, i32, i32 });
+    auto* const row_ty = llvm::StructType::get(ctx_, { ptr_ty, ptr_ty, ptr_ty, i32, i32, i32 });
     llvm::GlobalVariable* const row_gv = [&] {
         std::vector<llvm::Constant*> v;
         for (const Row& r : rows) {
             v.push_back(llvm::ConstantStruct::get(
               row_ty, { r.ramp != nullptr ? r.ramp : null_ptr, r.arg != nullptr ? r.arg : null_ptr,
-                        r.wake, b_.getInt32(r.kind), b_.getInt32(r.subs) }));
+                        r.wake, b_.getInt32(r.kind), b_.getInt32(r.subs), b_.getInt32(r.rank) }));
         }
         auto* const arr = llvm::ArrayType::get(row_ty, v.size());
         return new llvm::GlobalVariable(root_env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
@@ -722,17 +725,26 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         llvm::Value* subs = b_.CreateLoad(i32, row_field(i, 4));
         llvm::Value* wake = b_.CreateLoad(ptr_ty, row_field(i, 2));
         llvm::Value* h    = sub_handle(i, kind);
+        // The handle a wake of this group's rank queues (emit_rank_wake, the drain).
+        llvm::Value* rank = b_.CreateLoad(i32, row_field(i, 5));
+        auto* const  rset = block("sub.rank");
+        auto* const  rnot = block("sub.ranked");
+        b_.CreateCondBr(b_.CreateICmpNE(rank, b_.getInt32(no_rank)), rset, rnot);
+        b_.SetInsertPoint(rset);
+        b_.CreateStore(h, b_.CreateInBoundsGEP(ptr_ty, rank_handles_gv_, b_.CreateZExt(rank, i64)));
+        b_.CreateBr(rnot);
+        b_.SetInsertPoint(rnot);
         b_.CreateBr(ihead);
         b_.SetInsertPoint(ihead);
         auto* const t = b_.CreatePHI(i32, 2);
-        t->addIncoming(b_.getInt32(0), outer);
+        t->addIncoming(b_.getInt32(0), rnot);
         b_.CreateCondBr(b_.CreateICmpULT(t, subs), ibody, latch);
         b_.SetInsertPoint(ibody);
         llvm::Value* slot = b_.CreateLoad(ptr_ty, b_.CreateInBoundsGEP(slots_gv->getValueType(), slots_gv,
                                                                        { b_.getInt32(0), b_.CreateAdd(j, t) }));
-        auto* const  elem = wait_elem_ty();
-        b_.CreateStore(h, b_.CreateStructGEP(elem, slot, 0));
-        b_.CreateStore(wake, b_.CreateStructGEP(elem, slot, 1));
+        auto* const  elem = wait_sta_elem_ty();
+        b_.CreateStore(wake, b_.CreateStructGEP(elem, slot, 0));
+        b_.CreateStore(b_.CreateZExt(rank, i64), b_.CreateStructGEP(elem, slot, 1));
         t->addIncoming(b_.CreateAdd(t, b_.getInt32(1)), ibody);
         b_.CreateBr(ihead);
         b_.SetInsertPoint(latch);

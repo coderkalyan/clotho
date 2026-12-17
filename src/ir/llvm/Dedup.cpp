@@ -721,6 +721,237 @@ void Backend::report_comb_fuse_stat() const {
                      (unsigned long long)guarded, (unsigned long long)guarded_members,
                      trig_collisions_);
     }
+    // MEASUREMENT-ONLY (remove before commit): why each process sits in a group
+    // of one, and how small those processes are.
+    {
+        const auto                  nsig = static_cast<uint32_t>(mod_.signals().size());
+        std::vector<uint8_t>        cand_writes(nsig, 0), edge_writes(nsig, 0), other_writes(nsig, 0);
+        std::vector<uint8_t>        any_writer(nsig, 0), nb_writer(nsig, 0);
+        std::vector<std::vector<uint32_t>> cand_writers(nsig);
+        for (uint32_t k = 0; k < all.size(); ++k) {
+            const bool cand = all[k].activation == Activation::Always &&
+                              facts_.processes[k].comb_fuse == CombFuse::Eligible && scc_nontrivial_[k] == 0;
+            const bool edge = facts_.processes[k].comb_fuse == CombFuse::EdgeSensitive;
+            for (const Signal s : facts_.processes[k].body.writes) {
+                const auto i = static_cast<uint32_t>(s);
+                any_writer[i] = 1;
+                (cand ? cand_writes : edge ? edge_writes : other_writes)[i] = 1;
+                if (cand) {
+                    cand_writers[i].push_back(k);
+                }
+            }
+            const Ir& ir = all[k].ir;
+            for (size_t j = 0; j < ir.inst_count(); ++j) {
+                const auto idx = static_cast<Index>(j);
+                if (ir.tag(idx) != Inst::Tag::StoreNb) {
+                    continue;
+                }
+                const LvalueRoot r = lvalue_root(ir, ir.payload(idx).binary.l);
+                if (ir.tag(r.root) == Inst::Tag::Signal) {
+                    nb_writer[static_cast<uint32_t>(ir.payload(r.root).signal)] = 1;
+                }
+            }
+        }
+        // A candidate is interior when every signal it waits on has a candidate writer.
+        std::vector<uint8_t> interior(all.size(), 0);
+        for (uint32_t k = 0; k < all.size(); ++k) {
+            if (all[k].activation != Activation::Always || facts_.processes[k].comb_fuse != CombFuse::Eligible ||
+                scc_nontrivial_[k] != 0) {
+                continue;
+            }
+            interior[k] = 1;
+            for (const WaitEvent& w : all[k].wait_events) {
+                interior[k] = interior[k] != 0 && cand_writes[static_cast<uint32_t>(w.signal)] != 0;
+            }
+        }
+        // Reasons, in the order they are tested.
+        const char* names[] = { "not-eligible: no sensitivity", "not-eligible: other", "in-scc",
+                                "reads-edge-written", "reads-other-written", "reads-nba-written-only",
+                                "reads-unwritten", "interior: writers only in other instances",
+                                "interior: same-instance writers all non-interior",
+                                "interior: an interior same-instance writer" };
+        constexpr int nr = 10;
+        uint64_t n[nr] = {}, tiny[nr] = {}, singles = 0, groups1 = 0;
+        for (uint32_t g = 0; g < groups_.size(); ++g) {
+            if (groups_[g].size() != 1) {
+                continue;
+            }
+            ++groups1;
+            const uint32_t k = groups_[g].front();
+            if (all[k].activation != Activation::Always) {
+                continue;
+            }
+            ++singles;
+            int r = 8;
+            if (facts_.processes[k].comb_fuse != CombFuse::Eligible) {
+                r = all[k].wait_events.empty() ? 0 : 1;
+            } else if (scc_nontrivial_[k] != 0) {
+                r = 2;
+            } else {
+                bool e = false, o = false, nb = false, u = false, same = false, same_int = false;
+                for (const WaitEvent& w : all[k].wait_events) {
+                    const auto i = static_cast<uint32_t>(w.signal);
+                    if (cand_writes[i] != 0) {
+                        for (const uint32_t q : cand_writers[i]) {
+                            if (proc_sched_anchor_[q] == proc_sched_anchor_[k]) {
+                                same     = true;
+                                same_int = same_int || interior[q] != 0;
+                            }
+                        }
+                        continue;
+                    }
+                    e = e || edge_writes[i] != 0;
+                    o = o || other_writes[i] != 0;
+                    nb = nb || (any_writer[i] == 0 && nb_writer[i] != 0);
+                    u = u || (any_writer[i] == 0 && nb_writer[i] == 0);
+                }
+                r = e ? 3 : o ? 4 : nb ? 5 : u ? 6 : !same ? 7 : same_int ? 9 : 8;
+            }
+            ++n[r];
+            if (all[k].ir.inst_count() <= 8) {
+                ++tiny[r];
+            }
+        }
+        std::fprintf(stderr, "comb-fuse singletons: %llu groups of one, %llu of them always processes\n",
+                     (unsigned long long)groups1, (unsigned long long)singles);
+        for (int r = 0; r < nr; ++r) {
+            std::fprintf(stderr, "  %-44s %8llu (of which <=8 IR insts: %llu)\n", names[r], (unsigned long long)n[r],
+                         (unsigned long long)tiny[r]);
+        }
+    }
+}
+
+} // namespace clotho::ir::backend
+
+namespace clotho::ir::backend {
+
+// MEASUREMENT-ONLY (remove before commit): facts for aliasing pure copies. A
+// pure copy is an always process whose whole body is `target = source` over two
+// whole signals of one type, woken by any change of `source` alone.
+void Backend::report_alias_stat() const {
+    const auto all  = mod_.processes();
+    const auto nsig = static_cast<uint32_t>(mod_.signals().size());
+    // Per signal: writer processes, reader processes (reads or sensitivity),
+    // whether a function or an NBA touches it.
+    std::vector<std::vector<uint32_t>> writers(nsig), readers(nsig);
+    std::vector<uint8_t>               fn_read(nsig, 0), fn_write(nsig, 0), nba(nsig, 0);
+    const auto                         note_nba = [&](const Ir& ir) {
+        for (size_t j = 0; j < ir.inst_count(); ++j) {
+            const auto idx = static_cast<Index>(j);
+            if (ir.tag(idx) == Inst::Tag::StoreNb) {
+                const LvalueRoot r = lvalue_root(ir, ir.payload(idx).binary.l);
+                if (ir.tag(r.root) == Inst::Tag::Signal) {
+                    nba[static_cast<uint32_t>(ir.payload(r.root).signal)] = 1;
+                }
+            }
+        }
+    };
+    for (uint32_t k = 0; k < all.size(); ++k) {
+        for (const Signal s : facts_.processes[k].body.writes) {
+            writers[static_cast<uint32_t>(s)].push_back(k);
+        }
+        for (const Signal s : facts_.processes[k].body.reads) {
+            readers[static_cast<uint32_t>(s)].push_back(k);
+        }
+        for (const WaitEvent& w : all[k].wait_events) {
+            readers[static_cast<uint32_t>(w.signal)].push_back(k);
+        }
+        note_nba(all[k].ir);
+    }
+    for (uint32_t f = 0; f < facts_.functions.size(); ++f) {
+        for (const Signal s : facts_.functions[f].writes) {
+            fn_write[static_cast<uint32_t>(s)] = 1;
+        }
+        for (const Signal s : facts_.functions[f].reads) {
+            fn_read[static_cast<uint32_t>(s)] = 1;
+        }
+        note_nba(mod_.function(static_cast<FunctionId>(f)).ir);
+    }
+    const auto only = [](const std::vector<uint32_t>& v, uint32_t k) {
+        return std::all_of(v.begin(), v.end(), [&](uint32_t q) { return q == k; });
+    };
+    // Every process that touches `s` belongs to anchor `a`, and no function touches it.
+    const auto internal = [&](uint32_t s, uint32_t a) {
+        if (fn_read[s] != 0 || fn_write[s] != 0) {
+            return false;
+        }
+        for (const uint32_t q : readers[s]) {
+            if (proc_sched_anchor_[q] != a) {
+                return false;
+            }
+        }
+        for (const uint32_t q : writers[s]) {
+            if (proc_sched_anchor_[q] != a) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const char* names[] = { "not a pure copy",
+                            "copy: target has another writer, an NBA or a function write",
+                            "copy: crosses instances (port connection)",
+                            "copy: target has no reader at all (dead)",
+                            "copy: alias target into source (target internal)",
+                            "copy: alias source into target (source internal)",
+                            "copy: both names used outside the instance" };
+    uint64_t n[7] = {};
+    uint64_t dead_sigs = 0, dead_written = 0;
+    for (uint32_t k = 0; k < all.size(); ++k) {
+        const Process& p  = all[k];
+        const Ir&      ir = p.ir;
+        int            r  = 0;
+        if (p.activation == Activation::Always && ir.inst_count() == 4 && p.wait_events.size() == 1 &&
+            p.wait_events[0].edge == Edge::Any) {
+            Index st = Index{ 0 };
+            bool  have_store = false;
+            for (size_t j = 0; j < ir.inst_count(); ++j) {
+                if (ir.tag(static_cast<Index>(j)) == Inst::Tag::Store) {
+                    st         = static_cast<Index>(j);
+                    have_store = true;
+                }
+            }
+            if (have_store) {
+                const Index lv = ir.payload(st).binary.l;
+                const Index rv = ir.payload(st).binary.r;
+                if (ir.tag(lv) == Inst::Tag::Signal && ir.tag(rv) == Inst::Tag::Load &&
+                    ir.tag(ir.payload(rv).unary) == Inst::Tag::Signal) {
+                    const auto t  = static_cast<uint32_t>(ir.payload(lv).signal);
+                    const auto s  = static_cast<uint32_t>(ir.payload(ir.payload(rv).unary).signal);
+                    const auto ws = static_cast<uint32_t>(p.wait_events[0].signal);
+                    if (ws == s && t != s && mod_.signals()[t].type == mod_.signals()[s].type) {
+                        const uint32_t a  = proc_sched_anchor_[k];
+                        const bool     ta = slots_[t].anchor == a, sa = slots_[s].anchor == a;
+                        if (!only(writers[t], k) || nba[t] != 0 || fn_write[t] != 0) {
+                            r = 1;
+                        } else if (!ta || !sa) {
+                            r = 2;
+                        } else if (readers[t].empty() && fn_read[t] == 0) {
+                            r = 3;
+                        } else if (internal(t, a)) {
+                            r = 4;
+                        } else if (internal(s, a) && nba[s] == 0) {
+                            r = 5;
+                        } else {
+                            r = 6;
+                        }
+                    }
+                }
+            }
+        }
+        ++n[r];
+    }
+    for (uint32_t s = 0; s < nsig; ++s) {
+        if (readers[s].empty() && fn_read[s] == 0 && !mod_.signals()[s].is_event) {
+            ++dead_sigs;
+            dead_written += writers[s].empty() && nba[s] == 0 && fn_write[s] == 0 ? 0 : 1;
+        }
+    }
+    std::fprintf(stderr, "aliasstat: %zu processes\n", all.size());
+    for (int r = 0; r < 7; ++r) {
+        std::fprintf(stderr, "  %-62s %8llu\n", names[r], (unsigned long long)n[r]);
+    }
+    std::fprintf(stderr, "aliasstat: %llu signals no process or function reads, %llu of them written\n",
+                 (unsigned long long)dead_sigs, (unsigned long long)dead_written);
 }
 
 } // namespace clotho::ir::backend
