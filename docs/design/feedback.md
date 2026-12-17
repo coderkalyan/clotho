@@ -123,5 +123,3 @@ owner <symbol> probes <n> increments <n>
 
 - `build`: an executable writes its raw arrays at exit, for a later compilation.
 - Function entry counts, hot/cold splitting and function order from the profile.
-- Tier-up within one run beyond comb thunks (`TIERING.md`, "Swapping code"):
-  multi-row groups and coroutines still run their first compilation.

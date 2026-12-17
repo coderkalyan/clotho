@@ -635,10 +635,10 @@ void register_options(Registry& r, Options& o) {
     r.add_developer(bit(Command::Run),
                     "--tier-up",
                     o.tier_up,
-                    "Recompile the design's comb thunks as optimized code from the run's branch "
-                    "counts, once this many time steps have ended, and swap them in; `stress` swaps "
-                    "at the first step and then alternates baseline and optimized code at every step. For working on "
-                    "clotho's optimizer",
+                    "Recompile the whole design as optimized code from the run's branch counts, "
+                    "once this many time steps have ended, and swap it in; `stress` swaps at the "
+                    "first step and then alternates the two compilations at steps 1, 2, 4, ... "
+                    "apart. x86-64 ELF only. For working on clotho's optimizer",
                     "<steps|stress>");
     r.add(kAny, "-h,--help", o.help, "Show this help and exit");
     r.add(kAny, "--help-all", o.help_all, "Show every option, slang's included, and exit");

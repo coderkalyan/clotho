@@ -1597,6 +1597,18 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     auto* i32           = b_.getInt32Ty();
     const bool uses_vcd = design_uses_vcd();
 
+    // Called again after the step hook replaced the code (rt_drain_reenter), the
+    // drain starts at the boundary it left, the wheel's advance, with every queue as
+    // the old code left it.
+    auto* const drain_fn = b_.GetInsertBlock()->getParent();
+    auto* const start    = llvm::BasicBlock::Create(ctx_, "drain.start", drain_fn);
+    auto* const advance  = llvm::BasicBlock::Create(ctx_, "wheel.advance", drain_fn);
+    b_.CreateCondBr(
+      b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), env_->llmod.getOrInsertGlobal("rt_drain_reenter", b_.getInt8Ty())),
+                      b_.getInt8(0)),
+      advance,
+      start);
+    b_.SetInsertPoint(start);
     // Init: empty the stack, then create every process (the ramp call builds
     // the frame and stops at the initial suspend, no body yet).
     //
@@ -2214,13 +2226,22 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // crossing per timestep, no separate occupancy scan — and returns non-zero
     // iff it fired something (an idle wheel ends the sim). The tick ctx is the
     // wheel; the generated on-expiry callbacks do not read it.
+    b_.CreateBr(advance);
+    b_.SetInsertPoint(advance);
     llvm::Value* ticked = b_.CreateCall(wheel_advance_fn(), { wheel, wheel });
     // An idle wheel ends the run: nothing follows but the final procedures and the
     // teardown, which frees every object. So that edge is not a safepoint. A
     // collection there would free what is about to be freed anyway, and a wait it
     // woke by clearing a weak reference would have no time step to run in.
-    auto* live = llvm::BasicBlock::Create(ctx_, "wheel.ticked", fn);
-    b_.CreateCondBr(b_.CreateICmpNE(ticked, b_.getInt32(0)), live, wdone);
+    // Two says the step hook replaced the code: the drain returns, and is called
+    // again (rt_drain_reenter).
+    auto*                   live    = llvm::BasicBlock::Create(ctx_, "wheel.ticked", fn);
+    auto*                   swapped = llvm::BasicBlock::Create(ctx_, "wheel.swapped", fn);
+    llvm::SwitchInst* const sw      = b_.CreateSwitch(ticked, live, 2);
+    sw->addCase(b_.getInt32(0), wdone);
+    sw->addCase(b_.getInt32(2), swapped);
+    b_.SetInsertPoint(swapped);
+    b_.CreateRetVoid();
     b_.SetInsertPoint(live);
     // THE safepoint (docs/design/garbage-collection.md, F1). This is the
     // drain loop's quiescent edge: the active ring, the inactive queue, the

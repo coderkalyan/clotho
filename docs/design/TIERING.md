@@ -2,8 +2,8 @@
 
 Captured from design discussions (2026-07-06, 2026-12-04); revisit before
 implementing each piece. Baseline code and LLVM O3 mode exist as whole-run
-choices; branch feedback (`feedback.md`) exists; an in-run swap to optimized code
-exists for comb thunks only ("Swapping code", `--tier-up`); no interpreter yet.
+choices; branch feedback (`feedback.md`) exists; an in-run swap of the whole
+design to optimized code exists ("Swapping code", `--tier-up`); no interpreter yet.
 
 ## Names
 
@@ -82,33 +82,55 @@ tiers), so replacing what produces one does not rename it.
 
 ## Swapping code
 
-The first in-run swap covers comb thunks, which have no frame to migrate.
+Layout pays for the whole design at once (its gain sits largely in shared glue
+and across units), so its recompile is the whole design, swapped at one time-step
+boundary. Speculation will tier up per body on the same mechanism.
 
-- **What swaps.** A schedule group of one row of a unit runs through the unit's
-  `<row>.entry`, whose address is in one place only: field 2 of each of its
-  instances' `clotho.wake` slots, which the drain reads on every dispatch. A
-  multi-row group's root dispatcher calls its rows directly, and a coroutine's
-  ramp sits in constant tables and live frames, so neither swaps yet.
-- **What compiles.** `run_jit` keeps each unit module's bitcode from before
-  optimization. The optimized copy of a unit keeps the bodies its entries reach;
-  every other definition binds to the baseline's: a global becomes a declaration
-  (a constant `available_externally`), an external function `available_externally`.
-  A unit module therefore has no local global whose address can matter
+- **What compiles.** `run_jit` keeps every module's bitcode from before
+  optimization, root's included. Each module's copy keeps all its functions;
+  every global it defines for others binds to the baseline's data (a
+  declaration, or for a constant an `available_externally` definition whose
+  initializer still folds), so design state, tables and live frames stay where
+  they are (`make_whole_copy`). No module has a local global whose address can matter
   (`Backend::run` exports them under a name of the module's); an `unnamed_addr`
-  constant stays local, and the copy may hold its own. The copy is weighted by
-  the run's counters (`apply_profile`), its counter stores are dropped, and it is
-  compiled for now with LLVM O3 mode's pipeline, then linked into a JITDylib of
-  its own that links against the main one, so its entries' names do not collide.
-  **Not yet:** measured against the baseline pipeline with the same layout.
+  constant stays local, and the copy may hold its own. The copy is weighted by the
+  run's counters (`apply_profile`), its counter stores are dropped, it compiles
+  with the run's pipeline (the baseline's, or LLVM O3 mode's) and ext-TSP block
+  placement, and links into a JITDylib of its own that links against the main
+  one, so its names do not collide with the baseline's.
+- **What swaps: a trampoline at every entry.** Pointers to baseline code sit in
+  wake slots, seed and run tables, timer callbacks, `$monitor`, element kernels,
+  vtables, DPI-C, and the resume pointers of live coroutine frames. Rather than
+  find each, the swap writes `jmp rel32` to the copy over the entry of each
+  baseline function that has one (`TierUp`): copies call copies directly, and an
+  old pointer costs one jump. A function is 16-aligned, so even a one-byte body
+  has room for the jump; both compilations share the JIT's one reservation, so
+  `rel32` reaches. The pairs are found by name: a local function whose address is
+  taken comes out of `optimize_module` exported, hidden and named for the
+  module, and a local function only called is reached only from code that no
+  longer runs. x86-64 ELF only.
+- **Coroutines.** A live frame resumes in the copy only if both compilations lay
+  it out alike: each part CoroSplit makes (`.resume`, `.destroy`, `.cleanup`)
+  carries a fingerprint of the (offset, type) frame accesses right after the
+  split (`CoroFrames`), and a part is patched only where the two agree. Profile
+  weights and dropped counter stores left every frame alike on picorv32,
+  cv32e40p and rocket. A part that differs, or under LLVM O3 mode (which splits
+  inside its own nest and records no fingerprint), stays baseline: its frames
+  finish there, and frames the copy's ramp makes run in the copy.
 - **When.** A recompile runs off the sim thread, one at a time, as no other code
   generation does during a run (`select_codegen` sets process-global options);
-  its units compile on a pool of `compile_jobs` threads, and the end of the run
-  skips the units not yet started. The sim thread installs a finished one at the
-  next time-step boundary (`rt_wheel_advance`, every region drained, no thunk
-  running, no timer fired yet) by rewriting the slots that hold an old entry. The
-  trigger is a developer option (`--tier-up`): after a number of time steps, or a
-  stress mode that alternates baseline and optimized code at every boundary,
-  whose output must not change.
+  its modules compile on a pool of `compile_jobs` threads, and the end of the run
+  skips the modules not yet started. At the next time-step boundary the step hook
+  patches (`rt_wheel_advance`, before anything of the boundary: every region
+  drained, no design function on the stack but the drain itself). The running
+  drain cannot be patched under itself, so it returns there, and `rt_sim_run`
+  calls it again with `rt_drain_reenter` set: through its patched entry, the
+  copy's drain starts at the wheel advance with every queue as the old one left
+  it. The trigger is a developer option (`--tier-up`): after a number of time
+  steps, or a stress mode that swaps at the first boundary and then alternates
+  the two compilations at boundaries 1, 2, 4, 8, ... steps apart (dense early,
+  some at every scale of a long run, each one a patch of every function), whose
+  output must not change.
 
 ## Deoptimization
 

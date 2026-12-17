@@ -513,7 +513,13 @@ TEST_CASE("root's code does not grow with the number of instances") {
     // would have stored for each instance is not code.
     const auto few  = root_code(tiles(2));
     const auto many = root_code(tiles(7));
-    for (const std::string name : { "clotho_main", "sim_drain", "sim_finals", "clotho.seed", "clotho.run_once",
+    // The drain and the finals are handed to the runtime by address, so they come out
+    // exported under root's module name (optimize_module).
+    for (const std::string name : { "clotho_main",
+                                    "sim_drain.clotho.root",
+                                    "sim_finals.clotho.root",
+                                    "clotho.seed",
+                                    "clotho.run_once",
                                     "clotho.vcd.register" }) {
         INFO("function ", name);
         REQUIRE(few.contains(name));

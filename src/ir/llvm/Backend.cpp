@@ -257,22 +257,27 @@ void Backend::run() {
     for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
         apply_profile(env->llmod, profile_);
     }
-    // A unit's code can be compiled again within the run, as a copy that binds to
-    // this compilation's data (docs/design/TIERING.md, "Swapping code"). A global
-    // whose address can matter is therefore never local to its unit module, and is
-    // named for the module too; a constant whose address cannot (`unnamed_addr`)
-    // stays local, and a copy may hold one of its own.
-    for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
-        const std::string suffix = "." + env->llmod.getModuleIdentifier();
-        for (llvm::GlobalVariable& gv : env->llmod.globals()) {
+    // The design's code can be compiled again within the run, as a copy that binds
+    // to this compilation's data (docs/design/TIERING.md, "Swapping code"). A global
+    // whose address can matter is therefore never local to its module, root's
+    // included, and a unit's is named for the unit too (root's names are unique as
+    // they are); a constant whose address cannot (`unnamed_addr`) stays local, and a
+    // copy may hold one of its own.
+    const auto export_globals = [](llvm::Module& m) {
+        const std::string suffix = m.getModuleIdentifier() == kRootModule ? "" : "." + m.getModuleIdentifier();
+        for (llvm::GlobalVariable& gv : m.globals()) {
             if (!gv.hasLocalLinkage() || (gv.isConstant() && gv.hasGlobalUnnamedAddr())) {
                 continue;
             }
-            gv.setName((gv.hasName() ? gv.getName().str() : std::string("g")) + suffix);
+            gv.setName((gv.hasName() ? gv.getName().str() : std::string("clotho.g")) + suffix);
             gv.setLinkage(llvm::GlobalValue::ExternalLinkage);
             gv.setVisibility(llvm::GlobalValue::HiddenVisibility);
             gv.setDSOLocal(true);
         }
+    };
+    export_globals(root_env_->llmod);
+    for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
+        export_globals(env->llmod);
     }
     // The scratch modules of the verification (see verify_modules_): nothing
     // below run() reads what lowering cached in them.

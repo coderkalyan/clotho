@@ -4,7 +4,9 @@
 
 #include <atomic>
 #include <cstdio>
+#include <map>
 #include <mutex>
+#include <set>
 
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallString.h>
@@ -14,6 +16,7 @@
 #include <llvm/CodeGen/MachineModuleInfo.h>
 #include <llvm/CodeGen/Passes.h>
 #include <llvm/CodeGen/TargetPassConfig.h>
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/Support/CommandLine.h>
@@ -193,6 +196,67 @@ struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
     }
 };
 
+// Whether `name` is a part CoroSplit made of a coroutine: the functions a live
+// frame names.
+bool is_coro_part(llvm::StringRef name) {
+    return name.ends_with(".resume") || name.ends_with(".destroy") || name.ends_with(".cleanup");
+}
+
+// What a coroutine part takes its frame to be: a hash of every (byte offset, type)
+// it loads or stores through the frame, its first argument. Two compilations of a
+// coroutine whose parts agree lay the frame out alike, so a frame one made can be
+// resumed by the other's code (docs/design/TIERING.md, "Swapping code").
+struct FrameFingerprintPass : llvm::PassInfoMixin<FrameFingerprintPass> {
+    explicit FrameFingerprintPass(std::map<std::string, uint64_t>& sink)
+      : out(sink) {}
+
+    std::map<std::string, uint64_t>& out;
+
+    llvm::PreservedAnalyses run(llvm::Module& m, llvm::ModuleAnalysisManager& /*mam*/) {
+        const llvm::DataLayout& dl = m.getDataLayout();
+        for (const llvm::Function& f : m) {
+            if (f.isDeclaration() || f.arg_empty() || !is_coro_part(f.getName())) {
+                continue;
+            }
+            std::set<std::pair<int64_t, std::string>> accesses;
+            for (const llvm::Instruction& inst : llvm::instructions(f)) {
+                const llvm::Value* ptr  = nullptr;
+                llvm::Type*        type = nullptr;
+                if (const auto* ld = llvm::dyn_cast<llvm::LoadInst>(&inst)) {
+                    ptr  = ld->getPointerOperand();
+                    type = ld->getType();
+                } else if (const auto* st = llvm::dyn_cast<llvm::StoreInst>(&inst)) {
+                    ptr  = st->getPointerOperand();
+                    type = st->getValueOperand()->getType();
+                } else {
+                    continue;
+                }
+                llvm::APInt              offset(64, 0);
+                const llvm::Value* const base = ptr->stripAndAccumulateConstantOffsets(dl, offset, true);
+                if (base != f.getArg(0)) {
+                    continue;
+                }
+                std::string              text;
+                llvm::raw_string_ostream os(text);
+                type->print(os);
+                accesses.emplace(offset.getSExtValue(), std::move(text));
+            }
+            // FNV-1a over the sorted accesses; never 0, which means "unknown".
+            uint64_t h = 0xcbf29ce484222325ull;
+            for (const auto& [offset, text] : accesses) {
+                for (int k = 0; k < 8; ++k) {
+                    h = (h ^ ((static_cast<uint64_t>(offset) >> (8 * k)) & 0xff)) * 0x100000001b3ull;
+                }
+                for (const char c : text) {
+                    h = (h ^ static_cast<uint8_t>(c)) * 0x100000001b3ull;
+                }
+            }
+            out[f.getName().str()] = h == 0 ? 1 : h;
+        }
+        return llvm::PreservedAnalyses::all();
+    }
+};
+
 } // namespace
 
 // Lower the coroutine intrinsics emitted for each process and clean up the
@@ -209,7 +273,7 @@ struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
 // non-canonical IR. Returns false (reason on errs()) only if the pipeline
 // string is rejected. Exposed (not file-local) so Jit.cpp can run it per
 // module after a bitcode context migration (parallel compilation).
-bool optimize_module(llvm::Module& m, bool o3) {
+bool optimize_module(llvm::Module& m, bool o3, CoroFrames* frames) {
     // The runtime's own functions the module calls come in first, so the pipeline
     // inlines them and folds what they are called with. A queue that is only pushed
     // and popped inline can leave its descriptor, and the kernels it points at, with
@@ -249,6 +313,9 @@ bool optimize_module(llvm::Module& m, bool o3) {
     pb.crossRegisterProxies(lam, fam, cgam, mam);
 
     llvm::ModulePassManager mpm;
+    // Each coroutine part's frame fingerprint as the split left it, by its name then
+    // (the baseline pipeline only; LLVM O3 mode's splits inside its own nest).
+    std::map<std::string, uint64_t> split_frames;
     if (o3) {
         // LLVM O3 mode: LLVM's full default<O3> pipeline, which contains
         // the mandatory coro passes (CoroEarly / CoroSplit in the CGSCC nest /
@@ -261,10 +328,20 @@ bool optimize_module(llvm::Module& m, bool o3) {
         // pass forgets every load at any call), and GVN forwards across the joins
         // of 4-state diamonds, where EarlyCSE's MemorySSA check gives up.
         if (auto err = pb.parsePassPipeline(mpm,
-                                            std::string("coro-early,"
-                                            "cgscc(inline,function(sroa,early-cse<memssa>,simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
-                                            "function(simplifycfg,instcombine<no-verify-fixpoint>,gvn,dce),"
-                                            "coro-cleanup") + (linked ? ",globaldce" : ""))) {
+                                            "coro-early,"
+                                            "cgscc(inline,function(sroa,early-cse<memssa>,simplifycfg,"
+                                            "instcombine<no-verify-fixpoint>),coro-split)")) {
+            llvm::errs() << "llvm backend: bad coroutine pipeline: " << llvm::toString(std::move(err)) << "\n";
+            return false;
+        }
+        // Right after the split, while the frame accesses are still the split's own.
+        if (frames != nullptr) {
+            mpm.addPass(FrameFingerprintPass{ split_frames });
+        }
+        if (auto err = pb.parsePassPipeline(mpm,
+                                            std::string("function(simplifycfg,instcombine<no-verify-fixpoint>,gvn,dce),"
+                                                        "coro-cleanup") +
+                                              (linked ? ",globaldce" : ""))) {
             llvm::errs() << "llvm backend: bad coroutine pipeline: " << llvm::toString(std::move(err)) << "\n";
             return false;
         }
@@ -272,6 +349,31 @@ bool optimize_module(llvm::Module& m, bool o3) {
         mpm.addPass(llvm::createModuleToFunctionPassAdaptor(RematAddressPass()));
     }
     mpm.run(m, mam);
+
+    // A local function whose address is taken -- a coroutine's resume, destroy and
+    // cleanup parts, a timer callback, an element kernel, the drain rt_sim_run is
+    // handed -- can be reached through that address long after a recompile has
+    // replaced it (docs/design/TIERING.md, "Swapping code"), so the swap must find
+    // it by name: it is exported, hidden and named for its module -- root's too,
+    // where a runtime function linked in (link_runtime_bitcode) keeps the
+    // runtime's own name, and where a name must not become a C identifier a DPI-C
+    // library could define. A local function only called is reached only from its
+    // own compilation's code.
+    const std::string suffix = "." + m.getModuleIdentifier();
+    for (llvm::Function& f : m) {
+        if (f.isDeclaration() || !f.hasLocalLinkage() || !f.hasAddressTaken()) {
+            continue;
+        }
+        const std::string original = f.getName().str();
+        f.setName(original + suffix);
+        f.setLinkage(llvm::GlobalValue::ExternalLinkage);
+        f.setVisibility(llvm::GlobalValue::HiddenVisibility);
+        f.setDSOLocal(true);
+        if (frames != nullptr && is_coro_part(original)) {
+            const auto it = split_frames.find(original);
+            frames->parts.emplace(f.getName().str(), it != split_frames.end() ? it->second : 0);
+        }
+    }
     return true;
 }
 
@@ -338,8 +440,7 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
     // state and repairs none of them.
     assert_well_typed(m, resolve);
 
-    // Not the design's name: a unit module can be named like the design.
-    auto root = std::make_unique<llvm::Module>("clotho.root", ctx);
+    auto root = std::make_unique<llvm::Module>(kRootModule, ctx);
 
     // Pin the modules to the target's triple and DataLayout before any IR is
     // built: the state/frame struct layouts, the NBA meta table's baked byte
@@ -354,8 +455,7 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
         Backend be(m, ctx, *root, config, resolve);
         be.run();
         built.modules  = be.take_unit_modules();
-        built.feedback     = be.take_feedback();
-        built.swap_entries = be.take_swap_entries();
+        built.feedback = be.take_feedback();
     } catch (const BackendError& e) {
         report_backend_error(e, resolve);
         return {};
@@ -445,7 +545,7 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                                       std::unique_ptr<llvm::LLVMContext> build_ctx,
                                       const SimulationConfig&            config,
                                       ModuleConsumer                     consume,
-                                      std::vector<ModuleBitcode>*        keep) {
+                                      RecompileInputs*                   keep) {
     const bool stat = stat_on(config.stats, Stat::Parallel);
 
     // Each buffer below is reparsed into its own fresh LLVMContext, so optimize_module,
@@ -472,7 +572,7 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
         }
         failed = true;
     };
-
+    std::vector<CoroFrames> frames(keep != nullptr ? bitcode.size() : 0);
     {
         llvm::DefaultThreadPool pool(llvm::hardware_concurrency(config.compile_jobs));
         for (size_t i = 0; i < bitcode.size(); ++i) {
@@ -491,7 +591,7 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                     return;
                 }
                 unit.module = std::move(*parsed);
-                if (!optimize_module(*unit.module, config.o3)) {
+                if (!optimize_module(*unit.module, config.o3, keep != nullptr ? &frames[i] : nullptr)) {
                     fail("module '" + bitcode[i].name + "' optimize failed");
                     return;
                 }
@@ -543,7 +643,8 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
         return llvm::createStringError(llvm::inconvertibleErrorCode(), first_err);
     }
     if (keep != nullptr) {
-        *keep = std::move(bitcode);
+        keep->bitcode = std::move(bitcode);
+        keep->frames  = std::move(frames);
     }
     return llvm::Error::success();
 }
@@ -561,7 +662,7 @@ SharedCodeCheck check_shared_code(const Module& m, const LocResolver& resolve) {
     }
     // Declared before the backend so they outlive it.
     llvm::LLVMContext ctx;
-    llvm::Module      root("clotho.root", ctx);
+    llvm::Module      root(kRootModule, ctx);
     root.setTargetTriple((*tm)->getTargetTriple());
     root.setDataLayout((*tm)->createDataLayout());
     SimulationConfig config;

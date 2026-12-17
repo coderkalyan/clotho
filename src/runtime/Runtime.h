@@ -136,6 +136,12 @@ void rt_finish_coop(const char* banner, uint64_t now, int32_t arg);
 // rt_vcd_active to gate a touch.
 extern unsigned char rt_finishing;
 
+// Non-zero while rt_sim_run calls the drain again because the design's code was
+// replaced at a time-step boundary (rt_run_config::step_hook): the drain skips
+// its start-up and goes straight to rt_wheel_advance, which goes on with that
+// boundary.
+extern unsigned char rt_drain_reenter;
+
 // Queue a unique/priority case violation report for the Observed region (LRM
 // 12.4.2 / 12.5.3, 4.4.2.4). The report is not emitted at the point of
 // execution (the Active region) but recorded and flushed by rt_observed_flush
@@ -702,11 +708,13 @@ typedef struct rt_run_config {
     int32_t  has_stop_time;
     uint64_t stop_fs;
     uint64_t tick_fs;
-    // Called with `step_hook_arg` at every boundary between two time steps that
-    // the run goes on past (rt_wheel_advance): every region of the step that
-    // settled is drained and no timer of the next has fired. The JIT swaps code
-    // here (docs/design/TIERING.md); null calls nothing.
-    void (*step_hook)(void*);
+    // Called with `step_hook_arg` at every boundary between two time steps
+    // (rt_wheel_advance), before anything else there: every region of the step
+    // that settled is drained and no timer of the next has fired. The JIT swaps
+    // code here (docs/design/TIERING.md). Non-zero says the design's code changed
+    // under the running drain: the drain returns, and rt_sim_run calls it again
+    // with rt_drain_reenter set, so the call enters the new code. Null calls nothing.
+    int32_t (*step_hook)(void*);
     void* step_hook_arg;
 } rt_run_config;
 

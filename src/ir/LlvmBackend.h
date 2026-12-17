@@ -15,6 +15,7 @@
 //     propagate; a 2-state value is one native integer.
 
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,28 +36,20 @@
 
 namespace clotho::ir {
 
-// A unit's entry a recompile can replace (docs/design/TIERING.md, "Swapping
-// code"): the entry of a schedule group of one row, which its instances' wake
-// slots hold, by the module that defines it and its symbol.
-struct SwapEntry {
-    std::string module;
-    std::string symbol;
-};
-
-// Root's `{ptr slots, i64 count}` of the `clotho.wake` table, defined only under
-// `config.tier_up_after`: where the host repoints a slot at a recompiled entry.
-inline constexpr const char* kSwapWakeSymbol = "clotho.swap.wake";
+// The root module's identifier. Not a design's name: a unit module can be named
+// like the design. Its names are the design's own, unique without a module's
+// name appended.
+inline constexpr const char* kRootModule = "clotho.root";
 
 // The lowered design: modules[0] is the root module (state globals, scheduler
 // machinery, functions, the `clotho_main` entry rt_run calls), followed by one
 // module per elaborated-definition unit holding its single-scope process groups
 // (config.split; a single root module otherwise). `feedback` says what each
 // feedback counter the modules define means; empty unless
-// `config.feedback_report` asked for counters. `swap_entries` are sorted.
+// `config.feedback_report` asked for counters.
 struct BuiltDesign {
     std::vector<std::unique_ptr<llvm::Module>> modules;
     feedback::Map                              feedback;
-    std::vector<SwapEntry>                     swap_entries;
 };
 
 // The machine Clotho runs on as a compilation target: its triple, CPU and CPU
@@ -95,12 +88,23 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
                                       const SimulationConfig&    config  = {},
                                       const LocResolver&         resolve = {});
 
+// What a compilation's coroutines look like to a recompile that would take over
+// their live frames (docs/design/TIERING.md, "Swapping code"): each part CoroSplit
+// made (`.resume`, `.destroy`, `.cleanup`), by its final symbol, and a fingerprint
+// of the frame layout it reads, 0 where unknown (LLVM O3 mode).
+struct CoroFrames {
+    std::map<std::string, uint64_t> parts;
+};
+
 // Link the runtime bitcode a module calls into it (ir/llvm/RuntimeBitcode.h), then
 // run Clotho's baseline pipeline (coroutine lowering and a short cleanup) or, under
-// `o3` (LLVM O3 mode), LLVM's default<O3> on one module in place. Returns false
-// (reason on errs()) only if the pipeline string is rejected; see build_modules
-// for the call sequence (optimize_module then re-verify).
-bool optimize_module(llvm::Module& m, bool o3);
+// `o3` (LLVM O3 mode), LLVM's default<O3> on one module in place. A local
+// function whose address is taken comes out exported, hidden and named for the
+// module, so a recompile can find it; `frames`, if given, receives the module's
+// coroutine parts. Returns false (reason on errs()) only if the pipeline string is
+// rejected; see build_modules for the call sequence (optimize_module then
+// re-verify).
+bool optimize_module(llvm::Module& m, bool o3, CoroFrames* frames = nullptr);
 
 // Weight every branch of `m` whose site (`!clotho.site`, tagged with any feedback
 // on) `weights` has counts for, replacing whatever weights lowering guessed. For
@@ -146,6 +150,13 @@ struct ModuleBitcode {
     std::string                name;
 };
 
+// What a recompile within the run starts from: every module's unoptimized
+// bitcode and its first compilation's coroutine parts, parallel, in module order.
+struct RecompileInputs {
+    std::vector<ModuleBitcode> bitcode;
+    std::vector<CoroFrames>    frames;
+};
+
 // The per-module half of compilation, shared by `run` (the consumer hands the module
 // to the JIT) and `build` (it generates an object), so the two cannot drift. The
 // modules of `built`, an unoptimized build_modules_unoptimized result, are written
@@ -156,22 +167,21 @@ struct ModuleBitcode {
 // optimize_module (`config.o3`), verified, and passed to `consume`. The first
 // failure is returned, with its reason, and modules not yet started are
 // skipped. `config.stats` `parallel` reports the phase's timings on stderr.
-// `keep`, if given, receives the unoptimized bitcode, in module order, for a
-// recompile within the run.
+// `keep`, if given, receives what a recompile within the run needs.
 llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                                       std::unique_ptr<llvm::LLVMContext> build_ctx,
                                       const SimulationConfig&            config,
                                       ModuleConsumer                     consume,
-                                      std::vector<ModuleBitcode>*        keep = nullptr);
+                                      RecompileInputs*                   keep = nullptr);
 
-// Turn `m`, a unit module read back from its unoptimized bitcode, into the code of
-// a recompile that replaces `entries` (docs/design/TIERING.md, "Swapping code"):
-// it keeps the bodies `entries` reach, and every other definition binds to the
-// module's first compilation, which stays linked: a global becomes a declaration
-// (a constant one `available_externally`), an external function
-// `available_externally`, and what the entries do not reach goes. The stores to
-// the feedback counters `counters` name are dropped, so the copy counts nothing.
-void make_swap_copy(llvm::Module& m, std::span<const std::string> entries, std::span<const std::string> counters);
+// Turn `m`, a module read back from its unoptimized bitcode, into its part of a
+// recompile of the whole design (docs/design/TIERING.md, "Swapping code"): every
+// function stays, every global the module defines for others binds to the first
+// compilation's data, which stays linked (a declaration, or for a constant an
+// `available_externally` definition whose initializer the optimizer can still
+// fold), and the stores to the feedback counters `counters` name are dropped, so
+// the copy counts nothing.
+void make_whole_copy(llvm::Module& m, std::span<const std::string> counters);
 
 // Lower every process in `m` to an LLVM function and write textual LLVM IR for
 // the host target to `os`. Returns false (and writes the reason to

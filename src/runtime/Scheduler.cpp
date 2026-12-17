@@ -658,8 +658,11 @@ constexpr uint64_t kNoStopTick = RuntimeWheel::never;
 uint64_t g_stop_tick = kNoStopTick;
 
 // The host's step hook and its argument (rt_run_config::step_hook).
-void (*g_step_hook)(void*) = nullptr;
-void* g_step_hook_arg      = nullptr;
+int32_t (*g_step_hook)(void*) = nullptr;
+void* g_step_hook_arg         = nullptr;
+// The step hook replaced the design's code: the drain returns, and rt_sim_run
+// calls it again (rt_drain_reenter).
+bool g_drain_swapped = false;
 
 // Set by the SIGINT handler rt_sim_run installs and read at the time-step
 // boundary. volatile sig_atomic_t is the one type the language lets a signal
@@ -670,6 +673,15 @@ volatile std::sig_atomic_t g_interrupt = 0;
 
 extern "C" int rt_wheel_advance(rt_wheel* wheel, void* ctx) {
     RuntimeWheel& w = *unwrap(wheel);
+    // The host's hook comes first, so a drain it sends back (the code changed under
+    // it) has done nothing of the boundary yet; the call that re-enters the drain
+    // goes on with it and does not ask the hook again.
+    if (rt_drain_reenter != 0) [[unlikely]] {
+        rt_drain_reenter = 0;
+    } else if (g_step_hook != nullptr && g_step_hook(g_step_hook_arg) != 0) [[unlikely]] {
+        g_drain_swapped = true;
+        return 2;
+    }
 #ifdef CLOTHO_EXTRA_ASSERTS
     // Every region is empty: nothing may be left staged for one that has passed (R12, R20).
     rt_trace_slot_end();
@@ -706,9 +718,6 @@ extern "C" int rt_wheel_advance(rt_wheel* wheel, void* ctx) {
         return 0;
     }
 #endif
-    if (g_step_hook != nullptr) [[unlikely]] {
-        g_step_hook(g_step_hook_arg);
-    }
 #ifdef CLOTHO_EXTRA_ASSERTS
     // Time moves to the next tick before the timers of that tick fire, so the checker knows the
     // time a timer wake happens at. An idle wheel moves to no tick.
@@ -799,7 +808,8 @@ FinishStats finish_stats() {
 
 } // namespace
 
-unsigned char rt_finishing = 0;
+unsigned char rt_finishing     = 0;
+unsigned char rt_drain_reenter = 0;
 namespace {
 
 // Everything a $finish does before control leaves: the Observed drain, the
@@ -1202,9 +1212,11 @@ extern "C" void rt_sim_run(void* state, void* wheel, void (*drain)(void*, void*)
     // whether it ran out of work, a $finish stopped it or the run was ended from
     // outside the design (rt_wheel_advance), so there is one path; only an
     // interrupt skips the finals.
-    rt_finishing = 0; // a prior run in this process may have set it
-    g_halt       = Halt::None;
-    g_fatal_seen = false;
+    rt_finishing     = 0; // a prior run in this process may have set it
+    rt_drain_reenter = 0;
+    g_drain_swapped  = false;
+    g_halt           = Halt::None;
+    g_fatal_seen     = false;
     // Publish the wheel so a cold diagnostic (an allocation failure) can report
     // the simulation time without every allocating call carrying one.
     g_diag_wheel = static_cast<const rt_wheel*>(wheel);
@@ -1215,6 +1227,14 @@ extern "C" void rt_sim_run(void* state, void* wheel, void (*drain)(void*, void*)
     {
         const InterruptGuard sigint;
         drain(state, wheel);
+        // The step hook replaced the design's code at a boundary and the drain
+        // returned there: this call is the new code's (`drain` jumps to it), which
+        // goes on with the same boundary.
+        while (g_drain_swapped) {
+            g_drain_swapped  = false;
+            rt_drain_reenter = 1;
+            drain(state, wheel);
+        }
     }
     // The drain stopped at a time-step boundary, so the design's state is settled
     // and the dump has every step that ran, whichever way it ended.

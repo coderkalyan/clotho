@@ -371,8 +371,8 @@ TEST_CASE("instance state structs replicate per instantiation as per-scope globa
     };
     CHECK(global_line("@clotho.inst.top.u0.state = ").find(" global %leaf.state") != std::string::npos);
     CHECK(global_line("@clotho.inst.top.u1.state = ").find(" global %leaf.state") != std::string::npos);
-    CHECK(raw.find("@clotho.inst.top.u0.shadow = internal global %leaf.state.shadow") != std::string::npos);
-    CHECK(raw.find("@clotho.inst.top.u1.shadow = internal global %leaf.state.shadow") != std::string::npos);
+    CHECK(raw.find("@clotho.inst.top.u0.shadow = hidden global %leaf.state.shadow") != std::string::npos);
+    CHECK(raw.find("@clotho.inst.top.u1.shadow = hidden global %leaf.state.shadow") != std::string::npos);
     // Exactly one definition of the leaf struct type (deduplicated, no .0 clone).
     CHECK(raw.find("%leaf.state.0") == std::string::npos);
 }
@@ -1353,8 +1353,8 @@ TEST_CASE("an always whose body parks at an event control waits at its head; a p
         endmodule
     )";
     const std::string ir = emit(src);
-    CHECK(ir.find("@clotho.wait.clk.dyn.pos = internal global [1 x { ptr, ptr }]") != std::string::npos);
-    CHECK(ir.find("@clotho.wait.done.dyn.pos = internal global [1 x { ptr, ptr }]") != std::string::npos);
+    CHECK(ir.find("@clotho.wait.clk.dyn.pos = hidden global [1 x { ptr, ptr }]") != std::string::npos);
+    CHECK(ir.find("@clotho.wait.done.dyn.pos = hidden global [1 x { ptr, ptr }]") != std::string::npos);
     const std::string raw = emit_raw(src);
     CHECK(raw.find("always.head") != std::string::npos);
     CHECK(count_substr(raw, ".entry(ptr %wake") == 1);

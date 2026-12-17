@@ -85,6 +85,11 @@ public:
         if (!object) {
             return object.takeError();
         }
+        if (const char* dump = std::getenv("CLOTHO_DUMP_FIRST")) {
+            std::error_code      ec;
+            llvm::raw_fd_ostream os(std::string(dump) + "/" + m.getModuleIdentifier() + ".o", ec);
+            os.write(object->data(), object->size());
+        }
         return std::make_unique<llvm::SmallVectorMemoryBuffer>(std::move(*object),
                                                                m.getModuleIdentifier() + "-jitted-objectbuffer",
                                                                /*RequiresNullTerminator=*/false);
@@ -197,11 +202,6 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
     jtmb->setCodeGenOptLevel(config.o3 ? llvm::CodeGenOptLevel::Aggressive
                                        : llvm::CodeGenOptLevel::None);
-    // An optimized recompile within the run generates its code as LLVM O3 mode does
-    // (docs/design/TIERING.md, "Swapping code").
-    llvm::orc::JITTargetMachineBuilder swap_target = *jtmb;
-    swap_target.setCodeGenOptLevel(llvm::CodeGenOptLevel::Aggressive);
-
     llvm::orc::LLJITBuilder builder;
     builder.setJITTargetMachineBuilder(std::move(*jtmb));
 
@@ -260,6 +260,18 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
               return layer;
           });
     }
+
+    // A recompile within the run generates its code as the run does
+    // (docs/design/TIERING.md, "Swapping code"): with the target machine LLJIT
+    // compiles for, which it adjusts to its linker while being built (JITLink gets
+    // the small code model and PIC; LLVM 22, LLJITBuilderState::
+    // prepareForConstruction). Preparing here first lets the copy see that;
+    // create() prepares again and finds everything already set.
+    if (auto err = builder.prepareForConstruction()) {
+        llvm::errs() << "jit: " << llvm::toString(std::move(err)) << "\n";
+        return -1;
+    }
+    llvm::orc::JITTargetMachineBuilder recompile_target = *builder.JTMB;
 
     auto jit = builder.create();
     if (!jit) {
@@ -388,6 +400,12 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     // Likewise rt_finishing: the drain loop loads it after a resume to leave.
     rt_syms[(*jit)->mangleAndIntern("rt_finishing")] = {
         llvm::orc::ExecutorAddr::fromPtr(&rt_finishing),
+        llvm::JITSymbolFlags::Exported,
+    };
+    // And rt_drain_reenter: the drain loads it at its start to go on with a boundary
+    // after the code was replaced there.
+    rt_syms[(*jit)->mangleAndIntern("rt_drain_reenter")] = {
+        llvm::orc::ExecutorAddr::fromPtr(&rt_drain_reenter),
         llvm::JITSymbolFlags::Exported,
     };
     // rt_intra_total is a data symbol too: generated code tests it inline to keep a plain
@@ -777,8 +795,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
 
     // Every module is optimized on the pool and handed to ORC, which compiles them
     // when `clotho_main` is looked up below. A tier-up keeps their unoptimized
-    // bitcode to recompile from.
-    std::vector<ModuleBitcode> kept;
+    // bitcode and their coroutine parts to recompile from.
+    RecompileInputs kept;
     if (auto err = for_each_optimized_module(
           built,
           std::move(ctx),
@@ -806,8 +824,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
     std::unique_ptr<TierUp> tier;
     if (config.tier_up_after.has_value()) {
-        tier = TierUp::create(
-          **jit, std::move(swap_target), std::move(kept), std::move(built.swap_entries), built.feedback, config);
+        tier = TierUp::create(**jit, std::move(recompile_target), std::move(kept), built.feedback, config);
         if (tier == nullptr) {
             return -1;
         }

@@ -85,7 +85,7 @@ endmodule
 
 } // namespace
 
-TEST_CASE("tier-up: comb thunks swapped at every time step compute what the first compilation does") {
+TEST_CASE("tier-up: the design swapped at every time step computes what the first compilation does") {
     ir::SimulationConfig cfg;
     cfg.tier_up_after  = 0;
     cfg.tier_up_stress = true;
@@ -94,11 +94,13 @@ TEST_CASE("tier-up: comb thunks swapped at every time step compute what the firs
     CHECK(run.code == 0);
     // y = a + 1 through each instance (LRM 9.2.2.2, 11.4.3), sampled a step after x is set.
     CHECK(run.out == "0 1 2\n5 6 7\n10 11 12\n15 16 17\n20 21 22\n25 26 27\n");
-    // The swap happened: the recompiled entry went into the instances' slots at the
-    // first boundary, and later boundaries alternated the compilations.
+    // The swap happened: at the first boundary every function of the first
+    // compilation was patched to its copy, the `initial` mid-loop in its frame
+    // included, and later boundaries alternated the compilations.
     std::smatch m;
-    REQUIRE_MESSAGE(std::regex_search(run.err, m, std::regex(R"(installed after step 1 in (\d+) slots)")), run.err);
-    CHECK(std::stoul(m[1]) >= 2);
+    REQUIRE_MESSAGE(std::regex_search(run.err, m, std::regex(R"((\d+) patched after step 1, 0 coroutine parts kept)")),
+                    run.err);
+    CHECK(std::stoul(m[1]) >= 3);
     REQUIRE_MESSAGE(std::regex_search(run.err, m, std::regex(R"(tier-up: (\d+) alternations)")), run.err);
     CHECK(std::stoul(m[1]) >= 1);
 }
