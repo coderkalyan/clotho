@@ -10,7 +10,87 @@
 #include "Trace.h"
 #include "RuntimeInternal.h"
 
+#include <map>
+
 using namespace rt_internal;
+
+// EXPERIMENT (not for merge): which dispatch pushed each activation onto the
+// active ring. A build with CLOTHO_EXP_WAKE set brackets every dispatch with
+// rt_exp_disp_begin / rt_exp_disp_end; the ring slots pushed in between are
+// owned by that dispatch, so a later pop of one names its waker. Printed to
+// stderr at exit as offsets from rt_exp_disp_begin (resolve with nm).
+namespace {
+struct ExpWake {
+    std::vector<const void*> pusher;
+    const void*              cur    = nullptr;
+    uint32_t                 before = 0;
+    uint32_t                 mask   = 0;
+    std::map<uint64_t, uint64_t> pairs;
+    std::vector<std::pair<const void*, const void*>> keys;
+    std::map<const void*, uint32_t> ids;
+    uint32_t id(const void* h) {
+        auto [it, fresh] = ids.emplace(h, static_cast<uint32_t>(ids.size()));
+        return it->second;
+    }
+    ~ExpWake();
+};
+ExpWake g_exp;
+// The function a ring handle runs: a thunk handle (bit 0) is its wake slot,
+// whose entry is at +16 and record at +24; a coroutine handle's frame starts
+// with its resume function.
+std::pair<const void*, const void*> exp_fn(const void* h) {
+    if (h == nullptr) {
+        return { nullptr, nullptr };
+    }
+    const auto a = reinterpret_cast<uintptr_t>(h);
+    if ((a & 1) != 0) {
+        const auto* slot = reinterpret_cast<const uint8_t*>(a & ~uintptr_t{ 3 });
+        return { *reinterpret_cast<const void* const*>(slot + 16), *reinterpret_cast<const void* const*>(slot + 24) };
+    }
+    return { *reinterpret_cast<const void* const*>(h), h };
+}
+} // namespace
+
+extern "C" void rt_exp_disp_begin(const void* hdl, uint32_t idx, uint32_t tail, uint32_t mask) {
+    ExpWake& e = g_exp;
+    if (e.pusher.empty()) {
+        e.pusher.assign(static_cast<size_t>(mask) + 1, nullptr);
+        e.mask = mask;
+    }
+    const void* by        = e.pusher[idx & mask];
+    e.pusher[idx & mask]  = nullptr;
+    const uint64_t key    = (static_cast<uint64_t>(e.id(hdl)) << 32) | e.id(by);
+    ++e.pairs[key];
+    e.cur    = hdl;
+    e.before = tail;
+}
+
+extern "C" void rt_exp_disp_end(uint32_t tail) {
+    ExpWake& e = g_exp;
+    for (uint32_t i = e.before; i != tail; ++i) {
+        e.pusher[i & e.mask] = e.cur;
+    }
+    e.cur = nullptr;
+}
+
+ExpWake::~ExpWake() {
+    if (pairs.empty()) {
+        return;
+    }
+    std::vector<const void*> by_id(ids.size());
+    for (const auto& [h, i] : ids) {
+        by_id[i] = h;
+    }
+    const auto base = reinterpret_cast<intptr_t>(&rt_exp_disp_begin);
+    std::fprintf(stderr, "EXPWAKE woken_fn woken_rec waker_fn waker_rec count (fn as offset from rt_exp_disp_begin)\n");
+    for (const auto& [key, n] : pairs) {
+        const auto [wf, wr] = exp_fn(by_id[key >> 32]);
+        const auto [bf, br] = exp_fn(by_id[key & 0xffffffffu]);
+        std::fprintf(stderr, "EXPWAKE %ld %p %ld %p %lu\n", static_cast<long>(reinterpret_cast<intptr_t>(wf) - base), wr,
+                     bf == nullptr ? 0L : static_cast<long>(reinterpret_cast<intptr_t>(bf) - base), br,
+                     static_cast<unsigned long>(n));
+    }
+}
 
 namespace {
 

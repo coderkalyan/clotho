@@ -1666,6 +1666,12 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     llvm::Value* idx  = b_.CreateAnd(hd, b_.getInt32(active_mask_));
     llvm::Value* slot = b_.CreateInBoundsGEP(queue_arr_ty_, sym(active_gv_), { b_.getInt32(0), idx });
     llvm::Value* hdl  = b_.CreateLoad(ptr_ty, slot);
+    // EXPERIMENT (not for merge): record which dispatch woke this one.
+    const bool exp_wake = std::getenv("CLOTHO_EXP_WAKE") != nullptr;
+    if (exp_wake) {
+        b_.CreateCall(rt_fn("rt_exp_disp_begin", b_.getVoidTy(), { ptr_ty, i32, i32, i32 }),
+                      { hdl, hd, b_.CreateLoad(i32, sym(active_tail_gv_)), b_.getInt32(active_mask_) });
+    }
     // The checker sees the activation before it runs. A dispatch it refuses -- the activation is
     // not queued, because it was woken twice or its frame is gone -- runs nothing: neither the
     // resume nor the done test, which would read that frame.
@@ -1698,6 +1704,9 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     b_.CreateBr(cont);
 
     b_.SetInsertPoint(cont);
+    if (exp_wake) {
+        b_.CreateCall(rt_fn("rt_exp_disp_end", b_.getVoidTy(), { i32 }), { b_.CreateLoad(i32, sym(active_tail_gv_)) });
+    }
     b_.CreateBr(check);
 
     if (has_inactive) {

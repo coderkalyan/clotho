@@ -2164,6 +2164,10 @@ uint64_t rt_wheel_now(const rt_wheel* wheel);
 // wheel itself, so the JIT'd drain loop passes only the wheel pointer.
 [[noreturn]] void rt_oscillation_abort(const rt_wheel* wheel);
 
+// EXPERIMENT (not for merge): wake-source recorder bracketing each dispatch.
+void rt_exp_disp_begin(const void* hdl, uint32_t idx, uint32_t tail, uint32_t mask);
+void rt_exp_disp_end(uint32_t tail);
+
 // Scheduler queue overrun: more entries were live at one instant than the
 // statically sized buffer holds, so the next push would overwrite a live one.
 // Prints a FATAL diagnostic naming the buffer and ends the simulation (never

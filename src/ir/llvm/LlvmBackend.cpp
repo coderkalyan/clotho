@@ -346,7 +346,8 @@ bool select_codegen_tier(bool o3) {
         }
         llvm::cl::Option* const option = it->second;
         option->reset();
-        if (!o3 && option->addOccurrence(0, name, value)) {
+        // EXPERIMENT (not for merge): CLOTHO_EXP_CG=default keeps LLVM's defaults.
+        if (!o3 && std::getenv("CLOTHO_EXP_CG") == nullptr && option->addOccurrence(0, name, value)) {
             llvm::errs() << "llvm backend: cannot set code generation option '" << name << "' to " << value << "\n";
             return false;
         }
@@ -717,7 +718,9 @@ object_machine(const llvm::orc::JITTargetMachineBuilder& target, bool o3) {
                                        llvm::TargetOptions(),
                                        llvm::Reloc::PIC_,
                                        std::nullopt,
-                                       o3 ? llvm::CodeGenOptLevel::Aggressive : llvm::CodeGenOptLevel::None));
+                                       o3 ? llvm::CodeGenOptLevel::Aggressive
+                                       : std::getenv("CLOTHO_EXP_CG") != nullptr ? llvm::CodeGenOptLevel::Default
+                                                                                 : llvm::CodeGenOptLevel::None));
     if (tm == nullptr) {
         return llvm::createStringError(llvm::inconvertibleErrorCode(),
                                        "cannot generate code for " + target.getTargetTriple().str());

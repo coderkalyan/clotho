@@ -2,6 +2,9 @@
 
 #include "ir/llvm/Backend.h"
 #include "ir/llvm/CodeText.h"
+#include "ir/Printer.h"
+
+#include <set>
 
 namespace clotho::ir::backend {
 
@@ -681,6 +684,65 @@ void Backend::report_comb_fuse_stat() const {
         counts[static_cast<size_t>(v)]++;
         if (v == CombFuse::Eligible && groups_[group_of_[k]].size() == 1) {
             ++singleton_eligible;
+        }
+    }
+    // EXPERIMENT (not for merge): CLOTHO_EXP_COMB_WHY prints, per Always process
+    // today's verdict excludes for a reason other than an edge, the precise
+    // reason and the body's distinct instruction tags.
+    if (std::getenv("CLOTHO_EXP_COMB_WHY") != nullptr) {
+        for (uint32_t k = 0; k < all.size(); ++k) {
+            const Process& p = all[k];
+            const CombFuse v = facts_.processes[k].comb_fuse;
+            if (p.activation != Activation::Always || v == CombFuse::Eligible || v == CombFuse::EdgeSensitive) {
+                continue;
+            }
+            std::string why;
+            if (v == CombFuse::NotSimpleAlways) {
+                if (p.wait_events.empty()) {
+                    why = "no-sensitivity";
+                } else {
+                    for (uint32_t j = 0; j < p.ir.inst_count() && why.empty(); ++j) {
+                        const Index     idx = static_cast<Index>(j);
+                        const Inst::Tag t   = p.ir.tag(idx);
+                        if (tag_info(t).blocks_thunk) {
+                            why = std::string("blocks-thunk:") + tag_name(t);
+                        } else if (t == Inst::Tag::Severity &&
+                                   p.ir.extra_data<SeverityInfo>(p.ir.payload(idx).extra).defer != 0) {
+                            why = "deferred-severity";
+                        } else if (t == Inst::Tag::NamedBlock &&
+                                   p.ir.extra_data<BlockInfo>(p.ir.payload(idx).extra).remote != 0) {
+                            why = "remote-named-block";
+                        } else if (t == Inst::Tag::DisableRemote) {
+                            why = "disable-remote";
+                        } else if (t == Inst::Tag::Store) {
+                            const LvalueRoot r = lvalue_root(p.ir, p.ir.payload(idx).binary.l);
+                            if (p.ir.tag(r.root) == Inst::Tag::Signal) {
+                                for (const WaitEvent& w : p.wait_events) {
+                                    if (w.signal == p.ir.payload(r.root).signal) {
+                                        why = "writes-own-sensitivity";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                why = std::to_string(static_cast<int>(v));
+            }
+            std::set<std::string> tags;
+            std::string           wrote;
+            for (uint32_t j = 0; j < p.ir.inst_count(); ++j) {
+                const Index idx = static_cast<Index>(j);
+                tags.insert(tag_name(p.ir.tag(idx)));
+                if (wrote.empty() && p.ir.tag(idx) == Inst::Tag::Signal) {
+                    wrote = mod_.signals()[static_cast<uint32_t>(p.ir.payload(idx).signal)].name;
+                }
+            }
+            std::string all_tags;
+            for (const std::string& t : tags) {
+                all_tags += t + " ";
+            }
+            std::fprintf(stderr, "COMBWHY %u %s | %s| %s\n", k, why.c_str(), all_tags.c_str(), wrote.c_str());
         }
     }
     std::fprintf(stderr,
