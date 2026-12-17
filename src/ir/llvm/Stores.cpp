@@ -2,6 +2,10 @@
 
 #include "ir/llvm/Backend.h"
 
+#include <cstdlib>
+#include <fstream>
+#include <unordered_set>
+
 namespace clotho::ir::backend {
 
 namespace {
@@ -535,6 +539,14 @@ void Backend::build_nba_state() {
         auto* fnty = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), { i32 }, false);
         nba_block_enqueue_fn_ =
           llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.nba_block_enqueue", env_->llmod);
+        if (std::getenv("CLOTHO_EXP_NBA_DIRECT") != nullptr) {
+            exp_enqueue_fn_ = llvm::Function::Create(fnty, llvm::Function::InternalLinkage,
+                                                     "clotho.nba_block_enqueue.direct", env_->llmod);
+        }
+        if (std::getenv("CLOTHO_EXP_NBA_ELIDE") != nullptr) {
+            exp_defer_fn_ = llvm::Function::Create(fnty, llvm::Function::InternalLinkage,
+                                                   "clotho.notify.exp_defer", env_->llmod);
+        }
     }
 }
 
@@ -544,6 +556,25 @@ void Backend::build_nba_state() {
 // target in the block is gathered into the block's commit function. Keyed on the
 // LLVM insert block, so back-to-back fused members that share one block coalesce
 // into a single enqueue + commit.
+// EXPERIMENT (not for merge): the signal numbers CLOTHO_EXP_NBA_DIRECT's file lists.
+static const std::unordered_set<uint32_t>& exp_direct_set() {
+    static const std::unordered_set<uint32_t> set = [] {
+        std::unordered_set<uint32_t> s;
+        const char* path = std::getenv("CLOTHO_EXP_NBA_ELIDE");
+        if (path == nullptr) {
+            path = std::getenv("CLOTHO_EXP_NBA_DIRECT");
+        }
+        if (path != nullptr) {
+            std::ifstream in(path);
+            for (uint32_t id = 0; in >> id;) {
+                s.insert(id);
+            }
+        }
+        return s;
+    }();
+    return set;
+}
+
 void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) {
     // The record's block-id fields are indexed by a group's process ordinal or by a
     // subroutine's ordinal in its unit; a body that belongs to no instance keeps its
@@ -552,10 +583,26 @@ void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) 
     // Open a new block on the first NBA of a segment (the enqueue call is emitted
     // once, here, at that first store's insert point; it runs unconditionally
     // because same-epoch stores are straight-line co-executed).
+    // EXPERIMENT (not for merge), CLOTHO_EXP_NBA_DIRECT: a listed target goes on a
+    // block of the second chain, which the drain commits right after this activation.
+    const bool direct = exp_enqueue_fn_ != nullptr && exp_direct_set().contains(static_cast<uint32_t>(sig));
+    int64_t&   cur_block_epoch_ = direct ? this->exp_block_epoch_ : this->cur_block_epoch_;
+    uint32_t&  cur_block_id_    = direct ? this->exp_block_id_ : this->cur_block_id_;
     if (cur_block_epoch_ != static_cast<int64_t>(cur_seg_epoch_)) {
-        cur_block_id_    = static_cast<uint32_t>(block_commits_.size());
-        block_commits_.push_back({});
-        block_commits_.back().anchor = own_anchor_;
+        // EXPERIMENT (not for merge): CLOTHO_EXP_NBA_PROC gives a process of an
+        // instance one block for all its scalar NBAs instead of one per straight-line
+        // segment. Each segment still enqueues (the same id, deduped at run time), and
+        // the one commit copies every target the process can write; a target not
+        // staged this activation is assumed to hold shadow == live. That assumption
+        // is unchecked: only for measuring the cost of per-block dispatch.
+        static const bool exp_proc = std::getenv("CLOTHO_EXP_NBA_PROC") != nullptr;
+        if (exp_proc && in_group && group_first_block_ >= 0) {
+            cur_block_id_ = static_cast<uint32_t>(group_first_block_);
+        } else {
+            cur_block_id_ = static_cast<uint32_t>(block_commits_.size());
+            block_commits_.push_back({});
+            block_commits_.back().anchor = own_anchor_;
+        }
         cur_block_epoch_ = static_cast<int64_t>(cur_seg_epoch_);
         llvm::Value* id  = b_.getInt32(cur_block_id_);
         if (in_group) {
@@ -575,7 +622,7 @@ void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) 
               ctx_field(a, field, b_.getInt32Ty()),
               b_.getInt32(cur_block_id_ - static_cast<uint32_t>(group_first_block_)));
         }
-        b_.CreateCall(sym(nba_block_enqueue_fn_), { id });
+        b_.CreateCall(sym(direct ? exp_enqueue_fn_ : nba_block_enqueue_fn_), { id });
     }
     std::vector<BlockSig>& sigs = block_commits_[cur_block_id_].sigs;
     auto it = std::find_if(sigs.begin(), sigs.end(), [&](const BlockSig& b) { return b.sig == sig; });
@@ -917,20 +964,101 @@ void Backend::finalize_block_nba() {
     // Enqueue stub body: if block id is not queued (its descriptor's `next` is
     // NOT_QUEUED), push it on the intrusive chain (next = block_head; block_head =
     // the descriptor); else it is already pending, so do nothing.
-    auto* entry = llvm::BasicBlock::Create(ctx_, "entry", nba_block_enqueue_fn_);
-    auto* push  = llvm::BasicBlock::Create(ctx_, "push", nba_block_enqueue_fn_);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "done", nba_block_enqueue_fn_);
-    llvm::IRBuilder<> tb(entry);
-    llvm::Value*      id    = nba_block_enqueue_fn_->getArg(0);
-    llvm::Value*      desc  = tb.CreateInBoundsGEP(nba_blocks_ty_, sym(nba_blocks_gv_), { tb.getInt32(0), id });
-    llvm::Value*      nextp = tb.CreateStructGEP(desc_ty, desc, 2);
-    tb.CreateCondBr(tb.CreateICmpEQ(tb.CreateLoad(ptr, nextp), block_not_queued()), push, done);
-    tb.SetInsertPoint(push);
-    tb.CreateStore(tb.CreateLoad(ptr, sym(block_head_gv_)), nextp);
-    tb.CreateStore(desc, sym(block_head_gv_));
-    tb.CreateBr(done);
-    tb.SetInsertPoint(done);
-    tb.CreateRetVoid();
+    const auto stub = [&](llvm::Function* fn, llvm::GlobalVariable* head) {
+        auto* entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
+        auto* push  = llvm::BasicBlock::Create(ctx_, "push", fn);
+        auto* done  = llvm::BasicBlock::Create(ctx_, "done", fn);
+        llvm::IRBuilder<> tb(entry);
+        llvm::Value*      id    = fn->getArg(0);
+        llvm::Value*      desc  = tb.CreateInBoundsGEP(nba_blocks_ty_, sym(nba_blocks_gv_), { tb.getInt32(0), id });
+        llvm::Value*      nextp = tb.CreateStructGEP(desc_ty, desc, 2);
+        tb.CreateCondBr(tb.CreateICmpEQ(tb.CreateLoad(ptr, nextp), block_not_queued()), push, done);
+        tb.SetInsertPoint(push);
+        tb.CreateStore(tb.CreateLoad(ptr, sym(head)), nextp);
+        tb.CreateStore(desc, sym(head));
+        tb.CreateBr(done);
+        tb.SetInsertPoint(done);
+        tb.CreateRetVoid();
+    };
+    stub(nba_block_enqueue_fn_, block_head_gv_);
+    // EXPERIMENT (not for merge): the second chain, and the side buffer of the wakes
+    // its commits make.
+    if (exp_defer_fn_ != nullptr || exp_enqueue_fn_ != nullptr) {
+        exp_make_side_buffer();
+    }
+    if (exp_defer_fn_ != nullptr) {
+        // void(i32 t0): move the ring entries pushed since the tail was t0 to the
+        // side buffer and put the tail back.
+        auto* const       i32ty = llvm::Type::getInt32Ty(ctx_);
+        llvm::Function*   fn    = exp_defer_fn_;
+        auto*             entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
+        auto*             head  = llvm::BasicBlock::Create(ctx_, "head", fn);
+        auto*             body  = llvm::BasicBlock::Create(ctx_, "body", fn);
+        auto*             done  = llvm::BasicBlock::Create(ctx_, "done", fn);
+        llvm::IRBuilder<> tb(entry);
+        llvm::Value*      t0 = fn->getArg(0);
+        llvm::Value*      t1 = tb.CreateLoad(i32ty, sym(active_tail_gv_));
+        llvm::Value*      n0 = tb.CreateLoad(i32ty, sym(exp_side_n_gv_));
+        tb.CreateBr(head);
+        tb.SetInsertPoint(head);
+        auto* k = tb.CreatePHI(i32ty, 2);
+        k->addIncoming(t0, entry);
+        tb.CreateCondBr(tb.CreateICmpNE(k, t1), body, done);
+        tb.SetInsertPoint(body);
+        llvm::Value* v = tb.CreateLoad(ptr, tb.CreateInBoundsGEP(queue_arr_ty_, sym(active_gv_),
+                                                                 { tb.getInt32(0), tb.CreateAnd(k, tb.getInt32(active_mask_)) }));
+        tb.CreateStore(v, tb.CreateInBoundsGEP(queue_arr_ty_, sym(exp_side_gv_),
+                                               { tb.getInt32(0), tb.CreateAdd(n0, tb.CreateSub(k, t0)) }));
+        k->addIncoming(tb.CreateAdd(k, tb.getInt32(1)), body);
+        tb.CreateBr(head);
+        tb.SetInsertPoint(done);
+        tb.CreateStore(tb.CreateAdd(n0, tb.CreateSub(t1, t0)), sym(exp_side_n_gv_));
+        tb.CreateStore(t0, sym(active_tail_gv_));
+        tb.CreateRetVoid();
+    }
+    if (exp_enqueue_fn_ != nullptr) {
+        exp_head_gv_ = new llvm::GlobalVariable(env_->llmod, ptr, false, llvm::GlobalValue::InternalLinkage,
+                                                llvm::ConstantPointerNull::get(ptr), "clotho.exp_direct_head");
+        stub(exp_enqueue_fn_, exp_head_gv_);
+    }
+}
+
+// EXPERIMENT (not for merge): at the end of a thunk row, store each elided NBA target
+// (lower_store_nb) and serve its waiters; the wakes go to the side buffer.
+void Backend::exp_flush_elided() {
+    if (exp_locals_.empty()) {
+        return;
+    }
+    ensure_active_queue();
+    auto* const  i32 = b_.getInt32Ty();
+    llvm::Value* t0  = b_.CreateLoad(i32, sym(active_tail_gv_));
+    for (const ExpLocal& e : exp_locals_) {
+        const SignalSlot& s       = slot_of(e.sig);
+        auto* const       ty      = int_ty(s.width);
+        llvm::Value*      live_mm = b_.CreateStructGEP(s.slot_ty, storage_ptr(s), 0);
+        llvm::Value*      old     = b_.CreateLoad(ty, live_mm);
+        llvm::Value*      now     = b_.CreateSelect(b_.CreateLoad(b_.getInt1Ty(), e.flag), b_.CreateLoad(ty, e.val), old);
+        b_.CreateStore(now, live_mm);
+        service_wait_queue(e.sig, old, now, nullptr, nullptr, RT_TRACE_CHG_COMMIT, -1);
+    }
+    exp_locals_.clear();
+    auto* const fn    = b_.GetInsertBlock()->getParent();
+    auto* const defer = llvm::BasicBlock::Create(ctx_, "exp.defer", fn);
+    auto* const cont  = llvm::BasicBlock::Create(ctx_, "exp.cont", fn);
+    b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(i32, sym(active_tail_gv_)), t0), defer, cont);
+    b_.SetInsertPoint(defer);
+    b_.CreateCall(sym(exp_defer_fn_), { t0 });
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
+}
+
+void Backend::exp_make_side_buffer() {
+    ensure_active_queue();
+    exp_side_gv_ = new llvm::GlobalVariable(env_->llmod, queue_arr_ty_, false, llvm::GlobalValue::InternalLinkage,
+                                            llvm::ConstantAggregateZero::get(queue_arr_ty_), "clotho.exp_side");
+    auto* const i32ty = llvm::Type::getInt32Ty(ctx_);
+    exp_side_n_gv_ = new llvm::GlobalVariable(env_->llmod, i32ty, false, llvm::GlobalValue::InternalLinkage,
+                                              llvm::ConstantInt::get(i32ty, 0), "clotho.exp_side_n");
 }
 
 
@@ -954,6 +1082,9 @@ llvm::Value* Backend::emit_nba_any_staged() {
     if (!block_commits_.empty()) {
         any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateLoad(ptr_ty, sym(block_head_gv_)),
                                                llvm::ConstantPointerNull::get(ptr_ty)));
+    }
+    if (exp_side_n_gv_ != nullptr) {
+        any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateLoad(b_.getInt32Ty(), sym(exp_side_n_gv_)), b_.getInt32(0)));
     }
     if (!intra_nba_sigs_.empty()) {
         any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(intra_any_fn(), {}), b_.getInt32(0)));
@@ -983,6 +1114,32 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
     emit_trace_nba_pass(true, region);
     auto*      ptr_ty   = llvm::PointerType::getUnqual(ctx_);
     const bool uses_vcd = design_uses_vcd();
+    // EXPERIMENT (not for merge): the wakes of this drain's direct commits rejoin the
+    // active ring here, where the commit pass would have made them.
+    if (exp_side_n_gv_ != nullptr) {
+        auto*        i32  = b_.getInt32Ty();
+        auto*        cfn  = b_.GetInsertBlock()->getParent();
+        auto*        pre  = b_.GetInsertBlock();
+        auto*        head = llvm::BasicBlock::Create(ctx_, "exp.rejoin", cfn);
+        auto*        body = llvm::BasicBlock::Create(ctx_, "exp.rejoin.body", cfn);
+        auto*        done = llvm::BasicBlock::Create(ctx_, "exp.rejoin.done", cfn);
+        llvm::Value* n    = b_.CreateLoad(i32, sym(exp_side_n_gv_));
+        llvm::Value* tl   = b_.CreateLoad(i32, sym(active_tail_gv_));
+        b_.CreateBr(head);
+        b_.SetInsertPoint(head);
+        auto* k = b_.CreatePHI(i32, 2);
+        k->addIncoming(b_.getInt32(0), pre);
+        b_.CreateCondBr(b_.CreateICmpULT(k, n), body, done);
+        b_.SetInsertPoint(body);
+        llvm::Value* v = b_.CreateLoad(ptr_ty, b_.CreateInBoundsGEP(queue_arr_ty_, sym(exp_side_gv_), { b_.getInt32(0), k }));
+        b_.CreateStore(v, b_.CreateInBoundsGEP(queue_arr_ty_, sym(active_gv_),
+                                               { b_.getInt32(0), b_.CreateAnd(b_.CreateAdd(tl, k), b_.getInt32(active_mask_)) }));
+        k->addIncoming(b_.CreateAdd(k, b_.getInt32(1)), body);
+        b_.CreateBr(head);
+        b_.SetInsertPoint(done);
+        b_.CreateStore(b_.CreateAdd(tl, n), sym(active_tail_gv_));
+        b_.CreateStore(b_.getInt32(0), sym(exp_side_n_gv_));
+    }
     // Block-commit scalar NBAs: call the head block's commit function; it
     // musttail-chains through every pending block and returns here.
     if (!block_commits_.empty()) {
@@ -1326,6 +1483,54 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
     // procedural assign on the target (a gated store) can have its commit drop it.
     emit_trace_nba(nullptr, trace_nba_of(lv, rhs, nba_hold_.force != NbaHold::no_hold), RT_TRACE_NBA_BLOCK);
     const SignalSlot& s  = slot_of(lv.sig);
+    // EXPERIMENT (not for merge), CLOTHO_EXP_NBA_ELIDE: a listed whole 2-state target
+    // written from a thunk row takes no shadow, no block and no commit. The value is
+    // kept in a local of the row and stored once at the row's end (exp_flush_elided).
+    if (exp_thunk_ && exp_defer_fn_ != nullptr && own_anchor_ != SignalSlot::no_anchor && !lv.is_agg &&
+        !lv.wide_dyn && !s.nba_partial && !s.nba_agg && !s.four_state && !s.is_array &&
+        nba_hold_.force == NbaHold::no_hold && selects_whole(lv) &&
+        exp_direct_set().contains(static_cast<uint32_t>(lv.sig))) {
+        // CLOTHO_EXP_NBA_STMT: the list holds only targets the writer does not read
+        // after writing, so the store is made here, as a blocking store whose wakes
+        // go to the side buffer.
+        static const bool at_stmt = std::getenv("CLOTHO_EXP_NBA_STMT") != nullptr;
+        if (at_stmt) {
+            llvm::Value* live_mm = b_.CreateStructGEP(s.slot_ty, storage_ptr(s), 0);
+            llvm::Value* now     = must_of(rhs, false);
+            if (!signal_has_waiters(lv.sig)) {
+                b_.CreateStore(now, live_mm);
+                return;
+            }
+            ensure_active_queue();
+            auto* const  i32 = b_.getInt32Ty();
+            llvm::Value* t0  = b_.CreateLoad(i32, sym(active_tail_gv_));
+            llvm::Value* old = b_.CreateLoad(int_ty(s.width), live_mm);
+            b_.CreateStore(now, live_mm);
+            service_wait_queue(lv.sig, old, now, nullptr, nullptr, RT_TRACE_CHG_COMMIT, -1);
+            auto* const fn    = b_.GetInsertBlock()->getParent();
+            auto* const defer = llvm::BasicBlock::Create(ctx_, "exp.defer", fn);
+            auto* const cont  = llvm::BasicBlock::Create(ctx_, "exp.cont", fn);
+            b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(i32, sym(active_tail_gv_)), t0), defer, cont);
+            b_.SetInsertPoint(defer);
+            b_.CreateCall(sym(exp_defer_fn_), { t0 });
+            b_.CreateBr(cont);
+            b_.SetInsertPoint(cont);
+            return;
+        }
+        auto it = std::find_if(exp_locals_.begin(), exp_locals_.end(), [&](const ExpLocal& e) { return e.sig == lv.sig; });
+        if (it == exp_locals_.end()) {
+            llvm::BasicBlock& entry = b_.GetInsertBlock()->getParent()->getEntryBlock();
+            llvm::IRBuilder<> eb(&entry, entry.begin());
+            auto* val  = eb.CreateAlloca(int_ty(s.width), nullptr, "nba.val");
+            auto* flag = eb.CreateAlloca(eb.getInt1Ty(), nullptr, "nba.set");
+            eb.CreateStore(eb.getFalse(), flag);
+            exp_locals_.push_back({ lv.sig, val, flag });
+            it = exp_locals_.end() - 1;
+        }
+        b_.CreateStore(must_of(rhs, false), it->val);
+        b_.CreateStore(b_.getTrue(), it->flag);
+        return;
+    }
 
     // Aggregate static-path leaf: stage the whole leaf into its shadow slot
     // and register its leaf-set bit. The value is leaf-width (frontend

@@ -655,6 +655,10 @@ void* rt_zalloc_elems_checked(uint64_t count, uint64_t stride, const rt_alloc_si
 // without every allocating entry point carrying one across the ABI. Zero outside
 // a run (a constant-folding or teardown allocation has no meaningful time).
 uint64_t rt_diag_now(void);
+// EXPERIMENT (not for merge): read CLOTHO_EXP_CLOBBER_LINES cache lines of a private
+// buffer, evicting that much of the L1 data cache. Called once per time step when the
+// design was built with CLOTHO_EXP_CLOBBER set.
+void rt_exp_clobber(void);
 
 // Drive one simulation: run `drain` (the event loop), then `finals` (the
 // `final` blocks, LRM 9.2.3). `drain` returns normally whether it ran out of

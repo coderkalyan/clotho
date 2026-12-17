@@ -1698,7 +1698,44 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     b_.CreateBr(cont);
 
     b_.SetInsertPoint(cont);
-    b_.CreateBr(check);
+    // EXPERIMENT (not for merge), CLOTHO_EXP_NBA_DIRECT: commit the blocks the
+    // activation put on the second chain now, and move the wakes those commits pushed
+    // from the ring to the side buffer, to rejoin at the NBA region (emit_nba_commit).
+    if (exp_head_gv_ != nullptr) {
+        auto*        run   = llvm::BasicBlock::Create(ctx_, "exp.direct", fn);
+        auto*        mhead = llvm::BasicBlock::Create(ctx_, "exp.move", fn);
+        auto*        mbody = llvm::BasicBlock::Create(ctx_, "exp.move.body", fn);
+        auto*        mdone = llvm::BasicBlock::Create(ctx_, "exp.move.done", fn);
+        auto*        nullp = llvm::ConstantPointerNull::get(ptr_ty);
+        llvm::Value* h     = b_.CreateLoad(ptr_ty, sym(exp_head_gv_));
+        b_.CreateCondBr(b_.CreateICmpNE(h, nullp), run, check);
+        b_.SetInsertPoint(run);
+        llvm::Value* t0 = b_.CreateLoad(i32, sym(active_tail_gv_));
+        b_.CreateStore(nullp, sym(exp_head_gv_));
+        auto* cty = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty }, false);
+        b_.CreateCall(cty, b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nba_desc_ty(), h, 0)), { h });
+        llvm::Value* t1 = b_.CreateLoad(i32, sym(active_tail_gv_));
+        llvm::Value* n0 = b_.CreateLoad(i32, sym(exp_side_n_gv_));
+        b_.CreateBr(mhead);
+        b_.SetInsertPoint(mhead);
+        auto* k = b_.CreatePHI(i32, 2);
+        k->addIncoming(t0, run);
+        b_.CreateCondBr(b_.CreateICmpNE(k, t1), mbody, mdone);
+        b_.SetInsertPoint(mbody);
+        llvm::Value* v = b_.CreateLoad(
+          ptr_ty, b_.CreateInBoundsGEP(queue_arr_ty_, sym(active_gv_),
+                                       { b_.getInt32(0), b_.CreateAnd(k, b_.getInt32(active_mask_)) }));
+        b_.CreateStore(v, b_.CreateInBoundsGEP(queue_arr_ty_, sym(exp_side_gv_),
+                                               { b_.getInt32(0), b_.CreateAdd(n0, b_.CreateSub(k, t0)) }));
+        k->addIncoming(b_.CreateAdd(k, b_.getInt32(1)), mbody);
+        b_.CreateBr(mhead);
+        b_.SetInsertPoint(mdone);
+        b_.CreateStore(b_.CreateAdd(n0, b_.CreateSub(t1, t0)), sym(exp_side_n_gv_));
+        b_.CreateStore(t0, sym(active_tail_gv_));
+        b_.CreateBr(check);
+    } else {
+        b_.CreateBr(check);
+    }
 
     if (has_inactive) {
         // Active queue is empty here. If anything parked on a #0, move the
@@ -1755,6 +1792,10 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
 
     // Queue empty: this instant has fully settled.
     b_.SetInsertPoint(wcheck);
+    // EXPERIMENT (not for merge), CLOTHO_EXP_CLOBBER: evict part of L1d once per time step.
+    if (std::getenv("CLOTHO_EXP_CLOBBER") != nullptr) {
+        b_.CreateCall(rt_fn("rt_exp_clobber", b_.getVoidTy(), {}), {});
+    }
     // The Observed region has code of its own: a body, or a report to flush.
     if (has_observed() || design_uses_observed_ || design_uses_defer_) {
         emit_trace_region(RT_TRACE_REG_OBSERVED);

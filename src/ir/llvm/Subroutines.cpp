@@ -86,7 +86,7 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
                 if (f->getName().starts_with("clotho.notify")) {
                     add(i, llvm::LLVMContext::MD_noalias, all);
                 } else if (f->getName().starts_with("clotho.store.bound") ||
-                           f->getName() == "clotho.nba_block_enqueue") {
+                           f->getName().starts_with("clotho.nba_block_enqueue")) {
                     add(i, llvm::LLVMContext::MD_noalias, state);
                 }
                 continue;
@@ -324,6 +324,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         // afterward — a thunk has no frame to persist them in (a per-call cost
         // paid only by string-using bodies). frame_slots_ is empty for a
         // process, so deinit_body_strings frees exactly this member's temps.
+        exp_thunk_ = true;
+        exp_locals_.clear();
         for (size_t i = 0; i < members.size(); ++i) {
             select_member(members[i]);
             str_vals_.assign(ir_->inst_count(), nullptr);
@@ -334,6 +336,9 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             deinit_body_strings();
         }
         local_alloca_.clear();
+        // EXPERIMENT (not for merge), CLOTHO_EXP_NBA_ELIDE.
+        exp_flush_elided();
+        exp_thunk_ = false;
         b_.CreateRetVoid();
         annotate_signal_scope(*fn_, own_ctx_);
         own_ctx_   = nullptr;

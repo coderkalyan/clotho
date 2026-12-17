@@ -6223,6 +6223,28 @@ private:
     int64_t                 cur_block_epoch_ = -1;  // epoch cur_block_id_ was opened at (-1: none)
     uint32_t                cur_block_id_    = 0;
     llvm::Function*         nba_block_enqueue_fn_ = nullptr;    // void(i32 id), body emitted post-lowering
+    // EXPERIMENT (not for merge), CLOTHO_EXP_NBA_DIRECT=<file of signal numbers>: the
+    // listed NBA targets go on blocks of a second chain, committed right after the
+    // activation that staged them returns (emit_active_run); the wakes that commit
+    // pushes are moved to a side buffer and rejoin the ring at the NBA region.
+    int64_t               exp_block_epoch_ = -1;
+    uint32_t              exp_block_id_    = 0;
+    llvm::Function*       exp_enqueue_fn_  = nullptr;
+    llvm::GlobalVariable* exp_head_gv_     = nullptr;
+    llvm::GlobalVariable* exp_side_gv_     = nullptr;
+    llvm::GlobalVariable* exp_side_n_gv_   = nullptr;
+    // CLOTHO_EXP_NBA_ELIDE=<file>: the listed targets a thunk row writes keep their new
+    // value in a local of the row and are stored at its end (exp_flush_elided).
+    struct ExpLocal {
+        Signal            sig;
+        llvm::AllocaInst* val;
+        llvm::AllocaInst* flag;
+    };
+    std::vector<ExpLocal> exp_locals_;
+    bool                  exp_thunk_    = false;
+    llvm::Function*       exp_defer_fn_ = nullptr;
+    void                  exp_flush_elided();
+    void                  exp_make_side_buffer();
     // Root's table of block descriptors by block id (nba_desc_ty). Threaded-dispatch
     // state: the intrusive chain of pending blocks runs through the descriptors' `next`
     // fields, `null` = chain end, sentinel 1 (block_not_queued) = not enqueued (also the

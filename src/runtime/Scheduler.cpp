@@ -1942,3 +1942,18 @@ int32_t rt_parse_stop_time(const char* text, uint64_t len, uint64_t* femtosecond
     *femtoseconds = count * unit->femtoseconds;
     return 1;
 }
+
+// EXPERIMENT (not for merge): see Runtime.h.
+extern "C" __attribute__((noinline)) void rt_exp_clobber() {
+    static int lines = -1;
+    alignas(64) static unsigned char buf[64 * 8192];
+    if (lines < 0) {
+        const char* const e = std::getenv("CLOTHO_EXP_CLOBBER_LINES");
+        lines               = e != nullptr ? std::atoi(e) : 0;
+    }
+    unsigned sum = 0;
+    for (int i = 0; i < lines; ++i) {
+        sum += *static_cast<volatile unsigned char*>(&buf[static_cast<size_t>(i) * 64]);
+    }
+    asm volatile("" : : "r"(sum));
+}

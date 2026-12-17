@@ -268,6 +268,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_alloc_elems_size", &rt_alloc_elems_size);
     expose("rt_alloc_negative", &rt_alloc_negative);
     expose("rt_diag_now", &rt_diag_now);
+    expose("rt_exp_clobber", &rt_exp_clobber);
     expose("rt_sim_run", &rt_sim_run);
     expose("rt_fflush", &rt_fflush);
     expose("rt_readmem", &rt_readmem);
