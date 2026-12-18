@@ -6,8 +6,52 @@ namespace clotho::ir::backend {
 
 namespace {
 
+// The signals of one instance scope that are declared in blocks, functions and
+// tasks (SignalInfo::dump_scope), grouped by the scope they are dumped in, in
+// order of first declaration. Both the dump-var numbering and the registration
+// table walk a scope through this, so they cannot disagree on the order.
+struct DumpGroup {
+    DumpScope              step;
+    std::vector<Signal>    signals;
+    std::vector<DumpGroup> children;
+};
+
+std::vector<DumpGroup> dump_groups(const Module& mod, const InstanceScope& sc) {
+    std::vector<DumpGroup> top;
+    for (const Signal sig : sc.signals) {
+        DumpGroup*              group = nullptr;
+        std::vector<DumpGroup>* level = &top;
+        for (const DumpScope& step : mod.signal(sig).dump_scope) {
+            auto it = std::ranges::find(*level, step, &DumpGroup::step);
+            if (it == level->end()) {
+                it = level->insert(level->end(), DumpGroup{ .step = step, .signals = {}, .children = {} });
+            }
+            group = &*it;
+            level = &group->children;
+        }
+        if (group != nullptr) {
+            group->signals.push_back(sig);
+        }
+    }
+    return top;
+}
+
 // The rt_vcd_scope kind of LRM 21.7.2.1's scope_type (RT_VCD_SCOPE_*, Runtime.h).
 constexpr uint32_t kVcdScopeModule = 0;
+
+uint32_t vcd_scope_kind(DumpScope::Kind kind) {
+    switch (kind) {
+        case DumpScope::Kind::Begin:
+            return 1;
+        case DumpScope::Kind::Fork:
+            return 2;
+        case DumpScope::Kind::Function:
+            return 3;
+        case DumpScope::Kind::Task:
+            return 4;
+    }
+    throw BackendError{ "internal: unknown dump scope kind" };
+}
 
 } // namespace
 
@@ -113,10 +157,12 @@ void Backend::build_vcd_index() {
     }
 }
 
-// A scope's dump-var indices: its declared signals in order, then the storage of
-// its own that only an alias names (vcd_hidden_), registered without a $var line
-// of its own. An alias's storage is its instance's or an ancestor's, so it is
-// registered before the alias's scope names it.
+// A scope's dump-var indices: its own declared signals in order, then those of
+// its blocks, functions and tasks group by group (dump_groups, the order
+// vcd_plan_scope_tree writes them in), then the storage of its own that only an
+// alias names (vcd_hidden_), registered without a $var line of its own. An
+// alias's storage is its instance's or an ancestor's, so it is registered before
+// the alias's scope names it.
 void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
     const uint32_t aid =
       sc.id < anchor_of_scope_.size() ? anchor_of_scope_[sc.id] : SignalSlot::no_anchor;
@@ -128,7 +174,20 @@ void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
         }
     };
     for (const Signal sig : sc.signals) {
-        index(sig);
+        if (mod_.signal(sig).dump_scope.empty()) {
+            index(sig);
+        }
+    }
+    const auto index_group = [&](auto&& self, const DumpGroup& g) -> void {
+        for (const Signal sig : g.signals) {
+            index(sig);
+        }
+        for (const DumpGroup& child : g.children) {
+            self(self, child);
+        }
+    };
+    for (const DumpGroup& g : dump_groups(mod_, sc)) {
+        index_group(index_group, g);
     }
     for (const Signal sig : sc.locals) {
         const auto si = static_cast<uint32_t>(sig);
@@ -500,15 +559,29 @@ void Backend::vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind
 
 void Backend::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {
     vcd_plan_scope(rows, sc.name, kVcdScopeModule);
-    // Aliases interleave with the signals in declaration order.
+    // Aliases interleave with the signals in declaration order; a signal of a
+    // block, function or task follows its group's scope row instead.
     size_t next_alias = 0;
     for (uint32_t k = 0; k <= sc.signals.size(); ++k) {
         for (; next_alias < sc.aliases.size() && sc.aliases[next_alias].pos == k; ++next_alias) {
             vcd_plan_alias(rows, sc.aliases[next_alias]);
         }
-        if (k < sc.signals.size()) {
+        if (k < sc.signals.size() && mod_.signal(sc.signals[k]).dump_scope.empty()) {
             vcd_plan_var(rows, sc.signals[k]);
         }
+    }
+    const auto plan_group = [&](auto&& self, const DumpGroup& g) -> void {
+        vcd_plan_scope(rows, g.step.name, vcd_scope_kind(g.step.kind));
+        for (const Signal sig : g.signals) {
+            vcd_plan_var(rows, sig);
+        }
+        for (const DumpGroup& child : g.children) {
+            self(self, child);
+        }
+        rows.add(VcdRows::Upscope, {});
+    };
+    for (const DumpGroup& g : dump_groups(mod_, sc)) {
+        plan_group(plan_group, g);
     }
     // The storage only an alias names, in vcd_index_scope's order.
     for (const Signal sig : sc.locals) {

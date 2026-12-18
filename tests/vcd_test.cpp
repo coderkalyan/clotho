@@ -3,9 +3,12 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Lower.h"
 #include "PosixIo.h"
@@ -91,6 +94,39 @@ std::string declarations(const std::string& vcd) {
         } else if (tag == "$var") {
             words >> a >> b >> c >> d;
             out += a + " " + b + " " + d + "\n";
+        }
+    }
+    return out;
+}
+
+// The variables each scope of the header holds directly, keyed by the scope's
+// path of `<type> <name>` steps (`module tb/begin named`) and sorted, so a case
+// pins which scope declares a variable and not the order the writer lists them.
+// A variable reads `reg 32 p`.
+std::map<std::string, std::set<std::string>> scope_vars(const std::string& vcd) {
+    std::istringstream                           in(vcd.substr(0, vcd.find("$enddefinitions")));
+    std::string                                  line;
+    std::vector<std::string>                     path;
+    std::map<std::string, std::set<std::string>> out;
+    const auto                                   here = [&] {
+        std::string key;
+        for (const std::string& step : path) {
+            key += (key.empty() ? "" : "/") + step;
+        }
+        return key;
+    };
+    while (std::getline(in, line)) {
+        std::istringstream words(line);
+        std::string        tag, a, b, c, d;
+        words >> tag;
+        if (tag == "$scope") {
+            words >> a >> b;
+            path.push_back(a + " " + b);
+        } else if (tag == "$upscope") {
+            path.pop_back();
+        } else if (tag == "$var") {
+            words >> a >> b >> c >> d;
+            out[here()].insert(a + " " + b + " " + d);
         }
     }
     return out;
@@ -263,6 +299,104 @@ TEST_CASE("vcd: storage the compiler adds is not dumped") {
                                         "reg 8 count\n"
                                         "upscope\n"
                                         "upscope\n");
+}
+
+TEST_CASE("vcd: a named block's variables dump in its own begin scope") {
+    // 21.7.2.1: a named block is a `begin` scope, and 21.7.5 puts the variables
+    // declared in begin-end blocks inside it, nested blocks included.
+    const std::string src = R"(
+        module tb;
+          int x;
+          initial begin : named
+            int p;
+            p = 3;
+            begin : inner
+              int q;
+              q = 5;
+            end
+          end
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
+                                   { "module tb/begin named", { "reg 32 p" } },
+                                   { "module tb/begin named/begin inner", { "reg 32 q" } } });
+    // The registered indices follow the nesting: each variable still dumps its own value.
+    CHECK(contains(body_of(vcd), "b11 "));
+    CHECK(contains(body_of(vcd), "b101 "));
+}
+
+TEST_CASE("vcd: unnamed blocks with one variable name dump in distinct begin scopes") {
+    // 21.7.2.1 requires a scope_identifier, so an unnamed block (and the implicit
+    // block of a for loop's declaration) is given unnamedblk<N>, N counting the
+    // unnamed blocks of the enclosing scope in source order. The two `o` are
+    // different variables and a viewer must be able to tell them apart.
+    const std::string src = R"(
+        module tb;
+          int x;
+          initial begin
+            int o;
+            o = 1;
+          end
+          initial begin
+            int o;
+            o = 2;
+          end
+          initial for (int i = 0; i < 2; i++) x = i + 40;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
+                                   { "module tb/begin unnamedblk1", { "reg 32 o" } },
+                                   { "module tb/begin unnamedblk2", { "reg 32 o" } },
+                                   { "module tb/begin unnamedblk3", { "reg 32 i" } } });
+    CHECK(contains(body_of(vcd), "b1 "));
+    CHECK(contains(body_of(vcd), "b10 "));
+}
+
+TEST_CASE("vcd: a subroutine's static variables dump in its function or task scope") {
+    // 21.7.2.1 has `function` and `task` scopes. A static function's implicit
+    // return variable (13.4.1) is one of its variables; reading it before it is
+    // written (`acc = acc + a`) is what gives it storage of its own.
+    const std::string src = R"(
+        module tb;
+          int x;
+          function int acc(int a);
+            static int n;
+            n = n + 1;
+            acc = acc + a;
+          endfunction
+          task t;
+            static int ts;
+            ts = 7;
+          endtask
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            x = acc(1);
+            t;
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
+                                   { "module tb/function acc", { "reg 32 acc", "reg 32 n" } },
+                                   { "module tb/task t", { "reg 32 ts" } } });
+    CHECK(contains(body_of(vcd), "b111 "));
 }
 
 TEST_CASE("vcd: $dumpoff writes an all-x checkpoint, $dumpon resumes") {
