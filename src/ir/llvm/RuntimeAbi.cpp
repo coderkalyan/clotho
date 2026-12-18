@@ -487,8 +487,9 @@ llvm::FunctionCallee Backend::vcd_begin_fn() {
     return rt_fn("rt_vcd_begin", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt64Ty(), b_.getInt32Ty() });
 }
 
+// void rt_vcd_scope(i8* name, i32 len, i32 kind)
 llvm::FunctionCallee Backend::vcd_scope_fn() {
-    return rt_fn("rt_vcd_scope", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt32Ty() });
+    return rt_fn("rt_vcd_scope", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty() });
 }
 
 llvm::FunctionCallee Backend::vcd_upscope_fn() {

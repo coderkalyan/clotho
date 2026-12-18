@@ -4,6 +4,13 @@
 
 namespace clotho::ir::backend {
 
+namespace {
+
+// The rt_vcd_scope kind of LRM 21.7.2.1's scope_type (RT_VCD_SCOPE_*, Runtime.h).
+constexpr uint32_t kVcdScopeModule = 0;
+
+} // namespace
+
 // The runtime rt_vcd_active byte, non-zero only while VCD dumping is live.
 llvm::Constant* Backend::vcd_active_gv() {
     return env_->llmod.getOrInsertGlobal("rt_vcd_active", b_.getInt8Ty());
@@ -358,9 +365,10 @@ void Backend::lower_dump_vars() {
 //
 //   { kind, name length, name, width, flags, value plane, z plane, count, stride, left, right }
 //
-// and the fields a kind does not use are zero. An Alias row's `count` is the dump-var
-// index of the variable it names. The leaf names are interned: the same `clk` or
-// `valid` of a thousand instances is one string.
+// and the fields a kind does not use are zero. A Scope row's `flags` is its
+// RT_VCD_SCOPE_* kind. An Alias row's `count` is the dump-var index of the variable
+// it names. The leaf names are interned: the same `clk` or `valid` of a thousand
+// instances is one string.
 struct Backend::VcdRows {
     enum Kind : uint32_t { Scope, Upscope, Var, Array, Alias };
 
@@ -419,7 +427,7 @@ llvm::Function* Backend::vcd_register_fn() {
     VcdRows    rows(env_->llmod);
     const auto tops = mod_.tops();
     if (tops.empty()) {
-        vcd_plan_scope(rows, mod_.name);
+        vcd_plan_scope(rows, mod_.name, kVcdScopeModule);
         for (uint32_t s = 0; s < mod_.signals().size(); ++s) {
             vcd_plan_var(rows, static_cast<Signal>(s));
         }
@@ -460,7 +468,7 @@ llvm::Function* Backend::vcd_register_fn() {
         tb.SetInsertPoint(bb);
     };
     arm(VcdRows::Scope, "vcd.scope");
-    tb.CreateCall(vcd_scope_fn(), { field(2, ptr), field(1, i32) });
+    tb.CreateCall(vcd_scope_fn(), { field(2, ptr), field(1, i32), field(4, i32) });
     tb.CreateBr(latch);
     arm(VcdRows::Upscope, "vcd.upscope");
     tb.CreateCall(vcd_upscope_fn(), {});
@@ -486,12 +494,12 @@ llvm::Function* Backend::vcd_register_fn() {
     return vcd_register_fn_;
 }
 
-void Backend::vcd_plan_scope(VcdRows& rows, std::string_view name) {
-    rows.add(VcdRows::Scope, name);
+void Backend::vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind) {
+    rows.add(VcdRows::Scope, name, 0, kind);
 }
 
 void Backend::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {
-    vcd_plan_scope(rows, sc.name);
+    vcd_plan_scope(rows, sc.name, kVcdScopeModule);
     // Aliases interleave with the signals in declaration order.
     size_t next_alias = 0;
     for (uint32_t k = 0; k <= sc.signals.size(); ++k) {

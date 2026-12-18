@@ -989,8 +989,14 @@ void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward);
 // is cached for the close-time flush; `tick_fs` / `units` set the timescale.
 void rt_vcd_begin(void* wheel, uint64_t tick_fs, int32_t units);
 
-// $scope module <name> / $upscope: open / close a hierarchy level in the header.
-void rt_vcd_scope(const char* name, uint32_t name_len);
+// $scope <kind> <name> / $upscope: open / close a hierarchy level in the header.
+// `kind` is an RT_VCD_SCOPE_* value, the scope_type of LRM 21.7.2.1.
+#define RT_VCD_SCOPE_MODULE   0u
+#define RT_VCD_SCOPE_BEGIN    1u
+#define RT_VCD_SCOPE_FORK     2u
+#define RT_VCD_SCOPE_FUNCTION 3u
+#define RT_VCD_SCOPE_TASK     4u
+void rt_vcd_scope(const char* name, uint32_t name_len, uint32_t kind);
 void rt_vcd_upscope(void);
 
 // Register one dumped variable: `name` its leaf reference, `width` its bit width

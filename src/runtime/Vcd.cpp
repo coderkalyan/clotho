@@ -611,11 +611,18 @@ extern "C" void rt_vcd_begin(void* wheel, uint64_t tick_fs, int32_t units) {
     vcd_write_timescale(tick_fs);
 }
 
-extern "C" void rt_vcd_scope(const char* name, uint32_t name_len) {
+extern "C" void rt_vcd_scope(const char* name, uint32_t name_len, uint32_t kind) {
     if (g_vcd.file == nullptr || g_vcd.started) {
         return;
     }
-    vcd_puts("$scope module ");
+    const char* type = kind == RT_VCD_SCOPE_BEGIN      ? "begin"
+                       : kind == RT_VCD_SCOPE_FORK     ? "fork"
+                       : kind == RT_VCD_SCOPE_FUNCTION ? "function"
+                       : kind == RT_VCD_SCOPE_TASK     ? "task"
+                                                       : "module";
+    vcd_puts("$scope ");
+    vcd_puts(type);
+    vcd_put(' ');
     vcd_puts(std::string_view(name, name_len));
     vcd_puts(" $end\n");
 }
