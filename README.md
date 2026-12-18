@@ -39,7 +39,7 @@ Linux (x64, arm64, glibc 2.28 or newer) and macOS (arm64, 13 or newer):
 $ curl -fsSL https://raw.githubusercontent.com/coderkalyan/clotho/main/install.sh | sh
 ```
 
-Windows (x64), in PowerShell:
+Windows (x64; Windows on Arm runs the x64 build emulated), in PowerShell:
 
 ```console
 > irm https://raw.githubusercontent.com/coderkalyan/clotho/main/install.ps1 | iex
@@ -139,11 +139,13 @@ everything.
 
 ## Building from source
 
-There are no binary releases yet. You need:
+To build Clotho yourself, you need:
 
 - a C++23 compiler (Clang is tested), CMake 3.20+ and Ninja
 - LLVM 23 with lld, compiler-rt builtins and libc++ headers
-  (Debian/Ubuntu: `llvm-23-dev liblld-23-dev libclang-rt-23-dev libc++-23-dev`)
+  (Debian/Ubuntu: `llvm-23-dev liblld-23-dev libclang-rt-23-dev libc++-23-dev`;
+  or the one releases are built with, from a `toolchain-llvm-*` release or
+  `toolchain/build-llvm.sh`, passed as `-DLLVM_DIR=<prefix>/lib/cmake/llvm`)
 - Python 3
 - Zig 0.16+ and a [libsva](https://github.com/coderkalyan/libsva) checkout, for
   concurrent assertions
@@ -167,6 +169,7 @@ Build options:
 | `-DCLOTHO_LIBSVA_DIR=<path>` | Use a libsva checkout somewhere other than `../libsva` |
 | `-DCLOTHO_LSP=ON` | Include the experimental language server, `clotho lsp` |
 | `-DCLOTHO_DAP=ON` | Include the experimental debug adapter, `clotho dap` |
+| `-DCLOTHO_STATIC_RUNTIME=ON` | Link the C++ runtime into `clotho`, as a release does, so it runs without the toolchain that built it |
 
 Use `Release` or `RelWithDebInfo` for real work. The default build type,
 `Debug`, keeps every internal check on, which makes the compiler slow. It also

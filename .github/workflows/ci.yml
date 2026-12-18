@@ -5,7 +5,7 @@ name: CI
 # every platform runs on main, nightly, and on demand.
 on:
   push:
-    # A documentation-only push should not spend six platforms' worth of
+    # A documentation-only push should not spend five platforms' worth of
     # minutes. GitHub skips the run only when every changed path matches.
     # v2/ (the Rust rewrite) has its own workflow, v2.yml.
     paths-ignore: ["docs/**", "**/*.md", "v2/**", ".github/workflows/v2.yml"]
@@ -30,12 +30,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # apt.llvm.org / Homebrew track the major; Windows pins an exact MSYS2 build.
-  # Clotho's CMakeLists hard-requires major 23.
-  LLVM_MAJOR: "23"
-  LLVM_RELEASE: "23.1.8"
-  MSYS2_LLVM_PKGREL: "1"
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  # The toolchain, Zig and ccache are pinned in .github/scripts/setup-toolchain.sh.
   # One build's objects take about 0.1 GB on every platform; a run holds at most
   # the restored build and its own before the trim.
   CCACHE_MAXSIZE: 500M
@@ -43,15 +38,11 @@ env:
   # caches files built against a PCH with this sloppiness
   # (https://ccache.dev/manual/4.7.4.html#_precompiled_headers).
   CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
-  # Zig's caches, in the workspace so the libsva build can be restored (below).
-  ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
-  ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
   # libsva is a Zig static library clotho's frontend links at build time
   # (docs/design/concurrent-assertions.md §1); pin the commit CI builds
   # against rather than floating on whatever main happens to be, since
   # nothing else records this today (§8's delivery-mechanism decision is
   # still open — this is the minimal fix, not that one).
-  ZIG_VERSION: "0.16.0"
   LIBSVA_REF: "ea92f7bb4aa630a1b0af1487821f20bb167ce92e"
   # sv-tests with the clotho runner, from the coderkalyan/sv-tests fork until
   # the runner is upstream.
@@ -70,27 +61,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # `cmake` carries extra configure flags. linux-x64, the job every push
-          # runs, adds the checks too slow to ship; every other platform tests
-          # the shipped configuration. linux-x64-sanitize adds ASan and UBSan.
+          # `toolchain` names the toolchain release a job builds with
+          # (setup-toolchain.sh); Linux jobs run in the manylinux container it was
+          # built in. `cmake` carries extra configure flags. Every job but the
+          # sanitizer one links the C++ runtime in, as a release does (and macOS
+          # must: the system libc++ lacks what Clotho uses). linux-x64, the job
+          # every push runs, adds the checks too slow to ship; every other platform
+          # tests the shipped configuration. linux-x64-sanitize adds ASan and UBSan.
           # linux-x64 also requires the queue engine's bitcode (CLOTHO_RT_BITCODE=ON
           # in CMakeLists.txt): every other platform leaves it AUTO, which builds it
           # when its clang can and otherwise falls back to the runtime's own queue
           # functions, so a toolchain that cannot make it costs a platform speed and
           # nothing else, while a regression on the platform that is tested fails.
-          # windows-arm64 builds libsva with the x86_64 zig, which Windows on Arm
-          # runs emulated, targeting arm64: the official aarch64-windows zig 0.16.0
-          # access-violates on any compile (https://codeberg.org/ziglang/zig/issues/31865,
-          # an LLVM TLS bug worked around in zig 0.17.0). Use the native zig again
-          # once ZIG_VERSION moves past 0.16.
           cat > all.json <<'JSON'
           [
-            {"name": "linux-x64",     "runner": "ubuntu-24.04",    "shell": "bash", "cmake": "-DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_RT_BITCODE=ON"},
-            {"name": "linux-arm64",   "runner": "ubuntu-24.04-arm", "shell": "bash"},
-            {"name": "macos-arm64",   "runner": "macos-15",        "shell": "bash"},
-            {"name": "windows-x64",   "runner": "windows-2025",   "msystem": "CLANG64",    "shell": "msys2 {0}", "zig": "x86_64-windows",  "zig_sha256": "68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e"},
-            {"name": "windows-arm64", "runner": "windows-11-arm",  "msystem": "CLANGARM64", "shell": "msys2 {0}", "zig": "x86_64-windows",  "zig_sha256": "68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e", "cmake": "-DCLOTHO_LIBSVA_ZIG_TARGET=aarch64-windows-gnu", "experimental": true},
-            {"name": "linux-x64-sanitize", "runner": "ubuntu-24.04", "shell": "bash", "cmake": "-DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_SANITIZE=ON"}
+            {"name": "linux-x64",     "runner": "ubuntu-24.04",     "toolchain": "linux-x64",   "image": "quay.io/pypa/manylinux_2_28_x86_64",  "cmake": "-DCLOTHO_STATIC_RUNTIME=ON -DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_RT_BITCODE=ON"},
+            {"name": "linux-arm64",   "runner": "ubuntu-24.04-arm", "toolchain": "linux-arm64", "image": "quay.io/pypa/manylinux_2_28_aarch64", "cmake": "-DCLOTHO_STATIC_RUNTIME=ON"},
+            {"name": "macos-arm64",   "runner": "macos-15",         "toolchain": "macos-arm64", "cmake": "-DCLOTHO_STATIC_RUNTIME=ON"},
+            {"name": "windows-x64",   "runner": "windows-2025",     "toolchain": "windows-x64", "cmake": "-DCLOTHO_STATIC_RUNTIME=ON"},
+            {"name": "linux-x64-sanitize", "runner": "ubuntu-24.04", "toolchain": "linux-x64",  "image": "quay.io/pypa/manylinux_2_28_x86_64",  "cmake": "-DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_SANITIZE=ON"}
           ]
           JSON
           # A `ci/`-prefixed branch opts into the full matrix on every push.
@@ -123,159 +112,37 @@ jobs:
     name: ${{ matrix.name }}
     needs: plan
     runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
     # Well above the slowest cold build; a hang otherwise runs to GitHub's
     # six-hour limit.
     timeout-minutes: 90
-    # windows-arm64 is still the only target with known failures, so it alone
-    # stays advisory; every other target gates.
-    continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    # Per-step `shell:` cannot see the matrix context; the job-level default
-    # can. Windows runs every step inside the MSYS2 environment, everything
-    # else in plain bash.
+    # Git for Windows' bash on windows-x64.
     defaults:
       run:
-        shell: ${{ matrix.shell }}
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
-      # Zig builds libsva (CLOTHO_SVA in CMakeLists.txt). Windows installs it
-      # in its own step below, since a JS action's PATH addition is not
-      # guaranteed to reach the msys2 shell every later step runs in.
-      - name: Install Zig (Linux/macOS)
-        if: runner.os != 'Windows'
-        uses: mlugg/setup-zig@v2
-        with:
-          version: ${{ env.ZIG_VERSION }}
-          # The libsva build's cache is restored and saved below, keyed on the pins.
-          use-cache: false
+      # ccache's and Zig's caches, in the workspace so they can be restored
+      # (below). Set here rather than from `github.workspace`, which names the
+      # host's path even inside a Linux job's container.
+      - name: Place the caches in the workspace
+        run: |
+          {
+            echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache"
+            echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache"
+            echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache"
+          } >> "$GITHUB_ENV"
 
       # -- toolchain --------------------------------------------------------
-      # LLVM is never built here: a source build is tens of minutes and the
-      # pin moves at most twice a year. Each platform takes the cheapest
-      # prebuilt that ships the CMake package and the dev libraries.
-      - name: Install LLVM and toolchain (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          set -euxo pipefail
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
-          . /etc/os-release
-          echo "deb http://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_MAJOR main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update
-          # clang, not GCC. Ubuntu 24.04 caps out at GCC 14, which rejects the
-          # implicit capture of an enclosing-class member inside a deducing-this
-          # lambda (ir/llvm/Analyses.cpp's close_fn) — a GCC 14 defect fixed in 15,
-          # and 15 is not available on any GitHub-hosted image. libstdc++-14-dev
-          # supplies <print>, which src/main.cpp uses and GCC 13's does not have.
-          # The -dev packages are what LLVM's exported CMake targets link
-          # against. libc++'s headers, compiler-rt's builtins and lld's libraries
-          # are what `clotho build` puts into an executable
-          # (docs/design/executables.md).
-          sudo apt-get install -y --no-install-recommends \
-            llvm-$LLVM_MAJOR-dev clang-$LLVM_MAJOR libstdc++-14-dev ninja-build ccache \
-            zlib1g-dev libzstd-dev libxml2-dev libncurses-dev libedit-dev \
-            libc++-$LLVM_MAJOR-dev libclang-rt-$LLVM_MAJOR-dev liblld-$LLVM_MAJOR-dev
-          echo "LLVM_DIR=/usr/lib/llvm-$LLVM_MAJOR/lib/cmake/llvm" >> "$GITHUB_ENV"
-          echo "CC=clang-$LLVM_MAJOR"    >> "$GITHUB_ENV"
-          echo "CXX=clang++-$LLVM_MAJOR" >> "$GITHUB_ENV"
-
-      - name: Install LLVM and toolchain (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          set -euxo pipefail
-          # llvm@23 is currently an alias of the `llvm` formula and becomes a
-          # real versioned formula once 24 ships; fall back while it is an alias
-          # only in name.
-          brew install ninja ccache
-          brew install llvm@$LLVM_MAJOR || brew install llvm
-          prefix=$(brew --prefix llvm@$LLVM_MAJOR 2>/dev/null || brew --prefix llvm)
-          "$prefix/bin/clang++" --version
-          echo "LLVM_DIR=$prefix/lib/cmake/llvm" >> "$GITHUB_ENV"
-          # lld is its own formula with its own prefix; `clotho build` links with
-          # it (docs/design/executables.md).
-          brew install lld@$LLVM_MAJOR || brew install lld
-          lld_prefix=$(brew --prefix lld@$LLVM_MAJOR 2>/dev/null || brew --prefix lld)
-          echo "LLD_DIR=$lld_prefix/lib/cmake/lld" >> "$GITHUB_ENV"
-          echo "CC=$prefix/bin/clang"    >> "$GITHUB_ENV"
-          echo "CXX=$prefix/bin/clang++" >> "$GITHUB_ENV"
-          # Link Homebrew LLVM's own libc++, not the SDK's. CMake seeds
-          # CMAKE_EXE_LINKER_FLAGS from LDFLAGS and CMAKE_CXX_FLAGS from
-          # CXXFLAGS at first configure.
-          echo "LDFLAGS=-L$prefix/lib/c++ -L$prefix/lib/unwind -lunwind -Wl,-rpath,$prefix/lib/c++" \
-            >> "$GITHUB_ENV"
-          # libc++'s headers annotate anything whose implementation lives in the
-          # shared library with the macOS version that first shipped it, and
-          # floating-point std::from_chars (the real parsing in src/runtime/) is marked
-          # macOS 26. Those annotations describe Apple's system libc++; we link
-          # Homebrew's, which has the symbol, so turn them off.
-          echo "CXXFLAGS=-D_LIBCPP_DISABLE_AVAILABILITY" >> "$GITHUB_ENV"
-
-      # MSYS2's CLANG64/CLANGARM64 environments build LLVM as MinGW-w64/UCRT, so
-      # Windows uses clang with libc++ and no MSVC ABI, CRT or STL anywhere.
-      # That is not only a toolchain preference: against the MSVC-ABI release
-      # tarball this build also had to
-      # work around a DIA SDK path baked into LLVM's exported targets, an
-      # expected-lite/std::expected divergence in the MSVC STL, mimalloc
-      # colliding with the CRT's allocator symbols, compiler-rt's builtins not
-      # being linked, and an import library clobbering a static archive of the
-      # same name. None of those exist here.
-      - name: Set up MSYS2 (Windows)
-        if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: ${{ matrix.msystem }}
-          update: true
-          # pacboy's `:p` suffix picks the environment's package prefix, so one
-          # list serves both CLANG64 and CLANGARM64. Python is slang's — its
-          # CMakeLists requires an interpreter for its generated sources.
-          # git, curl and unzip are unprefixed (msys packages, not arch-specific
-          # mingw ones): path-type stays the default `minimal`, which does not
-          # inherit Git for Windows' own PATH entry, and the libsva checkout and
-          # zig install steps below need them inside this shell. libc++ is the
-          # headers and import library: MSYS2 split them from the DLL
-          # (libc++-runtime, which the other packages pull in) with LLVM 23, and
-          # clang links -lc++.
-          pacboy: >-
-            cmake:p ninja:p ccache:p python:p libc++:p git curl unzip
-
-      # MSYS2 cannot pin a version and its repository moves to each new LLVM
-      # major as it ships, so install the exact LLVM_RELEASE build from MSYS2's
-      # package archive. pacman checks each package's signature; the cc-libs
-      # (libc++, libunwind) the environment already has stay current, which
-      # libc++ supports. libc++ is not pinned with them: its package holds the
-      # DLL that MSYS2's own tools, built against the current one, load.
-      - name: Install LLVM (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          set -eux
-          repo="https://repo.msys2.org/mingw/${MSYSTEM,,}"
-          pkgs=
-          for p in llvm llvm-libs llvm-tools clang clang-libs lld compiler-rt; do
-            pkgs="$pkgs $repo/$MINGW_PACKAGE_PREFIX-$p-$LLVM_RELEASE-$MSYS2_LLVM_PKGREL-any.pkg.tar.zst"
-          done
-          pacman -U --noconfirm $pkgs
-          clang --version
-          llvm-config --version
-
-      # MSYS2 packages no zig for CLANG64 or CLANGARM64, so take the official
-      # release archive, checked against the hash ziglang.org publishes for it,
-      # and hand its path to CMake rather than to PATH.
-      - name: Install Zig (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          set -eux
-          name="zig-${{ matrix.zig }}-$ZIG_VERSION"
-          dir="$(cygpath -u "$RUNNER_TEMP")"
-          curl -fsSL -o "$dir/$name.zip" "https://ziglang.org/download/$ZIG_VERSION/$name.zip"
-          echo "${{ matrix.zig_sha256 }}  $dir/$name.zip" | sha256sum -c -
-          unzip -q "$dir/$name.zip" -d "$dir"
-          "$dir/$name/zig.exe" version
-          echo "ZIG_EXECUTABLE=$(cygpath -m "$dir/$name/zig.exe")" >> "$GITHUB_ENV"
+      # The toolchain release (toolchain/, toolchain.yml), Zig (which builds
+      # libsva, CLOTHO_SVA in CMakeLists.txt) and ccache, each pinned.
+      - name: Set up the toolchain
+        run: .github/scripts/setup-toolchain.sh ${{ matrix.toolchain }} ccache
 
       # libsva is a build-only, sibling-checkout dependency
       # (CLOTHO_LIBSVA_DIR defaults to ../libsva relative to this repo); not
@@ -304,13 +171,13 @@ jobs:
             build/_deps/*-subbuild
           key: deps-${{ matrix.name }}/${{ hashFiles('CMakeLists.txt') }}
 
-      # The libsva build, which the zig and libsva pins fix.
+      # The libsva build, which the zig (setup-toolchain.sh) and libsva pins fix.
       - name: Restore the Zig cache
         id: zig
         uses: actions/cache/restore@v4
         with:
           path: .zig-cache
-          key: zig-${{ matrix.name }}/${{ env.ZIG_VERSION }}_${{ env.LIBSVA_REF }}
+          key: zig-${{ matrix.name }}/${{ hashFiles('.github/scripts/setup-toolchain.sh') }}_${{ env.LIBSVA_REF }}
 
       - name: Restore ccache
         uses: actions/cache/restore@v4
@@ -338,14 +205,16 @@ jobs:
           if command -v ccache > /dev/null; then
             launcher="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
           fi
-          # ZIG_EXECUTABLE is set only on Windows (the zig install step above).
           # A release build leaves out `lsp` and `dap`; CI builds them so their
           # tests run on every platform.
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
             -DCLOTHO_LSP=ON -DCLOTHO_DAP=ON \
-            ${ZIG_EXECUTABLE:+-DZIG_EXECUTABLE=$ZIG_EXECUTABLE} \
+            -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
+            -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang$EXE" \
+            -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++$EXE" \
+            -DZIG_EXECUTABLE="$ZIG_EXECUTABLE" \
             $launcher ${{ matrix.cmake }}
 
       - name: Build
@@ -442,15 +311,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # A family is the key up to its last `/` for this workflow's own
-          # caches, and up to `-files:` for msys2/setup-msys2's package cache,
-          # which adds an entry whenever an MSYS2 package changes. Other keys
-          # (setup-zig's download, one per zig version) are left alone.
+          # A family is the key up to its last `/`. Other keys are left alone;
+          # GitHub evicts them after seven days unused.
           gh cache list --ref "$GITHUB_REF" --limit 1000 --json id,key,createdAt \
             | jq -r '
                 map(. + {family: (
                   if (.key | contains("/")) then (.key | sub("/[^/]*$"; ""))
-                  elif (.key | startswith("msys2-")) then (.key | sub("-files:.*$"; ""))
                   else null end)})
                 | map(select(.family != null))
                 | group_by(.family)[]
@@ -481,21 +347,13 @@ jobs:
           name: clotho-linux-x64
           path: clotho-bin
 
-      # The binary's shared libraries come from the same packages the build job
-      # installs. The VeeR generator's configuration script needs the two Perl
-      # modules.
-      - name: Install runtime libraries and headers
+      # The binary needs only the C library (CLOTHO_STATIC_RUNTIME). The VeeR
+      # generator's configuration script needs the two Perl modules.
+      - name: Install the Perl modules
         run: |
-          set -euxo pipefail
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
-          . /etc/os-release
-          echo "deb http://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_MAJOR main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list
+          set -eux
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            llvm-$LLVM_MAJOR-dev liblld-$LLVM_MAJOR-dev libc++-$LLVM_MAJOR-dev \
-            libclang-rt-$LLVM_MAJOR-dev libbit-vector-perl libjson-perl
+          sudo apt-get install -y --no-install-recommends libbit-vector-perl libjson-perl
           chmod +x clotho-bin/clotho
           clotho-bin/clotho --version
 
