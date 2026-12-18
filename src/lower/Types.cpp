@@ -1525,11 +1525,12 @@ void Lowerer::collect_scope_signals(
                     }
                     info.is_net = true;
                 }
-                info.name     = prefix + std::string(vs.name);
-                info.loc      = to_source_loc(vs.location);
-                info.type     = lower_type(vs.getType());
-                info.is_event = vs.getType().isEvent();
-                info.dir      = ir::SignalInfo::Direction::Internal;
+                info.name       = prefix + std::string(vs.name);
+                info.loc        = to_source_loc(vs.location);
+                info.dump_scope = dump_scope_of(&scope);
+                info.type       = lower_type(vs.getType());
+                info.is_event   = vs.getType().isEvent();
+                info.dir        = ir::SignalInfo::Direction::Internal;
                 if (port_dir != nullptr) {
                     const auto found = port_dir->find(&m);
                     if (found != port_dir->end()) {
@@ -1715,11 +1716,11 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
 }
 
 // The dump scopes of a variable declared in `decl` (SignalInfo::dump_scope): each
-// begin-end or fork-join block, function and task between it and its instance (or
-// generate block, whose variables the dump does not yet nest). LRM 21.7.2.1 gives
-// a $scope a scope_identifier, which an unnamed block lacks; it is dumped as
-// `unnamedblk<N>`, N the block's position among the unnamed blocks of its scope.
-// A class method's variables stay in the instance's scope: scope_type has no class.
+// begin-end or fork-join block, function, task and generate block between it and
+// its instance. LRM 21.7.2.1 gives a $scope a scope_identifier, which an unnamed
+// block lacks; it is dumped as `unnamedblk<N>`, N the block's position among the
+// unnamed blocks of its scope. A class method's variables stay in the instance's
+// scope: scope_type has no class.
 std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl) {
     using Kind = ir::DumpScope::Kind;
     std::vector<ir::DumpScope> path;
@@ -1739,7 +1740,16 @@ std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl) {
                                ? Kind::Task
                                : Kind::Function,
                              std::string(sym.name) });
-        } else {
+        } else if (sym.kind == SymbolKind::GenerateBlock) {
+            // As the hierarchy names it (27.6): the label or genblk<n>, and
+            // <loop>[<genvar>] for an entry of a loop generate.
+            const auto&  block = sym.as<slang::ast::GenerateBlockSymbol>();
+            const Scope* up    = sym.getParentScope();
+            const bool   entry = up != nullptr && up->asSymbol().kind == SymbolKind::GenerateBlockArray;
+            path.push_back({ Kind::Generate,
+                             entry ? gen_entry_name(up->asSymbol().as<slang::ast::GenerateBlockArraySymbol>(), block)
+                                   : std::string(block.getExternalName()) });
+        } else if (sym.kind != SymbolKind::GenerateBlockArray) {
             break;
         }
     }

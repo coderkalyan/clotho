@@ -6,42 +6,81 @@ namespace clotho::ir::backend {
 
 namespace {
 
-// The signals of one instance scope that are declared in blocks, functions and
-// tasks (SignalInfo::dump_scope), grouped by the scope they are dumped in, in
-// order of first declaration. Both the dump-var numbering and the registration
-// table walk a scope through this, so they cannot disagree on the order.
-struct DumpGroup {
-    DumpScope              step;
-    std::vector<Signal>    signals;
-    std::vector<DumpGroup> children;
+// What one instance scope dumps, as the tree of scopes it is dumped in: the
+// signals and aliases it declares directly (declaration order), and per nested
+// scope (SignalInfo::dump_scope: a block, function, task or generate block) its
+// own such node, in order of first declaration. A child instance declared in a
+// generate block is held by that block's node. Both the dump-var numbering and
+// the registration table walk a scope through this, so they cannot disagree on
+// the order.
+struct DumpNode {
+    // An alias or a signal: `alias` is null for a signal.
+    struct Item {
+        Signal                      sig{ 0 };
+        const InstanceScope::Alias* alias = nullptr;
+    };
+
+    DumpScope                         step;
+    std::vector<Item>                 items;
+    std::vector<DumpNode>             nodes;
+    std::vector<const InstanceScope*> instances;
 };
 
-std::vector<DumpGroup> dump_groups(const Module& mod, const InstanceScope& sc) {
-    std::vector<DumpGroup> top;
-    for (const Signal sig : sc.signals) {
-        DumpGroup*              group = nullptr;
-        std::vector<DumpGroup>* level = &top;
-        for (const DumpScope& step : mod.signal(sig).dump_scope) {
-            auto it = std::ranges::find(*level, step, &DumpGroup::step);
-            if (it == level->end()) {
-                it = level->insert(level->end(), DumpGroup{ .step = step, .signals = {}, .children = {} });
+// An instance's name is its generate blocks, then its own name, dot-separated
+// (ChildSlot::name: "g[0].u"): the leaf is the instance's scope name.
+std::string_view dump_leaf(std::string_view name) {
+    const auto dot = name.rfind('.');
+    return dot == std::string_view::npos ? name : name.substr(dot + 1);
+}
+
+std::vector<DumpScope> dump_generate_path(std::string_view name) {
+    std::vector<DumpScope> path;
+    for (auto dot = name.find('.'); dot != std::string_view::npos; dot = name.find('.')) {
+        path.push_back({ DumpScope::Kind::Generate, std::string(name.substr(0, dot)) });
+        name.remove_prefix(dot + 1);
+    }
+    return path;
+}
+
+DumpNode dump_tree(const Module& mod, const InstanceScope& sc) {
+    DumpNode   root;
+    const auto node_at = [&](const std::vector<DumpScope>& path) -> DumpNode& {
+        DumpNode* n = &root;
+        for (const DumpScope& step : path) {
+            auto it = std::ranges::find(n->nodes, step, &DumpNode::step);
+            if (it == n->nodes.end()) {
+                it =
+                  n->nodes.insert(n->nodes.end(), DumpNode{ .step = step, .items = {}, .nodes = {}, .instances = {} });
             }
-            group = &*it;
-            level = &group->children;
+            n = &*it;
         }
-        if (group != nullptr) {
-            group->signals.push_back(sig);
+        return *n;
+    };
+    // Aliases interleave with the signals in declaration order.
+    size_t next_alias = 0;
+    for (uint32_t k = 0; k <= sc.signals.size(); ++k) {
+        for (; next_alias < sc.aliases.size() && sc.aliases[next_alias].pos == k; ++next_alias) {
+            const InstanceScope::Alias& a = sc.aliases[next_alias];
+            node_at(a.info.dump_scope).items.push_back({ .sig = Signal{ 0 }, .alias = &a });
+        }
+        if (k < sc.signals.size()) {
+            node_at(mod.signal(sc.signals[k]).dump_scope).items.push_back({ .sig = sc.signals[k], .alias = nullptr });
         }
     }
-    return top;
+    for (const InstanceScope& child : sc.children) {
+        node_at(dump_generate_path(child.name)).instances.push_back(&child);
+    }
+    return root;
 }
 
 // The rt_vcd_scope kind of LRM 21.7.2.1's scope_type (RT_VCD_SCOPE_*, Runtime.h).
+// A generate block has no scope_type of its own and dumps as `begin`.
 constexpr uint32_t kVcdScopeModule = 0;
 
 uint32_t vcd_scope_kind(DumpScope::Kind kind) {
     switch (kind) {
         case DumpScope::Kind::Begin:
+        case DumpScope::Kind::Generate:
             return 1;
         case DumpScope::Kind::Fork:
             return 2;
@@ -157,12 +196,12 @@ void Backend::build_vcd_index() {
     }
 }
 
-// A scope's dump-var indices: its own declared signals in order, then those of
-// its blocks, functions and tasks group by group (dump_groups, the order
-// vcd_plan_scope_tree writes them in), then the storage of its own that only an
-// alias names (vcd_hidden_), registered without a $var line of its own. An
-// alias's storage is its instance's or an ancestor's, so it is registered before
-// the alias's scope names it.
+// A scope's dump-var indices, in the order vcd_plan_scope_tree registers them
+// (dump_tree): its own declared signals, then the storage of its own that only
+// an alias names (vcd_hidden_), registered without a $var line of its own, then
+// each scope it nests (a block, function, task or generate block: its signals,
+// the scopes it nests, the instances it holds), then its own child instances. An
+// alias's storage is its instance's or an ancestor's.
 void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
     const uint32_t aid =
       sc.id < anchor_of_scope_.size() ? anchor_of_scope_[sc.id] : SignalSlot::no_anchor;
@@ -173,32 +212,29 @@ void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
             anchors_[aid].first_vcd = static_cast<int32_t>(before);
         }
     };
-    for (const Signal sig : sc.signals) {
-        if (mod_.signal(sig).dump_scope.empty()) {
-            index(sig);
+    const auto index_node = [&](auto&& self, const DumpNode& n, bool root) -> void {
+        for (const DumpNode::Item& item : n.items) {
+            if (item.alias == nullptr) {
+                index(item.sig);
+            }
         }
-    }
-    const auto index_group = [&](auto&& self, const DumpGroup& g) -> void {
-        for (const Signal sig : g.signals) {
-            index(sig);
+        if (root) {
+            for (const Signal sig : sc.locals) {
+                const auto si = static_cast<uint32_t>(sig);
+                if (vcd_hidden_[si] == 1 && vcd_index_[si] < 0) {
+                    index(sig);
+                    vcd_hidden_[si] = 2;
+                }
+            }
         }
-        for (const DumpGroup& child : g.children) {
-            self(self, child);
+        for (const DumpNode& sub : n.nodes) {
+            self(self, sub, false);
+        }
+        for (const InstanceScope* child : n.instances) {
+            vcd_index_scope(*child, next);
         }
     };
-    for (const DumpGroup& g : dump_groups(mod_, sc)) {
-        index_group(index_group, g);
-    }
-    for (const Signal sig : sc.locals) {
-        const auto si = static_cast<uint32_t>(sig);
-        if (vcd_hidden_[si] == 1 && vcd_index_[si] < 0) {
-            index(sig);
-            vcd_hidden_[si] = 2;
-        }
-    }
-    for (const InstanceScope& child : sc.children) {
-        vcd_index_scope(child, next);
-    }
+    index_node(index_node, dump_tree(mod_, sc), true);
 }
 
 void Backend::vcd_index_signal(Signal sig, uint32_t& next) {
@@ -558,40 +594,33 @@ void Backend::vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind
 }
 
 void Backend::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {
-    vcd_plan_scope(rows, sc.name, kVcdScopeModule);
-    // Aliases interleave with the signals in declaration order; a signal of a
-    // block, function or task follows its group's scope row instead.
-    size_t next_alias = 0;
-    for (uint32_t k = 0; k <= sc.signals.size(); ++k) {
-        for (; next_alias < sc.aliases.size() && sc.aliases[next_alias].pos == k; ++next_alias) {
-            vcd_plan_alias(rows, sc.aliases[next_alias]);
+    vcd_plan_scope(rows, dump_leaf(sc.name), kVcdScopeModule);
+    const auto plan_node = [&](auto&& self, const DumpNode& n, bool root) -> void {
+        for (const DumpNode::Item& item : n.items) {
+            if (item.alias != nullptr) {
+                vcd_plan_alias(rows, *item.alias);
+            } else {
+                vcd_plan_var(rows, item.sig);
+            }
         }
-        if (k < sc.signals.size() && mod_.signal(sc.signals[k]).dump_scope.empty()) {
-            vcd_plan_var(rows, sc.signals[k]);
+        if (root) {
+            // The storage only an alias names, in vcd_index_scope's order.
+            for (const Signal sig : sc.locals) {
+                if (vcd_hidden_[static_cast<uint32_t>(sig)] == 2) {
+                    vcd_plan_var(rows, sig, /*hidden=*/true);
+                }
+            }
         }
-    }
-    const auto plan_group = [&](auto&& self, const DumpGroup& g) -> void {
-        vcd_plan_scope(rows, g.step.name, vcd_scope_kind(g.step.kind));
-        for (const Signal sig : g.signals) {
-            vcd_plan_var(rows, sig);
+        for (const DumpNode& sub : n.nodes) {
+            vcd_plan_scope(rows, sub.step.name, vcd_scope_kind(sub.step.kind));
+            self(self, sub, false);
+            rows.add(VcdRows::Upscope, {});
         }
-        for (const DumpGroup& child : g.children) {
-            self(self, child);
+        for (const InstanceScope* child : n.instances) {
+            vcd_plan_scope_tree(rows, *child);
         }
-        rows.add(VcdRows::Upscope, {});
     };
-    for (const DumpGroup& g : dump_groups(mod_, sc)) {
-        plan_group(plan_group, g);
-    }
-    // The storage only an alias names, in vcd_index_scope's order.
-    for (const Signal sig : sc.locals) {
-        if (vcd_hidden_[static_cast<uint32_t>(sig)] == 2) {
-            vcd_plan_var(rows, sig, /*hidden=*/true);
-        }
-    }
-    for (const InstanceScope& child : sc.children) {
-        vcd_plan_scope_tree(rows, child);
-    }
+    plan_node(plan_node, dump_tree(mod_, sc), true);
     rows.add(VcdRows::Upscope, {});
 }
 
