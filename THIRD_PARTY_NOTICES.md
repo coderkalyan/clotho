@@ -17,9 +17,9 @@ from the SPDX reference text.
 
 ## Linked into the `clotho` executable
 
-Fetched at configure time, or found on the host where noted. Clotho's
-`CMakeLists.txt` pins slang, unordered_dense and glaze; slang's
-`external/CMakeLists.txt` pins {fmt}, boost.regex, mimalloc and toml++. glaze is
+Fetched at configure time, never taken from the host. Clotho's `CMakeLists.txt`
+pins slang, mimalloc, unordered_dense and glaze; slang's `external/CMakeLists.txt`
+pins {fmt}, boost.regex and toml++. glaze is
 fetched and linked only into builds configured with `CLOTHO_LSP` or `CLOTHO_DAP`
 (on by default for Debug builds, off otherwise): the language server and debug
 adapter are its only users, so a default Release build contains it, and the
@@ -31,16 +31,19 @@ three components bundled with it, nowhere.
 | slang's bundled `boost_unordered.hpp`, `boost_concurrent.hpp`, `expected.hpp` | BSL-1.0 | `LICENSES/BSL-1.0.txt` |
 | slang's bundled `BS_thread_pool.hpp` ([thread-pool](https://github.com/bshoshany/thread-pool)) | MIT | `LICENSES/BS_thread_pool.txt` |
 | slang's bundled IEEE 1800 VPI headers (`external/ieee1800/`, constants used by `$sformat`) | MIT, per slang's `REUSE.toml` | `LICENSES/slang.txt` |
-| [boost.regex](https://github.com/MikePopoloski/regex) (via slang; host Boost if present) | BSL-1.0 | `LICENSES/BSL-1.0.txt` |
-| [toml++](https://github.com/marzer/tomlplusplus) (via slang; host copy if present) | MIT | `LICENSES/tomlplusplus.txt` |
+| [boost.regex](https://github.com/MikePopoloski/regex) (via slang) | BSL-1.0 | `LICENSES/BSL-1.0.txt` |
+| [toml++](https://github.com/marzer/tomlplusplus) (via slang) | MIT | `LICENSES/tomlplusplus.txt` |
 | [{fmt}](https://github.com/fmtlib/fmt) | MIT, with an object-code exception | `LICENSES/fmt.txt` |
-| [mimalloc](https://github.com/microsoft/mimalloc) (via slang; host copy if present) | MIT | `LICENSES/mimalloc.txt` |
+| [mimalloc](https://github.com/microsoft/mimalloc) (via slang; not on Windows) | MIT | `LICENSES/mimalloc.txt` |
 | [unordered_dense](https://github.com/martinus/unordered_dense) | MIT | `LICENSES/unordered_dense.txt` |
 | [glaze](https://github.com/stephenberry/glaze) (only with `CLOTHO_LSP` or `CLOTHO_DAP`) | MIT | `LICENSES/glaze.txt` |
 | glaze's bundled [fast_float](https://github.com/fastfloat/fast_float) (only with `CLOTHO_LSP` or `CLOTHO_DAP`) | Apache-2.0, MIT or BSL-1.0; used under MIT | `LICENSES/fast_float.txt` |
 | glaze's bundled [zmij](https://github.com/vitaut/zmij) (only with `CLOTHO_LSP` or `CLOTHO_DAP`) | MIT or BSL-1.0; used under BSL-1.0 | `LICENSES/BSL-1.0.txt` |
 | glaze's bundled xxh64, Copyright (c) 2015 Daniel Kirchner (only with `CLOTHO_LSP` or `CLOTHO_DAP`) | MIT, notice in `glaze/api/xxh64.hpp` | `LICENSES/glaze.txt` (same MIT terms) |
-| [LLVM](https://llvm.org) 22 (host install), including lld, which `clotho build` links with | Apache-2.0 WITH LLVM-exception | `LICENSES/LLVM.txt` |
+| [LLVM](https://llvm.org) 23, including lld, which `clotho build` links with | Apache-2.0 WITH LLVM-exception | `LICENSES/LLVM.txt` |
+| The C++ runtime, when built with `CLOTHO_STATIC_RUNTIME` (a release): libstdc++ and libgcc (Linux) | GPL-3.0 with the GCC Runtime Library Exception 3.1, which permits combining them with any program under any license | `LICENSE.txt` (GPL-3.0) |
+| The same on macOS: LLVM's libc++ and libc++abi | Apache-2.0 WITH LLVM-exception | `LICENSES/LLVM.txt` |
+| The same on Windows: llvm-mingw's libc++, libc++abi, libunwind and compiler-rt, and the MinGW-w64 runtime | Apache-2.0 WITH LLVM-exception; the MinGW-w64 runtime's licenses | `LICENSES/LLVM.txt`, `LICENSES/MinGW-w64-runtime.txt` |
 | [libsva](https://github.com/coderkalyan/libsva), including the [Zig](https://ziglang.org) standard library and compiler-rt it is built with | MIT | `LICENSES/libsva.txt`, `LICENSES/zig.txt` |
 
 ## Linked into every simulation
