@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Classify an sv-tests report for clotho and fail on anything unexplained.
 
-Usage: sv-tests-summary.py REPORT_CSV LOGS_DIR [--html PAGE]
+Usage: sv-tests-summary.py REPORT_CSV LOGS_DIR [--json FILE]
 
-Prints a Markdown summary, and with --html also writes PAGE, the page published
-in front of sv-tests' own report. Outcome classes, from the report's Pass and
+Prints a Markdown summary, and with --json also writes FILE, the counts the
+website publishes beside sv-tests' own report. Outcome classes, from the report's Pass and
 ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
 
   pass        the test's expectation held
@@ -47,7 +47,7 @@ entry, so that the list does not outlive the reason it was written.
 
 import argparse
 import csv
-import html
+import json
 import os
 import re
 import sys
@@ -58,6 +58,7 @@ from pathlib import Path
 TIMEOUT_EXIT = 71
 LISTED = 50
 KNOWN_LIST = Path(__file__).with_name("sv-tests-known.txt")
+OUTCOMES = ("pass", "self-check", "crash", "timeout", "ran", "unsupported", "error", "trace", "xz-audit")
 # Known category -> the outcome it explains.
 KNOWN_OUTCOME = {"race": "self-check", "oracle": "self-check", "known-ran": "ran", "trace": "trace"}
 KNOWN_TITLE = {
@@ -129,70 +130,29 @@ def outcome(row, hits):
     return "unsupported" if name in hits["unsupported"] else "error"
 
 
-def write_page(path, rows, counts, by_known, known):
-    """The published landing page of the nightly report: the strict counts, the reviewed tests
-    and a link to sv-tests' own report in report/."""
-    sha = os.environ.get("GITHUB_SHA", "")[:8]
-    ref = os.environ.get("SV_TESTS_REF", "")[:8]
-    run = "{}/{}/actions/runs/{}".format(
-        os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
-        os.environ.get("GITHUB_REPOSITORY", "coderkalyan/clotho"),
-        os.environ.get("GITHUB_RUN_ID", ""),
-    )
-    date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    total = len(rows)
-    reviewed = sum(len(v) for v in by_known.values())
-    lines = [
-        ("Pass", counts["pass"], "The test's expectation held."),
-        ("Not implemented yet", counts["unsupported"], "Clotho refused a construct it does not implement yet."),
-        ("Error", counts["error"], "Clotho stopped with another error, at compile time or while running."),
-        (
-            "Reviewed",
-            reviewed,
-            "The test is at fault: its result depends on an order the LRM leaves open, its "
-            "expectation contradicts the LRM, or sv-tests cannot evaluate it. Listed below.",
+def write_json(path, rows, counts, by_known):
+    """The counts the website publishes beside sv-tests' own report, with the run they came from."""
+    summary = {
+        "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "clotho": os.environ.get("GITHUB_SHA", ""),
+        "sv_tests": os.environ.get("SV_TESTS_REF", ""),
+        "run": "{}/{}/actions/runs/{}".format(
+            os.environ.get("GITHUB_SERVER_URL", "https://github.com"),
+            os.environ.get("GITHUB_REPOSITORY", "coderkalyan/clotho"),
+            os.environ.get("GITHUB_RUN_ID", ""),
         ),
-    ]
-    e = html.escape
-    out = [
-        "<!doctype html>",
-        '<html lang="en"><head><meta charset="utf-8">',
-        '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        "<title>Clotho on sv-tests</title>",
-        "<style>body{font:16px/1.6 system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;"
-        "color:#1a2233}table{border-collapse:collapse}td,th{border-top:1px solid #d7d2c6;padding:.35rem .8rem;"
-        "text-align:left;vertical-align:top}code{font-size:.9em}a{color:#2b49d4}</style>",
-        "</head><body>",
-        "<h1>Clotho on sv-tests</h1>",
-        f"<p>Nightly run of Clotho <code>{e(sha)}</code> on "
-        f'<a href="https://github.com/coderkalyan/sv-tests">sv-tests</a> <code>{e(ref)}</code>, {date} '
-        f'(<a href="{e(run)}">CI run</a>).</p>',
-        f"<p><strong>{counts['pass']} of {total} tests pass ({100 * counts['pass'] / total:.1f}%).</strong></p>",
-        '<p><a href="report/index.html">The full sv-tests report</a> lists every test with its log and source. '
-        "It uses sv-tests' own verdicts, which count a test as passed when its expectation holds. "
-        "The counts on this page are stricter: a test whose own output prints <code>FAILED</code> does not "
-        "pass, and the reviewed tests below are counted separately.</p>",
-        "<table><tr><th>Outcome</th><th>Tests</th><th></th></tr>",
-    ]
-    out += [f"<tr><td>{name}</td><td>{n}</td><td>{e(what)}</td></tr>" for name, n, what in lines]
-    out.append("</table>")
-    if reviewed:
-        out.append("<h2>Reviewed tests</h2><ul>")
-        for category in KNOWN_OUTCOME:
-            for row in sorted(by_known.get(category, []), key=lambda r: r["TestName"]):
-                out.append(
-                    f"<li><code>{e(row['TestName'])}</code> ({e(category)}): {e(known[row['TestName']][1])}</li>"
-                )
-        out.append("</ul>")
-    out.append("</body></html>")
-    Path(path).write_text("\n".join(out) + "\n")
+        "total": len(rows),
+        "outcomes": {name: counts[name] for name in OUTCOMES},
+        "reviewed": {category: len(by_known.get(category, [])) for category in KNOWN_OUTCOME},
+    }
+    Path(path).write_text(json.dumps(summary, indent=2) + "\n")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("report_csv")
     parser.add_argument("logs_dir")
-    parser.add_argument("--html")
+    parser.add_argument("--json")
     args = parser.parse_args()
     with open(args.report_csv, newline="") as f:
         rows = [r for r in csv.DictReader(f) if r["Tool"] == "clotho"]
@@ -227,7 +187,7 @@ def main():
 
     print(f"## sv-tests: {counts['pass']}/{len(rows)} pass\n")
     print("| outcome | tests |\n|---|---|")
-    for name in ("pass", "self-check", "crash", "timeout", "ran", "unsupported", "error", "trace", "xz-audit"):
+    for name in OUTCOMES:
         print(f"| {name} | {counts[name]} |")
     for name in KNOWN_OUTCOME:
         print(f"| known {name.removeprefix('known-')} | {len(by_known.get(name, []))} |")
@@ -252,8 +212,8 @@ def main():
         print(f"Fix or remove these entries in `{KNOWN_LIST.name}`:\n")
         for name, why in sorted(stale):
             print(f"- `{name}`: {why}")
-    if args.html:
-        write_page(args.html, rows, counts, by_known, known)
+    if args.json:
+        write_json(args.json, rows, counts, by_known)
     unexplained = (
         counts["crash"] + counts["timeout"] + counts["self-check"] + counts["ran"] + counts["trace"] + counts["xz-audit"]
     )

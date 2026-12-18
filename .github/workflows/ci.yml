@@ -404,10 +404,8 @@ jobs:
       - name: Summarize
         run: |
           set -o pipefail
-          mkdir -p sv-tests/out/pages
           python3 .github/scripts/sv-tests-summary.py sv-tests/out/report/report.csv sv-tests/out/logs-full \
-            --html sv-tests/out/pages/index.html | tee -a "$GITHUB_STEP_SUMMARY"
-          cp -R sv-tests/out/report sv-tests/out/pages/report
+            --json sv-tests/out/report/strict.json | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the report
         if: always()
@@ -418,10 +416,10 @@ jobs:
             sv-tests/out/report/report.csv
             sv-tests/out/logs-full/clotho/
 
-      # The published report, one archive: the summary page in front of
-      # sv-tests' own HTML report.
+      # The published report, one archive: sv-tests' own HTML report, and
+      # strict.json with the summary's counts, which the website shows beside it.
       - name: Package the published report
-        run: tar -czf sv-tests-report.tar.gz -C sv-tests/out/pages .
+        run: tar -czf sv-tests-report.tar.gz -C sv-tests/out/report .
 
       - uses: actions/upload-artifact@v4
         with:
