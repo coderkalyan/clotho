@@ -155,6 +155,29 @@ fn a_loop_is_one_component_between_its_neighbours() {
     // u is the loop's one way in; the loop is v's.
     assert_eq!(plan.dominator(px), under(&plan, pu));
     assert_eq!(plan.dominator(v), under(&plan, px));
+    let cyclic = |n: NodeId| plan.components[comp(n) as usize].cyclic;
+    assert!(cyclic(px));
+    assert!(!cyclic(pu) && !cyclic(v));
+}
+
+/// A node is a loop by itself when it may make itself pending in the pass it
+/// runs in, and not when that is a later pass.
+#[test]
+fn a_node_that_may_schedule_itself_in_its_pass_is_cyclic() {
+    let mut b = B::default();
+    let clk = b.event();
+    let tick = b.clock(clk);
+    let (_, again) = b.process(Region::Active);
+    b.schedules(again, again, Region::Active, Delay::Zero);
+    let (_, inactive) = b.process(Region::Active);
+    b.schedules(inactive, inactive, Region::Inactive, Delay::Zero);
+    let plan = b.plan();
+    let cyclic = |n: NodeId| plan.components[plan.component[n.0 as usize] as usize].cyclic;
+    assert!(cyclic(again));
+    assert!(!cyclic(tick));
+    // `#0` puts it in Inactive, which 4.5 moves into Active only once Active
+    // is empty: a later pass.
+    assert!(!cyclic(inactive));
 }
 
 /// A writer of posedges only cannot wake a negedge waiter, so the waiter
