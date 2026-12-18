@@ -41,10 +41,14 @@ if [ ! -d "$src" ]; then
     else
         echo "$sha256  $archive" | shasum -a 256 -c -
     fi
-    # GNU tar reads `D:/...` as a remote host; Git for Windows' tar is GNU tar.
-    local_flag=
-    case $(uname -s) in MINGW* | MSYS*) local_flag=--force-local ;; esac
-    tar $local_flag -xf "$archive" -C "$work"
+    # GNU tar reads `D:/...` as a remote host, and Git for Windows' tar is GNU tar.
+    # Windows also refuses the source's symlinks, all of which are in test inputs
+    # and the mlgo utilities, which nothing here builds.
+    flags=()
+    case $(uname -s) in
+    MINGW* | MSYS*) flags=(--force-local '--exclude=*/test/*' '--exclude=*/mlgo-utils/*') ;;
+    esac
+    tar ${flags[@]+"${flags[@]}"} -xf "$archive" -C "$work"
 fi
 
 cmake -S "$src/llvm" -B "$work/build" -G Ninja -C "$here/llvm.cmake" \

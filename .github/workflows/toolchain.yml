@@ -2,11 +2,13 @@ name: toolchain
 
 # Builds the LLVM Clotho is built with (toolchain/llvm.cmake, toolchain/build-llvm.sh)
 # for each platform it ships on, so neither CI nor a release depends on a system
-# package's LLVM. Run by hand, or on a push to a ci/toolchain* branch that changes it.
+# package's LLVM. Run by hand, or on a push to a ci/toolchain* branch.
+# A tag toolchain-llvm-<version>-<revision> publishes the archives as that release,
+# which CI and the release workflow download (docs/CI.md).
 on:
   push:
     branches: ["ci/toolchain*"]
-    paths: ["toolchain/**", ".github/workflows/toolchain.yml"]
+    tags: ["toolchain-llvm-*"]
   workflow_dispatch:
 
 jobs:
@@ -134,3 +136,31 @@ jobs:
           name: clotho-llvm-windows-x64
           path: clotho-llvm-windows-x64.tar.zst
           retention-days: 14
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/toolchain-llvm-')
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eux
+          version=$(sed -n 's/^version=//p' toolchain/build-llvm.sh)
+          case "$TAG" in
+            "toolchain-llvm-$version-"*) ;;
+            *) echo "tag $TAG does not name LLVM $version, the version build-llvm.sh builds" >&2; exit 1 ;;
+          esac
+          (cd dist && sha256sum clotho-llvm-*.tar.zst > SHA256SUMS)
+          gh release create "$TAG" --prerelease --title "Toolchain: LLVM $version (${TAG##*-})" \
+            --notes "The LLVM Clotho is built with, for CI and releases (toolchain/). Not a Clotho release." \
+            dist/clotho-llvm-*.tar.zst dist/SHA256SUMS
