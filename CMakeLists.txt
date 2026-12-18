@@ -179,14 +179,17 @@ else()
                                   linker)
 endif()
 
-# slang declares fmt with `FIND_PACKAGE_ARGS 12.1`, so FetchContent silently
-# prefers a system fmt over the pinned 12.1.0 it would otherwise fetch. That
-# makes the build depend on whatever the host distro ships: a host fmt that is
-# ABI- or API-divergent from the pin breaks the slang build outright (Arch's
-# 12.1.0 does — `fmt::format` is not visible through the headers slang
-# includes), and it silently varies the toolchain across CI platforms. Force the
-# pinned source build so every host resolves fmt identically.
-set(CMAKE_DISABLE_FIND_PACKAGE_fmt ON)
+# slang declares fmt, mimalloc and tomlplusplus with FIND_PACKAGE_ARGS, and looks
+# for a system Boost, so a host package silently replaces the pinned source it would
+# otherwise fetch. That makes the build depend on whatever the host distro ships: a
+# host fmt that is ABI- or API-divergent from the pin breaks the slang build outright
+# (Arch's 12.1.0 does — `fmt::format` is not visible through the headers slang
+# includes), a host mimalloc or tomlplusplus is a shared library the binary then
+# needs at run time, and the toolchain varies across CI platforms. Force the pinned
+# sources so every host resolves them identically.
+foreach(pkg fmt mimalloc tomlplusplus Boost)
+  set(CMAKE_DISABLE_FIND_PACKAGE_${pkg} ON)
+endforeach()
 
 if(WIN32 AND NOT MSVC)
   # $finish longjmps out of the middle of a simulation, back to the setjmp in
