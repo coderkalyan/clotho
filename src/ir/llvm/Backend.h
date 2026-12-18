@@ -5088,7 +5088,7 @@ private:
         auto* val_bb = llvm::BasicBlock::Create(ctx_, "bit.val", fn_);
         auto* end_bb = llvm::BasicBlock::Create(ctx_, "bit.end", fn_);
 
-        llvm::BranchInst* br = b_.CreateCondBr(unknown, x_bb, val_bb);
+        llvm::CondBrInst* br = b_.CreateCondBr(unknown, x_bb, val_bb);
         br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
         b_.SetInsertPoint(x_bb);

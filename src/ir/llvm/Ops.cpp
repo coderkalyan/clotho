@@ -985,7 +985,7 @@ Plane Backend::lower_arith(Inst::Tag tag, Plane a, Plane b, bool four) {
     auto* val_bb = llvm::BasicBlock::Create(ctx_, "arith.val", fn_);
     auto* end_bb = llvm::BasicBlock::Create(ctx_, "arith.end", fn_);
 
-    llvm::BranchInst* br = b_.CreateCondBr(unknown, x_bb, val_bb);
+    llvm::CondBrInst* br = b_.CreateCondBr(unknown, x_bb, val_bb);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     // Cold: whole result is X.
@@ -1094,7 +1094,7 @@ Plane Backend::lower_divmod(Inst::Tag tag, Plane a, Plane b, bool four) {
     auto* val_bb = llvm::BasicBlock::Create(ctx_, "divmod.val", fn_);
     auto* end_bb = llvm::BasicBlock::Create(ctx_, "divmod.end", fn_);
 
-    llvm::BranchInst* br = b_.CreateCondBr(cold, x_bb, val_bb);
+    llvm::CondBrInst* br = b_.CreateCondBr(cold, x_bb, val_bb);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     b_.SetInsertPoint(x_bb);
@@ -1178,7 +1178,7 @@ Plane Backend::lower_pow(Plane a, bool a_four, Plane b, bool b_four, bool base_s
     auto* end_bb = llvm::BasicBlock::Create(ctx_, "pow.end", fn_);
 
     llvm::Value*      unknown = b_.CreateOr(any_unknown(a, a_four), any_unknown(b, b_four));
-    llvm::BranchInst* br      = b_.CreateCondBr(unknown, x_bb, val_bb);
+    llvm::CondBrInst* br      = b_.CreateCondBr(unknown, x_bb, val_bb);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     b_.SetInsertPoint(x_bb);
@@ -1253,7 +1253,7 @@ Plane Backend::lower_bitwise(Inst::Tag tag, Plane a, Plane b, bool four) {
     auto* slow_bb = llvm::BasicBlock::Create(ctx_, "xor.x", fn_);
     auto* end_bb  = llvm::BasicBlock::Create(ctx_, "xor.end", fn_);
 
-    llvm::BranchInst* br = b_.CreateCondBr(known, fast_bb, slow_bb);
+    llvm::CondBrInst* br = b_.CreateCondBr(known, fast_bb, slow_bb);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
 
     // Hot: both operands known -> one packed xor carries both planes.

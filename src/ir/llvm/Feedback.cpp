@@ -307,7 +307,7 @@ Backend::GenBranch Backend::gen_cond_br(llvm::Value*      cond,
                                         llvm::BasicBlock* taken,
                                         llvm::BasicBlock* other,
                                         llvm::MDNode*     fallback) {
-    llvm::BranchInst* const br = b_.CreateCondBr(cond, taken, other, fallback);
+    llvm::CondBrInst* const br = b_.CreateCondBr(cond, taken, other, fallback);
     GenBranch               g;
     if (gen_inst_ == kNoGenInst) {
         return g;
@@ -424,7 +424,7 @@ void apply_profile(llvm::Module& m, const feedback::Weights& weights) {
     const feedback::BodyWeights* bw        = nullptr;
     for (llvm::Function& f : m) {
         for (llvm::BasicBlock& bb : f) {
-            llvm::Instruction* const term = bb.getTerminator();
+            llvm::Instruction* const term = bb.getTerminatorOrNull();
             const llvm::MDNode*      site = term != nullptr ? term->getMetadata(kind) : nullptr;
             if (site == nullptr) {
                 continue;

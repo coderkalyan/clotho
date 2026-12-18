@@ -73,7 +73,7 @@ struct NoSymbols : llvm::LegacyJITSymbolResolver {
 
 } // namespace
 
-// Windows on Arm links JIT objects with RuntimeDyld, whose LLVM 22 COFF/AArch64 code
+// Windows on Arm links JIT objects with RuntimeDyld, whose LLVM 23 COFF/AArch64 code
 // read a PAGEOFFSET_12L addend without scaling it to bytes: a load of `tgt+0x430`
 // linked as one of `tgt+0x80`, and every design with an always_comb crashed on its
 // seed table. The link runs on any host; only executing the result needs ARM64.

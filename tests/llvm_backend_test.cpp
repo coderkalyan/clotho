@@ -15,10 +15,16 @@
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/LLVMContext.h>
+#include <llvm/IR/Module.h>
+#include <llvm/MC/TargetRegistry.h>
 #include <llvm/Object/ObjectFile.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
@@ -3004,6 +3010,44 @@ TEST_CASE("wide arithmetic libcalls resolve and run in the JIT") {
         re = re & 8'h7;
         $display("%0d", (base ** (re + 8'd1)) == ((base ** re) * base));
     end endmodule)") == "1\n");
+}
+
+// x86-64 Windows divides i128 through __udivti3, called by its own lowering
+// (LowerWin64_i128OP), which needs the libcall tables the code generation pipeline
+// registers; without them instruction selection crashed. The object is generated
+// for that target on any x86-64 host (only the native target is registered).
+TEST_CASE("code generation for x86-64 Windows calls __udivti3 for i128 division") {
+    llvm::Triple triple("x86_64-w64-windows-gnu");
+    if (llvm::Triple(llvm::sys::getProcessTriple()).getArch() != triple.getArch()) {
+        return;
+    }
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmPrinter();
+    std::string error;
+    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, error);
+    REQUIRE_MESSAGE(target != nullptr, error);
+    std::unique_ptr<llvm::TargetMachine> tm(
+      target->createTargetMachine(triple, "", "", {}, llvm::Reloc::PIC_, std::nullopt, llvm::CodeGenOptLevel::None));
+    llvm::LLVMContext ctx;
+    llvm::Module      m("f", ctx);
+    m.setTargetTriple(triple);
+    m.setDataLayout(tm->createDataLayout());
+    llvm::Type* const i128 = llvm::Type::getInt128Ty(ctx);
+    llvm::Function*   f    = llvm::Function::Create(
+      llvm::FunctionType::get(i128, { i128, i128 }, false), llvm::GlobalValue::ExternalLinkage, "f", m);
+    llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", f));
+    b.CreateRet(b.CreateUDiv(f->getArg(0), f->getArg(1)));
+    auto object = ir::generate_object(m, *tm);
+    REQUIRE_MESSAGE(static_cast<bool>(object), llvm::toString(object.takeError()));
+    auto file = llvm::object::ObjectFile::createObjectFile(
+      llvm::MemoryBufferRef(llvm::StringRef(object->data(), object->size()), "f.obj"));
+    REQUIRE_MESSAGE(static_cast<bool>(file), llvm::toString(file.takeError()));
+    bool calls_udivti3 = false;
+    for (const llvm::object::SymbolRef& sym : (*file)->symbols()) {
+        auto name = sym.getName();
+        calls_udivti3 |= name && *name == "__udivti3";
+    }
+    CHECK(calls_udivti3);
 }
 
 // Signed power now lowers (LRM Table 11-4); it must emit, not reject. Behavior is

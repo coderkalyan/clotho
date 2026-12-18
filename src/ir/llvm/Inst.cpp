@@ -39,7 +39,7 @@ void Backend::lower_region(std::span<const Index> region) {
         }
         gen_inst_ = outer_inst;
         gen_seq_  = outer_seq;
-        if (b_.GetInsertBlock()->getTerminator() != nullptr) {
+        if (b_.GetInsertBlock()->hasTerminator()) {
             break;
         }
         emit_xz_audit(i);
@@ -56,7 +56,7 @@ void Backend::lower_region(std::span<const Index> region) {
 // Branch to `bb` unless the current block is already terminated (e.g. a region
 // that ended in a `ret`). Keeps merge edges from being appended after a `ret`.
 void Backend::branch_to(llvm::BasicBlock* bb) {
-    if (b_.GetInsertBlock()->getTerminator() == nullptr) {
+    if (!b_.GetInsertBlock()->hasTerminator()) {
         b_.CreateBr(bb);
     }
 }

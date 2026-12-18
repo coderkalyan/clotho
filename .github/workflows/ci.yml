@@ -31,10 +31,10 @@ concurrency:
 
 env:
   # apt.llvm.org / Homebrew track the major; Windows pins an exact MSYS2 build.
-  # Clotho's CMakeLists hard-requires major 22.
-  LLVM_MAJOR: "22"
-  LLVM_RELEASE: "22.1.8"
-  MSYS2_LLVM_PKGREL: "3"
+  # Clotho's CMakeLists hard-requires major 23.
+  LLVM_MAJOR: "23"
+  LLVM_RELEASE: "23.1.8"
+  MSYS2_LLVM_PKGREL: "1"
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   # One build's objects take about 0.1 GB on every platform; a run holds at most
   # the restored build and its own before the trim.
@@ -188,8 +188,8 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           set -euxo pipefail
-          # llvm@22 is currently an alias of the `llvm` formula and becomes a
-          # real versioned formula once 23 ships; fall back while it is an alias
+          # llvm@23 is currently an alias of the `llvm` formula and becomes a
+          # real versioned formula once 24 ships; fall back while it is an alias
           # only in name.
           brew install ninja ccache
           brew install llvm@$LLVM_MAJOR || brew install llvm
@@ -243,13 +243,12 @@ jobs:
           pacboy: >-
             cmake:p ninja:p ccache:p python:p libc++:p git curl unzip
 
-      # MSYS2 cannot pin a version and its repository has moved past LLVM 22, so
-      # install the exact LLVM_RELEASE build from MSYS2's package archive. pacman
-      # checks each package's signature; the cc-libs (libc++, libunwind) the
-      # environment already has stay current, which libc++ supports. libc++ 22
-      # cannot be pinned with them: its package holds the DLL that MSYS2's own
-      # tools, built against the current one, load.
-      # TODO: drop this pin when Clotho moves to LLVM 23.
+      # MSYS2 cannot pin a version and its repository moves to each new LLVM
+      # major as it ships, so install the exact LLVM_RELEASE build from MSYS2's
+      # package archive. pacman checks each package's signature; the cc-libs
+      # (libc++, libunwind) the environment already has stay current, which
+      # libc++ supports. libc++ is not pinned with them: its package holds the
+      # DLL that MSYS2's own tools, built against the current one, load.
       - name: Install LLVM (Windows)
         if: runner.os == 'Windows'
         run: |
