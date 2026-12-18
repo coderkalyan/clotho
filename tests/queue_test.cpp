@@ -2748,9 +2748,15 @@ TEST_CASE("a string element is copied by a direct call to the string runtime") {
     CHECK(count_of(ir, "call void @rt_string_assign") >= 1);
     if (ir::runtime_bitcode_available()) {
         // The kernel came through the descriptor, a constant pointer, and was inlined
-        // where the push was: nothing is called through a pointer loaded from it.
+        // where the push was: nothing is called through a pointer loaded from it. The
+        // scheduler's drain loop resumes and destroys processes through their coroutine
+        // frames, the only indirect calls a design has without the descriptor.
         CHECK(count_of(ir, "@rt_queue_push_back") == 0);
-        CHECK(count_of(ir, "call void %") == 0);
+        const size_t drain = ir.find("define internal void @sim_drain(");
+        REQUIRE(drain != std::string::npos);
+        const size_t drain_end = ir.find("\n}\n", drain);
+        REQUIRE(drain_end != std::string::npos);
+        CHECK(count_of(ir.substr(0, drain) + ir.substr(drain_end), "call void %") == 0);
     } else {
         CHECK(count_of(ir, "call void @rt_queue_push_back") == 1);
     }
