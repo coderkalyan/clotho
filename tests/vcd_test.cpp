@@ -399,6 +399,121 @@ TEST_CASE("vcd: a subroutine's static variables dump in its function or task sco
     CHECK(contains(body_of(vcd), "b111 "));
 }
 
+TEST_CASE("vcd: generate blocks dump as begin scopes named as hierarchical paths name them") {
+    // The scope_type for a generate block is not in the LRM (21.7.2.1); they dump
+    // as `begin`, like the blocks of 21.7.5. The names are the ones the hierarchy
+    // gives them (27.6): the label, `loop[<genvar>]` for a loop's entries, and
+    // genblk<n> for an unnamed block, n numbering the generate constructs of the
+    // scope in source order whether or not they are named.
+    const std::string src = R"(
+        module tb;
+          int x;
+          if (1) begin : g
+            int gv;
+            initial gv = 3;
+          end
+          for (genvar i = 0; i < 2; i++) begin : lp
+            int lv;
+            initial lv = i + 5;
+            if (i == 0) begin : inner
+              int iv;
+              initial iv = 9;
+            end
+          end
+          if (1) begin
+            int uv;
+            initial uv = 11;
+          end
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
+                                   { "module tb/begin g", { "reg 32 gv" } },
+                                   { "module tb/begin lp[0]", { "reg 32 lv" } },
+                                   { "module tb/begin lp[0]/begin inner", { "reg 32 iv" } },
+                                   { "module tb/begin lp[1]", { "reg 32 lv" } },
+                                   { "module tb/begin genblk3", { "reg 32 uv" } } });
+    // Every variable still dumps its own value: 3, 5, 6, 9, 11.
+    for (const char* value : { "b11 ", "b101 ", "b110 ", "b1001 ", "b1011 " }) {
+        CHECK(contains(body_of(vcd), value));
+    }
+}
+
+TEST_CASE("vcd: an instance in a generate block dumps inside the block's scope") {
+    // The instance is a `module` scope of its own inside the generate block's
+    // scope, and the parent's variables declared after it keep their values. Two
+    // instances of the parent are the same unit: each dumps its own copy.
+    const std::string src = R"(
+        module sub(input logic c);
+          int sv;
+          initial sv = 13;
+        endmodule
+        module mid;
+          logic c = 0;
+          if (1) begin : g
+            int gv;
+            initial gv = 3;
+            sub u(c);
+          end
+          int after;
+          initial after = 21;
+        endmodule
+        module tb;
+          mid m0();
+          mid m1();
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(vcd) == Vars{ { "module tb/module m0", { "reg 1 c", "reg 32 after" } },
+                                   { "module tb/module m0/begin g", { "reg 32 gv" } },
+                                   { "module tb/module m0/begin g/module u", { "wire 1 c", "reg 32 sv" } },
+                                   { "module tb/module m1", { "reg 1 c", "reg 32 after" } },
+                                   { "module tb/module m1/begin g", { "reg 32 gv" } },
+                                   { "module tb/module m1/begin g/module u", { "wire 1 c", "reg 32 sv" } } });
+    // 3, 13 and 21 once per instance: 6 value changes in the first instant.
+    const std::string body = body_of(vcd);
+    for (const char* value : { "b11 ", "b1101 ", "b10101 " }) {
+        const auto first = body.find(value);
+        REQUIRE(first != std::string::npos);
+        CHECK(body.find(value, first + 1) != std::string::npos);
+    }
+}
+
+TEST_CASE("vcd: a net of a generate block that names another signal dumps in the block's scope") {
+    // `w` is a second name for `a` (one storage, one identifier code), and it is
+    // declared in the block, so it dumps there and not in the module's scope.
+    const std::string src = R"(
+        module tb;
+          logic a = 0;
+          if (1) begin : g
+            wire w;
+            assign w = a;
+          end
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            #1 a = 1;
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 1 a" } }, { "module tb/begin g", { "wire 1 w" } } });
+}
+
 TEST_CASE("vcd: $dumpoff writes an all-x checkpoint, $dumpon resumes") {
     const std::string src = R"(
         module top;

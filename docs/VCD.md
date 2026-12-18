@@ -73,9 +73,13 @@ Tasks: `$dumpfile`, `$dumpvars`, `$dumpoff`, `$dumpon`, `$dumpall`,
   its variables. 21.7.2.1 requires a `scope_identifier`, so an unnamed block
   (and the implicit block of a `for` loop's declaration) is dumped as
   `unnamedblk<N>`, N its 1-based position among the unnamed blocks of the scope
-  holding it, in source order. A class method's static variables stay in the
-  instance's scope (`scope_type` has no class), generate blocks do not yet
-  nest, and function and task formals are not dumped.
+  holding it, in source order. A generate block is a `begin` scope too (21.7.2.1's
+  `scope_type` has no generate kind, and the LRM does not say which to use),
+  named as the hierarchy names it (27.6): its label, `loop[<genvar>]` for a
+  loop's entry, `genblk<n>` for an unnamed block. An instance declared in one
+  is a `module` scope inside it. A class method's static variables stay in the
+  instance's scope (`scope_type` has no class), and function and task formals
+  are not dumped.
 - `$dumpoff` / `$dumpon` — suspend / resume. `$dumpoff` writes an all-`x`
   checkpoint for every dumped var (`rNaN` for a real, which has no x);
   `$dumpon` re-dumps current values.

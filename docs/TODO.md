@@ -202,8 +202,6 @@ Milestones, in order; lower ones unblock higher ones:
   one `$var` per leaf.
 - [ ] **VCD of a container or class-handle signal** — a dump over a queue, dynamic array,
   associative array or class handle is refused.
-- [ ] **VCD scopes of generate blocks** (21.7.2.1) — a generate block's variables dump in
-  the enclosing instance's scope, so the entries of a loop share one name.
 - [ ] **VCD of function and task formals** (21.7.2.1) — a subroutine's formal arguments
   are not dumped.
 - [ ] **VCD scope of a class method's statics** (21.7.2.1) — dumped in the instance's

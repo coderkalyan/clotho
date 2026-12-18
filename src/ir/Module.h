@@ -27,9 +27,9 @@ namespace clotho::ir {
 
 // One level of the scope a declared variable sits in below its instance, as the
 // VCD scope_type of LRM 21.7.2.1 names it: a sequential block, a fork, a function
-// or a task.
+// or a task, or a generate block, which scope_type has no kind for.
 struct DumpScope {
-    enum class Kind : uint8_t { Begin, Fork, Function, Task };
+    enum class Kind : uint8_t { Begin, Fork, Function, Task, Generate };
 
     Kind        kind = Kind::Begin;
     std::string name;
