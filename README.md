@@ -46,8 +46,8 @@ still works.
 
 The default build type is Debug, which builds the frontend unoptimized with
 every assertion live; use `RelWithDebInfo` or `Release` for anything you intend
-to measure. CI covers Linux x64/arm64, macOS arm64/x64 and Windows x64 under
-MSYS2 CLANG64; Windows arm64 is advisory.
+to measure. CI covers Linux x64/arm64, macOS arm64 and Windows x64 under MSYS2
+CLANG64; Windows arm64 is advisory.
 
 Unfinished features are on in Debug builds and off otherwise: `clotho synth`,
 `clotho lsp` (language server) and `clotho dap` (debug adapter) do not exist in
