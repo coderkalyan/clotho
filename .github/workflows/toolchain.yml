@@ -47,3 +47,89 @@ jobs:
           name: clotho-llvm-${{ matrix.name }}
           path: clotho-llvm-${{ matrix.name }}.tar.zst
           retention-days: 14
+
+  # Two stages, so that LLVM and lld are built against the libc++ this toolchain ships
+  # and links statically: the system's is too old for what Clotho uses (floating-point
+  # std::from_chars is marked macOS 26). Stage 1 builds clang, lld and the runtimes with
+  # Apple's compiler; stage 2 rebuilds LLVM and lld with stage 1's clang and libc++ into
+  # the same prefix.
+  macos:
+    name: macos-arm64
+    runs-on: macos-15
+    timeout-minutes: 340
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build stage 1
+        run: |
+          set -eux
+          pip3 install --break-system-packages ninja || pip3 install ninja
+          toolchain/build-llvm.sh --jobs "$(sysctl -n hw.ncpu)" "$RUNNER_TEMP/stage1" "$RUNNER_TEMP/clotho-llvm" \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+      - name: Build stage 2
+        run: |
+          set -eux
+          p="$RUNNER_TEMP/clotho-llvm"
+          static="-nostdlib++ $p/lib/libc++.a $p/lib/libc++abi.a"
+          toolchain/build-llvm.sh --jobs "$(sysctl -n hw.ncpu)" "$RUNNER_TEMP/stage2" "$p" \
+            -DCMAKE_C_COMPILER="$p/bin/clang" -DCMAKE_CXX_COMPILER="$p/bin/clang++" \
+            -DLLVM_ENABLE_PROJECTS=lld -DLLVM_ENABLE_RUNTIMES= -DLLVM_ENABLE_LIBCXX=ON \
+            -DCMAKE_EXE_LINKER_FLAGS="$static" -DCMAKE_SHARED_LINKER_FLAGS="$static" \
+            -DCMAKE_MODULE_LINKER_FLAGS="$static"
+      - name: Pack
+        run: |
+          set -eux
+          tar -C "$RUNNER_TEMP" -cf - clotho-llvm | zstd -T0 -19 > clotho-llvm-macos-arm64.tar.zst
+          shasum -a 256 clotho-llvm-macos-arm64.tar.zst
+          du -sh "$RUNNER_TEMP/clotho-llvm" clotho-llvm-macos-arm64.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clotho-llvm-macos-arm64
+          path: clotho-llvm-macos-arm64.tar.zst
+          retention-days: 14
+
+  # llvm-mingw (pinned, the same LLVM release) is the compiler, the C++ library, the
+  # MinGW-w64 runtime and compiler-rt; LLVM and lld are built with it into its tree, so
+  # one directory holds all of it.
+  windows:
+    name: windows-x64
+    runs-on: windows-2025
+    timeout-minutes: 340
+    defaults:
+      run:
+        shell: bash
+    env:
+      LLVM_MINGW: "20261215"
+      LLVM_MINGW_SHA256: "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch llvm-mingw
+        run: |
+          set -eux
+          name="llvm-mingw-$LLVM_MINGW-ucrt-x86_64"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/$name.zip" \
+            "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW/$name.zip"
+          echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/$name.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/$name" "$RUNNER_TEMP/clotho-llvm"
+      - name: Build
+        run: |
+          set -eux
+          pip install ninja
+          p="$(cygpath -m "$RUNNER_TEMP/clotho-llvm")"
+          toolchain/build-llvm.sh --jobs "$(nproc)" "$(cygpath -m "$RUNNER_TEMP/work")" "$p" \
+            -DCMAKE_C_COMPILER="$p/bin/clang.exe" -DCMAKE_CXX_COMPILER="$p/bin/clang++.exe" \
+            -DLLVM_ENABLE_PROJECTS=lld -DLLVM_ENABLE_RUNTIMES= \
+            -DLLVM_HOST_TRIPLE=x86_64-w64-windows-gnu -DCMAKE_EXE_LINKER_FLAGS=-static
+      - name: Pack
+        run: |
+          set -eux
+          tar -C "$RUNNER_TEMP" -cf - clotho-llvm | zstd -T0 -19 > clotho-llvm-windows-x64.tar.zst
+          sha256sum clotho-llvm-windows-x64.tar.zst
+          du -sh "$RUNNER_TEMP/clotho-llvm" clotho-llvm-windows-x64.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clotho-llvm-windows-x64
+          path: clotho-llvm-windows-x64.tar.zst
+          retention-days: 14
