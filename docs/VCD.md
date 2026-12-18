@@ -66,6 +66,16 @@ Tasks: `$dumpfile`, `$dumpvars`, `$dumpoff`, `$dumpon`, `$dumpall`,
   registered. A clockvar's sample is treated the same way: a clockvar is a
   clocking item, not a variable (14.3), and 21.7.2.1's scope types have no
   clocking block to hold it.
+  A variable declared in a block, function or task is dumped inside a scope of
+  that name (21.7.2.1 `scope_type`: `begin`, `fork`, `function`, `task`; 21.7.5),
+  nested as the source nests, after the instance's own variables. A static
+  function's implicit return variable (13.4.1), when it has storage, is one of
+  its variables. 21.7.2.1 requires a `scope_identifier`, so an unnamed block
+  (and the implicit block of a `for` loop's declaration) is dumped as
+  `unnamedblk<N>`, N its 1-based position among the unnamed blocks of the scope
+  holding it, in source order. A class method's static variables stay in the
+  instance's scope (`scope_type` has no class), generate blocks do not yet
+  nest, and function and task formals are not dumped.
 - `$dumpoff` / `$dumpon` — suspend / resume. `$dumpoff` writes an all-`x`
   checkpoint for every dumped var (`rNaN` for a real, which has no x);
   `$dumpon` re-dumps current values.

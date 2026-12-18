@@ -1683,6 +1683,7 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
     const std::optional<Home> home = home_of(sub.getParentScope());
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(rv.name);
+    info.dump_scope      = dump_scope_of(&sub);
     info.type            = lower_type(rv.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));

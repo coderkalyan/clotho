@@ -4775,7 +4775,7 @@ private:
     // a scope, an upscope, a scalar $var or an unpacked array's $vars per row.
     struct VcdRows;
 
-    void vcd_plan_scope(VcdRows& rows, std::string_view name);
+    void vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind);
 
     void vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc);
     void vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a);

@@ -2104,6 +2104,11 @@ private:
 
     ir::Signal declare_local(const ValueSymbol& vs);
 
+    // The scopes below its instance that a variable declared in `decl` is dumped
+    // in (SignalInfo::dump_scope), outermost first.
+    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl);
+    uint32_t                   unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block);
+
     static bool is_const_table_symbol(const ValueSymbol& s);
 
     ir::Signal const_table_signal(const ValueSymbol& vs);
@@ -6336,6 +6341,9 @@ private:
     // module get L0 and L1) — the remote form needs no separate instance
     // dimension.
     ankerl::unordered_dense::map<const Symbol*, uint32_t> disable_targets_;
+    // The 1-based position of each unnamed block that dump_scope_of has named,
+    // among the unnamed blocks of the scope that holds it, in source order.
+    ankerl::unordered_dense::map<const Symbol*, uint32_t> unnamed_block_ordinals_;
     // The instance bodies of each specialization this Lowerer collected, in
     // collection order (note_specialization); join_disable_targets finds a
     // target's twins in them.

@@ -1695,9 +1695,10 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
     }
 
     ir::SignalInfo info;
-    info.name = prefix_ + std::string(vs.name);
-    info.loc  = to_source_loc(vs.location);
-    info.type = lower_type(vs.getType());
+    info.name       = prefix_ + std::string(vs.name);
+    info.loc        = to_source_loc(vs.location);
+    info.dump_scope = dump_scope_of(vs.getParentScope());
+    info.type       = lower_type(vs.getType());
     // Every site that registers a *declared variable* must derive is_event from
     // the type: the backend allocates an event's trigger-timestamp global only
     // for a signal carrying the flag, so a cleared flag on an event makes
@@ -1711,6 +1712,56 @@ ir::Signal Lowerer::declare_local(const ValueSymbol& vs) {
     sigmap_[&vs]         = sig;
 
     return sig;
+}
+
+// The dump scopes of a variable declared in `decl` (SignalInfo::dump_scope): each
+// begin-end or fork-join block, function and task between it and its instance (or
+// generate block, whose variables the dump does not yet nest). LRM 21.7.2.1 gives
+// a $scope a scope_identifier, which an unnamed block lacks; it is dumped as
+// `unnamedblk<N>`, N the block's position among the unnamed blocks of its scope.
+// A class method's variables stay in the instance's scope: scope_type has no class.
+std::vector<ir::DumpScope> Lowerer::dump_scope_of(const Scope* decl) {
+    using Kind = ir::DumpScope::Kind;
+    std::vector<ir::DumpScope> path;
+    for (const Scope* s = decl; s != nullptr; s = s->asSymbol().getParentScope()) {
+        const Symbol& sym = s->asSymbol();
+        if (sym.kind == SymbolKind::StatementBlock) {
+            const auto& block = sym.as<slang::ast::StatementBlockSymbol>();
+            path.push_back({ block.blockKind == slang::ast::StatementBlockKind::Sequential ? Kind::Begin : Kind::Fork,
+                             block.name.empty() ? "unnamedblk" + std::to_string(unnamed_block_ordinal(block))
+                                                : std::string(block.name) });
+        } else if (sym.kind == SymbolKind::Subroutine) {
+            const Scope* owner = sym.getParentScope();
+            if (owner != nullptr && owner->asSymbol().kind == SymbolKind::ClassType) {
+                return {};
+            }
+            path.push_back({ sym.as<SubroutineSymbol>().subroutineKind == slang::ast::SubroutineKind::Task
+                               ? Kind::Task
+                               : Kind::Function,
+                             std::string(sym.name) });
+        } else {
+            break;
+        }
+    }
+    std::reverse(path.begin(), path.end());
+    return path;
+}
+
+uint32_t Lowerer::unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block) {
+    if (const auto it = unnamed_block_ordinals_.find(&block); it != unnamed_block_ordinals_.end()) {
+        return it->second;
+    }
+    uint32_t n = 0;
+    for (const Symbol& m : block.getParentScope()->members()) {
+        if (m.kind == SymbolKind::StatementBlock && m.name.empty()) {
+            unnamed_block_ordinals_.emplace(&m, ++n);
+        }
+    }
+    const auto it = unnamed_block_ordinals_.find(&block);
+    if (it == unnamed_block_ordinals_.end()) {
+        fail("internal: an unnamed block is not a member of its parent scope");
+    }
+    return it->second;
 }
 
 // A parameter / specparam (LRM 6.20, 23.10) whose value a runtime index has
@@ -1822,6 +1873,7 @@ ir::Signal Lowerer::declare_static_local(const ValueSymbol& vs) {
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, vs.getParentScope()) + std::string(vs.name);
     info.loc             = to_source_loc(vs.location);
+    info.dump_scope      = dump_scope_of(vs.getParentScope());
     info.type            = lower_type(vs.getType());
     info.is_event        = vs.getType().isEvent(); // see declare_local
     info.dir             = ir::SignalInfo::Direction::Internal;

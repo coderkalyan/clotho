@@ -25,6 +25,18 @@
 
 namespace clotho::ir {
 
+// One level of the scope a declared variable sits in below its instance, as the
+// VCD scope_type of LRM 21.7.2.1 names it: a sequential block, a fork, a function
+// or a task.
+struct DumpScope {
+    enum class Kind : uint8_t { Begin, Fork, Function, Task };
+
+    Kind        kind = Kind::Begin;
+    std::string name;
+
+    bool operator==(const DumpScope&) const = default;
+};
+
 // A declared net / variable / port of the module. Its index in Module::signals
 // IS the `Signal` handle the process IR carries.
 struct SignalInfo {
@@ -76,6 +88,11 @@ struct SignalInfo {
     // (ChangeNotify::shared), or ~0 for any other signal. Carried by the signal so
     // that it reaches the backend with it, whatever unit the signal lands in.
     uint32_t shared_notify = ~uint32_t{ 0 };
+    // The block, function or task scopes the variable is declared in inside its
+    // instance, outermost first (empty: the instance's own scope). A whole-design
+    // dump nests the variable in them (LRM 21.7.2.1 scope_type, 21.7.5). The
+    // names are what the dump writes, so an unnamed block has one assigned.
+    std::vector<DumpScope> dump_scope;
 
     bool operator==(const SignalInfo&) const = default;
 };
