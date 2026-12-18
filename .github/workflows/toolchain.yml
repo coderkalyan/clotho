@@ -111,7 +111,7 @@ jobs:
           curl -fL --retry 3 -o "$RUNNER_TEMP/$name.zip" \
             "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW/$name.zip"
           echo "$LLVM_MINGW_SHA256  $RUNNER_TEMP/$name.zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/$name.zip" -d "$RUNNER_TEMP"
+          7z x -y -bd "-o$RUNNER_TEMP" "$RUNNER_TEMP/$name.zip" > /dev/null
           mv "$RUNNER_TEMP/$name" "$RUNNER_TEMP/clotho-llvm"
       - name: Build
         run: |
@@ -125,7 +125,8 @@ jobs:
       - name: Pack
         run: |
           set -eux
-          tar -C "$RUNNER_TEMP" -cf - clotho-llvm | zstd -T0 -19 > clotho-llvm-windows-x64.tar.zst
+          command -v zstd || choco install -y --no-progress zstandard
+          tar --force-local -C "$(cygpath -u "$RUNNER_TEMP")" -cf - clotho-llvm | zstd -T0 -19 > clotho-llvm-windows-x64.tar.zst
           sha256sum clotho-llvm-windows-x64.tar.zst
           du -sh "$RUNNER_TEMP/clotho-llvm" clotho-llvm-windows-x64.tar.zst
       - uses: actions/upload-artifact@v4
