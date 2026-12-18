@@ -79,11 +79,14 @@ bool run_lld(const std::vector<std::string>& args, const lld::DriverDef& driver)
 #if defined(__linux__)
 
 // The dynamic linker and C library this process runs with. An executable is
-// linked against the same ones, so it runs wherever clotho itself does.
+// linked against the same ones, so it runs wherever clotho itself does. Before
+// glibc 2.34 the runtime's threads (pthread_create, pthread_join) are in
+// libpthread.so.0; from 2.34 on that is an empty stub, so it is optional.
 struct SystemLibs {
     std::string interp;
     std::string libc;
     std::string libm;
+    std::string libpthread;
 };
 
 int collect_system_libs(dl_phdr_info* info, size_t, void* data) {
@@ -100,15 +103,17 @@ int collect_system_libs(dl_phdr_info* info, size_t, void* data) {
         libs->libc = name;
     } else if (name.ends_with("/libm.so.6")) {
         libs->libm = name;
+    } else if (name.ends_with("/libpthread.so.0")) {
+        libs->libpthread = name;
     }
     return 0;
 }
 
 // For what this process does not have loaded, as a statically linked clotho has
 // none of them: the dynamic linker at the path the architecture's ELF ABI fixes,
-// and libc.so.6 and libm.so.6 from the first standard library directory that
-// has them, multiarch first. A library of the wrong architecture is lld's to
-// refuse.
+// and libc.so.6, libm.so.6 and libpthread.so.0 from the first standard library
+// directory that has them, multiarch first. A library of the wrong architecture
+// is lld's to refuse.
 void find_system_libs_on_disk(SystemLibs& libs) {
 #if defined(__x86_64__)
     constexpr const char* interp    = "/lib64/ld-linux-x86-64.so.2";
@@ -132,6 +137,9 @@ void find_system_libs_on_disk(SystemLibs& libs) {
         }
         if (libs.libm.empty() && llvm::sys::fs::exists(dir + "/libm.so.6")) {
             libs.libm = dir + "/libm.so.6";
+        }
+        if (libs.libpthread.empty() && llvm::sys::fs::exists(dir + "/libpthread.so.0")) {
+            libs.libpthread = dir + "/libpthread.so.0";
         }
     }
 }
@@ -188,12 +196,15 @@ bool link_host(std::span<const std::string> objects,
         // against the executable's dynamic symbols.
         args.push_back("--export-dynamic");
     }
+    args.push_back(kit_path(scratch, "runtime.a"));
+    args.push_back("--push-state");
+    args.push_back("--as-needed");
+    args.push_back(libs.libm);
+    if (!libs.libpthread.empty()) {
+        args.push_back(libs.libpthread);
+    }
+    args.push_back("--pop-state");
     for (const std::string& file : {
-           kit_path(scratch, "runtime.a"),
-           std::string("--push-state"),
-           std::string("--as-needed"),
-           libs.libm,
-           std::string("--pop-state"),
            libs.libc,
            kit_path(scratch, "libc_nonshared.a"),
            kit_path(scratch, "builtins.a"),
