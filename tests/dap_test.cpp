@@ -38,6 +38,12 @@
 extern char** environ;
 #endif
 
+#if defined(__GLIBC__)
+// As in src/dap/Design.cpp: null where the running glibc (before 2.29) lacks it.
+extern "C" int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t*, const char*) noexcept
+  __attribute__((weak));
+#endif
+
 // NOTE: Named rather than anonymous, for the reason in src/lsp/Server.cpp: glaze
 // reflects these types, which clang rejects for a type without linkage.
 namespace dap_test {
@@ -421,8 +427,14 @@ TEST_CASE("dap runs a design and reports its output and exit status") {
 }
 
 // The launch `cwd` is where the design resolves relative paths, so a file that
-// exists only there must be found.
+// exists only there must be found. Where glibc cannot start a child in another
+// directory (before 2.29), the adapter refuses instead, naming the requirement.
 TEST_CASE("dap runs the design in the launch cwd") {
+#if defined(__GLIBC__)
+    const bool spawns_in_cwd = posix_spawn_file_actions_addchdir_np != nullptr;
+#else
+    const bool spawns_in_cwd = true;
+#endif
     const std::filesystem::path dir =
       std::filesystem::temp_directory_path() / clotho::test::detail::unique_stem();
     std::filesystem::create_directory(dir);
@@ -449,7 +461,12 @@ endmodule
     const int64_t configured = session.request("configurationDone");
     REQUIRE(session.response(configured).has_value());
     REQUIRE(session.await("terminated").has_value());
-    CHECK(session.output_text("stdout").find("probe found") != std::string::npos);
+    if (spawns_in_cwd) {
+        CHECK(session.output_text("stdout").find("probe found") != std::string::npos);
+    } else {
+        CHECK(session.output_text("important").find("glibc 2.29") != std::string::npos);
+        CHECK(session.output_text("stdout").find("probe") == std::string::npos);
+    }
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

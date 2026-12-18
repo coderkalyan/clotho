@@ -16,6 +16,13 @@
 #include <unistd.h>
 
 extern char** environ;
+#if defined(__GLIBC__)
+// glibc added this in 2.29, and a release is built against 2.28
+// (manylinux_2_28), whose headers lack it. A weak reference binds it where the
+// running glibc has it and leaves it null where it does not.
+extern "C" int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t*, const char*) noexcept
+  __attribute__((weak));
+#endif
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
@@ -122,6 +129,18 @@ bool DesignProcess::start(const std::string& exe, const std::vector<std::string>
     ::posix_spawn_file_actions_addclose(&actions, err_pipe[0]);
     ::posix_spawn_file_actions_addclose(&actions, err_pipe[1]);
     if (!cwd.empty()) {
+#if defined(__GLIBC__)
+        if (posix_spawn_file_actions_addchdir_np == nullptr) {
+            ::posix_spawn_file_actions_destroy(&actions);
+            ::close(out_pipe[0]);
+            ::close(out_pipe[1]);
+            ::close(err_pipe[0]);
+            ::close(err_pipe[1]);
+            error_ = "starting a design in another directory (the launch request's `cwd`) needs glibc 2.29 or "
+                     "newer";
+            return false;
+        }
+#endif
         ::posix_spawn_file_actions_addchdir_np(&actions, cwd.c_str());
     }
     pid_t     child = -1;

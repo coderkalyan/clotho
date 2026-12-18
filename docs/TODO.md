@@ -206,6 +206,8 @@ Milestones, in order; lower ones unblock higher ones:
   suspended when a simulation ends are not freed, so a host running several leaks them.
 - [ ] **Debugger breakpoints and stepping** — the DAP adapter refuses every stop-shaped
   request.
+- [ ] **Debug launch `cwd` on glibc 2.28** — the DAP adapter refuses a launch with a `cwd`
+  where glibc lacks `posix_spawn_file_actions_addchdir_np` (before 2.29, e.g. RHEL 8).
 
 ### Executables (`clotho build`)
 

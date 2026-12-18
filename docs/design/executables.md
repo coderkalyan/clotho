@@ -54,10 +54,12 @@ executable; the runtime, compiler-rt and C startup objects are embedded in cloth
   build time (`#embed`, generated `LinkKit.cpp`) and extracted to a temp dir.
 - Linux embeds the runtime, compiler-rt, crtbegin/crtend and glibc's `Scrt1.o`,
   `crti.o`, `crtn.o`, `libc_nonshared.a`; at link time it takes the dynamic linker,
-  `libc.so.6`, `libm.so.6` clotho itself runs with (`dl_iterate_phdr`). A static
-  clotho uses the fixed ELF ABI path for the loader and the first standard
-  directory (multiarch first) that has the libraries. macOS embeds runtime +
-  compiler-rt and links a generated libSystem stub of exactly the needed symbols,
+  `libc.so.6`, `libm.so.6` and, if present, `libpthread.so.0` (the runtime's threads
+  before glibc 2.34; an empty stub after) clotho itself runs with
+  (`dl_iterate_phdr`). A static clotho uses the fixed ELF ABI path for the loader
+  and the first standard directory (multiarch first) that has the libraries. macOS
+  embeds runtime + compiler-rt and links a generated libSystem stub of exactly the
+  needed symbols,
   each checked against the host libSystem. Windows embeds runtime, compiler-rt,
   `crt2.o`, crtbegin/crtend and MinGW-w64 CRT/import libs; nothing from the host.
 - An executable therefore needs a C library at least as new as the one clotho was

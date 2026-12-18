@@ -179,14 +179,50 @@ else()
                                   linker)
 endif()
 
-# slang declares fmt with `FIND_PACKAGE_ARGS 12.1`, so FetchContent silently
-# prefers a system fmt over the pinned 12.1.0 it would otherwise fetch. That
-# makes the build depend on whatever the host distro ships: a host fmt that is
-# ABI- or API-divergent from the pin breaks the slang build outright (Arch's
-# 12.1.0 does — `fmt::format` is not visible through the headers slang
-# includes), and it silently varies the toolchain across CI platforms. Force the
-# pinned source build so every host resolves fmt identically.
-set(CMAKE_DISABLE_FIND_PACKAGE_fmt ON)
+# A `clotho` that runs where the toolchain that built it is absent, as a release
+# needs: the C++ runtime linked in, as LLVM already is when the LLVM found ships only
+# static libraries (toolchain/). The C library stays the system's. On macOS the C++
+# library is the one beside LLVM, which toolchain/ builds for this: the system's is
+# older than what Clotho uses.
+option(CLOTHO_STATIC_RUNTIME "Link the C++ runtime into clotho (a release build)" OFF)
+if(CLOTHO_STATIC_RUNTIME)
+  if(APPLE)
+    list(GET LLVM_LIBRARY_DIRS 0 clotho_llvm_lib_dir)
+    foreach(lib libc++.a libc++abi.a)
+      if(NOT EXISTS "${clotho_llvm_lib_dir}/${lib}")
+        message(FATAL_ERROR "CLOTHO_STATIC_RUNTIME: ${lib} is not beside LLVM in ${clotho_llvm_lib_dir}")
+      endif()
+    endforeach()
+    # dyld coalesces each exported weak definition with the other loaded images'
+    # definitions of the symbol, preferring a strong one. The system libc++ is loaded
+    # even though clotho links only libSystem (CoreFoundation and Foundation, which
+    # dyld loads into the process, bring it in), so an exported libc++ template
+    # instantiation, typeinfo or operator new in `clotho` was bound to the system's:
+    # doctest's std::basic_filebuf constructor ran in /usr/lib/libc++.1.dylib, whose
+    # allocation check aborted ("typed operator new being invoked before its static
+    # initializer in libcxx has been executed"). The C++ runtime's symbols are
+    # therefore kept out of the export table (macos-private-cxx-runtime.exp), so
+    # clotho's code binds only to its own copy.
+    add_link_options(-nostdlib++ "${clotho_llvm_lib_dir}/libc++.a" "${clotho_llvm_lib_dir}/libc++abi.a"
+                     "LINKER:-unexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos-private-cxx-runtime.exp")
+  elseif(WIN32)
+    add_link_options(-static)
+  else()
+    add_link_options(-static-libstdc++ -static-libgcc)
+  endif()
+endif()
+
+# slang declares fmt, mimalloc and tomlplusplus with FIND_PACKAGE_ARGS, and looks
+# for a system Boost, so a host package silently replaces the pinned source it would
+# otherwise fetch. That makes the build depend on whatever the host distro ships: a
+# host fmt that is ABI- or API-divergent from the pin breaks the slang build outright
+# (Arch's 12.1.0 does — `fmt::format` is not visible through the headers slang
+# includes), a host mimalloc or tomlplusplus is a shared library the binary then
+# needs at run time, and the toolchain varies across CI platforms. Force the pinned
+# sources so every host resolves them identically.
+foreach(pkg fmt mimalloc tomlplusplus Boost)
+  set(CMAKE_DISABLE_FIND_PACKAGE_${pkg} ON)
+endforeach()
 
 if(WIN32 AND NOT MSVC)
   # $finish longjmps out of the middle of a simulation, back to the setjmp in
@@ -208,6 +244,19 @@ if(WIN32)
   # slang API clotho uses.
   set(SLANG_USE_MIMALLOC OFF CACHE BOOL "" FORCE)
 endif()
+
+# Elsewhere mimalloc replaces malloc and free for the whole process. slang pins
+# v3.3.2, whose free indexes a page map that its first allocation creates; glibc 2.44
+# calls free(NULL) from libstdc++'s static initializers before any allocation, so a
+# clotho built with it crashes before main on such a system
+# (https://github.com/microsoft/mimalloc/issues/1341). v3.4.4 starts from a static
+# page map that maps NULL. The first declaration of a dependency is the one
+# FetchContent uses, so this one precedes slang's.
+FetchContent_Declare(
+  mimalloc
+  GIT_REPOSITORY https://github.com/microsoft/mimalloc.git
+  GIT_TAG        1f06f694972279bbc7ec72902e8570f5784d0fc9 # v3.4.4
+)
 
 # CMake reruns a FetchContent patch step only when its command changes, so a new or
 # edited patch would never reach an existing build's slang checkout. The command
@@ -436,6 +485,16 @@ if(CLOTHO_SVA)
   set(_libsva_zig_args -Doptimize=${_libsva_optimize} -Dcpu=baseline)
   if(CLOTHO_LIBSVA_ZIG_TARGET)
     list(APPEND _libsva_zig_args -Dtarget=${CLOTHO_LIBSVA_ZIG_TARGET})
+  elseif(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+    # Zig otherwise targets the build machine's macOS version, so libsva's objects
+    # would require a newer macOS than the rest of clotho (ld warns "built for newer
+    # 'macOS' version").
+    if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+      set(_libsva_zig_arch aarch64)
+    else()
+      set(_libsva_zig_arch x86_64)
+    endif()
+    list(APPEND _libsva_zig_args -Dtarget=${_libsva_zig_arch}-macos.${CMAKE_OSX_DEPLOYMENT_TARGET})
   endif()
   add_custom_command(
     OUTPUT ${_libsva_lib} ${_libsva_include}/libsva/sva.h
