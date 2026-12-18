@@ -193,7 +193,18 @@ if(CLOTHO_STATIC_RUNTIME)
         message(FATAL_ERROR "CLOTHO_STATIC_RUNTIME: ${lib} is not beside LLVM in ${clotho_llvm_lib_dir}")
       endif()
     endforeach()
-    add_link_options(-nostdlib++ "${clotho_llvm_lib_dir}/libc++.a" "${clotho_llvm_lib_dir}/libc++abi.a")
+    # dyld coalesces each exported weak definition with the other loaded images'
+    # definitions of the symbol, preferring a strong one. The system libc++ is loaded
+    # even though clotho links only libSystem (CoreFoundation and Foundation, which
+    # dyld loads into the process, bring it in), so an exported libc++ template
+    # instantiation, typeinfo or operator new in `clotho` was bound to the system's:
+    # doctest's std::basic_filebuf constructor ran in /usr/lib/libc++.1.dylib, whose
+    # allocation check aborted ("typed operator new being invoked before its static
+    # initializer in libcxx has been executed"). The C++ runtime's symbols are
+    # therefore kept out of the export table (macos-private-cxx-runtime.exp), so
+    # clotho's code binds only to its own copy.
+    add_link_options(-nostdlib++ "${clotho_llvm_lib_dir}/libc++.a" "${clotho_llvm_lib_dir}/libc++abi.a"
+                     "LINKER:-unexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/cmake/macos-private-cxx-runtime.exp")
   elseif(WIN32)
     add_link_options(-static)
   else()
