@@ -94,8 +94,8 @@ struct Attribution {
         uint32_t scope = 0;
         // The bound port's name in that instance ("io$drv0").
         std::string name;
-        // The scoped flat signal of `scope` the body stores through. partition
-        // makes it an extern declaration of the bound port.
+        // The flat signal of `scope` the body stores through. partition makes it
+        // an extern declaration of the bound port.
         Signal signal{};
         // The flat signal the parent binds the port to.
         Signal target{};

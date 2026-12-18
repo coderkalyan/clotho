@@ -1890,7 +1890,8 @@ ir::Signal Lowerer::new_cover_counter(ir::SourceLoc l) {
     info.type = mask_type(counter_bits);
     info.dir  = ir::SignalInfo::Direction::Internal;
 
-    return register_declared_signal(home_of(scope_), std::move(info));
+    const std::optional<Home> home = home_of(scope_);
+    return home ? register_hidden_signal_in(*home->node, std::move(info)) : register_hidden_signal(std::move(info));
 }
 
 void Lowerer::bump_cover_counter(ir::Signal counter, ir::Builder& b, ir::SourceLoc l) {
@@ -2099,14 +2100,8 @@ ir::Signal Lowerer::sampled_shadow_of(ir::Signal live, std::string_view what) {
     // sampling process, so it must neither take a net's undriven-z power-up nor
     // join net resolution.
 
-    ir::Signal shadow;
-    if (own_scope != nullptr) {
-        scope_stack_.push_back(own_scope);
-        shadow = register_signal(std::move(info));
-        scope_stack_.pop_back();
-    } else {
-        shadow = module_.add_signal(std::move(info));
-    }
+    const ir::Signal shadow = own_scope != nullptr ? register_hidden_signal_in(*own_scope, std::move(info))
+                                                   : module_.add_signal(std::move(info));
     sva_shadows_.emplace(key, shadow);
     sva_shadow_pairs_.emplace_back(live, shadow);
     return shadow;

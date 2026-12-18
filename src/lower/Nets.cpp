@@ -754,7 +754,8 @@ ir::Signal Lowerer::alloc_slot_in(uint32_t scope, ir::Signal net, ir::SourceLoc 
     info.type                   = module_.signal(net).type;
     info.dir                    = ir::SignalInfo::Direction::Internal;
     ir::InstanceScope* node     = scope == ir::Process::no_scope ? nullptr : scope_node(scope);
-    const ir::Signal   slot     = node != nullptr ? register_signal_in(*node, std::move(info)) : register_signal(std::move(info));
+    const ir::Signal   slot =
+      node != nullptr ? register_hidden_signal_in(*node, std::move(info)) : register_hidden_signal(std::move(info));
     slots.push_back(slot);
     resolved_strengths_[net_u].push_back(strength); // parallel to slots
     if (cross_scope) {
@@ -880,7 +881,7 @@ ir::Signal Lowerer::contribute(size_t             depth,
     info.name = (pre != scope_prefix_.end() ? pre->second : std::string()) + name;
     info.type = module_.signal(net).type;
     info.dir  = ir::SignalInfo::Direction::Internal;
-    const ir::Signal signal = register_signal_in(node, std::move(info));
+    const ir::Signal signal = register_hidden_signal_in(node, std::move(info));
 
     const auto net_u  = static_cast<uint32_t>(net);
     ir::Signal target = net;
@@ -1675,7 +1676,7 @@ ir::Signal Lowerer::new_pca_state(const char* tag, ir::Signal target, ir::Instan
     ir::SignalInfo info;
     info.name = module_.signal(target).name + tag;
     info.type = make_int_type(32, false);
-    return register_signal_in(*node, std::move(info));
+    return register_hidden_signal_in(*node, std::move(info));
 }
 
 // Route one force statement to the net registration path. A variable target was
@@ -1723,13 +1724,13 @@ void Lowerer::register_net_force_site(const ProceduralAssignStatement& s,
     ir::SignalInfo ainfo;
     ainfo.name  = prefix_ + "$force_active." + std::string(root.name) + "." + std::to_string(next_temp_id());
     ainfo.type  = make_int_type(32, false);
-    site.active = register_signal(std::move(ainfo));
+    site.active = register_hidden_signal(std::move(ainfo));
     site.lo     = lo;
     site.hi     = hi;
     ir::SignalInfo vinfo;
     vinfo.name = prefix_ + "$force_val." + std::string(root.name) + "." + std::to_string(next_temp_id());
     vinfo.type = make_int_type(hi - lo + 1, /*four_state=*/true);
-    site.val   = register_signal(std::move(vinfo));
+    site.val   = register_hidden_signal(std::move(vinfo));
 
     auto&          sites = net_force_sites_[net_u];
     const uint32_t idx   = static_cast<uint32_t>(sites.size());
@@ -1745,7 +1746,7 @@ void Lowerer::register_net_force_site(const ProceduralAssignStatement& s,
                 info.name = net_name + suffix;
                 info.type = net_ty;
                 info.dir  = ir::SignalInfo::Direction::Internal;
-                return register_signal(std::move(info));
+                return register_hidden_signal(std::move(info));
             };
             shadow->second.delayed = hidden("$delayed");
             shadow->second.fold    = hidden("$fold");

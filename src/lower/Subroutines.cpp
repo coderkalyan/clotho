@@ -501,7 +501,7 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::Source
         info.loc  = to_source_loc(vs.location);
         info.type = cls;
         info.dir  = ir::SignalInfo::Direction::Internal;
-        proc_fork_boxes_[&vs] = { register_signal(std::move(info)), cls };
+        proc_fork_boxes_[&vs] = { register_hidden_signal(std::move(info)), cls };
     }
     const ProcForkBox& pb  = proc_fork_boxes_.at(&vs);
     const ir::Index    dst = b.signal(pb.sig, l);
@@ -2593,7 +2593,7 @@ ir::Index Lowerer::make_arg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l) 
     info.name = prefix_ + "__taskarg" + std::to_string(next_temp_id());
     info.type = type;
     info.dir  = ir::SignalInfo::Direction::Internal;
-    return b.signal(register_signal(std::move(info)), l);
+    return b.signal(register_hidden_signal(std::move(info)), l);
 }
 
 // A fresh canonical-aggregate array temp for a by-value whole-array actual: a
@@ -2612,7 +2612,7 @@ ir::Index Lowerer::make_canonical_agg_temp(ir::Ref type, ir::Builder& b, ir::Sou
     info.type      = type;
     info.dir       = ir::SignalInfo::Direction::Internal;
     info.force_agg = true;
-    return b.signal(register_signal(std::move(info)), l);
+    return b.signal(register_hidden_signal(std::move(info)), l);
 }
 
 } // namespace clotho::lower

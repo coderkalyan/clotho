@@ -292,10 +292,10 @@ const char* vcd_unrepresentable(const ir::InternPool& pool, ir::Ref type) {
 // order), so it neither misses a dumped signal nor rejects one that is never
 // dumped -- a package-scope variable belongs to no instance scope, for instance.
 //
-// A compiler-synthesized signal (SourceLoc{0}: a gate input net, a materialized
-// container temp) is skipped rather than reported: it is not a declared variable,
-// the backend skips it too, and naming it in a diagnostic would point at no
-// source.
+// A signal with no source location (SourceLoc{0}: a static function's implicit
+// return variable, declare_static_return) is skipped rather than reported:
+// naming it in a diagnostic would point at no source. Storage the compiler adds
+// is in no scope's list (register_hidden_signal), so the walk never sees it.
 void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vector<Diagnostic>& out) {
     for (const ir::Signal sig : sc.signals) {
         const ir::SignalInfo& info = m.signal(sig);

@@ -73,6 +73,29 @@ bool contains(const std::string& hay, std::string_view needle) {
     return hay.find(needle) != std::string::npos;
 }
 
+// The header's scopes and variables, one per line, without the identifier codes
+// the writer picks: `$var reg 1 ! clk $end` reads `reg 1 clk`.
+std::string declarations(const std::string& vcd) {
+    std::istringstream in(vcd.substr(0, vcd.find("$enddefinitions")));
+    std::string        line;
+    std::string        out;
+    while (std::getline(in, line)) {
+        std::istringstream words(line);
+        std::string        tag, a, b, c, d;
+        words >> tag;
+        if (tag == "$scope") {
+            words >> a >> b;
+            out += "scope " + b + "\n";
+        } else if (tag == "$upscope") {
+            out += "upscope\n";
+        } else if (tag == "$var") {
+            words >> a >> b >> c >> d;
+            out += a + " " + b + " " + d + "\n";
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 TEST_CASE("vcd: scalar + vector value changes, with no-change suppression") {
@@ -179,6 +202,67 @@ TEST_CASE("vcd: nested instance hierarchy nests $scope/$upscope") {
     CHECK(top < u1);
     CHECK(u1 < enddef);
     CHECK(contains(vcd, "$var reg 3 "));   // u1.q, a 3-bit reg
+}
+
+TEST_CASE("vcd: storage the compiler adds is not dumped") {
+    // $dumpvars dumps the variables of the model (LRM 21.7.1.2), and automatic
+    // variables are not dumped (21.7.5). A repeat count (12.7.2), a task
+    // argument copy, a net's driver contributions, a force, an assertion's
+    // sampled history and automaton, a cover count and a clocking block's samples
+    // and drives are kept by the compiler; none of them is a declared variable.
+    const std::string src = R"(
+        `timescale 1ns/1ps
+        module counter(input logic clk, rst, output logic [7:0] count);
+          always_ff @(posedge clk)
+            if (rst) count <= '0;
+            else     count <= count + 1;
+        endmodule
+        module tb;
+          logic clk = 0, rst = 1;
+          logic [7:0] count;
+          logic [3:0] a = 0;
+          wire w;
+          assign w = a[0];
+          assign w = a[1];
+          wire #1 dw = a[2];
+          logic [31:0] y;
+          counter dut(.*);
+          task automatic t(input int x, output int r); r = x + 1; endtask
+          default clocking @(posedge clk); input a; endclocking
+          clocking cb @(posedge clk); input a; output rst; endclocking
+          a1: assert property (@(posedge clk) a != 0 |-> $past(a) != 4'hf);
+          c1: cover property (@(posedge clk) a == 1);
+          always #5 clk = ~clk;
+          initial begin
+            automatic int k = 1;
+            fork #1 k = 2; join_none
+          end
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            @(negedge clk) rst = 0;
+            repeat (3) @(negedge clk) a = a + 1;
+            t(a, y);
+            force dw = 1'b0;
+            #3 release dw;
+            $finish;
+          end
+        endmodule
+    )";
+    CHECK(declarations(run_vcd(src)) == "scope tb\n"
+                                        "reg 1 clk\n"
+                                        "reg 1 rst\n"
+                                        "reg 8 count\n"
+                                        "reg 4 a\n"
+                                        "wire 1 w\n"
+                                        "wire 1 dw\n"
+                                        "reg 32 y\n"
+                                        "scope dut\n"
+                                        "wire 1 clk\n"
+                                        "wire 1 rst\n"
+                                        "reg 8 count\n"
+                                        "upscope\n"
+                                        "upscope\n");
 }
 
 TEST_CASE("vcd: $dumpoff writes an all-x checkpoint, $dumpon resumes") {
