@@ -1,0 +1,49 @@
+name: toolchain
+
+# Builds the LLVM Clotho is built with (toolchain/llvm.cmake, toolchain/build-llvm.sh)
+# for each platform it ships on, so neither CI nor a release depends on a system
+# package's LLVM. Run by hand, or on a push to a ci/toolchain* branch that changes it.
+on:
+  push:
+    branches: ["ci/toolchain*"]
+    paths: ["toolchain/**", ".github/workflows/toolchain.yml"]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # CI's sanitizer job links compiler-rt's sanitizers from this build.
+          - { name: linux-x64, runner: ubuntu-24.04, image: "quay.io/pypa/manylinux_2_28_x86_64", flags: "--sanitizers" }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, image: "quay.io/pypa/manylinux_2_28_aarch64", flags: "" }
+    runs-on: ${{ matrix.runner }}
+    # manylinux_2_28: glibc 2.28 and GCC 14, so what links against this LLVM runs on
+    # any glibc from 2.28 on (RHEL 8, Debian 10, Ubuntu 20.04).
+    container:
+      image: ${{ matrix.image }}
+      volumes: ["/mnt:/mnt"]
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -eux
+          /opt/python/cp312-cp312/bin/pip install ninja
+          export PATH="/opt/python/cp312-cp312/bin:$PATH"
+          toolchain/build-llvm.sh ${{ matrix.flags }} --jobs "$(nproc)" /mnt/llvm-work /mnt/clotho-llvm \
+            -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - name: Pack
+        run: |
+          set -eux
+          dnf install -y zstd
+          tar -C /mnt -cf - clotho-llvm | zstd -T0 -19 > clotho-llvm-${{ matrix.name }}.tar.zst
+          sha256sum clotho-llvm-${{ matrix.name }}.tar.zst
+          du -sh /mnt/clotho-llvm clotho-llvm-${{ matrix.name }}.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clotho-llvm-${{ matrix.name }}
+          path: clotho-llvm-${{ matrix.name }}.tar.zst
+          retention-days: 14
