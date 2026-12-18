@@ -40,10 +40,13 @@ with the clotho runner from the `coderkalyan/sv-tests` fork, pinned by
 `SV_TESTS_REF`. `.github/scripts/sv-tests-summary.py` classifies each test as
 pass, self-check (sv-tests counts a pass but the design printed `FAILED`, as
 ivtest designs do when their own checks fail), crash, timeout, ran (exit 0 but
-failed: a wrong result or an accepted invalid design), rejected, trace (the
-binary's scheduler trace check, which the extra asserts turn on, ended the run
+failed: a wrong result or an accepted invalid design), unsupported (refused with an
+`[unsupported-construct]` diagnostic, or a `FATAL:` line saying a construct is not
+supported once the run reached it), error (any other non-zero exit: a compile error
+or a fatal error during the run; listed, but not yet a failure of the job), trace
+(the binary's scheduler trace check, which the extra asserts turn on, ended the run
 at a broken rule and printed `clotho: scheduler trace violation:`; read before
-pass and rejected) or xz-audit (the binary's x/z audit, which the extra asserts
+pass and unsupported) or xz-audit (the binary's x/z audit, which the extra asserts
 also turn on, found a value breaking a claim of the x/z analysis and printed
 `internal error: a value the x/z analysis`; read first, never on the known list),
 and fails the job on any crash, timeout or xz-audit, and on any

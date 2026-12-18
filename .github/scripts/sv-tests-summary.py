@@ -14,11 +14,15 @@ ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
   timeout     the harness killed the run (exit code 71)
   ran         clotho exited 0 but the test failed: a wrong result, or an
               invalid design accepted
-  rejected    clotho refused the design with a diagnostic
+  unsupported clotho refused a construct it does not implement yet: an
+              `[unsupported-construct]` diagnostic, or a FATAL line saying a
+              construct is not supported once the run reached it
+  error       any other non-zero exit: a compile error on the design, or a
+              fatal error while it ran. Listed, but not yet a failure of the job
   trace       the run broke a rule of the scheduler: the trace check of a build with
               CLOTHO_EXTRA_ASSERTS (the linux-x64 binary has it) printed
               `clotho: scheduler trace violation:` in the log. Read before pass and
-              rejected, since the run ended early with an exit status of its own
+              unsupported, since the run ended early with an exit status of its own
               (docs/design/scheduler-trace.md)
   xz-audit    the run broke a claim of the x/z analysis: the x/z audit of a build with
               CLOTHO_EXTRA_ASSERTS printed `internal error: a value the x/z analysis`
@@ -64,29 +68,26 @@ TRACE_VIOLATION = re.compile(r"^clotho: scheduler trace violation:\n(.*)$", re.M
 # What `clotho run` prints, in a build with the x/z audit, when a value breaks a claim of the
 # x/z analysis (docs/design/never-x-inference.md); the line after the location names it.
 XZ_AUDIT_VIOLATION = re.compile(r"^internal error: a value the x/z analysis (.*)$", re.M)
+# A construct clotho does not implement yet, refused at compile time or when the run reaches it.
+UNSUPPORTED = re.compile(r"\[unsupported-construct\]|^FATAL: .*\bnot supported\b", re.M)
+# The first diagnostic of a run that ended in some other error.
+ERROR_LINE = re.compile(r"^.*?\b(?:error|fatal|FATAL)\b:.*$", re.M)
 
 
-def log_hits(logs_dir, pattern, group=0):
-    """Test name -> the first match of `pattern` (its `group`) in its output, for every log that has one."""
-    found = {}
+def scan_logs(logs_dir, patterns):
+    """Key -> {test name -> first match of that key's (pattern, group)}, reading each log once."""
+    found = {key: {} for key in patterns}
     for log in Path(logs_dir).rglob("*.log"):
         text = log.read_text(errors="replace")
         name = re.search(r"^name: (.*)$", text, re.M)
-        hit = pattern.search(text)
-        if name and hit:
-            end = text.find("\n", hit.start(group))
-            found[name.group(1)] = text[hit.start(group) : end if end >= 0 else None].strip()
+        if not name:
+            continue
+        for key, (pattern, group) in patterns.items():
+            hit = pattern.search(text)
+            if hit:
+                end = text.find("\n", hit.start(group))
+                found[key][name.group(1)] = text[hit.start(group) : end if end >= 0 else None].strip()
     return found
-
-
-def failed_lines(logs_dir):
-    """Test name -> first FAILED line of its output, for every log that has one."""
-    return log_hits(logs_dir, SELF_CHECK_FAILED)
-
-
-def trace_lines(logs_dir):
-    """Test name -> the rule line of its trace violation, for every log that has one."""
-    return log_hits(logs_dir, TRACE_VIOLATION, 1)
 
 
 def load_known(path):
@@ -103,15 +104,16 @@ def load_known(path):
     return known
 
 
-def outcome(row, failed, traced, audited):
+def outcome(row, hits):
     # A run the x/z audit or the trace check ended is a violation whatever the harness made of
     # its exit status.
-    if row["TestName"] in audited:
+    name = row["TestName"]
+    if name in hits["xz-audit"]:
         return "xz-audit"
-    if row["TestName"] in traced:
+    if name in hits["trace"]:
         return "trace"
     if row["Pass"] == "True":
-        return "self-check" if row["TestName"] in failed else "pass"
+        return "self-check" if name in hits["self-check"] else "pass"
     code = int(row["ExitCode"])
     if code < 0:
         return "crash"
@@ -119,15 +121,22 @@ def outcome(row, failed, traced, audited):
         return "timeout"
     if code == 0:
         return "ran"
-    return "rejected"
+    return "unsupported" if name in hits["unsupported"] else "error"
 
 
 def main():
     with open(sys.argv[1], newline="") as f:
         rows = [r for r in csv.DictReader(f) if r["Tool"] == "clotho"]
-    failed = failed_lines(sys.argv[2])
-    traced = trace_lines(sys.argv[2])
-    audited = log_hits(sys.argv[2], XZ_AUDIT_VIOLATION)
+    hits = scan_logs(
+        sys.argv[2],
+        {
+            "self-check": (SELF_CHECK_FAILED, 0),
+            "trace": (TRACE_VIOLATION, 1),
+            "xz-audit": (XZ_AUDIT_VIOLATION, 0),
+            "unsupported": (UNSUPPORTED, 0),
+            "error": (ERROR_LINE, 0),
+        },
+    )
     known = load_known(KNOWN_LIST)
     by_class = {}
     by_known = {}
@@ -136,7 +145,7 @@ def main():
     for row in rows:
         name = row["TestName"]
         seen.add(name)
-        result = outcome(row, failed, traced, audited)
+        result = outcome(row, hits)
         entry = known.get(name)
         if entry and KNOWN_OUTCOME[entry[0]] == result:
             by_known.setdefault(entry[0], []).append(row)
@@ -149,19 +158,17 @@ def main():
 
     print(f"## sv-tests: {counts['pass']}/{len(rows)} pass\n")
     print("| outcome | tests |\n|---|---|")
-    for name in ("pass", "self-check", "crash", "timeout", "ran", "rejected", "trace", "xz-audit"):
+    for name in ("pass", "self-check", "crash", "timeout", "ran", "unsupported", "error", "trace", "xz-audit"):
         print(f"| {name} | {counts[name]} |")
     for name in KNOWN_OUTCOME:
         print(f"| known {name.removeprefix('known-')} | {len(by_known.get(name, []))} |")
-    for name in ("crash", "timeout", "ran", "self-check", "trace", "xz-audit"):
+    for name in ("crash", "timeout", "ran", "self-check", "trace", "xz-audit", "error"):
         listed = sorted(by_class.get(name, []), key=lambda r: r["TestName"])
         if not listed:
             continue
         print(f"\n### {name}\n")
         for row in listed[:LISTED]:
-            detail = {"self-check": failed, "trace": traced, "xz-audit": audited}.get(name, {}).get(
-                row["TestName"], f"exit {row['ExitCode']}"
-            )
+            detail = hits.get(name, {}).get(row["TestName"], f"exit {row['ExitCode']}")
             print(f"- `{row['TestName']}` ({detail})")
         if len(listed) > LISTED:
             print(f"- ... {len(listed) - LISTED} more")
