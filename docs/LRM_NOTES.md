@@ -1186,3 +1186,14 @@ coercion that always succeeds (6.24.1) and is not checked. slang still warns "wi
 always succeed" (`-Wdynamic-cast-const`) for such a `$cast`.
 
 Decided by the project owner. Code: `src/lower/SystemTasks.cpp` (`lower_cast`, `packed_tags_valid`). Tests: `tests/struct_test.cpp` ("$cast into a packed tagged union succeeds only for a tag that names a member (LRM 6.24.2, 7.3.2)"). Oracle: LRM-derived; iverilog 13 does not parse tagged unions.
+
+## 77. Arguments of `$sformat` / `$sformatf` that the format does not consume (21.3.3, 21.2.1.1)
+
+21.3.3 gives `$sformat` and `$sformatf` the format specifiers of `$display` but does
+not say what becomes of an argument after the format string that no specification
+consumes. For `$display`, 21.2.1.1 displays such an argument in the default format.
+Clotho's reading: the same, so `$sformatf("%0d", a, b)` is `$sformatf("%0d%d", a, b)`.
+slang's driver makes the case an error by default (`-Wformat-too-many-args`); Clotho
+warns, and `-Werror=format-too-many-args` makes it an error.
+
+Decided by the project owner. Code: `src/lower/Lower.cpp` (`style_of`). Tests: `tests/cli_test.cpp` ("cli: leftover arguments of $sformatf are a warning and print as $display prints them"). Oracle: LRM-derived (21.2.1.1's default format).
