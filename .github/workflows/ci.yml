@@ -418,25 +418,44 @@ jobs:
             sv-tests/out/report/report.csv
             sv-tests/out/logs-full/clotho/
 
-      - name: Upload the report for GitHub Pages
-        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: sv-tests/out/pages
+      # The published report, one archive: the summary page in front of
+      # sv-tests' own HTML report.
+      - name: Package the published report
+        run: tar -czf sv-tests-report.tar.gz -C sv-tests/out/pages .
 
-  # The report of a green nightly on main, on GitHub Pages: the summary page in
-  # front of sv-tests' own HTML report.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sv-tests-published
+          path: sv-tests-report.tar.gz
+
+  # A green nightly on main replaces the archive on the rolling sv-tests-nightly
+  # pre-release and asks Netlify to rebuild the website, whose build unpacks the
+  # archive into /sv-tests/. Its own job, so the token that can write releases
+  # never shares a job with the test suite.
   publish-sv-tests:
     name: publish sv-tests
     needs: sv-tests
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      contents: write
     steps:
-      - id: deploy
-        uses: actions/deploy-pages@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sv-tests-published
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NETLIFY_BUILD_HOOK: ${{ secrets.NETLIFY_BUILD_HOOK }}
+        run: |
+          set -eux
+          repo="$GITHUB_REPOSITORY"
+          if ! gh release view sv-tests-nightly -R "$repo" > /dev/null 2>&1; then
+            gh release create sv-tests-nightly -R "$repo" --target "$GITHUB_SHA" --prerelease \
+              --title "sv-tests nightly report" \
+              --notes "The report of the latest green sv-tests nightly on main, which the website publishes at /sv-tests/. Every green nightly replaces the archive."
+          fi
+          gh release upload sv-tests-nightly sv-tests-report.tar.gz -R "$repo" --clobber
+          test -n "$NETLIFY_BUILD_HOOK"
+          curl -fsS -X POST -d '{}' "$NETLIFY_BUILD_HOOK"

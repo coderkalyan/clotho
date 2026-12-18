@@ -54,14 +54,19 @@ self-check, ran or trace outcome the known list below does not explain, or on
 an out-of-date known entry. The report and logs are uploaded as the
 `sv-tests-report` artifact.
 
-A nightly on main whose summary passes also publishes the report on GitHub Pages
-(the `publish-sv-tests` job; the repository's Pages source must be GitHub Actions).
-`index.html`, written by the summary's `--html`, gives the counts above and the
-reviewed tests, in front of sv-tests' own HTML report in `report/`. That report
-renders every log into a page, and a few logs run to hundreds of MB, so the job
-renders copies that `.github/scripts/sv-tests-trim-logs.py` cuts to about 1 MiB:
-the start, the end and every `:key:` line, so the report's verdicts are those of
-the full logs. The summary and the artifact read the full logs.
+Every run also uploads the published report as the `sv-tests-published` artifact,
+`sv-tests-report.tar.gz`: `index.html`, written by the summary's `--html`, gives the
+counts above and the reviewed tests, in front of sv-tests' own HTML report in
+`report/`. That report renders every log into a page, and a few logs run to
+hundreds of MB, so the job renders copies that `.github/scripts/sv-tests-trim-logs.py`
+cuts to about 1 MiB: the start, the end and every `:key:` line, so the report's
+verdicts are those of the full logs. The summary and the `sv-tests-report` artifact
+read the full logs.
+
+A nightly on main whose summary passes publishes the archive: the `publish-sv-tests`
+job replaces it on the `sv-tests-nightly` pre-release and calls the Netlify build
+hook in the `NETLIFY_BUILD_HOOK` secret. The website's build
+(`coderkalyan/clotho.ksriram.dev`) unpacks the archive into `/sv-tests/`.
 
 `.github/scripts/sv-tests-known.txt` lists the self-check, ran and trace tests that are
 understood and not Clotho defects to fix now, one `<category> <test> <reason>`
