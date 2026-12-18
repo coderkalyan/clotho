@@ -485,6 +485,16 @@ if(CLOTHO_SVA)
   set(_libsva_zig_args -Doptimize=${_libsva_optimize} -Dcpu=baseline)
   if(CLOTHO_LIBSVA_ZIG_TARGET)
     list(APPEND _libsva_zig_args -Dtarget=${CLOTHO_LIBSVA_ZIG_TARGET})
+  elseif(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
+    # Zig otherwise targets the build machine's macOS version, so libsva's objects
+    # would require a newer macOS than the rest of clotho (ld warns "built for newer
+    # 'macOS' version").
+    if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+      set(_libsva_zig_arch aarch64)
+    else()
+      set(_libsva_zig_arch x86_64)
+    endif()
+    list(APPEND _libsva_zig_args -Dtarget=${_libsva_zig_arch}-macos.${CMAKE_OSX_DEPLOYMENT_TARGET})
   endif()
   add_custom_command(
     OUTPUT ${_libsva_lib} ${_libsva_include}/libsva/sva.h
