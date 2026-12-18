@@ -35,7 +35,8 @@ jobs:
           set -eux
           /opt/python/cp312-cp312/bin/pip install ninja
           export PATH="/opt/python/cp312-cp312/bin:$PATH"
-          toolchain/build-llvm.sh ${{ matrix.flags }} --jobs "$(nproc)" /mnt/llvm-work /mnt/clotho-llvm \
+          toolchain/build-llvm.sh ${{ matrix.flags }} --jobs "$(nproc)" \
+            --gcc-install-dir "$(dirname "$(gcc -print-libgcc-file-name)")" /mnt/llvm-work /mnt/clotho-llvm \
             -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
       - name: Pack
         run: |
