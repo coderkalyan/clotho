@@ -1,7 +1,8 @@
 // What Backend::verify_shared_group compares: the printed code of two lowerings
 // of one group, equal up to what legitimately differs between them (the
-// function's name, the names and numbering of private constants, types and
-// attribute groups) and different in anything the code does.
+// function's name, the names and numbering of private constants, types,
+// attribute groups and the backend's per-module helpers) and different in
+// anything the code does, a helper's included.
 
 #include <doctest/doctest.h>
 
@@ -74,12 +75,39 @@ void busy(llvm::Module& m) {
     b.CreateRetVoid();
 }
 
-bool same(llvm::Function* x, llvm::Function* y) {
-    return CodeText(x).joined() == CodeText(y).joined();
+// No per-module helpers.
+const CodeText::Helpers kNone;
+
+bool same(llvm::Function* x, llvm::Function* y, const CodeText::Helpers& helpers = kNone) {
+    return CodeText(x, helpers).joined() == CodeText(y, helpers).joined();
 }
 
 std::string difference(llvm::Function* shared, llvm::Function* own) {
-    return CodeText::difference(CodeText(shared), CodeText(own));
+    return CodeText::difference(CodeText(shared, kNone), CodeText(own, kNone));
+}
+
+// A per-module helper the way the backend makes one (bound_store_fn): internal,
+// named `clotho.store.bound`, which LLVM numbers when the module has one already;
+// it stores `value` through its argument.
+llvm::Function* helper(llvm::Module& m, uint32_t value) {
+    llvm::IRBuilder<> b(m.getContext());
+    auto* f = llvm::Function::Create(llvm::FunctionType::get(b.getVoidTy(), { b.getPtrTy() }, false),
+                                     llvm::Function::InternalLinkage, "clotho.store.bound", m);
+    b.SetInsertPoint(llvm::BasicBlock::Create(m.getContext(), "entry", f));
+    b.CreateStore(b.getInt32(value), f->getArg(0));
+    b.CreateRetVoid();
+    return f;
+}
+
+// A group that calls `callee` with its record.
+llvm::Function* calling(llvm::Module& m, const std::string& name, llvm::Function* callee) {
+    llvm::IRBuilder<> b(m.getContext());
+    auto* fn = llvm::Function::Create(llvm::FunctionType::get(b.getVoidTy(), { b.getPtrTy() }, false),
+                                      llvm::Function::ExternalLinkage, name, m);
+    b.SetInsertPoint(llvm::BasicBlock::Create(m.getContext(), "entry", fn));
+    b.CreateCall(callee, { fn->getArg(0) });
+    b.CreateRetVoid();
+    return fn;
 }
 
 bool has(const std::string& text, std::string_view needle) {
@@ -97,7 +125,7 @@ TEST_CASE("code text: the same group lowered for two instances compares equal") 
     // otherwise, an aggregate type named after the ones made before it, and
     // attribute groups numbered after another's: none of it is the code.
     llvm::Function* own = lower(b, { .name = "clotho.inst.top.g[1].b.p0", .text_name = ".str.7" });
-    CHECK(CodeText(shared).raw != CodeText(own).raw);
+    CHECK(CodeText(shared, kNone).raw != CodeText(own, kNone).raw);
     CHECK(same(shared, own));
 }
 
@@ -129,7 +157,7 @@ TEST_CASE("code text: code that does something else compares different") {
         llvm::Function* x = lower(a, { .name = "x", .text = "top.a", .text_name = "inst.path" });
         llvm::Module    c("c", ctx);
         llvm::Function* y = lower(c, { .name = "y", .text = "top.b", .text_name = "inst.path" });
-        CHECK(CodeText(x).raw.size() == CodeText(y).raw.size());
+        CHECK(CodeText(x, kNone).raw.size() == CodeText(y, kNone).raw.size());
         CHECK_FALSE(same(x, y));
         const std::string d = difference(x, y);
         CHECK(has(d, "top.a"));
@@ -138,5 +166,26 @@ TEST_CASE("code text: code that does something else compares different") {
     SUBCASE("a type of another shape") {
         const std::vector<llvm::Type*> two_words{ llvm::Type::getInt32Ty(ctx), llvm::Type::getInt32Ty(ctx) };
         CHECK_FALSE(same(shared, lower(b, { .name = "own", .agg = two_words })));
+    }
+}
+
+TEST_CASE("code text: a call of a per-module helper compares by the helper's code") {
+    llvm::LLVMContext ctx;
+    llvm::Module      a("a", ctx), b("b", ctx);
+    llvm::Function*   in_a = helper(a, 1);
+    helper(b, 7); // b's next helper is `clotho.store.bound.1`
+    SUBCASE("numbered otherwise, the same code") {
+        llvm::Function* in_b = helper(b, 1);
+        REQUIRE(in_a->getName() != in_b->getName());
+        llvm::Function* shared = calling(a, "x", in_a);
+        llvm::Function* own    = calling(b, "y", in_b);
+        CHECK_FALSE(same(shared, own));
+        CHECK(same(shared, own, { in_a, in_b }));
+    }
+    SUBCASE("other code under the same name") {
+        llvm::Module    c("c", ctx);
+        llvm::Function* in_c = helper(c, 2);
+        REQUIRE(in_a->getName() == in_c->getName());
+        CHECK_FALSE(same(calling(a, "x", in_a), calling(c, "y", in_c), { in_a, in_c }));
     }
 }

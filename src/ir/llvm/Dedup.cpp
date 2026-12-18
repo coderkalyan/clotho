@@ -429,11 +429,11 @@ std::string Backend::shared_code_differs(uint32_t g, SharedGroup& rep, const Own
                                own.root_added);
     }
     if (rep.text.empty()) {
-        rep.text = CodeText(rep.fn).joined();
+        rep.text = CodeText(rep.fn, module_helpers_).joined();
     }
-    const CodeText own_text(own.fn);
+    const CodeText own_text(own.fn, module_helpers_);
     if (own_text.joined() != rep.text) {
-        differs += "  " + CodeText::difference(CodeText(rep.fn), own_text);
+        differs += "  " + CodeText::difference(CodeText(rep.fn, module_helpers_), own_text);
     }
     const std::vector<BlockCommit> shared = shared_blocks(rep, ua);
     const auto                     describe = [&](const BlockCommit& bc) {
@@ -464,8 +464,8 @@ std::string Backend::shared_code_differs(uint32_t g, SharedGroup& rep, const Own
     // The code that commits each block: the function the shared lowering emitted
     // against the one this instance's own lowering did.
     for (size_t b = 0; b < shared.size() && b < own.blocks.size(); ++b) {
-        const CodeText theirs(shared[b].fn);
-        const CodeText mine(own.blocks[b].fn);
+        const CodeText theirs(shared[b].fn, module_helpers_);
+        const CodeText mine(own.blocks[b].fn, module_helpers_);
         if (theirs.joined() != mine.joined()) {
             differs += std::format("  the commit function of NBA block {}: ", b) + CodeText::difference(theirs, mine);
             break;
@@ -563,11 +563,11 @@ void Backend::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
     const llvm::GlobalValue::LinkageTypes linkage = rep.fn->getLinkage();
     rep.fn->setLinkage(own_fn->getLinkage());
     if (rep.text.empty()) {
-        rep.text = CodeText(rep.fn).joined();
+        rep.text = CodeText(rep.fn, module_helpers_).joined();
     }
-    const CodeText own_text(own_fn);
+    const CodeText own_text(own_fn, module_helpers_);
     if (own_text.joined() != rep.text) {
-        differs += "  " + CodeText::difference(CodeText(rep.fn), own_text);
+        differs += "  " + CodeText::difference(CodeText(rep.fn, module_helpers_), own_text);
     }
     rep.fn->setLinkage(linkage);
     // The NBA blocks it registers for the instance, and the record fields that hold their
@@ -586,8 +586,8 @@ void Backend::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
                                own_blocks.size(), shared_bl.size());
     }
     for (size_t b = 0; b < shared_bl.size() && b < own_blocks.size(); ++b) {
-        const CodeText theirs(shared_bl[b].fn);
-        const CodeText mine(own_blocks[b].fn);
+        const CodeText theirs(shared_bl[b].fn, module_helpers_);
+        const CodeText mine(own_blocks[b].fn, module_helpers_);
         if (theirs.joined() != mine.joined()) {
             differs += std::format("  the commit function of NBA block {}: ", b) + CodeText::difference(theirs, mine);
             break;
