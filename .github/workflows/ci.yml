@@ -236,14 +236,19 @@ jobs:
           # git, curl and unzip are unprefixed (msys packages, not arch-specific
           # mingw ones): path-type stays the default `minimal`, which does not
           # inherit Git for Windows' own PATH entry, and the libsva checkout and
-          # zig install steps below need them inside this shell.
+          # zig install steps below need them inside this shell. libc++ is the
+          # headers and import library: MSYS2 split them from the DLL
+          # (libc++-runtime, which the other packages pull in) with LLVM 23, and
+          # clang links -lc++.
           pacboy: >-
-            cmake:p ninja:p ccache:p python:p git curl unzip
+            cmake:p ninja:p ccache:p python:p libc++:p git curl unzip
 
       # MSYS2 cannot pin a version and its repository has moved past LLVM 22, so
       # install the exact LLVM_RELEASE build from MSYS2's package archive. pacman
       # checks each package's signature; the cc-libs (libc++, libunwind) the
-      # environment already has stay current, which libc++ supports.
+      # environment already has stay current, which libc++ supports. libc++ 22
+      # cannot be pinned with them: its package holds the DLL that MSYS2's own
+      # tools, built against the current one, load.
       # TODO: drop this pin when Clotho moves to LLVM 23.
       - name: Install LLVM (Windows)
         if: runner.os == 'Windows'
