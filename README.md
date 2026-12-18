@@ -31,6 +31,26 @@ for long regressions and CI.
   the C library. Build it once in CI and run it as many times as you like.
 - **Runs on** Linux (x64, arm64), macOS (arm64) and Windows (x64).
 
+## Install
+
+Linux (x64, arm64, glibc 2.28 or newer) and macOS (arm64, 13 or newer):
+
+```console
+$ curl -fsSL https://raw.githubusercontent.com/coderkalyan/clotho/main/install.sh | sh
+```
+
+Windows (x64), in PowerShell:
+
+```console
+> irm https://raw.githubusercontent.com/coderkalyan/clotho/main/install.ps1 | iex
+```
+
+Either installs the latest release into `~/.clotho` (`%USERPROFILE%\.clotho`) after
+checking it against the release's checksums. A release is one self-contained
+`clotho`: `clotho run` and `clotho build` need no compiler, LLVM or other toolchain
+on the machine. Set `CLOTHO_VERSION` (for example `v0.1.0-alpha`) to install a
+particular release.
+
 ## Quick start
 
 Save this as `counter.sv`:

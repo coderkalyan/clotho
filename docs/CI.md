@@ -143,6 +143,33 @@ everything else in plain bash. It has to be a job default rather than a
 per-step `shell:` — that field cannot see the `matrix` context, and a workflow
 that tries is rejected outright with no jobs scheduled at all.
 
+## Releases
+
+`.github/workflows/release.yml` builds the archives `install.sh` and `install.ps1`
+install: `clotho-<tag>-<platform>.tar.gz` (Linux, macOS) or `.zip` (Windows), each
+holding `bin/clotho`, the README and the license files, and `SHA256SUMS`.
+
+- **Build.** Against the toolchain release (`toolchain/`, `toolchain.yml`), with
+  `CLOTHO_STATIC_RUNTIME`: the C++ runtime is linked in, so the binary needs only
+  libc, libm and the loader on Linux, libSystem on macOS, and system DLLs on
+  Windows; the Package step prints the list. Linux builds in the manylinux_2_28
+  container, so glibc 2.28 is the oldest it runs on; macOS targets 13.0. The full
+  suite runs on each.
+- **Check.** Each archive is installed by the install script, from the run's own
+  files (`CLOTHO_BASE_URL=file://...`), on a machine with nothing to lend it: a
+  bare AlmaLinux 8 container, and the stock macOS runner and Windows runner (in
+  Windows PowerShell 5.1). There it must simulate `examples/initial.v` and build an
+  executable that prints the same.
+- **Publish.** Only for a `v*` tag, which must name the version `CMakeLists.txt`
+  declares (`v0.1.0-alpha` for 0.1.0 with suffix `alpha`); a version with a suffix
+  is a pre-release. A run by hand builds and checks, and keeps the archives as
+  artifacts.
+
+The binaries are unsigned. Files curl writes carry no quarantine attribute, which
+is what makes Gatekeeper check a binary, and `install.ps1` clears any mark of the
+web (`Unblock-File`), which is what makes SmartScreen check one. An archive
+downloaded with a browser carries the mark, so its `clotho` is stopped.
+
 ## Platform status
 
 `main` at `ebe5e6e3` (run 45543738163), 2026-11-25: every target passes,

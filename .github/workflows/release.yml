@@ -1,0 +1,249 @@
+name: release
+
+# A clotho for each platform that runs without the toolchain that built it: built
+# against the toolchain release (toolchain/, toolchain.yml) with the C++ runtime
+# linked in (CLOTHO_STATIC_RUNTIME), tested, then installed by install.sh or
+# install.ps1 on a machine that has no compiler toolchain to lend it, where it
+# simulates and builds an executable. A v* tag, which must name the version
+# CMakeLists.txt declares, publishes the archives and SHA256SUMS as that release; a
+# run by hand stops before publishing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TOOLCHAIN: toolchain-llvm-23.1.8-2
+  TOOLCHAIN_URL: https://github.com/coderkalyan/clotho/releases/download/toolchain-llvm-23.1.8-2
+  # The pins ci.yml builds with.
+  ZIG_VERSION: "0.16.0"
+  LIBSVA_REF: "ea92f7bb4aa630a1b0af1487821f20bb167ce92e"
+
+jobs:
+  build:
+    name: build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_x86_64
+            zig: x86_64-linux
+            zig_sha256: 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64
+            zig: aarch64-linux
+            zig_sha256: ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17
+          - name: macos-arm64
+            runner: macos-15
+            zig: aarch64-macos
+            zig_sha256: b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489
+          - name: windows-x64
+            runner: windows-2025
+            zig: x86_64-windows
+            zig_sha256: 68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e
+    runs-on: ${{ matrix.runner }}
+    # manylinux_2_28 on Linux: glibc 2.28 and GCC 14's libstdc++, so the binary runs
+    # on any glibc from 2.28 on (RHEL 8, Debian 10, Ubuntu 20.04).
+    container: ${{ matrix.image }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up the build tools
+        run: |
+          set -eux
+          tmp="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then tmp="$(cygpath -u "$RUNNER_TEMP")"; fi
+          case "$RUNNER_OS" in
+            Linux)
+              dnf install -y zstd
+              /opt/python/cp312-cp312/bin/pip install ninja
+              echo "/opt/python/cp312-cp312/bin" >> "$GITHUB_PATH" ;;
+            macOS) pip3 install --break-system-packages ninja || pip3 install ninja ;;
+            Windows) pip install ninja; command -v zstd || choco install -y --no-progress zstandard ;;
+          esac
+
+          # The toolchain, checked against the release's SHA256SUMS.
+          archive="clotho-llvm-${{ matrix.name }}.tar.zst"
+          curl -fsSL --retry 3 -o "$tmp/$archive" "$TOOLCHAIN_URL/$archive"
+          curl -fsSL --retry 3 -o "$tmp/toolchain.sha256" "$TOOLCHAIN_URL/SHA256SUMS"
+          (cd "$tmp" && grep " $archive\$" toolchain.sha256 | sha256sum -c - 2>/dev/null \
+            || grep " $archive\$" toolchain.sha256 | shasum -a 256 -c -)
+          zstd -dc "$tmp/$archive" | tar -C "$tmp" -xf -
+
+          # Zig builds libsva (CLOTHO_SVA in CMakeLists.txt).
+          zig="zig-${{ matrix.zig }}-$ZIG_VERSION"
+          if [ "$RUNNER_OS" = Windows ]; then
+            curl -fsSL --retry 3 -o "$tmp/$zig.zip" "https://ziglang.org/download/$ZIG_VERSION/$zig.zip"
+            echo "${{ matrix.zig_sha256 }}  $tmp/$zig.zip" | sha256sum -c -
+            7z x -y -bd "-o$(cygpath -w "$tmp")" "$tmp/$zig.zip" > /dev/null
+            echo "ZIG_EXECUTABLE=$(cygpath -m "$tmp/$zig/zig.exe")" >> "$GITHUB_ENV"
+            echo "LLVM_PREFIX=$(cygpath -m "$tmp/clotho-llvm")" >> "$GITHUB_ENV"
+            echo "EXE=.exe" >> "$GITHUB_ENV"
+          else
+            curl -fsSL --retry 3 -o "$tmp/$zig.tar.xz" "https://ziglang.org/download/$ZIG_VERSION/$zig.tar.xz"
+            echo "${{ matrix.zig_sha256 }}  $tmp/$zig.tar.xz" | (sha256sum -c - 2>/dev/null || shasum -a 256 -c -)
+            tar -C "$tmp" -xJf "$tmp/$zig.tar.xz"
+            echo "ZIG_EXECUTABLE=$tmp/$zig/zig" >> "$GITHUB_ENV"
+            echo "LLVM_PREFIX=$tmp/clotho-llvm" >> "$GITHUB_ENV"
+            echo "EXE=" >> "$GITHUB_ENV"
+          fi
+
+          git clone https://github.com/coderkalyan/libsva ../libsva
+          git -C ../libsva checkout "$LIBSVA_REF"
+
+      - name: Configure
+        run: |
+          set -eux
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+            -DCLOTHO_STATIC_RUNTIME=ON \
+            -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
+            -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang$EXE" \
+            -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++$EXE" \
+            -DZIG_EXECUTABLE="$ZIG_EXECUTABLE"
+
+      - name: Build
+        run: cmake --build build --target clotho_cli clotho_test
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)"
+
+      - name: Package
+        run: |
+          set -eux
+          version=$(build/clotho$EXE --version | sed -n '1s/^clotho \([^ ]*\).*/v\1/p')
+          case "$GITHUB_REF" in
+            refs/tags/v*)
+              if [ "$GITHUB_REF_NAME" != "$version" ]; then
+                echo "tag $GITHUB_REF_NAME does not name the version CMakeLists.txt declares, $version" >&2
+                exit 1
+              fi ;;
+          esac
+          # Linux: libc, libm and the loader; macOS: libSystem; Windows: system DLLs.
+          case "$RUNNER_OS" in
+            Linux) readelf -d build/clotho | grep NEEDED ;;
+            macOS) otool -L build/clotho ;;
+            Windows) "$LLVM_PREFIX/bin/llvm-readobj.exe" --coff-imports build/clotho.exe | grep 'Name:' | sort -u ;;
+          esac
+          name="clotho-$version-${{ matrix.name }}"
+          mkdir -p "dist/$name/bin"
+          cp "build/clotho$EXE" "dist/$name/bin/"
+          cp -R LICENSE.txt THIRD_PARTY_NOTICES.md LICENSES README.md "dist/$name/"
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip -bd "$name.zip" "$name" > /dev/null
+          else
+            tar -czf "$name.tar.gz" "$name"
+          fi
+          rm -r "$name"
+          ls -l
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: dist/*
+          retention-days: 14
+
+  # Each archive installed as a user would, on a machine with no toolchain a stray
+  # dependency could resolve against: bare AlmaLinux 8 (glibc 2.28, the oldest
+  # supported) and Ubuntu 20.04 (whose sh is dash, as on any Debian or Ubuntu)
+  # containers, and the stock macOS and Windows runners.
+  check:
+    name: check ${{ matrix.name }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, artifact: linux-x64, runner: ubuntu-24.04, image: "almalinux:8" }
+          - { name: linux-x64-ubuntu, artifact: linux-x64, runner: ubuntu-24.04, image: "ubuntu:20.04" }
+          - { name: linux-arm64, artifact: linux-arm64, runner: ubuntu-24.04-arm, image: "almalinux:8" }
+          - { name: macos-arm64, artifact: macos-arm64, runner: macos-15 }
+          - { name: windows-x64, artifact: windows-x64, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ matrix.artifact }}
+          path: dist
+
+      - name: Install and run (Linux, macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -eux
+          # What a desktop install has and these images leave out.
+          if command -v dnf > /dev/null; then dnf install -y tar gzip; fi
+          if command -v apt-get > /dev/null; then
+            apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+          fi
+          (cd dist && (sha256sum clotho-* 2>/dev/null || shasum -a 256 clotho-*) > SHA256SUMS)
+          version=$(ls dist/clotho-*.tar.gz | sed 's/.*clotho-\(v.*\)-${{ matrix.artifact }}.tar.gz/\1/')
+          CLOTHO_BASE_URL="file://$PWD/dist" CLOTHO_VERSION="$version" CLOTHO_HOME="$RUNNER_TEMP/clotho" sh ./install.sh
+          clotho="$RUNNER_TEMP/clotho/bin/clotho"
+          out=$("$clotho" run examples/initial.v)
+          [ "$out" = "Hello, world!" ]
+          "$clotho" build -o "$RUNNER_TEMP/hello" examples/initial.v
+          [ "$("$RUNNER_TEMP/hello")" = "Hello, world!" ]
+
+      # Windows PowerShell 5.1, which every Windows has, rather than PowerShell 7.
+      - name: Install and run (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-ChildItem dist\clotho-*.zip
+          "$((Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLower())  $($zip.Name)" | Set-Content dist\SHA256SUMS
+          $version = $zip.Name -replace '^clotho-(v.*)-windows-x64\.zip$', '$1'
+          $env:CLOTHO_BASE_URL = ([System.Uri](Resolve-Path dist).Path).AbsoluteUri
+          $env:CLOTHO_VERSION = $version
+          $env:CLOTHO_HOME = Join-Path $env:RUNNER_TEMP 'clotho'
+          .\install.ps1
+          $clotho = Join-Path $env:CLOTHO_HOME 'bin\clotho.exe'
+          $out = & $clotho run examples/initial.v
+          if ($LASTEXITCODE -ne 0 -or $out -ne 'Hello, world!') { throw "clotho run: $out" }
+          $hello = Join-Path $env:RUNNER_TEMP 'hello.exe'
+          & $clotho build -o $hello examples/initial.v
+          if ($LASTEXITCODE -ne 0) { throw 'clotho build failed' }
+          $out = & $hello
+          if ($LASTEXITCODE -ne 0 -or $out -ne 'Hello, world!') { throw "executable: $out" }
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eux
+          cd dist
+          sha256sum clotho-* > SHA256SUMS
+          # A version with a suffix (0.1.0-alpha) is a pre-release.
+          case "$TAG" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" $pre --title "Clotho ${TAG#v}" --generate-notes \
+            clotho-* SHA256SUMS
