@@ -122,8 +122,8 @@ everything.
 There are no binary releases yet. You need:
 
 - a C++23 compiler (Clang is tested), CMake 3.20+ and Ninja
-- LLVM 22 with lld, compiler-rt builtins and libc++ headers
-  (Debian/Ubuntu: `llvm-22-dev liblld-22-dev libclang-rt-22-dev libc++-22-dev`)
+- LLVM 23 with lld, compiler-rt builtins and libc++ headers
+  (Debian/Ubuntu: `llvm-23-dev liblld-23-dev libclang-rt-23-dev libc++-23-dev`)
 - Python 3
 - Zig 0.16+ and a [libsva](https://github.com/coderkalyan/libsva) checkout, for
   concurrent assertions
