@@ -1153,3 +1153,16 @@ endmodule
            "3e\n"
            "3e x\n");
 }
+
+// LRM 11.5.1: "The first expression shall address a more significant bit than the
+// second expression." A constant part-select written the other way round is refused,
+// whichever entry point lowers the design (cli_test pins `clotho run`).
+TEST_CASE("a constant part-select whose first bound is the less significant is refused (LRM 11.5.1)") {
+    const std::string d = reject(R"(
+        module t;
+            logic [3:0] x = 4'b0101;
+            initial $display("%b", x[0:3]);
+        endmodule
+    )");
+    CHECK(d.find("is reversed") != std::string::npos);
+}
