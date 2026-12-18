@@ -91,15 +91,18 @@ namespace clotho::lower {
 
 using namespace slang::ast;
 
-// Raised when lowering meets a construct Clotho does not implement. Caught at the
-// top level and turned into a Diagnostic.
+// Raised when lowering meets a construct Clotho does not implement, or one it
+// refuses until the operator opts in (`Lowerer::refuse`). Caught at the top level
+// and turned into a Diagnostic carrying `code` and `origin`.
 //
 // The location travels as a span, not as text prepended to `message`: a
 // structured consumer needs the range, and a renderer can add the "file:line:col:"
 // prefix itself. `message` is therefore the bare complaint, with no location in it.
 struct LowerError {
-    std::string    message;
-    ir::SourceSpan span;
+    std::string      message;
+    ir::SourceSpan   span;
+    std::string      code   = "unsupported-construct";
+    DiagnosticOrigin origin = DiagnosticOrigin::Unsupported;
 };
 
 const ValueSymbol& canonical_value_symbol(const ValueSymbol& sym);
@@ -1489,6 +1492,12 @@ private:
 
     [[noreturn]] void fail(std::string msg);
 
+    // fail() for a construct Clotho implements but refuses by default until the
+    // operator opts in (--allow-system, --allow-port-coercion). The diagnostic is
+    // not a gap, so it carries no `unsupported-construct` tag; `msg` names the
+    // flag that allows it.
+    [[noreturn]] void refuse(std::string msg);
+
     // Refuse, at `where`, a value of `width` bits that no LLVM integer can hold
     // (ir::max_integer_bits; a 4-state value takes twice its width), which would
     // otherwise crash inside LLVM. LRM 6.9.1 and 7.4.1 let an implementation limit the
@@ -1545,11 +1554,8 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            diags_.push_back(Diagnostic{ .severity = Severity::Error,
-                                         .origin   = DiagnosticOrigin::Unsupported,
-                                         .code     = "unsupported-construct",
-                                         .message  = e.message,
-                                         .span     = e.span });
+            diags_.push_back(Diagnostic{
+              .severity = Severity::Error, .origin = e.origin, .code = e.code, .message = e.message, .span = e.span });
             poisoned_ = true;
         }
     }

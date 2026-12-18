@@ -32,6 +32,10 @@ void Lowerer::fail(std::string msg) {
     throw LowerError{ std::move(msg), to_source_span(cur_range_) };
 }
 
+void Lowerer::refuse(std::string msg) {
+    throw LowerError{ std::move(msg), to_source_span(cur_range_), "disabled-by-default", DiagnosticOrigin::Rejected };
+}
+
 void Lowerer::check_value_width(uint32_t width, bool four_state, slang::SourceRange where) {
     if (ir::integer_bits(width, four_state) <= ir::max_integer_bits) {
         return;

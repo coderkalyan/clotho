@@ -19,8 +19,8 @@ ir::Index Lowerer::lower_system_call(const CallExpression& call, ir::Builder& b)
         fail("$system expects at most one argument (a command string)");
     }
     if (allow_system_ == ir::SystemAccess::Off) {
-        fail("$system requires --allow-system=const or --allow-system=full "
-             "(shell command execution is disabled by default)");
+        refuse("$system requires --allow-system=const or --allow-system=full "
+               "(shell command execution is disabled by default)");
     }
     if (args.empty()) {
         // No-arg $system(): exec system(NULL). The command operand is an
@@ -32,8 +32,8 @@ ir::Index Lowerer::lower_system_call(const CallExpression& call, ir::Builder& b)
     const Expression& cmd = *args[0];
     if (allow_system_ == ir::SystemAccess::Const) {
         if (fold_const(cmd, Fold::Runtime).bad()) {
-            fail("$system with --allow-system=const requires a constant command "
-                 "string; use --allow-system=full for a runtime-computed command");
+            refuse("$system with --allow-system=const requires a constant command "
+                   "string; use --allow-system=full for a runtime-computed command");
         }
     }
     return b.system(lower_string_arg(cmd, b), /*has_arg=*/1, l);

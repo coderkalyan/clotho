@@ -128,7 +128,8 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   registration (`kCommonSourceOptions` names them) so they cannot drift. Layout: 100
   columns, spellings ≤ 32 columns, descriptions wrap.
 - Diagnostics: one text client for slang's and Clotho's alike (incl.
-  `[unsupported-construct]`); `--color-diagnostics` forces colour, otherwise colour iff
+  `[unsupported-construct]` for a gap, `[disabled-by-default]` for a construct an option
+  such as `--allow-system` enables); `--color-diagnostics` forces colour, otherwise colour iff
   stderr is a colour terminal (`NO_COLOR` not consulted); never coloured to editors. A
   failure slang's Driver already printed is not followed by a second
   `bad-command-line` or `no top-level modules found`.

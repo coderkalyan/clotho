@@ -23,6 +23,10 @@ using namespace clotho;
 
 namespace {
 
+bool contains(const std::string& text, std::string_view needle) {
+    return text.find(needle) != std::string::npos;
+}
+
 // Lower `source` at the given access tier and JIT it, capturing everything the
 // design writes to stdout. `tier` is threaded into BOTH the compile-time gate
 // (lower_text) and the runtime backstop (run_jit's config).
@@ -72,6 +76,55 @@ TEST_CASE("$system is refused at compile time without --allow-system") {
       "module m; initial begin $system(\"true\"); $finish; end endmodule",
       ir::SystemAccess::Off);
     CHECK(diag.find("$system requires --allow-system") != std::string::npos);
+}
+
+// The refusal is an operator opt-in, not a gap: `[unsupported-construct]` would
+// send the user to the list of unimplemented constructs. Oracle: issue #34.
+TEST_CASE("$system refusal is not tagged as an unsupported construct") {
+    const LowerResult r =
+      lower_text("module m; initial void'($system(\"true\")); endmodule", nullptr, ir::SystemAccess::Off);
+    REQUIRE_FALSE(r.ok);
+    REQUIRE(r.diagnostics.size() == 1);
+    CHECK(r.diagnostics[0].origin == DiagnosticOrigin::Rejected);
+    CHECK(r.diagnostics[0].code == "disabled-by-default");
+    CHECK_FALSE(contains(r.diagnostic_text(), "[unsupported-construct]"));
+    CHECK(contains(r.diagnostic_text(), "--allow-system"));
+}
+
+// A class method built only because a static property initializer reaches it (LRM
+// 6.21) compiles to a warning plus a run-time fatal stub rather than refusing the
+// design; the warning carries the refusal's own tag.
+TEST_CASE("$system in a stubbed class method keeps the refusal's tag") {
+    const LowerResult r = lower_text("package p;\n"
+                                     "  class c;\n"
+                                     "    static function int f(); void'($system(\"true\")); return 1; endfunction\n"
+                                     "    static int x = f();\n"
+                                     "  endclass\n"
+                                     "endpackage\n"
+                                     "module m; initial $finish; endmodule",
+                                     nullptr,
+                                     ir::SystemAccess::Off);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    bool seen = false;
+    for (const Diagnostic& d : r.diagnostics) {
+        if (contains(d.message, "$system requires --allow-system")) {
+            seen = true;
+            CHECK(d.code == "disabled-by-default");
+        }
+    }
+    CHECK(seen);
+}
+
+TEST_CASE("$system const-tier refusal of a runtime command is not tagged as an unsupported construct") {
+    const LowerResult r =
+      lower_text("module m; string c = \"true\"; initial begin c = \"false\"; void'($system(c)); end endmodule",
+                 nullptr,
+                 ir::SystemAccess::Const);
+    REQUIRE_FALSE(r.ok);
+    REQUIRE(r.diagnostics.size() == 1);
+    CHECK(r.diagnostics[0].origin == DiagnosticOrigin::Rejected);
+    CHECK(r.diagnostics[0].code == "disabled-by-default");
+    CHECK(contains(r.diagnostic_text(), "--allow-system=full"));
 }
 
 TEST_CASE("$system const tier requires a constant command string") {
