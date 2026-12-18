@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -662,6 +663,21 @@ TEST_CASE("an input port the module drives is refused unless coercion is allowed
     CHECK(text.find("coerced to 'inout'") == std::string::npos);
     // With the flag the two nets are one net: the module's driver reaches `w`.
     CHECK(run_coerced(kInputDrivenInside) == "1\n");
+}
+
+// Not a gap: coercion is an operator opt-in, so the tag must not send the user to
+// the list of unimplemented constructs. Oracle: issue #34.
+TEST_CASE("the port-coercion refusal is not tagged as an unsupported construct") {
+    for (const std::string_view src : { kInputDrivenInside, kOutputReadWhileDriven }) {
+        const LowerResult r = lower_text(src);
+        REQUIRE_FALSE(r.ok);
+        const auto refusal =
+          std::ranges::find_if(r.diagnostics, [](const Diagnostic& d) { return d.severity == Severity::Error; });
+        REQUIRE(refusal != r.diagnostics.end());
+        CHECK(refusal->origin == DiagnosticOrigin::Rejected);
+        CHECK(refusal->code == "disabled-by-default");
+        CHECK(r.diagnostic_text().find("[unsupported-construct]") == std::string::npos);
+    }
 }
 
 TEST_CASE("an output port read by its module while its net has other drivers is refused unless coercion is allowed") {

@@ -970,11 +970,11 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
             const std::string port = std::string(input ? "input" : "output") + " port '" +
                                      std::string(p.name.empty() ? p.internalSymbol->name : p.name) + "'";
             if (!allow_port_coercion_) {
-                fail(port +
-                     (input ? " is driven from inside the module"
-                            : " is read inside the module while its net has other drivers") +
-                     "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); pass --allow-port-coercion to "
-                     "coerce it");
+                refuse(port +
+                       (input ? " is driven from inside the module"
+                              : " is read inside the module while its net has other drivers") +
+                       "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); pass "
+                       "--allow-port-coercion to coerce it");
             }
             const Expression& c =
               expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;

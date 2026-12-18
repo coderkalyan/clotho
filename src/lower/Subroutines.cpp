@@ -1333,7 +1333,7 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
                                          ir::Builder::Mark       body_mark) {
     b.rollback(body_mark);
     report(Severity::Warning,
-           "unsupported-construct",
+           e.code,
            e.message + "; '" + std::string(sub.name) + "' compiles to a run-time fatal stub",
            e.span);
     const ir::SourceLoc el     = to_source_loc(sub.location);

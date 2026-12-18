@@ -1005,11 +1005,8 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         // A structural failure (an instance, generate block or instance array),
         // which the member walk deliberately does not recover from because
         // continuing would misalign the scope tree. No module is produced.
-        result.diagnostics.push_back(Diagnostic{ .severity = Severity::Error,
-                                                 .origin   = DiagnosticOrigin::Unsupported,
-                                                 .code     = "unsupported-construct",
-                                                 .message  = e.message,
-                                                 .span     = e.span });
+        result.diagnostics.push_back(Diagnostic{
+          .severity = Severity::Error, .origin = e.origin, .code = e.code, .message = e.message, .span = e.span });
         return result;
     }
     // The frontend's output is a design of units; the backend still consumes
