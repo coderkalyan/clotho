@@ -675,13 +675,21 @@ bool emit_llvm_modules(const Module& m, std::vector<ModuleIr>& out, const Simula
 // thread: a TargetMachine is not meant to be shared.
 static llvm::Expected<std::unique_ptr<llvm::TargetMachine>>
 object_machine(const llvm::orc::JITTargetMachineBuilder& target, bool o3) {
+    llvm::Triple triple = target.getTargetTriple();
+#if defined(__APPLE__)
+    // The host triple names the macOS LLVM was built on. An executable links for the
+    // oldest macOS clotho itself runs on (link_host in src/link/Link.cpp), and lld
+    // warns about each object that claims a newer one.
+    const unsigned min = __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__;
+    triple.setOSName("macosx" + std::to_string(min / 10000) + "." + std::to_string(min / 100 % 100));
+#endif
     std::string error;
-    const auto* llvm_target = llvm::TargetRegistry::lookupTarget(target.getTargetTriple(), error);
+    const auto* llvm_target = llvm::TargetRegistry::lookupTarget(triple, error);
     if (llvm_target == nullptr) {
         return llvm::createStringError(llvm::inconvertibleErrorCode(), error);
     }
     std::unique_ptr<llvm::TargetMachine> tm(
-      llvm_target->createTargetMachine(target.getTargetTriple(),
+      llvm_target->createTargetMachine(triple,
                                        target.getCPU(),
                                        target.getFeatures().getString(),
                                        llvm::TargetOptions(),
