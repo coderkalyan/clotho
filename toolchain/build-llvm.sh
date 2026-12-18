@@ -41,7 +41,10 @@ if [ ! -d "$src" ]; then
     else
         echo "$sha256  $archive" | shasum -a 256 -c -
     fi
-    tar -xf "$archive" -C "$work"
+    # GNU tar reads `D:/...` as a remote host; Git for Windows' tar is GNU tar.
+    local_flag=
+    case $(uname -s) in MINGW* | MSYS*) local_flag=--force-local ;; esac
+    tar $local_flag -xf "$archive" -C "$work"
 fi
 
 cmake -S "$src/llvm" -B "$work/build" -G Ninja -C "$here/llvm.cmake" \
