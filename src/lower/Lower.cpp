@@ -146,8 +146,9 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
     // Constructs the LRM makes illegal -- "shall be an error", "shall not", or no
     // derivation from the Annex A grammar -- that slang accepts with a warning for
     // compatibility with other tools. Clotho rejects source the LRM rejects.
-    // Most are errors in slang's own driver without --compat, but Clotho issues
-    // diagnostics through its own engine, which starts from slang's defaults.
+    // Most are errors by default in slang's own driver (driver/CompatSettings.cpp),
+    // which `clotho run` reports through, but not in a fresh engine (lower_text), so
+    // every entry point gets them from here.
     for (const slang::DiagCode code : {
            slang::diag::EnumRangeLiteral,              // 6.19.2
            slang::diag::EmptyUdpPort,                  // A.5.4
@@ -176,6 +177,7 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
            slang::diag::CrossIdentInBinsof,            // 19.6
            slang::diag::RefArgForkJoin,                // 9.3.2
            slang::diag::CannotIndexScalar,             // 11.5.1
+           slang::diag::RangeSelectReversed,           // 11.5.1
            slang::diag::VirtualArgNameMismatch,        // 8.20
            slang::diag::ParameterDoesNotExist,         // 23.10.2.2
          }) {
@@ -1137,6 +1139,23 @@ DiagStyle style_of(slang::driver::Driver& dr) {
     // setWarningOptions rebuilds the severity table from the current one, and Clotho's
     // own severity policy is applied after this (apply_severity_policy), so no `-W`
     // option can demote a promotion it makes.
+    //
+    // The Driver makes a few warnings errors by default (driver/CompatSettings.cpp)
+    // that the LRM defines as legal, so their baseline goes back to a warning here,
+    // before the user's options: `-Werror=range-oob` still makes one an error. A
+    // fresh engine (lower_text) has them as warnings already.
+    //  - LRM 11.5.1: a bit-select out of bounds reads x (0 for a 2-state value), a
+    //    part-select reads x for each bit out of range, and a write changes only the
+    //    bits in range.
+    //  - Leftover arguments of $sformat / $sformatf. 21.2.1.1 displays an argument
+    //    with no format specification in the default format, and 21.3.3 gives
+    //    $sformat $display's specifiers without saying what becomes of an argument
+    //    the format does not consume. Read as $display does it, which the runtime
+    //    formatter implements (docs/LRM_NOTES.md, note 77).
+    for (const slang::DiagCode code : { slang::diag::IndexOOB, slang::diag::RangeOOB, slang::diag::RangeWidthOOB,
+                                        slang::diag::FormatTooManyArgs }) {
+        dr.diagEngine.setBaselineSeverity(code, slang::DiagnosticSeverity::Warning);
+    }
     std::vector<std::string> warning_options{ "everything" };
     warning_options.insert(warning_options.end(), o.warningOptions.begin(), o.warningOptions.end());
     style.option_diags = dr.diagEngine.setWarningOptions(warning_options);

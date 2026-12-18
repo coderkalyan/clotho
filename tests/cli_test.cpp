@@ -1203,6 +1203,73 @@ TEST_CASE("cli: design diagnostics are coloured only when asked for, on a pipe")
     }
 }
 
+// What `clotho run` makes of a constant select outside its vector, which takes its
+// diagnostics' severities from the Driver's engine and slang's defaults there
+// (lower_text uses neither). LRM 11.5.1 defines the result, so the design runs with a
+// warning: an out-of-bounds bit-select reads x (4-state) or 0 (2-state); a part-select
+// reads x for each bit out of range and a write changes only the bits in range. A
+// part-select whose first bound is the less significant breaks a "shall" of the same
+// clause and is refused. Oracle: the clause; x[4:3] = 2'b01 writes 1 to bit 3 only,
+// so x is 1000, x[2 +: 4] is bits 5..2.
+TEST_CASE("cli: run warns about a constant select out of range and runs it as LRM 11.5.1 says") {
+    const Scratch s;
+    SUBCASE("out of range: a warning, and the clause's values") {
+        const fs::path design = s.write("oob.sv", R"(module top;
+  logic [3:0] x = 4'b0000;
+  bit   [3:0] y = 4'b0101;
+  initial begin
+    x[5] = 1'b1;
+    x[4:3] = 2'b01;
+    $display("x=%b a=%b b=%b c=%b d=%b e=%b", x, x[6:5], x[4:3], x[7], y[9], x[2 +: 4]);
+  end
+endmodule
+)");
+        const Result   r      = s.run(std::format("run \"{}\"", design.string()));
+        CHECK(r.code == 0);
+        CHECK(r.out == "x=1000 a=xx b=x1 c=x d=0 e=xx10\n");
+        CHECK(contains(r.err, "warning: cannot refer to element 5"));
+        CHECK(contains(r.err, "warning: cannot select range of [4:3]"));
+        CHECK_FALSE(contains(r.err, "error:"));
+
+        // A stricter run asks for it: the warning is the default, not a ceiling.
+        const Result strict = s.run(std::format("run -Werror=range-oob \"{}\"", design.string()));
+        CHECK(strict.code == 1);
+        CHECK(contains(strict.err, "error: cannot select range of [4:3]"));
+    }
+    SUBCASE("reversed: refused") {
+        const fs::path design = s.write("rev.sv", "module top;\n  logic [3:0] x = 4'b0101;\n"
+                                                  "  initial $display(\"%b\", x[0:3]);\nendmodule\n");
+        const Result   r      = s.run(std::format("run \"{}\"", design.string()));
+        CHECK(r.code == 1);
+        CHECK(contains(r.err, "error: range of selection [0:3]"));
+    }
+}
+
+// docs/LRM_NOTES.md note 77: an argument after the format string that no specification
+// consumes is shown in the default format, as 21.2.1.1 has $display do, so the two
+// strings below are equal. Oracle: that equality, not Clotho's spelling of either.
+TEST_CASE("cli: leftover arguments of $sformatf are a warning and print as $display prints them") {
+    const Scratch  s;
+    const fs::path design = s.write("fmt.sv", R"(module top;
+  int a = 1, b = 2;
+  initial begin
+    string left, spelled;
+    left    = $sformatf("%0d", a, b);
+    spelled = $sformatf("%0d%d", a, b);
+    $display("%0d", left == spelled);
+  end
+endmodule
+)");
+    const Result   r      = s.run(std::format("run \"{}\"", design.string()));
+    CHECK(r.code == 0);
+    CHECK(r.out == "1\n");
+    CHECK(contains(r.err, "warning: too many arguments provided for format string"));
+
+    const Result strict = s.run(std::format("run -Werror=format-too-many-args \"{}\"", design.string()));
+    CHECK(strict.code == 1);
+    CHECK(contains(strict.err, "error: too many arguments provided for format string"));
+}
+
 // What a design's diagnostics honour of slang's diagnostic options: `-W`, `-Werror`,
 // `--error-limit`, `--suppress-warnings` and `--waiver-file` used to configure only the
 // Driver's own engine, which reports nothing of the design. Oracle: slang's own

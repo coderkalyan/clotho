@@ -31,7 +31,6 @@ race regress-sv_sv_ps_array_cassign_iv 4.7/4.8: checks x right after the task wr
 race regress-sv_sv_var_module_input1_iv 4.7/4.9.1: an initial reads a var input port at t=0, unordered against the implied continuous assignment (23.3.3.2)
 race regress-sv_sv_var_module_input2_iv 4.7/4.9.1: same as sv_var_module_input1 (input var ports read at t=0)
 race regress-vlg_pr1662508_iv 4.7/9.2: the order in which always and initial start at t=0 is open; Clotho arms the always first, so the initial's clk=0 (x to 0) is a negedge it sees, iverilog starts in source order and misses it
-race regress-vlg_pr587_iv 4.7/4.9.1: fails only at the t=0 negedge clk, where x is already 0 but the input-port copy has not propagated; net collapsing is only permissible (23.3.3.7)
 race regress-vlg_sdw_dsbl_iv 4.7: at t=15 working=0 (resumed from a #5 set at t=10) and disable my_block (resumed from #15 set at t=0) are both active
 race regress-vlg_vardly_iv 4.7: at t=7 the always block's #tdelay wakeup and the checker's #1 wakeup are both active
 
