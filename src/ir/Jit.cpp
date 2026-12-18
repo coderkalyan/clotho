@@ -42,25 +42,24 @@
 #include "runtime/Trace.h"
 #include "runtime/svdpi.h"
 
-#if defined(__MINGW32__)
 // The 128-bit arithmetic helpers the backend emits for wide (>64-bit) operands.
-// A dynamically linked host finds these through libgcc_s in the process symbol
-// table, but the MinGW toolchain links libgcc statically -- and clotho's own
-// native code never divides a 128-bit integer, so the objects defining them are
-// not pulled in at all and there is nothing to export. Naming them here forces
-// the link and gives the JIT something to bind to.
+// The process symbol table has them only where the C++ runtime's support library
+// is a shared one (libgcc_s). A release links it statically (CLOTHO_STATIC_RUNTIME),
+// as MinGW always does, and clotho's own native code never divides a 128-bit
+// integer, so the objects defining them are not pulled in at all and there is
+// nothing to export. Naming them here forces the link and gives the JIT something
+// to bind to.
 extern "C" {
 __int128          __divti3(__int128, __int128);
 __int128          __modti3(__int128, __int128);
 unsigned __int128 __udivti3(unsigned __int128, unsigned __int128);
 unsigned __int128 __umodti3(unsigned __int128, unsigned __int128);
 }
-#if defined(__x86_64__)
+#if defined(__MINGW32__) && defined(__x86_64__)
 // libgcc's stack-probe helper, x86_64-only — AArch64 Windows has no such
 // symbol. Declared here only to take its address; the calling convention is
 // private to the compiler, so it is never called from C++.
 extern "C" void ___chkstk_ms(void);
-#endif
 #endif
 
 namespace clotho::ir {
@@ -703,19 +702,16 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("memcpy", &std::memcpy);
     expose("memmove", &std::memmove);
     expose("memcmp", &std::memcmp);
-#if defined(__MINGW32__)
-    // Symbols a MinGW target emits that live in the static CRT and libgcc, where
-    // the process-symbol generator below cannot see them: the 128-bit division
-    // helpers, and ___chkstk_ms, the stack-probe helper for frames larger than a
-    // page, which process bodies with wide state reach readily (x86_64 only;
-    // AArch64 Windows has no such symbol).
+    // The 128-bit division helpers (declared above), which the process-symbol
+    // generator below cannot see when they are linked statically.
     expose("__divti3", &__divti3);
     expose("__modti3", &__modti3);
     expose("__udivti3", &__udivti3);
     expose("__umodti3", &__umodti3);
-#if defined(__x86_64__)
+#if defined(__MINGW32__) && defined(__x86_64__)
+    // ___chkstk_ms, the stack-probe helper for frames larger than a page, which
+    // process bodies with wide state reach readily; it lives in the static CRT.
     expose("___chkstk_ms", &___chkstk_ms);
-#endif
 #endif
     if (auto err = jd.define(llvm::orc::absoluteSymbols(std::move(rt_syms)))) {
         llvm::errs() << "jit: " << llvm::toString(std::move(err)) << "\n";
@@ -794,17 +790,16 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     jd.addGenerator(std::move(*crt_gen));
 #endif
 
-    // Resolve the compiler-rt/libgcc builtins the backend emits for wide
-    // (>64-bit) arithmetic: __multi3 for multiply, __udivti3 / __umodti3 and
-    // their signed siblings for divide/modulo. They are linked into this process
-    // (libgcc_s), so expose the process symbol table to the JIT for the libcalls.
-    auto builtins = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
+    // Everything else the generated code calls outside the runtime is in the C
+    // library (libm's routines, Backend::libm_call), which every build links
+    // shared, so expose the process symbol table to the JIT for those calls.
+    auto process = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
       (*jit)->getDataLayout().getGlobalPrefix());
-    if (!builtins) {
-        llvm::errs() << "jit: " << llvm::toString(builtins.takeError()) << "\n";
+    if (!process) {
+        llvm::errs() << "jit: " << llvm::toString(process.takeError()) << "\n";
         return -1;
     }
-    jd.addGenerator(std::move(*builtins));
+    jd.addGenerator(std::move(*process));
 
     // Every module is optimized on the pool and handed to ORC, which compiles them
     // when `clotho_main` is looked up below. A tier-up keeps their unoptimized
