@@ -1,7 +1,7 @@
 name: CI
 
-# Tiered by trigger, because GitHub bills macOS at 10x and Windows at 2x the
-# Linux minute rate. Feature-branch pushes get the cheap Linux x64 job only;
+# Tiered by trigger, because the macOS and Windows runners are slower and
+# scarcer than the Linux ones. Feature-branch pushes get the Linux x64 job only;
 # every platform runs on main, nightly, and on demand.
 on:
   push:
@@ -36,11 +36,16 @@ env:
   LLVM_RELEASE: "22.1.8"
   MSYS2_LLVM_PKGREL: "3"
   CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_MAXSIZE: 1G
+  # One build's objects take about 0.1 GB on every platform; a run holds at most
+  # the restored build and its own before the trim.
+  CCACHE_MAXSIZE: 500M
   # The frontend and backend precompile their internal headers; ccache only
   # caches files built against a PCH with this sloppiness
   # (https://ccache.dev/manual/4.7.4.html#_precompiled_headers).
   CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+  # Zig's caches, in the workspace so the libsva build can be restored (below).
+  ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+  ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
   # libsva is a Zig static library clotho's frontend links at build time
   # (docs/design/concurrent-assertions.md §1); pin the commit CI builds
   # against rather than floating on whatever main happens to be, since
@@ -59,6 +64,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
+      save_caches: ${{ steps.plan.outputs.save_caches }}
     steps:
       - id: plan
         shell: bash
@@ -82,7 +88,6 @@ jobs:
             {"name": "linux-x64",     "runner": "ubuntu-24.04",    "shell": "bash", "cmake": "-DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_RT_BITCODE=ON"},
             {"name": "linux-arm64",   "runner": "ubuntu-24.04-arm", "shell": "bash"},
             {"name": "macos-arm64",   "runner": "macos-15",        "shell": "bash"},
-            {"name": "macos-x64",     "runner": "macos-15-intel",  "shell": "bash"},
             {"name": "windows-x64",   "runner": "windows-2025",   "msystem": "CLANG64",    "shell": "msys2 {0}", "zig": "x86_64-windows",  "zig_sha256": "68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e"},
             {"name": "windows-arm64", "runner": "windows-11-arm",  "msystem": "CLANGARM64", "shell": "msys2 {0}", "zig": "x86_64-windows",  "zig_sha256": "68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e", "cmake": "-DCLOTHO_LIBSVA_ZIG_TARGET=aarch64-windows-gnu", "experimental": true},
             {"name": "linux-x64-sanitize", "runner": "ubuntu-24.04", "shell": "bash", "cmake": "-DCLOTHO_EXTRA_ASSERTS=ON -DCLOTHO_SANITIZE=ON"}
@@ -106,11 +111,21 @@ jobs:
             echo "matrix=$(jq -c '[.[0]]' all.json)" >> "$GITHUB_OUTPUT"
           fi
           echo "full tier: $full"
+          # Caches are restored everywhere but saved only from main and ci/*:
+          # an entry saved on any other ref is readable from that ref alone.
+          case "${{ github.ref }}" in
+            refs/heads/main|refs/heads/ci/*) save=true ;;
+            *) save=false ;;
+          esac
+          echo "save_caches=$save" >> "$GITHUB_OUTPUT"
 
   build:
     name: ${{ matrix.name }}
     needs: plan
     runs-on: ${{ matrix.runner }}
+    # Well above the slowest cold build; a hang otherwise runs to GitHub's
+    # six-hour limit.
+    timeout-minutes: 90
     # windows-arm64 is still the only target with known failures, so it alone
     # stays advisory; every other target gates.
     continue-on-error: ${{ matrix.experimental == true }}
@@ -135,6 +150,8 @@ jobs:
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+          # The libsva build's cache is restored and saved below, keyed on the pins.
+          use-cache: false
 
       # -- toolchain --------------------------------------------------------
       # LLVM is never built here: a source build is tens of minutes and the
@@ -267,25 +284,48 @@ jobs:
           git -C ../libsva checkout "$LIBSVA_REF"
 
       # -- caches -----------------------------------------------------------
+      # Restored here on every run, saved after the tests only where plan's
+      # save_caches says, and saved even when the tests fail. Each key is a
+      # family, `/`, and one segment; prune-caches keeps the newest entry of each
+      # family.
+      #
       # slang is pinned to a SHA, so FetchContent does a full (non-shallow)
       # clone of it every run. Cache the populated sources, keyed on the pins.
-      - name: Cache fetched dependencies
-        uses: actions/cache@v4
+      - name: Restore fetched dependencies
+        id: deps
+        uses: actions/cache/restore@v4
         with:
           path: |
             build/_deps/*-src
             build/_deps/*-subbuild
-          key: deps-${{ matrix.name }}-${{ hashFiles('CMakeLists.txt') }}
+          key: deps-${{ matrix.name }}/${{ hashFiles('CMakeLists.txt') }}
 
-      - name: Cache ccache
-        uses: actions/cache@v4
+      # The libsva build, which the zig and libsva pins fix.
+      - name: Restore the Zig cache
+        id: zig
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-cache
+          key: zig-${{ matrix.name }}/${{ env.ZIG_VERSION }}_${{ env.LIBSVA_REF }}
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ matrix.name }}-${{ github.sha }}
-          restore-keys: ccache-${{ matrix.name }}-
+          key: ccache-${{ matrix.name }}/${{ github.run_id }}_${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.name }}/
+
+      # ccache updates an entry's time on every hit, so the trim below can tell
+      # what this run used from what it restored. The statistics are kept in the
+      # cache directory; zero them so they describe this run.
+      - name: Mark the start of the build
+        run: |
+          echo "CACHE_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          ccache --zero-stats
 
       # -- build and test ---------------------------------------------------
       - name: Configure
+        id: configure
         run: |
           set -eux
           # Deliberately not a bash array: the macOS runners' /bin/bash is 3.2,
@@ -305,6 +345,7 @@ jobs:
             $launcher ${{ matrix.cmake }}
 
       - name: Build
+        id: build
         run: cmake --build build --target clotho_test clotho_cli
 
       - name: Test
@@ -343,6 +384,78 @@ jobs:
       - name: ccache statistics
         if: always()
         run: ccache --show-stats
+
+      # -- cache saves ------------------------------------------------------
+      # Entries the build did not use are from earlier commits; dropping them
+      # keeps the saved cache to one build's worth.
+      - name: Trim ccache to this build
+        id: trim
+        if: ${{ !cancelled() && needs.plan.outputs.save_caches == 'true' && steps.configure.outcome == 'success' }}
+        run: |
+          set -eu
+          ccache --evict-older-than "$(( $(date +%s) - CACHE_EPOCH + 60 ))s"
+          ccache --show-stats
+
+      - name: Save ccache
+        if: ${{ !cancelled() && steps.trim.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.name }}/${{ github.run_id }}_${{ github.run_attempt }}
+
+      - name: Save fetched dependencies
+        if: ${{ !cancelled() && needs.plan.outputs.save_caches == 'true' && steps.deps.outputs.cache-hit != 'true' && steps.configure.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/_deps/*-src
+            build/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Save the Zig cache
+        if: ${{ !cancelled() && needs.plan.outputs.save_caches == 'true' && steps.zig.outputs.cache-hit != 'true' && steps.build.outcome == 'success' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .zig-cache
+          key: ${{ steps.zig.outputs.cache-primary-key }}
+
+  # Cache entries are immutable, so every save adds one. GitHub evicts an entry
+  # only after seven days unused or when the repository passes its quota, and
+  # then the oldest first, whatever platform it serves. Keep the newest entry
+  # of each family on this ref and delete the rest.
+  prune-caches:
+    name: prune caches
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.outputs.save_caches == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete superseded entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # A family is the key up to its last `/` for this workflow's own
+          # caches, and up to `-files:` for msys2/setup-msys2's package cache,
+          # which adds an entry whenever an MSYS2 package changes. Other keys
+          # (setup-zig's download, one per zig version) are left alone.
+          gh cache list --ref "$GITHUB_REF" --limit 1000 --json id,key,createdAt \
+            | jq -r '
+                map(. + {family: (
+                  if (.key | contains("/")) then (.key | sub("/[^/]*$"; ""))
+                  elif (.key | startswith("msys2-")) then (.key | sub("-files:.*$"; ""))
+                  else null end)})
+                | map(select(.family != null))
+                | group_by(.family)[]
+                | sort_by(.createdAt) | .[:-1][]
+                | "\(.id) \(.key)"' \
+            | while read -r id key; do
+                echo "deleting $key"
+                gh cache delete "$id"
+              done
 
   # sv-tests (https://github.com/chipsalliance/sv-tests) against the linux-x64
   # binary, nightly. Any crash fails the job (docs/VERIFICATION.md); the

@@ -1,7 +1,7 @@
 # Continuous integration
 
 `.github/workflows/ci.yml` builds clotho and runs the correctness suite
-(`clotho_test`) plus a CLI smoke run on six targets. The performance cases under
+(`clotho_test`) plus a CLI smoke run on five targets. The performance cases under
 `tests/perf/` are deliberately excluded — they are measurement, not pass/fail.
 
 ## Triggers
@@ -13,7 +13,7 @@ where a platform regression would otherwise escape:
 | trigger | platforms |
 |---|---|
 | push to a feature branch, pull request | linux-x64 |
-| push to `main`, push to a `ci/*` branch, nightly (07:00 UTC), `workflow_dispatch` | all six, plus linux-x64-sanitize |
+| push to `main`, push to a `ci/*` branch, nightly (07:00 UTC), `workflow_dispatch` | all five, plus linux-x64-sanitize |
 
 `ci/*` exists because GitHub only offers `workflow_dispatch` for workflows that
 already exist on the default branch — without it there is no way to exercise the
@@ -72,7 +72,7 @@ both the CMake package and the development libraries:
 | platform | source of LLVM 22 |
 |---|---|
 | linux-x64, linux-arm64 | `apt.llvm.org` `llvm-22-dev` (the repo publishes amd64 and arm64) |
-| macos-arm64, macos-x64 | Homebrew `llvm@22` |
+| macos-arm64 | Homebrew `llvm@22` |
 | windows-x64, windows-arm64 | MSYS2 `CLANG64` / `CLANGARM64`, whose `llvm` package is 22.1.8 |
 
 Windows deliberately does *not* use LLVM's own release tarball. The only
@@ -87,11 +87,20 @@ the same LLVM 22.1.8 as a MinGW-w64/UCRT build, so none of those arise — and
 it is a ~600 MB pacman install rather than an 862 MB download plus a 3.5 GB
 extraction.
 
-What is cached is `ccache` and the FetchContent sources — slang is pinned to a
+What is cached is `ccache`, the FetchContent sources — slang is pinned to a
 SHA, so its clone cannot be shallow, and it dominates cold-build time far more
-than LLVM acquisition does. Caches live in GitHub's own Actions cache service,
-scoped per ref: a branch restores from its own ref or the default branch, never
-from a sibling, so a new branch cold-builds once until `main` has a cache.
+than LLVM acquisition does — and Zig's build of libsva, keyed on the Zig and
+libsva pins. Caches live in GitHub's own Actions cache service, 10 GB per
+repository, scoped per ref: a branch restores from its own ref or the default
+branch, never from a sibling, so a new branch cold-builds once until `main` has
+a cache.
+
+Every run restores; only `main` and `ci/*` save, so pull requests and feature
+branches add nothing. A save happens even when the tests fail. Before saving,
+ccache is trimmed to the entries this build used (ccache updates an entry's time
+on every hit), so the saved cache is one build's worth however many commits fed
+it. Entries are immutable, so each save adds one; the `prune-caches` job keeps the
+newest entry of each cache on the ref and deletes the rest.
 
 ccache cannot be trusted with `#embed`: it keys a translation unit on its
 preprocessed text and headers, not on the bytes `#embed` reads, so a cached
@@ -140,6 +149,11 @@ that tries is rejected outright with no jobs scheduled at all.
 windows-arm64 included (106 of 106 ctest entries).
 
 Only windows-arm64 is advisory (`continue-on-error`); every other target gates.
+
+**macOS on Intel is not built.** Homebrew stopped building bottles for it in
+September 2026, so `brew install` compiled LLVM and its dependencies from source
+and ran into GitHub's six-hour job limit; LLVM publishes no x86_64 macOS release
+of 22; and GitHub retires its Intel macOS runners in 2027.
 
 **windows-arm64 never built libsva** before `c7978f9d`: every run from
 2026-10-19, when Zig entered CI, until then crashed (exit `0xC0000005`) in the
