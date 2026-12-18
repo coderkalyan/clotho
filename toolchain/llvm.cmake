@@ -44,8 +44,6 @@ foreach(part SANITIZERS XRAY LIBFUZZER PROFILE MEMPROF ORC GWP_ASAN CTX_PROFILE)
   set(COMPILER_RT_BUILD_${part} OFF CACHE BOOL "")
 endforeach()
 set(COMPILER_RT_INCLUDE_TESTS OFF CACHE BOOL "")
-# Only the target clang builds for by default: an x86-64 Linux host would add i386.
-set(COMPILER_RT_DEFAULT_TARGET_ONLY ON CACHE BOOL "")
 
 # A static clang or lld link holds most of LLVM in memory at once.
 set(LLVM_PARALLEL_LINK_JOBS 2 CACHE STRING "")
