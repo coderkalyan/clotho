@@ -209,9 +209,11 @@ What it took to get Windows this far, in case any of it recurs:
 - `ENABLE_EXPORTS` exports nothing from a PE executable, so DPI-C imports
   defined in the test TUs were invisible to the JIT: `-Wl,--export-all-symbols`.
 - `__udivti3` / `__umodti3` / `___chkstk_ms` had to be named explicitly. A
-  dynamically linked host finds them via libgcc_s in the process symbol table;
-  MinGW links libgcc statically and clotho's native code never divides a
-  128-bit integer, so nothing pulled them in to be exported.
+  host linked against libgcc_s finds them in the process symbol table; MinGW
+  links libgcc statically and clotho's native code never divides a 128-bit
+  integer, so nothing pulled them in to be exported. A release build links
+  libgcc statically everywhere (`CLOTHO_STATIC_RUNTIME`), so the division
+  helpers are now named on every platform.
 - `$system`'s return encoding is platform-defined.
 
 ## Designs run out of process
