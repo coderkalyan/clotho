@@ -209,6 +209,19 @@ if(WIN32)
   set(SLANG_USE_MIMALLOC OFF CACHE BOOL "" FORCE)
 endif()
 
+# Elsewhere mimalloc replaces malloc and free for the whole process. slang pins
+# v3.3.2, whose free indexes a page map that its first allocation creates; glibc 2.44
+# calls free(NULL) from libstdc++'s static initializers before any allocation, so a
+# clotho built with it crashes before main on such a system
+# (https://github.com/microsoft/mimalloc/issues/1341). v3.4.4 starts from a static
+# page map that maps NULL. The first declaration of a dependency is the one
+# FetchContent uses, so this one precedes slang's.
+FetchContent_Declare(
+  mimalloc
+  GIT_REPOSITORY https://github.com/microsoft/mimalloc.git
+  GIT_TAG        1f06f694972279bbc7ec72902e8570f5784d0fc9 # v3.4.4
+)
+
 # CMake reruns a FetchContent patch step only when its command changes, so a new or
 # edited patch would never reach an existing build's slang checkout. The command
 # therefore carries a hash of the whole patch set; ApplySlangPatch.cmake ignores it.
