@@ -307,7 +307,7 @@ Backend::GenBranch Backend::gen_cond_br(llvm::Value*      cond,
                                         llvm::BasicBlock* taken,
                                         llvm::BasicBlock* other,
                                         llvm::MDNode*     fallback) {
-    llvm::BranchInst* const br = b_.CreateCondBr(cond, taken, other, fallback);
+    llvm::CondBrInst* const br = b_.CreateCondBr(cond, taken, other, fallback);
     GenBranch               g;
     if (gen_inst_ == kNoGenInst) {
         return g;

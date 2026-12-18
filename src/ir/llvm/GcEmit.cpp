@@ -1238,7 +1238,7 @@ void Backend::emit_gc_frame_resumed() {
     llvm::Value* ran = b_.CreateLoad(b_.getInt8Ty(), b_.CreateStructGEP(nty, gc_frame_node_, kGcFrameRan), "gc.ran");
     auto*        retired = llvm::BasicBlock::Create(ctx_, "gc.frame.retired", fn);
     auto*        done    = llvm::BasicBlock::Create(ctx_, "gc.frame.resumed", fn);
-    llvm::BranchInst* br = b_.CreateCondBr(b_.CreateICmpEQ(ran, b_.getInt8(0), "gc.retired"), retired, done);
+    llvm::CondBrInst* br = b_.CreateCondBr(b_.CreateICmpEQ(ran, b_.getInt8(0), "gc.retired"), retired, done);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
     b_.SetInsertPoint(retired);
     auto* call = b_.CreateCall(gc_frame_ran_fn(), { gc_frame_node_ });
@@ -1375,7 +1375,7 @@ llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
     // cursor and limit are published together and are both null then, so the
     // compare fails and the slow path refills (Gc.h:169-176).
     llvm::Value*      fits = b_.CreateICmpULE(next, lim, "gc.fits");
-    llvm::BranchInst* br   = b_.CreateCondBr(fits, fast, slow);
+    llvm::CondBrInst* br   = b_.CreateCondBr(fits, fast, slow);
     br->setMetadata(llvm::LLVMContext::MD_prof,
                     llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
 
@@ -1497,7 +1497,7 @@ void Backend::emit_gc_safepoint(llvm::Value* wheel) {
     llvm::Value* slot    = gc_mut_ptr(GcMutField::Request, "gc.reqp");
     llvm::Value*      req = b_.CreateLoad(b_.getInt32Ty(), slot, "gc.request");
     llvm::Value*      due = b_.CreateICmpNE(req, b_.getInt32(0), "gc.due");
-    llvm::BranchInst* br  = b_.CreateCondBr(due, collect, done);
+    llvm::CondBrInst* br  = b_.CreateCondBr(due, collect, done);
     br->setMetadata(llvm::LLVMContext::MD_prof,
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
@@ -1575,7 +1575,7 @@ void Backend::emit_gc_barrier(llvm::Value* owner) {
     llvm::Value* due = b_.CreateICmpEQ(age, b_.getInt8(RT_GC_META_MARK), "gc.unlogged");
     auto*        remember = llvm::BasicBlock::Create(ctx_, "gc.remember", fn);
     auto*        done     = llvm::BasicBlock::Create(ctx_, "gc.logged", fn);
-    llvm::BranchInst* br  = b_.CreateCondBr(due, remember, done);
+    llvm::CondBrInst* br  = b_.CreateCondBr(due, remember, done);
     br->setMetadata(llvm::LLVMContext::MD_prof,
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
@@ -1717,7 +1717,7 @@ void Backend::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite wha
         llvm::Value* ptr = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
         clean            = b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), ptr, "gc.card"), b_.getInt8(0));
     }
-    llvm::BranchInst* br = b_.CreateCondBr(clean, cold, done);
+    llvm::CondBrInst* br = b_.CreateCondBr(clean, cold, done);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
     b_.SetInsertPoint(cold);
     auto* call = b_.CreateCall(gc_note_state_store_fn(), { addr, b_.getInt64(span) });

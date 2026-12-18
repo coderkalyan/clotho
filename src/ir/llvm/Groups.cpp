@@ -299,7 +299,7 @@ void absorb_sole_callee(llvm::CallInst* call) {
     before->getTerminator()->setSuccessor(0, body);
     for (llvm::BasicBlock* bb : blocks) {
         if (auto* ret = llvm::dyn_cast<llvm::ReturnInst>(bb->getTerminator())) {
-            llvm::BranchInst::Create(after, ret->getIterator());
+            llvm::UncondBrInst::Create(after, ret->getIterator());
             ret->eraseFromParent();
         }
     }
