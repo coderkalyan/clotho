@@ -40,16 +40,33 @@ with the clotho runner from the `coderkalyan/sv-tests` fork, pinned by
 `SV_TESTS_REF`. `.github/scripts/sv-tests-summary.py` classifies each test as
 pass, self-check (sv-tests counts a pass but the design printed `FAILED`, as
 ivtest designs do when their own checks fail), crash, timeout, ran (exit 0 but
-failed: a wrong result or an accepted invalid design), rejected, trace (the
-binary's scheduler trace check, which the extra asserts turn on, ended the run
+failed: a wrong result or an accepted invalid design), unsupported (refused with an
+`[unsupported-construct]` diagnostic, or a `FATAL:` line saying a construct is not
+supported once the run reached it), error (any other non-zero exit: a compile error
+or a fatal error during the run; listed, but not yet a failure of the job), trace
+(the binary's scheduler trace check, which the extra asserts turn on, ended the run
 at a broken rule and printed `clotho: scheduler trace violation:`; read before
-pass and rejected) or xz-audit (the binary's x/z audit, which the extra asserts
+pass and unsupported) or xz-audit (the binary's x/z audit, which the extra asserts
 also turn on, found a value breaking a claim of the x/z analysis and printed
 `internal error: a value the x/z analysis`; read first, never on the known list),
 and fails the job on any crash, timeout or xz-audit, and on any
 self-check, ran or trace outcome the known list below does not explain, or on
 an out-of-date known entry. The report and logs are uploaded as the
 `sv-tests-report` artifact.
+
+Every run also uploads the published report as the `sv-tests-published` artifact,
+`sv-tests-report.tar.gz`: `index.html`, written by the summary's `--html`, gives the
+counts above and the reviewed tests, in front of sv-tests' own HTML report in
+`report/`. That report renders every log into a page, and a few logs run to
+hundreds of MB, so the job renders copies that `.github/scripts/sv-tests-trim-logs.py`
+cuts to about 1 MiB: the start, the end and every `:key:` line, so the report's
+verdicts are those of the full logs. The summary and the `sv-tests-report` artifact
+read the full logs.
+
+A nightly on main whose summary passes publishes the archive: the `publish-sv-tests`
+job replaces it on the `sv-tests-nightly` pre-release and calls the Netlify build
+hook in the `NETLIFY_BUILD_HOOK` secret. The website's build
+(`coderkalyan/clotho.ksriram.dev`) unpacks the archive into `/sv-tests/`.
 
 `.github/scripts/sv-tests-known.txt` lists the self-check, ran and trace tests that are
 understood and not Clotho defects to fix now, one `<category> <test> <reason>`

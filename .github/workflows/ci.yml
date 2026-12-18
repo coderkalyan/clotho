@@ -330,6 +330,7 @@ jobs:
   # sv-tests (https://github.com/chipsalliance/sv-tests) against the linux-x64
   # binary, nightly. Any crash fails the job (docs/VERIFICATION.md); the
   # summary classifies every other outcome, and the report and logs are kept.
+  # A green nightly on main publishes the report on GitHub Pages (docs/CI.md).
   sv-tests:
     name: sv-tests
     needs: build
@@ -392,13 +393,21 @@ jobs:
           make clotho-uvm-dpi CLOTHO_SVDPI_DIR="$GITHUB_WORKSPACE/src/runtime" \
             VPI_INC_DIR="$RUNNER_TEMP/vltstd"
           make generate-tests -j "$(nproc)"
-          make -j "$(nproc)" RUNNERS_FILTER=clotho report
+          make -j "$(nproc)" RUNNERS_FILTER=clotho tests versions urls
+          # The report renders every log into its own page, and a few logs run
+          # to hundreds of MB. Keep the full logs (hard links) for the summary
+          # and the artifact, and render trimmed ones.
+          cp -al out/logs out/logs-full
+          python3 "$GITHUB_WORKSPACE/.github/scripts/sv-tests-trim-logs.py" out/logs 1048576
+          make RUNNERS_FILTER=clotho report
 
       - name: Summarize
         run: |
           set -o pipefail
-          python3 .github/scripts/sv-tests-summary.py sv-tests/out/report/report.csv sv-tests/out/logs \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p sv-tests/out/pages
+          python3 .github/scripts/sv-tests-summary.py sv-tests/out/report/report.csv sv-tests/out/logs-full \
+            --html sv-tests/out/pages/index.html | tee -a "$GITHUB_STEP_SUMMARY"
+          cp -R sv-tests/out/report sv-tests/out/pages/report
 
       - name: Upload the report
         if: always()
@@ -407,4 +416,46 @@ jobs:
           name: sv-tests-report
           path: |
             sv-tests/out/report/report.csv
-            sv-tests/out/logs/clotho/
+            sv-tests/out/logs-full/clotho/
+
+      # The published report, one archive: the summary page in front of
+      # sv-tests' own HTML report.
+      - name: Package the published report
+        run: tar -czf sv-tests-report.tar.gz -C sv-tests/out/pages .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sv-tests-published
+          path: sv-tests-report.tar.gz
+
+  # A green nightly on main replaces the archive on the rolling sv-tests-nightly
+  # pre-release and asks Netlify to rebuild the website, whose build unpacks the
+  # archive into /sv-tests/. Its own job, so the token that can write releases
+  # never shares a job with the test suite.
+  publish-sv-tests:
+    name: publish sv-tests
+    needs: sv-tests
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sv-tests-published
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NETLIFY_BUILD_HOOK: ${{ secrets.NETLIFY_BUILD_HOOK }}
+        run: |
+          set -eux
+          repo="$GITHUB_REPOSITORY"
+          if ! gh release view sv-tests-nightly -R "$repo" > /dev/null 2>&1; then
+            gh release create sv-tests-nightly -R "$repo" --target "$GITHUB_SHA" --prerelease \
+              --title "sv-tests nightly report" \
+              --notes "The report of the latest green sv-tests nightly on main, which the website publishes at /sv-tests/. Every green nightly replaces the archive."
+          fi
+          gh release upload sv-tests-nightly sv-tests-report.tar.gz -R "$repo" --clobber
+          test -n "$NETLIFY_BUILD_HOOK"
+          curl -fsS -X POST -d '{}' "$NETLIFY_BUILD_HOOK"
