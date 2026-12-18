@@ -42,11 +42,15 @@ if [ ! -d "$src" ]; then
         echo "$sha256  $archive" | shasum -a 256 -c -
     fi
     # GNU tar reads `D:/...` as a remote host, and Git for Windows' tar is GNU tar.
-    # Windows also refuses the source's symlinks, all of which are in test inputs
-    # and the mlgo utilities, which nothing here builds.
+    # Windows also refuses the source's symlinks: test inputs, and three mlgo
+    # scripts, none of which this build uses.
     flags=()
     case $(uname -s) in
-    MINGW* | MSYS*) flags=(--force-local '--exclude=*/test/*' '--exclude=*/mlgo-utils/*') ;;
+    MINGW* | MSYS*)
+        mlgo="llvm-project-$version.src/llvm/utils/mlgo-utils"
+        flags=(--force-local '--exclude=*/test/*' "--exclude=$mlgo/make_corpus.py"
+            "--exclude=$mlgo/extract_ir.py" "--exclude=$mlgo/combine_training_corpus.py")
+        ;;
     esac
     tar ${flags[@]+"${flags[@]}"} -xf "$archive" -C "$work"
 fi
