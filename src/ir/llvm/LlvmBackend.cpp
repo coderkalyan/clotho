@@ -204,7 +204,7 @@ struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
 // the post-split function passes clean the resume functions, which do not exist
 // earlier. instcombine is what folds the z-elision zero-plane traffic and the
 // plane-extraction trunc/lshr chains; instsimplify is not enough (measured:
-// no sim-time win). no-verify-fixpoint: LLVM 22
+// no sim-time win). no-verify-fixpoint: LLVM 23
 // errors if instcombine's single iteration does not converge on our
 // non-canonical IR. Returns false (reason on errs()) only if the pipeline
 // string is rejected. Exposed (not file-local) so Jit.cpp can run it per
@@ -701,12 +701,12 @@ llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module,
     if (baseline) {
         // HACK, not a profile: no profile exists. Instruction selection copies the
         // IR's branch weights onto the machine CFG's edges only when optimizing or
-        // when the target machine declares a profile in use (LLVM 22,
+        // when the target machine declares a profile in use (LLVM 23,
         // SelectionDAGISel.cpp, maintainPGOProfile); otherwise every edge gets an
         // equal share and block placement keeps each rare body inline. `IRUse` with
         // no file opens that gate and nothing else: the selector's other uses of it
         // also need a profile summary, which no module has; the only other reader in
-        // LLVM 22's code generators wants a SampleUse file (TargetPassConfig.cpp);
+        // LLVM 23's code generators wants a SampleUse file (TargetPassConfig.cpp);
         // and optimize_module's PassBuilder never sees this target machine. Recheck
         // all three on an LLVM upgrade.
         tm.setPGOOption(llvm::PGOOptions("", "", "", "", llvm::PGOOptions::IRUse));

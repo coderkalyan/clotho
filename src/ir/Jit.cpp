@@ -246,18 +246,17 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     // gets a second reservation, which may land out of range and fail that way.
     // RTDyld targets (COFF) do not use this memory manager.
     constexpr size_t kJitReservationBytes = size_t{ 1 } << 30;
-    auto             mem_mgr =
-      llvm::orc::MapperJITLinkMemoryManager::CreateWithMapper<llvm::orc::InProcessMemoryMapper>(kJitReservationBytes);
-    if (!mem_mgr) {
-        llvm::errs() << "jit: " << llvm::toString(mem_mgr.takeError()) << "\n";
-        return -1;
-    }
+    builder.setMemoryManagerCreator([](llvm::orc::ExecutionSession&)
+                                      -> llvm::Expected<std::unique_ptr<llvm::jitlink::JITLinkMemoryManager>> {
+        return llvm::orc::MapperJITLinkMemoryManager::CreateWithMapper<llvm::orc::InProcessMemoryMapper>(
+          kJitReservationBytes);
+    });
     // ORC materializes the unit modules concurrently: each is migrated to its own
     // LLVMContext below (bitcode round-trip), so UnitCompiler (a fresh
     // TargetMachine per compile call) can dispatch per-module codegen onto the
     // thread pool when lookup("clotho_main") transitively pulls in every unit.
     auto epc = llvm::orc::SelfExecutorProcessControl::Create(
-      nullptr, std::make_unique<llvm::orc::DynamicThreadPoolTaskDispatcher>(n_jobs), std::move(*mem_mgr));
+      nullptr, std::make_unique<llvm::orc::DynamicThreadPoolTaskDispatcher>(n_jobs));
     if (!epc) {
         llvm::errs() << "jit: " << llvm::toString(epc.takeError()) << "\n";
         return -1;
@@ -275,7 +274,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     // was built -DLLVM_USE_PERF=ON; skip registration (no symbols in perf) then.
     if (config.perf_jitdump) {
         builder.setObjectLinkingLayerCreator(
-          [](llvm::orc::ExecutionSession& es)
+          [](llvm::orc::ExecutionSession& es, llvm::jitlink::JITLinkMemoryManager&)
             -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
               auto layer = std::make_unique<llvm::orc::RTDyldObjectLinkingLayer>(
                 es, [](const llvm::MemoryBuffer&) {

@@ -1538,7 +1538,7 @@ void Backend::lower_function(FunctionId id) {
     // The frontend appends a trailing Ret, so the entry path always terminates;
     // guard defensively in case a body lowered to nothing (an implicit return
     // still copies output / inout formals back).
-    if (b_.GetInsertBlock()->getTerminator() == nullptr) {
+    if (!b_.GetInsertBlock()->hasTerminator()) {
         if (fn_result_ != nullptr) {
             b_.CreateStore(llvm::Constant::getNullValue(fn_->getReturnType()), fn_result_);
         }

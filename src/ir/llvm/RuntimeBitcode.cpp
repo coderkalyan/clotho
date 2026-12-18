@@ -174,7 +174,8 @@ llvm::Function* clone_for_descriptor(llvm::Function& generic, unsigned descripto
         vmap[&arg] = arg.getArgNo() == descriptor_param ? static_cast<llvm::Value*>(ops) : clone->getArg(next++);
     }
     llvm::SmallVector<llvm::ReturnInst*, 4> returns;
-    llvm::CloneAndPruneFunctionInto(clone, &generic, vmap, /*ModuleLevelChanges=*/false, returns);
+    llvm::ClonedCodeInfo                    info;
+    llvm::CloneAndPruneFunctionInto(clone, &generic, vmap, /*ModuleLevelChanges=*/false, returns, "", info);
     // Out of line is the point: the copy is shared by every call site with this
     // descriptor, and inlining it back into each would undo that.
     clone->addFnAttr(llvm::Attribute::NoInline);
