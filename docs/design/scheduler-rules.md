@@ -89,16 +89,16 @@ differential run.
 | S30 | **Local nets.** A net only its own comb group names, written once by a whole-signal store preceding every load, lives in an alloca of the group's function with no instance-state slot. | `as_written` (`--as-written`) | No waiter, port, binding, event or VCD touches it and each activation stores it before any member loads it (`comb-fusion.md`). |
 | S31 | **Self-written waits.** An `always` procedure's hoisted event control loses the variables of its unit that only that procedure's blocking assignments write (`prune_self_waits`, `SelfWaits.cpp`): no NBA, force, call argument, side-table handle, function, fork child, other process, child port binding or other unit's import writes them, and they are not ports or events. A list it would empty is kept. With the store into its own list gone, such a procedure can be a thunk (S6) and its stores skip the wake service when nothing else waits (S19). | `as_written` (`--as-written`) | A process waits only from when it reaches its event control (9.4.2), and such a variable changes only while the procedure runs, so its entries never fire at a moment the procedure waits. Not for continuous assignments, port copies, gates or always_comb (`self_start`): a continuous assignment's update is a later event that can wake its own process (10.3.2, 4.9.1). Relies on the write classification being a whitelist (an unclassified use keeps the entry) and on PreInit stores making no events (S4). |
 | S32 | **Threaded active dispatch.** A thunk group's entry returns by asking `clotho.active_next` for the next activation and tail-calling it, so each entry has its own dispatch jump. `clotho.active_next` pops only a thunk at the active ring's head, only inside a chain the active drain started, counts it for the oscillation limit and reports its dispatch to the trace checker; anything else returns to the drain loop. | none (exists only with `thunk` on) | The ring is popped in the same FIFO order by the same rules as the drain; the drain still handles every coroutine, every empty-ring edge (`$finish`, regions) and every thunk another region's drain runs. Relies on a thunk body never running another drain. |
-| S33 | **Port wake needs.** A bound port's wake code (`bound_store_fn`, `bound_notify_fn` and the store site's mask test) tests only the mask bits some binding of the port sets, joined over every instance (`PortLayout::need`), and runs untested an Any bucket every binding has (`PortLayout::all`); a port no binding needs makes its stores call nothing. | `port_wake_needs` | A bit no instance's record has can never pass its test, and an Any bit every record has always does, since every change satisfies Any. Relies on the join reading what the records are filled from (`wake_mask`, checked by an assert in `fill_instance_records`). |
+| S33 | **Port wake needs.** A bound port's wake code (`bound_store_fn`, `bound_notify_fn` and the store site's mask test) tests only the mask bits some binding of the port sets, joined over every instance and over every port a unit's binding ordinal names in any of its instances (`PortLayout::need`), and runs untested an Any bucket every binding has (`PortLayout::all`); a port no binding needs makes its stores call nothing. | `port_wake_needs` | A bit no instance's record has can never pass its test, and an Any bit every record has always does, since every change satisfies Any. Relies on the join reading what the records are filled from (`wake_mask`, checked by an assert in `fill_instance_records`), and on covering every port that code shared between instances can reach (B53). |
 
 - `o3`, `gc_stress` and `verify_shared_code` are configuration axes for step 2 that
   do not change scheduling. S9 is retired and its number not reused.
 - 24 of 32 mechanisms are ungated (S1-S5, S10, S12-S19, S21-S29, S32); the 8 with a gate
   are S6, S7, S8, S11, S20, S30, S31, S33. A bug in an ungated speedup is invisible to step 2.
-  Of the 52 postmortem rows, 42 involve an ungated speedup, 2 only gated ones, 8 none
-  (frontend lowering, sync queues, process control). Only B25, B43 and B52 would have
-  changed output with a gate off [INFERENCE for B25 and B43: read from each fix, not
-  run; B52's tests pass with `comb_fuse` off].
+  Of the 53 postmortem rows, 42 involve an ungated speedup, 3 only gated ones, 8 none
+  (frontend lowering, sync queues, process control). Only B25, B43, B52 and B53 would
+  have changed output with a gate off [INFERENCE for B25 and B43: read from each fix, not
+  run; B52's tests pass with `comb_fuse` off; B53's with `port_wake_needs` or `dedup` off].
 - Unmerged: U1 self-only store elision (a store whose only static waiter is the
   storing suspension-free group skips its wake service; branches `self-wake`,
   `rank-order`, gate `self_wake_elision`); U3 ready bitmap dispatched by rank
@@ -206,6 +206,7 @@ test and the suite of the time unless marked (msg).
 | B50 | c76469be (`nba-glitch`) | R9 | S21 | iverilog evaluates once per pass (msg), so no oracle for a select that changes and changes back. |
 | B51 | 2bff14f1 | R5 | S1, S2 | The one test with a mid-body-parked always (`gc_test.cpp`) waits on its own sensitivity's signal and edge, which hides it. |
 | B52 | (`comb-temps`) | R5, R8 | S8 | Comb fusion tests compared settled values; none counted the edges or events of a member's output while only a signal the member does not read changed, so a member that stores its output twice (`y = 0; if (c) y = 1;`) and ran for another member's trigger went unseen. |
+| B53 | (`port-wake-bindings`) | R6 | S11, S33 | Both tests that pin it (`port_alias_test`, `xhier_test`) fail only in a shipped build. Under `CLOTHO_EXTRA_ASSERTS` the scheduler trace makes stores service each bucket inline (`!trace_on()` in `service_wait_queue`, `service_wake_buckets`), so the suite, which CI ran only that way, never ran the bound-store code, and `verify_shared_code`, which would compare the shared lowering with the instance's own, is on only there. |
 
 - **B51** (decided against 9.4.2 as cited and iverilog 13; clause text not read):
   an `always @(posedge clk) begin @(posedge done); ... end` sat in `clk`'s static
@@ -253,7 +254,7 @@ Rows involving no speedup: B1, B4, B14, B27, B31, B45, B46.
 | `always`/`initial` start × static subscription | R18 × S1, S4, S6 | B6 | S6: `thunk` | `llvm_backend_test` |
 | time zero × seed, late start, comb fusion | R15, R17 × S1, S4, S5, S8 | B2, B24 | S8: `comb_fuse` | `llvm_backend_test`, `comb_fusion_test` |
 | change wakes × store-site service and skipping | R6, R10 × S18, S19 | B7, B8, B12, B16 | none | `llvm_backend_test` |
-| thunk and shared code × wakes and `expect` | R5, R6 × S6, S10, S11 | B25, B43 | `thunk`, `dedup` | `llvm_backend_test`, `sva_test` |
+| thunk and shared code × wakes and `expect` | R5, R6 × S6, S10, S11, S33 | B25, B43, B53 | `thunk`, `dedup`, `port_wake_needs` | `llvm_backend_test`, `sva_test`, `port_alias_test`, `xhier_test` |
 | event control × static subscription and the token | R5 × S1, S2 | B3, B51 | none | `event_test` |
 | timed records and event objects | R11, R21 × S24, S27 | B23, B30, B42 | none | `intra_assign_test`, `event_test` |
 | edges × store service and z elision | R7 × S18, S20 | B5, B33 | S20: `z_elision` | `llvm_backend_test` |

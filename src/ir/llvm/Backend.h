@@ -1016,11 +1016,13 @@ struct PortLayout {
     static constexpr uint32_t mask_trig = 6;
     static constexpr uint32_t mask_vcd  = 9;
     // Of a canonical port, joined over the signals at its position in every
-    // instance of the definition (build_ports, wake_mask): the mask bits some
-    // binding sets (`need`) and the bits every binding sets (`all`). The wake code
-    // tests only bits in `need`, and of `all` runs untested the Any bits, which
-    // every change satisfies; a bit no binding sets can never pass its test. A
-    // joined summary of the unit's context (docs/design/modular-compilation.md).
+    // instance of the definition, and over every layout some binding ordinal of
+    // a unit names in any of its instances, since that unit's shared code reaches
+    // them all (build_ports, wake_mask): the mask bits some binding sets (`need`)
+    // and the bits every binding sets (`all`). The wake code tests only bits in
+    // `need`, and of `all` runs untested the Any bits, which every change
+    // satisfies; a bit no binding sets can never pass its test. A joined summary
+    // of the unit's context (docs/design/modular-compilation.md).
     // Without SimulationConfig::port_wake_needs every bit is needed and none is
     // assumed, which is the code the record's mask alone decides.
     uint32_t need = ~0u;
