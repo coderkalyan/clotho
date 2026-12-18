@@ -9,6 +9,8 @@
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Analysis/RuntimeLibcallInfo.h>
+#include <llvm/Analysis/TargetLibraryInfo.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/CodeGen/MachineModuleInfo.h>
@@ -718,6 +720,18 @@ llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module,
     llvm::TargetPassConfig*    config = tm.createPassConfig(pm);
     pm.add(config);
     pm.add(mmi);
+    // The libcall tables addPassesToEmitFile registers. Without them instruction
+    // selection sees a default, tripleless set with no libcalls available: on
+    // x86-64 Windows, i128 division lowers through one (LowerWin64_i128OP) and
+    // crashes the legalizer when it is missing.
+    const llvm::TargetOptions& options = tm.Options;
+    pm.add(new llvm::TargetLibraryInfoWrapperPass(llvm::TargetLibraryInfoImpl(tm.getTargetTriple(), options.VecLib)));
+    pm.add(new llvm::RuntimeLibraryInfoWrapper(tm.getTargetTriple(),
+                                               options.ExceptionModel,
+                                               options.FloatABIType,
+                                               options.EABIVersion,
+                                               options.MCOptions.ABIName,
+                                               options.VecLib));
     if (baseline) {
         // LLVM schedules block placement only above CodeGenOptLevel::None
         // (TargetPassConfig::addMachinePasses); baseline code runs it right after
