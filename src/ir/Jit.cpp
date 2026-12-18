@@ -299,7 +299,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     }
 
     // Every object the JIT links, the design's and a --dpi-lib one alike, passes
-    // through the transform layer. On Windows on Arm, LLVM 22's RuntimeDyld mislinks a
+    // through the transform layer. On Windows on Arm, LLVM 23's RuntimeDyld mislinks a
     // load at a nonzero offset from a symbol (see fix_coff_arm64_ldr_addends): every
     // design with an always_comb crashed on its seed table's late-handle load.
     if ((*jit)->getTargetTriple().isAArch64() && (*jit)->getTargetTriple().isOSBinFormatCOFF()) {

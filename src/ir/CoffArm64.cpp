@@ -12,10 +12,11 @@
 namespace clotho::ir {
 
 llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> fix_coff_arm64_ldr_addends(std::unique_ptr<llvm::MemoryBuffer> obj) {
-#if LLVM_VERSION_MAJOR >= 23
-    // NOTE: LLVM 23 reads the addend in bytes itself
-    // (https://github.com/llvm/llvm-project/commit/811ba37d61f4); rewriting it here
-    // too would scale it twice. Delete this file once LLVM 22 is no longer supported.
+#if LLVM_VERSION_MAJOR >= 24
+    // NOTE: LLVM 24 reads the addend in bytes itself
+    // (https://github.com/llvm/llvm-project/commit/811ba37d61f4, not in LLVM 23);
+    // rewriting it here too would scale it twice. Delete this file once LLVM 23 is
+    // no longer supported.
     return obj;
 #else
     if (llvm::identify_magic(obj->getBuffer()) != llvm::file_magic::coff_object) {
@@ -56,7 +57,7 @@ llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> fix_coff_arm64_ldr_addends(s
             const uint64_t bytes = uint64_t{ imm } << size;
             if (bytes > 0xFFF) {
                 return llvm::createStringError("ARM64 COFF PAGEOFFSET_12L addend of " + std::to_string(bytes) +
-                                               " bytes does not fit the byte-unit field LLVM 22's RuntimeDyld reads");
+                                               " bytes does not fit the byte-unit field LLVM 23's RuntimeDyld reads");
             }
             if (out == nullptr) {
                 out = llvm::WritableMemoryBuffer::getNewUninitMemBuffer(obj->getBufferSize(), obj->getBufferIdentifier());

@@ -1,6 +1,6 @@
 #pragma once
 
-// A pre-link rewrite of ARM64 COFF objects for the JIT, working around an LLVM 22
+// A pre-link rewrite of ARM64 COFF objects for the JIT, working around an LLVM 23
 // RuntimeDyld defect. Windows on Arm is the only host whose JIT objects are ARM64
 // COFF, and RuntimeDyld is the only linker LLVM has for them.
 
@@ -11,7 +11,7 @@
 
 namespace clotho::ir {
 
-// Returns `obj` rewritten so that LLVM 22's RuntimeDyld links its
+// Returns `obj` rewritten so that LLVM 23's RuntimeDyld links its
 // IMAGE_REL_ARM64_PAGEOFFSET_12L relocations correctly, or unchanged when it is not
 // an ARM64 COFF object or the LLVM in use links them correctly already.
 //

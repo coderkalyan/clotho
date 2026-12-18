@@ -173,10 +173,10 @@ passed. Those three files now pass.
 **The JIT mislinked a load at an offset from a symbol**, which segfaulted every
 windows-arm64 design with an `always_comb` and crashed `clotho run -O` on several
 examples until `847b6c0d`. Windows on Arm links JIT
-objects with RuntimeDyld, and LLVM 22's COFF/AArch64 support reads a
+objects with RuntimeDyld, and its COFF/AArch64 support in LLVM 22 and 23 reads a
 `PAGEOFFSET_12L` addend (an LDR/STR imm12, in access-size units) as bytes, so a
 load of `sym+0x430` as an 8-byte value reads `sym+0x80`. Fixed upstream for LLVM
-23 ([811ba37d61f4](https://github.com/llvm/llvm-project/commit/811ba37d61f4)).
+24 ([811ba37d61f4](https://github.com/llvm/llvm-project/commit/811ba37d61f4)).
 Every design with an `always_comb` loads its seed table's late handle that way;
 `clotho build` executables link with lld and are unaffected.
 `fix_coff_arm64_ldr_addends` (`src/ir/CoffArm64.cpp`) rewrites each such addend
