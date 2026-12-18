@@ -179,6 +179,28 @@ else()
                                   linker)
 endif()
 
+# A `clotho` that runs where the toolchain that built it is absent, as a release
+# needs: the C++ runtime linked in, as LLVM already is when the LLVM found ships only
+# static libraries (toolchain/). The C library stays the system's. On macOS the C++
+# library is the one beside LLVM, which toolchain/ builds for this: the system's is
+# older than what Clotho uses.
+option(CLOTHO_STATIC_RUNTIME "Link the C++ runtime into clotho (a release build)" OFF)
+if(CLOTHO_STATIC_RUNTIME)
+  if(APPLE)
+    list(GET LLVM_LIBRARY_DIRS 0 clotho_llvm_lib_dir)
+    foreach(lib libc++.a libc++abi.a)
+      if(NOT EXISTS "${clotho_llvm_lib_dir}/${lib}")
+        message(FATAL_ERROR "CLOTHO_STATIC_RUNTIME: ${lib} is not beside LLVM in ${clotho_llvm_lib_dir}")
+      endif()
+    endforeach()
+    add_link_options(-nostdlib++ "${clotho_llvm_lib_dir}/libc++.a" "${clotho_llvm_lib_dir}/libc++abi.a")
+  elseif(WIN32)
+    add_link_options(-static)
+  else()
+    add_link_options(-static-libstdc++ -static-libgcc)
+  endif()
+endif()
+
 # slang declares fmt, mimalloc and tomlplusplus with FIND_PACKAGE_ARGS, and looks
 # for a system Boost, so a host package silently replaces the pinned source it would
 # otherwise fetch. That makes the build depend on whatever the host distro ships: a
