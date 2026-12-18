@@ -330,6 +330,7 @@ jobs:
   # sv-tests (https://github.com/chipsalliance/sv-tests) against the linux-x64
   # binary, nightly. Any crash fails the job (docs/VERIFICATION.md); the
   # summary classifies every other outcome, and the report and logs are kept.
+  # A green nightly on main publishes the report on GitHub Pages (docs/CI.md).
   sv-tests:
     name: sv-tests
     needs: build
@@ -392,13 +393,21 @@ jobs:
           make clotho-uvm-dpi CLOTHO_SVDPI_DIR="$GITHUB_WORKSPACE/src/runtime" \
             VPI_INC_DIR="$RUNNER_TEMP/vltstd"
           make generate-tests -j "$(nproc)"
-          make -j "$(nproc)" RUNNERS_FILTER=clotho report
+          make -j "$(nproc)" RUNNERS_FILTER=clotho tests versions urls
+          # The report renders every log into its own page, and a few logs run
+          # to hundreds of MB. Keep the full logs (hard links) for the summary
+          # and the artifact, and render trimmed ones.
+          cp -al out/logs out/logs-full
+          python3 "$GITHUB_WORKSPACE/.github/scripts/sv-tests-trim-logs.py" out/logs 1048576
+          make RUNNERS_FILTER=clotho report
 
       - name: Summarize
         run: |
           set -o pipefail
-          python3 .github/scripts/sv-tests-summary.py sv-tests/out/report/report.csv sv-tests/out/logs \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p sv-tests/out/pages
+          python3 .github/scripts/sv-tests-summary.py sv-tests/out/report/report.csv sv-tests/out/logs-full \
+            --html sv-tests/out/pages/index.html | tee -a "$GITHUB_STEP_SUMMARY"
+          cp -R sv-tests/out/report sv-tests/out/pages/report
 
       - name: Upload the report
         if: always()
@@ -407,4 +416,27 @@ jobs:
           name: sv-tests-report
           path: |
             sv-tests/out/report/report.csv
-            sv-tests/out/logs/clotho/
+            sv-tests/out/logs-full/clotho/
+
+      - name: Upload the report for GitHub Pages
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: sv-tests/out/pages
+
+  # The report of a green nightly on main, on GitHub Pages: the summary page in
+  # front of sv-tests' own HTML report.
+  publish-sv-tests:
+    name: publish sv-tests
+    needs: sv-tests
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
