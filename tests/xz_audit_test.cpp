@@ -148,12 +148,12 @@ TEST_CASE("x/z audit: $readmemh into a frame local carries the file's z") {
             logic [3:0] v;
             function automatic void load();
                 logic [3:0] mem [2];
-                $readmemh("/tmp/clotho-xz-audit-readmem.hex", mem);
+                $readmemh("clotho-xz-audit-readmem.hex", mem);
                 v = mem[0];
             endfunction
             initial begin
                 integer fd;
-                fd = $fopen("/tmp/clotho-xz-audit-readmem.hex", "w");
+                fd = $fopen("clotho-xz-audit-readmem.hex", "w");
                 $fwrite(fd, "z\n5\n");
                 $fclose(fd);
                 load();
