@@ -1381,7 +1381,7 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
     st.clkprev = declare_temp(mask_type(1), "clocking_clk");
     // Only a `default` block may be unnamed, and an unnamed block's members
     // cannot be referenced (LRM 14.3), so this name reaches nothing but the
-    // state field and the dump.
+    // state field.
     const std::string base =
       cb.name.empty() ? "__clocking" + std::to_string(next_temp_id()) : std::string(cb.name);
     for (const Symbol& m : cb.members()) {
@@ -1415,12 +1415,17 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
             // An `inout` is two clockvars sharing one name and one signal (LRM
             // 14.3), and reading it yields the sample, never the driven value --
             // which is why the two never share storage (LRM 14.16.1).
+            //
+            // The sample is not dumped. 21.7.1.2 dumps "the variables in the
+            // model" and 21.7.2.1's scope types have no clocking block, so a
+            // clockvar, which is a clocking item rather than a variable (14.3),
+            // has neither a dump entry nor a scope to put one in.
             ir::SignalInfo info;
             info.name    = prefix_ + base + "." + std::string(cv.name);
             info.loc     = to_source_loc(cv.location);
             info.type    = type;
             info.dir     = ir::SignalInfo::Direction::Internal;
-            var.sampled  = register_signal(std::move(info));
+            var.sampled   = register_hidden_signal(std::move(info));
             var.zero_skew = zero_input_skew(cb, cv);
             // Reads resolve through the ordinary signal path; an `output`-only
             // clockvar is never read (slang rejects one with ClockVarOutputRead),

@@ -1186,10 +1186,7 @@ ir::Signal Lowerer::port_temp(const PortSymbol& p) {
     info.name                 = prefix_ + std::string(p.internalSymbol->name) + "$port";
     info.type                 = lower_type(p.getType());
     info.is_net               = p.internalSymbol->kind == SymbolKind::Net;
-    const ir::Signal sig      = module_.add_signal(std::move(info));
-    own_signal(sig, ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = parent.id });
-    signal_scope_[static_cast<uint32_t>(sig)] = parent.id;
-    return sig;
+    return register_hidden_signal_in(parent, std::move(info));
 }
 
 // Whether some procedural block forces or procedurally assigns the variable
@@ -1600,12 +1597,12 @@ void Lowerer::collect_scope_signals(
     }
 }
 
-// Append a signal to the module and record it in the currently open
-// hierarchy scope, and in signal_scope_, its own inverse: Signal ->
+// Append a declared signal to the module and record it in the currently
+// open hierarchy scope, and in signal_scope_, its own inverse: Signal ->
 // declaring InstanceScope::id, which sampled_shadow_of uses to find a
 // sampled variable's home scope regardless of which scope is currently
-// open. Every signal-creating path funnels through here so the scope tree
-// (and signal_scope_) cover the signal table exactly. scope_stack_ is
+// open. Storage the compiler adds goes through register_hidden_signal
+// instead, so the scope tree lists exactly the declared signals. scope_stack_ is
 // empty only on the standalone Lowerer that registers package/$unit-scope
 // state (globals; see lower_globals) and package-scope function statics
 // reached through it (see function_id's is_global_subroutine delegation)
@@ -1623,6 +1620,26 @@ ir::Signal Lowerer::register_signal(ir::SignalInfo info) {
         own_signal(sig, owner_in(scope_));
     }
 
+    return sig;
+}
+
+// Register storage the compiler adds to the instance being lowered: a loop
+// count, a driver contribution, an assertion's state. It belongs to the
+// instance's unit like a declared signal, but no scope lists it
+// (ir::UnitSignal::scoped), so the scope tree and the VCD dump show only what
+// the design declares (LRM 21.7.1.2 dumps the variables of the model).
+ir::Signal Lowerer::register_hidden_signal(ir::SignalInfo info) {
+    if (scope_stack_.empty()) {
+        // Package / $unit storage: no scope lists any of it.
+        return register_signal(std::move(info));
+    }
+    return register_hidden_signal_in(*scope_stack_.back(), std::move(info));
+}
+
+ir::Signal Lowerer::register_hidden_signal_in(ir::InstanceScope& node, ir::SignalInfo info) {
+    const ir::Signal sig = module_.add_signal(std::move(info));
+    own_signal(sig, ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = node.id });
+    signal_scope_[static_cast<uint32_t>(sig)] = node.id;
     return sig;
 }
 

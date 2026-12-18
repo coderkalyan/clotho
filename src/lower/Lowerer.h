@@ -2097,6 +2097,8 @@ private:
                                const ankerl::unordered_dense::map<const Symbol*, ir::SignalInfo::Direction>* port_dir);
 
     ir::Signal register_signal(ir::SignalInfo info);
+    ir::Signal register_hidden_signal(ir::SignalInfo info);
+    ir::Signal register_hidden_signal_in(ir::InstanceScope& node, ir::SignalInfo info);
 
     ir::Signal signal_of(const ValueSymbol& sym);
 

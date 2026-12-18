@@ -771,7 +771,7 @@ Lowerer::TempCell Lowerer::make_temp_cell(ir::Ref type, std::string_view role) {
     info.type = type;
     info.dir  = ir::SignalInfo::Direction::Internal;
 
-    return TempCell{ .type = type, .sig = register_signal(std::move(info)) };
+    return TempCell{ .type = type, .sig = register_hidden_signal(std::move(info)) };
 }
 
 // Register a hidden temporary that must be real module-signal storage rather
@@ -785,7 +785,7 @@ ir::Signal Lowerer::declare_temp(ir::Ref type, std::string_view role) {
     info.type = type;
     info.dir  = ir::SignalInfo::Direction::Internal;
 
-    return register_signal(std::move(info));
+    return register_hidden_signal(std::move(info));
 }
 
 // The next ordinal of a hidden temporary named under the current prefix. The count

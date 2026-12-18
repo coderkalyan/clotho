@@ -59,6 +59,13 @@ Tasks: `$dumpfile`, `$dumpvars`, `$dumpoff`, `$dumpon`, `$dumpall`,
 - `$dumpvars` — select variables and begin dumping. No args, `$dumpvars(0)`, or
   `$dumpvars(0, <every top>)` = whole design, the only form implemented; a
   nonzero level or a scope / variable subset loud-fails in the frontend.
+  The dump covers the variables each instance declares (21.7.1.2). Storage
+  the compiler adds (a `repeat` count, a task argument copy, a net's driver
+  contributions, force state, an assertion's sampled history and automaton, a
+  cover count) is in no scope's list (`register_hidden_signal`) and is never
+  registered. A clockvar's sample is treated the same way: a clockvar is a
+  clocking item, not a variable (14.3), and 21.7.2.1's scope types have no
+  clocking block to hold it.
 - `$dumpoff` / `$dumpon` — suspend / resume. `$dumpoff` writes an all-`x`
   checkpoint for every dumped var (`rNaN` for a real, which has no x);
   `$dumpon` re-dumps current values.
@@ -412,8 +419,9 @@ at the frontend.
       through the call-based ABI (§5.1, live plane pointers); instruments stores
       and NBA commits with `rt_vcd_touch`, and every event trigger form through
       the one `emit_event_fire` choke point; flushes at `wcheck`; closes at
-      `wdone`. Unpacked arrays register per element; unnamed temporaries are
-      skipped; a string or multidimensional-array signal loud-fails.
+      `wdone`. Unpacked arrays register per element; compiler storage is in no
+      scope and is not registered; a string or multidimensional-array signal
+      loud-fails.
 - [x] Runtime: dirty-set flush (§5.3) + record stream + writer thread + VCD
       formatter (header, §5.4 compression, reals, events, `$dumplimit`), storage
       allocated once at start.

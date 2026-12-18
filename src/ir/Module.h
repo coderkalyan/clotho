@@ -84,8 +84,9 @@ struct SignalInfo {
 // instance's signals into the module-wide table (Signal handles stay flat and
 // globally unique); this tree records which scope each signal was declared in,
 // so the backend can rebuild a per-module-definition state struct type and
-// compose the types nested per instance. Signals of generate blocks and
-// compiler temporaries belong to the enclosing instance's scope.
+// compose the types nested per instance. Signals of generate blocks belong to
+// the enclosing instance's scope; storage the compiler adds is in no scope's
+// `signals`, only in its instance's `locals`.
 struct InstanceScope {
     // Design-unique scope handle, assigned by the frontend (Module::alloc_scope_id)
     // when the node is created. Process::scope refers to it, and the backend maps

@@ -13,7 +13,7 @@ ir::Signal Lowerer::new_monitor_state(std::string name, ir::Ref type, ir::Source
     info.type = type;
     info.dir  = ir::SignalInfo::Direction::Internal;
 
-    return register_signal(std::move(info));
+    return register_hidden_signal(std::move(info));
 }
 
 // Store `value`, or hold, or reset. Three outcomes rather than two, because
@@ -377,7 +377,7 @@ ir::Signal Lowerer::sva_history_slot(ir::Signal live, const Expression* gate, ui
                     std::to_string(entries.size());
         info.loc  = hist.loc;
         info.type = module_.signal(live).type;
-        const ir::Signal entry = register_signal(std::move(info));
+        const ir::Signal entry = register_hidden_signal(std::move(info));
         entries.push_back(entry);
         sva_history_seeds_.emplace_back(live, entry);
     }
