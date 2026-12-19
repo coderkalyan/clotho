@@ -468,6 +468,23 @@ TEST_CASE("unpacked tagged union: LSB overlay under the synthesized tag (LRM 7.3
     )") == "ab\ndeadbeef\n0000005a\n");
 }
 
+TEST_CASE("unpacked tagged union with a single void member (LRM 7.3.2)") {
+    // One member needs no tag bits and a void member has no payload, so the value
+    // holds no bits; the setter, `matches` and `%p` (a void member's tag prints
+    // alone, LRM 21.2.1.6) still work.
+    CHECK(run_capture(R"(
+        module m;
+            typedef union tagged { void A; } u_t;
+            u_t x;
+            initial begin
+                x = tagged A;
+                if (x matches tagged A) $display("A");
+                $display("%p", x);
+            end
+        endmodule
+    )") == "A\n'{A}\n");
+}
+
 TEST_CASE("tagged union pattern case: tag match, .var binding, filter (LRM 12.6)") {
     // `case (u) matches`: first-match over tagged patterns; `.n` binds the
     // payload, `&&& (n > 10)` filters. iverilog / verilator have no tagged-union
