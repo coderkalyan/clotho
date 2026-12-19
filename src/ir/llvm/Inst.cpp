@@ -245,8 +245,8 @@ bool Backend::forwarded_string_store(Index j) {
             if (idx >= frame_slots_.size() || !frame_slots_[idx].is_string) {
                 return false;
             }
-            // A `ref` formal's actual may be one (the call passes the thunk that
-            // wakes it, in a design where some ref actual has waiters).
+            // A `ref` formal's actual may be one (the call passes the thunk that wakes it
+            // or touches its dump, in a design where some ref actual has waiters or is dumped).
             return !(frame_slots_[idx].is_ref && design_ref_wake_);
         }
         default:

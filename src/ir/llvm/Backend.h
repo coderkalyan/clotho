@@ -553,10 +553,11 @@ struct LValueInfo {
     // down the mm-snapshot path with a null base.
     bool   mut_sig_valid = false;
     Signal mut_sig{ 0 };
-    // A write through a `ref` formal wakes the waiters of the actual at the write, by calling the
-    // wake thunk the call passed (null at run time when the actual has none):
+    // A write through a `ref` formal wakes the waiters of the actual, and marks a dumped actual
+    // for the VCD, at the write, by calling the wake thunk the call passed (null at run time
+    // when the actual has neither):
     // `void(ptr ctx, old mm, [old z,] new mm, [new z])`. Set only on the lvalue of a scalar ref
-    // formal, in a design where some ref actual has waiters (design_ref_wake_).
+    // formal, in a design where some ref actual has waiters or is dumped (design_ref_wake_).
     llvm::Value* ref_wake_fn  = nullptr;
     llvm::Value* ref_wake_ctx = nullptr;
 
@@ -2914,6 +2915,9 @@ private:
     int32_t trigger_id(Signal sig, uint32_t edge) const;
 
     bool signal_has_waiters(Signal sig) const;
+
+    // Whether a write to `sig` is touched for the VCD dump: it has a dump-var index.
+    bool signal_dumped(Signal sig) const;
 
     bool signal_has_level_waiters(Signal sig) const;
 
@@ -5711,8 +5715,9 @@ private:
     // While lowering a task or function that needs the generation: the frame slot
     // holding the pointer read at entry (a fork child's own cell), else null.
     llvm::Value* gen_slot_ = nullptr;
-    // Whether some `ref` actual is a signal with waiters: every ref formal then takes a wake thunk
-    // and context after its witness chain, so a write wakes at the write, not at the call's return.
+    // Whether some `ref` actual is a signal with waiters or a dump-var index: every ref formal
+    // then takes a wake thunk and context after its witness chain, so a write wakes (and is
+    // dumped) at the write, not at the call's return.
     bool design_ref_wake_ = false;
     std::map<const llvm::Function*, uint32_t> ref_wake_seq_;
     // Per function: a body the runtime ramps on its own, which publishes no generation.

@@ -134,11 +134,11 @@ void Backend::run() {
     // (lower_subroutines). A task is a coroutine (lower_task); a function is a
     // plain call.
     // A write through a `ref` formal wakes at the write when some ref actual has waiters: a signal
-    // with waiters, or a class property some `@` / `wait` names. Decided before any declaration,
-    // since it widens every ref formal's parameters.
+    // with waiters or a dump-var index, or a class property some `@` / `wait` names. Decided before
+    // any declaration, since it widens every ref formal's parameters.
     design_ref_wake_ = !mod_.change_notifies().empty();
     for (uint32_t s = 0; s < mod_.signals().size() && !design_ref_wake_; ++s) {
-        design_ref_wake_ = facts_.ref_arg[s] && signal_has_waiters(Signal{ s });
+        design_ref_wake_ = facts_.ref_arg[s] && (signal_has_waiters(Signal{ s }) || signal_dumped(Signal{ s }));
     }
     const size_t nf = mod_.function_count();
     fn_decls_.assign(nf, nullptr);
