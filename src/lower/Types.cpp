@@ -399,8 +399,9 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // unpacked union has no slang-dictated width. tagBits = ceil(log2 n).
         const uint32_t tag_bits =
           ut.isTagged && nmembers > 1 ? static_cast<uint32_t>(std::bit_width(nmembers - 1)) : 0;
-        // A union with no payload and no tag (one `void` member) still holds one
-        // bit: a value has at least one, and the bound below would wrap at 0.
+        // TODO(#178): a union with no payload and no tag (one `void` member) is
+        // logically zero-width and takes no storage. One bit is a stand-in that
+        // stops the IR verifier abort of #47 until zero width is represented.
         const uint32_t width = std::max<uint32_t>(max_width + tag_bits, 1);
         check_value_width(width, four, cur_range_);
 
