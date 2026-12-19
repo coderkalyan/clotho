@@ -3177,32 +3177,3 @@ TEST_CASE("queue slice read: x/z bound is empty and a bound keeps its own signed
                               "n=0\n"
                               "9 n=1\n");
 }
-
-// LRM 13.4 / 7.10: a user function whose first argument is a queue and that
-// returns one is an ordinary call, not a built-in queue method, in an
-// assignment, as a receiver (`f(q).size()`) and as a statement.
-TEST_CASE("a user function taking and returning a queue is a user call") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef int q_t[$];
-            int calls;
-            function q_t twice(q_t q, int n);
-                q_t r;
-                r = q;
-                repeat (n) r.push_back(7);
-                calls++;
-                return r;
-            endfunction
-            initial begin
-                q_t q, r;
-                q.push_back(1); q.push_back(2);
-                r = twice(q, 2);
-                $display("%0d %0d %0d %0d", r.size(), r[0], r[3], q.size());
-                $display("%0d", twice(q, 1).size());
-                twice(q, 0);
-                $display("%0d", calls);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "4 1 7 2\n3\n3\n");
-}

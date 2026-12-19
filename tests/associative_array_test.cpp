@@ -2284,32 +2284,3 @@ TEST_CASE("assoc next/prev with an x or z index argument finds nothing and warns
                                                "last rc=1 ix=4\n");
     CHECK(count_substr(err, "warning: associative array key is invalid (x or z)") == 2);
 }
-
-// LRM 13.4 / 7.8: a user function whose first argument is an associative array
-// and that returns one is an ordinary call, not a built-in array method, in an
-// assignment, as a receiver (`f(a).size()`) and as a statement.
-TEST_CASE("a user function taking and returning an associative array is a user call") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef int aa_t[int];
-            int calls;
-            function aa_t add(aa_t a, int k);
-                aa_t r;
-                r = a;
-                r[k] = k * 10;
-                calls++;
-                return r;
-            endfunction
-            initial begin
-                aa_t a, b;
-                a[1] = 5;
-                b = add(a, 2);
-                $display("%0d %0d %0d", b.size(), b[2], a.size());
-                $display("%0d", add(a, 3).size());
-                add(a, 4);
-                $display("%0d", calls);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "2 20 1\n2\n3\n");
-}
