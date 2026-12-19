@@ -1813,8 +1813,16 @@ ir::Signal Lowerer::const_table_signal(const ValueSymbol& vs) {
 
     const ir::Ref  ty     = lower_type(vs.getType());
     const bool     seeded = has_heap_leaf(ty);
+    // A class parameter is named by its class's path, which carries a
+    // specialization's arguments (unit_path): each specialization has its own
+    // value (LRM 8.25), and an import finds a signal by name.
+    std::string cls;
+    if (const slang::ast::Scope* sc = vs.getParentScope();
+        sc != nullptr && sc->asSymbol().kind == SymbolKind::ClassType) {
+        cls = unit_path(sc->asSymbol(), unit_frame(sc)) + "::";
+    }
     ir::SignalInfo info;
-    info.name = prefix_ + std::string(vs.name);
+    info.name = prefix_ + cls + std::string(vs.name);
     info.loc  = to_source_loc(vs.location);
     info.type = ty;
     info.dir  = ir::SignalInfo::Direction::Internal;
