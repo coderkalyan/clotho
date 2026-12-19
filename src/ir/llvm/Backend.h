@@ -3474,6 +3474,8 @@ private:
     llvm::FunctionCallee readmem_fn();
     llvm::FunctionCallee fread_fn();
     llvm::FunctionCallee readmem_assoc_fn();
+    llvm::FunctionCallee writemem_fn();
+    llvm::FunctionCallee writemem_assoc_fn();
     llvm::FunctionCallee fread_assoc_fn();
 
     llvm::FunctionCallee vcd_open_fn();

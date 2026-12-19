@@ -385,6 +385,8 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_fflush", &rt_fflush);
     expose("rt_readmem", &rt_readmem);
     expose("rt_readmem_assoc", &rt_readmem_assoc);
+    expose("rt_writemem", &rt_writemem);
+    expose("rt_writemem_assoc", &rt_writemem_assoc);
     expose("rt_random", &rt_random);
     expose("rt_dist_uniform", &rt_dist_uniform);
     expose("rt_dist_normal", &rt_dist_normal);

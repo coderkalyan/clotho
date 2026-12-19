@@ -540,6 +540,9 @@ struct ReadMemInfo {
     uint32_t has_finish;
     // kMemSliceNone, kMemSliceUp (`+:`), kMemSliceDown (`-:`) or kMemSliceQueue.
     uint32_t slice;
+    // 1 for $writememh / $writememb (LRM 21.5), which has the same arguments but reads the
+    // array: `target` is then only read, and `hex` selects the digits written.
+    uint32_t write;
 };
 
 // How an indexed slice of the array a memory task loads is written (ReadMemInfo,
@@ -2405,7 +2408,9 @@ struct Inst {
         System,
         // $readmemh / $readmemb: load a hex/binary file into an unpacked array
         // (payload: op_extra -> ReadMemInfo; op is the filename value). LRM §21.4.
-        // Lowers to an rt_readmem call.
+        // Lowers to an rt_readmem call. $writememh / $writememb (LRM §21.5) are the same
+        // instruction with ReadMemInfo::write set: they write the array to the file, and
+        // lower to an rt_writemem call.
         ReadMem,
 
         // -- Value-change dump (VCD, LRM §21.7; see docs/VCD.md) --

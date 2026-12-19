@@ -1703,6 +1703,50 @@ uint32_t rt_readmem_assoc(const char* path_buf, uint32_t path_len, rt_assoc* han
                           uint32_t inner_dims, int64_t start, int64_t finish, uint32_t flags,
                           const rt_alloc_site* alloc, const rt_null_site* site);
 
+// $writememh / $writememb (LRM 21.5): write an unpacked-array memory to a file `$readmem`
+// reads back. The arguments and `flags` are rt_readmem's (bit0=hex picks the digits). A line
+// is one leaf, zero-padded to its width in hex or binary digits (x and z kept), no header; the
+// words are those the same task would load, `start` through `finish` in that order, `start` to
+// the highest address when only it is given, else all of the memory from its lowest address
+// (LRM 21.5 states neither: they follow 21.4); a word with no storage is skipped. A file that
+// cannot be opened is reported on stderr and nothing is written.
+void rt_writemem(const char*         path_buf,
+                 uint32_t            path_len,
+                 uint8_t*            mm_base,
+                 uint8_t*            z_base,
+                 uint32_t            stride,
+                 uint32_t            width,
+                 const int64_t*      inner,
+                 uint32_t            inner_dims,
+                 int64_t             decl_left,
+                 int64_t             decl_right,
+                 int64_t             lo_word,
+                 int64_t             word_count,
+                 int64_t             ring_head,
+                 int64_t             ring_cap,
+                 int64_t             start,
+                 int64_t             finish,
+                 uint32_t            flags,
+                 const rt_null_site* site);
+
+// $writememh / $writememb of an associative array of integral index (LRM 21.5.3): each element
+// in ascending index order, an `@<hex index>` line before it, then its leaves' lines. Only the
+// elements whose index lies in `start` through `finish` are written (`start` upward when only it
+// is given, else all). `flags` as rt_readmem_assoc.
+void rt_writemem_assoc(const char*         path_buf,
+                       uint32_t            path_len,
+                       rt_assoc*           handle,
+                       uint32_t            key_width,
+                       uint32_t            stride,
+                       uint32_t            width,
+                       uint32_t            z_off,
+                       const int64_t*      inner,
+                       uint32_t            inner_dims,
+                       int64_t             start,
+                       int64_t             finish,
+                       uint32_t            flags,
+                       const rt_null_site* site);
+
 // rt_fread_assoc `flags`: bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state,
 // bit4=signed index, bit5=names no array. Returns the number of bytes read; a `start` the
 // index type does not have reads nothing and warns, as rt_fread does for a memory.
