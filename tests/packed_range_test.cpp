@@ -653,26 +653,6 @@ TEST_CASE("array query functions (LRM 20.7): an out-of-range dimension on a dyna
     CHECK(r.diagnostic_text().find("not a valid dimension") != std::string::npos);
 }
 
-// A dimension argument that is not itself a compile-time constant cannot be
-// resolved by Clotho's runtime lowering either (LRM 20.7.1 only defines the
-// dim-absent/dim=1 and fixed-inner-dimension shapes, both of which fold);
-// refused loudly rather than silently treated as dim 1.
-TEST_CASE("array query functions (LRM 20.7): a non-constant dimension argument on a dynamic operand is refused") {
-    const LowerResult r = lower_text(R"(
-        module t;
-            int d[];
-            initial begin
-                int k;
-                d = new [4];
-                k = 1;
-                $display("%0d", $left(d, k));
-            end
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("non-constant dimension argument") != std::string::npos);
-}
-
 // The `iff` guard (LRM 9.4.2.3) must be honored, not dropped: a posedge with the
 // guard false does not run the body, one with it true does. (This construct was
 // formerly rejected; it is now lowered as `always @(ev) if (cond) body`.)

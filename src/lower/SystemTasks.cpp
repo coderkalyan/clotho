@@ -1632,39 +1632,9 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     const Fold array_query_fold =
       call.arguments().size() > 1 && has_user_call(*call.arguments()[1]) ? Fold::Runtime : Fold::Required;
 
-    // $size (LRM 20.7): const-folds in slang for a fixed-size array; a runtime
-    // queue / dynamic array cannot fold and reaches here — it is exactly the
-    // collection's .size() (the sole/first dimension is 0..len-1).
-    if (name == "$size" && !call.arguments().empty()) {
-        const slang::ConstantValue cv = fold_const(call, array_query_fold);
-        if (cv.isInteger()) {
-            return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);
-        }
-        const Expression& arr = *call.arguments()[0];
-        if (is_dyn_array(arr)) {
-            return b.convert(b.dyn_array_size(lower_lvalue(arr, b), lower_type(*arr.type), l),
-                             lower_type(*call.type),
-                             call.type->isSigned(),
-                             l);
-        }
-        if (is_queue(arr)) {
-            return b.convert(b.queue_size(lower_lvalue(arr, b), lower_type(*arr.type), l),
-                             lower_type(*call.type),
-                             call.type->isSigned(),
-                             l);
-        }
-        if (is_assoc(arr)) {
-            return b.convert(b.assoc_num(lower_lvalue(arr, b), lower_type(*arr.type), l),
-                             lower_type(*call.type),
-                             call.type->isSigned(),
-                             l);
-        }
-        // TODO: $size(coll, dim) on a multidimensional dynamic collection.
-        fail("$size of this operand is not supported");
-    }
-
-    // Remaining array query functions (LRM 20.7): $dimensions /
-    // $unpacked_dimensions / $left / $right / $low / $high / $increment.
+    // Array query functions (LRM 20.7): $dimensions / $unpacked_dimensions /
+    // $left / $right / $low / $high / $increment / $size. A fixed-size operand
+    // folds; $size of a queue / dynamic array is exactly the collection's .size().
     //
     // $dimensions / $unpacked_dimensions are pure TYPE walks (slang's
     // ArrayDimensionFunction::eval never reads the operand's value), so they
@@ -1672,7 +1642,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     // sized: confirmed against slang's QueryFuncs.cpp and empirically (a
     // dynamic array / queue / associative array operand still folds).
     //
-    // The other five need the operand's runtime state per slang's own eval
+    // The others need the operand's runtime state per slang's own eval
     // (ArrayQueryFunction::getDim always evaluates the operand's value, even
     // though most of the individual results below do not actually depend on
     // it), so a non-constant fold reaches here. Per 20.7, for a queue or
@@ -1688,100 +1658,179 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     // $high need a runtime key walk (lowest / highest currently allocated key,
     // 'x if the map is empty).
     if (name == "$dimensions" || name == "$unpacked_dimensions" || name == "$left" || name == "$right" ||
-        name == "$low" || name == "$high" || name == "$increment") {
+        name == "$low" || name == "$high" || name == "$increment" || name == "$size") {
         const slang::ConstantValue cv = fold_const(call, array_query_fold);
         if (cv.isInteger()) {
             return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);
         }
 
-        // Reachable only for $left/$right/$low/$high/$increment on a
-        // dynamically-sized operand. LRM 20.7.1 makes a non-first dimension
-        // argument into a dynamically-sized dimension a compile error (slang
-        // raises it before Clotho runs), and a fixed inner dimension folds
-        // above regardless of an outer dynamic one -- so the only dimension
-        // shape here is "absent, or the constant 1", selecting the operand's
-        // own dynamic (or associative) dimension.
-        if (call.arguments().size() > 1) {
-            const slang::ConstantValue   dim_cv = fold_const(*call.arguments()[1], Fold::Runtime);
-            const std::optional<int32_t> dim_ix =
-              dim_cv.isInteger() ? dim_cv.integer().as<int32_t>() : std::nullopt;
-            if (dim_ix != 1) {
-                // TODO: a non-constant dimension argument on a dynamically-sized
-                // operand (LRM 20.7.1). A constant dimension other than 1 here
-                // would already have folded above (a fixed inner dimension) or
-                // been a compile error (a nested dynamic dimension), so only a
-                // genuinely runtime dimension index reaches this refusal.
-                fail("array query function with a non-constant dimension argument on a "
-                     "dynamically-sized operand is not supported");
-            }
-        }
-
+        // What did not fold: the operand's first dimension is dynamic (no
+        // dimension argument, or the constant 1), or the dimension number is a
+        // run-time value. A constant number other than 1 either folded above (a
+        // fixed dimension) or is a compile error (a variable-sized one, LRM
+        // 20.7.1).
         const Expression& arr       = *call.arguments()[0];
         const ir::Ref     result_ty = lower_type(*call.type);
-        if (is_dyn_array(arr) || is_queue(arr)) {
-            if (name == "$left" || name == "$low") {
-                return b.constant(svint_to_ref(slang::SVInt(32, 0, true), result_ty), l);
-            }
-            if (name == "$increment") {
-                return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(-1), true), result_ty), l);
-            }
-            // $right / $high: size - 1, computed in the signed RESULT type
-            // (never the unsigned size type), so an empty collection's 0 - 1
-            // lands on -1 per 20.7 rather than an unsigned wraparound.
-            const bool      is_da  = is_dyn_array(arr);
-            const ir::Ref   arr_ty = lower_type(*arr.type);
-            const ir::Index arr_lv = lower_lvalue(arr, b);
-            const ir::Index size = is_da ? b.dyn_array_size(arr_lv, arr_ty, l) : b.queue_size(arr_lv, arr_ty, l);
-            const ir::Index one   = b.constant(svint_to_ref(slang::SVInt(32, 1, true), result_ty), l);
-            return b.binary(ir::Inst::Tag::Sub, b.convert(size, result_ty, call.type->isSigned(), l), one, l);
-        }
-        if (is_assoc(arr)) {
-            // A non-integral key would already have failed the semantic check
-            // above (QueryOnAssociativeWildcard) for this no-dimension-argument
-            // shape, so the key here is always integral (LRM 20.7's "restricted
-            // to index types with integral values").
-            if (name == "$left") {
-                return b.constant(svint_to_ref(slang::SVInt(32, 0, true), result_ty), l);
-            }
-            if (name == "$increment") {
-                return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(-1), true), result_ty), l);
-            }
-            if (name == "$right") {
-                // The index type's maximum representable BIT PATTERN (all bits
-                // set), matching slang's RightFunction::eval exactly -- for a
-                // SIGNED key type this reads back as -1, not the largest
-                // positive value. That is 20.7's "highest possible index value"
-                // as slang's own reference eval defines it, and Clotho's
-                // const-fold path above already returns that same value for any
-                // case that folds, so the runtime path here has to match it.
-                slang::SVInt max_val(call.type->getBitWidth(), 0, call.type->isSigned());
-                max_val.setAllOnes();
-                return b.constant(svint_to_ref(max_val, result_ty), l);
-            }
-            // $low / $high: the lowest / highest currently ALLOCATED key, or
-            // 'x if the map is empty (LRM 20.7) -- the same assoc_traverse
-            // First/Last primitive a.first(k)/a.last(k) use (LRM 7.9.4), into a
-            // compiler temp, muxed against 'x when the traversal finds nothing.
-            const ir::Ref    aty  = lower_type(*arr.type);
-            const ir::Index  a_lv = lower_lvalue(arr, b);
-            const TempCell   key  = make_temp_cell(result_ty, "arrq_key");
-            const ir::Ref    bit1 = make_int_type(1, false);
-            using Step           = ir::Builder::AssocStep;
-            const ir::Index found = b.convert(
-              b.assoc_traverse(a_lv, key.lv(b, l), name == "$low" ? Step::First : Step::Last, aty, l), bit1, false, l);
+        // 'x in the result type (a 2-state key type has no x: 0).
+        const auto x_value = [&]() {
             const ir::Layout lay = module_.pool.layout(result_ty);
             const uint32_t   w   = lay.width == 0 ? 1 : lay.width;
-            const ir::Index  x_const =
-              lay.domain == ir::Domain::Four
-                ? b.constant(svint_to_ref(slang::SVInt::createFillX(w, call.type->isSigned()), result_ty), l)
-                : b.constant(module_.pool.put_int(result_ty, 0), l);
-            const ir::Index key_val = b.unary(ir::Inst::Tag::Load, key.lv(b, l), l);
-            return b.select(found, key_val, x_const, l);
+            return lay.domain == ir::Domain::Four
+                     ? b.constant(svint_to_ref(slang::SVInt::createFillX(w, call.type->isSigned()), result_ty), l)
+                     : b.constant(module_.pool.put_int(result_ty, 0), l);
+        };
+        // The query over the operand's own first dimension: a queue, dynamic
+        // array, string or associative array.
+        const auto first_dim = [&]() -> ir::Index {
+            if (is_dyn_array(arr) || is_queue(arr) || arr.type->isString()) {
+                if (name == "$left" || name == "$low") {
+                    return b.constant(svint_to_ref(slang::SVInt(32, 0, true), result_ty), l);
+                }
+                if (name == "$increment") {
+                    return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(-1), true), result_ty), l);
+                }
+                // A string is one dynamic dimension of its characters (LRM 6.16, 20.7).
+                ir::Index size;
+                if (arr.type->isString()) {
+                    size = b.unary(ir::Inst::Tag::StrLen, lower_expr(arr, b), l);
+                } else {
+                    const ir::Ref   arr_ty = lower_type(*arr.type);
+                    const ir::Index arr_lv = lower_lvalue(arr, b);
+                    size = is_dyn_array(arr) ? b.dyn_array_size(arr_lv, arr_ty, l) : b.queue_size(arr_lv, arr_ty, l);
+                }
+                size = b.convert(size, result_ty, call.type->isSigned(), l);
+                if (name == "$size") {
+                    return size;
+                }
+                // $right / $high: size - 1, computed in the signed RESULT type
+                // (never the unsigned size type), so an empty collection's 0 - 1
+                // lands on -1 per 20.7 rather than an unsigned wraparound.
+                const ir::Index one = b.constant(svint_to_ref(slang::SVInt(32, 1, true), result_ty), l);
+                return b.binary(ir::Inst::Tag::Sub, size, one, l);
+            }
+            if (is_assoc(arr)) {
+                // A non-integral key would already have failed the semantic check
+                // above (QueryOnAssociativeWildcard) for this no-dimension-argument
+                // shape, so the key here is always integral (LRM 20.7's "restricted
+                // to index types with integral values").
+                if (name == "$size") {
+                    return b.convert(
+                      b.assoc_num(lower_lvalue(arr, b), lower_type(*arr.type), l), result_ty, call.type->isSigned(), l);
+                }
+                if (name == "$left") {
+                    return b.constant(svint_to_ref(slang::SVInt(32, 0, true), result_ty), l);
+                }
+                if (name == "$increment") {
+                    return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(-1), true), result_ty), l);
+                }
+                if (name == "$right") {
+                    // The index type's maximum representable BIT PATTERN (all bits
+                    // set), matching slang's RightFunction::eval exactly -- for a
+                    // SIGNED key type this reads back as -1, not the largest
+                    // positive value. That is 20.7's "highest possible index value"
+                    // as slang's own reference eval defines it, and Clotho's
+                    // const-fold path above already returns that same value for any
+                    // case that folds, so the runtime path here has to match it.
+                    // The result type is the key type unless a run-time dimension number
+                    // leaves it `integer`, which the key then extends into.
+                    const slang::ast::Type* key = arr.type->getAssociativeIndexType();
+                    slang::SVInt            max_val(key->getBitWidth(), 0, key->isSigned());
+                    max_val.setAllOnes();
+                    if (max_val.getBitWidth() < call.type->getBitWidth()) {
+                        max_val = max_val.extend(call.type->getBitWidth(), key->isSigned());
+                    }
+                    return b.constant(svint_to_ref(max_val, result_ty), l);
+                }
+                // $low / $high: the lowest / highest currently ALLOCATED key, or
+                // 'x if the map is empty (LRM 20.7) -- the same assoc_traverse
+                // First/Last primitive a.first(k)/a.last(k) use (LRM 7.9.4), into a
+                // compiler temp, muxed against 'x when the traversal finds nothing.
+                const ir::Ref   aty  = lower_type(*arr.type);
+                const ir::Index a_lv = lower_lvalue(arr, b);
+                const TempCell  key  = make_temp_cell(result_ty, "arrq_key");
+                const ir::Ref   bit1 = make_int_type(1, false);
+                using Step           = ir::Builder::AssocStep;
+                const ir::Index found =
+                  b.convert(b.assoc_traverse(a_lv, key.lv(b, l), name == "$low" ? Step::First : Step::Last, aty, l),
+                            bit1,
+                            false,
+                            l);
+                const ir::Index x_const = x_value();
+                const ir::Index key_val = b.unary(ir::Inst::Tag::Load, key.lv(b, l), l);
+                return b.select(found, key_val, x_const, l);
+            }
+
+            // slang admits only these four kinds as a dynamic first dimension.
+            fail("array query function on a dynamically-sized operand is not supported");
+        };
+
+        const bool run_time_dim = call.arguments().size() > 1 && [&] {
+            const slang::ConstantValue dim_cv = fold_const(*call.arguments()[1], Fold::Runtime);
+            return !dim_cv.isInteger() || dim_cv.integer().as<int32_t>() != 1;
+        }();
+        if (!run_time_dim) {
+            return first_dim();
         }
 
-        // TODO: a multidimensional dynamic collection (matches the $size arm's
-        // boundary above) and a runtime `string` operand.
-        fail("array query function on a dynamically-sized operand is not supported");
+        // A run-time dimension number selects one of the operand's dimensions,
+        // numbered as slang's own evaluation numbers them (the type walk of
+        // QueryFuncs.cpp getDim): a fixed dimension answers from its range, the
+        // first dimension from the operand's current state, and a variable-sized
+        // dimension past the first, or a number outside 1..N, is 'x (LRM 20.7 for
+        // the range; LRM 20.7.1 makes a constant number on a variable-sized
+        // dimension an error, a run-time one is 'x).
+        // The number is compared in a signed type wider than itself, so neither
+        // its width nor its sign can make an out-of-range number equal a
+        // dimension number; an x or z bit matches none.
+        const ir::Index n    = lower_expr(*call.arguments()[1], b);
+        const ir::Ref   nty  = make_int_type(std::max(64u, b.type_of(n).width + 1), b.type_of(n).four_state);
+        const ir::Index wide = b.convert(n, nty, call.arguments()[1]->type->isSigned(), l);
+        const auto      cst  = [&](int32_t v) {
+            return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(int64_t(v)), true), result_ty), l);
+        };
+        std::vector<ir::Index> dims;
+        for (const slang::ast::Type* t = arr.type;;) {
+            if (t->hasFixedRange() && !t->isScalar()) {
+                const slang::ConstantRange r = t->getFixedRange();
+                int32_t                    v = r.width();
+                if (name == "$left") {
+                    v = r.left;
+                } else if (name == "$right") {
+                    v = r.right;
+                } else if (name == "$low") {
+                    v = r.lower();
+                } else if (name == "$high") {
+                    v = r.upper();
+                } else if (name == "$increment") {
+                    v = r.left >= r.right ? 1 : -1;
+                }
+                dims.push_back(cst(v));
+            } else if (t->isString() || t->isUnpackedArray()) {
+                if (t->isAssociativeArray()) {
+                    const slang::ast::Type* key = t->getAssociativeIndexType();
+                    if (key == nullptr || !key->isIntegral()) {
+                        // LRM 20.7 restricts the query functions to integral index
+                        // types; slang diagnoses that only for a constant dimension.
+                        fail("array query function with a run-time dimension number on an associative "
+                             "array with a non-integral index type is not supported");
+                    }
+                }
+                dims.push_back(dims.empty() ? first_dim() : x_value());
+            } else {
+                break;
+            }
+            if (!t->isArray()) {
+                break;
+            }
+            t = t->getArrayElementType();
+        }
+        ir::Index result = x_value();
+        for (size_t k = dims.size(); k > 0; --k) {
+            const ir::Index is_k =
+              b.binary(ir::Inst::Tag::CaseEq, wide, b.constant(module_.pool.put_int(nty, k), l), l);
+            result = b.select(is_k, dims[k - 1], result, l);
+        }
+        return result;
     }
 
     // $isunbounded (LRM 20.6.1): 1 if the operand is the unbounded literal

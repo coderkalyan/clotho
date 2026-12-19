@@ -1281,3 +1281,355 @@ TEST_CASE("a signed narrow or very wide index into a dynamic array is compared a
     )";
     CHECK(run_capture(src) == "xx 00\n23 23\nxx 00\n21 21\n21 22\n");
 }
+
+// LRM 20.7 / 20.7.1: array query functions on a string and with a run-time
+// dimension number. Each design is an oracle file and each expectation the
+// block of the same name, both written from the LRM text (oracle 119-77); a
+// run-time dimension number on a variable-sized dimension is 'x.
+TEST_CASE("array query functions on a string and with a run-time dimension number") {
+    struct Case {
+        std::string_view name;
+        std::string_view src;
+        std::string_view expected;
+    };
+    static const Case cases[] = {
+        { "t01_string_nonempty",
+          R"sv(
+module t;
+  string s = "13 characters";
+  integer n;
+  initial begin
+    $display("dimensions=%0d unpacked=%0d", $dimensions(s), $unpacked_dimensions(s));
+    $display("none: L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(s), $right(s), $low(s), $high(s), $increment(s), $size(s));
+    $display("dim1: L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(s, 1), $right(s, 1), $low(s, 1), $high(s, 1), $increment(s, 1), $size(s, 1));
+    n = 1;
+    $display("var1: L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(s, n), $right(s, n), $low(s, n), $high(s, n), $increment(s, n), $size(s, n));
+    n = 2;
+    $display("var2: L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(s, n), $right(s, n), $low(s, n), $high(s, n), $increment(s, n), $size(s, n));
+    // the query follows the current value
+    s = "ab";
+    $display("ab: L=%0d R=%0d lo=%0d hi=%0d size=%0d", $left(s), $right(s), $low(s), $high(s), $size(s));
+    s = {s, "cdef"};
+    $display("abcdef: R=%0d hi=%0d size=%0d", $right(s), $high(s), $size(s));
+  end
+endmodule
+)sv",
+          R"sv(dimensions=1 unpacked=0
+none: L=0 R=12 lo=0 hi=12 inc=-1 size=13
+dim1: L=0 R=12 lo=0 hi=12 inc=-1 size=13
+var1: L=0 R=12 lo=0 hi=12 inc=-1 size=13
+var2: L=x R=x lo=x hi=x inc=x size=x
+ab: L=0 R=1 lo=0 hi=1 size=2
+abcdef: R=5 hi=5 size=6
+)sv" },
+        { "t02_string_empty",
+          R"sv(
+module t;
+  string s = "";
+  string one = "z";
+  integer n;
+  initial begin
+    $display("dimensions=%0d unpacked=%0d", $dimensions(s), $unpacked_dimensions(s));
+    $display("none: L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(s), $right(s), $low(s), $high(s), $increment(s), $size(s));
+    $display("dim1: L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(s, 1), $right(s, 1), $low(s, 1), $high(s, 1), $increment(s, 1), $size(s, 1));
+    n = 1;
+    $display("var1: L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(s, n), $right(s, n), $low(s, n), $high(s, n), $increment(s, n), $size(s, n));
+    $display("one: L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(one), $right(one), $low(one), $high(one), $increment(one), $size(one));
+  end
+endmodule
+)sv",
+          R"sv(dimensions=1 unpacked=0
+none: L=0 R=-1 lo=0 hi=-1 inc=-1 size=0
+dim1: L=0 R=-1 lo=0 hi=-1 inc=-1 size=0
+var1: L=0 R=-1 lo=0 hi=-1 inc=-1 size=0
+one: L=0 R=0 lo=0 hi=0 inc=-1 size=1
+)sv" },
+        { "t03_string_loop",
+          R"sv(
+module t;
+  string str = "that is a test string";   // ivtest string_index
+  int i, cnt;
+  initial begin
+    for (i = 0; i < $size(str); ++i) if (str[i] == "t") cnt++;
+    $display("size=%0d t-count=%0d", $size(str), cnt);
+    if ($left(str) != 0 || $right(str) != $size(str) - 1) $display("BAD");
+    else $display("left=%0d right=%0d", $left(str), $right(str));
+    str = "13 characters";
+    if ($left(str) != 0 || $right(str) != 12) $display("FAILED");   // ivtest array_unpacked_sysfunct
+    else $display("PASSED");
+  end
+endmodule
+)sv",
+          R"sv(size=21 t-count=5
+left=0 right=20
+PASSED
+)sv" },
+        { "t04_dynamic_outer_fixed_inner",
+          R"sv(
+module t;
+  bit dd[][3];
+  task automatic show(integer n);
+    $display("n=%0d L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d", n,
+      $left(dd, n), $right(dd, n), $low(dd, n), $high(dd, n), $increment(dd, n), $size(dd, n));
+  endtask
+  initial begin
+    dd = new[5];
+    $display("dimensions=%0d unpacked=%0d", $dimensions(dd), $unpacked_dimensions(dd));
+    show(1); show(2); show(0); show(3);
+  end
+endmodule
+)sv",
+          R"sv(dimensions=2 unpacked=2
+n=1 L=0 R=4 lo=0 hi=4 inc=-1 size=5
+n=2 L=0 R=2 lo=0 hi=2 inc=-1 size=3
+n=0 L=x R=x lo=x hi=x inc=x size=x
+n=3 L=x R=x lo=x hi=x inc=x size=x
+)sv" },
+        { "t04b_dynamic_outer_empty",
+          R"sv(
+module t;
+  bit dd[][3];                   // never allocated
+  integer n;
+  task automatic show(integer n);
+    $display("n=%0d L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d", n,
+      $left(dd, n), $right(dd, n), $low(dd, n), $high(dd, n), $increment(dd, n), $size(dd, n));
+  endtask
+  initial begin
+    n = 2; $display("size(dd,n)=%0d", $size(dd, n));
+    show(1); show(2);
+    dd = new[5]; n = 2;
+    $display("size(dd,n)=%0d", $size(dd, n));   // the case named in the task
+  end
+endmodule
+)sv",
+          R"sv(size(dd,n)=3
+n=1 L=0 R=-1 lo=0 hi=-1 inc=-1 size=0
+n=2 L=0 R=2 lo=0 hi=2 inc=-1 size=3
+size(dd,n)=3
+)sv" },
+        { "t05_queue_of_fixed",
+          R"sv(
+module t;
+  bit q[$][4]; bit e[4];
+  task automatic show(integer n);
+    $display("n=%0d L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d", n,
+      $left(q, n), $right(q, n), $low(q, n), $high(q, n), $increment(q, n), $size(q, n));
+  endtask
+  initial begin
+    q.push_back(e); q.push_back(e); q.push_back(e);
+    $display("dimensions=%0d unpacked=%0d", $dimensions(q), $unpacked_dimensions(q));
+    show(1); show(2); show(0); show(3);
+  end
+endmodule
+)sv",
+          R"sv(dimensions=2 unpacked=2
+n=1 L=0 R=2 lo=0 hi=2 inc=-1 size=3
+n=2 L=0 R=3 lo=0 hi=3 inc=-1 size=4
+n=0 L=x R=x lo=x hi=x inc=x size=x
+n=3 L=x R=x lo=x hi=x inc=x size=x
+)sv" },
+        { "t06_assoc_fixed_inner",
+          R"sv(
+module t;
+  bit aa[bit[3:0]][3];
+  task automatic show(integer n);
+    $display("n=%0d L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d", n,
+      $left(aa, n), $right(aa, n), $low(aa, n), $high(aa, n), $increment(aa, n), $size(aa, n));
+  endtask
+  initial begin
+    aa[2][0] = 1; aa[5][1] = 1; aa[9][2] = 1;
+    $display("dimensions=%0d unpacked=%0d", $dimensions(aa), $unpacked_dimensions(aa));
+    show(1); show(2); show(0); show(3);
+  end
+endmodule
+)sv",
+          R"sv(dimensions=2 unpacked=2
+n=1 L=0 R=15 lo=2 hi=9 inc=-1 size=3
+n=2 L=0 R=2 lo=0 hi=2 inc=-1 size=3
+n=0 L=x R=x lo=x hi=x inc=x size=x
+n=3 L=x R=x lo=x hi=x inc=x size=x
+)sv" },
+        { "t06b_assoc_empty",
+          R"sv(
+module t;
+  bit aa[bit[3:0]][3];
+  integer n;
+  initial begin
+    n = 1;
+    $display("L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(aa, n), $right(aa, n), $low(aa, n), $high(aa, n), $increment(aa, n), $size(aa, n));
+    n = 2;
+    $display("L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d",
+      $left(aa, n), $right(aa, n), $low(aa, n), $high(aa, n), $increment(aa, n), $size(aa, n));
+  end
+endmodule
+)sv",
+          R"sv(L=0 R=15 lo=x hi=x inc=-1 size=0
+L=0 R=2 lo=0 hi=2 inc=-1 size=3
+)sv" },
+        { "t07_fixed_outer_dynamic_inner",
+          R"sv(
+module t;
+  bit d[3][];
+  task automatic show(integer n);
+    $display("n=%0d L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d", n,
+      $left(d, n), $right(d, n), $low(d, n), $high(d, n), $increment(d, n), $size(d, n));
+  endtask
+  initial begin
+    d[0] = new[4]; d[2] = new[1];
+    $display("dimensions=%0d unpacked=%0d", $dimensions(d), $unpacked_dimensions(d));
+    show(1); show(2); show(0); show(3);
+  end
+endmodule
+)sv",
+          R"sv(dimensions=2 unpacked=2
+n=1 L=0 R=2 lo=0 hi=2 inc=-1 size=3
+n=2 L=x R=x lo=x hi=x inc=x size=x
+n=0 L=x R=x lo=x hi=x inc=x size=x
+n=3 L=x R=x lo=x hi=x inc=x size=x
+)sv" },
+        { "t08_queue_of_queues",
+          R"sv(
+module t;
+  bit qq[$][$];
+  task automatic show(integer n);
+    $display("n=%0d L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d", n,
+      $left(qq, n), $right(qq, n), $low(qq, n), $high(qq, n), $increment(qq, n), $size(qq, n));
+  endtask
+  initial begin
+    qq.push_back('{1,2,3}); qq.push_back('{4});
+    $display("dimensions=%0d unpacked=%0d", $dimensions(qq), $unpacked_dimensions(qq));
+    show(1); show(2); show(0); show(3);
+  end
+endmodule
+)sv",
+          R"sv(dimensions=2 unpacked=2
+n=1 L=0 R=1 lo=0 hi=1 inc=-1 size=2
+n=2 L=x R=x lo=x hi=x inc=x size=x
+n=0 L=x R=x lo=x hi=x inc=x size=x
+n=3 L=x R=x lo=x hi=x inc=x size=x
+)sv" },
+        { "t09_clause_20_7_1_example",
+          R"sv(
+module t;
+  bit a[3][][5];
+  integer n;
+  initial begin
+    a[2] = new[4];
+    a[2][2][0] = 1;
+    $display("dimensions=%0d unpacked=%0d", $dimensions(a), $unpacked_dimensions(a));
+    n = 1; $display("size(a,n=1)=%0d", $size(a, n));
+    n = 2; $display("size(a,n=2)=%0d", $size(a, n));     // run-time n on dynamic dim 2: 'x (decided)
+    n = 3; $display("size(a,n=3)=%0d", $size(a, n));
+    n = 4; $display("size(a,n=4)=%0d", $size(a, n));
+    n = 1; $display("size(a[2],n=1)=%0d", $size(a[2], n));
+    $display("size(a[1],1)=%0d", $size(a[1], 1));
+    $display("size(a[2],1)=%0d", $size(a[2], 1));
+    $display("size(a,3)=%0d", $size(a, 3));
+    n = 2; $display("size(a[2],n=2)=%0d", $size(a[2], n)); // a[2] is int [][5]: dim 2 is fixed [5]
+    n = 1; $display("size(a[2][2],n=1)=%0d", $size(a[2][2], n));
+  end
+endmodule
+)sv",
+          R"sv(dimensions=3 unpacked=3
+size(a,n=1)=3
+size(a,n=2)=x
+size(a,n=3)=5
+size(a,n=4)=x
+size(a[2],n=1)=4
+size(a[1],1)=0
+size(a[2],1)=4
+size(a,3)=5
+size(a[2],n=2)=5
+size(a[2][2],n=1)=5
+)sv" },
+        { "t10_int_packed_dimension",
+          R"sv(
+module t;
+  int dd[][3];
+  integer n;
+  task automatic show(integer n);
+    $display("n=%0d L=%0d R=%0d lo=%0d hi=%0d inc=%0d size=%0d", n,
+      $left(dd, n), $right(dd, n), $low(dd, n), $high(dd, n), $increment(dd, n), $size(dd, n));
+  endtask
+  initial begin
+    dd = new[5];
+    $display("dimensions=%0d unpacked=%0d", $dimensions(dd), $unpacked_dimensions(dd));
+    show(1); show(2); show(3); show(4); show(0);
+  end
+endmodule
+)sv",
+          R"sv(dimensions=3 unpacked=2
+n=1 L=0 R=4 lo=0 hi=4 inc=-1 size=5
+n=2 L=0 R=2 lo=0 hi=2 inc=-1 size=3
+n=3 L=31 R=0 lo=0 hi=31 inc=1 size=32
+n=4 L=x R=x lo=x hi=x inc=x size=x
+n=0 L=x R=x lo=x hi=x inc=x size=x
+)sv" },
+        // LRM 20.7: "if the second argument is out of range, then 'x shall be
+        // returned". A number whose type is narrower than a dimension number, or
+        // negative, or wider than 32 bits, or x or z, is out of range, whatever its
+        // low bits are.
+        { "dimension_number_type",
+          R"sv(
+module t;
+  bit dd[][3]; bit a4[2][3][4][5];
+  bit n; bit signed [1:0] s; bit [1:0] b2; bit [39:0] w; logic [3:0] lx;
+  initial begin
+    dd = new[5];
+    n = 0;  $display("%0d", $size(dd, n));
+    n = 1;  $display("%0d", $size(dd, n));
+    s = -2; $display("%0d", $size(dd, s));
+    b2 = 0; $display("%0d", $size(a4, b2));
+    b2 = 3; $display("%0d", $size(a4, b2));
+    w = 40'h1_0000_0001; $display("%0d", $size(dd, w));
+    w = 40'h1_0000_0002; $display("%0d", $left(dd, w));
+    lx = 4'bx; $display("%0d", $size(dd, lx));
+    lx = 4'bz; $display("%0d", $size(dd, lx));
+  end
+endmodule
+)sv",
+          "x\n5\nx\nx\n4\nx\nx\nx\nx\n" },
+        // $size alone used to ignore its dimension argument and answer for dimension 1
+        // (oracle t04b: "$size(dd, n) = 3" for n = 2).
+        { "size_dim_argument",
+          R"sv(
+module t;
+  bit dd[][3];
+  integer n;
+  initial begin
+    dd = new[5]; n = 2;
+    $display("%0d", $size(dd, n));
+  end
+endmodule
+)sv",
+          "3\n" },
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.name);
+        CHECK(run_capture(c.src) == c.expected);
+    }
+}
+
+// LRM 20.7: the query functions are restricted to associative arrays with integral
+// index types. slang diagnoses a non-integral key only for a constant dimension
+// number, so a run-time one is refused here.
+TEST_CASE("array query function with a run-time dimension on a string-keyed associative array is refused") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            int as[string];
+            integer n = 1;
+            initial $display("%0d", $size(as, n));
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostic_text().find("non-integral index type") != std::string::npos);
+}
