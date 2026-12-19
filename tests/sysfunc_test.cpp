@@ -8,6 +8,7 @@
 #include "ir/Jit.h"
 
 #include <cstdio>
+#include <filesystem>
 
 using namespace clotho;
 
@@ -555,4 +556,47 @@ TEST_CASE("each fork child gets its own stream, seeded from the parent's") {
       " end\n"
       "endmodule\n");
     CHECK(out == "kids 1\n");
+}
+
+// LRM 13.4.1: a function call's value is discarded by a void cast, and LRM 13.4.1
+// also lets a non-void function be called as a statement. Either way the call is
+// still evaluated, so its side effects happen.
+TEST_CASE("void cast of a pure system function evaluates and discards it") {
+    const std::string out = run_capture(prog("int n; real r;",
+                                             "  void'($clog2(10)); void'($bits(n)); void'($signed(3));\n"
+                                             "  void'($sqrt(4.0)); void'($itor(3)); void'($time); void'($realtime);\n"
+                                             "  void'($countones(5)); void'($sformatf(\"%0d\", 1));\n"
+                                             "  $display(\"ok\");"));
+    CHECK(out == "ok\n");
+}
+
+TEST_CASE("a system function called as a bare statement evaluates and discards it") {
+    const std::string out = run_capture(prog("int n;", "  $clog2(10); $urandom; $sformatf(\"%0d\", 1);\n  $display(\"ok\");"));
+    CHECK(out == "ok\n");
+}
+
+TEST_CASE("void cast of a random system function still draws") {
+    // LRM 18.13.1: $random(seed) updates its inout seed on every call, so each
+    // discarded call must run: the seed moves on each time.
+    const std::string out = run_capture(prog("int s, s1, s2;",
+                                             "  s = 1; void'($random(s)); s1 = s;\n"
+                                             "  void'($random(s)); s2 = s;\n"
+                                             "  void'($urandom); void'($urandom_range(5, 1)); void'($random);\n"
+                                             "  $display(\"%0d %0d\", s1 != 1, s2 != s1);"));
+    CHECK(out == "1 1\n");
+}
+
+TEST_CASE("void cast of $fopen still opens the file") {
+    // LRM 21.3.1: opening for write creates the file; the descriptor is dropped.
+    const std::string path =
+      (std::filesystem::temp_directory_path() / ("clotho_void_fopen_" + std::to_string(getpid()))).string();
+    std::filesystem::remove(path);
+    const std::string out = run_capture(prog("int fd;",
+                                             "  void'($fopen(\"" + path + "\", \"w\"));\n"
+                                             "  fd = $fopen(\"" + path + "\", \"r\");\n"
+                                             "  $display(\"%0d\", fd != 0);"));
+    const bool        created = std::filesystem::exists(path);
+    std::filesystem::remove(path);
+    CHECK(out == "1\n");
+    CHECK(created);
 }
