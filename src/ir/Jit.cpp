@@ -720,15 +720,28 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
 
     // Load each --dpi-lib for DPI-C (LRM 35), dispatched by file format — the two
     // ORC loaders differ in linking model, not in import-vs-export:
-    //   * .o / .a (relocatable object): LLJIT::addObjectFile links it INTO the
+    //   * .o (relocatable object): LLJIT::addObjectFile links it INTO the
     //     JITDylib, so its undefined symbols resolve against the design — the C's
     //     `import` calls bind to the design AND its `export` calls bind to the
     //     JIT-compiled export thunks. Two-way; required for export.
+    //   * .a (archive of relocatable objects): a StaticLibraryDefinitionGenerator
+    //     links, into the same JITDylib and so the same two ways, each member that
+    //     defines a symbol the design or an earlier object needs, as `ld` does.
     //   * .so (sealed shared object): dlopen'd via DynamicLibrarySearchGenerator;
     //     ORC can only read symbols out of it (import), never inject a JIT'd thunk
     //     into it. One-way, import only.
     for (const std::string& lib : config.dpi_libs) {
-        const bool is_object = lib.ends_with(".o") || lib.ends_with(".a");
+        const bool is_object = lib.ends_with(".o");
+        if (lib.ends_with(".a")) {
+            auto gen = llvm::orc::StaticLibraryDefinitionGenerator::Load((*jit)->getObjLinkingLayer(), lib.c_str());
+            if (!gen) {
+                llvm::errs() << "jit: cannot link DPI archive '" << lib
+                             << "': " << llvm::toString(gen.takeError()) << "\n";
+                return -1;
+            }
+            jd.addGenerator(std::move(*gen));
+            continue;
+        }
         if (is_object) {
             auto buf = llvm::MemoryBuffer::getFile(lib);
             if (!buf) {
@@ -764,10 +777,10 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
         }
     }
 
-    // The DPI .so generators above are searched before the process symbol table
-    // below, so a --dpi-lib definition wins over a same-named libc or libgcc symbol
-    // (a process generator added first answers `getpid` itself and the library's
-    // never runs). A .o / .a is linked into the JITDylib and wins outright. The
+    // The DPI .so and .a generators above are searched before the process symbol
+    // table below, so a --dpi-lib definition wins over a same-named libc or libgcc
+    // symbol (a process generator added first answers `getpid` itself and the
+    // library's never runs). A .o is linked into the JITDylib and wins outright. The
     // runtime's own rt_* names are absolute symbols, defined before any generator.
 #if defined(_WIN32)
     // Resolve C library names against the C runtime clotho itself links. The

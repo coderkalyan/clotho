@@ -1415,8 +1415,13 @@ if(NOT WIN32)
     target_include_directories(clotho_${name}_object PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
     add_dependencies(clotho_test clotho_${name}_object)
   endforeach()
+  # The same C side as a static library, for `--dpi-lib x.a`.
+  add_library(clotho_dpi_scope_archive STATIC tests/dpi_scope/dpi_scope.c)
+  set_target_properties(clotho_dpi_scope_archive PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_include_directories(clotho_dpi_scope_archive PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime")
+  add_dependencies(clotho_test clotho_dpi_scope_archive)
   set_source_files_properties(tests/dpi_test.cpp PROPERTIES COMPILE_DEFINITIONS
-    "CLOTHO_DPI_SCOPE_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_object>\";CLOTHO_DPI_SCOPE_TASK_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_task_object>\"")
+    "CLOTHO_DPI_SCOPE_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_object>\";CLOTHO_DPI_SCOPE_TASK_OBJECT=\"$<TARGET_OBJECTS:clotho_dpi_scope_task_object>\";CLOTHO_DPI_SCOPE_ARCHIVE=\"$<TARGET_FILE:clotho_dpi_scope_archive>\"")
 endif()
 
 # A --dpi-lib definition wins over a same-named libc symbol, under the JIT and
@@ -1428,6 +1433,14 @@ if(NOT WIN32)
            COMMAND clotho_cli run --dpi-lib $<TARGET_FILE:clotho_dpi_shadow>
                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/dpi_shadow/shadow.sv")
   set_tests_properties(dpi_shadows_libc PROPERTIES PASS_REGULAR_EXPRESSION "pid=31337")
+  # The same, from a `.a`: its generator is searched before the process table.
+  add_library(clotho_dpi_shadow_archive STATIC tests/dpi_shadow/shadow.c)
+  set_target_properties(clotho_dpi_shadow_archive PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  add_dependencies(clotho_test clotho_dpi_shadow_archive)
+  add_test(NAME dpi_archive_shadows_libc
+           COMMAND clotho_cli run --dpi-lib $<TARGET_FILE:clotho_dpi_shadow_archive>
+                   "${CMAKE_CURRENT_SOURCE_DIR}/tests/dpi_shadow/shadow.sv")
+  set_tests_properties(dpi_archive_shadows_libc PROPERTIES PASS_REGULAR_EXPRESSION "pid=31337")
   clotho_exe_test(exe_dpi_shadow tests/dpi_shadow/shadow.sv DPI $<TARGET_FILE:clotho_dpi_shadow>
                   DEPENDS clotho_dpi_shadow)
   add_test(NAME exe_dpi_shadow COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe_dpi_shadow${CMAKE_EXECUTABLE_SUFFIX}")
@@ -1439,7 +1452,8 @@ endif()
 # there could neither link nor load. The compiler that builds it is sanitized.
 if(CLOTHO_SANITIZE)
   foreach(target clotho_runtime_exe clotho_exe_dpi_object clotho_exe_dpi_shared clotho_dpi_shadow
-                 clotho_gc_dpi_object clotho_dpi_scope_object clotho_dpi_scope_task_object)
+                 clotho_gc_dpi_object clotho_dpi_scope_object clotho_dpi_scope_task_object
+                 clotho_dpi_scope_archive clotho_dpi_shadow_archive)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE -fno-sanitize=all)
       target_link_options(${target} PRIVATE -fno-sanitize=all)
