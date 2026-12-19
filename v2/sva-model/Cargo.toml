@@ -1,0 +1,10 @@
+[package]
+name = "sva-model"
+version = "0.0.0"
+description = "Executable form of the IEEE 1800-2023 Annex F semantics of sequences and properties"
+edition.workspace = true
+license = "MIT"
+publish.workspace = true
+
+[lints]
+workspace = true
