@@ -1386,11 +1386,12 @@ TEST_CASE("wait on a container member through a virtual interface resumes at the
 }
 
 // Every container write form through a virtual interface naming an instance other than the
-// first of its definition: a module-held array element, a class-held array element and a
-// two-dimensional array element, each heard by a waiter through the same route, on the
-// instance and through a scalar handle. Write k lands at time k and makes the k-th condition
-// of the chain true, so LRM 9.4.3 resumes each chain at 1..12; a write that wakes no waiter
-// leaves the chain parked and drops its line.
+// first of its definition: a module-held array element, a class-held array element, a
+// two-dimensional array element and a scalar handle, each heard by a waiter through the same
+// route, on the instance and through a scalar handle. Write k lands at time k and makes the
+// k-th condition of the chain true, so LRM 9.4.3 resumes each chain at 1..24; a write that
+// wakes no waiter leaves the chain parked and drops its line. `shuffle` of 20 distinct
+// elements leaves them in order with probability 1/20!, which the chain treats as never.
 TEST_CASE("every container write through a virtual interface array element wakes its waiters") {
     constexpr std::string_view src = R"(
         `define STEP(c) wait (c); t = {t, $sformatf(" %0t", $time)};
@@ -1399,26 +1400,37 @@ TEST_CASE("every container write through a virtual interface array element wakes
             `STEP(X.q.size() == 2) `STEP(X.q.size() == 1) `STEP(X.q.size() == 0) \
             `STEP(X.q.size() == 3) `STEP(X.q.size() == 0) `STEP(X.d.size() == 2) \
             `STEP(X.aa.num() == 1) `STEP(X.aa.num() == 0) `STEP(X.s.len() == 2) \
+            `STEP(X.q.size() == 3) `STEP(X.q[0] == 9) `STEP(X.q[0] == 1) `STEP(X.q[0] == 9) \
+            `STEP(X.q[0] == 1) `STEP(X.q.size() == 20) `STEP(X.q != ord) `STEP(X.aa.exists(4)) \
+            `STEP(X.aa[4] == 2) `STEP(X.sq[0] == "b") `STEP(X.nq[1].size() == 1) \
+            `STEP(X.aq.num() == 1) \
             $display("%s%s", tag, t); end
         `define WRITES(X) initial begin \
             #1 X.q.push_back(1); #1 X.q.push_front(2); #1 X.q.insert(1, 3); #1 void'(X.q.pop_front()); \
             #1 void'(X.q.pop_back()); #1 X.q.delete(0); #1 X.q = '{4, 5, 6}; #1 X.q.delete(); \
-            #1 X.d = new[2]; #1 X.aa[7] = 1; #1 X.aa.delete(7); #1 X.s = "ab"; end
+            #1 X.d = new[2]; #1 X.aa[7] = 1; #1 X.aa.delete(7); #1 X.s = "ab"; \
+            #1 X.q = '{3, 1, 2}; #1 X.q[0] = 9; #1 X.q.sort(); #1 X.q.rsort(); #1 X.q.reverse(); \
+            #1 X.q = ord; #1 X.q.shuffle(); #1 X.aa[4] = 1; #1 X.aa[4] = 2; #1 X.sq[0] = "b"; \
+            #1 X.nq[1].push_back(5); #1 X.aq[3].push_back(2); end
         interface ifc;
             int q[$];
             int d[];
             int aa[int];
             string s;
+            string sq[$] = '{"a"};
+            int nq[2][$];
+            int aq[int][$];
         endinterface
         class C;
             virtual ifc va[2];
             function new(virtual ifc a, virtual ifc b); va[0] = a; va[1] = b; endfunction
         endclass
         module m;
-            ifc i[2](), k[2](), j[2][2]();
+            int ord[$] = '{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+            ifc i[2](), k[2](), j[2][2](), s[2]();
             virtual ifc va[2] = '{i[0], i[1]};
             virtual ifc v2[2][2] = '{'{j[0][0], j[0][1]}, '{j[1][0], j[1][1]}};
-            virtual ifc vi = i[1], vk = k[1], vj = j[1][0];
+            virtual ifc vi = i[1], vk = k[1], vj = j[1][0], vs = s[1], ws = s[1];
             C c = new(k[0], k[1]);
             `WRITES(va[1])
             `CHAIN("m elem", va[1])
@@ -1432,14 +1444,39 @@ TEST_CASE("every container write through a virtual interface array element wakes
             `CHAIN("2d elem", v2[1][0])
             `CHAIN("2d inst", j[1][0])
             `CHAIN("2d scalar", vj)
-            initial #20 $finish;
+            `WRITES(vs)
+            `CHAIN("s inst", s[1])
+            `CHAIN("s scalar", ws)
+            initial #30 $finish;
         endmodule
     )";
     const std::string out = run_capture_finish(src);
     for (const char* tag : { "m elem", "m inst", "m scalar", "c elem", "c inst", "c scalar", "2d elem", "2d inst",
-                             "2d scalar" }) {
-        CHECK(out.find(std::string(tag) + " 1 2 3 4 5 6 7 8 9 10 11 12\n") != std::string::npos);
+                             "2d scalar", "s inst", "s scalar" }) {
+        CHECK(out.find(std::string(tag) + " 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24\n") !=
+              std::string::npos);
     }
+}
+
+// A scalar handle re-pointed at run time: each write wakes the instance the handle names
+// when it is made (LRM 25.9, 9.4.3), never the one it named before.
+TEST_CASE("a container write through a re-pointed virtual interface wakes its current instance") {
+    constexpr std::string_view src = R"(
+        interface ifc; int q[$]; endinterface
+        module m;
+            ifc i[3]();
+            virtual ifc v;
+            initial begin wait (i[1].q.size() == 1); $display("i1 %0t", $time); end
+            initial begin wait (i[2].q.size() == 2); $display("i2 %0t", $time); end
+            initial begin
+                #1 v = i[1]; v.q.push_back(1);
+                #1 v = i[2]; v.q.push_back(1);
+                #1 v.q <= '{1, 2};
+                #1 $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture_finish(src) == "i1 1\ni2 3\n");
 }
 
 // A whole-container nonblocking assignment through a handle naming an instance other than
