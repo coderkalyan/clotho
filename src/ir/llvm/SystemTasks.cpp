@@ -951,6 +951,14 @@ void Backend::lower_fgets(Index i) {
         set_value(i, two_val(r));
         return;
     }
+    if (is_select(lv) && lv.width % 8 == 0) {
+        const ScratchDest sd = scratch_dest(lv);
+        llvm::Value*      r =
+          b_.CreateCall(fgets_fn(), { sd.mm, sd.z, b_.getInt32(sd.width), fd, b_.getInt32(sd.narrow ? 1u : 0u) });
+        scratch_commit(lv, sd);
+        set_value(i, two_val(r));
+        return;
+    }
     const auto [mm, z, width, flags] = string_dest(lv, "$fgets");
     const ServiceSnapshot old          = service_snapshot(lv);
     llvm::Value* r = b_.CreateCall(fgets_fn(), { mm, z, b_.getInt32(width), fd, b_.getInt32(flags) });
@@ -962,7 +970,8 @@ void Backend::lower_fgets(Index i) {
 // width, runtime flags) for a string write-back ($fgets / $sformat / $ferror).
 // Flags bit0 marks a 2-state slot, so the runtime writes only the iW
 // value word. Part-select and non-byte-multiple targets loud-fail: the runtime
-// fills a whole byte-aligned vector. `who` names the caller.
+// fills a whole byte-aligned vector; a caller that can write such a target through
+// scratch_dest does not come here. `who` names the caller.
 //
 // The pointers are the place's own where its select is valid and a scratch slot's
 // where not (safe_lvalue), so the runtime never writes through a wild address and
@@ -999,6 +1008,48 @@ Guarded Backend::write_dest(Index i) {
     return g.is_assoc ? assoc_elem_lvalue(g, /*for_write=*/true) : g;
 }
 
+// The scratch vector a runtime routine writes in place of a selected place, holding
+// the place's current value so that what the routine leaves alone stays as it was.
+// A runtime routine writes a whole vector through a pointer; a bit / part select has
+// no such pointer. Its width is rounded up to whole bytes for the routines that write
+// bytes, and scratch_commit cuts it back to the selection.
+Backend::ScratchDest Backend::scratch_dest(const Guarded& g) {
+    const uint32_t wb   = (g.width + 7) / 8 * 8;
+    const bool     four = g.four_state;
+    const Plane    cur  = load_guarded(g);
+    llvm::Value*   must = cast(must_of(cur, four), wb, false);
+    ScratchDest    s{ nullptr, llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)), wb, !four };
+    if (!four) {
+        s.mm = entry_alloca(int_ty(wb), "scratch.mm");
+        b_.CreateStore(must, s.mm);
+        return s;
+    }
+    llvm::Value* may = cast(may_of(cur, four), wb, false);
+    s.mm             = entry_alloca(int_ty(2 * wb), "scratch.mm");
+    b_.CreateStore(packed(must, may, zero(wb)).mm, s.mm);
+    if (g.has_z) {
+        s.z = entry_alloca(int_ty(wb), "scratch.z");
+        b_.CreateStore(cast(cur.z, wb, false), s.z);
+    }
+    return s;
+}
+
+// Store what the runtime wrote into a scratch vector through the place, as an
+// assignment of that value would: the selection's low bits, in the place's domain.
+void Backend::scratch_commit(const Guarded& g, const ScratchDest& s) {
+    const uint32_t w = g.width;
+    if (s.narrow) {
+        store_guarded(g, two_val(cast(b_.CreateLoad(int_ty(s.width), s.mm), w, false)));
+        return;
+    }
+    llvm::Value* mm = b_.CreateLoad(int_ty(2 * s.width), s.mm);
+    Plane        p  = packed(cast(mm, w, false), cast(b_.CreateLShr(mm, s.width), w, false), zero(w));
+    if (!llvm::isa<llvm::ConstantPointerNull>(s.z)) {
+        p.z = cast(b_.CreateLoad(int_ty(s.width), s.z), w, false);
+    }
+    store_guarded(g, p);
+}
+
 Backend::FormatArg Backend::format_arg(Index i, Index fmt_value, ExtraIndex fmt, uint32_t fmt_len, TickScale scale) {
     if (fmt_value == kNoFormatValue) {
         return { b_.CreateGlobalString(ir_->extra_bytes(fmt, fmt_len)),
@@ -1027,6 +1078,14 @@ void Backend::lower_sformat(Index i) {
         b_.CreateCall(sformat_str_fn(), { lv_string_ptr(lv, StringUse::Write), f.fmt, argc, arr,
                                           alloc_site_global(loc_text(i), "string"), f.dyn });
         str_chg_after(lv, snap);
+        return;
+    }
+    if (is_select(lv) || lv.store_width % 8 != 0) {
+        const ScratchDest sd = scratch_dest(lv);
+        b_.CreateCall(
+          sformat_fn(),
+          { sd.mm, sd.z, b_.getInt32(sd.width), f.fmt, argc, arr, b_.getInt32(sd.narrow ? 1u : 0u), f.dyn });
+        scratch_commit(lv, sd);
         return;
     }
     const auto [mm, z, width, flags] = string_dest(lv, "$sformat / $swrite");
@@ -1064,11 +1123,39 @@ void Backend::lower_ferror(Index i) {
         set_value(i, two_val(r));
         return;
     }
+    if (is_select(lv) || lv.store_width % 8 != 0) {
+        const ScratchDest sd = scratch_dest(lv);
+        llvm::Value*      r =
+          b_.CreateCall(ferror_fn(), { fd, sd.mm, sd.z, b_.getInt32(sd.width), b_.getInt32(sd.narrow ? 1u : 0u) });
+        scratch_commit(lv, sd);
+        set_value(i, two_val(r));
+        return;
+    }
     const auto [mm, z, width, flags] = string_dest(lv, "$ferror");
     const ServiceSnapshot old          = service_snapshot(lv);
     llvm::Value* r = b_.CreateCall(ferror_fn(), { fd, mm, z, b_.getInt32(width), b_.getInt32(flags) });
     service_after_write(lv, old);
     set_value(i, two_val(r));
+}
+
+// The conversion character of each non-suppressed conversion of a scan format, in
+// argument order (the frontend's scan_conversion_chars has checked the format).
+static std::vector<char> scan_conversions(std::string_view fmt) {
+    std::vector<char> convs;
+    for (size_t i = 0; i < fmt.size(); ++i) {
+        if (fmt[i] != '%' || ++i >= fmt.size() || fmt[i] == '%') {
+            continue;
+        }
+        const bool suppress = fmt[i] == '*';
+        i += suppress ? 1 : 0;
+        while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') {
+            ++i;
+        }
+        if (i < fmt.size() && !suppress) {
+            convs.push_back(fmt[i]);
+        }
+    }
+    return convs;
 }
 
 // Lower a $fscanf / $sscanf: build the rt_scan_arg[] descriptor array from the
@@ -1088,6 +1175,8 @@ void Backend::lower_scanf(Index i) {
     // (null where a target needs no servicing), and the places they belong to,
     // resolved once so a deferred associative element is not resolved twice.
     std::vector<ServiceSnapshot> olds(n);
+    std::vector<std::optional<ScratchDest>> scratch(n);
+    const std::vector<char>                 convs = scan_conversions(fmt);
     std::vector<Guarded>         dests;
     dests.reserve(n);
     if (n > 0) {
@@ -1113,9 +1202,20 @@ void Backend::lower_scanf(Index i) {
                 b_.CreateStore(alloc_site_global(loc_text(i), "string"), b_.CreateStructGEP(sty, elt, 5));
                 continue;
             }
-            if (lv.width != lv.store_width) {
-                // TODO: a part-select scan target (x[7:0]).
-                throw BackendError{ "$fscanf / $sscanf into a part-select target is not supported" };
+            if (is_select(lv)) {
+                // TODO: %s into a select: the LRM gives no justification or truncation rule.
+                if (convs[k] == 's') {
+                    throw BackendError{ "$fscanf / $sscanf into a part-select target is not supported" };
+                }
+                const ScratchDest sd = scratch_dest(lv);
+                scratch[k]           = sd;
+                b_.CreateStore(sd.mm, b_.CreateStructGEP(sty, elt, 0));
+                b_.CreateStore(sd.z, b_.CreateStructGEP(sty, elt, 1));
+                b_.CreateStore(b_.getInt32(sd.width), b_.CreateStructGEP(sty, elt, 2));
+                b_.CreateStore(b_.getInt32(sd.narrow ? 1u : 0u), b_.CreateStructGEP(sty, elt, 3));
+                b_.CreateStore(nul, b_.CreateStructGEP(sty, elt, 4));
+                b_.CreateStore(nul, b_.CreateStructGEP(sty, elt, 5));
+                continue;
             }
             // A never-z target (z elision) passes a null z pointer. Flags bit0
             // marks a 2-state slot: the runtime writes only the iW value
@@ -1146,7 +1246,11 @@ void Backend::lower_scanf(Index i) {
     // Every conversion has landed; wake anything a written target changed
     // (an unconverted target reloads its old value and stays quiet).
     for (uint32_t k = 0; k < n; ++k) {
-        service_after_write(dests[k], olds[k]);
+        if (scratch[k].has_value()) {
+            scratch_commit(dests[k], *scratch[k]);
+        } else {
+            service_after_write(dests[k], olds[k]);
+        }
     }
     set_value(i, two_val(r));
 }
@@ -1172,8 +1276,8 @@ void Backend::lower_test_plusargs(Index i) {
 //
 // A packed-vector destination builds a single rt_scan_arg descriptor for the
 // output lvalue (as lower_scanf does per conversion) and hands the runtime the
-// compile-time-literal prefix plus the format char. That target must be
-// whole-storage, like a scanf target.
+// compile-time-literal prefix plus the format char. A select is written through a
+// scratch vector (scratch_dest).
 void Backend::lower_value_plusargs(Index i) {
     const Index dst  = ir_->payload(i).op_extra.op;
     const auto  info = ir_->extra_data<ValuePlusArgsInfo>(ir_->payload(i).op_extra.extra);
@@ -1192,15 +1296,26 @@ void Backend::lower_value_plusargs(Index i) {
         set_value(i, two_val(r));
         return;
     }
-    if (lv.width != lv.store_width) {
-        // TODO: a part-select $value$plusargs target (x[7:0]).
-        throw BackendError{ "$value$plusargs into a part-select target is not supported" };
+    llvm::StructType* sty = scan_arg_struct_ty();
+    llvm::Value*      arg = b_.CreateAlloca(sty, nullptr, "plusarg_val");
+    if (is_select(lv)) {
+        // TODO: %s into a select: the LRM gives no truncation rule for the text.
+        if (info.conv == 's') {
+            throw BackendError{ "$value$plusargs into a part-select target is not supported" };
+        }
+        const ScratchDest sd = scratch_dest(lv);
+        b_.CreateStore(sd.mm, b_.CreateStructGEP(sty, arg, 0));
+        b_.CreateStore(sd.z, b_.CreateStructGEP(sty, arg, 1));
+        b_.CreateStore(b_.getInt32(sd.width), b_.CreateStructGEP(sty, arg, 2));
+        b_.CreateStore(b_.getInt32(sd.narrow ? 1u : 0u), b_.CreateStructGEP(sty, arg, 3));
+        llvm::Value* r = b_.CreateCall(value_plusargs_fn(), { prefix_ptr, prefix_len, b_.getInt32(info.conv), arg });
+        scratch_commit(lv, sd);
+        set_value(i, two_val(r));
+        return;
     }
 
     // An invalid target hands the runtime a scratch slot (safe_lvalue).
     const LValue      dest = safe_lvalue(lv);
-    llvm::StructType* sty  = scan_arg_struct_ty();
-    llvm::Value*      arg  = b_.CreateAlloca(sty, nullptr, "plusarg_val");
     llvm::Value*      mm   = lv_mm_ptr(dest);
     llvm::Value*      z    = dest.has_z ? lv_z_ptr(dest)
                                         : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
@@ -1576,29 +1691,65 @@ void Backend::lower_fread_word(Index i) {
     if (lv.is_string) {
         throw BackendError{ "$fread into a string object is not supported" };
     }
-    if (lv.width != lv.store_width) {
+    // TODO: a select whose width is not a whole number of bytes: the LRM does not say
+    // which byte loses its bits (21.3.4.4).
+    if (is_select(lv) && lv.width % 8 != 0) {
         throw BackendError{ "$fread into a part-select target is not supported" };
     }
     // A never-z target (z elision) passes a null z pointer; a 2-state
     // slot sets flags bit2 so the runtime writes only the iW value word. An
-    // invalid target hands the runtime a scratch slot (safe_lvalue).
-    const LValue dest = safe_lvalue(lv);
-    llvm::Value* mm   = lv_mm_ptr(dest);
-    llvm::Value* z =
-      dest.has_z ? lv_z_ptr(dest) : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    // invalid target hands the runtime a scratch slot (safe_lvalue). A select is
+    // read into a scratch vector and stored through the place (scratch_dest).
+    const auto                 no_ptr = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    std::optional<ScratchDest> sd;
+    llvm::Value *              mm, *z;
+    uint32_t                   width, flags;
+    LValue                     dest;
+    if (is_select(lv)) {
+        sd    = scratch_dest(lv);
+        mm    = sd->mm;
+        z     = sd->z;
+        width = sd->width;
+        flags = sd->narrow ? 4u : 0u;
+    } else {
+        dest  = safe_lvalue(lv);
+        mm    = lv_mm_ptr(dest);
+        z     = dest.has_z ? lv_z_ptr(dest) : no_ptr;
+        width = dest.store_width;
+        flags = !dest.four_state ? 4u : 0u;
+    }
     llvm::Value* fd = cast(must_of(ir_->payload(i).binary.r), 32, true);
 
-    const uint32_t four   = type_of(dst).four_state ? 1u : 0u;
-    const uint32_t flags  = !dest.four_state ? 4u : 0u;
-    const ServiceSnapshot old = service_snapshot(lv);
-    const auto     no_ptr = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-    llvm::Value*   r      = b_.CreateCall(fread_fn(),
-                                          { fd, mm, z, b_.getInt32(0), b_.getInt32(dest.store_width),
-                                            b_.getInt32(four), no_ptr, b_.getInt32(0), b_.getInt64(0),
-                                            b_.getInt64(0), b_.getInt64(0), b_.getInt64(1), b_.getInt64(0),
-                                            b_.getInt64(0), b_.getInt64(0),
-                                            b_.getInt64(0), b_.getInt32(flags), no_ptr, b_.getInt64(0) });
-    service_after_write(lv, old);
+    const uint32_t  four = type_of(dst).four_state ? 1u : 0u;
+    ServiceSnapshot old;
+    if (!sd) {
+        old = service_snapshot(lv);
+    }
+    llvm::Value* r = b_.CreateCall(fread_fn(),
+                                   { fd,
+                                     mm,
+                                     z,
+                                     b_.getInt32(0),
+                                     b_.getInt32(width),
+                                     b_.getInt32(four),
+                                     no_ptr,
+                                     b_.getInt32(0),
+                                     b_.getInt64(0),
+                                     b_.getInt64(0),
+                                     b_.getInt64(0),
+                                     b_.getInt64(1),
+                                     b_.getInt64(0),
+                                     b_.getInt64(0),
+                                     b_.getInt64(0),
+                                     b_.getInt64(0),
+                                     b_.getInt32(flags),
+                                     no_ptr,
+                                     b_.getInt64(0) });
+    if (sd) {
+        scratch_commit(lv, *sd);
+    } else {
+        service_after_write(lv, old);
+    }
     set_value(i, two_val(r));
 }
 

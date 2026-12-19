@@ -570,12 +570,95 @@ TEST_CASE("a backend refusal carries a source location and a diagnostic code") {
         const std::string err = backend_error("module m;\n"
                                               "    logic [31:0] v;\n"
                                               "    initial begin\n"
-                                              "        void'($value$plusargs(\"X=%d\", v[7:0]));\n"
+                                              "        void'($value$plusargs(\"X=%s\", v[7:0]));\n"
                                               "    end\n"
                                               "endmodule\n");
         CHECK(err == "source:4:15: error: $value$plusargs into a part-select target is not supported "
                      "[unsupported-construct]\n"
-                     "        void'($value$plusargs(\"X=%d\", v[7:0]));\n"
+                     "        void'($value$plusargs(\"X=%s\", v[7:0]));\n"
                      "              ^\n");
     }
+}
+
+// $value$plusargs into a select, member or odd-width variable (#85). The design and
+// expected output are the oracle's, derived from LRM 21.6 alone.
+TEST_CASE("$value$plusargs: a select, member or odd-width variable as the target") {
+    constexpr std::string_view src = R"(
+module t;
+  logic [15:0] v;
+  logic [11:0] w;
+  struct packed { logic [3:0] a; logic [11:0] b; } s;
+  logic [15:0] m [0:3];
+  integer i, rc, fd;
+  task reset();
+    v = 16'hA5A5; w = 12'hABC; s = 16'hA5A5;
+    for (int k = 0; k < 4; k++) m[k] = 16'hA5A5;
+  endtask
+
+  initial begin
+    i = 2; rc = -99;
+    reset(); rc = -99;
+    rc = ($value$plusargs("A=%d", v[7:0]) != 0);
+    $display("P01 A=d v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("B=%h", v[11:4]) != 0);
+    $display("P02 B=h v[11:4] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("C=%b", v[3]) != 0);
+    $display("P03 C=b v[3] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("D=%d", v[7:0]) != 0);
+    $display("P04 D=d -1 v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("E=%d", v[7:0]) != 0);
+    $display("P05 E=d zz v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("F%d", v[7:0]) != 0);
+    $display("P06 Fd no remainder v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("S=%s", v[15:0]) != 0);
+    $display("P07 S=s v[15:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("G=%h", m[i][7:0]) != 0);
+    $display("P08 G=h m[i][7:0] rc=%0d m=%h %h %h %h", rc, m[0], m[1], m[2], m[3]);
+    reset(); rc = -99;
+    rc = ($value$plusargs("H=%h", s.b) != 0);
+    $display("P09 H=h s.b rc=%0d s=%b", rc, s);
+    reset(); rc = -99;
+    rc = ($value$plusargs("H2=%h", s.b) != 0);
+    $display("P10 H2=h s.b truncated rc=%0d s=%b", rc, s);
+    reset(); rc = -99;
+    rc = ($value$plusargs("I=%h", v[i+:8]) != 0);
+    $display("P11 I=h v[i+:8] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("J=%o", v[5:2]) != 0);
+    $display("P12 J=o v[5:2] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("NOPE=%d", v[7:0]) != 0);
+    $display("P13 NOPE=d v[7:0] absent rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = ($value$plusargs("C2=%d", v[3]) != 0);
+    $display("P15 C2=d v[3] rc=%0d v=%b", rc, v);
+  end
+endmodule
+)";
+    CHECK(
+      run_capture(
+        src,
+        { "A=300", "B=ab", "C=1", "C2=7", "D=-1", "E=zz", "F", "S=hi", "G=7f", "H=fff", "H2=1fff", "I=ff", "J=77" }) ==
+      R"(P01 A=d v[7:0] rc=1 v=1010010100101100
+P02 B=h v[11:4] rc=1 v=1010101010110101
+P03 C=b v[3] rc=1 v=1010010110101101
+P04 D=d -1 v[7:0] rc=1 v=1010010111111111
+P05 E=d zz v[7:0] rc=1 v=10100101xxxxxxxx
+P06 Fd no remainder v[7:0] rc=1 v=1010010100000000
+P07 S=s v[15:0] rc=1 v=0110100001101001
+P08 G=h m[i][7:0] rc=1 m=a5a5 a5a5 a57f a5a5
+P09 H=h s.b rc=1 s=1010111111111111
+P10 H2=h s.b truncated rc=1 s=1010111111111111
+P11 I=h v[i+:8] rc=1 v=1010011111111101
+P12 J=o v[5:2] rc=1 v=1010010110111101
+P13 NOPE=d v[7:0] absent rc=0 v=1010010110100101
+P15 C2=d v[3] rc=1 v=1010010110101101
+)");
 }
