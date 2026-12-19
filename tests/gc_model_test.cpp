@@ -1082,6 +1082,39 @@ TEST_CASE("gc frames: a collection inside an activation retires no frame") {
     CHECK(Frames::alive(later, 2));
 }
 
+// A frame's memory is not cleared, so a word nothing has stored to holds what the memory held
+// before, which can be the address of an object that has since died. That word names nothing
+// when a collection retires the frame, and it is no store into the parked frame when another
+// object is later put at the address: the word has not changed.
+TEST_CASE("gc frames: a word that named nothing when its frame was retired is not a store into it") {
+    constexpr uint32_t kTries = 4096;
+    Frames             fx;
+    Frames::Frame&     runner = fx.ramp();
+    // An object dies, and its granules go back to the heap.
+    void* const dead = Frames::hold(runner, 0, 1);
+    runner.words[0]  = 0;
+    CHECK(Frames::collect(RT_GC_KIND_YOUNG) == 1);
+    REQUIRE(rt_gc_find_object(dead) == nullptr);
+    // A frame whose memory still holds that address parks, and a collection retires it.
+    Frames::Frame& parked = fx.ramp();
+    parked.words[0]       = reinterpret_cast<uint64_t>(dead);
+    CHECK(Frames::collect(RT_GC_KIND_YOUNG) == 1);
+    REQUIRE(parked.node.ran == 0);
+    // The other coroutine runs and allocates until an object lies at the address.
+    Frames::resume(runner);
+    void*    reused = nullptr;
+    uint64_t stamp  = 100;
+    for (uint32_t k = 0; k < kTries && rt_gc_find_object(dead) == nullptr; ++k) {
+        reused = Frames::hold(runner, 0, ++stamp);
+    }
+    REQUIRE(rt_gc_find_object(dead) == reused);
+    // A young collection reads the frame that ran and not the parked one, whose word is what it
+    // was when the frame was retired.
+    CHECK(Frames::collect(RT_GC_KIND_YOUNG) == 1);
+    CHECK(Frames::alive(reused, stamp));
+    CHECK(parked.words[0] == reinterpret_cast<uint64_t>(dead));
+}
+
 // A frame is unlinked when its coroutine ends, wherever it is: before the sentinel or behind it,
 // at either end of the list or next to the sentinel.
 TEST_CASE("gc frames: a frame leaves the registry from either side of the sentinel") {

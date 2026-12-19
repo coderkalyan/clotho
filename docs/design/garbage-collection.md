@@ -206,8 +206,11 @@ configuration does not.
   soundness table (own coroutine, first segment, `ref`/output formals, `ref`
   chains, fork children via heap capture boxes, mailbox/semaphore waits,
   runtime wake-ups) is checked by `verify_frame_registry` in extra-assertion
-  builds before every collection. Frame-local containers, registered ranges
-  and NBA queues are separate root sets every collection reads.
+  builds before every collection, by comparing each parked frame with what it
+  held when it was retired: a frame is not cleared when it is allocated, so a
+  word no store has reached can equal an address the heap uses later.
+  Frame-local containers, registered ranges and NBA queues are separate root
+  sets every collection reads.
 - Other roots: managed containers reachable from the above (`rt_elem_ops`
   walkers, precise); intra-assignment staging records and NBA record queues
   (registered by shape at start-up; conservative words, or precise through the

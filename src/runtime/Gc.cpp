@@ -537,8 +537,34 @@ GcState g;
 // The sentinel of the coroutine frame registry (rt_gc_frame, Gc.h): the collector's own node
 // in the list generated code links frames into. It is always linked, is never a frame (its
 // `base` is null and its `bytes` zero), and is never freed. A frame links at the head, so
-// before it; the frames behind it hold nothing young. reset_mutator() links it afresh.
+// before it; the frames behind it have not been stored to since a collection read them.
+// reset_mutator() links it afresh.
 rt_gc_frame g_frame_sentinel{};
+
+#ifdef CLOTHO_EXTRA_ASSERTS
+// What each frame behind the sentinel held when a collection retired it, word by word, and
+// whether each word named an object then: what verify_frame_registry compares a parked frame
+// with. A frame is not cleared when it is allocated (rt_alloc), so a word no store has reached
+// holds what its memory held before, which can be an address the heap puts an object at later.
+struct RetiredFrame {
+    std::vector<uintptr_t> words;
+    std::vector<uint8_t>   named;
+};
+ankerl::unordered_dense::map<const rt_gc_frame*, RetiredFrame> g_retired_frames;
+
+void record_retired_frame(const rt_gc_frame* n) {
+    RetiredFrame& then = g_retired_frames[n];
+    then.words.clear();
+    then.named.clear();
+    constexpr uintptr_t step = sizeof(void*);
+    const uintptr_t     raw  = reinterpret_cast<uintptr_t>(n->base);
+    for (uintptr_t p = (raw + step - 1) & ~(step - 1); p + step <= raw + n->bytes; p += step) {
+        void* const cand = *reinterpret_cast<void* const*>(p);
+        then.words.push_back(reinterpret_cast<uintptr_t>(cand));
+        then.named.push_back(cand != nullptr && rt_gc_find_object(cand) != nullptr ? 1 : 0);
+    }
+}
+#endif
 
 // The single mutator. Reached only through rt_gc_mutator_current(); see the
 // comment there for why the indirection must not be folded away by hand.
@@ -2417,6 +2443,9 @@ void push_frame_roots() {
                 g.open_frames.push_back(n);
             } else {
                 n->ran = 0;
+#ifdef CLOTHO_EXTRA_ASSERTS
+                record_retired_frame(n);
+#endif
             }
         }
     }
@@ -3150,6 +3179,9 @@ void reset_mutator() {
     g_frame_sentinel      = rt_gc_frame{};
     g_mutator.frames_head = &g_frame_sentinel;
     g.open_frames.clear();
+#ifdef CLOTHO_EXTRA_ASSERTS
+    g_retired_frames.clear();
+#endif
     assert(g_mutator.cursor == nullptr && "a reset mutator owns no hole");
     assert(g_mutator.frames_head == &g_frame_sentinel && g_frame_sentinel.next == nullptr &&
            "a reset mutator has an empty registry");
@@ -3673,12 +3705,18 @@ void verify_unlogged_state_slots() {
 
 // The frame registry is in two parts (rt_gc_frame, Gc.h): the frames before the sentinel have
 // `ran` set and the frames behind it do not, and an open frame is before it. A young collection
-// reads only the frames before the sentinel, which is sound only if every frame behind it names
-// nothing young: a collection read it and left what it names marked, and a store since then is
-// either its own coroutine's, which passes the resume hook first, or a callee's through a
-// pointer it handed out, which keeps it open. Called before the collection marks anything, so a
-// mark still means old. A word that names an unmarked object in a frame behind the sentinel is
-// a store into a parked frame that neither accounts for.
+// reads only the frames before the sentinel, which is sound only if no frame behind it was
+// stored to since a collection read it and left what it names marked: a store is either its own
+// coroutine's, which passes the resume hook first, or a callee's through a pointer it handed
+// out, which keeps it open. Called before the collection marks anything, so a mark still means
+// old.
+//
+// So each frame behind the sentinel is compared with what it held when it was retired
+// (g_retired_frames). A word that differs and names an unmarked object is a store into a parked
+// frame that neither accounts for. A word that is the same and named an object then names one
+// the collector has since freed or unmarked. A word that is the same and named nothing then is
+// no reference at all, whatever the heap has put at that address since: it is memory the frame
+// never wrote, or a value that is not a handle.
 void verify_frame_registry(bool young) {
     bool                      before = true;
     bool                      found  = false;
@@ -3697,17 +3735,29 @@ void verify_frame_registry(bool young) {
         if (before || !young) {
             continue;
         }
+        const auto retired = g_retired_frames.find(n);
+        assert(retired != g_retired_frames.end() && "a frame behind the sentinel was retired by a collection");
+        [[maybe_unused]] const RetiredFrame& then = retired->second;
+
         constexpr uintptr_t step = sizeof(void*);
         const uintptr_t     raw  = reinterpret_cast<uintptr_t>(n->base);
-        for (uintptr_t p = (raw + step - 1) & ~(step - 1); p + step <= raw + n->bytes; p += step) {
+        size_t              word = 0;
+        for (uintptr_t p = (raw + step - 1) & ~(step - 1); p + step <= raw + n->bytes; p += step, ++word) {
+            assert(word < then.words.size() && "a frame's size does not change while it is linked");
             void* const cand = *reinterpret_cast<void* const*>(p);
             if (cand == nullptr) {
                 continue;
             }
             void* const h = rt_gc_find_object(cand);
-            assert((h == nullptr || is_marked_now(h)) &&
+            if (h == nullptr || is_marked_now(h)) {
+                continue;
+            }
+            assert(reinterpret_cast<uintptr_t>(cand) == then.words[word] &&
                    "a frame behind the sentinel names a young object: it was stored to without "
                    "passing the resume hook and without being open");
+            assert(then.named[word] == 0 &&
+                   "a frame behind the sentinel names an object that is no longer old: the collector "
+                   "freed or unmarked what a retired frame holds");
         }
     }
     assert(found && "the sentinel is in the registry");
@@ -4087,6 +4137,9 @@ extern "C" void rt_gc_frame_unlink(rt_gc_frame* node) {
     }
     node->prev = nullptr;
     node->next = nullptr;
+#ifdef CLOTHO_EXTRA_ASSERTS
+    g_retired_frames.erase(node);
+#endif
 }
 
 // The cold half of the resume hook (Gc.h). The frame is behind the sentinel and its coroutine
@@ -4096,6 +4149,9 @@ extern "C" void rt_gc_frame_ran(rt_gc_frame* node) {
     assert(g.initialized != 0 && "a frame resumed outside a run");
     assert(node->ran == 0 && "the hook calls only for a frame behind the sentinel");
     node->ran = 1;
+#ifdef CLOTHO_EXTRA_ASSERTS
+    g_retired_frames.erase(node);
+#endif
     frame_to_head(node);
 }
 

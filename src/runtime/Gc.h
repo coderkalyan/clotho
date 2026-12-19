@@ -266,8 +266,9 @@ typedef struct rt_gc_roots {
 // it is parked in: a `ref` actual, or the actual of an output or inout formal the
 // callee copies out through. So the registry is kept in two parts by a node of the
 // collector's own, the sentinel. The frames before it, towards the head, are read
-// by every collection; the frames after it hold nothing young and are read by a
-// full collection only.
+// by every collection; the frames after it have not been stored to since a
+// collection read them, so they hold no reference to anything young, and are read
+// by a full collection only.
 //
 //   `ran`   1 while the frame is before the sentinel. The link sets it. A
 //           collection at the scheduler's safepoint, where every coroutine is
