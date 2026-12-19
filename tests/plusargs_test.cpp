@@ -515,40 +515,14 @@ TEST_CASE("$value$plusargs: non-literal user_string is rejected") {
     CHECK(diag.find("string literal") != std::string::npos);
 }
 
-// %e/%f/%g need real support (the same gap as $fscanf/$sscanf's own
-// %f/%e/%g) — loud frontend failure.
-TEST_CASE("$value$plusargs: real conversion is rejected") {
-    const std::string diag = lower_error(R"(
-        module m;
-            real f;
-            initial void'($value$plusargs("FREQ=%f", f));
-        endmodule
-    )");
-    CHECK(diag.find("not supported") != std::string::npos);
-}
-
-// The other half of the same gap, and the one that used to be SILENT: with
-// %e/%f/%g refused above, an integral conversion was the only way to name a real
-// destination, and it wrote the parsed bit pattern into the double's storage --
-// `+V=12` with %d read back as 0.000000, no diagnostic. Refused now.
-TEST_CASE("$value$plusargs: an integral conversion into a real is rejected") {
-    for (const char* conv : { "%d", "%o", "%h", "%b", "%s" }) {
-        const std::string src = std::string("module m;\n"
-                                            "  real f;\n"
-                                            "  shortreal g;\n"
-                                            "  initial begin\n"
-                                            "    void'($value$plusargs(\"V=") +
-                                 conv + "\", f));\n  end\nendmodule\n";
-        CHECK_MESSAGE(lower_error(src).find("into a real variable is not supported") !=
-                        std::string::npos,
-                      conv);
+// %s has no number to convert, so it into a real destination stays refused; every
+// numeric conversion is accepted (the oracle design below covers those).
+TEST_CASE("$value$plusargs: %s into a real is rejected") {
+    for (const char* decl : { "real f;", "shortreal f;" }) {
+        const std::string src =
+          std::string("module m;\n  ") + decl + "\n  initial void'($value$plusargs(\"V=%s\", f));\nendmodule\n";
+        CHECK_MESSAGE(lower_error(src).find("into a real variable is not supported") != std::string::npos, decl);
     }
-    CHECK(lower_error("module m;\n"
-                      "  shortreal g;\n"
-                      "  initial void'($value$plusargs(\"V=%d\", g));\n"
-                      "endmodule\n")
-            .find("into a real variable is not supported")
-          != std::string::npos);
 }
 
 // -- The shape of a backend-stage refusal ---------------------------------
@@ -642,5 +616,84 @@ P08 G=h m[i][7:0] rc=1 m=a5a5 a5a5 a57f a5a5
 P10 H2=h s.b truncated rc=1 s=1010111111111111
 P11 I=h v[i+:8] rc=1 v=1010011111111101
 P13 NOPE=d v[7:0] absent rc=0 v=1010010110100101
+)");
+}
+
+// $value$plusargs with real destinations and the e / f / g conversions (#86). The design and
+// the expected output are the oracle's, derived from LRM 21.6 and 6.12.1; each line is a row of it.
+TEST_CASE("$value$plusargs: %e %f %g and real destinations") {
+    constexpr std::string_view src = R"(
+module t;
+  real r, r2; shortreal sr; realtime rt; integer i, n, fd; int rc; string s;
+
+  initial begin
+
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R1=%f", r) != 0);
+    $display("Q01 R1 f real rc=%0d v=%g", rc, r);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R1=%0f", r) != 0);
+    $display("Q03 R1 0f real rc=%0d v=%g", rc, r);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R2=%e", sr) != 0);
+    $display("Q04 R2 e shortreal rc=%0d v=%g", rc, sr);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R2=%g", rt) != 0);
+    $display("Q06 R2 g realtime rc=%0d v=%g", rc, rt);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R3=%g", r) != 0);
+    $display("Q08 R3 g real rc=%0d v=%g", rc, r);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("N=%d", r) != 0);
+    $display("Q09 N d real rc=%0d v=%g", rc, r);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("N=%d", sr) != 0);
+    $display("Q10 N d shortreal rc=%0d v=%g", rc, sr);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("H=%h", r) != 0);
+    $display("Q12 H h real rc=%0d v=%g", rc, r);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("H=%x", r) != 0);
+    $display("Q13 H x real rc=%0d v=%g", rc, r);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("Q=%f", i) != 0);
+    $display("Q14 Q f integer rc=%0d v=%0d", rc, i);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("S=%f", s) != 0);
+    $display("Q15 S f string rc=%0d v=[%s]", rc, s);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("BIG=%f", r) != 0);
+    $display("Q16 BIG f real rc=%0d v=%h", rc, $realtobits(r));
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("NEGBIG=%f", r) != 0);
+    $display("Q17 NEGBIG f real rc=%0d v=%h", rc, $realtobits(r));
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("BIGS=%f", sr) != 0);
+    $display("Q18 BIGS f shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("E%f", r) != 0);
+    $display("Q20 E f no remainder real rc=%0d v=%g", rc, r);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("NOPE=%f", r) != 0);
+    $display("Q21 NOPE f absent real rc=%0d v=%g", rc, r);
+    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("FREQ+%0F", r) != 0);
+    $display("Q22 FREQ 0F real (LRM example) rc=%0d v=%g", rc, r);
+  end
+endmodule
+)";
+    CHECK(run_capture(src,
+                      { "R1=2.5",
+                        "R2=-1.5e2",
+                        "R3=0.125",
+                        "N=42",
+                        "H=ff",
+                        "Q=2.5",
+                        "S=2.5",
+                        "BIG=1e999",
+                        "BIGS=1e100",
+                        "NEGBIG=-1e999",
+                        "E",
+                        "FREQ+9.234" }) ==
+          R"(Q01 R1 f real rc=1 v=2.5
+Q03 R1 0f real rc=1 v=2.5
+Q04 R2 e shortreal rc=1 v=-150
+Q06 R2 g realtime rc=1 v=-150
+Q08 R3 g real rc=1 v=0.125
+Q09 N d real rc=1 v=42
+Q10 N d shortreal rc=1 v=42
+Q12 H h real rc=1 v=255
+Q13 H x real rc=1 v=255
+Q14 Q f integer rc=1 v=3
+Q15 S f string rc=1 v=[2.5]
+Q16 BIG f real rc=1 v=7ff0000000000000
+Q17 NEGBIG f real rc=1 v=fff0000000000000
+Q18 BIGS f shortreal rc=1 v=7f800000
+Q20 E f no remainder real rc=1 v=0
+Q21 NOPE f absent real rc=0 v=7.5
+Q22 FREQ 0F real (LRM example) rc=1 v=9.234
 )");
 }
