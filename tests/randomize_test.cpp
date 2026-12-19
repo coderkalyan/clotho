@@ -770,7 +770,9 @@ TEST_CASE("a constraint block may reference a property declared later in the cla
 
 // The class is refused when it is lowered, not when it is randomized: a design that
 // merely contains a constrained class, or one whose constraint is in a base, does not
-// compile.
+// compile. The exception is a class first reached from inside a class-method body that
+// is built only because the class's method table needs it: the existing stub rule turns
+// that method into a warning plus a run-time fatal (tested below; removal is #147).
 TEST_CASE("a constrained class is refused although nothing randomizes it") {
     CHECK(lower_error(R"(
         module m;
@@ -798,7 +800,7 @@ TEST_CASE("a constrained class is refused although nothing randomizes it") {
 }
 
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
-// is refused at the property, naming it. A rand fixed-size array stays supported.
+// is refused at the property, naming the property and its type.
 TEST_CASE("rand properties of an undrawable type are refused at the property") {
     const char* const decls[] = {
         "rand real r;", "rand int q[];", "rand int q[$];", "rand int q[string];", "rand struct { int a; } s;",
@@ -807,9 +809,34 @@ TEST_CASE("rand properties of an undrawable type are refused at the property") {
         CAPTURE(decl);
         const std::string err = lower_error(std::string("module m;\n  class C;\n    ") + decl +
                                             "\n  endclass\n  initial begin automatic C c = new(); end\nendmodule\n");
-        CHECK(err.find("are not supported") != std::string::npos);
+        CHECK(err.find("rand property") != std::string::npos);
+        CHECK(err.find("is not supported") != std::string::npos);
         CHECK(err.find(":3:") != std::string::npos);
     }
+}
+
+// A constrained class first reached from a class method built only for the method
+// table (here `A.f`, virtual) is refused by the stub rule, not by an error: the method
+// compiles to a warning and dies at run time if called. Pins today's behaviour until
+// the stub rule is removed (#147).
+TEST_CASE("a constrained class reached inside a stubbed method is a warning and a run-time fatal") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            class C;
+                rand bit [3:0] x;
+                constraint k { x > 4; }
+            endclass
+            class A;
+                virtual function void f();
+                    C c = new();
+                    void'(c.randomize());
+                endfunction
+            endclass
+            initial begin automatic A a = new(); end
+        endmodule
+    )");
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    CHECK(r.diagnostic_text().find("constraint block 'k' is not supported") != std::string::npos);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying

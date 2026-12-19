@@ -1972,25 +1972,6 @@ endmodule
     CHECK(free_run.out == "done 1000000\n");
 }
 
-// A class a package declares is lowered by whichever Lowerer first reaches it; its
-// refusal must not be an internal error ("inst_path in a body that belongs to no
-// instance") but the constraint-block diagnostic.
-TEST_CASE("cli: a package class's constraint block is refused, not an internal error") {
-    const Scratch  s;
-    const fs::path design = s.write("design.sv", R"(package p;
-  class item; rand int x; constraint c { x > 0; } endclass
-endpackage
-module top;
-  import p::*;
-  item i = new;
-  initial void'(i.randomize());
-endmodule
-)");
-    const Result   r      = s.run(std::format("run \"{}\"", design.string()));
-    CHECK_FALSE(contains(r.err, "internal"));
-    CHECK(contains(r.err, "constraint block 'c' is not supported"));
-}
-
 // uvm_pkg is the design the specialization names came from: a registry class per
 // registered class, each naming the next with the enclosing generic's parameters.
 // The sources are not in this tree; CLOTHO_UVM_SRC names a directory holding

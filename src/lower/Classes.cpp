@@ -248,8 +248,9 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                 continue;
             }
             if (prop.randMode != slang::ast::RandMode::None) {
-                if (const char* why = rand_type_unsupported(prop.getType()); why != nullptr) {
-                    throw LowerError{ std::string(why) + " ('" + std::string(prop.name) + "')",
+                if (rand_type_unsupported(prop.getType()) != nullptr) {
+                    throw LowerError{ "rand property '" + std::string(prop.name) + "' of type " +
+                                        prop.getType().toString() + " is not supported",
                                       to_source_span(
                                         slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
                 }
