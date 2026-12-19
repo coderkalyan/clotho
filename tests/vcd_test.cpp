@@ -210,6 +210,30 @@ TEST_CASE("vcd: x and z render per bit") {
     CHECK(contains(body, "bz "));
 }
 
+// LRM 21.7.2.2, Table 21-8: a reader left-extends a shortened vector with its
+// leftmost digit when that is x or z, and with 0 otherwise. So leading zeros may be
+// dropped only down to a 1 (Table 21-9: 0010 as b10); before an x or a z one 0 stays
+// (Table 21-9: 0X10 as b0X10). Expected forms from those tables.
+TEST_CASE("vcd: leading zeros before an x or z keep one zero") {
+    const std::string src = R"(
+        module top;
+          reg [3:0] a;
+          reg [3:0] b;
+          reg [7:0] c;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 a = 4'b0x10; b = 4'b00z1; c = 8'b0000_0010;
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string body = body_of(run_vcd(src));
+    CHECK(contains(body, "b0x10 "));
+    CHECK(contains(body, "b0z1 "));
+    CHECK(contains(body, "b10 "));
+}
+
 TEST_CASE("vcd: nested instance hierarchy nests $scope/$upscope") {
     const std::string src = R"(
         module sub(input wire clk, output reg [2:0] q);
@@ -442,6 +466,56 @@ TEST_CASE("vcd: generate blocks dump as begin scopes named as hierarchical paths
     // Every variable still dumps its own value: 3, 5, 6, 9, 11.
     for (const char* value : { "b11 ", "b101 ", "b110 ", "b1001 ", "b1011 " }) {
         CHECK(contains(body_of(vcd), value));
+    }
+}
+
+// LRM 21.7.2.1: a value change names an identifier code a $var declared. A net of a
+// generate block that a child instance's port names is declared once, in the block,
+// and the port declares the same code; no second, undeclared copy of the net is
+// dumped.
+TEST_CASE("vcd: a generate block's net a child port names dumps only under declared codes") {
+    const std::string src = R"(
+        module c(input a, output y);
+          assign y = a;
+        endmodule
+        module t;
+          reg r;
+          if (1) begin : g
+            wire w;
+            c u(.a(r), .y(w));
+          end
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            r = 0;
+            #1 r = 1;
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    std::set<std::string> declared;
+    {
+        std::istringstream in(vcd.substr(0, vcd.find("$enddefinitions")));
+        std::string        line;
+        while (std::getline(in, line)) {
+            std::istringstream words(line);
+            std::string        tag, type, size, code;
+            words >> tag >> type >> size >> code;
+            if (tag == "$var") {
+                declared.insert(code);
+            }
+        }
+    }
+    std::istringstream in(body_of(vcd));
+    std::string        line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#' || line[0] == '$') {
+            continue;
+        }
+        const size_t      space = line.find(' ');
+        const std::string code  = space == std::string::npos ? line.substr(1) : line.substr(space + 1);
+        CHECK_MESSAGE(declared.contains(code), "value change `", line, "` names an undeclared code");
     }
 }
 

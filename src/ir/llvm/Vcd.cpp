@@ -201,7 +201,10 @@ void Backend::build_vcd_index() {
 // an alias names (vcd_hidden_), registered without a $var line of its own, then
 // each scope it nests (a block, function, task or generate block: its signals,
 // the scopes it nests, the instances it holds), then its own child instances. An
-// alias's storage is its instance's or an ancestor's.
+// alias's storage is its instance's or an ancestor's. Storage a nested scope of
+// this instance declares has a $var line of its own there, which the alias's code
+// names; it is not alias-only storage, though the nested scope is indexed after
+// the alias-only pass.
 void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
     const uint32_t aid =
       sc.id < anchor_of_scope_.size() ? anchor_of_scope_[sc.id] : SignalSlot::no_anchor;
@@ -212,6 +215,22 @@ void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
             anchors_[aid].first_vcd = static_cast<int32_t>(before);
         }
     };
+    const DumpNode      tree = dump_tree(mod_, sc);
+    std::vector<Signal> declared_nested;
+    const auto          collect_nested = [&](auto&& self, const DumpNode& n) -> void {
+        for (const DumpNode::Item& item : n.items) {
+            if (item.alias == nullptr) {
+                declared_nested.push_back(item.sig);
+            }
+        }
+        for (const DumpNode& sub : n.nodes) {
+            self(self, sub);
+        }
+    };
+    for (const DumpNode& sub : tree.nodes) {
+        collect_nested(collect_nested, sub);
+    }
+    std::sort(declared_nested.begin(), declared_nested.end());
     const auto index_node = [&](auto&& self, const DumpNode& n, bool root) -> void {
         for (const DumpNode::Item& item : n.items) {
             if (item.alias == nullptr) {
@@ -221,7 +240,8 @@ void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
         if (root) {
             for (const Signal sig : sc.locals) {
                 const auto si = static_cast<uint32_t>(sig);
-                if (vcd_hidden_[si] == 1 && vcd_index_[si] < 0) {
+                if (vcd_hidden_[si] == 1 && vcd_index_[si] < 0 &&
+                    !std::binary_search(declared_nested.begin(), declared_nested.end(), sig)) {
                     index(sig);
                     vcd_hidden_[si] = 2;
                 }
@@ -234,7 +254,7 @@ void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
             vcd_index_scope(*child, next);
         }
     };
-    index_node(index_node, dump_tree(mod_, sc), true);
+    index_node(index_node, tree, true);
 }
 
 void Backend::vcd_index_signal(Signal sig, uint32_t& next) {
