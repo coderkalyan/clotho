@@ -109,7 +109,8 @@ inline bool is_object_handle(const InternPool& pool, Ref ref) {
 
 // Element count of one unpacked-array dimension.
 inline uint32_t array_dim(const Type& t) {
-    return (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
+    const int64_t span = int64_t{ t.left } - t.right;
+    return static_cast<uint32_t>((span >= 0 ? span : -span) + 1);
 }
 
 // Zero-based storage position along one unpacked-array dimension of the

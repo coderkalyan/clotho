@@ -8801,3 +8801,235 @@ TEST_CASE("twin instances stage nonblocking writes from their tasks and function
         endmodule
     )") == "top.u0 n=20\ntop.u1 n=100\ntop.u1 n=10\ntop.u0 n=2\n");
 }
+
+// LRM 7.4.2: an unpacked dimension's bounds may be negative. One check for each
+// kind of reader of the declared bounds, for an ascending and a descending range.
+// The designs and expected lines come from the LRM-derived oracle of issue 66.
+TEST_CASE("unpacked arrays with negative bounds (LRM 7.4.2)") {
+    constexpr std::string_view access = R"sv(
+module t;
+  int a[-1:1], d[1:-1], ao[-1:1] = '{1, 2, 3}, b[-3:-1] = '{4, 5, 6}, n2[-1:-3];
+  int m[-1:1][-2:0], m2[1:-1][0:-2], fm[-1:0][1:-1], r[0:2];
+  logic [7:0] l[-1:1];
+  integer ix;
+  int i, j, sum, neg;
+`define Q(x) $display("%s: L=%0d R=%0d lo=%0d hi=%0d size=%0d inc=%0d", `"x`", $left(x), $right(x), $low(x), $high(x), $size(x), $increment(x))
+  initial begin
+    // element select, constant and run-time index, both directions
+    a[-1] = 10; a[0] = 20; a[1] = 30;
+    d[1] = 1;  d[0] = 2;  d[-1] = 3;
+    $display("a: %0d %0d %0d", a[-1], a[0], a[1]);
+    $display("d: %0d %0d %0d", d[1], d[0], d[-1]);
+    for (i = -1; i <= 1; i++) a[i] = a[i] + i;
+    for (i = 1; i >= -1; i--) d[i] = d[i] * 10;
+    $display("a+i: %0d %0d %0d", a[-1], a[0], a[1]);
+    $display("d*10: %0d %0d %0d", d[1], d[0], d[-1]);
+    // array query functions
+    `Q(a); `Q(d);
+    $display("m2,2: L=%0d R=%0d lo=%0d hi=%0d size=%0d inc=%0d", $left(m2, 2), $right(m2, 2), $low(m2, 2), $high(m2, 2), $size(m2, 2), $increment(m2, 2));
+    // foreach: from the left bound to the right bound
+    $write("a:");  foreach (a[i])  $write(" %0d", i); $display("");
+    $write("d:");  foreach (d[i])  $write(" %0d", i); $display("");
+    $write("n2:"); foreach (n2[i]) $write(" %0d", i); $display("");
+    $write("m:");  foreach (fm[i, j]) $write(" (%0d,%0d)", i, j); $display("");
+    foreach (a[i]) begin a[i] = i * i; if (i < 0) neg++; end
+    foreach (a[i]) sum += a[i];
+    $display("sum=%0d neg=%0d a: %0d %0d %0d", sum, neg, a[-1], a[0], a[1]);
+    // two dimensions, row copy
+    for (i = -1; i <= 1; i++) for (j = -2; j <= 0; j++) m[i][j] = i * 10 + j;
+    r = m[0];
+    $display("r: %0d %0d %0d", r[0], r[1], r[2]);
+    $display("m[1][-1]=%0d m[-1][0]=%0d", m[1][-1], m[-1][0]);
+    // an index outside the range: Table 7-1 value on read, no write
+    l[-1] = 8'h11; l[0] = 8'h22; l[1] = 8'h33;
+    $display("const: a[-2]=%0d a[2]=%0d", ao[-2], ao[2]);
+    i = -2; $display("a[-2]=%0d l[-2]=%h", ao[i], l[i]);
+    i = 2;  $display("a[2]=%0d l[2]=%h", ao[i], l[i]);
+    i = 0;  $display("a[0]=%0d l[0]=%h b[0]=%0d", ao[i], l[i], b[i]);
+    ix = 'x; $display("a[x]=%0d l[x]=%h", ao[ix], l[ix]);
+    i = -2; ao[i] = 99; l[i] = 8'hff;
+    i = 2;  ao[i] = 99; l[i] = 8'hff;
+    ix = 'x; ao[ix] = 99; l[ix] = 8'hff;
+    i = 0;  b[i] = 99;
+    $display("a: %0d %0d %0d", ao[-1], ao[0], ao[1]);
+    $display("l: %h %h %h", l[-1], l[0], l[1]);
+    $display("b: %0d %0d %0d", b[-3], b[-2], b[-1]);
+  end
+endmodule
+)sv";
+    CHECK(run_capture(access) == R"sv(a: 10 20 30
+d: 1 2 3
+a+i: 9 20 31
+d*10: 10 20 30
+a: L=-1 R=1 lo=-1 hi=1 size=3 inc=-1
+d: L=1 R=-1 lo=-1 hi=1 size=3 inc=1
+m2,2: L=0 R=-2 lo=-2 hi=0 size=3 inc=1
+a: -1 0 1
+d: 1 0 -1
+n2: -1 -2 -3
+m: (-1,1) (-1,0) (-1,-1) (0,1) (0,0) (0,-1)
+sum=2 neg=1 a: 1 0 1
+r: -2 -1 0
+m[1][-1]=9 m[-1][0]=-10
+const: a[-2]=0 a[2]=0
+a[-2]=0 l[-2]=xx
+a[2]=0 l[2]=xx
+a[0]=2 l[0]=22 b[0]=0
+a[x]=0 l[x]=xx
+a: 1 2 3
+l: 11 22 33
+b: 4 5 6
+)sv");
+
+    constexpr std::string_view copies = R"sv(
+module t;
+  task automatic fill_out(output int arr[-1:1]);
+    arr[-1] = 100; arr[0] = 200; arr[1] = 300;
+  endtask
+  task automatic ref_inc(ref int arr[-1:1]);
+    foreach (arr[i]) arr[i]++;
+  endtask
+  function automatic int first(int arr[-1:1]);
+    return arr[-1];
+  endfunction
+
+  int b[0:2] = '{7, 8, 9};      // different range, same size: argument compatible (6.22.2 d)
+  int ab[0:2] = '{1, 2, 3};
+  int a[-1:1], a2[-1:1], d[1:-1], k2[0:1][0:1];
+  int m[-1:0][-1:0] = '{'{1, 2}, '{3, 4}};
+  int pa[-1:1] = '{5, 6, 7};
+  int pd[1:-1] = '{1, 2, 3};
+  int ka[-1:1] = '{-1: 5, default: 0};
+  int q[1:-1] = '{7, 8, 9};
+  int s[-1:1];
+  int nm[-1:0][-1:0] = '{-1: '{1, 2}, 0: '{-1: 3, default: 4}};
+  int sa[-1:1] = '{10, 20, 30};
+  int sd[1:-1] = '{1, 2, 3};      // d[1]=1 d[0]=2 d[-1]=3
+  int ss[0:1];
+  int t2[0:1] = '{5, 6};
+  int i;
+  initial begin
+    int la[-1:1];               // local in an initial block
+    la = '{1, 2, 3};
+    $display("local: %0d %0d %0d", la[-1], la[0], la[1]);
+    $display("first(b)=%0d", first(b));
+    fill_out(b);  $display("fill_out: %0d %0d %0d", b[0], b[1], b[2]);
+    ref_inc(la);  $display("ref_inc: %0d %0d %0d", la[-1], la[0], la[1]);
+    // array assignment is left to right; equality
+    a = ab;
+    $display("a: %0d %0d %0d", a[-1], a[0], a[1]);
+    d = a;
+    $display("d (index -1,0,1): %0d %0d %0d", d[-1], d[0], d[1]);
+    a2 = a;
+    $display("a==a2: %0d a!=a2: %0d", a == a2, a != a2);
+    a2[0] = 99;
+    $display("a==a2: %0d a!=a2: %0d", a == a2, a != a2);
+    k2 = m;
+    $display("k: %0d %0d %0d %0d", k2[0][0], k2[0][1], k2[1][0], k2[1][1]);
+    // assignment patterns
+    $display("a: %0d %0d %0d", ka[-1], ka[0], ka[1]);
+    $display("q: %0d %0d %0d", q[1], q[0], q[-1]);
+    s = '{0: 4, default: 1};
+    $display("s: %0d %0d %0d", s[-1], s[0], s[1]);
+    $display("m: %0d %0d %0d %0d", nm[-1][-1], nm[-1][0], nm[0][-1], nm[0][0]);
+    // slices: constant and indexed, both directions
+    ss = sa[-1:0];          $display("a[-1:0]  -> %0d %0d", ss[0], ss[1]);
+    i = -1; ss = sa[i+:2];  $display("a[-1+:2] -> %0d %0d", ss[0], ss[1]);
+    i = 1;  ss = sa[i-:2];  $display("a[1-:2]  -> %0d %0d", ss[0], ss[1]);
+    ss = sd[0:-1];          $display("d[0:-1]  -> %0d %0d", ss[0], ss[1]);
+    i = -1; ss = sd[i+:2];  $display("d[-1+:2] -> %0d %0d", ss[0], ss[1]);
+    i = 1;  ss = sd[i-:2];  $display("d[1-:2]  -> %0d %0d", ss[0], ss[1]);
+    sa[-1:0] = '{7, 8};    $display("a: %0d %0d %0d", sa[-1], sa[0], sa[1]);
+    sd[0:-1] = t2;         $display("d: %0d %0d %0d", sd[1], sd[0], sd[-1]);
+    i = 0; sa[i+:2] = '{1, 2}; $display("a: %0d %0d %0d", sa[-1], sa[0], sa[1]);
+    // %p
+    $display("a=%p", pa);
+    $display("d=%p", pd);
+  end
+endmodule
+)sv";
+    const std::string out = run_capture(copies);
+    const size_t      at  = out.find("a='{");
+    REQUIRE(at != std::string::npos);
+    CHECK(out.substr(0, at) == R"sv(local: 1 2 3
+first(b)=7
+fill_out: 100 200 300
+ref_inc: 2 3 4
+a: 1 2 3
+d (index -1,0,1): 3 2 1
+a==a2: 1 a!=a2: 0
+a==a2: 0 a!=a2: 1
+k: 1 2 3 4
+a: 5 0 0
+q: 7 8 9
+s: 1 4 1
+m: 1 2 3 4
+a[-1:0]  -> 10 20
+a[-1+:2] -> 10 20
+a[1-:2]  -> 20 30
+d[0:-1]  -> 2 3
+d[-1+:2] -> 2 3
+d[1-:2]  -> 1 2
+a: 7 8 30
+d: 1 5 6
+a: 7 1 2
+)sv");
+    // LRM 21.2.1.6: `%p` of an array is an assignment pattern, positional or with
+    // the declared indices as labels; the white space is free.
+    std::string pattern;
+    for (const char c : out.substr(at)) {
+        if (c != ' ') {
+            pattern += c;
+        }
+    }
+    CHECK((pattern == "a='{5,6,7}\nd='{1,2,3}\n" || pattern == "a='{-1:5,0:6,1:7}\nd='{1:1,0:2,-1:3}\n"));
+}
+
+// LRM 21.4: $readmem addresses are indices of the memory; no address argument
+// starts at the lowest index. Two designs because the whole in one fails twin
+// mode with or without negative bounds (issue 174).
+TEST_CASE("$readmemh into a memory with negative bounds follows the declared addresses") {
+    constexpr std::string_view memory = R"sv(
+module t;
+  reg [7:0] m[-2:1];
+  task automatic clear; for (int i = -2; i <= 1; i = i + 1) m[i] = 8'hxx; endtask
+  task automatic show(string tag); $display("%s: %h %h %h %h", tag, m[-2], m[-1], m[0], m[1]); endtask
+  initial begin
+    clear; $readmemh("readmem_d4.hex", m);                show("A  d4 none      ");
+    clear; $readmemh("readmem_d3.hex", m, -1);            show("C  d3 -1        ");
+    clear; $readmemh("readmem_d4.hex", m, 1, -2);         show("D  d4 1,-2      ");
+    clear; $readmemh("readmem_at0.hex", m);               show("G  @0 none      ");
+    clear; $readmemh("readmem_at0.hex", m, 1, -2);        show("J  @0 1,-2      ");
+  end
+endmodule
+)sv";
+    constexpr std::string_view descending = R"sv(
+module t;
+  reg [7:0] r[1:-2];
+  initial begin
+    for (int i = -2; i <= 1; i = i + 1) r[i] = 8'hxx;
+    $readmemh("readmem_d4.hex", r);
+    $display("K  r[1:-2] d4 none: r[-2]=%h r[-1]=%h r[0]=%h r[1]=%h", r[-2], r[-1], r[0], r[1]);
+  end
+endmodule
+)sv";
+    const std::pair<const char*, const char*> data[] = {
+        { "readmem_d4.hex", "11 22 33 44\n" },
+        { "readmem_d3.hex", "11 22 33\n" },
+        { "readmem_at0.hex", "@0 aa bb\n" },
+    };
+    for (const auto& [path, text] : data) {
+        write_file(path, text);
+    }
+    CHECK(run_capture(memory) == R"sv(A  d4 none      : 11 22 33 44
+C  d3 -1        : xx 11 22 33
+D  d4 1,-2      : 44 33 22 11
+G  @0 none      : xx xx aa bb
+J  @0 1,-2      : xx bb aa xx
+)sv");
+    CHECK(run_capture(descending) == R"sv(K  r[1:-2] d4 none: r[-2]=11 r[-1]=22 r[0]=33 r[1]=44
+)sv");
+    for (const auto& [path, text] : data) {
+        std::remove(path);
+    }
+}
