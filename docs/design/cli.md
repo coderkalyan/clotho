@@ -103,6 +103,9 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   (the escape for a `+` command created via `--cmd-rename`).
 - synth-only (Debug): `--target sv|2005`, `--hierarchy instances|flat`,
   `--sidecar <path>`, `--no-legalize`, `--full-case`, `--parallel-case` (sv-writer.md).
+- `-T, --timing <min|typ|max>` (slang's; B,R,L,S): which member of every
+  `min:typ:max` expression the design uses (LRM 11.11), for the whole run; default `typ`.
+  The selected member is lowered as an ordinary expression, the others are dropped.
 - Slang's `-D -I -y -v -f -F -U -Y --top -G --libmap -L --timescale --std
   --error-limit --color-diagnostics -j` are options this tool *has*, not forwards.
   `-G` on a name no top-level module has is not reported (a typo simulates defaults).
