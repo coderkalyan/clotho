@@ -1237,6 +1237,9 @@ struct ScanfInfo {
     Index source;
     // Output lvalue operands, one per conversion, in order.
     ExtraSlice args;
+    // First extra word of the packed conversion characters, one byte per output in
+    // `args`: the conversion each is scanned by (`d`, `s`, ...).
+    ExtraIndex convs;
 };
 
 // Extra payload for `fread_mem`: $fread(mem, fd[, start[, count]]) reads raw bytes

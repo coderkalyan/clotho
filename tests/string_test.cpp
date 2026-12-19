@@ -2423,3 +2423,311 @@ TEST_CASE("string methods and system tasks that write a string wake a wait on it
     CHECK(run_capture(src) == "putc at 1\nsformat at 2\nitoa at 3\nsscanf at 4\npattern at 5\n"
                               "reverse at 6\nqueue at 7\nend\n");
 }
+
+// -- System task output arguments written through the assignment path (#85) --
+//
+// A bit or part select, a member of a packed aggregate or an odd-width variable as the
+// output argument of $sformat, $swrite, $fgets, $ferror, $fread, $sscanf, $fscanf and
+// $value$plusargs. The designs and the expected output are the oracle's, derived from the
+// LRM alone; each case is a row of it. Bits outside the select keep their value.
+
+namespace {
+
+// The declarations of the oracle designs, then `setup` and `cases`, each case starting
+// from v=A5A5 w=ABC s=A5A5 m[*]=A5A5 and i=2. `s.a` is s[15:12], `s.b` is s[11:0].
+std::string select_design(const std::string& setup, std::string_view cases) {
+    return R"(
+module t;
+  logic [15:0] v;
+  logic [11:0] w;
+  struct packed { logic [3:0] a; logic [11:0] b; } s;
+  logic [15:0] m [0:3];
+  integer i, rc, fd, c;
+  task reset();
+    v = 16'hA5A5; w = 12'hABC; s = 16'hA5A5;
+    for (int k = 0; k < 4; k++) m[k] = 16'hA5A5;
+  endtask
+  initial begin
+    i = 2;
+)" + setup +
+           std::string(cases) + "\n  end\nendmodule\n";
+}
+
+// `setup` with the file name spliced in, run, and the file removed. generic_string():
+// a Windows path's backslashes would read as escapes in a SystemVerilog string literal.
+std::string run_with_file(std::string setup, std::string_view cases) {
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".dat")).generic_string();
+    for (size_t at; (at = setup.find("@FILE@")) != std::string::npos;) {
+        setup.replace(at, 6, path);
+    }
+    const std::string out = run_capture(select_design(setup, cases));
+    std::remove(path.c_str());
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("$sformat and $swrite into a select, a member or an odd-width variable") {
+    CHECK(run_capture(select_design("", R"(
+    reset(); rc = -99;
+    $sformat(v[3], "A");
+    $display("S01 sformat v[3]=A rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    $sformat(v[7:0], "hello");
+    $display("S03 sformat v[7:0]=hello rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    $sformat(v[7:0], "");
+    $display("S05 sformat v[7:0]= rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    $sformat(v[11:4], "k");
+    $display("S06 sformat v[11:4]=k rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    $sformat(v[i+:8], "k");
+    $display("S07 sformat v[i+:8]=k rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    $sformat(m[i][7:0], "X");
+    $display("S08 sformat m[i][7:0]=X rc=%0d m=%h %h %h %h", rc, m[0], m[1], m[2], m[3]);
+    reset(); rc = -99;
+    $sformat(s.b, "AB");
+    $display("S09 sformat s.b=AB rc=%0d s=%b", rc, s);
+    reset(); rc = -99;
+    $sformat(s.b, "ABC");
+    $display("S11 sformat s.b=ABC rc=%0d s=%b", rc, s);
+    reset(); rc = -99;
+    $sformat(s.a, "A");
+    $display("S12 sformat s.a=A rc=%0d s=%b", rc, s);
+    reset(); rc = -99;
+    $sformat(w, "AB");
+    $display("S13 sformat w=AB rc=%0d w=%b", rc, w);
+    reset(); rc = -99;
+    $sformat(w, "A");
+    $display("S14 sformat w=A rc=%0d w=%b", rc, w);
+    reset(); rc = -99;
+    $sformat(w, "ABC");
+    $display("S15 sformat w=ABC rc=%0d w=%b", rc, w);
+    reset(); rc = -99;
+    $swrite(v[7:0], "x%0d", 5);
+    $display("W01 swrite v[7:0] x0d,5 rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    $swriteb(v[3], 1'b1);
+    $display("W04 swriteb v[3] 1'b1 rc=%0d v=%b", rc, v);)")) ==
+          R"(S01 sformat v[3]=A rc=-99 v=1010010110101101
+S03 sformat v[7:0]=hello rc=-99 v=1010010101101111
+S05 sformat v[7:0]= rc=-99 v=1010010100000000
+S06 sformat v[11:4]=k rc=-99 v=1010011010110101
+S07 sformat v[i+:8]=k rc=-99 v=1010010110101101
+S08 sformat m[i][7:0]=X rc=-99 m=a5a5 a5a5 a558 a5a5
+S09 sformat s.b=AB rc=-99 s=1010000101000010
+S11 sformat s.b=ABC rc=-99 s=1010001001000011
+S12 sformat s.a=A rc=-99 s=0001010110100101
+S13 sformat w=AB rc=-99 w=000101000010
+S14 sformat w=A rc=-99 w=000001000001
+S15 sformat w=ABC rc=-99 w=001001000011
+W01 swrite v[7:0] x0d,5 rc=-99 v=1010010100110101
+W04 swriteb v[3] 1'b1 rc=-99 v=1010010110101101
+)");
+}
+
+TEST_CASE("$fgets into a select or a member") {
+    CHECK(run_with_file(
+            R"(    fd = $fopen("@FILE@", "w"); $fwrite(fd, "ABXYZ\nA\nQRS\n"); $fclose(fd); fd = $fopen("@FILE@", "r");
+)",
+            R"(
+    reset(); rc = -99;
+    rc = $fgets(v[7:0], fd);
+    $display("G01 fgets v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $fgets(v[15:8], fd);
+    $display("G02 fgets v[15:8] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $fgets(v[11:4], fd);
+    $display("G03 fgets v[11:4] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $fgets(v[i+:8], fd);
+    $display("G04 fgets v[i+:8] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $fgets(m[i][7:0], fd);
+    $display("G05 fgets m[i][7:0] rc=%0d m=%h %h %h %h", rc, m[0], m[1], m[2], m[3]);
+    reset(); rc = -99;
+    rc = $fgets(v[7:0], fd);
+    $display("G06 fgets v[7:0] newline rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $fgets(v[15:0], fd);
+    $display("G07 fgets v[15:0] A newline rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $fgets(v[15:0], fd);
+    $display("G08 fgets v[15:0] QR rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $fgets(v[15:0], fd);
+    $display("G09 fgets v[15:0] S newline rc=%0d v=%b", rc, v);)") ==
+          R"(G01 fgets v[7:0] rc=1 v=1010010101000001
+G02 fgets v[15:8] rc=1 v=0100001010100101
+G03 fgets v[11:4] rc=1 v=1010010110000101
+G04 fgets v[i+:8] rc=1 v=1010010101100101
+G05 fgets m[i][7:0] rc=1 m=a5a5 a5a5 a55a a5a5
+G06 fgets v[7:0] newline rc=1 v=1010010100001010
+G07 fgets v[15:0] A newline rc=2 v=0100000100001010
+G08 fgets v[15:0] QR rc=2 v=0101000101010010
+G09 fgets v[15:0] S newline rc=2 v=0101001100001010
+)");
+}
+
+TEST_CASE("$ferror into a select, a member or an odd-width variable clears it when there is no error") {
+    CHECK(run_with_file(
+            R"(    fd = $fopen("@FILE@", "w"); $fwrite(fd, "ZZZZZZZZZZZZ"); $fclose(fd); fd = $fopen("@FILE@", "r");
+)",
+            R"(
+    reset(); rc = -99; c = $fgetc(fd);
+    rc = $ferror(fd, v[7:0]);
+    $display("E01 ferror v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99; c = $fgetc(fd);
+    rc = $ferror(fd, v[2]);
+    $display("E02 ferror v[2] rc=%0d v=%b", rc, v);
+    reset(); rc = -99; c = $fgetc(fd);
+    rc = $ferror(fd, m[i][7:0]);
+    $display("E05 ferror m[i][7:0] rc=%0d m=%h %h %h %h", rc, m[0], m[1], m[2], m[3]);
+    reset(); rc = -99; c = $fgetc(fd);
+    rc = $ferror(fd, s.b);
+    $display("E06 ferror s.b rc=%0d s=%b", rc, s);
+    reset(); rc = -99; c = $fgetc(fd);
+    rc = $ferror(fd, w);
+    $display("E08 ferror w rc=%0d w=%b", rc, w);)") ==
+          R"(E01 ferror v[7:0] rc=0 v=1010010100000000
+E02 ferror v[2] rc=0 v=1010010110100001
+E05 ferror m[i][7:0] rc=0 m=a5a5 a5a5 a500 a5a5
+E06 ferror s.b rc=0 s=1010000000000000
+E08 ferror w rc=0 w=000000000000
+)");
+}
+
+TEST_CASE("$fread into a select or a member") {
+    CHECK(
+      run_with_file(
+        R"(    fd = $fopen("@FILE@", "w"); $fwrite(fd, "%c%c%c%c", 8'h12, 8'h34, 8'h56, 8'h78); $fclose(fd); fd = $fopen("@FILE@", "r");
+)",
+        R"(
+    reset(); rc = -99; $rewind(fd); 
+    rc = $fread(v[7:0], fd);
+    $display("R01 fread v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99; $rewind(fd); 
+    rc = $fread(v[15:8], fd);
+    $display("R02 fread v[15:8] rc=%0d v=%b", rc, v);
+    reset(); rc = -99; $rewind(fd); 
+    rc = $fread(v[11:4], fd);
+    $display("R03 fread v[11:4] rc=%0d v=%b", rc, v);
+    reset(); rc = -99; $rewind(fd); 
+    rc = $fread(v[i+:8], fd);
+    $display("R04 fread v[i+:8] rc=%0d v=%b", rc, v);
+    reset(); rc = -99; $rewind(fd); 
+    rc = $fread(m[i][7:0], fd);
+    $display("R05 fread m[i][7:0] rc=%0d m=%h %h %h %h", rc, m[0], m[1], m[2], m[3]);
+    reset(); rc = -99; $rewind(fd); 
+    rc = $fread(v[15:0], fd);
+    $display("R06 fread v[15:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99; $rewind(fd); 
+    rc = $fread(m[i], fd);
+    $display("R07 fread m[i] rc=%0d m=%h %h %h %h", rc, m[0], m[1], m[2], m[3]);
+    reset(); rc = -99; $rewind(fd); $fseek(fd, 2, 0);
+    rc = $fread(v[7:0], fd);
+    $display("R08 fread v[7:0] third byte rc=%0d v=%b", rc, v);)") ==
+      R"(R01 fread v[7:0] rc=1 v=1010010100010010
+R02 fread v[15:8] rc=1 v=0001001010100101
+R03 fread v[11:4] rc=1 v=1010000100100101
+R04 fread v[i+:8] rc=1 v=1010010001001001
+R05 fread m[i][7:0] rc=1 m=a5a5 a5a5 a512 a5a5
+R06 fread v[15:0] rc=2 v=0001001000110100
+R07 fread m[i] rc=2 m=a5a5 a5a5 1234 a5a5
+R08 fread v[7:0] third byte rc=1 v=1010010101010110
+)");
+}
+
+TEST_CASE("$sscanf and $fscanf into a select, a member or an odd-width variable") {
+    CHECK(run_with_file(
+            R"(    fd = $fopen("@FILE@", "w"); $fwrite(fd, "ab 123 7\nq\n"); $fclose(fd); fd = $fopen("@FILE@", "r");
+)",
+            R"(
+    reset(); rc = -99;
+    rc = $sscanf("ab", "%h", v[7:0]);
+    $display("C01 sscanf h ab v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $sscanf("123", "%h", v[7:0]);
+    $display("C02 sscanf h 123 v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $sscanf("3", "%d", v[3]);
+    $display("C04 sscanf d 3 v[3] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $sscanf("5", "%d", v[i+:8]);
+    $display("C06 sscanf d 5 v[i+:8] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $sscanf("q", "%d", v[7:0]);
+    $display("C07 sscanf d q v[7:0] no match rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $sscanf("ff", "%h", m[i][7:0]);
+    $display("C08 sscanf h ff m[i][7:0] rc=%0d m=%h %h %h %h", rc, m[0], m[1], m[2], m[3]);
+    reset(); rc = -99;
+    rc = $sscanf("123", "%h", s.b);
+    $display("C09 sscanf h 123 s.b rc=%0d s=%b", rc, s);
+    reset(); rc = -99;
+    rc = $sscanf("12 7", "%h %d", v[15:8], v[3:0]);
+    $display("C11 sscanf h d two args rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $sscanf("12 q", "%h %d", v[15:8], v[3:0]);
+    $display("C12 sscanf h d second fails rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $sscanf("ab", "%h", w);
+    $display("C15 sscanf h ab w rc=%0d w=%b", rc, w);
+    reset(); rc = -99;
+    rc = $sscanf("1ab2", "%h", w);
+    $display("C16 sscanf h 1ab2 w rc=%0d w=%b", rc, w);
+    reset(); rc = -99;
+    rc = $sscanf("", "%d", v[7:0]);
+    $display("C17 sscanf empty input rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $sscanf("9 ab", "%*d %h", v[7:0]);
+    $display("C18 sscanf suppressed d then h rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $sscanf("17", "%o", v[5:2]);
+    $display("C20 sscanf o 17 v[5:2] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $fscanf(fd, "%h", v[7:0]);
+    $display("FS01 fscanf h v[7:0] rc=%0d v=%b", rc, v);
+    reset(); rc = -99;
+    rc = $fscanf(fd, "%h", s.b);
+    $display("FS02 fscanf h s.b rc=%0d s=%b", rc, s);
+    reset(); rc = -99;
+    rc = $fscanf(fd, "%d", s.a);
+    $display("FS03 fscanf d s.a rc=%0d s=%b", rc, s);
+    reset(); rc = -99;
+    rc = $fscanf(fd, "%d", v[7:0]);
+    $display("FS04 fscanf d q no match v[7:0] rc=%0d v=%b", rc, v);)") ==
+          R"(C01 sscanf h ab v[7:0] rc=1 v=1010010110101011
+C02 sscanf h 123 v[7:0] rc=1 v=1010010100100011
+C04 sscanf d 3 v[3] rc=1 v=1010010110101101
+C06 sscanf d 5 v[i+:8] rc=1 v=1010010000010101
+C07 sscanf d q v[7:0] no match rc=0 v=1010010110100101
+C08 sscanf h ff m[i][7:0] rc=1 m=a5a5 a5a5 a5ff a5a5
+C09 sscanf h 123 s.b rc=1 s=1010000100100011
+C11 sscanf h d two args rc=2 v=0001001010100111
+C12 sscanf h d second fails rc=1 v=0001001010100101
+C15 sscanf h ab w rc=1 w=000010101011
+C16 sscanf h 1ab2 w rc=1 w=101010110010
+C17 sscanf empty input rc=-1 v=1010010110100101
+C18 sscanf suppressed d then h rc=1 v=1010010110101011
+C20 sscanf o 17 v[5:2] rc=1 v=1010010110111101
+FS01 fscanf h v[7:0] rc=1 v=1010010110101011
+FS02 fscanf h s.b rc=1 s=1010000100100011
+FS03 fscanf d s.a rc=1 s=0111010110100101
+FS04 fscanf d q no match v[7:0] rc=0 v=1010010110100101
+)");
+}
+
+// A conversion that does not happen assigns nothing (LRM 21.3.4.3), and the arguments are
+// assigned in order: a later select must not write back what an earlier one just stored.
+TEST_CASE("$sscanf into overlapping selects writes only the conversions that ran") {
+    CHECK(run_capture(select_design("", R"(
+    reset(); rc = $sscanf("1 q", "%h %h", v[7:0], v[11:4]);
+    $display("rc=%0d v=%h", rc, v);
+    reset(); rc = $sscanf("1 q", "%h %h", v, v[7:0]);
+    $display("rc=%0d v=%h", rc, v);)")) == "rc=1 v=a501\nrc=1 v=0001\n");
+}
