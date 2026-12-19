@@ -133,6 +133,10 @@ only) function body. Normative for this tier.
 - A randsequence production's formal is boxed the same way (LRM 18.17.7). Under
   `rand join` the production's activation spans many `step` calls, so the box
   lives in the driver and every unit takes it by reference.
+- A fork child using an `output` or `inout` formal of a static subroutine is
+  refused until static formals are statically allocated (#175, LRM 13.3.1): a
+  per-call box would give each call its own. A static function's return
+  variable is static storage the child reads directly and is not boxed.
 - A `ref` formal is refused: it aliases the actual, so a box holding a copy
   would lose the writes; it needs a by-reference capture ABI (issue #141).
   Reading it in the *initializer* of a fork's own declaration is legal (LRM

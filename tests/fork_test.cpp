@@ -1673,9 +1673,8 @@ TEST_CASE("fork: a class task and void function share an output formal with thei
           "end  t=10 b=5 d=10 m=66\n");
 }
 
-// Oracle t12 of #74 (LRM 13.5, 6.21, 9.3.2): written before the return reaches the actual, after it is lost. I0 below is the initial value.
-TEST_CASE("fork: a child shares output and inout formals of every container, aggregate and string type") {
-    const std::string out = run_capture(R"(
+// Declarations and helpers shared by oracle t12 and t13 of #74.
+constexpr std::string_view kTypedFormals = R"(
 module t;
   typedef int q_t[$];
   typedef int d_t[];
@@ -1704,6 +1703,11 @@ module t;
     sv.a = 1; sv.b = 2;
     strv = "hi";
   endfunction
+)";
+
+// Oracle t12 of #74 (LRM 13.5, 6.21, 9.3.2): written before the return reaches the actual, after it is lost. I0 below is the initial value.
+TEST_CASE("fork: a child shares output and inout formals of every container, aggregate and string type") {
+    const std::string out = run_capture(std::string(kTypedFormals) + R"(
   // output: child writes before return (join)
   task automatic wb_out(output q_t q, output d_t d, output f_t f, output a_t a, output s_t s, output string str);
     q = {1, 2}; d = new[2]; d[0] = 10; d[1] = 11; f = '{1, 2, 3};
@@ -1779,35 +1783,7 @@ endmodule
 
 // Oracle t13 of #74 (LRM 13.5.1, 13.3, 6.21).
 TEST_CASE("fork: a child sees input and inout formals of every type as the activation holds them") {
-    const std::string out = run_capture(R"(
-module t;
-  typedef int q_t[$];
-  typedef int d_t[];
-  typedef int f_t[3];
-  typedef int a_t[string];
-  typedef struct { int a; int b; } s_t;
-  q_t qv; d_t dv; f_t fv; a_t av; s_t sv; string strv;
-  function string line(q_t q, d_t d, f_t f, a_t a, s_t s, string str);
-    string r;
-    r = $sformatf("q=%0d:", q.size());
-    foreach (q[i]) r = {r, $sformatf("%0d,", q[i])};
-    r = {r, $sformatf(" d=%0d:", d.size())};
-    foreach (d[i]) r = {r, $sformatf("%0d,", d[i])};
-    r = {r, " f="};
-    foreach (f[i]) r = {r, $sformatf("%0d,", f[i])};
-    r = {r, $sformatf(" a=%0d:", a.size())};
-    foreach (a[k]) r = {r, $sformatf("%s=%0d,", k, a[k])};
-    r = {r, $sformatf(" s=%0d/%0d str=%s", s.a, s.b, str)};
-    return r;
-  endfunction
-  function void init_vals();
-    qv = {1, 2};
-    dv = new[2]; dv[0] = 10; dv[1] = 11;
-    fv = '{1, 2, 3};
-    av.delete(); av["x"] = 5;
-    sv.a = 1; sv.b = 2;
-    strv = "hi";
-  endfunction
+    const std::string out = run_capture(std::string(kTypedFormals) + R"(
   task automatic inp(input q_t q, input d_t d, input f_t f, input a_t a, input s_t s, input string str);
     fork begin #2; $display("child inp t=%0d %s", $time, line(q, d, f, a, s, str)); end join_none
     q.push_back(99); d = new[1]; d[0] = -1; f[0] = -1; a["z"] = 7; s.a = -1; str = "changed";
@@ -2125,9 +2101,9 @@ TEST_CASE("fork: a child forked in a randsequence code block reads the block's a
     CHECK(out == "5 7 |\n");
 }
 
-// Static subroutines' formals and return variables are not yet statically allocated (#175),
-// so a child using one is refused rather than given per-call storage (LRM 13.3.1).
-TEST_CASE("fork: a child body using a static subroutine's output formal or return variable is rejected") {
+// A static subroutine's formals are not yet statically allocated (#175), so a child using an
+// output or inout one is refused rather than given per-call storage (LRM 13.3.1).
+TEST_CASE("fork: a child body using a static subroutine's output formal is rejected") {
     check_rejected(R"(
         module t;
           int x;
@@ -2138,14 +2114,23 @@ TEST_CASE("fork: a child body using a static subroutine's output formal or retur
         endmodule
     )",
                    "of a static subroutine is not supported");
-    check_rejected(R"(
+}
+
+// A static function's return variable is one variable shared by every call (LRM 13.4.2), which
+// a child reads directly: both children see the second call's value.
+TEST_CASE("fork: children of two calls of a static function share its return variable") {
+    const std::string out = run_capture(R"(
         module t;
-          function int f();
-            f = 1;
-            fork #1 $display(f); join_none
+          function int f(int v);
+            f = v;
+            fork #5 $display("child f=%0d", f); join_none
           endfunction
-          initial void'(f());
+          initial begin
+            void'(f(1));
+            #1 void'(f(2));
+            #10;
+          end
         endmodule
-    )",
-                   "return variable of a static function is not supported");
+    )");
+    CHECK(out == "child f=2\nchild f=2\n");
 }
