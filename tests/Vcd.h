@@ -256,11 +256,17 @@ inline bool matches(std::string_view pattern, std::string_view name) {
 
 // The first way `got` differs from `want`, or empty when they record the same
 // waveform. A signal in only one of them is a difference unless an `unmatched`
-// pattern (`*` for any run of characters) names it.
-inline std::string compare(const Waveform& got, const Waveform& want, const std::set<std::string>& unmatched) {
-    const auto listed = [&](const std::string& name) {
-        return std::any_of(unmatched.begin(), unmatched.end(), [&](const std::string& p) { return matches(p, name); });
+// pattern (`*` for any run of characters) names it. The values of a signal a
+// `scheduling_dependent` pattern names are not compared: an order the LRM leaves
+// open (4.7) decides them.
+inline std::string compare(const Waveform&              got,
+                           const Waveform&              want,
+                           const std::set<std::string>& unmatched,
+                           const std::set<std::string>& scheduling_dependent = {}) {
+    const auto any = [](const std::set<std::string>& patterns, const std::string& name) {
+        return std::any_of(patterns.begin(), patterns.end(), [&](const std::string& p) { return matches(p, name); });
     };
+    const auto listed = [&](const std::string& name) { return any(unmatched, name); };
     for (const auto& [name, s] : got.signals) {
         if (!want.signals.contains(name) && !listed(name)) {
             return std::format("{} is dumped by clotho but not by icarus", name);
@@ -277,7 +283,7 @@ inline std::string compare(const Waveform& got, const Waveform& want, const std:
     } first;
     for (const auto& [name, w] : want.signals) {
         const auto it = got.signals.find(name);
-        if (it == got.signals.end()) {
+        if (it == got.signals.end() || any(scheduling_dependent, name)) {
             continue;
         }
         const Signal& g = it->second;

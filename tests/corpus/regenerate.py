@@ -26,8 +26,9 @@ from pathlib import Path
 ICARUS_VERSION = "13.0"
 
 # The keys of case.toml. The runner (tests/corpus_test.cpp) knows the same set.
-CASE_KEYS = {"description", "files", "top", "include_dirs", "defines", "plusargs", "fetch", "probe", "vcd"}
-VCD_KEYS = {"file", "unmatched"}
+CASE_KEYS = {"description", "files", "top", "include_dirs", "defines", "plusargs", "fetch", "probe", "vcd",
+             "clotho_args"}
+VCD_KEYS = {"file", "unmatched", "scheduling_dependent"}
 
 # Icarus's own lines on stdout, which are not the design's output. Severity-task reports
 # are a first line naming the severity and a second giving the time and scope; their

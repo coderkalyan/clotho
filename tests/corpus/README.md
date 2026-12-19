@@ -16,6 +16,7 @@ top = ["tb"]                  # top-level modules; omitted: the tools' own choic
 include_dirs = ["include"]    # -I
 defines = ["WIDTH=8"]         # -D, NAME or NAME=VALUE
 plusargs = ["+seed=3"]        # passed to the running design
+clotho_args = ["--allow-port-coercion"]  # options only clotho takes
 fetch = "fetch.sh"            # fetches sources not kept in the repository
 probe = "src/core.v"          # a file fetch writes; missing means not fetched yet
 
@@ -23,6 +24,8 @@ probe = "src/core.v"          # a file fetch writes; missing means not fetched y
 file = "counter.vcd"          # the dump the design writes ($dumpfile), compared too
 # A signal only one simulator dumps fails the case unless listed, with why:
 unmatched = { "tb.dut.mem" = "Icarus does not dump memories" }
+# Signals whose values an order the LRM leaves open decides (4.7) are not compared:
+scheduling_dependent = { "tb.f.x" = "f's static argument: f is called from two processes" }
 ```
 
 Only `files` is required. A key the runner does not know is an error, so a typo
@@ -41,9 +44,11 @@ Waveforms are compared as `tests/Vcd.h` describes: each signal's value at the en
 each time step, in absolute time, with shortened vectors widened (21.7.2.2) and
 parameters left out.
 
-Where Clotho and Icarus legitimately differ (an Icarus bug, an order the LRM leaves
-open in 4.7), the case says so in `vcd.unmatched` or by leaving the output out of
-the design. Each such entry needs the maintainer's approval, as a refusal does.
+Where Clotho and Icarus legitimately differ, the case says so: `vcd.unmatched` for a
+signal only one of them dumps, `vcd.scheduling_dependent` for a signal whose values
+an order the LRM leaves open (4.7) decides. A race in the design's own stimulus is
+taken out of the design instead (see `picorv32/testbench.v`). Each entry needs the
+maintainer's approval, as a refusal does.
 
 ## Running
 

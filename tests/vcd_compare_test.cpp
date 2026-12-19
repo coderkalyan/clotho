@@ -73,6 +73,16 @@ TEST_CASE("vcd comparison: an unmatched pattern's * covers any run of characters
     CHECK(diff(words, none, { "tb.n*" }).find("tb.m[0] is dumped by clotho") != std::string::npos);
 }
 
+TEST_CASE("vcd comparison: a scheduling-dependent signal's values are not compared, its presence is") {
+    const std::string got  = header("1ns", "$var reg 1 ! a $end\n$var reg 5 \" f.rd $end\n") + "#0\n0!\nb1 \"\n";
+    const std::string want = header("1ns", "$var reg 1 ! a $end\n$var reg 5 \" f.rd $end\n") + "#0\n0!\nb1000 \"\n";
+    CHECK(vcd::compare(vcd::parse(got), vcd::parse(want), {}).find("tb.f.rd") != std::string::npos);
+    CHECK(vcd::compare(vcd::parse(got), vcd::parse(want), {}, { "tb.f.*" }).empty());
+    const std::string missing = header("1ns", "$var reg 1 ! a $end\n") + "#0\n0!\n";
+    CHECK(vcd::compare(vcd::parse(missing), vcd::parse(want), {}, { "tb.f.*" }).find("tb.f.rd is dumped by icarus") !=
+          std::string::npos);
+}
+
 TEST_CASE("vcd comparison: widths must agree, parameters are left out") {
     const std::string four =
       header("1ns", "$var reg 4 ! c $end\n$var parameter 32 \" W $end\n") + "#0\nb0 !\nb100 \"\n";

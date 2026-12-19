@@ -42,13 +42,17 @@ struct Case {
     std::vector<std::string> include_dirs;
     std::vector<std::string> defines;
     std::vector<std::string> plusargs;
+    // Options only clotho takes, such as an opt-in a design needs.
+    std::vector<std::string> clotho_args;
     std::string              fetch;
     std::string              probe;
     // The VCD file the design writes, compared with Icarus's (Vcd.h); empty when the
-    // case dumps none. `unmatched` names signals only one simulator dumps, each kept
-    // with its reason.
+    // case dumps none. `unmatched` names signals only one simulator dumps, and
+    // `scheduling_dependent` signals whose values an order the LRM leaves open
+    // decides (4.7), each kept with its reason.
     std::string                        vcd;
     std::map<std::string, std::string> unmatched;
+    std::map<std::string, std::string> scheduling_dependent;
 };
 
 std::vector<std::string> strings(const toml::table& t, std::string_view key, const fs::path& file) {
@@ -92,7 +96,7 @@ Case load(const fs::path& dir) {
         FAIL(file.string(), ": ", e.description());
     }
     constexpr std::string_view known[] = { "description", "files", "top",   "include_dirs", "defines",
-                                           "plusargs",    "fetch", "probe", "vcd" };
+                                           "plusargs",    "fetch", "probe", "vcd",          "clotho_args" };
     for (const auto& [key, value] : t) {
         if (std::find(std::begin(known), std::end(known), key.str()) == std::end(known)) {
             FAIL(file.string(), ": unknown key `", key.str(), "`");
@@ -106,6 +110,7 @@ Case load(const fs::path& dir) {
     c.include_dirs = strings(t, "include_dirs", file);
     c.defines      = strings(t, "defines", file);
     c.plusargs     = strings(t, "plusargs", file);
+    c.clotho_args  = strings(t, "clotho_args", file);
     c.fetch        = string(t, "fetch", file);
     c.probe        = string(t, "probe", file);
     if (c.files.empty()) {
@@ -117,7 +122,7 @@ Case load(const fs::path& dir) {
             FAIL(file.string(), ": `vcd` must be a table");
         }
         for (const auto& [key, value] : *v) {
-            if (key.str() != "file" && key.str() != "unmatched") {
+            if (key.str() != "file" && key.str() != "unmatched" && key.str() != "scheduling_dependent") {
                 FAIL(file.string(), ": unknown key `vcd.", key.str(), "`");
             }
         }
@@ -125,17 +130,22 @@ Case load(const fs::path& dir) {
         if (c.vcd.empty()) {
             FAIL(file.string(), ": `vcd.file` is required");
         }
-        if (const toml::node* u = v->get("unmatched"); u != nullptr) {
+        for (const auto& [key, into] :
+             { std::pair{ "unmatched", &c.unmatched }, std::pair{ "scheduling_dependent", &c.scheduling_dependent } }) {
+            const toml::node* u = v->get(key);
+            if (u == nullptr) {
+                continue;
+            }
             const toml::table* table = u->as_table();
             if (table == nullptr) {
-                FAIL(file.string(), ": `vcd.unmatched` must be a table of signal = reason");
+                FAIL(file.string(), ": `vcd.", std::string(key), "` must be a table of signal = reason");
             }
             for (const auto& [signal, reason] : *table) {
                 const auto why = reason.value<std::string>();
                 if (!why || why->empty()) {
-                    FAIL(file.string(), ": `vcd.unmatched` entry `", signal.str(), "` needs a reason");
+                    FAIL(file.string(), ": `vcd.", std::string(key), "` entry `", signal.str(), "` needs a reason");
                 }
-                c.unmatched.emplace(std::string(signal.str()), *why);
+                into->emplace(std::string(signal.str()), *why);
             }
         }
     }
@@ -185,6 +195,9 @@ std::string quote(const std::string& s) {
 // benchmark fetched (`../../perf/cases/picorv32/src/picorv32.v`).
 std::string source_args(const Case& c) {
     std::string args;
+    for (const std::string& arg : c.clotho_args) {
+        args += " " + quote(arg);
+    }
     for (const std::string& top : c.top) {
         args += " --top " + quote(top);
     }
@@ -330,12 +343,16 @@ void check_outcome(const Case&        c,
     for (const auto& [signal, reason] : c.unmatched) {
         unmatched.insert(signal);
     }
+    std::set<std::string> scheduling_dependent;
+    for (const auto& [signal, reason] : c.scheduling_dependent) {
+        scheduling_dependent.insert(signal);
+    }
     try {
-        const std::string waves =
-          vcd::compare(vcd::parse(clotho::test::detail::read_file(dumped)), *want.wave, unmatched);
+        const std::string waves = vcd::compare(
+          vcd::parse(clotho::test::detail::read_file(dumped)), *want.wave, unmatched, scheduling_dependent);
         CHECK_MESSAGE(waves.empty(), c.vcd, " differs: ", waves);
     } catch (const std::exception& e) {
-        FAIL_CHECK("cannot read clotho's ", c.vcd, ": ", e.what());
+        FAIL_CHECK("cannot read clotho's ", c.vcd, ": ", std::string(e.what()));
     }
 }
 
