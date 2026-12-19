@@ -1972,12 +1972,10 @@ endmodule
     CHECK(free_run.out == "done 1000000\n");
 }
 
-// A body a class owns -- randomize, copy, sample -- is lowered by whichever Lowerer
-// first reaches the class and used to name the instance that Lowerer stood in: a
-// package class's `$randomize`, built from a module, read the module's path, and the
-// package's unit, which has no instance, refused it (an internal error, "inst_path in
-// a body that belongs to no instance"). It names the scope that declares the class.
-TEST_CASE("cli: a package class's randomize reports in the package, not in an instance") {
+// A class a package declares is lowered by whichever Lowerer first reaches it; its
+// refusal must not be an internal error ("inst_path in a body that belongs to no
+// instance") but the constraint-block diagnostic.
+TEST_CASE("cli: a package class's constraint block is refused, not an internal error") {
     const Scratch  s;
     const fs::path design = s.write("design.sv", R"(package p;
   class item; rand int x; constraint c { x > 0; } endclass
@@ -1990,7 +1988,7 @@ endmodule
 )");
     const Result   r      = s.run(std::format("run \"{}\"", design.string()));
     CHECK_FALSE(contains(r.err, "internal"));
-    CHECK(contains(r.err, "constraint blocks are not supported"));
+    CHECK(contains(r.err, "constraint block 'c' is not supported"));
 }
 
 // uvm_pkg is the design the specialization names came from: a registry class per

@@ -157,6 +157,12 @@ Owned here: object layout, dispatch, per-field draw rules, random stability.
 
 ## Refusal surface
 
+A `constraint` block anywhere in a class chain, and a `rand` property of an
+undrawable type (`real`, dynamic array, queue, associative array, unpacked
+struct), are compile-time errors when the class is lowered, at the block or the
+property. A design that merely contains such a class does not compile; there is
+no run-time fatal in `randomize()` or `rand_mode()`.
+
 Each loud, by its own message: any `constraint` block (enumerated via
 `TransparentMember` unwrapping, since inherited members are wrapped); inline
 `with {}`; `constraint_mode()`; `randc` > 8 bits; `rand real`/`shortreal`;
