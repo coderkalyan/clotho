@@ -1664,11 +1664,11 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             return b.constant(svint_to_ref(cv.integer(), lower_type(*call.type)), l);
         }
 
-        // Reachable only on a dynamically-sized operand. A constant dimension
-        // number other than 1 either folded above (a fixed dimension) or is a
-        // compile error (a variable-sized one, LRM 20.7.1), so what is left is
-        // the first dimension (no dimension argument, or the constant 1) and a
-        // run-time dimension number.
+        // What did not fold: the operand's first dimension is dynamic (no
+        // dimension argument, or the constant 1), or the dimension number is a
+        // run-time value. A constant number other than 1 either folded above (a
+        // fixed dimension) or is a compile error (a variable-sized one, LRM
+        // 20.7.1).
         const Expression& arr       = *call.arguments()[0];
         const ir::Ref     result_ty = lower_type(*call.type);
         // 'x in the result type (a 2-state key type has no x: 0).
@@ -1779,8 +1779,12 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         // dimension past the first, or a number outside 1..N, is 'x (LRM 20.7 for
         // the range; LRM 20.7.1 makes a constant number on a variable-sized
         // dimension an error, a run-time one is 'x).
-        const ir::Index n   = lower_expr(*call.arguments()[1], b);
-        const ir::Ref   nty = make_int_type(b.type_of(n).width, b.type_of(n).four_state);
+        // The number is compared in a signed type wider than itself, so neither
+        // its width nor its sign can make an out-of-range number equal a
+        // dimension number; an x or z bit matches none.
+        const ir::Index n    = lower_expr(*call.arguments()[1], b);
+        const ir::Ref   nty  = make_int_type(std::max(64u, b.type_of(n).width + 1), b.type_of(n).four_state);
+        const ir::Index wide = b.convert(n, nty, call.arguments()[1]->type->isSigned(), l);
         const auto      cst = [&](int32_t v) {
             return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(int64_t(v)), true), result_ty), l);
         };
@@ -1802,6 +1806,15 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
                 }
                 dims.push_back(cst(v));
             } else if (t->isString() || t->isUnpackedArray()) {
+                if (t->isAssociativeArray()) {
+                    const slang::ast::Type* key = t->getAssociativeIndexType();
+                    if (key == nullptr || !key->isIntegral()) {
+                        // LRM 20.7 restricts the query functions to integral index
+                        // types; slang diagnoses that only for a constant dimension.
+                        fail("array query function with a run-time dimension number on an associative "
+                             "array with a non-integral index type is not supported");
+                    }
+                }
                 dims.push_back(dims.empty() ? first_dim() : x_value());
             } else {
                 break;
@@ -1813,7 +1826,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         }
         ir::Index result = x_value();
         for (size_t k = dims.size(); k > 0; --k) {
-            const ir::Index is_k = b.binary(ir::Inst::Tag::CaseEq, n, b.constant(module_.pool.put_int(nty, k), l), l);
+            const ir::Index is_k = b.binary(ir::Inst::Tag::CaseEq, wide, b.constant(module_.pool.put_int(nty, k), l), l);
             result               = b.select(is_k, dims[k - 1], result, l);
         }
         return result;
