@@ -1482,9 +1482,7 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
 // not re-evaluate y.
 std::vector<ir::WaitEvent> Lowerer::continuous_events(const Expression& e) {
     std::vector<ir::WaitEvent> events;
-    const auto                 declare_static = [this](const slang::ast::ClassPropertySymbol& p) {
-        return declare_static_prop(p);
-    };
+    const auto                 declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector c(sigmap_, SensitivityMode::ImplicitEvent, declare_static);
     e.visit(c);
     for (const ir::Signal s : c.reads) {
@@ -2663,9 +2661,7 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
     b.binary(ir::Inst::Tag::Store, dst, rhs, l);
 
     std::vector<ir::WaitEvent> wait_events;
-    const auto                 declare_static = [this](const slang::ast::ClassPropertySymbol& p) {
-        return declare_static_prop(p);
-    };
+    const auto                 declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector c(sigmap_, SensitivityMode::ImplicitEvent, declare_static);
     e.visit(c);
     for (const ir::Signal s : c.reads) {

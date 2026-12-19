@@ -832,9 +832,10 @@ void Lowerer::finalize_globals() {
 }
 
 // Force declaration -- and thereby time-zero initialization -- of every static
-// class property with an initializer declared under `scope`. declare_static_prop
-// is idempotent through sigmap_, so an access site reaching the same property
-// (before or after this) never queues the initializer twice; a class with no
+// class property, and every static local of a method, with an initializer declared
+// under `scope`. declare_static_prop (declare_method_static) is idempotent through
+// sigmap_, so an access site reaching the same property (before or after this)
+// never queues the initializer twice; a class with no
 // initialized statics contributes nothing. Initializers run in declaration order
 // within a class; across classes the order is collect_class_types's walk
 // (declaration order, specializations by rendered name), which the LRM leaves
@@ -890,6 +891,20 @@ void Lowerer::init_static_props_of(const std::vector<const ClassType*>& classes)
     for (const ClassType* cls : classes) {
         scope_ = cls;
         for (const Symbol& m : cls->members()) {
+            // The initialized statics of a method, extern or not (declare_method_static).
+            const SubroutineSymbol* sub = m.as_if<SubroutineSymbol>();
+            if (const auto* proto = m.as_if<slang::ast::MethodPrototypeSymbol>()) {
+                sub = proto->getSubroutine();
+            }
+            if (sub != nullptr) {
+                for (const VariableSymbol* vs : static_locals_of(*sub)) {
+                    if (vs->getInitializer() != nullptr || aggregate_has_field_defaults(vs->getType())) {
+                        cur_range_ = slang::SourceRange{ vs->location, vs->location };
+                        recover([&] { declare_method_static(*sub, *vs); });
+                    }
+                }
+                continue;
+            }
             const auto* prop = m.as_if<ClassPropertySymbol>();
             if (prop == nullptr || prop->lifetime != slang::ast::VariableLifetime::Static ||
                 (prop->getInitializer() == nullptr && !aggregate_has_field_defaults(prop->getType()))) {
@@ -1590,9 +1605,7 @@ void Lowerer::collect_expr_reads(const Expression& expr, std::vector<ir::WaitEve
     // continuous-assign sensitivity rule: function-internal reads do not
     // contribute (ImplicitEvent), only the expression's own operands and any
     // call arguments.
-    const auto declare_static = [this](const slang::ast::ClassPropertySymbol& p) {
-        return declare_static_prop(p);
-    };
+    const auto           declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector c(sigmap_, SensitivityMode::ImplicitEvent, declare_static);
     expr.visit(c);
     for (const ir::Signal s : c.reads) {

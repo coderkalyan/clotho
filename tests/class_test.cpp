@@ -4297,6 +4297,253 @@ TEST_CASE("package generics specialized with a module's class keep their method 
     )") == "101 201 102 202 301\n");
 }
 
+// A static local of a class method is reachable by hierarchical name from a
+// sibling method (LRM 6.21: "It is permissible to hierarchically reference any
+// static variable unless the variable is declared inside an unnamed block. This
+// includes static variables declared inside automatic tasks and functions."; 13.4.1),
+// whichever method is lowered first, and its initializer runs once before any
+// process (6.8), even when the declaring method is never called. One copy per
+// class, shared by every object and derived class (6.21, 8.13), one per
+// specialization (8.25). Expected values: oracle for issue #73, group "class".
+TEST_CASE("a static local of a method is reached by name from a sibling method") {
+    CHECK(run_capture(R"(
+        class C;
+          function int rd_before(); return visit.cr; endfunction
+          function void wr_before(int v); visit.cr = v; endfunction
+          function void visit();
+            static int cr = 10;
+            cr++;
+          endfunction
+          function int rd_after(); return visit.cr; endfunction
+          function void wr_after(int v); visit.cr = v; endfunction
+        endclass
+        module t;
+          C c1, c2;
+          initial begin
+            c1 = new; c2 = new;
+            $display("init %0d %0d", c1.rd_before(), c1.rd_after());
+            c1.visit(); c2.visit();
+            $display("two calls %0d %0d %0d", c1.rd_before(), c1.rd_after(), c2.rd_after());
+            c1.wr_before(20);
+            $display("wr_before %0d %0d", c1.rd_after(), c2.rd_before());
+            c2.visit();
+            $display("visit %0d", c1.rd_before());
+            c2.wr_after(30);
+            $display("wr_after %0d %0d", c1.rd_before(), c1.rd_after());
+          end
+        endmodule
+    )") == "init 10 10\n"
+           "two calls 12 12 12\n"
+           "wr_before 20 20\n"
+           "visit 21\n"
+           "wr_after 30 30\n");
+}
+
+TEST_CASE("a static local of a never-called method holds its initializer") {
+    CHECK(run_capture(R"(
+        class N;
+          function int rd_before(); return decl.cr; endfunction
+          function string rd_s_before(); return decl.s; endfunction
+          function void decl();
+            static int cr = 7;
+            static string s = "init";
+            cr++; s = "called";
+          endfunction
+          function int rd_after(); return decl.cr; endfunction
+          function void wr_after(int v); decl.cr = v; endfunction
+        endclass
+        module t;
+          N n;
+          initial begin
+            n = new;
+            $display("t=%0d %0d %0d %s", $time, n.rd_before(), n.rd_after(), n.rd_s_before());
+            n.wr_after(9);
+            $display("t=%0d %0d %0d", $time, n.rd_before(), n.rd_after());
+          end
+        endmodule
+    )") == "t=0 7 7 init\n"
+           "t=0 9 9\n");
+}
+
+TEST_CASE("a static local of a static method is reached by name from a sibling") {
+    CHECK(run_capture(R"(
+        class S;
+          static function int rd_before(); return bump.n; endfunction
+          static function void bump();
+            static int n = 3;
+            n += 2;
+          endfunction
+          static function int rd_after(); return bump.n; endfunction
+          static function void set_after(int v); bump.n = v; endfunction
+        endclass
+        module t;
+          initial begin
+            $display("init %0d %0d", S::rd_before(), S::rd_after());
+            S::bump();
+            $display("bump %0d %0d", S::rd_before(), S::rd_after());
+            S::set_after(40);
+            S::bump();
+            $display("set+bump %0d", S::rd_before());
+          end
+        endmodule
+    )") == "init 3 3\n"
+           "bump 5 5\n"
+           "set+bump 42\n");
+}
+
+TEST_CASE("each specialization has its own copy of a method's static local") {
+    CHECK(run_capture(R"(
+        class P #(int W = 1);
+          function int rd(); return visit.cr; endfunction
+          function void wr(int v); visit.cr = v; endfunction
+          function void visit();
+            static int cr = W * 100;
+            cr++;
+          endfunction
+        endclass
+        module t;
+          P#(1) a, a2;
+          P#(2) b;
+          initial begin
+            a = new; a2 = new; b = new;
+            $display("init a=%0d b=%0d", a.rd(), b.rd());
+            a.visit(); a.visit(); b.visit();
+            $display("visit a=%0d a2=%0d b=%0d", a.rd(), a2.rd(), b.rd());
+            b.wr(7);
+            $display("wr b a=%0d b=%0d", a.rd(), b.rd());
+            a2.wr(55);
+            $display("wr a2 a=%0d b=%0d", a.rd(), b.rd());
+          end
+        endmodule
+    )") == "init a=100 b=200\n"
+           "visit a=102 a2=102 b=201\n"
+           "wr b a=102 b=7\n"
+           "wr a2 a=55 b=7\n");
+}
+
+TEST_CASE("derived classes reach the static local of an inherited method") {
+    CHECK(run_capture(R"(
+        class B;
+          function int rd_b_before(); return visit.cr; endfunction
+          function void visit();
+            static int cr = 1;
+            cr += 10;
+          endfunction
+          function int rd_b_after(); return visit.cr; endfunction
+        endclass
+        class D1 extends B;
+          function int rd_d(); return visit.cr; endfunction
+          function void wr_d(int v); visit.cr = v; endfunction
+        endclass
+        class D2 extends B;
+          function int rd_d(); return visit.cr; endfunction
+        endclass
+        module t;
+          B b; D1 d1; D2 d2;
+          initial begin
+            b = new; d1 = new; d2 = new;
+            $display("init %0d %0d %0d %0d", b.rd_b_before(), b.rd_b_after(), d1.rd_d(), d2.rd_d());
+            d1.visit();
+            $display("d1.visit %0d %0d %0d %0d", b.rd_b_before(), b.rd_b_after(), d1.rd_d(), d2.rd_d());
+            d1.wr_d(50);
+            $display("d1.wr %0d %0d %0d %0d", b.rd_b_before(), b.rd_b_after(), d1.rd_d(), d2.rd_d());
+            d2.visit();
+            $display("d2.visit %0d %0d %0d %0d", b.rd_b_before(), b.rd_b_after(), d1.rd_d(), d2.rd_d());
+          end
+        endmodule
+    )") == "init 1 1 1 1\n"
+           "d1.visit 11 11 11 11\n"
+           "d1.wr 50 50 50 50\n"
+           "d2.visit 60 60 60 60\n");
+}
+
+// The same two programs with the classes declared in the module, which a top lowers
+// itself rather than the pass that lowers `$unit` and package classes.
+TEST_CASE("a module's class reaches its method statics by name") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            function int rd_before(); return visit.cr; endfunction
+            function void wr_before(int v); visit.cr = v; endfunction
+            function void visit();
+              static int cr = 10;
+              cr++;
+            endfunction
+            function int rd_after(); return visit.cr; endfunction
+            function void wr_after(int v); visit.cr = v; endfunction
+          endclass
+          class N;
+            function int rd_before(); return decl.cr; endfunction
+            function string rd_s_before(); return decl.s; endfunction
+            function void decl();
+              static int cr = 7;
+              static string s = "init";
+              cr++; s = "called";
+            endfunction
+            function int rd_after(); return decl.cr; endfunction
+            function void wr_after(int v); decl.cr = v; endfunction
+          endclass
+          C c1, c2;
+          N n;
+          initial begin
+            c1 = new; c2 = new;
+            $display("init %0d %0d", c1.rd_before(), c1.rd_after());
+            c1.visit(); c2.visit();
+            $display("two calls %0d %0d %0d", c1.rd_before(), c1.rd_after(), c2.rd_after());
+            c1.wr_before(20);
+            $display("wr_before %0d %0d", c1.rd_after(), c2.rd_before());
+            c2.visit();
+            $display("visit %0d", c1.rd_before());
+            c2.wr_after(30);
+            $display("wr_after %0d %0d", c1.rd_before(), c1.rd_after());
+            n = new;
+            $display("t=%0d %0d %0d %s", $time, n.rd_before(), n.rd_after(), n.rd_s_before());
+            n.wr_after(9);
+            $display("t=%0d %0d %0d", $time, n.rd_before(), n.rd_after());
+          end
+        endmodule
+    )") == "init 10 10\n"
+           "two calls 12 12 12\n"
+           "wr_before 20 20\n"
+           "visit 21\n"
+           "wr_after 30 30\n"
+           "t=0 7 7 init\n"
+           "t=0 9 9\n");
+}
+
+// UVM 1.2's uvm_component_name_check_visitor: a package class's virtual `end_v`
+// reads `visit.compiled_regex`, an uninitialized static of the sibling virtual
+// `visit`, both overriding a parameterized base. `end_v` lowered as a run-time fatal
+// stub. Values as in the sibling-method case above.
+TEST_CASE("a virtual method reads a sibling's static local in a package class") {
+    CHECK(run_capture(R"(
+        package p;
+          virtual class visitor #(type NODE = int);
+            virtual function void begin_v(); endfunction
+            virtual function void end_v(); endfunction
+            pure virtual function void visit(NODE node);
+          endclass
+          class name_check extends visitor #(int);
+            virtual function void end_v(); $display("end %0d", visit.compiled); endfunction
+            virtual function void visit(int node);
+              static int compiled;
+              if (compiled == 0) compiled = node;
+            endfunction
+          endclass
+        endpackage
+        module t;
+          p::visitor #(int) v;
+          p::name_check c;
+          initial begin
+            c = new;
+            v = c;
+            v.begin_v(); v.end_v(); v.visit(5); v.visit(6); v.end_v();
+          end
+        endmodule
+    )") == "end 0\n"
+           "end 5\n");
+}
+
 // %m inside a package class method called from a module is the method's own path.
 TEST_CASE("%m in a package class method called from a module is the method's path") {
     CHECK(run_capture(R"(

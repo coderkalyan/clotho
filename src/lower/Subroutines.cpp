@@ -574,6 +574,54 @@ void Lowerer::declare_interface_statics(const SubroutineSymbol& sub, bool collec
     }
 }
 
+// A static local of a class method is a variable of the class, one per class and
+// specialization, not per object (LRM 6.21, 8.25), and reachable by hierarchical
+// name from a sibling method (13.4.1: `visit.cr`). So it is declared wherever it is
+// first needed, not at its declaration statement: by such a name, which may be
+// lowered before the method's body or with no call of the method at all, and for an
+// initialized one by its class's time-zero pass (init_static_props_of), so its
+// initializer runs once before any process (6.8) whether or not anything calls the
+// method. The body, when it is built, finds the signal and the initializer done.
+//
+// Deliberate reading: 23.6 says objects declared in automatic tasks and functions
+// cannot be reached by hierarchical name, and class methods are automatic (6.21);
+// 6.21 says "It is permissible to hierarchically reference any static variable
+// unless the variable is declared inside an unnamed block. This includes static
+// variables declared inside automatic tasks and functions." This follows the
+// specific sentence of 6.21, as slang does; slang itself rejects a hierarchical
+// name of an automatic local.
+ir::Signal Lowerer::declare_method_static(const SubroutineSymbol& sub, const VariableSymbol& vs) {
+    if (const auto it = sigmap_.find(&vs); it != sigmap_.end()) {
+        return it->second;
+    }
+    if (globals_ != nullptr && this != globals_ && is_global_subroutine(sub)) {
+        // The globals Lowerer builds the method's body (function_id), so the static is
+        // its signal.
+        const Restore<const Scope*> scope(globals_->scope_, sub.getParentScope());
+        const ir::Signal            sig = globals_->declare_method_static(sub, vs);
+        sigmap_.emplace(&vs, sig);
+        return sig;
+    }
+    const Restore<const Scope*> scope(scope_, sub.getParentScope());
+    ir::Signal                  sig;
+    {
+        FnCtx ctx;
+        ctx.name_prefix = std::string(sub.name) + ".";
+        const FnScope fn_scope(*this, &ctx);
+        sig = declare_static_local(vs);
+    }
+    if (vs.getInitializer() != nullptr || aggregate_has_field_defaults(vs.getType())) {
+        // As lower_var_decl does for a static it reaches first.
+        const Restore<FnCtx*>     no_frame(fn_ctx_, nullptr);
+        const std::optional<Home> home = home_of(vs.getParentScope());
+        HomePreInit               init(*this, home);
+        lower_var_initializer(vs);
+        init.commit();
+        static_init_done_.insert(&vs);
+    }
+    return sig;
+}
+
 // True for a scope that depends on no module instance: inside a package or
 // `$unit`, so it has no instance multiplicity (LRM 8.9, 6.21: one static property,
 // one set of function statics). A class declared in a module is not, and neither

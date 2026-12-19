@@ -438,6 +438,10 @@ struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::All
 
 void collect_class_types(const Scope& scope, std::vector<const ClassType*>& out);
 
+// The class method declaring `vs` (through any blocks of its body) when `vs` is a
+// static-lifetime variable declared there, else null.
+const SubroutineSymbol* static_local_method(const ValueSymbol& vs);
+
 bool scope_has_own_real_delay(const Scope& scope);
 
 // Wheel-tick size (fs) for an instance subtree: the GCD (== minimum, since all
@@ -553,11 +557,14 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     // existence depends on the order the enclosing bodies happen to be lowered in.
     // Resolving here rather than in a pre-pass is what keeps the two exactly in
     // step: the pre-pass would have to re-derive this walk's descent rules.
-    slang::function_ref<ir::Signal(const slang::ast::ClassPropertySymbol&)> declare_static;
+    // The same for a static local of a class method a hierarchical name reaches
+    // before its body is built (Lowerer::declare_method_static). Both resolve
+    // through Lowerer::signal_of.
+    slang::function_ref<ir::Signal(const ValueSymbol&)> declare_static;
 
-    SensitivityCollector(const SigMap&                                                          m,
-                         SensitivityMode                                                        mode,
-                         slang::function_ref<ir::Signal(const slang::ast::ClassPropertySymbol&)> declare_static = {})
+    SensitivityCollector(const SigMap&                                       m,
+                         SensitivityMode                                     mode,
+                         slang::function_ref<ir::Signal(const ValueSymbol&)> declare_static = {})
       : sigmap(m)
       , mode(mode)
       , declare_static(declare_static) {}
@@ -5544,8 +5551,14 @@ private:
     // the signals), and initialized in the instance's own PreInit segment (Emit).
     void declare_interface_statics(const SubroutineSymbol& sub, bool collect);
 
-    // The static locals whose declaration initializer declare_interface_statics
-    // already lowered: lower_var_decl must not lower it again at the first call.
+    // A static local of a class method, declared ahead of its body: by a
+    // hierarchical name that reaches it first, and for an initialized one by the
+    // class's time-zero pass (init_static_props_of).
+    ir::Signal declare_method_static(const SubroutineSymbol& sub, const VariableSymbol& vs);
+
+    // The static locals whose declaration initializer declare_interface_statics or
+    // declare_method_static already lowered: lower_var_decl must not lower it again
+    // at the first call.
     ankerl::unordered_dense::set<const VariableSymbol*> static_init_done_;
 
     // The signal a dump shows for each dumped formal (declare_static_formal).

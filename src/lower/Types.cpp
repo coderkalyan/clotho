@@ -1678,6 +1678,11 @@ ir::Signal Lowerer::signal_of(const ValueSymbol& sym) {
         // the property as unknown.
         return declare_static_prop(csym.as<slang::ast::ClassPropertySymbol>());
     }
+    if (const SubroutineSymbol* method = static_local_method(csym)) {
+        // A sibling method's hierarchical name (`visit.cr`) can be lowered before
+        // the body declaring the static.
+        return declare_method_static(*method, csym.as<VariableSymbol>());
+    }
     fail("reference to unknown signal '" + std::string(csym.name) + "'");
 }
 

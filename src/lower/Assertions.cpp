@@ -2158,9 +2158,7 @@ void Lowerer::sva_sample_roots(const sva::Result& lowered) {
         if (!atoms.contains(i) || lowered.atoms[i].expr == nullptr) {
             continue;
         }
-        const auto declare_static = [this](const slang::ast::ClassPropertySymbol& p) {
-            return declare_static_prop(p);
-        };
+        const auto           declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
         SensitivityCollector c(sigmap_, SensitivityMode::ImplicitEvent, declare_static);
         lowered.atoms[i].expr->visit(c);
         if (lowered.atoms[i].match != nullptr) {
