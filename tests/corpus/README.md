@@ -49,7 +49,8 @@ parameters left out.
 Where Clotho and Icarus legitimately differ, the case says so: `vcd.unmatched` for a
 signal only one of them dumps, `vcd.scheduling_dependent` for a signal whose values
 an order the LRM leaves open (4.7) decides. A race in the design's own stimulus is
-taken out of the design instead (see `picorv32/testbench.v`). Each entry needs the
+taken out of the design instead (see `picorv32/testbench.v`), as is a name each tool
+picks for itself, such as the dump scope of a `for (int i ...)` loop's implicit block. Each entry needs the
 maintainer's approval, as a refusal does.
 
 ## Running
