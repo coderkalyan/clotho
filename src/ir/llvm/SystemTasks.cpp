@@ -1652,11 +1652,17 @@ void Backend::lower_fread_mem(Index i) {
 // (resolve_mem_target). The runtime opens the file and writes leaf planes straight
 // into `state`. The mm and z words of leaf i sit at the plane bases + i*stride (one
 // slot struct per leaf), so the two region bases plus the stride address every leaf.
+// A $writememh / $writememb (`write`) hands over the same and the runtime reads the leaves.
 void Backend::lower_readmem(Index i) {
     const auto      info  = ir_->extra_data<ReadMemInfo>(ir_->payload(i).op_extra.extra);
     const Index     fname = ir_->payload(i).op_extra.op;
-    const MemTarget t = resolve_mem_target(
-      info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$readmem");
+    const MemTarget t     = resolve_mem_target(info.target,
+                                               info.type,
+                                               info.base_type,
+                                               info.slice,
+                                               info.slice_base,
+                                               info.slice_end,
+                                               info.write != 0 ? "$writemem" : "$readmem");
 
     // A string-object filename (LRM §21.4 allows a string-typed expression) is
     // read straight from its rt_string handle: bytes in natural order, so the
@@ -1694,6 +1700,23 @@ void Backend::lower_readmem(Index i) {
         if (t.assoc_valid != nullptr) {
             aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(256)));
         }
+        if (info.write != 0) {
+            b_.CreateCall(writemem_assoc_fn(),
+                          { path,
+                            path_len,
+                            t.assoc_handle,
+                            b_.getInt32(t.key_width),
+                            b_.getInt32(t.stride),
+                            b_.getInt32(t.width),
+                            b_.getInt32(t.z_off),
+                            t.inner.first,
+                            b_.getInt32(t.inner.second),
+                            start,
+                            finish,
+                            aflags,
+                            null_site_global(loc_text(i), NullKind::Class) });
+            return;
+        }
         llvm::Value* changed = b_.CreateCall(
           readmem_assoc_fn(), { path, path_len, t.assoc_handle, t.assoc_ops, b_.getInt32(t.key_width),
                                 b_.getInt32(t.stride), b_.getInt32(t.width), b_.getInt32(t.z_off), t.inner.first,
@@ -1704,6 +1727,29 @@ void Backend::lower_readmem(Index i) {
         return;
     }
 
+    if (info.write != 0) {
+        // $writemem: the array is only read, so nothing is notified or touched.
+        b_.CreateCall(writemem_fn(),
+                      { path,
+                        path_len,
+                        t.mm_base,
+                        t.z_base,
+                        b_.getInt32(t.stride),
+                        b_.getInt32(t.width),
+                        t.inner.first,
+                        b_.getInt32(t.inner.second),
+                        t.left,
+                        t.right,
+                        t.lo_word,
+                        t.word_count,
+                        t.ring_head,
+                        t.ring_cap,
+                        start,
+                        finish,
+                        b_.getInt32(flags),
+                        null_site_global(loc_text(i), NullKind::Class) });
+        return;
+    }
     llvm::Value* changed =
       b_.CreateCall(readmem_fn(),
                     { path, path_len, t.mm_base, t.z_base, b_.getInt32(t.stride), b_.getInt32(t.width),

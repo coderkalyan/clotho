@@ -152,19 +152,19 @@ bool Lowerer::is_mem_target_shape(const Expression& e) {
 // A slice of a queue differs in that its bounds are runtime values and clip to the
 // queue (LRM 7.10.1), so it is the queue plus the first and last index it selects, and
 // the backend finds the elements that are left (kMemSliceQueue).
-Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, ir::Builder& b) {
+Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, ir::Builder& b, bool is_write) {
     MemTarget t;
     t.type = lower_type(*e.type);
     if (e.kind == ExpressionKind::RangeSelect) {
         const RangeSelectExpression& rs = e.as<RangeSelectExpression>();
         if (is_queue(rs.value())) {
-            lower_queue_slice_target(rs, t, b);
+            lower_queue_slice_target(rs, t, b, is_write);
             return t;
         }
         guard_indexed_array_slice(rs);
         const auto    w        = std::max(static_cast<uint32_t>(rs.left().type->getBitWidth()), 32u) + 2;
         const ir::Ref extended = make_int_type(w, rs.left().type->isFourState());
-        t.target               = lower_lvalue(rs.value(), b, /*is_write=*/true);
+        t.target               = lower_lvalue(rs.value(), b, is_write);
         t.base_type            = lower_type(*rs.value().type);
         if (rs.getSelectionKind() == RangeSelectionKind::Simple) {
             const ir::Type slice_type = std::get<ir::Type>(module_.pool.get(t.type));
@@ -175,7 +175,7 @@ Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, ir::Builder& b
         t.slice_base = b.convert(lower_expr(rs.left(), b), extended, rs.left().type->isSigned(), loc(rs.left()));
         return t;
     }
-    t.target = lower_lvalue(e, b, /*is_write=*/true);
+    t.target = lower_lvalue(e, b, is_write);
     return t;
 }
 
@@ -187,8 +187,8 @@ Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, ir::Builder& b
 // any integral expression and can spell `$`, the last index of `q`. It widens by its own
 // signedness, with room for the arithmetic of an indexed slice, so that an x or z bit and a
 // negative bound keep their meaning; `$` is a signed `int`.
-void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, ir::Builder& b) {
-    t.target    = lower_lvalue(rs.value(), b, /*is_write=*/true);
+void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, ir::Builder& b, bool is_write) {
+    t.target    = lower_lvalue(rs.value(), b, is_write);
     t.base_type = lower_type(*rs.value().type);
     t.slice     = ir::kMemSliceQueue;
     const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ t.target, t.base_type });
@@ -235,7 +235,9 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
     return { b.binary(ir::Inst::Tag::Sub, base, nm1, l), base };
 }
 
-// $readmemh / $readmemb (LRM §21.4): load a file into an unpacked-array memory.
+// $readmemh / $readmemb (LRM §21.4): load a file into an unpacked-array memory, and
+// $writememh / $writememb (LRM §21.5, `write`): write one to a file, which take the same
+// arguments.
 // Forms: (file, mem), (file, mem, start), (file, mem, start, finish). The memory is a
 // whole unpacked array (a plain name or hierarchical reference) of fixed size or a
 // dynamic array or queue, whose size the load does not change (21.4.1), or an
@@ -246,24 +248,26 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
 // array. The filename is a string literal, string-typed expression, or integral value
 // holding packed ASCII (LRM §21.4), and the optional address bounds are general
 // runtime values.
-void Lowerer::lower_readmem(const CallExpression& call, bool hex, ir::Builder& b) {
+void Lowerer::lower_readmem(const CallExpression& call, bool hex, bool write, ir::Builder& b) {
     const auto args = call.arguments();
     if (args.size() < 2 || args.size() > 4) {
-        fail("$readmem requires 2 to 4 arguments");
+        fail(std::string(write ? "$writemem" : "$readmem") + " requires 2 to 4 arguments");
     }
-    // slang (post-8.0) binds the memory as a system-task output argument: an
+    // slang (post-8.0) binds the memory of $readmem as a system-task output argument: an
     // AssignmentExpression whose left side is the target lvalue, the same
-    // shape a user task's output actual has. Unwrap to the target.
+    // shape a user task's output actual has. Unwrap to the target. That of $writemem is
+    // an ordinary argument, the array itself.
     const Expression* mem_arg = args[1];
     if (mem_arg->kind == ExpressionKind::Assignment) {
         mem_arg = &mem_arg->as<AssignmentExpression>().left();
     }
     const Expression& mem = *mem_arg;
     if (!is_mem_target_shape(mem)) {
-        fail("$readmem target must be an unpacked array variable, an element of one or a slice of one");
+        fail(std::string(write ? "$writemem" : "$readmem") +
+             " target must be an unpacked array variable, an element of one or a slice of one");
     }
     const ir::Index  filename   = lower_expr(*args[0], b);
-    const MemTarget  target     = lower_mem_target(mem, b);
+    const MemTarget  target     = lower_mem_target(mem, b, /*is_write=*/!write);
     ir::Index        start      = filename; // placeholder; unused unless has_start
     ir::Index        finish     = filename;
     const bool       has_start  = args.size() >= 3;
@@ -284,7 +288,8 @@ void Lowerer::lower_readmem(const CallExpression& call, bool hex, ir::Builder& b
                                 .hex        = hex ? 1u : 0u,
                                 .has_start  = has_start ? 1u : 0u,
                                 .has_finish = has_finish ? 1u : 0u,
-                                .slice      = target.slice };
+                                .slice      = target.slice,
+                                .write      = write ? 1u : 0u };
     b.read_mem(filename, info, loc(call));
 }
 

@@ -4325,7 +4325,7 @@ private:
 
     void lower_dumpvars(const CallExpression& call, ir::Builder& b);
 
-    void lower_readmem(const CallExpression& call, bool hex, ir::Builder& b);
+    void lower_readmem(const CallExpression& call, bool hex, bool write, ir::Builder& b);
 
     void lower_timeformat(const CallExpression& call, ir::Builder& b);
 
@@ -4358,9 +4358,9 @@ private:
 
     static bool is_mem_target_shape(const Expression& e);
 
-    MemTarget lower_mem_target(const Expression& e, ir::Builder& b);
+    MemTarget lower_mem_target(const Expression& e, ir::Builder& b, bool is_write = true);
 
-    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, ir::Builder& b);
+    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, ir::Builder& b, bool is_write);
 
     std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs, ir::Builder& b);
 

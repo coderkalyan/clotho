@@ -1817,6 +1817,298 @@ extern "C" uint32_t rt_readmem_assoc(const char* path_buf, uint32_t path_len, rt
     return sink.changed();
 }
 
+// -- $writememh / $writememb (LRM 21.5) --
+//
+// The file is the one $readmem reads back: a word of the memory's highest dimension per
+// line group, a leaf per line, zero-padded to the leaf's width (hex digits are ceil(width/4),
+// binary digits `width`), no header. A digit is x or z where the bits it stands for are all
+// unknown; one that mixes unknown bits with known ones cannot be written, and is x, or z when
+// every unknown bit of it is z.
+
+// Buffered output to the file of a $writemem, flushed in large writes and closed with it.
+class MemFile {
+public:
+    explicit MemFile(std::FILE* f)
+      : f_(f) {
+        buf_.reserve(kLimit + 256);
+    }
+    MemFile(const MemFile&)            = delete;
+    MemFile& operator=(const MemFile&) = delete;
+    ~MemFile() {
+        flush();
+        std::fclose(f_);
+    }
+    std::string& line() {
+        if (buf_.size() >= kLimit) {
+            flush();
+        }
+        return buf_;
+    }
+
+private:
+    static constexpr size_t kLimit = 1u << 16;
+    void                    flush() {
+        std::fwrite(buf_.data(), 1, buf_.size(), f_);
+        buf_.clear();
+    }
+    std::FILE*  f_;
+    std::string buf_;
+};
+
+// Bits [pos, pos + n) of the little-endian word array `a` (n <= 4).
+uint32_t plane_bits(const uint64_t* a, uint32_t words, uint32_t pos, uint32_t n) {
+    const uint32_t w   = pos / 64;
+    const uint32_t off = pos % 64;
+    uint64_t       v   = a[w] >> off;
+    if (off + n > 64 && w + 1 < words) {
+        v |= a[w + 1] << (64 - off);
+    }
+    return static_cast<uint32_t>(v & ((1u << n) - 1));
+}
+
+// The planes of the leaf at `mm` / `z`, as write_word_planes(_wide) stored them: `must` in the
+// low `width` bits of the must|may word and `may` above them, `z` in its own word; a 2-state
+// (narrow) leaf is the bare value. A leaf with no z word has no z bits.
+void load_leaf_planes(const uint8_t*         mm,
+                      const uint8_t*         z,
+                      uint32_t               width,
+                      bool                   narrow,
+                      uint64_t*              must,
+                      uint64_t*              may,
+                      uint64_t*              zz,
+                      std::vector<uint64_t>& scratch) {
+    const uint32_t words = plane_words(width);
+    std::fill(must, must + words, 0);
+    std::fill(may, may + words, 0);
+    std::fill(zz, zz + words, 0);
+    if (narrow) {
+        std::memcpy(must, mm, (width + 7) / 8);
+        std::copy(must, must + words, may);
+        return;
+    }
+    std::fill(scratch.begin(), scratch.end(), 0);
+    std::memcpy(scratch.data(), mm, (2 * size_t{ width } + 7) / 8);
+    // The must plane is the low `width` bits of `scratch`, the may plane the next `width`.
+    for (uint32_t k = 0; k < words; ++k) {
+        must[k] = scratch[k];
+    }
+    for (uint32_t k = 0; k < words; ++k) {
+        const uint32_t pos = width + k * 64;
+        uint64_t       v   = scratch[pos / 64] >> (pos % 64);
+        if (pos % 64 != 0 && pos / 64 + 1 < scratch.size()) {
+            v |= scratch[pos / 64 + 1] << (64 - pos % 64);
+        }
+        may[k] = v;
+    }
+    mask_top(must, words, width);
+    mask_top(may, words, width);
+    if (z != nullptr) {
+        std::memcpy(zz, z, (width + 7) / 8);
+        mask_top(zz, words, width);
+    }
+}
+
+// Append one leaf as a line of digits, most significant first.
+void format_leaf(std::string&    out,
+                 const uint64_t* must,
+                 const uint64_t* may,
+                 const uint64_t* z,
+                 uint32_t        width,
+                 bool            hex) {
+    static const char kDigits[] = "0123456789abcdef";
+    const uint32_t    words     = plane_words(width);
+    const uint32_t    per       = hex ? 4 : 1;
+    for (uint32_t d = (width + per - 1) / per; d-- > 0;) {
+        const uint32_t pos = d * per;
+        const uint32_t n   = std::min(per, width - pos);
+        const uint32_t m   = plane_bits(must, words, pos, n);
+        const uint32_t y   = plane_bits(may, words, pos, n);
+        const uint32_t zz  = plane_bits(z, words, pos, n);
+        const uint32_t unk = m ^ y;
+        out.push_back(unk == 0 ? kDigits[m] : (unk & ~zz) == 0 ? 'z' : 'x');
+    }
+    out.push_back('\n');
+}
+
+// The leaves at `idx` of `dest`, one word's worth.
+void write_leaf(MemFile&               file,
+                const MemDest&         d,
+                int64_t                idx,
+                bool                   hex,
+                std::vector<uint64_t>& planes,
+                std::vector<uint64_t>& scratch) {
+    const uint32_t words = plane_words(d.width);
+    const size_t   off   = leaf_offset(d, idx);
+    uint64_t*      must  = planes.data();
+    uint64_t*      may   = must + words;
+    uint64_t*      zz    = may + words;
+    load_leaf_planes(
+      d.mm_base + off, d.z_base != nullptr ? d.z_base + off : nullptr, d.width, d.narrow, must, may, zz, scratch);
+    format_leaf(file.line(), must, may, zz, d.width, hex);
+}
+
+// Open the file of a $writemem for writing, or report, as $readmem does for reading.
+std::FILE* open_write_file(const std::string& path, const std::string& task) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (f == nullptr) {
+        std::fprintf(stderr, "%s: cannot open file '%s' for writing\n", task.c_str(), path.c_str());
+    }
+    return f;
+}
+
+// $writememh / $writememb of an unpacked array (LRM 21.5). The geometry and `flags` are
+// rt_readmem's. The words written are those the same task would load, `start` through
+// `finish` in that order, `start` to the highest address when only it is given, else all of
+// the memory from its lowest address; one with no storage (a slice that hangs off its array)
+// is skipped. An array has no `@` lines (21.5.3).
+extern "C" void rt_writemem(const char*    path_buf,
+                            uint32_t       path_len,
+                            uint8_t*       mm_base,
+                            uint8_t*       z_base,
+                            uint32_t       stride,
+                            uint32_t       width,
+                            const int64_t* inner,
+                            uint32_t       inner_dims,
+                            int64_t        decl_left,
+                            int64_t        decl_right,
+                            int64_t        lo_word,
+                            int64_t        word_count,
+                            int64_t        ring_head,
+                            int64_t        ring_cap,
+                            int64_t        start,
+                            int64_t        finish,
+                            uint32_t       flags,
+                            const rt_null_site* /*site*/) {
+    const bool hex          = (flags & 1u) != 0;
+    const bool has_start    = (flags & 2u) != 0;
+    const bool has_finish   = (flags & 4u) != 0;
+    const bool four_state   = (flags & 8u) != 0;
+    const bool path_forward = (flags & 16u) != 0;
+    const bool narrow       = (flags & 32u) != 0;
+    if (word_count <= 0) {
+        return;
+    }
+    const std::string task = hex ? "$writememh" : "$writememb";
+    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    std::FILE*        f    = open_write_file(path, task);
+    if (f == nullptr) {
+        return;
+    }
+    MemFile file(f);
+
+    RowOrder      order(inner, inner_dims);
+    const int64_t leaves = order.leaves();
+    const MemDest dest{ mm_base,
+                        z_base,
+                        stride,
+                        word_count * leaves,
+                        width,
+                        four_state,
+                        narrow,
+                        static_cast<uint64_t>(leaves),
+                        static_cast<uint64_t>(ring_head),
+                        static_cast<uint64_t>(ring_cap) };
+
+    // The addresses that have storage, and the part of the range the task names that lies in them.
+    const int64_t row_a = decl_left <= decl_right ? decl_left + lo_word : decl_left - lo_word;
+    const int64_t row_b = decl_left <= decl_right ? row_a + word_count - 1 : row_a - word_count + 1;
+    const int64_t s_lo  = std::min(row_a, row_b);
+    const int64_t s_hi  = std::max(row_a, row_b);
+    const int64_t first = has_start ? start : std::min(decl_left, decl_right);
+    const int64_t last  = has_finish ? finish : std::max(decl_left, decl_right);
+    const int64_t dir   = has_finish && finish < start ? -1 : 1;
+    int64_t       from  = dir > 0 ? std::max(first, s_lo) : std::min(first, s_hi);
+    const int64_t to    = dir > 0 ? std::min(last, s_hi) : std::max(last, s_lo);
+
+    std::vector<uint64_t> planes(size_t{ 3 } * plane_words(width));
+    std::vector<uint64_t> scratch(plane_words(width) * size_t{ 2 } + 1);
+    for (; dir > 0 ? from <= to : from >= to; from += dir) {
+        const int64_t base = (norm_addr(decl_left, decl_right, from) - lo_word) * leaves;
+        order.restart();
+        do {
+            write_leaf(file, dest, base + order.offset(), hex, planes, scratch);
+        } while (order.next());
+    }
+}
+
+// $writememh / $writememb of an associative array of integral index (LRM 21.5.3): each element
+// in ascending index order, an `@<hex index>` line before it, then the lines of its leaves. The
+// elements written are those whose index lies in `start` through `finish` (`start` upward when
+// only it is given, else all). `flags` and the element layout are rt_readmem_assoc's. The index
+// is written as its 64-bit two's complement, which $readmem reads back, and an index of more
+// than 64 bits as its low 64.
+extern "C" void rt_writemem_assoc(const char*    path_buf,
+                                  uint32_t       path_len,
+                                  rt_assoc*      handle,
+                                  uint32_t       key_width,
+                                  uint32_t       stride,
+                                  uint32_t       width,
+                                  uint32_t       z_off,
+                                  const int64_t* inner,
+                                  uint32_t       inner_dims,
+                                  int64_t        start,
+                                  int64_t        finish,
+                                  uint32_t       flags,
+                                  const rt_null_site* /*site*/) {
+    const bool hex          = (flags & 1u) != 0;
+    const bool has_start    = (flags & 2u) != 0;
+    const bool has_finish   = (flags & 4u) != 0;
+    const bool four_state   = (flags & 8u) != 0;
+    const bool path_forward = (flags & 16u) != 0;
+    const bool narrow       = (flags & 32u) != 0;
+    const bool key_signed   = (flags & 128u) != 0;
+    if ((flags & 256u) != 0) {
+        return;
+    }
+    const std::string task = hex ? "$writememh" : "$writememb";
+    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    std::FILE*        f    = open_write_file(path, task);
+    if (f == nullptr) {
+        return;
+    }
+    MemFile file(f);
+
+    RowOrder      order(inner, inner_dims);
+    const int64_t leaves = order.leaves();
+    MemDest dest{ nullptr, nullptr, stride, leaves, width, four_state, narrow, static_cast<uint64_t>(leaves), 0, 0 };
+    const int64_t lo = has_start ? start : INT64_MIN;
+    const int64_t hi = has_finish ? finish : INT64_MAX;
+    const int64_t a  = has_finish ? std::min(lo, hi) : lo;
+    const int64_t b  = has_finish ? std::max(lo, hi) : hi;
+
+    std::vector<uint64_t> planes(size_t{ 3 } * plane_words(width));
+    std::vector<uint64_t> scratch(plane_words(width) * size_t{ 2 } + 1);
+    const uint8_t*        key = nullptr;
+    uint32_t              len = 0;
+    for (bool more = rt_assoc_first(handle, &key, &len) != 0; more;
+         more      = rt_assoc_next(handle, key, len, &key, &len) != 0) {
+        // The index as the backend's key bytes hold it (emit_key_bytes): big-endian, the sign
+        // bit flipped for a signed index.
+        uint64_t bits = 0;
+        for (uint32_t k = 0; k < len; ++k) {
+            bits = (bits << 8) | key[k];
+        }
+        if (key_signed) {
+            bits ^= uint64_t{ 1 } << ((key_width - 1) % 64);
+            if (key_width < 64 && (bits >> (key_width - 1)) != 0) {
+                bits |= ~uint64_t{ 0 } << key_width; // sign-extend
+            }
+        }
+        const auto addr = static_cast<int64_t>(bits);
+        if (addr < a || addr > b) {
+            continue;
+        }
+        auto* elem   = static_cast<uint8_t*>(rt_assoc_get_ptr(handle, key, len));
+        dest.mm_base = elem;
+        dest.z_base  = four_state ? elem + z_off : nullptr;
+        file.line() += fmt::format("@{:x}\n", bits);
+        order.restart();
+        do {
+            write_leaf(file, dest, order.offset(), hex, planes, scratch);
+        } while (order.next());
+    }
+}
+
 // $fread into an associative array of integral index, as rt_readmem_assoc loads one: from the
 // element at `start` (default 0), at most `max_count` of them, each the bytes of its leaves
 // row-major. `flags` bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state, bit4=signed
