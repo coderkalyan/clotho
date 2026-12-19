@@ -4239,6 +4239,91 @@ TEST_CASE("gc: dead objects owning large strings are collected inside a delay-fr
     CHECK(st.owned_bytes == 0u);
 }
 
+// Dead objects that own large associative arrays. An entry's element slot is 4 bytes here
+// and its key is about 45, so the budget sees a small part of what each array holds unless
+// the key strings, the hash buckets and the key index are charged too. 48 objects of
+// 20,000 entries are under 4 MiB of slots against an 8 MiB budget: only the rest of the
+// storage can make a collection run.
+TEST_CASE("gc: dead objects owning large string-keyed associative arrays are collected by the budget") {
+    constexpr std::string_view src = R"(
+        module m;
+            class A;
+                int m[string];
+                function new();
+                    for (int i = 0; i < 20000; i++)
+                        m[$sformatf("a-long-key-string-padding-padding-padding-%0d", i)] = i;
+                endfunction
+            endclass
+            A o;
+            initial begin
+                for (int i = 0; i < 48; i++) begin
+                    o = new();
+                    #1;
+                end
+                $display("%0d", o.m.num());
+            end
+        endmodule
+    )";
+    const rt_gc_stats st = run_stats(src, "20000\n", cadence_ordinary, uint64_t{ 8 } << 20);
+    CHECK(st.collections > 4u);
+    CHECK(st.finalized > 24u);
+    CHECK(st.owned_bytes == 0u);
+}
+
+// The same for wide integral keys, whose normalized bytes are the key string, with an
+// ordered traversal of every array so each builds its sorted key index too.
+TEST_CASE("gc: dead objects owning large wide-keyed associative arrays are collected by the budget") {
+    constexpr std::string_view src = R"(
+        module m;
+            class A;
+                int m[bit [127:0]];
+                longint sum;
+                function new();
+                    for (int i = 0; i < 20000; i++) m[{96'd7, i[31:0]}] = i;
+                    foreach (m[k]) sum += m[k];
+                endfunction
+            endclass
+            A o;
+            initial begin
+                for (int i = 0; i < 48; i++) begin
+                    o = new();
+                    #1;
+                end
+                $display("%0d", o.sum);
+            end
+        endmodule
+    )";
+    const rt_gc_stats st = run_stats(src, "199990000\n", cadence_ordinary, uint64_t{ 8 } << 20);
+    CHECK(st.collections > 4u);
+    CHECK(st.finalized > 24u);
+    CHECK(st.owned_bytes == 0u);
+}
+
+// What an array charges it credits back: filling a design variable's array and deleting
+// it 200 times holds one fill (a fraction of a MiB) at a time, so a delete that leaves its
+// storage charged adds up past the 8 MiB budget and collects. What is still held at the
+// end is the last fill, freed at teardown.
+TEST_CASE("gc: an associative array's storage is credited back by delete and by teardown") {
+    constexpr std::string_view src = R"(
+        module m;
+            int a[string];
+            longint n;
+            initial begin
+                for (int r = 0; r < 200; r++) begin
+                    for (int i = 0; i < 2000; i++) a[$sformatf("key-%0d-padding-padding", i)] = i;
+                    foreach (a[k]) n += a[k];
+                    a.delete();
+                end
+                for (int i = 0; i < 2000; i++) a[$sformatf("last-%0d", i)] = i;
+                $display("%0d", n);
+            end
+        endmodule
+    )";
+    const rt_gc_stats st = run_stats(src, "399800000\n", cadence_ordinary, uint64_t{ 8 } << 20);
+    CHECK(st.collections == 0u);
+    CHECK(st.owned_bytes == 0u);
+}
+
 // A subroutine tests its string locals and temporaries together when it leaves and
 // releases them only when one owns a buffer. Which of them do depends on `k`
 // here, across a plain return, an early return and a task that suspends, so a
