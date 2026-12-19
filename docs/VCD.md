@@ -77,9 +77,14 @@ Tasks: `$dumpfile`, `$dumpvars`, `$dumpoff`, `$dumpon`, `$dumpall`,
   `scope_type` has no generate kind, and the LRM does not say which to use),
   named as the hierarchy names it (27.6): its label, `loop[<genvar>]` for a
   loop's entry, `genblk<n>` for an unnamed block. An instance declared in one
-  is a `module` scope inside it. A class method's static variables stay in the
-  instance's scope (`scope_type` has no class), and function and task formals
-  are not dumped.
+  is a `module` scope inside it. The formals of a static function or task are
+  static variables (13.3.2, 13.4.2), so they are dumped in its scope, ahead of
+  its other variables; an automatic subroutine's are per-call and are not.
+  A formal has no storage of its own in the frame, so a signal mirrors it
+  (`declare_static_formal`), written at entry, before each statement of a task
+  (it may park there), and before each return. Only a design that calls
+  `$dumpvars` declares them. A class method's static variables stay in the
+  instance's scope (`scope_type` has no class) and its formals are not dumped.
 - `$dumpoff` / `$dumpon` — suspend / resume. `$dumpoff` writes an all-`x`
   checkpoint for every dumped var (`rNaN` for a real, which has no x);
   `$dumpon` re-dumps current values.

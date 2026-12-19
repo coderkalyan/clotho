@@ -320,6 +320,13 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
 
 void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
     cur_range_ = stmt.sourceRange;
+    // A task parks in the middle of its body, and a dump samples at the end of the
+    // instant, when the formals hold what the statements before the park wrote. A
+    // list or block only holds statements, and a return syncs before it returns.
+    if (fn_ctx_ != nullptr && fn_ctx_->is_task && !fn_ctx_->formal_mirrors.empty() &&
+        stmt.kind != StatementKind::List && stmt.kind != StatementKind::Block && stmt.kind != StatementKind::Return) {
+        sync_formal_mirrors(b, loc(stmt));
+    }
     switch (stmt.kind) {
         case StatementKind::List:
             for (const Statement* s : stmt.as<StatementList>().list) {
@@ -3153,31 +3160,40 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
         // object's lvalue (the backend copies its storage out through the
         // return out-param).
         if (is_agg_abi_ref(fn_ctx_->ret_type)) {
-            b.unary(ir::Inst::Tag::Ret, agg_return_operand(unwrap_conversion(*r.expr), b, l), l);
+            const ir::Index operand = agg_return_operand(unwrap_conversion(*r.expr), b, l);
+            sync_formal_mirrors(b, l);
+            b.unary(ir::Inst::Tag::Ret, operand, l);
             return;
         }
         // A dynamic-array result is returned as its handle lvalue; the backend
         // deep-copies it into the caller's result handle (LRM 13.4 value return).
         if (is_handle_ref(fn_ctx_->ret_type)) {
-            b.unary(ir::Inst::Tag::Ret, lower_lvalue(*r.expr, b), l);
+            const ir::Index operand = lower_lvalue(*r.expr, b);
+            sync_formal_mirrors(b, l);
+            b.unary(ir::Inst::Tag::Ret, operand, l);
             return;
         }
         // A string result needs no width resize (slang already converted).
         const ir::Index v = lower_expr(*r.expr, b);
-        b.unary(ir::Inst::Tag::Ret,
-                is_string_ref(fn_ctx_->ret_type) ? v : coerce(v, *r.expr->type, fn_ctx_->ret_type, b, l),
-                l);
+        const ir::Index operand =
+          is_string_ref(fn_ctx_->ret_type) ? v : coerce(v, *r.expr->type, fn_ctx_->ret_type, b, l);
+        sync_formal_mirrors(b, l);
+        b.unary(ir::Inst::Tag::Ret, operand, l);
     } else if (fn_ctx_->has_ret_local) {
         // `return;` in a non-void function yields the current function-var value:
         // an aggregate / whole array / dynamic array yields its lvalue (copied
         // out by the backend), else the loaded value.
+        const ir::Index rv = implicit_return_ref(*fn_ctx_, l, b);
         if (is_agg_abi_ref(fn_ctx_->ret_type)) {
-            b.unary(ir::Inst::Tag::Ret, implicit_return_ref(*fn_ctx_, l, b), l);
+            sync_formal_mirrors(b, l);
+            b.unary(ir::Inst::Tag::Ret, rv, l);
             return;
         }
-        const ir::Index rv = implicit_return_ref(*fn_ctx_, l, b);
-        b.unary(ir::Inst::Tag::Ret, is_handle_ref(fn_ctx_->ret_type) ? rv : b.unary(ir::Inst::Tag::Load, rv, l), l);
+        const ir::Index operand = is_handle_ref(fn_ctx_->ret_type) ? rv : b.unary(ir::Inst::Tag::Load, rv, l);
+        sync_formal_mirrors(b, l);
+        b.unary(ir::Inst::Tag::Ret, operand, l);
     } else {
+        sync_formal_mirrors(b, l);
         b.ret_void(l);
     }
 }

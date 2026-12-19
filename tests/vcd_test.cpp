@@ -394,7 +394,7 @@ TEST_CASE("vcd: a subroutine's static variables dump in its function or task sco
     const std::string vcd = run_vcd(src);
     using Vars            = std::map<std::string, std::set<std::string>>;
     CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
-                                   { "module tb/function acc", { "reg 32 acc", "reg 32 n" } },
+                                   { "module tb/function acc", { "reg 32 a", "reg 32 acc", "reg 32 n" } },
                                    { "module tb/task t", { "reg 32 ts" } } });
     CHECK(contains(body_of(vcd), "b111 "));
 }
@@ -512,6 +512,109 @@ TEST_CASE("vcd: a net of a generate block that names another signal dumps in the
     const std::string vcd = run_vcd(src);
     using Vars            = std::map<std::string, std::set<std::string>>;
     CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 1 a" } }, { "module tb/begin g", { "wire 1 w" } } });
+}
+
+TEST_CASE("vcd: a static subroutine's formals dump in its scope, an automatic one's do not") {
+    // 13.3.2 / 13.4.2: the formals of a static subroutine are static variables, so
+    // 21.7.1.2's "all the variables" includes them. An automatic subroutine's
+    // formals live in a per-call frame (13.3.1) and are not dumped. The task
+    // writes its input and output formals and then waits, so their values at time
+    // 0 are the mid-body ones, not what the copy-out leaves at time 2.
+    const std::string src = R"(
+        module tb;
+          int x, y, z;
+          function int fs(int a);
+            int ls;
+            a = a + 20;
+            ls = a + 1;
+            return ls;
+          endfunction
+          function automatic int fa(int p);
+            return p + 100;
+          endfunction
+          task ts(input int t, output int o, inout int io);
+            t = t + 40;
+            o = 7;
+            #2;
+            io = io + t;
+          endtask
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            z = 1;
+            x = fs(1);
+            x = fa(3);
+            ts(5, y, z);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x", "reg 32 y", "reg 32 z" } },
+                                   { "module tb/function fs", { "reg 32 a", "reg 32 ls" } },
+                                   { "module tb/task ts", { "reg 32 io", "reg 32 o", "reg 32 t" } } });
+    const std::string body   = body_of(vcd);
+    const auto        at_two = body.find("#2\n");
+    REQUIRE(at_two != std::string::npos);
+    const std::string at_zero = body.substr(0, at_two);
+    CHECK(contains(at_zero, "b10101 "));              // a = 1 + 20
+    CHECK(contains(at_zero, "b101101 "));             // t = 5 + 40, written before the #2
+    CHECK(contains(at_zero, "b111 "));                // o = 7, written before the #2
+    CHECK(contains(body.substr(at_two), "b101110 ")); // io = 1 + 45 after the #2
+}
+
+TEST_CASE("vcd: each instance of a module dumps its own static formals") {
+    // 13.4.2: a static function's items belong to the instance that declares it.
+    const std::string src = R"(
+        module u;
+          function int f(int a);
+            return a + 1;
+          endfunction
+        endmodule
+        module tb;
+          u u1();
+          u u2();
+          int x;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            x = u1.f(5);
+            x = u2.f(9);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
+                                   { "module tb/module u1/function f", { "reg 32 a" } },
+                                   { "module tb/module u2/function f", { "reg 32 a" } } });
+    CHECK(contains(body_of(vcd), "b101 "));  // u1.f's a
+    CHECK(contains(body_of(vcd), "b1001 ")); // u2.f's a
+}
+
+TEST_CASE("vcd: a class's static method has no dumped formals") {
+    // 8.10: a static method's variables are automatic unless declared otherwise,
+    // and 21.7.2.1's scope types have no class.
+    const std::string src = R"(
+        class C;
+          static function int f(int q);
+            return q + 1;
+          endfunction
+        endclass
+        module tb;
+          int x;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, tb);
+            x = C::f(3);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    using Vars = std::map<std::string, std::set<std::string>>;
+    CHECK(scope_vars(run_vcd(src)) == Vars{ { "module tb", { "reg 32 x" } } });
 }
 
 TEST_CASE("vcd: $dumpoff writes an all-x checkpoint, $dumpon resumes") {
