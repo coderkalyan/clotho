@@ -4240,7 +4240,7 @@ TEST_CASE("gc: dead objects owning large strings are collected inside a delay-fr
 }
 
 // Dead objects that own large associative arrays. An entry's element slot is 4 bytes here
-// and its key is 60, so the budget sees about a twentieth of what each array holds unless
+// and its key is about 45, so the budget sees a small part of what each array holds unless
 // the key strings, the hash buckets and the key index are charged too. 48 objects of
 // 20,000 entries are under 4 MiB of slots against an 8 MiB budget: only the rest of the
 // storage can make a collection run.

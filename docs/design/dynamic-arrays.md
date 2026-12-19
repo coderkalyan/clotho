@@ -54,9 +54,10 @@ exists.
   is inline: `base + ((head + i) mod cap) * stride`, the mod being one conditional
   subtract (`i < len <= cap`, `head < cap`) in place of a 64-bit remainder.
 - **Associative**: `{void* impl}`, every op a runtime call. Backing is
-  `ankerl::unordered_dense::map<std::string, SlotVec>` keyed by the normalized key
+  `ankerl::unordered_dense::map<Key, SlotVec>` (`Key` a `basic_string` over the checked
+  allocator, which the map and the index also use) keyed by the normalized key
   bytes (O(1) `a[k]`, SSO keeps short keys inline) plus a lazily built
-  `vector<const std::string*>` sorted index (explicit unsigned-`memcmp`, rebuilt on
+  `vector<const Key*>` sorted index (explicit unsigned-`memcmp`, rebuilt on
   the first `first/next` after a mutation, so one sort per mutation batch).
   Rejected: `std::map` (one heap node per element, cache-hostile) and `flat_map`
   (O(n) insert makes incremental scoreboard fill O(N^2)). Pointers into the map are

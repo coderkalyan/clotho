@@ -1143,7 +1143,7 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
         h->impl = m;
     }
     Key key(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen));
-    const auto  it = m->entries.find(key);
+    const auto it = m->entries.find(key);
     if (it != m->entries.end()) {
         // The entry already exists, so nothing about the array's shape changes:
         // a plain overwrite of a present key is the one write that leaves every
