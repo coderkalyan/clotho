@@ -178,7 +178,7 @@ holding `bin/clotho`, the README and the license files, and `SHA256SUMS`.
   `install.ps1` installs it there, and runs it emulated. There it must simulate
   `examples/initial.v` and build an executable that prints the same.
 - **Publish.** Only for a `v*` tag, which must name the version `CMakeLists.txt`
-  declares (`v0.1.0-alpha` for 0.1.0 with suffix `alpha`); a version with a suffix
+  declares (`v0.1.0-alpha.1` for 0.1.0 with suffix `alpha.1`); a version with a suffix
   is a pre-release. A run by hand builds and checks, and keeps the archives as
   artifacts.
 

@@ -165,9 +165,9 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
 - Severity tasks print `<LABEL>: <file>:<line>: <scope> at <time>[: <message>]`,
   `<scope>` = what `%m` prints there.
 - `--version`: `clotho <release> (<git hash>)`, LLVM, slang, license; release is CMake
-  `project(clotho VERSION)` + `CLOTHO_VERSION_SUFFIX` (`alpha` until the first final
-  release); hash `unknown` outside git. `lsp` `serverInfo.version` and `dap`'s banner
-  report the same string.
+  `project(clotho VERSION)` + `CLOTHO_VERSION_SUFFIX` (a SemVer pre-release such as
+  `alpha.1`; empty for a final release); hash `unknown` outside git. `lsp`
+  `serverInfo.version` and `dap`'s banner report the same string.
 
 ## Conventions for new options
 
