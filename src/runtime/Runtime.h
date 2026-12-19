@@ -950,6 +950,12 @@ void rt_fflush(int32_t desc);
 // An `@` address of the file outside the range the task names ends the load with an error,
 // the words before it staying loaded (LRM 21.4); `site` locates that and the load's other
 // diagnostics at the call (null for none). Returns the number of leaves the load changed.
+// `flags` bit9=write makes it $writememh / $writememb (LRM 21.5): the same memory and range are
+// written to the file, one leaf per line in the digits of $display, zero-padded, no header and no
+// `@` lines. The words are `start` through `finish` in that order, `start` upward when only it is
+// given, else all of the memory from its lowest address (21.5 states neither: they follow 21.4).
+// A word with no storage is skipped, and an address outside the range is not an error. A file
+// that cannot be opened is reported on stderr and nothing is written. Returns 0.
 uint32_t rt_readmem(const char* path_buf, uint32_t path_len, uint8_t* mm_base, uint8_t* z_base, uint32_t stride,
                     uint32_t width, const int64_t* inner, uint32_t inner_dims, int64_t decl_left,
                     int64_t decl_right, int64_t lo_word, int64_t word_count, int64_t ring_head, int64_t ring_cap,
@@ -1696,8 +1702,8 @@ void rt_assoc_move(rt_assoc* dst, rt_assoc* src, const rt_elem_ops* ops);
 //
 // rt_readmem_assoc `flags`: bit0=hex, bit1=has_start, bit2=has_finish, bit3=four_state,
 // bit4=path_forward, bit5=narrow, bit7=signed index, bit8=names no array (a target that is
-// invalid at run time: nothing is loaded). Returns the number of leaves the load changed, an
-// element it created counting as one.
+// invalid at run time: nothing is loaded), bit9=write (see rt_readmem). Returns the number of
+// leaves the load changed, an element it created counting as one.
 uint32_t rt_readmem_assoc(const char* path_buf, uint32_t path_len, rt_assoc* handle, const rt_elem_ops* ops,
                           uint32_t key_width, uint32_t stride, uint32_t width, uint32_t z_off, const int64_t* inner,
                           uint32_t inner_dims, int64_t start, int64_t finish, uint32_t flags,

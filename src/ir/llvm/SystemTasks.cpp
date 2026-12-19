@@ -1312,18 +1312,19 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
                                                uint32_t    slice,
                                                Index       slice_base,
                                                Index       slice_end,
-                                               const char* task) {
+                                               const char* task,
+                                               bool        for_write) {
     Guarded g = lvalue_of(target);
     // An entry of an associative array that is itself an array or a container, `aa[k]`, is the
     // target of the load, which creates it as a store to it would (LRM 7.8.7). An x or z key
     // names none, which the verdict of the place carries.
     if (g.is_assoc) {
-        g = assoc_elem_lvalue(g, /*for_write=*/true);
+        g = assoc_elem_lvalue(g, for_write);
     }
     if (g.is_string) {
         throw BackendError{ std::string(task) + " target is an array of strings, which is not supported" };
     }
-    emit_bounds_reports(g, /*is_write=*/true);
+    emit_bounds_reports(g, for_write);
 
     const Ref  named     = slice != kMemSliceNone ? base_type : type;
     const Type named_ty  = std::get<Type>(mod_.pool.get(named));
@@ -1385,7 +1386,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
         const llvm::DataLayout& dl = env_->llmod.getDataLayout();
         MemTarget               t;
         t.assoc        = true;
-        t.assoc_handle = lv_handle_ptr(g, HandleUse::Place);
+        t.assoc_handle = lv_handle_ptr(g, for_write ? HandleUse::Place : HandleUse::Read);
         t.assoc_ops    = elem_ops_global(named);
         t.key_width    = key.W;
         t.key_signed   = key.is_signed;
@@ -1412,7 +1413,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     llvm::Value* len  = nullptr;
     if (container) {
         // Nothing here notifies: the load does, once it knows it changed a leaf.
-        llvm::Value* h = lv_handle_ptr(g, HandleUse::Place);
+        llvm::Value* h = lv_handle_ptr(g, for_write ? HandleUse::Place : HandleUse::Read);
         if (queue) {
             data = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(queue_slot_ty(), h, 0));
             head = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), h, 1));
@@ -1652,11 +1653,20 @@ void Backend::lower_fread_mem(Index i) {
 // (resolve_mem_target). The runtime opens the file and writes leaf planes straight
 // into `state`. The mm and z words of leaf i sit at the plane bases + i*stride (one
 // slot struct per leaf), so the two region bases plus the stride address every leaf.
+// A $writememh / $writememb (flag bit 9) is the same call: the runtime reads the leaves
+// instead, and the array is neither changed nor notified.
 void Backend::lower_readmem(Index i) {
     const auto      info  = ir_->extra_data<ReadMemInfo>(ir_->payload(i).op_extra.extra);
     const Index     fname = ir_->payload(i).op_extra.op;
-    const MemTarget t = resolve_mem_target(
-      info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$readmem");
+    const bool      write = info.write != 0;
+    const MemTarget t     = resolve_mem_target(info.target,
+                                               info.type,
+                                               info.base_type,
+                                               info.slice,
+                                               info.slice_base,
+                                               info.slice_end,
+                                               write ? "$writemem" : "$readmem",
+                                               !write);
 
     // A string-object filename (LRM §21.4 allows a string-typed expression) is
     // read straight from its rt_string handle: bytes in natural order, so the
@@ -1683,10 +1693,9 @@ void Backend::lower_readmem(Index i) {
     llvm::Value* start  = info.has_start ? i64_of(info.start) : b_.getInt64(0);
     llvm::Value* finish = info.has_finish ? i64_of(info.finish) : b_.getInt64(0);
 
-    const uint32_t flags = (info.hex ? 1u : 0u) | (info.has_start ? 2u : 0u) |
-                           (info.has_finish ? 4u : 0u) | (t.four_state ? 8u : 0u) |
-                           (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
-                           (info.slice != kMemSliceNone ? 64u : 0u);
+    const uint32_t flags = (info.hex ? 1u : 0u) | (info.has_start ? 2u : 0u) | (info.has_finish ? 4u : 0u) |
+                           (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
+                           (info.slice != kMemSliceNone ? 64u : 0u) | (write ? 512u : 0u);
 
     if (t.assoc) {
         // An associative array: its elements are created as the numbers arrive.
@@ -1700,7 +1709,9 @@ void Backend::lower_readmem(Index i) {
                                 b_.getInt32(t.inner.second), start, finish, aflags,
                                 alloc_site_global(loc_text(i), "associative array"),
                                 null_site_global(loc_text(i), NullKind::Class) });
-        finish_mem_load(t, changed, "readmem");
+        if (!write) {
+            finish_mem_load(t, changed, "readmem");
+        }
         return;
     }
 
@@ -1710,7 +1721,9 @@ void Backend::lower_readmem(Index i) {
                       t.inner.first, b_.getInt32(t.inner.second), t.left, t.right, t.lo_word, t.word_count,
                       t.ring_head, t.ring_cap, start, finish, b_.getInt32(flags),
                       null_site_global(loc_text(i), NullKind::Class) });
-    finish_mem_load(t, changed, "readmem");
+    if (!write) {
+        finish_mem_load(t, changed, "readmem");
+    }
 }
 
 // The runtime rt_finishing byte, set once a $finish / $stop has been taken.

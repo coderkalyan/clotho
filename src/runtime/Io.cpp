@@ -1183,8 +1183,16 @@ public:
         return row_ >= lo_word_ && row_ < lo_word_ + word_count_;
     }
 
+    // Where the planes of leaf `leaf` of the word `open` selected are, for a write.
+    const MemDest& dest() const {
+        return dest_;
+    }
+    int64_t index(int64_t leaf) const {
+        return (row_ - lo_word_) * static_cast<int64_t>(dest_.leaves) + leaf;
+    }
+
     void put(int64_t leaf, uint64_t* must, uint64_t* may, uint64_t* z) {
-        const int64_t idx = (row_ - lo_word_) * static_cast<int64_t>(dest_.leaves) + leaf;
+        const int64_t idx = index(leaf);
         if (before_.empty()) {
             mem_put(dest_, idx, must, may, z);
             return;
@@ -1281,6 +1289,29 @@ public:
         return true;
     }
 
+    // `f(addr)` for each element whose index has an address and lies in [from, to], in ascending
+    // index order, with the element selected as `open` selects one: the memory of a write, which
+    // creates none.
+    template<class F>
+    void for_each(int64_t from, int64_t to, F&& f) {
+        const uint8_t* key = nullptr;
+        uint32_t       len = 0;
+        for (bool more = rt_assoc_first(h_, &key, &len) != 0; more;
+             more      = rt_assoc_next(h_, key, len, &key, &len) != 0) {
+            int64_t addr = 0;
+            if (!decode_key(key, addr) || addr < from || addr > to) {
+                continue;
+            }
+            auto* entry   = static_cast<uint8_t*>(rt_assoc_get_ptr(h_, key, len));
+            dest_.mm_base = entry;
+            dest_.z_base  = dest_.four_state ? entry + z_off_ : nullptr;
+            f(addr);
+        }
+    }
+    const MemDest& dest() const {
+        return dest_;
+    }
+
     void put(int64_t leaf, uint64_t* must, uint64_t* may, uint64_t* z) {
         if (before_.empty()) {
             mem_put(dest_, leaf, must, may, z);
@@ -1300,6 +1331,33 @@ public:
     }
 
 private:
+    // The index `addr` of the element with normalized key `key` (make_key's inverse), false when it
+    // is not a 64-bit signed number: an index wider than 64 bits holds one only if its upper
+    // bits are the sign, and an unsigned one only below 2**63 (an address is a signed 64-bit value).
+    bool decode_key(const uint8_t* key, int64_t& addr) {
+        const size_t   n   = key_.size();
+        const unsigned top = (key_width_ - 1) % 8;
+        std::copy(key, key + n, key_.begin());
+        if (key_signed_) {
+            key_[0] ^= static_cast<uint8_t>(1u << top);
+        }
+        const bool neg = key_signed_ && ((key_[0] >> top) & 1u) != 0;
+        if (neg) {
+            key_[0] |= static_cast<uint8_t>(0xffu << top); // the sign, up to the byte
+        }
+        for (size_t k = 0; k + 8 < n; ++k) {
+            if (key_[k] != (neg ? 0xff : 0x00)) {
+                return false;
+            }
+        }
+        uint64_t bits = neg ? ~uint64_t{ 0 } : 0;
+        for (size_t k = n > 8 ? n - 8 : 0; k < n; ++k) {
+            bits = (bits << 8) | key_[k];
+        }
+        addr = static_cast<int64_t>(bits);
+        return (bits >> 63) == (neg ? 1u : 0u);
+    }
+
     // The key bytes of an index of value `addr`, as the backend normalizes one
     // (emit_key_bytes): its width in bits, big-endian, with the sign bit flipped for a signed
     // index so that the byte order is the numeric order.
@@ -1365,6 +1423,121 @@ bool read_text_file(const std::string& path, std::vector<char>& out) {
     }
     std::fclose(f);
     return true;
+}
+
+// $writememh / $writememb (LRM 21.5) write the memory as the file $readmem reads back: one leaf
+// per line, zero-padded to the leaf's width in digits (those of $display, with x and z kept), no
+// header, and for an associative array an `@<hex index>` line before each element. The words are
+// those the same task would load (the `a.start` through `a.finish` of load_words); a word with no
+// storage is skipped. They go through a buffer written in large pieces.
+class MemFile {
+public:
+    explicit MemFile(std::FILE* f)
+      : f_(f) {}
+    MemFile(const MemFile&)            = delete;
+    MemFile& operator=(const MemFile&) = delete;
+    ~MemFile() {
+        flush();
+        std::fclose(f_);
+    }
+    // The buffer, ready for more: written out first when it is full.
+    std::string& line() {
+        if (buf_.size() >= kLimit) {
+            flush();
+        }
+        return buf_;
+    }
+
+private:
+    static constexpr size_t kLimit = 1u << 16;
+    void                    flush() {
+        std::fwrite(buf_.data(), 1, buf_.size(), f_);
+        buf_.clear();
+    }
+    std::FILE*  f_;
+    std::string buf_;
+};
+
+// The leaf at storage index `idx` of `d`, as a line of digits. `buf` holds its planes: the
+// value, the unknown bits and the z bits (`words` each), then the stored must|may word.
+void write_leaf(MemFile& file, const MemDest& d, int64_t idx, bool hex, std::vector<uint64_t>& buf) {
+    const uint32_t words = plane_words(d.width);
+    uint64_t*      must  = buf.data();
+    uint64_t*      xz    = must + words;
+    uint64_t*      z     = xz + words;
+    uint64_t*      raw   = z + words;
+    const size_t   off   = leaf_offset(d, idx);
+    std::fill(buf.begin(), buf.end(), 0);
+    if (d.narrow) {
+        std::memcpy(must, d.mm_base + off, (d.width + 7) / 8);
+    } else {
+        // The must plane is the low `width` bits of the word, the may plane the next `width`.
+        std::memcpy(raw, d.mm_base + off, (2 * size_t{ d.width } + 7) / 8);
+        for (uint32_t k = 0; k < words; ++k) {
+            must[k] = raw[k];
+            xz[k]   = raw[k] ^ bit_group(raw, 2 * words + 1, d.width + 64 * k, 64);
+        }
+        if (d.z_base != nullptr) {
+            std::memcpy(z, d.z_base + off, (d.width + 7) / 8);
+        }
+    }
+    std::string& out = file.line();
+    render_digits(out, must, xz, z, words, d.width, hex ? 4 : 1);
+    out.push_back('\n');
+}
+
+// The file of a $writemem, or nothing after a report, as $readmem reports one it cannot read.
+std::FILE* open_write_file(const LoadArgs& a) {
+    std::FILE* f = std::fopen(a.path.c_str(), "wb");
+    if (f == nullptr) {
+        std::fprintf(stderr, "%s: cannot open file '%s' for writing\n", a.task.c_str(), a.path.c_str());
+    }
+    return f;
+}
+
+// The words of an unpacked array, `start` to `finish` in that order, the whole array from its
+// lowest address when none is given. Only the addresses of the array are visited.
+void write_words(ArrayWords& sink, RowOrder& order, const LoadArgs& a) {
+    std::FILE* f = open_write_file(a);
+    if (f == nullptr) {
+        return;
+    }
+    MemFile       file(f);
+    const int64_t dir  = a.has_finish && a.finish < a.start ? -1 : 1;
+    int64_t       addr = a.has_start ? a.start : sink.first();
+    int64_t       end  = a.has_finish ? a.finish : sink.hi();
+    addr               = dir > 0 ? std::max(addr, sink.lo()) : std::min(addr, sink.hi());
+    end                = dir > 0 ? std::min(end, sink.hi()) : std::max(end, sink.lo());
+    std::vector<uint64_t> buf(size_t{ 5 } * plane_words(a.width) + 1);
+    for (; dir > 0 ? addr <= end : addr >= end; addr += dir) {
+        if (!sink.open(addr)) {
+            continue;
+        }
+        order.restart();
+        do {
+            write_leaf(file, sink.dest(), sink.index(order.offset()), a.hex, buf);
+        } while (order.next());
+    }
+}
+
+// The elements of an associative array whose index lies in the range, in ascending index order.
+// An element whose index has no address (see AssocWords::for_each) is not written.
+void write_assoc_words(AssocWords& sink, RowOrder& order, const LoadArgs& a) {
+    std::FILE* f = open_write_file(a);
+    if (f == nullptr) {
+        return;
+    }
+    MemFile               file(f);
+    std::vector<uint64_t> buf(size_t{ 5 } * plane_words(a.width) + 1);
+    const int64_t         from = a.has_start ? std::min(a.start, a.has_finish ? a.finish : a.start) : INT64_MIN;
+    const int64_t         to   = a.has_finish ? std::max(a.start, a.finish) : INT64_MAX;
+    sink.for_each(from, to, [&](int64_t addr) {
+        file.line() += fmt::format("@{:x}\n", static_cast<uint64_t>(addr));
+        order.restart();
+        do {
+            write_leaf(file, sink.dest(), order.offset(), a.hex, buf);
+        } while (order.next());
+    });
 }
 
 // The numbers of a $readmemh / $readmemb file, loaded into `sink` (LRM 21.4). `order` walks the
@@ -1680,10 +1853,12 @@ extern "C" uint32_t rt_readmem(const char* path_buf, uint32_t path_len, uint8_t*
     // A narrow 2-state memory stores a single iW element (no packed must|may word).
     const bool narrow       = (flags & 32u) != 0;
     const bool slice        = (flags & 64u) != 0;
+    // $writememh / $writememb: the same arguments, the memory written to the file (LRM 21.5).
+    const bool write = (flags & 512u) != 0;
     if (word_count <= 0) {
         return 0;
     }
-    const std::string task = hex ? "$readmemh" : "$readmemb";
+    const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
 
     // LRM 21.4: with slice syntax, start and finish "shall fall within the bounds of the
     // slice's range". An address outside it names nothing to load, so nothing is loaded. A whole
@@ -1701,7 +1876,7 @@ extern "C" uint32_t rt_readmem(const char* path_buf, uint32_t path_len, uint8_t*
                             "nothing was loaded");
             return true;
         };
-        if (outside(has_start, start, "start") || outside(has_finish, finish, "finish")) {
+        if (!write && (outside(has_start, start, "start") || outside(has_finish, finish, "finish"))) {
             return 0;
         }
     }
@@ -1710,10 +1885,6 @@ extern "C" uint32_t rt_readmem(const char* path_buf, uint32_t path_len, uint8_t*
     // order; otherwise it is a right-justified packed-ASCII vector (byte 0 = last
     // character, high bytes zero padding), the same layout $fopen receives.
     const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
-    std::vector<char> buf;
-    if (!read_text_file(path, buf)) {
-        return 0;
-    }
 
     // The highest dimension is `word_count` words that exist, of `order.leaves()` leaves
     // each, and the leaves of the word at position p start at storage leaf
@@ -1730,8 +1901,17 @@ extern "C" uint32_t rt_readmem(const char* path_buf, uint32_t path_len, uint8_t*
                         static_cast<uint64_t>(leaves),
                         static_cast<uint64_t>(ring_head),
                         static_cast<uint64_t>(ring_cap) };
-    ArrayWords    sink(dest, decl_left, decl_right, lo_word, word_count, /*track=*/true);
-    load_words(sink, order, buf, LoadArgs{ hex, has_start, has_finish, start, finish, width, task, path, site });
+    ArrayWords     sink(dest, decl_left, decl_right, lo_word, word_count, /*track=*/!write);
+    const LoadArgs args{ hex, has_start, has_finish, start, finish, width, task, path, site };
+    if (write) {
+        write_words(sink, order, args);
+        return 0;
+    }
+    std::vector<char> buf;
+    if (!read_text_file(path, buf)) {
+        return 0;
+    }
+    load_words(sink, order, buf, args);
     return sink.changed();
 }
 
@@ -1803,17 +1983,34 @@ extern "C" uint32_t rt_readmem_assoc(const char* path_buf, uint32_t path_len, rt
     if ((flags & 256u) != 0) {
         return 0;
     }
-    const std::string task = hex ? "$readmemh" : "$readmemb";
-    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    // A $writememh / $writememb (flag bit 9) writes the elements there are and creates none.
+    const bool        write = (flags & 512u) != 0;
+    const std::string task  = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
+    const std::string path  = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+
+    RowOrder       order(inner, inner_dims);
+    AssocWords     sink(handle,
+                        ops,
+                        alloc,
+                        key_width,
+                        key_signed,
+                        stride,
+                        width,
+                        z_off,
+                        four_state,
+                        narrow,
+                        order.leaves(),
+                        /*track=*/!write);
+    const LoadArgs args{ hex, has_start, has_finish, start, finish, width, task, path, site };
+    if (write) {
+        write_assoc_words(sink, order, args);
+        return 0;
+    }
     std::vector<char> buf;
     if (!read_text_file(path, buf)) {
         return 0;
     }
-
-    RowOrder   order(inner, inner_dims);
-    AssocWords sink(handle, ops, alloc, key_width, key_signed, stride, width, z_off, four_state, narrow,
-                    order.leaves(), /*track=*/true);
-    load_words(sink, order, buf, LoadArgs{ hex, has_start, has_finish, start, finish, width, task, path, site });
+    load_words(sink, order, buf, args);
     return sink.changed();
 }
 

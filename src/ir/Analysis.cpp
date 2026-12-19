@@ -902,9 +902,11 @@ struct Structural {
                 case Inst::Tag::ReadMem: {
                     // The load writes the array its target lvalue names, whole or a
                     // part of it.
-                    const Index target = ir.extra_data<ReadMemInfo>(p.op_extra.extra).target;
-                    mark_driven_root(ir, target);
-                    mark_partial(ir, target);
+                    const auto info = ir.extra_data<ReadMemInfo>(p.op_extra.extra);
+                    if (info.write == 0) {
+                        mark_driven_root(ir, info.target);
+                        mark_partial(ir, info.target);
+                    }
                     break;
                 }
                 case Inst::Tag::TaskCall: {
@@ -1879,7 +1881,7 @@ struct ValueSweep {
                     // all folded like any other store (store_into); a class property's
                     // reads are conservative anyway.
                     const ReadMemInfo info = ir.extra_data<ReadMemInfo>(p.op_extra.extra);
-                    if (storage_four_state(ir, fn, info.target)) {
+                    if (info.write == 0 && storage_four_state(ir, fn, info.target)) {
                         store_into(ir, fn, info.target, true, true);
                     }
                     val_x[raw] = 0;

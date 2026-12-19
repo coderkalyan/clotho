@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <span>
@@ -30,6 +31,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Subprocess.h"
 #include "ir/Builder.h"
 #include "ir/Jit.h"
 #include "ir/LlvmBackend.h"
@@ -8800,4 +8802,431 @@ TEST_CASE("twin instances stage nonblocking writes from their tasks and function
           drv u1(5);
         endmodule
     )") == "top.u0 n=20\ntop.u1 n=100\ntop.u1 n=10\ntop.u0 n=2\n");
+}
+
+// -- $writememh / $writememb (LRM 21.5) --
+//
+// The designs and the expected output are the oracle's (#58), derived from the LRM and the
+// layout the maintainer decided (one word per line, zero-padded, no header, `@<hex>` lines for an
+// associative array): `dump` prints each file written between bars, and the designs read one of each
+// kind back with $readmem, which is how 21.5 defines the file ("readable by $readmemb and $readmemh").
+// They run in a fresh directory, where the relative file names land. The raw strings have their
+// own delimiter, since the designs hold `)"`.
+
+namespace {
+
+const char* const kDumpTask = R"sv(  task automatic dump(input string fn);
+    int fd; string line;
+    fd = $fopen(fn, "r");
+    if (fd == 0) $display("  cannot open");
+    while (fd != 0 && $fgets(line, fd) != 0) begin
+      if (line.len() > 0 && line[line.len()-1] == 8'h0a) line = line.substr(0, line.len()-2);
+      $display("  |%s|", line.tolower());
+    end
+    if (fd != 0) $fclose(fd);
+  endtask)sv";
+
+// Runs `source` (with @DUMP@ replaced by the `dump` task) in a fresh working directory.
+std::string run_in_temp_dir(std::string_view source) {
+    namespace fs = std::filesystem;
+    struct Dir {
+        fs::path saved = fs::current_path();
+        fs::path dir   = fs::temp_directory_path() / clotho::test::detail::unique_stem();
+        Dir() {
+            fs::create_directory(dir);
+            fs::current_path(dir);
+        }
+        ~Dir() {
+            fs::current_path(saved);
+            fs::remove_all(dir);
+        }
+    } dir;
+    return run_capture(with_path(std::string(source), "@DUMP@", kDumpTask));
+}
+
+} // namespace
+
+TEST_CASE("$writemem: a fixed array of 4-state words, hex and binary, reads back through $readmem") {
+    CHECK(run_in_temp_dir(R"sv(
+module t;
+  logic [11:0] m [0:3];
+  logic [11:0] r [0:3];
+  integer k;
+@DUMP@
+  initial begin
+    m[0] = 12'h00a; m[1] = 12'h0x5; m[2] = 12'hz01; m[3] = 12'h123;
+    $writememh("t01_h.mem", m); $writememb("t01_b.mem", m);
+    dump("t01_h.mem");
+    dump("t01_b.mem");
+    foreach (r[k]) r[k] = 12'h555; $readmemh("t01_h.mem", r);
+    $display("readh %b%b%b%b", r[0]===m[0], r[1]===m[1], r[2]===m[2], r[3]===m[3]);
+    foreach (r[k]) r[k] = 12'h555; $readmemb("t01_b.mem", r);
+    $display("readb %b%b%b%b", r[0]===m[0], r[1]===m[1], r[2]===m[2], r[3]===m[3]);
+  end
+endmodule
+)sv") ==
+          R"sv(  |00a|
+  |0x5|
+  |z01|
+  |123|
+  |000000001010|
+  |0000xxxx0101|
+  |zzzz00000001|
+  |000100100011|
+readh 1111
+readb 1111
+)sv");
+}
+
+TEST_CASE("$writemem: start and finish, ascending and descending, and a memory declared [3:0] written from its lowest "
+          "address") {
+    CHECK(run_in_temp_dir(R"sv(
+module t;
+  logic [7:0] m [0:7];
+  logic [7:0] r [0:7];
+  integer k;
+  task automatic fill(); foreach (r[k]) r[k] = 8'hee; endtask
+  task automatic show(input string l); $display("%s %h %h %h %h %h %h %h %h", l, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]); endtask
+  logic [7:0] m3 [3:0];
+  logic [7:0] r3 [3:0];
+  task automatic fill3(); foreach (r3[k]) r3[k] = 8'hee; endtask
+  task automatic show3(input string l); $display("%s %h %h %h %h", l, r3[0], r3[1], r3[2], r3[3]); endtask
+@DUMP@
+  initial begin
+    foreach (m[k]) m[k] = 8'h10 + k;
+    $writememh("t02_a.mem", m, 5);
+    dump("t02_a.mem");
+    fill(); $readmemh("t02_a.mem", r, 5); show("rd");
+    $writememh("t02_b.mem", m, 2, 4);
+    dump("t02_b.mem");
+    $writememh("t02_c.mem", m, 6, 3);
+    dump("t02_c.mem");
+    fill(); $readmemh("t02_c.mem", r, 6, 3); show("rd");
+    foreach (m3[k]) m3[k] = 8'hA0 + k;
+    $writememh("t03_a.mem", m3);
+    dump("t03_a.mem");
+    fill3(); $readmemh("t03_a.mem", r3); show3("rd");
+    $writememh("t03_b.mem", m3, 3, 1);
+    dump("t03_b.mem");
+    fill3(); $readmemh("t03_b.mem", r3, 3, 1); show3("rd");
+  end
+endmodule
+)sv") ==
+          R"sv(  |15|
+  |16|
+  |17|
+rd ee ee ee ee ee 15 16 17
+  |12|
+  |13|
+  |14|
+  |16|
+  |15|
+  |14|
+  |13|
+rd ee ee ee 13 14 15 16 ee
+  |a0|
+  |a1|
+  |a2|
+  |a3|
+rd a0 a1 a2 a3
+  |a3|
+  |a2|
+  |a1|
+rd ee a1 a2 a3
+)sv");
+}
+
+TEST_CASE("$writemem: a dynamic array and a queue, with no @ lines") {
+    CHECK(run_in_temp_dir(R"sv(
+module t;
+  logic [7:0] d [];
+  logic [7:0] dr [];
+  logic [7:0] q [$];
+  logic [7:0] qr [$];
+  int k;
+@DUMP@
+  initial begin
+    d = new[4]; d[0] = 8'h01; d[1] = 8'h02; d[2] = 8'hxF; d[3] = 8'h04; q = '{8'h0A, 8'h0B, 8'h0C};
+    $writememh("t04_d.mem", d);
+    dump("t04_d.mem");
+    $writememh("t04_d2.mem", d, 1, 2);
+    dump("t04_d2.mem");
+    dr = new[4]; foreach (dr[k]) dr[k] = 8'hee; $readmemh("t04_d.mem", dr); $display("rd %h %h %h %h size=%0d", dr[0], dr[1], dr[2], dr[3], dr.size());
+    dr = new[6]; foreach (dr[k]) dr[k] = 8'hee; $readmemh("t04_d.mem", dr); $display("rdlarge %h %h %h %h %h %h size=%0d", dr[0], dr[1], dr[2], dr[3], dr[4], dr[5], dr.size());
+    $writememb("t04_q.mem", q);
+    dump("t04_q.mem");
+    $writememh("t04_q2.mem", q, 1);
+    dump("t04_q2.mem");
+    qr = '{8'hee, 8'hee, 8'hee}; $readmemb("t04_q.mem", qr); $display("rdq %h %h %h size=%0d", qr[0], qr[1], qr[2], qr.size());
+  end
+endmodule
+)sv") ==
+          R"sv(  |01|
+  |02|
+  |xf|
+  |04|
+  |02|
+  |xf|
+rd 01 02 xf 04 size=4
+rdlarge 01 02 xf 04 ee ee size=6
+  |00001010|
+  |00001011|
+  |00001100|
+  |0b|
+  |0c|
+rdq 0a 0b 0c size=3
+)sv");
+}
+
+TEST_CASE("$writemem: an associative array has @ lines, in ascending index order, for the indices in range") {
+    CHECK(run_in_temp_dir(R"sv(
+module t;
+  bit [7:0] a [int];
+  bit [7:0] ar [int];
+  logic [7:0] b [int];
+  logic [7:0] br [int];
+  int k;
+@DUMP@
+  initial begin
+    a[5] = 8'h0a; a[2] = 8'hff; a[100] = 8'h01;
+    $writememh("t05_a.mem", a);
+    dump("t05_a.mem");
+    $writememb("t05_b.mem", a);
+    dump("t05_b.mem");
+    ar.delete(); $readmemh("t05_a.mem", ar); $display("rd n=%0d a2=%h a5=%h a100=%h", ar.num(), ar[2], ar[5], ar[100]);
+    $writememh("t05_c.mem", a, 3, 50);
+    dump("t05_c.mem");
+    $writememh("t05_d.mem", a, 2, 100);
+    dump("t05_d.mem");
+    b[1] = 8'hx5; b[16] = 8'hz0;
+    $writememh("t05_e.mem", b);
+    dump("t05_e.mem");
+    $writememb("t05_f.mem", b);
+    dump("t05_f.mem");
+    br.delete(); $readmemb("t05_f.mem", br); $display("rd n=%0d %b%b", br.num(), br[1]===b[1], br[16]===b[16]);
+  end
+endmodule
+)sv") ==
+          R"sv(  |@2|
+  |ff|
+  |@5|
+  |0a|
+  |@64|
+  |01|
+  |@2|
+  |11111111|
+  |@5|
+  |00001010|
+  |@64|
+  |00000001|
+rd n=3 a2=ff a5=0a a100=01
+  |@5|
+  |0a|
+  |@2|
+  |ff|
+  |@5|
+  |0a|
+  |@64|
+  |01|
+  |@1|
+  |x5|
+  |@10|
+  |z0|
+  |@1|
+  |xxxx0101|
+  |@10|
+  |zzzz0000|
+rd n=2 11
+)sv");
+}
+
+TEST_CASE("$writemem: a multidimensional array, a partial index and a slice, in row-major order") {
+    CHECK(run_in_temp_dir(R"sv(
+module t;
+  logic [7:0] mem [0:1][0:2];
+  logic [7:0] mr [0:1][0:2];
+  logic [3:0] rv [1:0][0:1];
+  logic [3:0] rr [1:0][0:1];
+  int i, j;
+  task automatic fill(); foreach (mr[i,j]) mr[i][j] = 8'hee; endtask
+  task automatic show(input string l); $display("%s %h %h %h | %h %h %h", l, mr[0][0], mr[0][1], mr[0][2], mr[1][0], mr[1][1], mr[1][2]); endtask
+@DUMP@
+  initial begin
+    foreach (mem[i,j]) mem[i][j] = 16*i + j + 1; rv[0][0] = 4'h1; rv[0][1] = 4'h2; rv[1][0] = 4'h3; rv[1][1] = 4'h4;
+    $writememh("t06_a.mem", mem);
+    dump("t06_a.mem");
+    fill(); $readmemh("t06_a.mem", mr); show("rd");
+    $writememh("t06_b.mem", rv);
+    dump("t06_b.mem");
+    foreach (rr[i,j]) rr[i][j] = 4'hf; $readmemh("t06_b.mem", rr); $display("rd %h %h %h %h", rr[0][0], rr[0][1], rr[1][0], rr[1][1]);
+    $writememh("t06_d.mem", mem[1]);
+    dump("t06_d.mem");
+    fill(); $readmemh("t06_d.mem", mr[1]); show("rd");
+    $writememh("t06_e.mem", mem[1][0:1]);
+    dump("t06_e.mem");
+    $writememh("t06_f.mem", mem[1][0:2], 1, 2);
+    dump("t06_f.mem");
+  end
+endmodule
+)sv") ==
+          R"sv(  |01|
+  |02|
+  |03|
+  |11|
+  |12|
+  |13|
+rd 01 02 03 | 11 12 13
+  |1|
+  |2|
+  |3|
+  |4|
+rd 1 2 3 4
+  |11|
+  |12|
+  |13|
+rd ee ee ee | 11 12 13
+  |11|
+  |12|
+  |12|
+  |13|
+)sv");
+}
+
+TEST_CASE("$writemem: 2-state 32-bit, wider than 64 bits and odd widths, enumerated elements, and the file name as a "
+          "literal, a string and an integral variable") {
+    CHECK(run_in_temp_dir(R"sv(
+module t;
+  int e [0:1];
+  int er [0:1];
+  logic [99:0] w [0:1];
+  logic [99:0] wr [0:1];
+  logic [9:0] n [0:2];
+  logic [9:0] nr [0:2];
+  int k;
+  typedef enum bit [3:0] {A, B, C} e_t;
+  typedef enum {P0, P1, P2} p_t;
+  e_t ee [0:2];
+  e_t eer [0:2];
+  p_t p [0:1];
+  p_t pr [0:1];
+  logic [7:0] m [0:1];
+  string sfn;
+  reg [8*11:1] ifn;
+@DUMP@
+  initial begin
+    e[0] = 32'h1; e[1] = -1; w[0] = 100'hf_0123456789abcdef01234567; w[1] = 100'h1; n[0] = 10'h3ff; n[1] = 10'h001; n[2] = 10'b11_zzzz_0101;
+    $writememh("t07_a.mem", e);
+    dump("t07_a.mem");
+    $writememb("t07_b.mem", e);
+    dump("t07_b.mem");
+    er[0] = 0; er[1] = 0; $readmemh("t07_a.mem", er); $display("rd %0d %0d", er[0], er[1]);
+    $writememh("t07_c.mem", w);
+    dump("t07_c.mem");
+    $writememb("t07_d.mem", w);
+    dump("t07_d.mem");
+    wr[0] = 0; wr[1] = 0; $readmemh("t07_c.mem", wr); $display("rd %b%b", wr[0]===w[0], wr[1]===w[1]);
+    $writememh("t07_e.mem", n);
+    dump("t07_e.mem");
+    $writememb("t07_f.mem", n);
+    dump("t07_f.mem");
+    foreach (nr[k]) nr[k] = 10'h0; $readmemb("t07_f.mem", nr); $display("rd %b%b%b", nr[0]===n[0], nr[1]===n[1], nr[2]===n[2]);
+    ee[0] = C; ee[1] = A; ee[2] = B; p[0] = P2; p[1] = P1;
+    $writememh("t08_a.mem", ee);
+    dump("t08_a.mem");
+    eer[0] = A; eer[1] = A; eer[2] = A; $readmemh("t08_a.mem", eer); $display("rd %s %s %s", eer[0].name(), eer[1].name(), eer[2].name());
+    $writememh("t08_c.mem", p);
+    dump("t08_c.mem");
+    m[0] = 8'h12; m[1] = 8'h34; sfn = "t09_str.mem"; ifn = "t09_reg.mem";
+    $writememh("t09_lit.mem", m);
+    dump("t09_lit.mem");
+    $writememh(sfn, m);
+    dump("t09_str.mem");
+    $writememb(ifn, m);
+    dump("t09_reg.mem");
+  end
+endmodule
+)sv") ==
+          R"sv(  |00000001|
+  |ffffffff|
+  |00000000000000000000000000000001|
+  |11111111111111111111111111111111|
+rd 1 -1
+  |f0123456789abcdef01234567|
+  |0000000000000000000000001|
+  |1111000000010010001101000101011001111000100110101011110011011110111100000001001000110100010101100111|
+  |0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001|
+rd 11
+  |3ff|
+  |001|
+  |3z5|
+  |1111111111|
+  |0000000001|
+  |11zzzz0101|
+rd 111
+  |2|
+  |0|
+  |1|
+rd C A B
+  |00000002|
+  |00000001|
+  |12|
+  |34|
+  |12|
+  |34|
+  |00010010|
+  |00110100|
+)sv");
+}
+
+TEST_CASE("$writemem: an unwritable path is reported and the run continues; an existing file is replaced") {
+    CHECK(run_in_temp_dir(R"sv(
+module t;
+  logic [7:0] m [0:3];
+@DUMP@
+  initial begin
+    m[0] = 8'h01; m[1] = 8'h02; m[2] = 8'h03; m[3] = 8'h04;
+    $writememh("/nonexistent_dir_58/x.mem", m);
+    $display("after unwritable");
+    $writememh("t10_a.mem", m);
+    dump("t10_a.mem");
+    $writememh("t10_a.mem", m, 1, 2);
+    dump("t10_a.mem");
+  end
+endmodule
+)sv") ==
+          R"sv(after unwritable
+  |01|
+  |02|
+  |03|
+  |04|
+  |02|
+  |03|
+)sv");
+}
+
+// Not the oracle's. A dump reads: an absent entry of an array of arrays is not created by dumping it
+// (LRM 7.8.6), and a signed index wider than 64 bits is written as the address it has.
+TEST_CASE("$writemem: an absent associative entry is not created, a wide signed index is written") {
+    CHECK(run_in_temp_dir(R"sv(
+module t;
+  bit [7:0] aa [int][2];
+  bit [7:0] w [bit signed [71:0]];
+  int n;
+@DUMP@
+  initial begin
+    aa[1][0] = 8'h11; aa[1][1] = 8'h22;
+    $writememh("a1.mem", aa[1]);
+    $writememh("a5.mem", aa[5]);
+    n = aa.num(); $display("num=%0d", n);
+    w[-1] = 8'h5a; w[7] = 8'h07;
+    $writememh("w.mem", w);
+    dump("w.mem");
+  end
+endmodule
+)sv") == R"sv(num=1
+  |@ffffffffffffffff|
+  |5a|
+  |@7|
+  |07|
+)sv");
 }

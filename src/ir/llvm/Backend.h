@@ -4678,7 +4678,8 @@ private:
                                  uint32_t    slice,
                                  Index       slice_base,
                                  Index       slice_end,
-                                 const char* task);
+                                 const char* task,
+                                 bool        for_write = true);
 
     void finish_mem_load(const MemTarget& t, llvm::Value* changed, const char* prefix);
 
