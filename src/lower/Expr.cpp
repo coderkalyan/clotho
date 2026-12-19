@@ -389,6 +389,10 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             const ir::Index size = b.queue_size(queue_dollar_->src, queue_dollar_->qty, l);
             return b.binary(ir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         }
+        case ExpressionKind::MinTypMax:
+            // LRM 11.11: slang picked the member `-T min|typ|max` names (typ by
+            // default); the others are not evaluated.
+            return lower_expr(expr.as<slang::ast::MinTypMaxExpression>().selected(), b);
         default:
             fail("unsupported expression kind=" + std::string(slang::ast::toString(expr.kind)));
     }

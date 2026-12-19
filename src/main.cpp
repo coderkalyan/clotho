@@ -808,6 +808,7 @@ constexpr std::string_view kCommonSourceOptions[] = {
     "--top",
     "-G",
     "--timescale",
+    "-T",
     "--std",
     "-j",
     "--error-limit",

@@ -218,6 +218,7 @@ const std::vector<std::string> kCommonSource = {
     "--top",
     "-G",
     "--timescale",
+    "-T",
     "--std",
     "-j",
     "--error-limit",
@@ -2010,5 +2011,187 @@ endmodule
     const Result   r = s.run(std::format("lint -I\"{0}\" \"{0}/uvm_pkg.sv\" \"{1}\"", src.string(), design.string()));
     CHECK(r.code == 0);
     CHECK_FALSE(contains(r.err, "flatten:"));
+}
+// LRM 11.11: a min:typ:max expression is replaced by the member `-T min|typ|max`
+// selects (default typ), operand by operand, wherever an expression can appear.
+// The designs and expected output are from the oracle written from the LRM text
+// (11.11, 9.4, 10.3.3, 28.16). `sorted` marks a design that prints two lines at one
+// time, whose order is not defined. t05 assigns each parenthesized min:typ:max expression to a
+// variable before printing it: slang rejects one that starts a `$display` argument
+// ("sequence and property expressions are not valid"). t04 omits the oracle's
+// rise/fall `assign #(a:b:c, d:e:f)`, a separate refusal.
+TEST_CASE("cli: -T selects the member of a min:typ:max expression") {
+    struct Case {
+        const char* name;
+        const char* design;
+        const char* typ;
+        const char* min;
+        const char* max;
+        bool        sorted;
+    };
+    const Case cases[] = {
+        { "t01_delay_ctrl.sv",
+          R"(`timescale 1ns/1ns
+module t;
+  initial begin
+    #(10:20:30) $display("A t=%0d", $time);
+    #(1:2:3) $display("B t=%0d", $time);
+    #((4:5:6) + 1) $display("C t=%0d", $time);
+  end
+endmodule
+)",
+          "A t=20\nB t=22\nC t=28\n",
+          "A t=10\nB t=11\nC t=16\n",
+          "A t=30\nB t=33\nC t=40\n",
+          false },
+        { "t02_intra_assign.sv",
+          R"(`timescale 1ns/1ns
+module t;
+  int x, y, v;
+  initial begin
+    v = 7;
+    x = #(2:3:4) v;          // v read before the delay
+    $display("blk t=%0d x=%0d", $time, x);
+  end
+  initial begin
+    #1000;
+    v = 100;
+    y <= #(5:6:7) v;         // nonblocking: statement does not wait
+    v = 200;
+    $display("nbl-after t=%0d y=%0d", $time, y);
+    #20;
+    $display("nbl-later t=%0d y=%0d", $time, y);
+  end
+  always @(y) $display("y changed t=%0d y=%0d", $time, y);
+endmodule
+)",
+          "blk t=3 x=7\nnbl-after t=1000 y=0\ny changed t=1006 y=100\nnbl-later t=1020 y=100\n",
+          "blk t=2 x=7\nnbl-after t=1000 y=0\ny changed t=1005 y=100\nnbl-later t=1020 y=100\n",
+          "blk t=4 x=7\nnbl-after t=1000 y=0\ny changed t=1007 y=100\nnbl-later t=1020 y=100\n",
+          false },
+        { "t03_net_decl_delay.sv",
+          R"(`timescale 1ns/1ns
+module t;
+  reg a;
+  wire #(1:2:3) w = a;
+  always @(w) $display("w=%b t=%0d", w, $time);
+  initial begin
+    a = 1;
+    #10 a = 0;
+    #10 a = 1;
+  end
+endmodule
+)",
+          "w=1 t=2\nw=0 t=12\nw=1 t=22\n",
+          "w=1 t=1\nw=0 t=11\nw=1 t=21\n",
+          "w=1 t=3\nw=0 t=13\nw=1 t=23\n",
+          false },
+        { "t04_assign_delay.sv",
+          R"(`timescale 1ns/1ns
+module t;
+  reg a;
+  wire w;
+  assign #(1:2:3) w = a;                 // one delay, all transitions
+  always @(w) $display("w=%b t=%0d", w, $time);
+  initial begin
+    a = 1;
+    #10 a = 0;
+    #10 a = 1;
+  end
+endmodule
+)",
+          "w=1 t=2\nw=0 t=12\nw=1 t=22\n",
+          "w=1 t=1\nw=0 t=11\nw=1 t=21\n",
+          "w=1 t=3\nw=0 t=13\nw=1 t=23\n",
+          true },
+        { "t05_expr.sv",
+          R"(module t;
+  int x, y, val, c, z, s;
+  initial begin
+    x = (1:2:3);
+    y = (1:2:3) + (10:20:30);          // 11.11 Example 1
+    val = 200;
+    $display("x=%0d", x);
+    $display("y=%0d", y);
+    z = val - (32'd50:32'd75:32'd100);   // 11.11 Example 2
+    $display("z=%0d", z);
+    c = ((5:6:7) > 5) ? 1 : 0;
+    $display("c=%0d", c);
+    s = (2:3:4) * (2:3:4);
+    $display("s=%0d", s);
+  end
+endmodule
+)",
+          "x=2\ny=22\nz=125\nc=1\ns=9\n",
+          "x=1\ny=11\nz=150\nc=0\ns=4\n",
+          "x=3\ny=33\nz=100\nc=1\ns=16\n",
+          false },
+        { "t06_parameter.sv",
+          R"(`timescale 1ns/1ns
+module t;
+  parameter  P  = (11:22:33);
+  parameter  Q  = (44:55:66);
+  localparam L  = (P:Q:77) + 1;          
+  parameter min_hi = 97, typ_hi = 100, max_hi = 107;   // 28.16.1 example
+  logic clk;
+  initial begin
+    $display("P=%0d Q=%0d L=%0d", P, Q, L);
+    #P $display("after #P t=%0d", $time);
+    #(Q) $display("after #(Q) t=%0d", $time);
+  end
+  initial begin
+    #1000 $display("-- clock --");
+    forever begin
+      #(95:100:105) clk = 1; $display("clk=1 t=%0d", $time - 1000);
+      #(min_hi:typ_hi:max_hi) clk = 0; $display("clk=0 t=%0d", $time - 1000);
+    end
+  end
+  initial begin #1401 $finish; end
+endmodule
+)",
+          "P=22 Q=55 L=56\nafter #P t=22\nafter #(Q) t=77\n-- clock --\nclk=1 t=100\nclk=0 t=200\nclk=1 t=300\nclk=0 "
+          "t=400\n",
+          "P=11 Q=44 L=12\nafter #P t=11\nafter #(Q) t=55\n-- clock --\nclk=1 t=95\nclk=0 t=192\nclk=1 t=287\nclk=0 "
+          "t=384\n",
+          "P=33 Q=66 L=78\nafter #P t=33\nafter #(Q) t=99\n-- clock --\nclk=1 t=105\nclk=0 t=212\nclk=1 t=317\n",
+          false },
+        { "t07_param_unparenthesized.sv",
+          R"(module t;
+  parameter Q = 44:55:66;     // constant_param_expression ::= constant_mintypmax_expression
+  initial $display("Q=%0d", Q);
+endmodule
+)",
+          "Q=55\n",
+          "Q=44\n",
+          "Q=66\n",
+          false },
+    };
+    const auto lines = [](std::string text) {
+        std::vector<std::string> v;
+        std::istringstream       in(text);
+        for (std::string l; std::getline(in, l);) {
+            v.push_back(l);
+        }
+        std::ranges::sort(v);
+        return v;
+    };
+    const Scratch s;
+    for (const Case& c : cases) {
+        CAPTURE(c.name);
+        const fs::path design = s.write(c.name, c.design);
+        for (const std::string_view mode : { "default", "typ", "min", "max" }) {
+            CAPTURE(mode);
+            const std::string flag = mode == "default" ? "" : std::format("-T {} ", mode);
+            const Result      r    = s.run(std::format("run {}\"{}\"", flag, design.string()));
+            const std::string want = mode == "min" ? c.min : mode == "max" ? c.max : c.typ;
+            CHECK(r.code == 0);
+            CHECK(r.err.find("error") == std::string::npos);
+            if (c.sorted) {
+                CHECK(lines(r.out) == lines(want));
+            } else {
+                CHECK(r.out == want);
+            }
+        }
+    }
 }
 #endif // !defined(_WIN32)
