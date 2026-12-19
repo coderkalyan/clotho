@@ -893,7 +893,7 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
         std::vector<ir::Index>  formals;  // one lvalue per declared formal
         std::vector<ir::Index>  rulevars; // one lvalue per (rule, result variable)
         std::vector<CopyOutArg> outs;     // output / inout copy-backs, run once at the end
-        std::vector<RandJoinBox> unbox;   // boxed output / inout formals, copied back first
+        std::vector<RandJoinBox> unbox;    // boxed output / inout formals, copied back first
     };
     std::vector<Operand> ops;
     ops.reserve(rule.prods.size());
@@ -1048,13 +1048,13 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
 // holding the activation's box, initialized from the first, so a child forked by
 // one unit shares the variable with every later unit. An `output` / `inout` one
 // is listed in `unbox` so the box is copied back into the cell before the copy-out.
-ir::Index Lowerer::bind_rand_join_formal(const FormalArgumentSymbol&                    fa,
-                                         const Expression&                              actual_expr,
-                                         bool                                           boxed,
-                                         std::vector<CopyOutArg>&                       outs,
-                                         std::vector<RandJoinBox>&                      unbox,
-                                         ir::Builder&                                   b,
-                                         ir::SourceLoc                                  l) {
+ir::Index Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
+                                         const Expression&           actual_expr,
+                                         bool                        boxed,
+                                         std::vector<CopyOutArg>&    outs,
+                                         std::vector<RandJoinBox>&   unbox,
+                                         ir::Builder&                b,
+                                         ir::SourceLoc               l) {
     const auto dir = fa.direction;
     if (dir == slang::ast::ArgumentDirection::Ref) {
         return lower_ref_actual(actual_expr, b);

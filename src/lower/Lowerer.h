@@ -4196,13 +4196,13 @@ private:
         ir::Ref   type;
     };
 
-    ir::Index bind_rand_join_formal(const FormalArgumentSymbol&                    fa,
-                                    const Expression&                              actual_expr,
-                                    bool                                           boxed,
-                                    std::vector<CopyOutArg>&                       outs,
-                                    std::vector<RandJoinBox>&                      unbox,
-                                    ir::Builder&                                   b,
-                                    ir::SourceLoc                                  l);
+    ir::Index bind_rand_join_formal(const FormalArgumentSymbol& fa,
+                                    const Expression&           actual_expr,
+                                    bool                        boxed,
+                                    std::vector<CopyOutArg>&    outs,
+                                    std::vector<RandJoinBox>&   unbox,
+                                    ir::Builder&                b,
+                                    ir::SourceLoc               l);
 
     static void rand_join_rule_vars(const RsProd& p, std::vector<const VariableSymbol*>& out);
 
