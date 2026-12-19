@@ -1515,3 +1515,26 @@ TEST_CASE("a container nonblocking assignment through a virtual interface wakes 
         CHECK(out.find(line) != std::string::npos);
     }
 }
+
+// A direct nonblocking assignment to an instance (no handle writes the member) wakes a waiter
+// parked through a handle to that instance (LRM 9.4.3, 25.9), in the NBA region of the write's
+// step; a waiter through a handle to the other instance stays parked, and the data landed in
+// the written instance only.
+TEST_CASE("a direct container nonblocking assignment wakes a handle waiter of its instance only") {
+    constexpr std::string_view src = R"(
+        interface ifc; int q[$]; endinterface
+        module m;
+            ifc i[2]();
+            virtual ifc v = i[1];
+            virtual ifc w = i[0];
+            initial begin wait (v.q.size() == 2); $display("handle %0t", $time); end
+            initial begin wait (w.q.size() == 2); $display("other %0t", $time); end
+            initial begin
+                #1 i[1].q <= '{1, 2};
+                #1 $display("sizes %0d %0d", i[0].q.size(), i[1].q.size());
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture_finish(src) == "handle 1\nsizes 0 2\n");
+}
