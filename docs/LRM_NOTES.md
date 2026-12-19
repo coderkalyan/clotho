@@ -1197,3 +1197,9 @@ slang's driver makes the case an error by default (`-Wformat-too-many-args`); Cl
 warns, and `-Werror=format-too-many-args` makes it an error.
 
 Decided by the project owner. Code: `src/lower/Lower.cpp` (`style_of`). Tests: `tests/cli_test.cpp` ("cli: leftover arguments of $sformatf are a warning and print as $display prints them"). Oracle: LRM-derived (21.2.1.1's default format).
+
+## 78. Attributes have no simulation meaning (5.12)
+
+5.12 specifies the `(* ... *)` syntax "without standardizing on any particular attributes": the properties are ones "that can be used by various tools, including simulators, to control the operation or behavior of the tool", so what an attribute means is left to each tool. Clotho's reading: no attribute changes simulation. Attributes are parsed and otherwise ignored, until one exists that Clotho gives a simulation meaning, which is then listed here. `full_case` and `parallel_case` are read as designer claims, for the case-coverage warnings and the optional synthesis legalizer only; they do not change what a simulation computes.
+
+Decided by the project owner. Code: `src/lower/Statements.cpp` (`case_pragma_bits`, `check_case_pragmas`).
