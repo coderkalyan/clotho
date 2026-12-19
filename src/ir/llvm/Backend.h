@@ -3474,8 +3474,6 @@ private:
     llvm::FunctionCallee readmem_fn();
     llvm::FunctionCallee fread_fn();
     llvm::FunctionCallee readmem_assoc_fn();
-    llvm::FunctionCallee writemem_fn();
-    llvm::FunctionCallee writemem_assoc_fn();
     llvm::FunctionCallee fread_assoc_fn();
 
     llvm::FunctionCallee vcd_open_fn();
@@ -4685,7 +4683,8 @@ private:
                                  uint32_t    slice,
                                  Index       slice_base,
                                  Index       slice_end,
-                                 const char* task);
+                                 const char* task,
+                                 bool        for_write = true);
 
     void finish_mem_load(const MemTarget& t, llvm::Value* changed, const char* prefix);
 

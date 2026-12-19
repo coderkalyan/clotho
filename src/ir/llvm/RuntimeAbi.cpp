@@ -467,28 +467,6 @@ llvm::FunctionCallee Backend::readmem_assoc_fn() {
     return rt_fn("rt_readmem_assoc", i32, { ptr, i32, ptr, ptr, i32, i32, i32, i32, ptr, i32, i64, i64, i32, ptr, ptr });
 }
 
-// void rt_writemem(const char* path, i32 path_len, i8* mm_base, i8* z_base, i32 stride, i32 width,
-//                  i64* inner, i32 inner_dims, i64 decl_left, i64 decl_right, i64 lo_word, i64 word_count,
-//                  i64 ring_head, i64 ring_cap, i64 start, i64 finish, i32 flags, ptr site)
-llvm::FunctionCallee Backend::writemem_fn() {
-    auto* ptr = raw_ptr_ty();
-    auto* i32 = b_.getInt32Ty();
-    auto* i64 = b_.getInt64Ty();
-    return rt_fn("rt_writemem",
-                 b_.getVoidTy(),
-                 { ptr, i32, ptr, ptr, i32, i32, ptr, i32, i64, i64, i64, i64, i64, i64, i64, i64, i32, ptr });
-}
-
-// void rt_writemem_assoc(const char* path, i32 path_len, ptr handle, i32 key_width, i32 stride, i32 width,
-//                        i32 z_off, i64* inner, i32 inner_dims, i64 start, i64 finish, i32 flags, ptr site)
-llvm::FunctionCallee Backend::writemem_assoc_fn() {
-    auto* ptr = raw_ptr_ty();
-    auto* i32 = b_.getInt32Ty();
-    auto* i64 = b_.getInt64Ty();
-    return rt_fn(
-      "rt_writemem_assoc", b_.getVoidTy(), { ptr, i32, ptr, i32, i32, i32, i32, ptr, i32, i64, i64, i32, ptr });
-}
-
 // i32 rt_fread_assoc(i32 fd, ptr handle, ptr ops, i32 key_width, i32 stride, i32 width, i32 z_off,
 //                    i64* inner, i32 inner_dims, i64 start, i64 max_count, i32 flags, ptr alloc, ptr site)
 llvm::FunctionCallee Backend::fread_assoc_fn() {
