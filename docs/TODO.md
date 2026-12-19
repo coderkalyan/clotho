@@ -107,6 +107,9 @@ milestones its shapes fall in:
     queue, dynamic array or associative array of aggregates is refused.
   - [ ] **Pattern matching over an unpacked aggregate subject** (12.6) — `case ... matches` or
     a structure pattern over an unpacked struct or array.
+  - [ ] **Assignment pattern as a queue or dynamic-array actual or return value** (10.9) —
+    `return '{1, 2, 3};` from a queue function and `'{0}` on an `int n[]` formal are refused.
+  - [ ] **Dynamic array `new[n](q)` initialized from a queue** (7.5.1) — refused.
 - [~] **Port copies of strings, containers and aggregates** (23.3.3; M3) — a port copy is a
   continuous assignment, and there is none over handle or aggregate storage.
   - [ ] **`string` ports** — a string port, including a string reached through a struct member
@@ -273,7 +276,8 @@ milestones its shapes fall in:
     the deferred record carries no gate.
   - [ ] **`force` / `release` of a concatenation** (10.6.2) — a concatenation of variables, nets
     or constant net bit/part-selects as the target.
-  - [ ] **`force` / `release` of an unpacked array or aggregate net** (10.6.2) — refused.
+  - [ ] **`force` / `release` of an unpacked array or aggregate net, or of one element of an
+    unpacked net array** (10.6.2) — refused.
   - [ ] **`force` or procedural `assign` inside a task or function** (10.6.1, 10.6.2) — a net
     force there, and a variable `force` or `assign` that no procedural block also holds, is
     refused: the scan reads procedural blocks only.
@@ -407,6 +411,8 @@ milestones its shapes fall in:
     determinised, so a large one is refused.
   - [ ] **`.triggered` on a same-clock sequence** — not lowered.
   - [ ] **`.matched`** (16.13.6) — needs multiclock sequences.
+  - [ ] **Sequence event `@seq`** (9.4.2.4) — a process cannot wait on a sequence's end point;
+    refused.
 - [~] **Assertion clocks and sampled values beyond a plain packed variable on one edge** (16.5,
   16.9.3, 16.16; M4) — only a packed variable sampled on a `posedge` or `negedge` lowers.
   - [ ] **Assertion clock with an `iff`, an `edge` or no edge** (16.5, 16.16) —
