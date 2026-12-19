@@ -56,7 +56,9 @@ Corpus roots are this directory and each directory in the CMake list
 `CLOTHO_CORPUS_DIRS`, which hold cases in the same format.
 
 A case whose fetched sources are missing is skipped with a note; with
-`CLOTHO_CORPUS_REQUIRE_SOURCES=1` it fails instead.
+`CLOTHO_CORPUS_REQUIRE_SOURCES=1`, as in CI, it fails instead.
+`tests/corpus/fetch.py tests/corpus` runs every case's fetch script whose sources are
+missing.
 
 ## Expected outputs
 

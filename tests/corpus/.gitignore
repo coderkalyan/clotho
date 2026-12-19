@@ -1,0 +1,3 @@
+# Sources a case's fetch.sh copies or clones (case.toml `fetch`).
+*/src/
+picorv32/firmware/
