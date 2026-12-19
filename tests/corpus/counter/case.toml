@@ -1,0 +1,6 @@
+description = "A counter with reset and enable, printed in several formats, x before reset."
+files = ["counter.sv"]
+top = ["tb"]
+
+[vcd]
+file = "counter.vcd"

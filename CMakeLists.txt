@@ -1256,6 +1256,8 @@ set(CLOTHO_TEST_SOURCES
   tests/cli_test.cpp
   tests/exe_test.cpp
   tests/todo_test.cpp
+  tests/corpus_test.cpp
+  tests/vcd_compare_test.cpp
 )
 # The server tests exist only where the servers do.
 if(CLOTHO_LSP)
@@ -1281,8 +1283,19 @@ target_compile_definitions(clotho_test PRIVATE CLOTHO_TEST_DIR="${CMAKE_CURRENT_
 # `clotho dap` processes over stdio, because framing, session choreography and
 # exit status are only observable from outside them. That makes the CLI a build
 # input of the test binary, not just a sibling.
-target_compile_definitions(clotho_test PRIVATE CLOTHO_EXE="$<TARGET_FILE:clotho_cli>")
+target_compile_definitions(clotho_test PRIVATE CLOTHO_EXE="$<TARGET_FILE:clotho_cli>"
+                                               CLOTHO_EXE_SUFFIX="${CMAKE_EXECUTABLE_SUFFIX}")
 add_dependencies(clotho_test clotho_cli)
+
+# The differential corpus (tests/corpus/README.md): tests/corpus and any directory of
+# cases in the same format, such as ones kept outside this repository. case.toml is
+# read with toml++, which slang already pins and fetches.
+set(CLOTHO_CORPUS_DIRS "" CACHE STRING
+    "More differential-corpus roots (directories of cases, tests/corpus/README.md)")
+set(clotho_corpus_roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus" ${CLOTHO_CORPUS_DIRS})
+string(REPLACE ";" "|" clotho_corpus_roots_define "${clotho_corpus_roots}")
+target_compile_definitions(clotho_test PRIVATE CLOTHO_CORPUS_ROOTS="${clotho_corpus_roots_define}")
+target_link_libraries(clotho_test PRIVATE tomlplusplus::tomlplusplus)
 
 # Export the test executable's dynamic symbols so DPI-C imports defined in the
 # test TUs (extern "C") resolve through the JIT's process-symbol generator
@@ -1309,7 +1322,8 @@ endif()
 # why the matrix columns whose names contain one are matched by wildcard.
 foreach(source IN LISTS CLOTHO_TEST_SOURCES)
   get_filename_component(stem "${source}" NAME_WE)
-  if(stem STREQUAL "test_main")
+  # Registered per case below.
+  if(stem STREQUAL "test_main" OR stem STREQUAL "corpus_test")
     continue()
   endif()
   set(file_filter "-sf=*/${stem}.cpp,*\\${stem}.cpp")
@@ -1327,6 +1341,26 @@ foreach(column IN ITEMS "bare element" "fixed unpacked array" "unpacked struct m
   string(REGEX REPLACE "^_" "" name "${name}")
   add_test(NAME data_model_matrix_${name}
            COMMAND clotho_test --duration=true "-tc=data model matrix: ${column}")
+endforeach()
+
+# One entry per corpus case, so they run in parallel and fail by name: corpus/<case>
+# for tests/corpus, corpus/<root>/<case> for another root. A case added under an
+# existing root is picked up at the next build (CONFIGURE_DEPENDS).
+foreach(root IN LISTS clotho_corpus_roots)
+  set(prefix corpus)
+  if(NOT root STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus")
+    get_filename_component(root_name "${root}" NAME)
+    set(prefix corpus/${root_name})
+  endif()
+  file(GLOB clotho_corpus_cases CONFIGURE_DEPENDS "${root}/*/case.toml")
+  list(SORT clotho_corpus_cases)
+  foreach(case_file IN LISTS clotho_corpus_cases)
+    get_filename_component(case_dir "${case_file}" DIRECTORY)
+    get_filename_component(case_name "${case_dir}" NAME)
+    add_test(NAME ${prefix}/${case_name} COMMAND clotho_test --duration=true "-tc=corpus: *")
+    set_tests_properties(${prefix}/${case_name} PROPERTIES
+                         ENVIRONMENT "CLOTHO_CORPUS_CASE=${case_dir}" TIMEOUT 900)
+  endforeach()
 endforeach()
 
 # Executables written by `clotho build`, linked by its in-process lld, and run:
