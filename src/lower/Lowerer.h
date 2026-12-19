@@ -4064,6 +4064,12 @@ private:
                                  std::vector<ir::Ref>&    param_types,
                                  std::vector<ir::ArgDir>& arg_dirs);
 
+    void declare_rand_join_formals(const RsProd&            p,
+                                   const RandSeqCtx&        rs,
+                                   FnCtx&                   ctx,
+                                   std::vector<ir::Ref>&    param_types,
+                                   std::vector<ir::ArgDir>& arg_dirs);
+
     void push_capture_args(const RandSeqCtx& rs, std::vector<ir::Index>& args, ir::Builder& b, ir::SourceLoc l);
 
     const RandSeqCtx& randseq_block(const RandSequenceStatement& rs);
@@ -4177,11 +4183,23 @@ private:
 
     void gen_rand_join(const RsProd::Rule& rule, const RandSeqCtx& rs, const RandSeqRuleVars& vars, ir::Builder& b);
 
-    ir::Index bind_rand_join_formal(const FormalArgumentSymbol& fa,
-                                    const Expression&           actual_expr,
-                                    std::vector<CopyOutArg>&    outs,
-                                    ir::Builder&                b,
-                                    ir::SourceLoc               l);
+    // A boxed `output` / `inout` formal of a `rand join` operand: the driver's cell of
+    // `type` the copy-out reads, and the cell holding the box of class `cls` the
+    // units write.
+    struct RandJoinBox {
+        ir::Index cell;
+        ir::Index handle;
+        ir::Ref   cls;
+        ir::Ref   type;
+    };
+
+    ir::Index bind_rand_join_formal(const FormalArgumentSymbol&                    fa,
+                                    const Expression&                              actual_expr,
+                                    bool                                           boxed,
+                                    std::vector<CopyOutArg>&                       outs,
+                                    std::vector<RandJoinBox>&                      unbox,
+                                    ir::Builder&                                   b,
+                                    ir::SourceLoc                                  l);
 
     static void rand_join_rule_vars(const RsProd& p, std::vector<const VariableSymbol*>& out);
 
@@ -5457,6 +5475,13 @@ private:
         // automatic of this body found here is boxed where it is declared
         // (box_if_captured).
         ankerl::unordered_dense::set<const ValueSymbol*> fork_refs;
+        // Boxed storage that is also read out of its frame Local: an `output` /
+        // `inout` formal, which the backend copies out of the Local at return (LRM
+        // 13.5), and the implicit return variable (LRM 13.4.1), which a bare
+        // `return;` and the end of the body return. sync_capture_boxes copies each
+        // box back into its Local before every exit that returns to the caller.
+        std::vector<const ValueSymbol*> box_copy_back;
+        const ValueSymbol*              boxed_return_var = nullptr;
         // Set while lowering a randsequence production body (LRM 18.17). The two
         // synthesized `output` formals: `$abort`, which a `break` with no enclosing
         // loop raises and every caller tests (18.17.6), and `$result`, which a
@@ -5524,6 +5549,12 @@ private:
     void install_capture_boxes(const SubroutineSymbol& sub, const Statement& body, ir::Builder& b);
 
     void box_one_capture(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l);
+
+    void box_formal_capture(const FormalArgumentSymbol& fa, ir::Builder& b, ir::SourceLoc l);
+
+    [[noreturn]] void refuse_ref_capture(const FormalArgumentSymbol& fa);
+
+    void sync_capture_boxes(ir::Builder& b, ir::SourceLoc l, bool with_return_var);
 
     void box_if_captured(const VariableSymbol& vs, bool force_frame, ir::Builder& b);
 
@@ -6266,6 +6297,8 @@ private:
                                    ir::Ref       src_ty,
                                    ir::Builder&  b,
                                    ir::SourceLoc l);
+
+    void emit_place_copy(ir::Index dst, ir::Index src, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
 
     bool is_whole_ref_actual(const Expression& a);
 
