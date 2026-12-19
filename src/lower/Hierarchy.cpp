@@ -835,8 +835,8 @@ void Lowerer::finalize_globals() {
 // class property, and every static local of a method, with an initializer declared
 // under `scope`. declare_static_prop (declare_method_static) is idempotent through
 // sigmap_, so an access site reaching the same property (before or after this)
-// never queues the initializer twice; a class with no
-// initialized statics contributes nothing. Initializers run in declaration order
+// never queues the initializer twice; a class with no initialized statics
+// contributes nothing. Initializers run in declaration order
 // within a class; across classes the order is collect_class_types's walk
 // (declaration order, specializations by rendered name), which the LRM leaves
 // implementation-defined. An initializer that READS another class's static

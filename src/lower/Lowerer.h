@@ -5668,7 +5668,7 @@ private:
 
     uint32_t fn_local(const ValueSymbol& vs);
 
-    std::string subroutine_static_prefix(const std::optional<Home>& home, const Scope* scope) const;
+    std::string subroutine_static_prefix(const std::optional<Home>& home, const Scope* scope);
 
     ir::Signal declare_static_local(const ValueSymbol& vs);
 

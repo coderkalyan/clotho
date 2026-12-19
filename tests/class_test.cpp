@@ -4544,6 +4544,154 @@ TEST_CASE("a virtual method reads a sibling's static local in a package class") 
            "end 5\n");
 }
 
+// Two blocks of one method each declaring a static of one name are two variables
+// (LRM 23.6: named blocks within functions create new branches; 6.21). They shared
+// one storage name, which aborted lowering, whether or not the method was called.
+TEST_CASE("statics of one name in two blocks of a method are separate") {
+    CHECK(run_capture(R"(
+        class C;
+          function void visit(); begin : b1 static int q = 4; end begin : b2 static int q = 7; end endfunction
+        endclass
+        module t; C c; initial begin c = new; $display("f1 ok"); end endmodule
+    )") == "f1 ok\n");
+    CHECK(run_capture(R"(
+        class C;
+          function void visit(); begin static int q = 4; end begin static int q = 7; end endfunction
+        endclass
+        module t; C c; initial begin c = new; $display("f2 ok"); end endmodule
+    )") == "f2 ok\n");
+    CHECK(run_capture(R"(
+        class C;
+          function void visit();
+            begin : b1 static int q = 4; $display("b1 %0d", q); end
+            begin : b2 static int q = 7; $display("b2 %0d", q); end
+          endfunction
+        endclass
+        module t; C c; initial begin c = new; c.visit(); end endmodule
+    )") == "b1 4\nb2 7\n");
+}
+
+// A static in a named block of a method is reached as `visit.b1.q` (LRM 23.6: named
+// blocks within functions create new branches); one in an unnamed block cannot be
+// named (6.21) but is still its own variable. Expected values: oracle for issue #73,
+// c06 and c07.
+TEST_CASE("statics in named blocks of a method are reached through the block") {
+    CHECK(run_capture(R"(
+        class A;
+          function int rd1_before(); return visit.b1.q; endfunction
+          function int rd2_before(); return visit.b2.q; endfunction
+          function void visit();
+            begin : b1
+              static int q = 11;
+              q++;
+            end
+            begin : b2
+              static int q = 22;
+              q += 2;
+            end
+          endfunction
+          function int rd1_after(); return visit.b1.q; endfunction
+          function int rd2_after(); return visit.b2.q; endfunction
+          function void wr1_after(int v); visit.b1.q = v; endfunction
+          function void wr2_after(int v); visit.b2.q = v; endfunction
+        endclass
+        class B;
+          function int rd1_before(); return visit.b1.q; endfunction
+          function int rd2_before(); return visit.b2.q; endfunction
+          function void wr2_before(int v); visit.b2.q = v; endfunction
+          function void visit();
+            begin : b1
+              static int q = 11;
+              q++;
+            end
+            begin : b2
+              static int q = 22;
+              q += 2;
+            end
+          endfunction
+          function int rd1_after(); return visit.b1.q; endfunction
+          function int rd2_after(); return visit.b2.q; endfunction
+          function void wr1_after(int v); visit.b1.q = v; endfunction
+        endclass
+        module t;
+          A a; B b;
+          initial begin
+            a = new; b = new;
+            $display("A init %0d %0d %0d %0d", a.rd1_before(), a.rd1_after(), a.rd2_before(), a.rd2_after());
+            a.wr1_after(5);
+            $display("A wr1 %0d %0d", a.rd1_before(), a.rd2_after());
+            a.wr2_after(6);
+            $display("A wr2 %0d %0d", a.rd1_after(), a.rd2_before());
+            $display("B init %0d %0d %0d %0d", b.rd1_before(), b.rd1_after(), b.rd2_before(), b.rd2_after());
+            b.visit();
+            $display("B v1 %0d %0d %0d %0d", b.rd1_before(), b.rd1_after(), b.rd2_before(), b.rd2_after());
+            b.visit();
+            $display("B v2 %0d %0d %0d %0d", b.rd1_before(), b.rd1_after(), b.rd2_before(), b.rd2_after());
+            b.wr1_after(100); b.wr2_before(50);
+            $display("B wr %0d %0d", b.rd1_before(), b.rd2_after());
+            b.visit();
+            $display("B v3 %0d %0d", b.rd1_after(), b.rd2_before());
+          end
+        endmodule
+    )") == "A init 11 11 22 22\n"
+           "A wr1 5 22\n"
+           "A wr2 5 6\n"
+           "B init 11 11 22 22\n"
+           "B v1 12 12 24 24\n"
+           "B v2 13 13 26 26\n"
+           "B wr 100 50\n"
+           "B v3 101 52\n");
+}
+
+TEST_CASE("statics in unnamed blocks of a method are separate variables") {
+    CHECK(run_capture(R"(
+        class U;
+          int r1, r2;
+          function void visit();
+            begin
+              static int q = 1;
+              q++;
+              r1 = q;
+            end
+            begin
+              static int q = 100;
+              q += 10;
+              r2 = q;
+            end
+          endfunction
+        endclass
+        class Z;
+          function void visit();
+            begin
+              static int q = 1;
+              q++;
+            end
+            begin
+              static int q = 100;
+              q += 10;
+            end
+          endfunction
+        endclass
+        module t;
+          U u1, u2;
+          Z z;
+          initial begin
+            u1 = new; u2 = new; z = new;
+            u1.visit();
+            $display("v1 %0d %0d", u1.r1, u1.r2);
+            u1.visit();
+            $display("v2 %0d %0d", u1.r1, u1.r2);
+            u2.visit();
+            $display("u2 %0d %0d", u2.r1, u2.r2);
+            $display("z created");
+          end
+        endmodule
+    )") == "v1 2 110\n"
+           "v2 3 120\n"
+           "u2 4 130\n"
+           "z created\n");
+}
+
 // %m inside a package class method called from a module is the method's own path.
 TEST_CASE("%m in a package class method called from a module is the method's path") {
     CHECK(run_capture(R"(
