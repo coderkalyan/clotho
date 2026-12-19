@@ -33,9 +33,9 @@ actual needs struct support); function `output`/`inout`. Each fails loud.
   a write to the actual, LRM 13.5.2), including a task's writes across delays
   and a function write that reverts within the call. Servicing is per-signal
   static or via a class object, which a callee holding an opaque pointer cannot
-  name, so when any ref actual has waiters (`design_ref_wake_`) every ref
+  name, so when any ref actual has waiters or is dumped to the VCD (`design_ref_wake_`) every ref
   formal takes a wake thunk and its context after its witness chain; the call
-  site passes a per-actual thunk (null when no waiters) and the callee, which
+  site passes a per-actual thunk (null when neither) and the callee, which
   knows the leaf it wrote, calls it after a scalar/struct-leaf store, whole-aggregate
   copy, string write or container mutation. A forwarded ref forwards its
   thunk.

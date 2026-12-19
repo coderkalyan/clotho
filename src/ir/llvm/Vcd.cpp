@@ -363,6 +363,10 @@ void Backend::vcd_touch_signal(Signal sig) {
     }
 }
 
+bool Backend::signal_dumped(Signal sig) const {
+    return design_uses_vcd_ && vcd_index_[static_cast<uint32_t>(sig)] >= 0;
+}
+
 // The touch of bound storage written through a binding: whether that instance's
 // signal is dumped is its port's dump-var index, -1 when not, so the writer's
 // code is the same for every instance. False, emitting nothing, for any other

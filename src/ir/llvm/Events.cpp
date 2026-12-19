@@ -820,7 +820,7 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
     }
     if (g.ref_wake_fn != nullptr && !g.is_string) {
         // A write through a `ref` formal: the old words, and the thunk the call passed to wake
-        // the actual's waiters (null at run time when it has none).
+        // the actual's waiters and touch its dump (null at run time when it has neither).
         const LValue    lv = safe_lvalue(g);
         ServiceSnapshot old;
         old.mm      = load_lv_mm(lv);
@@ -2429,15 +2429,20 @@ llvm::Value* Backend::event_wait_node(uint32_t k) {
     return it->second;
 }
 
-// The wake of a `ref` actual that has waiters, as a function the callee calls after each write
-// through the formal (LRM 9.4.2: every change wakes at the change; 13.5.2: the formal is the
-// actual). The callee holds only a pointer, while the buckets are static per signal or reached
+// The wake of a `ref` actual that has waiters or is dumped, as a function the callee calls after
+// each write through the formal (LRM 9.4.2: every change wakes at the change; 13.5.2: the formal is
+// the actual). The callee holds only a pointer, while the buckets are static per signal or reached
 // through a class object, so the call site makes `void(ptr ctx, i1 changed, i1 pos, i1 neg)`:
 // the callee classifies its own write (it knows the leaf it wrote) and the thunk services what
-// the actual's owner has waiting. `ctx` is the record of the code that made the call, the
-// owner's for a virtual interface member, or the object body of a class property, so the thunk
-// addresses the buckets as that code does. Built like a block commit function: in the module of
-// the caller, with its lowering state put back after.
+// the actual's owner has waiting, then touches its dump. `ctx` is the record of the code that made
+// the call, the owner's for a virtual interface member, or the object body of a class property, so
+// the thunk addresses the buckets as that code does. Built like a block commit function: in the
+// module of the caller, with its lowering state put back after.
+//
+// It does not set the change flag of a comb group's gated reader (`chg_track_`, which the
+// call-return service sets): a signal so tracked is a wait event of a later member of the group,
+// subscribed through a static list entry, so it has waiters and took this thunk before dumping
+// was a reason for one. Only waiter-less dumped signals are new, and none is tracked.
 llvm::Function* Backend::emit_ref_wake_thunk(const LValueInfo& lv) {
     auto*                          ptr = llvm::PointerType::getUnqual(ctx_);
     auto*                          i1  = b_.getInt1Ty();
@@ -2557,8 +2562,10 @@ bool Backend::push_ref_wake(std::vector<llvm::Value*>& argv, const Guarded& lv, 
         argv.push_back(lv.ref_wake_ctx);
         return true;
     }
-    const bool by_signal = (lv.is_signal && signal_has_waiters(lv.sig)) ||
-                           (!lv.is_signal && lv.mut_sig_valid && signal_has_waiters(lv.mut_sig));
+    // A dumped actual needs the thunk too: it is the only place a write through the formal,
+    // made after the call has returned control to a delay, reaches the VCD's dirty set.
+    const auto wakes     = [&](Signal s) { return signal_has_waiters(s) || signal_dumped(s); };
+    const bool by_signal = (lv.is_signal && wakes(lv.sig)) || (!lv.is_signal && lv.mut_sig_valid && wakes(lv.mut_sig));
     if (silent_stores_ || lv.is_assoc || (lv.chg == nullptr && !by_signal)) {
         argv.push_back(null);
         argv.push_back(null);
