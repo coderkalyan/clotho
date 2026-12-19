@@ -1678,6 +1678,11 @@ ir::Signal Lowerer::signal_of(const ValueSymbol& sym) {
         // the property as unknown.
         return declare_static_prop(csym.as<slang::ast::ClassPropertySymbol>());
     }
+    if (const SubroutineSymbol* method = static_local_method(csym)) {
+        // A sibling method's hierarchical name (`visit.cr`) can be lowered before
+        // the body declaring the static.
+        return declare_method_static(*method, csym.as<VariableSymbol>());
+    }
     fail("reference to unknown signal '" + std::string(csym.name) + "'");
 }
 
@@ -1850,17 +1855,29 @@ ir::Signal Lowerer::const_table_signal(const ValueSymbol& vs) {
 // declaring instance puts it, then the subroutine. A method's static is named by
 // its class first (the class's path, which tells one specialization from another),
 // since two classes of one unit can each have a method of one name, and a static of
-// one name in it. `scope` is the scope declaring the static, or the subroutine
-// itself.
-std::string Lowerer::subroutine_static_prefix(const std::optional<Home>& home, const Scope* scope) const {
+// one name in it, and then by the blocks of the method that enclose it (an unnamed
+// one as `unnamedblk<N>`, as dump_scope_of names it), since two blocks of one
+// method can each declare a static of one name (LRM 23.6: "Named blocks within ...
+// tasks and functions shall create new branches"). `scope` is the scope declaring
+// the static, or the subroutine itself.
+std::string Lowerer::subroutine_static_prefix(const std::optional<Home>& home, const Scope* scope) {
     for (const Scope* s = scope; s != nullptr; s = s->asSymbol().getParentScope()) {
         if (s->asSymbol().kind != SymbolKind::Subroutine) {
             continue;
         }
         const Scope* owner = s->asSymbol().getParentScope();
         if (owner != nullptr && owner->asSymbol().kind == SymbolKind::ClassType) {
+            std::string blocks;
+            for (const Scope* b = scope; b != s; b = b->asSymbol().getParentScope()) {
+                if (const auto* block = b->asSymbol().as_if<slang::ast::StatementBlockSymbol>()) {
+                    blocks.insert(0,
+                                  (block->name.empty() ? "unnamedblk" + std::to_string(unnamed_block_ordinal(*block))
+                                                       : std::string(block->name)) +
+                                    ".");
+                }
+            }
             return (home ? home->instance_prefix : prefix_) + unit_path(owner->asSymbol(), unit_frame(owner)) +
-                   "::" + fn_ctx_->name_prefix;
+                   "::" + fn_ctx_->name_prefix + blocks;
         }
         break;
     }

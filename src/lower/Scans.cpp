@@ -1011,6 +1011,24 @@ void collect_class_types(const Scope& scope, std::vector<const ClassType*>& out)
     }
 }
 
+const SubroutineSymbol* static_local_method(const ValueSymbol& vs) {
+    if (vs.kind != SymbolKind::Variable || vs.as<VariableSymbol>().lifetime != slang::ast::VariableLifetime::Static) {
+        return nullptr;
+    }
+    for (const Scope* s = vs.getParentScope(); s != nullptr; s = s->asSymbol().getParentScope()) {
+        const Symbol& sym = s->asSymbol();
+        if (sym.kind == SymbolKind::StatementBlock) {
+            continue;
+        }
+        const Scope* owner = sym.getParentScope();
+        if (sym.kind != SymbolKind::Subroutine || owner == nullptr || owner->asSymbol().kind != SymbolKind::ClassType) {
+            return nullptr;
+        }
+        return &sym.as<SubroutineSymbol>();
+    }
+    return nullptr;
+}
+
 // True iff this scope (an instance body or one of its generate blocks — sharing
 // the enclosing instance's timescale — or a package / `$unit` compilation unit)
 // textually contains a real delay, in a procedural block, a subroutine body, an
@@ -1246,12 +1264,15 @@ std::optional<ir::Signal> SensitivityCollector::lookup(const ValueSymbol& sym) {
     if (const auto it = sigmap.find(&csym); it != sigmap.end()) {
         return it->second;
     }
-    const auto* prop = csym.as_if<slang::ast::ClassPropertySymbol>();
-    if (prop == nullptr || prop->lifetime != slang::ast::VariableLifetime::Static ||
-        !declare_static) {
+    if (!declare_static) {
         return std::nullopt;
     }
-    return declare_static(*prop);
+    const auto* prop = csym.as_if<slang::ast::ClassPropertySymbol>();
+    if ((prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static) ||
+        static_local_method(csym) != nullptr) {
+        return declare_static(csym);
+    }
+    return std::nullopt;
 }
 
 void SensitivityCollector::record_read(const ValueSymbol& sym) {
