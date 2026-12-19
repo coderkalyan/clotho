@@ -961,9 +961,18 @@ struct AssocKeyLess {
     }
     // The typed overloads (both pointer, plus the heterogeneous span forms for
     // lower/upper_bound) all reduce to the same span compare.
-    bool operator()(const std::string* a, const std::string* b) const { return less(*a, *b); }
-    bool operator()(const std::string* a, std::string_view b) const { return less(*a, b); }
-    bool operator()(std::string_view a, const std::string* b) const { return less(a, *b); }
+    template <class S>
+    bool operator()(const S* a, const S* b) const {
+        return less(*a, *b);
+    }
+    template <class S>
+    bool operator()(const S* a, std::string_view b) const {
+        return less(*a, b);
+    }
+    template <class S>
+    bool operator()(std::string_view a, const S* b) const {
+        return less(a, *b);
+    }
 };
 
 // The alloc site of the associative-array operation currently in flight. A
@@ -1014,10 +1023,31 @@ struct CheckedAlloc {
 // the element descriptor places inside.
 using SlotVec = std::vector<uint8_t, CheckedAlloc<uint8_t>>;
 
+// An entry's key: the normalized key bytes, held in a string whose buffer comes from the
+// checked allocator like every other allocation the array owns.
+using Key = std::basic_string<char, std::char_traits<char>, CheckedAlloc<char>>;
+
+// Hash and equality over the key bytes, so a lookup compares a span against a Key without
+// building one.
+struct KeyHash {
+    using is_transparent = void;
+    using is_avalanching = void;
+    uint64_t operator()(std::string_view k) const noexcept {
+        return ankerl::unordered_dense::hash<std::string_view>{}(k);
+    }
+};
+struct KeyEqual {
+    using is_transparent = void;
+    bool operator()(std::string_view a, std::string_view b) const noexcept { return a == b; }
+};
+
+using EntryMap = ankerl::unordered_dense::map<Key, SlotVec, KeyHash, KeyEqual,
+                                              CheckedAlloc<std::pair<Key, SlotVec>>>;
+
 struct AssocMap {
-    ankerl::unordered_dense::map<std::string, SlotVec> entries;
-    std::vector<const std::string*>                    sorted;
-    bool                                               sorted_valid = false;
+    EntryMap                                          entries;
+    std::vector<const Key*, CheckedAlloc<const Key*>> sorted;
+    bool                                              sorted_valid = false;
     // The `'{default: v}` value (LRM 7.9.11), returned by a read of an absent
     // key. Per-array state rather than an entry, so it is invisible to
     // num/exists/first/next and survives a.delete().
@@ -1026,7 +1056,7 @@ struct AssocMap {
 
     void invalidate() { sorted_valid = false; }
 
-    const std::vector<const std::string*>& sorted_keys() {
+    const std::vector<const Key*, CheckedAlloc<const Key*>>& sorted_keys() {
         if (!sorted_valid) {
             sorted.clear();
             sorted.reserve(entries.size());
@@ -1045,10 +1075,7 @@ AssocMap* assoc_impl(rt_assoc* h) { return static_cast<AssocMap*>(h->impl); }
 // Allocate and construct one AssocMap through the checked allocator. A bare
 // `new` raises std::bad_alloc, which cannot propagate out of a runtime entry
 // point reached across a C ABI with no unwind tables; this reports the same
-// located fatal a dynamic array's failed allocation does. The map's interior --
-// ankerl's own arrays and the key strings -- still uses std::allocator: routing
-// those would mean changing the key type and threading a site through ankerl's
-// allocator parameter, a larger change than the remaining exposure justifies.
+// located fatal a dynamic array's failed allocation does.
 AssocMap* assoc_new(const rt_alloc_site* site) {
     void* raw = rt_alloc_checked(sizeof(AssocMap), site, rt_diag_now());
     return new (raw) AssocMap();
@@ -1084,7 +1111,7 @@ void assoc_clear_entries(AssocMap* m, const rt_elem_ops* ops) {
     m->invalidate();
 }
 
-void assoc_set_span(const std::string* k, const uint8_t** out_ptr, uint32_t* out_len) {
+void assoc_set_span(const Key* k, const uint8_t** out_ptr, uint32_t* out_len) {
     *out_ptr = reinterpret_cast<const uint8_t*>(k->data());
     *out_len = static_cast<uint32_t>(k->size());
 }
@@ -1097,7 +1124,7 @@ extern "C" void* rt_assoc_get_ptr(rt_assoc* h, const uint8_t* kptr, uint32_t kle
         return nullptr;
     }
     const auto it = m->entries.find(
-      std::string(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen)));
+      std::string_view(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen)));
     if (it != m->entries.end()) {
         return it->second.data();
     }
@@ -1115,7 +1142,7 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
         m       = assoc_new(site);
         h->impl = m;
     }
-    std::string key(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen));
+    Key key(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen));
     const auto  it = m->entries.find(key);
     if (it != m->entries.end()) {
         // The entry already exists, so nothing about the array's shape changes:
@@ -1161,7 +1188,7 @@ extern "C" int rt_assoc_exists(rt_assoc* h, const uint8_t* kptr, uint32_t klen) 
         return 0;
     }
     return m->entries.contains(
-             std::string(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen)))
+             std::string_view(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen)))
              ? 1
              : 0;
 }
@@ -1173,7 +1200,7 @@ extern "C" void rt_assoc_delete_key(rt_assoc* h, const rt_elem_ops* ops, const u
         return;
     }
     const auto it = m->entries.find(
-      std::string(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen)));
+      std::string_view(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen)));
     if (it == m->entries.end()) {
         return;
     }

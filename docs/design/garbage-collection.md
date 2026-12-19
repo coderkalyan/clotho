@@ -265,9 +265,8 @@ configuration does not.
   after a run that frees what it allocates), and growth by a budget raises the
   request flag (emergency at `kEmergencyFactor`). The kind policy compares the
   old generation (marked objects plus owned buffers) with its size at the last
-  full collection; otherwise a young collection never frees an old dead
-  object's strings. Assoc key strings and hash buckets (`std::allocator`) are
-  not counted.
+  object's strings. An associative array's key strings, hash buckets and key
+  index come from the same allocator, so they are counted too.
 - Cooperative `$finish` is a prerequisite: a `$finish` that longjmps out of
   live coroutines abandons frames and corrupts a registry that outlives them
   (`cooperative-finish.md`). At `$finish` the sweep finalizes every block, then
