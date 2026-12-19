@@ -495,11 +495,15 @@ void Backend::notify_container_mutation(const LValueInfo& lv) {
         // refused by the type system, so every Any waiter on such a signal is
         // level-sensitive and re-tests its condition (LRM 9.4.3). PreInit
         // initializers generate no events (same rule as service_snapshot).
+        // The buckets are the owner's: the instance a virtual interface handle names,
+        // when the container was reached through one.
         if (!silent_stores_) {
             if (lv.is_signal) {
+                CtxOverride ov(*this, lv.vif_ctx, lvalue_ctx_anchor(lv));
                 service_signal_container_mutation(lv.sig);
             } else if (lv.mut_sig_valid) {
                 // A deferred assoc element of a signal-resident map.
+                CtxOverride ov(*this, lv.vif_ctx, slot_of(lv.mut_sig).anchor);
                 service_signal_container_mutation(lv.mut_sig);
             }
         }

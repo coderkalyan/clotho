@@ -382,7 +382,8 @@ struct LValueInfo {
     // the member -- some instance's copy, naming which member and supplying every
     // def-local constant -- and this pointer says which instance actually owns the
     // storage, the wait buckets, the NBA shadow and the dump-var base. Null for an
-    // ordinary signal, whose owner is fixed at compile time.
+    // ordinary signal, whose owner is fixed at compile time. A deferred assoc
+    // element of a map reached through a handle carries it too, for `mut_sig`.
     llvm::Value* vif_ctx = nullptr;
     // A string target: `base` (indexed by elem_idx for an array) is the
     // rt_string handle; widths / bit_off / has_z are meaningless.

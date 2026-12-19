@@ -1360,16 +1360,16 @@ TEST_CASE("wait on a container member through a virtual interface resumes at the
         module m;
             ifc i[2]();
             virtual ifc v = i[0];
-            virtual ifc va[2];
-            virtual ifc.mp vm;
-            D d;
-            initial begin va[0] = i[0]; va[1] = i[1]; vm = i[0]; d = new; d.v = i[0]; end
-            initial begin #0; wait (v.q.size() > 1); $display("module q %0t", $time); end
-            initial begin #0; wait (va[1].q.size()); $display("array q %0t", $time); end
-            initial begin #0; wait (vm.q.size() == 3); $display("modport q %0t", $time); end
-            initial begin #0; wait (va[1].q.size() == 2); $display("neg %0t", $time); end
+            virtual ifc va[2] = '{i[0], i[1]};
+            virtual ifc.mp vm = i[0];
+            D d = new;
+            initial begin wait (v.q.size() > 1); $display("module q %0t", $time); end
+            initial begin wait (va[1].q.size()); $display("array q %0t", $time); end
+            initial begin wait (vm.q.size() == 3); $display("modport q %0t", $time); end
+            initial begin wait (va[1].q.size() == 2); $display("neg %0t", $time); end
             initial begin
-                #0 fork d.run(); join_none
+                d.v = i[0];
+                fork d.run(); join_none
                 #1 v.q.push_back(1);
                 #1 v.q.push_back(2);
                 #1 d.v.aa[4] = 1;
@@ -1383,4 +1383,61 @@ TEST_CASE("wait on a container member through a virtual interface resumes at the
         endmodule
     )";
     CHECK(run_capture_finish(src) == "module q 2\nclass aa 3\nclass s 4\narray q 5\nmodport q 6\nneg 8\n");
+}
+
+// Every container write form through a virtual interface naming an instance other than the
+// first of its definition: a module-held array element, a class-held array element and a
+// two-dimensional array element, each heard by a waiter through the same route, on the
+// instance and through a scalar handle. Write k lands at time k and makes the k-th condition
+// of the chain true, so LRM 9.4.3 resumes each chain at 1..12; a write that wakes no waiter
+// leaves the chain parked and drops its line.
+TEST_CASE("every container write through a virtual interface array element wakes its waiters") {
+    constexpr std::string_view src = R"(
+        `define STEP(c) wait (c); t = {t, $sformatf(" %0t", $time)};
+        `define CHAIN(tag, X) initial begin string t; \
+            `STEP(X.q.size() == 1) `STEP(X.q.size() == 2) `STEP(X.q.size() == 3) \
+            `STEP(X.q.size() == 2) `STEP(X.q.size() == 1) `STEP(X.q.size() == 0) \
+            `STEP(X.q.size() == 3) `STEP(X.q.size() == 0) `STEP(X.d.size() == 2) \
+            `STEP(X.aa.num() == 1) `STEP(X.aa.num() == 0) `STEP(X.s.len() == 2) \
+            $display("%s%s", tag, t); end
+        `define WRITES(X) initial begin \
+            #1 X.q.push_back(1); #1 X.q.push_front(2); #1 X.q.insert(1, 3); #1 void'(X.q.pop_front()); \
+            #1 void'(X.q.pop_back()); #1 X.q.delete(0); #1 X.q = '{4, 5, 6}; #1 X.q.delete(); \
+            #1 X.d = new[2]; #1 X.aa[7] = 1; #1 X.aa.delete(7); #1 X.s = "ab"; end
+        interface ifc;
+            int q[$];
+            int d[];
+            int aa[int];
+            string s;
+        endinterface
+        class C;
+            virtual ifc va[2];
+            function new(virtual ifc a, virtual ifc b); va[0] = a; va[1] = b; endfunction
+        endclass
+        module m;
+            ifc i[2](), k[2](), j[2][2]();
+            virtual ifc va[2] = '{i[0], i[1]};
+            virtual ifc v2[2][2] = '{'{j[0][0], j[0][1]}, '{j[1][0], j[1][1]}};
+            virtual ifc vi = i[1], vk = k[1], vj = j[1][0];
+            C c = new(k[0], k[1]);
+            `WRITES(va[1])
+            `CHAIN("m elem", va[1])
+            `CHAIN("m inst", i[1])
+            `CHAIN("m scalar", vi)
+            `WRITES(c.va[1])
+            `CHAIN("c elem", c.va[1])
+            `CHAIN("c inst", k[1])
+            `CHAIN("c scalar", vk)
+            `WRITES(v2[1][0])
+            `CHAIN("2d elem", v2[1][0])
+            `CHAIN("2d inst", j[1][0])
+            `CHAIN("2d scalar", vj)
+            initial #20 $finish;
+        endmodule
+    )";
+    const std::string out = run_capture_finish(src);
+    for (const char* tag : { "m elem", "m inst", "m scalar", "c elem", "c inst", "c scalar", "2d elem", "2d inst",
+                             "2d scalar" }) {
+        CHECK(out.find(std::string(tag) + " 1 2 3 4 5 6 7 8 9 10 11 12\n") != std::string::npos);
+    }
 }
