@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["sched", "sched-model"]
+members = ["sched", "sched-model", "sva-model"]
 
 [workspace.package]
 edition = "2024"
