@@ -400,7 +400,7 @@ void Lowerer::install_capture_boxes(const SubroutineSymbol& sub, const Statement
     }
     const ir::SourceLoc l = to_source_loc(sub.location);
     // In declaration order: a stable order keeps the emitted IR deterministic.
-    // TODO(#175): a static subroutine's formals and return variable are statically
+    // TODO(#175): a static subroutine's formals are statically
     // allocated and shared by every use (LRM 13.3.1, 13.4.2), which a per-activation
     // box contradicts; main does not keep them between calls either. Refused, as
     // before, until they have static storage.
@@ -416,15 +416,10 @@ void Lowerer::install_capture_boxes(const SubroutineSymbol& sub, const Statement
             box_formal_capture(*fa, b, l);
         }
     }
-    if (sub.returnValVar != nullptr && scan.candidates.contains(sub.returnValVar)) {
-        if (is_static) {
-            fail("a fork child that uses the return variable of a static function is not supported: "
-                 "static return variables are not yet statically allocated");
-        }
-        if (fn_ctx_->localmap.contains(sub.returnValVar)) {
-            box_one_capture(*sub.returnValVar, b, l);
-            fn_ctx_->boxed_return_var = sub.returnValVar;
-        }
+    if (sub.returnValVar != nullptr && scan.candidates.contains(sub.returnValVar) &&
+        fn_ctx_->localmap.contains(sub.returnValVar)) {
+        box_one_capture(*sub.returnValVar, b, l);
+        fn_ctx_->boxed_return_var = sub.returnValVar;
     }
     // `this` last, and only if a child needs it. It is an ordinary automatic of
     // this frame -- slang makes it a VariableSymbol with Automatic lifetime -- but
