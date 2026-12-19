@@ -556,3 +556,9 @@ TEST_CASE("each fork child gets its own stream, seeded from the parent's") {
       "endmodule\n");
     CHECK(out == "kids 1\n");
 }
+
+// LRM 13.4.1: a function call may be a statement, and a void cast discards its value.
+TEST_CASE("a system function whose result is discarded lowers and runs") {
+    const std::string out = run_capture(prog("", "  void'($clog2(10));\n  $urandom;\n  $display(\"ok\");"));
+    CHECK(out == "ok\n");
+}

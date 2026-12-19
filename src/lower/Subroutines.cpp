@@ -223,6 +223,13 @@ void Lowerer::lower_call(const CallExpression& call, ir::Builder& b) {
         b.program_exit(loc(call));
         return;
     }
+    if (!call.type->isVoid()) {
+        // A system function whose result is discarded (`void'($clog2(n))`, or a
+        // bare `$urandom;`, LRM 13.4.1): evaluate it for its side effects and drop
+        // the value.
+        (void)lower_sysfunc(call, b);
+        return;
+    }
     fail("unsupported system task '" + std::string(name) + "'");
 }
 
