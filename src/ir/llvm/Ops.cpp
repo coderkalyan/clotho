@@ -210,12 +210,13 @@ llvm::Value* Backend::select_index(Plane idx, ValueType t) {
 // type wide enough that neither its extension nor the subtraction of a bound can
 // wrap, so an index of 2**32 + 1 or a signed -1 is out of range instead of
 // aliasing a low element; LLVM narrows it again for the usual `int` index.
-Backend::ElemPos Backend::fixed_elem_pos(Plane idx, ValueType t, uint32_t left, uint32_t right) {
+Backend::ElemPos Backend::fixed_elem_pos(Plane idx, ValueType t, int32_t left, int32_t right) {
     const bool     ascending = left <= right;
-    const uint32_t count     = (ascending ? right - left : left - right) + 1;
+    const int64_t  span      = int64_t{ right } - left;
+    const uint32_t count     = static_cast<uint32_t>((ascending ? span : -span) + 1);
     const uint32_t ew        = std::max(64u, t.width + 2);
     llvm::Value*   v         = cast(must_of(idx, t.four_state), ew, true);
-    llvm::Value*   bound     = llvm::ConstantInt::getSigned(int_ty(ew), static_cast<int32_t>(left));
+    llvm::Value*   bound     = llvm::ConstantInt::getSigned(int_ty(ew), left);
     llvm::Value*   norm      = ascending ? b_.CreateSub(v, bound) : b_.CreateSub(bound, v);
     // An unsigned compare also rejects a normalized index that went negative.
     return { cast(norm, 32, false), b_.CreateICmpULT(norm, llvm::ConstantInt::get(int_ty(ew), count)) };
@@ -1568,7 +1569,7 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
         // Element-wise compare AND-reduced with Land (LRM 11.4.5 X-propagation,
         // same reduction as the struct case). Position order is irrelevant to
         // the reduction, so walk 0..count-1.
-        const uint32_t count = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
+        const uint32_t count = array_dim(t);
         const bool     four  = agg_eq_four(t.element, mode);
         Plane          acc{};
         for (uint32_t k = 0; k < count; ++k) {

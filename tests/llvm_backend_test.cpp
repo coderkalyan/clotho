@@ -8801,3 +8801,455 @@ TEST_CASE("twin instances stage nonblocking writes from their tasks and function
         endmodule
     )") == "top.u0 n=20\ntop.u1 n=100\ntop.u1 n=10\ntop.u0 n=2\n");
 }
+
+// LRM 7.4.2: an unpacked dimension's bounds may be negative. Each design is an
+// oracle file and each expectation the block of the same name, both written from
+// the LRM text (oracle 66); the `%p` and `$readmem` files follow below.
+TEST_CASE("unpacked arrays with negative bounds (LRM 7.4.2)") {
+    struct Case {
+        std::string_view name;
+        std::string_view src;
+        std::string_view expected;
+    };
+    static const Case cases[] = {
+        { "t01_access", R"sv(
+module t;
+  int a[-1:1];
+  int d[1:-1];
+  int i;
+  initial begin
+    a[-1] = 10; a[0] = 20; a[1] = 30;
+    d[1] = 1;  d[0] = 2;  d[-1] = 3;
+    $display("a: %0d %0d %0d", a[-1], a[0], a[1]);
+    $display("d: %0d %0d %0d", d[1], d[0], d[-1]);
+    for (i = -1; i <= 1; i++) a[i] = a[i] + i;         // run-time index
+    $display("a+i: %0d %0d %0d", a[-1], a[0], a[1]);
+    for (i = 1; i >= -1; i--) d[i] = d[i] * 10;
+    $display("d*10: %0d %0d %0d", d[1], d[0], d[-1]);
+  end
+endmodule
+)sv",
+          R"sv(a: 10 20 30
+d: 1 2 3
+a+i: 9 20 31
+d*10: 10 20 30
+)sv" },
+        { "t02_queries", R"sv(
+module t;
+  int a[-1:1];
+  int d[1:-1];
+  int n1[-3:-1];
+  int n2[-1:-3];
+  int one[-2:-2];
+  int m[-1:1][-2:0];
+  int m2[1:-1][0:-2];
+`define Q(x) $display("%s: L=%0d R=%0d lo=%0d hi=%0d size=%0d inc=%0d", `"x`", $left(x), $right(x), $low(x), $high(x), $size(x), $increment(x))
+`define QD(x, k) $display("%s,%0d: L=%0d R=%0d lo=%0d hi=%0d size=%0d inc=%0d", `"x`", k, $left(x, k), $right(x, k), $low(x, k), $high(x, k), $size(x, k), $increment(x, k))
+  initial begin
+    `Q(a); `Q(d); `Q(n1); `Q(n2); `Q(one);
+    `QD(m, 1); `QD(m, 2); `QD(m2, 1); `QD(m2, 2);
+    $display("dims: %0d %0d %0d %0d", $dimensions(a), $unpacked_dimensions(a), $dimensions(m), $unpacked_dimensions(m));
+  end
+endmodule
+)sv",
+          R"sv(a: L=-1 R=1 lo=-1 hi=1 size=3 inc=-1
+d: L=1 R=-1 lo=-1 hi=1 size=3 inc=1
+n1: L=-3 R=-1 lo=-3 hi=-1 size=3 inc=-1
+n2: L=-1 R=-3 lo=-3 hi=-1 size=3 inc=1
+one: L=-2 R=-2 lo=-2 hi=-2 size=1 inc=1
+m,1: L=-1 R=1 lo=-1 hi=1 size=3 inc=-1
+m,2: L=-2 R=0 lo=-2 hi=0 size=3 inc=-1
+m2,1: L=1 R=-1 lo=-1 hi=1 size=3 inc=1
+m2,2: L=0 R=-2 lo=-2 hi=0 size=3 inc=1
+dims: 2 1 3 2
+)sv" },
+        { "t03_param_bound", R"sv(
+module t;
+  localparam N = 2;
+  int a[-N:N];
+  int b[-N:-1];
+  int i, sum;
+  initial begin
+    for (i = -N; i <= N; i++) a[i] = i * i;
+    $display("a: %0d %0d %0d %0d %0d", a[-2], a[-1], a[0], a[1], a[2]);
+    for (i = -N; i <= N; i++) sum += a[i];
+    $display("sum=%0d size=%0d L=%0d R=%0d", sum, $size(a), $left(a), $right(a));
+    b[-2] = 7; b[-1] = 8;
+    $display("b: %0d %0d size=%0d lo=%0d hi=%0d", b[-2], b[-1], $size(b), $low(b), $high(b));
+  end
+endmodule
+)sv",
+          R"sv(a: 4 1 0 1 4
+sum=10 size=5 L=-2 R=2
+b: 7 8 size=2 lo=-2 hi=-1
+)sv" },
+        { "t04_two_dim", R"sv(
+module t;
+  int m[-1:1][-2:0];
+  int r[0:2];
+  int i, j;
+  initial begin
+    for (i = -1; i <= 1; i++) for (j = -2; j <= 0; j++) m[i][j] = i * 10 + j;
+    foreach (m[x, y]) $display("m[%0d][%0d]=%0d", x, y, m[x][y]);
+    r = m[0];
+    $display("r: %0d %0d %0d", r[0], r[1], r[2]);
+    $display("m[1][-1]=%0d m[-1][0]=%0d", m[1][-1], m[-1][0]);
+  end
+endmodule
+)sv",
+          R"sv(m[-1][-2]=-12
+m[-1][-1]=-11
+m[-1][0]=-10
+m[0][-2]=-2
+m[0][-1]=-1
+m[0][0]=0
+m[1][-2]=8
+m[1][-1]=9
+m[1][0]=10
+r: -2 -1 0
+m[1][-1]=9 m[-1][0]=-10
+)sv" },
+        { "t05_element_types", R"sv(
+module t;
+  typedef struct packed { logic [3:0] a; logic [3:0] b; } ps_t;
+  typedef struct { int x; byte y; } us_t;
+  ps_t ps[-1:1];
+  us_t us[-1:0];
+  logic [7:0] v[-2:1];
+  logic [7:0] w[-1:0];
+  int i;
+  initial begin
+    ps[-1] = 8'h12; ps[0].a = 4'h3; ps[0].b = 4'h4; ps[1] = '{a: 4'h5, b: 4'h6};
+    $display("ps: %h %h %h", ps[-1], ps[0], ps[1]);
+    $display("ps.a: %h %h %h  ps.b: %h %h %h", ps[-1].a, ps[0].a, ps[1].a, ps[-1].b, ps[0].b, ps[1].b);
+    us[-1] = '{x: 7, y: 8}; us[0].x = -9; us[0].y = 1;
+    $display("us: %0d %0d %0d %0d", us[-1].x, us[-1].y, us[0].x, us[0].y);
+    v[-2] = 8'hA1; v[-1] = 8'hB2; v[0] = 8'hC3; v[1] = 8'hD4;
+    $display("v: %h %h %h %h", v[-2], v[-1], v[0], v[1]);
+    $display("v[-1][3:0]=%h v[1][7:4]=%h", v[-1][3:0], v[1][7:4]);
+    i = -2; $display("v[i][0]=%b v[i][7]=%b", v[i][0], v[i][7]);
+    v[i] = 8'h00; v[i][3] = 1'b1;
+    $display("v[-2]=%h", v[-2]);
+    $display("w: %h %h", w[-1], w[0]);     // never written: 4-state, x
+  end
+endmodule
+)sv",
+          R"sv(ps: 12 34 56
+ps.a: 1 3 5  ps.b: 2 4 6
+us: 7 8 -9 1
+v: a1 b2 c3 d4
+v[-1][3:0]=2 v[1][7:4]=d
+v[i][0]=1 v[i][7]=1
+v[-2]=08
+w: xx xx
+)sv" },
+        { "t06_storage", R"sv(
+class K;
+  int p[-1:1];
+  function void set(int v); foreach (p[i]) p[i] = v + i; endfunction
+  function int get(int i); return p[i]; endfunction
+endclass
+
+module t;
+  task automatic sum_in(input int arr[-1:1], output int s);
+    s = arr[-1] + arr[0] + arr[1];
+  endtask
+  task automatic fill_out(output int arr[-1:1]);
+    arr[-1] = 100; arr[0] = 200; arr[1] = 300;
+  endtask
+  task automatic ref_inc(ref int arr[-1:1]);
+    foreach (arr[i]) arr[i]++;
+  endtask
+  function automatic int first(int arr[-1:1]);
+    return arr[-1];
+  endfunction
+  task automatic local_in_task();
+    int tl[-2:-1];
+    tl[-2] = 5; tl[-1] = 6;
+    $display("task local: %0d %0d size=%0d", tl[-2], tl[-1], $size(tl));
+  endtask
+
+  int b[0:2] = '{7, 8, 9};      // different range, same size: argument compatible (6.22.2 d)
+  initial begin
+    int la[-1:1];               // local in an initial block
+    K k;
+    int s;
+    la = '{1, 2, 3};
+    $display("local: %0d %0d %0d", la[-1], la[0], la[1]);
+    $display("first(b)=%0d", first(b));
+    sum_in(b, s); $display("sum_in=%0d", s);
+    fill_out(b);  $display("fill_out: %0d %0d %0d", b[0], b[1], b[2]);
+    ref_inc(la);  $display("ref_inc: %0d %0d %0d", la[-1], la[0], la[1]);
+    local_in_task();
+    k = new; k.set(10);
+    $display("class: %0d %0d %0d get(2)=%0d", k.p[-1], k.p[0], k.p[1], k.get(2));
+    $display("class get(-1)=%0d get(1)=%0d", k.get(-1), k.get(1));
+  end
+endmodule
+)sv",
+          R"sv(local: 1 2 3
+first(b)=7
+sum_in=24
+fill_out: 100 200 300
+ref_inc: 2 3 4
+task local: 5 6 size=2
+class: 9 10 11 get(2)=0
+class get(-1)=9 get(1)=11
+)sv" },
+        { "t07_out_of_range", R"sv(
+module t;
+  int a[-1:1] = '{1, 2, 3};
+  int b[-3:-1] = '{4, 5, 6};
+  logic [7:0] l[-1:1];
+  integer ix;
+  int i;
+  initial begin
+    l[-1] = 8'h11; l[0] = 8'h22; l[1] = 8'h33;
+    $display("const: a[-2]=%0d a[2]=%0d", a[-2], a[2]);
+    i = -2; $display("a[-2]=%0d l[-2]=%h", a[i], l[i]);
+    i = 2;  $display("a[2]=%0d l[2]=%h", a[i], l[i]);
+    i = 0;  $display("a[0]=%0d l[0]=%h b[0]=%0d", a[i], l[i], b[i]);
+    i = 1;  $display("b[1]=%0d", b[i]);
+    ix = 'x; $display("a[x]=%0d l[x]=%h", a[ix], l[ix]);
+    i = -2; a[i] = 99; l[i] = 8'hff;
+    i = 2;  a[i] = 99; l[i] = 8'hff;
+    ix = 'x; a[ix] = 99; l[ix] = 8'hff;
+    i = 0;  b[i] = 99;
+    i = 1;  b[i] = 99;
+    $display("a: %0d %0d %0d", a[-1], a[0], a[1]);
+    $display("l: %h %h %h", l[-1], l[0], l[1]);
+    $display("b: %0d %0d %0d", b[-3], b[-2], b[-1]);
+  end
+endmodule
+)sv",
+          R"sv(const: a[-2]=0 a[2]=0
+a[-2]=0 l[-2]=xx
+a[2]=0 l[2]=xx
+a[0]=2 l[0]=22 b[0]=0
+b[1]=0
+a[x]=0 l[x]=xx
+a: 1 2 3
+l: 11 22 33
+b: 4 5 6
+)sv" },
+        { "t08_foreach", R"sv(
+module t;
+  int a[-1:1];
+  int d[1:-1];
+  int n[-3:-1];
+  int n2[-1:-3];
+  int m[-1:0][1:-1];
+  int sum, neg;
+  initial begin
+    $write("a:");  foreach (a[i])  $write(" %0d", i); $display("");
+    $write("d:");  foreach (d[i])  $write(" %0d", i); $display("");
+    $write("n:");  foreach (n[i])  $write(" %0d", i); $display("");
+    $write("n2:"); foreach (n2[i]) $write(" %0d", i); $display("");
+    $write("m:");  foreach (m[i, j]) $write(" (%0d,%0d)", i, j); $display("");
+    $write("m[i,]:"); foreach (m[i, ]) $write(" %0d", i); $display("");
+    $write("m[,j]:"); foreach (m[, j]) $write(" %0d", j); $display("");
+    foreach (a[i]) begin a[i] = i * i; if (i < 0) neg++; end
+    foreach (a[i]) sum += a[i];
+    $display("sum=%0d neg=%0d a: %0d %0d %0d", sum, neg, a[-1], a[0], a[1]);
+  end
+endmodule
+)sv",
+          R"sv(a: -1 0 1
+d: 1 0 -1
+n: -3 -2 -1
+n2: -1 -2 -3
+m: (-1,1) (-1,0) (-1,-1) (0,1) (0,0) (0,-1)
+m[i,]: -1 0
+m[,j]: 1 0 -1
+sum=2 neg=1 a: 1 0 1
+)sv" },
+        { "t09_slice", R"sv(
+module t;
+  int a[-1:1] = '{10, 20, 30};
+  int d[1:-1] = '{1, 2, 3};      // d[1]=1 d[0]=2 d[-1]=3
+  int s[0:1];
+  int t2[0:1] = '{5, 6};
+  int i;
+  initial begin
+    s = a[-1:0];          $display("a[-1:0]  -> %0d %0d", s[0], s[1]);
+    s = a[0:1];           $display("a[0:1]   -> %0d %0d", s[0], s[1]);
+    i = -1; s = a[i+:2];  $display("a[-1+:2] -> %0d %0d", s[0], s[1]);
+    i = 1;  s = a[i-:2];  $display("a[1-:2]  -> %0d %0d", s[0], s[1]);
+    s = d[1:0];           $display("d[1:0]   -> %0d %0d", s[0], s[1]);
+    s = d[0:-1];          $display("d[0:-1]  -> %0d %0d", s[0], s[1]);
+    i = -1; s = d[i+:2];  $display("d[-1+:2] -> %0d %0d", s[0], s[1]);
+    i = 1;  s = d[i-:2];  $display("d[1-:2]  -> %0d %0d", s[0], s[1]);
+    a[-1:0] = '{7, 8};    $display("a: %0d %0d %0d", a[-1], a[0], a[1]);
+    a[0:1] = t2;          $display("a: %0d %0d %0d", a[-1], a[0], a[1]);
+    d[0:-1] = t2;         $display("d: %0d %0d %0d", d[1], d[0], d[-1]);
+    i = 0; a[i+:2] = '{1, 2}; $display("a: %0d %0d %0d", a[-1], a[0], a[1]);
+  end
+endmodule
+)sv",
+          R"sv(a[-1:0]  -> 10 20
+a[0:1]   -> 20 30
+a[-1+:2] -> 10 20
+a[1-:2]  -> 20 30
+d[1:0]   -> 1 2
+d[0:-1]  -> 2 3
+d[-1+:2] -> 2 3
+d[1-:2]  -> 1 2
+a: 7 8 30
+a: 7 5 6
+d: 1 5 6
+a: 7 1 2
+)sv" },
+        { "t10_assign_eq", R"sv(
+module t;
+  int b[0:2] = '{1, 2, 3};
+  int a[-1:1];
+  int a2[-1:1];
+  int d[1:-1];
+  int c[5:3];
+  int m[-1:0][-1:0] = '{'{1, 2}, '{3, 4}};
+  int k[0:1][0:1];
+  initial begin
+    a = b;
+    $display("a: %0d %0d %0d", a[-1], a[0], a[1]);
+    d = a;
+    $display("d (index -1,0,1): %0d %0d %0d", d[-1], d[0], d[1]);
+    c = d;
+    $display("c (index 3,4,5): %0d %0d %0d", c[3], c[4], c[5]);
+    a2 = a;
+    $display("a==a2: %0d a!=a2: %0d", a == a2, a != a2);
+    a2[0] = 99;
+    $display("a==a2: %0d a!=a2: %0d", a == a2, a != a2);
+    k = m;
+    $display("k: %0d %0d %0d %0d", k[0][0], k[0][1], k[1][0], k[1][1]);
+    $display("m[-1][0]=%0d m[0][-1]=%0d", m[-1][0], m[0][-1]);
+  end
+endmodule
+)sv",
+          R"sv(a: 1 2 3
+d (index -1,0,1): 3 2 1
+c (index 3,4,5): 3 2 1
+a==a2: 1 a!=a2: 0
+a==a2: 0 a!=a2: 1
+k: 1 2 3 4
+m[-1][0]=2 m[0][-1]=3
+)sv" },
+        { "t11_assign_pattern", R"sv(
+module t;
+  int a[-1:1] = '{-1: 5, default: 0};
+  int d[1:-1] = '{1: 1, -1: 3, 0: 2};
+  int p[-1:1] = '{7, 8, 9};
+  int q[1:-1] = '{7, 8, 9};
+  int r[-3:-1] = '{-2: 1, default: 9};
+  int s[-1:1];
+  int u[-1:1] = '{3{6}};
+  int v[-1:1] = '{default: 2};
+  int m[-1:0][-1:0] = '{-1: '{1, 2}, 0: '{-1: 3, default: 4}};
+  initial begin
+    $display("a: %0d %0d %0d", a[-1], a[0], a[1]);
+    $display("d: %0d %0d %0d", d[1], d[0], d[-1]);
+    $display("p: %0d %0d %0d", p[-1], p[0], p[1]);
+    $display("q: %0d %0d %0d", q[1], q[0], q[-1]);
+    $display("r: %0d %0d %0d", r[-3], r[-2], r[-1]);
+    s = '{0: 4, default: 1};
+    $display("s: %0d %0d %0d", s[-1], s[0], s[1]);
+    $display("u: %0d %0d %0d  v: %0d %0d %0d", u[-1], u[0], u[1], v[-1], v[0], v[1]);
+    $display("m: %0d %0d %0d %0d", m[-1][-1], m[-1][0], m[0][-1], m[0][0]);
+  end
+endmodule
+)sv",
+          R"sv(a: 5 0 0
+d: 1 2 3
+p: 7 8 9
+q: 7 8 9
+r: 9 1 9
+s: 1 4 1
+u: 6 6 6  v: 2 2 2
+m: 1 2 3 4
+)sv" },
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.name);
+        CHECK(run_capture(c.src) == c.expected);
+    }
+}
+
+// LRM 21.2.1.6: `%p` of an unpacked array is an assignment pattern, in declaration
+// order, whose index labels (if any) are the declared indices; the white space is
+// free. Oracle 66 t12 lists the accepted spellings.
+TEST_CASE("%p of an unpacked array with negative bounds prints a legal assignment pattern") {
+    constexpr std::string_view src = R"sv(
+module t;
+  int a[-1:1] = '{5, 6, 7};
+  int d[1:-1] = '{1, 2, 3};
+  int m[-1:0][-1:0] = '{'{1, 2}, '{3, 4}};
+  initial begin
+    $display("a=%p", a);
+    $display("d=%p", d);
+    $display("m=%p", m);
+  end
+endmodule
+)sv";
+    std::string out;
+    for (const char c : run_capture(src)) {
+        if (c != ' ') {
+            out += c;
+        }
+    }
+    const bool ok = out == "a='{5,6,7}\nd='{1,2,3}\nm='{'{1,2},'{3,4}}\n" ||
+                    out == "a='{-1:5,0:6,1:7}\nd='{1:1,0:2,-1:3}\nm='{-1:'{-1:1,0:2},0:'{-1:3,0:4}}\n";
+    CHECK_MESSAGE(ok, out);
+}
+
+// LRM 21.4: $readmem addresses are indices of the memory, so a memory declared
+// with negative bounds loads from its lowest address up by default. Oracle 66 t13.
+TEST_CASE("$readmemh into a memory with negative bounds follows the declared addresses") {
+    constexpr std::string_view src = R"sv(
+// Run with the working directory set to this directory (the data files are opened by relative name).
+module t;
+  reg [7:0] m[-2:1];
+  reg [7:0] r[1:-2];
+  integer i;
+  task automatic clear; for (i = -2; i <= 1; i = i + 1) begin m[i] = 8'hxx; r[i] = 8'hxx; end endtask
+  task automatic show(string tag); $display("%s: %h %h %h %h", tag, m[-2], m[-1], m[0], m[1]); endtask
+  initial begin
+    clear; $readmemh("readmem_d4.hex", m);                show("A  d4 none      ");
+    clear; $readmemh("readmem_d4.hex", m, -2, 1);         show("B  d4 -2,1      ");
+    clear; $readmemh("readmem_d3.hex", m, -1);            show("C  d3 -1        ");
+    clear; $readmemh("readmem_d4.hex", m, 1, -2);         show("D  d4 1,-2      ");
+    clear; $readmemh("readmem_d2.hex", m, -1, 0);         show("E  d2 -1,0      ");
+    clear; $readmemh("readmem_d2.hex", m, 0, -1);         show("F  d2 0,-1      ");
+    clear; $readmemh("readmem_at0.hex", m);               show("G  @0 none      ");
+    clear; $readmemh("readmem_at1.hex", m);               show("H  @1 none      ");
+    clear; $readmemh("readmem_at0.hex", m, -1, 1);        show("I  @0 -1,1      ");
+    clear; $readmemh("readmem_at0.hex", m, 1, -2);        show("J  @0 1,-2      ");
+    clear; $readmemh("readmem_d4.hex", r);
+    $display("K  r[1:-2] d4 none: r[-2]=%h r[-1]=%h r[0]=%h r[1]=%h", r[-2], r[-1], r[0], r[1]);
+  end
+endmodule
+)sv";
+    const std::pair<const char*, const char*> data[] = {
+        { "readmem_d4.hex", "11 22 33 44\n" },
+        { "readmem_d3.hex", "11 22 33\n" },
+        { "readmem_d2.hex", "aa bb\n" },
+        { "readmem_at0.hex", "@0 aa bb\n" },
+        { "readmem_at1.hex", "@1 cc\n" },
+    };
+    for (const auto& [path, text] : data) {
+        write_file(path, text);
+    }
+    CHECK(run_capture(src) == R"sv(A  d4 none      : 11 22 33 44
+B  d4 -2,1      : 11 22 33 44
+C  d3 -1        : xx 11 22 33
+D  d4 1,-2      : 44 33 22 11
+E  d2 -1,0      : xx aa bb xx
+F  d2 0,-1      : xx bb aa xx
+G  @0 none      : xx xx aa bb
+H  @1 none      : xx xx xx cc
+I  @0 -1,1      : xx xx aa bb
+J  @0 1,-2      : xx bb aa xx
+K  r[1:-2] d4 none: r[-2]=11 r[-1]=22 r[0]=33 r[1]=44
+)sv");
+    for (const auto& [path, text] : data) {
+        std::remove(path);
+    }
+}

@@ -192,11 +192,12 @@ struct Type {
     // scalar - logic or bit - whose domain the whole packed value shares).
     Ref element = Ref::Invalid;
     // Declared most-significant bound [left:right], for array kinds and packed
-    // Struct (width - 1, mirroring PackedArray's convention).
-    uint32_t left = 0;
+    // Struct (width - 1, mirroring PackedArray's convention). Signed: an
+    // unpacked dimension may be declared with a negative bound (LRM 7.4.2).
+    int32_t left = 0;
     // Declared least-significant bound [left:right], for array kinds and packed
     // Struct (always 0).
-    uint32_t right = 0;
+    int32_t right = 0;
     // Kind::Struct only: index into the pool's struct field-table side array.
     uint32_t fields_id = 0;
 
