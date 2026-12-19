@@ -1441,3 +1441,40 @@ TEST_CASE("every container write through a virtual interface array element wakes
         CHECK(out.find(std::string(tag) + " 1 2 3 4 5 6 7 8 9 10 11 12\n") != std::string::npos);
     }
 }
+
+// A whole-container nonblocking assignment through a handle naming an instance other than
+// the first of its definition: the update lands in the NBA region of the write's time step,
+// and LRM 9.4.3 resumes each waiter in that step, whichever route it waits through. The last
+// write is made by an interface function called through the handle.
+TEST_CASE("a container nonblocking assignment through a virtual interface wakes its instance") {
+    constexpr std::string_view src = R"(
+        interface ifc;
+            int q[$];
+            int d[];
+            int aa[int];
+            function void set(); q <= '{7, 8, 9}; endfunction
+        endinterface
+        module m;
+            ifc i[2]();
+            virtual ifc v = i[1];
+            virtual ifc va[2] = '{i[0], i[1]};
+            int src[int] = '{1:1, 2:2};
+            initial begin wait (i[1].q.size() == 2); $display("q inst %0t", $time); end
+            initial begin wait (v.q.size() == 2); $display("q scalar %0t", $time); end
+            initial begin wait (va[1].d.size() == 3); $display("d elem %0t", $time); end
+            initial begin wait (i[1].aa.num() == 2); $display("aa inst %0t", $time); end
+            initial begin wait (i[1].q.size() == 3); $display("q task %0t", $time); end
+            initial begin
+                #1 v.q <= '{1, 2};
+                #1 va[1].d <= '{1, 2, 3};
+                #1 v.aa <= src;
+                #1 v.set();
+                #1 $finish;
+            end
+        endmodule
+    )";
+    const std::string out = run_capture_finish(src);
+    for (const char* line : { "q inst 1\n", "q scalar 1\n", "d elem 2\n", "aa inst 3\n", "q task 4\n" }) {
+        CHECK(out.find(line) != std::string::npos);
+    }
+}

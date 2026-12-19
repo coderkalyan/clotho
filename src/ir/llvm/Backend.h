@@ -4187,7 +4187,7 @@ private:
 
     uint32_t handle_buf_idx(Signal sig) const;
 
-    llvm::StructType* handle_rec_ty(Ref container_type);
+    llvm::StructType* handle_rec_ty(Signal sig);
 
     void emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type);
 
