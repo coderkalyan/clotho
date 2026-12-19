@@ -1,0 +1,24 @@
+a & b          1001
+a | b          1xx1
+a ^ b          0xx0
+~a             01x0
+&a |a ^a       001x
+a && b         0001
+!c             000x
+a == b         000x
+a === b        0000
+a != 4'b1001   000x
+a < b          000x
+a + b          xxxx
+a - 1          xxxx
+a << 1         0x10
+a >> c         xxxx
+4'b0101 >>> 1  0010
+c ? a : b      1xx1
+c ? 4'b1100 : 4'b1010 1xx0
+if (x) else    0000
+case           0010
+casez          0001
+casex          0001
+bus            010z
+bus            x111

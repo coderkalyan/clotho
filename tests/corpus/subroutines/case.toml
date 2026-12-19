@@ -1,0 +1,3 @@
+description = "Static, automatic and recursive functions, output arguments, tasks that take time, and $display formats."
+files = ["subroutines.sv"]
+top = ["tb"]

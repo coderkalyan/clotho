@@ -1,0 +1,6 @@
+description = "A ripple-carry adder from a generate loop of full adders, at three widths, a generate-if block, and an x operand."
+files = ["generate_adder.sv"]
+top = ["tb"]
+
+[vcd]
+file = "generate_adder.vcd"

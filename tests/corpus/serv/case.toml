@@ -1,0 +1,42 @@
+description = "SERV, the bit-serial RV32I core, in its servant SoC booting Zephyr for 900 clock cycles (the 1 MB dump budget), compared by its whole waveform."
+files = [
+  "src/serv_bufreg.v",
+  "src/serv_bufreg2.v",
+  "src/serv_alu.v",
+  "src/serv_csr.v",
+  "src/serv_ctrl.v",
+  "src/serv_decode.v",
+  "src/serv_immdec.v",
+  "src/serv_mem_if.v",
+  "src/serv_rf_if.v",
+  "src/serv_rf_ram_if.v",
+  "src/serv_rf_ram.v",
+  "src/serv_state.v",
+  "src/serv_debug.v",
+  "src/serv_top.v",
+  "src/serv_aligner.v",
+  "src/serv_compdec.v",
+  "src/servile_mux.v",
+  "src/servile_arbiter.v",
+  "src/servile.v",
+  "src/servant_timer.v",
+  "src/servant_gpio.v",
+  "src/servant_mux.v",
+  "src/servant_ram.v",
+  "src/servant.v",
+  "tb_serv.sv",
+]
+top = ["tb_serv"]
+# serv_rf_ram.v zeroes the register file at time 0 under SERV_CLEAR_RAM, which the upstream
+# sim target defines for 4-state simulators.
+defines = ["SERV_CLEAR_RAM", "CORPUS_CYCLES=900"]
+fetch = "fetch.sh"
+probe = "src/servant.v"
+
+[vcd]
+file = "serv.vcd"
+
+[vcd.unmatched]
+"tb_serv.dut.ram.mem[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_serv.dut.rf_ram.memory[*" = "unpacked-array elements, as ram.mem"
+"tb_serv.got[*" = "unpacked-array elements, as ram.mem"

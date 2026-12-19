@@ -1,0 +1,11 @@
+description = "picorv32 with its AXI memory and firmware for 1000 clock cycles (reset, then a few hundred instructions), compared by its whole waveform."
+files = ["src/picorv32.v", "testbench.v"]
+top = ["testbench"]
+defines = ["CORPUS_CYCLES=1000"]
+fetch = "fetch.sh"
+probe = "src/picorv32.v"
+
+[vcd]
+file = "picorv32.vcd"
+# Signals only Clotho dumps. Approved by the maintainer, 2026-12-18.
+unmatched = { "testbench.top.mem.memory[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)", "testbench.top.uut.picorv32_core.cpuregs[*" = "unpacked-array elements, as memory", "testbench.top.uut.picorv32_core.i" = "never assigned (loops behind disabled parameters): Icarus leaves out variables the design never writes", "testbench.top.uut.picorv32_core.mem_16bit_buffer" = "never assigned (COMPRESSED_ISA off), as i", "testbench.trace_file" = "never assigned (its plusarg branch is commented out), as i" }
