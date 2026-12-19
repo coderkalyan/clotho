@@ -841,7 +841,7 @@ endif()
 # suffix, which a final release leaves empty. The git hash is resolved at
 # configure time; a source tree without git (a release tarball) reports
 # "unknown" rather than failing.
-set(CLOTHO_VERSION_SUFFIX "alpha")
+set(CLOTHO_VERSION_SUFFIX "alpha.1")
 set(CLOTHO_VERSION "${PROJECT_VERSION}")
 if(CLOTHO_VERSION_SUFFIX)
   string(APPEND CLOTHO_VERSION "-${CLOTHO_VERSION_SUFFIX}")

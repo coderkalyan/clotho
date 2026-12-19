@@ -49,7 +49,7 @@ Windows (x64; Windows on Arm runs the x64 build emulated), in PowerShell:
 Either installs the latest release into `~/.clotho` (`%USERPROFILE%\.clotho`) after
 checking it against the release's checksums. A release is one self-contained
 `clotho`: `clotho run` and `clotho build` need no compiler, LLVM or other toolchain
-on the machine. Set `CLOTHO_VERSION` (for example `v0.1.0-alpha`) to install a
+on the machine. Set `CLOTHO_VERSION` (for example `v0.1.0-alpha.1`) to install a
 particular release.
 
 ## Quick start

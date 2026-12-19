@@ -178,9 +178,10 @@ holding `bin/clotho`, the README and the license files, and `SHA256SUMS`.
   `install.ps1` installs it there, and runs it emulated. There it must simulate
   `examples/initial.v` and build an executable that prints the same.
 - **Publish.** Only for a `v*` tag, which must name the version `CMakeLists.txt`
-  declares (`v0.1.0-alpha` for 0.1.0 with suffix `alpha`); a version with a suffix
-  is a pre-release. A run by hand builds and checks, and keeps the archives as
-  artifacts.
+  declares (`v0.1.0-alpha.1` for 0.1.0 with suffix `alpha.1`). The release is never
+  marked a pre-release, whatever the suffix: the install scripts install what
+  GitHub's `releases/latest` names, and that leaves pre-releases out. A run by hand
+  builds and checks, and keeps the archives as artifacts.
 
 The binaries are unsigned. Files curl writes carry no quarantine attribute, which
 is what makes Gatekeeper check a binary, and `install.ps1` clears any mark of the

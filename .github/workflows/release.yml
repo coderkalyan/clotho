@@ -198,7 +198,8 @@ jobs:
           set -eux
           cd dist
           sha256sum clotho-* > SHA256SUMS
-          # A version with a suffix (0.1.0-alpha) is a pre-release.
-          case "$TAG" in *-*) pre=--prerelease ;; *) pre= ;; esac
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" $pre --title "Clotho ${TAG#v}" --generate-notes \
+          # Never marked a pre-release, whatever the version's suffix: install.sh and
+          # install.ps1 install what GitHub's releases/latest names, and that leaves
+          # pre-releases out.
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "Clotho ${TAG#v}" --generate-notes \
             clotho-* SHA256SUMS
