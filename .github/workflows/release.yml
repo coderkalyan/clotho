@@ -46,6 +46,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A Linux job runs as root in its container, on a checkout the runner's user owns.
+      # actions/checkout marks the directory safe only for its own git calls, so without
+      # this git refuses the `git rev-parse` CMake runs and `clotho --version` reports
+      # its commit as "unknown".
+      - name: Let git read the checkout
+        if: matrix.image
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Set up the toolchain
         run: .github/scripts/setup-toolchain.sh ${{ matrix.name }}
 
@@ -81,6 +89,14 @@ jobs:
                 echo "tag $GITHUB_REF_NAME does not name the version CMakeLists.txt declares, $version" >&2
                 exit 1
               fi ;;
+          esac
+          # The commit `clotho --version` names is the one this run built.
+          commit=$(build/clotho$EXE --version | sed -n '1s/.*(\([^)]*\)).*/\1/p')
+          case "$GITHUB_SHA" in
+            "${commit:-unknown}"*) ;;
+            *)
+              echo "clotho --version names commit '$commit', not $GITHUB_SHA" >&2
+              exit 1 ;;
           esac
           # Linux: glibc's libraries; macOS: libSystem; Windows: system DLLs.
           case "$RUNNER_OS" in

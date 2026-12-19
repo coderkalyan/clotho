@@ -127,6 +127,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A Linux job runs as root in its container, on a checkout the runner's user owns.
+      # actions/checkout marks the directory safe only for its own git calls, so without
+      # this git refuses the `git rev-parse` CMake runs and `clotho --version` reports
+      # its commit as "unknown".
+      - name: Let git read the checkout
+        if: matrix.image
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       # ccache's and Zig's caches, in the workspace so they can be restored
       # (below). Set here rather than from `github.workspace`, which names the
       # host's path even inside a Linux job's container.

@@ -170,7 +170,8 @@ holding `bin/clotho`, the README and the license files, and `SHA256SUMS`.
   loader, which glibc 2.28 still splits), libSystem on macOS, and system DLLs on
   Windows; the Package step prints the list. Linux builds in the manylinux_2_28
   container, so glibc 2.28 is the oldest it runs on; macOS targets 13.0. The full
-  suite runs on each.
+  suite runs on each, and the Package step fails a binary whose `--version` does
+  not name the commit it was built from.
 - **Check.** Each archive is installed by the install script, from the run's own
   files (`CLOTHO_BASE_URL=file://...`), on a machine with nothing to lend it: a
   bare AlmaLinux 8 container, and the stock macOS runner and Windows runners (in
