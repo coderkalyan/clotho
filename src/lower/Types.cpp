@@ -399,14 +399,17 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // unpacked union has no slang-dictated width. tagBits = ceil(log2 n).
         const uint32_t tag_bits =
           ut.isTagged && nmembers > 1 ? static_cast<uint32_t>(std::bit_width(nmembers - 1)) : 0;
-        check_value_width(max_width + tag_bits, four, cur_range_);
+        // A union with no payload and no tag (one `void` member) still holds one
+        // bit: a value has at least one, and the bound below would wrap at 0.
+        const uint32_t width = std::max<uint32_t>(max_width + tag_bits, 1);
+        check_value_width(width, four, cur_range_);
 
         ir::Type t;
         t.kind      = ir::Type::Kind::Struct;
         t.is_packed = true;
         t.is_union  = true;
         t.element   = four ? module_.pool.logic_type : module_.pool.bit_type;
-        t.left      = max_width + tag_bits - 1;
+        t.left      = width - 1;
         t.right     = 0;
         t.fields_id = module_.pool.intern_struct_fields(std::move(fields));
 
