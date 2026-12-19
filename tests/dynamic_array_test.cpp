@@ -1281,3 +1281,29 @@ TEST_CASE("a signed narrow or very wide index into a dynamic array is compared a
     )";
     CHECK(run_capture(src) == "xx 00\n23 23\nxx 00\n21 21\n21 22\n");
 }
+
+// LRM 13.4: a user function whose first argument is a dynamic array and that
+// returns one is an ordinary call, not a built-in array method: as an assignment
+// source, as a receiver (`f(a).size()`) and as a statement.
+TEST_CASE("a user function taking and returning a dynamic array is a user call") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef int da_t[];
+            int calls;
+            function da_t grow(da_t a, int n);
+                da_t r;
+                r = new[a.size() + n];
+                calls++;
+                return r;
+            endfunction
+            initial begin
+                da_t a, b;
+                a = new[2];
+                b = grow(a, 1);
+                grow(a, 0);
+                $display("%0d %0d %0d", b.size(), grow(a, 2).size(), calls);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "3 4 3\n");
+}
