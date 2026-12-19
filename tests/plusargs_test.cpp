@@ -620,7 +620,7 @@ P13 NOPE=d v[7:0] absent rc=0 v=1010010110100101
 }
 
 // $value$plusargs with real destinations and the e / f / g conversions (#86). Rows of the oracle's
-// design (LRM 21.6 and 6.12.1), and three wide ones (W) of the same reading as in real_test.cpp.
+// design (LRM 21.6 and 6.12.1), and three wide ones (X) of the same reading as in real_test.cpp.
 TEST_CASE("$value$plusargs: %e %f %g and real destinations") {
     constexpr std::string_view src = R"(
 module t;
@@ -663,11 +663,11 @@ module t;
     reset(); rc = ($value$plusargs("FREQ+%0F", r) != 0);
     $display("Q22 FREQ 0F real (LRM example) rc=%0d v=%g", rc, r);
     reset(); rc = ($value$plusargs("BIGD=%d", r) != 0);
-    $display("W1 BIGD d 2**63 real rc=%0d v=%g", rc, r);
+    $display("X1 BIGD d 2**63 real rc=%0d v=%g", rc, r);
     reset(); rc = ($value$plusargs("NBIGD=%d", r) != 0);
-    $display("W2 NBIGD d -2**63 real rc=%0d v=%g", rc, r);
+    $display("X2 NBIGD d -2**63 real rc=%0d v=%g", rc, r);
     reset(); rc = ($value$plusargs("WIDEH=%h", r) != 0);
-    $display("W3 WIDEH h 2**64 real rc=%0d v=%g", rc, r);
+    $display("X3 WIDEH h 2**64 real rc=%0d v=%g", rc, r);
   end
 endmodule
 )";
@@ -703,8 +703,8 @@ Q18 BIGS f shortreal rc=1 v=7f800000
 Q20 E f no remainder real rc=1 v=0
 Q21 NOPE f absent real rc=0 v=7.5
 Q22 FREQ 0F real (LRM example) rc=1 v=9.234
-W1 BIGD d 2**63 real rc=1 v=9.22337e+18
-W2 NBIGD d -2**63 real rc=1 v=-9.22337e+18
-W3 WIDEH h 2**64 real rc=1 v=1.84467e+19
+X1 BIGD d 2**63 real rc=1 v=9.22337e+18
+X2 NBIGD d -2**63 real rc=1 v=-9.22337e+18
+X3 WIDEH h 2**64 real rc=1 v=1.84467e+19
 )");
 }

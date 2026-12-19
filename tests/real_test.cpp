@@ -920,7 +920,7 @@ TEST_CASE("a real task formal survives a timing suspend") {
 // $fscanf / $sscanf into real, shortreal, realtime, integral and string destinations. The
 // design and the expected output are the oracle's, derived from LRM 21.3.4.3 (Table 21-7),
 // 6.12.1 and the maintainer's decided readings, not from Clotho; each line is a row of it
-// (the $fscanf rows read one file in order, so they are all there). The W rows are not the
+// (the $fscanf rows read one file in order, so they are all there). The X rows are not the
 // oracle's: an integral conversion into a real is the decimal value as a real, however many
 // digits it has (the maintainer's reading), so 2**64 is 1.84467e+19.
 TEST_CASE("%e %f %g and real destinations of $fscanf and $sscanf") {
@@ -944,12 +944,16 @@ module t;
     $display("D06 h 7fffffff real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("10", "%h", r);
     $display("D07 h 10 real rc=%0d v=%g", rc, r);
+    reset(); rc = $sscanf("fx", "%h", r);
+    $display("D08 h fx real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("x", "%d", r);
     $display("D09 d x real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("42", "%d", sr);
     $display("D10 d 42 shortreal rc=%0d v=%g", rc, sr);
     reset(); rc = $sscanf("x", "%d", sr);
     $display("D18 d x shortreal rc=%0d v=%g", rc, sr);
+    reset(); rc = $sscanf("42", "%d", rt);
+    $display("D19 d 42 realtime rc=%0d v=%g", rc, rt);
     reset(); rc = $sscanf("2.5", "%f", r);
     $display("F01 f 2.5 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("-2.5", "%f", r);
@@ -1040,6 +1044,8 @@ module t;
     $display("O12 f -1e100 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
     reset(); rc = $sscanf("3.5e38", "%f", sr);
     $display("O13 f 3.5e38 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
+    reset(); rc = $sscanf("3.4e38", "%f", sr);
+    $display("O15 f 3.4e38 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
     reset(); rc = $sscanf("1e39", "%f", sr);
     $display("O17 f 1e39 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
     reset(); rc = $sscanf("3.14159", "%5f", r);
@@ -1084,15 +1090,15 @@ module t;
     reset(); rc = $fscanf(fd, "%f", r);
     $display("FS05 f no digits: r rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("18446744073709551616", "%d", r);
-    $display("W1 d 2**64 rc=%0d v=%g", rc, r);
+    $display("X1 d 2**64 rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("-18446744073709551616", "%d", r);
-    $display("W2 d -2**64 rc=%0d v=%g", rc, r);
+    $display("X2 d -2**64 rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("10000000000000000", "%h", r);
-    $display("W3 h 2**64 rc=%0d v=%g", rc, r);
+    $display("X3 h 2**64 rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("2000000000000000000000", "%o", r);
-    $display("W4 o 2**64 rc=%0d v=%g", rc, r);
+    $display("X4 o 2**64 rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("10000000000000000000000000000000000000000000000000000000000000000", "%b", sr);
-    $display("W5 b 2**64 shortreal rc=%0d v=%g", rc, sr);
+    $display("X5 b 2**64 shortreal rc=%0d v=%g", rc, sr);
   end
 endmodule
 )";
@@ -1110,9 +1116,11 @@ D03 d 0 real rc=1 v=0
 D04 d +5 real rc=1 v=5
 D06 h 7fffffff real rc=1 v=2.14748e+09
 D07 h 10 real rc=1 v=16
+D08 h fx real rc=1 v=240
 D09 d x real rc=1 v=0
 D10 d 42 shortreal rc=1 v=42
 D18 d x shortreal rc=1 v=0
+D19 d 42 realtime rc=1 v=42
 F01 f 2.5 real rc=1 v=2.5
 F02 f -2.5 real rc=1 v=-2.5
 F03 f +2.5 real rc=1 v=2.5
@@ -1158,6 +1166,7 @@ O05 f 1.7e308 real rc=1 v=7fee42d130773b76
 O11 f 1e100 shortreal rc=1 v=7f800000
 O12 f -1e100 shortreal rc=1 v=ff800000
 O13 f 3.5e38 shortreal rc=1 v=7f800000
+O15 f 3.4e38 shortreal rc=1 v=7f7fc99e
 O17 f 1e39 shortreal rc=1 v=7f800000
 W01 5f 3.14159 real rc=1 v=3.141
 W02 5f then d: real rc=2 v=3.141
@@ -1181,10 +1190,10 @@ FS03 f f: s v=[2.5]
 FS04 f f overflow: r rc=2 v=7ff0000000000000
 FS04 f f overflow: sr v=7f800000
 FS05 f no digits: r rc=0 v=7.5
-W1 d 2**64 rc=1 v=1.84467e+19
-W2 d -2**64 rc=1 v=-1.84467e+19
-W3 h 2**64 rc=1 v=1.84467e+19
-W4 o 2**64 rc=1 v=1.84467e+19
-W5 b 2**64 shortreal rc=1 v=1.84467e+19
+X1 d 2**64 rc=1 v=1.84467e+19
+X2 d -2**64 rc=1 v=-1.84467e+19
+X3 h 2**64 rc=1 v=1.84467e+19
+X4 o 2**64 rc=1 v=1.84467e+19
+X5 b 2**64 shortreal rc=1 v=1.84467e+19
 )");
 }
