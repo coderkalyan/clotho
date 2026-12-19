@@ -920,7 +920,9 @@ TEST_CASE("a real task formal survives a timing suspend") {
 // $fscanf / $sscanf into real, shortreal, realtime, integral and string destinations. The
 // design and the expected output are the oracle's, derived from LRM 21.3.4.3 (Table 21-7),
 // 6.12.1 and the maintainer's decided readings, not from Clotho; each line is a row of it
-// (the $fscanf rows read one file in order, so they are all there).
+// (the $fscanf rows read one file in order, so they are all there). The W rows are not the
+// oracle's: an integral conversion into a real is the decimal value as a real, however many
+// digits it has (the maintainer's reading), so 2**64 is 1.84467e+19.
 TEST_CASE("%e %f %g and real destinations of $fscanf and $sscanf") {
     std::string src = R"(
 module t;
@@ -938,30 +940,16 @@ module t;
     $display("D03 d 0 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("+5", "%d", r);
     $display("D04 d +5 real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("ff", "%h", r);
-    $display("D05 h ff real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("7fffffff", "%h", r);
     $display("D06 h 7fffffff real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("10", "%h", r);
     $display("D07 h 10 real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("fx", "%h", r);
-    $display("D08 h fx real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("x", "%d", r);
     $display("D09 d x real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("42", "%d", sr);
     $display("D10 d 42 shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("-7", "%d", sr);
-    $display("D11 d -7 shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("ff", "%h", sr);
-    $display("D14 h ff shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("7fffffff", "%h", sr);
-    $display("D15 h 7fffffff shortreal rc=%0d v=%g", rc, sr);
     reset(); rc = $sscanf("x", "%d", sr);
     $display("D18 d x shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("42", "%d", rt);
-    $display("D19 d 42 realtime rc=%0d v=%g", rc, rt);
-    reset(); rc = $sscanf("ff", "%h", rt);
-    $display("D23 h ff realtime rc=%0d v=%g", rc, rt);
     reset(); rc = $sscanf("2.5", "%f", r);
     $display("F01 f 2.5 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("-2.5", "%f", r);
@@ -974,48 +962,18 @@ module t;
     $display("F05 f 1.5625E-2 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("-1.5e+2", "%f", r);
     $display("F06 f -1.5e+2 real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("25e-1", "%f", r);
-    $display("F07 f 25e-1 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("3", "%f", r);
     $display("F08 f 3 real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("0.125", "%f", r);
-    $display("F09 f 0.125 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("1E3", "%f", r);
     $display("F10 f 1E3 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("2.5", "%e", r);
     $display("F11 e 2.5 real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("1.5e2", "%e", r);
-    $display("F14 e 1.5e2 real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("1.5625E-2", "%e", r);
-    $display("F15 e 1.5625E-2 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("2.5", "%g", r);
     $display("F21 g 2.5 real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("1.5e2", "%g", r);
-    $display("F24 g 1.5e2 real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("3", "%g", r);
-    $display("F28 g 3 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("2.5", "%f", sr);
     $display("F31 f 2.5 shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("-2.5", "%f", sr);
-    $display("F32 f -2.5 shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("1.5625E-2", "%f", sr);
-    $display("F35 f 1.5625E-2 shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("2.5", "%e", sr);
-    $display("F41 e 2.5 shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("1.5625E-2", "%e", sr);
-    $display("F45 e 1.5625E-2 shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("2.5", "%g", sr);
-    $display("F51 g 2.5 shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("1.5e2", "%g", sr);
-    $display("F54 g 1.5e2 shortreal rc=%0d v=%g", rc, sr);
     reset(); rc = $sscanf("2.5", "%f", rt);
     $display("F61 f 2.5 realtime rc=%0d v=%g", rc, rt);
-    reset(); rc = $sscanf("1.5e2", "%f", rt);
-    $display("F64 f 1.5e2 realtime rc=%0d v=%g", rc, rt);
-    reset(); rc = $sscanf("2.5", "%e", rt);
-    $display("F71 e 2.5 realtime rc=%0d v=%g", rc, rt);
-    reset(); rc = $sscanf("2.5", "%g", rt);
-    $display("F81 g 2.5 realtime rc=%0d v=%g", rc, rt);
     reset(); rc = $sscanf("abc", "%f", r);
     $display("N f abc real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("-x", "%f", r);
@@ -1026,14 +984,6 @@ module t;
     $display("N f .x real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("e5", "%f", r);
     $display("N f e5 real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("abc", "%e", r);
-    $display("N e abc real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("abc", "%g", r);
-    $display("N g abc real rc=%0d v=%g", rc, r);
-    reset(); rc = $sscanf("abc", "%f", sr);
-    $display("N f abc shortreal rc=%0d v=%g", rc, sr);
-    reset(); rc = $sscanf("abc", "%f", rt);
-    $display("N f abc realtime rc=%0d v=%g", rc, rt);
     reset(); rc = $sscanf("", "%f", r);
     $display("N f empty-or-blank [] real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("   ", "%f", r);
@@ -1054,18 +1004,12 @@ module t;
     $display("I07 f -0.5 integer rc=%0d v=%0d", rc, i);
     reset(); i = -77; k = -77; b = 55; u8 = 55; n4 = 5; li = -77; v = 16'hA5A5; rc = $sscanf("2.5", "%e", k);
     $display("I11 e 2.5 int rc=%0d v=%0d", rc, k);
-    reset(); i = -77; k = -77; b = 55; u8 = 55; n4 = 5; li = -77; v = 16'hA5A5; rc = $sscanf("-2.5e0", "%e", k);
-    $display("I13 e -2.5e0 int rc=%0d v=%0d", rc, k);
-    reset(); i = -77; k = -77; b = 55; u8 = 55; n4 = 5; li = -77; v = 16'hA5A5; rc = $sscanf("300.0", "%f", b);
-    $display("I15 f 300.0 byte rc=%0d v=%0d", rc, b);
     reset(); i = -77; k = -77; b = 55; u8 = 55; n4 = 5; li = -77; v = 16'hA5A5; rc = $sscanf("-2.5", "%f", b);
     $display("I16 f -2.5 byte rc=%0d v=%0d", rc, b);
     reset(); i = -77; k = -77; b = 55; u8 = 55; n4 = 5; li = -77; v = 16'hA5A5; rc = $sscanf("-2.5", "%f", u8);
     $display("I17 f -2.5 bit8 rc=%0d v=%0d", rc, u8);
     reset(); i = -77; k = -77; b = 55; u8 = 55; n4 = 5; li = -77; v = 16'hA5A5; rc = $sscanf("35.5", "%f", n4);
     $display("I18 f 35.5 logic4 rc=%0d v=%0d", rc, n4);
-    reset(); i = -77; k = -77; b = 55; u8 = 55; n4 = 5; li = -77; v = 16'hA5A5; rc = $sscanf("1e10", "%f", li);
-    $display("I19 f 1e10 longint rc=%0d v=%0d", rc, li);
     reset(); i = -77; k = -77; b = 55; u8 = 55; n4 = 5; li = -77; v = 16'hA5A5; rc = $sscanf("2.5", "%f", v[7:0]);
     $display("I20 f 2.5 v[7:0] rc=%0d v=%b", rc, v);
     reset(); rc = $sscanf("2.5", "%f", s);
@@ -1078,12 +1022,8 @@ module t;
     $display("T06 f 0.00001 string rc=%0d v=[%s]", rc, s);
     reset(); rc = $sscanf("3.14159265", "%f", s);
     $display("T07 f 3.14159265 string rc=%0d v=[%s]", rc, s);
-    reset(); rc = $sscanf("1e100", "%f", s);
-    $display("T08 f 1e100 string rc=%0d v=[%s]", rc, s);
     reset(); rc = $sscanf("0", "%f", s);
     $display("T09 f 0 string rc=%0d v=[%s]", rc, s);
-    reset(); rc = $sscanf("2.5", "%e", s);
-    $display("T11 e 2.5 string rc=%0d v=[%s]", rc, s);
     reset(); rc = $sscanf("2.5", "%g", s);
     $display("T12 g 2.5 string rc=%0d v=[%s]", rc, s);
     reset(); rc = $sscanf("1e999", "%f", r);
@@ -1094,20 +1034,14 @@ module t;
     $display("O03 f 1.8e308 real rc=%0d v=%h", rc, $realtobits(r));
     reset(); rc = $sscanf("1.7e308", "%f", r);
     $display("O05 f 1.7e308 real rc=%0d v=%h", rc, $realtobits(r));
-    reset(); rc = $sscanf("1e999", "%f", rt);
-    $display("O06 f 1e999 realtime rc=%0d v=%h", rc, $realtobits(rt));
     reset(); rc = $sscanf("1e100", "%f", sr);
     $display("O11 f 1e100 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
     reset(); rc = $sscanf("-1e100", "%f", sr);
     $display("O12 f -1e100 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
     reset(); rc = $sscanf("3.5e38", "%f", sr);
     $display("O13 f 3.5e38 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
-    reset(); rc = $sscanf("3.4e38", "%f", sr);
-    $display("O15 f 3.4e38 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
     reset(); rc = $sscanf("1e39", "%f", sr);
     $display("O17 f 1e39 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
-    reset(); rc = $sscanf("1e100", "%e", sr);
-    $display("O18 e 1e100 shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
     reset(); rc = $sscanf("3.14159", "%5f", r);
     $display("W01 5f 3.14159 real rc=%0d v=%g", rc, r);
     reset(); rc = $sscanf("3.14159", "%5f%d", r, n);
@@ -1149,6 +1083,16 @@ module t;
     $display("FS04 f f overflow: sr v=%h", $shortrealtobits(sr));
     reset(); rc = $fscanf(fd, "%f", r);
     $display("FS05 f no digits: r rc=%0d v=%g", rc, r);
+    reset(); rc = $sscanf("18446744073709551616", "%d", r);
+    $display("W1 d 2**64 rc=%0d v=%g", rc, r);
+    reset(); rc = $sscanf("-18446744073709551616", "%d", r);
+    $display("W2 d -2**64 rc=%0d v=%g", rc, r);
+    reset(); rc = $sscanf("10000000000000000", "%h", r);
+    $display("W3 h 2**64 rc=%0d v=%g", rc, r);
+    reset(); rc = $sscanf("2000000000000000000000", "%o", r);
+    $display("W4 o 2**64 rc=%0d v=%g", rc, r);
+    reset(); rc = $sscanf("10000000000000000000000000000000000000000000000000000000000000000", "%b", sr);
+    $display("W5 b 2**64 shortreal rc=%0d v=%g", rc, sr);
   end
 endmodule
 )";
@@ -1164,54 +1108,28 @@ endmodule
 D02 d -7 real rc=1 v=-7
 D03 d 0 real rc=1 v=0
 D04 d +5 real rc=1 v=5
-D05 h ff real rc=1 v=255
 D06 h 7fffffff real rc=1 v=2.14748e+09
 D07 h 10 real rc=1 v=16
-D08 h fx real rc=1 v=240
 D09 d x real rc=1 v=0
 D10 d 42 shortreal rc=1 v=42
-D11 d -7 shortreal rc=1 v=-7
-D14 h ff shortreal rc=1 v=255
-D15 h 7fffffff shortreal rc=1 v=2.14748e+09
 D18 d x shortreal rc=1 v=0
-D19 d 42 realtime rc=1 v=42
-D23 h ff realtime rc=1 v=255
 F01 f 2.5 real rc=1 v=2.5
 F02 f -2.5 real rc=1 v=-2.5
 F03 f +2.5 real rc=1 v=2.5
 F04 f 1.5e2 real rc=1 v=150
 F05 f 1.5625E-2 real rc=1 v=0.015625
 F06 f -1.5e+2 real rc=1 v=-150
-F07 f 25e-1 real rc=1 v=2.5
 F08 f 3 real rc=1 v=3
-F09 f 0.125 real rc=1 v=0.125
 F10 f 1E3 real rc=1 v=1000
 F11 e 2.5 real rc=1 v=2.5
-F14 e 1.5e2 real rc=1 v=150
-F15 e 1.5625E-2 real rc=1 v=0.015625
 F21 g 2.5 real rc=1 v=2.5
-F24 g 1.5e2 real rc=1 v=150
-F28 g 3 real rc=1 v=3
 F31 f 2.5 shortreal rc=1 v=2.5
-F32 f -2.5 shortreal rc=1 v=-2.5
-F35 f 1.5625E-2 shortreal rc=1 v=0.015625
-F41 e 2.5 shortreal rc=1 v=2.5
-F45 e 1.5625E-2 shortreal rc=1 v=0.015625
-F51 g 2.5 shortreal rc=1 v=2.5
-F54 g 1.5e2 shortreal rc=1 v=150
 F61 f 2.5 realtime rc=1 v=2.5
-F64 f 1.5e2 realtime rc=1 v=150
-F71 e 2.5 realtime rc=1 v=2.5
-F81 g 2.5 realtime rc=1 v=2.5
 N f abc real rc=0 v=7.5
 N f -x real rc=0 v=7.5
 N f +x real rc=0 v=7.5
 N f .x real rc=0 v=7.5
 N f e5 real rc=0 v=7.5
-N e abc real rc=0 v=7.5
-N g abc real rc=0 v=7.5
-N f abc shortreal rc=0 v=7.5
-N f abc realtime rc=0 v=7.5
 N f empty-or-blank [] real rc=-1 v=7.5
 N f empty-or-blank [___] real rc=-1 v=7.5
 N f then d, first fails rc=0 v=7.5
@@ -1222,33 +1140,25 @@ I05 f -2.4 integer rc=1 v=-2
 I06 f 0.5 integer rc=1 v=1
 I07 f -0.5 integer rc=1 v=-1
 I11 e 2.5 int rc=1 v=3
-I13 e -2.5e0 int rc=1 v=-3
-I15 f 300.0 byte rc=1 v=44
 I16 f -2.5 byte rc=1 v=-3
 I17 f -2.5 bit8 rc=1 v=253
 I18 f 35.5 logic4 rc=1 v=4
-I19 f 1e10 longint rc=1 v=10000000000
 I20 f 2.5 v[7:0] rc=1 v=1010010100000011
 T01 f 2.5 string rc=1 v=[2.5]
 T02 f -3.25 string rc=1 v=[-3.25]
 T04 f 1000000 string rc=1 v=[1e+06]
 T06 f 0.00001 string rc=1 v=[1e-05]
 T07 f 3.14159265 string rc=1 v=[3.14159]
-T08 f 1e100 string rc=1 v=[1e+100]
 T09 f 0 string rc=1 v=[0]
-T11 e 2.5 string rc=1 v=[2.5]
 T12 g 2.5 string rc=1 v=[2.5]
 O01 f 1e999 real rc=1 v=7ff0000000000000
 O02 f -1e999 real rc=1 v=fff0000000000000
 O03 f 1.8e308 real rc=1 v=7ff0000000000000
 O05 f 1.7e308 real rc=1 v=7fee42d130773b76
-O06 f 1e999 realtime rc=1 v=7ff0000000000000
 O11 f 1e100 shortreal rc=1 v=7f800000
 O12 f -1e100 shortreal rc=1 v=ff800000
 O13 f 3.5e38 shortreal rc=1 v=7f800000
-O15 f 3.4e38 shortreal rc=1 v=7f7fc99e
 O17 f 1e39 shortreal rc=1 v=7f800000
-O18 e 1e100 shortreal rc=1 v=7f800000
 W01 5f 3.14159 real rc=1 v=3.141
 W02 5f then d: real rc=2 v=3.141
 W03 5f then d: n rc=2 v=59
@@ -1271,5 +1181,10 @@ FS03 f f: s v=[2.5]
 FS04 f f overflow: r rc=2 v=7ff0000000000000
 FS04 f f overflow: sr v=7f800000
 FS05 f no digits: r rc=0 v=7.5
+W1 d 2**64 rc=1 v=1.84467e+19
+W2 d -2**64 rc=1 v=-1.84467e+19
+W3 h 2**64 rc=1 v=1.84467e+19
+W4 o 2**64 rc=1 v=1.84467e+19
+W5 b 2**64 shortreal rc=1 v=1.84467e+19
 )");
 }

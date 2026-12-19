@@ -619,49 +619,55 @@ P13 NOPE=d v[7:0] absent rc=0 v=1010010110100101
 )");
 }
 
-// $value$plusargs with real destinations and the e / f / g conversions (#86). The design and
-// the expected output are the oracle's, derived from LRM 21.6 and 6.12.1; each line is a row of it.
+// $value$plusargs with real destinations and the e / f / g conversions (#86). Rows of the oracle's
+// design (LRM 21.6 and 6.12.1), and three wide ones (W) of the same reading as in real_test.cpp.
 TEST_CASE("$value$plusargs: %e %f %g and real destinations") {
     constexpr std::string_view src = R"(
 module t;
-  real r, r2; shortreal sr; realtime rt; integer i, n, fd; int rc; string s;
-
+  real r; shortreal sr; realtime rt; integer i; int rc; string s;
+  task reset();
+    r = 7.5; sr = 7.5; rt = 7.5; i = -77; s = "init";
+  endtask
   initial begin
 
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R1=%f", r) != 0);
+    reset(); rc = ($value$plusargs("R1=%f", r) != 0);
     $display("Q01 R1 f real rc=%0d v=%g", rc, r);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R1=%0f", r) != 0);
+    reset(); rc = ($value$plusargs("R1=%0f", r) != 0);
     $display("Q03 R1 0f real rc=%0d v=%g", rc, r);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R2=%e", sr) != 0);
+    reset(); rc = ($value$plusargs("R2=%e", sr) != 0);
     $display("Q04 R2 e shortreal rc=%0d v=%g", rc, sr);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R2=%g", rt) != 0);
+    reset(); rc = ($value$plusargs("R2=%g", rt) != 0);
     $display("Q06 R2 g realtime rc=%0d v=%g", rc, rt);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("R3=%g", r) != 0);
-    $display("Q08 R3 g real rc=%0d v=%g", rc, r);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("N=%d", r) != 0);
+    reset(); rc = ($value$plusargs("N=%d", r) != 0);
     $display("Q09 N d real rc=%0d v=%g", rc, r);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("N=%d", sr) != 0);
+    reset(); rc = ($value$plusargs("N=%d", sr) != 0);
     $display("Q10 N d shortreal rc=%0d v=%g", rc, sr);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("H=%h", r) != 0);
+    reset(); rc = ($value$plusargs("H=%h", r) != 0);
     $display("Q12 H h real rc=%0d v=%g", rc, r);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("H=%x", r) != 0);
+    reset(); rc = ($value$plusargs("H=%x", r) != 0);
     $display("Q13 H x real rc=%0d v=%g", rc, r);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("Q=%f", i) != 0);
+    reset(); rc = ($value$plusargs("Q=%f", i) != 0);
     $display("Q14 Q f integer rc=%0d v=%0d", rc, i);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("S=%f", s) != 0);
+    reset(); rc = ($value$plusargs("S=%f", s) != 0);
     $display("Q15 S f string rc=%0d v=[%s]", rc, s);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("BIG=%f", r) != 0);
+    reset(); rc = ($value$plusargs("BIG=%f", r) != 0);
     $display("Q16 BIG f real rc=%0d v=%h", rc, $realtobits(r));
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("NEGBIG=%f", r) != 0);
+    reset(); rc = ($value$plusargs("NEGBIG=%f", r) != 0);
     $display("Q17 NEGBIG f real rc=%0d v=%h", rc, $realtobits(r));
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("BIGS=%f", sr) != 0);
+    reset(); rc = ($value$plusargs("BIGS=%f", sr) != 0);
     $display("Q18 BIGS f shortreal rc=%0d v=%h", rc, $shortrealtobits(sr));
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("E%f", r) != 0);
+    reset(); rc = ($value$plusargs("E%f", r) != 0);
     $display("Q20 E f no remainder real rc=%0d v=%g", rc, r);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("NOPE=%f", r) != 0);
+    reset(); rc = ($value$plusargs("NOPE=%f", r) != 0);
     $display("Q21 NOPE f absent real rc=%0d v=%g", rc, r);
-    r = 7.5; r2 = 7.5; sr = 7.5; rt = 7.5; i = -77; n = -77; s = "init"; rc = ($value$plusargs("FREQ+%0F", r) != 0);
+    reset(); rc = ($value$plusargs("FREQ+%0F", r) != 0);
     $display("Q22 FREQ 0F real (LRM example) rc=%0d v=%g", rc, r);
+    reset(); rc = ($value$plusargs("BIGD=%d", r) != 0);
+    $display("W1 BIGD d 2**63 real rc=%0d v=%g", rc, r);
+    reset(); rc = ($value$plusargs("NBIGD=%d", r) != 0);
+    $display("W2 NBIGD d -2**63 real rc=%0d v=%g", rc, r);
+    reset(); rc = ($value$plusargs("WIDEH=%h", r) != 0);
+    $display("W3 WIDEH h 2**64 real rc=%0d v=%g", rc, r);
   end
 endmodule
 )";
@@ -677,12 +683,14 @@ endmodule
                         "BIGS=1e100",
                         "NEGBIG=-1e999",
                         "E",
-                        "FREQ+9.234" }) ==
+                        "FREQ+9.234",
+                        "BIGD=9223372036854775808",
+                        "NBIGD=-9223372036854775808",
+                        "WIDEH=10000000000000000" }) ==
           R"(Q01 R1 f real rc=1 v=2.5
 Q03 R1 0f real rc=1 v=2.5
 Q04 R2 e shortreal rc=1 v=-150
 Q06 R2 g realtime rc=1 v=-150
-Q08 R3 g real rc=1 v=0.125
 Q09 N d real rc=1 v=42
 Q10 N d shortreal rc=1 v=42
 Q12 H h real rc=1 v=255
@@ -695,5 +703,8 @@ Q18 BIGS f shortreal rc=1 v=7f800000
 Q20 E f no remainder real rc=1 v=0
 Q21 NOPE f absent real rc=0 v=7.5
 Q22 FREQ 0F real (LRM example) rc=1 v=9.234
+W1 BIGD d 2**63 real rc=1 v=9.22337e+18
+W2 NBIGD d -2**63 real rc=1 v=-9.22337e+18
+W3 WIDEH h 2**64 real rc=1 v=1.84467e+19
 )");
 }

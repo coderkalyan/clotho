@@ -451,7 +451,7 @@ size_t shortest_double(char* out, double d) {
 }
 
 } // namespace rt_internal
-namespace {
+namespace rt_internal {
 
 #if defined(_WIN32)
 _locale_t g_c_locale = nullptr;
@@ -488,6 +488,9 @@ float strtof_c(const char* s) {
     return strtof_l(s, nullptr, g_c_locale);
 #endif
 }
+
+} // namespace rt_internal
+namespace {
 
 // std::from_chars(first, last, value) for a double whose `value` starts at 0.0,
 // the contract rt_string_atoreal was written against: the longest prefix that is
@@ -575,18 +578,6 @@ double parse_double(const char* first, const char* last) {
 }
 
 } // namespace
-
-namespace rt_internal {
-
-double c_strtod(const char* s) {
-    return strtod_c(s);
-}
-
-float c_strtof(const char* s) {
-    return strtof_c(s);
-}
-
-} // namespace rt_internal
 
 extern "C" int32_t rt_string_atoi(const rt_string* s) {
     return str_atoi_base(s, 10);

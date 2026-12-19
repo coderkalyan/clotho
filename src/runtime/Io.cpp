@@ -617,21 +617,14 @@ int hex_digit(char c);
 int bin_digit(char c);
 
 // A character source for the scan engine: a file ($fscanf) or an in-memory buffer
-// ($sscanf), with one character of pushback, and `held`, the characters a float
-// field read ahead of and gives back (several, so they cannot go to ungetc).
+// ($sscanf), with one character of pushback.
 struct ScanSource {
     std::FILE*     f   = nullptr;
     const uint8_t* buf = nullptr;
     size_t         len = 0;
     size_t         pos = 0;
-    std::string    held; // top of the stack (back) is the next character
 
     int get() {
-        if (!held.empty()) {
-            const auto c = static_cast<unsigned char>(held.back());
-            held.pop_back();
-            return c;
-        }
         if (f != nullptr) {
             return std::fgetc(f);
         }
@@ -641,26 +634,11 @@ struct ScanSource {
         if (c < 0) { // EOF, or the field-full sentinel of scan_float_text
             return;
         }
-        if (!held.empty()) {
-            held.push_back(static_cast<char>(c));
-        } else if (f != nullptr) {
+        if (f != nullptr) {
             std::ungetc(c, f);
         } else if (pos > 0) {
             --pos;
         }
-    }
-    // Give back `chars`, which were read in this order, so they are read again in it.
-    void give_back(std::string_view chars) {
-        for (size_t k = chars.size(); k-- > 0;) {
-            held.push_back(chars[k]);
-        }
-    }
-    // Return what is still held to the file, for the next reader of the stream.
-    void release() {
-        for (size_t k = 0; f != nullptr && k < held.size(); ++k) {
-            std::ungetc(static_cast<unsigned char>(held[k]), f);
-        }
-        held.clear();
     }
 };
 
@@ -675,10 +653,9 @@ void skip_ws(ScanSource& src) {
 // The text of one %e / %f / %g field, which is what Table 21-7 describes and nothing
 // else: an optional sign, a string of digits optionally containing a decimal point,
 // and an optional exponent part (e or E, an optional sign, a string of digits), within
-// `maxw` characters when that is not 0. False when no digit is in the mantissa; what was
-// read stays consumed, as it does for a conflicting character of any other conversion,
-// and `at_eof` says the input ended inside it. An exponent marker that no digit follows
-// is not part of the field and is given back.
+// `maxw` characters when that is not 0. False when no digit is in the mantissa, or none
+// follows an exponent marker; what was read stays consumed, as it does for a conflicting
+// character of any other conversion, and `at_eof` says the input ended inside it.
 bool scan_float_text(ScanSource& src, uint32_t maxw, std::string& text, bool& at_eof) {
     uint32_t   used = 0;
     const auto next = [&]() -> int {
@@ -710,24 +687,21 @@ bool scan_float_text(ScanSource& src, uint32_t maxw, std::string& text, bool& at
         return false;
     }
     if (c == 'e' || c == 'E') {
-        std::string tail(1, static_cast<char>(c));
-        int         d = next();
-        if (d == '+' || d == '-') {
-            tail.push_back(static_cast<char>(d));
-            d = next();
+        // The exponent part is complete or the field is not a number: with one character of
+        // pushback, the marker (and its sign) cannot be given back after a look-ahead.
+        text.push_back(static_cast<char>(c));
+        c = next();
+        if (c == '+' || c == '-') {
+            text.push_back(static_cast<char>(c));
+            c = next();
         }
-        if (digit(d)) {
-            text += tail;
-            for (; digit(d); d = next()) {
-                text.push_back(static_cast<char>(d));
-            }
-            c = d;
-        } else {
-            if (d >= 0) {
-                tail.push_back(static_cast<char>(d));
-            }
-            src.give_back(tail);
-            c = -2;
+        if (!digit(c)) {
+            at_eof = c == EOF;
+            src.unget(c);
+            return false;
+        }
+        for (; digit(c); c = next()) {
+            text.push_back(static_cast<char>(c));
         }
     }
     src.unget(c);
@@ -749,12 +723,29 @@ long double planes_to_real(const std::vector<uint64_t>& must, bool negative) {
     return negative ? -v : v;
 }
 
-// A real as the `n` little-endian words of the integer an assignment makes of it: rounded
-// to the nearest integer, a tie away from zero (LRM 6.12.1), and the low bits when it does
-// not fit. An infinity or a NaN has no integer, and is 0.
+// Store a real or shortreal (`width` 64 or 32) as the IEEE-754 bit pattern its 2-state slot holds.
+void write_real(uint8_t* mm, uint8_t* z, uint32_t width, double d, float f) {
+    uint64_t bits = 0;
+    if (width == 64) {
+        std::memcpy(&bits, &d, sizeof d);
+    } else {
+        std::memcpy(&bits, &f, sizeof f);
+    }
+    write_word_planes(mm, z, width, bits, bits, 0, true);
+}
+
+// A real as the `n` little-endian words of the integer an assignment makes of it (the
+// conversion of lower_ftoi): rounded to the nearest integer, a tie away from zero (LRM
+// 6.12.1), and the low bits when it does not fit. An infinity is the largest or smallest
+// 64-bit integer, sign-extended, and a NaN is 0.
 void real_to_words(double v, uint64_t* w, uint32_t n) {
     std::fill(w, w + n, 0);
-    if (!std::isfinite(v)) {
+    if (std::isinf(v)) {
+        std::fill(w, w + n, v < 0 ? ~uint64_t{ 0 } : 0);
+        w[0] = v < 0 ? uint64_t{ 1 } << 63 : ~uint64_t{ 0 } >> 1;
+        return;
+    }
+    if (std::isnan(v)) {
         return;
     }
     const double r = std::round(v);
@@ -920,8 +911,8 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
                 ok        = true;
                 converted = true;
                 is_float  = true;
-                fval      = c_strtod(text.c_str());
-                fval32    = c_strtof(text.c_str());
+                fval      = strtod_c(text.c_str());
+                fval32    = strtof_c(text.c_str());
             } else if (at_eof) {
                 input_failed = true;
             }
@@ -953,7 +944,7 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
             }
             const uint64_t dmask = bits != 0 ? static_cast<uint64_t>((1u << bits) - 1) : 0;
             while (c != EOF && !single) {
-                if (str_dest && (must[words - 1] >> 60) != 0) {
+                if ((str_dest || real_dest) && (must[words - 1] >> 60) != 0) {
                     // Keeps a free top bit above the magnitude for the sign.
                     ++words;
                     must.resize(words);
@@ -1046,16 +1037,11 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
                 // A real or shortreal destination: a 2-state slot holding the IEEE-754
                 // bit pattern. An integral conversion stores the scanned value converted
                 // to real (LRM 6.12.1: x and z bits convert as 0).
-                const long double v    = is_float ? static_cast<long double>(fval) : ival;
-                uint64_t          bits = 0;
-                if (a.width == 64) {
-                    const double d = static_cast<double>(v);
-                    std::memcpy(&bits, &d, sizeof d);
-                } else {
-                    const float f = is_float ? fval32 : static_cast<float>(v);
-                    std::memcpy(&bits, &f, sizeof f);
-                }
-                write_word_planes(a.mm, a.z, a.width, bits, bits, 0, true);
+                write_real(a.mm,
+                           a.z,
+                           a.width,
+                           is_float ? fval : static_cast<double>(ival),
+                           is_float ? fval32 : static_cast<float>(ival));
             } else {
                 const bool narrow = (a.flags & 1u) != 0;
                 if (is_float) {
@@ -1089,9 +1075,7 @@ extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t argc, const r
     }
     ScanSource src;
     src.f = f;
-    const int32_t count = scan_run(src, fmt, argc, args);
-    src.release();
-    return count;
+    return scan_run(src, fmt, argc, args);
 }
 
 extern "C" int32_t rt_sscanf(const char* buf, uint32_t len, int32_t fwd, const char* fmt,
@@ -2115,8 +2099,8 @@ bool plusargs_real(std::string_view rem, double& v, float& v32) {
     if (!scan_float_text(src, 0, text, at_eof) || text.size() != rem.size()) {
         return false;
     }
-    v   = c_strtod(text.c_str());
-    v32 = c_strtof(text.c_str());
+    v   = strtod_c(text.c_str());
+    v32 = strtof_c(text.c_str());
     return true;
 }
 
@@ -2142,13 +2126,7 @@ rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const 
         }
         if ((arg->flags & 4u) != 0) {
             // A real: the 'bx of an illegal remainder converts to 0 (LRM 6.12.1).
-            uint64_t bits = 0;
-            if (arg->width == 64) {
-                std::memcpy(&bits, &v, sizeof v);
-            } else {
-                std::memcpy(&bits, &v32, sizeof v32);
-            }
-            write_word_planes(arg->mm, arg->z, arg->width, bits, bits, 0, true);
+            write_real(arg->mm, arg->z, arg->width, v, v32);
             return 1;
         }
         if (legal) {
@@ -2166,23 +2144,19 @@ rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const 
             must[k / 8] |= static_cast<uint64_t>(static_cast<uint8_t>(rem[rem.size() - 1 - k])) << (8 * (k % 8));
         }
         std::copy(must.begin(), must.end(), may.begin());
+    } else if ((arg->flags & 4u) != 0) {
+        // An integral conversion into a real stores the value converted (LRM 6.12.1: an x or
+        // z bit converts as 0, which is what an illegal remainder's 'bx is). Its digits can need
+        // more than the 64 bits of the real, and a decimal's sign is the text's.
+        const auto            n = static_cast<uint32_t>(rem.size() * 4 / 64) + 2;
+        std::vector<uint64_t> big_must(n);
+        std::vector<uint64_t> big_may(n);
+        value_plusargs_numeric(rem, c, big_must.data(), big_may.data(), n);
+        const long double v = planes_to_real(big_must, c == 'd' && !rem.empty() && rem[0] == '-');
+        write_real(arg->mm, arg->z, arg->width, static_cast<double>(v), static_cast<float>(v));
+        return 1;
     } else {
         value_plusargs_numeric(rem, c, must.data(), may.data(), words);
-        if ((arg->flags & 4u) != 0) {
-            // An integral conversion into a real stores the value converted (LRM 6.12.1:
-            // an x or z bit converts as 0, which is what an illegal remainder's 'bx is).
-            const long double v    = planes_to_real(must, c == 'd' && (must[words - 1] >> 63) != 0);
-            uint64_t          bits = 0;
-            if (arg->width == 64) {
-                const double d = static_cast<double>(v);
-                std::memcpy(&bits, &d, sizeof d);
-            } else {
-                const float f = static_cast<float>(v);
-                std::memcpy(&bits, &f, sizeof f);
-            }
-            write_word_planes(arg->mm, arg->z, arg->width, bits, bits, 0, true);
-            return 1;
-        }
     }
 
     const bool narrow = (arg->flags & 1u) != 0;

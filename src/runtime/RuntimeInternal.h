@@ -196,8 +196,8 @@ extern std::vector<std::FILE*> fd_streams;
 void io_ensure_init();
 
 // strtod / strtof in the "C" locale, whatever setlocale a DPI library may have called.
-double c_strtod(const char* s);
-float  c_strtof(const char* s);
+double strtod_c(const char* s);
+float  strtof_c(const char* s);
 
 std::string unpack_ascii(const char* buf, uint32_t len);
 
