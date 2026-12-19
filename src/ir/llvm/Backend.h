@@ -4312,7 +4312,7 @@ private:
         llvm::Value* in_range = nullptr;
     };
 
-    ElemPos fixed_elem_pos(Plane idx, ValueType t, uint32_t left, uint32_t right);
+    ElemPos fixed_elem_pos(Plane idx, ValueType t, int32_t left, int32_t right);
 
     // A dynamic-array / queue index `idx < len`; `idx64` addresses the element
     // only when `below`.

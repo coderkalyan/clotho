@@ -27,7 +27,7 @@ constexpr SourceLoc kLoc{ 1 };
 Ref vec(InternPool& pool, bool four, uint32_t width) {
     return pool.put(Type{ .kind    = Type::Kind::PackedArray,
                           .element = four ? pool.logic_type : pool.bit_type,
-                          .left    = width - 1,
+                          .left    = static_cast<int32_t>(width - 1),
                           .right   = 0 });
 }
 

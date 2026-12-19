@@ -1013,9 +1013,9 @@ void unpacked_dims(const ir::InternPool& pool, ir::Ref type, std::string& os) {
             return;
         }
         os += " [";
-        put_uint(os, ty.left);
+        os += std::to_string(ty.left);
         os += ':';
-        put_uint(os, ty.right);
+        os += std::to_string(ty.right);
         os += ']';
         t = ty.element;
     }

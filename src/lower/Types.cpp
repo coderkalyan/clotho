@@ -131,18 +131,12 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // unpacked array gives a multidimensional memory; otherwise an integral
         // element). Bounds come straight from the declared range.
         const slang::ConstantRange r = arr->range;
-        if (r.left < 0 || r.right < 0) {
-            // TODO: negative element-index bounds (e.g. arr[-1:1]). The ir Type
-            // stores bounds as uint32; supporting them needs signed normalization
-            // in the backend element-select. Rare in RTL memories.
-            fail("unpacked array with negative index bounds is not supported");
-        }
         ir::Type t;
         t.kind        = ir::Type::Kind::UnpackedArray;
         t.element     = lower_type(arr->elementType);
         t.elem_signed = arr->elementType.isSigned();
-        t.left        = static_cast<uint32_t>(r.left);
-        t.right       = static_cast<uint32_t>(r.right);
+        t.left        = r.left;
+        t.right       = r.right;
         return module_.pool.put(ir::Item{ t });
     }
     if (const auto* da = ct.as_if<slang::ast::DynamicArrayType>()) {
