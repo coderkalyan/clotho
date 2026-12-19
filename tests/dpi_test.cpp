@@ -1180,4 +1180,30 @@ TEST_CASE("DPI scope: an export from a single scope is reached from any scope") 
     CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_OBJECT)) == "42\n");
 }
 
+// `--dpi-lib x.a`: an archive is searched for the members the design needs, as the
+// system linker does for `clotho build`. The members here are the same C as the
+// object above, so an import resolves from one and an export is reached from one.
+TEST_CASE("DPI archive: an import resolves from an archive member") {
+    constexpr std::string_view src = R"(
+        module top;
+          import "DPI-C" context function string c_here();
+          initial $display("%s", c_here());
+        endmodule)";
+    CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_ARCHIVE)) == "top\n");
+}
+
+TEST_CASE("DPI archive: an export is called from an archive member") {
+    constexpr std::string_view src = R"(
+        module m;
+          export "DPI-C" function who;
+          function int who(); return 42; endfunction
+        endmodule
+        module top;
+          m u();
+          import "DPI-C" context function int c_who_here();
+          initial $display("%0d", c_who_here());
+        endmodule)";
+    CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_ARCHIVE)) == "42\n");
+}
+
 #endif // !defined(_WIN32)
