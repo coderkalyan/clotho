@@ -1625,16 +1625,6 @@ private:
         uint32_t              rng_field  = 0;
         uint32_t              mode_field = 0;
         std::vector<RandProp> props;
-        // Non-empty when the chain carries a randomization surface step 1 cannot
-        // honour (a constraint block, a rand property of an undrawable type): the
-        // reason, verbatim. Such a class lowers -- eager static initialization
-        // (LRM 6.21) lowers every factory-registered type whether or not anything
-        // randomizes it, and UVM's register layer carries constraints in classes
-        // most designs never randomize -- but its generated $randomize body is a
-        // run-time fatal carrying this message, never a silent unconstrained draw.
-        // The body is the one point every randomize() of the class must reach
-        // (dispatch is virtual), so a base-typed handle is caught too.
-        std::string unsupported;
     };
 
     void bind_class_type(const slang::ast::ClassType& clt, ir::Ref ref);
@@ -1656,7 +1646,7 @@ private:
 
     ir::Ref rng_state_type();
 
-    static bool has_constraint_blocks(const slang::ast::ClassType& clt);
+    static const slang::ast::Symbol* first_constraint_block(const slang::ast::ClassType& clt);
 
     ir::Ref lower_process_class(const slang::ast::ClassType& clt);
 

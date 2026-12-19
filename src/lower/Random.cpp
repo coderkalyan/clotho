@@ -42,10 +42,8 @@ Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol
 // limitation: `rand real` (LRM 1800-2023 18.3) has no uniform distribution over
 // its range to draw from; a rand dynamic array / queue / associative array /
 // unpacked struct (LRM 18.4) needs an element walk the fixed-array case does
-// statically. A class-property caller records the reason in
-// ClassRand::unsupported, which turns the class's generated $randomize body
-// into a run-time fatal; std::randomize (a direct call site) fails at compile
-// time.
+// statically. Both callers (a class property, `std::randomize`) refuse at
+// compile time.
 const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty) {
     const slang::ast::Type* ct = &ty.getCanonicalType();
     while (const auto* arr = ct->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
@@ -72,26 +70,24 @@ ir::Ref Lowerer::rng_state_type() {
     return module_.pool.put(ir::Item{ t });
 }
 
-// True if `clt`'s own member list carries a `constraint` block (LRM 18.5).
+// The first `constraint` block in `clt`'s own member list (LRM 18.5), or null.
 // A constraint is declarative and step 1 solves nothing, so a chain carrying one
-// must never be silently randomized as if unconstrained -- the caller records it
-// in ClassRand::unsupported and the generated $randomize body refuses at run
-// time. Enumerating them needs slang's own walk: an inherited member is wrapped
+// must never be silently randomized as if unconstrained -- the caller refuses the
+// class at the block. Enumerating them needs slang's own walk: an inherited member is wrapped
 // in a TransparentMemberSymbol and membersOfType does not unwrap, so the chain
 // is walked by the caller and only this class's own members are examined here.
 //
-// TODO: constraint blocks (LRM 18.5) — step 2, the solver.
-bool Lowerer::has_constraint_blocks(const slang::ast::ClassType& clt) {
+const slang::ast::Symbol* Lowerer::first_constraint_block(const slang::ast::ClassType& clt) {
     for (const slang::ast::Symbol& member : clt.members()) {
         const slang::ast::Symbol* sym = &member;
         while (sym->kind == SymbolKind::TransparentMember) {
             sym = &sym->as<slang::ast::TransparentMemberSymbol>().wrapped;
         }
         if (sym->kind == SymbolKind::ConstraintBlock) {
-            return true;
+            return sym;
         }
     }
-    return false;
+    return nullptr;
 }
 
 // randcase (LRM 18.16): take one branch at random, weighted. Every weight is
@@ -1535,31 +1531,6 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     const ir::Ref       i32 = make_int_type(32, false);
     ir::Builder         b(module_);
     const ClassRand&    rd   = class_rand_.at(&clt);
-    if (!rd.unsupported.empty()) {
-        // The chain carries a randomization surface step 1 cannot honour (see
-        // ClassRand::unsupported). The refusal lives here, in the one body every
-        // randomize() of this class must reach -- the dispatch is virtual, so a
-        // base-typed handle over a constrained derived object lands here too --
-        // rather than at the type or the call site: eager static initialization
-        // lowers every factory-registered class and builds every vtable body,
-        // so a compile-time fail would refuse a design for merely CONTAINING
-        // such a class (all of UVM's register layer). Loud per PRINCIPLES.md:
-        // report + terminate, never a silent unconstrained draw.
-        const std::string banner = banner_at(clt.location);
-        emit_report(b, static_cast<uint32_t>(ir::Severity::Fatal), banner_at(clt.location), rd.unsupported, {},
-                   l);
-        b.finish(banner + "$fatal", 1, l);
-        b.unary(ir::Inst::Tag::Ret, b.constant(module_.pool.put_int(i32, 0), l), l);
-        module_.set_function(id,
-                             ir::Function{ .name        = std::string(clt.name) + ".randomize",
-                                           .return_type = i32,
-                                           .param_types = std::vector<ir::Ref>{ class_ref, u64 },
-                                           .arg_dirs = std::vector<ir::ArgDir>{ ir::ArgDir::In, ir::ArgDir::In },
-                                           .local_types = std::vector<ir::Ref>{ class_ref, u64 },
-                                           .span        = span_of(clt),
-                                           .ir          = b.finish() });
-        return;
-    }
     const ir::Index     self = b.unary(ir::Inst::Tag::Load, b.local(0, class_ref, l), l);
     emit_rand_hook(clt, "pre_randomize", self, b, l);
     if (rd.present) {
@@ -1899,25 +1870,6 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder&
     const slang::ast::Symbol* sym    = target.getSymbolReference();
     const auto                it     = sym != nullptr ? rand_ordinal_.find(sym) : rand_ordinal_.end();
     if (it == rand_ordinal_.end()) {
-        if (const auto* prop = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
-            prop != nullptr && prop->randMode != slang::ast::RandMode::None) {
-            // A WHOLE rand property with no ordinal: its declaring class's rand
-            // surface is unsupported (ClassRand::unsupported), so no rand block
-            // -- and no mode mask -- was ever laid out. Same run-time refusal as
-            // that class's generated $randomize body, and for the same reason:
-            // uvm_reg_field::get_rand_mode is `value.rand_mode()` in a class the
-            // factory registers whether or not the design ever randomizes it.
-            if (const auto* declaring = prop->getParentScope()->asSymbol().as_if<slang::ast::ClassType>()) {
-                if (const auto rit = class_rand_.find(declaring);
-                    rit != class_rand_.end() && !rit->second.unsupported.empty()) {
-                    const std::string banner = banner_at(target.sourceRange.start());
-                    emit_report(b, static_cast<uint32_t>(ir::Severity::Fatal),
-                                banner_at(target.sourceRange.start()), rit->second.unsupported, {}, l);
-                    b.finish(banner + "$fatal", 1, l);
-                    return b.constant(module_.pool.put_int(lower_type(*call.type), 0), l);
-                }
-            }
-        }
         // TODO: rand_mode on a SUBELEMENT of a rand property (LRM 18.8) — it
         // needs a per-element enable, not one bit per property.
         fail("rand_mode is supported on a whole rand property only");
