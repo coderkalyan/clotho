@@ -1785,7 +1785,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         const ir::Index n    = lower_expr(*call.arguments()[1], b);
         const ir::Ref   nty  = make_int_type(std::max(64u, b.type_of(n).width + 1), b.type_of(n).four_state);
         const ir::Index wide = b.convert(n, nty, call.arguments()[1]->type->isSigned(), l);
-        const auto      cst = [&](int32_t v) {
+        const auto      cst  = [&](int32_t v) {
             return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(int64_t(v)), true), result_ty), l);
         };
         std::vector<ir::Index> dims;
@@ -1826,8 +1826,9 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         }
         ir::Index result = x_value();
         for (size_t k = dims.size(); k > 0; --k) {
-            const ir::Index is_k = b.binary(ir::Inst::Tag::CaseEq, wide, b.constant(module_.pool.put_int(nty, k), l), l);
-            result               = b.select(is_k, dims[k - 1], result, l);
+            const ir::Index is_k =
+              b.binary(ir::Inst::Tag::CaseEq, wide, b.constant(module_.pool.put_int(nty, k), l), l);
+            result = b.select(is_k, dims[k - 1], result, l);
         }
         return result;
     }

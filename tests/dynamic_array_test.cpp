@@ -1604,7 +1604,8 @@ n=0 L=x R=x lo=x hi=x inc=x size=x
         // returned". A number whose type is narrower than a dimension number, or
         // negative, or wider than 32 bits, or x or z, is out of range, whatever its
         // low bits are.
-        { "dimension_number_type", R"sv(
+        { "dimension_number_type",
+          R"sv(
 module t;
   bit dd[][3]; bit a4[2][3][4][5];
   bit n; bit signed [1:0] s; bit [1:0] b2; bit [39:0] w; logic [3:0] lx;
