@@ -2079,6 +2079,14 @@ ir::Index Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
         return class_member_lvalue(
           handle, *prop, lower_type(*ma.value().type), b, l, to_source_span(ma.value().sourceRange));
     }
+    if (const auto* param = ma.member.as_if<slang::ast::ParameterSymbol>()) {
+        // `obj.param` as the base of a select or member access (LRM 8.5): the
+        // value is the specialization's constant, independent of the object, so
+        // it is read from the parameter's own constant table. The handle is
+        // evaluated for its side effects and never dereferenced.
+        (void)lower_expr(ma.value(), b);
+        return b.signal(const_table_signal(*param), l);
+    }
     const auto* field = ma.member.as_if<FieldSymbol>();
     if (field == nullptr) {
         // TODO: non-field member access (interface modports, ...) — not lowered.
