@@ -221,8 +221,10 @@ bool optimize_module(llvm::Module& m, bool o3) {
     // A comb group's function is one straight-line run of thousands of member
     // bodies (rocket-chip's largest: about 7,500 loads), so the walks that find a
     // store a load can take its value from run far past LLVM's defaults, which
-    // give up and keep the reload. Set once, as an `llc` command line would,
-    // before any module of the process is optimized (units optimize in parallel).
+    // give up and keep the reload. The memssa and earlycse limits serve both
+    // pipelines; the memdep limits serve only the O3 pipeline's GVN. Set once, as
+    // an `llc` command line would, before any module of the process is optimized
+    // (units optimize in parallel).
     static const bool limits_set = [] {
         const auto& options = llvm::cl::getRegisteredOptions();
         for (const char* name : { "memssa-check-limit", "earlycse-mssa-optimization-cap", "memdep-block-scan-limit",
@@ -258,14 +260,18 @@ bool optimize_module(llvm::Module& m, bool o3) {
         mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
     }
     else {
-        // Store-to-load forwarding inside a group function: EarlyCSE over
-        // MemorySSA asks alias analysis whether a call clobbers a load (the plain
-        // pass forgets every load at any call), and GVN forwards across the joins
-        // of 4-state diamonds, where EarlyCSE's MemorySSA check gives up.
+        // Store-to-load forwarding inside a group function: EarlyCSE and GVN both
+        // run over MemorySSA, which asks alias analysis whether a call clobbers a
+        // load (the plain EarlyCSE forgets every load at any call) and lets GVN
+        // forward across the joins of 4-state diamonds, where EarlyCSE's MemorySSA
+        // check gives up. GVN does not use MemoryDependenceAnalysis: its backward
+        // scan of a block costs the distance to the nearest clobber per load, so a
+        // comb group's one straight-line block is quadratic under the raised memdep
+        // limits (only the O3 pipeline's GVN still uses them).
         if (auto err = pb.parsePassPipeline(mpm,
                                             std::string("coro-early,"
                                             "cgscc(inline,function(sroa,early-cse<memssa>,simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
-                                            "function(simplifycfg,instcombine<no-verify-fixpoint>,gvn,dce),"
+                                            "function(simplifycfg,instcombine<no-verify-fixpoint>,gvn<memoryssa;no-memdep>,dce),"
                                             "coro-cleanup") + (linked ? ",globaldce" : ""))) {
             llvm::errs() << "llvm backend: bad coroutine pipeline: " << llvm::toString(std::move(err)) << "\n";
             return false;
