@@ -761,7 +761,10 @@ private:
     void render_op(Index i, int depth) {
         indent(depth);
         ref(i);
-        os_ << " = " << tag_name(ir_.tag(i)) << "(";
+        // $writememh / $writememb are `read_mem` with ReadMemInfo::write set.
+        const bool write =
+          ir_.tag(i) == Inst::Tag::ReadMem && ir_.extra_data<ReadMemInfo>(ir_.payload(i).op_extra.extra).write != 0;
+        os_ << " = " << (write ? "write_mem" : tag_name(ir_.tag(i))) << "(";
 
         const Inst::Tag      tag = ir_.tag(i);
         const Inst::Payload& p   = ir_.payload(i);
