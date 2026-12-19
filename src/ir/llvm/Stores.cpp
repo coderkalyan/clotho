@@ -1535,12 +1535,18 @@ uint32_t Backend::handle_buf_idx(Signal sig) const {
            handle_nba_slot(sig);
 }
 
-// Deferred whole-container NBA record: { ptr dest_handle, <handle slot> staged }.
-// The staged field is the container's own runtime handle struct, so one record
-// shape covers a queue, a dynamic array and an associative array; its
-// ownership moves to dest_handle at commit.
-llvm::StructType* Backend::handle_rec_ty(Ref container_type) {
-    return llvm::StructType::get(ctx_, { raw_ptr_ty(), handle_slot_ty(container_type) });
+// Deferred whole-container NBA record: { ptr dest_handle, <handle slot> staged
+// [, ptr ctx] }. The staged field is the container's own runtime handle struct, so
+// one record shape covers a queue, a dynamic array and an associative array; its
+// ownership moves to dest_handle at commit. A member some handle writes
+// (SignalSlot::vif_rec) also records the instance the write landed in, whose
+// readers the commit wakes.
+llvm::StructType* Backend::handle_rec_ty(Signal sig) {
+    llvm::Type* staged = handle_slot_ty(handle_nba_types_[handle_nba_slot(sig)]);
+    if (slot_of(sig).vif_rec) {
+        return llvm::StructType::get(ctx_, { raw_ptr_ty(), staged, raw_ptr_ty() });
+    }
+    return llvm::StructType::get(ctx_, { raw_ptr_ty(), staged });
 }
 
 // Move one staged container handle into a live one (the NBA commit): ownership
@@ -1568,7 +1574,7 @@ void Backend::emit_handle_whole_nba(Index i) {
     // design state, whose card is logged here, at the staging (see StoreNbDelay).
     assert(dlv.gc_owner == nullptr && "a whole-container NBA targets a signal");
     emit_gc_container_barrier(dlv);
-    auto*             rt   = handle_rec_ty(qa.queue_type);
+    auto*             rt   = handle_rec_ty(dlv.sig);
     const auto        strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value*      rec  = b_.CreateCall(nba_arr_slot_fn(),
                                            { handle_id_value(dlv.sig), b_.getInt32(strd) });
@@ -1581,10 +1587,16 @@ void Backend::emit_handle_whole_nba(Index i) {
     const auto qbound = is_queue_type(qa.queue_type) ? std::get<Type>(mod_.pool.get(qa.queue_type)).left : 0;
     emit_handle_assign(staged, lv_handle_ptr(lvalue_of(qa.arg), HandleUse::Read), qa.queue_type, loc_text(i),
                        queue_site_name(dlv, qbound));
+    if (slot_of(dlv.sig).vif_rec) {
+        b_.CreateAlignedStore(
+          record_ptr(slot_of(dlv.sig), dlv.vif_ctx), b_.CreateStructGEP(rt, rec, 2), llvm::Align{ 1 });
+    }
 }
 
 // Replay a container's deferred whole-NBA records: move each staged handle into
-// its dest handle (push order, later write wins), then wake Any-edge readers.
+// its dest handle (push order, later write wins), then wake Any-edge readers: per
+// record, of the instance it landed in, for a member some handle writes (the
+// records of one pass may name different instances, as emit_array_commit's do).
 void Backend::emit_handle_whole_commit(Signal sig) {
     // The CONTAINER's type, as recorded when this signal was registered --
     // never re-derived from the signal. `int fa[2][string]` is an array of
@@ -1593,7 +1605,7 @@ void Backend::emit_handle_whole_commit(Signal sig) {
     // sized its record from the assoc. The mismatch made the commit take the
     // wrong stride and dispatch rt_dynarr_move over an 8-byte assoc handle.
     const Ref      type = handle_nba_types_[handle_nba_slot(sig)];
-    auto*          rt   = handle_rec_ty(type);
+    auto*          rt   = handle_rec_ty(sig);
     const auto     strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     auto*          i8   = b_.getInt8Ty();
     const uint32_t idx  = handle_buf_idx(sig);
@@ -1615,16 +1627,22 @@ void Backend::emit_handle_whole_commit(Signal sig) {
     llvm::Value* dest   = b_.CreateAlignedLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
     emit_handle_move(dest, staged, type);
+    const SignalSlot& s = slot_of(sig);
+    if (s.vif_rec && signal_has_waiters(sig)) {
+        CtxOverride ov(
+          *this, b_.CreateAlignedLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, 2), llvm::Align{ 1 }), s.anchor);
+        service_signal_container_mutation(sig);
+    }
     k->addIncoming(b_.CreateAdd(k, b_.getInt32(1)), b_.GetInsertBlock());
     b_.CreateBr(head);
     b_.SetInsertPoint(done);
 
-    if (signal_has_waiters(sig)) {
+    if (!s.vif_rec && signal_has_waiters(sig)) {
         auto* svc  = llvm::BasicBlock::Create(ctx_, "hnba.svc", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "hnba.cont", fn);
         b_.CreateCondBr(b_.CreateICmpNE(count, b_.getInt32(0)), svc, cont);
         b_.SetInsertPoint(svc);
-        service_any_waiters(sig);
+        service_signal_container_mutation(sig);
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
     }

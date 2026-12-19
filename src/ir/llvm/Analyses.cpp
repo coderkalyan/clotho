@@ -175,15 +175,18 @@ void Backend::collect_vif_nba() {
             // The deferred stores count too (`vif.sig <= #d x` / `<= @e x`): the
             // mark is what gives their records the resolved instance, and it also
             // has to move the member's plain NBAs onto the same pointer-carrying
-            // path so the two agree on where the member lives.
+            // path so the two agree on where the member lives. So does a
+            // whole-container NBA (`vif.q <= rhs`), whose record then carries the
+            // instance its commit wakes.
             const bool deferred =
               ir.tag(idx) == Inst::Tag::StoreNbDelay || ir.tag(idx) == Inst::Tag::StoreNbEvent;
-            const bool gated = ir.tag(idx) == Inst::Tag::StoreNbGated;
-            if (ir.tag(idx) != Inst::Tag::StoreNb && !deferred && !gated) {
+            const bool gated  = ir.tag(idx) == Inst::Tag::StoreNbGated;
+            const bool handle = ir.tag(idx) == Inst::Tag::HandleCopyNb;
+            if (ir.tag(idx) != Inst::Tag::StoreNb && !deferred && !gated && !handle) {
                 continue;
             }
             const LvalueRoot r =
-              lvalue_root(ir, deferred || gated ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
+              lvalue_root(ir, deferred || gated || handle ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
             if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
                 vif_nba_[static_cast<uint32_t>(
                   ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal)] = true;
