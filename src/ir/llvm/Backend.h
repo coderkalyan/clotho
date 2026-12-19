@@ -2915,6 +2915,9 @@ private:
 
     bool signal_has_waiters(Signal sig) const;
 
+    // Whether a write to `sig` is touched for the VCD dump: it has a dump-var index.
+    bool signal_dumped(Signal sig) const;
+
     bool signal_has_level_waiters(Signal sig) const;
 
     // Whether some waiter of `sig` (a static or dynamic queue entry, a virtual

@@ -1416,3 +1416,79 @@ TEST_CASE("vcd: members of a group spanning instances dump their own instance's 
     CHECK(contains(body, "b11 "));
     CHECK(contains(body, "b110 "));
 }
+
+// A write through a `ref` formal is a change of the actual at the time it happens
+// (LRM 21.7.1: a value change is dumped when it occurs), not when the task that made
+// it returns.
+TEST_CASE("vcd: a write through a ref argument after a delay is dumped at its time") {
+    const std::string tail = R"(
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars(0, t);
+            tk(x);
+          end
+        endmodule
+    )";
+    SUBCASE("the last write coincides with the return") {
+        const std::string src = "module t; int x;\n"
+                                "task automatic tk(ref int r); #1 r = 5; #4 r = 6; endtask" +
+                                tail;
+        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
+    }
+    SUBCASE("the task returns after its last write") {
+        const std::string src = "module t; int x;\n"
+                                "task automatic tk(ref int r); #1 r = 5; #4 r = 6; #3; endtask" +
+                                tail;
+        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
+    }
+    SUBCASE("a write reverted before the return") {
+        const std::string src = "module t; int x;\n"
+                                "task automatic tk(ref int r); #1 r = 5; #1 r = 0; #2; endtask" +
+                                tail;
+        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#2\nb0 !\n");
+    }
+    SUBCASE("an element of a fixed array") {
+        const std::string src = "module t; int x; int a[3];\n"
+                                "task automatic tk(ref int r); #1 r = 5; #4 r = 6; endtask\n"
+                                "initial begin $dumpfile(\"OUT.vcd\"); $dumpvars(0, t); tk(a[1]); end\n"
+                                "endmodule\n";
+        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\nb0 \"\nb0 #\nb0 $\n#1\nb101 #\n#5\nb110 #\n");
+    }
+    SUBCASE("a four-state variable") {
+        const std::string src = "module t; logic [3:0] x;\n"
+                                "task automatic tk(ref logic [3:0] r); #1 r = 4'b1x0z; #4 r = 4'd6; endtask" +
+                                tail;
+        CHECK(body_of(run_vcd(src)) == "#0\nbx !\n#1\nb1x0z !\n#5\nb110 !\n");
+    }
+    SUBCASE("a ref passed on to a second task") {
+        const std::string src = "module t; int x;\n"
+                                "task automatic leaf(ref int r); #1 r = 5; #4 r = 6; endtask\n"
+                                "task automatic tk(ref int r); leaf(r); endtask" +
+                                tail;
+        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
+    }
+    SUBCASE("two instances share the task's code") {
+        const std::string src = R"(
+            module m #(parameter int D = 1);
+              int x;
+              task automatic tk(ref int r); #D r = 5; #4 r = 6; endtask
+              initial tk(x);
+            endmodule
+            module t;
+              m #(1) u0();
+              m #(2) u1();
+              initial begin $dumpfile("OUT.vcd"); $dumpvars(0, t); end
+            endmodule
+        )";
+        // u0.x is `!`, u1.x is `"`; u0 writes at 1 and 5, u1 at 2 and 6.
+        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\nb0 \"\n#1\nb101 !\n#2\nb101 \"\n#5\nb110 !\n#6\nb110 \"\n");
+    }
+    SUBCASE("an actual that has waiters") {
+        const std::string src = "module t; int x;\n"
+                                "task automatic tk(ref int r); #1 r = 5; #4 r = 6; endtask\n"
+                                "always @(x) $display(\"%0d\", x);\n"
+                                "initial begin $dumpfile(\"OUT.vcd\"); $dumpvars(0, t); tk(x); end\n"
+                                "endmodule\n";
+        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
+    }
+}

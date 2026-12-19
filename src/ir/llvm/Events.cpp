@@ -2557,8 +2557,10 @@ bool Backend::push_ref_wake(std::vector<llvm::Value*>& argv, const Guarded& lv, 
         argv.push_back(lv.ref_wake_ctx);
         return true;
     }
-    const bool by_signal = (lv.is_signal && signal_has_waiters(lv.sig)) ||
-                           (!lv.is_signal && lv.mut_sig_valid && signal_has_waiters(lv.mut_sig));
+    // A dumped actual needs the thunk too: it is the only place a write through the formal,
+    // made after the call has returned control to a delay, reaches the VCD's dirty set.
+    const auto wakes     = [&](Signal s) { return signal_has_waiters(s) || signal_dumped(s); };
+    const bool by_signal = (lv.is_signal && wakes(lv.sig)) || (!lv.is_signal && lv.mut_sig_valid && wakes(lv.mut_sig));
     if (silent_stores_ || lv.is_assoc || (lv.chg == nullptr && !by_signal)) {
         argv.push_back(null);
         argv.push_back(null);
