@@ -631,7 +631,7 @@ struct ScanSource {
         return pos < len ? buf[pos++] : EOF;
     }
     void unget(int c) {
-        if (c == EOF) {
+        if (c < 0) { // EOF, or the field-full sentinel of scan_float_text
             return;
         }
         if (f != nullptr) {
@@ -648,6 +648,122 @@ void skip_ws(ScanSource& src) {
     while ((c = src.get()) != EOF && scan_ws(c)) {
     }
     src.unget(c);
+}
+
+// The text of one %e / %f / %g field, which is what Table 21-7 describes and nothing
+// else: an optional sign, a string of digits optionally containing a decimal point,
+// and an optional exponent part (e or E, an optional sign, a string of digits), within
+// `maxw` characters when that is not 0. False when no digit is in the mantissa, or none
+// follows an exponent marker; what was read stays consumed, as it does for a conflicting
+// character of any other conversion, and `at_eof` says the input ended inside it.
+bool scan_float_text(ScanSource& src, uint32_t maxw, std::string& text, bool& at_eof) {
+    uint32_t   used = 0;
+    const auto next = [&]() -> int {
+        if (maxw != 0 && used >= maxw) {
+            return -2; // the field is full; nothing was read
+        }
+        ++used;
+        return src.get();
+    };
+    const auto digit = [](int c) { return c >= '0' && c <= '9'; };
+
+    at_eof = false;
+    int c  = next();
+    if (c == '+' || c == '-') {
+        text.push_back(static_cast<char>(c));
+        c = next();
+    }
+    bool digits = false;
+    bool point  = false;
+    while (digit(c) || (c == '.' && !point)) {
+        point  = point || c == '.';
+        digits = digits || c != '.';
+        text.push_back(static_cast<char>(c));
+        c = next();
+    }
+    if (!digits) {
+        at_eof = c == EOF;
+        src.unget(c);
+        return false;
+    }
+    if (c == 'e' || c == 'E') {
+        // The exponent part is complete or the field is not a number: with one character of
+        // pushback, the marker (and its sign) cannot be given back after a look-ahead.
+        text.push_back(static_cast<char>(c));
+        c = next();
+        if (c == '+' || c == '-') {
+            text.push_back(static_cast<char>(c));
+            c = next();
+        }
+        if (!digit(c)) {
+            at_eof = c == EOF;
+            src.unget(c);
+            return false;
+        }
+        for (; digit(c); c = next()) {
+            text.push_back(static_cast<char>(c));
+        }
+    }
+    src.unget(c);
+    return true;
+}
+
+// The value of an integral conversion's planes as a real: unsigned, or the negation of
+// the magnitude `must` holds in two's complement for a negative decimal. An x or z digit
+// is 0 in `must`, which is how LRM 6.12.1 converts it.
+long double planes_to_real(const std::vector<uint64_t>& must, bool negative) {
+    std::vector<uint64_t> mag(must);
+    if (negative) {
+        wide_negate(mag.data(), static_cast<uint32_t>(mag.size()));
+    }
+    long double v = 0;
+    for (size_t k = mag.size(); k-- > 0;) {
+        v = v * 18446744073709551616.0L + static_cast<long double>(mag[k]);
+    }
+    return negative ? -v : v;
+}
+
+// Store a real or shortreal (`width` 64 or 32) as the IEEE-754 bit pattern its 2-state slot holds.
+void write_real(uint8_t* mm, uint8_t* z, uint32_t width, double d, float f) {
+    uint64_t bits = 0;
+    if (width == 64) {
+        std::memcpy(&bits, &d, sizeof d);
+    } else {
+        std::memcpy(&bits, &f, sizeof f);
+    }
+    write_word_planes(mm, z, width, bits, bits, 0, true);
+}
+
+// A real as the `n` little-endian words of the integer an assignment makes of it (the
+// conversion of lower_ftoi): rounded to the nearest integer, a tie away from zero (LRM
+// 6.12.1), and the low bits when it does not fit. An infinity is the largest or smallest
+// 64-bit integer, sign-extended, and a NaN is 0.
+void real_to_words(double v, uint64_t* w, uint32_t n) {
+    std::fill(w, w + n, 0);
+    if (std::isinf(v)) {
+        std::fill(w, w + n, v < 0 ? ~uint64_t{ 0 } : 0);
+        w[0] = v < 0 ? uint64_t{ 1 } << 63 : ~uint64_t{ 0 } >> 1;
+        return;
+    }
+    if (std::isnan(v)) {
+        return;
+    }
+    const double r = std::round(v);
+    int          e = 0;
+    const double m = std::frexp(std::fabs(r), &e); // |r| = m * 2^e, m in [0.5, 1)
+    if (r == 0) {
+        return;
+    }
+    const auto mantissa = static_cast<uint64_t>(std::ldexp(m, 53));
+    if (e >= 53) {
+        w[0] = mantissa;
+        wide_shl(w, n, static_cast<uint32_t>(e - 53));
+    } else {
+        w[0] = mantissa >> (53 - e);
+    }
+    if (r < 0) {
+        wide_negate(w, n);
+    }
 }
 
 // The $fscanf / $sscanf engine (LRM §21.3.4). Walks `fmt`, matching literal text
@@ -739,6 +855,15 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
         // The %s token bytes, kept verbatim past the plane packing: a string-object
         // destination stores these, not the planes.
         std::vector<uint8_t> tok;
+        // The destination takes a real; a %e / %f / %g value (`fval`, and `fval32` for a
+        // shortreal, each the nearest to the text); an integral conversion's value as a
+        // real, `ival`, from the planes and the sign of a decimal.
+        const bool  real_dest = !suppress && ai < argc && (args[ai].flags & 4u) != 0;
+        bool        is_float  = false;
+        bool        dec_neg   = false;
+        double      fval      = 0;
+        float       fval32    = 0;
+        long double ival      = 0;
 
         if (conv == 'c') {
             const int c = src.get();
@@ -778,6 +903,19 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
                 std::copy(must.begin(), must.end(), may.begin());
                 ok = true;
             }
+        } else if (conv == 'e' || conv == 'f' || conv == 'g') {
+            skip_ws(src);
+            std::string text;
+            bool        at_eof = false;
+            if (scan_float_text(src, maxw, text, at_eof)) {
+                ok        = true;
+                converted = true;
+                is_float  = true;
+                fval      = strtod_c(text.c_str());
+                fval32    = strtof_c(text.c_str());
+            } else if (at_eof) {
+                input_failed = true;
+            }
         } else {
             // Numeric: d (signed decimal), o / b / h / x (power-of-two bases, with
             // x/z digits marking unknown bits like $readmem).
@@ -791,13 +929,22 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
             bool     neg  = false;
             uint32_t used = 0;
             int      c    = src.get();
+            bool     single = false; // the field is one x, z or ? instead of digits
             if (base == 10 && (c == '+' || c == '-')) {
                 neg = c == '-';
                 c   = src.get();
+            } else if (base == 10 && (c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?')) {
+                // LRM Table 21-7, d: "or a single value from the set x,X,z,Z,?".
+                std::fill(may.begin(), may.end(), ~uint64_t{ 0 });
+                if (c != 'x' && c != 'X') {
+                    std::fill(z.begin(), z.end(), ~uint64_t{ 0 });
+                }
+                ok = converted = single = true;
+                c                       = src.get();
             }
             const uint64_t dmask = bits != 0 ? static_cast<uint64_t>((1u << bits) - 1) : 0;
-            while (c != EOF) {
-                if (str_dest && (must[words - 1] >> 60) != 0) {
+            while (c != EOF && !single) {
+                if ((str_dest || real_dest) && (must[words - 1] >> 60) != 0) {
                     // Keeps a free top bit above the magnitude for the sign.
                     ++words;
                     must.resize(words);
@@ -851,14 +998,18 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
             if (!ok && c == EOF) {
                 input_failed = true;
             }
-            if (ok && base == 10) {
+            if (ok && base == 10 && !single) {
                 if (neg) {
                     wide_negate(must.data(), words);
                 }
+                dec_neg = neg;
                 std::copy(must.begin(), must.end(), may.begin()); // decimal: no x/z
             }
         }
 
+        if (ok && real_dest && !is_float) {
+            ival = planes_to_real(must, dec_neg);
+        }
         if (!ok) {
             break; // conversion failed; stop like C scanf
         }
@@ -875,12 +1026,30 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
                 if (conv == 's') {
                     assert(!tok.empty() && "an empty %s token is an input failure, not a store");
                     rt_string_assign_bytes(a.str, reinterpret_cast<const char*>(tok.data()), tok.size(), a.site);
+                } else if (is_float) {
+                    const std::string s = fmt::format("{:g}", fval);
+                    rt_string_assign_bytes(a.str, s.data(), s.size(), a.site);
                 } else {
                     const std::string s = numeric_to_string(must.data(), words, conv == 'd', digit_bits);
                     rt_string_assign_bytes(a.str, s.data(), s.size(), a.site);
                 }
+            } else if ((a.flags & 4u) != 0) {
+                // A real or shortreal destination: a 2-state slot holding the IEEE-754
+                // bit pattern. An integral conversion stores the scanned value converted
+                // to real (LRM 6.12.1: x and z bits convert as 0).
+                write_real(a.mm,
+                           a.z,
+                           a.width,
+                           is_float ? fval : static_cast<double>(ival),
+                           is_float ? fval32 : static_cast<float>(ival));
             } else {
                 const bool narrow = (a.flags & 1u) != 0;
+                if (is_float) {
+                    // A real converted to an integral destination rounds as an assignment
+                    // does (LRM 6.12.1) and keeps the low bits.
+                    real_to_words(fval, must.data(), words);
+                    std::copy(must.begin(), must.end(), may.begin());
+                }
                 if (a.width > 64) {
                     write_word_planes_wide(a.mm, a.z, a.width, must.data(), may.data(), z.data(), narrow);
                 } else {
@@ -1919,6 +2088,22 @@ void value_plusargs_numeric(std::string_view rem, char conv, uint64_t* must, uin
 
 } // namespace
 
+// Whether `rem` is wholly one floating-point number as Table 21-7 describes it; its
+// value as a double and as the nearest float.
+bool plusargs_real(std::string_view rem, double& v, float& v32) {
+    ScanSource src;
+    src.buf = reinterpret_cast<const uint8_t*>(rem.data());
+    src.len = rem.size();
+    std::string text;
+    bool        at_eof = false;
+    if (!scan_float_text(src, 0, text, at_eof) || text.size() != rem.size()) {
+        return false;
+    }
+    v   = strtod_c(text.c_str());
+    v32 = strtof_c(text.c_str());
+    return true;
+}
+
 extern "C" int32_t
 rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const rt_scan_arg* arg) {
     const std::string* pa = find_plusarg(std::string_view(prefix, prefix_len));
@@ -1932,7 +2117,25 @@ rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const 
     std::vector<uint64_t> must(words, 0);
     std::vector<uint64_t> may(words, 0);
     std::vector<uint64_t> z(words, 0);
-    if (c == 's') {
+    if (c == 'e' || c == 'f' || c == 'g') {
+        double v     = 0;
+        float  v32   = 0;
+        bool   legal = true;
+        if (!rem.empty()) {
+            legal = plusargs_real(rem, v, v32);
+        }
+        if ((arg->flags & 4u) != 0) {
+            // A real: the 'bx of an illegal remainder converts to 0 (LRM 6.12.1).
+            write_real(arg->mm, arg->z, arg->width, v, v32);
+            return 1;
+        }
+        if (legal) {
+            real_to_words(v, must.data(), words); // rounded as an assignment (LRM 6.12.1)
+            std::copy(must.begin(), must.end(), may.begin());
+        } else {
+            std::fill(may.begin(), may.end(), ~uint64_t{ 0 });
+        }
+    } else if (c == 's') {
         // Right-justify the remainder bytes (byte 0 = last char) into `must`, like
         // $sscanf's %s, capped at the target width; write_word_planes masks it.
         const size_t cap  = static_cast<size_t>(words) * 8;
@@ -1941,6 +2144,17 @@ rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const 
             must[k / 8] |= static_cast<uint64_t>(static_cast<uint8_t>(rem[rem.size() - 1 - k])) << (8 * (k % 8));
         }
         std::copy(must.begin(), must.end(), may.begin());
+    } else if ((arg->flags & 4u) != 0) {
+        // An integral conversion into a real stores the value converted (LRM 6.12.1: an x or
+        // z bit converts as 0, which is what an illegal remainder's 'bx is). Its digits can need
+        // more than the 64 bits of the real, and a decimal's sign is the text's.
+        const auto            n = static_cast<uint32_t>(rem.size() * 4 / 64) + 2;
+        std::vector<uint64_t> big_must(n);
+        std::vector<uint64_t> big_may(n);
+        value_plusargs_numeric(rem, c, big_must.data(), big_may.data(), n);
+        const long double v = planes_to_real(big_must, c == 'd' && !rem.empty() && rem[0] == '-');
+        write_real(arg->mm, arg->z, arg->width, static_cast<double>(v), static_cast<float>(v));
+        return 1;
     } else {
         value_plusargs_numeric(rem, c, must.data(), may.data(), words);
     }
@@ -1969,6 +2183,16 @@ extern "C" int32_t rt_value_plusargs_str(const char* prefix, uint32_t prefix_len
         // a `string` grows to whatever the command line supplied. An empty remainder
         // stores the empty string, which is the clause's stated result.
         rt_string_assign_bytes(dst, rem.data(), rem.size(), site);
+        return 1;
+    }
+    if (c == 'e' || c == 'f' || c == 'g') {
+        double v      = 0;
+        float  unused = 0;
+        if (!rem.empty() && !plusargs_real(rem, v, unused)) {
+            v = 0; // the 'bx of an illegal remainder, as a real
+        }
+        const std::string s = fmt::format("{:g}", v);
+        rt_string_assign_bytes(dst, s.data(), s.size(), site);
         return 1;
     }
     // A numeric conversion stores the converted value cast to string

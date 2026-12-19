@@ -451,7 +451,7 @@ size_t shortest_double(char* out, double d) {
 }
 
 } // namespace rt_internal
-namespace {
+namespace rt_internal {
 
 #if defined(_WIN32)
 _locale_t g_c_locale = nullptr;
@@ -473,6 +473,24 @@ double strtod_c(const char* s) {
     return strtod_l(s, nullptr, g_c_locale);
 #endif
 }
+
+// strtof in the "C" locale: the nearest float to the text, rounded once.
+float strtof_c(const char* s) {
+#if defined(_WIN32)
+    if (g_c_locale == nullptr) {
+        g_c_locale = _create_locale(LC_ALL, "C");
+    }
+    return _strtof_l(s, nullptr, g_c_locale);
+#else
+    if (g_c_locale == nullptr) {
+        g_c_locale = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(nullptr));
+    }
+    return strtof_l(s, nullptr, g_c_locale);
+#endif
+}
+
+} // namespace rt_internal
+namespace {
 
 // std::from_chars(first, last, value) for a double whose `value` starts at 0.0,
 // the contract rt_string_atoreal was written against: the longest prefix that is

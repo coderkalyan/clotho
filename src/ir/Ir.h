@@ -1282,8 +1282,7 @@ struct TestPlusArgsInfo {
 // Extra payload for `value_plusargs`: $value$plusargs(user_string, var) (LRM
 // §21.6). `prefix` is the plusarg_string portion of user_string (everything
 // before the trailing `%conv`); `conv` is the lowercase format character
-// (d/o/b/h/s — e/f/g are a documented gap, real conversion needs the same
-// ASCII->real scan $fscanf/$sscanf's own %f/%e/%g gap needs). The
+// (d/o/b/h/s/e/f/g). The
 // instruction's `op` (in the enclosing op_extra payload) is the output lvalue,
 // and may be a `string` object: `s` stores the plusarg remainder verbatim, a
 // numeric conversion the converted value cast to string (LRM 6.16).
@@ -1292,7 +1291,7 @@ struct ValuePlusArgsInfo {
     ExtraIndex prefix;
     // Prefix length in bytes.
     uint32_t prefix_len;
-    // Lowercase format conversion character ('d'/'o'/'b'/'h'/'s').
+    // Lowercase format conversion character ('d'/'o'/'b'/'h'/'s'/'e'/'f'/'g').
     uint32_t conv;
 };
 

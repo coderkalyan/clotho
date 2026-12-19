@@ -1217,7 +1217,8 @@ void Backend::lower_scanf(Index i) {
             b_.CreateStore(mm, b_.CreateStructGEP(sty, elt, 0));
             b_.CreateStore(z, b_.CreateStructGEP(sty, elt, 1));
             b_.CreateStore(b_.getInt32(width), b_.CreateStructGEP(sty, elt, 2));
-            b_.CreateStore(b_.getInt32(two_state ? 1u : 0u), b_.CreateStructGEP(sty, elt, 3));
+            b_.CreateStore(b_.getInt32((two_state ? 1u : 0u) | (type_of(outs[k]).is_real ? 4u : 0u)),
+                           b_.CreateStructGEP(sty, elt, 3));
             b_.CreateStore(nul, b_.CreateStructGEP(sty, elt, 4));
             b_.CreateStore(nul, b_.CreateStructGEP(sty, elt, 5));
         }
@@ -1323,7 +1324,8 @@ void Backend::lower_value_plusargs(Index i) {
     b_.CreateStore(mm, b_.CreateStructGEP(sty, arg, 0));
     b_.CreateStore(z, b_.CreateStructGEP(sty, arg, 1));
     b_.CreateStore(b_.getInt32(width), b_.CreateStructGEP(sty, arg, 2));
-    b_.CreateStore(b_.getInt32(two_state ? 1u : 0u), b_.CreateStructGEP(sty, arg, 3));
+    b_.CreateStore(b_.getInt32((two_state ? 1u : 0u) | (type_of(dst).is_real ? 4u : 0u)),
+                   b_.CreateStructGEP(sty, arg, 3));
 
     const ServiceSnapshot old = sd ? ServiceSnapshot{} : service_snapshot(lv);
     llvm::Value* r = b_.CreateCall(value_plusargs_fn(), { prefix_ptr, prefix_len, b_.getInt32(info.conv), arg });

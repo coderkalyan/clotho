@@ -873,7 +873,11 @@ int32_t rt_ferror_str(int32_t fd, struct rt_string* dst, const rt_alloc_site* si
 // `flags` bit1: the destination is a `string` object. `str` / `site` are set and
 // the plane fields are null / 0 — a scanned %s token is assigned to the handle
 // verbatim, and any other conversion stores its value cast to string (LRM 6.16,
-// sized like an unsized literal; docs/LRM_NOTES.md).
+// sized like an unsized literal; docs/LRM_NOTES.md). A %e/%f/%g conversion stores
+// its number in %g style text.
+// `flags` bit2: the destination is a real (`width` 64) or shortreal (32), a 2-state
+// slot holding the IEEE-754 bit pattern (bit0 set too). An integral conversion stores
+// its value converted to real; a %e/%f/%g one the nearest real, or infinity (LRM 21.3.4.3).
 typedef struct rt_scan_arg {
     uint8_t* mm;
     uint8_t* z;
@@ -885,7 +889,7 @@ typedef struct rt_scan_arg {
 
 // $fscanf(fd, fmt, args) (LRM §21.3.4): parse the descriptor's input per `fmt`,
 // writing each conversion into the matching `args` descriptor. Supports d/o/b/h/x
-// (with x/z digits), c, s, `*` suppression and a field width. -> the number of
+// (with x/z digits), e/f/g, c, s, `*` suppression and a field width. -> the number of
 // stored conversions, or -1 if the input is exhausted before the first.
 int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t argc, const rt_scan_arg* args);
 

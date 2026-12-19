@@ -538,9 +538,9 @@ ir::Index Lowerer::lower_string_arg(const Expression& expr, ir::Builder& b) {
 // Collect the non-suppressed conversion characters of a $fscanf / $sscanf
 // format literal, in argument order, rejecting unsupported conversions.
 // Mirrors the runtime scanner: a leading '*' suppresses (consumes no arg), an
-// optional field width follows, then the conversion char. Blocks %f/%e/%g (no
-// reals) and %v/%m/%t/%u/%z. The caller pairs each returned char with its
-// output argument to check the destination kind.
+// optional field width follows, then the conversion char. Blocks %v/%m/%t/%u/%z.
+// The caller pairs each returned char with its output argument to check the
+// destination kind.
 std::vector<char> Lowerer::scan_conversion_chars(std::string_view fmt) {
     std::vector<char> convs;
     for (size_t i = 0; i < fmt.size(); ++i) {
@@ -573,9 +573,12 @@ std::vector<char> Lowerer::scan_conversion_chars(std::string_view fmt) {
             case 'x':
             case 'c':
             case 's':
+            case 'e':
+            case 'f':
+            case 'g':
                 break;
             default:
-                // TODO: %f/%e/%g need real support; %v/%m/%t/%u/%z unimplemented.
+                // TODO: %v/%m/%t/%u/%z unimplemented.
                 fail(std::string("$fscanf / $sscanf conversion %") + fmt[i] + " is not supported");
         }
         if (!suppress) {
@@ -614,14 +617,10 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
     outs.reserve(out_args.size());
     for (size_t k = 0; k < out_args.size(); ++k) {
         const Expression* a = out_args[k];
-        // The scan engine writes every conversion as must/may plane words
-        // (rt_scan_arg), and a real slot holds an IEEE-754 double -- the parsed
-        // bits would land in its mantissa and the design would read a silently
-        // wrong number ($sscanf("12", "%d", r) left r at 0.000000 and still
-        // returned 1). The clause's own real conversions (%f/%e/%g) are already
-        // refused by scan_conversion_chars, so this closes the integral spelling
-        // of the same gap. Same guard, same reason, as $value$plusargs's.
-        if (a->type->isFloating()) {
+        // A real or shortreal destination takes the scanned value converted to real,
+        // whatever the conversion (LRM 6.12.1: the x and z bits of an integral one
+        // convert as 0). %s has no number to convert, so it stays refused.
+        if (a->type->isFloating() && convs[k] == 's') {
             fail("$fscanf / $sscanf into a real variable is not supported");
         }
         // A `string` object destination: %s assigns the token verbatim (LRM
@@ -1937,8 +1936,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     // a compile-time string literal of the form "plusarg_string%[0-9]*conv"
     // for now (a runtime user_string, which the LRM's own ieee1364_example
     // exercises via a `pstring` variable, is a documented gap). Supported
-    // conversions: d/o/b/h/x/s; %e/%f/%g need real support (the same gap
-    // as $fscanf/$sscanf's own %f/%e/%g, see scan_conversion_chars).
+    // conversions: d/o/b/h/x/s and e/f/g.
     if (name == "$value$plusargs") {
         const auto args = call.arguments();
         if (args.size() != 2) {
@@ -1972,21 +1970,17 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             case 'h':
             case 'x':
             case 's':
+            case 'e':
+            case 'f':
+            case 'g':
                 break;
             default:
-                // TODO: %e/%f/%g need real support.
                 fail(std::string("$value$plusargs conversion %") + us[i] + " is not supported");
         }
-        // A `real` destination is only ever reachable with %e/%f/%g, which the
-        // switch above already refuses. The integral conversions have no plane
-        // storage to write here -- a real slot holds an IEEE-754 double, so the
-        // parsed bit pattern would land in its mantissa and the design would read
-        // a silently wrong number (`+V=12` with %d read back as 0.000000). Refused
-        // rather than guessed; the LRM gives no meaning to an integral conversion
-        // into a real variable.
-        if (args[1]->type->isFloating()) {
-            fail(std::string("$value$plusargs %") + us[i] +
-                 " into a real variable is not supported");
+        // A real destination takes the converted value, whatever the conversion (LRM
+        // 6.12.1); %s has no number to convert, so it stays refused.
+        if (args[1]->type->isFloating() && conv == 's') {
+            fail(std::string("$value$plusargs %") + us[i] + " into a real variable is not supported");
         }
         const std::string_view prefix = us.substr(0, pct);
         const ir::Index        dst    = lower_lvalue(*args[1], b);
