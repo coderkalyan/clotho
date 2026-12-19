@@ -4331,7 +4331,8 @@ TEST_CASE("a static local of a method is reached by name from a sibling method")
             function void decl();
               static int cr = 7;
               static string s = "init";
-              cr++; s = "called";
+              cr++;
+              s = "called";
             endfunction
             function int rd_after(); return decl.cr; endfunction
           endclass
@@ -4340,14 +4341,22 @@ TEST_CASE("a static local of a method is reached by name from a sibling method")
           P#(2) b;
           N n;
           initial begin
-            c1 = new; c2 = new; a = new; a2 = new; b = new; n = new;
+            c1 = new;
+            c2 = new;
+            a = new;
+            a2 = new;
+            b = new;
+            n = new;
             $display("init %0d %0d", c1.rd_before(), c1.rd_after());
-            c1.visit(); c2.visit();
+            c1.visit();
+            c2.visit();
             $display("two calls %0d %0d %0d", c1.rd_before(), c1.rd_after(), c2.rd_after());
             c1.wr_before(20);
             $display("wr_before %0d %0d", c1.rd_after(), c2.rd_before());
             $display("init a=%0d b=%0d", a.rd(), b.rd());
-            a.visit(); a.visit(); b.visit();
+            a.visit();
+            a.visit();
+            b.visit();
             $display("visit a=%0d a2=%0d b=%0d", a.rd(), a2.rd(), b.rd());
             $display("t=%0d %0d %0d %s", $time, n.rd_before(), n.rd_after(), n.rd_s_before());
           end
@@ -4371,8 +4380,14 @@ TEST_CASE("statics of one name in blocks of a method are separate variables") {
           function int rd1_before(); return visit.b1.q; endfunction
           function int rd2_before(); return visit.b2.q; endfunction
           function void visit();
-            begin : b1 static int q = 11; q++; end
-            begin : b2 static int q = 22; q += 2; end
+            begin : b1
+              static int q = 11;
+              q++;
+            end
+            begin : b2
+              static int q = 22;
+              q += 2;
+            end
           endfunction
           function int rd1_after(); return visit.b1.q; endfunction
           function int rd2_after(); return visit.b2.q; endfunction
@@ -4381,8 +4396,14 @@ TEST_CASE("statics of one name in blocks of a method are separate variables") {
           function int rd1_before(); return visit.b1.q; endfunction
           function int rd2_before(); return visit.b2.q; endfunction
           function void visit();
-            begin : b1 static int q = 11; q++; end
-            begin : b2 static int q = 22; q += 2; end
+            begin : b1
+              static int q = 11;
+              q++;
+            end
+            begin : b2
+              static int q = 22;
+              q += 2;
+            end
           endfunction
           function int rd1_after(); return visit.b1.q; endfunction
           function int rd2_after(); return visit.b2.q; endfunction
@@ -4390,20 +4411,40 @@ TEST_CASE("statics of one name in blocks of a method are separate variables") {
         class U;
           int r1, r2;
           function void visit();
-            begin static int q = 1; q++; r1 = q; end
-            begin static int q = 100; q += 10; r2 = q; end
+            begin
+              static int q = 1;
+              q++;
+              r1 = q;
+            end
+            begin
+              static int q = 100;
+              q += 10;
+              r2 = q;
+            end
           endfunction
         endclass
         class Z;
           function void visit();
-            begin static int q = 1; q++; end
-            begin static int q = 100; q += 10; end
+            begin
+              static int q = 1;
+              q++;
+            end
+            begin
+              static int q = 100;
+              q += 10;
+            end
           endfunction
         endclass
         module t;
-          A a; B b; U u1; Z z;
+          A a;
+          B b;
+          U u1;
+          Z z;
           initial begin
-            a = new; b = new; u1 = new; z = new;
+            a = new;
+            b = new;
+            u1 = new;
+            z = new;
             $display("A init %0d %0d %0d %0d", a.rd1_before(), a.rd1_after(), a.rd2_before(), a.rd2_after());
             b.visit();
             $display("B v1 %0d %0d %0d %0d", b.rd1_before(), b.rd1_after(), b.rd2_before(), b.rd2_after());
