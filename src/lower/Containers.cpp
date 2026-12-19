@@ -355,10 +355,11 @@ bool Lowerer::is_ordering_method(std::string_view name) {
 // manipulation method. The receiver arrives as arguments()[0] and the name
 // carries no '$', like a string method. nullopt when the call is something
 // else, so the rvalue, statement and lvalue paths can each fall through to
-// their own next case.
+// their own next case. A user subroutine is never a container method, whatever
+// its first argument.
 std::optional<ir::Index> Lowerer::lower_container_method(const CallExpression& call, ir::Builder& b, ir::SourceLoc l) {
     const std::string_view name = call.getSubroutineName();
-    if (name.empty() || name[0] == '$' || call.arguments().empty()) {
+    if (!call.isSystemCall() || name.empty() || name[0] == '$' || call.arguments().empty()) {
         return std::nullopt;
     }
     const Expression& recv = *call.arguments()[0];
