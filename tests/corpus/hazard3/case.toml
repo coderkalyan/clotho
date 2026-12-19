@@ -1,0 +1,70 @@
+description = "Hazard3 (RV32IMACB, all extensions) on AHB-Lite running a multiply/divide kernel for 250 clock cycles (the 1 MB dump budget), compared by its whole waveform."
+files = [
+  "src/hazard3_core.v",
+  "src/hazard3_cpu_2port.v",
+  "src/hazard3_alu.v",
+  "src/hazard3_branchcmp.v",
+  "src/hazard3_mul_fast.v",
+  "src/hazard3_muldiv_seq.v",
+  "src/hazard3_onehot_encode.v",
+  "src/hazard3_onehot_priority.v",
+  "src/hazard3_onehot_priority_dynamic.v",
+  "src/hazard3_priority_encode.v",
+  "src/hazard3_shift_barrel.v",
+  "src/hazard3_csr.v",
+  "src/hazard3_decode.v",
+  "src/hazard3_frontend.v",
+  "src/hazard3_instr_decompress.v",
+  "src/hazard3_irq_ctrl.v",
+  "src/hazard3_pmp.v",
+  "src/hazard3_power_ctrl.v",
+  "src/hazard3_regfile_1w2r.v",
+  "src/hazard3_triggers.v",
+  "tb_hazard3.sv",
+]
+top = ["tb_hazard3"]
+include_dirs = ["src"]
+defines = ["CORPUS_CYCLES=250"]
+# Hazard3 reads some of its own output ports (LRM 23.3.3.1), which clotho refuses unless told.
+clotho_args = ["--allow-port-coercion"]
+fetch = "fetch.sh"
+probe = "src/hazard3_core.v"
+
+[vcd]
+file = "hazard3.vcd"
+
+# Approved by the maintainer, 2026-12-18.
+[vcd.unmatched]
+"tb_hazard3.mem[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.regs.real_dualport_reset.mem[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.csr_u.have_irq_ctrl.irq_ctrl.eirq_priority_u.req_stratified[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.frontend.fifo_break_any[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.frontend.fifo_break_d_mode[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.frontend.fifo_err[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.frontend.fifo_mem[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.frontend.fifo_predbranch[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.frontend.fifo_valid[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.frontend.fifo_valid_hw[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.frontend.fifo_valid_m1[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_pmp.pmp.have_pmp.have_napot.match_addr[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_pmp.pmp.have_pmp.have_napot.match_mask[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_pmp.pmp.have_pmp.have_tor.watermark[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_pmp.pmp.have_pmp.pmpaddr[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_pmp.pmp.have_pmp.pmpcfg_a[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_triggers.triggers.have_triggers.bp_tdata1_dmode[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_triggers.triggers.have_triggers.bp_tdata2[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_triggers.triggers.have_triggers.mcontrol_action[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_triggers.triggers.have_triggers.mcontrol_execute[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_triggers.triggers.have_triggers.mcontrol_m[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_triggers.triggers.have_triggers.mcontrol_u[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_triggers.triggers.have_triggers.tdata1_rdata[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_triggers.triggers.have_triggers.tdata2_rdata[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+"tb_hazard3.cpu.core.have_triggers.triggers.have_triggers.tinfo_rdata[*" = "unpacked-array elements: Icarus dumps none unless each is listed; $dumpvars dumps all the variables (21.7.1.2)"
+
+# Approved by the maintainer, 2026-12-18.
+[vcd.scheduling_dependent]
+"tb_hazard3.is_mem.*" = "is_mem's static argument: called from a continuous assignment and two always blocks, so the last call in a time step is an order 4.7 leaves open"
+"tb_hazard3.mem_word.*" = "mem_word's static argument, as is_mem"
+"tb_hazard3.cpu.core.frontend.have_decompress.decomp.rfmt_rd.*" = "rfmt_rd's static argument: called from three continuous assignments and an always @*, so the last call in a time step is an order 4.7 leaves open"
+"tb_hazard3.cpu.core.frontend.have_decompress.decomp.rfmt_rs1.*" = "rfmt_rs1's static argument, as rfmt_rd"
+"tb_hazard3.cpu.core.frontend.have_decompress.decomp.rfmt_rs2.*" = "rfmt_rs2's static argument, as rfmt_rd"

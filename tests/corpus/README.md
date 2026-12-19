@@ -31,7 +31,9 @@ scheduling_dependent = { "tb.f.x" = "f's static argument: f is called from two p
 Only `files` is required. A key the runner does not know is an error, so a typo
 cannot silently drop a setting.
 
-The design ends itself (`$finish`, or running out of events). It runs in a copy of
+The design ends itself (`$finish`, or running out of events). A committed VCD stays
+under about 1 MB, so a long-running design gets a window (`CORPUS_CYCLES` in the
+cores' testbenches) that fits. It runs in a copy of
 the case directory, so it may read files there and write files of its own.
 
 `expected/` holds what Icarus did: `stdout`, `status` (the exit status) and the VCD
