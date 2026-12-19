@@ -1467,21 +1467,26 @@ TEST_CASE("vcd: a write through a ref argument after a delay is dumped at its ti
                                 tail;
         CHECK(body_of(run_vcd(src)) == "#0\nb0 !\n#1\nb101 !\n#5\nb110 !\n");
     }
-    SUBCASE("two instances share the task's code") {
+    SUBCASE("two instances share one compiled task") {
+        // Same parameters, different port values: one task body serves both instances, so
+        // the thunk's context and the dump-var index come from the caller.
         const std::string src = R"(
-            module m #(parameter int D = 1);
+            module n(input int d);
               int x;
-              task automatic tk(ref int r); #D r = 5; #4 r = 6; endtask
-              initial tk(x);
+              task automatic tk(ref int r, input int v); #1 r = v; #4 r = v + 1; endtask
+              initial begin #0; tk(x, d); end
             endmodule
             module t;
-              m #(1) u0();
-              m #(2) u1();
+              n w0(30);
+              n w1(40);
               initial begin $dumpfile("OUT.vcd"); $dumpvars(0, t); end
             endmodule
         )";
-        // u0.x is `!`, u1.x is `"`; u0 writes at 1 and 5, u1 at 2 and 6.
-        CHECK(body_of(run_vcd(src)) == "#0\nb0 !\nb0 \"\n#1\nb101 !\n#2\nb101 \"\n#5\nb110 !\n#6\nb110 \"\n");
+        // Codes: w0.d `!`, w1.d `"`, w0.x `#`, w1.x `$` (the writer numbers the ports first);
+        // both x write at 1 and 5.
+        CHECK(body_of(run_vcd(src)) == "#0\nb11110 !\nb101000 \"\nb0 #\nb0 $\n"
+                                       "#1\nb11110 #\nb101000 $\n"
+                                       "#5\nb11111 #\nb101001 $\n");
     }
     SUBCASE("an actual that has waiters") {
         const std::string src = "module t; int x;\n"
