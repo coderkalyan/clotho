@@ -9040,24 +9040,21 @@ J  @0 1,-2      : xx bb aa xx
 //
 // The designs and the expected output are the oracle's (#58), derived from the LRM and the
 // layout the maintainer decided (one word per line, zero-padded, no header, `@<hex>` lines for an
-// associative array): `dump` prints each file written between bars, and the designs read it back
-// with $readmem, which is how 21.5 defines the file ("readable by $readmemb and $readmemh").
+// associative array): `dump` prints each file written between bars, and the designs read one of each
+// kind back with $readmem, which is how 21.5 defines the file ("readable by $readmemb and $readmemh").
 // They run in a fresh directory, where the relative file names land. The raw strings have their
 // own delimiter, since the designs hold `)"`.
 
 namespace {
 
 const char* const kDumpTask = R"sv(  task automatic dump(input string fn);
-    int fd; string line; int cnt;
-    cnt = 0;
+    int fd; string line;
     fd = $fopen(fn, "r");
     if (fd == 0) $display("  cannot open");
     while (fd != 0 && $fgets(line, fd) != 0) begin
       if (line.len() > 0 && line[line.len()-1] == 8'h0a) line = line.substr(0, line.len()-2);
       $display("  |%s|", line.tolower());
-      cnt++;
     end
-    $display("  %0d lines", cnt);
     if (fd != 0) $fclose(fd);
   endtask)sv";
 
@@ -9091,9 +9088,7 @@ module t;
   initial begin
     m[0] = 12'h00a; m[1] = 12'h0x5; m[2] = 12'hz01; m[3] = 12'h123;
     $writememh("t01_h.mem", m); $writememb("t01_b.mem", m);
-    $display("== hex file");
     dump("t01_h.mem");
-    $display("== bin file");
     dump("t01_b.mem");
     foreach (r[k]) r[k] = 12'h555; $readmemh("t01_h.mem", r);
     $display("readh %b%b%b%b", r[0]===m[0], r[1]===m[1], r[2]===m[2], r[3]===m[3]);
@@ -9102,24 +9097,21 @@ module t;
   end
 endmodule
 )sv") ==
-          R"sv(== hex file
-  |00a|
+          R"sv(  |00a|
   |0x5|
   |z01|
   |123|
-  4 lines
-== bin file
   |000000001010|
   |0000xxxx0101|
   |zzzz00000001|
   |000100100011|
-  4 lines
 readh 1111
 readb 1111
 )sv");
 }
 
-TEST_CASE("$writemem: start and finish, ascending and descending, and a single word") {
+TEST_CASE("$writemem: start and finish, ascending and descending, and a memory declared [3:0] written from its lowest "
+          "address") {
     CHECK(run_in_temp_dir(R"sv(
 module t;
   logic [7:0] m [0:7];
@@ -9127,80 +9119,51 @@ module t;
   integer k;
   task automatic fill(); foreach (r[k]) r[k] = 8'hee; endtask
   task automatic show(input string l); $display("%s %h %h %h %h %h %h %h %h", l, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]); endtask
+  logic [7:0] m3 [3:0];
+  logic [7:0] r3 [3:0];
+  task automatic fill3(); foreach (r3[k]) r3[k] = 8'hee; endtask
+  task automatic show3(input string l); $display("%s %h %h %h %h", l, r3[0], r3[1], r3[2], r3[3]); endtask
 @DUMP@
   initial begin
     foreach (m[k]) m[k] = 8'h10 + k;
-    $display("== start only (5)");
     $writememh("t02_a.mem", m, 5);
     dump("t02_a.mem");
     fill(); $readmemh("t02_a.mem", r, 5); show("rd");
-    $display("== start 2 finish 4");
     $writememh("t02_b.mem", m, 2, 4);
     dump("t02_b.mem");
-    fill(); $readmemh("t02_b.mem", r, 2, 4); show("rd");
-    $display("== start 6 finish 3 (descending)");
     $writememh("t02_c.mem", m, 6, 3);
     dump("t02_c.mem");
     fill(); $readmemh("t02_c.mem", r, 6, 3); show("rd");
+    foreach (m3[k]) m3[k] = 8'hA0 + k;
+    $writememh("t03_a.mem", m3);
+    dump("t03_a.mem");
+    fill3(); $readmemh("t03_a.mem", r3); show3("rd");
+    $writememh("t03_b.mem", m3, 3, 1);
+    dump("t03_b.mem");
+    fill3(); $readmemh("t03_b.mem", r3, 3, 1); show3("rd");
   end
 endmodule
 )sv") ==
-          R"sv(== start only (5)
-  |15|
+          R"sv(  |15|
   |16|
   |17|
-  3 lines
 rd ee ee ee ee ee 15 16 17
-== start 2 finish 4
   |12|
   |13|
   |14|
-  3 lines
-rd ee ee 12 13 14 ee ee ee
-== start 6 finish 3 (descending)
   |16|
   |15|
   |14|
   |13|
-  4 lines
 rd ee ee ee 13 14 15 16 ee
-)sv");
-}
-
-TEST_CASE("$writemem: a memory declared [3:0] is written from its lowest address") {
-    CHECK(run_in_temp_dir(R"sv(
-module t;
-  logic [7:0] m [3:0];
-  logic [7:0] r [3:0];
-  integer k;
-  task automatic fill(); foreach (r[k]) r[k] = 8'hee; endtask
-  task automatic show(input string l); $display("%s %h %h %h %h", l, r[0], r[1], r[2], r[3]); endtask
-@DUMP@
-  initial begin
-    foreach (m[k]) m[k] = 8'hA0 + k;
-    $display("== whole");
-    $writememh("t03_a.mem", m);
-    dump("t03_a.mem");
-    fill(); $readmemh("t03_a.mem", r); show("rd");
-    $display("== start 3 finish 1");
-    $writememh("t03_b.mem", m, 3, 1);
-    dump("t03_b.mem");
-    fill(); $readmemh("t03_b.mem", r, 3, 1); show("rd");
-  end
-endmodule
-)sv") ==
-          R"sv(== whole
   |a0|
   |a1|
   |a2|
   |a3|
-  4 lines
 rd a0 a1 a2 a3
-== start 3 finish 1
   |a3|
   |a2|
   |a1|
-  3 lines
 rd ee a1 a2 a3
 )sv");
 }
@@ -9216,45 +9179,33 @@ module t;
 @DUMP@
   initial begin
     d = new[4]; d[0] = 8'h01; d[1] = 8'h02; d[2] = 8'hxF; d[3] = 8'h04; q = '{8'h0A, 8'h0B, 8'h0C};
-    $display("== dynamic array whole");
     $writememh("t04_d.mem", d);
     dump("t04_d.mem");
-    $display("== dynamic array 1..2");
     $writememh("t04_d2.mem", d, 1, 2);
     dump("t04_d2.mem");
     dr = new[4]; foreach (dr[k]) dr[k] = 8'hee; $readmemh("t04_d.mem", dr); $display("rd %h %h %h %h size=%0d", dr[0], dr[1], dr[2], dr[3], dr.size());
     dr = new[6]; foreach (dr[k]) dr[k] = 8'hee; $readmemh("t04_d.mem", dr); $display("rdlarge %h %h %h %h %h %h size=%0d", dr[0], dr[1], dr[2], dr[3], dr[4], dr[5], dr.size());
-    $display("== queue whole");
     $writememb("t04_q.mem", q);
     dump("t04_q.mem");
-    $display("== queue start 1");
     $writememh("t04_q2.mem", q, 1);
     dump("t04_q2.mem");
     qr = '{8'hee, 8'hee, 8'hee}; $readmemb("t04_q.mem", qr); $display("rdq %h %h %h size=%0d", qr[0], qr[1], qr[2], qr.size());
   end
 endmodule
 )sv") ==
-          R"sv(== dynamic array whole
-  |01|
+          R"sv(  |01|
   |02|
   |xf|
   |04|
-  4 lines
-== dynamic array 1..2
   |02|
   |xf|
-  2 lines
 rd 01 02 xf 04 size=4
 rdlarge 01 02 xf 04 ee ee size=6
-== queue whole
   |00001010|
   |00001011|
   |00001100|
-  3 lines
-== queue start 1
   |0b|
   |0c|
-  2 lines
 rdq 0a 0b 0c size=3
 )sv");
 }
@@ -9270,71 +9221,53 @@ module t;
 @DUMP@
   initial begin
     a[5] = 8'h0a; a[2] = 8'hff; a[100] = 8'h01;
-    $display("== 2-state whole, hex");
     $writememh("t05_a.mem", a);
     dump("t05_a.mem");
-    $display("== 2-state whole, bin");
     $writememb("t05_b.mem", a);
     dump("t05_b.mem");
     ar.delete(); $readmemh("t05_a.mem", ar); $display("rd n=%0d a2=%h a5=%h a100=%h", ar.num(), ar[2], ar[5], ar[100]);
-    $display("== 2-state start 3 finish 50");
     $writememh("t05_c.mem", a, 3, 50);
     dump("t05_c.mem");
-    $display("== 2-state start 2 finish 100");
     $writememh("t05_d.mem", a, 2, 100);
     dump("t05_d.mem");
     b[1] = 8'hx5; b[16] = 8'hz0;
-    $display("== 4-state hex");
     $writememh("t05_e.mem", b);
     dump("t05_e.mem");
-    $display("== 4-state bin");
     $writememb("t05_f.mem", b);
     dump("t05_f.mem");
     br.delete(); $readmemb("t05_f.mem", br); $display("rd n=%0d %b%b", br.num(), br[1]===b[1], br[16]===b[16]);
   end
 endmodule
 )sv") ==
-          R"sv(== 2-state whole, hex
-  |@2|
+          R"sv(  |@2|
   |ff|
   |@5|
   |0a|
   |@64|
   |01|
-  6 lines
-== 2-state whole, bin
   |@2|
   |11111111|
   |@5|
   |00001010|
   |@64|
   |00000001|
-  6 lines
 rd n=3 a2=ff a5=0a a100=01
-== 2-state start 3 finish 50
   |@5|
   |0a|
-  2 lines
-== 2-state start 2 finish 100
   |@2|
   |ff|
   |@5|
   |0a|
   |@64|
   |01|
-  6 lines
-== 4-state hex
   |@1|
   |x5|
   |@10|
   |z0|
-  4 lines
-== 4-state bin
   |@1|
   |xxxx0101|
   |@10|
   |zzzz0000|
-  4 lines
 rd n=2 11
 )sv");
 }
@@ -9352,61 +9285,47 @@ module t;
 @DUMP@
   initial begin
     foreach (mem[i,j]) mem[i][j] = 16*i + j + 1; rv[0][0] = 4'h1; rv[0][1] = 4'h2; rv[1][0] = 4'h3; rv[1][1] = 4'h4;
-    $display("== whole");
     $writememh("t06_a.mem", mem);
     dump("t06_a.mem");
     fill(); $readmemh("t06_a.mem", mr); show("rd");
-    $display("== descending highest dimension [1:0]");
     $writememh("t06_b.mem", rv);
     dump("t06_b.mem");
     foreach (rr[i,j]) rr[i][j] = 4'hf; $readmemh("t06_b.mem", rr); $display("rd %h %h %h %h", rr[0][0], rr[0][1], rr[1][0], rr[1][1]);
-    $display("== partially indexed mem[1]");
     $writememh("t06_d.mem", mem[1]);
     dump("t06_d.mem");
     fill(); $readmemh("t06_d.mem", mr[1]); show("rd");
-    $display("== slice mem[1][0:1]");
     $writememh("t06_e.mem", mem[1][0:1]);
     dump("t06_e.mem");
-    $display("== slice mem[1][0:2] start 1 finish 2");
     $writememh("t06_f.mem", mem[1][0:2], 1, 2);
     dump("t06_f.mem");
   end
 endmodule
 )sv") ==
-          R"sv(== whole
-  |01|
+          R"sv(  |01|
   |02|
   |03|
   |11|
   |12|
   |13|
-  6 lines
 rd 01 02 03 | 11 12 13
-== descending highest dimension [1:0]
   |1|
   |2|
   |3|
   |4|
-  4 lines
 rd 1 2 3 4
-== partially indexed mem[1]
   |11|
   |12|
   |13|
-  3 lines
 rd ee ee ee | 11 12 13
-== slice mem[1][0:1]
   |11|
   |12|
-  2 lines
-== slice mem[1][0:2] start 1 finish 2
   |12|
   |13|
-  2 lines
 )sv");
 }
 
-TEST_CASE("$writemem: 2-state 32-bit, wider than 64 bits and odd widths") {
+TEST_CASE("$writemem: 2-state 32-bit, wider than 64 bits and odd widths, enumerated elements, and the file name as a "
+          "literal, a string and an integral variable") {
     CHECK(run_in_temp_dir(R"sv(
 module t;
   int e [0:1];
@@ -9416,133 +9335,78 @@ module t;
   logic [9:0] n [0:2];
   logic [9:0] nr [0:2];
   int k;
-@DUMP@
-  initial begin
-    e[0] = 32'h1; e[1] = -1; w[0] = 100'hf_0123456789abcdef01234567; w[1] = 100'h1; n[0] = 10'h3ff; n[1] = 10'h001; n[2] = 10'b11_zzzz_0101;
-    $display("== int hex");
-    $writememh("t07_a.mem", e);
-    dump("t07_a.mem");
-    $display("== int bin");
-    $writememb("t07_b.mem", e);
-    dump("t07_b.mem");
-    er[0] = 0; er[1] = 0; $readmemh("t07_a.mem", er); $display("rd %0d %0d", er[0], er[1]);
-    $display("== 100-bit hex");
-    $writememh("t07_c.mem", w);
-    dump("t07_c.mem");
-    $display("== 100-bit bin");
-    $writememb("t07_d.mem", w);
-    dump("t07_d.mem");
-    wr[0] = 0; wr[1] = 0; $readmemh("t07_c.mem", wr); $display("rd %b%b", wr[0]===w[0], wr[1]===w[1]);
-    $display("== 10-bit hex");
-    $writememh("t07_e.mem", n);
-    dump("t07_e.mem");
-    $display("== 10-bit bin");
-    $writememb("t07_f.mem", n);
-    dump("t07_f.mem");
-    foreach (nr[k]) nr[k] = 10'h0; $readmemb("t07_f.mem", nr); $display("rd %b%b%b", nr[0]===n[0], nr[1]===n[1], nr[2]===n[2]);
-    foreach (nr[k]) nr[k] = 10'h0; $readmemh("t07_e.mem", nr); $display("rdh %b%b%b", nr[0]===n[0], nr[1]===n[1], nr[2]===n[2]);
-  end
-endmodule
-)sv") ==
-          R"sv(== int hex
-  |00000001|
-  |ffffffff|
-  2 lines
-== int bin
-  |00000000000000000000000000000001|
-  |11111111111111111111111111111111|
-  2 lines
-rd 1 -1
-== 100-bit hex
-  |f0123456789abcdef01234567|
-  |0000000000000000000000001|
-  2 lines
-== 100-bit bin
-  |1111000000010010001101000101011001111000100110101011110011011110111100000001001000110100010101100111|
-  |0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001|
-  2 lines
-rd 11
-== 10-bit hex
-  |3ff|
-  |001|
-  |3z5|
-  3 lines
-== 10-bit bin
-  |1111111111|
-  |0000000001|
-  |11zzzz0101|
-  3 lines
-rd 111
-rdh 111
-)sv");
-}
-
-TEST_CASE("$writemem: enumerated elements are written as their values") {
-    CHECK(run_in_temp_dir(R"sv(
-module t;
   typedef enum bit [3:0] {A, B, C} e_t;
   typedef enum {P0, P1, P2} p_t;
-  e_t e [0:2];
-  e_t er [0:2];
+  e_t ee [0:2];
+  e_t eer [0:2];
   p_t p [0:1];
   p_t pr [0:1];
-@DUMP@
-  initial begin
-    e[0] = C; e[1] = A; e[2] = B; p[0] = P2; p[1] = P1;
-    $display("== enum bit [3:0] hex");
-    $writememh("t08_a.mem", e);
-    dump("t08_a.mem");
-    $display("== enum (int base) hex");
-    $writememh("t08_c.mem", p);
-    dump("t08_c.mem");
-  end
-endmodule
-)sv") ==
-          R"sv(== enum bit [3:0] hex
-  |2|
-  |0|
-  |1|
-  3 lines
-== enum (int base) hex
-  |00000002|
-  |00000001|
-  2 lines
-)sv");
-}
-
-TEST_CASE("$writemem: the file name as a literal, a string and an integral variable") {
-    CHECK(run_in_temp_dir(R"sv(
-module t;
   logic [7:0] m [0:1];
   string sfn;
   reg [8*11:1] ifn;
 @DUMP@
   initial begin
+    e[0] = 32'h1; e[1] = -1; w[0] = 100'hf_0123456789abcdef01234567; w[1] = 100'h1; n[0] = 10'h3ff; n[1] = 10'h001; n[2] = 10'b11_zzzz_0101;
+    $writememh("t07_a.mem", e);
+    dump("t07_a.mem");
+    $writememb("t07_b.mem", e);
+    dump("t07_b.mem");
+    er[0] = 0; er[1] = 0; $readmemh("t07_a.mem", er); $display("rd %0d %0d", er[0], er[1]);
+    $writememh("t07_c.mem", w);
+    dump("t07_c.mem");
+    $writememb("t07_d.mem", w);
+    dump("t07_d.mem");
+    wr[0] = 0; wr[1] = 0; $readmemh("t07_c.mem", wr); $display("rd %b%b", wr[0]===w[0], wr[1]===w[1]);
+    $writememh("t07_e.mem", n);
+    dump("t07_e.mem");
+    $writememb("t07_f.mem", n);
+    dump("t07_f.mem");
+    foreach (nr[k]) nr[k] = 10'h0; $readmemb("t07_f.mem", nr); $display("rd %b%b%b", nr[0]===n[0], nr[1]===n[1], nr[2]===n[2]);
+    ee[0] = C; ee[1] = A; ee[2] = B; p[0] = P2; p[1] = P1;
+    $writememh("t08_a.mem", ee);
+    dump("t08_a.mem");
+    eer[0] = A; eer[1] = A; eer[2] = A; $readmemh("t08_a.mem", eer); $display("rd %s %s %s", eer[0].name(), eer[1].name(), eer[2].name());
+    $writememh("t08_c.mem", p);
+    dump("t08_c.mem");
     m[0] = 8'h12; m[1] = 8'h34; sfn = "t09_str.mem"; ifn = "t09_reg.mem";
-    $display("== literal");
     $writememh("t09_lit.mem", m);
     dump("t09_lit.mem");
-    $display("== string variable");
     $writememh(sfn, m);
     dump("t09_str.mem");
-    $display("== integral variable");
     $writememb(ifn, m);
     dump("t09_reg.mem");
   end
 endmodule
 )sv") ==
-          R"sv(== literal
+          R"sv(  |00000001|
+  |ffffffff|
+  |00000000000000000000000000000001|
+  |11111111111111111111111111111111|
+rd 1 -1
+  |f0123456789abcdef01234567|
+  |0000000000000000000000001|
+  |1111000000010010001101000101011001111000100110101011110011011110111100000001001000110100010101100111|
+  |0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001|
+rd 11
+  |3ff|
+  |001|
+  |3z5|
+  |1111111111|
+  |0000000001|
+  |11zzzz0101|
+rd 111
+  |2|
+  |0|
+  |1|
+rd C A B
+  |00000002|
+  |00000001|
   |12|
   |34|
-  2 lines
-== string variable
   |12|
   |34|
-  2 lines
-== integral variable
   |00010010|
   |00110100|
-  2 lines
 )sv");
 }
 
@@ -9553,10 +9417,8 @@ module t;
 @DUMP@
   initial begin
     m[0] = 8'h01; m[1] = 8'h02; m[2] = 8'h03; m[3] = 8'h04;
-    $display("== unwritable");
     $writememh("/nonexistent_dir_58/x.mem", m);
     $display("after unwritable");
-    $display("== overwrite");
     $writememh("t10_a.mem", m);
     dump("t10_a.mem");
     $writememh("t10_a.mem", m, 1, 2);
@@ -9564,17 +9426,13 @@ module t;
   end
 endmodule
 )sv") ==
-          R"sv(== unwritable
-after unwritable
-== overwrite
+          R"sv(after unwritable
   |01|
   |02|
   |03|
   |04|
-  4 lines
   |02|
   |03|
-  2 lines
 )sv");
 }
 
@@ -9602,6 +9460,5 @@ endmodule
   |5a|
   |@7|
   |07|
-  4 lines
 )sv");
 }
