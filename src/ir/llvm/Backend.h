@@ -4583,10 +4583,10 @@ private:
     // select, or a member of a packed aggregate), as a scratch vector it fills; the
     // value is then stored through the place like an assignment (scratch_commit).
     struct ScratchDest {
-        llvm::Value* mm;     // i(2*width) must|may, or iW when `narrow`
-        llvm::Value* z;      // iW z plane, a null pointer when the place stores none
-        uint32_t     width;  // the selection's width rounded up to whole bytes
-        bool         narrow; // the place is 2-state
+        llvm::Value* mm;        // i(2*width) must|may, or iW when `two_state`
+        llvm::Value* z;         // iW z plane, a null pointer when the place stores none
+        uint32_t     width;     // the selection's width rounded up to whole bytes
+        bool         two_state; // the place is 2-state
     };
     static bool is_select(const Guarded& g) {
         return g.width != g.store_width;
