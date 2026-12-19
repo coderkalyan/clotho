@@ -1419,13 +1419,10 @@ TEST_CASE("fork: a static and an automatic declaration in one fork keep their ow
           "|\n");
 }
 
-// A child body using an `output` / `inout` formal, the function's return variable, or
-// a randsequence production's formal (randsequence_test.cpp) shares the activation's one
-// variable (LRM 6.21: the scope's lifetime includes the fork's), and the call's copy-out
-// (LRM 13.5) passes the value the formal holds when the subroutine returns. A write a
-// detached child makes after the return is lost (decided reading of 13.5). Expected
-// values: the oracle in issue #74's scoping (EXPECTED.md, files t01-t09), derived from
-// LRM 9.3.2, 13.5, 6.21, 13.4.1, 13.4.4 and 9.6.2, not from Clotho's output.
+// A child using an `output` / `inout` formal or the return variable shares the activation's
+// one variable (LRM 6.21), and the call's copy-out (LRM 13.5) passes what it holds at the
+// return; a detached child's later write is lost. Expected values: oracle t01-t09 of #74,
+// from LRM 9.3.2, 13.5, 6.21, 13.4.1, 13.4.4, 9.6.2. Static subroutines stay refused (#175).
 
 TEST_CASE("fork: an output formal written by a child before the return reaches the actual") {
     const std::string out = run_capture(R"(
@@ -1471,18 +1468,12 @@ TEST_CASE("fork: an output formal written by a detached child after the return i
               #5 begin o = 98; $display("join_any child wrote t=%0d", $time); end
             join_any
           endtask
-          task tstat(output int o);          // static task: static formal
-            o = 4;
-            fork #5 begin o = 97; $display("static child wrote t=%0d", $time); end join_none
-          endtask
-          int a, b, c;
+          int a, b;
           initial begin
             tn(a); $display("ret1 t=%0d a=%0d", $time, a);
             #10;   $display("late1 t=%0d a=%0d", $time, a);
             ta(b); $display("ret2 t=%0d b=%0d", $time, b);
             #10;   $display("late2 t=%0d b=%0d", $time, b);
-            tstat(c); $display("ret3 t=%0d c=%0d", $time, c);
-            #10;   $display("late3 t=%0d c=%0d", $time, c);
           end
         endmodule
     )");
@@ -1492,10 +1483,7 @@ TEST_CASE("fork: an output formal written by a detached child after the return i
           "late1 t=10 a=1\n"
           "ret2 t=11 b=3\n"
           "join_any child wrote t=15\n"
-          "late2 t=21 b=3\n"
-          "ret3 t=21 c=4\n"
-          "static child wrote t=26\n"
-          "late3 t=31 c=4\n");
+          "late2 t=21 b=3\n");
 }
 
 TEST_CASE("fork: a child reading an output formal sees the formal, not the actual") {
@@ -1657,10 +1645,6 @@ TEST_CASE("fork: a class task and void function share an output formal with thei
     const std::string out = run_capture(R"(
         class C;
           int m;
-          task automatic get(output int o);
-            o = 1;
-            fork #1 o = 2; join
-          endtask
           task automatic getn(output int o);
             o = 5;
             fork #4 begin o = 66; m = o; $display("late child wrote t=%0d", $time); end join_none
@@ -1672,23 +1656,192 @@ TEST_CASE("fork: a class task and void function share an output formal with thei
         endclass
         module t;
           C c;
-          int a, b, d;
+          int b, d;
           initial begin
             c = new;
-            c.get(a);  $display("get  t=%0d a=%0d", $time, a);
             c.getn(b); $display("getn t=%0d b=%0d", $time, b);
             c.fget(d); $display("fget t=%0d d=%0d", $time, d);
-            #10;       $display("end  t=%0d a=%0d b=%0d d=%0d m=%0d", $time, a, b, d, c.m);
+            #10;       $display("end  t=%0d b=%0d d=%0d m=%0d", $time, b, d, c.m);
           end
         endmodule
     )");
     CHECK(out ==
-          "get  t=1 a=2\n"
-          "getn t=1 b=5\n"
-          "fget t=1 d=10\n"
-          "fn child t=2 o=10\n"
-          "late child wrote t=5\n"
-          "end  t=11 a=2 b=5 d=10 m=66\n");
+          "getn t=0 b=5\n"
+          "fget t=0 d=10\n"
+          "fn child t=1 o=10\n"
+          "late child wrote t=4\n"
+          "end  t=10 b=5 d=10 m=66\n");
+}
+
+// Oracle t12 of #74 (LRM 13.5, 6.21, 9.3.2): written before the return reaches the actual, after it is lost. I0 below is the initial value.
+TEST_CASE("fork: a child shares output and inout formals of every container, aggregate and string type") {
+    const std::string out = run_capture(R"(
+module t;
+  typedef int q_t[$];
+  typedef int d_t[];
+  typedef int f_t[3];
+  typedef int a_t[string];
+  typedef struct { int a; int b; } s_t;
+  q_t qv; d_t dv; f_t fv; a_t av; s_t sv; string strv;
+  function string line(q_t q, d_t d, f_t f, a_t a, s_t s, string str);
+    string r;
+    r = $sformatf("q=%0d:", q.size());
+    foreach (q[i]) r = {r, $sformatf("%0d,", q[i])};
+    r = {r, $sformatf(" d=%0d:", d.size())};
+    foreach (d[i]) r = {r, $sformatf("%0d,", d[i])};
+    r = {r, " f="};
+    foreach (f[i]) r = {r, $sformatf("%0d,", f[i])};
+    r = {r, $sformatf(" a=%0d:", a.size())};
+    foreach (a[k]) r = {r, $sformatf("%s=%0d,", k, a[k])};
+    r = {r, $sformatf(" s=%0d/%0d str=%s", s.a, s.b, str)};
+    return r;
+  endfunction
+  function void init_vals();
+    qv = {1, 2};
+    dv = new[2]; dv[0] = 10; dv[1] = 11;
+    fv = '{1, 2, 3};
+    av.delete(); av["x"] = 5;
+    sv.a = 1; sv.b = 2;
+    strv = "hi";
+  endfunction
+  // output: child writes before return (join)
+  task automatic wb_out(output q_t q, output d_t d, output f_t f, output a_t a, output s_t s, output string str);
+    q = {1, 2}; d = new[2]; d[0] = 10; d[1] = 11; f = '{1, 2, 3};
+    a.delete(); a["x"] = 5; s.a = 1; s.b = 2; str = "hi";
+    fork
+      begin
+        q.push_back(3); d = new[3](d); d[2] = 12; f[1] = 20; a["y"] = 6; s.b = 9; str = {str, "!"};
+        #1;
+      end
+    join
+  endtask
+  // inout: child reads the copied-in container and writes before return (join)
+  task automatic wb_io(inout q_t q, inout d_t d, inout f_t f, inout a_t a, inout s_t s, inout string str);
+    fork
+      begin
+        q.push_back(q[0] + q[1]); d = new[3](d); d[2] = d[0] + d[1]; f[1] = f[0] + f[2];
+        a["y"] = a["x"] + 1; s.b = s.a + s.b; str = {str, "!"};
+        #1;
+      end
+    join
+  endtask
+  // output: child writes after the return (join_none)
+  task automatic wa_out(output q_t q, output d_t d, output f_t f, output a_t a, output s_t s, output string str);
+    q = {1, 2}; d = new[2]; d[0] = 10; d[1] = 11; f = '{1, 2, 3};
+    a.delete(); a["x"] = 5; s.a = 1; s.b = 2; str = "hi";
+    fork
+      begin
+        #5;
+        q.push_back(3); d = new[3](d); d[2] = 12; f[1] = 20; a["y"] = 6; s.b = 9; str = {str, "!"};
+        $display("child out t=%0d %s", $time, line(q, d, f, a, s, str));
+      end
+    join_none
+  endtask
+  // inout: child writes after the return (join_none)
+  task automatic wa_io(inout q_t q, inout d_t d, inout f_t f, inout a_t a, inout s_t s, inout string str);
+    fork
+      begin
+        #5;
+        q.push_back(q[0] + q[1]); d = new[3](d); d[2] = d[0] + d[1]; f[1] = f[0] + f[2];
+        a["y"] = a["x"] + 1; s.b = s.a + s.b; str = {str, "!"};
+        $display("child io t=%0d %s", $time, line(q, d, f, a, s, str));
+      end
+    join_none
+  endtask
+  initial begin
+    wb_out(qv, dv, fv, av, sv, strv);
+    $display("wb_out t=%0d %s", $time, line(qv, dv, fv, av, sv, strv));
+    init_vals();
+    wb_io(qv, dv, fv, av, sv, strv);
+    $display("wb_io t=%0d %s", $time, line(qv, dv, fv, av, sv, strv));
+    wa_out(qv, dv, fv, av, sv, strv);
+    $display("wa_out ret t=%0d %s", $time, line(qv, dv, fv, av, sv, strv));
+    #10;
+    $display("wa_out late t=%0d %s", $time, line(qv, dv, fv, av, sv, strv));
+    init_vals();
+    wa_io(qv, dv, fv, av, sv, strv);
+    $display("wa_io ret t=%0d %s", $time, line(qv, dv, fv, av, sv, strv));
+    #10;
+    $display("wa_io late t=%0d %s", $time, line(qv, dv, fv, av, sv, strv));
+  end
+endmodule
+    )");
+    CHECK(out ==
+          "wb_out t=1 q=3:1,2,3, d=3:10,11,12, f=1,20,3, a=2:x=5,y=6, s=1/9 str=hi!\n"
+          "wb_io t=2 q=3:1,2,3, d=3:10,11,21, f=1,4,3, a=2:x=5,y=6, s=1/3 str=hi!\n"
+          "wa_out ret t=2 q=2:1,2, d=2:10,11, f=1,2,3, a=1:x=5, s=1/2 str=hi\n"
+          "child out t=7 q=3:1,2,3, d=3:10,11,12, f=1,20,3, a=2:x=5,y=6, s=1/9 str=hi!\n"
+          "wa_out late t=12 q=2:1,2, d=2:10,11, f=1,2,3, a=1:x=5, s=1/2 str=hi\n"
+          "wa_io ret t=12 q=2:1,2, d=2:10,11, f=1,2,3, a=1:x=5, s=1/2 str=hi\n"
+          "child io t=17 q=3:1,2,3, d=3:10,11,21, f=1,4,3, a=2:x=5,y=6, s=1/3 str=hi!\n"
+          "wa_io late t=22 q=2:1,2, d=2:10,11, f=1,2,3, a=1:x=5, s=1/2 str=hi\n");
+}
+
+// Oracle t13 of #74 (LRM 13.5.1, 13.3, 6.21).
+TEST_CASE("fork: a child sees input and inout formals of every type as the activation holds them") {
+    const std::string out = run_capture(R"(
+module t;
+  typedef int q_t[$];
+  typedef int d_t[];
+  typedef int f_t[3];
+  typedef int a_t[string];
+  typedef struct { int a; int b; } s_t;
+  q_t qv; d_t dv; f_t fv; a_t av; s_t sv; string strv;
+  function string line(q_t q, d_t d, f_t f, a_t a, s_t s, string str);
+    string r;
+    r = $sformatf("q=%0d:", q.size());
+    foreach (q[i]) r = {r, $sformatf("%0d,", q[i])};
+    r = {r, $sformatf(" d=%0d:", d.size())};
+    foreach (d[i]) r = {r, $sformatf("%0d,", d[i])};
+    r = {r, " f="};
+    foreach (f[i]) r = {r, $sformatf("%0d,", f[i])};
+    r = {r, $sformatf(" a=%0d:", a.size())};
+    foreach (a[k]) r = {r, $sformatf("%s=%0d,", k, a[k])};
+    r = {r, $sformatf(" s=%0d/%0d str=%s", s.a, s.b, str)};
+    return r;
+  endfunction
+  function void init_vals();
+    qv = {1, 2};
+    dv = new[2]; dv[0] = 10; dv[1] = 11;
+    fv = '{1, 2, 3};
+    av.delete(); av["x"] = 5;
+    sv.a = 1; sv.b = 2;
+    strv = "hi";
+  endfunction
+  task automatic inp(input q_t q, input d_t d, input f_t f, input a_t a, input s_t s, input string str);
+    fork begin #2; $display("child inp t=%0d %s", $time, line(q, d, f, a, s, str)); end join_none
+    q.push_back(99); d = new[1]; d[0] = -1; f[0] = -1; a["z"] = 7; s.a = -1; str = "changed";
+  endtask
+  task automatic ioj(inout q_t q, inout d_t d, inout f_t f, inout a_t a, inout s_t s, inout string str);
+    fork begin #1; $display("child ioj t=%0d %s", $time, line(q, d, f, a, s, str)); end join
+  endtask
+  task automatic ion(inout q_t q, inout d_t d, inout f_t f, inout a_t a, inout s_t s, inout string str);
+    fork begin #2; $display("child ion t=%0d %s", $time, line(q, d, f, a, s, str)); end join_none
+  endtask
+  initial begin
+    init_vals();
+    inp(qv, dv, fv, av, sv, strv);
+    $display("inp actual t=%0d %s", $time, line(qv, dv, fv, av, sv, strv));
+    #5;
+    init_vals();
+    ioj(qv, dv, fv, av, sv, strv);
+    $display("ioj ret t=%0d %s", $time, line(qv, dv, fv, av, sv, strv));
+    ion(qv, dv, fv, av, sv, strv);
+    qv.push_back(77); dv = new[1]; dv[0] = -5; fv[0] = -5; av.delete(); sv.a = -5; strv = "caller";
+    $display("ion actual t=%0d %s", $time, line(qv, dv, fv, av, sv, strv));
+    #5;
+    $display("end t=%0d", $time);
+  end
+endmodule
+    )");
+    CHECK(out ==
+          "inp actual t=0 q=2:1,2, d=2:10,11, f=1,2,3, a=1:x=5, s=1/2 str=hi\n"
+          "child inp t=2 q=3:1,2,99, d=1:-1, f=-1,2,3, a=2:x=5,z=7, s=-1/2 str=changed\n"
+          "child ioj t=6 q=2:1,2, d=2:10,11, f=1,2,3, a=1:x=5, s=1/2 str=hi\n"
+          "ioj ret t=6 q=2:1,2, d=2:10,11, f=1,2,3, a=1:x=5, s=1/2 str=hi\n"
+          "ion actual t=6 q=3:1,2,77, d=1:-5, f=-5,2,3, a=0: s=-5/2 str=caller\n"
+          "child ion t=8 q=2:1,2, d=2:10,11, f=1,2,3, a=1:x=5, s=1/2 str=hi\n"
+          "end t=11\n");
 }
 
 // The value a child sees in the return variable after `return expr;` is left open
@@ -1970,4 +2123,29 @@ TEST_CASE("fork: a child forked in a randsequence code block reads the block's a
         endmodule
     )");
     CHECK(out == "5 7 |\n");
+}
+
+// Static subroutines' formals and return variables are not yet statically allocated (#175),
+// so a child using one is refused rather than given per-call storage (LRM 13.3.1).
+TEST_CASE("fork: a child body using a static subroutine's output formal or return variable is rejected") {
+    check_rejected(R"(
+        module t;
+          int x;
+          task tk(output int o);
+            fork #1 o = 5; join_none
+          endtask
+          initial tk(x);
+        endmodule
+    )",
+                   "of a static subroutine is not supported");
+    check_rejected(R"(
+        module t;
+          function int f();
+            f = 1;
+            fork #1 $display(f); join_none
+          endfunction
+          initial void'(f());
+        endmodule
+    )",
+                   "return variable of a static function is not supported");
 }
