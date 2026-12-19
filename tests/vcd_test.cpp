@@ -469,6 +469,56 @@ TEST_CASE("vcd: generate blocks dump as begin scopes named as hierarchical paths
     }
 }
 
+// LRM 21.7.2.1: a value change names an identifier code a $var declared. A net of a
+// generate block that a child instance's port names is declared once, in the block,
+// and the port declares the same code; no second, undeclared copy of the net is
+// dumped.
+TEST_CASE("vcd: a generate block's net a child port names dumps only under declared codes") {
+    const std::string src = R"(
+        module c(input a, output y);
+          assign y = a;
+        endmodule
+        module t;
+          reg r;
+          if (1) begin : g
+            wire w;
+            c u(.a(r), .y(w));
+          end
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            r = 0;
+            #1 r = 1;
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    std::set<std::string> declared;
+    {
+        std::istringstream in(vcd.substr(0, vcd.find("$enddefinitions")));
+        std::string        line;
+        while (std::getline(in, line)) {
+            std::istringstream words(line);
+            std::string        tag, type, size, code;
+            words >> tag >> type >> size >> code;
+            if (tag == "$var") {
+                declared.insert(code);
+            }
+        }
+    }
+    std::istringstream in(body_of(vcd));
+    std::string        line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#' || line[0] == '$') {
+            continue;
+        }
+        const size_t      space = line.find(' ');
+        const std::string code  = space == std::string::npos ? line.substr(1) : line.substr(space + 1);
+        CHECK_MESSAGE(declared.contains(code), "value change `", line, "` names an undeclared code");
+    }
+}
+
 TEST_CASE("vcd: an instance in a generate block dumps inside the block's scope") {
     // The instance is a `module` scope of its own inside the generate block's
     // scope, and the parent's variables declared after it keep their values. Two
