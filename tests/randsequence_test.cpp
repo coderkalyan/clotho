@@ -836,6 +836,31 @@ TEST_CASE("randsequence shares a boxed automatic with a detached fork") {
     CHECK(run_capture(src) == "seq 7\nfork 7\n");
 }
 
+// A production's formal is one variable per activation (LRM 18.17.7: "arguments passed
+// down to a production are available throughout the production"), so a detached child
+// of each activation reads its own. Under `rand join` (18.17.5) the order of the two
+// code blocks is random, but both fork at time 0 and the child delays fix the prints.
+// Expected values: the oracle in issue #74's scoping (EXPECTED.md, t10 and t11).
+TEST_CASE("randsequence: a detached child reads its production's formal") {
+    for (const char* rule : { "main : p(1) p(2) ;", "main : rand join p(1) p(2) ;" }) {
+        CAPTURE(rule);
+        const std::string src = std::string(R"(
+            module t;
+              initial begin
+                randsequence (main)
+                  )") + rule + R"(
+                  p(int n) : { fork #(3 * n) $display("child n=%0d t=%0d", n, $time); join_none } ;
+                endsequence
+                $display("seq done t=%0d", $time);
+                #20;
+                $display("end t=%0d", $time);
+              end
+            endmodule
+        )";
+        CHECK(run_capture(src) == "seq done t=0\nchild n=1 t=3\nchild n=2 t=6\nend t=20\n");
+    }
+}
+
 // The one interleaving shape that is deferred rather than built: an operand's own
 // state would be an inner interleaving cursor chosen at its own plan time, not a
 // fixed set of variables the driver can hoist. LRM 18.17.5 interleaves "to depth of

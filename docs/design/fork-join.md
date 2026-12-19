@@ -121,13 +121,23 @@ only) function body. Normative for this tier.
   the box mechanism's cost.
 - A bare class-property reference inside a method is an ordinary capture of
   the method's own `this` automatic (slang's `thisVar`), not a special case.
-- An `output` / `inout` formal capture is refused in a child **body**: the
-  formal's copy-out reads its own frame slot, which would not see writes
-  made through the box. Reading such a formal in the *initializer* of a
-  fork's own declaration is legal (LRM 9.3.2's ref-formal carve-out) and
-  supported, because that initializer runs in the parent at the fork,
-  before any child-side access exists. A `ref static` formal still needs a
-  by-reference capture ABI and is refused.
+- An `output` / `inout` formal and a function's implicit return variable
+  (LRM 13.4.1) are boxed at entry like any formal. Their frame slot is still
+  what the call's copy-out (LRM 13.5) and a bare `return;` read, so every exit
+  that returns to the caller first copies the box back into the slot
+  (`sync_capture_boxes`): each `return`, the end of the body, and a
+  randsequence production's `break` unwind. A write a detached child makes
+  after the return lands only in the box and is lost, as copy-out has it. A
+  disabled task skips its copy-out (LRM 9.6.2 leaves the results
+  unspecified), so it copies nothing back either.
+- A randsequence production's formal is boxed the same way (LRM 18.17.7). Under
+  `rand join` the production's activation spans many `step` calls, so the box
+  lives in the driver and every unit takes it by reference.
+- A `ref` formal is refused: it aliases the actual, so a box holding a copy
+  would lose the writes; it needs a by-reference capture ABI (issue #141).
+  Reading it in the *initializer* of a fork's own declaration is legal (LRM
+  9.3.2's ref-formal carve-out) and supported, because that initializer runs
+  in the parent at the fork, before any child-side access exists.
 - A static-lifetime declaration in a fork's `block_item_declaration` is
   ordinary static storage in the block's scope (LRM 6.21: `static` opts out
   of 9.3.2's per-entry initialization) — never boxed, never refused.

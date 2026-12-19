@@ -1129,8 +1129,9 @@ TEST_CASE("fork: a class-handle fork-scope declaration captures the handle at th
 // so an `output` / `ref` formal is legal HERE and nowhere else in a detaching fork.
 // It is implementable for the same reason it is legal: the initializer is evaluated in
 // the PARENT at the fork, so no child-side access to the formal exists and the
-// copy-out that a captured formal would lose is never in question. The refusal for a
-// child BODY reading such a formal is unaffected -- see the rejection test below.
+// copy-out that a captured formal would lose is never in question. A child BODY
+// using an output formal is boxed and copied back (the #74 cases below); one using a
+// ref formal is still refused.
 // Verilator 5.050 agrees with both lines.
 TEST_CASE("fork: a fork-scope initializer reads signals, locals, formals, ref formals and this") {
     const std::string out = run_capture(R"(
@@ -1418,24 +1419,323 @@ TEST_CASE("fork: a static and an automatic declaration in one fork keep their ow
           "|\n");
 }
 
-// The one gap around spawn-time initialization that is still refused rather than
-// answered, and it is the clause's carve-out read at its exact width: an output formal
-// is legal in a fork-scope initializer (pinned above) and still illegal in a child body,
-// where the copy-out reads the formal's own frame slot and would lose whatever the child
-// wrote through the box.
-TEST_CASE("fork: a child body reading an output formal is rejected") {
+// A child body using an `output` / `inout` formal, the function's return variable, or
+// a randsequence production's formal (randsequence_test.cpp) shares the activation's one
+// variable (LRM 6.21: the scope's lifetime includes the fork's), and the call's copy-out
+// (LRM 13.5) passes the value the formal holds when the subroutine returns. A write a
+// detached child makes after the return is lost (decided reading of 13.5). Expected
+// values: the oracle in issue #74's scoping (EXPECTED.md, files t01-t09), derived from
+// LRM 9.3.2, 13.5, 6.21, 13.4.1, 13.4.4 and 9.6.2, not from Clotho's output.
+
+TEST_CASE("fork: an output formal written by a child before the return reaches the actual") {
+    const std::string out = run_capture(R"(
+        module t;
+          task automatic tj(output int o);
+            o = 0;
+            fork #1 o = 11; join
+          endtask
+          task automatic ta(output int o);
+            o = 0;
+            fork
+              #1 o = 21;
+              #3 ;
+            join_any
+          endtask
+          task automatic tn(output int o);
+            o = 0;
+            fork #1 o = 31; join_none
+            #2;
+          endtask
+          int a;
+          initial begin
+            tj(a); $display("join      t=%0d a=%0d", $time, a);
+            ta(a); $display("join_any  t=%0d a=%0d", $time, a);
+            tn(a); $display("join_none t=%0d a=%0d", $time, a);
+          end
+        endmodule
+    )");
+    CHECK(out == "join      t=1 a=11\njoin_any  t=2 a=21\njoin_none t=4 a=31\n");
+}
+
+TEST_CASE("fork: an output formal written by a detached child after the return is lost") {
+    const std::string out = run_capture(R"(
+        module t;
+          task automatic tn(output int o);
+            o = 1;
+            fork #5 begin o = 99; $display("join_none child wrote t=%0d", $time); end join_none
+          endtask
+          task automatic ta(output int o);
+            o = 2;
+            fork
+              #1 o = 3;
+              #5 begin o = 98; $display("join_any child wrote t=%0d", $time); end
+            join_any
+          endtask
+          task tstat(output int o);          // static task: static formal
+            o = 4;
+            fork #5 begin o = 97; $display("static child wrote t=%0d", $time); end join_none
+          endtask
+          int a, b, c;
+          initial begin
+            tn(a); $display("ret1 t=%0d a=%0d", $time, a);
+            #10;   $display("late1 t=%0d a=%0d", $time, a);
+            ta(b); $display("ret2 t=%0d b=%0d", $time, b);
+            #10;   $display("late2 t=%0d b=%0d", $time, b);
+            tstat(c); $display("ret3 t=%0d c=%0d", $time, c);
+            #10;   $display("late3 t=%0d c=%0d", $time, c);
+          end
+        endmodule
+    )");
+    CHECK(out ==
+          "ret1 t=0 a=1\n"
+          "join_none child wrote t=5\n"
+          "late1 t=10 a=1\n"
+          "ret2 t=11 b=3\n"
+          "join_any child wrote t=15\n"
+          "late2 t=21 b=3\n"
+          "ret3 t=21 c=4\n"
+          "static child wrote t=26\n"
+          "late3 t=31 c=4\n");
+}
+
+TEST_CASE("fork: a child reading an output formal sees the formal, not the actual") {
+    const std::string out = run_capture(R"(
+        module t;
+          task automatic tn(output int o);
+            o = 7;
+            fork #2 $display("child t=%0d o=%0d", $time, o); join_none
+          endtask
+          task automatic tj(output int o);
+            o = 8;
+            fork $display("join child t=%0d o=%0d", $time, o); join
+          endtask
+          int a;
+          initial begin
+            tn(a);
+            $display("ret t=%0d a=%0d", $time, a);
+            a = 100;
+            #5;
+            $display("end t=%0d a=%0d", $time, a);
+            tj(a);
+            $display("ret t=%0d a=%0d", $time, a);
+          end
+        endmodule
+    )");
+    CHECK(out == "ret t=0 a=7\nchild t=2 o=7\nend t=5 a=100\njoin child t=5 o=8\nret t=5 a=8\n");
+}
+
+TEST_CASE("fork: a child reads an inout formal's copied-in value") {
+    const std::string out = run_capture(R"(
+        module t;
+          task automatic tj(inout int io);
+            fork $display("join child t=%0d io=%0d", $time, io); join
+          endtask
+          task automatic tn(inout int io);
+            fork #2 $display("join_none child t=%0d io=%0d", $time, io); join_none
+          endtask
+          int a;
+          initial begin
+            a = 40;
+            tj(a);
+            $display("ret1 t=%0d a=%0d", $time, a);
+            tn(a);
+            a = 41;
+            $display("ret2 t=%0d a=%0d", $time, a);
+            #5;
+            $display("end t=%0d a=%0d", $time, a);
+          end
+        endmodule
+    )");
+    CHECK(out ==
+          "join child t=0 io=40\nret1 t=0 a=40\nret2 t=0 a=41\njoin_none child t=2 io=40\nend t=5 a=41\n");
+}
+
+TEST_CASE("fork: an inout formal written before the return is copied out, after it is lost") {
+    const std::string out = run_capture(R"(
+        module t;
+          task automatic tb(inout int io);
+            fork #1 io = io + 5; join
+          endtask
+          task automatic tn(inout int io);
+            fork #5 begin io = io * 2; $display("late child wrote t=%0d", $time); end join_none
+          endtask
+          task automatic tm(inout int io);
+            fork #1 io = io + 1; join_none
+            #2;
+          endtask
+          int a, b, c;
+          initial begin
+            a = 40; tb(a); $display("ret1 t=%0d a=%0d", $time, a);
+            b = 10; tn(b); $display("ret2 t=%0d b=%0d", $time, b);
+            #10;           $display("late t=%0d b=%0d", $time, b);
+            c = 20; tm(c); $display("ret3 t=%0d c=%0d", $time, c);
+          end
+        endmodule
+    )");
+    CHECK(out == "ret1 t=1 a=45\nret2 t=1 b=10\nlate child wrote t=6\nlate t=11 b=10\nret3 t=13 c=21\n");
+}
+
+// Every way out: an early `return`, a `return` with a child still pending, a `disable` of
+// a named block (the task continues), and a `disable` of the task itself, which ends its
+// children and leaves the output unspecified (LRM 9.6.2), so `a` is not printed there.
+TEST_CASE("fork: an output formal is copied back on every exit from the task") {
+    const std::string out = run_capture(R"(
+        module t;
+          task automatic tr(input bit early, output int o);
+            o = 1;
+            fork #1 o = 2; join
+            if (early) return;
+            o = 3;
+          endtask
+          task automatic tl(output int o);
+            o = 1;
+            fork #5 begin o = 99; $display("late child wrote t=%0d", $time); end join_none
+            return;
+          endtask
+          task automatic tb(output int o);
+            o = 0;
+            fork #1 o = 4; join_none
+            begin : blk
+              o = 1;
+              disable blk;
+              o = 2;
+            end
+            #3;
+          endtask
+          task automatic td(output int o);
+            o = 0;
+            fork #5 $display("child of disabled task ran t=%0d", $time); join_none
+            disable td;
+          endtask
+          int a;
+          initial begin
+            tr(1, a); $display("tr early t=%0d a=%0d", $time, a);
+            tr(0, a); $display("tr late  t=%0d a=%0d", $time, a);
+            tl(a);    $display("tl       t=%0d a=%0d", $time, a);
+            #10;      $display("tl late  t=%0d a=%0d", $time, a);
+            tb(a);    $display("tb       t=%0d a=%0d", $time, a);
+            td(a);    $display("td returned t=%0d", $time);
+            #10;      $display("end t=%0d", $time);
+          end
+        endmodule
+    )");
+    CHECK(out ==
+          "tr early t=1 a=2\n"
+          "tr late  t=2 a=3\n"
+          "tl       t=2 a=1\n"
+          "late child wrote t=7\n"
+          "tl late  t=12 a=1\n"
+          "tb       t=15 a=4\n"
+          "td returned t=15\n"
+          "end t=25\n");
+}
+
+TEST_CASE("fork: each activation of a recursive task has its own output formal") {
+    const std::string out = run_capture(R"(
+        module t;
+          task automatic rec(input int n, output int o);
+            int sub;
+            o = n * 10;
+            fork #(10 * n) $display("child n=%0d t=%0d o=%0d", n, $time, o); join_none
+            if (n > 1) rec(n - 1, sub);
+            fork #1 o += n; join
+          endtask
+          int a;
+          initial begin
+            rec(3, a);
+            $display("ret t=%0d a=%0d", $time, a);
+            a = 0;
+            #40;
+            $display("end t=%0d a=%0d", $time, a);
+          end
+        endmodule
+    )");
+    CHECK(out == "ret t=3 a=33\nchild n=1 t=10 o=11\nchild n=2 t=20 o=22\nchild n=3 t=30 o=33\nend t=43 a=0\n");
+}
+
+TEST_CASE("fork: a class task and void function share an output formal with their child") {
+    const std::string out = run_capture(R"(
+        class C;
+          int m;
+          task automatic get(output int o);
+            o = 1;
+            fork #1 o = 2; join
+          endtask
+          task automatic getn(output int o);
+            o = 5;
+            fork #4 begin o = 66; m = o; $display("late child wrote t=%0d", $time); end join_none
+          endtask
+          function void fget(output int o);
+            o = 10;
+            fork #1 begin $display("fn child t=%0d o=%0d", $time, o); o = 77; end join_none
+          endfunction
+        endclass
+        module t;
+          C c;
+          int a, b, d;
+          initial begin
+            c = new;
+            c.get(a);  $display("get  t=%0d a=%0d", $time, a);
+            c.getn(b); $display("getn t=%0d b=%0d", $time, b);
+            c.fget(d); $display("fget t=%0d d=%0d", $time, d);
+            #10;       $display("end  t=%0d a=%0d b=%0d d=%0d m=%0d", $time, a, b, d, c.m);
+          end
+        endmodule
+    )");
+    CHECK(out ==
+          "get  t=1 a=2\n"
+          "getn t=1 b=5\n"
+          "fget t=1 d=10\n"
+          "fn child t=2 o=10\n"
+          "late child wrote t=5\n"
+          "end  t=11 a=2 b=5 d=10 m=66\n");
+}
+
+// The value a child sees in the return variable after `return expr;` is left open
+// (13.4.1 does not say whether `return` writes the variable) and is not pinned here.
+TEST_CASE("fork: a child shares the function's return variable") {
+    const std::string out = run_capture(R"(
+        module t;
+          function automatic int f();
+            f = 5;
+            fork #1 $display("child1 t=%0d f=%0d", $time, f); join_none
+            f = 6;
+          endfunction
+          function automatic int g();
+            g = 1;
+            fork
+              begin #2; g = g + 100; $display("child2 t=%0d g=%0d", $time, g); end
+            join_none
+            g = 2;
+          endfunction
+          int x, y;
+          initial begin
+            x = f();
+            $display("x t=%0d x=%0d", $time, x);
+            y = g();
+            $display("y t=%0d y=%0d", $time, y);
+            #10;
+            $display("end t=%0d x=%0d y=%0d", $time, x, y);
+          end
+        endmodule
+    )");
+    CHECK(out == "x t=0 x=6\ny t=0 y=2\nchild1 t=1 f=6\nchild2 t=2 g=102\nend t=10 x=6 y=2\n");
+}
+
+// TODO(#141): a ref formal aliases the actual, so it needs a by-reference capture.
+TEST_CASE("fork: a child body using a ref formal is rejected") {
     check_rejected(R"(
         module t;
-          task automatic go(output int o);
+          int x;
+          task automatic tk(ref static int r);
             fork
-              begin #1 o = 5; end
+              #1 r = 5;
             join_none
           endtask
-          int oo;
-          initial go(oo);
+          initial tk(x);
         endmodule
     )",
-                   "capturing an output or inout formal would lose");
+                   "the enclosing subroutine's ref argument 'r' is not supported");
 }
 
 // LRM 13.4.4 second paragraph: the calling thread must be created by an initial or
