@@ -956,7 +956,7 @@ void Backend::emit_gc_nba_queues() {
         if (!reaches_class_handle(type)) {
             continue;
         }
-        llvm::StructType* rt     = handle_rec_ty(type);
+        llvm::StructType* rt     = handle_rec_ty(sig);
         const uint32_t    offset = static_cast<uint32_t>(dl.getStructLayout(rt)->getElementOffset(1));
         b_.CreateCall(gc_nba_container_add_fn(),
                       { b_.getInt32(handle_buf_idx(sig)), stride_of(rt), b_.getInt32(offset),

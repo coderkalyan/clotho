@@ -666,6 +666,7 @@ void Backend::lower_inst(Index i) {
             // static-property map must wake the map SIGNAL's Any waiters.
             el.mut_sig_valid = hlv.is_signal || hlv.mut_sig_valid;
             el.mut_sig       = hlv.is_signal ? hlv.sig : hlv.mut_sig;
+            el.vif_ctx       = hlv.vif_ctx;
             el.ref_wake_fn   = hlv.ref_wake_fn;
             el.ref_wake_ctx  = hlv.ref_wake_ctx;
             // An entry's slot lives until that entry is erased, so a `ref`
@@ -739,6 +740,7 @@ void Backend::lower_inst(Index i) {
             el.chg_body_ty      = dlv.chg_body_ty;
             el.mut_sig_valid    = dlv.is_signal || dlv.mut_sig_valid;
             el.mut_sig          = dlv.is_signal ? dlv.sig : dlv.mut_sig;
+            el.vif_ctx          = dlv.vif_ctx;
             el.ref_wake_fn      = dlv.ref_wake_fn;
             el.ref_wake_ctx     = dlv.ref_wake_ctx;
             el.epoch_chain      = dlv.epoch_chain;
