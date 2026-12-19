@@ -1574,6 +1574,29 @@ n=3 L=31 R=0 lo=0 hi=31 inc=1 size=32
 n=4 L=x R=x lo=x hi=x inc=x size=x
 n=0 L=x R=x lo=x hi=x inc=x size=x
 )sv" },
+        // LRM 20.7: "if the second argument is out of range, then 'x shall be
+        // returned". A number whose type is narrower than a dimension number, or
+        // negative, or wider than 32 bits, or x or z, is out of range, whatever its
+        // low bits are.
+        { "dimension_number_type", R"sv(
+module t;
+  bit dd[][3]; bit a4[2][3][4][5];
+  bit n; bit signed [1:0] s; bit [1:0] b2; bit [39:0] w; logic [3:0] lx;
+  initial begin
+    dd = new[5];
+    n = 0;  $display("%0d", $size(dd, n));
+    n = 1;  $display("%0d", $size(dd, n));
+    s = -2; $display("%0d", $size(dd, s));
+    b2 = 0; $display("%0d", $size(a4, b2));
+    b2 = 3; $display("%0d", $size(a4, b2));
+    w = 40'h1_0000_0001; $display("%0d", $size(dd, w));
+    w = 40'h1_0000_0002; $display("%0d", $left(dd, w));
+    lx = 4'bx; $display("%0d", $size(dd, lx));
+    lx = 4'bz; $display("%0d", $size(dd, lx));
+  end
+endmodule
+)sv",
+          "x\n5\nx\nx\n4\nx\nx\nx\nx\n" },
         // $size alone used to ignore its dimension argument and answer for dimension 1
         // (oracle t04b: "$size(dd, n) = 3" for n = 2).
         { "size_dim_argument",
@@ -1593,4 +1616,19 @@ endmodule
         CAPTURE(c.name);
         CHECK(run_capture(c.src) == c.expected);
     }
+}
+
+// LRM 20.7: the query functions are restricted to associative arrays with integral
+// index types. slang diagnoses a non-integral key only for a constant dimension
+// number, so a run-time one is refused here.
+TEST_CASE("array query function with a run-time dimension on a string-keyed associative array is refused") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            int as[string];
+            integer n = 1;
+            initial $display("%0d", $size(as, n));
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostic_text().find("non-integral index type") != std::string::npos);
 }
