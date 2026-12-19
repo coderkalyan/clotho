@@ -554,6 +554,9 @@ void Lowerer::declare_interface_statics(const SubroutineSymbol& sub, bool collec
         FnCtx ctx;
         ctx.name_prefix = std::string(sub.name) + ".";
         const FnScope fn_scope(*this, &ctx);
+        for (const FormalArgumentSymbol* fa : sub.getArguments()) {
+            (void)declare_static_formal(sub, *fa);
+        }
         for (const VariableSymbol* vs : statics) {
             (void)declare_static_local(*vs);
         }
@@ -1388,11 +1391,15 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
         param_types.push_back(lower_type(fa->getType()));
         arg_dirs.push_back(to_arg_dir(fa->direction));
         fn_local(*fa);
+        if (const std::optional<ir::Signal> mirror = declare_static_formal(sub, *fa)) {
+            ctx.formal_mirrors.emplace_back(fa, *mirror);
+        }
     }
 
     const ir::Builder::Mark body_mark = b.mark();
     try {
         install_capture_boxes(sub, sub.getBody(), b);
+        sync_formal_mirrors(b, to_source_loc(sub.location));
         lower_stmt(sub.getBody(), b);
     } catch (const LowerError& e) {
         if (!stub_eligible(sub)) {
@@ -1403,6 +1410,7 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
 
     // Fall-through return: the void Ret drives the backend's copy-out epilogue.
     const ir::SourceLoc el = to_source_loc(sub.location);
+    sync_formal_mirrors(b, el);
     b.ret_void(el);
 
     const uint32_t disable_target = ctx.disable_target;
@@ -1692,6 +1700,58 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
     return sig;
 }
 
+// A formal of a static subroutine is a static variable (LRM 13.3.2, 13.4.2), so a
+// whole-design dump shows it (21.7.1.2), in the subroutine's own scope (21.7.2.1).
+// An automatic subroutine's formals live and die with one call, and a class
+// method's would land in the instance's scope, where its name collides with the
+// instance's own. A `ref` formal is the caller's variable. A formal that is not a
+// plain integral or floating-point value has no VCD form (vcd_unrepresentable).
+bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
+    if (!design_dumps_vcd_ || sub.defaultLifetime != slang::ast::VariableLifetime::Static ||
+        fa.direction == slang::ast::ArgumentDirection::Ref) {
+        return false;
+    }
+    const slang::ast::Type& type = fa.getType().getCanonicalType();
+    if (!type.isIntegral() && !type.isFloating()) {
+        return false;
+    }
+    const Scope* owner = sub.getParentScope();
+
+    return owner != nullptr && owner->asSymbol().kind != SymbolKind::ClassType && home_of(owner).has_value();
+}
+
+std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
+    if (!static_formal_dumped(sub, fa)) {
+        return std::nullopt;
+    }
+    if (const auto it = sigmap_.find(&fa); it != sigmap_.end()) {
+        return it->second;
+    }
+    const std::optional<Home> home = home_of(sub.getParentScope());
+    ir::SignalInfo            info;
+    info.name            = subroutine_static_prefix(home, &sub) + std::string(fa.name);
+    info.loc             = to_source_loc(fa.location);
+    info.dump_scope      = dump_scope_of(&sub);
+    info.type            = lower_type(fa.getType());
+    info.dir             = ir::SignalInfo::Direction::Internal;
+    const ir::Signal sig = register_declared_signal(home, std::move(info));
+    // Not sigmap_[&fa]: that maps a variable to the storage the body reads and
+    // writes, and a formal's is its frame Local. This signal only mirrors it.
+    formal_mirror_sigs_[&fa] = sig;
+
+    return sig;
+}
+
+void Lowerer::sync_formal_mirrors(ir::Builder& b, ir::SourceLoc l) {
+    if (fn_ctx_ == nullptr) {
+        return;
+    }
+    for (const auto& [fa, sig] : fn_ctx_->formal_mirrors) {
+        const ir::Index value = b.unary(ir::Inst::Tag::Load, value_lvalue(*fa, b, l), l);
+        b.binary(ir::Inst::Tag::Store, b.signal(sig, l), value, l);
+    }
+}
+
 // Lower one function body into the reserved slot. (Ir has no default ctor and
 // is not assignable, so every field is built locally and the Function is
 // constructed once, at the end.)
@@ -1739,6 +1799,9 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
         param_types.push_back(lower_type(fa->getType()));
         arg_dirs.push_back(to_arg_dir(fa->direction));
         fn_local(*fa);
+        if (const std::optional<ir::Signal> mirror = declare_static_formal(sub, *fa)) {
+            ctx.formal_mirrors.emplace_back(fa, *mirror);
+        }
     }
 
     if (!is_void) {
@@ -1755,6 +1818,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     const ir::Builder::Mark body_mark = b.mark();
     try {
         install_capture_boxes(sub, sub.getBody(), b);
+        sync_formal_mirrors(b, to_source_loc(sub.location));
 
         // A constructor constructs its base part first (LRM 8.15), before the
         // body: implicitly (no-arg), via `extends B(args)`, or via an explicit
@@ -1784,16 +1848,21 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     // storage out through the trailing return out-param), not a loaded value.
     const ir::SourceLoc el = to_source_loc(sub.location);
     if (is_void) {
+        sync_formal_mirrors(b, el);
         b.ret_void(el);
     } else if (is_agg_abi_type(sub.returnValVar->getType())) {
-        b.unary(ir::Inst::Tag::Ret, implicit_return_ref(ctx, el, b), el);
+        const ir::Index rv = implicit_return_ref(ctx, el, b);
+        sync_formal_mirrors(b, el);
+        b.unary(ir::Inst::Tag::Ret, rv, el);
     } else {
         // A dynamic-array/queue/assoc result is returned as its handle lvalue
         // (the backend deep-copies it out); mirrors the explicit-`return;` path
         // in lower_return. Without this a queue return lowers to Ret(Load(handle)),
         // an uninitialized-lvalue read that SIGSEGVs in emit_handle_assign.
-        const ir::Index rv = implicit_return_ref(ctx, el, b);
-        b.unary(ir::Inst::Tag::Ret, is_handle_ref(ctx.ret_type) ? rv : b.unary(ir::Inst::Tag::Load, rv, el), el);
+        const ir::Index rv  = implicit_return_ref(ctx, el, b);
+        const ir::Index ret = is_handle_ref(ctx.ret_type) ? rv : b.unary(ir::Inst::Tag::Load, rv, el);
+        sync_formal_mirrors(b, el);
+        b.unary(ir::Inst::Tag::Ret, ret, el);
     }
 
     module_.set_function(id,

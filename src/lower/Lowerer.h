@@ -1369,6 +1369,13 @@ public:
         events_merge_ = v;
     }
 
+    // Whether the design calls $dumpvars anywhere (DumpvarsScan), known before
+    // anything lowers: a static subroutine's formals are declared as dumpable
+    // variables only then, so a design that never dumps pays nothing for them.
+    void set_design_dumps_vcd(bool v) {
+        design_dumps_vcd_ = v;
+    }
+
     // Point this Lowerer at the design-wide waited-on-property table (WaitPropScan).
     // Shared for the same reason ClassIds is, and consulted at exactly one place:
     // lower_class_type, laying out a class's change notifiers.
@@ -2677,6 +2684,7 @@ private:
     // event variable. `@(ev[i])`, `@(obj.e)`, `@(s.e)` and `@(<formal>)` are the
     // cases; each names an object that no signal identifies.
     bool events_merge_ = false;
+    bool design_dumps_vcd_ = false;
 
     bool event_wait_needs_handle(const Expression& e);
 
@@ -5413,6 +5421,11 @@ private:
         // True while lowering a task body (a coroutine): unlike a function, timing
         // controls and $time are allowed.
         bool is_task = false;
+        // The formals of a static subroutine that a whole-design dump shows, each
+        // with the signal that holds the value it dumps (declare_static_formal), in
+        // formal order. The formal itself stays in its frame Local; the signal is
+        // brought up to date by sync_formal_mirrors.
+        std::vector<std::pair<const FormalArgumentSymbol*, ir::Signal>> formal_mirrors;
         // The subroutine this body belongs to, or null for a synthetic body (a fork
         // child, an action block, a print thunk). Read by hier_name for the classes a
         // method's %m passes through.
@@ -5535,6 +5548,9 @@ private:
     // already lowered: lower_var_decl must not lower it again at the first call.
     ankerl::unordered_dense::set<const VariableSymbol*> static_init_done_;
 
+    // The signal a dump shows for each dumped formal (declare_static_formal).
+    ankerl::unordered_dense::map<const FormalArgumentSymbol*, ir::Signal> formal_mirror_sigs_;
+
     // An object handle paired with the class type that selects its layout, for
     // the two scoped implicit-`this` overrides (ctor_this_ / default_arg_this_,
     // declared with the rest of the state at the bottom of the class). Defined
@@ -5642,6 +5658,18 @@ private:
     std::string subroutine_static_prefix(const std::optional<Home>& home, const Scope* scope) const;
 
     ir::Signal declare_static_local(const ValueSymbol& vs);
+
+    // The signal a dump shows for formal `fa` of the static subroutine `sub`, or
+    // nullopt when it has none (static_formal_dumped).
+    std::optional<ir::Signal> declare_static_formal(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa);
+
+    // Whether a whole-design dump shows `fa`, a formal of `sub` (LRM 13.3.2,
+    // 13.4.2: the formals of a static subroutine are static variables).
+    bool static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa);
+
+    // Copy each dumped formal's value into its signal, so a dump sampled while the
+    // body is parked, or after it returned, sees what the body last wrote.
+    void sync_formal_mirrors(ir::Builder& b, ir::SourceLoc l);
 
     ir::Signal declare_static_return(const SubroutineSymbol& sub);
 
