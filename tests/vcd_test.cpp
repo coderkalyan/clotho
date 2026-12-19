@@ -210,6 +210,30 @@ TEST_CASE("vcd: x and z render per bit") {
     CHECK(contains(body, "bz "));
 }
 
+// LRM 21.7.2.2, Table 21-8: a reader left-extends a shortened vector with its
+// leftmost digit when that is x or z, and with 0 otherwise. So leading zeros may be
+// dropped only down to a 1 (Table 21-9: 0010 as b10); before an x or a z one 0 stays
+// (Table 21-9: 0X10 as b0X10). Expected forms from those tables.
+TEST_CASE("vcd: leading zeros before an x or z keep one zero") {
+    const std::string src = R"(
+        module top;
+          reg [3:0] a;
+          reg [3:0] b;
+          reg [7:0] c;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 a = 4'b0x10; b = 4'b00z1; c = 8'b0000_0010;
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string body = body_of(run_vcd(src));
+    CHECK(contains(body, "b0x10 "));
+    CHECK(contains(body, "b0z1 "));
+    CHECK(contains(body, "b10 "));
+}
+
 TEST_CASE("vcd: nested instance hierarchy nests $scope/$upscope") {
     const std::string src = R"(
         module sub(input wire clk, output reg [2:0] q);

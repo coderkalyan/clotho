@@ -295,10 +295,12 @@ void vcd_emit_real(const VcdVar& v, const uint64_t* must, const uint64_t* may) {
 
 // Emit one variable's value-change line for the given planes (each `v.nwords`
 // little-endian words). Scalars print the value char then the id; vectors print
-// `b<bits> <id>` with the LRM §21.7.2.1 asymmetric leading-bit compression
-// (leftmost printed digit sets the reader's left-extension: 0->0, x->x, z->z, but
-// 1->0, so a 1-MSB cannot be compressed). A real prints `r<decimal> <id>`, and a
-// named event the bare pulse `1<id>`.
+// `b<bits> <id>` in the shortest form LRM 21.7.2.2 allows: a reader left-extends
+// with the leftmost printed digit when it is x or z and with 0 otherwise (Table
+// 21-8), so leading zeros drop down to a 1 but keep one 0 before an x or z
+// (Table 21-9: 0X10 is b0X10), a leading run of x or z drops to one, and a 1-MSB
+// cannot be shortened. A real prints `r<decimal> <id>`, and a named event the bare
+// pulse `1<id>`.
 void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const uint64_t* z) {
     const auto bitc = [&](uint32_t i) -> char {
         const uint64_t m = 1ull << (i & 63);
@@ -348,6 +350,9 @@ void vcd_emit(const VcdVar& v, const uint64_t* must, const uint64_t* may, const 
             if (hi < 0) {
                 *wp++ = '0';
             } else {
+                if (bitc(static_cast<uint32_t>(hi)) != '1') {
+                    *wp++ = '0';
+                }
                 for (int i = hi; i >= 0; --i) {
                     *wp++ = bitc(static_cast<uint32_t>(i));
                 }
