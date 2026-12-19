@@ -17,7 +17,8 @@ for long regressions and CI.
 > [!WARNING]
 > Clotho is **alpha** software. It already covers much of SystemVerilog and runs
 > real-world designs such as picorv32, Ibex, VeeR EL2 and Rocket Chip, but not
-> the full language yet. [`docs/TODO.md`](docs/TODO.md) lists what is missing.
+> the full language yet. [`docs/TODO.md`](docs/TODO.md) and the
+> [issue tracker](https://github.com/coderkalyan/clotho/issues) list what is missing.
 
 ## Features
 

@@ -12,9 +12,9 @@ In strict order:
    internal error is a bug even when the input is invalid.
 3. **Complete sections, not common subsets.** What is implemented is
    implemented completely, rare cases and interactions included; a feature not
-   implemented at all is refused and listed in `docs/TODO.md`. Refusing a case
-   of an implemented feature is a gap, not a finish, and needs the
-   maintainer's approval. Sections are completed in milestone order.
+   implemented at all is refused and listed, in `docs/TODO.md` or as a GitHub
+   issue. Refusing a case of an implemented feature is a gap, not a finish, and
+   needs the maintainer's approval. Sections are completed in milestone order.
 
 ## Oracles
 
@@ -160,8 +160,8 @@ VCD, not only what a test prints.
   predicate, one width and signedness contract per operator, or one storage
   layout that every access path agrees on. Generated matrices of combinations
   are for where no such property can be stated; they cost build and run time.
-- Refusals are tested: a construct listed in `docs/TODO.md` is rejected with a
-  diagnostic that names it.
+- Refusals are tested: a construct listed in `docs/TODO.md` or in a gap issue is
+  rejected with a diagnostic that names it.
 
 ## Fixing bugs
 
@@ -198,8 +198,9 @@ A section, an LRM clause or a coherent part of one, is complete when:
 - the differential fuzzer covering it has run clean for a fixed budget since
   its last fix;
 - coverage shows no unreached lowering path for it;
-- nothing in it is refused: a refusal left in the section is an open gap listed
-  in `docs/TODO.md`, and the section is not complete until it closes.
+- nothing in it is refused: a refusal left in the section is an open gap, listed
+  in `docs/TODO.md` or as an issue, and the section is not complete until it
+  closes.
 
 ## Trust levels
 
