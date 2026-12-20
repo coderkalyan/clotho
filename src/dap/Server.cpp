@@ -151,7 +151,7 @@ struct InitializeArguments {
 
 // The launch configuration. `args` is the `clotho run` argument tail, passed
 // to the design process verbatim: one vocabulary for the command line and the
-// launch config, and no second parser to drift (docs/design/cli.md).
+// launch config, and no second parser to drift.
 struct LaunchArguments {
     std::optional<std::vector<std::string>> args;
     std::optional<std::string>              cwd;
