@@ -1651,8 +1651,9 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     // case is not a special case, it falls out of the $right formula below);
     // only $right / $high (= size - 1) need the runtime size. Per 20.7's
     // associative-array paragraph (integral-key only; a non-integral key is
-    // already refused by slang's checkArguments with QueryOnAssociativeWildcard
-    // before Clotho ever sees the call): $left = 0 and $increment = -1
+    // refused by slang's checkArguments with QueryOnAssociativeWildcard when the
+    // dimension number is absent or constant, and answers 'x below when it is a
+    // run-time value): $left = 0 and $increment = -1
     // unconditionally, $right is the index type's maximum representable value
     // (a type constant, not a "currently allocated" query), and only $low /
     // $high need a runtime key walk (lowest / highest currently allocated key,
@@ -1789,6 +1790,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(int64_t(v)), true), result_ty), l);
         };
         std::vector<ir::Index> dims;
+        std::vector<size_t>    forbidden;
         for (const slang::ast::Type* t = arr.type;;) {
             if (t->hasFixedRange() && !t->isScalar()) {
                 const slang::ConstantRange r = t->getFixedRange();
@@ -1806,16 +1808,16 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
                 }
                 dims.push_back(cst(v));
             } else if (t->isString() || t->isUnpackedArray()) {
-                if (t->isAssociativeArray()) {
-                    const slang::ast::Type* key = t->getAssociativeIndexType();
-                    if (key == nullptr || !key->isIntegral()) {
-                        // LRM 20.7 restricts the query functions to integral index
-                        // types; slang diagnoses that only for a constant dimension.
-                        fail("array query function with a run-time dimension number on an associative "
-                             "array with a non-integral index type is not supported");
-                    }
+                // LRM 20.7: "Use on associative array dimensions is restricted to index types
+                // with integral values." A forbidden dimension a run-time number selects
+                // answers 'x and is reported under --sanitize=bounds.
+                const slang::ast::Type* key = t->isAssociativeArray() ? t->getAssociativeIndexType() : nullptr;
+                if (t->isAssociativeArray() && (key == nullptr || !key->isIntegral())) {
+                    forbidden.push_back(dims.size() + 1);
+                    dims.push_back(x_value());
+                } else {
+                    dims.push_back(dims.empty() ? first_dim() : x_value());
                 }
-                dims.push_back(dims.empty() ? first_dim() : x_value());
             } else {
                 break;
             }
@@ -1829,6 +1831,9 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             const ir::Index is_k =
               b.binary(ir::Inst::Tag::CaseEq, wide, b.constant(module_.pool.put_int(nty, k), l), l);
             result = b.select(is_k, dims[k - 1], result, l);
+        }
+        for (const size_t k : forbidden) {
+            b.query_dim_check(b.binary(ir::Inst::Tag::CaseEq, wide, b.constant(module_.pool.put_int(nty, k), l), l), l);
         }
         return result;
     }

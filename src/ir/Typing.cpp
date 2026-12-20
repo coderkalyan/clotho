@@ -496,6 +496,7 @@ ValueType compute_type(const Module& m, const IrView& ir, Index i, std::span<con
         case Inst::Tag::TaggedCheck:
         case Inst::Tag::Severity:
         case Inst::Tag::Fflush:
+        case Inst::Tag::QueryDimCheck:
         case Inst::Tag::Fclose:
         case Inst::Tag::Sformat:
         case Inst::Tag::ReadMem:

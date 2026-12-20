@@ -656,6 +656,19 @@ TEST_CASE("assoc invalid (x/z) index into a 2-state index type warns under --san
     CHECK(count_substr(err, "note: write to ") == 2);
 }
 
+// LRM 20.7: a constant dimension number that selects a wildcard associative dimension is
+// slang's error; only a run-time number cannot be diagnosed before the design runs.
+TEST_CASE("array query on a wildcard associative dimension with a constant dimension number is an error") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            int aw [*];
+            initial $display("%0d", $size(aw, 1));
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostic_text().find("non-integral (or wildcard) index type") != std::string::npos);
+}
+
 // Keys are owned by the map, so a struct-keyed array deep-copies like any other.
 TEST_CASE("assoc struct-keyed deep copy independence") {
     constexpr std::string_view src = R"(

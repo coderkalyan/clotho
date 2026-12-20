@@ -1645,17 +1645,162 @@ endmodule
     }
 }
 
-// LRM 20.7: the query functions are restricted to associative arrays with integral
-// index types. slang diagnoses a non-integral key only for a constant dimension
-// number, so a run-time one is refused here.
-TEST_CASE("array query function with a run-time dimension on a string-keyed associative array is refused") {
-    const LowerResult r = lower_text(R"(
-        module m;
-            int as[string];
-            integer n = 1;
-            initial $display("%0d", $size(as, n));
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("non-integral index type") != std::string::npos);
+// LRM 20.7: the query functions are restricted to associative dimensions with integral index
+// types. A run-time dimension number that selects a forbidden dimension (a wildcard, string or
+// class-handle key) returns 'x and every other dimension answers normally. Each design is an
+// oracle file and each expectation the block of the same name, both written from the LRM text
+// (oracle 166).
+TEST_CASE("array query functions with a run-time dimension number on a non-integral associative dimension") {
+    struct Case {
+        std::string_view name;
+        std::string_view src;
+        std::string_view expected;
+    };
+    static const Case cases[] = {
+        { "c01_wildcard",
+          R"sv(
+module top;
+  int aw[*];
+  integer n;
+  initial begin
+    aw[5] = 1;
+    n = 1;
+    $display("aw n=%0d left=%0d", n, $left(aw, n));
+    $display("aw n=%0d right=%0d", n, $right(aw, n));
+    $display("aw n=%0d low=%0d", n, $low(aw, n));
+    $display("aw n=%0d high=%0d", n, $high(aw, n));
+    $display("aw n=%0d increment=%0d", n, $increment(aw, n));
+    $display("aw n=%0d size=%0d", n, $size(aw, n));
+    n = 2;
+    $display("aw n=%0d left=%0d", n, $left(aw, n));
+    $display("aw n=%0d right=%0d", n, $right(aw, n));
+    $display("aw n=%0d low=%0d", n, $low(aw, n));
+    $display("aw n=%0d high=%0d", n, $high(aw, n));
+    $display("aw n=%0d increment=%0d", n, $increment(aw, n));
+    $display("aw n=%0d size=%0d", n, $size(aw, n));
+  end
+endmodule
+)sv",
+          R"sv(aw n=1 left=x
+aw n=1 right=x
+aw n=1 low=x
+aw n=1 high=x
+aw n=1 increment=x
+aw n=1 size=x
+aw n=2 left=31
+aw n=2 right=0
+aw n=2 low=0
+aw n=2 high=31
+aw n=2 increment=1
+aw n=2 size=32
+)sv" },
+        { "c02_wildcard_then_fixed",
+          R"sv(
+module top;
+  int x[*][3];
+  integer n;
+  initial begin
+    n = 1;
+    $display("x n=%0d left=%0d", n, $left(x, n));
+    $display("x n=%0d right=%0d", n, $right(x, n));
+    $display("x n=%0d low=%0d", n, $low(x, n));
+    $display("x n=%0d high=%0d", n, $high(x, n));
+    $display("x n=%0d increment=%0d", n, $increment(x, n));
+    $display("x n=%0d size=%0d", n, $size(x, n));
+    n = 2;
+    $display("x n=%0d left=%0d", n, $left(x, n));
+    $display("x n=%0d right=%0d", n, $right(x, n));
+    $display("x n=%0d low=%0d", n, $low(x, n));
+    $display("x n=%0d high=%0d", n, $high(x, n));
+    $display("x n=%0d increment=%0d", n, $increment(x, n));
+    $display("x n=%0d size=%0d", n, $size(x, n));
+    n = 3;
+    $display("x n=%0d size=%0d", n, $size(x, n));
+  end
+endmodule
+)sv",
+          R"sv(x n=1 left=x
+x n=1 right=x
+x n=1 low=x
+x n=1 high=x
+x n=1 increment=x
+x n=1 size=x
+x n=2 left=0
+x n=2 right=2
+x n=2 low=0
+x n=2 high=2
+x n=2 increment=-1
+x n=2 size=3
+x n=3 size=32
+)sv" },
+        { "c03_fixed_then_wildcard",
+          R"sv(
+module top;
+  int y[3][*];
+  integer n;
+  initial begin
+    n = 1;
+    $display("y n=%0d size=%0d", n, $size(y, n));
+    $display("y n=%0d left=%0d", n, $left(y, n));
+    n = 2;
+    $display("y n=%0d size=%0d", n, $size(y, n));
+    $display("y n=%0d left=%0d", n, $left(y, n));
+  end
+endmodule
+)sv",
+          R"sv(y n=1 size=3
+y n=1 left=0
+y n=2 size=x
+y n=2 left=x
+)sv" },
+        { "c04_string_and_class_keys",
+          R"sv(
+class C; endclass
+module top;
+  int s[string];
+  int h[C];
+  integer n;
+  initial begin
+    n = 1;
+    $display("s n=%0d size=%0d", n, $size(s, n));
+    $display("s n=%0d left=%0d", n, $left(s, n));
+    n = 2;
+    $display("s n=%0d size=%0d", n, $size(s, n));
+    $display("s n=%0d left=%0d", n, $left(s, n));
+    n = 1;
+    $display("h n=%0d size=%0d", n, $size(h, n));
+    $display("h n=%0d left=%0d", n, $left(h, n));
+    n = 2;
+    $display("h n=%0d size=%0d", n, $size(h, n));
+    $display("h n=%0d left=%0d", n, $left(h, n));
+  end
+endmodule
+)sv",
+          R"sv(s n=1 size=x
+s n=1 left=x
+s n=2 size=32
+s n=2 left=31
+h n=1 size=x
+h n=1 left=x
+h n=2 size=32
+h n=2 left=31
+)sv" },
+        { "c05_empty_wildcard",
+          R"sv(
+module top;
+  bit e[*];
+  integer n;
+  initial begin
+    n = 1;
+    $display("e n=%0d size=%0d", n, $size(e, n));
+  end
+endmodule
+)sv",
+          R"sv(e n=1 size=x
+)sv" },
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.name);
+        CHECK(run_capture(c.src) == c.expected);
+    }
 }

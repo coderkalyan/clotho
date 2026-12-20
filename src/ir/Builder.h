@@ -628,6 +628,10 @@ public:
     // $fflush: flush the descriptor `handle`'s output buffers. The no-argument
     // form passes a constant 0 (the runtime flushes every open stream).
     Index fflush(Index handle, SourceLoc loc);
+    // The `--sanitize=bounds` report of an array query function (LRM 20.7) whose
+    // run-time dimension number selects a forbidden dimension: `selects` is the
+    // 1-bit predicate that it does.
+    Index query_dim_check(Index selects, SourceLoc loc);
     // $readmemh / $readmemb: load the file `filename` names into the array `info`
     // names (ReadMemInfo); its start / finish operands are valid per its has_* flags.
     Index read_mem(Index filename, const ReadMemInfo& info, SourceLoc loc);

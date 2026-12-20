@@ -1089,6 +1089,10 @@ Index Builder::fflush(Index handle, SourceLoc loc) {
     return emit({ Inst::Tag::Fflush, pay(&Inst::Payload::unary, handle) }, loc);
 }
 
+Index Builder::query_dim_check(Index selects, SourceLoc loc) {
+    return emit({ Inst::Tag::QueryDimCheck, pay(&Inst::Payload::unary, selects) }, loc);
+}
+
 Index Builder::read_mem(Index filename, const ReadMemInfo& info, SourceLoc loc) {
     const ExtraIndex extra = add_extra(info);
 

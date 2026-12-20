@@ -2396,6 +2396,11 @@ struct Inst {
         // descriptor value; the no-argument form passes a constant 0, which the
         // runtime treats as "flush all"). LRM §21.3.6. Lowers to an rt_fflush call.
         Fflush,
+        // The `--sanitize=bounds` report of an array query function whose run-time
+        // dimension number selects a dimension LRM 20.7 forbids (payload: unary, a
+        // 1-bit predicate that is true when it does). Yields no value; the backend
+        // emits it only under the sanitizer.
+        QueryDimCheck,
         // $system: run a shell command via the C system() (payload: op_imm — op
         // is the command string value, imm the has-arg flag: 1 for $system(cmd),
         // 0 for the no-arg $system() which passes NULL). -> i32, the raw system()
@@ -2824,6 +2829,7 @@ constexpr Inst::PayloadKind payload_kind(Inst::Tag tag) {
         case T::Ftell:
         case T::Rewind:
         case T::Fflush:
+        case T::QueryDimCheck:
         case T::DumpFile:
         case T::DumpLimit:
         case T::StrLen:

@@ -369,6 +369,13 @@ FetchContent_Declare(
   # one is required, and Clotho refuses the rest (Lowerer::bits_of_expr). The data-type
   # form keeps its size. Not upstream.
   #
+  # slang-query-wildcard-dim: `$size(aw, n)` (and the other array query functions) with a
+  # run-time dimension number on a wildcard-index associative array (`int aw[*]`) read the
+  # index type of an array that has none, in ArrayQueryFunction::checkArguments, and
+  # crashed while binding the call. The result is an integer when the dimension is not
+  # known there, as it is for any index type of 32 bits or fewer. Not upstream (upstream
+  # has since rewritten the function); drop it on the first bump past that rewrite.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"

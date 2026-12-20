@@ -358,6 +358,7 @@ TagInfo tag_info(Inst::Tag tag) {
         case Inst::Tag::ProgramExit:
         case Inst::Tag::Severity:
         case Inst::Tag::Fflush:
+        case Inst::Tag::QueryDimCheck:
         case Inst::Tag::System:
         case Inst::Tag::ReadMem:
         case Inst::Tag::DumpFile:
@@ -1985,6 +1986,7 @@ struct ValueSweep {
                 case Inst::Tag::TaggedCheck:
                 case Inst::Tag::Severity:
                 case Inst::Tag::Fflush:
+                case Inst::Tag::QueryDimCheck:
                 case Inst::Tag::SimTime:
                 case Inst::Tag::Random:
                 case Inst::Tag::DistUnary:

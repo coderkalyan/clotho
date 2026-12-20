@@ -1946,6 +1946,38 @@ endmodule
     }
 }
 
+// LRM 20.7: a run-time dimension number that selects a forbidden associative dimension (here a
+// wildcard index) answers 'x, and `--sanitize=bounds` reports it where the call is. The valid
+// dimension of the same operand (the packed one) is not reported.
+TEST_CASE("cli: --sanitize=bounds reports an array query that selects a forbidden associative dimension") {
+    const Scratch  s;
+    const fs::path design = s.write("design.sv", R"(module m;
+  int aw[*];
+  integer n;
+  initial begin
+    n = 2;
+    $display("%0d", $size(aw, n));
+    n = 1;
+    $display("%0d", $size(aw, n));
+  end
+endmodule
+)");
+    SUBCASE("on: one located report, the same output") {
+        const Result r = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
+        CHECK(r.code == 0);
+        CHECK(r.out == "32\nx\n");
+        CHECK(contains(r.err, "warning: array query on an associative dimension"));
+        CHECK(contains(r.err, "design.sv:8:"));
+        CHECK_FALSE(contains(r.err, "design.sv:6:"));
+    }
+    SUBCASE("off: the same output and no report") {
+        const Result r = s.run(std::format("run \"{}\"", design.string()));
+        CHECK(r.code == 0);
+        CHECK(r.out == "32\nx\n");
+        CHECK_FALSE(contains(r.err, "array query"));
+    }
+}
+
 // --gc-heap-max is a ceiling the run enforces: objects the design still holds after
 // an emergency collection stop it at the allocation that does not fit, and the report
 // names that statement. The same design without the ceiling completes.

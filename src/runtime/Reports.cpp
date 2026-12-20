@@ -415,9 +415,12 @@ extern "C" void rt_bounds_report(const rt_bounds_site* site, int64_t index, int6
         case RT_BOUNDS_QUEUE_OP: noun = "queue index out of bounds"; break;
         case RT_BOUNDS_EMPTY_POP: noun = "pop from an empty queue"; break;
         case RT_BOUNDS_ASSOC_KEY: noun = "associative array key is invalid (x or z)"; break;
+        case RT_BOUNDS_QUERY_DIM:
+            noun = "array query on an associative dimension with a non-integral index type";
+            break;
         default: break;
     }
-    if (site->what == RT_BOUNDS_EMPTY_POP || site->what == RT_BOUNDS_ASSOC_KEY) {
+    if (site->what == RT_BOUNDS_EMPTY_POP || site->what == RT_BOUNDS_ASSOC_KEY || site->what == RT_BOUNDS_QUERY_DIM) {
         // No index and no bound to name: x/z makes ANY key invalid, not just
         // one outside some range (LRM 7.8.4 / 7.8.5), so the headline is the
         // whole finding, same as an empty-queue pop.
@@ -467,7 +470,11 @@ extern "C" void rt_bounds_report(const rt_bounds_site* site, int64_t index, int6
                       loc, caret);
     }
     fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " {} '{}' at {}", write ? "write to" : "read of", site->name, when);
+    if (site->what == RT_BOUNDS_QUERY_DIM) {
+        fmt::print(stderr, body, " evaluated at {}, the result is x", when);
+    } else {
+        fmt::print(stderr, body, " {} '{}' at {}", write ? "write to" : "read of", site->name, when);
+    }
     fmt::print(stderr, "\n");
     if (hits == bounds_report_cap) {
         fmt::print(stderr, tag, "  note:");

@@ -4489,13 +4489,14 @@ private:
 
     // The rt_bounds_what enum (Runtime.h), which picks the report's wording.
     enum class BoundsWhat : int32_t {
-        Element   = 0,
-        Bit       = 1,
-        Part      = 2,
-        Char      = 3,
-        QueueOp   = 4,
-        EmptyPop  = 5,
-        AssocKey  = 6,
+        Element  = 0,
+        Bit      = 1,
+        Part     = 2,
+        Char     = 3,
+        QueueOp  = 4,
+        EmptyPop = 5,
+        AssocKey = 6,
+        QueryDim = 7,
     };
 
     llvm::Constant* bounds_site_global(const SourceText& idx, const SourceText& acc,
@@ -4525,6 +4526,8 @@ private:
     void emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const LValueInfo& named);
 
     void emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& lv, bool for_write);
+
+    void lower_query_dim_check(Index i);
 
     void emit_bounds_report(const BoundsCheck& bc, bool is_write);
 

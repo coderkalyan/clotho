@@ -2228,6 +2228,10 @@ void Backend::lower_inst(Index i) {
             lower_fflush(i);
             return;
 
+        case Inst::Tag::QueryDimCheck:
+            lower_query_dim_check(i);
+            return;
+
         case Inst::Tag::System:
             lower_system(i);
             return;
