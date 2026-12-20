@@ -232,8 +232,11 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     uint32_t idx = weak_root ? weak_body_fields(root) : sync_root ? sync_body_fields(root) : 0;
     ClassRand               rand;
     for (const slang::ast::ClassType* k : chain) {
-        if (rand.unsupported.empty() && has_constraint_blocks(*k)) {
-            rand.unsupported = "constraint blocks are not supported";
+        if (const slang::ast::Symbol* block = first_constraint_block(*k)) {
+            // TODO: constraint blocks (LRM 18.5) -- step 2, the solver.
+            throw LowerError{ "constraint block '" + std::string(block->name) + "' is not supported",
+                              to_source_span(
+                                slang::SourceRange{ block->location, block->location + block->name.size() }) };
         }
         for (const auto& prop : k->membersOfType<slang::ast::ClassPropertySymbol>()) {
             if (prop.lifetime == slang::ast::VariableLifetime::Static) {
@@ -244,12 +247,15 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                 // here.
                 continue;
             }
-            if (prop.randMode != slang::ast::RandMode::None && rand.unsupported.empty()) {
-                if (const char* why = rand_type_unsupported(prop.getType()); why != nullptr) {
-                    rand.unsupported = why;
-                } else {
-                    rand.props.push_back(admit_rand_prop(prop, idx, static_cast<uint32_t>(rand.props.size())));
+            if (prop.randMode != slang::ast::RandMode::None) {
+                // TODO(#182): rand real, dynamic array, queue, associative array, unpacked struct (LRM 18.4).
+                if (rand_type_unsupported(prop.getType()) != nullptr) {
+                    throw LowerError{ "rand property '" + std::string(prop.name) + "' of type " +
+                                        prop.getType().toString() + " is not supported",
+                                      to_source_span(
+                                        slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
                 }
+                rand.props.push_back(admit_rand_prop(prop, idx, static_cast<uint32_t>(rand.props.size())));
             }
             class_prop_index_.emplace(&prop, idx);
             const uint32_t prop_idx = idx;
@@ -283,12 +289,6 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     // reason the property indices are: lowering a property's type can reach a
     // method body that constructs an object of this very class, and the seeding
     // at that `new` needs the block it is about to get.
-    // A reason found in a LATER chain class invalidates the earlier admissions:
-    // the whole chain's randomize is refused, so no rand block is laid out and
-    // the class pays nothing for the rand machinery it cannot use.
-    if (!rand.unsupported.empty()) {
-        rand.props.clear();
-    }
     uint32_t block = idx;
     // A class owns the generator when it has a rand property, or when something can call
     // randomize / srandom / get_randstate / set_randstate on it or on a base of it (a

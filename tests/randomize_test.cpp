@@ -705,18 +705,14 @@ TEST_CASE("a shallow copy carries the randomization state (LRM 8.12)") {
 
 // Every constraint form is refused by its own name (PRINCIPLES.md: never silently
 // accept). A constraint block used to compile silently, which is worse than a
-// crash: the class randomized as if the constraint were not there.
-//
-// The constraint-block refusal is a RUN-TIME fatal in the class's generated
-// $randomize body, not a compile-time one: eager static initialization (LRM 6.21)
-// lowers every factory-registered class and builds every vtable body -- UVM's
-// register layer carries constraints in classes most designs never randomize --
-// so a design must lower for merely CONTAINING such a class, and only an actual
-// randomize() of it may die. The dispatch is virtual, so the body catches a
-// randomize through a base-typed handle too (tested below).
+// crash: the class randomized as if the constraint were not there. A class
+// carrying one, or a rand property of an undrawable type, is refused when the
+// class is lowered, at the block or the property -- whether or not anything
+// randomizes it, and whether the construct is in the class or a base.
 TEST_CASE("constraints are refused, each by its own message") {
     {
-        const Streams s = run_streams(R"(
+        // The diagnostic points at the constraint block's name (line 5, column 28).
+        const std::string err = lower_error(R"(
         module m;
             class C;
                 rand bit [3:0] x;
@@ -725,14 +721,11 @@ TEST_CASE("constraints are refused, each by its own message") {
             initial begin
                 automatic C c = new();
                 void'(c.randomize());
-                $display("unreachable");
             end
         endmodule
     )");
-        CHECK(s.err.find("constraint blocks are not supported") != std::string::npos);
-        CHECK(s.err.find("FATAL: ") != std::string::npos);
-        // The fatal terminates the run; the statement after never executes.
-        CHECK(s.out.find("unreachable") == std::string::npos);
+        CHECK(err.find("constraint block 'q' is not supported") != std::string::npos);
+        CHECK(err.find(":5:28") != std::string::npos);
     }
 
     CHECK(lower_error(R"(
@@ -758,89 +751,96 @@ TEST_CASE("constraints are refused, each by its own message") {
           != std::string::npos);
 }
 
-// Regression: a constraint block used to be name-resolution-order-sensitive,
-// contradicting LRM 8.6 / 18.5 ("A class's properties are freely and broadly
-// available to the methods of the class" applies equally to a constraint
-// block, which is bound the same way a method body is). `x` is declared
-// AFTER the constraint that reads it; before the fix that failed to even
-// COMPILE with "identifier 'x' used before its declaration", a frontend
-// name-resolution bug, not the (separate, pre-existing) backend refusal
-// below -- the two are distinguished here by checking which message shows
-// up. The compile must now succeed and reach the ordinary, unrelated
-// constraint-block runtime refusal, exactly like the properly-ordered case
-// above.
+// A constraint block may reference a property declared later in the class (LRM 8.6 /
+// 18.5: a constraint block is bound the way a method body is). The refusal must be
+// the constraint-block one, not a name-resolution error.
 TEST_CASE("a constraint block may reference a property declared later in the class") {
-    const Streams s = run_streams(R"(
+    const std::string err = lower_error(R"(
         module m;
             class C;
                 constraint q { x > 4; }
                 rand bit [3:0] x;
             endclass
-            initial begin
-                automatic C c = new();
-                void'(c.randomize());
-                $display("unreachable");
-            end
+            initial begin automatic C c = new(); void'(c.randomize()); end
         endmodule
     )");
-    CHECK(s.err.find("used before its declaration") == std::string::npos);
-    CHECK(s.err.find("constraint blocks are not supported") != std::string::npos);
-    CHECK(s.out.find("unreachable") == std::string::npos);
+    CHECK(err.find("used before its declaration") == std::string::npos);
+    CHECK(err.find("constraint block 'q' is not supported") != std::string::npos);
 }
 
-// A design that merely CONTAINS a constrained class runs: the refusal moved into
-// the generated $randomize body, so nothing fires until something randomizes the
-// object. This is UVM's register layer in miniature -- uvm_reg_item carries
-// constraints and a rand dynamic array, is factory-registered by uvm_pkg itself,
-// and easyUVM never randomizes one.
-TEST_CASE("a constrained class that is never randomized lowers and runs") {
-    const std::string out = run_capture(R"(
+// The class is refused when it is lowered, not when it is randomized: a design that
+// merely contains a constrained class, or one whose constraint is in a base, does not
+// compile. The exception is a class first reached from inside a class-method body that
+// is built only because the class's method table needs it: the existing stub rule turns
+// that method into a warning plus a run-time fatal (tested below; removal is #147).
+TEST_CASE("a constrained class is refused although nothing randomizes it") {
+    CHECK(lower_error(R"(
         module m;
             class C;
                 rand bit [3:0] x;
-                rand int       q[];
                 constraint k { x > 4; }
             endclass
-            initial begin
-                automatic C c = new();
-                c.x = 3;
-                $display("x=%0d", c.x);
-            end
+            initial begin automatic C c = new(); c.x = 3; end
         endmodule
-    )");
-    CHECK(out == "x=3\n");
-}
+    )")
+            .find("constraint block 'k' is not supported") != std::string::npos);
 
-// The hole a call-site check could not close: randomize() through a BASE-typed
-// handle over a constrained derived object. The dispatch is virtual, so it lands
-// in the derived class's generated body -- the run-time fatal -- and never draws
-// the derived object unconstrained.
-TEST_CASE("randomize of a constrained derived through a base handle is a run-time fatal") {
-    const Streams s = run_streams(R"(
+    CHECK(lower_error(R"(
         module m;
             class B;
                 rand bit [3:0] x;
-            endclass
-            class D extends B;
                 constraint k { x > 4; }
             endclass
-            initial begin
-                automatic D d = new();
-                automatic B b = d;
-                void'(b.randomize());
-                $display("unreachable");
-            end
+            class D extends B;
+            endclass
+            initial begin automatic D d = new(); end
+        endmodule
+    )")
+            .find("constraint block 'k' is not supported") != std::string::npos);
+}
+
+// A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
+// is refused at the property, naming the property and its type.
+TEST_CASE("rand properties of an undrawable type are refused at the property") {
+    const char* const decls[] = {
+        "rand real r;", "rand int q[];", "rand int q[$];", "rand int q[string];", "rand struct { int a; } s;",
+    };
+    for (const char* decl : decls) {
+        CAPTURE(decl);
+        const std::string err = lower_error(std::string("module m;\n  class C;\n    ") + decl +
+                                            "\n  endclass\n  initial begin automatic C c = new(); end\nendmodule\n");
+        CHECK(err.find("rand property") != std::string::npos);
+        CHECK(err.find("is not supported") != std::string::npos);
+        CHECK(err.find(":3:") != std::string::npos);
+    }
+}
+
+// A constrained class first reached from a class method built only for the method
+// table (here `A.f`, virtual) is refused by the stub rule, not by an error: the method
+// compiles to a warning and dies at run time if called. Pins today's behaviour until
+// the stub rule is removed (#147).
+TEST_CASE("a constrained class reached inside a stubbed method is a warning and a run-time fatal") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            class C;
+                rand bit [3:0] x;
+                constraint k { x > 4; }
+            endclass
+            class A;
+                virtual function void f();
+                    C c = new();
+                    void'(c.randomize());
+                endfunction
+            endclass
+            initial begin automatic A a = new(); end
         endmodule
     )");
-    CHECK(s.err.find("constraint blocks are not supported") != std::string::npos);
-    CHECK(s.out.find("unreachable") == std::string::npos);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    CHECK(r.diagnostic_text().find("constraint block 'k' is not supported") != std::string::npos);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying
-// a TODO at its guard. An undrawable rand property TYPE is refused at run time in
-// the generated $randomize body, like a constraint block and for the same reason
-// (uvm_reg_item carries `rand uvm_reg_data_t value[]`); the randc and randstate
-// shapes stay compile-time refusals.
+// a TODO at its guard.
 TEST_CASE("unimplemented rand forms are refused, each by its own message") {
     CHECK(lower_error(R"(
         module m;
@@ -852,23 +852,6 @@ TEST_CASE("unimplemented rand forms are refused, each by its own message") {
     )")
             .find("randc wider than 8 bits is not supported")
           != std::string::npos);
-
-    {
-        const Streams s = run_streams(R"(
-        module m;
-            class C;
-                rand int q[];
-            endclass
-            initial begin
-                automatic C c = new();
-                void'(c.randomize());
-                $display("unreachable");
-            end
-        endmodule
-    )");
-        CHECK(s.err.find("rand properties of this type are not supported") != std::string::npos);
-        CHECK(s.out.find("unreachable") == std::string::npos);
-    }
 }
 
 // LRM 18.13.4 / 18.13.5 on an object: a state captured and restored replays the same
