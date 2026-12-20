@@ -1726,7 +1726,7 @@ uint32_t Lowerer::union_tag_bits(const slang::ast::Type& ct) {
 // a 4-state union, 0 for 2-state. This mirrors slang's own const-eval
 // (`type->getDefaultValue()` then overlay tag/payload), so a runtime setter
 // and a folded parameter of the same expression produce identical bits
-// (docs/design/tagged-unions.md).
+// (docs/design/data-model.md).
 ir::Index Lowerer::lower_tagged_union_set(const slang::ast::TaggedUnionExpression& tu, ir::Builder& b) {
     const ir::SourceLoc     l        = loc(tu);
     const slang::ast::Type& ct       = tu.type->getCanonicalType();

@@ -2896,7 +2896,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
 
     // may-x seed: an uninitialized 4-state variable powers on to x (LRM 6.8). We
     // cannot prove initialization in general -- that needs the reset-before-read
-    // temporal analysis docs/design/never-x-inference.md rates as the hard part
+    // temporal analysis
     // -- so approximate soundly: a 4-state signal is may-x unless a PreInit
     // process (declaration initializers, LRM 6.8) writes the WHOLE of it in its
     // top-level statement list. A partial write (one member's default, LRM 7.2.2)

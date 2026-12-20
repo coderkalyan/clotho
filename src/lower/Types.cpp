@@ -320,7 +320,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // still overlays the LSB (bit_offset 0), so the same flat path
         // lowers it. The tag high bits are set by the `tagged` setter /
         // member-write and tested by pattern matching (docs/design/
-        // tagged-unions.md); a `void` member has no payload and lowers to a
+        // data-model.md); a `void` member has no payload and lowers to a
         // void field placeholder that is never part-selected.
         std::vector<ir::FieldRow> fields;
         for (const auto& f : static_cast<const Scope&>(ut).membersOfType<slang::ast::FieldSymbol>()) {

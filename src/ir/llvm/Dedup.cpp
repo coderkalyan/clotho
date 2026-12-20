@@ -669,7 +669,7 @@ void Backend::report_finish_stat() const {
 }
 
 // `--stat=never-x`: the reach of the x/z analysis over the design's 4-state
-// signals (docs/design/never-x-inference.md). A signal counts when any leaf under
+// signals (docs/design/x-and-z.md). A signal counts when any leaf under
 // its type is 4-state, the same test the analysis seeds by. Nets and variables
 // are counted apart, because the v1 register rule marks every net may-x.
 void Backend::report_never_x_stat() const {

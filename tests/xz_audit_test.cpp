@@ -1,4 +1,4 @@
-// The x/z audit (SimulationConfig::xz_audit, docs/design/never-x-inference.md): the
+// The x/z audit (SimulationConfig::xz_audit, docs/design/x-and-z.md): the
 // generated code checks the value sweep's claim that a value carries no x / no z where
 // the value is computed, and a failed claim ends the run as an internal error.
 //

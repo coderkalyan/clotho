@@ -1,5 +1,5 @@
 // Generated designs that put x and z where the value sweep has to see them, run with
-// the x/z audit on (SimulationConfig::xz_audit; docs/design/never-x-inference.md).
+// the x/z audit on (SimulationConfig::xz_audit; docs/design/x-and-z.md).
 // The audit is the oracle: a value the sweep claims free of x or z that holds one
 // ends the run as an internal error, so a design that ends any other way than
 // cleanly fails the case and prints the design.

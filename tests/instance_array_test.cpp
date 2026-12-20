@@ -233,7 +233,7 @@ TEST_CASE("whole unpacked sub-array (arr[i][j]) as a module port, in and out") {
 // The same sub-array port actual, but with the two sides in DIFFERENT per-element
 // slot layouts. A 4-state NET keeps its z plane; a 4-state variable the may-z
 // analysis proves never holds z is elided to the mm word alone
-// (docs/design/never-x-inference.md), so `.wi(big[0])` onto a `wire` port pairs a
+// (docs/design/x-and-z.md), so `.wi(big[0])` onto a `wire` port pairs a
 // z-carrying destination slot with a z-elided source one. The whole-object copy
 // used to take the SOURCE's element slot from the DESTINATION whenever the source
 // was an offset place -- and a constant element-select is one, because ElemSelect

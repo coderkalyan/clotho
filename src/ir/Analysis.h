@@ -322,7 +322,7 @@ struct DesignFacts {
     // May carry a nonzero x (unknown) plane. The may-plane analog of `may_z`.
     //
     // Coarse by construction: "never-x iff every operand is never-x", per
-    // docs/design/never-x-inference.md. Sound, and sufficient for deciding
+    // docs/design/x-and-z.md. Sound, and sufficient for deciding
     // 2-state storage narrowing. NOT precise enough to drive a user-facing
     // diagnostic -- it does not model absorption, so `x & 1'b0` reports may-x even
     // though every semantics gives 0. A report needs the per-bit value lattice

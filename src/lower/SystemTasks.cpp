@@ -2526,7 +2526,7 @@ void Lowerer::append_format_literal(std::string&              fmt,
 // an integral / real / string leaf. The slang type is threaded alongside the
 // lowered one because taggedness, member names, and enum membership live only in
 // the AST — `ir::Type` keeps a tagged union indistinguishable from a plain packed
-// union by design (docs/design/tagged-unions.md).
+// union by design (docs/design/data-model.md).
 void Lowerer::expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, ir::Builder& b) {
     if (const Expression& src = unwrap_conversion(arg); src.kind == ExpressionKind::StringLiteral) {
         // "A string data type or string literal shall print its value as a string
