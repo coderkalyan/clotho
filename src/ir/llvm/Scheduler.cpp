@@ -1650,7 +1650,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     emit_run_once(Activation::PreInit, wheel, procs);
 
     // A $finish taken by an initializer ends the run before anything starts: no
-    // Preponed sample, no seed, and the exit the drain takes runs the finals.
+    // Preponed sample, no seed; leave by the drain's exit (the runtime runs the finals).
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* wdone = llvm::BasicBlock::Create(ctx_, "wheel.done", fn);
     if (design_has_finish()) {
