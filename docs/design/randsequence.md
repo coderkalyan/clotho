@@ -1,13 +1,12 @@
 # Random sequence generation — `randsequence` (LRM 18.17)
 
 Tier-3 design doc. Normative: the maintainer's decisions for `randsequence`;
-code that disagrees is a bug unless the decision changes first. **Not yet**
-marks a decision the code does not follow today.
+code that disagrees is a bug unless the decision changes first.
 
 Status: all of 18.17.1–18.17.7 landed (productions, `:=` weights, code blocks,
 `if`/`repeat`/`case` production statements, `rand join`, `break`/`return`,
 value passing). One deliberate refusal: a `rand join` operand that is itself a
-`rand join` (**Not yet**; 18.17.5's "to depth of 1" does not describe nesting).
+`rand join` (18.17.5's "to depth of 1" does not describe nesting).
 
 Owned here: production-to-`ir::Function` lowering, the production ABI,
 rule-selection and weights, the abort model, value passing, the `rand join`
@@ -30,8 +29,8 @@ algorithm. The RNG and random stability are `constrained-randomization.md`'s
   pushed one `ProdItem` per *label* but consumed one per *item*, mis-pairing every
   item after a multi-label one (the LRM's own 18.17.3 `1, 2 : DISK` example), and
   the weight-clause code block was created once per prod instead of once per
-  rule, silently swapping code blocks in a rule with several. **Not yet**
-  upstreamed or fixed in slang: `StatementFlags::InRandSeq` is *assigned*, so a
+  rule, silently swapping code blocks in a rule with several.
+  `StatementFlags::InRandSeq` is *assigned* in slang, so a
   `continue` in a production code block nested in a loop is wrongly rejected and
   a `return` in a production inside a `fork` escapes the `ReturnInParallel`
   check.
@@ -183,7 +182,6 @@ algorithm. The RNG and random stability are `constrained-randomization.md`'s
 - A `rand join` operand that is itself a `rand join` is refused: its state is an
   interleaving cursor per inner operand chosen at its own plan time, so the
   outer `step` would have to be a resumable driver rather than an indexed one.
-  **Not yet.**
 
 ## Draw contract
 

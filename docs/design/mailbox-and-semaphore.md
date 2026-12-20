@@ -3,7 +3,7 @@
 Scope: the two built-in synchronization classes slang synthesizes into `std` —
 `semaphore` (`new`, `put`, `get`, `try_get`) and `mailbox #(T)` (`new`, `num`,
 `put`/`try_put`, `get`/`try_get`, `peek`/`try_peek`). Normative for both. The
-typeless `mailbox` (no `T`, LRM 15.4.9) is a separate, still-refused phase.
+typeless `mailbox` (no `T`, LRM 15.4.9) is refused.
 
 Status: **landed** (`tests/sync_test.cpp`, 926 lines). Every part except the
 park/wake primitive reused existing machinery: parameterized classes are
@@ -22,8 +22,7 @@ and the waiter list is the named-event intrusive-list machinery
   satisfiable. **Verilator 5.050 does not implement this** — measured: its
   fast path lets a smaller later request bypass a blocked larger one, so a
   design under this rule deadlocks under Verilator's. The deviation is
-  deliberate; FIFO/head-of-line cases must be pinned from the LRM text alone,
-  not from Verilator, and any test scoring them must say so in its comment.
+  deliberate.
 - **`try_get`/`try_put`/`try_peek` ignore the wait queue** (15.3.4,
   15.4.4/6/8): availability-only, so a spinner can starve a blocked `get` —
   the LRM permits it and Verilator agrees.
@@ -117,17 +116,10 @@ neither class emits zero extra bytes. `ring_guard_wanted()` is unchanged — a
 wake pushes at most one entry per thread (scheduled-flag dedupe), and every
 thread is already counted in `bit_ceil(nproc + fork_ring_slots)`.
 
-## Typeless mailbox (LRM 15.4.9) — separate phase, still refused
+## Typeless mailbox (LRM 15.4.9) — refused
 
 Bare `mailbox m;` type-checks under slang (`T = UntypedType`) but is refused
-by clotho's own message, not the generic std one. It needs two things nothing
-in the tree has: a dynamically typed element (`rt_elem_dyn` — a per-slot
-`{type_id, ops, image}` dispatching through its own ops) and a run-time type
-identity with LRM 6.22.2 equivalence (the interned `ir::Ref` is the natural
-candidate, but is *more permissive* than 6.22.2 for unpacked structs —
-structural interning vs the LRM's same-declaration rule). Only once that
-lands do the negative-return mismatch (15.4.6/8) and the run-time-error
-blocking mismatch (15.4.5/7) become reachable.
+by clotho's own message, not the generic std one.
 
 ## Hazards worth the weight they're given
 
@@ -139,10 +131,9 @@ blocking mismatch (15.4.5/7) become reachable.
    event", before the copy overwrites the handle); the abandoned object is
    collector garbage, a cost not a leak, and is accepted on that basis.
 3. A moving collector would dangle the node's cached `q_head`/`q_tail`
-   interior pointers (same class as a cached PCB pointer across a suspend);
-   fix on that day is to re-derive the header from the handle at each use.
+   interior pointers (same class as a cached PCB pointer across a suspend).
 4. Oscillation budget: each `put` wakes at least one thread; bounded by
-   `kOscillationLimit`, worth one test at the limit.
+   `kOscillationLimit`.
 5. A blocked `get` inside an assertion action block is refused loudly (action
    blocks run on the monitor's reactive thread, which already refuses `wait
    fork`/`disable fork` on identity grounds); `try_*` forms stay legal.

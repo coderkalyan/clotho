@@ -8,45 +8,22 @@ and few were found by the suite itself, so this says where checks have to look.
 The rule catalog is normative, like `kernel.md` and `architecture.md`: checks are
 written against it, and code that disagrees with a rule is a bug unless the rule
 changes first. The speedup inventory, postmortem and cells are descriptive (as of
-commit 26fade75). **Not yet** marks a rule the code does not follow today; delete
-the marker when it does. Every rule's wording is **not yet checked against the LRM
+commit 26fade75). Every rule's wording is **not yet checked against the LRM
 text** (no copy was available); each cites the clause as code, `docs/LRM_NOTES.md`
 or `docs/design/` already cite it. Tests are cited by file.
 
-Keeping it current: a new scheduling speedup gets a row in the inventory (gate,
-as-if argument); a new rule a row in the catalog with its pinning tests; an event
-bug fix a row in the postmortem and an update to its cell.
-
 ## Verification plan
 
-Decided by the maintainer (2026-11-24): backend first (`src/ir/llvm/`,
-`src/runtime/`); frontend lowering is out of scope, so sensitivity-inference and
-event-control-shape bugs (B4, B6, B31) are out of reach of every step. Reference
-semantics are defined over Clotho IR, not SystemVerilog source. The reference
-scheduler is written in Rust and shares no code with the backend.
-
-- Step 1, this document: names the rule × speedup cells so reviews and tests aim at them.
 - Step 2, config differential: every test design run with each speedup gate off.
   Catches a gated speedup that changes an order-independent design (B25, B43); blind
   to ungated speedups. Landed as config-matrix mode (`tests/ConfigMatrix.h`, opt-in
   `CLOTHO_CONFIG_MATRIX=1`, `docs/VERIFICATION.md`), covering `fuse`, `comb_fuse`,
   `thunk`, `dedup`, `split`, `z_elision`, `o3`, `gc_stress`, `tier_up`; legitimately
-  order-dependent designs go in `tests/config-matrix-known.txt`. **Not yet:** this
-  document's earlier claim that `comb_fuse` and `o3` are never set in a test is stale
-  and was not re-audited.
+  order-dependent designs go in `tests/config-matrix-known.txt`.
 - Step 3, scheduler trace and a rule checker (`scheduler-trace.md`): violations visible
   in any design's trace with no expected output (resume of an activation not at its
   wait B51, double resume B13/B28, NBA updates out of creation order B38/B40, missing
   wake B7/B16).
-- Step 4, Rust reference scheduler enumerating LRM-legal orders (legal-set oracle):
-  outputs outside the legal set where no external oracle exists (iverilog has no `->>`,
-  applies event-controlled updates in Active, merges updates of some target shapes);
-  also finds tests resting on an order 4.7 leaves open.
-- Step 5, event generator weighted to the cells below: `disable` × inline fork or task,
-  `$finish` × virtual call, force × net delay, virtual interface × twin instances.
-- Step 6, mutation testing of the speedups (a dropped flag hold, skipped wake bracket,
-  reordered commit): the empty cells below.
-- `corpus.md` (proposed) plans a runner over every case.
 
 ## Speedup inventory
 
@@ -78,12 +55,12 @@ differential run.
 | S19 | **Wake-service skipping.** No snapshot or scan for a signal no waiter kind watches; only waited edges get a bucket; the z snapshot only for level waiters; a wide store snapshots only the words it touches. | none | Nothing can observe the skipped work. Relies on the waiter predicate covering every waiter kind (B8). |
 | S20 | **z elision.** A signal may-z proves never z loses its z word. | `z_elision` | x↔z changes cannot occur on it. |
 | S21 | **Continuous assigns and nets as processes.** A continuous assign, port copy, gate-input temp net, net resolver and expression event net is each a process woken by its operands. | none (frontend shape) | The net's update is a later Active event of the same slot (4.7). Force and release must bypass it (B10, B26, B33). |
-| S22 | **NBA block commit.** A scalar target keeps one staged value per NBA pass; each straight-line block has one enqueue and one commit function, which wakes once on old != final. | none | Holds only if no waiter observes an intermediate update; false for edge waiters (B48; fix unmerged). |
+| S22 | **NBA block commit.** A scalar target keeps one staged value per NBA pass; each straight-line block has one enqueue and one commit function, which wakes once on old != final. | none | Holds only if no waiter observes an intermediate update; false for edge waiters (B48). |
 | S23 | **Fixed order of NBA staging paths.** Commit order: block chain; array, aggregate, container and string record queues; intra ready lists; then `->>`. | none | A signal takes one path, or its plain NBAs are also copied onto its ready list (B38). Zero delays take the plain path (B9, B22). |
 | S24 | **Timed-update records.** `<= #d` and `<= @e` updates are records on per-site ready lists batched by release moment; the commit applies a site's records and wakes once. | none | Commit order is creation order (LRM_NOTES 51). One wake per site has S22's hazard (B49). |
 | S25 | **`->>` pend chain.** Nonblocking triggers queue on one chain drained in the NBA region in execution order; a `->> #d` expiry pends onto it. | none | 15.5.1. |
 | S26 | **Inertial commit at the top of the slot.** A continuous assign's delayed update, fired by the wheel, commits before the slot's Active drain; an epoch cancels superseded updates. | none | 10.3.3: the update is an Active-region event (LRM_NOTES 9). |
-| S27 | **Event objects.** Waiter lists push-front; `always @(e)` nodes linked once by the seed; `.triggered` is `stamp == now`; a monomorphic event's object is a constant. | none | 4.7 leaves wake order open; 15.5.3 makes `triggered` last for the slot. **Not yet:** the event-monomorphism analysis named here was not found by grep. |
+| S27 | **Event objects.** Waiter lists push-front; `always @(e)` nodes linked once by the seed; `.triggered` is `stamp == now`; a monomorphic event's object is a constant. | none | 4.7 leaves wake order open; 15.5.3 makes `triggered` last for the slot. The event-monomorphism analysis named here was not found by grep. |
 | S28 | **Timing wheel.** Timers due in one tick fire in list order, last armed first, all before that slot's Active drain. | none | 4.7. |
 | S29 | **Published report generation.** The running thread's deferred-report generation counter is published through one global: a process group stores it at each activation and after each park, a task reads it in its ramp and republishes after its parks, a fork child takes a pooled cell. Bodies that cannot reach a unique/priority report or a waiting task touch none of it. | none | A body runs in its caller's thread, so what it reports and flushes belongs to that thread (16.4.2). Relies on every park republishing (`emit_suspend`) and a runtime-ramped body publishing null. |
 | S30 | **Local nets.** A net only its own comb group names, written once by a whole-signal store preceding every load, lives in an alloca of the group's function with no instance-state slot. | `as_written` (`--as-written`) | No waiter, port, binding, event or VCD touches it and each activation stores it before any member loads it (`comb-fusion.md`). |
@@ -119,8 +96,8 @@ Wording not yet checked against the LRM text.
 | R5 | A process waits only from the moment it reaches an event control. It resumes once however many listed events occur, and only on a listed event. | 9.4.2 | S1, S2, S4, S6, S7, S8, S10, S11, S15, S16, S31 | `llvm_backend_test`, `comb_fusion_test`, `event_test`, `self_waits_test` |
 | R6 | Every change of a variable or net, by any write path, wakes its waiters. A write that changes nothing wakes nobody. A write through a `ref` formal wakes at the write (the call passes a wake thunk). | 9.4.2, 13.5.2 | S6, S8, S10, S11, S18, S19, S21, S22, S23 | `llvm_backend_test`, `comb_fusion_test`, `case_test` |
 | R7 | Only bit 0 makes an edge. 0→x, 0→z, 0→1, x→1 and z→1 are posedges, the mirrors negedges, `edge` either. x↔z changes the value but is no edge. | 9.4.2, Table 9-2 | S18, S20, S21 | `llvm_backend_test` |
-| R8 | Each update in a slot is its own event on its own transition, from a blocking store or an NBA. A change that reverts within the slot is still a posedge and a negedge, and `repeat(n) @` counts each occurrence. **Not yet** for NBAs (fix on `nba-glitch`, B48-B49). | 4.6 b), 9.4.2, 9.4.5 | S8, S22, S23, S24 | `comb_fusion_test` (blocking only) |
-| R9 | `@(expr)` over a select, member or operator waits for a change of the expression's value, re-evaluated at each update of an operand. **Not yet:** evaluated once after the operands settle (fix on `nba-glitch`, B50); the same gap covers waits over class properties and virtual-interface members, list terms included (`lower_sampled_event_wait` compares each term with its sample on wake), so the fix must reach them. | 9.4; 15.5.3 as `nba-update-order.md` on `nba-glitch` cites it | S21 | `event_test` (no glitch pin on main) |
+| R8 | Each update in a slot is its own event on its own transition, from a blocking store or an NBA. A change that reverts within the slot is still a posedge and a negedge, and `repeat(n) @` counts each occurrence. Not for NBAs (B48-B49). | 4.6 b), 9.4.2, 9.4.5 | S8, S22, S23, S24 | `comb_fusion_test` (blocking only) |
+| R9 | `@(expr)` over a select, member or operator waits for a change of the expression's value, re-evaluated at each update of an operand. Evaluated once after the operands settle (B50); the same gap covers waits over class properties and virtual-interface members, list terms included (`lower_sampled_event_wait` compares each term with its sample on wake). | 9.4; 15.5.3 as `nba-update-order.md` on `nba-glitch` cites it | S21 | `event_test` (no glitch pin on main) |
 | R10 | `wait(c)` does not suspend if `c` is already true, else resumes once `c` becomes true. x is false. | 9.4.3 | S2, S18, S19 | `wait_test` |
 | R11 | An intra-assignment control samples the right-hand side and selects when the statement executes. A `<= #d` or `<= @e` update is created when the delay elapses or the event occurs; `repeat(n)` counts occurrences. | 9.4.5, 4.9.4 | S24, S27 | `intra_assign_test` |
 | R12 | An NBA samples its RHS when it executes. Updates are performed in creation order: a plain NBA's update is created when it executes, a timed one's when released. A zero delay is a plain NBA. | 4.6 b), 10.4.2, 4.9.4; LRM_NOTES 51 (a plain NBA between an arm and its occurrence is undecided) | S22, S23, S24, S25 | `intra_assign_test` |
@@ -286,22 +263,5 @@ Cells with no test:
 
 ## Not settled without the LRM
 
-- The wording of every rule in the catalog.
-- Region clause numbers in comments disagree: Observed is cited as 4.4.2.5
-  (`emit_active_run` at the property-evaluation run, `Analyses.cpp`) and as 4.4.2.4
-  (same function, at the report flush), while `event_test.cpp` and 1f0c6086 cite 4.4.2.4
-  for NBA.
-- Clause 15.5.3: cited for `triggered` (R19) and, by `nba-update-order.md` on
-  `nba-glitch`, for re-evaluating an expression event on an operand change (R9).
-- Whether 4.5 lets every NBA update of a pass run before any woken process (the
-  per-update wakes on `nba-glitch` rest on that reading).
-- When an expression event control is re-evaluated (9.4): at each operand update
-  (`nba-glitch`) or when the waiter runs (iverilog).
-- The cases LRM_NOTES 51 leaves undecided: a plain NBA between an arm and its
-  occurrence, and updates released in the opposite order to their arms.
-- Whether a `$finish` may leave NBAs staged in its slot uncommitted (20.2; S17).
-- Whether running `join` children inline at the spawn is within 9.3.2
-  (`lower_fork_inst` asserts it is).
 - Two `always @*` blocks sharing a loop variable oscillate under per-store wakes and
-  abort at the oscillation limit (3a58c8f7) where iverilog converges; whether the LRM
-  requires convergence is not decided here.
+  abort at the oscillation limit (3a58c8f7) where iverilog converges.

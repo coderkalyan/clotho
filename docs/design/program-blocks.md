@@ -96,7 +96,7 @@ policy.
 - Refused, both loud: `$exit` in a function (no abort exit; the poll is
   emitted only after a suspending op), and in a subroutine no single instance
   owns.
-- **Not yet**: a thread marked before it has ever run still executes its head
+- A thread marked before it has ever run still executes its head
   segment, because `pcb->acts` is linked in the body, not the ramp. Fixed for
   a fork child (an abort test on body entry in `lower_task`), where 24.3 can
   hit it; other never-started activations are untouched.
@@ -146,10 +146,9 @@ about blocking tasks.
 
 ## Clock on a program signal in an Observed-region body
 
-- **Not yet**: a clocking block or concurrent assertion clocked by a program
-  signal (a port, or anything the program's own code writes) needs the
-  scheduler to iterate "from the reactive region set back around the outer
-  loop … through the Observed region" (24.3.1). `reactive.done` closes only to
+- A clocking block or concurrent assertion clocked by a program
+  signal (a port, or anything the program's own code writes) is refused.
+  `reactive.done` closes only to
   the active drain, never back to `wheel.check`, so such a body would see its
   clock one slot late — and only when no Active reader of the same signal
   happens to leave the active ring non-empty. It pre-dates ports (a program
@@ -162,9 +161,7 @@ about blocking tasks.
   which a clocking block tolerates (its edge latch `clocking_clk` and sticky
   `clocking_fired`) but an SVA monitor does not (it detects its edge from the
   Preponed shadow, unchanged within a step, and would step its automaton twice
-  per event). A real fix needs a per-monitor per-step latch cleared by
-  `finalize_preponed` (clause 16 work) and a termination argument for the extra
-  pass. 24.3.1 calls the construct "not recommended" and 24.4 gives the
+  per event). 24.3.1 calls the construct "not recommended" and 24.4 gives the
   supported shape (clocking blocks clocked by design signals), which stays
   fully supported.
 - Detection is one predicate, `program_clock_signal` (`src/lower/Timing.cpp`),

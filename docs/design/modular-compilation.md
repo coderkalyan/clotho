@@ -3,7 +3,7 @@
 Compile an SV design as a composition of small units, so compilation can be
 incremental, cached and parallel. Unit boundaries follow SV semantics; the
 speedup follows from the boundaries and is not the aim. Decisions here are
-normative; **Not yet** marks one the code does not follow today.
+normative.
 
 Status: steps 1, 2a-2c and 3 are landed. The frontend emits a `Design`
 (`src/ir/Design.h`) with one unit per specialization wherever its instances
@@ -76,8 +76,7 @@ backend consumes (`clotho run --stat=units` reports what is still split).
 ## IR shape
 
 - `Design` holds one shared `InternPool`, units, and roots (tops plus the
-  static instance of each package, `$unit` and class unit). **Not yet:**
-  per-unit pools.
+  static instance of each package, `$unit` and class unit).
 - `Signal` and `FunctionId` index the unit's own tables; an entry carrying an
   import is an extern declaration. Every other cross-table id in a body
   (monitors, covergroup types, `disable` targets, interface instances) is
@@ -90,9 +89,7 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   base (self or `Up(n)`, a root, an interface port) plus child slots; a
   `ChildSlot` records the child's unit, name, port bindings in the parent's
   handle space and `process_pos`. Bindings belong to the parent unit, so the
-  instance tree is fixed by roots and child slots. **Not yet:** bodies with
-  upward references, like the other bodies slang will not share, get a unit of
-  their own.
+  instance tree is fixed by roots and child slots.
 - A driver through an inout port stores full width into a per-driver bound
   port the unit declares (`io$drv0`, ...), so the body is the same whether the
   net has one driver or many. The parent re-exports it through its own port,
@@ -134,7 +131,7 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   blocking-only cycle, which a 4.7 schedule may end, is kept as well rather than
   rely on that reading. Deleting a process shifts the design-wide index its
   successors draw random seeds from, which LRM 18.14 allows. It runs only for
-  `build` and `run`, not under `$dumpvars` or `--as-written`. **Not yet:** ports
+  `build` and `run`, not under `$dumpvars` or `--as-written`. Not handled: ports
   read by no parent, and stores into unread signals inside a surviving process.
 - `prune_self_waits` (`src/ir/SelfWaits.cpp`) takes out of an `always`
   procedure's event control the variables only its own blocking assignments
@@ -145,30 +142,23 @@ backend consumes (`clotho run --stat=units` reports what is still split).
 
 ## Inbound facts and summaries
 
-- Each unit gets a summary from its body alone: per port and exported signal,
-  read, written, waited on, forced or may-z; combinational input-to-output
-  dependencies; runtime features used; calls to imports. The link step solves
-  cross-unit fixpoints from summaries only and hands each unit the joined facts.
-  **Not yet:** force gating of writers, externally driven net resolution,
+- Force gating of writers, externally driven net resolution,
   `events_merge_`, `WaitedProps` notifier fields, `assert_control_used_`, the
   design-wide feature flags (`design_uses_process_`, `design_uses_reactive_`,
   `design_uses_vcd_`, `may_finish_`, `any_defer_`) and per-signal waiter/may-z
-  facts still change other modules' IR at lowering time. They move to codegen
-  keyed on summaries, which is also what the no-IR-rewriting rule asks
-  (synthesis-and-lsp-scoping.md).
+  facts still change other modules' IR at lowering time.
 
 ## Code generation
 
 - Unit code addresses storage as instance base plus offset, never through
   per-instance symbols, singleton units included. (The constant-anchor form
-  measured faster under FastISel on picorv32; recovering it belongs to a later
-  whole-design `-O` tier.)
+  measured faster under FastISel on picorv32.)
 - No inlining across units. Processes fuse within a unit, comb fusion within an
   instance; groups of several instances waiting on the same events are rows of
   one schedule group run by one dispatcher, with no member-count cap. Function
   and task signatures are uniform so no unit's code changes another's.
 - Root holds link glue only: instance storage and records, binding tables,
-  scheduling plan, global numbering. **Not yet:** multi-row dispatchers,
+  scheduling plan, global numbering. Multi-row dispatchers,
   whole-signal deferred commits through a runtime index (`emit_nba_commit`),
   power-on loops, teardown and `gc_roots_add` per region still grow root with
   the design, and flatten still copies bodies per instance.
@@ -215,12 +205,8 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   (`tests/modular_gate_test.cpp`): editing one definition changes only that
   unit's module, and no unit module names an instance. Measured on
   rocket-chip: root text 116.1 MB / 662k instructions became 48.3 MB / 21.7k.
-- **Not yet:** 2c's remaining leaks (below), 2d (lower each specialization's
-  canonical body only, dropping per-instance lowering and the comparison),
-  step 4 (summaries replace whole-design `analyze()`), and step 5 (per-unit
-  intern pools, content keys, object and IR unit caches, parallel lowering;
-  parallel codegen and per-unit objects handed to lld by `clotho build` are
-  landed).
+- Parallel codegen and per-unit objects handed to lld by `clotho build` are
+  landed.
 - Sharing is verified, not trusted: `SimulationConfig::verify_shared_code` (on
   with `CLOTHO_EXTRA_ASSERTS`) re-lowers every shared group, subroutine and NBA
   commit function per sharing instance and diffs the normalized printed code
@@ -254,8 +240,7 @@ Each makes lowered IR depend on something outside the unit:
   being lowered only) and design-wide registries: class and interface-class
   ids and slot numbering, the virtual interface registry, the time-precision
   GCD baked into every delay and `$time`.
-- Open before a unit holding either may be instantiated twice (flatten asserts
-  against both today): a class declared in a module body (slang gives twin
-  instances one class type where today each lowers its own; which reading the
-  LRM requires is unchecked), and an `export "DPI-C"` in a module body (one C
+- Flatten asserts against a unit holding either instantiated twice: a class
+  declared in a module body (slang gives twin instances one class type where
+  today each lowers its own), and an `export "DPI-C"` in a module body (one C
   symbol per instance would collide).

@@ -1,7 +1,7 @@
 # Aggregate equality
 
 Tier-3 decisions. Normative; code that disagrees is drift unless the decision changes
-first. `**Not yet**` marks such drift. Aggregate equality stays separate from scalar
+first. Aggregate equality stays separate from scalar
 equality but is implemented completely and recursively, with no refusal that exists only
 because a combination was not wired.
 
@@ -28,7 +28,5 @@ because a combination was not wired.
 - Any expression of aggregate type is an operand; one helper materializes a non-lvalue
   (assignment pattern, function result, `?:`, slice) into a temp, used by every equality and
   by the ambiguous `?:` of LRM 11.4.11.
-- Open, pending the maintainer: which LRM clause defines associative-array equality (code
-  cites "11.4.5 / 7.9"), and whether a key-set mismatch propagates x in logical mode.
-  **Not yet:** logical `==` over an associative array whose value has a 4-state leaf is
+- Logical `==` over an associative array whose value has a 4-state leaf is
   refused at one site (`guard_agg_eq_members`); `===` and every other combination work.

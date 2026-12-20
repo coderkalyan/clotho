@@ -2,8 +2,6 @@
 
 The maintainer's decisions for LRM 12.7.3. They are normative: code that disagrees is drift unless the decision here changes first. Implementation: `Lowerer::lower_foreach`, `lower_foreach_dim`, `lower_foreach_runtime_dim`, `lower_foreach_assoc_dim`, `foreach_base_lv` in `src/lower/Statements.cpp`.
 
-**Not yet** marks a decision the code does not follow today; delete the marker when it does.
-
 ## Decisions
 
 - A `foreach` lowers to one nested `Loop` per non-skipped dimension, leftmost variable outermost (matching declaration order), the innermost holding the body. A skipped slot (`foreach (B[q,,s])`) adds no loop at all (not a size-1 loop). `break` and `continue` fall out of the per-dimension `Loop` targets and apply to the innermost dimension only (12.7.3).
@@ -12,8 +10,8 @@ The maintainer's decisions for LRM 12.7.3. They are normative: code that disagre
 - Runtime-sized dimension: the bound is snapshotted once on entry, like a `repeat` count (resizing mid-iteration is undefined, so one read suffices), iterating `0..len-1`: `string` (byte-indexed), queue, dynamic array. Associative array: walk keys ascending, `first`/`next` binding the iterator to each key (`assoc_traverse`). Resolved bounds are runtime, not required constant.
 - Nested runtime dimension (`foreach (a[k, i])` over an associative array of queues): each dimension's container is rebuilt (`foreach_base_lv`): the array the `foreach` names plus one select per already-iterated dimension keyed by that dimension's live loop variable, re-emitted per region because a loop's cond/body/step are three regions, read-only (measuring never creates an entry, 7.8.6). Dimensions are peeled through the interned IR type, not slang's predicates: slang's `isDynamicallySizedArray()` is true for an associative array too, and peeling by predicate measured a map with `dyn_array_size`. Before this, dimension 2 re-walked the outer map with the inner variable bound to a key: wrong trip count, wrong index, no diagnostic.
 - With every loop variable omitted, 12.7.3's skipped-dimension rule would run the body once, even over an empty array. The LRM never states the case; iverilog and Verilator run it zero times and so does Clotho (`docs/LRM_NOTES.md` note 47), with a `foreach-no-loop-variables` warning. An empty array runs zero iterations from the repeat-style bound.
-- **Not yet:** a skipped outer dimension over a nested runtime dimension (`foreach (a[, i])`) is refused loudly (no entry to descend into; TODO: iterate every entry implicitly). Any other runtime-sized dimension kind is refused (`foreach over an unsupported runtime-sized dimension`). `foreach` inside constraint blocks is a separate randomization path (`docs/TODO.md`).
+- A skipped outer dimension over a nested runtime dimension (`foreach (a[, i])`) is refused loudly (no entry to descend into). Any other runtime-sized dimension kind is refused (`foreach over an unsupported runtime-sized dimension`).
 
 ## Verification
 
-- iverilog oracle for single-dim, multi-dim, skipped dimension, descending range, `break`/`continue` in nested foreach; `string` foreach follows the LRM text alone (iverilog's string support cannot execute it), so no deviation record is needed. Loud-fail tests for every refused shape.
+- iverilog oracle for single-dim, multi-dim, skipped dimension, descending range, `break`/`continue` in nested foreach; `string` foreach follows the LRM text alone (iverilog's string support cannot execute it), so no deviation record is needed.

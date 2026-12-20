@@ -126,8 +126,6 @@ no test can be copied (anything but constants, loads of whole signals and pure
 operators), or when the condition reads a signal that the process or anything
 downstream of it writes, which would close a loop that is not in the design.
 
-## Not yet
-
 - The default arm of a case and the `else` side of an `if` are not tests: a value
   read only there stays eager unless another arm reads it.
 - Guards from masking (`x & {N{s}}`, `x | {N{s}}`, one-hot AND-OR trees) are not
@@ -137,5 +135,4 @@ downstream of it writes, which would close a loop that is not in the design.
   drives a child with, which the child reads conditionally.
 - A reader that is edge-triggered (`cond-clocked`).
 - The activation itself: the process still wakes when its inputs change and tests
-  its condition. Inlining a value read by one reader into that reader's arm would
-  remove the wake too.
+  its condition.

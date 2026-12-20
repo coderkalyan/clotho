@@ -11,19 +11,16 @@ the run goes on. In a build with `CLOTHO_EXTRA_ASSERTS`, a violation is found on
 any design that is simulated, with no expected output and no external oracle. It
 is a Clotho bug, or a rule that needs rewording, never a property of the design.
 
-**Not yet** marks what is not landed.
-
 ## Status
 
 - Phases 1 to 4 landed: the events and control tables, and the checks of R1,
   R2, R4, R5, R6, R7, R11, R12, R14, R15, R16, R17, R20, R22, R23, R24 and R25.
-  **Not yet:** phase 5, R8 and R9 (once `nba-glitch` merges) and R26.
 - Cost (Debug, extra asserts, `ctest -j2`, min of 2): +2% at the first phase 4
   measurement, +6% (273 s against 257 s with `CLOTHO_NO_TRACE_CHECK=1`) with R14,
   inside the 15% budget. No violation in the suite.
 - Reverting a fix locally is caught under the rule named in the rule table. B29,
   B27, B43 and the R2, R4, R25.1, R23.2 and R23.5 checks are covered only by
-  hand-built event sequences. **Not yet:** reverting `signal_has_waiters` to
+  hand-built event sequences. Reverting `signal_has_waiters` to
   ignore virtual-interface waiters (a B8-shaped gap) is not caught, and no
   interface test fails with it either.
 - The `$readmem` and `ref`-after-suspend gaps of `scheduler-rules.md` were closed
@@ -192,7 +189,7 @@ reused while parked on the same event.
 | **R16**, phase 4 (S26) | **R16.1:** after a store evaluates a value at an inertial site, the runtime keeps the pending update when the value equals the one it holds (nothing is armed), cancels it for any other value, and arms a new one unless the value is the target's current one (LRM 10.3.3 steps b to d, as `rt_inertial_decide` cites them). **R16.2:** the generated code arms the record that decision asked for, with its epoch. **R16.3:** the wheel fires a record at the tick its delay ends (a zero delay: at once) and loses none. **R16.4:** the runtime applies a record exactly when nothing superseded it: one a later store cancelled is dropped, one nothing cancelled is applied. **R16.5:** an update the wheel fired is applied by the commit at the top of its slot, before the Active region begins; a zero delay's lands in an NBA pass of its slot (the reading `emit_inertial_arm` cites: the rule text of `scheduler-rules.md`, an Active-region update, is not asked of it); none is left unapplied at the end of the slot. Nothing is asked after a `$finish`. | the values: what an update writes, and whether the compares that gave `same_pending` and `same_cur` were right (the lowering's `icmp`); a record the runtime still takes for pending after it fired (`rt_inertial_decide` keeps `pending` set), which is tolerated; force and release of a delayed net (R14) | no bug-catalog row maps here: B35 and B36 are force × net delay (R14). Reintroduced locally, as mutations: a callback that applies a superseded record (R16.4), no commit of the wheel's records at the top of the slot (R16.5), a same-value store that restarts the timer (R16.1); `continuous_assign_delay_test`, `net_delay_test` and `gate_test` fail with each |
 | **R11**, phase 4 | **R11.1:** a `<= #d` update is created by its timer at the tick its delay ends (the stage reports the delay), and a record whose delay ended is released by the end of that slot. **R11.2:** a `<= @e` update is created at the occurrence of its control that completes its count (`repeat(n)`), and not before: the checker counts occurrences from its own `change` and `trigger` events, once per occurrence however many entries it satisfies, and owes the release before the next dispatch, park or region. A record whose events the trace was not told is not asked. Nothing is asked after a `$finish`. | the value sampled (a value property); the detached `->> @(x) e` subscription; the blocking `repeat(n) @` form (a loop of parks, R5) | B23 (a `<= @e` on a declared event was never counted down): reintroduced locally, `intra_assign_test` and `event_test` fail with R11.2 in 110 runs |
 | **R14**, phase 4 | **R14.1:** a variable a `force` or procedural `assign` owns holds the bytes its last override store left, at the end of every slot, at the end of every NBA pass (its commit may not touch it) and when the layer ends; an override store needs its layer in force, and an assign never stores under a force. **R14.2:** the bits of a net that an active force site lays over hold the site's value after the force statement's own store, after each store of the net by its resolver and at the end of a slot (bits two sites cover are not asked). **R14.3:** a force is followed by the store of its value, and a release of a net site by a store of the net by its resolver, before the next dispatch, park or region. Nothing is asked after a `$finish`. | the fold of the drivers (what a release gives the net); which write path ignored a force; a write undone inside the slot; the value an override should give; an assign begun under a force until its first apply | B10 (R14.3), B26 (R14.3), B33 (R14.2), B35 and B47 (R14.1): reintroduced locally (fixes reverted, not committed): B26 and B10 fail 23 and 25 cases of `force_release_test` and `net_delay_test` with R14.3, B47 and B35 fail 11 and 3 with R14.1, B33 fails 24 with R14.2 |
-| **Later**, phases 4-5 | R15 and R17 at slot 0 (B2, B24); R2; R23 with block occupancy (B27, B29); R25 (B39); R8 and R9 once `nba-glitch` merges (B48-B50); R26 | | |
+| **Later**, phase 4 | R15 and R17 at slot 0 (B2, B24); R2; R23 with block occupancy (B27, B29); R25 (B39) | | |
 
 Out of reach of every phase: frontend lists (B4, B6, B31); B1, a comment; B11,
 ring sizing, which the ring guard reports; B14, the sync handoff; B17, a
@@ -271,10 +268,6 @@ To keep the checker independent of the code it checks:
   catalog, not shared with `Events.cpp:emit_edge_facts` or
   `runtime/Scheduler.cpp:intra_ready_push`.
 
-Records are fixed-size and versioned, so a later `CLOTHO_TRACE_DUMP=<file>` could
-hand the step-4 reference the order Clotho chose in a run, to test against its
-legal set. **Not yet:** the dump.
-
 ## Integration
 
 A violation ends the run as an interrupt does: the checker sets a halt that
@@ -296,9 +289,7 @@ config matrix's is a process per variant per design (`docs/CI.md`), and CI's
 linux-x64 job runs it on every push, as it runs twin mode.
 
 The known list is `tests/trace-check-known.txt`, in the format of
-`tests/config-matrix-known.txt`, with the rule first in the reason. `parse_known`
-(`tests/ConfigMatrix.h`) would move to a shared header and take the categories as a
-parameter.
+`tests/config-matrix-known.txt`, with the rule first in the reason.
 
 ```
 # <category> "<doctest test case name>" <rule> <reason, to end of line>
@@ -326,12 +317,8 @@ bug "always parks at an intra-body event control" R5.1 B51: the leading control'
 | 2 | `region`, `nba_create`, `nba_pass`, `pend`, `trigger`, `finish`; R12, R20, R24 | With the fix for B9, B22, B38, B40, B41, B42 or B37 reverted in a scratch tree, that bug's regression test fails with the rule named. Creation counts are nonzero for every staging path over the suite. The suite stays silent. |
 | 3 | `change`, park hashes, the slot poll; R6, R7 | Reverted fixes for B5, B7, B25 are caught. The suite stays silent. The nightly's time is measured. |
 | 4 | R15, R17, R2, R11, R16, R22, R23 with block entry and exit, R25; per-record identity for sync, join, `expect` and `await` parks; R14 (the IR marks the override stores, see Overrides) | Reverted fixes for B2, B23, B24, B27, B29, B39, B43 are caught. The suite stays silent. |
-| 5 | R8, R9 once `nba-glitch` merges; the dump for step 4 if wanted | Reverted fixes for B48 to B50 are caught. |
 
-Every violation found before a phase lands is triaged: a Clotho bug gets a
-bug-catalog row and a `bug` entry (or is fixed before the phase lands, unless the
-fix is large), a checker error is fixed. CI's linux-x64 job keeps the suite
-silent on every push.
+CI's linux-x64 job keeps the suite silent on every push.
 
 ## Later decisions
 
@@ -341,11 +328,8 @@ silent on every push.
   the handle (LRM 15.5.5 as cited there: a re-armed wait uses the current object, a
   parked one stays put). R5 resolves L the same way, so they agree.
 - **Cost budget.** The checker stays on in extra-asserts builds while it costs the
-  suite at most 15%; past that it turns opt-in like the config matrix.
-- **sv-tests past the harness limit.** **Not yet** decided; R6.3 reads memory at
-  every slot, so measure first.
+  suite at most 15%.
 - **R12.** Enforces Clotho's reading where LRM_NOTES 51 leaves the order open;
   updates staged at a `$finish` stay unchecked.
 - **Step 4 input.** The reference reads Clotho IR only, never this trace: a
   reference that consumes the implementation's own trace inherits its blind spots.
-  Step 4 compares observable output (and later its own trace) against Clotho's.

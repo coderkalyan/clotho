@@ -4,8 +4,7 @@ The maintainer's decisions for dynamic arrays (LRM 7.5), queues (7.10) and
 associative arrays (7.8/7.9). They are normative; code that disagrees is drift
 unless the decision changes first. Key encoding is in `assoc-keys.md`, array
 methods in `array-methods.md`, whole-container and non-POD NBA in
-`queue-nba-and-nonpod.md`. **Not yet** marks a decision the code does not follow
-today.
+`queue-nba-and-nonpod.md`.
 
 Implemented: dynamic arrays (new/size/delete/index/foreach, locals,
 in/out/inout/ref args, return); queues (push/pop both ends, insert/delete,
@@ -18,13 +17,11 @@ it falls out of `chandle` lowering to `Kind::Int`); array query functions (LRM 2
 const-fold for fixed operands and take a runtime path over `.size()` /
 `assoc_num` / `assoc_traverse` otherwise.
 
-**Not yet** (each fails loud): slicing corners of `q[a:b]` assignment;
+Each fails loud: slicing corners of `q[a:b]` assignment;
 `'{...}`/concat init of a dynarr/queue *member* of an aggregate; the 7.12 methods on
 an associative array; an aggregate-valued assoc `'{...}` literal; NBA of a literal
 into a container (variable-to-variable NBA works through `HandleCopyNb`, which
-covers queue, dynamic array and associative array); verify whether the
-managed assoc VALUE element guard is stale now that an `rt_elem_assoc` descriptor
-exists.
+covers queue, dynamic array and associative array).
 
 ## Principles
 
@@ -46,8 +43,7 @@ exists.
 
 - **Dynamic array**: a raw `malloc` buffer `{data, len}` (16 B); `new[n]` sizes
   once (`len == cap`); `new[m](src)` is malloc-new plus copy. `len` is inline, so
-  `$size` and foreach bounds need no call. **Not yet:** `architecture.md` decides
-  growable ring buffers for both; the dynamic array is exact-size.
+  `$size` and foreach bounds need no call. The dynamic array is exact-size.
 - **Queue**: hand-rolled growable ring `{base, head, len, cap}` (32 B), not
   `std::deque` (segmented, so it would force a runtime call per `q[i]` and per
   iteration step). Amortized O(1) at both ends with contiguous storage, so `q[i]`
@@ -61,10 +57,7 @@ exists.
   the first `first/next` after a mutation, so one sort per mutation batch).
   Rejected: `std::map` (one heap node per element, cache-hostile) and `flat_map`
   (O(n) insert makes incremental scoreboard fill O(N^2)). Pointers into the map are
-  never held across a mutation. Revisit `flat_map` only if a fill-once-iterate-many
-  workload dominates. **Not yet:** `architecture.md` decides B-trees, hash indexing
-  only if measured, and a map specialized per key type (every key is serialized to
-  bytes today).
+  never held across a mutation. Every key is serialized to bytes.
 - Handles are caller-owned, inline-in-state blobs with an empty-handle power-on
   constant (arrays of handles get a runtime init loop). Lifecycle mirrors strings:
   init (no alloc), deinit, assign (deep copy), copy-in/out for args; temporaries and
@@ -84,9 +77,9 @@ copy-out is then an ordinary store with change notification and collector
 barrier). A fixed-size array for an input container formal is filled element by
 element (`emit_fixed_array_into_container`), and a fixed-size output formal bound
 to a dynamic array or queue is assigned from its temp after the call
-(`emit_fixed_place_into_container`): neither has a size to check. **Not yet:** the
-other directions copy into the fixed-size side, which LRM 7.6 checks at run time
-(`docs/TODO.md`); refused.
+(`emit_fixed_place_into_container`): neither has a size to check. The
+other directions copy into the fixed-size side, which LRM 7.6 checks at run time;
+refused.
 
 ## Semantics
 
@@ -123,8 +116,8 @@ other directions copy into the fixed-size side, which LRM 7.6 checks at run time
   Anything whose chunk boundaries do not align with the destination granule is
   refused naming the width (6-bit-element queue into a string, a 12-bit value into
   a byte queue, `{<<S{...}}` over a dynamically sized stream into one of the three,
-  a dynamically sized unpack source). **Not yet:** `{<<S{...}}` into a QUEUE
-  destination (`uvm_reg_map::do_bus_access`; needs materialize-and-reindex).
+  a dynamically sized unpack source). `{<<S{...}}` into a QUEUE destination
+  (`uvm_reg_map::do_bus_access`) is also refused.
 - A **fixed** packed target (UVM `uvm_unpack_intN`: `VAR = {<<bit{__array}}`) walks
   the stream at bit granularity (`stream_to_fixed`, `walk_stream_granules` g=1) and
   computes each bit's final position directly, folding the `<<` block reversal
@@ -194,6 +187,5 @@ into a `localparam`).
   56 element types straight-line 1.06 (default and `-O`); 16 modules 1.07/1.10; the
   same with every operation in a loop 2.2/2.6 (the price of inlining at 280 sites,
   not of the number of types); small designs 1.03-1.05 / 1.09-1.17.
-- **Not yet:** dynamic arrays, associative arrays and strings keep calling the
-  runtime and its interpreter; the same mechanism is the way to move them
-  (`docs/TODO.md`).
+- Dynamic arrays, associative arrays and strings keep calling the runtime and its
+  interpreter.

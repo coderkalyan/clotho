@@ -7,9 +7,6 @@ subscription order (S3) of `scheduler-rules.md`. Normative: code that disagrees 
 a bug unless the decision here is changed first. Landed; `SimulationConfig::comb_fuse`
 disables it (there is no command-line flag).
 
-**Not yet** marks a decision the code does not follow today; delete the marker when
-it does.
-
 ## Legality (LRM 9.4.2, 4.7)
 
 - A group subscribes to what its members wait on from outside the group and runs

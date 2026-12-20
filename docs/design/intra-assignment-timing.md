@@ -2,8 +2,7 @@
 
 The maintainer's decisions for `lhs <op> <timing> rhs`, `<op>` being `=` or `<=` and
 `<timing>` a delay (`#d`), event (`@e`) or repeat-event (`repeat(N) @e`). They are
-normative; code that disagrees is drift unless the decision changes first. **Not yet**
-marks a decision the code does not follow today. The RHS (and any LHS index, class
+normative; code that disagrees is drift unless the decision changes first. The RHS (and any LHS index, class
 handle or virtual-interface reference, 10.4.2) is sampled in the active region when
 the statement executes; what differs is what happens to the process and when the store
 lands. 9.4.5 is fully specified and region ordering is 4.4.2, so iverilog 13 is the
@@ -54,7 +53,7 @@ oracle for every shape it can express.
   array element or aggregate leaf (a scalar re-derives it from `storage_ptr`). An
   out-of-range variable index arms nothing (no record may point past the array, 7.4.5/
   11.5.1). A runtime-offset select of a vector wider than `wide_dyn_select_bits` is
-  **Not yet** supported (`fill_intra_payload` fails loud: it addresses words through
+  not supported (`fill_intra_payload` fails loud: it addresses words through
   `rt_wide_ins`, which the record has no room to encode).
 - **Commit by shape:** scalar or select: hoisted `storage_ptr`, mask merge, edge-aware
   wake comparing the value before/after the loop. Array element: pointer loaded per
@@ -158,39 +157,26 @@ reaches across moments.
   or procedural continuous assignments; slang enforces it first, Clotho's guard is
   defence in depth, a legality refusal not a TODO) and an automatic variable (10.4.2).
   A **class property** is legal (6.21 bars only continuous assignment) but plain NBA does
-  not lower it either: tracked as the class-property NBA gap, and the intra path gets it
-  free afterward.
-- **Not yet**, each fails loud:
+  not lower it either.
+- Each fails loud:
   - `string` target and whole container target (`s <= #5 t`, `q <= #2 r`), and an
     aggregate with a container member (**R-d**, the owned-handle record class): plain NBA
     stages one owned copy per signal (one pending value), but an intra site can have N in
-    flight, each with its own staged copy, so the record gains an `{ptr owned}` tail:
-    arm deep-copies, commit moves, level-only wake. The real work is the lifecycle, since
-    all existing records are POD and dropping an owned one leaks: three drop paths must
-    free it (a descheduled inertial record via the `epoch` stamp, `$finish` with records
-    armed, `rt_run_init`'s pool reset).
+    flight, each with its own staged copy.
   - An `iff` qualifier on an event trigger (**R-c**): 9.4.2.3 makes `iff` part of the
     event, so the guard must be evaluated **at fire time** and only enabled occurrences
     count down for `repeat(N) @(e iff c)`. `emit_guarded_body` wrapping the body is
-    wrong (a disabled edge would still decrement; a record has no body). Design: one
-    `i1 <site>.guard(ptr state)` per `iff` site, its address in the record (gated on any
-    such site), called by `rt_intra_event_fire` before decrementing. Cheap because slang
-    forbids automatic variables in an NBA's timing control
-    (`diag::AutoFromNonBlockingTiming`), so the guard reads only static/design state.
+    wrong (a disabled edge would still decrement; a record has no body).
   - A conditional RHS over a whole unpacked aggregate, an indexed array-slice target, a
     string/container operand of a streaming target, a write to a `force` target (also as a
-    concatenation operand), and a runtime-offset select of a very wide vector (the last:
-    a heap-side payload; shared with whole-aggregate cost, below).
+    concatenation operand), and a runtime-offset select of a very wide vector.
   - **Blocking** form: an assignment-pattern lvalue, a whole unpacked aggregate and a
     string/array target. The string and array store paths evaluate the LHS *before* the
     RHS, so hoisting the RHS across the suspend reorders two evaluations 9.4.5 pins the
-    other way; the fix is a lowering discipline (evaluate and spill LHS address and RHS
-    before the suspend), not a record.
-- **Not yet:** a single-memcpy deferred record with a heap-side payload. A decomposing
-  target arms one record per leaf (`mem <= #5 other` over 1024 elements arms 1024
-  timers), but widening the record to a whole object would put a 1024-element image in
-  every freelist entry; the heap-side payload is also a plain-NBA optimization that
-  would subsume the `wide_dyn` refusal. Decompose first, correctly.
+    other way.
+- A decomposing target arms one record per leaf (`mem <= #5 other` over 1024 elements arms
+  1024 timers); widening the record to a whole object would put a 1024-element image in
+  every freelist entry.
 
 ## Tests
 

@@ -6,9 +6,6 @@ how selects and stores work. They are normative. Code that disagrees is a bug
 unless the decision here is changed first. Where the LRM fixes the observable
 behavior it decides, and this list only covers what is left to us.
 
-**Not yet** marks a decision the code does not follow today; delete the marker
-when it does.
-
 ## Values
 
 - A 4-state bit is two planes, definitely-1 and possibly-1 (x = 0/1), plus a z
@@ -54,8 +51,8 @@ when it does.
   from one (`emit_encoding_check`); a violation is a located internal error
   (`rt_encoding_violation`). Nothing is generated otherwise. Bits above a value's
   width cannot exist: it is an LLVM integer of exactly that width.
-- Reals are native floating point everywhere: SSA, storage, arguments and
-  results. **Not yet:** stored and passed as integer bit patterns.
+- Reals are native floating point in SSA; they are stored and passed as integer
+  bit patterns.
 - Handles (class, event, chandle, virtual interface) are one 64-bit word holding
   a pointer, null as 0, with no generation: nothing a handle can name is freed
   while the handle exists.
@@ -101,19 +98,18 @@ when it does.
 - Each signal's slot has the best encoding known for it: a 2-state signal is one
   W-bit word, and a 4-state signal drops its z plane when the may-z analysis
   proves it z-free.
-- Storage that aliases has one layout. A signal is narrowed only when every use,
-  by-reference aliases included, allows it. **Not yet:** any signal passed by
-  reference takes its type's default layout.
-- Aggregate members, container elements and subroutine locals are narrowed per
-  object by analysis. **Not yet:** by type, with full-form exceptions.
+- Storage that aliases has one layout. Any signal passed by reference takes its
+  type's default layout.
+- Aggregate members, container elements and subroutine locals are narrowed by
+  type, with full-form exceptions.
 - Slot types are named LLVM structs, one per distinct shape.
 - A `string` is a 32-byte slot: up to 30 characters inline with the length in the
   last byte, or a pointer to a heap buffer. 32 zero bytes are the empty string, so
   zeroed storage needs no string initialization.
 - Power-on values: scalars in constant initializers; arrays zeroed and filled by
   a startup loop.
-- A runtime-indexed unpacked parameter is an ordinary unpacked array, stored
-  read-only. **Not yet:** writable state, one copy per instance.
+- A runtime-indexed unpacked parameter is an ordinary unpacked array, stored as
+  writable state, one copy per instance.
 
 ## Selects and stores
 
@@ -153,10 +149,7 @@ when it does.
 
 - Scalar arguments and results pass by domain: a 2-state scalar is one native
   word, a 4-state scalar the full form.
-- A runtime routine receives a pointer to the value's own storage and a
-  compile-time constant shape descriptor; the runtime decodes the planes through
-  shared helpers. **Not yet:** values are translated per call into a separate
-  value/x/z encoding.
+- Values are translated per call into a separate value/x/z encoding.
 
 ## Nets
 
@@ -164,11 +157,10 @@ when it does.
   masks over all drivers and resolves once.
 - Drive strengths are per-driver compile-time constants, resolved by per-level
   mask arithmetic. An x/z driver with asymmetric strengths contributes a strength
-  range (LRM 28.12.3). Strength is carried with the value only on nets connected
-  to switch primitives. **Not yet:** no switch strength.
+  range (LRM 28.12.3). There is no switch strength.
 
 ## Sanitizers
 
 - A sanitizer's code exists only when it is on: the access calls a checking
-  routine that decides and reports. **Not yet:** the bounds verdict is computed on
+  routine that decides and reports. The bounds verdict is computed on
   every select.

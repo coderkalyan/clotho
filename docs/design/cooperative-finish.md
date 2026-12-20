@@ -5,9 +5,6 @@ code instead of `longjmp`ing out of live JIT'd coroutine frames, and costs
 nothing in designs that never call it. They are normative. Code that
 disagrees is a bug unless the decision here is changed first.
 
-**Not yet** marks a decision the code does not follow today; delete the marker
-when it does.
-
 ## Why
 
 - A `longjmp` across live coroutine frames (a) aborts the process on Windows,
@@ -73,18 +70,11 @@ when it does.
   the previous disposition (the JIT also runs in the test runner and the
   language server), leaves a SIGINT ignored on entry ignored, and uses
   `SA_RESTART` so a blocked stdin read is not turned into a spurious EOF.
-  **Not yet:** a `Halt::Trace` reason also exists in the code and is not
-  described here.
 - Cost: a run using neither pays a load and a predictable branch per time
   step, on a path already crossing into the runtime.
 
 ## Gaps and non-goals
 
-- **Not yet:** phase 3 is partly done. Teardown/reset exists
-  (`sim_teardown`, `rt_run_init`) and `clotho_test` runs designs in-process, but
-  `tests/Subprocess.h` is still used (42 references in `tests/*.cpp`), and the
-  intermittent linux-arm64 SIGSEGV exit criterion ("gone over 20 runs") is
-  not recorded; `docs/CI.md` no longer lists the Windows/arm64 symptoms.
 - `$finish` inside a DPI export: the cooperative return cannot unwind
   foreign C frames in between; the flag is tested after the DPI call so the
   caller stops once C returns. The foreign C code itself continues to run

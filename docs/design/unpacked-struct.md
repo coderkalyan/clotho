@@ -2,7 +2,7 @@
 
 Tier-3 decisions for unpacked-struct/array backing: storage, whole-object operations,
 nonblocking assignment, by-value ABI and aggregate ports. Normative; code that disagrees is
-drift unless the decision changes first. `**Not yet**` marks such drift.
+drift unless the decision changes first.
 
 ## Model
 
@@ -77,9 +77,7 @@ drift unless the decision changes first. `**Not yet**` marks such drift.
   instant of the call), copy-out in the completion epilogue, so a time-consuming task copies
   `output`/`inout` aggregates back when it *returns* (LRM 13.5.1).
 - Refused loud: a slice of a struct-bearing array as a whole actual (no aggregate-element
-  slice in the backend). **Not yet** verify: the original guards on a string-containing
-  aggregate by value and a `ref` aggregate formal (needs the alias ABI) were not found as
-  refusals in `src/lower`; this list may be stale in either direction.
+  slice in the backend).
 
 ## Module ports and net continuous copies
 
@@ -93,5 +91,5 @@ drift unless the decision changes first. `**Not yet**` marks such drift.
   (`assign mid = x; assign y = mid;`) settled only its first hop. Gated on change so a
   feedback delta wave settles; skipped in the run-once PreInit process and for non-signal
   targets (call temp, frame local).
-- Refused loud: inout/ref aggregate ports (need net resolution), and an aggregate port
-  driven by a `'{...}` pattern or call (needs a materialized temp).
+- Refused loud: inout/ref aggregate ports, and an aggregate port
+  driven by a `'{...}` pattern or call.

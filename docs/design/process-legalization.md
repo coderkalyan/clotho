@@ -7,9 +7,6 @@ first. Priorities in order: be fast, be state of the art on coverage, provide a
 mode that materialises the implicit mux structure. M1-M7 have landed; the SV
 writer built on it is `docs/design/sv-writer.md`.
 
-**Not yet** marks a decision the code does not follow today; delete the marker
-when it does.
-
 "Legalization" means diagnose and decompose, never rewrite (the opposite of
 LLVM ISel's sense). Externally say *if-conversion* for the mux step and
 *latch inference* for the hold question.
@@ -92,13 +89,8 @@ LLVM ISel's sense). Externally say *if-conversion* for the mux step and
 - `@(posedge (g & e))` needs nothing: the frontend already materialises the
   expression into a hidden signal and a level-sensitive helper process. For
   an expression used as a *reset*, the guard recomputes from the leaves and
-  never mentions the trigger, so pinning folds nothing. Decision: ship
-  "reject, naming the fix (hoist to a named net)" (b); structural cone
-  equivalence (a) only on demand; no general implication (the road that gave
-  yosys `BitPatternPool` two open OOM bugs). **Not yet:** the hoist-naming
-  rejection and the gated-clock finding (a trigger driven by a Comb process)
-  do not exist in `Finding`; synthetic names like `__event0` must never
-  reach a diagnostic.
+  never mentions the trigger, so pinning folds nothing. No general
+  implication (the road that gave yosys `BitPatternPool` two open OOM bugs).
 - Rejections state the guard that defeated a match, not the sensitivity list
   (R22: "reset condition `rst && en` is not implied by the `posedge rst`
   trigger: with `en` low the block still fires and assigns `a`"). R22
@@ -106,10 +98,6 @@ LLVM ISel's sense). Externally say *if-conversion* for the mux step and
   the signal, rather than being rejected as originally planned. Unsynthesizable
   as written: no clock, more than one clock, both edges of one clock, mixed
   edge and level.
-- **Not yet:** polarity-mismatch (`negedge rst_n` with `if (rst_n)`) as a
-  likely-typo finding, async set+reset as a portability finding, and the
-  attribute escape hatch for inference overrides (shared with the SV writer's
-  attribute plumbing) — none appear in `Legalize.h`.
 - Known limits, both conservative: `is_constant` sees through width/domain
   conversions and `Concat` but does not fold arithmetic (`8'h0F+1` as a reset
   value reads as async load); a reset routed through a function call still
@@ -145,7 +133,7 @@ LLVM ISel's sense). Externally say *if-conversion* for the mux step and
 - `parallel_case` is `Options::honour_parallel_case`: carried to guard atoms
   for one-hot consumers; a restatement for `switch` (disjoint by dedup),
   informative only on the cond-chain path where casez patterns overlap.
-- **Not yet:** ROM inference from a case tree (yosys `proc_rom`: no nested
+- ROM inference from a case tree (yosys `proc_rom`: no nested
   switch, same signal set, all-constant fully-defined RHS, total or default,
   ≥8 values and density ≤4) is the single biggest QoR item and is not
   implemented; a naive legalizer builds an S-deep mux chain.
@@ -190,8 +178,8 @@ LLVM ISel's sense). Externally say *if-conversion* for the mux step and
   loads. Flattening to one guarded `if` per store was also rejected — it
   destroys exhaustiveness; the guard arena is a prefix tree, so the renderer
   rebuilds the nesting exactly.
-- **Not yet:** `Materialize.h`'s header comment says a Comb base renders as
-  `'x` and a hold renders by omission, contradicting the behaviour above
+- `Materialize.h`'s header comment says a Comb base renders
+  as `'x` and a hold renders by omission, contradicting the behaviour above
   (`Materialize.cpp:534`, `:716`); the header is stale, not the decision.
 - Acceptance is the round trip: render, re-lower, re-legalize, require an
   identical classification; plus the 28-case reset corpus
@@ -203,8 +191,6 @@ LLVM ISel's sense). Externally say *if-conversion* for the mux step and
 
 - `clotho_legalize` is a peer of `clotho_ir`, not a layer in `ir_core`: the
   simulator never links it. Invariant: zero LLVM and zero slang symbols.
-  **Not yet:** the original plan enforces this with `nm` in CI; no such
-  check was found in `CMakeLists.txt` or `.github`.
 - `ir::Eval` (three-valued partial evaluator, multi-pin form — the sync body
   needs every async trigger deasserted at once) lives in `ir_core` because it
   has three consumers: pin-and-fold, `Builder` folding, coverage.

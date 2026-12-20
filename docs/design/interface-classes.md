@@ -4,7 +4,7 @@ Tier-3 decisions for `interface class`: a handle type with no object, `implement
 (one or many), `extends` between interface classes (diamonds), dispatch through an
 interface handle, `$cast` in every direction, `randomize()` through an interface
 handle. Normative, like `kernel.md`/`architecture.md`; code that disagrees is drift
-unless the decision changes first. Landed in full; `**Not yet**` marks the exceptions.
+unless the decision changes first.
 
 Thesis: no new runtime, ABI, allocation shape, or handle representation. Everything
 rides existing mechanisms (class descriptor at field 0 with constant negative offsets,
@@ -83,8 +83,7 @@ pair and one numbering space. `src/runtime/` is untouched.
   flag: it is a declaration fact the backend needs as a count anyway). Without one,
   `--emit llvm` is byte-identical to a build without the feature. The null stand-in
   becomes a zero `clotho.nulldesc` (bitmap reads zero) only when interface classes exist.
-- `islots` is meant only for classes that implement an interface. **Not yet:** it is
-  emitted for every class in such a design (all-holes for non-implementers).
+- `islots` is emitted for every class in such a design (all-holes for non-implementers).
   `implemented` is emitted for every class, because any handle can be a `$cast` source.
 - Filling `islots` for class `C`: closure over `C` and every base; per interface, per its
   own `MethodPrototypeSymbol`, set `islots[idx(name)]` to the `FunctionId` already in
@@ -166,6 +165,3 @@ class. Pinned by `interface class: a fork child dispatches through a captured ha
   clotho-specific.
 - Suite: the `// -- Interface classes (LRM 8.26) --` section of `tests/class_test.cpp`
   plus one `tests/gc_test.cpp` case (70 interfaces exercises the second bitmap word).
-- **Not yet:** slang's own legality corner cases
-  (`ClassTests.cpp:1230-1645`) as `fails()` cases where messages differ; upstream
-  reports for slang's `DynamicCastConst` and Verilator's two violations.

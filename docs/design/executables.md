@@ -3,8 +3,8 @@
 Decisions for `clotho build design.sv`, which writes an executable that simulates the
 design and needs nothing where it runs beyond the C library, and nothing to build
 beyond clotho (no compiler, linker or libc dev files). Normative; code that disagrees
-is drift unless the decision here changes first. **Not yet** marks decisions the code
-does not follow. Landed for the host platform: Linux x86-64/AArch64 (glibc), macOS,
+is drift unless the decision here changes first. Landed for the host platform:
+Linux x86-64/AArch64 (glibc), macOS,
 Windows (MinGW-w64).
 
 Pipeline: front end + backend → one object per LLVM module → in-process lld →
@@ -86,7 +86,5 @@ executable; the runtime, compiler-rt and C startup objects are embedded in cloth
 
 ## Not built
 
-- Cross-compilation (`--target`): each target needs its own executable runtime and C
-  startup files; the link itself is unchanged.
+- Cross-compilation (`--target`).
 - A clotho built with MSVC: the executable runtime's flags are GCC/clang's.
-- A per-definition object cache for incremental builds (module-split.md).

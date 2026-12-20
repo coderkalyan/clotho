@@ -4,8 +4,6 @@ Scope: input sampling, synchronous drives, cycle delays and clocking-block
 clock sources of an assertion. Normative; every gap below is a loud refusal
 with a TODO. Tests: `tests/clocking_test.cpp`, `tests/sva_test.cpp`.
 
-**Not yet** marks a decision the code does not follow today.
-
 ## Model
 
 - A clockvar is **storage, not an alias**: reading it yields the value sampled
@@ -60,11 +58,9 @@ with a TODO. Tests: `tests/clocking_test.cpp`, `tests/sva_test.cpp`.
 
 ## Refused loudly, each with a TODO
 
-- Input skew other than `#1step`/`#0`; output skew other than `#0` (LRM 14.13
-  needs a per-clockvar time-keyed history). Edge-based skew (`input posedge`;
-  needs a second event per block, 14.4).
-- Net-typed clockvar output (14.16 wants a `'z`-initialized `(strong1, strong0)`
-  driver joined to resolution).
+- Input skew other than `#1step`/`#0`; output skew other than `#0` (LRM
+  14.13). Edge-based skew (`input posedge`; 14.4).
+- Net-typed clockvar output (14.16).
 - `cb.sig <= ##n expr` (one pending slot per clockvar cannot hold drives
   maturing in different cycles, 14.16.2).
 - Bit-select/slice drive targets; clocking item bound to an expression (14.5);
@@ -83,8 +79,7 @@ with a TODO. Tests: `tests/clocking_test.cpp`, `tests/sva_test.cpp`.
   way is refused separately (a clocking block survives a second Observed pass
   of one slot; a monitor does not).
 - Assertion item declared inside a block (14.3, under 16.16(b)); sampled-value
-  functions in procedural code (16.9.3; needs history rings keyed to the
-  default clocking).
+  functions in procedural code (16.9.3).
 - slang already rejects the illegal cases (writing an input clockvar, reading
   an output one, `assign`/`force` on a clockvar, concatenated or blocking drive
   targets, `##n` with no default clocking, duplicate `default clocking`,

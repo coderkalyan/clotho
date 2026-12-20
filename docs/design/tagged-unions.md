@@ -2,7 +2,7 @@
 
 Tier-3 decisions for tagged unions: representation, the LRM 11.9 access check, pattern
 matching (LRM 12.6) and `%p`. Normative; code that disagrees is drift unless the decision
-changes first. `**Not yet**` marks such drift.
+changes first.
 
 ## Representation
 
@@ -13,9 +13,8 @@ changes first. `**Not yet**` marks such drift.
   streaming come free.
 - Packed: slang's exact `tagBits = bit_width(nMembers-1)` and width (`tagBits + max member
   width`), so part-select/streaming/equality match the LRM. Unpacked: the same width is
-  synthesized, integral members only. **Not yet:** non-integral unpacked members (`real`,
-  `string`, unpacked aggregate, class payload) need a true tag+aggregate representation
-  and are refused loudly.
+  synthesized, integral members only. Non-integral unpacked members (`real`,
+  `string`, unpacked aggregate, class payload) are refused loudly.
 - `ir::Type` carries no taggedness (no flag, no `tagBits`): indistinguishability from a
   plain packed union is what buys the free ride, and `ir::Type` is byte-hashed with no
   spare padding. The one place that must tell them apart, `%p`, threads the slang `Type`
@@ -76,7 +75,7 @@ changes first. `**Not yet**` marks such drift.
   because only the run-time tag names the valid member; the payload renders at the active
   member's own width/signedness. An x/z or out-of-range tag falls back to the whole flat
   value as one decimal leaf (the clause does not cover it).
-- **Not yet:** `%p` of a queue/dynamic array of tagged unions is refused (the container
+- `%p` of a queue/dynamic array of tagged unions is refused (the container
   descriptor carries no member-name table).
 
 ## Gated loud
@@ -85,5 +84,4 @@ changes first. `**Not yet**` marks such drift.
   union is a flat integral and works).
 - `force`/`release`, DPI, and queue/dynamic/associative element positions for the unpacked
   form only (they key on slang's `isIntegral()`); the packed form works.
-- VCD dumps a tagged union as one flat anonymous `$var` (LRM 21.7 has no notion); tracked in
-  `docs/TODO.md`.
+- VCD dumps a tagged union as one flat anonymous `$var` (LRM 21.7 has no notion).

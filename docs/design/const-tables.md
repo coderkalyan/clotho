@@ -2,8 +2,7 @@
 
 Tier-3 decisions for elaboration-constant aggregates (`localparam int P[0:3] = '{...}`, a
 package/overridden/class parameter, `localparam string S[]`) read with a runtime index.
-Normative; code that disagrees is drift unless the decision changes first. `**Not yet**`
-marks such drift.
+Normative; code that disagrees is drift unless the decision changes first.
 
 ## Decisions
 
@@ -49,14 +48,12 @@ marks such drift.
   0.26 s vs 5.51 s). A seeded table costs what the `const` variable costs, which is why the
   split is by capability, not convenience.
 
-## Not yet / out of scope
+## Out of scope
 
-- **Not yet:** one shared `.rodata` copy per parameterization (`storage_ptr` returning an
-  `isConstant` global memoized by the pooled blob `Ref`); today each elaborated parameter
-  symbol carries its own copy, so N instances with one override duplicate the bytes.
-- **Not yet:** folding the per-access packed-parameter spill (`make_arg_temp`, a fresh
-  `__taskarg` temp per select, which also leaks into VCD as `$var reg 8 # __taskarg0`) into
-  this mechanism.
+- Today each elaborated parameter symbol carries its own copy, so N instances with one
+  override duplicate the bytes.
+- The per-access packed-parameter spill (`make_arg_temp`, a fresh `__taskarg` temp per
+  select, which also leaks into VCD as `$var reg 8 # __taskarg0`).
 - Wildcard-index associative array (`int A[*]`) with a key constant wider than 64 bits;
   a queue/associative array whose element is itself an aggregate or container; whole-array
   copy, by-value pass and NBA of a `string` array (fail the same way for variables,

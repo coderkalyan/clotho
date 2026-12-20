@@ -4,8 +4,7 @@ Target: LRM Clause 19 — `covergroup` as a type, instances via `new`, coverage
 events, `coverpoint`, value and transition bins, `wildcard`,
 `ignore_bins`/`illegal_bins`, `cross` with the `binsof` select algebra,
 `option`/`type_option`, the six predefined methods, the 19.11 coverage
-arithmetic and the 19.9 system tasks. The decisions here are normative;
-**Not yet** marks one the code does not follow today.
+arithmetic and the 19.9 system tasks. The decisions here are normative.
 
 This document owns the covergroup type representation, the bin model, the
 sampling trigger and its region, the coverage arithmetic and the report. It
@@ -82,7 +81,7 @@ processes) and `cli.md` (option conventions), and changes none of them.
   so two settled points in one time step that each carry an edge give two
   samples. The SVA monitor's detector instead works from Preponed-sampled
   values (at most one edge per time step), so the eight-line detector is
-  copied, not shared, and the reason belongs in a comment at the new site.
+  copied, not shared.
 - **A clocked covergroup samples from an `Activation::Observed` process**: the
   only activation that runs once per settled point, after NBA has committed,
   with no subscription (its `wait_events` are documentation). `Preponed` is
@@ -102,9 +101,7 @@ processes) and `cli.md` (option conventions), and changes none of them.
 - A coverage event that never reaches a settled point is not sampled:
   `clk = 1; clk = 0;` in one process with no suspension produces no Observed
   pass between the writes. The LRM's event semantics permit it and SVA behaves
-  alike. If 19.3 ever has to catch it, the mechanism is a subscription
-  (`Activation::Always` with real `wait_events`), not a change to the detector,
-  at the cost of a wake per edge instead of a walk per settled point.
+  alike.
 - Procedural `sample()` is an ordinary method call from the caller's region,
   updating counters immediately against live values (what UVM uses). No
   cross-region hand-off exists or is needed.
@@ -119,7 +116,7 @@ processes) and `cli.md` (option conventions), and changes none of them.
   (19.11.3 aggregates over dropped instances), it has no `$cast`, inheritance
   or dispatch (the descriptor, vtable and mandatory `class_desc_global`
   registration would be dead weight), and it avoids widening seven Lowerer maps
-  and `ClassIds` keyed on `const ClassType*`. **Not yet:** a null covergroup
+  and `ClassIds` keyed on `const ClassType*`. A null covergroup
   handle gets no automatic LRM 8.4 fatal; the runtime asserts and `sample()` on
   null is undefined rather than diagnosed.
 - **An instance is one runtime call**: `cg c = new;` lowers to a `CoverQuery`
@@ -132,10 +129,7 @@ processes) and `cli.md` (option conventions), and changes none of them.
   stored so the generated sample body reads it back with `CoverOp::Ctx`: LRM
   19.4 requires an embedded covergroup to be constructed in its class's `new`,
   so it covers the object that BUILT it whichever object calls `sample()`.
-- Covergroup formals are refused (`covergroup arguments are not supported`);
-  carrying a `ref` formal's storage in the instance and refusing a
-  non-static actual remains the right shape (P2), after which `input` formals
-  parameterize bounds.
+- Covergroup formals are refused (`covergroup arguments are not supported`).
 - **Bins are static frontend-evaluated model data; the matcher is in the
   runtime.** Per coverpoint at lowering (`cover_point_model`,
   `cover_expand_bin`, `cover_auto_bins`): fold each bin payload into closed
@@ -152,8 +146,7 @@ processes) and `cli.md` (option conventions), and changes none of them.
   read-only LLVM constants (`cover_config_global`) mirroring
   `src/runtime/Coverage.h`, struct sizes cross-checked at `rt_cover_init`;
   `rt_cover_init` deep-copies it into runtime-owned storage since the JIT's
-  data dies with it. A non-constant bin bound is refused (it would need the
-  per-instance table that lifting formals needs); bin counts are capped at
+  data dies with it. A non-constant bin bound is refused; bin counts are capped at
   `kCoverMaxBins` (65536) with a loud refusal.
 - At sample time the generated body (`build_cover_sample`) evaluates the
   coverpoint expression, widens it to a word, computes an unknown-bit mask and
@@ -208,10 +201,10 @@ processes) and `cli.md` (option conventions), and changes none of them.
   `type_option.*` per type (runtime type record, written once from constants).
   Honoured: `weight`, `goal`, `at_least`, `auto_bin_max`, `per_instance`,
   `name`, `comment` and `type_option.weight/goal/comment`; `get_inst_coverage`
-  is validated and dropped. **Not yet:** `detect_overlap` is accepted and
-  stored but its warning is not emitted, and `cross_num_print_missing` waits
-  on cross. `strobe`, `distribute_first`, `real_interval` and
-  `merge_instances` are refusals until their phases.
+  is validated and dropped. `detect_overlap` is accepted and
+  stored but its warning is not emitted, and `cross_num_print_missing` is not
+  honoured. `strobe`, `distribute_first`, `real_interval` and
+  `merge_instances` are refused.
 
 ## The report
 
@@ -269,44 +262,27 @@ processes) and `cli.md` (option conventions), and changes none of them.
 
 ## Refusals
 
-Each fails loudly by name, cites the clause, and lifts in the phase noted:
+Each fails loudly by name and cites the clause:
 
-- P2: `cross` and the `binsof` algebra; covergroup formals and non-constant
+- `cross` and the `binsof` algebra; covergroup formals and non-constant
   bin bounds; `iff` at group, coverpoint, bin and coverage-event level;
   `with function sample(args)`; `wildcard` bins.
-- P3: transition bins and `default sequence`.
-- P4: `type_option.merge_instances`.
-- P5, each self-contained: real-typed coverpoints and `real_interval` (a second
-  bin algebra over floats, with tolerances); `covergroup extends` (19.4.1:
-  `TransparentMemberSymbol` unwrapping, override-by-name, base coverpoints that
-  stop contributing while a base cross still does, derived and base separate
-  for `get_coverage()`); `type_option.strobe` (Postponed sampling; Clotho has
-  no Postponed activation but `rt_strobe_pend`/`rt_strobe_pop` is the right
-  mechanism, as the LRM itself invokes `$strobe`); `distribute_first`;
-  set-expression bins (19.5.1.2, 19.6.1.4; type plumbing, not evaluation);
-  `@@(begin blk)`/`@@(end blk)` (19.3: no block entry/exit notification exists
-  and `collect_wait_events_impl` has no `BlockEventList` case); a coverage event
-  on a class-embedded covergroup (the event belongs to an object that does not
-  exist at elaboration, so it needs a per-object subscription); the coverage
-  database (cross-run merge implies a format with a compatibility contract:
+- Transition bins and `default sequence`.
+- `type_option.merge_instances`.
+- Real-typed coverpoints and `real_interval`; `covergroup extends`;
+  `type_option.strobe`; `distribute_first`; set-expression bins (19.5.1.2,
+  19.6.1.4); `@@(begin blk)`/`@@(end blk)` (19.3: no block entry/exit
+  notification exists and `collect_wait_events_impl` has no `BlockEventList`
+  case); a coverage event on a class-embedded covergroup (the event belongs to
+  an object that does not exist at elaboration); the coverage database
+  (cross-run merge implies a format with a compatibility contract:
   interchange, not simulation).
 - Permanent: a `ref` actual whose storage does not outlive the instance (19.3
   gives `ref` tracking and no lifetime rule; the alternative is a silent
   use-after-free).
-- **Not yet:** `cover property` reports hits but no ratio (no attempt
+- `cover property` reports hits but no ratio (no attempt
   denominator), and `ir::AssertionMonitor::label` is declared "for a report"
-  and never assigned (blocked on slang modelling a statement label as the
-  enclosing block symbol's name).
-
-## Phases
-
-- P0 and P1 are landed (see Status). Later phases lift the refusals above: P2
-  guards, formals and cross (implicit coverpoints, auto cross bins, `binsof`,
-  `intersect`, `with (expr) [matches N]`, `cross_retain_auto_bins`); P3
-  transitions (`[* r]`, `[-> r]`, `[= r]`, per-bin pending state, at-most-once
-  per sample, overlapping matches); P4 accounting completeness
-  (`merge_instances`, `max(at_least)`, the `detect_overlap` warning); P5 the
-  corners.
+  and never assigned.
 
 ## Verification
 
@@ -336,15 +312,6 @@ Each fails loudly by name, cites the clause, and lifts in the phase noted:
   bins are retained as names and excluded from arithmetic (19.11.1), because
   19.11.3 matches bins across instances by name.
 - `option.detect_overlap` warns only between `bins` bins (docs/LRM_NOTES.md 61;
-  **Not yet** emitted); `start()`/`stop()` on a coverpoint are independent of
+  not emitted); `start()`/`stop()` on a coverpoint are independent of
   the covergroup's (62); `option.get_inst_coverage` has no effect without
   `merge_instances` (Table 19-1) and is validated and dropped.
-
-## Open questions
-
-- Bin-count explosion: `bins b[] = {[0:$]}` on a 32-bit coverpoint is 2^32
-  bins and the LRM sets no limit. The `kCoverMaxBins` cap exists; whether 65536
-  is the right number wants measuring, and it interacts with the cross product
-  in P2 (19.6's `Bc = ∏Bj`).
-- `detect_overlap` needs the sorted range table the matcher would build, but is
-  per-bin-pair and quadratic if done naively on a large `[]` array.

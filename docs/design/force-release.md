@@ -4,8 +4,6 @@ Scope: `force`/`release` (10.6.2) on variables and nets, `assign`/`deassign`
 (10.6.1) on variables. Normative. Status: landed for whole-scalar variables
 (writes of any shape gated) and for nets (whole, plus constant bit/part-select).
 
-**Not yet** marks a decision the code does not follow today.
-
 ## Semantics
 
 - Priority ladder: **force > assign > ordinary driver** (procedural,

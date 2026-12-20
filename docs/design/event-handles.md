@@ -9,8 +9,6 @@ associative array value and key). Also `->> e`, `->> #d e`, `->> @(x) e` /
 Normative; supersedes the "deferred" section of `named-events.md`. Status:
 landed.
 
-**Not yet** marks a decision the code does not follow today.
-
 ## Representation
 
 - A handle is a 64-bit 2-state plane word holding the event object's address;
@@ -87,7 +85,7 @@ landed.
   `blocks_thunk` list and out of comb fusion (a trigger is a scheduling side
   effect; `.triggered` reads out-of-model state).
   `SignalInfo::is_event` survives only to mark VCD/diagnostics.
-- **Not yet:** `ring_guard_wanted()` is `design_forks() || design_uses_disable_
+- `ring_guard_wanted()` is `design_forks() || design_uses_disable_
   || design_uses_process_`; no `design_uses_event_handles_` was added. The
   bound still holds (waiters are counted parked activations, deduped by the
   scheduled flag) but is not guarded for a design that only uses event
@@ -114,7 +112,7 @@ landed.
 - A store of an event handle into a class object runs the write barrier;
   `->> e` writes the chain link without one (every chained object is a
   root).
-- **Not yet:** the runtime's own event records hold the object's address where
+- The runtime's own event records hold the object's address where
   the collector reads it but could not update it (moving collection, per
   `architecture.md`).
 
