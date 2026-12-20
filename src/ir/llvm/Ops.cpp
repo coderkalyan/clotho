@@ -223,16 +223,17 @@ Backend::ElemPos Backend::fixed_elem_pos(Plane idx, ValueType t, int32_t left, i
 }
 
 // `idx < len` for a dynamic array or queue (LRM 7.4.5), the index compared at its
-// own width and signedness. A negative index is a huge unsigned one, so a single
-// compare covers both ends.
+// own width and signedness, and `idx == len`. A negative index is a huge unsigned one, so a
+// single compare covers both ends.
 Backend::ElemBelow Backend::elem_index_below(Plane idx, ValueType t, llvm::Value* len) {
     llvm::Value* m = must_of(idx, t.four_state);
     if (t.width <= 64) {
         llvm::Value* idx64 = cast(m, 64, true);
-        return { idx64, b_.CreateICmpULT(idx64, len) };
+        return { idx64, b_.CreateICmpULT(idx64, len), b_.CreateICmpEQ(idx64, len) };
     }
     // Wider than the length: compare there, so the dropped high bits count.
-    return { cast(m, 64, false), b_.CreateICmpULT(m, cast(len, t.width, false)) };
+    llvm::Value* wide_len = cast(len, t.width, false);
+    return { cast(m, 64, false), b_.CreateICmpULT(m, wide_len), b_.CreateICmpEQ(m, wide_len) };
 }
 
 // Whether a runtime-offset select into `sw`-bit storage takes the runtime

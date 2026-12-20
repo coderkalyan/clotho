@@ -858,6 +858,21 @@ extern "C" void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* o
     ++src->epoch;
 }
 
+// Append one element at its type's default value, at index `len`: what a write to element
+// [$+1] first does (LRM 7.10.1). The bound is applied as for any push, so a write past a full
+// bounded queue appends and then discards the element and warns (7.10.5).
+extern "C" void rt_queue_push_default(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site) {
+    if (h->len + 1 > h->cap) {
+        rt_queue_grow(h, ops->stride, h->len + 1, site);
+    }
+    rt_elem_init(ops, q_elem(h, ops->stride, h->len));
+    h->len += 1;
+    if (bound != 0 && h->len > bound + 1) {
+        rt_queue_drop_tail(h, ops, bound, site);
+    }
+    ++h->epoch;
+}
+
 extern "C" void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops) {
     if (h->len < 2) {
         return;

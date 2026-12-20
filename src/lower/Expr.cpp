@@ -422,7 +422,7 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, ir::Builder& b) {
             place->write(nv, b, l);
             return pre ? nv : cur;
         }
-        const ir::Index lv  = lower_lvalue(u.operand(), b);
+        const ir::Index lv  = lower_lvalue(u.operand(), b, /*is_write=*/true);
         const ir::Index cur = b.unary(T::Load, lv, l);
         // `i++` is the read-modify-write `i = i + 1`, so a forced/assigned
         // target drops the update while keeping the expression's value (LRM
@@ -2096,7 +2096,7 @@ ir::Index Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
     // overlay the LSB), so it flows to the flat part-select path below — an
     // unpacked union lowers to the same flat plane value as a packed union
     // (max member width / domain), just with possibly-different member widths.
-    const ir::Index base = lower_lvalue(ma.value(), b);
+    const ir::Index base = lower_lvalue(ma.value(), b, is_write);
     // Every tagged-union member access — read, write, ref argument, force,
     // $fread target — funnels through here, so this is the one place the LRM
     // 11.9 tag check has to be planted.
@@ -2122,7 +2122,7 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, bool is_
             // $sformat, $*scanf, ... destinations) as an AssignmentExpression
             // whose left side is the target lvalue, the same shape a user
             // task's output actual has. Unwrap to the target.
-            return lower_lvalue(expr.as<AssignmentExpression>().left(), b);
+            return lower_lvalue(expr.as<AssignmentExpression>().left(), b, is_write);
         case ExpressionKind::NamedValue:
         case ExpressionKind::HierarchicalValue:
             // A hierarchical lvalue (`top.u1.sig = …`, LRM 23.6) writes the
@@ -2145,7 +2145,7 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, bool is_
         }
         case ExpressionKind::RangeSelect: {
             const RangeSelectExpression& rs   = expr.as<RangeSelectExpression>();
-            const ir::Index              base = lower_lvalue(rs.value(), b);
+            const ir::Index              base = lower_lvalue(rs.value(), b, is_write);
             return lower_range_select(rs, base, b, l);
         }
         case ExpressionKind::MemberAccess:

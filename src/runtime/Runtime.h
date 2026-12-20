@@ -1463,6 +1463,10 @@ void rt_queue_grow(rt_queue* h, uint64_t stride, uint64_t need, const rt_alloc_s
 // does not belong in the code a design inlines.
 void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
 
+// Append one element at its type's default value (what a write to element [$+1] does first,
+// LRM 7.10.1), applying the bound as rt_queue_push_back does.
+void rt_queue_push_default(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site);
+
 // The run-time warning for a bounded queue that was handed more elements than it
 // holds: `wanted` is how many the operation would have left in it, `bound` the `[$:N]`
 // max index. Printed once per overflowing operation, never suppressed.

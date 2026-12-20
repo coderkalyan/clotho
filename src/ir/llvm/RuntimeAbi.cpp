@@ -764,6 +764,12 @@ llvm::FunctionCallee Backend::queue_pop_fn(bool front) {
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
+// void rt_queue_push_default(rt_queue*, const rt_elem_ops*, u64 bound, const rt_alloc_site*)
+llvm::FunctionCallee Backend::queue_push_default_fn() {
+    return rt_fn(
+      "rt_queue_push_default", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty() });
+}
+
 // void rt_queue_insert(rt_queue*, const rt_elem_ops*, u64 bound, u64 i, const void* elem,
 //                      const rt_alloc_site*)
 llvm::FunctionCallee Backend::queue_insert_fn() {

@@ -253,7 +253,7 @@ TEST_CASE("queue indexing across a wrapped ring") {
                 i = 4;  $display("oob %0d", q[i]);
                 i = -1; $display("neg %0d", q[i]);
                 li = 64'h8000_0000_0000_0003; $display("huge %0d", q[li]);
-                i = 4;  q[i] = 99;
+                i = 5;  q[i] = 99;
                 li = -1; q[li] = 98;
                 $display("size %0d %p", q.size(), q);
                 // The head wraps below zero once the ring has room to wrap into.
@@ -268,10 +268,10 @@ TEST_CASE("queue indexing across a wrapped ring") {
                 q.sort();
                 $display("sort %p", q);
                 $display("pop %0d %0d", q.pop_back(), q.pop_front());
-                // A queue with no ring has no element 0 to read or write.
+                // A queue with no ring has no element to read or write at index 1 (0 is its $+1).
                 q.delete();
                 i = 0; $display("empty %0d size %0d", q[i], q.size());
-                q[i] = 5; $display("still empty size %0d", q.size());
+                i = 1; q[i] = 5; $display("still empty size %0d", q.size());
                 for (k = 0; k < 4; k++) sq.push_back($sformatf("s%0d", k));
                 void'(sq.pop_front()); void'(sq.pop_front());
                 sq.push_back("s4"); sq.push_back("s5");
@@ -3176,4 +3176,304 @@ TEST_CASE("queue slice read: x/z bound is empty and a bound keeps its own signed
                               "2 3 4 5 6 7 n=6\n"
                               "n=0\n"
                               "9 n=1\n");
+}
+
+// LRM 7.10.1: a queue write at index $+1 is legal (an append), and `$` may be used with operators
+// in a queue select; 7.10.5 discards what lies beyond a bound; 6.20.7: `$` in a select denotes the
+// last element of the queue that select indexes. Each design is an oracle file and each expectation
+// the block of the same name, both written from the LRM text (oracle 164); a partial write at `$+1`
+// and a `ref` actual at `$+1` follow the maintainer's decided readings.
+TEST_CASE("queue write one past the end and $ with operators") {
+    struct Case {
+        std::string_view name;
+        std::string_view src;
+        std::string_view expected;
+    };
+    static const Case cases[] = {
+        { "c01_int_queue_writes",
+          R"sv(
+module top;
+  function automatic void show(string tag, int q[$]);
+    $write("%s size=%0d elems:", tag, q.size());
+    foreach (q[i]) $write(" %0d", q[i]);
+    $write("\n");
+  endfunction
+  int q[$];
+  integer ix;
+  initial begin
+    q[0] = 5;
+    show("empty_write0", q);
+    q = '{1, 2};
+    q[q.size()] = 7;
+    show("write_size", q);
+    q[q.size() + 1] = 8;
+    show("write_size_plus1", q);
+    q[-1] = 9;
+    show("write_minus1", q);
+    ix = 'x;
+    q[ix] = 10;
+    show("write_x", q);
+  end
+endmodule
+)sv",
+          R"sv(empty_write0 size=1 elems: 5
+write_size size=3 elems: 1 2 7
+write_size_plus1 size=3 elems: 1 2 7
+write_minus1 size=3 elems: 1 2 7
+write_x size=3 elems: 1 2 7
+)sv" },
+        { "c02_dollar_plus_one",
+          R"sv(
+module top;
+  function automatic void show(string tag, int q[$]);
+    $write("%s size=%0d elems:", tag, q.size());
+    foreach (q[i]) $write(" %0d", q[i]);
+    $write("\n");
+  endfunction
+  int q[$];
+  initial begin
+    q = '{10, 20, 30};
+    q[$+1] = 40;
+    show("after", q);
+    $display("q[$-1]=%0d", q[$-1]);
+    $display("q[$/2]=%0d", q[$/2]);
+    $display("q[0+$]=%0d", q[0+$]);
+    $display("q[$]=%0d", q[$]);
+  end
+endmodule
+)sv",
+          R"sv(after size=4 elems: 10 20 30 40
+q[$-1]=30
+q[$/2]=20
+q[0+$]=40
+q[$]=40
+)sv" },
+        { "c03_nested_dollar",
+          R"sv(
+module top;
+  function automatic void show(string tag, int q[$]);
+    $write("%s size=%0d elems:", tag, q.size());
+    foreach (q[i]) $write(" %0d", q[i]);
+    $write("\n");
+  endfunction
+  int a[$];
+  int b[$];
+  int r[$];
+  int qq[$][$];
+  initial begin
+    a = '{10, 20, 30, 40};
+    b = '{9, 1, 0};
+    r = a[b[$-1]:$];
+    show("r", r);
+    qq = '{'{1, 2}, '{3, 4, 5}};
+    $display("qq[$-1][$]=%0d", qq[$-1][$]);
+    $display("qq[$][$-1]=%0d", qq[$][$-1]);
+  end
+endmodule
+)sv",
+          R"sv(r size=3 elems: 20 30 40
+qq[$-1][$]=2
+qq[$][$-1]=4
+)sv" },
+        { "c04_bounded",
+          R"sv(
+module top;
+  function automatic void show(string tag, int q[$]);
+    $write("%s size=%0d elems:", tag, q.size());
+    foreach (q[i]) $write(" %0d", q[i]);
+    $write("\n");
+  endfunction
+  int bq[$:2];
+  initial begin
+    bq = '{1, 2};
+    bq[2] = 3;
+    show("write_index2", bq);
+    bq[3] = 4;
+    show("write_index3", bq);
+  end
+endmodule
+)sv",
+          R"sv(write_index2 size=3 elems: 1 2 3
+write_index3 size=3 elems: 1 2 3
+)sv" },
+        { "c05_element_kinds",
+          R"sv(
+module top;
+  typedef struct {int a; byte b;} S;
+  int qq[$][$];
+  S sq[$];
+  string strq[$];
+  function automatic void show_qq(string tag);
+    $write("%s size=%0d", tag, qq.size());
+    foreach (qq[i]) begin
+      $write(" [%0d]:", i);
+      foreach (qq[i][j]) $write(" %0d", qq[i][j]);
+    end
+    $write("\n");
+  endfunction
+  initial begin
+    qq = '{'{1}};
+    qq[qq.size()] = '{7, 8};
+    show_qq("qq_whole");
+    qq[qq.size()][0] = 9;
+    show_qq("qq_elem");
+    sq = '{'{1, 2}};
+    sq[sq.size()] = '{3, 4};
+    $write("sq size=%0d", sq.size());
+    foreach (sq[i]) $write(" {%0d,%0d}", sq[i].a, sq[i].b);
+    $write("\n");
+    strq = '{"a"};
+    strq[strq.size()] = "b";
+    $write("strq size=%0d", strq.size());
+    foreach (strq[i]) $write(" \"%s\"", strq[i]);
+    $write("\n");
+  end
+endmodule
+)sv",
+          R"sv(qq_whole size=2 [0]: 1 [1]: 7 8
+qq_elem size=3 [0]: 1 [1]: 7 8 [2]: 9
+sq size=2 {1,2} {3,4}
+strq size=2 "a" "b"
+)sv" },
+        { "c06_partial_writes",
+          R"sv(
+module top;
+  typedef struct {int a; byte b;} S;
+  S sq[$];
+  logic [7:0] lq[$];
+  int qq[$][$];
+  initial begin
+    sq = '{'{1, 2}};
+    sq[$+1].a = 5;
+    $write("sq size=%0d", sq.size());
+    foreach (sq[i]) $write(" {%0d,%0d}", sq[i].a, sq[i].b);
+    $write("\n");
+    lq = '{8'hAA};
+    lq[$+1][3:0] = 4'h5;
+    $write("lq size=%0d", lq.size());
+    foreach (lq[i]) $write(" %b", lq[i]);
+    $write("\n");
+    qq = '{'{1}};
+    qq[$+1][0] = 9;
+    $write("qq size=%0d", qq.size());
+    foreach (qq[i]) begin
+      $write(" [%0d]:", i);
+      foreach (qq[i][j]) $write(" %0d", qq[i][j]);
+    end
+    $write("\n");
+  end
+endmodule
+)sv",
+          R"sv(sq size=2 {1,2} {5,0}
+lq size=2 10101010 xxxx0101
+qq size=2 [0]: 1 [1]: 9
+)sv" },
+        { "c07_output_ref_compound",
+          R"sv(
+module top;
+  function automatic void show(string tag, int q[$]);
+    $write("%s size=%0d elems:", tag, q.size());
+    foreach (q[i]) $write(" %0d", q[i]);
+    $write("\n");
+  endfunction
+  int q1[$];
+  int q2[$];
+  int q3[$];
+  int q4[$];
+  task automatic t(output int o);
+    o = 42;
+  endtask
+  task automatic r_nowrite(ref int a);
+  endtask
+  task automatic r_write(ref int a);
+    a = 7;
+  endtask
+  initial begin
+    q1 = '{1};
+    t(q1[q1.size()]);
+    show("output", q1);
+    q2 = '{5};
+    q2[q2.size()] += 1;
+    show("compound", q2);
+    q3 = '{1};
+    r_nowrite(q3[q3.size()]);
+    show("ref_nowrite", q3);
+    q4 = '{1};
+    r_write(q4[q4.size()]);
+    show("ref_write", q4);
+  end
+endmodule
+)sv",
+          R"sv(output size=2 elems: 1 42
+compound size=2 elems: 5 1
+ref_nowrite size=2 elems: 1 0
+ref_write size=2 elems: 1 7
+)sv" },
+        { "c08_rhs_reads_queue",
+          R"sv(
+module top;
+  function automatic void show(string tag, int q[$]);
+    $write("%s size=%0d elems:", tag, q.size());
+    foreach (q[i]) $write(" %0d", q[i]);
+    $write("\n");
+  endfunction
+  int q[$];
+  initial begin
+    q = '{4, 5};
+    q[q.size()] = q.size();
+    show("q", q);
+  end
+endmodule
+)sv",
+          R"sv(q size=3 elems: 4 5 2
+)sv" },
+        { "c09_wait_size",
+          R"sv(
+module top;
+  int q[$];
+  initial begin
+    q = '{1, 2};
+    fork
+      begin
+        wait (q.size() == 3);
+        $display("woke time=%0d size=%0d", $time, q.size());
+      end
+      begin
+        #1 q[q.size()] = 1;
+      end
+    join_none
+    #5 $display("end time=%0d", $time);
+  end
+endmodule
+)sv",
+          R"sv(woke time=1 size=3
+end time=5
+)sv" },
+        { "c10_class_property",
+          R"sv(
+module top;
+  function automatic void show(string tag, int q[$]);
+    $write("%s size=%0d elems:", tag, q.size());
+    foreach (q[i]) $write(" %0d", q[i]);
+    $write("\n");
+  endfunction
+  class C;
+    int q[$];
+  endclass
+  C h;
+  initial begin
+    h = new;
+    h.q = '{1, 2};
+    h.q[h.q.size()] = 4;
+    show("h.q", h.q);
+  end
+endmodule
+)sv",
+          R"sv(h.q size=3 elems: 1 2 4
+)sv" },
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.name);
+        CHECK(run_capture(c.src) == c.expected);
+    }
 }

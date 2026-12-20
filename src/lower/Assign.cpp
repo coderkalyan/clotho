@@ -1912,7 +1912,8 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
                  "is not supported");
         }
         const ir::Inst::Tag tag = a.isNonBlocking() ? ir::Inst::Tag::StoreNb : ir::Inst::Tag::Store;
-        emit_struct_store(lower_lvalue(a.left(), b), lower_type(*a.left().type), a.right(), tag, b, l, nbt);
+        emit_struct_store(
+          lower_lvalue(a.left(), b, /*is_write=*/true), lower_type(*a.left().type), a.right(), tag, b, l, nbt);
         return true_const(b, l);
     }
     if (a.isCompound()) {
@@ -2058,7 +2059,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
         }
         if (!a.isNonBlocking() && whole_lhs && is_trivially_copyable(ty) && is_whole_array_lvalue(src) &&
             !is_assoc_element_select(a.left()) && !is_assoc_element_select(src)) {
-            const ir::Index dst  = lower_lvalue(a.left(), b);
+            const ir::Index dst  = lower_lvalue(a.left(), b, /*is_write=*/true);
             const ir::Index from = lower_lvalue(src, b);
             b.agg_copy(dst, from, ty, loc(a));
             return true_const(b, loc(a));
@@ -2067,13 +2068,13 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
             // `mem = '{...}`: element-wise store of the (slang-ordered) pattern
             // into a scalar-element unpacked array (`is_aggregate` routes an
             // array of aggregates through emit_struct_store instead).
-            emit_agg_store(lower_lvalue(a.left(), b), ty, src, tag, b, loc(a), nbt);
+            emit_agg_store(lower_lvalue(a.left(), b, /*is_write=*/true), ty, src, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
         }
         if (src.kind == ExpressionKind::StringLiteral) {
             // `mem = "literal"` (LRM 5.9): same element-wise store as the
             // '{...} pattern case above.
-            emit_agg_store(lower_lvalue(a.left(), b), ty, src, tag, b, loc(a), nbt);
+            emit_agg_store(lower_lvalue(a.left(), b, /*is_write=*/true), ty, src, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
         }
         const bool slice_src = src.kind == ExpressionKind::RangeSelect && is_unpacked_array(src);
@@ -2085,7 +2086,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
             // the source), reading the source through a staging temp when the
             // two may overlap. A single-memcpy deferred record for the NBA
             // whole-array case is a performance gap listed in docs/TODO.md.
-            const ir::Index dst  = lower_lvalue(a.left(), b);
+            const ir::Index dst  = lower_lvalue(a.left(), b, /*is_write=*/true);
             const ir::Index from = array_copy_source(a.left(), src, ty, b, loc(a));
             emit_agg_copy(dst, from, ty, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
@@ -2101,7 +2102,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
             if (!cv) {
                 fail("whole-array assignment from a void call");
             }
-            emit_agg_copy(lower_lvalue(a.left(), b), *cv, ty, tag, b, loc(a), nbt);
+            emit_agg_copy(lower_lvalue(a.left(), b, /*is_write=*/true), *cv, ty, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
         }
         if (src.kind == ExpressionKind::ConditionalOp) {
@@ -2110,7 +2111,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
             // is handed to emit_agg_store here for the same destination-directed
             // branch an array of aggregates gets: the selected arm is copied
             // straight into the target and the other arm is not evaluated.
-            emit_agg_store(lower_lvalue(a.left(), b), ty, src, tag, b, loc(a), nbt);
+            emit_agg_store(lower_lvalue(a.left(), b, /*is_write=*/true), ty, src, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
         }
         // A whole-array assignment whose source is none of the shapes above (a
@@ -2130,7 +2131,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
             fail("nonblocking assignment to a string is not supported");
         }
         const ElementSelectExpression& es  = a.left().as<ElementSelectExpression>();
-        const ir::Index                str = lower_lvalue(es.value(), b);
+        const ir::Index                str = lower_lvalue(es.value(), b, /*is_write=*/true);
         const ir::Index                idx = lower_index(es.selector(), b);
         const ir::Index                chr = lower_expr(a.right(), b);
         b.str_putc(str, idx, chr, loc(a));
@@ -2491,7 +2492,7 @@ void Lowerer::store_pattern_elem(const Expression&    member,
              "assignment-pattern lvalue is not supported");
     }
     if (is_agg_abi_ref(elem_ty)) {
-        const ir::Index dst = lower_lvalue(member, b);
+        const ir::Index dst = lower_lvalue(member, b, /*is_write=*/true);
         if (tag == ir::Inst::Tag::Store && is_trivially_copyable(elem_ty)) {
             b.agg_copy(dst, rhs_elem_addr, elem_ty, l);
         } else {
@@ -2501,7 +2502,7 @@ void Lowerer::store_pattern_elem(const Expression&    member,
     }
     const ir::Index val =
       b.convert(b.unary(ir::Inst::Tag::Load, rhs_elem_addr, l), lower_type(*member.type), member.type->isSigned(), l);
-    store_leaf(tag, nbt, lower_lvalue(member, b), val, b, l);
+    store_leaf(tag, nbt, lower_lvalue(member, b, /*is_write=*/true), val, b, l);
 }
 
 } // namespace clotho::lower
