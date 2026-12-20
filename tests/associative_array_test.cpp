@@ -1832,7 +1832,7 @@ TEST_CASE("a nested write creates the entry and drops the out-of-range element")
         module m;
             int all[string][$];
             initial begin
-                all["new"][0] = 7;
+                all["new"][1] = 7;
                 $display("num=%0d size=%0d", all.num(), all["new"].size());
                 all["new"].push_back(1);
                 all["new"][0] = 7;

@@ -529,6 +529,38 @@ void Backend::lower_inst(Index i) {
                 // that holds, and is a plain defined integer when it does not.
                 const DynElem e       = dynarr_elem(es.array_type);
                 llvm::Value*  handle  = lv_handle_ptr(lv, es.for_write != 0 ? HandleUse::Mutate : HandleUse::Read);
+                // An x/z index is invalid for an unpacked array of any kind
+                // (LRM 7.4.5), so it is part of the verdict, not just the report.
+                const Plane  idxp    = value_of(es.index);
+                llvm::Value* unknown = any_unknown(es.index);
+                // Writing to element [$+1] is legal (LRM 7.10.1): the queue first grows by one
+                // default element, so the element is in range for the store that follows.
+                // The LRM fixes only a whole-element write. Deliberately, every select the
+                // frontend marks for_write appends: a write to part of the element (`q[$+1].f`,
+                // `qq[$+1][0]`) and a `ref` actual (13.5.2), which names the element for the
+                // callee's write, both create it, as a write to an associative array does (7.8.6).
+                // `legal` is what a bounds report holds the write to, since the bound (7.10.5)
+                // may discard the element again.
+                llvm::Value* legal = nullptr;
+                if (es.for_write != 0) {
+                    llvm::Value* len0 = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 2));
+                    const ElemBelow ei0    = elem_index_below(idxp, type_of(es.index), len0);
+                    llvm::Value*    ok     = b_.CreateNot(unknown);
+                    legal                  = b_.CreateAnd(b_.CreateOr(ei0.below, ei0.at), ok);
+                    const uint64_t bound_v = std::get<Type>(mod_.pool.get(es.array_type)).left;
+                    auto*          fn      = b_.GetInsertBlock()->getParent();
+                    auto*          grow    = llvm::BasicBlock::Create(ctx_, "qsel.append", fn);
+                    auto*          cont    = llvm::BasicBlock::Create(ctx_, "qsel.cont", fn);
+                    b_.CreateCondBr(b_.CreateAnd(ei0.at, ok), grow, cont);
+                    b_.SetInsertPoint(grow);
+                    b_.CreateCall(queue_push_default_fn(),
+                                  { handle,
+                                    elem_ops_global(es.array_type),
+                                    queue_bound_of(lv, bound_v),
+                                    alloc_site_global(loc_text(i), "queue", queue_site_name(lv, bound_v)) });
+                    b_.CreateBr(cont);
+                    b_.SetInsertPoint(cont);
+                }
                 llvm::Value*  baseptr = b_.CreateLoad(
                   raw_ptr_ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 0));
                 llvm::Value* head = b_.CreateLoad(
@@ -540,14 +572,9 @@ void Backend::lower_inst(Index i) {
                 // A place rooted in this ring buffer records the handle's
                 // relocation epoch, so a `ref` formed through it detects a later
                 // push / pop / insert / delete (docs/design/data-model.md).
-                llvm::Value* epoch = b_.CreateStructGEP(
-                  queue_slot_ty(), handle, handle_epoch_field(es.array_type));
-                // An x/z index is invalid for an unpacked array of any kind
-                // (LRM 7.4.5), so it is part of the verdict, not just the report.
-                const Plane     idxp    = value_of(es.index);
+                llvm::Value*    epoch = b_.CreateStructGEP(queue_slot_ty(), handle, handle_epoch_field(es.array_type));
                 const ElemBelow ei      = elem_index_below(idxp, type_of(es.index), len);
                 llvm::Value*    idx64   = ei.idx64;
-                llvm::Value*    unknown = any_unknown(es.index);
                 llvm::Value*    inrange = b_.CreateAnd(ei.below, b_.CreateNot(unknown));
                 llvm::Value* phys = queue_ring_slot(head, idx64, cap);
                 if (e.is_string) {
@@ -562,14 +589,14 @@ void Backend::lower_inst(Index i) {
                     sel.bounds_checks = lv.bounds_checks;
                     sel.epoch_chain   = lv.epoch_chain;
                     sel.epoch_chain.push_back(epoch);
-                    set_lvalue(i, element_select(sel, lv, i, es.index, inrange, unknown, len));
+                    set_lvalue(i, element_select(sel, lv, i, es.index, inrange, unknown, len, legal));
                     return;
                 }
                 if (e.is_agg || e.is_handle) {
                     LValue sel      = dyn_agg_elem_lvalue(lv, e, baseptr, phys);
                     sel.epoch_chain = lv.epoch_chain;
                     sel.epoch_chain.push_back(epoch);
-                    set_lvalue(i, element_select(sel, lv, i, es.index, inrange, unknown, len));
+                    set_lvalue(i, element_select(sel, lv, i, es.index, inrange, unknown, len, legal));
                     return;
                 }
                 LValue       el;
@@ -588,7 +615,7 @@ void Backend::lower_inst(Index i) {
                 el.epoch_chain   = lv.epoch_chain;
                 el.epoch_chain.push_back(epoch);
                 carry_gc_place(el, lv);
-                set_lvalue(i, element_select(el, lv, i, es.index, inrange, unknown, len));
+                set_lvalue(i, element_select(el, lv, i, es.index, inrange, unknown, len, legal));
                 return;
             }
             // A variable index into a fixed-size unpacked array has no static

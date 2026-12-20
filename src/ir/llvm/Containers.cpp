@@ -898,12 +898,20 @@ LValue Backend::dyn_agg_elem_lvalue(const LValueInfo& container,
 // length. Nothing about the container place is required here, because that place has
 // already been opened: the element is rooted at the data pointer loaded through
 // lv_handle_ptr, which hands back the empty sink for an invalid container, so its
-// length is 0 and `inrange` is false whenever the container is invalid.
-Guarded Backend::element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
-                                llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent) {
+// length is 0 and `inrange` is false whenever the container is invalid. A bounds report
+// holds the access to `reported` when the caller has a wider notion of legal than the
+// element existing (a queue write that appended it).
+Guarded Backend::element_select(const LValue&     el,
+                                const LValueInfo& named,
+                                Index             at,
+                                Index             idx_expr,
+                                llvm::Value*      inrange,
+                                llvm::Value*      unknown,
+                                llvm::Value*      extent,
+                                llvm::Value*      reported) {
     Guarded g(el);
     g.require(b_, inrange);
-    add_elem_bounds_check(g, at, named, idx_expr, inrange, unknown, extent);
+    add_elem_bounds_check(g, at, named, idx_expr, reported != nullptr ? reported : inrange, unknown, extent);
     return g;
 }
 

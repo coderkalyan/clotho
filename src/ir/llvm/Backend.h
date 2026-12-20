@@ -3527,6 +3527,7 @@ private:
     llvm::FunctionCallee dynarr_assign_queue_fn();
     llvm::FunctionCallee queue_push_fn(bool front);
     llvm::FunctionCallee queue_pop_fn(bool front);
+    llvm::FunctionCallee queue_push_default_fn();
     llvm::FunctionCallee queue_insert_fn();
     llvm::FunctionCallee queue_delete_idx_fn();
     llvm::FunctionCallee queue_delete_all_fn();
@@ -4023,8 +4024,14 @@ private:
     // The element `el` an element select of a dynamic array or queue designates:
     // valid only where the index is (`inrange`). `named` is the container, for
     // --sanitize=bounds, which this records the index for.
-    Guarded element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
-                           llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent);
+    Guarded element_select(const LValue&     el,
+                           const LValueInfo& named,
+                           Index             at,
+                           Index             idx_expr,
+                           llvm::Value*      inrange,
+                           llvm::Value*      unknown,
+                           llvm::Value*      extent,
+                           llvm::Value*      reported = nullptr);
 
     LValue elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e);
 
@@ -4320,10 +4327,11 @@ private:
     ElemPos fixed_elem_pos(Plane idx, ValueType t, int32_t left, int32_t right);
 
     // A dynamic-array / queue index `idx < len`; `idx64` addresses the element
-    // only when `below`.
+    // only when `below`. `at` is `idx == len`, the one past the end a queue write may append.
     struct ElemBelow {
         llvm::Value* idx64 = nullptr;
         llvm::Value* below = nullptr;
+        llvm::Value* at    = nullptr;
     };
 
     ElemBelow elem_index_below(Plane idx, ValueType t, llvm::Value* len);

@@ -1946,6 +1946,27 @@ endmodule
     }
 }
 
+// LRM 7.10.1: writing to Q[$+1] is legal and an index beyond it is invalid, so `--sanitize=bounds`
+// reports the second and not the first.
+TEST_CASE("cli: --sanitize=bounds reports a queue write past $+1 and not the write at $+1") {
+    const Scratch  s;
+    const fs::path design = s.write("design.sv", R"(module m;
+  int q[$];
+  initial begin
+    q[$+1] = 1;
+    q[q.size()+1] = 2;
+    $display("%0d", q.size());
+  end
+endmodule
+)");
+    const Result   r      = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
+    CHECK(r.code == 0);
+    CHECK(r.out == "1\n");
+    CHECK(contains(r.err, "warning: index out of bounds"));
+    CHECK(contains(r.err, "design.sv:5:"));
+    CHECK_FALSE(contains(r.err, "design.sv:4:"));
+}
+
 // --gc-heap-max is a ceiling the run enforces: objects the design still holds after
 // an emergency collection stop it at the allocation that does not fit, and the report
 // names that statement. The same design without the ceiling completes.

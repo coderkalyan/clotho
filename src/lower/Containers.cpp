@@ -145,7 +145,7 @@ void Lowerer::emit_fixed_array_into_queue(ir::Index         dst,
 // reach here.
 ir::Index Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const ir::Index     dst = lower_lvalue(a.left(), b);
+    const ir::Index     dst = lower_lvalue(a.left(), b, /*is_write=*/true);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
         // `d <= other` (LRM 7.5, 10.4.2): a container's value is a heap handle,
@@ -847,14 +847,15 @@ ir::Index Lowerer::lower_array_iter_method(std::string_view      name,
 }
 
 // Element address for a variable-size array (dynamic array or queue) index
-// over the handle lvalue `base`. Handles the queue `$` selector (q[$] is the
-// last element, index size-1; size-1 == -1 selects the OOB default on an
-// empty queue).
+// over the handle lvalue `base`. In a queue's index `$` is the last element, index
+// size-1 (LRM 6.20.7), of the queue being indexed: size-1 == -1 selects the OOB
+// default on an empty queue, and `$+1` is the element a write appends (LRM 7.10.1).
 //
-// `is_write` marks the direction of the access this select serves. It is only
-// consulted when `base` is a DEFERRED associative-array element (`a[k][i]`),
-// where the ring arithmetic below forces the entry's slot to be resolved before
-// any consumer is in sight: a read resolves with get_ptr and must not create the
+// `is_write` marks the direction of the access this select serves. A write to a
+// queue at index size appends the element (Backend, ElemSelect); it also decides
+// whether a DEFERRED associative-array base (`a[k][i]`) is resolved with put_ptr,
+// where the ring arithmetic below forces the entry's slot to be resolved before any
+// consumer is in sight: a read resolves with get_ptr and must not create the
 // entry (LRM 7.8.6), a write with put_ptr and must (LRM 7.8).
 ir::Index Lowerer::var_elem_select(const ElementSelectExpression& es,
                                    ir::Index                      base,
@@ -862,13 +863,14 @@ ir::Index Lowerer::var_elem_select(const ElementSelectExpression& es,
                                    ir::SourceLoc                  l,
                                    bool                           is_write) {
     const ir::Ref arr_ty = lower_type(*es.value().type);
-    if (is_queue(es.value()) && es.selector().type->isUnbounded()) {
-        const ir::Ref   i32  = make_int_type(32, false);
-        const ir::Index size = b.queue_size(base, arr_ty, l);
-        const ir::Index idx  = b.binary(ir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
-        return b.elem_select(base, idx, arr_ty, l, is_write);
+    ir::Index     index;
+    if (is_queue(es.value())) {
+        const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ base, arr_ty });
+        index = lower_index(es.selector(), b);
+    } else {
+        index = lower_index(es.selector(), b);
     }
-    const ir::Index sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l, is_write);
+    const ir::Index sel = b.elem_select(base, index, arr_ty, l, is_write);
     // The select carries the extent of what was indexed, so a bounds report
     // can underline `grid[a]` under the `[b]` of `grid[a][b]` rather than
     // guess the width from the array's name.
@@ -1120,7 +1122,7 @@ void Lowerer::append_queue_pieces(ir::Index dst, const Expression& e, ir::Ref qt
 // not reach here.
 ir::Index Lowerer::lower_queue_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const ir::Index     dst = lower_lvalue(a.left(), b);
+    const ir::Index     dst = lower_lvalue(a.left(), b, /*is_write=*/true);
     const ir::Ref       qty = lower_type(*a.left().type);
     const Expression&   rhs = unwrap_conversion(a.right());
     if (a.isNonBlocking()) {
@@ -1195,7 +1197,7 @@ void Lowerer::emit_queue_store(ir::Index         dst,
 // are ordinary Stores over an AssocSelect and do not reach here.
 ir::Index Lowerer::lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const ir::Index     dst = lower_lvalue(a.left(), b);
+    const ir::Index     dst = lower_lvalue(a.left(), b, /*is_write=*/true);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
         if (as_assignment_pattern(a.right()) != nullptr) {
