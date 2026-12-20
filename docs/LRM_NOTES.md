@@ -179,7 +179,7 @@ resumes from `wait fork` and `wait_order` are not flush points, as note 54 says 
 deferred assertions, but a process that holds only unique/priority reports is not
 refused them: its reports there are kept.
 
-Code: `src/ir/llvm/SystemTasks.cpp` (`lower_case_viol`, `gen_global`), `src/runtime/Reports.cpp` (`rt_observed_case_violation`, `rt_observed_flush`, `rt_gen_cell_alloc`), `src/lower/Statements.cpp` (`DeferredAssertionScan`), `src/lower/Timing.cpp` (`flush_deferred_on_resume`). Tests: `tests/case_test.cpp` ("priority case: Observed-region report is stamped with the settled instant", "unique / priority report: ..."). Design: `docs/design/disable.md` (16.4.2's other flush point). Oracle: LRM-derived; iverilog ignores `unique` and cannot parse `unique if`.
+Code: `src/ir/llvm/SystemTasks.cpp` (`lower_case_viol`, `gen_global`), `src/runtime/Reports.cpp` (`rt_observed_case_violation`, `rt_observed_flush`, `rt_gen_cell_alloc`), `src/lower/Statements.cpp` (`DeferredAssertionScan`), `src/lower/Timing.cpp` (`flush_deferred_on_resume`). Tests: `tests/case_test.cpp` ("priority case: Observed-region report is stamped with the settled instant", "unique / priority report: ..."). Oracle: LRM-derived; iverilog ignores `unique` and cannot parse `unique if`.
 
 ## 19. `case` with a real selector (12.5)
 
