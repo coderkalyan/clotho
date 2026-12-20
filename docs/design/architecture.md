@@ -5,67 +5,45 @@ IR, analyses and the compilation pipeline, memory management, containers and
 classes. They are normative, like `docs/design/kernel.md` for tier 1. Code that
 disagrees is drift unless the decision here is changed first.
 
-**Not yet** marks a decision the code does not follow today; delete the marker
-when it does.
-
 One rule applies throughout: a fact has one source of truth. Two pieces of state
 that must be kept in agreement are a design smell, even when an assertion keeps
 them in step.
 
 ## IR structure
 
-- Control flow is structured regions, each ending in an explicit terminator or
-  yield operation that also carries the values the region produces. **Not yet:**
-  early exits end a region by convention and joins go through memory.
+- Early exits end a region by convention and joins go through memory.
 - A body's instructions are parallel arrays, never heap nodes linked by pointers.
 - An instruction has a small fixed payload; larger data lives in per-opcode
   records in one word buffer per body.
-- Adding an opcode must never silently miscompile: switches over opcodes are
-  exhaustive, with no default arms. **Not yet:** backend scans use default arms
-  and one of the two operand-walk APIs is not exhaustive.
+- Backend scans use default arms and one of the two operand-walk APIs is not
+  exhaustive.
 - One opcode per distinct operation, in an 8-bit field.
 - Mutable variables and sub-objects are places: a root and a chain of selects,
   read and written by explicit loads and stores, with no phis.
-- Processes have distinct kinds (combinational, clocked, initial, final) with
-  typed sensitivity; a general body is used only where no kind fits. **Not yet:**
-  waits are instructions and a sensitivity-list process loops implicitly.
+- Waits are instructions and a sensitivity-list process loops implicitly.
 - Bodies, foreign imports and compiler-synthesized deferred bodies have separate
-  tables and ids (tentative). **Not yet:** one record type for every callable.
-- Every body, processes included, has a frame; design-level variables hold only
-  static storage. **Not yet:** process locals and temporaries are design-level
-  variables.
-- The IR describes the design per definition. **Not yet:** per instance (a
-  refactor is in progress).
-- Types and constants live in a mutable pool during lowering, frozen read-only
-  for code generation. **Not yet:** one append-only pool with one untyped handle
+  tables and ids (tentative).
+- Process locals and temporaries are design-level variables.
+- The IR describes the design per instance.
+- Types and constants live in one append-only pool with one untyped handle
   space.
 - The IR is frozen after construction; analyses add side tables, and LLVM's
   optimizer does the simplifying.
-- Structural invariants (operands defined before use and in scope, regions
-  closed, terminators last, payload matching the opcode) are checked by a
-  verifier after each body is sealed, in debug builds, aborting on the first
-  failure. **Not yet:** the verifier checks typing only.
-- The IR has a machine-readable serialization generated from the opcode
-  descriptions; the readable dump is a view of it. **Not yet:** a readable dump
-  only.
+- The verifier checks typing only.
+- The IR has a readable dump only.
 
 ## Analyses and pipeline
 
-- One whole-design analysis computes every derived fact; the code generator does
-  not re-scan the IR. **Not yet:** facts are split between that analysis, scans
-  inside the code generator and frontend AST pre-scans.
+- Facts are split between the whole-design analysis, scans inside the code
+  generator and frontend AST pre-scans.
 - Compile-time value reasoning uses purpose-built analyses (the may-z fixpoint, a
   separate evaluator for folding with pinned inputs).
-- Identical instances do not arise: one body is lowered per definition. **Not
-  yet:** detected after lowering by comparing printed code.
-- Compilation streams per definition: each is lowered, emitted and compiled as
-  soon as it is complete. **Not yet:** serial up to finished modules.
-- Compiled code is cached at the per-definition IR level. **Not yet:** no cache.
-- A body's code depends on design-wide facts only through an explicit list of
-  inputs that is part of its cache key; the wake bits of its bound ports
-  (`PortLayout::need`, `all`) are one. **Not yet:** bodies depend on waiter
-  fan-out, feature gates, may-finish tests, source text, fusion groups and reuse
-  counts.
+- Identical instances are detected after lowering by comparing printed code.
+- Compilation is serial up to finished modules.
+- There is no compiled-code cache.
+- A body's code depends on the wake bits of its bound ports
+  (`PortLayout::need`, `all`), and on waiter fan-out, feature gates, may-finish
+  tests, source text, fusion groups and reuse counts.
 - Optimization effort is chosen for the whole design for now.
 - Clotho relies on LLVM's passes, wiring them in where its pipeline leaves them
   out, and writes its own only when LLVM has none for the need or LLVM's costs far
@@ -78,18 +56,12 @@ them in step.
   machine block placement lays out baseline code and LLVM O3 mode from them
   (`generate_object`; baseline code through a documented profile hack).
   Data-dependent RTL branches carry no hint.
-- `build` compiles each unit to its own object in parallel, as `run` does, then
-  links them. **Not yet:** it links one module and compiles it serially.
-- The frontend alone decides legality and reports refusals; the code generator
-  only asserts. **Not yet:** the code generator re-checks and stops at its first
-  refusal.
-- A code-shape switch is removed once its shape is stable; only shipped shapes
-  are tested. **Not yet:** switches remain, some never compared against their
-  switched-off shape.
+- `build` links one module and compiles it serially.
+- The code generator re-checks and stops at its first refusal.
+- Code-shape switches remain, some never compared against their switched-off
+  shape.
 - Settings are one struct: what changes generated code is fixed at build time,
   and a run-time subset is handed to the runtime at start.
-- Unit granularity, the contents of the always-rebuilt module and how unit code
-  addresses instance state are decided by the per-definition refactor.
 
 ## Memory
 
@@ -98,8 +70,8 @@ them in step.
   owner that frees them, and the collector traces through them.
 - Every built-in handle kind (fork capture boxes, semaphores, mailboxes, process
   objects, events, covergroup instances) follows one discipline: a collected
-  object, with a finalizer for any native resource it owns. **Not yet:**
-  covergroup instances live until the run ends.
+  object, with a finalizer for any native resource it owns. Covergroup instances
+  live until the run ends.
 - A covergroup instance's results outlive it: its finalizer folds them into the
   type's record, an instance with `option.per_instance` set keeps its own record
   as well (LRM 19.7 requires that one in the report), and an instance with its own
@@ -112,21 +84,18 @@ them in step.
   and nowhere else, and identity and ordering never use it, so that moving can be
   added. Where a handle must stand for its object outside those places (the bytes
   of an associative-array key, formatted output) it is the object's identity
-  number, assigned on first request and kept in a table beside the heap. **Not
-  yet:** the runtime's own records of an event (a `->> #d` timer, a `->> @(x)`
+  number, assigned on first request and kept in a table beside the heap. The
+  runtime's own records of an event (a `->> #d` timer, a `->> @(x)`
   subscription, a dump variable, the table of events that are a control) hold its
   address where the collector reads it but could not update it.
-- Suspended frames and the native stack are scanned conservatively until frames
-  have explicit stack maps; object fields and design state are scanned precisely.
+- Suspended frames and the native stack are scanned conservatively; object
+  fields and design state are scanned precisely.
 - A young collection costs what happened since the last collection (allocation,
   logged writes, frames that ran), never the size of the design. Design-state
   handle slots are read by dirty card, each state-resident container is walked
   only if a mutation of it was logged, and a frame is read only if it ran or a
-  callee can store into it. **Not yet:** each one walks every container local
-  to a frame.
-- An object is finalized only if it owns a buffer outside the heap when it dies.
-  **Not yet:** every dead object with a string or container property runs a
-  finalizer.
+  callee can store into it. Each one walks every container local to a frame.
+- Every dead object with a string or container property runs a finalizer.
 - A handle stored through a `ref` argument is recorded by a barrier in the
   callee, which finds the owning object from the address, or from the witness
   chain when the place is an element of a container. An output argument is
@@ -134,8 +103,8 @@ them in step.
 - Any process may run on any worker thread, but two run at the same time only
   when what they may access does not overlap with a write, and a run is
   reproducible. So values and containers need no protection against concurrent
-  access, and their buffers stay with their one owner. **Not yet:** one thread
-  runs every process.
+  access, and their buffers stay with their one owner. One thread runs every
+  process.
 - An object's metadata is found from its address in constant time: chunks are
   aligned and carry their own metadata, and a table of chunks says whether an
   address is in the heap.
@@ -151,21 +120,16 @@ them in step.
   the buffers objects own).
 - A full collection runs when the old generation has grown by a fixed factor
   since the last one: what a collection has marked and the buffers it owns, never
-  the committed heap, which includes the young budget. The factor is a constant of
-  the build: a collector tuning value becomes a user setting only once a
-  measurement shows it must.
-- A collection runs at the next boundary between process slices once the budget
-  is spent, and inside an allocation only past an overshoot or at the heap's
-  ceiling. **Not yet:** the boundary is the end of a time step.
+  the committed heap, which includes the young budget. The factor is a constant
+  of the build.
+- A collection runs at the end of a time step once the budget is spent, and
+  inside an allocation only past an overshoot or at the heap's ceiling.
 - The heap may be given a ceiling. Reaching it collects everything and, if that
-  is not enough, ends the run with a located fatal that lists live bytes by
-  class. **Not yet:** the fatal has no such list.
-- Allocation blocks and the buffer of logged objects belong to a worker.
-  Suspended frames come from an allocator the collector can walk, each with a
-  flag set when it resumes. **Not yet:** one global allocation state, and frames
-  that register themselves in a list.
+  is not enough, ends the run with a located fatal.
+- There is one global allocation state, and frames register themselves in a
+  list.
 - The metadata is laid out so that stopped workers can mark in parallel; the
-  marker itself stays single-threaded until a workload needs more.
+  marker itself stays single-threaded.
 - Finalizers run in the collection that finds their object dead.
 - `std::weak_reference` is weak by its class, not by a mark on the pointer: the
   class's trace map leaves the referent out, and after marking the collector
@@ -194,16 +158,13 @@ them in step.
 
 - A `ref` into relocatable storage (a container element) is a fat record holding
   the indirection and any offsets, listed in its container, which repoints its
-  records when it relocates; other refs cost nothing. **Not yet:** containers keep
-  a relocation counter that refs re-check on access.
-- How value-semantics copies are implemented (copy-on-write, eager copies, copy
-  elision) is open until data on how designs copy containers is available.
-- Queues and dynamic arrays are growable ring buffers; a middle insert or delete
-  shifts the shorter side. **Not yet:** dynamic arrays are exact-size and a queue
-  edit always shifts the later elements.
+  records when it relocates; other refs cost nothing. Containers keep a
+  relocation counter that refs re-check on access.
+- Dynamic arrays are exact-size and a queue edit always shifts the later
+  elements.
 - Operations that need no memory management are compiled inline; the rest call
   the runtime. Generated code stays lean, not over-inlined. A queue's element
-  operations are the exception (next bullet). **Not yet:** every other container
+  operations are the exception (next bullet). Every other container
   and string operation except element access and `size()` is a runtime call.
 - One container engine is written once, in the runtime's C++. It is also
   compiled to LLVM bitcode that the backend links into each design module that
@@ -212,19 +173,13 @@ them in step.
   constant function pointers in that descriptor, and becomes a direct call once
   inlined. Single-element operations inline, loops stay one copy per layout, and
   sites that run once and memory management stay runtime calls
-  (`dynamic-arrays.md`, "The queue engine as linked bitcode"). **Not yet:** only
+  (`dynamic-arrays.md`, "The queue engine as linked bitcode"). Only
   the queue uses it; dynamic arrays, associative arrays and strings interpret a
   layout descriptor in the runtime.
-- Associative arrays are ordered, cache-friendly B-trees; hash indexing is added
-  only if measured to be worth it. **Not yet:** a hash map with a sorted index
-  rebuilt after each insert or delete.
-- An associative array's map is specialized per key type. **Not yet:** every key
-  is serialized to bytes.
+- Associative arrays are a hash map with a sorted index rebuilt after each
+  insert or delete.
+- Every associative-array key is serialized to bytes.
 - Array methods with a per-element expression (sort with a key, find, unique,
-  reductions with a clause) call a runtime routine with a generated per-element
-  callback and an environment record. **Not yet:** expanded by the frontend into
-  primitive IR.
-- Virtual calls dispatch through a per-class method table. A per-call-site
-  inline cache is deferred until benchmarked (`docs/TODO.md`).
-- A wait on a class property is woken by one notifier per object. **Not yet:**
-  hidden per-property notifier fields.
+  reductions with a clause) are expanded by the frontend into primitive IR.
+- Virtual calls dispatch through a per-class method table.
+- A wait on a class property is woken by hidden per-property notifier fields.
