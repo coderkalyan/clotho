@@ -36,7 +36,7 @@ means Clotho synthesizing IR (a temp net, a `$strobe` task), never logic synthes
   purity, read sets, sensitivity verification, register/latch/cone classification, clock
   domains, dedup keys.
 - **Emit time, in the backend:** combine and expand freely, never write back (loop
-  unrolling, cone fusion as in `comb-fusion.md`, register-inference materialization,
+  unrolling, cone fusion as in `comb-logic.md`, register-inference materialization,
   mux-tree emission).
 - Cut (target-dependent or timing-driven, the downstream tool's job): Boolean
   optimization (AIG/ABC-class), retiming, resource sharing, FSM state *minimization*,

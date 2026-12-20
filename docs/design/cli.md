@@ -59,7 +59,7 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   identical unit IR; `never-x` counts the 4-state signals the x/z analysis proves never
   x, never z and both; `tier-up` reports what `--tier-up` swapped, when and in what time;
   `eager` lists the combinational values their readers need only on some paths
-  (`eager-values.md`).
+  (`comb-logic.md`).
 - `--sanitize <list>` (B,R): instrumentation reported to stderr, non-fatal, never
   changing computed results: `bounds` (any out-of-range index incl. x/z, empty-queue
   pop), `divzero` (2-state divide/modulo by zero still yields 0 — LRM 11.4.3's x made

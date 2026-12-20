@@ -48,7 +48,7 @@ policy.
   reactive-home tag (bit 1) are mutually exclusive, and the scheduler's
   reactive test is "bit 1 set and bit 0 clear", so a pointer carrying both
   reads as neither. A comb-fused reactive *coroutine* group is fine
-  (`docs/design/comb-fusion.md`).
+  (`docs/design/comb-logic.md`).
 - A reactive-home continuous process always runs before any program
   procedural code in the Reactive region: its own ring (`clotho.reactive_cont`,
   bit 2 on the home tag) with strict pop priority, so a program `initial`
