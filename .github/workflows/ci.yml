@@ -175,8 +175,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
-            build/_deps/*-src
-            build/_deps/*-subbuild
+            build-ci/_deps/*-src
+            build-ci/_deps/*-subbuild
           key: deps-${{ matrix.name }}/${{ hashFiles('CMakeLists.txt') }}
 
       # The libsva build, which the zig (setup-toolchain.sh) and libsva pins fix.
@@ -213,12 +213,10 @@ jobs:
           if command -v ccache > /dev/null; then
             launcher="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
           fi
-          # A release build leaves out `lsp` and `dap`; CI builds them so their
-          # tests run on every platform.
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
-            -DCLOTHO_LSP=ON -DCLOTHO_DAP=ON \
+          # The `ci` preset (CMakePresets.json) is what every job shares: Release,
+          # plus `lsp` and `dap`, which a release build leaves out, so their tests
+          # run on every platform. A job adds the toolchain and its own flags.
+          cmake --preset ci \
             -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
             -DCMAKE_C_COMPILER="$LLVM_PREFIX/bin/clang$EXE" \
             -DCMAKE_CXX_COMPILER="$LLVM_PREFIX/bin/clang++$EXE" \
@@ -227,7 +225,7 @@ jobs:
 
       - name: Build
         id: build
-        run: cmake --build build --target clotho_test clotho_cli
+        run: cmake --build --preset ci
 
       - name: Test
         env:
@@ -240,14 +238,14 @@ jobs:
           # One CTest entry per test file (CMakeLists.txt), run in parallel. Each
           # entry passes --duration, so a hard crash (which prints no doctest
           # summary at all) still names its case in that entry's output.
-          ctest --test-dir build --output-on-failure -j "$(getconf _NPROCESSORS_ONLN)"
+          ctest --preset ci -j "$(getconf _NPROCESSORS_ONLN)"
 
       # End-to-end proof the JIT actually executes on this host, independent of
       # the doctest harness: parse, lower, compile, run.
       - name: Smoke test the CLI
         run: |
           set -eux
-          exe=build/clotho
+          exe=build-ci/clotho
           if [ -f "$exe.exe" ]; then exe="$exe.exe"; fi
           out=$("$exe" run examples/initial.v)
           echo "$out"
@@ -259,7 +257,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: clotho-linux-x64
-          path: build/clotho
+          path: build-ci/clotho
           retention-days: 1
 
       - name: ccache statistics
@@ -289,8 +287,8 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: |
-            build/_deps/*-src
-            build/_deps/*-subbuild
+            build-ci/_deps/*-src
+            build-ci/_deps/*-subbuild
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
       - name: Save the Zig cache
