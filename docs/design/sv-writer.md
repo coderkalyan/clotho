@@ -2,8 +2,7 @@
 
 Decisions for `legalize::materialize` / `sidecar` (`src/legalize/Materialize.{h,cpp}`,
 `SynthConfig.h`), the `synth` command's writer. Normative; code that disagrees is
-drift unless the decision here changes first. **Not yet** marks a decision the code
-does not follow today. The writer is a *rewriter* of the lowered IR into normalized,
+drift unless the decision here changes first. The writer is a *rewriter* of the lowered IR into normalized,
 semantically equivalent SystemVerilog; `clotho fmt` (formatter.md) is a respacer of
 source text and shares nothing with it but possibly the output buffer.
 
@@ -38,11 +37,7 @@ source text and shares nothing with it but possibly the output buffer.
 
 - Precedence-aware, one output buffer, hand-rolled number formatting. The earlier
   fully-parenthesized `optional<string>`-per-node + `ostringstream`-per-constant
-  printer ran at 128 MB/s (27 ms for 3.46 MB on hazard3, mostly brackets); target
-  ≥500 MB/s and smaller output. **Not yet:** a memoized `can_render` pre-pass in
-  place of `optional` threaded through nodes (`emit_fn` still returns `optional`);
-  output to a caller-supplied sink (`std::string`, `FILE*`, span) so a large design
-  is never fully resident.
+  printer ran at 128 MB/s (27 ms for 3.46 MB on hazard3, mostly brackets).
 
 ## Structure retention
 
@@ -55,21 +50,15 @@ source text and shares nothing with it but possibly the output buffer.
   deliberate normalization, so output is not re-parameterizable), generate blocks
   (folded into the parent; they survive only as `name[3]` substrings, so v1 emits
   unrolled instances with exact original names), definition identity (a module
-  instantiated twice is lowered twice). Retaining generate scopes is frontend work,
-  not emitter work.
+  instantiated twice is lowered twice).
 
 ## Hierarchy and config
 
 - `Hierarchy::Flat`: one module, mangled paths; the fallback and test oracle, not
   the product. `Hierarchy::Instances` (default): one module per instance, port maps
   reconstructed, names exact. Every definition is per-instance.
-- **Not yet:** `Hierarchy::Deduped` (instances whose process set and signal types
-  hash identically share one definition); full fidelity needs definition-level
-  lowering.
 - `SynthConfig` is a plain defaulted struct, one field per contested decision.
-  Today: `target` (`V2005`/`SV2017`, default SV2017) and `hierarchy`. **Not yet:**
-  `materialize_mux_trees`, `emit_sidecar`, `emit_source_locs`, `indent_width`,
-  `wrap_column` (the CLI's `--no-legalize`, `--sidecar` stand in), and
+  Today: `target` (`V2005`/`SV2017`, default SV2017) and `hierarchy`.
   `honour_full_case`/`honour_parallel_case` live on `legalize::Options`, not
   `SynthConfig`.
 
@@ -78,5 +67,3 @@ source text and shares nothing with it but possibly the output buffer.
 - Landed: precedence-aware printer, 1:1 structural path, `SynthConfig` + 2005
   target with the slang re-parse check, `Instances` with port-map reconstruction,
   sidecar.
-- **Not yet:** `Deduped` by content hash (hazard3 emits one `hazard3_alu`, not one
-  per instance).
