@@ -1557,8 +1557,8 @@ int main(int argc, char** argv) {
     // `lint`: the diagnostics ARE the artifact, so stop here.
     //
     // Note what this does NOT claim to be. `build` already elaborates, lowers,
-    // analyses and reports exactly the same diagnostics before it writes anything
-    // (docs/design/cli.md), so lint is not a different pipeline -- it is that
+    // analyses and reports exactly the same diagnostics before it writes
+    // anything, so lint is not a different pipeline -- it is that
     // pipeline with no artifact and its own exit-status rule. Its real reason to
     // exist separately is to be the home of the third severity policy,
     // which does not exist yet: today lint
