@@ -3,7 +3,7 @@
 A SystemVerilog `event` looks like a variable but behaves like an object. `-> e`
 triggers it, `@(e)` waits for the next trigger, and `e.triggered` asks whether it
 fired in the current time step. An event variable is also a *handle*: `a = b`
-makes two names for one event (LRM 15.5.5 calls this merging), `a = null`
+makes two variables refer to one event (LRM 15.5.5 calls this merging), `a = null`
 detaches one, and events can sit in arrays, queues, structs, class properties and
 subroutine arguments like any other value. This document explains how Clotho
 models that, and what to keep in mind when changing it.
@@ -18,7 +18,7 @@ bookkeeping for nonblocking triggers and waveform dumping.
 
 This one choice does most of the work. Because the variable is just a word:
 
-- `a = b` copies the word, so both names reach the same object and a trigger
+- `a = b` copies the word, so both variables refer to the same object and a trigger
   through either wakes waiters on both. That is exactly what merging means.
 - `a = null` stores 0, and `a == b` compares addresses.
 - An event inside an array, queue, struct or class, or passed as an argument,
@@ -43,7 +43,7 @@ stores.
 leading event control as a sensitivity list: for signals it subscribes the
 block once, before time 0, instead of re-arming the wait on every iteration.
 Events get the same treatment, with a permanent node from a per-design array
-linked once onto the object. That is only correct while `e` names the same
+linked once onto the object. That is only correct while `e` refers to the same
 object for the whole run, because a permanent node cannot follow a
 reassignment. So the frontend scans the whole design for anything that could
 retarget an event variable (an assignment to one, or an `output`, `inout` or
@@ -95,7 +95,7 @@ The frontend turns every form of event reference (a name, a hierarchical path,
 an array element, a struct or class member, any nesting of these) into a handle
 value, and trigger, wait and `.triggered` all take that value. Event ports are
 the one place that is not a copy: a child's event port is collapsed onto the
-parent's signal, so `-> e` in the child and `@(e)` in the parent name the same
+parent's signal, so `-> e` in the child and `@(e)` in the parent refer to the same
 object (LRM 15.5.5).
 
 ## Things that are easy to get wrong
@@ -116,7 +116,7 @@ object (LRM 15.5.5).
   becomes unreachable, since nothing can trigger it any more.
 - **Waveforms follow the object, not the variable.** An event dumps as a bare
   pulse per trigger. At `$dumpvars` the dump attaches to the object the variable
-  names then, so reassigning the variable later does not move the trace.
+  refers to then, so reassigning the variable later does not move the trace.
 
 ## Designs that were not taken
 
