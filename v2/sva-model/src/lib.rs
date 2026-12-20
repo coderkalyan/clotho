@@ -196,6 +196,70 @@ pub fn tight<Z: Valuation + Clone>(w: &[Letter<Z>], r: &Seq) -> Spans {
     }
 }
 
+/// How far into a tail of ⊤ a match can need to reach: if u⊤^k ⊨ R tightly
+/// for some k ≥ 1, then for some 1 ≤ k ≤ `horizon(r)`.
+///
+/// Label every letter of a match with the Boolean that reads it. In `b` that
+/// is `b`. A letter of an operand's match keeps the label it has there, tagged
+/// with which operand that is; the letter `##0` shares takes its label in R2.
+/// Under `intersect` a letter has the pair of its two labels. `horizon`
+/// counts the labels R has.
+///
+/// Take two matches of R and a letter of each, with the same label, the first
+/// letter a ⊤. Then the first match up to and including its letter, followed
+/// by the second match after its letter, is a match of R. This is by
+/// induction on R: equal labels put both letters in matches of the same
+/// operand, or under `intersect` of both, and those are spliced. For
+/// `first_match` the spliced word has no shorter match either. A prefix of it
+/// that stops before the ⊤ is a proper prefix of the first match. One that
+/// includes the ⊤ has a ⊥ in the dual word, and a word with a ⊥ is no match
+/// of anything: every letter of a match is read by a Boolean, and ⊥ satisfies
+/// none.
+///
+/// In a match u⊤^k with k > `horizon(r)`, two of the ⊤ have the same label.
+/// Splicing the match with itself at those two removes the letters from the
+/// first to just before the second, and leaves a match u⊤^j with 1 ≤ j < k.
+fn horizon(r: &Seq) -> usize {
+    match r {
+        Seq::Bool(_) => 1,
+        Seq::Empty => 0,
+        Seq::Concat(r1, r2) | Seq::Fusion(r1, r2) | Seq::Or(r1, r2) => horizon(r1) + horizon(r2),
+        Seq::Intersect(r1, r2) => horizon(r1) * horizon(r2),
+        Seq::FirstMatch(r) | Seq::Repeat(r) => horizon(r),
+    }
+}
+
+/// 2^**P** for no propositions that matter: the letters of a word of ⊤ alone.
+#[derive(Clone)]
+enum Never {}
+
+impl Valuation for Never {
+    fn holds(&self, _: Prop) -> bool {
+        match *self {}
+    }
+}
+
+/// Whether the empty word tightly satisfies `r`.
+#[must_use]
+pub fn admits_empty(r: &Seq) -> bool {
+    tight::<Never>(&[], r).holds(0, 0)
+}
+
+/// Whether `r` is nondegenerate (F.5.2): some nonempty finite word tightly
+/// satisfies it.
+///
+/// If a word w does, so does ⊤^|w|, by induction on R. ⊤ satisfies every
+/// Boolean. For `first_match`, a nonempty proper prefix of ⊤^|w| is all ⊥ in
+/// the dual word, and the empty prefix is no match of the operand because it
+/// is a prefix of w as well. So it is enough to try ⊤^k, and [`horizon`] says
+/// for which k.
+#[must_use]
+pub fn nondegenerate(r: &Seq) -> bool {
+    let top: Vec<Letter<Never>> = (0..horizon(r)).map(|_| Letter::Top).collect();
+    let spans = tight(&top, r);
+    (1..=top.len()).any(|k| spans.holds(0, k))
+}
+
 /// Whether a letter satisfies `b` (F.5). ⊤ ⊨ b and ⊥ ⊭ b for every `b`,
 /// constants included.
 fn satisfies<Z: Valuation>(letter: &Letter<Z>, b: &Bool) -> bool {

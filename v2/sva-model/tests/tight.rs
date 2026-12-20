@@ -12,7 +12,7 @@ use common::{
     words,
 };
 use sva_model::Letter::{Bottom, Top};
-use sva_model::{Bool, Letter, Seq, tight};
+use sva_model::{Bool, Letter, Seq, admits_empty, nondegenerate, tight};
 
 type Word = [Letter<Bits>];
 
@@ -184,4 +184,35 @@ fn a_subword_is_judged_as_a_word_of_its_own() {
             }
         }
     }
+}
+
+#[test]
+fn a_sequence_is_nondegenerate_if_it_matches_a_nonempty_word() {
+    let t = || constant(true);
+
+    // The examples of 16.12.22. `(1'b1) intersect (1'b1 ##1 1'b1)` can never
+    // be matched.
+    let never = intersect(t(), concat(t(), t()));
+    assert!(!nondegenerate(&never));
+    assert!(!admits_empty(&never));
+
+    // `1'b1[*0]` admits only empty matches.
+    assert!(!nondegenerate(&Seq::Empty));
+    assert!(admits_empty(&Seq::Empty));
+
+    // `a[*0:2]` admits an empty match and the nonempty ones `a` and `a[*2]`.
+    let up_to_two = or(Seq::Empty, or(prop(A), concat(prop(A), prop(A))));
+    assert!(nondegenerate(&up_to_two));
+    assert!(admits_empty(&up_to_two));
+
+    // The empty match is the first one, so it is the only one.
+    assert!(!nondegenerate(&first_match(up_to_two)));
+
+    // Twos and threes of `1` have their shortest common match at six letters.
+    let six = intersect(
+        repeat(concat(t(), t())),
+        repeat(concat(t(), concat(t(), t()))),
+    );
+    assert!(nondegenerate(&six));
+    assert!(!admits_empty(&six));
 }
