@@ -2013,8 +2013,7 @@ endmodule
     CHECK_FALSE(contains(r.err, "flatten:"));
 }
 // LRM 11.11: the member `-T min|typ|max` selects (default typ) replaces each
-// min:typ:max expression, operand by operand. A delay and a plain expression are
-// checked; expected values are the oracle's (oracle/120 t01, t05).
+// min:typ:max expression, operand by operand, in a delay and in a plain expression.
 TEST_CASE("cli: -T selects the member of a min:typ:max expression") {
     const Scratch  s;
     const fs::path design = s.write("design.sv", R"(`timescale 1ns/1ns

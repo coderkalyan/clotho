@@ -4313,10 +4313,8 @@ TEST_CASE("%m in a package class method called from a module is the method's pat
 
 // LRM 8.5: a class parameter read through a handle is selected like any value of its
 // type (11.5.1 bit and part selects, 7.4.5 unpacked index, 7.2.1 packed struct
-// member). Expected values are the oracle's (oracle/122); the null handle is undecided
-// there and untested. The handle expression is evaluated for its side effects (the
-// maintainer's decision; LRM 8.5 does not say), and two specializations keep their own
-// values (8.25).
+// member). The handle expression is evaluated for its side effects, and two
+// specializations keep their own values (8.25).
 TEST_CASE("class parameter through a handle as a select base") {
     CHECK(run_capture(R"SV(
 typedef struct packed { logic [3:0] a; logic [3:0] b; } S_t;
