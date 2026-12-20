@@ -14,8 +14,7 @@ does.
 - Where the LRM allows more than one behavior, Clotho picks the fastest, then
   the simplest.
 - Ambiguous clauses and deliberate interpretations are documented at the code
-  that implements them, and in the feature's design document if it has one,
-  citing the LRM text.
+  that implements them, citing the LRM text.
 - Open-source simulators such as Icarus Verilog and Verilator are a
   cross-check. Event-driven simulators are useful oracles; cycle-based
   simulators are not oracles for event semantics. A disagreement with the LRM

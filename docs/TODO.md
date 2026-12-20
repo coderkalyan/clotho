@@ -19,8 +19,7 @@ Rules; `tests/todo_test.cpp` enforces those on shape:
   closes the whole entry and deletes it. Closing some children, or replacing an
   entry with a narrower one, needs the maintainer's approval, and a split then
   follows mechanism lines, never easy shape against hard shape.
-- An entry or child is at most three lines. Why a mechanism is hard or how to
-  build it belongs in `docs/design/`; why a change was made belongs in its
+- An entry or child is at most three lines. Why a change was made belongs in its
   commit message.
 - No source line numbers, internal phase labels, measurements, oracle results
   or history. Those go stale; the code and the commit log keep them.
