@@ -1446,3 +1446,15 @@ if(CLOTHO_SANITIZE)
     endif()
   endforeach()
 endif()
+
+# `cmake --build <dir> --target format` formats the lines changed against HEAD
+# (cmake/Format.cmake). Defined only where git-clang-format is installed.
+find_program(GIT_CLANG_FORMAT git-clang-format)
+if(GIT_CLANG_FORMAT)
+  add_custom_target(format
+    COMMAND "${CMAKE_COMMAND}" -DGIT_CLANG_FORMAT=${GIT_CLANG_FORMAT}
+            -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Format.cmake"
+    USES_TERMINAL
+    VERBATIM)
+endif()
