@@ -97,6 +97,56 @@ TEST_CASE("final runs after an explicit $finish") {
     )") == "before finish\nfinal ran\n");
 }
 
+// LRM 6.8 runs a declaration initializer before any initial procedure starts, and
+// 20.2 ends the simulation at $finish: the initial procedure never starts.
+TEST_CASE("an initial procedure does not start after $finish in a declaration initializer") {
+    CHECK(run_capture(R"(
+        module top;
+            function int f();
+                $finish(0);
+                return 1;
+            endfunction
+            int v = f();
+            initial $display("initial ran");
+        endmodule
+    )") == "");
+}
+
+// The second instance's initializer must not start once the first has finished
+// the simulation; the first one to run prints once.
+TEST_CASE("a second initializer does not run after $finish in the first") {
+    CHECK(run_capture(R"(
+        module m;
+            function int f();
+                $display("initializer ran");
+                $finish(0);
+                return 1;
+            endfunction
+            int v = f();
+        endmodule
+        module top;
+            m a();
+            m b();
+        endmodule
+    )") == "initializer ran\n");
+}
+
+// LRM 9.2.3: a final procedure runs once when simulation ends by $finish, also
+// when the $finish came before any procedure started.
+TEST_CASE("final runs once after $finish in a declaration initializer") {
+    CHECK(run_capture(R"(
+        module top;
+            function int f();
+                $finish(0);
+                return 1;
+            endfunction
+            int v = f();
+            initial $display("initial ran");
+            final $display("final ran");
+        endmodule
+    )") == "final ran\n");
+}
+
 // Multiple final blocks all run; Clotho orders them in source order.
 TEST_CASE("multiple final blocks run in source order") {
     CHECK(run_capture(R"(

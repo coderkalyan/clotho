@@ -1649,6 +1649,16 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // wait queue is scanned before priming.
     emit_run_once(Activation::PreInit, wheel, procs);
 
+    // A $finish taken by an initializer ends the run before anything starts: no
+    // Preponed sample, no seed, and the exit the drain takes runs the finals.
+    auto* fn    = b_.GetInsertBlock()->getParent();
+    auto* wdone = llvm::BasicBlock::Create(ctx_, "wheel.done", fn);
+    if (design_has_finish()) {
+        auto* started = llvm::BasicBlock::Create(ctx_, "preinit.done", fn);
+        b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), finishing_gv()), b_.getInt8(0)), wdone, started);
+        b_.SetInsertPoint(started);
+    }
+
     // Time zero has no preceding wheel tick, so its Preponed sample happens
     // here rather than in the post-tick block. After PreInit, so a sample sees
     // declaration initializers; before the seed, so it precedes every
@@ -1668,14 +1678,12 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // wave. All subscriptions land before the drain, so no scan reads an empty slot.
     emit_seed(wheel, procs);
 
-    auto* fn      = b_.GetInsertBlock()->getParent();
     auto* check   = llvm::BasicBlock::Create(ctx_, "active.check", fn);
     auto* body    = llvm::BasicBlock::Create(ctx_, "active.body", fn);
     auto* destroy = llvm::BasicBlock::Create(ctx_, "active.destroy", fn);
     auto* cont    = llvm::BasicBlock::Create(ctx_, "active.cont", fn);
     auto* wcheck  = llvm::BasicBlock::Create(ctx_, "wheel.check", fn);
     auto* wtick   = llvm::BasicBlock::Create(ctx_, "wheel.tick", fn);
-    auto* wdone   = llvm::BasicBlock::Create(ctx_, "wheel.done", fn);
     // The Active region is entered from its own entry edges. The loop that takes each activation back
     // to `check` is not one, so the trace sees a `region` event each time control returns to it.
     auto* active_in = trace_on() ? llvm::BasicBlock::Create(ctx_, "active.enter", fn) : check;
