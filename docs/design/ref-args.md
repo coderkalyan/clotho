@@ -6,9 +6,9 @@ element of an unpacked array (`arr[i]`, const/dynamic/nested index): one
 complete slot either way. Decisions are normative; code that disagrees is
 drift unless the decision changes first.
 
-**Not yet:** array/struct/string/real `ref` type; a `ref` actual that is a
-bit/part-select or sub-slot (slang rejects the select outright; a struct-member
-actual needs struct support); function `output`/`inout`. Each fails loud.
+Array/struct/string/real `ref` type; a `ref` actual that is a
+bit/part-select or sub-slot (slang rejects the select outright); function
+`output`/`inout`. Each fails loud.
 
 ## Decisions
 

@@ -44,8 +44,6 @@ here. Status: landed.
   multi-event list stays guarded loud.
 - Rejected: a toggling 1-bit wire per event — leaks a phantom wire into VCD,
   z-elision and domain analysis, and `.triggered` still needs the timestamp.
-- `wait fork` is deferred independently of events (it needs the live-child set a
-  `fork` does not retain).
 
 ## Oracle
 

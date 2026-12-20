@@ -34,12 +34,6 @@ This is the record of why. Nothing in it is a live decision.
   dynamic selects and arrays, Call, runtime write-backs, strings, constants with
   x/z bits (casez wildcards); anything unlisted stays generic.
 
-## If revisited
-
-The way back to default-on is specializing storage, not ops: static never-x
-inference (`never-x-inference.md`; proven-clean signals get native storage, no
-runtime discriminant, but cannot cover transiently-x reset signals) or dynamic
-2-state storage (per-signal clean bit, must-only fast store, reconstruct on
-read; covers them but is a dual representation). Two narrow stores in place of
+Two narrow stores in place of
 the packed store measured a regression: the win is in width/representation, not
 store packing.

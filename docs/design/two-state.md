@@ -6,11 +6,9 @@ plane at all. This is normative for tier-3 2-state handling; the sections
 below are the as-built design (originally written as a proposal, now accurate
 to the shipped code).
 
-**Not yet:** `**` on a 2-state operand still routes through the 4-state
-`rt_pow` runtime call instead of a native exponentiation-by-squaring loop;
-comparisons/reductions/logicals emit a 4-state 1-bit result that instcombine
-folds to native rather than lowering natively. Both are perf follow-ups, not
-correctness gaps.
+`**` on a 2-state operand routes through the 4-state
+`rt_pow` runtime call; comparisons/reductions/logicals emit a 4-state 1-bit
+result that instcombine folds to native.
 
 ## Representation
 
