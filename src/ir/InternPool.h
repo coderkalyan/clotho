@@ -64,7 +64,7 @@ constexpr uint32_t plane_bytes(uint32_t width) {
 
 // The widest integer a value can be held in: LLVM's IntegerType::MAX_INT_BITS, which
 // the backend asserts it equals (this layer does not see LLVM). Values of any width up to
-// it are plain LLVM integers (docs/design/kernel.md, "Values"); a wider one has no
+// it are plain LLVM integers; a wider one has no
 // representation, and the frontend refuses it at the declaration or expression that
 // introduces the width.
 constexpr uint32_t max_integer_bits = 1u << 23;

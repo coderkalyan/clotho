@@ -350,7 +350,7 @@ void rt_wide_ins(void*           mm,
 // out = a * b (rt_wide_mul), a / b (rt_wide_udiv, rt_wide_sdiv) or a % b (rt_wide_umod,
 // rt_wide_smod) of two `width`-bit values. The backend calls these for an operand wider
 // than `wide_arith_bits` (128), where LLVM's own lowering is a bit-serial divide and a
-// multiply whose compile time grows as width^2 (docs/design/kernel.md).
+// multiply whose compile time grows as width^2.
 //
 // `out`, `a` and `b` are little-endian arrays of ceil(width / 64) words, the in-memory
 // layout of an i(width), with the bits above `width` zero in both operands and in the

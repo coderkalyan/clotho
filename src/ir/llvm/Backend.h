@@ -3433,7 +3433,7 @@ private:
     llvm::FunctionCallee xz_audit_violation_fn();
 
     // Under CLOTHO_EXTRA_ASSERTS, check a 4-state value's invariants where it is
-    // stored, passed or returned (docs/design/kernel.md, Values); emits nothing
+    // stored, passed or returned; emits nothing
     // otherwise. `at` locates the report.
     void emit_encoding_check(Plane v, bool four, Index at);
 

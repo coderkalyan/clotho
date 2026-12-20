@@ -211,7 +211,7 @@ std::string unpack_ascii(const char* buf, uint32_t len);
 // NOTE: byte 31 holds the length rather than the remaining capacity (fbstring's
 // form, where a full string's zero marker doubles as its terminator). That form
 // buys a 31st inline character and costs the all-zero empty string; zero-is-empty
-// was chosen (docs/design/kernel.md, Storage).
+// was chosen (docs/design/data-model.md).
 //
 // The length is explicit (O(1) str_len) and authoritative; a NUL terminator is
 // ALSO maintained at byte[len] so str_data() is a valid C string (C interop /

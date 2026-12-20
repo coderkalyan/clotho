@@ -743,8 +743,8 @@ bool Backend::is_void(Ref type) const {
 }
 
 // Whether a scalar formal or result of IR type `type` crosses a call in the
-// 4-state form, the (i(2W), iW) plane pair. A 2-state one is one native iW
-// (docs/design/kernel.md, Calls and the runtime boundary); the IR type decides
+// 4-state form, the (i(2W), iW) plane pair. A 2-state one is one native iW;
+// the IR type decides
 // and nothing about the value does.
 bool Backend::abi_four_state(Ref type) const {
     return mod_.pool.layout(type).domain == Domain::Four;

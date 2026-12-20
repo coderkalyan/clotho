@@ -1,4 +1,4 @@
-// The 4-state encoding assertions (docs/design/kernel.md, Values). No design can
+// The 4-state encoding assertions. No design can
 // break the encoding -- a violation is an internal error -- so the three halves are
 // tested apart: the predicate over constants, the report at the function that prints
 // it, and whether the build plants the check at all.
