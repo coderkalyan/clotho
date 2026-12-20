@@ -619,7 +619,7 @@ enum class ForkKind : uint32_t {
 // lower_fork / lower/Subroutines.cpp's build_fork_child). They are rvalues, not places: the shared
 // variable lives in the box, which the GC keeps alive off each child's own frame,
 // so a child may outlive the activation that declared the variable. That holds for
-// every join kind, `join` included -- see docs/design/fork-join.md for why the
+// every join kind, `join` included -- see docs/design/processes.md for why the
 // predecessor's ArgDir::Ref pointer into the parent frame was not sound even
 // there. The list is shared rather than per-child because a child that never
 // touches a capture only carries one unused scalar parameter, and one list keeps
@@ -637,7 +637,7 @@ struct ForkInfo {
 // instruction performs. Split across three tags rather than one, so value-ness and
 // suspension are properties of the TAG (which every analysis keys on) rather than of
 // the payload: ProcQuery yields a value, ProcCtl does not, ProcWait parks.
-// See docs/design/process-class.md.
+// See docs/design/processes.md.
 // u32-wide (not u8) so ProcCtlInfo has no padding: the ExtraPayload concept
 // requires a unique object representation.
 enum class ProcOp : uint32_t {
@@ -2166,7 +2166,7 @@ struct Inst {
         // suspends the parent until all children complete. `ForkKind::Join` and
         // `JoinAny` park the parent and are legal only inside a coroutine (a process
         // or a task); `JoinNone` parks nobody and is legal in a plain FUNCTION body
-        // too, which is what LRM 13.4.4 requires (docs/design/fork-join.md).
+        // too, which is what LRM 13.4.4 requires (docs/design/processes.md).
         // LRM 9.3.2.
         Fork,
 
@@ -2580,7 +2580,7 @@ struct Inst {
         // Every one carries `extra -> ProcCtlInfo`, whose `op` selects the method.
         // A thread's control block is native, untraced storage (a static slot per
         // process, a pooled record per fork child) and a `process` handle is an
-        // ordinary class handle onto it; see docs/design/process-class.md.
+        // ordinary class handle onto it; see docs/design/processes.md.
         //
         // Value-producing: `process::self()`, `p.status()`, `p.get_randstate()`.
         ProcQuery,

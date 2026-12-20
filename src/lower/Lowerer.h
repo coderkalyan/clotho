@@ -765,7 +765,7 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 }
 
 // Every symbol a fork child references anywhere in a body: the candidates for a
-// capture box (docs/design/fork-join.md). Run over a body before it is lowered,
+// capture box (docs/design/processes.md). Run over a body before it is lowered,
 // because a boxed variable is boxed for every access, the ones before the `fork`
 // included, and so has to be known when its declaration is reached.
 //
@@ -780,7 +780,7 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 // carry only a packed integral or a dynamic array, which is why `join` refused a
 // string / real / unpacked / queue / handle local outright. `join`'s "the parent
 // outlives every child" also has one real counterexample: `kill` on a joining parent
-// (docs/design/process-class.md), which left a child holding a pointer into a freed
+// (docs/design/processes.md), which left a child holding a pointer into a freed
 // coroutine frame. One storage rule for all three kinds retires both problems, and
 // costs nothing in a body whose forks capture nothing.
 struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
@@ -1002,7 +1002,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 // it refuses everywhere else.
                 break;
             case StatementKind::DisableFork:
-                // Lowerable everywhere else (LRM 9.6.3, docs/design/process-class.md
+                // Lowerable everywhere else (LRM 9.6.3, docs/design/processes.md
                 // ), but not here, and the reason is identity rather than region: an
                 // action block is not a thread of its own -- it is pended as a task
                 // body and runs on the monitor process's control block -- so the
@@ -5445,7 +5445,7 @@ private:
         const ValueSymbol* this_var = nullptr;
         // Captured automatics that live in a GC box rather than in the frame, so a
         // fork child can share them after this activation is gone (LRM 9.3.2,
-        // docs/design/fork-join.md). Consulted by value_lvalue BEFORE localmap: a
+        // docs/design/processes.md). Consulted by value_lvalue BEFORE localmap: a
         // boxed formal keeps its localmap entry, the ABI's copy-in slot, but every
         // access goes through the box.
         struct Boxed {
@@ -6513,7 +6513,7 @@ private:
     // The named begin blocks enclosing the statement currently being lowered,
     // outermost first. They extend the %m hierarchical name (LRM §21.2.1.5), and
     // a `disable` resolves its target against them (LRM 9.6.2 — a lexically
-    // enclosing target is the form V1 lowers, see docs/design/disable.md).
+    // enclosing target is the form V1 lowers, see docs/design/processes.md).
     // Saved/cleared around subroutine body lowering: a body is built at its first
     // call site, whose block nesting is not the body's — which is also what makes
     // "the target encloses me in the same unit" decidable from this stack alone.

@@ -542,7 +542,7 @@ std::vector<llvm::Constant*> Backend::class_elem_leaves(Ref class_ref) {
 // The built-in `process` class is the one class that owns a native resource instead
 // of a managed property: a reference on the control block its object names, which
 // the finalizer drops and the block's weak memo of the object goes with
-// (docs/design/process-class.md).
+// (docs/design/processes.md).
 //
 // It RUNS DURING A COLLECTION, from rt_gc_collect's finalize pass, so it must
 // not allocate (the heap is mid-sweep and the mutator's bump range is not the

@@ -49,7 +49,7 @@ void check_rejected(std::string_view source, std::string_view needle) {
 
 // The `process` class (LRM 9.7). A thread's control block is native storage -- a
 // static slot per process, a pooled record per fork child -- and a `process` handle
-// is an ordinary class handle onto it. See docs/design/process-class.md.
+// is an ordinary class handle onto it. See docs/design/processes.md.
 //
 // ORACLE. iverilog 13 cannot parse the class at all (`process p;` is a syntax
 // error), so it scores nothing here. Verilator 5.050 implements self / status /
@@ -62,7 +62,7 @@ void check_rejected(std::string_view source, std::string_view needle) {
 
 // Verilator-scored: `process::self()` twice in one thread compares equal. Clotho
 // memoizes one object per control block to get this, because a class-handle `==` is
-// a bare pointer compare (docs/design/process-class.md).
+// a bare pointer compare (docs/design/processes.md).
 TEST_CASE("process: self() is stable within a thread") {
     const std::string out = run_capture(R"(
         module t;

@@ -3800,7 +3800,7 @@ TEST_CASE("gc: an object rooted only by an interface-class handle survives") {
 // with a finalizer for any native resource it owns. A `process` object (LRM 9.7) is a
 // handle onto a thread's control block, a native record the collector never scans; the
 // object is the collected half, and its finalizer drops the reference it holds on the
-// block and clears the block's weak memo of it (docs/design/process-class.md).
+// block and clears the block's weak memo of it (docs/design/processes.md).
 //
 // The object used to be allocated outside the heap yet typed as a class handle, so the
 // first collection that found one in design state, a class property or a container was

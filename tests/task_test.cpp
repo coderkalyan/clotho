@@ -709,7 +709,7 @@ TEST_CASE("disable of an enclosing block inside a task leaves that block") {
     )") == "t done at 5\n");
 }
 
-// LRM 9.6.2 ends "all activities enabled within the named block" (docs/design/disable.md), and
+// LRM 9.6.2 ends "all activities enabled within the named block" (docs/design/processes.md), and
 // the children a task forks are activity enabled within it, so they are activations of the
 // task's target and end with it.
 // A task whose body forked was refused ("the abort cannot claim that park") because the join

@@ -201,8 +201,8 @@ struct BodyFacts {
     // this set errs towards too many edges, never too few.
     //
     // `reads` is NOT closed over this, and must not be. A fork parent does not
-    // inherit its children's sensitivity: docs/design/fork-join.md
-    // ("Sensitivity attribution") gives each child its own subscription, and
+    // inherit its children's sensitivity:
+    // each child has its own subscription, and
     // absorbing a child's reads here would wake the parent on signals its own
     // body never samples.
     std::vector<FunctionId> calls;
@@ -263,20 +263,20 @@ struct DesignUses {
     // processes or functions, like `disable`. Gates the per-thread control blocks,
     // the ABI argument carrying the calling thread's block, the status stores at
     // every park and the pooled blocks fork children take -- a design that never
-    // names `process` emits none of it (docs/design/process-class.md).
+    // names `process` emits none of it (docs/design/processes.md).
     bool process = false;
     // A `process` randstate op (srandom / get_randstate / set_randstate). Forces every
     // thread to OWN its generator state rather than sharing the module-wide one: the
     // target of `p.srandom()` is a handle, so which thread gets reseeded is not
-    // statically known (docs/design/process-class.md).
+    // statically known (docs/design/processes.md).
     bool process_randstate = false;
     // A `process::suspend()` anywhere: a thread can then be SUSPENDED, which is what the
     // suspension loop after every park and the wake `kill` owes a thread parked in it exist
-    // for. A design that never suspends emits neither change (docs/design/process-class.md).
+    // for. A design that never suspends emits neither change (docs/design/processes.md).
     bool process_suspend = false;
     // A `process::status()` read anywhere: the only way a thread's state is observed, so the
     // only designs that pay for publishing KILLED where a `disable` ends a thread
-    // (docs/design/process-class.md).
+    // (docs/design/processes.md).
     bool process_status = false;
     // A `ref` actual at some call site is a place inside a container's HEAP
     // storage -- a dynamic-array / queue element, an associative-array entry, or a

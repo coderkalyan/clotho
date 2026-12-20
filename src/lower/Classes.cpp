@@ -59,7 +59,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     //
     // `process` (LRM 9.7) has its own body shape and its own method lowering,
     // because a `process` object is not a user class but a handle onto a
-    // thread's control block. See docs/design/process-class.md.
+    // thread's control block. See docs/design/processes.md.
     if (const slang::ast::Scope* parent = clt.getParentScope();
         parent != nullptr && parent->asSymbol().kind == SymbolKind::Package && parent->asSymbol().name == "std") {
         if (clt.name == "process") {

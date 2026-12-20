@@ -215,8 +215,7 @@ endmodule
 // same storage — the shared-target hazard is structurally impossible.
 
 // A write reached only through a call is still a write. The pin below is on the
-// FUSION DECISION rather than on a settled value, deliberately: see
-// docs/design/fork-join.md. A hidden edge that closes a cycle must keep the
+// FUSION DECISION rather than on a settled value, deliberately. A hidden edge that closes a cycle must keep the
 // processes on it out of the group, and no value divergence is reachable today
 // (a fused cycle would still settle), so manufacturing one would be a lie. What
 // this locks is that the wake graph SEES the edge.

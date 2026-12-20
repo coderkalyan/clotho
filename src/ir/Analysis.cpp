@@ -178,7 +178,7 @@ TagInfo tag_info(Inst::Tag tag) {
         case Inst::Tag::ExpectWake:
         // Process control (LRM 9.7). Every one of these needs the calling thread's
         // control block, which a thunk-elided group does not have (no frame, no
-        // handle -- docs/design/process-class.md). So the whole family forces a
+        // handle -- docs/design/processes.md). So the whole family forces a
         // real coroutine rather than testing the payload: a body that mentions
         // `process` at all is testbench code, never the sensitivity-driven RTL shape
         // thunk elision targets. ProcWait, which parks, is in the group below.
@@ -979,7 +979,7 @@ struct Structural {
                     // pooled blocks fork children take, the ABI argument that carries
                     // the calling thread's block, and the status stores at every park.
                     // A design that never mentions `process` emits none of it
-                    // (docs/design/process-class.md).
+                    // (docs/design/processes.md).
                     // The object state codec reads no control block, so it alone does not
                     // turn the machinery on.
                     if (const ProcOp o = ir.extra_data<ProcCtlInfo>(p.extra).op;
