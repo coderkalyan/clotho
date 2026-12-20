@@ -83,9 +83,8 @@ processes) and `cli.md` (option conventions), and changes none of them.
   idempotent, Postponed is not an activation but a hard-coded straight line.
 - **One Observed process per covergroup type, not per instance**, walking that
   type's instance registry: every Observed process is resumed at every settled
-  point of every time step whether or not the clock moved (a subscription wake
-  is 65 instructions, sched-cost.md), so 200 instances of 8 types pay 8
-  resumes, not 200.
+  point of every time step whether or not the clock moved, so 200 instances of 8
+  types pay 8 resumes, not 200.
 - An Observed body may not suspend or fork (`reject_resume_once`), so an
   `option.*` setter or user `sample()` override reaching timing control must
   refuse. Observed stores are ordinary design writes and the drain re-settles
