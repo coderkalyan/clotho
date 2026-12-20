@@ -1,4 +1,4 @@
-# Events
+# Events, semaphores and mailboxes
 
 A SystemVerilog `event` looks like a variable but behaves like an object. `-> e`
 triggers it, `@(e)` waits for the next trigger, and `e.triggered` asks whether it
@@ -6,7 +6,8 @@ fired in the current time step. An event variable is also a *handle*: `a = b`
 makes two variables refer to one event (LRM 15.5.5 calls this merging), `a = null`
 detaches one, and events can sit in arrays, queues, structs, class properties and
 subroutine arguments like any other value. This document explains how Clotho
-models that, and what to keep in mind when changing it.
+models that, and how the two other synchronization primitives of LRM 15,
+semaphores and mailboxes, build on the same pieces.
 
 ## The model: an event is a collected object
 
@@ -98,6 +99,50 @@ the one place that is not a copy: a child's event port is collapsed onto the
 parent's signal, so `-> e` in the child and `@(e)` in the parent refer to the same
 object (LRM 15.5.5).
 
+## Semaphores and mailboxes
+
+`semaphore` and `mailbox #(T)` (LRM 15.3, 15.4) are built-in classes, and
+Clotho makes them ordinary collected class objects with a body the compiler
+defines itself, as it does for `process`. A semaphore holds its key count and
+one queue of waiting processes. A mailbox holds its bound (0 for unbounded),
+its messages in an ordinary unbounded queue of `T`, and three waiter queues:
+`get`, `put` and `peek`. Every method expands into ordinary code over that
+body: the test "are there enough keys" or "is there a message" is a plain
+comparison, and only parking and waking are special.
+
+The waiter queues work like an event's waiter list, with nodes in the waiting
+processes' frames, but they are first-in, first-out, because LRM 15.3.3
+requires waiters to be served in arrival order. A node joins at the tail and
+stays linked until its request is satisfied. When the head is woken but its
+condition is still not met (the keys it needs are not there yet), it keeps its
+place instead of re-joining at the back.
+
+The rules that follow from the LRM:
+
+- **The head blocks everyone behind it.** A `get(3)` waiting for three keys
+  blocks a later `get(1)` even when one key is available (LRM 15.3.3). A `put`
+  adds its keys and wakes only the head, which re-tests and either takes them or
+  keeps waiting.
+- **`try_get`, `try_put` and `try_peek` never wait,** so they ignore the queue:
+  they succeed whenever the resource is there, even if a blocked `get` is ahead
+  of them. A process spinning on `try_get` can starve a blocked `get`, which the
+  LRM allows.
+- **`peek` is not queued behind `get`.** It consumes nothing, so it proceeds
+  whenever a message is present, whatever is waiting to `get` it; that is the
+  only reading under which LRM 15.4.7 and 15.4.5 are both true. A `put` wakes
+  every waiting `peek` before the head `get`, so the peekers see the message the
+  receiver is about to take.
+- **A suspended head stalls its queue,** and a suspended waiter does not consume:
+  the resource test runs after the check for suspension (LRM 9.7).
+- **A killed waiter leaves the queue, and the queue recovers.** The LRM does not
+  say what happens, but a stalled queue would be worse. A killed head unlinks
+  itself and wakes the next waiter on its way out.
+
+A bounded mailbox stores its messages in an unbounded queue and tests the bound
+in the generated code. A bounded queue type would be wrong here: on overflow it
+drops an element from the other end, which would lose a message instead of
+blocking the sender.
+
 ## Things that are easy to get wrong
 
 - **A trigger is a side effect, not a value change.** Event operations keep a
@@ -120,6 +165,10 @@ object (LRM 15.5.5).
 - **Waveforms follow the object, not the variable.** An event dumps as a bare
   pulse per trigger. At `$dumpvars` the dump attaches to the object the variable
   refers to then, so reassigning the variable later does not move the trace.
+- **A semaphore or mailbox waiter must not re-join the queue on a spurious
+  wake.** Re-linking at the tail on each unsatisfied re-test would turn the
+  first-in, first-out order into something closer to last-in, first-out, and
+  only a test with three or more waiters notices.
 
 ## Designs that were not taken
 
@@ -135,3 +184,13 @@ object (LRM 15.5.5).
   counting.** Both add a second lifetime discipline next to the collector's,
   with bookkeeping on every copy. The collector already manages class objects,
   so events reuse it.
+- **A ticket pair for semaphore order** (a "next ticket" and a "now serving"
+  counter). A killed ticket holder never advances "now serving" and strands
+  every later waiter, and the abort path has no hook to repair it. A linked
+  queue repairs itself because the aborting process unlinks its own node.
+- **An event as a semaphore's or mailbox's waiter list.** An event wakes its
+  waiters in no particular order and each unlinks on resume, so it cannot hold
+  arrival order.
+- **Writing semaphore and mailbox in SystemVerilog**, as Verilator does. It
+  would need `wait` on a class property to keep a FIFO of waiters, which is a
+  larger change in a hotter path than two dedicated wait operations.
