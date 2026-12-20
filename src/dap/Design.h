@@ -6,7 +6,7 @@
 // point the same way. The design's stdout is its own, so `$display` cannot
 // interleave with the protocol on descriptor 1 and the adapter needs no
 // descriptor games to keep them apart. A design that aborts -- and three paths
-// in the runtime do exit outright (docs/design/dap.md 1.1 blocker 9) -- takes
+// in the runtime do exit outright -- takes
 // only itself down, which matters most for a debugger, because a design under
 // debug is broken by definition. And `$finish` is free to leave the process in
 // any state, which tests/Subprocess.h records the consequences of when it is
@@ -25,7 +25,7 @@
 namespace clotho::dap {
 
 // Absolute path of the running `clotho` binary, so the adapter can spawn
-// itself without path discovery (docs/design/lsp.md 11.5). Falls back to
+// itself without path discovery. Falls back to
 // `argv0` when the platform has no answer.
 std::string self_exe(std::string_view argv0);
 

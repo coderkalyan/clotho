@@ -338,7 +338,7 @@ void remove_unread_processes(Design& design);
 // See docs/design/scheduler-rules.md, S31.
 void prune_self_waits(Design& design);
 
-// The `--stat=eager` report (docs/design/eager-values.md): per module unit, the
+// The `--stat=eager` report (docs/design/comb-logic.md): per module unit, the
 // combinational values a process stores that their readers need only on some
 // paths, and what else reads them. Reads the design; changes nothing. Reports
 // nothing for a design that dumps, which reads every signal.
@@ -347,7 +347,7 @@ std::string describe_eager(const Design& design);
 // Let a combinational process whose values its readers need only under a guard
 // compute them only when the guard holds: the process's statements run inside a
 // `cond` on the guard, and the process waits on what the guard reads
-// (docs/design/eager-values.md, "Sinking"). Changes what a process computes, never
+// (docs/design/comb-logic.md). Changes what a process computes, never
 // what a reader sees: a reader runs after the process has caught up with the
 // inputs of the moment its guard became true. Does nothing for a design that
 // dumps. With `report` set, appends what it did for `--stat=eager`.

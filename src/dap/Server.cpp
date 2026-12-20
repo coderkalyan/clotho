@@ -1,6 +1,6 @@
 #include "dap/Dap.h"
 
-// The debug adapter's message pump and dispatcher (docs/design/dap.md).
+// The debug adapter's message pump and dispatcher.
 //
 // The topology is the language server's, because the base protocol is the same
 // one and the reasoning that produced it did not change:
@@ -15,7 +15,7 @@
 // reader is split off because it spends its life in poll(2) on the child's
 // pipes.
 //
-// What this stage is, exactly: D0 of docs/design/dap.md 5. It launches a design
+// What this stage is, exactly: D0. It launches a design
 // and reports what the design says and how it ended. It does not stop, and it
 // says so -- every stop-shaped capability is absent and every stop-shaped
 // request is refused by name, with the stage that implements it. There is no
@@ -357,8 +357,8 @@ constexpr std::array<std::pair<std::string_view, Adapter::Handler>, 8> kCommands
   { "threads", &Adapter::on_threads },
 } };
 
-// Commands this adapter will answer, but not yet, each with the stage of
-// docs/design/dap.md 6 that implements it. Refusing by name with the reason is
+// Commands this adapter will answer, but not yet, each with the stage
+// that implements it. Refusing by name with the reason is
 // the difference between "not built" and "broken", and the client shows the
 // text. Sorted for the same reason kCommands is.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 17> kPlanned{ {
@@ -770,7 +770,7 @@ void Adapter::on_terminate(const Request& request) {
 void Adapter::on_threads(const Request& request) {
     // One thread, because that is what is true at this stage: the design runs
     // as a single unit and nothing here can see inside it. The per-process
-    // thread list of docs/design/dap.md 3.1 arrives with D2, and until then
+    // thread list arrives with D2, and until then
     // inventing entries for processes the adapter cannot inspect would be
     // worse than reporting the one it can.
     ThreadsBody body;

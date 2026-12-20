@@ -6,8 +6,7 @@
 // is speed: SourceManager::getColumnNumber walks backward to the start of the
 // line on every call, which measures 1.00 us per token against 0.02 us through
 // a line table -- irrelevant for the dozen locations a diagnostic list touches,
-// and 39x the entire cost of semantic tokens, which touches ten thousand
-// (docs/design/lsp.md 8.12.7).
+// and 39x the entire cost of semantic tokens, which touches ten thousand.
 //
 // The load-bearing one is that `Position.character` is a UTF-16 code-unit index
 // unless the client negotiated otherwise, and getting that conversion wrong

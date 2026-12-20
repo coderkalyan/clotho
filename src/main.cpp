@@ -1247,7 +1247,7 @@ int main(int argc, char** argv) {
     // supplies the file set and this build has no workspace configuration to
     // express it with; for `dap` the design arrives in the launch request's
     // `args`, which are this command line's own `run` arguments passed through
-    // to the design process verbatim (docs/design/dap.md 4.4). Accepting
+    // to the design process verbatim. Accepting
     // -D / -y / -f here and ignoring them would be exactly the silent
     // acceptance PRINCIPLES.md forbids, so they are refused until they mean
     // something.
@@ -1560,8 +1560,8 @@ int main(int argc, char** argv) {
     // analyses and reports exactly the same diagnostics before it writes anything
     // (docs/design/cli.md), so lint is not a different pipeline -- it is that
     // pipeline with no artifact and its own exit-status rule. Its real reason to
-    // exist separately is to be the home of the third severity policy
-    // (synthesis-and-lsp-scoping.md), which does not exist yet: today lint
+    // exist separately is to be the home of the third severity policy,
+    // which does not exist yet: today lint
     // and build report identically and only their outputs differ.
     //
     // Deliberately ahead of the `ok` gate below. A design with a member that

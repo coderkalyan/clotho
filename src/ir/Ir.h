@@ -2599,7 +2599,7 @@ struct Inst {
         // class object whose synthetic body holds the resource (a key count, a
         // message FIFO) plus one FIFO wait queue per resource, and the frontend
         // expands each method into ordinary IR around these two tags.
-        // See docs/design/mailbox-and-semaphore.md.
+        // See docs/design/events.md.
         //
         // Statement that PARKS the calling thread on a queue, -> 1 when it resumed
         // as that queue's head (the frontend ANDs that with its own resource test).

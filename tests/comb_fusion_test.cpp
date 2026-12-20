@@ -404,7 +404,7 @@ TEST_CASE("comb fusion: independent cones of one instance are one group") {
 }
 
 // A unit's comb logic splits into segments by the inputs it depends on
-// (docs/design/comb-fusion.md, "Eligibility and grouping"): x and the port copy feeding the
+// (docs/design/comb-logic.md): x and the port copy feeding the
 // child read only the instance's own variable, z and w depend on the child's
 // output y, so the parent has two groups of two rather than one of four, and the
 // child can run between them. Values from iverilog 13.

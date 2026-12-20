@@ -51,14 +51,14 @@ enum class Stat : uint32_t {
     // different code per instance (report_unit_code).
     UnitCode = 1u << 6,
     // The x/z analysis's reach: how many 4-state signals it proves never x, never
-    // z, and both (docs/design/never-x-inference.md), nets and variables apart.
+    // z, and both (docs/design/x-and-z.md), nets and variables apart.
     NeverX = 1u << 7,
     // Tier-up (`tier_up_after`): what the recompile replaced, how long it took,
     // where it was installed, and under stress how often baseline and optimized
     // code alternated.
     TierUp = 1u << 8,
     // Eager values: which combinational values their readers need only on some
-    // paths (docs/design/eager-values.md). A report on the units, before flatten.
+    // paths (docs/design/comb-logic.md). A report on the units, before flatten.
     Eager = 1u << 9,
 };
 
@@ -74,7 +74,7 @@ enum class Stat : uint32_t {
 enum class Sanitizer : uint32_t {
     // xsan, the x-provenance sanitizer: flag the point where an x/z value
     // decides something the design cannot recover from, and report the chain
-    // of assignments that produced it. See docs/design/x-semantics.md.
+    // of assignments that produced it.
     //
     // No backend pass reads this bit yet. The bit and everything behind it are
     // unconditional, but `--sanitize=xprov` reaches them only in a Debug build
@@ -169,7 +169,7 @@ struct SimulationConfig {
     // Fuse every combinational process of an instance (pure, level-sensitive,
     // read set covered by sensitivity — see comb_fuse_verdict) into one group
     // running producer-before-consumer per activation, subscribed to what its
-    // members wait on from outside it (see docs/design/comb-fusion.md for the LRM
+    // members wait on from outside it (see docs/design/comb-logic.md for the LRM
     // as-if argument). Disable for bisection / debugging. Requires `fuse`.
     bool comb_fuse = true;
     // Lower a suspension-free always-process (no #delay / intra-body wait / task
@@ -223,7 +223,7 @@ struct SimulationConfig {
     bool trace_check = false;
 #endif
     // Check the x/z analysis while the design runs (the x/z audit,
-    // docs/design/never-x-inference.md). The value sweep (ir/Analysis.h, ValueBits)
+    // docs/design/x-and-z.md). The value sweep (ir/Analysis.h, ValueBits)
     // claims of each instruction whether its value can carry x and whether it can
     // carry z; may_x and may_z, and so z elision, rest on those claims. With this on,
     // wherever a 4-state value is computed whose instruction is claimed free of a

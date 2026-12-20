@@ -4,9 +4,8 @@
 //
 // The classification runs FORWARD -- walk the elaborated AST, take each
 // symbol's and each expression's name token, paint it. That is worth stating
-// because the reverse direction, offset -> symbol, is the reverse index that
-// docs/design/lsp.md section 6 calls the largest line item in the project and
-// that gates hover and go-to-definition. Colouring does not need it and does
+// because the reverse direction, offset -> symbol, needs a reverse index,
+// and that index gates hover and go-to-definition. Colouring does not need it and does
 // not wait for it.
 //
 // Only identifiers are emitted. Keywords, comments, literals and operators are
@@ -32,7 +31,7 @@ namespace clotho::lsp {
 [[nodiscard]] std::span<const std::string_view> token_type_legend();
 
 // Likewise, but a token's `tokenModifiers` field is a BITSET over these, so
-// there is a hard ceiling of 32 (docs/design/lsp.md 8.12.3).
+// there is a hard ceiling of 32.
 [[nodiscard]] std::span<const std::string_view> token_modifier_legend();
 
 // Every semantic token in `path`, already in the protocol's delta encoding:

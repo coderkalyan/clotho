@@ -7,8 +7,7 @@
 // mutable field the server has, which is why nothing in this file takes a lock
 // around server state. That shape is the reason for the threads at all: a
 // language server's state is small, hot, and touched by every handler, and the
-// alternative -- a mutex around it -- is the design that later has to be undone
-// (docs/design/lsp.md section 6.7).
+// alternative -- a mutex around it -- is the design that later has to be undone.
 //
 // Splitting the writer off matters for a second reason that only shows up under
 // load: an editor that stops reading will block a write, and if that write
@@ -18,8 +17,7 @@
 // What is deliberately absent: a worker pool. Nothing offloads yet because
 // nothing here computes anything, and the shape of an offloaded request depends
 // on the immutable snapshot it would carry -- which does not exist until the
-// frontend gains a named in-memory buffer entry point (docs/design/lsp.md
-// section 1.1 #1). The seam is the event queue: a pool posts completions to it
+// frontend gains a named in-memory buffer entry point. The seam is the event queue: a pool posts completions to it
 // exactly the way the reader posts messages, and no handler signature changes.
 
 #include "Lower.h"
@@ -154,7 +152,7 @@ struct SemanticTokensOptions {
     SemanticTokensLegend legend;
     // `range` for a fast first paint, `full` so scrolling and the minimap stay
     // consistent, `delta` so a keystroke costs one array edit rather than a
-    // repaint of every token (docs/design/lsp.md 8.12.5).
+    // repaint of every token.
     bool               range = true;
     SemanticTokensFull full;
 };
@@ -788,7 +786,7 @@ void Server::write_loop() {
 // Nothing here can be interrupted -- neither slang nor Clotho's lowering has a
 // cancellation point -- so a superseded analysis runs to completion and is
 // discarded on arrival. That is the honest cost of not having the worker
-// PROCESS of docs/design/lsp.md 4.3, where cancellation is kill(pid).
+// PROCESS, where cancellation is kill(pid).
 void Server::analysis_loop() {
     AnalysisJob job;
     while (jobs_.pop(job)) {
@@ -1158,7 +1156,7 @@ void Server::on_initialize(const Id& id, std::string_view params) {
 
     // UTF-8 when the client can read it, because it is the encoding the source
     // is already in and it makes every future span conversion a no-op. UTF-16
-    // is the protocol's default and the fallback (docs/design/lsp.md 1.1 #6).
+    // is the protocol's default and the fallback.
     if (parsed.capabilities && parsed.capabilities->general && parsed.capabilities->general->positionEncodings) {
         const auto& offered = *parsed.capabilities->general->positionEncodings;
         if (std::ranges::find(offered, "utf-8") != offered.end()) {

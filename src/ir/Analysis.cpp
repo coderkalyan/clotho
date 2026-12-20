@@ -187,7 +187,7 @@ TagInfo tag_info(Inst::Tag tag) {
         // The wait queue of a built-in `semaphore` / `mailbox` (LRM 15.3, 15.4).
         // SyncCtl leaves or wakes a queue, and both need the frame the waiter node
         // lives in, so neither can appear in a thunk-elided group either
-        // (docs/design/mailbox-and-semaphore.md). SyncWait, which parks, is in
+        // (docs/design/events.md). SyncWait, which parks, is in
         // the group below.
         case Inst::Tag::SyncCtl:
         // Functional coverage (LRM 19). Sampling calls into the coverage runtime and
@@ -2896,7 +2896,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
 
     // may-x seed: an uninitialized 4-state variable powers on to x (LRM 6.8). We
     // cannot prove initialization in general -- that needs the reset-before-read
-    // temporal analysis docs/design/never-x-inference.md rates as the hard part
+    // temporal analysis
     // -- so approximate soundly: a 4-state signal is may-x unless a PreInit
     // process (declaration initializers, LRM 6.8) writes the WHOLE of it in its
     // top-level statement list. A partial write (one member's default, LRM 7.2.2)

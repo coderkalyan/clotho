@@ -13,7 +13,7 @@
 using namespace clotho;
 
 // A combinational value its readers need only under a guard is computed only when
-// the guard holds (docs/design/eager-values.md, "Sinking"). That must not change
+// the guard holds (docs/design/comb-logic.md). That must not change
 // what any reader sees: a producer that sat idle while its readers did not need it
 // has to catch up the moment they do, from the inputs as they are then. Each case
 // drives a design through the transitions where that could go wrong and expects

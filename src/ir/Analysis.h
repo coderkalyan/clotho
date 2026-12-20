@@ -18,8 +18,7 @@
 // Analysis.cpp) until it has been classified.
 //
 // What this is NOT. Nothing here mutates the IR; `Ir` is frozen by construction
-// and Clotho deliberately has no IR-rewriting pass (see
-// docs/design/synthesis-and-lsp-scoping.md). Every result is a side table a
+// and Clotho deliberately has no IR-rewriting pass. Every result is a side table a
 // consumer reads while lowering. Facts that iterate -- the monotone may-x /
 // may-z lattices -- iterate over the lattice, never over the IR.
 //
@@ -53,7 +52,7 @@ struct TagInfo {
     // Pure: no effect beyond producing a value, and deterministic. This is the
     // comb-fusion purity WHITELIST: a spurious re-execution of a pure body is
     // unobservable, which is what makes combinational fusion legal
-    // (docs/design/comb-fusion.md). Defaults to false, so a newly added opcode is
+    // (docs/design/comb-logic.md). Defaults to false, so a newly added opcode is
     // ineligible for fusion until someone classifies it -- fail safe.
     bool pure = false;
 
@@ -322,7 +321,7 @@ struct DesignFacts {
     // May carry a nonzero x (unknown) plane. The may-plane analog of `may_z`.
     //
     // Coarse by construction: "never-x iff every operand is never-x", per
-    // docs/design/never-x-inference.md. Sound, and sufficient for deciding
+    // docs/design/x-and-z.md. Sound, and sufficient for deciding
     // 2-state storage narrowing. NOT precise enough to drive a user-facing
     // diagnostic -- it does not model absorption, so `x & 1'b0` reports may-x even
     // though every semantics gives 0. A report needs the per-bit value lattice

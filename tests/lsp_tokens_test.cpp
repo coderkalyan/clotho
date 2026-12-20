@@ -154,7 +154,7 @@ endmodule
     };
 
     // A package is a namespace, which is the standard type whose existing theme
-    // colour is semantically right (docs/design/lsp.md 8.12.3).
+    // colour is semantically right.
     CHECK(typed("pkg", 0).type == "namespace");
     CHECK(typed("dut", 4).type == "module");
 
