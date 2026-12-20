@@ -1242,7 +1242,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
         // two unrelated interfaces can share an implementer -- which is LRM
         // 8.26.5's own `$cast(get_ref, put_ref)` example. So the fold is
         // restricted to a pair of ordinary classes, and everything else takes the
-        // run-time test (docs/design/interface-classes.md).
+        // run-time test (docs/design/classes.md).
         if (!st.isClass() || (!dest_iface && !src_iface && !st.isAssignmentCompatible(dt))) {
             if (task_form) {
                 emit_cast_fatal(call, b, l);
@@ -3005,7 +3005,7 @@ ir::Index Lowerer::build_container_p_string(ir::Index               lv,
 // `%p` of an associative array, as a string value: `'{k0:v0, k1:v1, ...}` over
 // the live entries in ascending key order (LRM 7.9.3's traversal order, which
 // 7.8.5 defines for integral and string keys and leaves implementation-defined
-// for the rest -- see docs/design/assoc-keys.md).
+// for the rest -- see docs/design/containers.md).
 //
 // Structurally build_container_p_string with the index space replaced by a key
 // walk: assoc_traverse(First) seeds, assoc_traverse(Next) advances, assoc_select

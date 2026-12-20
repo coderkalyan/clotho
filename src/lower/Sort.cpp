@@ -17,7 +17,7 @@ namespace clotho::lower {
 // ordering and therefore not something a comparison sort can be driven by at
 // all; clotho defines a total order instead of refusing (unknown before every
 // defined value, all unknowns mutually equal). See sort_right_wins and
-// docs/design/array-methods.md.
+// docs/design/containers.md.
 void Lowerer::guard_ordering_sort(std::string_view name, const CallExpression& call) {
     const auto&             sci  = std::get<CallExpression::SystemCallInfo>(call.subroutine);
     const Expression* const iter = sci.getIteratorInfo().first;
@@ -168,7 +168,7 @@ ir::Index Lowerer::sort_right_wins(const SortIter& s, ir::Builder& b, ir::Source
     if (!s.key_four) {
         return cmp;
     }
-    // Clotho's 4-state ordering (docs/design/array-methods.md): a key with ANY
+    // Clotho's 4-state ordering (docs/design/containers.md): a key with ANY
     // x or z bit is "unknown", every unknown is equal to every other one, and
     // an unknown precedes every defined key ascending (so it follows every
     // defined key descending). `cmp` above is LRM 11.4.4's compare, which is x
@@ -389,7 +389,7 @@ void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, i
 // sort() / rsort() whose ordering key the runtime's flat value comparator
 // cannot produce (sort_uses_iter_path). Lowered as IR rather than a runtime
 // helper, for the reason the locator family already is
-// (docs/design/array-methods.md): the key is arbitrary IR, so the ordinary
+// (docs/design/containers.md): the key is arbitrary IR, so the ordinary
 // expression path makes a string, a wide integral, a real, an enum, a struct
 // field and a concatenation all work with no C comparator and no per-type
 // descriptor.

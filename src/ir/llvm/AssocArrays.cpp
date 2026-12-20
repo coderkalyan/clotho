@@ -262,7 +262,7 @@ Backend::AssocKeySpan Backend::normalize_agg_key(const Guarded& key_lv, const As
 // emit_agg_key_bytes. A plain scalar leaf still writes fixed big-endian bytes
 // (through a tiny per-leaf alloca, since rt_keybuf_append takes a pointer); a
 // STRING leaf is length-prefixed (u32 big-endian length || bytes), since raw
-// concatenation of two variable-length leaves is not injective (assoc-keys.md)
+// concatenation of two variable-length leaves is not injective (containers.md)
 // -- a bare top-level string key keeps its own unprefixed encoding
 // (normalize_assoc_key_value's info.is_string arm), since the two never mix
 // in one span.
@@ -414,8 +414,8 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
     b_.CreateCall(keybuf_append_fn(), { scratch, b_.getInt32(nbytes) });
 }
 
-// Normalized span of a VARIABLE aggregate key (docs/design/assoc-keys.md
-// P1): built into the shared rt_keybuf_* scratch rather than a fixed alloca,
+// Normalized span of a VARIABLE aggregate key:
+// built into the shared rt_keybuf_* scratch rather than a fixed alloca,
 // since its length depends on runtime data (a string leaf's length, and --
 // once P2/P3 land -- a container's element count). Self-contained: begin,
 // build, read the span, pop, all in this one call, so the mark never

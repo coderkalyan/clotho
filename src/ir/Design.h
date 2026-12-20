@@ -84,7 +84,7 @@ struct Import {
         Member,
         // The member named `member` of any instance of `unit`. Supplies layout
         // only: a member reached through a virtual interface handle takes its
-        // instance from the handle (LRM 25.9, docs/design/interfaces.md).
+        // instance from the handle (LRM 25.9, docs/design/classes.md).
         Representative,
     };
 

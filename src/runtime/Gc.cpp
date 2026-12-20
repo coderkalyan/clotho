@@ -1794,7 +1794,7 @@ uint32_t key_u32(KeyCursor& c) {
 //
 // The ONE place the key byte order is undone. emit_key_bytes writes byte 0 as the most
 // significant and applies no sign flip, a handle being unsigned
-// (ir/llvm/AssocArrays.cpp, docs/design/assoc-keys.md), so the word is reassembled
+// (ir/llvm/AssocArrays.cpp, docs/design/containers.md), so the word is reassembled
 // MSB-first. Byte-wise also because nothing about a key handle is aligned: the span is
 // serialized leaf by leaf with no padding. The word is the object's identity number,
 // not its address (rt_gc_identity): a key holds its object, so the number of a key in a

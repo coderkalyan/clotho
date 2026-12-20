@@ -861,10 +861,10 @@ llvm::FunctionCallee Backend::tagged_fmt_p_fn() {
                    raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// -- Associative-array key scratch buffer (docs/design/assoc-keys.md P1) --
+// -- Associative-array key scratch buffer --
 
-// -- Variable-length associative-array key scratch (docs/design/
-// assoc-keys.md P1). See Runtime.h for the mark/pop contract. --
+// -- Variable-length associative-array key scratch.
+// See Runtime.h for the mark/pop contract. --
 // u32 rt_keybuf_begin(void)
 llvm::FunctionCallee Backend::keybuf_begin_fn() {
     return rt_fn("rt_keybuf_begin", b_.getInt32Ty(), {});
@@ -906,7 +906,7 @@ llvm::StructType* Backend::assoc_slot_ty() {
 
 // -- Associative-array runtime entry points (LRM 7.8/7.9). Keys pass as a
 // normalized byte span (ptr + i32 len); the value element lifecycle rides the
-// rt_elem_ops descriptor. See docs/design/dynamic-arrays.md. --
+// rt_elem_ops descriptor. See docs/design/containers.md. --
 // void* rt_assoc_get_ptr(rt_assoc*, const u8* kptr, u32 klen)
 llvm::FunctionCallee Backend::assoc_get_ptr_fn() {
     return rt_fn("rt_assoc_get_ptr", raw_ptr_ty(),

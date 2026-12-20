@@ -1015,7 +1015,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         // descriptor's interface regions are sized to. Only complete now, after
         // every top -- one top can declare an interface a class under the next one
         // implements -- and both stay zero for a design that declares none, which is
-        // what keeps such a design's descriptors bit-identical (see docs/design/interface-classes.md).
+        // what keeps such a design's descriptors bit-identical (see docs/design/classes.md).
         module->iface_count      = static_cast<uint32_t>(iface_ids.ids.size());
         module->iface_slot_count = static_cast<uint32_t>(iface_ids.slots.size());
     } catch (const LowerError& e) {

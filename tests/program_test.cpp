@@ -1512,7 +1512,7 @@ TEST_CASE("a program output port still reaches its design reader in the next Act
 // An interface port -- `program test ( interface device_ifc );` is LRM 24.3's own
 // second example. No copy process exists: canonical_value_symbol resolves the
 // program's `b.data` and the module's onto the interface instance's one signal
-// (docs/design/interfaces.md), so the program's Reactive code reads the live
+// (docs/design/classes.md), so the program's Reactive code reads the live
 // design value exactly as it would through a hierarchical name, and there is no
 // region question to answer. The design's cascade off `b.vld` is Active-region
 // work of slot 5 and therefore precedes the program's read.

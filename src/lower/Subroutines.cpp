@@ -2026,7 +2026,7 @@ std::optional<ir::Index> Lowerer::lower_user_call(const CallExpression& call, ir
     // Through an INTERFACE-class handle (LRM 8.26) the same call dispatches on
     // the design-wide index of the method's name instead of a vtable slot: slot
     // numbers are per single-inheritance hierarchy, so two unrelated implementers
-    // of one interface do not agree on one (docs/design/interface-classes.md).
+    // of one interface do not agree on one (docs/design/classes.md).
     ir::Index c;
     if (is_virtual) {
         const ir::Ref    recv  = virtual_recv_class(call);

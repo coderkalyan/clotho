@@ -449,7 +449,7 @@ struct LValueInfo {
     // the rt_assoc handle pointer. The key is normalized LAZILY, inside
     // assoc_elem_lvalue, from `assoc_key_arg` / `assoc_key_type` (the un-normalized
     // key expression and the assoc's own type) rather than eagerly here at
-    // AssocSelect-lowering time: a VARIABLE key (docs/design/assoc-keys.md P1)
+    // AssocSelect-lowering time: a VARIABLE key
     // normalizes into the shared rt_keybuf_* scratch, and this deferred lvalue can
     // be resolved TWICE for one AssocSelect (`a[k] += 1` reads via get_ptr, then
     // writes via put_ptr) with unrelated code -- another assoc access, most
@@ -4056,7 +4056,7 @@ private:
 
     // -- Associative arrays (LRM 7.8/7.9). The value element rides the dynarr
     // element slot machinery; keys are normalized to order-preserving byte spans
-    // (docs/design/dynamic-arrays.md) built here from the interned key type. --
+    // (docs/design/containers.md) built here from the interned key type. --
 
     // The key kind facts of an assoc type: wildcard (`[*]`), string, an unpacked
     // aggregate (struct / fixed array, LRM 7.8.5), or a typed integral key of width
@@ -4071,8 +4071,7 @@ private:
         // is a string / queue / dynamic array / associative array: the span has
         // no compile-time bound, so it normalizes into the shared rt_keybuf_*
         // scratch (normalize_variable_agg_key) instead of an entry-block alloca.
-        // False keeps today's fixed encoding byte for byte, with no runtime call
-        // (docs/design/assoc-keys.md P1).
+        // False keeps today's fixed encoding byte for byte, with no runtime call.
         bool     is_variable = false;
         Ref      key_ty      = Ref::Invalid;
         uint32_t W           = 0;
@@ -6220,7 +6219,7 @@ private:
     // Each `q <= rhs` deep-copies the RHS into a staged rt_queue in a per-queue
     // runtime buffer (indexed after the array + aggregate buffers) in the Active
     // region; the NBA region moves that buffer into the live handle and wakes the
-    // signal (Any-edge). See docs/design/queue-nba-and-nonpod.md.
+    // signal (Any-edge). See docs/design/containers.md.
     std::vector<Signal>     handle_nba_sigs_;
     // Container type of each handle_nba_sigs_ entry, parallel to it. Recorded from
     // the op rather than re-derived from the signal; see the registration comment.

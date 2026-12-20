@@ -912,7 +912,7 @@ TEST_CASE("class method with output and inout string arguments") {
 // shadow: `s <= t` reserves a record holding an OWNED deep copy of the RHS in the
 // Active region and rt_string_move's it into the target in the NBA region (the
 // same assign-at-sample / move-at-commit discipline the whole-container NBA uses;
-// docs/design/queue-nba-and-nonpod.md). No oracle: iverilog 13 aborts on `s <= t`
+// docs/design/containers.md). No oracle: iverilog 13 aborts on `s <= t`
 // (assertion in eval_vec4.c), so these follow the LRM's region semantics, which
 // the swap below is the canonical witness of.
 TEST_CASE("whole-string nonblocking assignment samples in Active and commits in NBA") {
