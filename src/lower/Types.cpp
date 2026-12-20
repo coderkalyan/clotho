@@ -417,7 +417,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // the `->>` pending state). Handle semantics come out of the ordinary
         // scalar machinery -- assignment aliases, `==` is identity, `null` is the
         // all-zero power-on default -- exactly as for a class handle.
-        // See docs/design/event-handles.md.
+        // See docs/design/events.md.
         return module_.pool.event_type;
     }
     if (ct.isCHandle()) {

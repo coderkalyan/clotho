@@ -479,7 +479,7 @@ llvm::StructType* Backend::wait_elem_ty() {
 // An event owns a LIST rather than the fixed-capacity per-(signal, edge)
 // buckets a real signal uses, because a trigger has no value transition and
 // because the waiter set of an event reached through a handle cannot be
-// enumerated at compile time. See docs/design/event-handles.md.
+// enumerated at compile time. See docs/design/events.md.
 llvm::StructType* Backend::event_obj_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(

@@ -536,7 +536,7 @@ TEST_CASE("ref of an unpacked struct aliases the actual") {
 
 // -- Guarded gaps: must fail loudly (PRINCIPLES.md), not silently miscompile. --
 
-// An event is a 64-bit handle (docs/design/event-handles.md), so it passes like any
+// An event is a 64-bit handle (docs/design/events.md), so it passes like any
 // other scalar in every direction. LRM 15.5.5's own example is a task that triggers
 // the caller's event through an `input` formal; `ref` retargets the caller's
 // variable, as it does for a class handle.

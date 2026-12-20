@@ -117,7 +117,7 @@ TEST_CASE("mixed @(e or f) wakes on either event") {
 }
 
 // An event's waiters are an intrusive list on its object rather than a
-// fixed-capacity bucket (docs/design/event-handles.md), so the number of
+// fixed-capacity bucket (docs/design/events.md), so the number of
 // simultaneous waiters is bounded by nothing the compiler has to predict. 200
 // fork children parked on one event must all wake from one trigger.
 TEST_CASE("an event wakes an unbounded number of simultaneous waiters") {
@@ -463,7 +463,7 @@ TEST_CASE("package-scoped named event triggers and wakes a waiter") {
     CHECK(out.find("woke t=5") != std::string::npos);
 }
 
-// -- Event handles (LRM 15.5.5): docs/design/event-handles.md --
+// -- Event handles (LRM 15.5.5): docs/design/events.md --
 
 // An event variable is a handle to a sync object, so `a = b` makes both names
 // refer to ONE object: a trigger through either wakes every waiter parked on it.
