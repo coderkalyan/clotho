@@ -95,7 +95,7 @@ means Clotho synthesizing IR (a temp net, a `$strobe` task), never logic synthes
 - `check_case_pragmas` tests `(* full_case *)`/`(* parallel_case *)` against item coverage
   expanded over the selector's value space (capped at 16 bits; casez frees `z`/`?`, casex
   `x` too, plain `case` neither), judged by the **synthesis** fullness rule
-  (`x-semantics.md`): `case (s) 2'bxx: ...` with `full_case` reports all four values
+  (only 2-state selector values need covering): `case (s) 2'bxx: ...` with `full_case` reports all four values
   uncovered. It reports only what it proves (non-constant label, wide selector or
   `case ... inside` give silence), as `DiagnosticOrigin::Analysis` at `Warning`.
 - Total attribute pass-through with verbatim re-emission is not built (dropping
@@ -133,8 +133,8 @@ means Clotho synthesizing IR (a temp net, a `$strobe` task), never logic synthes
 
 ## X semantics (S3)
 
-- `--x-opt` (X→0) is **superseded by `x-semantics.md`** (not synthesis-faithful; speed
-  claim doesn't hold). Simulation still propagates X as a value (PRINCIPLES.md).
+- `--x-opt` (X→0) is rejected: it changes results (`x-and-z.md`). Simulation still
+  propagates X as a value (PRINCIPLES.md).
 
 ## Output format (S7)
 
