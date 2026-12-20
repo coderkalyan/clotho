@@ -3,11 +3,15 @@
 //! The formal semantics of IEEE 1800-2023 Annex F, executable.
 //!
 //! This is the definition the rest of libsva is tested against, and the only
-//! place the meaning of a sequence is written down. It follows the annex rule
-//! for rule and makes no attempt at speed.
+//! place the meaning of a sequence or a property is written down. It follows
+//! the annex rule for rule and makes no attempt at speed.
 //!
-//! Covers unclocked sequences without local variables (F.3.2) and their tight
-//! satisfaction (F.5.2).
+//! Covers unclocked sequences and properties without local variables (F.3.2),
+//! tight satisfaction (F.5.2) and neutral satisfaction (F.5.3.1).
+
+mod property;
+
+pub use property::{Property, Tail, TopLevel, Word, disabled, neutral, passes};
 
 /// An atomic proposition: an element of the set **P** of F.5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
