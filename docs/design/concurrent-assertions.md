@@ -24,7 +24,7 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   never `clotho_ir` or `clotho_ir_core`; `src/Sva.{h,cpp}` is the sole
   boundary). No libsva code runs in a simulated process: its output is baked
   into the module as constants. Honors the architectural invariant "no IR
-  rewriting" (`synthesis-and-lsp-scoping.md`): the libsva IR is ephemeral,
+  rewriting": the libsva IR is ephemeral,
   built, consumed by `sva_lower` and discarded in the frontend.
 - An atom is an opaque dense `uint32_t` clotho assigns: an already-sampled
   boolean presented once per tick. A monitor is one obligation automaton plus,

@@ -24,7 +24,7 @@ decision here changes first.
   registers none of its options.
 - `lsp` and `dap` are servers, not stages, and take **no arguments** except `--help`,
   `--help-all`, `--version`: an editor supplies the file set, and the adapter's design
-  arrives in the launch request's `args` (dap.md). Accepting and ignoring `-D/-y/-f`
+  arrives in the launch request's `args`. Accepting and ignoring `-D/-y/-f`
   would be the silent acceptance PRINCIPLES.md forbids. They are opt-in like `synth`
   (`CLOTHO_LSP`, `CLOTHO_DAP`) but the *whole* server is conditional: library,
   `clotho_transport`, glaze and test files are not built, linked or registered in
@@ -102,7 +102,7 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   `+define+`, `+incdir+`, `+libext+` is a plusarg; `--` ends plusarg interpretation
   (the escape for a `+` command created via `--cmd-rename`).
 - synth-only (Debug): `--target sv|2005`, `--hierarchy instances|flat`,
-  `--sidecar <path>`, `--no-legalize`, `--full-case`, `--parallel-case` (sv-writer.md).
+  `--sidecar <path>`, `--no-legalize`, `--full-case`, `--parallel-case`.
 - `-T, --timing <min|typ|max>` (slang's; B,R,L,S): which member of every
   `min:typ:max` expression the design uses (LRM 11.11), for the whole run; default `typ`.
   The selected member is lowered as an ordinary expression, the others are dropped.

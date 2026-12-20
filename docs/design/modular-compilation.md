@@ -9,7 +9,6 @@ Status: steps 1, 2a-2c and 3 are landed. The frontend emits a `Design`
 (`src/ir/Design.h`) with one unit per specialization wherever its instances
 lower identically, and `flatten` expands it back into the flat module the
 backend consumes (`clotho run --stat=units` reports what is still split).
-`module-split.md` covers the LLVM-level partition.
 
 ## Granularity
 

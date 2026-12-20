@@ -4,8 +4,7 @@ The maintainer's decisions for turning procedural always-blocks into the
 hardware they imply (`src/legalize/`, library `clotho_legalize`, S6). They are
 normative. Code that disagrees is a bug unless the decision here is changed
 first. Priorities in order: be fast, be state of the art on coverage, provide a
-mode that materialises the implicit mux structure. M1-M7 have landed; the SV
-writer built on it is `docs/design/sv-writer.md`.
+mode that materialises the implicit mux structure. M1-M7 have landed.
 
 "Legalization" means diagnose and decompose, never rewrite (the opposite of
 LLVM ISel's sense). Externally say *if-conversion* for the mux step and
