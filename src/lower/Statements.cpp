@@ -1064,7 +1064,7 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool forc
         // non-constant reference fails loudly rather than mis-resolving to a
         // frame local.
         if (static_init_done_.contains(&vs)) {
-            return; // an interface instance lowered it with the instance (declare_interface_statics)
+            return; // lowered ahead of the body (declare_interface_statics, declare_method_static)
         }
         const Restore<FnCtx*>     no_frame(fn_ctx_, nullptr);
         const std::optional<Home> home = home_of(vs.getParentScope());

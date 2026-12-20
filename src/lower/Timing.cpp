@@ -163,9 +163,7 @@ void Lowerer::collect_inferred_sensitivity(const Statement&            body,
                                            SensitivityMode             mode,
                                            std::vector<ir::WaitEvent>& out,
                                            HandleReads*                handles) {
-    const auto declare_static = [this](const slang::ast::ClassPropertySymbol& p) {
-        return declare_static_prop(p);
-    };
+    const auto           declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector c(sigmap_, mode, declare_static);
     body.visit(c);
     if (handles != nullptr) {
@@ -1893,7 +1891,7 @@ void Lowerer::add_callee_wait_events(const Expression& e, std::vector<ir::WaitEv
     for (const ClassType* cls : called.builtins) {
         shared(*cls);
     }
-    const auto declare_static = [this](const slang::ast::ClassPropertySymbol& p) { return declare_static_prop(p); };
+    const auto           declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector signals(sigmap_, SensitivityMode::ImplicitEvent, declare_static);
     for (const ValueSymbol* vs : called.values) {
         signals.record_read(*vs);

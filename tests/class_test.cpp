@@ -4297,6 +4297,168 @@ TEST_CASE("package generics specialized with a module's class keep their method 
     )") == "101 201 102 202 301\n");
 }
 
+// A static local of a class method is reachable by hierarchical name from a
+// sibling method (LRM 6.21: "It is permissible to hierarchically reference any
+// static variable unless the variable is declared inside an unnamed block. This
+// includes static variables declared inside automatic tasks and functions."; 13.4.1),
+// whether the reader is lowered before or after the declaring method, and its
+// initializer runs before any process (6.8) even when the method is never called.
+// One copy per class, shared by every object; one per specialization (8.25). `N`
+// is a module's class, whose statics the top's own pass declares. Expected values:
+// oracle for issue #73, c01, c02, c04.
+TEST_CASE("a static local of a method is reached by name from a sibling method") {
+    CHECK(run_capture(R"(
+        class C;
+          function int rd_before(); return visit.cr; endfunction
+          function void wr_before(int v); visit.cr = v; endfunction
+          function void visit();
+            static int cr = 10;
+            cr++;
+          endfunction
+          function int rd_after(); return visit.cr; endfunction
+        endclass
+        class P #(int W = 1);
+          function int rd(); return visit.cr; endfunction
+          function void visit();
+            static int cr = W * 100;
+            cr++;
+          endfunction
+        endclass
+        module t;
+          class N;
+            function int rd_before(); return decl.cr; endfunction
+            function string rd_s_before(); return decl.s; endfunction
+            function void decl();
+              static int cr = 7;
+              static string s = "init";
+              cr++;
+              s = "called";
+            endfunction
+            function int rd_after(); return decl.cr; endfunction
+          endclass
+          C c1, c2;
+          P#(1) a, a2;
+          P#(2) b;
+          N n;
+          initial begin
+            c1 = new;
+            c2 = new;
+            a = new;
+            a2 = new;
+            b = new;
+            n = new;
+            $display("init %0d %0d", c1.rd_before(), c1.rd_after());
+            c1.visit();
+            c2.visit();
+            $display("two calls %0d %0d %0d", c1.rd_before(), c1.rd_after(), c2.rd_after());
+            c1.wr_before(20);
+            $display("wr_before %0d %0d", c1.rd_after(), c2.rd_before());
+            $display("init a=%0d b=%0d", a.rd(), b.rd());
+            a.visit();
+            a.visit();
+            b.visit();
+            $display("visit a=%0d a2=%0d b=%0d", a.rd(), a2.rd(), b.rd());
+            $display("t=%0d %0d %0d %s", $time, n.rd_before(), n.rd_after(), n.rd_s_before());
+          end
+        endmodule
+    )") == "init 10 10\n"
+           "two calls 12 12 12\n"
+           "wr_before 20 20\n"
+           "init a=100 b=200\n"
+           "visit a=102 a2=102 b=201\n"
+           "t=0 7 7 init\n");
+}
+
+// Statics of one name in two blocks of a method are two variables: reached as
+// `visit.b1.q` through named blocks (23.6: "Named blocks within ... tasks and
+// functions shall create new branches"), not nameable in unnamed ones (6.21). `A`
+// and `Z` are never called; sharing one storage name aborted lowering for them.
+// Expected values: oracle for issue #73, c06 and c07.
+TEST_CASE("statics of one name in blocks of a method are separate variables") {
+    CHECK(run_capture(R"(
+        class A;
+          function int rd1_before(); return visit.b1.q; endfunction
+          function int rd2_before(); return visit.b2.q; endfunction
+          function void visit();
+            begin : b1
+              static int q = 11;
+              q++;
+            end
+            begin : b2
+              static int q = 22;
+              q += 2;
+            end
+          endfunction
+          function int rd1_after(); return visit.b1.q; endfunction
+          function int rd2_after(); return visit.b2.q; endfunction
+        endclass
+        class B;
+          function int rd1_before(); return visit.b1.q; endfunction
+          function int rd2_before(); return visit.b2.q; endfunction
+          function void visit();
+            begin : b1
+              static int q = 11;
+              q++;
+            end
+            begin : b2
+              static int q = 22;
+              q += 2;
+            end
+          endfunction
+          function int rd1_after(); return visit.b1.q; endfunction
+          function int rd2_after(); return visit.b2.q; endfunction
+        endclass
+        class U;
+          int r1, r2;
+          function void visit();
+            begin
+              static int q = 1;
+              q++;
+              r1 = q;
+            end
+            begin
+              static int q = 100;
+              q += 10;
+              r2 = q;
+            end
+          endfunction
+        endclass
+        class Z;
+          function void visit();
+            begin
+              static int q = 1;
+              q++;
+            end
+            begin
+              static int q = 100;
+              q += 10;
+            end
+          endfunction
+        endclass
+        module t;
+          A a;
+          B b;
+          U u1;
+          Z z;
+          initial begin
+            a = new;
+            b = new;
+            u1 = new;
+            z = new;
+            $display("A init %0d %0d %0d %0d", a.rd1_before(), a.rd1_after(), a.rd2_before(), a.rd2_after());
+            b.visit();
+            $display("B v1 %0d %0d %0d %0d", b.rd1_before(), b.rd1_after(), b.rd2_before(), b.rd2_after());
+            u1.visit();
+            $display("v1 %0d %0d", u1.r1, u1.r2);
+            $display("z created");
+          end
+        endmodule
+    )") == "A init 11 11 22 22\n"
+           "B v1 12 12 24 24\n"
+           "v1 2 110\n"
+           "z created\n");
+}
+
 // %m inside a package class method called from a module is the method's own path.
 TEST_CASE("%m in a package class method called from a module is the method's path") {
     CHECK(run_capture(R"(
