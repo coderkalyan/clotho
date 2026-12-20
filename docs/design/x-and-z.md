@@ -74,6 +74,12 @@ modulo guard against a zero divisor, which LRM 11.4.3 makes x and which becomes
 0 in 2-state, and against the one overflowing signed case (`INT_MIN / -1`).
 Edges on a 2-state signal are plain bit tests: posedge is `~old & new`.
 
+**Concatenation.** `{a, b, c}` shifts each operand to its position and ORs them
+together. Doing that with one accumulator as wide as the result costs a
+full-width operation per operand, so compile time grows with the square of the
+width. Clotho packs neighbouring operands into word-sized pieces first and joins
+the pieces in a balanced tree.
+
 ## What an unknown does
 
 **Conditions.** `if`, loop conditions and the condition of `?:` all reduce
@@ -117,6 +123,61 @@ smaller circuit, so a design whose behaviour depends on x can simulate one way
 and synthesize another. Forcing every value to 2-state ("x is 0"), or binding
 each x to a constant at elaboration as a synthesis model would, changes results,
 so neither is done.
+
+## Nets with several drivers
+
+A variable holds the last value written to it. A net holds a value computed from
+everything that drives it: continuous assignments, gate outputs and the output
+ports of child instances. With a single driver the two are the same, so Clotho
+stores a single-driver net like a variable, and the driver writes it directly.
+
+The interesting case is a bus with several drivers:
+
+```systemverilog
+wire [7:0] bus;
+assign bus = en_a ? a : 8'bz;
+assign bus = en_b ? b : 8'bz;
+```
+
+For each net, the compiler records which bits each driver covers. Drivers of
+separate bits (`assign w[3:0] = ...; assign w[7:4] = ...;`) do not interact and
+still write the net directly. Once two drivers cover a common bit, the net is
+*resolved*:
+
+1. Each driver gets a slot of its own, as wide as the net, and writes that slot
+   instead of the net. Bits a driver does not drive hold z.
+2. A *resolver* process waits on all of the net's driver slots. When one
+   changes, it combines them and writes the result into the net. Nothing else
+   writes the net, so everything that reads or waits on `bus` sees only resolved
+   values.
+
+In the example, with only `en_a` set the slots hold `a` and all z, and `bus`
+becomes `a`. With both set, every bit where `a` and `b` differ becomes x.
+
+To combine the slots, the resolver goes through them once and builds three
+masks: the bits some driver drives to 0, to 1, and to x. A z bit adds to none of
+them. The net kind then turns the masks into the value:
+
+- `wire`: a bit driven only to 0 is 0, only to 1 is 1, to both or to x is x, and
+  a bit nobody drives is z.
+- `wand`: a 0 from any driver wins; `wor`: a 1 from any driver wins.
+
+Each mask is a few bitwise operations on the must and may planes per driver, so
+the whole vector resolves at once, not bit by bit.
+
+A pull (`tri0`, `tri1`, `pullup`, `pulldown`) is a permanent driver at pull
+strength, so a net with one always gets a resolver, even with a single driver.
+
+**Drive strengths.** `assign (weak0, weak1) bus = ...;` gives a driver a
+strength, and a stronger driver beats a weaker one (LRM 28.11, 28.12). A
+driver's strengths are fixed at compile time, so the resolver keeps one set of
+the three masks per strength level and takes each bit from the strongest level
+that drives it; a 0 and a 1 at that level give x. Nothing stores a strength per
+bit at run time.
+
+The resolver is one more process between a driver and its readers, so a change
+takes one extra activation to arrive. A net with a single driver has no
+resolver and pays nothing.
 
 ## Not paying for z
 

@@ -45,6 +45,11 @@ since a string handle can move to a new address and still own the same heap
 buffer. That is what lets a queue of strings grow, insert and delete by shifting
 its elements with `memcpy` instead of copying and freeing each string.
 
+**Strings** are stored inline when short. A `string` slot is 32 bytes and holds
+up to 30 characters itself; a longer string lives in a heap buffer the slot
+points to. An all-zero slot is the empty string, so fresh storage needs no
+setup.
+
 ## Places: addressing anything
 
 An lvalue is a *place*: a base plus a path. The base is the outermost storage
@@ -74,6 +79,19 @@ writing it must, so the address depends on whether the access is a read or a
 write. The select records the key and the direction travels down the select
 chain, so `a[k][i]` where the value is a queue looks the entry up without
 creating it when read and creates it when written, at any nesting depth.
+
+### Selects
+
+A select with a constant index is resolved at compile time. A select with a
+run-time index checks the index first and, when it is valid, does the same
+access a constant index would.
+
+An invalid index (out of range, or with x or z bits) must never reach memory:
+reading such an element gives its default value and writing it does nothing (LRM
+7.4.5). The code generator enforces this with a type. A select that may be
+invalid produces a `Guarded` place (`src/ir/llvm/Backend.h`), whose address can
+only be used through helpers that check the index first, so code that forgets
+the check does not compile.
 
 ## Structs, arrays and unions
 
