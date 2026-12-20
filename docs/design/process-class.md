@@ -10,8 +10,7 @@ here is changed first. All nine methods and both fork statements are landed.
 
 - slang synthesizes the class into the `std` package (abstract, final, `int`-based
   `state` enum `FINISHED, RUNNING, WAITING, SUSPENDED, KILLED` injected into the
-  class). The `std`-package refusal is keyed by class name, so `semaphore`,
-  `mailbox` and `weak_reference` keep theirs (`lower_class_type`).
+  class).
 - A process object is not user-constructible; it exists because a thread exists.
 - Identity is per process: `self()` twice in one thread compares equal. Class-handle
   `==` is a bare `icmp`, so the same object is returned (memoized); Verilator's
@@ -72,8 +71,7 @@ here is changed first. All nine methods and both fork statements are landed.
 - Each parking activation links a frame-resident `disable_node_ty` node onto its
   thread's `acts` stack, innermost first (task frames after copy-in; a fork child onto
   its own PCB's stack; functions never park). `acts` head is the frame actually parked,
-  so `kill` can claim a thread parked behind a task call or fork, the case remote
-  `disable` refuses (`hard_park`).
+  so `kill` can claim a thread parked behind a task call or fork.
 - **Tree:** a fork child's ramp links into its parent's child list. On completion, in
   order: state := KILLED if ABORT was set else FINISHED; splice every live child into
   the parent's list; unlink self; wake `waiters`; null `acts`. So **a thread has no live
@@ -185,8 +183,7 @@ here is changed first. All nine methods and both fork statements are landed.
 - **`disable fork`** = `kill` over the current thread's descendants, self excluded,
   from `pcb->first_child`. **`wait fork`** = set WAIT_FORK, link a node on the thread's
   own `waiters`, park; a completing thread wakes its parent when the parent's
-  `first_child` goes null. Both stay refused inside an assertion action block (it runs
-  on the monitor's PCB, so the descendants are the monitor's).
+  `first_child` goes null.
 
 ## Suspension, kill and disable (LRM 9.6.2, 9.7)
 

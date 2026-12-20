@@ -6,9 +6,7 @@ per-object RNG; code that disagrees is a bug unless the decision changes
 first.
 
 Status: P0–P5 landed (the randstate codec included, via `$randops`). Every
-randomization construct with no attached constraint works. Everything that
-needs a solver (`constraint` blocks, inline `with {}`, `dist`, `soft`,
-`solve … before`, `unique {}`, `constraint_mode`) fails loud.
+randomization construct with no attached constraint works.
 The split is deliberate: the solver is the part whose API is unknown and it
 touches the least code.
 
@@ -41,8 +39,7 @@ Owned here: object layout, dispatch, per-field draw rules, random stability.
   stays `1 + declIndex`.
 - Rand ordinals are the rand-flagged subsequence of the property index,
   deepest-base-first, so a derived class extends the base's ordinals and one
-  flat `i64` mask covers the chain. More than 64 rand properties per chain is
-  refused.
+  flat `i64` mask covers the chain.
 - **The block's offset differs between a base and a derived class**, so it must
   never be addressed from a statically unknown type: every access happens
   inside a function synthesized for that exact class and selected by the
@@ -93,16 +90,13 @@ Owned here: object layout, dispatch, per-field draw rules, random stability.
   Lemire-mapped over the **distinct declared values** (uniform over labels, not
   the base type's range); fixed unpacked array element-wise; non-`rand`,
   `static` and `rand_mode(0)` untouched.
-- `rand` dynamic array/queue/assoc array/unpacked struct is refused rather than
-  element-walked: it needs a runtime size loop nothing else needs. The size of
-  a dynamic array is never randomized without a constraint.
+- The size of a dynamic array is never randomized without a constraint.
 - **`randc`** (18.6: every value of `2^W` appears once per cycle, random order):
   a 256-bit seen-bitmap per property, not a permutation array. A draw picks
   uniformly among the clear bits (popcount, Lemire-map, select the *i*-th clear
   bit, set it) and clears when exhausted: an exact permutation, no shuffle, no
   rejection. The one field rule that is a runtime call (`rt_randc_next`; the
-  backend passes pointers, not offsets). Capped at 8 bits (18.6 permits an
-  implementation limit and requires at least 8).
+  backend passes pointers, not offsets).
 - The draw order (ordinal order, one rule per field) is a contract, not an
   accident: it is what lets a later solver leave unconstrained fields
   bit-identical.
@@ -150,14 +144,7 @@ Owned here: object layout, dispatch, per-field draw rules, random stability.
 
 ## Refusal surface
 
-Each loud, by its own message: any `constraint` block (enumerated via
-`TransparentMember` unwrapping, since inherited members are wrapped); inline
-`with {}`; `constraint_mode()`; `randc` > 8 bits; `rand real`/`shortreal`;
-`rand` dynamic array/queue/assoc/unpacked struct; > 64 rand properties per
-chain; `randomize(x)` naming a non-rand property (18.11 makes it rand for that
-call); `rand_mode` on a subelement; `std::randomize` of a class handle;
-randomizing a class still being laid out. `dist` needs no guard: it is only
-reachable inside a constraint block or `with`. Unimplemented `BuiltIn` class
+Unimplemented `BuiltIn` class
 methods are a **whitelist** in `lower_user_call`, so a new slang built-in fails
 loud instead of lowering slang's empty body (before this, `srandom`/
 `rand_mode`/`constraint_mode`/`set_randstate`/`get_randstate` on a class were
@@ -176,7 +163,6 @@ ASan overflows or SIGSEGVs).
   class; none for others.
 - `$urandom` in a class method uses the thread's RNG (narrow reading of
   18.14.2).
-- `randc` capped at 8 bits (18.6).
 - Null `rand` handle skipped, `randomize()` returns 1.
 - Unconstrained rand enum uniform over distinct declared values; 4-state field
   never x/z.

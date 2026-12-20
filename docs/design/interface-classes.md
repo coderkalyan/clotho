@@ -26,10 +26,7 @@ pair and one numbering space. `src/runtime/` is untouched.
   handles when the object qualifies, including the diagonal `$cast(get_ref, put_ref)`
   (8.26.5).
 - `randomize()` through an interface handle is legal and dispatches to the object's own
-  body; `rand_mode`/`constraint_mode` through one are not (8.26.9, refused by name:
-  *"rand_mode through an interface class handle is not legal (LRM 8.26.9)"*;
-  `constraint_mode` keeps its design-wide "not supported" refusal until constraints
-  land).
+  body.
 - An interface class occupies no display depth: no class may extend one (8.26.2), so
   `kMaxClassDepth` is unaffected by interface DAG depth.
 - A run-time-null source in `$cast` to an interface type succeeds: 8.26.5 defers null to
@@ -125,9 +122,7 @@ pair and one numbering space. `src/runtime/` is untouched.
   interface handle is always a real class); `null` always succeeds.
 - `lower_cast`'s "unrelated types always fail → constant 0" fold depends on single
   inheritance and is restricted to pairs where neither side is an interface class.
-- `%p` of an interface handle prints its declared name, or `null`. `$bits`/bitstream
-  casts of an interface handle are slang's refusals. Nested `interface class` inside a
-  class (1800-2023) is untouched (tracked in `TODO.md`).
+- `%p` of an interface handle prints its declared name, or `null`.
 
 ## Rejected alternatives
 
@@ -161,7 +156,6 @@ class. Pinned by `interface class: a fork child dispatches through a captured ha
   as missing, and `$cast` between interface handles (8.26.5) compiles to a guaranteed
   failure and a null dereference. Strategy: score the supported subset against
   Verilator, pin everything else to the LRM clause quoted in the test comment (so a
-  Verilator change cannot silently reclassify a pinned case); every refusal message is
-  clotho-specific.
+  Verilator change cannot silently reclassify a pinned case).
 - Suite: the `// -- Interface classes (LRM 8.26) --` section of `tests/class_test.cpp`
   plus one `tests/gc_test.cpp` case (70 interfaces exercises the second bitmap word).

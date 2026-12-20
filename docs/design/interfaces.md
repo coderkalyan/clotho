@@ -21,9 +21,6 @@ first.
   `SensitivityCollector::record_read`/`mark_written` (else `@(posedge p.clk)` through a
   modport silently loses sensitivity), and `record_net_driver_region` (else a driver
   through a modport bypasses multi-driver detection).
-- A structural modport expression port (`.lo(raw[3:0])`, concat) has no single canonical
-  symbol and following it would corrupt sibling bits; `signal_of` rejects a leftover
-  `ModportPort` loudly.
 - Modport/interface-port members are inert in `lower_members`; `p.f()` through a modport
   `import` resolves to the interface's own subroutine and needs nothing extra. Interface
   arrays ride the `InstanceArraySymbol` element path unchanged.
@@ -66,11 +63,7 @@ first.
   value wins at the NBA region. `nba_classify_ir` and `lower_inst`/`StoreNb` must agree on
   which queue a write uses. A write inside a class task through a property-held handle is
   the same construct (`check_subroutine_nba_target` stops its walk at a member access
-  whose base is a virtual interface); a genuine class-property NBA stays refused
-  (object bodies have no per-object shadow).
-- Intra-assignment timing through a handle (`vif.d <= #5 x`, `<= @e x`) is refused by name:
-  the intra record pool has no instance context field, so the delayed commit would land in
-  the representative.
+  whose base is a virtual interface).
 - Clocking blocks: `vif.cb.sig` reads the named instance's sampled storage; `vif.cb.d <= x`
   writes that instance's `drive_pend`/`drive_val`, so LRM 14.16.2 last-write-wins falls
   out. Clockvars are carried by name (`VifClockVar`).
@@ -84,24 +77,14 @@ first.
 - An event control over an expression of members (`@(vif.a & vif.b)`, with `edge`/`iff`,
   or a list of such terms) is a sampled wait (sample, park on each member, re-evaluate,
   loop) rather than a net, which would read the handle before assignment and freeze on
-  the time-zero binding (LRM_NOTES 58). A list also holding a signal or event is refused. A
-  process sensitivity list over members stays a wait on each member.
+  the time-zero binding (LRM_NOTES 58). A process sensitivity list over members stays a
+  wait on each member.
 - A member of an interface the design never instantiates is an unconditional run-time fatal
   with a `virtual-interface-never-bound` warning, not a refusal.
-- An interface instantiated *inside* the interface (`vif.i.d`) is refused loudly: the
-  handle's record says nothing about the nested instance's separate state struct and
-  record (`vif_member_signal` requires the member's body to be the one the handle type
-  names). A handle taken directly to the inner instance works.
 
 ## Deferred (each loud)
 
-- Multi-driver interface nets (bidirectional bus driven from both sides). The
-  original refusal was `record_net_driver_region`'s multi-driver `fail`; multi-driver
-  net resolution has since landed in `Nets.cpp`, so this entry may be stale. Single-driver
-  signals work.
-- Structural modport expression ports (the whole-signal rename works).
-- Modport `export`, generic interface ports (`interface p`), `bind` of an interface.
-- `$typename` of an interface type (lands with the shared aggregate `$typename` gap).
+- Generic interface ports (`interface p`), `bind` of an interface.
 
 ## Oracle
 

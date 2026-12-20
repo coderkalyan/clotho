@@ -112,14 +112,6 @@ Normative. `disable iff` (LRM 16.12.1) is an unrelated SVA production
   buckets first; a single-signal `wait` is made to compact in a remote-`disable`
   design, since a force-wake neither fires nor clears its bucket) and branches to
   the block's end.
-- `hard_park` refusals — a target whose body parks where the abort
-  cannot claim the park: a time-consuming task call (including one that forks),
-  an `expect`, a target with forked children that park behind either, and a
-  block or task whose body calls a subroutine that forks.
-- A `disable` inside a function, a task called from one, or an
-  assertion action block (`ReactiveSafetyChecker`; action blocks are lowered as
-  task bodies, and for a strong property again inside a `final` process, so
-  neither copy has the block to leave) is refused.
 
 ## Assertion interaction
 
@@ -134,9 +126,6 @@ Normative. `disable iff` (LRM 16.12.1) is an unrelated SVA production
   (`outermost_named_block`, `disable_flushes_` over-approximates and is sound
   only while `disable` in subroutines stays refused); a nested-block `disable`
   never flushes (pinned in `tests/loop_test.cpp` both ways).
-- `disable <assertion label>` (16.4.4's first bullet) is refused
-  by name: two deferred assertions in one process share one counter and
-  `DeferReport` carries no statement identity.
 - **16.14.6.4, procedural concurrent assertions:** not a queue and not reachable
   by the generation counter. A concurrent assertion is its own
   `Activation::Observed` monitor with in-flight attempts as hidden 2-state
@@ -152,9 +141,7 @@ Normative. `disable iff` (LRM 16.12.1) is an unrelated SVA production
   `DeferFlush` is emitted after the resume, only in a procedure holding a
   deferred assertion. `wait (cond)` flushes only on the path that suspended
   (`if (cond) {} else { forever { @(reads); if (cond) break; } flush }`); an `iff`
-  guard likewise. A delay and `##n` are not flush points. `wait
-  fork` and `wait_order` in a process holding a deferred assertion are refused
-  (the clause does not say they are meant).
+  guard likewise. A delay and `##n` are not flush points.
 - A task does not hold its caller's counter, so the running thread's report
   generation is published through one global (`clotho.gen`), built only in a
   design with a unique/priority report or deferred assertion: a process stores
@@ -193,8 +180,6 @@ Normative. `disable iff` (LRM 16.12.1) is an unrelated SVA production
   `fn_ctx_ != nullptr`); the capture ABI is not (child formals point into the
   parent's frame).
 - Force-wake adds activations per instant: bounded by targeted activations.
-- `emit_suspend` already throws for a suspension inside a task called from a
-  `program` block.
 - Zero cost when unused: `DesignUses::disable` is set only by `DisableRemote`
   (lexical stays free, verified `--emit llvm` byte-identical on picorv32,
   `examples/` and the self-contained `tests/perf` cases); every V2 site (tables,

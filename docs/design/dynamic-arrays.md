@@ -17,12 +17,6 @@ it falls out of `chandle` lowering to `Kind::Int`); array query functions (LRM 2
 const-fold for fixed operands and take a runtime path over `.size()` /
 `assoc_num` / `assoc_traverse` otherwise.
 
-Each fails loud: slicing corners of `q[a:b]` assignment;
-`'{...}`/concat init of a dynarr/queue *member* of an aggregate; the 7.12 methods on
-an associative array; an aggregate-valued assoc `'{...}` literal; NBA of a literal
-into a container (variable-to-variable NBA works through `HandleCopyNb`, which
-covers queue, dynamic array and associative array).
-
 ## Principles
 
 - **Value types.** Assignment and pass-by-value are deep copies (7.5/7.9/7.10), the
@@ -77,9 +71,7 @@ copy-out is then an ordinary store with change notification and collector
 barrier). A fixed-size array for an input container formal is filled element by
 element (`emit_fixed_array_into_container`), and a fixed-size output formal bound
 to a dynamic array or queue is assigned from its temp after the call
-(`emit_fixed_place_into_container`): neither has a size to check. The
-other directions copy into the fixed-size side, which LRM 7.6 checks at run time;
-refused.
+(`emit_fixed_place_into_container`): neither has a size to check.
 
 ## Semantics
 
@@ -113,11 +105,6 @@ refused.
   destinations consume granule by granule (one element per element width), a string
   one byte per byte; only the dynamic array needs the count up front
   (`stream_granule_count`, a runtime accumulation loop when string lengths vary).
-  Anything whose chunk boundaries do not align with the destination granule is
-  refused naming the width (6-bit-element queue into a string, a 12-bit value into
-  a byte queue, `{<<S{...}}` over a dynamically sized stream into one of the three,
-  a dynamically sized unpack source). `{<<S{...}}` into a QUEUE destination
-  (`uvm_reg_map::do_bus_access`) is also refused.
 - A **fixed** packed target (UVM `uvm_unpack_intN`: `VAR = {<<bit{__array}}`) walks
   the stream at bit granularity (`stream_to_fixed`, `walk_stream_granules` g=1) and
   computes each bit's final position directly, folding the `<<` block reversal
@@ -126,8 +113,7 @@ refused.
   a run-time fatal (the width is a run-time value here, unlike the fixed-size case
   slang rejects at compile time).
 - A dynamic array of a packed struct, and a dynamic array nested in an otherwise
-  fixed aggregate, work (`collect_agg_stream_chunks`); an associative-array operand
-  is refused (6.24.1 excludes it from the bit-stream types).
+  fixed aggregate, work (`collect_agg_stream_chunks`).
 
 ## Oracles
 

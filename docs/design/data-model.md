@@ -173,8 +173,7 @@ Supersedes the per-feature scope-outs in `dynamic-arrays.md`,
   site by the actual (a `ref int` passes a chain bound to `q[i]`, null bound
   to a variable, though both are Plane).
 - `net` is a Plane-only mode (a net's value needs a bit-level strength fold
-  over competing drivers); Managed/Aggregate nets stay refused, now by one
-  rule instead of five scattered guards. `var` of any class is unrestricted.
+  over competing drivers). `var` of any class is unrestricted.
 
 ## What this closes, and what stays open
 
@@ -182,10 +181,7 @@ Supersedes the per-feature scope-outs in `dynamic-arrays.md`,
   aggregates with managed leaves; assoc as a dynarr/queue element; `ref` of
   every type and every whole-place actual shape (container element, assoc
   element, struct member, class property, nested); whole-dynarr/whole-assoc
-  NBA, generalized onto the queue's staging path (`HandleCopyNb`); module
-  ports whose type reaches a `string` through a struct member or container
-  element, and a connected container port — both previously fell through
-  silently to the plane-copy path, now located diagnostics.
+  NBA, generalized onto the queue's staging path (`HandleCopyNb`).
 - `a[k][i]` where the assoc value is a container: closed by threading the
   access direction down the select chain instead of deferring it —
   `ir::ElemSelect`/`ir::AssocArg` carry `for_write`, so an inner select
@@ -194,15 +190,6 @@ Supersedes the per-feature scope-outs in `dynamic-arrays.md`,
   resolution (its element address depends on `base/head/len/cap`, not the
   base alone); an Aggregate value still composes deferred through the GEP
   path. Nests to any depth; a `ref` through it is checked at every level.
-- Deliberately not closed: an `event` inside any aggregate/container, and
-  `ref` of an event (no value to alias; per-element trigger state is a
-  scheduler change, not a data-model one — LRM 15.5); `net` of
-  Managed/Aggregate type; `real` in an assoc key (illegal per LRM 7.8.5, not
-  a gap); an assoc key with a `string` or container member (the
-  order-preserving escaped encoding above would work, cut for scope); `s[i]
-  <= c`, a nonblocking write of one string character (whole-string NBA stages
-  an owned `rt_string` in its own record range, which cannot express a
-  masked single-character write).
 
 ## Lifetime summary
 
@@ -217,8 +204,8 @@ Supersedes the per-feature scope-outs in `dynamic-arrays.md`,
 ## Verification
 
 - The full cartesian product of {inner element type} x {aggregate/container
-  kind} x {passing mode} is generated as tests, each case either producing a
-  checked value or a located diagnostic named in the closed/open list above.
+  kind} x {passing mode} is generated as tests, each case producing a checked
+  value.
 - Epoch checking is verified positively (a `ref` to `q[i]` observed live
   across a `#delay`) and negatively (a `push_back` across that `#delay`
   producing the located `rt_ref_stale` fatal, continuing under

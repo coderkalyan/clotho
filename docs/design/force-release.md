@@ -40,8 +40,7 @@ scoped to the statically known forceable set.
 
 - A pre-pass collects every whole-signal force/assign target
   (`scan_pca_targets`, before anything lowers; nets in the Classify walk,
-  `scan_force_targets`). Both read procedural blocks only, so `force` inside a
-  task/function is refused on a net, and on a variable no block forces.
+  `scan_force_targets`). Both read procedural blocks only.
 - State per forceable variable: hidden 2-state `force_site` and `assign_site`
   (0 = none; `<var>$force_site`), living with the variable in every instance of
   its type under every top, forced or not (`join_pca_targets`); a package,
@@ -68,20 +67,14 @@ scoped to the statically known forceable set.
 - A module-level continuous `assign` and a child's output-port copy
   (`wire_ports`, an implicit continuous assignment, LRM 4.9.6) are gated and
   made `force_site`-sensitive (`with_force_wake`, which also reaches concat
-  operands), so `release` reverts to them. Guarded loud: input/inout-port
-  variables (external port-copy not `force_site`-aware), a gate/switch output,
-  a delayed continuous assignment `assign #d v = e` (no predicate hook on the
-  delayed commit; 10.6.2 names neither among drivers a release reestablishes),
-  non-integral targets, `force` of a select/concat of a variable.
+  operands), so `release` reverts to them.
 - A nonblocking write is gated at commit time, in the NBA region
   (`StoreNbGated{lvalue, value, force_site, assign_site?}`): a `force` drops an
   NBA staged before it in the same step; one staged while forced lands if a
   `release` comes first. Block commits load the state in
   `emit_block_commit_body`; a member written through a virtual interface
   replays through the record's instance (`emit_array_commit`, `arr_hold_`).
-  Only a forceable target pays. **Intra-assignment timing** on a force target
-  (`x = #5 e`, `x <= #5 e`) is guarded loud: intra records have no commit-time
-  gate.
+  Only a forceable target pays.
 - Override stores are marked (`ir::OverrideMark`, `Builder::mark_override`) for
   the scheduler trace checker (rule R14); a mark changes no generated code and
   is read only under `CLOTHO_EXTRA_ASSERTS`.
@@ -98,10 +91,8 @@ scoped to the statically known forceable set.
   those bits.
 - Each net `force` (whole or constant select) registers a `NetForceSite
   {active, val, [lo,hi]}`; `release net[hi:lo]` clears every site whose range
-  it covers; a release that overlaps a site without covering it is a **fatal
-  run-time error** while that site is active (a site is released as a unit).
-  Simultaneously active overlapping partial forces are order-dependent
-  (LRM-unspecified).
+  it covers. Simultaneously active overlapping partial forces are
+  order-dependent (LRM-unspecified).
 - **Net with a net delay** (LRM 10.6.2, 10.3.3, 28.16): the delay is a stage
   between drivers and net value; the force sits on the net value past it, so a
   force and a release take effect at once and an in-flight driver change lands

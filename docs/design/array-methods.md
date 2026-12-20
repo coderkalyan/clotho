@@ -83,7 +83,6 @@ sort (below). Where the LRM is silent, answers are pinned to Clotho's own.
   the walk starts at the declared LEFT bound whichever direction the range runs
   (`int c[7:3]` has position 0 at index 7, `step` -1). Ordering permutes in
   declared-address order: `c.sort()` reads ascending from index 7 down to 3.
-  Negative bounds (`int a[-1:1]`) are refused by the existing `lower_type` guard.
 - Ordering reuses the dynamic-array implementations (`lower_fixed_array_order`):
   mirror into a temporary dynamic array in declared-address order, reorder there,
   copy back. `reverse` and bare `sort`/`rsort` keep the runtime fast path
@@ -100,12 +99,7 @@ sort (below). Where the LRM is silent, answers are pinned to Clotho's own.
   `m.sum with (item.sum with (item))` gives 50 because the ELEMENTS are
   sub-arrays. Index results name the outer dimension in declared coordinates;
   `min`/`max` return a queue OF sub-arrays; `reverse`/`shuffle` move whole
-  sub-arrays. A bare reduction or `min`/`max`/`sort` of a non-integral/
-  non-comparable element is refused by slang using 7.12.3 / 7.12.1 wording; an
-  aggregate element with no `with` is refused by Clotho citing both clauses.
-- `item.index(d)` for `d > 1`, a virtual-interface element in the ordering mirror
-  (`guard_container_element`), and an **associative-array receiver** are refused
-  (7.12 allows the last).
+  sub-arrays.
 
 ## 4-state `sort` / `rsort` ordering
 

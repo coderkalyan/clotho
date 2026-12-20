@@ -258,8 +258,6 @@ Cells with no test:
 - R24 × S17: NBAs staged in the slot of a `$finish` stay uncommitted [INFERENCE: no test found].
 - R23 × S1: closed (`p.kill()` of an always parked at its static leading control now
   polls after that park; `process_test.cpp`).
-- R1 × S12: Observed reached again from the reactive set, for an assertion clocked by
-  a program signal, is refused (`docs/TODO.md`).
 
 ## Not settled without the LRM
 

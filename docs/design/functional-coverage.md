@@ -20,12 +20,6 @@ processes) and `cli.md` (option conventions), and changes none of them.
   `illegal_bins` work; the 19.11 arithmetic is exact, including the
   zero-denominator table and type-level aggregation; `--coverage <file>`
   writes a deterministic text report.
-- Everything else in Clause 19 is refused loudly and by name, with the clause
-  cited (below): cross coverage, transition and `wildcard` bins, covergroup
-  formals and non-constant bin bounds, `with function sample`, `iff` guards at
-  any level, real coverpoints, tolerance ranges, `covergroup extends`, a
-  coverage event on a class-embedded covergroup, `@@` block events, set-expression
-  bins, `merge_instances`, `strobe`, and the coverage database.
 - Out of scope: code coverage (line, toggle, branch, FSM): LRM 19.2 names it
   as the other kind, and conflating them (as Verilator's `--coverage` does) is
   wrong. `cover property`/`cover sequence` and immediate `cover` are counted
@@ -129,7 +123,6 @@ processes) and `cli.md` (option conventions), and changes none of them.
   stored so the generated sample body reads it back with `CoverOp::Ctx`: LRM
   19.4 requires an embedded covergroup to be constructed in its class's `new`,
   so it covers the object that BUILT it whichever object calls `sample()`.
-- Covergroup formals are refused (`covergroup arguments are not supported`).
 - **Bins are static frontend-evaluated model data; the matcher is in the
   runtime.** Per coverpoint at lowering (`cover_point_model`,
   `cover_expand_bin`, `cover_auto_bins`): fold each bin payload into closed
@@ -145,9 +138,7 @@ processes) and `cli.md` (option conventions), and changes none of them.
   because 19.11.3 merges bins across instances by name. The model is emitted as
   read-only LLVM constants (`cover_config_global`) mirroring
   `src/runtime/Coverage.h`, struct sizes cross-checked at `rt_cover_init`;
-  `rt_cover_init` deep-copies it into runtime-owned storage since the JIT's
-  data dies with it. A non-constant bin bound is refused; bin counts are capped at
-  `kCoverMaxBins` (65536) with a loud refusal.
+  data dies with it.
 - At sample time the generated body (`build_cover_sample`) evaluates the
   coverpoint expression, widens it to a word, computes an unknown-bit mask and
   calls `rt_cover_hit`, which per 19.5: returns on a nonzero mask (x/z matches
@@ -183,9 +174,7 @@ processes) and `cli.md` (option conventions), and changes none of them.
   type the weighted average over instances (19.11.3); the zero-denominator
   table (19.11 a-d, 19.11.1 a-d, 19.11.2 a-d: weight nonzero returns 0.0,
   weight ZERO returns 100.0) is implemented once and reused at all three levels
-  so they cannot drift. A non-contributing item is absent from both the
-  numerator and the weight sum, not scored zero. `type_option.merge_instances`
-  is refused, so 19.11.3's union-by-bin-name form is not implemented.
+  so they cannot drift.
 
 ## Methods and options
 
@@ -201,19 +190,13 @@ processes) and `cli.md` (option conventions), and changes none of them.
   `type_option.*` per type (runtime type record, written once from constants).
   Honoured: `weight`, `goal`, `at_least`, `auto_bin_max`, `per_instance`,
   `name`, `comment` and `type_option.weight/goal/comment`; `get_inst_coverage`
-  is validated and dropped. `detect_overlap` is accepted and
-  stored but its warning is not emitted, and `cross_num_print_missing` is not
-  honoured. `strobe`, `distribute_first`, `real_interval` and
-  `merge_instances` are refused.
+  is validated and dropped.
 
 ## The report
 
 - LRM 19.9 names a coverage database without specifying its format (the
   nearest standard, Accellera UCIS, is a project of its own), so **Clotho writes
-  a deterministic plain-text report and refuses the database tasks**
-  (`$set_coverage_db_name`, `$load_coverage_db`, `$coverage_merge`,
-  `$coverage_save`, `$coverage_control`, `$coverage_get`,
-  `$coverage_get_max`).
+  a deterministic plain-text report**.
 - Written from `rt_cover_report()`, called by `rt_sim_run` after the `final`
   blocks, so it fires on natural drain and `$finish`; one call site, not a
   `Final` process per type, and it cannot observe a design a `final` block is
@@ -262,24 +245,6 @@ processes) and `cli.md` (option conventions), and changes none of them.
 
 ## Refusals
 
-Each fails loudly by name and cites the clause:
-
-- `cross` and the `binsof` algebra; covergroup formals and non-constant
-  bin bounds; `iff` at group, coverpoint, bin and coverage-event level;
-  `with function sample(args)`; `wildcard` bins.
-- Transition bins and `default sequence`.
-- `type_option.merge_instances`.
-- Real-typed coverpoints and `real_interval`; `covergroup extends`;
-  `type_option.strobe`; `distribute_first`; set-expression bins (19.5.1.2,
-  19.6.1.4); `@@(begin blk)`/`@@(end blk)` (19.3: no block entry/exit
-  notification exists and `collect_wait_events_impl` has no `BlockEventList`
-  case); a coverage event on a class-embedded covergroup (the event belongs to
-  an object that does not exist at elaboration); the coverage database
-  (cross-run merge implies a format with a compatibility contract:
-  interchange, not simulation).
-- Permanent: a `ref` actual whose storage does not outlive the instance (19.3
-  gives `ref` tracking and no lifetime rule; the alternative is a silent
-  use-after-free).
 - `cover property` reports hits but no ratio (no attempt
   denominator), and `ir::AssertionMonitor::label` is declared "for a report"
   and never assigned.
@@ -301,17 +266,14 @@ Each fails loudly by name and cites the clause:
   and the 62.5%-not-40% case is a negative assertion. Bin names are pinned
   through the report, their only observable.
 - An enum's auto bins are read off the coverage expression with conversions
-  peeled (slang binds it against the integral base type); a real coverpoint is
-  refused by slang first, since 19.5's floating coverpoints are gated on IEEE
-  1800-2023.
+  peeled (slang binds it against the integral base type).
 
 ## LRM decisions recorded
 
-- Illegal bins fatal immediately at the sampling hit (19.5.6). The coverage
-  database is refused rather than invented (19.9 specifies no format). Empty
+- Illegal bins fatal immediately at the sampling hit (19.5.6). Empty
   bins are retained as names and excluded from arithmetic (19.11.1), because
   19.11.3 matches bins across instances by name.
-- `option.detect_overlap` warns only between `bins` bins (docs/LRM_NOTES.md 61;
-  not emitted); `start()`/`stop()` on a coverpoint are independent of
+- `option.detect_overlap` warns only between `bins` bins (docs/LRM_NOTES.md 61);
+  `start()`/`stop()` on a coverpoint are independent of
   the covergroup's (62); `option.get_inst_coverage` has no effect without
   `merge_instances` (Table 19-1) and is validated and dropped.

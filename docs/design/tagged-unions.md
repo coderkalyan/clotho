@@ -13,8 +13,7 @@ changes first.
   streaming come free.
 - Packed: slang's exact `tagBits = bit_width(nMembers-1)` and width (`tagBits + max member
   width`), so part-select/streaming/equality match the LRM. Unpacked: the same width is
-  synthesized, integral members only. Non-integral unpacked members (`real`,
-  `string`, unpacked aggregate, class payload) are refused loudly.
+  synthesized.
 - `ir::Type` carries no taggedness (no flag, no `tagBits`): indistinguishability from a
   plain packed union is what buys the free ride, and `ir::Type` is byte-hashed with no
   spare padding. The one place that must tell them apart, `%p`, threads the slang `Type`
@@ -75,13 +74,7 @@ changes first.
   because only the run-time tag names the valid member; the payload renders at the active
   member's own width/signedness. An x/z or out-of-range tag falls back to the whole flat
   value as one decimal leaf (the clause does not cover it).
-- `%p` of a queue/dynamic array of tagged unions is refused (the container
-  descriptor carries no member-name table).
 
-## Gated loud
+## VCD
 
-- Pattern case / structure pattern over an unpacked *aggregate* subject (an unpacked tagged
-  union is a flat integral and works).
-- `force`/`release`, DPI, and queue/dynamic/associative element positions for the unpacked
-  form only (they key on slang's `isIntegral()`); the packed form works.
 - VCD dumps a tagged union as one flat anonymous `$var` (LRM 21.7 has no notion).

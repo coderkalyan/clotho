@@ -163,5 +163,3 @@ instance is `a`).
 
 - `build`: an executable writes its raw arrays at exit, for a later compilation.
 - Function entry counts, hot/cold splitting and function order from the profile.
-- Tier-up within one run beyond thunks (`TIERING.md`, "Swapping code"):
-  coroutines still run their first compilation.

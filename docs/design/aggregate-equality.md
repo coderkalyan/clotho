@@ -28,5 +28,3 @@ because a combination was not wired.
 - Any expression of aggregate type is an operand; one helper materializes a non-lvalue
   (assignment pattern, function result, `?:`, slice) into a temp, used by every equality and
   by the ambiguous `?:` of LRM 11.4.11.
-- Logical `==` over an associative array whose value has a 4-state leaf is
-  refused at one site (`guard_agg_eq_members`); `===` and every other combination work.

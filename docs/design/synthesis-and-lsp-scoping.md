@@ -16,7 +16,7 @@ means Clotho synthesizing IR (a temp net, a `$strobe` task), never logic synthes
 - One IR, not a netlist IR: a second persistent IR doubles frontend maintenance, breaks
   cache sharing and destroys the pre/post co-simulation win.
 - Control flow is fully structured with lexically binding terminators, so if/case
-  structure is never recovered from a CFG; non-lexical `disable` forms stay rejected.
+  structure is never recovered from a CFG.
 - A writer may only re-encode, never re-decide: semantic choices belong in the shared
   emission model, keeping writers small and debt linear in writers.
 
@@ -168,8 +168,6 @@ means Clotho synthesizing IR (a temp net, a `$strobe` task), never logic synthes
   lowered and rejected at the synthesis boundary.
 - Synthesis is throughput-tolerant, simulation compile latency-sensitive; with no pass
   pipeline the only axis is which analyses run.
-- UDPs and `bind` are unimplemented (`TODO.md`); `bind` is needed for pre/post
-  co-simulation in one process.
 
 ## Stages
 

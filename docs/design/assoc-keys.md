@@ -65,8 +65,6 @@ Real or real-containing keys are illegal (7.8.5; slang rejects them).
   access never decode. An assoc-bearing key forces the source map's sorted index,
   so first use is O(n log n).
 - Key size is unbounded (trust-the-user, like every other container operation).
-- A non-lvalue dynamic-array / associative-array key expression (a literal,
-  slice, in-place call result) is refused.
 
 ## Invalid (x/z) keys
 
@@ -89,11 +87,8 @@ Real or real-containing keys are illegal (7.8.5; slang rejects them).
   routes through it. `const_table_signal` still bypasses it but is unreachable
   (parameter-typed assoc constants are refused by an independent restriction).
 - Whole-associative `==`/`!=` compares the canonical serialization of each
-  operand (bit-exact, so `===`/`!==` always work); plain `==`/`!=` are refused
-  for a 4-state-capable value element, where the LRM's X-propagating answer can
-  differ from a flat compare.
-- `%p` of an assoc splits on `is_agg_abi_ref` for the key like `key_operand()`;
-  a bare queue/dynamic-array/assoc key refuses `%p` cleanly.
+  operand (bit-exact, so `===`/`!==` always work).
+- `%p` of an assoc splits on `is_agg_abi_ref` for the key like `key_operand()`.
 - Encoder state across a runtime loop of unbounded trip count (unknown-bit
   accumulator) must be memory-backed (`i1*` alloca), not an SSA reference.
 

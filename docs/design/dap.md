@@ -20,11 +20,8 @@ generated code already calls back into the runtime.
   design as a child process (`src/dap/Design.cpp`), streams its stdout and
   stderr as `output` events, and reports `exited` + `terminated` with the
   design's own status. `disconnect` and `terminate` end the design.
-- Every stop-shaped capability is reported false and every stop-shaped request
-  is refused by name with the stage that implements it; `setBreakpoints` is
-  answered with each breakpoint unverified ("arrive in D3"); `threads` returns
-  one thread; `stopOnEntry` is refused. There is no partially working
-  breakpoint. `tests/dap_test.cpp` drives the real process over pipes.
+- `threads` returns one thread. `tests/dap_test.cpp` drives the real process
+  over pipes.
 - The framing layer is `src/transport/` (namespace `clotho::transport`), its
   own libc-only target linked by `clotho_lsp` and `clotho_dap` alike, so
   neither links through the other and the language server's LLVM-free
@@ -33,8 +30,8 @@ generated code already calls back into the runtime.
   acceptance, as for `clotho lsp`). `launch` carries the configuration; its
   primary field `args` is the `clotho run` argument tail handed to the design
   process, so the existing option parser is the only thing that parses it; `cwd`
-  and `stopOnEntry` are the DAP-shaped additions. `attach` is declined. One
-  adapter serves one session and one run, then exits; `restart` is declined.
+  and `stopOnEntry` are the DAP-shaped additions. One adapter serves one session
+  and one run, then exits.
 
 ## Starting point and blockers
 
@@ -73,17 +70,10 @@ generated code already calls back into the runtime.
   serialization time on the dispatch thread; lifecycle is inverted (the adapter
   sends `initialized`); errors are `success:false` + `message`; `output` events
   carry `$display` and adapter logging.
-- Independent thread resume is declined (one scheduler). Reverse execution
-  (snapshot plus replay) is what a deterministic simulator offers that a
-  software debugger cannot; out of scope.
 
 ## Mapping
 
-- **No DAP shape**: waveform view (VCD; WCP is adjacent), coverage,
-  `disassemble`/`readMemory`/`writeMemory`/instruction breakpoints (declined: no
-  instruction stream), `goto`/`restartFrame` (no program counter),
-  `setVariable`/`setExpression` (deferred: depositing mid-instant is
-  `force`-shaped with LRM semantics to get right).
+- **No DAP shape**: waveform view (VCD; WCP is adjacent), coverage.
 
 ## Structural decisions
 
