@@ -3,8 +3,7 @@
 Decisions for `legalize::materialize` / `sidecar` (`src/legalize/Materialize.{h,cpp}`,
 `SynthConfig.h`), the `synth` command's writer. Normative; code that disagrees is
 drift unless the decision here changes first. The writer is a *rewriter* of the lowered IR into normalized,
-semantically equivalent SystemVerilog; `clotho fmt` (formatter.md) is a respacer of
-source text and shares nothing with it but possibly the output buffer.
+semantically equivalent SystemVerilog.
 
 ## Contract
 

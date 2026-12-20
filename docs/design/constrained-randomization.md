@@ -3,12 +3,12 @@
 Tier-3 design doc. Normative: the maintainer's decisions for `rand`/`randc`,
 `randomize()`, `std::randomize`, hooks, `rand_mode`, `srandom` and the
 per-object RNG; code that disagrees is a bug unless the decision changes
-first. **Not yet** marks a decision the code does not follow today.
+first.
 
 Status: P0–P5 landed (the randstate codec included, via `$randops`). Every
 randomization construct with no attached constraint works. Everything that
 needs a solver (`constraint` blocks, inline `with {}`, `dist`, `soft`,
-`solve … before`, `unique {}`, `constraint_mode`) fails loud and is step 2.
+`solve … before`, `unique {}`, `constraint_mode`) fails loud.
 The split is deliberate: the solver is the part whose API is unknown and it
 touches the least code.
 
@@ -60,10 +60,9 @@ Owned here: object layout, dispatch, per-field draw rules, random stability.
   existing copy slot, so slot numbers are design-wide constants: `"$randomize"`
   `(this, mask)` and `"$randops"` `(this, op, arg)`. One opcode-dispatched
   `$randops` serves `srandom`, `rand_mode` set/query and the randstate codec:
-  these are rare operations, not worth four slots. **Not yet:** collapse the
-  trivial bodies onto one shared pair per module (every class currently pays 16
+  these are rare operations, not worth four slots. Every class currently pays 16
   descriptor bytes plus two small functions; measured +1 KB `--emit llvm` on a
-  one-class design).
+  one-class design.
 - `randomize` stays a genuine virtual (LRM requires it). The per-property form
   `obj.x.rand_mode(0)` resolves the ordinal statically; only the block's
   address is dynamic.
@@ -76,10 +75,7 @@ Owned here: object layout, dispatch, per-field draw rules, random stability.
   passes zero: one body serves all three forms.
 - Step 1's solve region is straight-line `if (eff>>k)&1: <field rule k>` in
   ordinal order, never folded away (the argument form varies the mask per call
-  site). A solver replaces only this region: it takes the constrained partition
-  and the step-1 loop keeps the rest. Drop-in because the hook chain, recursion
-  and mode mask are outside the seam, the draw order is a contract, and the
-  return value is already a value.
+  site).
 - Hooks are not chained by the caller: `find_rand_hook` walks the class chain
   most-derived-first and calls the first *user* declaration (slang's synthesized
   empty built-in is filtered out). Reaching a base's hook is the override's job
@@ -98,9 +94,8 @@ Owned here: object layout, dispatch, per-field draw rules, random stability.
   the base type's range); fixed unpacked array element-wise; non-`rand`,
   `static` and `rand_mode(0)` untouched.
 - `rand` dynamic array/queue/assoc array/unpacked struct is refused rather than
-  element-walked: it needs a runtime size loop nothing else needs before a
-  solver arrives. The size of a dynamic array is never randomized without a
-  constraint; recorded as the rule the future element walk must follow.
+  element-walked: it needs a runtime size loop nothing else needs. The size of
+  a dynamic array is never randomized without a constraint.
 - **`randc`** (18.6: every value of `2^W` appears once per cycle, random order):
   a 256-bit seen-bitmap per property, not a permutation array. A draw picks
   uniformly among the clear bits (popcount, Lemire-map, select the *i*-th clear
@@ -126,11 +121,10 @@ Owned here: object layout, dispatch, per-field draw rules, random stability.
   draws. `ObjRandom`/`ObjRandSeed`/`RandcNext` are deliberately **not** in
   `ir_draws_rng` nor `blocks_thunk`: their state is heap-resident, unlike
   `$urandom`'s frame-resident state, so a thunk-lowered body restarts no stream.
-  Keep that stated at the tags so nobody "fixes" it.
 - **`$urandom` inside a class method keeps the calling thread's stream**, not
   the object's: the narrow reading of 18.14.2 ("independent RNG for all
   randomization methods within the object"), because it costs nothing and
-  preserves the pinned `$urandom` streams. Revisit only with a counter-case.
+  preserves the pinned `$urandom` streams.
 - **A shallow copy carries the randomization state** (RNG state and mode mask
   are part of the copied body) and continues the source's stream: LRM 8.12 names
   randomization state as part of a copy and re-seeding would draw from the
@@ -144,8 +138,7 @@ Owned here: object layout, dispatch, per-field draw rules, random stability.
   `RandcNext`'s handle operand is invisible to def-use walks unless the
   `OpExtra` arm of `Ir::operands` handles it (fails silently). None is
   synthesizable; none embeds a `Signal`/`FunctionId`; none suspends
-  (`pre_`/`post_randomize` are functions and lower as atomic calls). A future
-  time-consuming solver must be treated like `TaskCall`.
+  (`pre_`/`post_randomize` are functions and lower as atomic calls).
 
 ## `std::randomize`
 
@@ -193,12 +186,7 @@ ASan overflows or SIGSEGVs).
 
 ## Open items
 
-- **Not yet:** a `check_all_gc_modes` test that the appended rand block leaves
-  collection output identical across `--gc=off/on/stress` (measured by hand,
-  byte-identical; lands with the collector) and a thunk-polarity assertion that a
-  randomizing `always` leaves the comb-thunk path.
 - Wider verification note: the six full-suite failures seen at landing were
   in-process JIT section-placement ("out of range of Delta32 fixup") artifacts,
   also present on the pre-change binary; two extra functions and slots per class
-  raise the odds, and a small-code-model JIT memory manager would remove the
-  failure class.
+  raise the odds.

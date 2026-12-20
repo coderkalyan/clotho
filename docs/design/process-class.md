@@ -6,9 +6,6 @@ statements needing the same runtime structure, `disable fork` and `wait fork`
 (LRM 9.6.1/9.6.3). Normative: code that disagrees is a bug unless the decision
 here is changed first. All nine methods and both fork statements are landed.
 
-**Not yet** marks a decision the code does not follow today; delete the marker
-when it does.
-
 ## Semantics
 
 - slang synthesizes the class into the `std` package (abstract, final, `int`-based
@@ -64,8 +61,7 @@ when it does.
   silent wrong identity.
 - A PCB is per thread (process body or fork child), not per task activation: a task
   runs in its caller's thread and `self()` inside it names the caller. Non-Active
-  processes get PCBs too. **Not yet:** narrowing the set by a reachability closure from
-  `self()` sites; every body in a gated design gets one (`kill` is transitive, so the
+  processes get PCBs too. Every body in a gated design gets one (`kill` is transitive, so the
   closure would be most of a UVM design anyway).
 - Bodies with no calling thread (DPI export thunks, the `$monitor` ramp, VCD callbacks)
   pass null; `self()` with a null PCB is a located fatal. A pended assertion action
@@ -169,7 +165,7 @@ when it does.
   first (`branch_on_self` false) and then ends the calling thread with one branch.
 - **`await`:** an intrusive waiter list on the PCB, nodes frame-resident in the awaiting
   thread (the event object's node type), looping on "state not FINISHED/KILLED" so a
-  spurious wake is harmless. KILLED counts as completion (9.7). **Not yet:** the wake-list
+  spurious wake is harmless. KILLED counts as completion (9.7). The wake-list
   walk is not factored out of events; `await`, `wait fork` and events keep separate walks.
 - **`suspend`/`resume`:** a status word plus the WAKE_PENDING bit, checked at the poll;
   nothing is desensitised and no queue touched (the wheel cannot cancel and a static
@@ -190,9 +186,7 @@ when it does.
   from `pcb->first_child`. **`wait fork`** = set WAIT_FORK, link a node on the thread's
   own `waiters`, park; a completing thread wakes its parent when the parent's
   `first_child` goes null. Both stay refused inside an assertion action block (it runs
-  on the monitor's PCB, so the descendants are the monitor's). **Not yet verified:**
-  only `wait fork` with a deferred assertion was found refused by grep
-  (`src/lower/Statements.cpp`); the `disable fork` refusal was not.
+  on the monitor's PCB, so the descendants are the monitor's).
 
 ## Suspension, kill and disable (LRM 9.6.2, 9.7)
 
@@ -250,11 +244,7 @@ when it does.
   same instant, counted by the oscillation limit.
 - A fork capture is a GC box handle for every join kind (`fork-join.md`), so a killed
   parent leaves no dangling formals in children.
-- `Structural::walk` has no `Fork` case and `scan_finish` omits `Fork`; check before
-  relying on `BodyFacts::calls` for a PCB-reachability closure.
-- **Not yet verified:** this design named `process q[$]` as blocked by the `--gc`
-  class-handle-in-container refusal; `GcEmit.cpp` and `Analyses.cpp` comments now say
-  class handles are traceable container elements, so the refusal appears lifted.
+- `Structural::walk` has no `Fork` case and `scan_finish` omits `Fork`.
 
 ## Rejected alternatives
 
@@ -264,13 +254,6 @@ when it does.
   destroying the innermost leaks every outer frame and skips the deinit walk.
 - `coro.destroy` from the killer, a global current-process pointer, a per-target epoch
   counter for kill: see the hazards above and the ABI argument.
-
-## Open work
-
-- **Not yet:** lift `disable`'s `hard_park` refusals through the activation stack and
-  converge `disable`'s per-target node with it (one mechanism for "find this thread's
-  park"); factor the waiter-list walks; narrow the PCB set by reachability.
-- **Not yet:** a UVM-shaped integration case with `process` in a container.
 
 ## Verification
 

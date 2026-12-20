@@ -3,9 +3,7 @@
 What a run observes about the code it executes, kept so that later compilations
 can use it. The first consumer will be code layout: block placement driven by
 real branch directions (BOLT-style ext-TSP). Layout makes no assumption about the
-program, so it never needs deoptimization. Later, the same feedback will drive
-tier-up and speculation (`TIERING.md`). Normative; **Not yet** marks a decision
-the code does not follow today.
+program, so it never needs deoptimization. Normative.
 
 ## Decisions
 
@@ -32,8 +30,8 @@ the code does not follow today.
 - Reported branches are the data-dependent ones whose direction a profile can
   usefully tell: `cond`, `select_lazy`, `loop` and `switch`. A `cond` the frontend
   marks unlikely is reported as a `check`: rare by construction, which a profile
-  confirms. **Not yet:** branches the code generator creates itself (a store's
-  change test, an x test, a container's bound check).
+  confirms. Branches the code generator creates itself (a store's
+  change test, an x test, a container's bound check) are not reported here.
 - An edge, not a block, is counted. `cond`, `check` and `select_lazy` have edges
   then and else. `loop` counts the outcomes of its test: continue and exit. A
   do-while's first entry and a `break` do not go through the test, so they are
@@ -45,8 +43,6 @@ the code does not follow today.
   continues). Only a loop's continue edge always has one; nothing else gives a
   loop's iteration count. Where the reach is not known (the start of a body,
   before its first branch), a branch counts every edge and a loop its entries.
-  **Not yet:** the edge left without a probe is chosen by the last profile (the
-  hottest), which leaves most executions with no increment at all.
 - A thunk group runs each member from its start once per activation, so one
   counter at the group's start counts every member's executions: an `Entry` probe
   of the body names it (`Body::entry_from`), and `read_profile` fills the slot.
@@ -70,8 +66,8 @@ the code does not follow today.
   the instruction less that, which the layout states for every instruction with
   an effect (a `Reach` probe where the flow before it is not known). It is exact
   when the branch runs once per execution and an upper bound when a guard skips
-  it. **Not yet:** the tests of nonblocking-assignment commits and of the
-  scheduler, which are emitted outside any body. Guards that are rare by
+  it. The tests of nonblocking-assignment commits and of the
+  scheduler, which are emitted outside any body, are not counted. Guards that are rare by
   construction (x paths, bounds, report and collector slow paths) keep static
   weights and get no probe.
 - Collection is opt-in (`--feedback <file>`, `run` only). Without it the backend
@@ -81,8 +77,7 @@ the code does not follow today.
   well; that is acceptable, because the profile, not the profiled run, is the
   product. The counter arrays are `dso_local` definitions, so under a small code
   model optimizing instruction selection bumps one with a single pc-relative `inc`.
-- One thread runs every process, so plain increments count exactly. **Not yet:**
-  a per-worker or relaxed scheme once processes run on several threads.
+- One thread runs every process, so plain increments count exactly.
 
 ## Report
 
@@ -121,10 +116,7 @@ owner <symbol> probes <n> increments <n>
 
 ## Value stability
 
-Which signals keep their value, for the optimized tier's value speculation
-(`TIERING.md`, "Deoptimization"). The profile only predicts: the speculating
-code guards each assumption, so a signal the profile wrongly calls stable costs
-a deoptimization, never a wrong answer.
+Which signals keep their value.
 
 - Observed by sampling, not counted at writers. At time-step boundaries the host
   compares every sampled slot of instance state with its copy from the previous
@@ -136,7 +128,7 @@ a deoptimization, never a wrong answer.
   each slot's state global, byte offset and size, under the key the code of its
   unit names it by, (unit, offset), since every instance of a unit has one
   layout. A key is stable when every instance of it is: unit code is shared.
-  **Not yet:** unpacked arrays, strings and aggregates are not sampled; a local
+  Unpacked arrays, strings and aggregates are not sampled; a local
   net has no slot.
 - The interval adapts to an overhead budget: after each sample, the next
   interval is the sample's cost over the budget's share of the time a step took
@@ -167,7 +159,7 @@ A key is named by its unit and the signal of its first instance, which carries
 that instance's path (`leaf a.n` for a signal `n` of unit `leaf` whose first
 instance is `a`).
 
-## Not yet
+## Not built
 
 - `build`: an executable writes its raw arrays at exit, for a later compilation.
 - Function entry counts, hot/cold splitting and function order from the profile.

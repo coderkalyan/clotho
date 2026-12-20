@@ -9,8 +9,6 @@ drift unless the decision here changes first. Property-layer operator status
 owned by `docs/design/sva-property-layer.md`; this document does not track
 it.
 
-**Not yet** marks a decision the code does not follow today.
-
 Status: `assert`/`assume`/`cover property` work end to end over an explicit
 clock, a clock written in the property body, or one inferred from the enclosing
 procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
@@ -96,8 +94,7 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   `init_state()`, which also supplies the LRM 16.5.1 default sampled value.
   4.4.2.9 forbids value changes in Postponed; the shadows are compiler-internal
   hidden signals that generate no events (`PreInit` store discipline), so no
-  design net changes. A real Preponed hook, if ever wanted, is `sim_drain`'s
-  `wheel.inertial` block (more work, same result).
+  design net changes.
 - A monitor is an `Observed` process that is NOT subscribed to its clock: it
   runs once per settled point and detects its own clocking event by comparing
   the sampled clock against a one-slot history. A static subscription fires from
@@ -131,8 +128,7 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   refused rather than repaired because the monitor detects its edge from the
   Preponed shadow, which does not change within a step, so the natural fix
   (re-entering Observed) would step the automaton twice for one clocking event.
-  A real fix needs a per-monitor per-step latch plus a termination argument
-  (`program-blocks.md`). A design-signal clock is unaffected.
+  A design-signal clock is unaffected.
 
 ## Sampling
 
@@ -210,9 +206,7 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   documents that its `bNot` assumes two-valued atoms). Cost: two polarities of
   one term are unrelated atoms, so one extra root per negated term and lost
   contradiction pruning (`(a && !a) ##1 b` keeps its states); size and
-  throughput only, never a verdict. Recovery, if state counts justify it:
-  teach libsva that a pair of atoms is mutually exclusive (purely logical, no
-  widths), measured first.
+  throughput only, never a verdict.
 - Atom identity affects size, never correctness. An atom is keyed by
   (canonical expression, polarity): a plain `ValueSymbol` keys on
   `canonical_value_symbol`; anything else on `Expression*` pointer identity, so
@@ -234,9 +228,7 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
 - An attempt whose antecedent matches more than once has ONE verdict: it fails at
   the first failing obligation and passes only once all have and it can match no
   more (`cover` counts under the same rule), ruling out report coalescing and
-  abandon-at-first-failure. Open: whether two antecedent matches completing in
-  the SAME cycle should each seed an obligation (clotho seeds at most one per
-  cycle; the LRM is silent).
+  abandon-at-first-failure.
 
 ## Code generation
 
@@ -258,7 +250,7 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   `backend.c`).
 - Unrolled stays the default over counted loops; the supporting A/B evidence is
   NBA block-commit bodies, not mask folding, and contradicts itself across
-  re-measurements. **Not yet:** no SVA benchmark exists. Clotho does not emit
+  re-measurements. No SVA benchmark exists. Clotho does not emit
   branch-free 4-state code generally (x-detect fast/slow splits); the monitor
   sidesteps it by collapsing to 2-state at the sampling boundary.
 - Diagnostics keep a side table from `sva_node` to `slang::SourceRange`, so
@@ -346,11 +338,3 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
 - Rejection tests use `LowerResult::diagnostic_text()` and `CHECK_FALSE(r.ok)`
   with a substring match; SV is embedded as C++ raw strings in the doctest
   executable, with `tests/sva/` differential fixtures alongside.
-
-## Unmeasured
-
-- libsva's defaults (4096 states, depth 256) against what a real testbench
-  needs; the cost of the reactive set on designs with no assertions (intended
-  zero, a claim to measure); whether sampling every term every time step needs
-  gating (a step with no clock edge still samples); the state-count cost of NNF.
-  Standing rule: no performance claim lands without a benchmark.

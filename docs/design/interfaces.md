@@ -2,7 +2,7 @@
 
 Tier-3 decisions for interface instances, ports, modports, interface subroutines and
 virtual interfaces. Normative; code that disagrees is drift unless the decision changes
-first. `**Not yet**` marks such drift.
+first.
 
 ## Shared storage, not copy ports
 
@@ -91,13 +91,12 @@ first. `**Not yet**` marks such drift.
 - An interface instantiated *inside* the interface (`vif.i.d`) is refused loudly: the
   handle's record says nothing about the nested instance's separate state struct and
   record (`vif_member_signal` requires the member's body to be the one the handle type
-  names). A handle taken directly to the inner instance works. **Not yet:** context records
-  carrying their children's records.
+  names). A handle taken directly to the inner instance works.
 
 ## Deferred (each loud)
 
-- Multi-driver interface nets (bidirectional bus driven from both sides). **Not yet** verify:
-  the original refusal was `record_net_driver_region`'s multi-driver `fail`; multi-driver
+- Multi-driver interface nets (bidirectional bus driven from both sides). The
+  original refusal was `record_net_driver_region`'s multi-driver `fail`; multi-driver
   net resolution has since landed in `Nets.cpp`, so this entry may be stale. Single-driver
   signals work.
 - Structural modport expression ports (the whole-signal rename works).

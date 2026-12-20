@@ -4,8 +4,7 @@ The single design-wide `llvm::Module` is split into one module per elaborated un
 plus a root module. This is a partition of the backend's output drawn after every
 whole-design decision; `modular-compilation.md` replaces it with units the frontend
 produces and the backend compiles independently. Normative; code that disagrees is
-drift unless the decision here changes first. **Not yet** marks decisions the code
-does not follow.
+drift unless the decision here changes first.
 
 ## Partition
 
@@ -61,9 +60,6 @@ does not follow.
   root and its extern refs materialize each unit module concurrently. Eager by
   design: the seed loop references every group at startup, so the whole design is
   always reachable and laziness buys nothing.
-- **Not yet:** an ORC `ObjectCache` keyed on (unit content key, SimConfig flags,
-  clotho version, triple); a definition edit changes other units' ctx *values*
-  (root-filled), not their code.
 - `build`: `emit_objects` generates each module's object on the worker thread with a
   per-task `TargetMachine` built as a C compiler would (PIC, platform default code
   model, `config.o3`; a JIT target machine defaults to the large code model, whose
@@ -91,9 +87,8 @@ does not follow.
 - `wait_base`, the seed loop and the NBA meta initializer assume queue globals
   resolve as constants; in split form they are root-defined and unit-declared, and the
   meta table stays root-side.
-- Module-count explosion on unique-definition designs (hazard3-class): merge
-  singleton units below a group-count threshold into root if per-module fixed cost
-  shows up. **Not yet:** no threshold exists.
+- Module-count explosion on unique-definition designs (hazard3-class): no threshold
+  exists.
 - Root's size is a compile-parallelism ceiling as well as a cache-granularity one:
   with all instance code in root, rocket-chip's root was 30 MB of bitcode (16× the
   next module) and its serial optimize+codegen floored the parallel section at ~1.5×

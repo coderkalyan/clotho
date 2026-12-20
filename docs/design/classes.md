@@ -3,7 +3,7 @@
 Tier-3 decisions for class support: object layout, dispatch, identity, copy,
 and the property-wait mechanism. Normative, like `docs/design/kernel.md`/
 `architecture.md`; code that disagrees is drift unless the decision changes
-first. `**Not yet**` marks such drift.
+first.
 
 ## Object layout and reference semantics
 

@@ -2,7 +2,7 @@
 
 Decisions for the driver surface implemented in `src/main.cpp`: six commands over one
 option namespace shared with slang. Normative; code that disagrees is drift unless the
-decision here changes first. **Not yet** marks decisions the code does not follow.
+decision here changes first.
 
 ## Commands
 
@@ -181,8 +181,6 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   valued option, never `--no-`.
 - Simulation-only options belong to `run` (an error under `build`); a mode compiled
   into the artifact belongs to `build` **and** `run`, tagged `[build|run]`.
-- A size is a plain integer number of bytes; the first option needing a `k/m/g` suffix
-  adds it to every size option at once.
 - Register in `register_options` (what `--help` prints); never a second parser or
   help. A knob slang has is slang's: read `Driver::options`.
 - Help text says what an option does for the design, not how Clotho implements it,
@@ -196,6 +194,4 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
 
 ## Not covered
 
-- A per-definition object cache (module-split.md) needs a cache-key design, not a CLI
-  change. `--x=`/`--x-init=` (x-semantics.md S3): only spelling is fixed here. No
-  `--vcd <file>`: `$dumpfile` covers it, runtime default `dump.vcd` is the LRM's.
+- No `--vcd <file>`: `$dumpfile` covers it, runtime default `dump.vcd` is the LRM's.

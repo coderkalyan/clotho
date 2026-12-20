@@ -8,8 +8,6 @@ tier 1. Code that disagrees is a bug unless the decision here changes first.
 Supersedes the per-feature scope-outs in `dynamic-arrays.md`,
 `queue-nba-and-nonpod.md`, and `ref-args.md`.
 
-**Not yet** marks a decision the code does not follow today.
-
 ## Storage classes
 
 - Every SV type maps onto exactly one of four storage classes — Plane,

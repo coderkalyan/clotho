@@ -8,10 +8,7 @@ decision here changes first. Supersedes `classes.md` and the class-body
 row of `data-model.md`'s lifetime table.
 
 Status: P0-P4 landed and the collector is unconditional (no uncollected mode,
-see "No uncollected mode"). Track A (evacuation) and Track B (multi-mutator)
-are proposals only.
-
-**Not yet** marks a decision the code does not follow today.
+see "No uncollected mode").
 
 Two constraints shape everything: multi-threaded simulation is a planned
 milestone, so nothing may assume one mutator; and evacuation stays on the
@@ -61,8 +58,7 @@ configuration does not.
   is reached through one indirection from a mutator context pointer, never a
   link-time constant; all mutator-written collector metadata is byte-granular
   (parallel marking and card marking need no atomics); the barrier's
-  fast test is race-free by construction. Poll sites, thread-to-process
-  assignment and the rendezvous belong to the MT scheduler design.
+  fast test is race-free by construction.
 - Collect at scheduler region boundaries: SV regions are globally ordered (LRM
   4.4-4.5), so any parallel scheduler must rendezvous there; the GC
   piggybacks on synchronisation the semantics already require.
@@ -242,7 +238,7 @@ configuration does not.
   far sit in a buffer its container does not name yet).
 - `--gc-heap-max`: growth past the ceiling (whole 4 MiB chunks) runs a full
   emergency collection, retries, then a located fatal at the `new` site.
-  Counts the object heap only, not owned buffers. **Not yet:** the fatal does
+  Counts the object heap only, not owned buffers. The fatal does
   not list live bytes by class.
 - Why collecting inside an allocation is sound: the collection scans the
   native stack and callee-saved registers conservatively (validated, interior
@@ -273,13 +269,6 @@ configuration does not.
   (`cooperative-finish.md`). At `$finish` the sweep finalizes every block, then
   releases it; that is what lets the `detect_leaks=0` overrides in
   `tests/data_model_test.cpp` and `tests/dynamic_array_test.cpp` be deleted.
-- Under MT, region boundaries are already rendezvous points, so the last
-  mutator to arrive runs the collection. MT adds only bounded-latency
-  stopping for non-allocating loops: a poll (byte load plus branch at
-  back-edges) or Julia's `mprotect`'d page (a `SIGSEGV` handler in a process
-  that also hosts the DAP loop, one reason MPS was rejected). That is an MT
-  decision. Per-mutator state assumed: cursor/limit, remembered-set cursor,
-  registry list head, request byte, one cache line.
 
 ## Generational
 
@@ -363,32 +352,18 @@ configuration does not.
   `$cast` reads field 0; subroutines pass a raw pointer; DPI cannot receive a
   class handle, so there are no external roots.
 
-## Evacuation (Track A, not started)
+## Evacuation
 
-- Gated on measured nursery survival rate and fragmentation from P3, not
-  taste. High survival favours in-place StickyImmix; low survival makes a
-  copying nursery (GenImmix-shaped) and evacuation worth its prerequisites.
-  The UVM-survival hypothesis (a transaction crosses many collections) is the
-  maintainer's and unverified; no public UVM allocation measurement exists.
 - Evacuation buys compaction and locality, not allocation throughput (bump
   allocation already gives that). V8 supports the position: a mature engine
   with this churn profile kept a moving young generation and pins where
   conservative roots intrude; its non-moving MinorMS was not launched.
-- Prerequisites, each useful alone: assoc keys must not hash addresses
-  (done: keys carry identity numbers, so `first`/`next` order is first-numbered
-  order, the same every run); `ref` into a class property pinned for the call;
-  **Not yet:** `rt_ref_names` stays address-keyed and must never be extended to
-  class-owned containers until it is not; **Not yet:** the runtime's event
-  records hold an event's address where the collector reads it but could not
-  update it. Deliverable: `--gc-defrag=off|opportunistic`.
-
-## Multi-mutator (Track B, not started)
-
-- Co-designed with the MT scheduler: parallel marking over work-stealing deques
-  (byte metadata means no atomics), per-mutator block ownership, card buffers
-  and registry lists, rendezvous at the region barrier, polls for bounded
-  stopping. Native TLS would make RTDyld's TLS support (`Jit.cpp`) a blocker and
-  put JITLink migration on the critical path; the allocator does not care.
+- Assoc keys do not hash addresses (keys carry identity numbers, so
+  `first`/`next` order is first-numbered order, the same every run); a `ref`
+  into a class property is pinned for the call; `rt_ref_names` stays
+  address-keyed and must never be extended to class-owned containers; the
+  runtime's event records hold an event's address where the collector reads it
+  but cannot update it.
 
 ## No uncollected mode
 
@@ -427,7 +402,7 @@ configuration does not.
   precisely and conservatively and diffs them (the difference is the
   false-retention number; also what would qualify a precise frame map);
   pin audit (built: collection-scoped pins asserted held, then none left).
-  **Not yet:** the root cross-check is specified, not built.
+  The root cross-check is specified, not built.
 - Evidence at landing: suite and 43 `gc_test` cases pass under ASan+UBSan;
   generational young collections 3.3x-5.9x cheaper than forcing full and
   nearly flat as collection count triples (20,000 live nodes, 1 live object
@@ -437,10 +412,8 @@ configuration does not.
   has not been run).
 - Perf gate: picorv32, hazard3 and gate_rca allocate no class objects and must
   be exactly flat; the barrier is emitted only at handle stores into heap
-  objects; no per-call, per-suspend or per-region cost is added. **Not yet:**
-  `perf.py` has no peak-RSS metric (`FinishStats.peak_rss_kb` exists). New
-  shapes (`churn`, `tree`, `latency`, `strings`, `handles-in-containers`) go
-  in `bench-sched/gen.py` then `tests/perf/cases/`.
+  objects; no per-call, per-suspend or per-region cost is added.
+  `perf.py` has no peak-RSS metric.
 - Collector code style: explicit mark worklist (never recursion) with a
   growth policy and assertion; layout relations asserted as compile-time
   constants; two assertions per collector function (validate-on-allocate plus
@@ -466,15 +439,3 @@ configuration does not.
   Per-process heaps: SV handles are shared mutable references with no
   ownership boundary. Per-region bump-and-reset: nothing marks an object
   region-local (viable only with escape analysis).
-
-## Open
-
-- Precise frame roots, ever: only if the root cross-check shows material false
-  retention.
-- Where the emergency-collection hard cap sits, and whether crossing it is
-  reported (`--gc-stats`) or silent.
-- How much MT scaffolding belongs in the allocator now; whether the MT design
-  wants native TLS.
-- Compaction of the large-object space; user-visible pinning; `%p` of a handle
-  (under Track A an id, not an address).
-- `docs/TODO.md` M4 has no tracked GC item.

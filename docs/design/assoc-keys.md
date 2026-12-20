@@ -65,9 +65,8 @@ Real or real-containing keys are illegal (7.8.5; slang rejects them).
   access never decode. An assoc-bearing key forces the source map's sorted index,
   so first use is O(n log n).
 - Key size is unbounded (trust-the-user, like every other container operation).
-- **Not yet:** a non-lvalue dynamic-array / associative-array key expression (a
-  literal, slice, in-place call result) is refused; it needs the twin of
-  `materialize_queue_rvalue`.
+- A non-lvalue dynamic-array / associative-array key expression (a literal,
+  slice, in-place call result) is refused.
 
 ## Invalid (x/z) keys
 
@@ -100,9 +99,4 @@ Real or real-containing keys are illegal (7.8.5; slang rejects them).
 
 ## Oracle and tests
 
-- iverilog cannot compile these; behaviour is pinned to the LRM. Compare **sets,
-  not order**, for every key type without a relational operator; assert order
-  only for integral and string keys. Assert stability (traverse, insert nothing,
-  traverse again), injectivity (`'{"ab","c"}` vs `'{"a","bc"}`), value semantics
-  (mutating the source container after insertion must not move the entry), and a
-  `first`/`next` round trip through a user variable.
+- iverilog cannot compile these; behaviour is pinned to the LRM.

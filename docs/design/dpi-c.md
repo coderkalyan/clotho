@@ -20,7 +20,7 @@ changes first.
   verilator. An exported task that actually suspends is a located runtime
   fatal (T2 not implemented), not a wrong answer. `pure` on an imported task
   is permanently refused (LRM 35.5.1.3).
-- **Not yet** (each loud with a TODO): import `output`/`inout` string
+- Each loud with a TODO: import `output`/`inout` string
   (unbounded copy-out hazard), multi-dim and packed-element dynamic-array open
   arrays, open-array export args, a suspending exported task (T2), the LRM 35.9
   disable protocol (T3), export string return + `output`/`inout` string,
@@ -69,8 +69,7 @@ changes first.
   correctness containment (the chunk/endianness/partial-top-chunk logic
   lives in one tested `-O2` C function, not regenerated per call site) both
   favor the helper. The scalar path stays untouched, so the ~1.8 ns floor
-  isn't regressed. A ≤32-bit inline fast path is a documented, unbuilt
-  follow-up, gated on a benchmark that never materialized.
+  isn't regressed.
 
 ## `chandle` (LRM 6.14)
 
@@ -84,8 +83,7 @@ changes first.
 
 - `input` and `return` landed; `output`/`inout` deferred (loud-fail): DPI
   gives no size contract for the C's write-back, and a fixed buffer is
-  silent truncation/overflow — revisit only with a concrete tool-matched
-  convention.
+  silent truncation/overflow.
 - Input is zero-copy via `rt_string_data` (the `rt_string` NUL invariant
   already makes it a valid C string); return copies the C's NUL-terminated
   buffer into the call's result handle.
@@ -126,7 +124,7 @@ changes first.
   `main`, not in the global's initializer, so a C call to an export *before*
   simulation starts would see uninitialized arrays.
 
-## DPI tasks (T1 landed; T2/T3 scoped)
+## DPI tasks (T1 landed)
 
 - LRM 35.8 makes an exported task reachable only from an imported task
   (never from an imported function), so the import and export guards lift
@@ -188,8 +186,8 @@ changes first.
   strided-gather FFI boundary, and keeping two bit-exact implementations was
   a standing correctness hazard.
 - A dynamic-array actual is zero-copy for named-scalar elements; a packed
-  element on a dynamic array needs a runtime-sized marshal scratch and is a
-  loud follow-up. A queue actual is blocked upstream (slang rejects
+  element on a dynamic array needs a runtime-sized marshal scratch and is
+  refused. A queue actual is blocked upstream (slang rejects
   `int q[$]` against `int a[]`), not merely deferred here.
 
 ## Refusal surface

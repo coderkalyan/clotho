@@ -66,12 +66,9 @@ only) function body. Normative for this tier.
   design_uses_disable_`, since a remote `disable` force-wakes handles the
   same bound did not cover); a non-forking design keeps the
   one-slot-per-process invariant and pays nothing.
-- **Not yet**: live detached children are capped at `kMaxForkRingSlots`
-  (1024) rather than growing; past it the run ends with a located FATAL
-  instead of corrupting. A growable spill (onto a runtime-owned buffer, the
-  way `$strobe`'s Postponed queue already works) would keep the push fast
-  path unchanged for every design that does not hit the ceiling, and is only
-  worth building once one does.
+- Live detached children are capped at `kMaxForkRingSlots` (1024) rather
+  than growing; past it the run ends with a located FATAL instead of
+  corrupting.
 
 ## Join record
 
@@ -126,8 +123,7 @@ only) function body. Normative for this tier.
   made through the box. Reading such a formal in the *initializer* of a
   fork's own declaration is legal (LRM 9.3.2's ref-formal carve-out) and
   supported, because that initializer runs in the parent at the fork,
-  before any child-side access exists. A `ref static` formal still needs a
-  by-reference capture ABI and is refused.
+  before any child-side access exists. A `ref static` formal is refused.
 - A static-lifetime declaration in a fork's `block_item_declaration` is
   ordinary static storage in the block's scope (LRM 6.21: `static` opts out
   of 9.3.2's per-entry initialization) — never boxed, never refused.

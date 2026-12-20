@@ -18,8 +18,8 @@ sort (below). Where the LRM is silent, answers are pinned to Clotho's own.
   can be any lowerable expression. `item.index` resolves through a binding stack
   keyed on the iterator symbol, so nested clauses and `unique`'s inner scan each
   read their own index. Result queues are built the `materialize_queue_rvalue` way.
-  **Not yet:** `architecture.md` decides per-element-expression methods call a
-  runtime routine with a generated callback; this is expanded in the frontend. The
+  `architecture.md` decides per-element-expression methods call a runtime routine
+  with a generated callback; this is expanded in the frontend. The
   reason it is: a `with` key can read enclosing frame locals, `this` and the
   call-ABI RNG pointer, and there is no closure mechanism to hand a standalone
   thunk any of them (`rt_elem_ops` carries only layout data).
@@ -103,11 +103,9 @@ sort (below). Where the LRM is silent, answers are pinned to Clotho's own.
   sub-arrays. A bare reduction or `min`/`max`/`sort` of a non-integral/
   non-comparable element is refused by slang using 7.12.3 / 7.12.1 wording; an
   aggregate element with no `with` is refused by Clotho citing both clauses.
-- **Not yet:** `item.index(d)` for `d > 1`; a virtual-interface element in the
-  ordering mirror (`guard_container_element`); an **associative-array receiver**
-  (7.12 allows it; index results are key-typed, first/last follow `first()`/
-  `last()`; `[*]` keys are illegal for the index family; needs a walk via the
-  `assoc_traverse(First/Next)` chain, no dense index exists).
+- `item.index(d)` for `d > 1`, a virtual-interface element in the ordering mirror
+  (`guard_container_element`), and an **associative-array receiver** are refused
+  (7.12 allows the last).
 
 ## 4-state `sort` / `rsort` ordering
 

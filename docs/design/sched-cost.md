@@ -132,10 +132,7 @@ differential failure on any design that finishes mid-instant.
 
 There is no whole-corpus byte-identical differential runner in the tree; only
 per-test A/B and `bench-diff.py`, which compares timings across refs, not
-output. This change cannot stand on per-case pins plus picorv32 byte-identity:
-budget the corpus runner as a prerequisite. Every test TU already funnels
-through a config-taking `run_capture`; what is missing is a shared registry of
-(source, expected) pairs to iterate.
+output.
 
 ## 3. What not to build
 
