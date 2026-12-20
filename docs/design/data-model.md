@@ -75,6 +75,51 @@ write. The select records the key and the direction travels down the select
 chain, so `a[k][i]` where the value is a queue looks the entry up without
 creating it when read and creates it when written, at any nesting depth.
 
+## Structs, arrays and unions
+
+An unpacked struct or array is stored as a nested record that mirrors its type:
+one field per struct member, one array per unpacked dimension (dimensions are
+not flattened), one slot per leaf. A member access is a field offset, so a path
+of struct members only is an address known at compile time, and crossing an
+array index makes it a run-time one. Splitting a struct into one signal per
+member was rejected: an array of structs indexed at run time could not choose
+which signal to use.
+
+Whole-value operations follow the leaves. Copying an aggregate with no managed
+value inside is one `memcpy`; otherwise it copies leaf by leaf so that strings
+and containers are deep-copied. Equality compares leaf by leaf, with x
+propagating as for any comparison. A whole aggregate connected through a module
+port is a continuous copy that wakes the readers of the destination only when
+the bytes actually changed, so a chain of such copies settles and a feedback
+loop through one converges.
+
+**Nonblocking writes** to an aggregate depend on whether the target leaf's
+address is known at compile time. Such a leaf gets its own staging slot, as a
+scalar signal does. A leaf behind a run-time index instead stages a record
+(destination address, size, bytes, and a mask for a partial write such as
+`s.f[3:0] <= v`), and the NBA region replays the records in the order they were
+made, so the later write wins. The record holds the leaf's raw slot bytes, so
+one replay loop serves every leaf type. One aggregate may use both paths.
+
+**Waiting** on an aggregate is whole-value: any change wakes `@(s)`. An edge on
+a member, `@(posedge s.f)`, watches a net synthesized and continuously assigned
+from the member, which costs one delta cycle, as a hand-written `assign` would.
+
+**Tagged unions** (LRM 7.3.2), packed or unpacked, are one flat value with the
+tag in the high bits and the payload in the low bits. To the rest of the
+compiler a tagged union is just a packed union, so storage, nonblocking writes,
+change detection, waveform dumping and equality come for free. The bits a
+narrower member leaves unused are x (0 in a 2-state union), matching slang's
+constant evaluation so that a value built at run time and the same value folded
+at compile time have identical bits. The tag changes only through a whole-value
+`tagged M(v)` expression. Every read or write of a member checks the current
+tag first (LRM 11.9) and is a located fatal error on a mismatch; a tag with x
+bits matches no member. Pattern matching (`case ... matches`, `if (... matches
+...)`, LRM 12.6) lowers each pattern to a condition plus its variable bindings,
+so `unique` and `priority` checks work exactly as for a plain `case`. The one
+place that needs to know a union is tagged is `%p`, which prints only the active
+member and so has to read the tag at run time.
+
 ## One description of an element's lifecycle
 
 A container needs to know how to initialize, destroy, copy and move its
@@ -108,8 +153,13 @@ implementation.
 How a value crosses a subroutine call follows from its storage class, rather
 than from a table of every type. `input` deep-copies into the callee's frame,
 `output` deep-copies back, `inout` does both, and `ref` passes a pointer to the
-actual's storage. Nets are different: a net's value is resolved from all its
-drivers bit by bit, so a net is always a plane.
+actual's storage. An aggregate always travels as a pointer, and the callee makes
+its own copy on entry. A task copies `output` aggregates back when it returns,
+not when it is called (LRM 13.5.1). An aggregate result is returned into a
+temporary in the caller and then copied to the target, so a target that is also
+an argument of the call is not overwritten while the call still reads it. Nets
+are different: a net's value is resolved from all its drivers bit by bit, so a
+net is always a plane.
 
 Where one side of a copy is laid out differently from the other, the copy
 adapts by type. An unpacked array has two layouts: a flat array of element
