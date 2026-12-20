@@ -21,12 +21,13 @@ bool bare_name_char(char c) {
            c == '$' || c == '-';
 }
 
-// One past the closing quote of the quoted run whose opening quote is `s[open]`:
-// its escapes are a backslash and two hex digits.
+// One past the closing quote of the quoted run whose opening quote is `s[open]`;
+// an escape is a doubled backslash or a backslash and two hex digits.
 size_t quoted_end(std::string_view s, size_t open) {
     size_t j = open + 1;
     while (j < s.size() && s[j] != '"') {
-        j += s[j] == '\\' ? 3 : 1;
+        const bool doubled = s[j] == '\\' && j + 1 < s.size() && s[j + 1] == '\\';
+        j += s[j] != '\\' ? 1 : doubled ? 2 : 3;
     }
     return std::min(j + 1, s.size());
 }
