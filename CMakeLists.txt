@@ -375,8 +375,8 @@ FetchContent_Declare(
   # and crashed while binding the call. And a query whose result is an index of a type wider
   # than 32 bits was that 2-state type, which holds no 'x, though `$low` and `$high` of an
   # empty array are 'x and a run-time dimension number out of range is 'x (LRM 20.7); the
-  # result is now a 4-state type of that width and sign, and `$right` of a signed one is its
-  # highest index value, sign bit clear, not -1. Not upstream.
+  # result is now a 4-state type of that width and sign. And `$right` of a signed index type
+  # was its all-ones pattern, -1, not its highest index value (sign bit clear). Not upstream.
   #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"

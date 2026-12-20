@@ -1,5 +1,5 @@
 diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
-index 6d94e688c..d2736c573 100644
+index 6d94e688c..9a7b8db6f 100644
 --- a/source/ast/builtins/QueryFuncs.cpp
 +++ b/source/ast/builtins/QueryFuncs.cpp
 @@ -210,15 +210,25 @@ public:
@@ -37,12 +37,12 @@ index 6d94e688c..d2736c573 100644
          return SVInt::createFillX(32, true);
  
 -    // For associative arrays, $right returns maximum possible index value.
-+    // For associative arrays, $right returns maximum possible index value. A signed index type
-+    // wider than 32 bits has its sign bit clear there (LRM 20.7): the result type holds it.
++    // For associative arrays, $right returns the highest possible index value (LRM 20.7): all
++    // ones, and with the sign bit clear for a signed index type.
      if (dim.indexType) {
          SVInt result(dim.indexType->getBitWidth(), 0, dim.indexType->isSigned());
          result.setAllOnes();
-+        if (result.isSigned() && result.getBitWidth() > 32)
++        if (result.isSigned())
 +            result = result.lshr(1);
          return result;
      }

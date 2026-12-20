@@ -1967,11 +1967,8 @@ TEST_CASE("%p of an associative array renders '{key:value} in key order") {
 // Array query functions (LRM 20.7) on an associative array are legal only
 // for an INTEGRAL index type ("Use on associative array dimensions is
 // restricted to index types with integral values"); $left = 0, $right = the
-// index type's maximum representable bit pattern (for a SIGNED key type
-// this reads back as -1, not the largest positive value -- slang's own
-// RightFunction::eval builds an all-ones SVInt regardless of sign, and the
-// const-fold path for a compile-time-constant assoc array would answer the
-// same value), $increment = -1: all three unconditional per the clause.
+// highest possible index value (2^31 - 1 for the signed `int` key here),
+// $increment = -1: all three unconditional per the clause.
 // $low / $high are the lowest / highest currently ALLOCATED key (not
 // $right's type maximum), 'x if the map is empty -- for a 2-state key type
 // (`int` here) 'x degrades to 0, since a 2-state value cannot hold X (see
@@ -1992,9 +1989,8 @@ TEST_CASE("array query functions (LRM 20.7): integral-keyed associative array ru
             end
         endmodule
     )";
-    CHECK(run_capture(src) ==
-          "m: size=3 left=0 right=-1 low=2 high=100 inc=-1 dims=2\n"
-          "m-empty: size=0 low=0 high=0\n");
+    CHECK(run_capture(src) == "m: size=3 left=0 right=2147483647 low=2 high=100 inc=-1 dims=2\n"
+                              "m-empty: size=0 low=0 high=0\n");
 }
 
 TEST_CASE("array query functions (LRM 20.7): a 4-state associative key's empty $low/$high is 'x") {

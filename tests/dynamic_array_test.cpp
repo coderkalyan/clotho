@@ -1839,6 +1839,54 @@ b n=2 low=x
 b n=1 high=1099511627776
 bits=64
 )sv" },
+        { "c07_index_types",
+          R"sv(
+module top;
+  int a[int];
+  int b[byte];
+  int c[shortint];
+  int d[bit [7:0]];
+  int e[int unsigned];
+  int f[logic signed [3:0]];
+  int g[logic [3:0]];
+  initial begin
+    a[1] = 1;
+    b[1] = 1;
+    c[1] = 1;
+    d[1] = 1;
+    e[1] = 1;
+    f[1] = 1;
+    g[1] = 1;
+    $display("a left=%0d", $left(a));
+    $display("a right=%0d", $right(a));
+    $display("b left=%0d", $left(b));
+    $display("b right=%0d", $right(b));
+    $display("c left=%0d", $left(c));
+    $display("c right=%0d", $right(c));
+    $display("d left=%0d", $left(d));
+    $display("d right=%0d", $right(d));
+    $display("e left=%0d", $left(e));
+    $display("f left=%0d", $left(f));
+    $display("f right=%0d", $right(f));
+    $display("g left=%0d", $left(g));
+    $display("g right=%0d", $right(g));
+  end
+endmodule
+)sv",
+          R"sv(a left=0
+a right=2147483647
+b left=0
+b right=127
+c left=0
+c right=32767
+d left=0
+d right=255
+e left=0
+f left=0
+f right=7
+g left=0
+g right=15
+)sv" },
     };
     for (const Case& c : cases) {
         CAPTURE(c.name);

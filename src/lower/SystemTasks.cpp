@@ -1725,20 +1725,15 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
                     return b.constant(svint_to_ref(slang::SVInt(32, uint64_t(-1), true), result_ty), l);
                 }
                 if (name == "$right") {
-                    // The index type's maximum representable BIT PATTERN (all bits
-                    // set), matching slang's RightFunction::eval exactly -- for a
-                    // SIGNED key type of 32 bits or fewer this reads back as -1, not the
-                    // largest positive value, and Clotho's const-fold path above returns
-                    // that same value for any case that folds, so the runtime path here
-                    // has to match it. A signed key wider than 32 bits has its sign bit
-                    // clear, as slang's eval has it (LRM 20.7, "highest possible index
-                    // value"). The result type is the key type unless a run-time
+                    // The highest possible index value (LRM 20.7), as slang's
+                    // RightFunction::eval has it: all bits set, and the sign bit clear for
+                    // a signed key type. The result type is the key type unless a run-time
                     // dimension number leaves it `integer`, which the key then extends
                     // into.
                     const slang::ast::Type* key = arr.type->getAssociativeIndexType();
                     slang::SVInt            max_val(key->getBitWidth(), 0, key->isSigned());
                     max_val.setAllOnes();
-                    if (key->isSigned() && key->getBitWidth() > 32) {
+                    if (key->isSigned()) {
                         max_val = max_val.lshr(1);
                     }
                     if (max_val.getBitWidth() < call.type->getBitWidth()) {
