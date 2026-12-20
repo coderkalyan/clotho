@@ -254,7 +254,7 @@ configuration does not.
   collection; delayed-assignment records from allocation to release). The
   record queues were first claimed to be roots and were not; `gc_test` now
   stages through runtime indices and a virtual interface so a stale stack copy
-  cannot hide it. A class-property NBA target is refused by the frontend.
+  cannot hide it.
   The scan loop is `no_sanitize("address")`.
 - Buffers owned by objects (`GcBuffers.h`): `rt_alloc_checked` charges each
   string/container buffer, every free credits it (the count is exactly zero

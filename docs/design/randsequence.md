@@ -5,8 +5,7 @@ code that disagrees is a bug unless the decision changes first.
 
 Status: all of 18.17.1–18.17.7 landed (productions, `:=` weights, code blocks,
 `if`/`repeat`/`case` production statements, `rand join`, `break`/`return`,
-value passing). One deliberate refusal: a `rand join` operand that is itself a
-`rand join` (18.17.5's "to depth of 1" does not describe nesting).
+value passing).
 
 Owned here: production-to-`ir::Function` lowering, the production ABI,
 rule-selection and weights, the abort model, value passing, the `rand join`
@@ -179,9 +178,6 @@ algorithm. The RNG and random stability are `constrained-randomization.md`'s
   no zero-total guard or wasted draw. `w_i = L_i^(2X−1)` was rejected (a `pow`
   per step for a distribution the LRM does not pin). **Do not copy verilator**: it
   ignores the expression and re-picks with fixed probability ½ per step.
-- A `rand join` operand that is itself a `rand join` is refused: its state is an
-  interleaving cursor per inner operand chosen at its own plan time, so the
-  outer `step` would have to be a resumable driver rather than an indexed one.
 
 ## Draw contract
 

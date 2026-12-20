@@ -52,9 +52,7 @@ oracle for every shape it can express.
   offset, a write mask when partial, and a live destination pointer only for an
   array element or aggregate leaf (a scalar re-derives it from `storage_ptr`). An
   out-of-range variable index arms nothing (no record may point past the array, 7.4.5/
-  11.5.1). A runtime-offset select of a vector wider than `wide_dyn_select_bits` is
-  not supported (`fill_intra_payload` fails loud: it addresses words through
-  `rt_wide_ins`, which the record has no room to encode).
+  11.5.1).
 - **Commit by shape:** scalar or select: hoisted `storage_ptr`, mask merge, edge-aware
   wake comparing the value before/after the loop. Array element: pointer loaded per
   record, Any-edge `service_any_waiters` plus a whole-range VCD touch (arrays are
@@ -79,6 +77,9 @@ oracle for every shape it can express.
   `== 0` unsigned; an unsigned variable holding -3 is 4294967293 and waits); x/z counts
   clamp only when KNOWN non-positive; for a decomposing target the test sits at each
   leaf over the one evaluated value (wrapping would re-lower every RHS).
+- A decomposing target arms one record per leaf (`mem <= #5 other` over 1024 elements arms
+  1024 timers); widening the record to a whole object would put a 1024-element image in
+  every freelist entry.
 
 ## Event-controlled records
 
@@ -147,36 +148,7 @@ reaches across moments.
   `emit_release_moment`, and by `emit_event_fire`; the wheel never calls it, so a tick is
   one batch). The probe and copy use the list id of the member the statement names (the
   representative's through a virtual interface handle). A signal with no timed NBA, and a
-  design with no `<= @`, compile to what they did before; a plain NBA of a very wide
-  runtime-offset select to such a signal is refused like the timed forms.
-
-## What is refused
-
-- Permanent by the LRM: a queue / dynamic array / associative array **element** (6.21:
-  elements of dynamically sized arrays shall not be written with nonblocking, continuous
-  or procedural continuous assignments; slang enforces it first, Clotho's guard is
-  defence in depth, a legality refusal not a TODO) and an automatic variable (10.4.2).
-  A **class property** is legal (6.21 bars only continuous assignment) but plain NBA does
-  not lower it either.
-- Each fails loud:
-  - `string` target and whole container target (`s <= #5 t`, `q <= #2 r`), and an
-    aggregate with a container member (**R-d**, the owned-handle record class): plain NBA
-    stages one owned copy per signal (one pending value), but an intra site can have N in
-    flight, each with its own staged copy.
-  - An `iff` qualifier on an event trigger (**R-c**): 9.4.2.3 makes `iff` part of the
-    event, so the guard must be evaluated **at fire time** and only enabled occurrences
-    count down for `repeat(N) @(e iff c)`. `emit_guarded_body` wrapping the body is
-    wrong (a disabled edge would still decrement; a record has no body).
-  - A conditional RHS over a whole unpacked aggregate, an indexed array-slice target, a
-    string/container operand of a streaming target, a write to a `force` target (also as a
-    concatenation operand), and a runtime-offset select of a very wide vector.
-  - **Blocking** form: an assignment-pattern lvalue, a whole unpacked aggregate and a
-    string/array target. The string and array store paths evaluate the LHS *before* the
-    RHS, so hoisting the RHS across the suspend reorders two evaluations 9.4.5 pins the
-    other way.
-- A decomposing target arms one record per leaf (`mem <= #5 other` over 1024 elements arms
-  1024 timers); widening the record to a whole object would put a 1024-element image in
-  every freelist entry.
+  design with no `<= @`, compile to what they did before.
 
 ## Tests
 

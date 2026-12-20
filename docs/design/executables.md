@@ -75,8 +75,7 @@ executable; the runtime, compiler-rt and C startup objects are embedded in cloth
 
 - `--dpi-lib` objects/archives are linked in; a shared library links dynamically with
   an rpath. A design with `export "DPI-C"` links the executable `--export-dynamic` so
-  the library can call back, which the JIT cannot offer. Windows DLLs resolve imports
-  at their own build time, so `build` refuses a DLL for a design with exports.
+  the library can call back, which the JIT cannot offer.
 
 ## Source locations
 
@@ -86,5 +85,4 @@ executable; the runtime, compiler-rt and C startup objects are embedded in cloth
 
 ## Not built
 
-- Cross-compilation (`--target`).
 - A clotho built with MSVC: the executable runtime's flags are GCC/clang's.

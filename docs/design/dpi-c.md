@@ -11,20 +11,13 @@ changes first.
   `function` and `task` (LRM 35.8). Export: same directions plus `real`, any
   number of tops.
 - `--dpi-lib` dispatches by **file format**, not by import-vs-export: `.so`
-  (`dlopen`, import-only) or `.o`/`.a` (JIT-linked via ORC's own linker, both
-  directions). A design that exports given a `.so` fails loudly before load.
+  (`dlopen`) or `.o`/`.a` (JIT-linked via ORC's own linker, both
+  directions).
 - 1-D open arrays (LRM 35.5.6.2) work in every direction for import; a
   named-scalar element is zero-copy, a packed element marshals through
   constant-trip inline LLVM IR at any width.
 - DPI tasks: T1 (zero-time case) landed both directions, byte-identical to
-  verilator. An exported task that actually suspends is a located runtime
-  fatal (T2 not implemented), not a wrong answer. `pure` on an imported task
-  is permanently refused (LRM 35.5.1.3).
-- Each loud with a TODO: import `output`/`inout` string
-  (unbounded copy-out hazard), multi-dim and packed-element dynamic-array open
-  arrays, open-array export args, a suspending exported task (T2), the LRM 35.9
-  disable protocol (T3), export string return + `output`/`inout` string,
-  `svGetCallerInfo`, `svIsDisabledState`/`svAckDisabledState`.
+  verilator.
 
 ## Why scalar-first is the performance floor
 
@@ -81,9 +74,7 @@ changes first.
 
 ## `string`
 
-- `input` and `return` landed; `output`/`inout` deferred (loud-fail): DPI
-  gives no size contract for the C's write-back, and a fixed buffer is
-  silent truncation/overflow.
+- `input` and `return` landed.
 - Input is zero-copy via `rt_string_data` (the `rt_string` NUL invariant
   already makes it a valid C string); return copies the C's NUL-terminated
   buffer into the call's result handle.
@@ -95,7 +86,7 @@ changes first.
   JIT-compiled thunks, in one link image — exactly LRM 35's static
   single-image linkage model. A `.so`'s undefined symbols bind against the
   *process* at `dlopen` time, before ORC sees it, so a C `foo` could never
-  reach a JIT thunk; hence export+`.so` is refused loudly before load.
+  reach a JIT thunk.
 - **Scopes** (LRM 35.4, 35.5.3, H.9): a DPI scope is any top/instance/
   generate-block/package/`$unit` that exports a subroutine or declares a
   `context` import. A `context` import brackets its C call with
@@ -157,8 +148,7 @@ changes first.
   legality check cannot depend on `caller_proc`, which exists only when the
   design uses `process` — unrelated to the clause's legality rule).
 - The import-task call site stayed a plain `Call`, not a task call site:
-  nothing on the T1 path can suspend (an exported task that suspends is
-  refused), so a task ramp/record slot/suspend arm would be dead weight.
+  nothing on the T1 path can suspend, so a task ramp/record slot/suspend arm would be dead weight.
   Fixing this exposed one real gap: `compute_may_finish` had no edge from a
   DPI import to its exports (an import has no IR body to seed from, yet its
   C can call back into an export that `$finish`es) — fixed for both tasks
@@ -169,8 +159,7 @@ changes first.
   verilator divergences: it declares an exported task's C return as `void`
   (doesn't implement the 35.8 disable-return int, so it can't oracle T3) and
   refuses a timing control inside an exported task at compile time outright
-  (can't oracle T2 either — clotho refuses the same program, but at run
-  time with a located fatal).
+  (can't oracle T2 either).
 
 ## svdpi.h runtime
 
@@ -185,20 +174,7 @@ changes first.
   was dropped: its only edge (autovectorization at `-O0`) was thin for a
   strided-gather FFI boundary, and keeping two bit-exact implementations was
   a standing correctness hazard.
-- A dynamic-array actual is zero-copy for named-scalar elements; a packed
-  element on a dynamic array needs a runtime-sized marshal scratch and is
-  refused. A queue actual is blocked upstream (slang rejects
-  `int q[$]` against `int a[]`), not merely deferred here.
-
-## Refusal surface
-
-Each fails loud with a TODO (PRINCIPLES.md): import/export `output`/`inout`
-string beyond input/return; multi-dim or packed-element dynamic-array open
-arrays; open-array export args; non-open-array unpacked aggregates; `pure`
-on an imported task (permanent, LRM 35.5.1.3); an exported task that
-suspends (T2) or has no imported-task frame live (LRM 35.8, permanent); the
-LRM 35.9 disable protocol and `svGetCallerInfo`/`svIsDisabledState`/
-`svAckDisabledState` (T3); a `.so` given to an exporting design.
+- A dynamic-array actual is zero-copy for named-scalar elements.
 
 ## Verification
 
@@ -210,6 +186,5 @@ LRM 35.9 disable protocol and `svGetCallerInfo`/`svIsDisabledState`/
   `output logic[N]`) and cannot run T2/T3.
 - Automated tests round-trip through libc/libm (`abs`, `sqrt`, `malloc`/
   `free` for `chandle`, `strlen` for zero-copy input string, `puts` for the
-  whole T1 import-task path) with no `.so` build required; guard rejections
-  are confirmed to loud-fail. `pure` CSE is checked in emitted IR directly,
-  not just behaviorally.
+  whole T1 import-task path) with no `.so` build required. `pure` CSE is checked in emitted IR
+  directly, not just behaviorally.

@@ -3,7 +3,7 @@
 The maintainer's decisions for ingesting SystemVerilog concurrent assertions,
 lowering them through `libsva` to automata, and emitting those automata as
 native code: scheduling regions, sampling, boolean and X/Z handling, monitor
-state, code generation, and what is refused. Normative; code that disagrees is
+state, and code generation. Normative; code that disagrees is
 drift unless the decision here changes first. Property-layer operator status
 (`until`, `always`, `eventually`, `implies`, `nexttime`, abort, followed-by) is
 owned by `docs/design/sva-property-layer.md`; this document does not track
@@ -12,8 +12,7 @@ it.
 Status: `assert`/`assume`/`cover property` work end to end over an explicit
 clock, a clock written in the property body, or one inferred from the enclosing
 procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
-`tests/sva/`. Everything outside the supported subset fails loudly
-(`PRINCIPLES.md`).
+`tests/sva/`.
 
 ## The split with libsva
 
@@ -41,11 +40,6 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   over a non-boolean; any empty-admitting sequence (slang's
   `NondegeneracyStatus::AdmitsEmpty` diagnoses it); reversed `##[3:1]`; and
   libsva's `bnot` is never emitted (see NNF).
-- A refused shape whose obligation has no bounded longest match differs between
-  `and` (runs to the LATER end, so BOTH operands must be bounded) and
-  `intersect` (ends coincide, either bounded operand suffices): `req |=> (ack
-  ##[1:$] done) and rdy` is refused where the `intersect` form is accepted, and
-  the message says so.
 - Why libsva's boolean layer does not grow `eq`/`lt`/`xor`: a tag is earned by
   changing the automaton construction, not by being an operator. A cube absorbs
   only positive conjunction and its De Morgan dual; any other boolean is one
@@ -121,14 +115,6 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
 - Immediate assertions (LRM 16.3) are procedural and run their action inline in
   whatever region the process is in; deferred immediate (16.4) report mature in
   Observed (`#0`) or Postponed (`final`).
-- Refused (LRM 24.3.1): a leading clocking event that is a program signal (a
-  program port, or anything program code writes). The LRM requires iterating
-  from the reactive set back through Observed; clotho's loop does not close
-  that way, so the monitor would step a full time slot late, silently. It is
-  refused rather than repaired because the monitor detects its edge from the
-  Preponed shadow, which does not change within a step, so the natural fix
-  (re-entering Observed) would step the automaton twice for one clocking event.
-  A design-signal clock is unaffected.
 
 ## Sampling
 
@@ -141,11 +127,6 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   sampling region and storing a bit per expression was rejected (puts Observed
   work in the sampling region, needs a purity argument clotho cannot make,
   stores per-assertion state where per-variable state is shared).
-- Container elements and function calls in an assertion expression are refused
-  (the element value would have to be captured; function reads are outside the
-  shadow set and 16.6 requires side-effect-freedom). A sampled variable without
-  a packed scalar value (string, event, unpacked aggregate, dynamic array,
-  queue, assoc) is refused.
 - One shadow per (sampling instance, live signal), shared by that instance's
   assertions and clocking blocks, copied exactly once per time step
   (`finalize_preponed`: one `Preponed` process per scope holding a shadow, one
@@ -178,12 +159,8 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   depth with the initial Preponed sample, seeded by appending a copy to the
   top's last `PreInit` process (after every declaration initializer, before
   `emit_main`'s initial sample).
-- Refused: `$past` with a gating expression or explicit clocking argument; an
-  explicit clocking argument on the other four; non-constant or sub-1 tick
-  count; any of the six over an expression rather than a plain variable
-  (hierarchical references accepted); any outside an assertion expression. In
-  `disable iff` or an abort condition only `$sampled` lowers (LRM 16.9.3, 16.12.14
-  require an explicit clock for the others there).
+- In `disable iff` or an abort condition only `$sampled` lowers (LRM 16.9.3,
+  16.12.14 require an explicit clock for the others there).
 - `disable iff` is the one place the LRM does not sample (16.15): its reset root
   is evaluated from LIVE signals (why `sva_monitor_reset` is a root index, not
   folded into the guards); `$sampled` there resolves to the shadow only.
@@ -268,8 +245,8 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   property/sequence body (`Lowerer::body_clock`, LRM 16.13.1), then LRM 16.14.6
   inference, then the loud failure. Hoisting is sound because slang has already
   validated clock flow (`AssertionNoClock`); with exactly one distinct event in
-  the tree every position is under it, with two the walk meets the second and
-  refuses (multiclock, compared by `TimingControl::isEquivalentTo`). The walk
+  the tree every position is under it (events are compared by
+  `TimingControl::isEquivalentTo`). The walk
   descends only where `sva::lower` descends.
 - Inferred clocks (LRM 16.14.6) come from an `AnalyzedAssertion` listener filling
   an `InferredClockMap` keyed and valued in SYNTAX, not AST: slang analyses one
@@ -278,10 +255,7 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   names the analysed instance's `clk`. Syntax is shared, so the verdict
   transfers and `lower_concurrent_assertion` re-resolves it against
   `proc_timing_` (one level into an event list, so `always @(posedge clk or
-  negedge rst_n)` works). Nothing outlives the `AnalysisManager`. A verdict
-  that resolves to nothing in the local procedure (a `default clocking` block,
-  `$inferred_clock` expansion, an event buried in the body) is refused, as is a
-  location whose two elaborations disagreed.
+  negedge rst_n)` works). Nothing outlives the `AnalysisManager`.
 - Named `sequence`/`property` instances recurse into slang's already-expanded
   `AssertionInstanceExpression::body` at the layer the instance's TYPE names
   (backwards trips libsva's operand-layer assertion); never-instantiated
@@ -297,29 +271,8 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   Reactive drain and resumes once, so that copy may not suspend at all, not even
   `#0`, which used to be accepted and silently truncated).
 - Allowed in the pended copy: nonblocking assignment (Re-NBA), event controls,
-  `wait`, any `#delay`, both event triggers, `fork ... join`. Refused:
-  intra-assignment delays (`x <= #1 y`: lands in a LATER slot's ordinary NBA
-  region and LRM 4.4.2.8 does not say which a delayed update belongs to, so
-  clotho refuses rather than guesses; backend refuses independently),
-  `fork ... join_any`/`join_none`, `wait fork`/`wait_order`, `disable`, a
-  deferred immediate assertion (matures in Observed, already past), `forever`
-  (the drain never regains control and the frame is never released), and a call
-  to a user task (the body is not traced). A user function is fine (LRM 13.4.4).
-
-## Refused today
-
-- Multiclock properties and sequences (LRM 16.13), the largest gap and the one
-  most likely needed by a real UVM testbench; local variables and match items
-  (LRM 16.10); recursive properties (16.12.4); checker/`endchecker` and checker
-  instances; `.triggered`/`.matched`; assertion control (LRM 20.12) over
-  anything but a concurrent assertion, and with a non-constant argument (it
-  decides how much code to emit and where); a `disable iff` at the top of a
-  named `property` declaration; end-of-simulation `cover property` coverage
-  reporting (`docs/TODO.md`). Multiclock, local variables/match items and
-  recursive properties are confirmed refused in `src/Sva.cpp`; the rest are
-  carried from the previous revision, not re-verified. `expect`
-  (`diff_expect.sv`), clocking blocks (`tests/clocking_test.cpp`) and
-  `@($global_clock)` were on the previous revision's refused list and now work.
+  `wait`, any `#delay`, both event triggers, `fork ... join`. A user function is
+  fine (LRM 13.4.4).
 
 ## Verification
 

@@ -1,8 +1,8 @@
 # Clocking blocks (IEEE 1800-2023 Clause 14)
 
 Scope: input sampling, synchronous drives, cycle delays and clocking-block
-clock sources of an assertion. Normative; every gap below is a loud refusal
-with a TODO. Tests: `tests/clocking_test.cpp`, `tests/sva_test.cpp`.
+clock sources of an assertion. Normative. Tests: `tests/clocking_test.cpp`,
+`tests/sva_test.cpp`.
 
 ## Model
 
@@ -55,31 +55,6 @@ with a TODO. Tests: `tests/clocking_test.cpp`, `tests/sva_test.cpp`.
 - An event control that merely names a block (`@(cb)`, `@($global_clock)`) is
   peeled to the block's own clocking event for an assertion
   (`clocking_event_of`; LRM 16.14.6(c)(1)).
-
-## Refused loudly, each with a TODO
-
-- Input skew other than `#1step`/`#0`; output skew other than `#0` (LRM
-  14.13). Edge-based skew (`input posedge`; 14.4).
-- Net-typed clockvar output (14.16).
-- `cb.sig <= ##n expr` (one pending slot per clockvar cannot hold drives
-  maturing in different cycles, 14.16.2).
-- Bit-select/slice drive targets; clocking item bound to an expression (14.5);
-  clockvar of non-packed type (each is one whole-signal copy).
-- Non-posedge/negedge or multi-signal clocking event (Observed body detects its
-  own edge from a one-slot history).
-- Clocking event that is a **program signal** (port or anything program code
-  writes; LRM 24.3): the block samples in Observed while the clock changes in
-  Reactive, one region later; 24.3.1 requires the scheduler to iterate back
-  through Observed, which clotho's loop does not close (it only re-settles when
-  the ACTIVE ring is non-empty, and an Observed process is in no ring), so it
-  would sample a full slot late. Refused rather than fixed because pointing the
-  reactive re-settle at Observed hangs and re-entering Observed conditionally
-  would step an SVA monitor twice per clocking event — `program-blocks.md`
-  is the only copy of the analysis. A concurrent assertion clocked this
-  way is refused separately (a clocking block survives a second Observed pass
-  of one slot; a monitor does not).
-- Assertion item declared inside a block (14.3, under 16.16(b)); sampled-value
-  functions in procedural code (16.9.3).
 - slang already rejects the illegal cases (writing an input clockvar, reading
   an output one, `assign`/`force` on a clockvar, concatenated or blocking drive
   targets, `##n` with no default clocking, duplicate `default clocking`,

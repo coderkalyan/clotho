@@ -118,12 +118,10 @@ only) function body. Normative for this tier.
   the box mechanism's cost.
 - A bare class-property reference inside a method is an ordinary capture of
   the method's own `this` automatic (slang's `thisVar`), not a special case.
-- An `output` / `inout` formal capture is refused in a child **body**: the
-  formal's copy-out reads its own frame slot, which would not see writes
-  made through the box. Reading such a formal in the *initializer* of a
-  fork's own declaration is legal (LRM 9.3.2's ref-formal carve-out) and
-  supported, because that initializer runs in the parent at the fork,
-  before any child-side access exists. A `ref static` formal is refused.
+- Reading an `output` / `inout` formal in the *initializer* of a fork's own
+  declaration is legal (LRM 9.3.2's ref-formal carve-out) and supported,
+  because that initializer runs in the parent at the fork, before any
+  child-side access exists.
 - A static-lifetime declaration in a fork's `block_item_declaration` is
   ordinary static storage in the block's scope (LRM 6.21: `static` opts out
   of 9.3.2's per-entry initialization) — never boxed, never refused.

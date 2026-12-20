@@ -101,9 +101,7 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   elaboration order); no driver's own net type is consulted. A pair where
   neither type dominates is a `warn` cell, reported by slang
   (`net-inconsistent`) or by Clotho (`net-type-conflict`); iverilog's
-  later-port-wins is not required. A uwire never reaches an inout collapse;
-  interconnect nets, a dominating trireg and a delay needing the declaring
-  module's time unit fail loudly.
+  later-port-wins is not required. A uwire never reaches an inout collapse.
 - Input and output ports: merging is only "permissible", so Clotho takes the
   cheaper bound port, only where it cannot be told from the copy (one type;
   nets or variables on both sides; a plain wire or tri without delay or other

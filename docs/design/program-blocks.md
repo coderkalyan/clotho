@@ -1,8 +1,6 @@
 # Program blocks (IEEE 1800 Clause 24)
 
-Clause 24 is implemented except one shape, refused loudly rather than
-scheduled a slot late: a clocking block or concurrent assertion whose clock
-is a *program* signal (last section). Normative for this tier. Verification
+Clause 24 is implemented. Normative for this tier. Verification
 is the LRM text against clotho's own region order (`tests/program_test.cpp`):
 iverilog 13 is not an oracle for Clause 24 (it runs a program `initial` ahead
 of an Active `always` on the signal it waits on, and never performs 24.3's
@@ -93,9 +91,6 @@ policy.
   lexically. It marks every `initial` of the instance (`with_self`) plus the
   root and aborts the caller; each marked `initial` reaches `program.end`
   through the ordinary abort path, so each procedure is counted once.
-- Refused, both loud: `$exit` in a function (no abort exit; the poll is
-  emitted only after a suspending op), and in a subroutine no single instance
-  owns.
 - A thread marked before it has ever run still executes its head
   segment, because `pcb->acts` is linked in the body, not the ramp. Fixed for
   a fork child (an abort test on body entry in `lower_task`), where 24.3 can
@@ -143,39 +138,6 @@ In 1800-2012 and 1800-2017 the implicit `$finish` and descendant termination
 are 24.3 and `$exit` is 24.7; in-tree comments, tests and `docs/TODO.md` once
 cited 24.5/24.6 for these and were corrected. Surviving 24.5 citations are
 about blocking tasks.
-
-## Clock on a program signal in an Observed-region body
-
-- A clocking block or concurrent assertion clocked by a program
-  signal (a port, or anything the program's own code writes) is refused.
-  `reactive.done` closes only to
-  the active drain, never back to `wheel.check`, so such a body would see its
-  clock one slot late — and only when no Active reader of the same signal
-  happens to leave the active ring non-empty. It pre-dates ports (a program
-  `initial` writing the clock reaches it identically). Refused with a located
-  diagnostic instead (a clocking block's message names the "Observed region"
-  sampling; an assertion's, the evaluation region).
-- Both candidate fixes are rejected: pointing `reactive.done`'s else-edge at
-  `wheel.check` hangs (that edge pops no ring entry, so the oscillation guard
-  never trips); conditionally re-entering Observed re-runs every Observed body,
-  which a clocking block tolerates (its edge latch `clocking_clk` and sticky
-  `clocking_fired`) but an SVA monitor does not (it detects its edge from the
-  Preponed shadow, unchanged within a step, and would step its automaton twice
-  per event). 24.3.1 calls the construct "not recommended" and 24.4 gives the
-  supported shape (clocking blocks clocked by design signals), which stays
-  fully supported.
-- Detection is one predicate, `program_clock_signal` (`src/lower/Timing.cpp`),
-  over the whole event expression: any operand that canonicalizes
-  (`canonical_value_symbol`) to a signal whose first enclosing
-  `InstanceBodySymbol` is a `Program` (24.3's "program signal", ports
-  included) refuses. Canonicalizing first keeps interface/modport-collapsed
-  signals legal (design signals by 24.3's dual sentence). Checked in
-  `collect_clocking_block` before `clocking_.emplace`, so existing "could not
-  be lowered" paths cover outside references, and at the concurrent-assertion
-  clock resolution.
-- Deliberate over-refusal: an `inout`/`ref` program port collapses onto design
-  storage, so clocking off it is safe when no program code writes it; deciding
-  that needs a driver analysis this site does not run.
 
 ## slang defect: input port net-vs-variable kind
 

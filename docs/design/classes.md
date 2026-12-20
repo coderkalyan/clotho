@@ -119,8 +119,6 @@ Every class carries a descriptor pointer at object-body field 0:
   because a display entry needs only the class's own chain — ids are minted
   on demand with no whole-forest barrier, friendlier to future incremental
   compilation. Id 0 means "no class" (both display padding and a zeroed word).
-- Display width is fixed (`ir::kMaxClassDepth` = 16); a deeper chain is a
-  located refusal.
 - Ids are design-wide, keyed on the slang `ClassType` — two tops interning one
   class as two Refs emit two descriptors, so ids (not descriptor addresses)
   are what's compared.
@@ -239,9 +237,7 @@ collector sees).
   expression, a method result, a fork-captured aggregate) is lowered as a
   **sampled wait**: park on every notifier the expression depends on, and on
   each wake compare a snapshot taken when the process last ran against a
-  fresh sample, looping until it actually differs. A list mixing a sampled
-  term with a signal/event term is refused (a wake can't be attributed to the
-  right term).
+  fresh sample, looping until it actually differs.
 - **Zero cost when unused**, enforced by construction and pinned by tests at
   every rung: a property nothing waits on gains no field, no store barrier,
   and no descriptor change; a design-wide pre-pass (`WaitPropScan`) decides

@@ -1334,7 +1334,7 @@ ir::Index Lowerer::lower_struct_eq(const Expression& lhs,
 // The one refusal of aggregate equality, at any nesting: logical `==` over an
 // associative array whose value has a 4-state leaf. The comparison is exact where
 // `===` wants it; the X-propagating answer across a key-set mismatch is not settled.
-// TODO: docs/design/aggregate-equality.md, "Associative arrays".
+// TODO: #109.
 void Lowerer::guard_agg_eq_members(ir::Ref type, ir::AggEqMode mode) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(type));
     if (t.kind == ir::Type::Kind::Assoc && mode == ir::AggEqMode::Logical &&

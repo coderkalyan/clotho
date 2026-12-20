@@ -54,11 +54,7 @@ Normative; code that disagrees is drift unless the decision changes first.
   override duplicate the bytes.
 - The per-access packed-parameter spill (`make_arg_temp`, a fresh `__taskarg` temp per
   select, which also leaks into VCD as `$var reg 8 # __taskarg0`).
-- Wildcard-index associative array (`int A[*]`) with a key constant wider than 64 bits;
-  a queue/associative array whose element is itself an aggregate or container; whole-array
-  copy, by-value pass and NBA of a `string` array (fail the same way for variables,
-  `docs/TODO.md` "Unpacked arrays of `string`"); a whole unpacked-array parameter in a
-  general rvalue context and `P.sum()` and friends.
+- A whole unpacked-array parameter in a general rvalue context and `P.sum()` and friends.
 
 ## Oracles
 

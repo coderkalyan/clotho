@@ -40,8 +40,7 @@ here. Status: landed.
 - General `wait(<level-expr>)` (LRM 9.4.3) lowers as `forever { if (expr)
   break; @(read-set of expr); }`; an x/z condition keeps waiting (`if` truth
   rule). It subsumes `wait(e.triggered)`.
-- `iff` on a single event control is a body/`@`-loop guard; per-event `iff` in a
-  multi-event list stays guarded loud.
+- `iff` on a single event control is a body/`@`-loop guard.
 - Rejected: a toggling 1-bit wire per event — leaks a phantom wire into VCD,
   z-elision and domain analysis, and `.triggered` still needs the timestamp.
 

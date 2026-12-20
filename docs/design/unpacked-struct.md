@@ -54,7 +54,6 @@ drift unless the decision changes first.
 - Waiter granularity is aggregate-level (Any/level only). Member-level `@(posedge x.f)`/
   `@(x.f)` is served by `event_signal` synthesizing a temp net continuously assigned from
   the member (one delta of latency); the aggregate never grows a per-member bucket.
-  Integral leaves only; a non-integral member is rejected loud.
 
 ## By-value ABI (functions and tasks, LRM 13.5.1)
 
@@ -76,8 +75,6 @@ drift unless the decision changes first.
 - Tasks use the same ABI over the coroutine shape: copy-in in the body's start block (the
   instant of the call), copy-out in the completion epilogue, so a time-consuming task copies
   `output`/`inout` aggregates back when it *returns* (LRM 13.5.1).
-- Refused loud: a slice of a struct-bearing array as a whole actual (no aggregate-element
-  slice in the backend).
 
 ## Module ports and net continuous copies
 
@@ -91,5 +88,3 @@ drift unless the decision changes first.
   (`assign mid = x; assign y = mid;`) settled only its first hop. Gated on change so a
   feedback delta wave settles; skipped in the run-once PreInit process and for non-signal
   targets (call temp, frame local).
-- Refused loud: inout/ref aggregate ports, and an aggregate port
-  driven by a `'{...}` pattern or call.

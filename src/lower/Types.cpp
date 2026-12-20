@@ -376,9 +376,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
             if (!mt.isIntegral()) {
                 // TODO: unpacked-union member that is not a flat bit-vector
                 // (real / string / unpacked struct or array / dynamic array /
-                // queue / class) — no defined bit-level overlay (LRM 7.3). For
-                // a tagged union this is the Phase 3 gap (docs/design/
-                // tagged-unions.md).
+                // queue / class) — no defined bit-level overlay (LRM 7.3).
                 fail("unpacked union member must be an integral type");
             }
             max_width = std::max<uint32_t>(max_width, mt.getBitWidth());

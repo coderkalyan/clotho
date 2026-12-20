@@ -6,10 +6,6 @@ element of an unpacked array (`arr[i]`, const/dynamic/nested index): one
 complete slot either way. Decisions are normative; code that disagrees is
 drift unless the decision changes first.
 
-Array/struct/string/real `ref` type; a `ref` actual that is a
-bit/part-select or sub-slot (slang rejects the select outright); function
-`output`/`inout`. Each fails loud.
-
 ## Decisions
 
 - **Live pointer, not copy-in/out** (LRM 13.5.2: the formal is bound to the

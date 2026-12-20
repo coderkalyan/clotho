@@ -79,7 +79,7 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   take `--timescale` or `1ns/1ns`), `-j/--threads <n>` (slang's; sizes parser *and*
   compile pool) — all of B,R,L,S, refused by default where they relax.
 - `--dpi-lib <path>` (B,R; repeatable): `run` links `.o/.a` into the JIT and
-  `dlopen`s `.so` (imports only); `build` links into the executable (executables.md);
+  `dlopen`s `.so`; `build` links into the executable (executables.md);
   refused for any target but `exe`.
 - `--path-prefix-map <dir>=<new>` (B,R; repeatable, longest `<dir>` wins, empty `<new>`
   = relative to `<dir>`): rewrites paths in simulation messages (not compile
@@ -108,9 +108,7 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   The selected member is lowered as an ordinary expression, the others are dropped.
 - Slang's `-D -I -y -v -f -F -U -Y --top -G --libmap -L --timescale --std
   --error-limit --color-diagnostics -j` are options this tool *has*, not forwards.
-  `-G` on a name no top-level module has is not reported (a typo simulates defaults).
-  Default `--std` is IEEE 1800-2023 (slang's is 1800-2017). `-W` and `--diag-json` are
-  registered but do nothing: shown only by `--help-all`.
+  Default `--std` is IEEE 1800-2023 (slang's is 1800-2017).
 
 ## One parser
 
@@ -191,7 +189,3 @@ Valued options take `--name value` or `--name=value`. Scope is `build` (B), `run
   `--no-parallel-compile` (`-j 1` serializes), `--domain-spec`, `build --emit obj`
   (embedding unsupported; the per-module objects stay internal, `emit_objects`),
   `CLOTHO_*_STAT` env vars, `--help-slang`, `--slang-arg`, `--jobs`.
-
-## Not covered
-
-- No `--vcd <file>`: `$dumpfile` covers it, runtime default `dump.vcd` is the LRM's.

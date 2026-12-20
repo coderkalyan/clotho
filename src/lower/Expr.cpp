@@ -1811,7 +1811,7 @@ void Lowerer::check_union_tag(const MemberAccessExpression& ma,
 // subject is a flat rvalue: sub-values are extracted by shift/resize (low
 // bits = resize, a field/tag at offset = Srl then resize), so this works for
 // packed structs and tagged unions but not an unpacked (aggregate) subject,
-// which is rejected loud. See docs/design/tagged-unions.md.
+// which is rejected loud.
 // `cmp` is the 2-bit comparison op the enclosing case keyword selects (LRM
 // 12.6.1): CaseEq (`case` / `if` / `?:`, exact 4-state), CasezEq (`casez`,
 // z wildcard), or CasexEq (`casex`, x/z wildcard). It governs every bit

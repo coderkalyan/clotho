@@ -2,8 +2,7 @@
 
 Scope: the two built-in synchronization classes slang synthesizes into `std` —
 `semaphore` (`new`, `put`, `get`, `try_get`) and `mailbox #(T)` (`new`, `num`,
-`put`/`try_put`, `get`/`try_get`, `peek`/`try_peek`). Normative for both. The
-typeless `mailbox` (no `T`, LRM 15.4.9) is refused.
+`put`/`try_put`, `get`/`try_get`, `peek`/`try_peek`). Normative for both.
 
 Status: **landed** (`tests/sync_test.cpp`, 926 lines). Every part except the
 park/wake primitive reused existing machinery: parameterized classes are
@@ -116,11 +115,6 @@ neither class emits zero extra bytes. `ring_guard_wanted()` is unchanged — a
 wake pushes at most one entry per thread (scheduled-flag dedupe), and every
 thread is already counted in `bit_ceil(nproc + fork_ring_slots)`.
 
-## Typeless mailbox (LRM 15.4.9) — refused
-
-Bare `mailbox m;` type-checks under slang (`T = UntypedType`) but is refused
-by clotho's own message, not the generic std one.
-
 ## Hazards worth the weight they're given
 
 1. A re-enqueue on a spurious wake (no enqueue guard) converts 15.3.3's FIFO
@@ -134,9 +128,6 @@ by clotho's own message, not the generic std one.
    interior pointers (same class as a cached PCB pointer across a suspend).
 4. Oscillation budget: each `put` wakes at least one thread; bounded by
    `kOscillationLimit`.
-5. A blocked `get` inside an assertion action block is refused loudly (action
-   blocks run on the monitor's reactive thread, which already refuses `wait
-   fork`/`disable fork` on identity grounds); `try_*` forms stay legal.
 
 ## Oracle
 

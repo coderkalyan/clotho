@@ -111,8 +111,7 @@ a variable ends the force and the value holds, until an active `assign` or a
 continuous driver, woken by the release, gives it theirs in a later step. A
 `release` of a net gives it "immediately" the value its drivers determine, past a
 net delay too (note 49: the delay is the drivers', the force is the net's). A
-force by a constant part of a net is supported; one of a variable's select or of
-a concatenation is refused by the frontend, so the trace never meets one.
+force by a constant part of a net is supported.
 
 **What the backend cannot see.** Clotho lowers this as hidden signals
 (`force-release.md`): a variable's `<var>$force_site` and `<var>$assign_site`,
