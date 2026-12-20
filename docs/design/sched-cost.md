@@ -2,8 +2,8 @@
 
 The per-activation cost of the event-driven engine, measured rather than
 estimated, and the one design that would remove most of the NBA share of it.
-clock-wave.md estimated the scheduling share at ~1%; this is the profile that
-document asked for before anything was built.
+An earlier design estimated the scheduling share at ~1%; this is the profile it
+asked for before anything was built.
 
 Measured 2026-08-23, Release + LLVM 22, AMD Ryzen 5 7640U, min of 3, on the
 tree before comb groups became one per instance (comb-fusion.md). Reproduce the
@@ -14,7 +14,7 @@ cancel exactly.
 
 ## 1. One activation
 
-Per activation (map in clock-wave.md; the code is `emit_active_run`,
+Per activation (the code is `emit_active_run`,
 ir/llvm/Scheduler.cpp):
 
 - the writer's blocking store computes edge facts inline
@@ -80,7 +80,7 @@ The two derivations agree to 0.5%, which is the evidence that the 67.1%
 plumbing, neither of which contains any design logic) and above by roughly 63%
 (195.6 × 65 / 20,155, an over-estimate because some of those dispatches are
 NBA commit calls at ~38 rather than activations). Either end of that range is
-30-60x the 1% clock-wave.md assumed, for one reason: that estimate counted
+30-60x the 1% the earlier design assumed, for one reason: that estimate counted
 per-group bucket ops and omitted the per-activation round trip, the NBA block
 chain, and the commit-and-service functions. The wheel is **0.15%**: it is not
 a problem and should not be touched.
@@ -144,4 +144,4 @@ output.
   divergence on legal input and not an as-if transform. The edge is classified
   at the store.
 - A clock-detection pass, or a profitability threshold gating two divergent
-  bodies; domain-spec.md is the record of how that ends.
+  bodies.

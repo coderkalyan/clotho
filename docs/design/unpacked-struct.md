@@ -24,7 +24,7 @@ drift unless the decision changes first.
 - Whole-object ops: a blocking copy of a string-free aggregate is one `llvm.memcpy`
   (`AggCopy`; the byte image is the value); a string-containing aggregate copies per leaf
   (string stores deep-copy). `'{...}` patterns decompose per field; equality reduces per
-  leaf, x-propagating (see `aggregate-equality.md`). A nonblocking whole-object copy always
+  leaf, x-propagating. A nonblocking whole-object copy always
   decomposes per leaf.
 - Member access reuses the scalar leaf path once a select chain resolves a leaf; a
   packed-struct member is a part-select over the leaf slot. iverilog 13 has no unpacked

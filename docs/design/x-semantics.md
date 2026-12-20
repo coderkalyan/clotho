@@ -75,7 +75,7 @@ sourced. Code that disagrees with section 1 is a bug.
 
 **No speed argument for 2-state or `bind` is made until measured** (this project has
 predicted a win from first principles and been wrong twice: S1's walk consolidation
-measured zero; `domain-spec.md` was 4.7x on `xdomain` and +11% on picorv32). Storage
+measured zero; domain specialization, since removed, was 4.7x on `xdomain` and +11% on picorv32). Storage
 shrinks 3x (`{i2W, iW}` -> `{iW}`), relieving dTLB/page-walk pressure; compute savings
 are single digits on realistic RTL.
 
