@@ -1727,16 +1727,20 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
                 if (name == "$right") {
                     // The index type's maximum representable BIT PATTERN (all bits
                     // set), matching slang's RightFunction::eval exactly -- for a
-                    // SIGNED key type this reads back as -1, not the largest
-                    // positive value. That is 20.7's "highest possible index value"
-                    // as slang's own reference eval defines it, and Clotho's
-                    // const-fold path above already returns that same value for any
-                    // case that folds, so the runtime path here has to match it.
-                    // The result type is the key type unless a run-time dimension number
-                    // leaves it `integer`, which the key then extends into.
+                    // SIGNED key type of 32 bits or fewer this reads back as -1, not the
+                    // largest positive value, and Clotho's const-fold path above returns
+                    // that same value for any case that folds, so the runtime path here
+                    // has to match it. A signed key wider than 32 bits has its sign bit
+                    // clear, as slang's eval has it (LRM 20.7, "highest possible index
+                    // value"). The result type is the key type unless a run-time
+                    // dimension number leaves it `integer`, which the key then extends
+                    // into.
                     const slang::ast::Type* key = arr.type->getAssociativeIndexType();
                     slang::SVInt            max_val(key->getBitWidth(), 0, key->isSigned());
                     max_val.setAllOnes();
+                    if (key->isSigned() && key->getBitWidth() > 32) {
+                        max_val = max_val.lshr(1);
+                    }
                     if (max_val.getBitWidth() < call.type->getBitWidth()) {
                         max_val = max_val.extend(call.type->getBitWidth(), key->isSigned());
                     }

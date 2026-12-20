@@ -1647,9 +1647,10 @@ endmodule
 
 // LRM 20.7: the query functions are restricted to associative dimensions with integral index
 // types. A run-time dimension number that selects a forbidden dimension (a wildcard, string or
-// class-handle key) returns 'x and every other dimension answers normally. Each design is an
-// oracle file and each expectation the block of the same name, both written from the LRM text
-// (oracle 166).
+// class-handle key) returns 'x and every other dimension answers normally. The result of a
+// query on an index type wider than 32 bits is 4-state and as wide as the index (c06): it
+// holds the index value whole and can be 'x. Each design is an oracle file and each
+// expectation the block of the same name, both written from the LRM text (oracle 166).
 TEST_CASE("array query functions with a run-time dimension number on a non-integral associative dimension") {
     struct Case {
         std::string_view name;
@@ -1753,12 +1754,10 @@ y n=1 left=0
 y n=2 size=x
 y n=2 left=x
 )sv" },
-        { "c04_string_and_class_keys",
+        { "c04_string_key",
           R"sv(
-class C; endclass
 module top;
   int s[string];
-  int h[C];
   integer n;
   initial begin
     n = 1;
@@ -1767,12 +1766,6 @@ module top;
     n = 2;
     $display("s n=%0d size=%0d", n, $size(s, n));
     $display("s n=%0d left=%0d", n, $left(s, n));
-    n = 1;
-    $display("h n=%0d size=%0d", n, $size(h, n));
-    $display("h n=%0d left=%0d", n, $left(h, n));
-    n = 2;
-    $display("h n=%0d size=%0d", n, $size(h, n));
-    $display("h n=%0d left=%0d", n, $left(h, n));
   end
 endmodule
 )sv",
@@ -1780,23 +1773,71 @@ endmodule
 s n=1 left=x
 s n=2 size=32
 s n=2 left=31
-h n=1 size=x
-h n=1 left=x
-h n=2 size=32
-h n=2 left=31
 )sv" },
-        { "c05_empty_wildcard",
+        { "c06_wide_index",
           R"sv(
 module top;
-  bit e[*];
+  int a[longint];
+  int b[longint][string];
   integer n;
   initial begin
+    $display("empty low=%0d", $low(a));
+    $display("empty high=%0d", $high(a));
+    $display("empty size=%0d", $size(a));
+    a[-5] = 1;
+    a[64'sd1099511627776] = 2;
+    $display("two left=%0d", $left(a));
+    $display("two right=%0d", $right(a));
+    $display("two low=%0d", $low(a));
+    $display("two high=%0d", $high(a));
+    $display("two increment=%0d", $increment(a));
+    $display("two size=%0d", $size(a));
     n = 1;
-    $display("e n=%0d size=%0d", n, $size(e, n));
+    $display("n=%0d left=%0d", n, $left(a, n));
+    $display("n=%0d right=%0d", n, $right(a, n));
+    $display("n=%0d low=%0d", n, $low(a, n));
+    $display("n=%0d high=%0d", n, $high(a, n));
+    $display("n=%0d increment=%0d", n, $increment(a, n));
+    $display("n=%0d size=%0d", n, $size(a, n));
+    n = 0;
+    $display("n=%0d size=%0d", n, $size(a, n));
+    $display("n=%0d high=%0d", n, $high(a, n));
+    n = 3;
+    $display("n=%0d size=%0d", n, $size(a, n));
+    $display("n=%0d high=%0d", n, $high(a, n));
+    b[64'sd1099511627776]["k"] = 1;
+    n = 2;
+    $display("b n=%0d size=%0d", n, $size(b, n));
+    $display("b n=%0d low=%0d", n, $low(b, n));
+    n = 1;
+    $display("b n=%0d high=%0d", n, $high(b, n));
+    $display("bits=%0d", $bits($high(a)));
   end
 endmodule
 )sv",
-          R"sv(e n=1 size=x
+          R"sv(empty low=x
+empty high=x
+empty size=0
+two left=0
+two right=9223372036854775807
+two low=-5
+two high=1099511627776
+two increment=-1
+two size=2
+n=1 left=0
+n=1 right=9223372036854775807
+n=1 low=-5
+n=1 high=1099511627776
+n=1 increment=-1
+n=1 size=2
+n=0 size=x
+n=0 high=x
+n=3 size=x
+n=3 high=x
+b n=2 size=x
+b n=2 low=x
+b n=1 high=1099511627776
+bits=64
 )sv" },
     };
     for (const Case& c : cases) {

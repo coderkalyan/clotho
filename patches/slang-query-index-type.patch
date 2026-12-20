@@ -1,0 +1,49 @@
+diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
+index 6d94e688c..d2736c573 100644
+--- a/source/ast/builtins/QueryFuncs.cpp
++++ b/source/ast/builtins/QueryFuncs.cpp
+@@ -210,15 +210,25 @@ public:
+                 return comp.getErrorType();
+             }
+ 
++            // The result holds an index value, which an `integer` cannot when the index type is
++            // wider than 32 bits (LRM 20.7), so that result is a 4-state type of the index type's
++            // width and sign: it keeps the value whole and can be 'x.
++            const auto resultType = [&](const Type& index) -> const Type& {
++                if (index.getBitWidth() <= 32 || index.isFourState())
++                    return index;
++                return comp.getType(index.getBitWidth(),
++                                    index.getIntegralFlags() | IntegralFlags::FourState);
++            };
++
+             // If the index is known, the result type is the index type.
+             if (knownIndex)
+-                return *indexType;
++                return resultType(*indexType);
+ 
+             // If the index is unknown, we don't know if they will select the associative array
+             // or some other dimension. Use the index type if it's larger than a normal integer,
+-            // and otherwise just use an integer result type.
+-            if (indexType->getBitWidth() > 32)
+-                return *indexType;
++            // and otherwise just use an integer result type. A wildcard index has no type.
++            if (indexType && indexType->getBitWidth() > 32)
++                return resultType(*indexType);
+         }
+ 
+         return comp.getIntegerType();
+@@ -446,10 +456,13 @@ ConstantValue RightFunction::eval(EvalContext& context, const Args& args, Source
+     if (dim.outOfRange)
+         return SVInt::createFillX(32, true);
+ 
+-    // For associative arrays, $right returns maximum possible index value.
++    // For associative arrays, $right returns maximum possible index value. A signed index type
++    // wider than 32 bits has its sign bit clear there (LRM 20.7): the result type holds it.
+     if (dim.indexType) {
+         SVInt result(dim.indexType->getBitWidth(), 0, dim.indexType->isSigned());
+         result.setAllOnes();
++        if (result.isSigned() && result.getBitWidth() > 32)
++            result = result.lshr(1);
+         return result;
+     }
+ 
