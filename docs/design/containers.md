@@ -1,0 +1,217 @@
+# Containers
+
+SystemVerilog has three containers whose size changes at run time: dynamic arrays
+(LRM 7.5), queues (7.10) and associative arrays (7.8). All three are values: an
+assignment or a by-value argument copies the whole container and every element in
+it. This document describes how Clotho lays them out, how elements of any type
+live inside them, how associative-array keys work, and how the built-in array
+methods are compiled. It builds on `data-model.md`: a container is a *managed*
+value, and every container uses the same element descriptor.
+
+## Three layouts
+
+Each container is a small handle stored in its variable's slot, owning a buffer on
+the C heap. A handle powers on as all zeros, which is the empty container.
+
+- **Dynamic array**: `{data, len}`. It is always exactly the size `new[n]` gave
+  it, so there is no separate capacity. The length sits in the handle, so `size()`
+  and a `foreach` bound are a load, not a call.
+- **Queue**: a growable ring buffer, `{base, head, len, cap}`. Pushing and popping
+  at either end is amortized constant time, and because the storage is one
+  contiguous ring, `q[i]` compiles to inline arithmetic: slot `head + i`, less
+  `cap` once it reaches `cap`, times the element size. One conditional subtract
+  replaces a 64-bit remainder. A segmented structure like `std::deque` would make every index and
+  every `foreach` step a runtime call.
+- **Associative array**: `{impl}`, with every operation a runtime call. Entries
+  live in a hash map keyed by the key's byte encoding (below), which makes `a[k]`
+  constant time. Ordered traversal (`first`, `next`, `foreach`) uses a sorted
+  index of the keys that is rebuilt lazily on the first traversal after a change,
+  so filling an array and then walking it sorts once. A tree map (`std::map`) was
+  rejected for its one heap node per entry, and a sorted flat map for its
+  linear-time insert, which makes filling a scoreboard entry by entry quadratic.
+
+Each handle also carries the *epoch* that `ref` arguments use to detect that the
+container changed under them (`refs.md`).
+
+## Elements of any type
+
+A container never interprets its elements itself. It takes the element
+descriptor from `data-model.md`, which says how big an element is and how to
+create, destroy, copy and move one. So a queue of structs holding strings, a
+dynamic array of queues or a queue of class handles needs no code of its own.
+The descriptor lists the managed leaves of an aggregate element in offset order,
+and the runtime copies the plain bytes between them directly, so that order is
+part of the runtime's contract.
+
+Because a queue or dynamic-array element's address is known as soon as it is
+selected, `q[i].f.g` is an ordinary aggregate path starting at a heap pointer.
+An associative-array element is the exception: its address depends on whether
+the access is a read or a write (`data-model.md`, "Places").
+
+Popping an element *moves* it into the caller's storage, which then owns any heap
+memory the element holds. The pop site releases what it held before, and every
+way out of the body releases the last one.
+
+## Passing containers to subroutines
+
+A container argument is a deep copy: the callee copies an `input` or `inout`
+actual into its frame and copies an `output` or `inout` back at return. Three
+kinds of actual go through a temporary of the formal's type instead, assigned
+before and after the call:
+
+- a bounded queue (`q[$:N]`), because the callee does not know the bound;
+- a dynamic array passed to a queue formal or the reverse, because the two
+  handles differ;
+- for `output` and `inout`, a place inside another container: a task can block,
+  and the outer container can move the place while it does. Assigning back after
+  the call makes the write an ordinary store, with the usual change notification.
+
+## Associative-array keys
+
+Every key is encoded as a byte string such that equal keys give equal bytes and
+plain unsigned byte order is the traversal order the LRM requires. The runtime is
+then the same for every key type: it hashes, compares and orders byte strings,
+and never needs to know what a key is.
+
+- **Integral keys** are big-endian, with the sign bit flipped for a signed type so
+  negative values sort first.
+- **A `string` key** is its characters, so traversal is lexicographic (7.8.2).
+- **A class or event handle** is encoded as the object's identity number, not its
+  address. Handles then order by the order their objects were first numbered,
+  the same in every run, and the key stays valid however the collector treats
+  the object.
+- **A wildcard index** (`[*]`) is a 64-bit unsigned value, so `8'd5` and `32'd5`
+  are the same key (7.8.1). An index wider than 64 bits is truncated, a
+  deliberate deviation.
+- **Structs, unpacked arrays and containers as keys** are encoded leaf by leaf in
+  declaration order, never as a copy of the storage image: padding bytes are
+  never written, so two equal structs could differ byte for byte, and a member's
+  signedness would be lost. Any part whose length varies (a string, a queue, a
+  dynamic array) gets a length prefix, since without one `'{"ab", "c"}` and
+  `'{"a", "bc"}` would encode the same. A nested associative array is encoded as
+  its entries in sorted key order, so equal maps give equal bytes. The resulting
+  order between such keys is arbitrary but stable, which LRM 7.8.5 allows for any
+  type without a relational operator.
+
+A key whose length is fixed by its type is built in a stack buffer with no
+runtime call. A variable-length key is built in a runtime scratch buffer, because
+building one key can require building another (a key that holds an associative
+array). Only traversal (`first`, `next` and friends writing the key back to a
+variable) ever decodes a key.
+
+**Keys with x or z bits.** An index with an x or z bit is invalid (7.8.6). Only
+the known bits are encoded; the x/z bits fold into a single validity flag. An
+invalid read returns the element's default and creates nothing, an invalid write
+is dropped, `exists` returns 0 and `delete` does nothing. One subtlety: slang
+converts the index to the array's key type first, and converting a 4-state
+value to a 2-state or narrower type turns x into 0. So for an index whose
+conversion could lose an x bit, Clotho evaluates the index once before the
+conversion and marks the key invalid if the original had one (`docs/LRM_NOTES.md`
+note 71).
+
+**The `'{default: v}` value** is part of the array's value, not an entry. It
+survives `delete()`, travels with a whole-array copy, and is cleared by a literal
+that does not set one. `num`, `exists`, `first` and `next` never see it. A
+created entry starts from the element type's default, not the pattern default.
+These are corners the LRM leaves open, decided together so that the rule stays
+"the default is part of the value".
+
+## Nonblocking assignment to a whole container
+
+A container or string has no fixed-size value to stage in a shadow slot, so
+`q <= r` works by ownership. In the active region the right-hand side is
+deep-copied into a staged handle held by a record. In the NBA region the staged
+handle is *moved* into the destination: the destination's old contents are
+freed and the staged handle is reset to empty. A destination written twice in
+one time step keeps the last write and frees the superseded buffer exactly once,
+and no buffer ever has two owners. A container change wakes processes waiting on
+it; a string cannot be waited on, so its commit wakes nothing. A nonblocking
+write to a single container *element* is illegal (LRM 6.21), which avoids the
+buffer moving between the write and its commit.
+
+## Array methods
+
+The locator methods (`find`, `min`, `unique`, ...) and the reduction methods
+(`sum`, `product`, ...) are compiled in the frontend as ordinary loops over the
+array, rather than as runtime routines that call back into generated code for
+each element. A `with` clause can read the caller's local variables, `this` and
+the thread's random state, and Clotho has no closures to hand a separate callback
+any of that. As loops, the methods work for every element type, including 4-state
+values wider than 64 bits, reals, strings and packed structs, and the clause can
+be any expression.
+
+**Sorting** has two paths. A bare `sort` or `rsort` of an integral element of at
+most 64 bits, or a real, calls a runtime sort: the element is its own key, so two
+equal elements are indistinguishable and any sorting algorithm is correct. Once
+the key differs from the element (a `with` clause, a string, a wider value), equal
+keys become observable, so Clotho uses a stable merge sort over an index
+permutation, evaluating the key at each comparison, and sorts `rsort` descending
+directly rather than reversing an ascending sort, which would reverse each group
+of equal keys.
+
+**Unknown values in a sort.** Comparing a value with an x or z bit yields x, and a
+sort needs a comparison that is consistent. Treating x as false is not: for two
+unknowns both `a < b` and `b < a` would be false, and an unknown would compare
+equal to every defined value. So Clotho defines an order: any value with an x
+or z bit is *unknown*, all unknowns are equal to each other, and they sort before
+every defined value in `sort` and after them in `rsort`. That is a strict weak
+ordering, which is what a sort requires. Refusing to sort 4-state keys instead
+would reject real code: UVM sorts a 64-bit `time` key that is never actually
+unknown, and a check on the type alone cannot tell that.
+
+**`shuffle`** uses the calling thread's random-number generator, and the runtime
+implements the generator step exactly as generated code does, so a shuffle
+consumes the same stream `$urandom` would.
+
+**A fixed-size array receiver** uses the same code. Its declared index range is
+carried beside the receiver as a first index and a step, so that reported indices
+are in the array's own declared coordinates (`int c[7:3]` reports 7 for its first
+element), while the walk itself counts from zero. Reordering a fixed array mirrors
+it into a temporary dynamic array, reorders that, and copies it back.
+
+## The queue engine is compiled into the design
+
+Queue operations are written once in C++ (`src/runtime/Queue.cpp`). That file is
+also compiled to LLVM bitcode, embedded in Clotho, and linked into each design's
+module before optimization, so a queue operation in a hot loop can be inlined
+with its element descriptor known: the element size, the element kind and the
+call to copy or destroy an element fold to constants. Push and pop always
+inline. Insert, delete and range append loop over elements, so each is instead
+copied once per element type and kept out of line. A call in a process that runs
+once, outside every loop (an `initial` or `final` body), is marked cold and
+stays a runtime call, since inlining it would cost compile time for nothing.
+Growing the buffer and freeing it always stay runtime calls.
+
+For an element that owns heap memory, the backend generates the copy and destroy
+functions from the descriptor and stores pointers to them in it, so after
+inlining, copying a string element is a direct call.
+
+Dynamic arrays, associative arrays and strings call the runtime for every
+operation.
+
+## Things that are easy to get wrong
+
+- **Never keep a pointer into an associative array across a change to it.** The
+  hash map can rehash and the sorted index can be rebuilt.
+- **Key-encoder state that crosses a runtime loop must live in memory**, not in an
+  SSA value: a struct key containing a queue encodes the queue in a loop, and a
+  value defined inside that loop does not dominate the code after it.
+- **The runtime sort's shortcuts** (an unstable algorithm, `rsort` as a reversed
+  `sort`) are correct only because equal elements there are byte-identical. A
+  4-state element breaks that, so 4-state bare sorts use a separate stable
+  comparator.
+- **A container argument inside another container** must go through a temporary
+  for `output` and `inout`, or a blocked task writes through a moved pointer.
+
+## Designs that were not taken
+
+- **`std::deque` for queues**, `std::map` or a sorted flat map for associative
+  arrays: see "Three layouts".
+- **Copying a struct's storage image as its key**: padding makes equal values
+  unequal, and signedness is lost.
+- **A variable-length encoding for wildcard keys** (leading zeros stripped plus a
+  length): byte order would no longer be numeric order.
+- **Array methods as runtime routines with a generated per-element callback**:
+  no way to give the callback the caller's variables.
+- **Precomputing sort keys**: it costs storage proportional to the array and
+  would behave differently from `unique`, which evaluates its clause per element.
