@@ -44,9 +44,7 @@ belongs.
 Future backends: **FST** (compressed), and most importantly **direct viewer
 integration** (stream value changes to a waveform viewer over shared memory /
 socket rather than a file). The record boundary in §4 is designed to make these
-drop-in. The viewer backend is specified in
-[`design/wave-stream.md`](design/wave-stream.md), which owns the wire format,
-the transport, and the `rt_dump_sink` seam §4.2 describes but has not yet built.
+drop-in.
 
 ---
 
@@ -192,7 +190,7 @@ plan, not code:
 
 ```c
 // A backend-neutral value-change sink. NOT IMPLEMENTED: today vcd_drain is
-// called directly. design/wave-stream.md is what materializes this.
+// called directly.
 typedef struct rt_dump_sink {
     void (*open)(void* ctx, const rt_vcd_vartable* vars);   // header / var defs
     void (*time)(void* ctx, uint64_t tick);                 // #<tick>
@@ -474,8 +472,8 @@ properties, not a byte diff against iverilog.
   pool (records are already stateless and chunkable at time markers), ordered
   gather into the IO stage; io_uring IO backend.
 - Alternate sinks behind the same record contract: FST, and the live viewer
-  stream (designed in [`design/wave-stream.md`](design/wave-stream.md); it also
-  materializes the §4.2 sink vtable, which does not exist in code today).
+  stream (it would also materialize the §4.2 sink vtable, which does not exist
+  in code today).
 - Durability: the SIGSEGV/SIGABRT handler of §7.
 - Formatter fast path: 2-state LUT (`clz` + nibble/byte table) for wide buses.
 - Array writes whose element index is not known at the write site (an NBA array
