@@ -1,7 +1,7 @@
 #pragma once
 
-// IR verifier: checks a lowered Module against the typing rules of
-// docs/design/kernel.md ("Values"). The language decides domains, signedness
+// IR verifier: checks a lowered Module against the typing rules.
+// The language decides domains, signedness
 // and extension through slang's legalized AST and the IR carries the result (a
 // type is a width and a domain; the opcode or instruction data says how to read a
 // sign), so an instruction whose operands disagree is a frontend error, not

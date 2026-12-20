@@ -103,7 +103,7 @@ Process copy_process(Module& scratch, Signal dst, Signal src) {
 }
 
 // A Builder types a body from the signal and function tables of the module the
-// body belongs to (docs/design/kernel.md), and the bodies of a hand-built unit
+// body belongs to, and the bodies of a hand-built unit
 // name handles of the unit's own tables, which differ from unit to unit. So the
 // bodies of one design are all built against one scratch module that has every
 // handle any unit of these tests names (eight byte signals, two functions that

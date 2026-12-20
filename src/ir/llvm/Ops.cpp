@@ -252,7 +252,7 @@ Backend::ElemBelow Backend::elem_index_below(Plane idx, ValueType t, llvm::Value
 //
 // The helper is flat (the 128 and 256 columns repeat it). A write crosses it between
 // 256 and 384 bits, a read only at 1 Kbit, since a select whose index is in range
-// takes the plain path (kernel.md) and pays no mask. The threshold stays at 256: the
+// takes the plain path (docs/design/data-model.md) and pays no mask. The threshold stays at 256: the
 // inline form's compile time is the other cost, 0.2 s per dynamic select at 4 Kbit,
 // 21 s at 12 Kbit and over half an hour at 64 Kbit (ivtest pr722), and a helper select
 // cannot yet take a nonblocking assignment with a delay or an event control

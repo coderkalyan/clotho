@@ -773,7 +773,7 @@ size_t data_loads(const std::string& ir) {
 
 } // namespace
 
-// kernel.md: constant indices are specialized in the backend. An in-range constant
+// constant indices are specialized in the backend. An in-range constant
 // select is the plain form -- no bounds sequence, no `select i1 <constant>`, no
 // branch on a constant verdict -- and an out-of-range one emits no access at all.
 TEST_CASE("a constant select is settled at compile time, not by a bounds sequence") {
@@ -906,7 +906,7 @@ TEST_CASE("a constant index outside a fixed array reads the default and writes n
            "x 0\n");
 }
 
-// kernel.md: a dynamic select branches to a plain fast path when its index is known
+// a dynamic select branches to a plain fast path when its index is known
 // and in range, and the mask path runs only otherwise. The plain arm of a read and of
 // a write has no clamp, no `select i1` and no compare of its own.
 TEST_CASE("a dynamic select of storage shifted inline has a plain path and a masked one") {
@@ -1064,7 +1064,7 @@ endmodule
            "fc\n");
 }
 
-// kernel.md: indices reach the backend as 64-bit offsets, extended by their own
+// indices reach the backend as 64-bit offsets, extended by their own
 // signedness, and a wider one is checked and treated as out of range. A 64-bit
 // signed index of -1, INT64_MIN, 2**32 + 1 or -(2**32) - 2, an unsigned one of
 // 2**63 + 3 or 2**64 - 3 (not a negative number), and 65- and 128-bit indices of

@@ -1,4 +1,4 @@
-// The predicate behind the encoding assertions (docs/design/kernel.md, Values), kept
+// The predicate behind the encoding assertions, kept
 // apart from Backend so a test can fold it over constants.
 
 #pragma once

@@ -723,8 +723,8 @@ extern "C" void rt_null_handle(const rt_null_site* site, uint64_t now) {
 // ---- A 4-state value that breaks the encoding's invariants ----
 
 extern "C" void rt_encoding_violation(const rt_null_site* site, uint64_t now) {
-    // Reached only from the check the backend plants under CLOTHO_EXTRA_ASSERTS
-    // (docs/design/kernel.md, Values). It is Clotho's own bug, not the design's:
+    // Reached only from the check the backend plants under CLOTHO_EXTRA_ASSERTS.
+    // It is Clotho's own bug, not the design's:
     // some operation produced a value with must & ~may != 0 or a z bit that is not
     // an unknown bit. Fatal, like rt_null_handle, because the value is already
     // stored or passed and nothing downstream can be trusted.

@@ -823,7 +823,7 @@ TEST_CASE("a watched wide select store does not load or compare the whole vector
 }
 
 TEST_CASE("a constant-offset select of wide storage stays inline and a runtime offset calls the helper") {
-    // kernel.md: the helper serves runtime-indexed selects only. A constant offset has
+    // the helper serves runtime-indexed selects only. A constant offset has
     // no variable shift to legalize, so a 512-bit vector, past the threshold, is read and
     // written with plain constant-position code.
     const auto source = [](std::string_view index) {
@@ -975,7 +975,7 @@ std::string call_line(const std::string& ir, std::string_view callee) {
 } // namespace
 
 TEST_CASE("a wide select gives the runtime only the planes its slot has") {
-    // kernel.md: the helper receives only the planes the destination needs. A null
+    // the helper receives only the planes the destination needs. A null
     // pointer stands for each plane the slot lacks, and no buffer is made for it: a
     // 2-state slot is selected through one buffer, a 4-state one without a z field
     // through two, and a 4-state one with z through three. Raw (unoptimized) IR, so
@@ -1043,7 +1043,7 @@ TEST_CASE("a nonblocking wide select stages its dirty mask through one plane") {
 }
 
 TEST_CASE("a constant select of a wide vector reads and writes the words that hold it") {
-    // kernel.md: constant selects touch only the 64-bit words they cover, plane by
+    // constant selects touch only the 64-bit words they cover, plane by
     // plane: bits on both sides of every word boundary, a run across several, x and
     // z payloads, a window hanging over either end of the vector, in a 4-state slot,
     // a 2-state one and a z-free one (its may plane starts on a word boundary), by

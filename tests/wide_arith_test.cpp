@@ -1,5 +1,5 @@
-// Multiply, divide, modulo and power of values wider than 128 bits (docs/design/kernel.md,
-// Values). Above `wide_arith_bits` the backend calls rt_wide_mul, rt_wide_udiv,
+// Multiply, divide, modulo and power of values wider than 128 bits.
+// Above `wide_arith_bits` the backend calls rt_wide_mul, rt_wide_udiv,
 // rt_wide_sdiv, rt_wide_umod and rt_wide_smod instead of asking LLVM for the operation:
 // LLVM lowers a wide divide to a bit-serial loop and a wide multiply to every partial
 // product. `**` is one call, rt_pow, at every width above one bit.
