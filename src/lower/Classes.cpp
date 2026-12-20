@@ -248,6 +248,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                 continue;
             }
             if (prop.randMode != slang::ast::RandMode::None) {
+                // TODO(#182): rand real, dynamic array, queue, associative array, unpacked struct (LRM 18.4).
                 if (rand_type_unsupported(prop.getType()) != nullptr) {
                     throw LowerError{ "rand property '" + std::string(prop.name) + "' of type " +
                                         prop.getType().toString() + " is not supported",
