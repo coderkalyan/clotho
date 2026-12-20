@@ -1,250 +1,235 @@
-# Classes (LRM 8)
+# Classes and interfaces
 
-Tier-3 decisions for class support: object layout, dispatch, identity, copy,
-and the property-wait mechanism. Normative, like `docs/design/kernel.md`/
-`architecture.md`; code that disagrees is drift unless the decision changes
-first.
+This document covers the parts of SystemVerilog that work through handles to
+things defined elsewhere: classes and their objects (LRM 8), interface classes
+(8.26), and interfaces with their virtual-interface handles (25). They share one
+idea in Clotho. A handle is always a single 64-bit word, as in `data-model.md`,
+and everything a handle's target needs at run time (its type, its methods, the
+interfaces it implements, the instance it lives in) is found through data
+reachable from that word. Each feature adds data to that picture rather than new
+runtime machinery.
 
-## Object layout and reference semantics
+## Objects and handles
 
-- A class handle is a 2-state 64-bit scalar (like `chandle`), not a `{ ptr }`
-  struct: handle assignment is a plain `i64` store, identity a plain `icmp`,
-  pass-by-value the ordinary scalar-arg path. Only `ClassNew` (alloc + power-on
-  + `ptrtoint`) and `HandleDeref` (`inttoptr` → an aggregate lvalue rooted at
-  the object body) are new.
-- The object body is `[ descriptor ptr ] ++ agg_storage_ty(properties)`; the
-  header occupies field 0 of every class (not only polymorphic ones — see
-  Runtime type identity) so a base handle addresses a derived object at the
-  same offsets.
-- Inheritance uses prefix layout: a base's flattened property table is copied
-  first (`lower_class_type`), so an inherited property keeps its base-relative
-  index and upcast is a no-op on the pointer. A non-virtual method binds
-  statically (slang resolves it from the handle's static type).
-- Classes are interned nominally, not structurally like unpacked structs:
-  `class_type_cache_` is keyed per slang `ClassType`, and a never-deduped
-  `fields_id` stops two empty classes from unifying.
-- A self-referential property (`class Node; Node next; endclass`) resolves
-  with no fixpoint: the class `Ref` is interned (empty) before its property
-  table is filled, because a handle is just a pointer and needs no body
-  layout to exist.
-- A method is a `FunctionId` with `this` spliced in as formal 0
-  (`sub.thisVar` present ⇒ `fn_local` first, so Local 0 = `this`); `this` and
-  any class-handle argument route through the scalar-pointer ABI, never the
-  aggregate copy-in that deep-copies a struct formal.
-- Object lifetime is the tracing collector described in `architecture.md`
-  (Memory) / `garbage-collection.md`, not refcounting; no `rt_class_retain`/
-  `release` exists.
+A class handle is a 64-bit word holding the object's address, 0 for `null`.
+Assignment copies the word, `==` compares it, and passing a handle to a
+subroutine is passing a scalar. An object's body is the class's properties laid
+out as an aggregate, preceded by one word that points at the class's
+*descriptor* (below). Objects are reclaimed by the garbage collector
+(`garbage-collection.md`).
 
-## Static members and eager initialization
+**Inheritance is prefix layout.** A derived class's body starts with its base's
+properties, in the base's order, followed by its own. A base-typed handle to a
+derived object therefore finds every base property at the offset it expects,
+and converting a derived handle to a base handle changes nothing. A non-virtual
+method call binds statically to the method of the handle's declared type.
 
-- `static` (LRM 8.9) is one slot shared across every instance and inherited by
-  derived classes — persistent module-signal storage keyed by the property
-  symbol (`declare_static_prop`), not in the per-object body. Reached as
-  `obj.p`, `C::p` or a bare `p`, all routed to the same signal.
-- Initialization is eager (LRM 6.21/8.9: usable before any object exists). A
-  design-wide pre-pass forces every static property's initializer before
-  first use: package/`$unit` statics on the globals `Lowerer` (once per
-  design), module-scope class statics on each top that can see the module's
-  signals. Generic specializations are enumerated from each
-  `GenericClassDefSymbol`'s map, sorted by rendered name (needed because a
-  specialization can be named only through a typedef, as UVM's factory
-  singletons do). Order is implementation-defined; a read of another class's
-  static forces that initialization first.
-- A `$unit`/package generic specialized with a module-local type is NOT
-  global — it depends on the module's own instance and is built on that top's
-  `Lowerer` instead, sharing one signal per static with the module class.
-- `local`/`protected`/`const` carry no runtime effect: slang enforces them at
-  elaboration.
+Classes are identified by declaration, not by structure: two classes with the
+same properties are still different types. A class whose property refers to the
+class itself (`class Node; Node next; endclass`) needs no special handling,
+because a handle is just a word and needs no layout of the class it refers to.
 
-## Registration safety
+A method is an ordinary function with `this` as its first argument. A
+`static` property (8.9) is a single variable shared by every object, stored with
+the design's other state rather than in any object body. It is initialized
+before any object exists, by a pass over the whole design that runs every static
+initializer, including those of each parameterized-class specialization, which
+UVM's factory reaches only through typedefs.
 
-`lower_class_type` interns a class only once its own base is fully resolved,
-and `compute_vtable` treats `class_vslot_` membership as "done, further calls
-are no-ops". Two distinct ways existed to leave a class "interned but never
-described" (a crash the backend reports as `class without a descriptor`): base
-recursion racing a forward-declared-subclass property, and an unsupported
-property type (`covergroup`) throwing between interning and `compute_vtable`.
-Both are closed: the first by re-checking the cache after base recursion
-returns and adopting the Ref a reentrant call already minted; the second by
-un-interning on the way out if anything after `bind_class_type` throws, so a
-later reference gets an honest located refusal instead of reusing a landmine.
+Dereferencing a `null` handle is a located fatal error naming the expression,
+not a segmentation fault.
 
-## Virtual dispatch
+## Virtual methods
 
-- A class is polymorphic iff it or a base declares a virtual method; it
-  propagates down uniformly.
-- Vtable slots are keyed by method **name** per hierarchy
-  (`compute_vtable`/`class_vslot_`), not by an override-chain identity — this
-  is what lets a pure virtual (a `MethodPrototypeSymbol`, which slang never
-  links to its concrete overrides) share a slot with them.
-- A virtual call lowers to `CallVirtual {resolved-method, slot, receiver
-  class, args}`; the backend loads the callee from the receiver's vtable and
-  shares argument marshaling with a direct call. The signature source
-  (`virtual_sig_id`) is read independently of the vtable — `compute_vtable`
-  lowers bodies before calling `set_vtable`, so sourcing from the vtable would
-  see null mid-computation for a method that virtual-calls a sibling.
-- `super.method()` binds statically, detected syntactically (slang gives it a
-  null `thisClass`, indistinguishable from a bare in-method call otherwise).
-- A virtual task's slot holds its coroutine ramp function pointer;
-  `TaskCallVirtual` drives it through the same ramp/resume handshake as a
-  direct call.
-- An abstract class's unoverridden slot is filled by a prototype-built
-  signature stub (`build_pure_stub`: `this` + formals from the
-  `MethodPrototypeSymbol`, body never executed) covering every return shape
-  (scalar, non-scalar via the frame-lvalue return, coroutine for a task).
-- A virtual call returning a non-scalar reuses the same inline-allocated
-  return temp as a direct call; `CallVirtual`/`TaskCallVirtual` are recognized
-  everywhere a `Tag::Call` is scanned (by-pointer-arg ABI, comb-fusion
-  legality, has-call detection).
+Each class has a table of method pointers, and a virtual call loads the callee
+from the receiver object's table. Slots are assigned by method *name* within a
+class hierarchy, and an override takes its base method's slot. Keying by name is
+what lets a `pure virtual` method share a slot with its implementations: slang
+represents a pure method as a prototype that is not linked to the methods that
+implement it, so there is no override chain to follow. A virtual task's slot holds
+the entry point of its coroutine, and a call through it behaves like a direct task
+call. An abstract class's unimplemented slot holds a stub with the right
+signature that is never executed. `super.f()` binds statically.
 
-## Parameterized classes
+**Parameterized classes** need nothing of their own: slang produces a separate,
+fully substituted class for each specialization, and each is lowered as an
+independent class. `obj.param` folds to the specialization's constant.
 
-`class C #(...)` needs no dedicated machinery: slang monomorphizes each
-`C#(args)` into a distinct, fully-substituted `ClassType`, so each
-specialization lowers as an independent nominal class, keyed by
-`class_type_cache_`. An `obj.param` read folds to the specialization's
-constant (slang cannot, since the receiver is a runtime handle). Cross-module
-specialization identity inherits the existing per-`Lowerer` class-cache
-limit — two modules using `C#(int)` intern two nominal Refs — not new here.
+## Run-time type and `$cast`
 
-## Runtime type identity and `$cast` (LRM 6.24.2 / 8.16)
+The descriptor an object points to holds its class's identity and its method
+table. The identity is a *display* (Cohen's encoding): an array giving, for each
+depth of the inheritance chain, the type id of the ancestor at that depth.
+"Is this object a `C`?" becomes one load and one compare, `display[depth(C)] ==
+id(C)`, with both constants known at the cast site. The common alternative,
+numbering classes so that each class's descendants form an interval, needs the
+whole class forest before any id can be assigned. A display needs only the
+class's own chain, so ids are assigned as classes are first met. The display is
+currently a fixed 16 entries, which limits inheritance depth; that is a gap
+tracked in [#54](https://github.com/coderkalyan/clotho/issues/54), not a design
+choice.
 
-Every class carries a descriptor pointer at object-body field 0:
-`{ [16 x i32] display; [N x ptr] slots }`, object header pointing at `slots`
-(slot 0), matching the Itanium C++ ABI's `vptr[-1]` shape for `typeinfo`.
+Of the cases in LRM 8.16, only one needs a run-time test. Casting to an ancestor,
+or casting `null` written literally, always succeeds and is a plain assignment.
+Casting between two unrelated classes always fails, which single inheritance
+lets the compiler decide. Only a downcast checks the object's display.
 
-- **Cohen's display, not interval numbering.** `display[d]` is the type id of
-  the ancestor at depth `d`; `$cast` to depth `d`/id `i` is one load + one
-  compare, both constant at the cast site. Chosen over DFS interval numbering
-  because a display entry needs only the class's own chain — ids are minted
-  on demand with no whole-forest barrier, friendlier to future incremental
-  compilation. Id 0 means "no class" (both display padding and a zeroed word).
-- Ids are design-wide, keyed on the slang `ClassType` — two tops interning one
-  class as two Refs emit two descriptors, so ids (not descriptor addresses)
-  are what's compared.
-- Only case 2 of LRM 8.16 reaches run time: ancestor-or-self and literal
-  `null` always succeed as a plain assignment, two unrelated types always
-  fail as a constant 0 (single inheritance makes this exhaustive); the test
-  is branch-free, a null handle reading a static all-zero stand-in rather
-  than faulting.
-- **Deliberate reading of an ambiguous clause:** a run-time-null source
-  succeeds. LRM 8.16 case 2 requires "an object that is assignment
-  compatible" and null is not an object, but the closing sentence only forces
-  failure "when the source and destination types are not cast compatible" —
-  redundant if every null source failed. iverilog has no `$cast`; Verilator
-  answers 1, agreeing.
-- The task form of a failed cast is a run-time fatal (LRM 6.24.2), through
-  the same path as `$fatal`.
-- Interface classes (LRM 8.26) are a DAG, so the descriptor also carries a
-  dense bitmap of implemented interface ids (one load + AND) and an
-  interface-method table indexed by a design-wide method-name index — a
-  dispatch through an interface handle costs exactly what an ordinary virtual
-  call does. Full design in `interface-classes.md`.
+**A null source succeeds** when it is a handle that happens to be null at run
+time. This is a deliberate reading of an ambiguous clause. 8.16 requires "an
+object that is assignment compatible", and `null` is not an object; but the
+clause's closing sentence forces failure only "when the source and destination
+types are not cast compatible", which would be redundant if every null source
+failed.
 
-## Shallow copy (`$copy`, LRM 8.12)
+## Copying an object
 
-`dst = new src` allocates a second object and copies properties without
-running the constructor or declaration initializers. Per property, the
-existing type-directed copy dispatcher decides (string/container properties
-deep-copy, a class-handle property is a plain 64-bit store — "objects are not
-copied, only their handles"); static properties are untouched (shared, LRM
-8.9). Because the object model carries no size/type word outside the vtable,
-copying the *source's* dynamic class (not the static handle type) needs
-dispatch: a polymorphic class reserves a name-keyed `$copy` vtable slot
-holding a synthesized `(handle) -> handle` thunk that allocates its own class
-and copies its own flattened fields; `new src` becomes a `CallVirtual` on
-that slot. Every class has a descriptor and so a `$copy` slot, including a
-non-virtual hierarchy — needed because `$cast` can observe a slice that a
-static-type-only copy would silently produce.
+`new src` makes a shallow copy (8.12): a new object with the same property
+values, without running the constructor. A class handle inside is copied as a
+handle, while strings and containers inside are deep-copied as values always are.
+The copy must have the class of the *object*, not of the handle's declared type,
+or a derived object would be sliced down to its base. So every class has a
+reserved virtual slot holding a generated copy function for that class. Even a
+hierarchy with no virtual methods has one, since `$cast` could later observe a
+slice.
 
-## Null handle dereference (LRM 8.4)
+## Interface classes
 
-A non-static access through a null handle is a located fatal, not a fault:
-every `HandleDeref` emits a cold-branch compare-to-zero calling
-`rt_null_handle` (a diagnostic with file/line/caret under the object
-expression) rather than trapping as an unattributed `inttoptr 0` segfault.
-The one deref that skips the guard is the one rooted at `ClassNew` itself
-(the property default-initializer store), since that address was just
-returned by `rt_alloc`.
+An `interface class` (8.26) is a type with no objects of its own: a set of method
+prototypes that a class can promise to implement, possibly several of them
+(`class Fifo implements Put, Get`). Implementing an interface inherits nothing, so
+it does not change the object's layout, and interfaces can extend each other into
+a diamond, so they do not fit the single-inheritance display.
 
-## Class-scope member visibility (LRM 8.6, 18.5, 19.4/19.5)
+A handle of interface type is still a 64-bit word pointing at an ordinary object.
+In a design that declares any interface class, each class descriptor gains two
+more pieces of data:
 
-A method body, constraint block, or embedded covergroup expression may
-reference any member of its own class regardless of declaration order — an
-explicit LRM exception to SV's declare-before-use default that clotho
-otherwise enforces everywhere (module scope, `$unit`, and a class's own
-property-initializer expressions, which stay positional). The defect was
-entirely in vendored slang: `Lookup::unqualifiedImpl` unconditionally
-re-anchors to a positional location on every scope-chain hop, including the
-one hop that lands on the class scope itself, where order should not matter.
-Fixed at that one choke point (skip the re-anchor when the next scope is the
-class itself) via `patches/slang-class-forward-ref.patch`, applied through
-the `slang` `FetchContent` `PATCH_COMMAND` (idempotent against a checkout
-that already carries it).
+- **A bitmap of the interfaces the class implements**, including those inherited
+  through its base classes. Interfaces get dense ids, so "does this object
+  implement `I`?" is one load and one bitwise AND. `$cast` to an interface type
+  uses it.
+- **An interface method table**, indexed by a design-wide number for each
+  interface method *name*. LRM 8.26.6.1 says one implementation satisfies every
+  same-named prototype, so the name is the right key. A call through an interface
+  handle loads its callee from this table at a constant offset, which costs the
+  same as an ordinary virtual call.
 
-## Waiting on a property (LRM 9.4.2 / 9.4.3)
+Neither table exists in a design with no interface class, so the generated code
+for such a design is unchanged.
 
-`@p`, `@(posedge p)`, `wait(<cond over properties>)` and `@(method-call or
-computed expr)` all work; UVM's `uvm_event`/`uvm_queue`/`uvm_sequence_base`
-were the blocking real-world cases (silent, never-wakes hangs, since a
-property is heap storage, not a signal the generic `wait`-lowering's read-set
-collector sees).
+Slang leaves some of the work to Clotho here. Its list of implemented interfaces
+for a class does not include those implemented by the class's bases, so Clotho
+computes the closure itself; trusting the list makes a legal downcast fail. Its
+enumeration of an interface's methods skips those inherited from a parent
+interface, and it does not check for cycles in `implements`, so the closure walk
+keeps a visited set. Slang also warns wrongly that a legal cast between two
+interface types "will always fail", and Clotho suppresses exactly those
+instances.
 
-- **Mechanism:** a property something waits on gets a hidden `event`-typed
-  sibling notifier per (property, edge actually used), interleaved
-  immediately after the property (not appended) so prefix layout stays a
-  base-relative-index invariant across the hierarchy. Waiting is literally
-  `@(obj.<hidden event>)` — no new IR op, no new wait engine.
-- **Scalar properties** (integral, class/interface/chandle/virtual-iface
-  handle, real/shortreal, string): classified at the store by comparing old
-  vs. new word, the same `emit_edge_facts` a signal store uses — a real
-  compares by bit pattern (`-0.0`→`+0.0` is a change, a bit-identical NaN
-  store is not), a handle's value *is* its bits. A `string` is the one
-  exception: its word is a buffer pointer, not its value, so it is
-  bracketed — content snapshotted before the write, compared with
-  `rt_string_cmp` after, firing only on an actual difference.
-- **Container properties** (queue/dynamic/associative array): no old/new
-  word exists, so the notifier fires on **mutation**, not value change. This
-  is sound only because of the `wait`/`@` asymmetry: `wait` is level-checked
-  and re-tests on every wake (over-firing costs one retest; under-firing is a
-  permanent hang), while `@` requires exact change detection and a
-  push+pop pair is a mutation that is not a change. So `@` over a
-  container-dependent expression cannot use the mutation notifier and is
-  lowered as a sampled wait instead (below); only `wait` reaches it, so only
-  `Edge::Any` is ever needed. The mutation surface is enumerated exhaustively
-  by classifying every site that takes a writable container handle pointer
-  into `Read`/`Mutate`/`Place` (no default), covering queue/dynarray/assoc
-  mutators, element writes (fire from the write site instead, since they
-  don't touch the handle), and `ref`/`output`/`inout` formals (fire at the
-  call's return, since a `ref` may be written after a suspend).
-- **Aggregate properties** (unpacked struct/union, fixed unpacked array): one
-  whole-object any-change notifier, no edges (slang rejects `@` on a whole
-  aggregate anyway); any leaf store or whole-object copy fires it.
-- **Event properties:** need no notifier — the property already IS an object
-  with a waiter list. The only gap was resolution: a bare `@e` (a
-  `NamedValue`) fell through to the signal path instead of the event-handle
-  path that `@(obj.e)` already used; fixed by admitting an event-typed
-  instance property in `event_wait_needs_handle` so the object is resolved
-  when the statement executes (fixing `@(c.p)` inside a forked process too).
-- **Waiting through a method / over a computed expression:** a body reached
-  by any call in the expression (including through a virtual or interface
-  dispatch, since any override may run) gets scanned for instance properties,
-  built-in-class reads (`mailbox`, `semaphore`, `weak_reference`,
-  `process::status`), and signals. An instance property reached only through
-  a call gets one notifier **shared across every object of the design**
-  (LRM 9.4.2's "may... even if not referenced" licenses the over-approximation).
-  Anything not expressible as one of the rungs above (a container-dependent
-  expression, a method result, a fork-captured aggregate) is lowered as a
-  **sampled wait**: park on every notifier the expression depends on, and on
-  each wake compare a snapshot taken when the process last ran against a
-  fresh sample, looping until it actually differs.
-- **Zero cost when unused**, enforced by construction and pinned by tests at
-  every rung: a property nothing waits on gains no field, no store barrier,
-  and no descriptor change; a design-wide pre-pass (`WaitPropScan`) decides
-  the set before any class is laid out.
-- **`$copy` skips notifier rows** at every rung: copying the handle would
-  alias one waiter list into two objects and orphan any waiter already parked
-  on the destination.
-- Oracle: Verilator 5.050 agrees on every runnable shape (including aborting
-  on the same too-early handle resolution bug clotho fixed); iverilog rejects
-  these constructs outright and is not an oracle here.
+## Waiting on a class property
+
+`@(obj.p)`, `wait(obj.count > 0)` and waits through method calls are common in
+testbenches (UVM's `uvm_event` is built on them).
+
+Waiting on a module variable (a *signal*) works because the signal is one
+variable at a location fixed at compile time. The compiler sees which signals a
+`@` or `wait` reads, gives each signal its wait lists, and compiles every store
+to that signal to check for an edge and wake them. A class property has no such
+single identity: every object has its own copy, objects are created at run time,
+and `obj.p` refers to whichever object `obj` holds when the wait runs. There is
+no compile-time wait list for it to have.
+
+Clotho gives each property that something waits on a hidden event, stored next
+to the property in the object, one per kind of edge actually waited on. Waiting
+on the property is waiting on that event (`events.md`), and a store to the
+property triggers it when the value changes:
+
+- **A scalar property** compares the old and new value at the store, as a signal
+  store does. A `string` compares contents, since its word is only a pointer to
+  its buffer.
+- **A container property** triggers on every change to the container, whether or
+  not its value ends up different (a push followed by a pop changes nothing).
+  That is only correct for `wait`, which re-tests its condition on every wake:
+  a spurious wake costs a re-test. `@` must not fire without a real change, so an
+  `@` over an expression involving a container is compiled as a *sampled* wait
+  instead: wake on any related trigger, compare a fresh sample of the expression
+  with the one taken when the process last ran, and keep waiting while they are
+  equal.
+- **A wait through a method call** may read any property of any object the
+  method can reach, including through virtual dispatch. Each property read that
+  way gets one hidden event shared by every object in the design. LRM 9.4.2
+  allows an implementation to re-evaluate the expression when members the method
+  does not reference change, so waking more often than necessary is permitted.
+
+A whole-design scan before any class is laid out decides which properties need
+an event, so a property nothing waits on gets no extra field and its stores no
+extra code. A shallow copy does not copy the hidden events, which would make two
+objects share one waiter list.
+
+## Interfaces and virtual interfaces
+
+An `interface` instance is a hierarchy instance whose variables are shared by
+every module connected to it. Clotho treats a reference through an interface port
+or a modport exactly like a hierarchical reference to the variable inside the
+instance, so all connected modules read and write the same storage. A module
+port, by contrast, copies a value one way, which would be wrong here. Every
+place the compiler turns a symbol into a signal first maps a modport member back
+to the interface's own variable; missing one loses sensitivity (`@(posedge
+p.clk)` would never wake) or misses a second driver.
+
+A **virtual interface** (25.9) is a 64-bit handle to one interface instance: the
+address of a per-instance *context record* holding that instance's storage
+address and the other per-instance values generated code needs. Instances of one
+interface definition share one layout, so `vif.sig` compiles to the same access
+as a direct reference, with the instance's base address taken from the handle.
+Slang resolves `vif.sig` against a placeholder copy of the interface body, not a
+real instance, so Clotho matches the placeholder to a real instance of the same
+definition and parameters, which supplies everything that is the same for every
+instance, while the handle supplies which instance.
+
+The rest follows from that:
+
+- Every signal of an interface that a handle can refer to keeps the slot layout
+  its type implies, because one compiled access serves every instance (the same
+  rule as for `ref` arguments, `refs.md`).
+- Waiting on `vif.sig` parks on a waiter list in the instance, shaped like an
+  event object so that the event code serves both.
+- A nonblocking write through a handle cannot use the usual per-signal staging
+  slot: two handles referring to two instances of one definition would share it.
+  Such a write records the target instance when it executes, which is also what
+  LRM 10.4.2 requires (the target is evaluated when the statement runs, so
+  reassigning the handle afterwards moves nothing).
+- A subroutine of the interface called through a handle is compiled once per
+  definition, with the handle passed as a hidden first argument, as `this` is for
+  a class method.
+- An event control over an expression of several members (`@(vif.a & vif.b)`) is
+  a sampled wait, not a hidden net: a net would read the handle once, at time 0,
+  before the testbench has assigned it.
+
+## Things that are easy to get wrong
+
+- **A class is registered only once its base is complete.** If anything fails
+  between registering a class and building its descriptor, the registration is
+  undone, or a later reference finds a class with no descriptor.
+- **Interface method numbers are a second numbering space** beside the ordinary
+  method slots. Any whole-design computation keyed on slot numbers must loop over
+  both, or it silently skips methods reached through interfaces.
+- **Ids and slot numbers are assigned in the order the compiler meets classes,**
+  never by iterating a hash table, so that the generated code is deterministic.
+- **Name lookup inside a class body** follows the LRM's exception to
+  declare-before-use: a method may refer to a member declared later in the class.
+  Slang got this wrong, and Clotho carries a patch
+  (`patches/slang-class-forward-ref.patch`).
+
+## Designs that were not taken
+
+- **Reference counting for objects**: the collector already manages them.
+- **Interval numbering for `$cast`**: needs the whole class forest first, and
+  cannot describe the interface diamond at all.
+- **Two-word interface handles** (object plus interface table, as in Go): every
+  place a handle is a single word (assignment, `==`, arguments, container
+  elements, the collector) would need a second case.
+- **A sorted table of implemented interfaces per class**: dispatch would become a
+  search.
+- **A runtime helper for "implements"**: a call per cast, and no way to reach the
+  interface's methods.
