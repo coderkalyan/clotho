@@ -375,7 +375,7 @@ struct PowInfo {
 };
 
 // Which equality an `agg_eq` computes (LRM 11.4.5). The two differ only at a leaf
-// that can hold x or z (docs/design/aggregate-equality.md).
+// that can hold x or z.
 enum class AggEqMode : uint32_t {
     // `==` / `!=`: an x or z bit makes a leaf compare ambiguous, which folds to x.
     Logical,
@@ -1663,8 +1663,8 @@ struct Inst {
         AggCopy,
         // 1-bit equality of two whole unpacked aggregates or containers (payload:
         // op_extra -> AggEqInfo; op is the left lvalue), `==` or `===` by
-        // AggEqInfo::mode. The backend expands it by recursion over the type
-        // (docs/design/aggregate-equality.md); `!=` / `!==` are a Lnot of this.
+        // AggEqInfo::mode. The backend expands it by recursion over the type.
+        // `!=` / `!==` are a Lnot of this.
         AggEq,
 
         // -- Dynamic-array operations on a handle lvalue (LRM 7.5) --

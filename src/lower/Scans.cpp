@@ -1604,7 +1604,7 @@ bool SpeculationScan::node_safe(const slang::ast::Expression& e) {
 }
 
 // A read of a `ref` formal emits a relocation-epoch check that is a located
-// fatal by default (docs/design/ref-args.md, docs/design/data-model.md), so it
+// fatal by default (docs/design/data-model.md), so it
 // is not speculatable even though it is spelled as a bare name.
 bool SpeculationScan::is_ref_formal(const slang::ast::Symbol& sym) {
     const auto* fa = sym.as_if<slang::ast::FormalArgumentSymbol>();

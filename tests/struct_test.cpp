@@ -2935,7 +2935,7 @@ TEST_CASE("conditional operator over a fixed unpacked array") {
 }
 
 // Aggregate equality is one recursion over the type, so nested combinations need no
-// case of their own (docs/design/aggregate-equality.md). Oracle for every line: the
+// case of their own. Oracle for every line: the
 // LRM 11.4.5 rules (definite mismatch 0, else any x gives x, else 1; case equality
 // compares x/z as values), different sizes or key sets a definite 0, derived by hand.
 TEST_CASE("aggregate equality composes: struct with an associative member") {

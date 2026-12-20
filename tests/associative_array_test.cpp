@@ -2040,7 +2040,7 @@ TEST_CASE("array query functions (LRM 20.7): a non-integral associative key is r
 // 11.4.5 / 7.9) used to be silently wrong -- is_assoc was absent from the
 // aggregate-equality dispatch, so `a == b` fell through to the scalar plane
 // path and compared handle words instead of contents. Two maps are equal iff
-// they hold the same set of entries (docs/design/aggregate-equality.md).
+// they hold the same set of entries.
 TEST_CASE("assoc whole-array equality (P4a)") {
     SUBCASE("integral value: equal, then a value differs, then sizes differ") {
         constexpr std::string_view src = R"(
@@ -2125,7 +2125,7 @@ TEST_CASE("assoc whole-array equality (P4a)") {
         CHECK(run_capture(src) == "num=2\nget=1\n");
     }
     // Logical equality with a 4-state-capable value element is refused until the
-    // key-set-mismatch x rule is settled (docs/design/aggregate-equality.md).
+    // key-set-mismatch x rule is settled.
     SUBCASE("logical equality with a 4-state value element is refused") {
         const LowerResult r = lower_text(R"(
             module m;
