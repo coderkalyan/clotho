@@ -30,6 +30,17 @@ pub enum Letter<Z> {
     Valuation(Z),
 }
 
+impl<Z: Clone> Letter<Z> {
+    /// The letter w̄ has where w has this one (F.5): ⊤ and ⊥ interchanged.
+    fn dual(&self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+            Self::Valuation(valuation) => Self::Valuation(valuation.clone()),
+        }
+    }
+}
+
 /// A Boolean expression: the `b` of F.3.2.
 ///
 /// The annex leaves the syntax of `b` open and assumes only that ζ ⊨ b is
@@ -126,41 +137,36 @@ impl Spans {
 /// Tight satisfaction (F.5.2), decided for every subword of `w` at once:
 /// `tight(w, r).holds(i, j)` iff `w[i..j]` tightly satisfies `r`.
 #[must_use]
-pub fn tight<Z: Valuation>(w: &[Letter<Z>], r: &Seq) -> Spans {
-    spans(w, r, false)
-}
-
-/// Tight satisfaction over `w`, or with `dual` over w̄: `w` with ⊤ and ⊥
-/// interchanged (F.5).
-fn spans<Z: Valuation>(w: &[Letter<Z>], r: &Seq, dual: bool) -> Spans {
+pub fn tight<Z: Valuation + Clone>(w: &[Letter<Z>], r: &Seq) -> Spans {
     let n = w.len();
     match r {
         // |w| = 1 and w^0 ⊨ b.
-        Seq::Bool(b) => Spans::from_fn(n, |i, j| j == i + 1 && satisfies(&w[i], b, dual)),
+        Seq::Bool(b) => Spans::from_fn(n, |i, j| j == i + 1 && satisfies(&w[i], b)),
         // w = xy, x ⊨ R1 and y ⊨ R2. x = w[i..k], y = w[k..j].
         Seq::Concat(r1, r2) => {
-            let (r1, r2) = (spans(w, r1, dual), spans(w, r2, dual));
+            let (r1, r2) = (tight(w, r1), tight(w, r2));
             Spans::from_fn(n, |i, j| (i..=j).any(|k| r1.holds(i, k) && r2.holds(k, j)))
         }
         // w = xyz, |y| = 1, xy ⊨ R1 and yz ⊨ R2. y = w[k].
         Seq::Fusion(r1, r2) => {
-            let (r1, r2) = (spans(w, r1, dual), spans(w, r2, dual));
+            let (r1, r2) = (tight(w, r1), tight(w, r2));
             Spans::from_fn(n, |i, j| {
                 (i..j).any(|k| r1.holds(i, k + 1) && r2.holds(k, j))
             })
         }
         Seq::Or(r1, r2) => {
-            let (r1, r2) = (spans(w, r1, dual), spans(w, r2, dual));
+            let (r1, r2) = (tight(w, r1), tight(w, r2));
             Spans::from_fn(n, |i, j| r1.holds(i, j) || r2.holds(i, j))
         }
         Seq::Intersect(r1, r2) => {
-            let (r1, r2) = (spans(w, r1, dual), spans(w, r2, dual));
+            let (r1, r2) = (tight(w, r1), tight(w, r2));
             Spans::from_fn(n, |i, j| r1.holds(i, j) && r2.holds(i, j))
         }
         // w ⊨ R, and if w = xy and x̄ ⊨ R then y is empty. x = w[i..k] with
-        // k < j, read in the dual of the word w ⊨ R is read in.
+        // k < j.
         Seq::FirstMatch(r) => {
-            let (whole, prefix) = (spans(w, r, dual), spans(w, r, !dual));
+            let dual: Vec<_> = w.iter().map(Letter::dual).collect();
+            let (whole, prefix) = (tight(w, r), tight(&dual, r));
             Spans::from_fn(n, |i, j| {
                 whole.holds(i, j) && !(i..j).any(|k| prefix.holds(i, k))
             })
@@ -174,7 +180,7 @@ fn spans<Z: Valuation>(w: &[Letter<Z>], r: &Seq, dual: bool) -> Spans {
         // and the rest, w[k..j], satisfies this same form. Since k > i,
         // filling from the last `i` down reads only entries already decided.
         Seq::Repeat(r) => {
-            let once = spans(w, r, dual);
+            let once = tight(w, r);
             let mut repeat = Spans::none(n);
             for i in (0..=n).rev() {
                 for j in i..=n {
@@ -190,12 +196,12 @@ fn spans<Z: Valuation>(w: &[Letter<Z>], r: &Seq, dual: bool) -> Spans {
     }
 }
 
-/// Whether a letter satisfies `b` (F.5), the letter being read in w̄ when
-/// `dual`. ⊤ ⊨ b and ⊥ ⊭ b for every `b`, constants included.
-fn satisfies<Z: Valuation>(letter: &Letter<Z>, b: &Bool, dual: bool) -> bool {
+/// Whether a letter satisfies `b` (F.5). ⊤ ⊨ b and ⊥ ⊭ b for every `b`,
+/// constants included.
+fn satisfies<Z: Valuation>(letter: &Letter<Z>, b: &Bool) -> bool {
     match letter {
-        Letter::Top => !dual,
-        Letter::Bottom => dual,
+        Letter::Top => true,
+        Letter::Bottom => false,
         Letter::Valuation(valuation) => holds(b, valuation),
     }
 }
