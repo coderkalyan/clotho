@@ -485,7 +485,7 @@ TEST_CASE("mailbox: three blocked senders are admitted in arrival order") {
 // blocked in either a peek() or get() operation shall become unblocked." So one
 // message unblocks BOTH peekers and the receiver, and the peekers -- which consume
 // nothing -- observe it before the receiver takes it. LRM-pinned: the wake order is
-// this design's reading of that sentence (docs/design/mailbox-and-semaphore.md).
+// this design's reading of that sentence (docs/design/events.md).
 TEST_CASE("mailbox: one message unblocks every peeker and one receiver") {
     const std::string out = run_capture(R"(
         module t;

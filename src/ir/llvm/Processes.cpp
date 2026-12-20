@@ -1786,7 +1786,7 @@ void Backend::emit_proc_unlink_node(llvm::Value* node) {
 //
 // The node is the event waiter node plus the two queue words it is linked into,
 // which is what lets `Leave` repair the tail without assuming the head and tail
-// members are adjacent in the body. See docs/design/mailbox-and-semaphore.md.
+// members are adjacent in the body. See docs/design/events.md.
 llvm::StructType* Backend::sync_node_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, ptr });
@@ -1982,7 +1982,7 @@ void Backend::emit_sync_wake(llvm::Value* qhead, bool all) {
 // came back as its head. The abort test is HERE rather than left to
 // lower_region's poll because the frontend's retest loop re-parks without
 // reaching the end of the instruction -- the shape that made a killed `await`
-// unkillable (docs/design/mailbox-and-semaphore.md).
+// unkillable (docs/design/events.md).
 void Backend::lower_sync_wait(Index i) {
     if (hdl_ == nullptr || sched_ptr_ == nullptr) {
         throw BackendError{ "internal: a blocking synchronization method with no thread" };

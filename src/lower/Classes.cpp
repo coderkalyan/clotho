@@ -53,7 +53,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     // into the `std` package. Slang builds their *signatures* only -- every
     // method is a bodyless SubroutineSymbol whose semantics the simulator
     // supplies. All three are ordinary traced class objects with a synthetic body
-    // (lower/BuiltinClasses.cpp, docs/design/mailbox-and-semaphore.md); what is
+    // (lower/BuiltinClasses.cpp, docs/design/events.md); what is
     // particular to a weak reference is that the collector does not follow its
     // referent (docs/design/garbage-collection.md).
     //

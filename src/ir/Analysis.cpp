@@ -187,7 +187,7 @@ TagInfo tag_info(Inst::Tag tag) {
         // The wait queue of a built-in `semaphore` / `mailbox` (LRM 15.3, 15.4).
         // SyncCtl leaves or wakes a queue, and both need the frame the waiter node
         // lives in, so neither can appear in a thunk-elided group either
-        // (docs/design/mailbox-and-semaphore.md). SyncWait, which parks, is in
+        // (docs/design/events.md). SyncWait, which parks, is in
         // the group below.
         case Inst::Tag::SyncCtl:
         // Functional coverage (LRM 19). Sampling calls into the coverage runtime and
