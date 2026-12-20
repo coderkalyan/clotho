@@ -1,215 +1,131 @@
-# Data model: storage, places, refs, lifetimes (tier 3)
+# Data model
 
-The maintainer's decisions for how every SV type is stored, addressed and
-passed: storage classes, the lvalue (place) model, `ref` and its epoch
-checking, the container element-descriptor ABI, associative-array key
-encoding, and passing modes. Normative, like `docs/design/kernel.md` for
-tier 1. Code that disagrees is a bug unless the decision here changes first.
-Supersedes the per-feature scope-outs in `dynamic-arrays.md`,
-`queue-nba-and-nonpod.md`, and `ref-args.md`.
+SystemVerilog values nest freely: a queue of structs holding strings, an
+associative array keyed by a struct whose values are queues. Clotho handles all
+of them with three pieces of shared machinery, described here:
 
-## Storage classes
+- a classification of every type into one of four *storage classes*, which is
+  all the rest of the compiler looks at;
+- *places*, a single way to address any location inside any value;
+- one *element descriptor* that tells containers how to create, destroy, copy
+  and move whatever they hold.
 
-- Every SV type maps onto exactly one of four storage classes — Plane,
-  Managed, Aggregate, Void — the only type classification the rest of the
-  model consults, total over `ir::Type::Kind`, in one place
-  (`src/ir/TypeModel.h`).
-- A packed anything (struct, union, tagged union) is a Plane: one flat bit
-  vector, member access is a `PartSelect`, never a GEP. No aggregate
-  machinery needed.
-- A class handle is a Plane with reference semantics (copy is pointer copy,
-  `==` is identity), not Managed. The object body is an Aggregate, reached
-  only through `HandleDeref`.
-- Managed is closed under nesting: a managed leaf inside an Aggregate, or a
-  managed element inside a Managed container, is described by the same
-  `rt_elem_ops` descriptor recursively, no depth limit.
-- Trivially copyable (no managed leaf at any depth, whole-object copy may be
-  one `memcpy`) and trivially relocatable (no self-pointers, a *move* may be
-  one `memcpy`) are kept distinct. Every Clotho value type is relocatable,
-  managed ones included — what licenses containers' bulk `memcpy` shifts
-  (ring growth, insert/delete) even for string elements.
+Copying and passing values follow from these. How `ref` arguments work on top of
+them is in `refs.md`.
 
-## Places (the lvalue model)
+## Four storage classes
 
-- An lvalue is a place `(root, path)`, resolving to one byte pointer plus the
-  storage class of the selected sub-object. Roots: `SignalStorage` (static,
-  not relocatable), `FrameSlot` (one activation, not relocatable), `RefPtr`
-  (callee's activation, borrowed, inherits the actual's relocatability),
-  `ClassBody` (until freed — never, today), `HeapElem` (dynarr/queue element,
-  relocatable), `AssocSlot` (relocatable). Path steps (`field`, `elem`, `key`,
-  bit/part/dyn-part select, fixed-array `slice`) compose onto any root.
-- One resolver function, `object_ptr(place)`, returns the byte pointer for
-  any `(root, path)`; the Plane/Managed/Aggregate accessors are thin wrappers
-  over it and never re-derive addressing. Fixes a family of dropped-`elem_idx`
-  bugs that five independent address resolvers each got differently wrong.
-- Two roots are deferred rather than eager: `AssocSelect` records
-  `(handle, key)` and resolves at the `Load`/`Store`, because the address
-  depends on access direction (`get_ptr` must not create an entry, `put_ptr`
-  must). Every other root, container elements included, resolves eagerly at
-  the select — `q[i].f.g` is an ordinary Aggregate path anchored at a heap
-  pointer.
+Every type maps onto exactly one of four storage classes, and the rest of the
+compiler asks only which class a type is in, never which SystemVerilog type it
+is. The mapping is one function, total over the IR's type kinds
+(`src/ir/TypeModel.h`).
 
-## `ref`: a pointer, epoch-checked only where storage can move
+- **Plane**: a fixed-width value held directly in its slot. Packed vectors are
+  planes, and so is every *packed* aggregate (packed struct, packed union,
+  tagged union): it is one flat bit vector, and a member is a part-select, not
+  a field access. A class handle and an event handle are planes too, 64-bit
+  words that happen to have reference semantics: copying one copies the
+  pointer, and `==` is identity.
+- **Managed**: a value that owns heap memory, which its slot holds through a
+  small handle. Strings, queues, dynamic arrays and associative arrays are
+  managed. Copying one is a deep copy; destroying one frees what it owns.
+- **Aggregate**: an unpacked struct or unpacked array, laid out as a nested
+  record of its members' slots. A class object's body is also an aggregate,
+  reached only through a handle.
+- **Void**: no storage.
 
-- `ref` (LRM 13.5.2) binds the formal to the actual's storage — no copy
-  in/out, writes visible live across a `#delay` — which forces a pointer, and
-  a pointer into relocatable storage needs a staleness check.
-- A `ref` formal is two pointers: `slot` (the place's byte pointer — plane
-  slot, handle, or aggregate image) and `chain`, null unless the place is
-  inside a container's heap buffer, else the caller's array of
-  `(&container.epoch, i64 expect)` pairs, outermost first.
-- The epoch cannot be GEP'd from `slot` exactly when it would need to be:
-  `ref int q[$]` bound to `q` has `slot` as the never-moving `rt_queue` POD
-  itself (epoch derivable, but nothing to check); `ref int` bound to `q[0]`
-  has `slot` as an interior pointer one indirection past the handle, in a
-  different allocation with no fixed offset (epoch needed, not derivable). A
-  staleness witness must live outside the object that can move.
-- Nesting needs a CHAIN, not a single witness: for `a[k][i]` the inner
-  queue's own epoch lives inside the map's payload, itself destructible
-  (`a.delete(k)` frees it). One `(epoch, expect)` pair per container level
-  travels with the ref, outermost first, checked in that order, stopping at
-  the first mismatch. A single-field encoding (one previous design) let a
-  two-level place's inner write overwrite the outer witness, so a
-  restructuring of the outer container went unreported while the check read
-  freed memory.
-- The chain shape never depends on the caller: a function compiled once for
-  every unit that calls it cannot vary its signature by caller nesting depth
-  (an earlier design unioned one `(epoch, expect)` pair per level across
-  every vtable slot, so one unit's call changed another unit's function
-  signature). The caller that binds a place that cannot move passes null;
-  one that binds a place inside a container's heap buffer (`in_heap_buffer`
-  walks the select chain) builds the pair array in its own frame and passes
-  its address.
-- Epoch checking: `chain == null` is one compare and a not-taken branch —
-  the whole cost of a `ref` through a place that cannot move. Otherwise the
-  outermost pair is checked inline; a mismatch or a deeper level calls
-  `rt_ref_check`, which walks outermost first and stops at the first level
-  that moved. `*epoch > expect` is a located fatal `rt_ref_stale` (naming
-  the ref formal, the actual, both epochs; `--loose-stale-ref` downgrades to
-  a one-shot warning). `*epoch < expect` is impossible without a codegen bug
-  (epochs are monotone) and asserts unconditionally even under
-  `--loose-stale-ref`.
-- `rt_dynarr`/`rt_queue`/`rt_assoc` each carry a `uint64_t epoch`, bumped by
-  every operation that can change the index-to-address mapping — not merely
-  ones that reallocate (`push_back`/`pop_*`/`insert`/`delete*`/`assign`/
-  `move`/`reverse`/`sort`/`shuffle`/`append_range` for queues; the
-  entry-creating subset for assoc). Writing an existing element does not
-  bump; a non-reallocating `push_back` still does, because it changes `len`
-  and so the meaning of `q[$]` — cheap monotonicity beats testing whether it
-  actually moved. The epoch lives in the handle, not a side table, so it
-  survives `assign`/`move` correctly (destination's epoch advances, never
-  copied from the source).
-- Slot shapes agree by TYPE, never by analysis: a ref actual's storage and a
-  ref formal's slot both take the canonical type-derived shape (`has_z =
-  four_state`, native `{iW}` when 2-state) — the same rule an aggregate leaf
-  already follows. Got wrong twice in opposite directions while this landed:
-  a force-packed `{i(2W), iW}` ref formal against a canonical narrow `{iW}`
-  2-state leaf overran 8 bytes through a 4-byte fixed-array element into the
-  next signal (visible only under two concurrent activations); the fix that
-  forced ref-actual arrays onto the recursive aggregate mirror then made a
-  ref-actual array and an ordinary array of the same type disagree in
-  storage, crashing a whole-array copy between the two. Resolution:
-  canonicalize the ELEMENT SHAPE only, leave the storage model alone — flat
-  `[N x slot]` over canonical elements is byte-identical to the canonical
-  mirror, so caller and callee GEP to the same address regardless of which
-  side is a ref actual.
-- A pointer-ABI actual (ref/out/inout) always takes the canonical shape
-  regardless of what the may-z analysis proved for that signal. Cost: a
-  4-state signal that is a ref actual keeps its z word even where may-z
-  could have elided it, and every ordinary reader pays the wider access —
-  inherent to aliasing it. A whole-object copy picks its shape from the TYPE:
-  struct/container-bearing is mirrored on both sides by construction
-  (memcpy); a scalar-leaf array compares the two element slots and memcpies,
-  moves word-by-word when they differ only in the z word, or converts
-  element-by-element when one side is narrow and the other packed (reached
-  whenever a class property or struct member meets a may-z-analysed module
-  signal; used to be a backend refusal).
-- The staleness report needs exactly two names, both recoverable without the
-  caller's help: the formal's own name (callee-derived), and the container's
-  name from the `epoch` pointer the guard already holds (`clotho.ref.names`,
-  one `{&epoch, name}` row per container signal, registered once before any
-  process runs, scanned linearly by `rt_ref_stale`). An earlier design passed
-  a fourth word (`const rt_ref_site*`) built at the call; the site record now
-  lives in the callee, one per dereference, costing nothing per call, and
-  the caret moved from the call that formed the ref to the access that
-  faulted. A container with no fixed address (a class property, a nested
-  buffer) is described ("its container"), not named — the old shape named
-  the actual's root signal, which was wrong for a class property (empty) and
-  for `outer[0][0]` (named the outer container, not the inner queue whose
-  epoch is being watched).
+Nesting composes. A managed value inside an aggregate, or a managed element
+inside a managed container, is handled by the same machinery at any depth.
 
-## One element-descriptor ABI
+Two properties that are easy to conflate are kept apart. A type is *trivially
+copyable* when a copy can be one `memcpy`: no managed value anywhere inside it.
+It is *trivially relocatable* when a *move* can be one `memcpy`: nothing inside
+it points at itself. Every Clotho value is relocatable, managed ones included,
+since a string handle can move to a new address and still own the same heap
+buffer. That is what lets a queue of strings grow, insert and delete by shifting
+its elements with `memcpy` instead of copying and freeing each string.
 
-- `rt_elem_ops` is the single lifecycle vocabulary for anything stored
-  inside a container or as an aggregate leaf: `rt_elem_assoc` (previously
-  missing — an `Assoc` element was described as `rt_elem_queue`, reading
-  `base/head/len/cap` out of an 8-byte slot and freeing garbage), a real
-  offset-sorted `leaves[]` table for `rt_elem_aggregate`, and all four
-  managed kinds get the same four verbs (`init`/`deinit`/`assign`/`move`;
-  `move` previously existed only for `rt_queue`, which is why whole-container
-  NBA existed only for queues). Every container op now takes one
-  `const rt_elem_ops*`, replacing a bare stride plus a second, independently
-  hand-synced three-value element taxonomy the ordering ops and renderers
-  used to carry.
+## Places: addressing anything
 
-## Associative keys: one order-preserving encoder
+An lvalue is a *place*: a base plus a path. The base is the outermost storage
+the place starts from, and determines its lifetime and whether it can move:
 
-- A key is a byte span: equal keys give equal bytes, and unsigned
-  lexicographic byte order equals the LRM traversal order. Fixed-width
-  leaves keep the existing encoding (big-endian, MSB flipped for signed). A
-  variable-length leaf (unlocking struct keys containing a `string` or a
-  container) is its bytes with `0x00` escaped to `0x00 0x01`, terminated by
-  `0x00 0x00` — order-preserving for a tuple of byte strings and removes the
-  "shorter-is-less on a prefix" ambiguity. LRM 7.8.5 leaves order free
-  wherever `<` is undefined for the member type, so any total deterministic
-  order conforms.
+| Base | Lifetime | Can move |
+|---|---|---|
+| a module signal | the whole run | no |
+| a frame slot (local or argument) | one activation | no |
+| a `ref` argument | the caller's activation | as the actual can |
+| a class object's body | until collected | no |
+| a dynamic-array or queue element | until the container changes shape | yes |
+| an associative-array entry | until the array changes shape | yes |
 
-## Passing modes
+The path is a sequence of steps: a struct field, an array element, an
+associative-array key, a bit or part select, a fixed-array slice. Any step can
+follow any base, so `q[i].f.g` is an ordinary aggregate path that starts at a
+heap pointer.
 
-- One table, derived rather than enumerated: `in` is a deep copy into the
-  callee's frame, `out` a deep copy back, `inout` both, `ref` the pointer
-  above. The `ref` column is the storage it aliases; whether a call also
-  passes a witness chain is orthogonal to storage class and decided per call
-  site by the actual (a `ref int` passes a chain bound to `q[i]`, null bound
-  to a variable, though both are Plane).
-- `net` is a Plane-only mode (a net's value needs a bit-level strength fold
-  over competing drivers). `var` of any class is unrestricted.
+Addressing is resolved in one place for every base and path; the type-specific
+accessors are thin wrappers over it, so each kind of base and each path step is handled
+once.
 
-## What this closes, and what stays open
+Every base resolves to an address as soon as it is selected, with one exception:
+an associative-array select. Reading `a[k]` must not create an entry (LRM 7.8.6),
+writing it must, so the address depends on whether the access is a read or a
+write. The select records the key and the direction travels down the select
+chain, so `a[k][i]` where the value is a queue looks the entry up without
+creating it when read and creates it when written, at any nesting depth.
 
-- Closed: assoc value elements that nest containers, class handles, or
-  aggregates with managed leaves; assoc as a dynarr/queue element; `ref` of
-  every type and every whole-place actual shape (container element, assoc
-  element, struct member, class property, nested); whole-dynarr/whole-assoc
-  NBA, generalized onto the queue's staging path (`HandleCopyNb`).
-- `a[k][i]` where the assoc value is a container: closed by threading the
-  access direction down the select chain instead of deferring it —
-  `ir::ElemSelect`/`ir::AssocArg` carry `for_write`, so an inner select
-  resolves with `get_ptr` for a read (creates nothing, LRM 7.8.6) and
-  `put_ptr` for a write (7.8). Only a dyn/queue value needs eager
-  resolution (its element address depends on `base/head/len/cap`, not the
-  base alone); an Aggregate value still composes deferred through the GEP
-  path. Nests to any depth; a `ref` through it is checked at every level.
+## One description of an element's lifecycle
 
-## Lifetime summary
+A container needs to know how to initialize, destroy, copy and move its
+elements, whatever they are. Clotho describes every element type with one
+descriptor (`rt_elem_ops` in `src/runtime/Runtime.h`): its kind, its size, a
+power-on image to initialize from, and, for an aggregate, the list of managed
+leaves inside it with their offsets, each with its own descriptor. Every
+container operation takes one descriptor, so a queue of structs of strings
+needs no code of its own: the queue moves the structs, and the descriptor tells
+it which bytes inside each one are strings to copy or free.
 
-- Module signal storage: whole-run static, power-on init, stable for the
-  run. Frame slot: `init_frame` at activation, freed at every exit, stable
-  for the activation. Managed heap buffer and assoc entry: owner-freed,
-  epoch-guarded (`ref`). Class body: reclaimed by the tracing collector —
-  **stale:** this row and the "class bodies leak, no GC" gap below predate
-  `garbage-collection.md`, which supersedes both; see that document for the
-  current lifetime and root-set story.
+Because every container takes the same descriptor, a new element type needs only
+its descriptor, and every container operation (including whole-container
+nonblocking assignment, which needs "move") works for it.
 
-## Verification
+## Associative-array keys
 
-- The full cartesian product of {inner element type} x {aggregate/container
-  kind} x {passing mode} is generated as tests, each case producing a checked
-  value.
-- Epoch checking is verified positively (a `ref` to `q[i]` observed live
-  across a `#delay`) and negatively (a `push_back` across that `#delay`
-  producing the located `rt_ref_stale` fatal, continuing under
-  `--loose-stale-ref`).
-- Cross-checked against verilator for container forms; iverilog rejects
-  `ref` ports, so `ref` cases stand on the LRM and the event-driven cases in
-  `ref-args.md`.
+An associative array stores entries sorted by key, so every key is encoded as a
+byte string whose plain byte order is the order the LRM requires. Fixed-width
+integral keys are stored big-endian, with the sign bit flipped for signed types
+so that negative values sort first. A bare `string` key is its characters. A
+struct key concatenates its members' encodings in declaration order, and a
+string inside a struct is length-prefixed so that two adjacent strings cannot
+run into each other and two different keys can never encode the same bytes.
+That changes the order between such keys, which the LRM allows: a struct has no
+relational operator, and LRM 7.8.5 then leaves the order of its entries to the
+implementation.
+
+## Passing values
+
+How a value crosses a subroutine call follows from its storage class, rather
+than from a table of every type. `input` deep-copies into the callee's frame,
+`output` deep-copies back, `inout` does both, and `ref` passes a pointer to the
+actual's storage. Nets are different: a net's value is resolved from all its
+drivers bit by bit, so a net is always a plane.
+
+Where one side of a copy is laid out differently from the other, the copy
+adapts by type. An unpacked array has two layouts: a flat array of element
+slots, which lets the compiler drop the z plane of a signal that can never be
+z, and the nested record used whenever structs or containers are involved. A
+whole-array copy between the two compares the element slots: identical slots
+copy with one `memcpy`, slots that differ only in the z word copy word by word,
+and a narrow slot meeting a full one converts element by element.
+
+## Lifetimes
+
+- **Module signals** exist for the whole run and never move.
+- **Frame slots** are initialized when an activation starts and released on
+  every way out of it, including an abort (`processes.md`).
+- **Heap buffers and associative-array entries** belong to their container,
+  which frees them. A `ref` into one is guarded, because the container can move
+  or free it while the ref is live (`refs.md`).
+- **Class objects** are reclaimed by the garbage collector
+  (`garbage-collection.md`).
