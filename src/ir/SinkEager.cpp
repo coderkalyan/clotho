@@ -1,6 +1,5 @@
 // sink_eager: a combinational process whose values its readers need only under a
-// guard computes them only when the guard holds (docs/design/eager-values.md,
-// "Sinking").
+// guard computes them only when the guard holds (docs/design/comb-logic.md).
 
 #include <algorithm>
 #include <bit>

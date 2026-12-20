@@ -53,7 +53,7 @@ struct TagInfo {
     // Pure: no effect beyond producing a value, and deterministic. This is the
     // comb-fusion purity WHITELIST: a spurious re-execution of a pure body is
     // unobservable, which is what makes combinational fusion legal
-    // (docs/design/comb-fusion.md). Defaults to false, so a newly added opcode is
+    // (docs/design/comb-logic.md). Defaults to false, so a newly added opcode is
     // ineligible for fusion until someone classifies it -- fail safe.
     bool pure = false;
 

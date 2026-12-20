@@ -1,4 +1,4 @@
-// describe_eager: the `--stat=eager` report (docs/design/eager-values.md). For
+// describe_eager: the `--stat=eager` report (docs/design/comb-logic.md). For
 // each module unit, which values a combinational process stores that its readers
 // need only on some paths. A report only: nothing here changes the design.
 

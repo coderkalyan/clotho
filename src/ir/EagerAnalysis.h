@@ -1,5 +1,5 @@
 // The demand analysis behind `--stat=eager` and `sink_eager`
-// (docs/design/eager-values.md): which values a combinational process stores that
+// (docs/design/comb-logic.md): which values a combinational process stores that
 // the readers need only on some paths, and under what guard.
 
 #pragma once

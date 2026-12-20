@@ -6086,7 +6086,7 @@ private:
     // member, 0 for any other process. A member is gated when its body may store
     // one signal more than once in a run, so a run its own trigger did not ask for
     // could make a change that reverts, which is an event (LRM 4.3, 9.4.2); it runs
-    // only when one of its signals changed (docs/design/comb-fusion.md, "Gated
+    // only when one of its signals changed (docs/design/comb-logic.md, "Gated
     // members").
     std::vector<uint32_t> trig_bit_;
     // Some comb member of the design is gated: only then do static list entries

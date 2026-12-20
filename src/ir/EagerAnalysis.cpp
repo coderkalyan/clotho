@@ -1,5 +1,5 @@
 // The demand analysis behind `--stat=eager` and `sink_eager`
-// (docs/design/eager-values.md).
+// (docs/design/comb-logic.md).
 
 #include "EagerAnalysis.h"
 

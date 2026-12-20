@@ -12,7 +12,7 @@
 using namespace clotho;
 
 // `--stat=eager` reports, per unit, which combinational values only some of their
-// readers' paths need (docs/design/eager-values.md). It is a report: it changes
+// readers' paths need (docs/design/comb-logic.md). It is a report: it changes
 // nothing the design computes. The expected lines below come from the definition
 // the report states, worked out by hand for each design before the analysis was
 // written: a value is conditional when every read of it sits under a guard (an

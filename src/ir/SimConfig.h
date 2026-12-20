@@ -58,7 +58,7 @@ enum class Stat : uint32_t {
     // code alternated.
     TierUp = 1u << 8,
     // Eager values: which combinational values their readers need only on some
-    // paths (docs/design/eager-values.md). A report on the units, before flatten.
+    // paths (docs/design/comb-logic.md). A report on the units, before flatten.
     Eager = 1u << 9,
 };
 
@@ -169,7 +169,7 @@ struct SimulationConfig {
     // Fuse every combinational process of an instance (pure, level-sensitive,
     // read set covered by sensitivity — see comb_fuse_verdict) into one group
     // running producer-before-consumer per activation, subscribed to what its
-    // members wait on from outside it (see docs/design/comb-fusion.md for the LRM
+    // members wait on from outside it (see docs/design/comb-logic.md for the LRM
     // as-if argument). Disable for bisection / debugging. Requires `fuse`.
     bool comb_fuse = true;
     // Lower a suspension-free always-process (no #delay / intra-body wait / task
