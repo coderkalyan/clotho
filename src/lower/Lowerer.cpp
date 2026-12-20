@@ -8,8 +8,7 @@ namespace clotho::lower {
 // consumer sees analysis findings and recovered failures in walk order,
 // interleaved as encountered rather than sorted into two groups.
 //
-// Severity is fixed at the call site for now. The three severity policies of
-// docs/design/synthesis-and-lsp-scoping.md (simulation / synthesis / lint) are the mechanism that will
+// Severity is fixed at the call site for now. The three severity policies (simulation / synthesis / lint) are the mechanism that will
 // re-rank these per consumer, and `DiagnosticOrigin::Analysis` is the field
 // they will key on -- a mismatch risk should be an error in a synthesis run
 // and a warning in a linter, without touching Clotho's own hard limits.

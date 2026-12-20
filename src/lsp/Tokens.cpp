@@ -24,7 +24,7 @@ namespace clotho::lsp {
 namespace {
 
 // Token types. Standard LSP names wherever a theme's existing colour is
-// SEMANTICALLY right, per docs/design/lsp.md 8.12.3 -- a package really is a
+// SEMANTICALLY right -- a package really is a
 // namespace and an SV interface really is an interface, so an unmodified theme
 // renders both correctly without knowing SystemVerilog exists. Custom names
 // only where nothing fits, and those degrade to "no colour" rather than to a

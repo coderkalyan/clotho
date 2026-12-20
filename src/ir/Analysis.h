@@ -18,8 +18,7 @@
 // Analysis.cpp) until it has been classified.
 //
 // What this is NOT. Nothing here mutates the IR; `Ir` is frozen by construction
-// and Clotho deliberately has no IR-rewriting pass (see
-// docs/design/synthesis-and-lsp-scoping.md). Every result is a side table a
+// and Clotho deliberately has no IR-rewriting pass. Every result is a side table a
 // consumer reads while lowering. Facts that iterate -- the monotone may-x /
 // may-z lattices -- iterate over the lattice, never over the IR.
 //

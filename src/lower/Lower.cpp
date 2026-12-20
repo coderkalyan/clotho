@@ -228,7 +228,7 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
     // being open, against zero false unused-net. Reporting them would be the
     // server inventing 108 problems; the cost of silencing them is a genuinely
     // undriven net in a self-contained file going unreported, which is the
-    // right direction to err (docs/design/lsp.md).
+    // right direction to err.
     if (partial) {
         engine.setSeverity(slang::diag::UndrivenNet, slang::DiagnosticSeverity::Ignored);
         engine.setSeverity(slang::diag::UndrivenPort, slang::DiagnosticSeverity::Ignored);

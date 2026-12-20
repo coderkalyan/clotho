@@ -509,7 +509,7 @@ TEST_CASE("dap refuses an unimplemented request by name and says which stage has
     Session session;
     session.initialize();
 
-    // Each of these has a home in docs/design/dap.md 6, and the point of the
+    // Each of these is planned for a later stage, and the point of the
     // test is that the refusal says so: "not built yet" and "broken" are
     // different answers and the user is entitled to know which one they got.
     struct Expect {

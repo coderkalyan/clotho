@@ -199,7 +199,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     // for_each_optimized_module moves each into a context of its own (a bitcode
     // round-trip) so unrelated modules can be optimized and codegen'd
     // concurrently: LLVMContext is not thread-safe, and ORC's ThreadSafeContext
-    // lock serializes any modules that still share one (docs/design/module-split.md).
+    // lock serializes any modules that still share one.
     auto ctx = std::make_unique<llvm::LLVMContext>();
     // The JIT needs runnable code: coroutine lowering is mandatory regardless
     // of what the caller's config says (lower_coro=false is an emit_llvm
