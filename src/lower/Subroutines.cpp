@@ -714,7 +714,7 @@ void Lowerer::build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id) {
         if (*c == ir::DpiCType::String && fa->direction != slang::ast::ArgumentDirection::In) {
             // TODO: output / inout string. The C writes an unbounded NUL-
             // terminated char* back and DPI gives no size contract, so there is
-            // no safe fixed buffer — deferred (see docs/design/dpi-c.md).
+            // no safe fixed buffer.
             fail("DPI output/inout string arguments are not supported");
         }
         // input / output / inout: the direction drives the C ABI (by value vs
