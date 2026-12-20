@@ -6,8 +6,7 @@ impedance) bits as well as 0 and 1. A value of a 2-state type (`bit`, `byte`,
 `shortint`, `int`, `longint`) cannot (LRM 6.11). Whether the object holding it is
 a variable or a net does not change this. This document covers how Clotho
 represents both, what an unknown does when it reaches a condition, and how the
-compiler avoids storing a z plane where a value can never hold z. The exact encoding and its
-invariants are specified in `kernel.md`.
+compiler avoids storing a z plane where a value can never hold z.
 
 ## Representation
 

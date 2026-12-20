@@ -260,7 +260,7 @@ step-4 reference cannot call it.
 To keep the checker independent of the code it checks:
 
 - `TraceCheck.cpp` includes only `Trace.h` and the standard library. The one kernel
-  fact it shares is how bit 0 decodes from the must, may and z planes (`kernel.md`).
+  fact it shares is how bit 0 decodes from the must, may and z planes (`x-and-z.md`).
 - Lists come from IR facts and causes from what fired, never from buckets or ready
   lists.
 - Table 9-2 and creation order are written from `scheduler-rules.md`'s rule
