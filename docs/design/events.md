@@ -110,8 +110,9 @@ object (LRM 15.5.5).
 - **The NBA-region drain uses its own wheel pointer.** The process-body wheel
   value is stale there, so the shared fire routine takes the wheel as an
   argument.
-- **Collector roots include the runtime's own records**: the pending chain,
-  `->> #d` timers, `->> @(x)` subscriptions and the dump. A record that waits on
+- **The runtime's own records keep events alive.** An event referred to only
+  from the pending chain, a `->> #d` timer, a `->> @(x)` subscription or the
+  dump must not be collected, so the collector scans those records too. A record that waits on
   an event as its control (`->> @(c) e`, `x <= @(c) v`) is released once `c`
   becomes unreachable, since nothing can trigger it any more.
 - **Waveforms follow the object, not the variable.** An event dumps as a bare
