@@ -172,7 +172,7 @@ matures in the Observed region, though a deferred assertion's report is dropped 
 high half, which a violation report ignores. Clotho queues the report and issues it in the Observed region, and drops it if its thread
 reached a flush point meanwhile: an activation start, or a resume from an
 event control or `wait`, including one inside a task or function-called task the
-thread entered (the generation travels with the call, docs/design/disable.md). So a
+thread entered (the generation travels with the call). So a
 zero-delay glitch of the condition reports nothing, as a deferred assertion's does.
 A fork child is a thread of its own and flushes its own reports. Not gated. The
 resumes from `wait fork` and `wait_order` are not flush points, as note 54 says for
@@ -218,7 +218,7 @@ assertion reports, and they are never reported. The `disable` bumps the
 procedure's report generation exactly as an activation start does, which makes
 every queued report stale.
 
-Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("disable of a procedure's outermost block drops its deferred reports"). Design: `docs/design/disable.md` (Assertion interaction (16.4.4 / 16.14.6.4)).
+Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("disable of a procedure's outermost block drops its deferred reports").
 
 ## 23. One verdict per assertion attempt (16.12.1)
 

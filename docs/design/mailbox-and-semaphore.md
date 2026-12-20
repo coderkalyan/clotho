@@ -90,7 +90,7 @@ event list's emitters plus the enqueue guard and the tail-pointer repair on
 unlink. `SyncWait` (suspending, produces i1 "resumed as head") and `SyncCtl`
 (statement: `Leave`/`WakeHead`/`WakeAll`) are two IR tags appended at the end
 of the enum (mid-enum insert would renumber later tags and break
-`monitor_shape` digests, `disable.md`). `SyncWait` is in `tag_suspends` and
+`monitor_shape` digests). `SyncWait` is in `tag_suspends` and
 `blocks_thunk` — **confirmed present in `src/ir/llvm/Processes.cpp`** — so a
 blocked waiter is killable through the ordinary abort-poll protocol; the
 abort path on a killed *head* waiter is `unlink` + `WakeHead`, not just

@@ -11,7 +11,7 @@ The split is deliberate: the solver is the part whose API is unknown and it
 touches the least code.
 
 Owned here: object layout, dispatch, per-field draw rules, random stability.
-`process-class.md` owns the *thread*-side `srandom`/randstate trio;
+The `process` class owns the *thread*-side `srandom`/randstate trio;
 `classes.md` defers `rand`/`randomize` here.
 
 ## The constraint that shapes everything

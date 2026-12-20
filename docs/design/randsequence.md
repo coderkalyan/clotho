@@ -10,7 +10,7 @@ value passing).
 Owned here: production-to-`ir::Function` lowering, the production ABI,
 rule-selection and weights, the abort model, value passing, the `rand join`
 algorithm. The RNG and random stability are `constrained-randomization.md`'s
-(random stability); thread seeding is `process-class.md`'s.
+(random stability); thread seeding belongs to the `process` class.
 
 ## What slang does and does not do
 
