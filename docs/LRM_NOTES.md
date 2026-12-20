@@ -309,7 +309,7 @@ default. `--allow-system const` admits a command that folds to a constant at
 elaboration and `--allow-system full` admits any command. The function form
 returns the `system()` value unchanged, so its encoding is the C library's.
 
-Code: `src/lower/SystemTasks.cpp` (`lower_system_call`). Tests: `tests/system_test.cpp` ("$system is refused at compile time without --allow-system", "$system const tier requires a constant command string", "$system function form returns the raw system() status"). Design: `docs/design/cli.md` (Options).
+Code: `src/lower/SystemTasks.cpp` (`lower_system_call`). Tests: `tests/system_test.cpp` ("$system is refused at compile time without --allow-system", "$system const tier requires a constant command string", "$system function form returns the raw system() status").
 
 ## 30. `-` flag and leading `0` in a format specification (21.2.1.2)
 
@@ -509,7 +509,7 @@ A module that only drives its output net cannot tell, and any number of output p
 
 `--allow-port-coercion` coerces exactly those ports: the inner net takes the outer net's storage, as for an `inout` port, so every driver of both resolves together. It needs a port connected to a whole net of its own width; a variable, a select, a concatenation, an expression or another width is an error. slang's own `port-coercion` warnings ("coerced to 'inout'") are not shown, since they flag every net with a port driver beside another driver and claim a coercion that did not happen. iverilog always coerces, so it matches the flag and not the default.
 
-Code: `src/lower/Types.cpp` (`needs_port_coercion`, `build_inout_aliases`). Tests: `tests/xhier_test.cpp` ("an input port the module drives is refused unless coercion is allowed", "an output port read by its module while its net has other drivers is refused unless coercion is allowed", "ports whose coercion changes nothing are accepted by default"). Design: `docs/design/cli.md` (Options).
+Code: `src/lower/Types.cpp` (`needs_port_coercion`, `build_inout_aliases`). Tests: `tests/xhier_test.cpp` ("an input port the module drives is refused unless coercion is allowed", "an output port read by its module while its net has other drivers is refused unless coercion is allowed", "ports whose coercion changes nothing are accepted by default").
 
 ## 44. The time-zero run of `always_comb` / `always_latch` (9.2.2.2, 9.2.2.3)
 

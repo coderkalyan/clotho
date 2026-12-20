@@ -9,8 +9,8 @@ arithmetic and the 19.9 system tasks. The decisions here are normative.
 This document owns the covergroup type representation, the bin model, the
 sampling trigger and its region, the coverage arithmetic and the report. It
 consumes `classes.md` (handle plane, GC), `events.md` (built-in
-methods intercepted at the call), `concurrent-assertions.md` (regions, Observed
-processes) and `cli.md` (option conventions), and changes none of them.
+methods intercepted at the call) and `concurrent-assertions.md` (regions, Observed
+processes), and changes none of them.
 
 ## Status
 
@@ -214,8 +214,8 @@ processes) and `cli.md` (option conventions), and changes none of them.
   illegal, default and empty bins marked as excluded; then the type rollup and
   design total. Bin names follow 19.5.1/19.5.3 exactly (`b`, `b[value]`,
   `b[0]..b[N-1]`, `auto[value]`, `auto[low:high]`, `auto[red]`).
-- CLI: `--coverage <file>`, scoped `[build|run]` (cli.md carves it out of the
-  `--stat` rule: coverage is a design result, `--stat` is compiler diagnosis).
+- CLI: `--coverage <file>`, scoped `[build|run]`. It is not a `--stat` value:
+  coverage is a design result, `--stat` is compiler diagnosis.
   The path is baked into the emitted model like `--gc-stats`, so a build and the
   run of what it built need the same file. Sampling and `get_coverage()` are
   never gated on the flag: a reporting option must not change design-visible

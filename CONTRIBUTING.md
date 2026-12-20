@@ -10,6 +10,22 @@ changes are tested and bugs are fixed. `docs/TODO.md` lists the mechanisms not
 built yet and the issue tracker the smaller gaps; a change closes a whole entry
 or issue, never the easy part of one.
 
+## Adding a command-line option
+
+Decide first which kind of knob it is:
+
+- A switch that leaves results unchanged, used to compare two code paths, is a
+  `SimulationConfig` field, not a flag.
+- A counter or report is a `--stat` value, never its own flag or an environment
+  variable.
+- A runtime check is a `--sanitize` value and must leave results identical.
+- A mode that changes results is an option with a value, never a `--no-` flag.
+
+An option that only affects a run belongs to `run`; one compiled into the
+executable belongs to both `build` and `run`. Every option is registered in
+`register_options` (`src/main.cpp`), and an option slang already has is
+slang's.
+
 ## Contributor License Agreement
 
 Before a contribution can be merged, its author must agree to the Clotho
