@@ -168,7 +168,7 @@ milestones its shapes fall in:
     record payload; also refused for a plain NBA to a vector that takes a timed one.
   - [ ] **Class property target** — `c.x <= v` and an unqualified `x <= v` inside a method, of
     any type including `string`, are refused; staging is keyed by signal and an object body
-    has none. See docs/design/classes.md.
+    has none.
   - [ ] **Static subroutine's formal as the target** (6.21) — refused: formals live in the
     per-call frame, not static storage. Automatic variables are illegal NBA targets.
   - [ ] **Single-record whole-array copy (performance)** — each element of an unpacked-array
@@ -215,8 +215,7 @@ milestones its shapes fall in:
   - [ ] **Action block scheduled in the Reactive region** — the report matures through the
     deferred queue instead of scheduling the action block in Reactive.
 - [ ] **Iteration from the reactive region set back through Observed** (24.3.1; M4) — a
-  clocking block or concurrent assertion clocked by a program signal is refused; see
-  docs/design/program-blocks.md.
+  clocking block or concurrent assertion clocked by a program signal is refused.
 
 ### Nets, ports and hierarchy
 
@@ -291,7 +290,7 @@ milestones its shapes fall in:
   - [ ] **Virtual-interface wait in a `$unit` class body bound by a later top** — a multi-top
     design binds such a body at the first top, so the wait stays never-bound.
 - [~] **Virtual-interface context beyond one instance's signals** (25.9; M4) — the context
-  record a handle names carries its own signals only; see docs/design/interfaces.md.
+  record a handle names carries its own signals only.
   - [ ] **Member or clocking block of an interface instantiated inside the interface a handle
     names** (`vif.i.d`) — the context record does not carry its children's.
   - [ ] **Virtual-interface expression as the clock of a clocking block, covergroup or
@@ -335,7 +334,7 @@ milestones its shapes fall in:
   - [ ] **Open array of scalar `bit` / `logic`, `real`, `string` or `chandle` elements**
     (35.5.6.1) — refused.
 - [~] **DPI tasks that suspend or are disabled** (35.8, 35.9; M4) — an imported-task call runs
-  on the simulator's stack; see docs/design/dpi-c.md.
+  on the simulator's stack.
   - [ ] **Exported task that consumes time** — each in-flight imported-task call needs its
     own machine stack; a suspending exported task is a run-time fatal.
   - [ ] **Disable protocol** (35.9) — `svIsDisabledState`, `svAckDisabledState` and honouring
@@ -385,7 +384,7 @@ milestones its shapes fall in:
 ### Concurrent assertions
 
 - [~] **Property layer with per-state obligations** (16.12; M4) — a monitor has one trigger,
-  one end-of-trace disposition and one tracking mode; see docs/design/sva-property-layer.md.
+  one end-of-trace disposition and one tracking mode.
   - [ ] **Property operator over an operand that raises its own obligation** — only
     `nexttime[n]` and `always [m:n]` operands lower.
   - [ ] **Abort operator below `not`, a property `and`, `always [m:n]` or a followed-by**
@@ -500,7 +499,7 @@ milestones its shapes fall in:
 ## Performance
 
 - [~] **Modular compilation (performance)** (M2) — the design is lowered and compiled as one
-  flat module; see docs/design/modular-compilation.md.
+  flat module.
   - [ ] **Per-specialization lowering** — every elaborated instance is lowered separately
     into one flat module instead of once per specialization into a unit.
   - [ ] **Per-unit code generation** — the modules are built in one serial pass in one LLVM
@@ -510,7 +509,7 @@ milestones its shapes fall in:
     rebuilt each run; needs content-addressed caches.
   - [ ] **Process fusion across instances** — groups fuse only within one instance, and
     comb-fused groups never share a subscription across instances, so a comb chain through
-    many instances runs one wake per instance (docs/design/comb-fusion.md).
+    many instances runs one wake per instance.
   - [ ] **Port copies that stay processes** (23.3.3.7) — a program's or interface's port, a
     select or non-integral port, and a port net that resolves, pulls or delays still copy.
 - [~] **Design-wide liveness and constant facts (performance)** (M2) — no per-port read
@@ -518,12 +517,12 @@ milestones its shapes fall in:
   - [ ] **Unread output ports** — logic whose only reader is an output port no parent reads
     still runs; needs the per-port "read" summary.
   - [ ] **Constant nets** — a signal whose only drivers are constants is stored and loaded at
-    run time, and logic computed only from such signals runs (synthesis-and-lsp-scoping.md).
+    run time, and logic computed only from such signals runs.
   - [ ] **Stores into unread signals in live processes** — a process that stays still
     computes and stores the values of the unread signals it writes.
   - [ ] **Eager combinational values** — `sink_eager` gates a comb process by its readers'
     guards; not a default arm, an edge-triggered reader or a reader in another unit, and the
-    process still wakes (eager-values.md).
+    process still wakes.
 - [~] **Collector beyond one mutator and a non-moving heap (performance)** (8.4; M4) — the
   heap never moves an object and collection assumes one mutator.
   - [ ] **Evacuating collection** — the heap is non-moving.
