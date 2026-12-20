@@ -630,7 +630,7 @@ Ir Ir::rebased(HandleMapper& m) const {
             case T::Ftell:
             case T::Rewind:
             case T::Fflush:
-            case T::QueryDimCheck:
+            case T::ReportIf:
             case T::DumpFile:
             case T::DumpLimit:
             case T::StrLen:

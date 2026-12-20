@@ -1077,6 +1077,16 @@ enum class Severity : uint32_t {
     Cover,
 };
 
+// What a `report_if` reports. The kind is the event: it selects the runtime report, its
+// message and the check that gates it, so a new report-only check adds a kind here and no
+// instruction.
+enum class ReportKind : uint32_t {
+    // An array query function's run-time dimension number selects a dimension LRM 20.7
+    // forbids (an associative dimension whose index type is not integral). The query answers
+    // 'x; `--sanitize=bounds` reports it.
+    QueryDimForbidden,
+};
+
 // Extra payload for `severity`: an $info / $warning / $error / $fatal report
 // (LRM 20.10) or an immediate-assertion default failure (LRM 16.3). The report's
 // banner "<file>:<line>: <scope>" is three pieces: the packed bytes `banner` /
@@ -2396,11 +2406,13 @@ struct Inst {
         // descriptor value; the no-argument form passes a constant 0, which the
         // runtime treats as "flush all"). LRM §21.3.6. Lowers to an rt_fflush call.
         Fflush,
-        // The `--sanitize=bounds` report of an array query function whose run-time
-        // dimension number selects a dimension LRM 20.7 forbids (payload: unary, a
-        // 1-bit predicate that is true when it does). Yields no value; the backend
-        // emits it only under the sanitizer.
-        QueryDimCheck,
+        // A report-only check (payload: op_imm -- op is a 1-bit predicate, imm the
+        // ReportKind): when the predicate is true, report an event of that kind at this
+        // site. Yields no value and has no effect on the design's state. Whether the
+        // report exists at all is the backend's decision per kind (a kind a sanitizer
+        // gates lowers to nothing without it), so the instruction costs a disabled
+        // check nothing.
+        ReportIf,
         // $system: run a shell command via the C system() (payload: op_imm — op
         // is the command string value, imm the has-arg flag: 1 for $system(cmd),
         // 0 for the no-arg $system() which passes NULL). -> i32, the raw system()
@@ -2829,7 +2841,6 @@ constexpr Inst::PayloadKind payload_kind(Inst::Tag tag) {
         case T::Ftell:
         case T::Rewind:
         case T::Fflush:
-        case T::QueryDimCheck:
         case T::DumpFile:
         case T::DumpLimit:
         case T::StrLen:
@@ -3003,6 +3014,7 @@ constexpr Inst::PayloadKind payload_kind(Inst::Tag tag) {
         case T::StreamReverse:
         case T::NetPull:
         case T::System:
+        case T::ReportIf:
         // expect_wake: op is the resolved bit, imm the monitor index.
         case T::ExpectWake:
             return K::OpImm;

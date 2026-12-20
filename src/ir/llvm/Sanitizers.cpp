@@ -231,21 +231,26 @@ void Backend::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo&
                        for_write);
 }
 
-// An array query function (LRM 20.7) whose run-time dimension number selects a dimension the
-// clause forbids answers 'x; under --sanitize=bounds it is reported, as every invalid access is.
-void Backend::lower_query_dim_check(Index i) {
-    if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
-        return;
+// A report-only check (ReportIf). What a kind reports, and which check gates it, is decided
+// here per kind, as every other sanitizer report is: a kind whose check is off lowers to
+// nothing, so the predicate costs no code.
+void Backend::lower_report_if(Index i) {
+    const auto& p = ir_->payload(i).op_imm;
+    switch (static_cast<ReportKind>(p.imm)) {
+        case ReportKind::QueryDimForbidden:
+            if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
+                return;
+            }
+            emit_bounds_report(
+              BoundsCheck{
+                .inrange = b_.CreateIsNull(must_of(p.op)),
+                .index   = b_.getInt64(0),
+                .extent  = b_.getInt64(0),
+                .site    = bounds_site_global(loc_text(i), loc_text(i), "", BoundsWhat::QueryDim, 0, 0),
+              },
+              /*is_write=*/false);
+            return;
     }
-    const Index selects = ir_->payload(i).unary;
-    emit_bounds_report(
-      BoundsCheck{
-        .inrange = b_.CreateIsNull(must_of(selects)),
-        .index   = b_.getInt64(0),
-        .extent  = b_.getInt64(0),
-        .site    = bounds_site_global(loc_text(i), loc_text(i), "", BoundsWhat::QueryDim, 0, 0),
-      },
-      /*is_write=*/false);
 }
 
 // One --sanitize=bounds check: a branch on the in-range predicate the access

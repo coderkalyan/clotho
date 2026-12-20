@@ -236,6 +236,10 @@ TagInfo tag_info(Inst::Tag tag) {
         // dataflow. Treating it as unsynthesizable would refuse every tagged union
         // in a synthesizable design over a check synthesis simply ignores.
         case Inst::Tag::TaggedCheck:
+        // A report-only check (ReportIf): no value and no state, and absent from the code
+        // altogether unless its kind's check is on, so it must not change what the
+        // process around it is classified as.
+        case Inst::Tag::ReportIf:
             return hw;
 
         // -- Everything else: simulation-only, not hardware. --
@@ -358,7 +362,6 @@ TagInfo tag_info(Inst::Tag tag) {
         case Inst::Tag::ProgramExit:
         case Inst::Tag::Severity:
         case Inst::Tag::Fflush:
-        case Inst::Tag::QueryDimCheck:
         case Inst::Tag::System:
         case Inst::Tag::ReadMem:
         case Inst::Tag::DumpFile:
@@ -1986,7 +1989,7 @@ struct ValueSweep {
                 case Inst::Tag::TaggedCheck:
                 case Inst::Tag::Severity:
                 case Inst::Tag::Fflush:
-                case Inst::Tag::QueryDimCheck:
+                case Inst::Tag::ReportIf:
                 case Inst::Tag::SimTime:
                 case Inst::Tag::Random:
                 case Inst::Tag::DistUnary:

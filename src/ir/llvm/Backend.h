@@ -4527,7 +4527,7 @@ private:
 
     void emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& lv, bool for_write);
 
-    void lower_query_dim_check(Index i);
+    void lower_report_if(Index i);
 
     void emit_bounds_report(const BoundsCheck& bc, bool is_write);
 

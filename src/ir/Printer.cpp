@@ -511,8 +511,8 @@ const char* tag_name(Inst::Tag tag) {
             return "defer_flush";
         case T::Fflush:
             return "fflush";
-        case T::QueryDimCheck:
-            return "query_dim_check";
+        case T::ReportIf:
+            return "report_if";
         case T::System:
             return "system";
         case T::FopenFd:

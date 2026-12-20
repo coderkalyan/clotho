@@ -1089,8 +1089,8 @@ Index Builder::fflush(Index handle, SourceLoc loc) {
     return emit({ Inst::Tag::Fflush, pay(&Inst::Payload::unary, handle) }, loc);
 }
 
-Index Builder::query_dim_check(Index selects, SourceLoc loc) {
-    return emit({ Inst::Tag::QueryDimCheck, pay(&Inst::Payload::unary, selects) }, loc);
+Index Builder::report_if(Index predicate, ReportKind kind, SourceLoc loc) {
+    return emit({ Inst::Tag::ReportIf, Inst::Payload{ .op_imm = { predicate, static_cast<uint32_t>(kind) } } }, loc);
 }
 
 Index Builder::read_mem(Index filename, const ReadMemInfo& info, SourceLoc loc) {

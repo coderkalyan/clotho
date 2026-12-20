@@ -1777,9 +1777,10 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         // numbered as slang's own evaluation numbers them (the type walk of
         // QueryFuncs.cpp getDim): a fixed dimension answers from its range, the
         // first dimension from the operand's current state, and a variable-sized
-        // dimension past the first, or a number outside 1..N, is 'x (LRM 20.7 for
-        // the range; LRM 20.7.1 makes a constant number on a variable-sized
-        // dimension an error, a run-time one is 'x).
+        // dimension past the first, a dimension LRM 20.7 forbids (an associative
+        // dimension whose index type is not integral), or a number outside 1..N,
+        // is 'x (LRM 20.7 for the range; LRM 20.7.1 makes a constant number on a
+        // variable-sized dimension an error, a run-time one is 'x).
         // The number is compared in a signed type wider than itself, so neither
         // its width nor its sign can make an out-of-range number equal a
         // dimension number; an x or z bit matches none.
@@ -1831,9 +1832,9 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             const ir::Index is_k =
               b.binary(ir::Inst::Tag::CaseEq, wide, b.constant(module_.pool.put_int(nty, k), l), l);
             result = b.select(is_k, dims[k - 1], result, l);
-        }
-        for (const size_t k : forbidden) {
-            b.query_dim_check(b.binary(ir::Inst::Tag::CaseEq, wide, b.constant(module_.pool.put_int(nty, k), l), l), l);
+            if (std::ranges::find(forbidden, k) != forbidden.end()) {
+                b.report_if(is_k, ir::ReportKind::QueryDimForbidden, l);
+            }
         }
         return result;
     }
