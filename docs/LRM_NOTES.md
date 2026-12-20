@@ -1102,7 +1102,7 @@ The rule holds wherever an index names an entry: a read, a write, a read-modify-
 (`aq[k].push_back(1)`, `as[k].x = 1`, `n[k][j]`), an actual of a `ref` argument (7.8.7
 allocates the entry of an index that is valid), `exists` (0) and `delete` (nothing is
 removed). The warning is the one every invalid index gets, under `--sanitize=bounds`
-(docs/design/assoc-keys.md, P4b); `exists` and `delete` say nothing, as 7.9.2 has deleting a
+(docs/design/containers.md); `exists` and `delete` say nothing, as 7.9.2 has deleting a
 missing entry issue no warning. `first`, `last`, `next` and `prev` take a variable of the
 index type by `ref` (7.9.4-7.9.8) and are not changed.
 
