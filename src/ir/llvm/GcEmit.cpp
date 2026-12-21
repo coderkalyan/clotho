@@ -1,23 +1,15 @@
-// Garbage-collector interface: GC maps, class descriptors, root tables, allocation, safepoints and barriers.
 
 #include "ir/llvm/Backend.h"
 
 namespace clotho::ir::backend {
 
-// The byte offset of one gc_frame_ty() field, from the DataLayout rather than a
-// literal. Used both to address `next` off a possibly-null `prev` and to assert
-// the `prev`-at-offset-0 identity the two emitters rely on.
 uint32_t Backend::gc_frame_off(unsigned field) {
     assert(field < gc_frame_ty()->getNumElements() && "a frame field index is in range");
     const auto* sl = env_->llmod.getDataLayout().getStructLayout(gc_frame_ty());
     return static_cast<uint32_t>(sl->getElementOffset(field));
 }
 
-// sizeof(rt_gc_mutator) as our mirror computes it, handed to the runtime in
-// rt_gc_config::mutator_bytes and compared there against rt_gc_mutator_bytes()
-// (Gc.h). A mismatch means the mirror has drifted, so every offset
-// gc_mut_off() hands the allocator is suspect and the run must fail at startup
-// rather than at the first bump.
+// Validated against rt_gc_mutator_bytes() at startup.
 int32_t Backend::gc_mutator_bytes() {
     const uint64_t sz = env_->llmod.getDataLayout().getTypeAllocSize(gc_mutator_ty());
     assert(sz >= sizeof(void*) && "the mutator holds at least one field");
@@ -25,9 +17,6 @@ int32_t Backend::gc_mutator_bytes() {
     return static_cast<int32_t>(sz);
 }
 
-// The byte offset of one rt_gc_mutator field, from our own DataLayout rather than
-// a literal. Every field access generated code emits routes through here, so the
-// mirror above is the single place a layout change has to be made.
 uint32_t Backend::gc_mut_off(GcMutField f) {
     const auto     idx = static_cast<unsigned>(f);
     const auto&    dl  = env_->llmod.getDataLayout();
@@ -40,14 +29,7 @@ uint32_t Backend::gc_mut_off(GcMutField f) {
     return static_cast<uint32_t>(off);
 }
 
-// The address of one rt_gc_mutator field, off the pointer gc_mutator_cur() hoisted
-// for the function being emitted. Every inlined mutator access in the file goes
-// through here, so the mirror is the only place that knows a layout.
-//
-// `cursor` sits at offset 0, so its address IS the mutator pointer: emitting a
-// zero GEP for it would put an instruction in every module that exists only to be
-// folded away again, and the allocation fast path takes that address on every
-// single `new`.
+// `cursor` is field 0, so its address is the mutator pointer itself.
 llvm::Value* Backend::gc_mut_ptr(GcMutField f, const char* nm) {
     llvm::Value*   mut = gc_mutator_cur();
     const uint32_t off = gc_mut_off(f);
@@ -60,20 +42,14 @@ llvm::Value* Backend::gc_mut_ptr(GcMutField f, const char* nm) {
     return b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), mut, off, nm);
 }
 
-// offsetof(rt_gc_mutator, request), handed to the runtime in
-// rt_gc_config::request_offset so a mutator layout change fails loudly at
-// rt_gc_init instead of leaving every safepoint polling a byte that is not the
-// request flag (Gc.h).
+// Validated by rt_gc_init.
 int32_t Backend::gc_mutator_request_offset() {
     const uint32_t off = gc_mut_off(GcMutField::Request);
     assert(off % sizeof(uint32_t) == 0 && "the request flag is a naturally aligned i32");
     return static_cast<int32_t>(off);
 }
 
-// A private `[N x i32]` byte-offset constant for the handle tables the collector
-// reads -- rt_gc_map::handles and rt_elem_ops::handles. An empty list yields
-// null, which is the ABI's "no handles" encoding and is always paired with a
-// zero count by the callers below.
+// Empty list yields null (paired with a zero count).
 llvm::Constant* Backend::gc_offsets_global(const std::vector<uint32_t>& offsets, const std::string& nm) {
     if (offsets.empty()) {
         return llvm::Constant::getNullValue(raw_ptr_ty());
@@ -91,25 +67,8 @@ llvm::Constant* Backend::gc_offsets_global(const std::vector<uint32_t>& offsets,
                                     llvm::ConstantArray::get(arr_ty, words), nm);
 }
 
-// The shape of the bytes one value of `type` serializes to inside a normalized key
-// span, as rt_key_* words (Runtime.h) appended to `out`. Returns whether those
-// bytes can hold a class or event handle.
-//
-// This walk exists because a key is a strong reference: an entry keyed by an object
-// keeps that object alive (LRM 7.8.3), and the handle exists ONLY in the key bytes,
-// so the collector has to decode it back out of them.
-//
-// It follows the serializers arm for arm, and deliberately so: `agg_key_bytes`
-// sizes a fixed span, `emit_agg_key_bytes` writes one and
-// `emit_variable_agg_key_bytes` writes a variable one, all as struct fields in
-// declaration order, then array elements in order, a length before a string, a
-// count before a container's elements, and `ceil(W/8)` bytes per scalar leaf with
-// no padding (assoc-keys.md). Keeping the same shape is what makes this program
-// provably the one the bytes were written by. The layout is SERIALIZED, not
-// storage: a storage walk would place a handle after a struct's padding.
-//
-// `last_skip` is the index in `out` of the skip node this level ended with, or npos,
-// so that neighbouring handle-free leaves become one node.
+// LRM 7.8.3. Serialized layout (not storage layout) matching agg_key_bytes and
+// emit_agg_key_bytes / emit_variable_agg_key_bytes arm for arm.
 bool Backend::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip) {
     static constexpr size_t npos = ~size_t{ 0 };
     const auto skip = [&](uint32_t bytes) {
@@ -138,7 +97,6 @@ bool Backend::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip)
         std::vector<uint32_t> body;
         const bool            handle = body_of(t.element, body);
         if (body.size() == 2 && body[0] == rt_key_skip) {
-            // Elements of one fixed handle-free size are one run of bytes.
             skip(array_dim(t) * body[1]);
             return false;
         }
@@ -161,9 +119,6 @@ bool Backend::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip)
         return handle;
     }
     if (t.kind == Type::Kind::Assoc) {
-        // Each entry carries the nested array's own key bytes behind their length,
-        // so a nested key that holds no handle needs no shape (and a bare string
-        // key, which is not self-delimiting, could not have one).
         const std::vector<uint32_t> key = assoc_key_shape(type);
         std::vector<uint32_t>       value;
         const bool                  handle = body_of(t.element, value);
@@ -174,8 +129,7 @@ bool Backend::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip)
         return handle || !key.empty();
     }
     if (types::is_object_handle(mod_.pool, type)) {
-        // The object's identity number (key_leaf_word): 64-bit unsigned, so exactly 8
-        // big-endian bytes with no sign flip, which the collector resolves to the object.
+        // Big-endian 64-bit object identity number.
         assert(agg_key_bytes(type) == 8 && "a handle normalizes to 8 key bytes");
         out.push_back(rt_key_handle);
         last_skip = npos;
@@ -185,23 +139,8 @@ bool Backend::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip)
     return false;
 }
 
-// The heap object-body LLVM type of a class (LRM 8.3): a StructType mirroring
-// the property table, one field per property (`agg_storage_ty` of its type — a
-// class-handle property is a leaf i64 slot, not a nested body, which is what
-// makes a self-referential class resolve without a fixpoint). Cached so the
-// body pointer's GEP source type (`HandleDeref` root_ty) and the MemberSelect
-// field GEPs share one identity. Distinct from `agg_storage_ty(classRef)`,
-// which yields the *handle* leaf slot (a class value is a handle, not a body).
-// Number of leading LLVM fields reserved before a class's properties: one, the
-// descriptor pointer at field 0 (LRM 8.16 / 8.20). A property's GEP index into
-// the object body is its 0-based declaration index plus this offset; the
-// struct_fields table and logical field path stay 0-based.
-//
-// Every class carries the word, not only a polymorphic one. The header has to
-// be present or absent uniformly across a whole hierarchy -- prefix layout puts
-// the base's properties first precisely so an upcast is the same pointer at the
-// same offsets -- and whether some *derived* class introduces a virtual method
-// or is `$cast` to is not a property of the class being laid out.
+// LRM 8.3, 8.16, 8.20. Field 0 is always the descriptor pointer so prefix layout
+// and upcasts stay uniform across every hierarchy.
 uint32_t Backend::class_header_words(Ref class_ref) const {
     const Type& t = std::get<Type>(mod_.pool.get(class_ref));
     return t.kind == Type::Kind::Class ? 1u : 0u;
@@ -214,8 +153,6 @@ llvm::StructType* Backend::class_body_ty(Ref class_ref) {
     }
     const Type&              t = std::get<Type>(mod_.pool.get(class_ref));
     std::vector<llvm::Type*> fields;
-    // Every class carries a descriptor pointer at field 0, at the same offset
-    // in every class of a hierarchy so an upcast reads it unchanged.
     fields.push_back(raw_ptr_ty());
     for (const Field& f : mod_.pool.struct_fields(t.fields_id)) {
         fields.push_back(agg_storage_ty(f.type));
@@ -225,41 +162,8 @@ llvm::StructType* Backend::class_body_ty(Ref class_ref) {
     return st;
 }
 
-// A class's runtime descriptor: its ancestor display followed by its vtable
-// slots. One per class per module (deduped by name).
-//
-// The object header points at slot 0, not at the descriptor base, so a virtual
-// dispatch is one load plus a constant-index GEP and the display sits at
-// constant NEGATIVE offsets -- the same shape the Itanium C++ ABI gives
-// `typeinfo` at vptr[-1]. `display[d]` is the type id of the ancestor at depth
-// d, padded with 0 ("no class") past this class's own depth, so a `$cast` to a
-// class at depth d is one load of display[d] and one compare against that
-// class's id, with no dependence on the object's own depth.
-//
-// The trace map pointer is PREPENDED, so it sits immediately below the display --
-// one load from any handle, at a design-wide constant negative offset from the
-// vptr (Gc.h). Prepending is what keeps the offset independent of the
-// vtable slot count; reaching the map from the descriptor base instead would make
-// it depend on it.
-//
-// `$cast`'s display arithmetic does not have to know about the map, and the reason
-// is structural: the display still ends exactly where slot 0 begins, so display[d]
-// is at `vptr - 4*kMaxClassDepth + 4*d` -- literally the offset ClassIsA computes
-// below (`4 * class_depth(dest) - 4 * kMaxClassDepth`). The map pointer lands
-// BELOW the display, i.e. further negative, so no display offset depends on it.
-// Interface classes (LRM 8.26) add two more regions, and BOTH sit below the
-// trace-map pointer: the implemented-interface bitmap a `$cast` to an interface
-// type tests, then the interface-method table an interface-handle dispatch loads
-// its callee from. Placing them further negative is what keeps every offset
-// above them -- the map's and the whole display's -- exactly where they were, so
-// the runtime's own computation of the map offset and its startup cross-check
-// need no notion of interface classes at all.
-//
-// Both regions have DESIGN-WIDE extents (Module::iface_count /
-// iface_slot_count), which is what makes an entry's offset a constant at a site
-// that does not know the object's class. They are emitted only when the design
-// declares an interface class; otherwise this is byte-for-byte the descriptor
-// clotho has always emitted.
+// LRM 8.26. The object header points at vtable slot 0; display, trace map, interface
+// bitmap, and interface method table sit at constant negative offsets from the vptr.
 llvm::StructType* Backend::class_desc_ty(size_t slots) {
     auto* display = llvm::ArrayType::get(b_.getInt32Ty(), kMaxClassDepth);
     auto* vtable  = llvm::ArrayType::get(raw_ptr_ty(), slots);
@@ -271,14 +175,10 @@ llvm::StructType* Backend::class_desc_ty(size_t slots) {
     return llvm::StructType::get(ctx_, { islots, impl, raw_ptr_ty(), display, vtable });
 }
 
-// Words in the implemented-interface bitmap: one bit per interface class in the
-// design, rounded up. Zero when the design declares none.
 uint32_t Backend::iface_bitmap_words() const {
     return (mod_.iface_count + 63) / 64;
 }
 
-// Element indices into class_desc_ty, which gains two leading fields when the
-// design declares an interface class.
 unsigned Backend::desc_map_field() const {
     return mod_.iface_count == 0 ? 0 : 2;
 }
@@ -287,9 +187,6 @@ unsigned Backend::desc_vtable_field() const {
     return mod_.iface_count == 0 ? 2 : 4;
 }
 
-// The constant negative byte offset from a vptr to element `field` of its own
-// descriptor, computed from the DataLayout rather than hardcoded. The slot count
-// cannot affect it: every field this is asked about precedes the vtable.
 int64_t Backend::desc_field_vptr_offset(unsigned field) {
     auto*       ty = class_desc_ty(/*slots=*/1);
     const auto* sl = env_->llmod.getDataLayout().getStructLayout(ty);
@@ -297,9 +194,7 @@ int64_t Backend::desc_field_vptr_offset(unsigned field) {
            static_cast<int64_t>(sl->getElementOffset(desc_vtable_field()));
 }
 
-// The offset handed to the runtime in rt_gc_config::map_vptr_offset, so a
-// descriptor layout change fails loudly at rt_gc_init instead of reading garbage
-// (Gc.h). Unchanged by the interface regions, deliberately (above).
+// Validated by rt_gc_init.
 int32_t Backend::gc_map_vptr_offset() {
     const int64_t off = desc_field_vptr_offset(desc_map_field());
     assert(off < 0 && "the map pointer sits below the vptr");
@@ -321,8 +216,6 @@ llvm::GlobalVariable* Backend::class_desc_global(Ref class_ref) {
         entries.push_back(vtable_entry(fid));
     }
     std::vector<llvm::Constant*> disp(kMaxClassDepth, b_.getInt32(0));
-    // Walk to the root filling the display back to front: `element` is the base
-    // class Ref, so the chain length is the class's depth.
     uint32_t depth = class_depth(class_ref);
     for (Ref k = class_ref; k != Ref::Invalid; k = std::get<Type>(mod_.pool.get(k)).element) {
         const ClassDesc* anc = mod_.class_desc(k);
@@ -334,10 +227,7 @@ llvm::GlobalVariable* Backend::class_desc_global(Ref class_ref) {
     auto*                        ty = class_desc_ty(entries.size());
     std::vector<llvm::Constant*> init_fields;
     if (mod_.iface_count != 0) {
-        // The interface-method table, padded to the design-wide extent so an
-        // entry's offset is one constant (LRM 8.26). A class that implements no
-        // interface class emits an all-holes table: it can never be the object
-        // behind an interface handle, so no dispatch reads it.
+        // LRM 8.26. Padded to the design-wide extent so offsets are constant.
         std::vector<llvm::Constant*> islots;
         islots.reserve(mod_.iface_slot_count);
         for (uint32_t i = 0; i < mod_.iface_slot_count; ++i) {
@@ -346,16 +236,12 @@ llvm::GlobalVariable* Backend::class_desc_global(Ref class_ref) {
             } else if (mod_.iface_unreachable.has_value()) {
                 islots.push_back(vtable_entry(*mod_.iface_unreachable));
             } else {
-                // The design declares an interface class but nothing implements
-                // one, so no dispatch can land in this table at all: the only
-                // handle that could reach it is null, and the null guard ahead of
-                // the vtable load fires first (LRM 8.4).
+                // LRM 8.4.
                 islots.push_back(llvm::Constant::getNullValue(raw_ptr_ty()));
             }
         }
         init_fields.push_back(
           llvm::ConstantArray::get(llvm::ArrayType::get(raw_ptr_ty(), mod_.iface_slot_count), islots));
-        // The implemented-interface bitmap: bit `id` of word `id / 64`.
         std::vector<uint64_t> words(iface_bitmap_words(), 0);
         for (const uint32_t id : cd->iface_ids) {
             words[id / 64] |= uint64_t{ 1 } << (id % 64);
@@ -378,7 +264,6 @@ llvm::GlobalVariable* Backend::class_desc_global(Ref class_ref) {
       env_->llmod, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, nm);
 }
 
-// Depth of a class in its hierarchy: 0 for a root, +1 per base.
 uint32_t Backend::class_depth(Ref class_ref) const {
     uint32_t d = 0;
     for (Ref k = std::get<Type>(mod_.pool.get(class_ref)).element; k != Ref::Invalid;
@@ -388,10 +273,6 @@ uint32_t Backend::class_depth(Ref class_ref) const {
     return d;
 }
 
-// The value an object body's header holds: the address of its class's vtable
-// slot 0, i.e. the descriptor global past the trace map pointer, the display,
-// and (in a design with interface classes) the two interface regions that
-// precede them.
 llvm::Constant* Backend::class_vptr(Ref class_ref) {
     llvm::GlobalVariable* g = class_desc_global(class_ref);
     return llvm::ConstantExpr::getGetElementPtr(
@@ -399,17 +280,7 @@ llvm::Constant* Backend::class_vptr(Ref class_ref) {
       std::array<llvm::Constant*, 3>{ b_.getInt32(0), b_.getInt32(desc_vtable_field()), b_.getInt32(0) });
 }
 
-// A stand-in object body for a null handle in a `$cast` type test: one word
-// pointing just past an all-zero display, so reading any display entry off it
-// yields 0 ("no class") instead of faulting. Lets the test stay branch-free;
-// the null answer itself comes from the separate compare against 0.
-//
-// With interface classes in the design the same word must also stand in for the
-// implemented-interface bitmap an interface test reads, which sits below the
-// display -- so the zero region becomes a whole slot-less descriptor and the
-// word points at where its vtable would start. A zeroed bitmap reads as
-// "implements nothing", the closed-fail answer, exactly as a zeroed display
-// reads as "no class".
+// Zeroed sentinel descriptor so `$cast` on a null handle stays branch-free.
 llvm::Constant* Backend::null_object_global() {
     if (auto* g = env_->llmod.getNamedGlobal("clotho.nullobj")) {
         return g;
@@ -442,14 +313,7 @@ llvm::Constant* Backend::null_object_global() {
       env_->llmod, raw_ptr_ty(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, past, "clotho.nullobj");
 }
 
-// rt_gc_map::handles for a class: the byte offsets, FROM THE HANDLE (the body
-// base, which is where getStructLayout measures from), of every class-handle
-// word in the body.
-//
-// The flattened property table already carries every INHERITED property, deepest
-// base first (lower/Classes.cpp, lower_class_type), so a derived class's map covers the base
-// prefix with no special case and a base class gets its own map covering just
-// that prefix.
+// Offsets are from the handle (object body base).
 std::vector<uint32_t> Backend::class_handle_offsets(Ref class_ref) {
     const Type& t = std::get<Type>(mod_.pool.get(class_ref));
     assert(t.kind == Type::Kind::Class && "a trace map describes a class body");
@@ -457,9 +321,7 @@ std::vector<uint32_t> Backend::class_handle_offsets(Ref class_ref) {
     const auto*           bl   = env_->llmod.getDataLayout().getStructLayout(body);
     const uint32_t        hdr  = class_header_words(class_ref);
     std::vector<uint32_t> out;
-    // The referent of a weak reference (LRM 8.30) is handle-typed like any property,
-    // and left out here: not being in this table is what makes it weak. The map
-    // names it separately (rt_gc_map::weak_referent) so the collector can clear it.
+    // LRM 8.30. Weak referents are omitted here and stored in rt_gc_map::weak_referent.
     const WeakClass* weak = mod_.weak_class(class_ref);
     uint32_t         f    = 0;
     for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
@@ -468,9 +330,7 @@ std::vector<uint32_t> Backend::class_handle_offsets(Ref class_ref) {
         }
         ++f;
     }
-    // Ascending, so the collector's scan is a forward walk and so the table is
-    // stable across builds. The worklist pops LIFO, so it is not sorted by
-    // construction.
+    // Sorted ascending for a forward scan and stable output.
     std::ranges::sort(out);
     assert(std::ranges::adjacent_find(out) == out.end() && "a handle word was listed twice");
     assert((out.empty() ||
@@ -479,33 +339,8 @@ std::vector<uint32_t> Backend::class_handle_offsets(Ref class_ref) {
     return out;
 }
 
-// rt_gc_map::leaves for a class: the `{ byte offset, rt_elem_ops* }` pairs of the
-// class's managed properties (string / dynamic array / queue / assoc / event),
-// offsets FROM THE HANDLE exactly as class_handle_offsets measures them.
-//
-// This is how a container inside a class body is traced. `class C; int q[$];
-// endclass` holding handles has no handle word anywhere in its own image, so
-// clotho.classgc.<Ref>.handles is empty and the queue's elements are reachable
-// ONLY through this table. A
-// class-property container is deliberately NOT a container root: it is found from
-// its owning object, so a container inside a dead object keeps nothing alive
-// (Gc.h).
-//
-// Reuses collect_elem_leaves, the same walk that builds an aggregate ELEMENT's
-// kind-4 leaf table, so a leaf's descriptor and offset are computed exactly once
-// in the tree. That walk flattens nested arrays and structs, so no leaf is itself
-// an aggregate and every offset is flat within the body.
-//
-// Gated per property on has_heap_leaf, which is the SAME predicate
-// class_finalizer_fn selects on. That is what makes `nleaves > 0` imply a non-null
-// `finalize`: a class with no has_heap_leaf property contributes no leaf and gets
-// no finalizer, and any class that contributes one has at least one such property
-// and therefore gets a finalizer. The collector asserts that implication, because
-// dropping a dead object's start bit is what guarantees a live object's leaf bytes
-// are still its own. An `event`-only class is precisely why the gate is per
-// property and not per leaf: collect_elem_leaves would emit an event leaf, but
-// has_heap_leaf is false for an event (TypeModel.h), so neither table
-// gets an entry. The event's handle word is traced through `handles` instead.
+// Class-property containers are not roots; they are traced only through this table.
+// Gated per property on has_heap_leaf so `nleaves > 0` implies a non-null `finalize`.
 std::vector<llvm::Constant*> Backend::class_elem_leaves(Ref class_ref) {
     const Type& t = std::get<Type>(mod_.pool.get(class_ref));
     assert(t.kind == Type::Kind::Class && "a trace map describes a class body");
@@ -530,26 +365,7 @@ std::vector<llvm::Constant*> Backend::class_elem_leaves(Ref class_ref) {
     return out;
 }
 
-// The per-class finalizer, `clotho.classfini.<Ref>`: a void(ptr body) that tears
-// down the class's managed properties (string / dynamic array / queue / assoc)
-// through exactly the per-property emit_agg_deinit walk deinit_body_strings runs
-// for a frame slot. Null when the class owns nothing to release.
-//
-// This is what closes the second-order leak: emit_class_body_init initialises
-// string and container properties on every `new` and, before the collector,
-// nothing ever tore them down.
-//
-// The built-in `process` class is the one class that owns a native resource instead
-// of a managed property: a reference on the control block its object names, which
-// the finalizer drops and the block's weak memo of the object goes with
-//
-//
-// It RUNS DURING A COLLECTION, from rt_gc_collect's finalize pass, so it must
-// not allocate (the heap is mid-sweep and the mutator's bump range is not the
-// collector's to move) and must not store a class handle anywhere (marking is
-// already complete, so a handle published now would be missed and its object
-// reclaimed underneath the store). Both hold by construction: every call below
-// is a deinit, and a deinit only frees.
+// Runs during collection: must not allocate and must not store a class handle.
 llvm::Constant* Backend::class_finalizer_fn(Ref class_ref) {
     const Type& t = std::get<Type>(mod_.pool.get(class_ref));
     const std::string nm = "clotho.classfini." + std::to_string(static_cast<uint32_t>(class_ref));
@@ -563,8 +379,7 @@ llvm::Constant* Backend::class_finalizer_fn(Ref class_ref) {
     if (!managed && !process) {
         return llvm::Constant::getNullValue(raw_ptr_ty());
     }
-    // Emitted lazily from a descriptor request, which can happen mid-body, so the
-    // insert point is saved and restored exactly as event_delay_thunk does.
+    // Emitted lazily mid-body, so save and restore the insert point.
     auto* saved_bb = b_.GetInsertBlock();
     auto  saved_pt = b_.GetInsertPoint();
     auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), { raw_ptr_ty() }, false);
@@ -576,8 +391,7 @@ llvm::Constant* Backend::class_finalizer_fn(Ref class_ref) {
     const uint32_t hdr     = class_header_words(class_ref);
     uint32_t       f       = 0;
     if (process) {
-        // Field 0 is the vptr and field 1 the block pointer, stored as a 2-state word
-        // so no collector ever follows it (emit_proc_object).
+        // Block pointer stored as a 2-state word so the collector never follows it.
         llvm::Value* w = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(root_ty, body, hdr));
         b_.CreateCall(proc_obj_release_fn(), { b_.CreateIntToPtr(w, raw_ptr_ty()), body });
     }
@@ -597,14 +411,6 @@ llvm::Constant* Backend::class_finalizer_fn(Ref class_ref) {
     return fn;
 }
 
-// `clotho.classgc.<Ref>`, the rt_gc_map constant the collector reaches from any
-// handle in two loads (the vptr, then this pointer at gc_map_vptr_offset()).
-// One per class per module, deduped by name exactly as the descriptor is.
-//
-// `leaves` is the real managed-property table (class_elem_leaves): a
-// class handle CAN now be a container element, so a queue or associative array
-// held in a class body is traced through it. It doubles as the finalization table
-// Gc.h anticipated -- same offsets, same descriptors.
 llvm::Constant* Backend::class_gc_map_global(Ref class_ref) {
     const std::string nm = "clotho.classgc." + std::to_string(static_cast<uint32_t>(class_ref));
     if (auto* g = env_->llmod.getNamedGlobal(nm)) {
@@ -623,11 +429,7 @@ llvm::Constant* Backend::class_gc_map_global(Ref class_ref) {
     assert((leaves.empty() == llvm::isa<llvm::ConstantPointerNull>(leaf_arr)) &&
            "a zero leaf count pairs with a null leaf pointer");
     const uint64_t size = gc_object_bytes(class_ref);
-    // A weak reference (LRM 8.30): where its referent is, and where the event is
-    // that a wait on `get()` parks on, if the design has such a wait. The referent
-    // is a plain word, so class_handle_offsets left it out, which is the whole of
-    // what makes the reference weak; naming it here is what lets the collector
-    // clear it. Offset 0 is the vptr, so 0 says "none" for both.
+    // LRM 8.30. Offset 0 means none (offset 0 is the vptr).
     uint32_t        weak_referent = 0;
     uint32_t        weak_notify   = 0;
     llvm::Constant* weak_shared   = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
@@ -641,8 +443,6 @@ llvm::Constant* Backend::class_gc_map_global(Ref class_ref) {
               static_cast<uint32_t>(sl->getElementOffset(hdr + cn->field[static_cast<uint32_t>(Edge::Any)]));
         }
         if (cn != nullptr && cn->shared != kNoNotify) {
-            // The referents' design-wide notifier, by the address of its handle
-            // (chg_shared_slot): the collector has no other way to the event.
             weak_shared = chg_shared_slot(cn->shared);
         }
         assert(weak_referent != 0 && "the referent follows the vptr");
@@ -661,10 +461,7 @@ llvm::Constant* Backend::class_gc_map_global(Ref class_ref) {
                                     llvm::GlobalValue::PrivateLinkage, init, nm);
 }
 
-// rt_gc_map::size for a class: the body's alloc size rounded up to the heap's
-// granule (Gc.h). This is the byte count rt_gc_alloc bumps by, so the ClassNew
-// site and the map constant MUST agree -- hence one helper feeding both rather
-// than the same expression written twice.
+// Rounded up to the heap granule; shared by ClassNew and rt_gc_map::size.
 uint64_t Backend::gc_object_bytes(Ref class_ref) {
     const uint64_t body_bytes =
       env_->llmod.getDataLayout().getTypeAllocSize(class_body_ty(class_ref));
@@ -674,33 +471,10 @@ uint64_t Backend::gc_object_bytes(Ref class_ref) {
     return size;
 }
 
-// Append every container (dynamic array / queue / associative array) inside
-// `type`'s INLINE storage whose contents can reach a class handle, by byte offset
-// from `base`.
-//
-// A container handle is a BOUNDARY: the walk never descends into its elements.
-// A container is registered as one unit and its elements are described by its own
-// rt_elem_ops (`handles` / `inner`), so registering an inner container separately
-// would both trace it twice and name storage the OUTER container owns and
-// reallocates -- a dangling entry the first time the outer ring grows.
-//
-// This is the shape-locating half of both root paths: the state path turns these
-// offsets into a constant rt_gc_container table, the frame path turns them into
-// rt_gc_container_add / _remove calls. One walk feeding both is what makes the
-// add and the remove agree about which containers exist -- an unpaired add is a
-// stale entry the collector later dereferences.
-//
-// Unpacked array dimensions UNROLL, exactly as collect_class_handles unrolls them
-// for the precise root table: one entry per element, bounded by the declared
-// dimension.
-//
-// Explicit worklist, never recursion (TigerStyle): this is precisely where
-// nesting gets deep -- a struct of arrays of structs holding a queue of dynamic
-// arrays of handles.
+// Container handles are boundaries (do not descend into elements).
+// Shared by state roots and frame add/remove so they cannot disagree.
 void Backend::collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage, std::vector<GcContainer>& out) {
     assert(storage != nullptr && "a storage mirror is required to read offsets");
-    // Every step pops one node of a finite storage tree; the cap turns a malformed
-    // type graph into a loud crash rather than a hang (TigerStyle).
     [[maybe_unused]] static constexpr uint32_t kWalkStepsMax = 1u << 24;
     struct Node {
         Ref         type;
@@ -741,17 +515,10 @@ void Backend::collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage
                 ++f;
             }
         }
-        // Anything else -- a scalar, a real, a string, an event, a class handle --
-        // is not a container. A class handle here is a precise root the handle
-        // tables already cover, and is none of this walk's business.
     }
 }
 
-// The rt_elem_kind (Runtime.h) of a container type: rt_elem_dynarr,
-// rt_elem_queue or rt_elem_assoc. Feeds BOTH the `kind` of an rt_gc_container and
-// the `kind` of that container's own rt_elem_ops descriptor, so the equality the
-// collector asserts between them holds by construction rather than by two
-// switches agreeing.
+// Shared by rt_gc_container::kind and rt_elem_ops::kind so they match.
 uint32_t Backend::gc_container_kind(Ref container_type) {
     const Type& t = std::get<Type>(mod_.pool.get(container_type));
     assert(types::is_container(mod_.pool, container_type) &&
@@ -783,40 +550,8 @@ void Backend::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, 
     }
 }
 
-// One rt_gc_roots table per storage region that can hold a class handle, each
-// registered once at startup so the runtime borrows a table whose lifetime is
-// the JIT'd module's. The regions are the root design state buffer
-// (@clotho.state) and each per-instance @clotho.inst.<hier>.state.
-//
-// STATIC CLASS PROPERTIES need no region of their own: a static property is not
-// part of any object body, it gets persistent module-signal storage through the
-// ordinary register_signal path (lower/Types.cpp), so it is already a
-// SignalSlot in the list walked here -- covered by the same tables, and a
-// missed root would be a use-after-free.
-//
-// The slot list is the one emit_main's teardown loop walks, filtered to the
-// slots whose IR type carries a class handle.
-//
-// The same walk also emits the STATE-RESIDENT half of the container roots
-// (clotho.gccontainers.<n>): a signal that is, or contains, a dynamic array /
-// queue / associative array whose contents can reach a class handle. Those live in
-// the same regions and never move, so they are a constant table registered once
-// beside the handle offsets rather than an add / remove pair
-// Static class properties are ordinary
-// SignalSlots, as above, so `static Cell q[$]` is covered here too.
-//
-// The third half is the NBA SHADOW of a target that can hold a handle (`h <= new C`,
-// `s.h <= x`): the value sits in the shadow from staging to the NBA commit, and no
-// signal holds it yet. Nothing separated staging from commit by a collection until an
-// allocation could collect, so shadows were never roots; now a handle
-// that exists only there would be freed. The shadow is registered as a conservatively
-// scanned range (rt_gc_range_add) rather than described by offsets: it is a flat
-// staging struct of masks and planes beside the handle, and a stale word in it is
-// retention at worst, which the validation of every candidate bounds.
-//
-// Each of the three is registered by one loop over a table of its regions
-// (emit_rows), not by a call per region: a region is an instance's state, and
-// root's code must not grow with the number of instances.
+// Static class properties are ordinary SignalSlots and covered here.
+// NBA shadows are registered as conservatively scanned ranges.
 void Backend::emit_rows(const std::vector<llvm::Constant*>& rows, llvm::Type* row_ty, const char* name,
                         llvm::function_ref<void(llvm::Value* row)> body) {
     if (rows.empty()) {
@@ -846,8 +581,6 @@ void Backend::emit_rows(const std::vector<llvm::Constant*>& rows, llvm::Type* ro
 
 void Backend::emit_gc_root_tables() {
     const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-    // Anchor index -> offsets, with the root state buffer in the last bucket:
-    // a slot names its region by SignalSlot::anchor, no_anchor meaning the root.
     std::vector<std::vector<uint32_t>>    by_region(anchors_.size() + 1);
     std::vector<std::vector<GcContainer>> cont_by_region(anchors_.size() + 1);
     const size_t root_region = anchors_.size();
@@ -899,7 +632,6 @@ void Backend::emit_gc_root_tables() {
     emit_rows(root_rows, ptr, "clotho.gcroots.regions", [&](llvm::Value* row) {
         b_.CreateCall(gc_roots_add_fn(), { b_.CreateLoad(ptr, row) });
     });
-    // NBA shadows that can stage a handle, one range per region that has any.
     std::vector<bool> shadow_roots(anchors_.size() + 1, false);
     for (const SignalSlot& s : slots_) {
         if (s.nba && queries_.reaches_class_handle(s.ir_type)) {
@@ -924,16 +656,7 @@ void Backend::emit_gc_root_tables() {
     emit_gc_nba_queues();
 }
 
-// The NBA staging queues (the shared rt_nba_arr_* buffers) whose records can hold a class
-// handle, registered once at start-up beside the root tables. The fourth half of the roots:
-// a plain nonblocking assignment to an array element, a member written through a virtual
-// interface, an aggregate leaf reached through a runtime index, or a whole container
-// stages into one of these, and from staging to the NBA commit the record can be the only
-// reference to what it carries. Which kind of record a queue holds is the signal's staging
-// path (Stores.cpp: arr_rec_ty, agg_rec_ty, handle_rec_ty), and the same type test that
-// decides a root table's existence decides whether a queue needs one, so a design that
-// stages no handle registers nothing. Index spaces as the staging code's: arrays, then
-// aggregates, then whole containers.
+// NBA staging queues indexed as arrays, then aggregates, then whole containers.
 void Backend::emit_gc_nba_queues() {
     const llvm::DataLayout& dl = env_->llmod.getDataLayout();
     const auto stride_of = [&](llvm::StructType* rt) {
@@ -964,21 +687,12 @@ void Backend::emit_gc_nba_queues() {
     }
 }
 
-// The byte offsets of every class- or event-handle word inside one signal's
-// storage, appended relative to `base` (that storage's offset in its region).
 void Backend::signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vector<uint32_t>& out) {
     if (s.is_agg) {
-        // An aggregate slot's storage_ty IS the recursive agg_storage_ty mirror,
-        // the exact shape collect_class_handles walks.
         collect_class_handles(s.ir_type, base, s.storage_ty, out);
         return;
     }
-    // A memory instead FLATTENS every dimension into one [elem_count x slot_ty]
-    // (SignalSlot::is_array), so the nested IR type cannot be walked against it.
-    // Take the leaf type and the flat stride directly.
-    // Type nesting is a DAG and an unpacked array's element is strictly smaller,
-    // so the descent terminates; the cap makes a cyclic type Ref a loud crash
-    // rather than a hang (TigerStyle).
+    // SignalSlot::is_array flattens dimensions, so walk leaf type and stride directly.
     [[maybe_unused]] static constexpr uint32_t kArrayDepthMax = 64;
     Ref                       leaf           = s.ir_type;
     [[maybe_unused]] uint32_t depth          = 0;
@@ -998,17 +712,9 @@ void Backend::signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vec
     }
 }
 
-// The handle-bearing containers inside one signal's storage, relative to `base`.
-// The container-root counterpart of signal_handle_offsets, and the STATE half of
-// the distinction in the container-roots section above.
 void Backend::signal_gc_containers(const SignalSlot& s, uint64_t base, std::vector<GcContainer>& out) {
     assert(s.ir_type != Ref::Invalid && "every slot carries its interned IR type");
     if (s.is_agg) {
-        // An aggregate slot's storage_ty IS the recursive agg_storage_ty mirror,
-        // the exact shape collect_gc_containers walks. An unpacked array OVER a
-        // container element takes this path too, because needs_agg_storage sends
-        // any such array to the recursive mirror (TypeModel.h) -- so the
-        // flattened-memory case below can never hold a container.
         collect_gc_containers(s.ir_type, base, s.storage_ty, out);
         return;
     }
@@ -1022,11 +728,6 @@ void Backend::signal_gc_containers(const SignalSlot& s, uint64_t base, std::vect
     }
 }
 
-// `clotho.gcroots.<n>`: an rt_gc_roots constant plus its [N x i32] offset array and its
-// [M x rt_gc_container] entry array. `owner` is the region's state struct, `cards_field` the field
-// of it that holds the card bytes and `flags_field` the one that holds the container flag bytes
-// after them, if any. Each entry's `ops` is the container's OWN descriptor, so its kind matches
-// the entry's kind (gc_container_kind feeds both).
 llvm::Constant* Backend::gc_roots_global(llvm::Constant*                 base,
                                          const std::vector<uint32_t>&    offsets,
                                          const std::vector<GcContainer>& containers,
@@ -1080,10 +781,6 @@ llvm::Constant* Backend::gc_roots_global(llvm::Constant*                 base,
       env_->llmod, gc_roots_ty(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, nm);
 }
 
-// `clotho.gc.config`: the rt_gc_config rt_gc_init reads. Every field is an
-// emit-time constant, so the collector's knobs are baked into the module rather
-// than armed at run start -- one lowered module belongs to exactly one collector
-// configuration.
 llvm::Constant* Backend::gc_config_global() {
     if (auto* g = env_->llmod.getNamedGlobal("clotho.gc.config")) {
         return g;
@@ -1096,10 +793,7 @@ llvm::Constant* Backend::gc_config_global() {
                                              b_.getInt32(gc_map_vptr_offset()),
                                              b_.getInt32(gc_mutator_request_offset()),
                                              b_.getInt32(static_cast<uint32_t>(gc_mutator_bytes())),
-                                             // 0 (the --gc-full-every default) hands the young/full split to the
-                                             // runtime's heap-growth heuristic (Gc.h). `reserved` pads the
-                                             // struct to a multiple of 8 explicitly rather than letting the two
-                                             // layouts disagree about tail padding.
+                                             // 0 defers young/full split to the runtime heuristic. `reserved` pads explicitly to 8 bytes.
                                              b_.getInt32(config_.gc_full_every),
                                              b_.getInt32(0) });
     return new llvm::GlobalVariable(env_->llmod,
@@ -1110,41 +804,11 @@ llvm::Constant* Backend::gc_config_global() {
                                     "clotho.gc.config");
 }
 
-// Register this coroutine's frame with the collector, at the ramp, immediately
-// after coro.begin. A suspended SV process has no stack at all: its live handles
-// are in a heap frame whose layout CoroSplit chooses and we cannot describe, so
-// the frame is scanned conservatively and every hit validated and pinned.
-//
-// The node MUST be an alloca placed AFTER coro.begin. CoroSplit then hoists it
-// into the heap frame and rewrites every use to a stable frame-interior address,
-// which is precisely what makes the registry keep working while the process is
-// suspended. An alloca before coro.begin does not get that treatment.
-//
-// The region is `hdl_` for coro.size bytes, NOT size+align. The ramp
-// over-allocates by coro.align so coro.begin may realign the pointer, so the
-// bytes certainly ours start at hdl_ and run for coro.size; scanning size+align
-// from hdl_ would read up to align bytes past the end of the allocation on any
-// frame coro.begin actually moved.
-//
-// INLINED. `frames_head` lives in the mutator
-// (Gc.h) rather than in a runtime file-static, so the whole registration
-// is six stores into the node (`ran` and `open` among them) plus a head swap: pointer
-// surgery, not a call.
-// This was one of the two per-event costs the collector charged designs that
-// never allocate -- rt_gc_frame_link AND rt_gc_frame_unlink ran on every single
-// process activation, which is what cost wait_bench.v +10.3% simulate time.
-//
-// BRANCHLESS, deliberately. `prev` is field 0 of rt_gc_frame, so &head->prev ==
-// head, and when the registry is empty the "fix the old head's prev" store can be
-// aimed at &mutator->frames_head instead -- where it writes exactly the value the
-// following head store writes anyway, making the pair idempotent rather than
-// conditional. That keeps the ramp's CFG free of an extra block: splitting the
-// block that holds coro.begin to host a null test would be a change to coroutine
-// machinery, and this needs none.
+// Alloca must be placed after coro.begin so CoroSplit hoists it into the frame.
+// Region is `hdl_` for coro.size bytes (not size+align). Branchless using `prev` at field 0.
 void Backend::emit_gc_frame_link(llvm::Value* frame_bytes) {
     assert(frame_bytes != nullptr && "the frame byte count must reach coro.begin");
-    // The redirect below is silently wrong if `prev` ever stops being field 0, so
-    // the identity is asserted from the DataLayout and not merely trusted.
+    // Asserted because the branchless redirect requires `prev` at field 0.
     assert(gc_frame_off(kGcFramePrev) == 0 &&
            "rt_gc_frame::prev is field 0, so a node's address is its prev slot");
     assert(gc_frame_off(kGcFrameRan) == 32 && gc_frame_off(kGcFrameOpen) == 33 &&
@@ -1159,8 +823,6 @@ void Backend::emit_gc_frame_link(llvm::Value* frame_bytes) {
     b_.CreateStore(head, b_.CreateStructGEP(nty, node, kGcFrameNext));
     b_.CreateStore(hdl_, b_.CreateStructGEP(nty, node, kGcFrameBase));
     b_.CreateStore(frame_bytes, b_.CreateStructGEP(nty, node, kGcFrameBytes));
-    // Linked with `ran` set, as a frame that is about to run its first segment is read by
-    // every collection until a collection at a safepoint retires it.
     b_.CreateStore(b_.getInt8(1), b_.CreateStructGEP(nty, node, kGcFrameRan));
     b_.CreateStore(b_.getInt8(0), b_.CreateStructGEP(nty, node, kGcFrameOpen));
     llvm::Value* empty = b_.CreateICmpEQ(head, null, "gc.head.null");
@@ -1169,30 +831,8 @@ void Backend::emit_gc_frame_link(llvm::Value* frame_bytes) {
     b_.CreateStore(node, headp);
 }
 
-// Unlink before the frame dies. Emitted at the top of coro.cleanup, which is
-// inside the coroutine (so the node alloca is addressable) and dominates the
-// coro.free -> rt_free block, so every frame free is preceded by an unlink.
-//
-// Cleanup rather than the free block itself, because cleanup also covers the
-// coro-elided case: coro.free returns null, no rt_free happens, and the frame
-// still dies with the caller's activation. A node left linked past its frame is
-// a use-after-free inside the collector (Gc.h).
-//
-// Inlined and branchless on the same terms as emit_gc_frame_link, with both
-// redirects aimed at a slot whose write is a no-op:
-//   next->prev = prev -- when `next` is null this node is the tail, so the store
-//       is aimed at the node's OWN prev slot (&node->prev == node), which already
-//       holds `prev`: a self-store of the value just loaded.
-//   prev->next = next -- when `prev` is null this node IS the head, so the store
-//       is aimed at &mutator->frames_head, which is exactly the head fixup the
-//       registry needs in that case.
-//
-// The node's own prev/next are left as they are. rt_gc_frame_unlink nulled them
-// to keep its O(1) "is this node still linked" assertion meaningful across a
-// second call (Gc.cpp); inline there is no second call -- one unlink per
-// ramp, in the block that dominates every free -- and the frame's bytes are
-// released immediately after, with no safepoint in between at which the collector
-// could walk the registry and observe them.
+// Emitted in coro.cleanup (not coro.free) to cover coro-elided frames.
+// Branchless; node's own prev/next are left stale because the frame dies immediately.
 void Backend::emit_gc_frame_unlink() {
     assert(gc_frame_node_ != nullptr && "every linked frame must unlink exactly once");
     assert(gc_frame_off(kGcFramePrev) == 0 &&
@@ -1207,26 +847,14 @@ void Backend::emit_gc_frame_unlink() {
     llvm::Value* headp = gc_mut_ptr(GcMutField::FramesHead, "gc.headp");
     llvm::Value* tail  = b_.CreateICmpEQ(next, null, "gc.tail");
     b_.CreateStore(prev, b_.CreateSelect(tail, node, next, "gc.nextprevp"));
-    // A plain, NOT inbounds, GEP: on the head path this address is formed from a
-    // null `prev` and then discarded by the select, and an inbounds GEP off null
-    // is poison rather than merely unused.
+    // Plain (not inbounds) GEP because `prev` may be null on the head path.
     llvm::Value* pnextp =
       b_.CreateConstGEP1_32(b_.getInt8Ty(), prev, gc_frame_off(kGcFrameNext), "gc.prevnextp");
     llvm::Value* was_head = b_.CreateICmpEQ(prev, null, "gc.washead");
     b_.CreateStore(next, b_.CreateSelect(was_head, headp, pnextp, "gc.prevnextp.sel"));
 }
 
-// The resume hook (rt_gc_frame, Gc.h). Emitted where a coroutine resumes from a park, before
-// anything of its own can store into its frame: if a collection at a safepoint retired the
-// frame while it was parked (`ran` is clear), the cold call puts it back among the frames a
-// young collection reads. For a frame that ran since the last collection it is a load, a
-// compare and a not-taken branch.
-//
-// A coroutine's first segment needs none. The frame is linked with `ran` set, and the only
-// collection that retires it is a safepoint's, which the scheduler polls at the wheel advance
-// after every ring has drained, so everything ramped since the last one has run its first
-// segment by then. Nor does a callee's store into the frame of a caller parked in a task call:
-// the caller keeps the frame open (emit_gc_frame_open).
+// Re-links a parked frame if a safepoint collection retired it.
 void Backend::emit_gc_frame_resumed() {
     if (gc_frame_node_ == nullptr) {
         return;
@@ -1247,26 +875,12 @@ void Backend::emit_gc_frame_resumed() {
     b_.SetInsertPoint(done);
 }
 
-// Set or clear rt_gc_frame::open around a park in a task call that passes the callee a pointer
-// into this frame (task_call_opens_frame): a collection at a safepoint leaves an open frame
-// among those a young collection reads, since the callee stores through the pointer whenever
-// it runs and nothing resumes this coroutine in between.
 void Backend::emit_gc_frame_open(bool open) {
     assert(gc_frame_node_ != nullptr && "only a registered frame is opened");
     b_.CreateStore(b_.getInt8(open ? 1 : 0), b_.CreateStructGEP(gc_frame_ty(), gc_frame_node_, kGcFrameOpen));
 }
 
-// Whether `new` for this class allocates through the inlined bump sequence.
-//
-// A class above the runtime's large-object threshold keeps the out-of-line
-// rt_gc_alloc: such an object never comes out of a block at all, it owns a
-// mapping of its own, so there is no bump range to bump and nothing the inline
-// sequence could do with one. RT_GC_LARGE_OBJECT_BYTES is the runtime's own macro
-// and Gc.cpp's kLargeObjectBytes is defined from it, so the threshold cannot drift
-// between the two files. The comparison is `<=`, matching rt_gc_alloc's own
-// `size <= kLargeObjectBytes` exactly, so a class of precisely threshold size is
-// block-resident on both paths rather than on whichever one happened to round
-// differently.
+// Matches rt_gc_alloc's `size <= kLargeObjectBytes` exactly.
 bool Backend::gc_alloc_is_inline(Ref class_ref) {
     const uint64_t size = gc_object_bytes(class_ref);
     assert(size >= sizeof(void*) && "an object holds at least its vptr");
@@ -1274,11 +888,6 @@ bool Backend::gc_alloc_is_inline(Ref class_ref) {
     return size <= RT_GC_LARGE_OBJECT_BYTES;
 }
 
-// The address of the metadata byte for the granule `obj` points at: the chunk is
-// the address with its low bits cleared, and the byte is RT_GC_META_OFFSET plus
-// the granule's index into the chunk (Gc.h). Arithmetic on the address alone, so
-// it needs nothing from the mutator and holds for any object, a large one
-// included, whose mapping is aligned as a chunk is.
 llvm::Value* Backend::emit_gc_meta_ptr(llvm::Value* obj, const char* nm) {
     assert(obj != nullptr && obj->getType()->isPointerTy() && "a metadata byte is found from a pointer");
     constexpr unsigned kGranuleShift = 4;
@@ -1294,17 +903,7 @@ llvm::Value* Backend::emit_gc_meta_ptr(llvm::Value* obj, const char* nm) {
     return b_.CreateGEP(b_.getInt8Ty(), chunk, off, nm);
 }
 
-// The metadata bytes of a fresh object of `granules` granules, as a constant the
-// fast path copies into place: the first byte says an object starts here and
-// whether it owes a finalizer, and each later byte holds its distance back to the
-// first, capped (Gc.h). The runtime's set_object_meta writes the same bytes, and
-// rt_gc_verify() checks both against one description.
-//
-// Neither half is optional bookkeeping, which is why the copy is emitted before
-// the handle can escape: an object without its first byte is INVISIBLE to
-// rt_gc_find_object, which is both the conservative-scan validator and the
-// interior-pointer resolver, and one without FINALIZE never has its finalizer
-// run, so every `string` and container buffer the body owns leaks.
+// Must be emitted before the handle can escape; rt_gc_verify checks both halves.
 llvm::Constant* Backend::gc_meta_pattern(uint64_t granules, bool fin) {
     assert(granules >= 1 && granules <= RT_GC_BLOCK_BYTES / RT_GC_ALIGN && "an inlined object fits a block");
     const std::string nm = "clotho.gc.meta." + std::to_string(granules) + (fin ? ".fin" : "");
@@ -1323,35 +922,12 @@ llvm::Constant* Backend::gc_meta_pattern(uint64_t granules, bool fin) {
     return g;
 }
 
-// `new`, inlined: bump the mutator's cursor within its current hole and call out
-// only when the hole cannot satisfy the request. Returns the HANDLE,
-// exactly as rt_gc_alloc does, leaving the insert point on the join block.
-//
-// The two paths produce one handle value and identical observable state: the fast
-// block does by hand precisely what rt_gc_alloc_slow does in the runtime -- write
-// the object's metadata bytes, with FINALIZE when the class has a finalizer, and
-// zero the body -- so the phi's two inputs are indistinguishable to
-// everything downstream, including emit_class_body_init and the vptr store the
-// caller emits once, after the join.
-//
-// The nursery budget is deliberately absent. rt_gc_alloc_slow charges it per HOLE
-// handed out rather than per object (Gc.h), which is what keeps this
-// sequence free of budget arithmetic while leaving the accounting exact in bytes
-// made available. For the same reason the inlined path is also where nothing can
-// collect: only the slow call can, and it collects before it allocates, so what this
-// function returns is never an object a collection has seen half-built (Gc.h, rt_gc_alloc).
-//
-// `site` names the statement for the slow path's located fatal; the fast path never
-// reads it, so it costs the cold block one constant argument and nothing else.
+// Only the slow path can collect, so fast-path objects are never seen half-built.
 llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
     assert(gc_alloc_is_inline(class_ref) && "a large object keeps the out-of-line call");
     const uint64_t  size = gc_object_bytes(class_ref);
     llvm::Constant* map  = class_gc_map_global(class_ref);
-    // FINALIZE is the only flag `new` ever sets, and whether it is set is a
-    // compile-time property of the class. MARK stays clear, which is "young" and is
-    // what makes the next collection trace the object; LOGGED and PINNED are the
-    // collector's own and start clear. The flag MUST agree with `map->finalize`
-    // being non-null: rt_gc_verify() asserts the two agree.
+    // FINALIZE must agree with `map->finalize != nullptr` (checked by rt_gc_verify).
     const bool fin = !class_finalizer_fn(class_ref)->isNullValue();
 
     llvm::Function* fn   = b_.GetInsertBlock()->getParent();
@@ -1363,17 +939,9 @@ llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
     llvm::Value* limp = gc_mut_ptr(GcMutField::Limit, "gc.limp");
     llvm::Value* cur  = b_.CreateLoad(raw_ptr_ty(), curp, "gc.cur");
     llvm::Value* lim  = b_.CreateLoad(raw_ptr_ty(), limp, "gc.lim");
-    // NOT inbounds, deliberately. `cur + size` is exactly the address whose
-    // legality is in question: when the hole is too small it runs past the region,
-    // and an inbounds GEP would make it poison, so the icmp below would be poison
-    // and the branch on it undefined behaviour. The flag would buy nothing here --
-    // the pointer comes from a load of runtime-owned storage LLVM knows no bounds
-    // for -- and costs the same instruction either way.
+    // Not inbounds: `cur + size` may run past the hole before the branch rejects it.
     llvm::Value* next = b_.CreateConstGEP1_64(b_.getInt8Ty(), cur, size, "gc.next");
-    // Unsigned, and `ule` not `ult`: an object that exactly consumes the hole's
-    // last byte is a legal allocation. The no-hole state needs no separate test --
-    // cursor and limit are published together and are both null then, so the
-    // compare fails and the slow path refills (Gc.h).
+    // Unsigned `ule`: exact fit is legal. Null cursor and limit both fail into the slow path.
     llvm::Value*      fits = b_.CreateICmpULE(next, lim, "gc.fits");
     llvm::CondBrInst* br   = b_.CreateCondBr(fits, fast, slow);
     br->setMetadata(llvm::LLVMContext::MD_prof,
@@ -1381,17 +949,10 @@ llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
 
     b_.SetInsertPoint(fast);
     b_.CreateStore(next, curp);
-    // A constant length, so this lowers to a store or two for a class of ordinary
-    // size. The granules are free, their bytes zero, so a copy and not an OR.
     const uint64_t granules = size / RT_GC_ALIGN;
     b_.CreateMemCpy(emit_gc_meta_ptr(cur, "gc.meta"), llvm::MaybeAlign(1), gc_meta_pattern(granules, fin),
                     llvm::MaybeAlign(1), b_.getInt64(granules));
-    // The body. 2-state leaves and handle properties power on 0 / null (LRM Table
-    // 7-1) and these bytes are recycled heap, so this is required rather than merely
-    // tidy. The padding that rounds the object up to a granule is left as it is:
-    // nothing reads it, and rt_gc_alloc zeroing it too changes nothing a program or
-    // the collector can see. The handle is the object's first byte, on a granule
-    // boundary.
+    // LRM Table 7-1. Body must be zeroed because heap bytes are recycled.
     const uint64_t body = env_->llmod.getDataLayout().getTypeAllocSize(class_body_ty(class_ref));
     assert(body <= size && size - body < RT_GC_ALIGN && "an object is its body rounded up to a granule");
     b_.CreateMemSet(cur, b_.getInt8(0), b_.getInt64(body), llvm::MaybeAlign(RT_GC_ALIGN));
@@ -1412,35 +973,8 @@ llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
     return out;
 }
 
-// The mutator context pointer for the function being emitted, materialized once
-// and shared by every site in it that touches the mutator: the inlined safepoint
-// poll, the inlined allocation fast path, and the frame registry link/unlink.
-// rt_gc_mutator_current() is loop-invariant -- one mutator per thread for the
-// whole run (Gc.h) -- but it is an opaque external call, so nothing
-// downstream may hoist it: a call per site would be a call per wheel advance and
-// a call per `new`, the two costs exists to remove.
-//
-// WHERE it is materialized depends on whether the function is a coroutine, and
-// that is the whole subtlety of this helper:
-//
-//   plain function -- the entry block's first insertion point, which dominates
-//       every block, so the cached value is legal at any later insert point.
-//   presplit coroutine -- immediately after coro.begin. The entry block is NOT
-//       available: a call placed there would precede coro.id, and its result would
-//       be live across a suspend while the frame that would have to spill it does
-//       not exist yet. coro.begin dominates the body, coro_cleanup_bb_ and the
-//       final suspend, so it is both the earliest legal anchor and a dominating
-//       one. CoroSplit then spills the pointer into the frame exactly as it does
-//       the registry node and the awaiter -- which is the shape design
-//       already names for MT ("a field seeded into the coroutine frame at
-//       resume", garbage-collection.md:434-442). One mutator today means the
-//       spilled value is the same pointer for the whole run (Gc.cpp asserts
-//       it), and an MT scheduler reseeds that field at resume rather than
-//       re-architecting this.
-//
-// The cache is keyed on the llvm::Function rather than cleared by each emitter,
-// because an SSA value may not cross a function boundary and a forgotten reset
-// would be a verifier failure in whichever body allocated next.
+// Plain functions anchor at entry; coroutines anchor after coro.begin.
+// Keyed on llvm::Function so an SSA value cannot leak across functions.
 llvm::Value* Backend::gc_mutator_cur() {
     llvm::Function* fn = b_.GetInsertBlock()->getParent();
     assert(fn != nullptr && "a mutator access is emitted into some function");
@@ -1463,33 +997,10 @@ llvm::Value* Backend::gc_mutator_cur() {
     return gc_mutator_cur_;
 }
 
-// A safepoint, inlined: load rt_gc_mutator::request and call the out-of-line
-// half only when it is set. rt_gc_safepoint_slow collects unconditionally --
-// reaching it MEANS a collection is due (Gc.h) -- so this branch is the
-// entire poll, and it is weighted cold exactly the way emit_null_handle_check
-// weights its trap edge, leaving the quiescent path straight-line: a load, a
-// test and a not-taken branch.
-//
-// Stress mode needs nothing extra here: rt_gc_init arms `request` and every
-// collection re-arms it, so this same poll fires at every safepoint
-// (Gc.h).
-//
-// A collection here is the one that clears weak references, and it puts the
-// notifier of each one it clears that a wait reads get() of on the pending chain
-// (LRM 8.30.3; runtime/Gc.cpp, clear_weak_referents). Those are fired as soon as it
-// returns: every process is parked at this edge, so the waiters woken are the ones
-// that were waiting when the reference was cleared, and they run in the time step
-// that is about to begin. The chain holds nothing else, since the NBA region
-// emptied it before time moved. The trigger is an immediate one, as a store's
-// notification is, not the update event of a `->>` (which belongs to an NBA pass);
-// the order among the notifiers of one collection means nothing. Only a design with
-// such a wait has the code, on the cold side of the poll.
+// LRM 8.30.3. Weak-reference notifiers queued by the collection fire immediately on return.
 void Backend::emit_gc_safepoint(llvm::Value* wheel) {
     llvm::Function* fn = b_.GetInsertBlock()->getParent();
-    // Every poll site is scheduler-level (emit_active_run, lowered into
-    // sim_drain), never inside a body. gc_mutator_cur() serves coroutines too now
-    // that the allocator inlines its fast path, so this invariant is asserted
-    // here, where it is a property of the caller, rather than there.
+    // Every poll site is scheduler-level, never inside a body.
     assert(fn != nullptr && !fn->isPresplitCoroutine() &&
            "a poll site lives in a plain function");
     auto*        collect = llvm::BasicBlock::Create(ctx_, "gc.collect", fn);
@@ -1523,7 +1034,6 @@ void Backend::emit_gc_safepoint(llvm::Value* wheel) {
         n->addIncoming(first, entry);
         b_.CreateCondBr(b_.CreateICmpNE(n, null), fire, fired);
 
-        // The link is read before the fire, as emit_event_pend_drain reads it.
         b_.SetInsertPoint(fire);
         llvm::Value* next = b_.CreateLoad(ptr, event_field(n, kEventNextPend));
         b_.CreateStore(null, event_field(n, kEventNextPend));
@@ -1538,38 +1048,12 @@ void Backend::emit_gc_safepoint(llvm::Value* wheel) {
     b_.SetInsertPoint(done);
 }
 
-// The generational write barrier, inlined.
-// `owner` is the class object that has just acquired a reference, as the body
-// pointer -- the same value HandleDeref already built, so the barrier adds no
-// inttoptr of its own.
-//
-// Emitted at exactly the stores a YOUNG collection does not scan: a young
-// collection treats an OLD object as live-and-opaque instead of tracing it, so a
-// handle written into an OLD object -- or into a container the OLD object owns --
-// is invisible, and the object it names would be reclaimed while still referenced.
-// Design state and statics are logged by card instead (emit_gc_state_barrier), and a frame local
-// needs nothing: a young collection reads every frame that ran since the last collection and every
-// frame a callee can store into (Gc.h, rt_gc_frame). LValue::gc_owner is what decides which stores
-// those are, and it is non-null only for a place inside an object.
-//
-// One mask and one compare rather than two tests: MARK says the object is old, so
-// a young collection will not trace it, and LOGGED says the remembered set already
-// holds it, so the exact value MARK-without-LOGGED is the only case that needs the
-// call. The branch is weighted cold the way emit_gc_safepoint and
-// emit_null_handle_check weight theirs, which sinks the call out of line and
-// leaves the address arithmetic, a byte load, an and/compare pair folded by the
-// backend, and a not-taken branch on the path a young object or an already-logged
-// object takes.
+// Write barrier for old objects: triggers when `(flags & (MARK | LOGGED)) == MARK`.
 void Backend::emit_gc_barrier(llvm::Value* owner) {
     assert(owner != nullptr && "a barrier needs the object acquiring the reference");
     llvm::Function* fn = b_.GetInsertBlock()->getParent();
     assert(fn != nullptr && "a barrier is emitted into some function");
-    // The object body as a pointer, which is what LValue::gc_owner always holds
-    // (HandleDeref's own inttoptr, reused rather than repeated). A caller holding
-    // only the i64 handle bits converts once at its own site.
     assert(owner->getType()->isPointerTy() && "an owner is a class body pointer");
-    // The flags are in the metadata byte of the object's first granule, which the
-    // handle's address alone locates (emit_gc_meta_ptr).
     llvm::Value* w   = b_.CreateLoad(b_.getInt8Ty(), emit_gc_meta_ptr(owner, "gc.metap"), "gc.meta");
     llvm::Value* age = b_.CreateAnd(w, b_.getInt8(RT_GC_META_MARK | RT_GC_META_LOGGED), "gc.age");
     llvm::Value* due = b_.CreateICmpEQ(age, b_.getInt8(RT_GC_META_MARK), "gc.unlogged");
@@ -1586,14 +1070,7 @@ void Backend::emit_gc_barrier(llvm::Value* owner) {
     b_.SetInsertPoint(done);
 }
 
-// The barrier for a store through `lv`, or nothing when `lv` does not name a place inside a
-// class object, reached through a `ref` formal, or inside design state that can hold a class
-// handle. THE call site for every instrumented store: the owner test lives here, once, rather
-// than repeated at each store site, so a new store site is instrumented by routing through this
-// function and cannot forget it. `bytes` is how much of the place the store writes.
-//
-// An object owner needs nothing of the place's validity, but the other two compute an address
-// from the place, so they are emitted where it is valid.
+// Emit state and ref barriers only where the place is valid.
 void Backend::emit_gc_barrier_for(const Guarded& lv, uint64_t bytes, GcWrite what) {
     assert((lv.gc_owner == nullptr || lv.gc_ref_slot == nullptr) &&
            "a place is rooted at an object or at a ref formal, not both");
@@ -1614,10 +1091,6 @@ void Backend::emit_gc_barrier_for(const Guarded& lv, uint64_t bytes, GcWrite wha
     if (lv.gc_owner == nullptr) {
         return;
     }
-    // Both halves of the propagation invariant, asserted where it is consumed: a
-    // string leaf cannot hold a class handle, so the two string element lvalues
-    // deliberately do not carry an owner, and an owner is always a class body --
-    // never an i1 or a plane value picked up by accident.
     assert(!lv.is_string && "a string place never carries a GC owner");
     assert(lv.gc_owner->getType()->isPointerTy() &&
            "an owner is a class body pointer (HandleDeref's inttoptr)");
@@ -1636,8 +1109,6 @@ uint64_t Backend::gc_store_bytes(const LValueInfo& lv) const {
                               sizeof(void*));
 }
 
-// What an element, a member or a resolved entry of `from` inherits for the write barrier:
-// the object it is inside, the `ref` formal it is reached through, or the state signal.
 void Backend::carry_gc_place(LValueInfo& to, const LValueInfo& from) {
     to.gc_owner      = from.gc_owner;
     to.gc_ref_slot   = from.gc_ref_slot;
@@ -1646,14 +1117,7 @@ void Backend::carry_gc_place(LValueInfo& to, const LValueInfo& from) {
     to.gc_state_sig  = from.gc_state_sig;
 }
 
-// The barrier of a store through an address the code cannot attribute to an owner
-// statically: the aliased place of a `ref` formal, or the actual of an output formal.
-// The runtime finds what holds `slot` -- the object, or the one that owns the container
-// `chain` names when the place is an element of one, or the state region -- and logs it
-// (rt_gc_note_ref_store). A call and not an inlined test: what holds the place is not known
-// without finding it, and a handle stored through a `ref` is rare enough that the lookup is
-// not a cost worth a second code path. Emitted at each store and not once at the call, because
-// a task can suspend across a collection between two stores.
+// Emitted per store (not once per call) because a task can collect between stores.
 void Backend::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, uint64_t bytes) {
     assert(slot != nullptr && "a ref store names the place it aliases");
     auto* null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
@@ -1661,19 +1125,7 @@ void Backend::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, uint
     call->addFnAttr(llvm::Attribute::Cold);
 }
 
-// The barrier of a store of `bytes` into design state:
-// test the byte that says it was logged and call rt_gc_note_state_store only when it is clear. The
-// byte is found from the signal's own storage, `v.gc_state_base`, and constants of the signal's
-// definition -- where the signal and the card and flag bytes sit in its state struct -- so the code
-// is the same for every instance of a unit.
-//
-// A slot is logged by the card byte of the place. A container -- the place is its handle (`what`),
-// or lies in its payload, which it does when the place has an epoch chain, whose first pointer is
-// the epoch word of the outermost container -- by the flag byte of the word the address is in.
-// The container's own flag, and not its card, because what a logged container costs a collection
-// is its whole payload, whatever slots lie beside its handle.
-//
-// One load, a compare and a branch that is not taken. A store of more than a word is one call.
+// State slots use card bytes; containers use their own flag byte.
 void Backend::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite what) {
     assert(v.gc_state_base != nullptr && "a state barrier needs the signal's storage");
     const SignalSlot&         s     = slot_of(v.gc_state_sig);
@@ -1699,8 +1151,6 @@ void Backend::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite wha
     if (span > sizeof(void*)) {
         clean = b_.getTrue(); // more than a word (an aggregate copy): the runtime logs each card and container
     } else if (container) {
-        // A word is aligned, and a container's flag bytes are all set together, so the byte of
-        // the word the address is in says whether the container is logged.
         const int64_t flags_off =
           static_cast<int64_t>(dl.getStructLayout(owner)->getElementOffset(gc_flags_field(s))) + s.cflag_base;
         llvm::Value* rel = b_.CreateSub(addr_int, base_int);
@@ -1709,7 +1159,6 @@ void Backend::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite wha
         llvm::Value* ptr = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
         clean            = b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), ptr, "gc.flag"), b_.getInt8(0));
     } else {
-        // A word is aligned and so lies in one card, and a header is found by any byte of it.
         const int64_t cards_off = static_cast<int64_t>(dl.getStructLayout(owner)->getElementOffset(gc_cards_field(s)));
         llvm::Value* rel = b_.CreateAdd(b_.CreateSub(addr_int, base_int), b_.getInt64(static_cast<uint64_t>(sig_off)));
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CARD_SHIFT));
