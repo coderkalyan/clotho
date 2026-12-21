@@ -152,7 +152,7 @@ struct Type {
         // handle -- so it is also the power-on default Table 7-1 asks for.
         // Plane-sized so every storage class, container and call-ABI path carries
         // it with no special case, exactly as a class handle is. See
-        // docs/design/event-handles.md.
+        // docs/design/events.md.
         Event,
         // Virtual interface (LRM §25.9): a reference type, like Class and Event.
         // The value is a 64-bit handle to one elaborated interface instance -- the

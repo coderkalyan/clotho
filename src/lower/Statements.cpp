@@ -1093,8 +1093,8 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool forc
     }
     const ir::SourceLoc l = to_source_loc(vs.location);
     // An event is not a value: its trigger state is separate static per-event
-    // state, and its 1-bit placeholder slot is never read (docs/design/
-    // named-events.md), so there is nothing to reset.
+    // state, and its 1-bit placeholder slot is never read, so there is nothing
+    // to reset.
     if (automatic) {
         emit_default_init(value_lvalue(vs, b, l), lower_type(vs.getType()), b, l);
     }

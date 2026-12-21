@@ -82,7 +82,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             // An event is a plane-typed handle value (LRM 15.5.5), so it needs
             // no special case here: `e2 = e1` merges by copying the handle,
             // `e == null` is an identity compare, and passing one is a scalar
-            // copy. See docs/design/event-handles.md.
+            // copy. See docs/design/events.md.
             if (sym.kind == SymbolKind::Parameter) {
                 const ParameterSymbol& p = sym.as<ParameterSymbol>();
                 return b.constant(lower_param_constant(p, p.getType()), l);

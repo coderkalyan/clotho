@@ -528,7 +528,7 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
             // trigger forms take the handle as a value and work; the wait does
             // not, because a WaitEdge names a signal.
             // TODO: carry the handle value on a WaitEdge so `@(<any event
-            // expression>)` works; see docs/design/event-handles.md.
+            // expression>)` works; see docs/design/events.md.
             fail("waiting on an event held in a subroutine argument or an "
                  "automatic local is not supported (triggering one is)");
         }
@@ -1022,7 +1022,7 @@ ir::Signal Lowerer::trigger_target(const Expression& target) {
                        target.kind == ExpressionKind::HierarchicalValue;
     if (!named || !target.type->isEvent()) {
         // TODO: triggering an event element of an array / struct member, or an
-        // event through a handle expression (docs/design/event-handles.md).
+        // event through a handle expression (docs/design/events.md).
         fail("unsupported event trigger target");
     }
     return signal_of(target.as<ValueExpressionBase>().symbol);
