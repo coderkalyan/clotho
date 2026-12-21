@@ -133,7 +133,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     const uint32_t proc_index = members.front();
     const Process& proc       = all[proc_index];
     ir_                       = &proc.ir;
-    cur_inst_                 = Index{ 0 }; // not the site an earlier body left: code names it (loc_text)
+    cur_inst_                 = Index{ 0 };
     frame_slots_.clear(); // a process has no frame; deinit sees only temps
     // The NBA blocks this lowering registers get their commit functions when it is
     // done (emit_block_commits), in the module the body went into.
@@ -370,7 +370,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // handle; the scheduler resumes/destroys through that handle. A #delay (see
     // lower_delay) schedules a wheel timer and suspends; the timer's callback
     // resumes the coroutine when the delay elapses. A delay-free process runs
-    // straight to the final suspend, exactly like the old plain function.
+    // straight to the final suspend.
     auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto* fnty   = llvm::FunctionType::get(ptr_ty, { ptr_ty, ptr_ty }, false);
     fn_          = llvm::Function::Create(fnty, llvm::Function::ExternalLinkage, name, env_->llmod);
@@ -744,7 +744,7 @@ bool Backend::is_void(Ref type) const {
 
 // Whether a scalar formal or result of IR type `type` crosses a call in the
 // 4-state form, the (i(2W), iW) plane pair. A 2-state one is one native iW
-// (docs/design/kernel.md, Calls and the runtime boundary); the IR type decides
+// the IR type decides
 // and nothing about the value does.
 bool Backend::abi_four_state(Ref type) const {
     return mod_.pool.layout(type).domain == Domain::Four;
@@ -898,7 +898,7 @@ llvm::Function* Backend::declare_function(FunctionId id) {
     // callee -- a task or function is not a thread. Always present, null where
     // the design has no control blocks: a signature that depended on whether
     // some other unit names `process` would make a unit's code change with
-    // its callers' (docs/design/modular-compilation.md, "Code generation").
+    // its callers'..
     params.push_back(ptr); // proc
     // The calling THREAD's scheduling home region (LRM 24.3.1): "a section of
     // sequential code anywhere in the design or testbench inherits the
@@ -1164,7 +1164,7 @@ uint32_t Backend::formal_param_count(const Function& f, size_t k) const {
         return 1;
     }
     // A string is one rt_string handle pointer in every direction, like the other
-    // Managed types (docs/design/data-model.md): In deep-copies through it,
+    // Managed types: In deep-copies through it,
     // out / inout moves the callee's frame slot back through it.
     if (is_string_type(f.param_types[k])) {
         return 1;
@@ -1310,7 +1310,7 @@ void Backend::init_frame() {
             b_.CreateStore(llvm::Constant::getNullValue(s.slot_ty), slot);
             // A container local whose elements can reach a class handle is a
             // root while this activation lives; nothing else names the
-            // malloc'd payload (Gc.h:228-232). Paired with the Remove in
+            // malloc'd payload (Gc.h). Paired with the Remove in
             // deinit_body_strings' matching arm.
             emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot, s.slot_ty);
             continue;
@@ -2323,7 +2323,7 @@ llvm::Value* Backend::load_vtable_callee(const VirtualCallInfo& vci, Index at) {
         // interface-method table instead, which sits at a design-wide constant
         // NEGATIVE offset from the vptr. Same instruction count as an ordinary
         // virtual call: one vptr load, one callee load, both at constant offsets
-        // (docs/design/interface-classes.md).
+        //..
         const int64_t off = desc_field_vptr_offset(/*field=*/0) +
                             static_cast<int64_t>(vci.iface_index) * 8;
         llvm::Value* entry = b_.CreateGEP(b_.getInt8Ty(), vptr, b_.getInt64(off));

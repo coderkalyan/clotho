@@ -1,5 +1,5 @@
 // The code a recompile within the run replaces a unit's entries with
-// (docs/design/TIERING.md, "Swapping code"): a copy of the unit module that keeps
+//: a copy of the unit module that keeps
 // only the bodies the entries reach and binds everything else to the first
 // compilation, which stays linked.
 

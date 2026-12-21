@@ -382,7 +382,7 @@ bool Backend::waits_at_head(uint32_t k) const {
 //
 // Comb fusion merges dependent comb-eligible singletons within an instance, in
 // producer-before-consumer order, to run in one activation on the union
-// sensitivity (docs/design/comb-logic.md has the LRM as-if argument). Two
+// sensitivity. The LRM as-if argument supports this: two
 // facts carry the legality: the sched flag is held across the fused body, so an
 // intra-group store cannot re-enqueue the group (the downstream member already
 // runs later in the same activation with final values); and change detection
@@ -578,7 +578,7 @@ void Backend::compute_fusion_groups() {
     }
 
     // -- Comb fusion: every comb-eligible process of an instance joins one group,
-    // run in producer-before-consumer order (docs/design/comb-logic.md).
+    // run in producer-before-consumer order.
     if (config_.fuse && config_.comb_fuse && nprocs >= 2) {
         // Candidates: comb-eligible, joined over the instances (eligible in all,
         // on no cycle in any). The wake graph over ordinals is the union, over
@@ -624,7 +624,7 @@ void Backend::compute_fusion_groups() {
                 u.cand[o] = cyclic[o] != 0 ? 0 : u.cand[o];
             }
 
-            // One group per segment (docs/design/comb-logic.md): a
+            // One group per segment: a
             // candidate's key is the set of the instance's comb inputs it reaches
             // backward through candidates. A comb input is a signal it waits on that
             // another instance writes, or that a comb process of its own instance

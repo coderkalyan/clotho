@@ -257,7 +257,7 @@ void Backend::report_dedup_shapes(const std::vector<llvm::Function*>& group_fns)
 }
 
 // `--stat=unit-code`: what is still emitted once per instance of a unit rather
-// than once per unit (docs/design/modular-compilation.md, step 3). For every
+// than once per unit. For every
 // unit with several instances, the groups are counted per unit (its fusion
 // groups) and per instance, with the functions emitted for them: a group is
 // lowered once per unit and every instance runs it with its own record, so the
@@ -626,10 +626,6 @@ void Backend::report_finish_stat() const {
     const auto nf = static_cast<uint32_t>(mod_.function_count());
 
     // Seeds and closure from the very computation the emitter gates on. This
-    // used to be a byte-for-byte second copy of compute_may_finish, scan
-    // lambda included, and it drifted: the copy could not gain a fix the
-    // original got. A stat that disagrees with the code it reports on is worse
-    // than no stat.
     std::vector<uint8_t>       direct;
     const std::vector<uint8_t> may = queries_.compute_may_finish(&direct);
 
@@ -669,7 +665,7 @@ void Backend::report_finish_stat() const {
 }
 
 // `--stat=never-x`: the reach of the x/z analysis over the design's 4-state
-// signals (docs/design/x-and-z.md). A signal counts when any leaf under
+// signals. A signal counts when any leaf under
 // its type is 4-state, the same test the analysis seeds by. Nets and variables
 // are counted apart, because the v1 register rule marks every net may-x.
 void Backend::report_never_x_stat() const {

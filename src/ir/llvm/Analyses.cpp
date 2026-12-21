@@ -9,9 +9,9 @@ namespace clotho::ir::backend {
 // handles nested inside fixed unpacked arrays and unpacked structs; it does not
 // descend through a dynamic array / queue / associative array, whose elements
 // live in a separate heap buffer this table cannot address. Those elements ARE
-// traced since P4, by their own rt_elem_ops (`handles` / `inner`, elem_ops_for),
+// Those elements are traced by their own rt_elem_ops (`handles` / `inner`, elem_ops_for),
 // reached either from a container root table or from an owning object's map
-// leaves (docs/design/garbage-collection.md) -- so a container handle is a
+// leaves -- so a container handle is a
 // BOUNDARY here, not a hole. reaches_class_handle answers the transitive
 // question.
 //
@@ -20,7 +20,6 @@ namespace clotho::ir::backend {
 // keeps a `chandle` out of the table: chandle lowers to a plain unsigned 64-bit
 // integer type (lower/Types.cpp, lower_type). Tracing one would hand the
 // collector a foreign DPI pointer, which it never allocated
-// (docs/design/garbage-collection.md, "Never in scope").
 //
 // Explicit worklist, never recursion (TigerStyle): the storage tree of an
 // array-of-struct-of-array property is arbitrarily deep.
@@ -267,7 +266,7 @@ void Backend::reject_unsupported_reactive(const std::string& where, const Ir& ir
             case Inst::Tag::StoreNbDelay:
             case Inst::Tag::StoreNbEvent:
             case Inst::Tag::StoreInertialDelay:
-                // TODO: no longer a wake-path problem -- none of these three
+                // TODO: not a wake-path problem -- none of these three
                 // suspends the issuing process, so the parked handle has
                 // nothing to say about them. What is unsettled is the COMMIT
                 // region. A plain `x <= y` issued in Reactive commits in

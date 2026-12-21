@@ -211,7 +211,7 @@ std::vector<uint32_t> Backend::elem_handle_offsets(Ref elem_type, const DynElem&
 // deep-copy and free.
 //
 // This descriptor is also how a class handle inside a container is TRACED
-// (docs/design/garbage-collection.md), through the four appended fields:
+// through the four appended fields:
 //
 //   bare class handle  -> nhandles 1, handles { 0 }
 //   aggregate          -> every handle reachable without leaving the element
@@ -887,7 +887,7 @@ LValue Backend::dyn_agg_elem_lvalue(const LValueInfo& container,
     sel.bounds_checks = container.bounds_checks;
     // A handle written into a dynamic-array / queue element lands in the
     // container's malloc'd payload, reachable only through the owning object's
-    // trace map (Gc.h:324-326), so the owner travels with the element lvalue. No
+    // trace map (Gc.h), so the owner travels with the element lvalue. No
     // reachability gate here, unlike agg_member: a container reaches a class handle
     // exactly when its element does, so the owner is already null if it cannot.
     carry_gc_place(sel, container);
@@ -959,7 +959,7 @@ void Backend::lower_queue_push(Index i, bool front) {
     // The barrier goes on the OWNING OBJECT rather than on the container,
     // because the container ABI carries no owner identity -- rt_queue_push_back
     // takes an rt_queue and an element image, and nothing in that call names the
-    // object whose trace map is the only path to those elements (Gc.h:324-326).
+    // object whose trace map is the only path to those elements (Gc.h).
     // The base handle is known HERE, which is why this is the site.
     //
     // Remembering the owner is also what makes Runtime.h's "elements are relocated
@@ -1265,7 +1265,7 @@ LValue Backend::container_elem_lvalue(llvm::Value*   handle,
 
 // Element `idx` of a plain LINEAR data buffer (no ring wrap): the same body
 // as container_elem_lvalue's non-queue path, but callable with no `type` Ref
-// at all -- for denormalize_variable_agg_key's scratch dynarray (P2), which
+// at all -- for denormalize_variable_agg_key's scratch dynarray, which
 // is always linear regardless of whether the destination key leaf is a
 // queue or a dynamic array, so it never needs the ring-wrap branch that
 // container_elem_lvalue's `type` parameter exists only to select.

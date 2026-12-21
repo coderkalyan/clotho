@@ -365,21 +365,13 @@ private:
     // lockstep two-file edit. The two things that cannot be checked structurally,
     // the vptr-to-map offset and the offset of the request flag generated code
     // polls, are cross-checked at run time by rt_gc_init against
-    // gc_map_vptr_offset() and gc_mutator_request_offset() below (Gc.h:167-173).
+    // gc_map_vptr_offset() and gc_mutator_request_offset() below (Gc.h).
     //
-    // A design that declares no class pays essentially nothing for the collector, and
-    // that is by construction rather than by a shortcut. An earlier draft emitted the
-    // collector only for a design with a non-empty class table, because
-    // examples/wait_bench.v measured +10.3% simulate time with no class anywhere in
-    // it, all of it rt_gc_frame_link / rt_gc_frame_unlink per process activation plus
-    // one out-of-line rt_gc_safepoint per wheel advance. Both costs are gone now: the
-    // safepoint is an inlined load-test-branch (emit_gc_safepoint) and a coroutine
-    // frame is registered only when it can hold a reference (frame_may_hold_gc_ref),
-    // which no frame of a class-free design can. What the shortcut bought was a
-    // discontinuity -- declaring one class turned the full per-activation and
-    // per-tick price back on for the whole design -- whereas a design with two
-    // long-lived objects and no churn should pay a not-taken branch per wheel advance
-    // and nothing per activation (docs/design/garbage-collection.md).
+    // A design that declares no class pays essentially nothing for the collector, by
+    // construction rather than by a shortcut. The safepoint is an inlined
+    // load-test-branch (emit_gc_safepoint) and a coroutine frame is registered
+    // only when it can hold a reference (frame_may_hold_gc_ref), which no frame of
+    // a class-free design can.
 
     // rt_gc_frame (Gc.h): { ptr prev, ptr next, ptr base, i64 bytes, i8 ran, i8 open }.
     //
@@ -398,7 +390,7 @@ private:
     uint32_t gc_frame_off(unsigned field);
 
     // Field indices into gc_mutator_ty(), in rt_gc_mutator declaration order
-    // (Gc.h:163-182). Named so that every offset below reads as a field name rather
+    // (Gc.h). Named so that every offset below reads as a field name rather
     // than as a magic argument to getElementOffset, and so that inserting a field in
     // the mirror without renumbering here cannot compile to a plausible-looking
     // wrong offset.
@@ -564,7 +556,7 @@ private:
 
     llvm::Constant* null_object_global();
 
-    // -- Per-class trace map (docs/design/garbage-collection.md) ------------
+    // -- Per-class trace map -------------------------------------------------
 
     void collect_class_handles(Ref type, uint64_t base, llvm::Type* storage,
                                std::vector<uint32_t>& out);
@@ -584,7 +576,7 @@ private:
 
     uint64_t gc_object_bytes(Ref class_ref);
 
-    // -- Container roots (docs/design/garbage-collection.md, Gc.h:226-268) ---
+    // -- Container roots (Gc.h) ---
     //
     // A container's payload is malloc'd, not GC-heap memory, so neither existing root
     // path finds the handles inside it: a precise root table describes state-buffer
@@ -1003,7 +995,7 @@ private:
     llvm::Function* enqueue_trampoline();
     void build_enqueue_trampoline();
 
-    // -- The scheduler trace (docs/design/scheduler-trace.md) --
+    // -- The scheduler trace --
     //
     // Each emit_trace_* helper plants one call into the runtime's checker (runtime/Trace.h) in a
     // build with CLOTHO_EXTRA_ASSERTS when the config asks for the check, and emits nothing
@@ -1211,7 +1203,7 @@ private:
     void emit_trace_pend(llvm::Value* obj);
     void emit_trace_trigger(llvm::Value* obj, uint32_t kind);
 
-    // Report the store `store` of a force or a procedural `assign` (docs/design/scheduler-trace.md), which
+    // Report the store `store` of a force or a procedural `assign`, which
     // its mark says is one (ir::OverrideMark), after it: `lv` is the lvalue it stored.
     void emit_trace_override(Index store, const OverrideMark& mark, const Guarded& lv);
 
@@ -1264,7 +1256,7 @@ private:
     // The one place a body arms its process's wake word before a park (TagInfo::arms_wake).
     void emit_arm_wake_word();
 
-    // How always process `k` waits for its leading list (S1 of docs/design/scheduler-rules.md).
+    // How always process `k` waits for its leading list.
     // Subscribed statically: the seed subscribes it once and the body runs body-first in a
     // forever loop. Waits at its head: its body holds a park that arms its wake word, so
     // the static entry would wake it there (B51); it is started by the seed and waits for the
@@ -1343,7 +1335,7 @@ private:
 
     void emit_main(const std::vector<llvm::Function*>& procs);
 
-    // -- Precise global roots (docs/design/garbage-collection.md) -------------
+    // -- Precise global roots ------------------------------------------------
 
     void emit_gc_root_tables();
 
@@ -1514,7 +1506,7 @@ private:
     // The module a function is emitted into: its unit's, else root.
     ModuleEnv* subroutine_env(FunctionId id);
 
-    // -- Branch feedback (docs/design/feedback.md) --
+    // -- Branch feedback --
     //
     // With `config_.feedback_report` set, every body bumps the probes its layout
     // places (feedback::layout_body), and the map states each branch edge's count
@@ -1557,7 +1549,7 @@ private:
     void finalize_feedback();
 
     // The state slots value stability samples, once every state global exists
-    // (docs/design/feedback.md, "Value stability"); nothing unless asked for.
+    // nothing unless asked for.
     void plan_stability();
 
     // Whether the body being lowered has the probe (`inst`, `kind`, `edge`).

@@ -104,7 +104,7 @@ llvm::Constant* Backend::vcd_active_gv() {
 // only a predictable-not-taken load+branch per store, not a runtime call.
 // `make_args` runs inside the taken branch, so index loads (the NBA vcd
 // table, a reused instance's vcd base) stay off the inactive hot path —
-// the point of the gate (see the touch hooks in docs/VCD.md, section 8).
+// the point of the gate (see the touch hooks in the runtime for more details).
 // `extra` narrows the guard beyond "dumping is active" -- an event carries its
 // dump index in its object, so whether it is dumped at all is a runtime test.
 void Backend::emit_guarded_vcd_touch(llvm::FunctionCallee                                     fn,

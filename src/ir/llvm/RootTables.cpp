@@ -1,6 +1,5 @@
 // Root from tables: what differs per instance or per group is data, and the code of
-// root is a few loops over it, the same size for any design (docs/design/
-// modular-compilation.md, step 3).
+// root is a few loops over it, the same size for any design.
 //
 //   - the instance records are the initializers of their globals;
 //   - the groups that run once (PreInit, Preponed, Observed, Re-NBA, Final) are a
@@ -9,9 +8,8 @@
 //     subscribes the sensitive ones, from the rows of `clotho.seed.*` behind
 //     `clotho.seed`.
 //
-// A table is built in the order the straight-line code used to be emitted in, so
-// the order of what has an order (the rings' contents, the links of an event's
-// waiter list) is what it always was.
+// The order of a table's rows fixes the order of what has an order (the rings'
+// contents, the links of an event's waiter list).
 
 #include "ir/llvm/Backend.h"
 
@@ -31,7 +29,7 @@ enum SeedRing : uint32_t { RingNone, RingActive, RingReactive, RingCont };
 } // namespace
 
 // The power-on value of every instance record, as the initializer of its global, and
-// the other constants main used to store: the entry and record of each thunk group
+// the other constants the design starts with: the entry and record of each thunk group
 // (in its clotho.wake slot), the trigger masks of the guarded ones (clotho.wake.mask) and
 // the static waiter lists (clotho.wait.static). Nothing here is code, so nothing
 // grows with the instance count but data.

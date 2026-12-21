@@ -96,7 +96,7 @@ llvm::FunctionCallee Backend::timeformat_set_fn() {
 // void rt_finish_coop(ptr banner, i64 now, i32 arg) — the cooperative form.
 // Deliberately NOT noreturn: it prints the banner, sets rt_finishing, and
 // returns so the caller can leave through its own epilogue and free its
-// frame (docs/design/cooperative-finish.md).
+// frame.
 llvm::FunctionCallee Backend::finish_coop_fn() {
     return rt_fn("rt_finish_coop", b_.getVoidTy(),
                  { raw_ptr_ty(), b_.getInt64Ty(), b_.getInt32Ty() });
@@ -476,7 +476,7 @@ llvm::FunctionCallee Backend::fread_assoc_fn() {
     return rt_fn("rt_fread_assoc", i32, { i32, ptr, ptr, i32, i32, i32, i32, ptr, i32, i64, i64, i32, ptr, ptr });
 }
 
-// -- Value-change dump (VCD, LRM 1800-2023 §21.7; design in docs/VCD.md) --
+// -- Value-change dump (VCD, LRM 1800-2023 §21.7) --
 
 llvm::FunctionCallee Backend::vcd_open_fn() {
     return rt_fn("rt_vcd_open", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty() });
@@ -633,14 +633,14 @@ llvm::FunctionCallee Backend::nba_arr_reset_fn() {
 
 // -- Container element lifecycle descriptors --
 
-// The rt_elem_ops mirror type (Runtime.h:947-958):
+// The rt_elem_ops mirror type:
 // { i32 kind, i32 nleaves, i64 stride, ptr proto, ptr inner, ptr leaves,
 //   i32 nhandles, i32 nkeyshape, ptr handles, ptr keyshape, ptr copy, ptr destroy, i64 bound }.
 // Must match the runtime struct exactly.
 //
-// The last four fields are the collector's (docs/design/garbage-collection.md)
+// The last four fields are the collector's
 // and are APPENDED, so every field that predates them keeps its offset and
-// this mirror grows in lockstep by growing (Runtime.h:909-911).
+// this mirror grows in lockstep by growing.
 llvm::StructType* Backend::elem_ops_ty() {
     if (decls_.elem_ops_ty == nullptr) {
         decls_.elem_ops_ty = llvm::StructType::create(
@@ -861,10 +861,9 @@ llvm::FunctionCallee Backend::tagged_fmt_p_fn() {
                    raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// -- Associative-array key scratch buffer (docs/design/assoc-keys.md P1) --
+// -- Associative-array key scratch buffer --
 
-// -- Variable-length associative-array key scratch (docs/design/
-// assoc-keys.md P1). See Runtime.h for the mark/pop contract. --
+// -- Variable-length associative-array key scratch. See Runtime.h for the mark/pop contract. --
 // u32 rt_keybuf_begin(void)
 llvm::FunctionCallee Backend::keybuf_begin_fn() {
     return rt_fn("rt_keybuf_begin", b_.getInt32Ty(), {});
@@ -906,7 +905,7 @@ llvm::StructType* Backend::assoc_slot_ty() {
 
 // -- Associative-array runtime entry points (LRM 7.8/7.9). Keys pass as a
 // normalized byte span (ptr + i32 len); the value element lifecycle rides the
-// rt_elem_ops descriptor. See docs/design/dynamic-arrays.md. --
+// rt_elem_ops descriptor. --
 // void* rt_assoc_get_ptr(rt_assoc*, const u8* kptr, u32 klen)
 llvm::FunctionCallee Backend::assoc_get_ptr_fn() {
     return rt_fn("rt_assoc_get_ptr", raw_ptr_ty(),
@@ -1468,7 +1467,7 @@ llvm::StructType* Backend::gc_frame_ty() {
 // i32 request, ptr frames_head }.
 //
 // Mirrored because this one is an ADDRESSING contract, not just an argument
-// type, and since P2 it is the widest one in the file: generated code reads AND
+// type, and it is the widest one in the file: generated code reads AND
 // WRITES these fields directly. `request` at every safepoint
 // (emit_gc_safepoint); `cursor` / `limit` at every inlined allocation
 // (emit_gc_alloc_fast); `frames_head` at
@@ -1479,7 +1478,7 @@ llvm::StructType* Backend::gc_frame_ty() {
 //
 // rt_gc_init catches exactly that: gc_mutator_request_offset() and
 // gc_mutator_bytes() below are handed over in rt_gc_config and compared against
-// the runtime's own offsetof and sizeof (Gc.h:196-203). The size check is what
+// the runtime's own offsetof and sizeof. The size check is what
 // makes the other offsets trustworthy: this mirror and the C struct are
 // both padding-free LP64 layouts, so agreeing on the total is agreeing on every
 // field boundary.
@@ -1494,11 +1493,11 @@ llvm::StructType* Backend::gc_mutator_ty() {
     return decls_.gc_mutator_ty;
 }
 
-// rt_gc_config (Gc.h:233-246): { i64 nursery_bytes, i64 heap_bytes_max,
+// rt_gc_config: { i64 nursery_bytes, i64 heap_bytes_max,
 // i32 stress, i32 stats, i32 map_vptr_offset, i32 request_offset,
 // i32 mutator_bytes, i32 full_every, i32 reserved }.
 //
-// `full_every` is the generational policy knob (Gc.h:241-245): one full
+// `full_every` is the generational policy knob: one full
 // collection per that many collections, 0 leaving the choice to the runtime's
 // heap-growth heuristic. It is a config field rather than a mode because a young
 // collection reclaims no old garbage, so how often the collector re-derives which
@@ -1583,7 +1582,7 @@ llvm::FunctionCallee Backend::gc_container_remove_fn() {
     return rt_fn("rt_gc_container_remove", b_.getVoidTy(), { raw_ptr_ty() });
 }
 
-// The out-of-line half of the inlined allocation fast path (Gc.h:243-253): the
+// The out-of-line half of the inlined allocation fast path: the
 // current hole cannot satisfy the request, so the runtime refills and allocates,
 // and refreshes cursor / limit. Reached
 // only on the cold edge emit_gc_alloc_fast branches to.
@@ -1596,12 +1595,12 @@ llvm::FunctionCallee Backend::gc_alloc_slow_fn() {
 // rt_gc_mutator::request inline (emit_gc_safepoint) and calls this exactly on
 // the taken edge, so reaching it means a collection is due. rt_gc_safepoint,
 // the polling wrapper, stays in the ABI for the runtime's own call sites and
-// the tests (Gc.h:235-245) and is no longer named by any emitted module.
+// the tests and is no longer named by any emitted module.
 llvm::FunctionCallee Backend::gc_safepoint_slow_fn() {
     return rt_fn("rt_gc_safepoint_slow", b_.getVoidTy(), {});
 }
 
-// The out-of-line half of the inlined write barrier (Gc.h:98-108). Generated code
+// The out-of-line half of the inlined write barrier. Generated code
 // tests `(gcword & (OLD|LOGGED)) == OLD` inline and calls this only on the taken
 // edge, so reaching it means an OLD object has just acquired a reference a young
 // collection would otherwise never look at. Idempotent -- it sets LOGGED -- so a

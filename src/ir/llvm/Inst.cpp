@@ -82,7 +82,7 @@ void Backend::set_value(Index i, Plane p) {
     values_[static_cast<uint32_t>(i)] = p;
 }
 
-// The descriptor an earlier lvalue-derivation instruction recorded for `i`.
+// The descriptor an lvalue-derivation instruction recorded for `i`.
 //
 // The engaged check is not defensive padding: every place consumer in the backend
 // funnels through here, so this is the one spot that can turn "an operand the IR
@@ -466,7 +466,7 @@ void Backend::lower_inst(Index i) {
                   b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
                 // The element place is rooted in this handle's heap buffer, so
                 // a `ref` formed through it records the handle's relocation
-                // epoch (docs/design/data-model.md).
+                // epoch.
                 llvm::Value* epoch = b_.CreateStructGEP(
                   dynarr_slot_ty(), handle, handle_epoch_field(es.array_type));
                 // LRM 7.4.5 covers "an unpacked array of any kind": an x/z
@@ -539,7 +539,7 @@ void Backend::lower_inst(Index i) {
                   b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 3));
                 // A place rooted in this ring buffer records the handle's
                 // relocation epoch, so a `ref` formed through it detects a later
-                // push / pop / insert / delete (docs/design/data-model.md).
+                // push / pop / insert / delete.
                 llvm::Value* epoch = b_.CreateStructGEP(
                   queue_slot_ty(), handle, handle_epoch_field(es.array_type));
                 // An x/z index is invalid for an unpacked array of any kind
@@ -671,7 +671,7 @@ void Backend::lower_inst(Index i) {
             el.ref_wake_ctx  = hlv.ref_wake_ctx;
             // An entry's slot lives until that entry is erased, so a `ref`
             // through it records the map's relocation epoch, appended to whatever
-                // containers the MAP itself sits inside (docs/design/data-model.md)
+                // containers the MAP itself sits inside
                 // — `d[i][k]` watches the dynamic array and then the map.
             el.epoch_chain       = hlv.epoch_chain;
             el.epoch_chain.push_back(b_.CreateStructGEP(assoc_slot_ty(), el.assoc_handle,
@@ -1220,7 +1220,7 @@ void Backend::lower_inst(Index i) {
             const Guarded& lv   = lvalue_of(p.op_extra.op);
             emit_bounds_reports(lv, /*is_write=*/true);
             // No object owner here, and the reason is structural: all three deferred stores take
-            // a whole-SIGNAL lvalue (Ir.h:1147-1160) and their record subsystem is keyed by Signal
+            // a whole-SIGNAL lvalue and their record subsystem is keyed by Signal
             // (intra_nba_sigs_, emit_intra_commit), so the target is design state. Its card is
             // logged at the arm, not at the commit that lands in a LATER instant: a collection in
             // between reads the card and clears it, but it also reaches the sampled handle through
@@ -2710,7 +2710,7 @@ LValue Backend::signal_lvalue(Signal sig) {
 //
 // Resolving a ref local emits the relocation-epoch check first, so an access
 // through a ref whose actual was a container element that has since moved is
-// reported rather than performed (docs/design/data-model.md).
+// reported rather than performed.
 LValue Backend::local_lvalue(uint32_t index) {
     const FrameSlot& s    = frame_slots_[index];
     llvm::Value*     base = nullptr;

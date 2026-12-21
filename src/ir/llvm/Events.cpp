@@ -479,7 +479,7 @@ llvm::StructType* Backend::wait_elem_ty() {
 // An event owns a LIST rather than the fixed-capacity per-(signal, edge)
 // buckets a real signal uses, because a trigger has no value transition and
 // because the waiter set of an event reached through a handle cannot be
-// enumerated at compile time. See docs/design/event-handles.md.
+// enumerated at compile time.
 llvm::StructType* Backend::event_obj_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(
@@ -1193,7 +1193,7 @@ bool Backend::service_wait_queue(Signal       sig,
         // touches no dump here; one every binding sets a bit of needs no mask test
         // (PortLayout::need, all). Traced, the same code runs: the store reports
         // its change first, as every bracket does, and hands its storage to the
-        // wakes (docs/design/scheduler-trace.md, `change`).
+        // wakes.
         const PortLayout&  pl = *port_of(slot);
         llvm::Value* const x  = trace_on() ? storage_ptr(slot) : nullptr;
         if (pl.need == 0 && x == nullptr) {
@@ -1631,8 +1631,7 @@ void Backend::service_change_notify(const LValue& lv,
 // some `<= @(...)` control lists. The records its buckets mature were created together:
 // they commit in the order their statements executed, and behind every record an earlier
 // occurrence matured -- not in the order the Any, Positive and Negative buckets are
-// scanned, which counting once here, before the first of them, keeps out of it
-// (docs/design/intra-assignment-timing.md, "Order against plain NBAs"). A signal no
+// scanned, which counting once here, before the first of them, keeps out of it. A signal no
 // `<= @` control lists emits nothing. Bound storage reached through its port
 // (`canon`) tests at run time which edges its port names a trigger for; a trigger
 // only a detached `->> @(x)` subscribes to starts a moment no record waits on,
@@ -1891,8 +1890,7 @@ void Backend::emit_event_pend(llvm::Value* obj) {
 // each object's pending mark as it goes. `->> e` creates a nonblocking assign update
 // event that triggers the event in the NBA region (LRM 15.5.1), and NBAs are performed in
 // the order their statements executed (4.6 b)), so the events trigger in that order: the
-// records a `<= @e` control holds commit in the order their events occurred
-// (docs/LRM_NOTES.md, note 51). The chain links the newest event first, so it is reversed
+// records a `<= @e` control holds commit in the order their events occurred. The chain links the newest event first, so it is reversed
 // before the walk. Reads `next` before firing, because a waiter woken by the fire may
 // itself `->>` another event -- that link goes onto the (now empty) head and is drained
 // by the NBA region's next pass, which is the deferral LRM 15.5.1 asks for.

@@ -4,7 +4,7 @@
 
 namespace clotho::ir::backend {
 
-// -- Functional coverage (LRM 19, docs/design/functional-coverage.md) ------
+// -- Functional coverage (LRM 19) ------
 //
 // The frontend evaluated every bin bound, so the whole model is emit-time
 // constant data: four nested constant arrays plus their strings, mirroring
@@ -433,7 +433,7 @@ void Backend::emit_finish_exit() {
 
 // After a call that could have reached a $finish, leave if it did. Emitted
 // only for callees the may-finish closure marks, which is no call at all in
-// most designs (docs/design/cooperative-finish.md).
+// most designs.
 void Backend::emit_finish_check(bool callee_may_finish) {
     if (!callee_may_finish) {
         return;
@@ -506,7 +506,7 @@ void Backend::lower_finish(Index i) {
     emit_finish_exit();
     // The rest of the region is dead (LRM 20.2 ends the simulation here) but
     // still gets lowered, so park it in a block with no predecessors — the
-    // same pruning the noreturn attribute used to buy.
+    // same pruning the noreturn attribute provides.
     auto* dead = llvm::BasicBlock::Create(ctx_, "finish.dead", fn_);
     b_.SetInsertPoint(dead);
 }
@@ -514,8 +514,8 @@ void Backend::lower_finish(Index i) {
 // Lower a unique/priority case violation report: pass the compile-time banner
 // prefix, the simulation time of the violation, the message kind and the report
 // generation of the thread executing it. The runtime queues it and reports in the
-// Observed region, where LRM 12.4.2 / 12.5.3 place them (docs/LRM_NOTES.md, note
-// 18), unless the thread reached a flush point first (LRM 16.4.2), so the region
+// Observed region, where LRM 12.4.2 / 12.5.3 place them, unless the thread
+// reached a flush point first (LRM 16.4.2), so the region
 // continues normally.
 void Backend::lower_case_viol(Index i) {
     const auto        info   = ir_->extra_data<CaseViolInfo>(ir_->payload(i).extra);

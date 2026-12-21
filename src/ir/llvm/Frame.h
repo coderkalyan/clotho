@@ -49,7 +49,7 @@ struct FrameSlot {
     bool is_ref = false;
 };
 
-// What a call passes for a `ref` actual (docs/design/data-model.md). `slot`
+// What a call passes for a `ref` actual. `slot`
 // aliases the actual's storage — a plane slot, a managed handle, or an aggregate
 // image. `epochs` addresses the relocation epoch of each container the actual was
 // nested inside, OUTERMOST FIRST, paired with that epoch's value at the call in
@@ -68,7 +68,7 @@ struct RefActual {
 // level n's epoch lives in level n-1's buffer.
 //
 // `formal` is the callee's own name for the binding, used to build the
-// per-dereference site record a staleness report prints (docs/design/data-model.md).
+// per-dereference site record a staleness report prints.
 struct RefBinding {
     llvm::Value* slot  = nullptr;
     llvm::Value* chain = nullptr;

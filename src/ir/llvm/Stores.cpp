@@ -154,7 +154,7 @@ Ref Backend::lvalue_place_type(const Ir& ir, Index lv) const {
 // An array target must NOT be marked `nba`: array signals are deliberately
 // never block-commit targets (their writes are per element) and instead wake through
 // service_any_waiters, as the block commit's edge facts need a whole-signal word --
-// see docs/design/static-arr-nba.md. Every other shape
+// Every other shape
 // keeps the flag, exactly as a plain NBA to the same target would set it.
 void Backend::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t) {
     SignalSlot& s  = slots_[static_cast<uint32_t>(t.sig)];
@@ -2252,7 +2252,7 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
 }
 
 // A plain NBA to a signal that also takes `<= #d` / `<= @e`. NBA updates are performed in
-// the order they were created (LRM 4.6 b), 10.4.2, 15.5.1; docs/LRM_NOTES.md, note 51): a
+// the order they were created (LRM 4.6 b), 10.4.2, 15.5.1): a
 // plain NBA's is created when it executes, a timed one's when its delay elapses or its
 // event occurs. So this write is later than every deferred update of the signal released
 // before it executed: those records are already on the ready list. But the write stages

@@ -404,8 +404,7 @@ void Backend::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Val
 // This is what a BY-VALUE copy of a managed-leaf aggregate needs and what
 // emit_agg_storage_copy cannot do: duplicating the bytes of a string or
 // container leaf would leave two owners of one allocation, and the second
-// deinit would free it twice (docs/design/data-model.md, the "Aggregate,
-// managed leaf" row). The sibling of emit_agg_init / emit_agg_deinit, walking
+// deinit would free it twice. The sibling of emit_agg_init / emit_agg_deinit, walking
 // the same array loop and struct recursion.
 //
 // Precondition: the destination's managed leaves are already CONSTRUCTED, which

@@ -1,5 +1,5 @@
 // Branch feedback in the LLVM backend: where each owner's counters live and the
-// increment a probe runs (docs/design/feedback.md). Where the probes go and what
+// increment a probe runs. Where the probes go and what
 // they mean is decided by ir/Feedback.h, which knows nothing of LLVM.
 
 #include "ir/llvm/Backend.h"

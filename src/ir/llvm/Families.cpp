@@ -1,7 +1,6 @@
 // Functions and tasks once per family: the order they are lowered in, what
 // decides a family, and how an instance's subroutine becomes the function of
 // the instance that lowered the family's code first.
-// (docs/design/modular-compilation.md, step 3c)
 
 #include "ir/llvm/Backend.h"
 

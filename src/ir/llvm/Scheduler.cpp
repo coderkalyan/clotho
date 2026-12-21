@@ -136,7 +136,7 @@ void Backend::build_enqueue_trampoline() {
 
     tb.SetInsertPoint(mine);
     tb.CreateStore(tb.getInt32(1), tb.CreateStructGEP(aw, rec, 4));
-    // Tell the activation it is no longer parked, so a later `disable` looks at
+    // Tell the activation it is parked, so a later `disable` looks at
     // its scheduled flag instead of at a record that is about to be freed.
     tb.CreateStore(llvm::ConstantPointerNull::get(ptr),
                    tb.CreateLoad(ptr, tb.CreateStructGEP(aw, rec, 3)));
@@ -159,7 +159,7 @@ void Backend::build_enqueue_trampoline() {
 // through parked_handle, and every site that wakes one reads the region back
 // out through emit_wake_push.
 //
-// This used to refuse a suspend inside any program-reachable subroutine that
+// This refuse a suspend inside any program-reachable subroutine that
 // was not a fork child, because a body lowered once could record only one home
 // region. build_shared_home_fns removes the premise: a body two kinds of
 // caller reach records no home at all and reads the calling thread's instead
@@ -176,7 +176,7 @@ void Backend::emit_suspend(const char* label, const TracePark& park) {
     // names `process` and nowhere else.
     emit_proc_state(kProcRunning, kProcWaiting);
     // The same goes for the trace: every park says what it parks for, and the resume below
-    // names it, so a park that is not reported fails its resume (docs/design/scheduler-trace.md).
+    // names it, so a park that is not reported fails its resume.
     llvm::Constant* control = emit_trace_park(park);
     // After the park is on record: the wake this makes can name this thread, when
     // what it parks in is itself a wait on a status.
@@ -431,7 +431,7 @@ llvm::Value* Backend::program_inst_value(uint32_t inst) {
 // (proc_abort_exit), and the abort protocol delivers it there exactly once --
 // rt_proc_mark_kill skips a thread that is already FINISHED, KILLED or marked, and
 // the force-wake is claim-or-flag. So each `initial` is counted once whether it
-// ended normally, earlier, or by this `$exit`, and the design-wide implicit
+// ended normally, or by this `$exit`, and the design-wide implicit
 // $finish still fires exactly once. Counting here instead would need a second
 // "has this one been counted?" flag per procedure, which is precisely the
 // double-decrement this avoids.
@@ -450,7 +450,7 @@ void Backend::lower_program_exit(Index i) {
         // reactive-home continuous process). 24.7 answers by where the CALLING
         // THREAD originates, and a shared body lowered once cannot name it: that
         // needs per-thread program identity in the control block (the same thing
-        // the thread-carried home region needs, docs/design/program-blocks.md).
+        // the thread-carried home region needs,).
         // Refused rather than guessing an instance or silently ignoring the call.
         throw BackendError{ "`$exit` in a subroutine reachable from more than one program "
                             "instance's `initial` procedures, or from an `initial` and from "
@@ -592,7 +592,7 @@ void Backend::emit_program_end(uint32_t proc_index) {
         // instance's node and NOT including it, since the node is not a thread.
         // Every marked thread is force-woken exactly once and leaves through its
         // own abort exit, so nothing is destroyed from outside and there is no
-        // second termination protocol (docs/design/process-class.md).
+        // second termination protocol.
         // Before the implicit $finish below, which is the clause's own order.
         lower_proc_kill(root, /*with_self=*/false);
         b_.CreateBr(rest);
@@ -692,7 +692,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
     // rt_gc_mutator_request_offset() -- so a descriptor or mutator layout
     // change fails loudly here instead of reading garbage at the first
     // trace or polling the wrong byte at the first safepoint
-    // (Gc.h:167-173).
+    // (Gc.h).
     b_.CreateCall(gc_init_fn(), { gc_config_global() });
     // Every process-global runtime pool back to power-on, before anything can
     // allocate out of one. Unconditional: build_wait_queues runs for every
@@ -702,7 +702,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
     // which need the descriptor this call builds. The same seam owns the process
     // control-block pool and the detached `->> @(x) e` subscription table, which
     // otherwise carry a finished design's pointers and trigger ids into this one
-    // (Runtime.h:1472).
+    // (Runtime.h).
     b_.CreateCall(run_init_fn(), { sym(event_pend_head_gv_) });
     // The coverage model (LRM 19), before any `new` can register an instance
     // against it. Only for a design that has a covergroup, or `cover` statements under
@@ -803,7 +803,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
     // return through sim_run above. Not needed for correctness (the process
     // is exiting) but it is what makes LeakSanitizer meaningful for class
     // objects, which is the acceptance evidence for the collector
-    // (Gc.h:169-172). After the signal teardown, so a finalizer and a signal
+    // (Gc.h). After the signal teardown, so a finalizer and a signal
     // deinit can never both reach one managed buffer: a class body's managed
     // properties are reachable only from the body.
     b_.CreateCall(gc_shutdown_fn(), {});
@@ -831,7 +831,7 @@ void Backend::ensure_active_queue() {
     // body containing a fork is shared by every call site and can have several
     // live activations at once -- so fork_ring_slots() counts activations over
     // the spawn / call graph (its derivation is there, and in
-    // docs/design/fork-join.md). Whatever it returns, emit_active_push checks
+    //). Whatever it returns, emit_active_push checks
     // the bound at run time and reports rather than overwriting a live handle.
     // join_any / join_none are unbounded and rejected by the frontend until
     // V2's growable ring.
@@ -974,7 +974,7 @@ void Backend::ensure_inactive_queue() {
 // `cap` live handles cannot take another without overwriting one, and the
 // overwritten entry is a live coroutine -- corruption with no diagnostic, the
 // one failure mode PRINCIPLES.md forbids. Report it and end the simulation instead
-// (docs/design/fork-join.md, "Defense in depth"). `ring` is the runtime's ring
+//. `ring` is the runtime's ring
 // selector (0 active, 1 reactive), a value rather than a constant because
 // emit_wake_push picks its ring at run time.
 //
@@ -1122,7 +1122,7 @@ void Backend::ensure_reactive_queue() {
 // continuous process is a Reactive-region event like a program thread (LRM
 // 24.3.1), and 4.7 leaves the order of Reactive events open; running the
 // continuous ones ahead of any program code is what lets a program read its
-// inputs settled (docs/design/program-blocks.md).
+// inputs settled.
 //
 // Created once, and only for a design with such a process
 // (design_uses_reactive_cont_). An overflow is reported as the reactive ring: it
@@ -1819,8 +1819,8 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         // Reactive-region events and 4.7 leaves their order open; settling the
         // continuous ones first is what lets a program read its inputs settled,
         // whether the copy was queued at the start of the region or woken by program
-        // code a moment ago (docs/design/program-blocks.md, docs/LRM_NOTES.md note
-        // 50). `from_cont` says which ring the pop below takes.
+        // code a moment ago (note
+        // `from_cont` says which ring the pop below takes.
         llvm::Value* ready     = b_.CreateICmpNE(rhd, rtl);
         llvm::Value* from_cont = nullptr;
         llvm::Value* chd       = nullptr;
@@ -2091,7 +2091,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     auto* live = llvm::BasicBlock::Create(ctx_, "wheel.ticked", fn);
     b_.CreateCondBr(b_.CreateICmpNE(ticked, b_.getInt32(0)), live, wdone);
     b_.SetInsertPoint(live);
-    // THE safepoint (docs/design/garbage-collection.md, F1). This is the
+    // THE safepoint. This is the
     // drain loop's quiescent edge: the active ring, the inactive queue, the
     // NBA region and the reactive ring have all drained to reach here, so
     // every process in the design is parked at a suspend inside its own
@@ -2108,8 +2108,8 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     //
     // The poll itself is inlined: a load of rt_gc_mutator::request, a test
     // and a cold not-taken branch, because the out-of-line call this
-    // replaced cost real simulate time on designs that never allocate
-    // (Gc.h:144-149).
+    // cost real simulate time on designs that never allocate
+    // (Gc.h).
     emit_gc_safepoint(wheel);
     // Time advanced: a new instant begins, so reset the oscillation counter.
     b_.CreateStore(b_.getInt64(0), sym(osc_count_gv_));

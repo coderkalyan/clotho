@@ -292,7 +292,7 @@ llvm::Value* Backend::build_dpi_open_array_desc(Index                       a,
         // Dynamic array actual (LRM 7.5): a runtime `{ data, len }` handle. A
         // named-scalar element is zero-copy — the heap buffer is already the C
         // array; packed/queue elements (marshal to a runtime-sized scratch) are a
-        // follow-up (see docs/design/dpi-c.md).
+        // follow-up.
         return build_dpi_dynarray_desc(lv, arr_ref, elem_ct);
     }
     if (at.kind != Type::Kind::UnpackedArray) {

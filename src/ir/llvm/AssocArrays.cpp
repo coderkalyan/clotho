@@ -48,7 +48,7 @@ bool Backend::assoc_key_is_class_handle(Ref assoc_type) {
 // path: itself a string, or (through struct / fixed-array nesting) any leaf
 // is a string / queue / dynamic array / associative array. Only reachable
 // through an is_agg key today (guard_agg_key_leaves refuses a bare queue /
-// dynarray / assoc key and a nested one alike until P2/P3 widen the admit
+// dynarray / assoc key and a nested one alike until widen the admit
 // list); written to classify either shape uniformly once they do.
 bool Backend::key_type_is_variable(Ref type) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
@@ -95,7 +95,7 @@ Backend::AssocKeyInfo Backend::assoc_key_info(Ref assoc_type) {
     if (is_agg_abi(key_ty) || kt.kind == Type::Kind::Queue || kt.kind == Type::Kind::DynArray ||
         kt.kind == Type::Kind::Assoc) {
         // An unpacked struct / fixed unpacked array key, a queue / dynamic
-        // array key itself (P2), or an associative-array key itself (P3):
+        // array key itself, or an associative-array key itself:
         // serialized leaf by leaf / count-prefixed, never memcpy'd -- see
         // normalize_agg_key / normalize_variable_agg_key. A queue / dynarray /
         // assoc key is always classified variable (its element / entry count
@@ -305,7 +305,7 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
         return;
     }
     if (t.kind == Type::Kind::Queue || t.kind == Type::Kind::DynArray) {
-        // P2: u32 be count || each element recursively normalized in its own
+        // u32 be count || each element recursively normalized in its own
         // (queue: logical, ring-unwrapped) order -- element order is the
         // container's own identity (`==` on queues is element-wise, 11.4.5 /
         // 7.10), so this is canonical without needing a sort.
@@ -336,7 +336,7 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
         return;
     }
     if (t.kind == Type::Kind::Assoc) {
-        // P3: u32 be count || (key, value) pairs in the nested map's own
+        // u32 be count || (key, value) pairs in the nested map's own
         // sorted-key order (rt_assoc_first/next), which is what makes this
         // canonical -- two equal-content maps produce identical bytes
         // regardless of insertion order, or key equality would break.
@@ -345,7 +345,7 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
         // The key bytes are copied VERBATIM from the source entry rather than
         // re-normalized from a decoded value: the map already stores them in
         // exactly this span's own format, and copying is what lets denormalize
-        // (P3's decode side) hand them straight to rt_assoc_put_ptr with no
+        // decode side) hand them straight to rt_assoc_put_ptr with no
         // decode/re-encode round trip. They still need their own length
         // prefix -- unlike every other leaf here, a BARE nested key of type
         // `string` is the one shape with no self-delimiting encoding of its
@@ -414,10 +414,10 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
     b_.CreateCall(keybuf_append_fn(), { scratch, b_.getInt32(nbytes) });
 }
 
-// Normalized span of a VARIABLE aggregate key (docs/design/assoc-keys.md
-// P1): built into the shared rt_keybuf_* scratch rather than a fixed alloca,
+// Normalized span of a VARIABLE aggregate key
+// built into the shared rt_keybuf_* scratch rather than a fixed alloca,
 // since its length depends on runtime data (a string leaf's length, and --
-// once P2/P3 land -- a container's element count). Self-contained: begin,
+// once land -- a container's element count). Self-contained: begin,
 // build, read the span, pop, all in this one call, so the mark never
 // survives past it -- see the LValue field comment on assoc_key_arg for why
 // that matters (a deferred a[k] place can resolve its key twice).
@@ -448,9 +448,7 @@ llvm::Value* Backend::integral_key_valid(Plane pl, bool four) {
     llvm::Value* ux = any_unknown(pl, four);
     // A LITERAL x/z key (e.g. `a[8'hxx]`) folds any_unknown() to a compile-
     // time constant TRUE, not false -- "it's a Constant" alone does not mean
-    // "statically valid" (P4b: this used to wrongly treat that as always-
-    // valid, so `a[8'hxx] = 7; a[8'hzz] = 8;` silently merged into ONE
-    // entry via the all-zero must-plane span instead of dropping both).
+    // "statically valid".
     if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ux)) {
         return c->isZero() ? nullptr : b_.getInt1(false); // statically good / statically invalid
     }
@@ -632,7 +630,7 @@ void Backend::denormalize_variable_agg_key(Ref            type,
         return;
     }
     if (t.kind == Type::Kind::Queue || t.kind == Type::Kind::DynArray) {
-        // P2: inverse of the count-prefixed emit_variable_agg_key_bytes
+        // inverse of the count-prefixed emit_variable_agg_key_bytes
         // branch. Materializes into a scratch LINEAR (dynarray-shaped)
         // handle first -- `tmp_elem_lvalue` addresses it with no ring wrap,
         // regardless of whether the destination is a queue or a dynamic
@@ -686,7 +684,7 @@ void Backend::denormalize_variable_agg_key(Ref            type,
         return;
     }
     if (t.kind == Type::Kind::Assoc) {
-        // P3: inverse of the count-prefixed `(key, value)` pair emitter.
+        // inverse of the count-prefixed `(key, value)` pair emitter.
         // Materialization needs no decode-then-renormalize round trip for the
         // key half: the copied bytes are already a valid normalized span for
         // the nested map's OWN key type (that's what makes the encoder's
@@ -899,7 +897,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     el.epoch_chain = lv.epoch_chain;
     // The owner travels with the resolved element: a handle stored into an assoc
     // entry lands in the map's malloc'd payload, which only the OWNING object's
-    // trace map reaches (Gc.h:324-326), so the store still needs the barrier.
+    // trace map reaches (Gc.h), so the store still needs the barrier.
     carry_gc_place(el, lv);
     // Valid where the key is and, for a read, where the entry was found. The deferred
     // place itself carries no verdict here: a base inside an invalid container was
@@ -1039,7 +1037,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
                                { handle, outptr, outlen });
     } else {
         // next / prev take the current key as a PROBE (LRM 7.9.6 / 7.9.7), which an x or z bit
-        // makes an invalid index (7.8.4, 7.8.6; docs/LRM_NOTES.md note 74): the call finds no
+        // makes an invalid index (7.8.4, 7.8.6): the call finds no
         // entry, returns 0, leaves the argument alone and warns as any invalid index does.
         const auto cur = normalize_assoc_key_lvalue(key_lv, aa.assoc_type);
         status =
@@ -1096,7 +1094,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
     set_value(i, two_val(cast(status, 32, false)));
 }
 
-// `a == b` / `a === b` over two associative arrays (docs/design/aggregate-equality.md):
+// `a == b` / `a === b` over two associative arrays:
 // sizes, then a lock-step walk of both maps in sorted-key order. Keys compare exactly
 // (a differing key set is a definite 0); each value pair compares with the
 // recursive lower_agg_eq in `mode`. Accumulators live in allocas, as in

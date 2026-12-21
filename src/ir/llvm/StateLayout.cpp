@@ -182,8 +182,8 @@ void Backend::emit_str_init(llvm::Value* slot) {
     }
 }
 
-// Field index of the relocation epoch inside each container's handle slot
-// (docs/design/data-model.md). A `ref` formed through a place rooted in
+// Field index of the relocation epoch inside each container's handle slot.
+// A `ref` formed through a place rooted in
 // one of these carries `&handle[epoch_field]` so the callee can detect a
 // restructuring that happened while the ref was live.
 uint32_t Backend::handle_epoch_field(Ref type) const {
@@ -1273,7 +1273,7 @@ llvm::Constant* Backend::slot_default_const(llvm::StructType* slot_ty, uint32_t 
     return llvm::ConstantStruct::get(slot_ty, fields);
 }
 
-// The words a `ref` actual passes (docs/design/data-model.md): the aliased
+// The words a `ref` actual passes: the aliased
 // storage pointer, and — for a place inside a container's heap buffer —
 // the relocation epoch of each container the place is rooted in and that
 // epoch's value now (ref_witness_chain).
@@ -1972,8 +1972,7 @@ llvm::Constant* Backend::scope_state_initializer(const Anchor& a) {
 // Value stability samples every scalar slot of instance state: its state global,
 // byte offset and size, under the key the code of its unit names it by, (unit,
 // offset), since every instance of a unit has one layout. Unpacked arrays,
-// strings and aggregates are not sampled (docs/design/feedback.md, "Value
-// stability"), nor a local net, which has no slot. The state globals stay local
+// strings and aggregates are not sampled, nor a local net, which has no slot. The state globals stay local
 // to root; one exported constant array holds their addresses for the host.
 void Backend::plan_stability() {
     if (config_.stability_report.empty()) {

@@ -38,9 +38,8 @@ using namespace backend;
 // `file:line:col: error: <message> [<code>]`, exactly the shape
 // Diagnostic.cpp's render produces for the frontend's own guards.
 //
-// Three properties this buys, all of which the old `llvm backend error: <text>`
-// line lacked. A LOCATION, from the span lower_region attached, so the user can
-// find the construct. A stable CODE, so a refusal is filterable and waivable
+// Three properties this buys. A LOCATION, from the span lower_region attached, so
+// the user can find the construct. A stable CODE, so a refusal is filterable and waivable
 // like any other item. And no stage name: which pass refused is Clotho's
 // business, and "llvm backend" says nothing to someone whose `$value$plusargs`
 // was rejected.

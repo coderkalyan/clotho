@@ -1,4 +1,4 @@
-// The scheduler trace's emission (docs/design/scheduler-trace.md): the calls into the
+// The scheduler trace's emission: the calls into the
 // runtime's checker (runtime/Trace.h) that report each spawn, park, wake, dispatch, resume
 // and end of an activation. Planted only in a build with CLOTHO_EXTRA_ASSERTS, when the
 // config asks for the check (SimulationConfig::trace_check); otherwise nothing is emitted

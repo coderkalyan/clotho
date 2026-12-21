@@ -83,7 +83,7 @@ void Backend::run() {
     // after each suspend inside a targeted region -- and widens the
     // ring-overflow guard, which was fork-only until force-wake existed.
     design_uses_disable_  = facts_.uses.disable;
-    // Gates every process-control site (docs/design/process-class.md).
+    // Gates every process-control site.
     // LRM 24.3 turns it on with no mention of `process` in the source at all:
     // when a program's `initial` procedures have all ended, that program
     // terminates their descendant threads, and that IS the `kill` subtree walk,
@@ -259,7 +259,7 @@ void Backend::run() {
         apply_profile(env->llmod, profile_);
     }
     // A unit's code can be compiled again within the run, as a copy that binds to
-    // this compilation's data (docs/design/TIERING.md, "Swapping code"). A global
+    // this compilation's data. A global
     // whose address can matter is therefore never local to its unit module, and is
     // named for the module too; a constant whose address cannot (`unnamed_addr`)
     // stays local, and a copy may hold one of its own. Under tier-up the same holds

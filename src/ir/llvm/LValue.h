@@ -195,7 +195,7 @@ struct LValueInfo {
     // Only `ref` consumes it: forming a ref through a heap-rooted place records
     // these pointers and their current values in the fat ref, so the callee detects
     // a restructuring that happened while the ref was live
-    // (docs/design/data-model.md). One entry is appended per container element
+    // One entry is appended per container element
     // select / assoc entry; subsequent member / bit steps carry the chain unchanged,
     // since those only extend `agg_path` and `bit_off`.
     //
@@ -211,7 +211,7 @@ struct LValueInfo {
     // the rt_assoc handle pointer. The key is normalized LAZILY, inside
     // assoc_elem_lvalue, from `assoc_key_arg` / `assoc_key_type` (the un-normalized
     // key expression and the assoc's own type) rather than eagerly here at
-    // AssocSelect-lowering time: a VARIABLE key (docs/design/assoc-keys.md P1)
+    // AssocSelect-lowering time: a VARIABLE key
     // normalizes into the shared rt_keybuf_* scratch, and this deferred lvalue can
     // be resolved TWICE for one AssocSelect (`a[k] += 1` reads via get_ptr, then
     // writes via put_ptr) with unrelated code -- another assoc access, most
@@ -242,12 +242,12 @@ struct LValueInfo {
     // resolved through rt_assoc_default_ptr, which always yields a live slot, so
     // there is no key span and no found-check.
     bool assoc_default = false;
-    // -- Generational write barrier (docs/design/garbage-collection.md) -------
+    // -- Generational write barrier -------
     //
     // The class object this place lives INSIDE, as a raw body pointer, or null when
     // the place is not inside one. Non-null means a store here can put a class handle
     // into memory that a YOUNG collection does not scan: the owner may be OLD, and an
-    // OLD object is treated as live-and-opaque rather than traced (Gc.h:80-95). Such a
+    // OLD object is treated as live-and-opaque rather than traced. Such a
     // store therefore needs rt_gc_remember on the owner (emit_gc_barrier).
     //
     // Set at exactly one place -- the HandleDeref that turns a handle into an object
@@ -280,7 +280,7 @@ struct LValueInfo {
     llvm::Value* gc_ref_slot  = nullptr;
     llvm::Value* gc_ref_chain = nullptr;
     // The place is inside the storage of design-state signal `gc_state_sig`, whose first byte is
-    // `gc_state_base`, and a class handle can land at or under it (docs/design/garbage-collection.md).
+    // `gc_state_base`, and a class handle can land at or under it.
     // Such a store is logged in the card of the region it lands in (emit_gc_state_barrier).
     // Set at exactly one place, signal_lvalue; cleared by agg_member for a member that cannot reach
     // a handle; carried by carry_gc_place through every element step. For a place inside a
@@ -288,7 +288,7 @@ struct LValueInfo {
     // Never set together with `gc_owner` or `gc_ref_slot`.
     llvm::Value* gc_state_base = nullptr;
     Signal       gc_state_sig{ 0 };
-    // -- Class-property change notifier (LRM 9.4.2, docs/design/classes.md) ------
+    // -- Class-property change notifier (LRM 9.4.2) ------
     //
     // The notifiers of the class property this place selects, or lies inside, when some
     // `@` / `wait` in the design waits on it, plus the object body they live in. Null for

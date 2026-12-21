@@ -259,7 +259,7 @@ struct PortLayout {
     // and the bits every binding sets (`all`). The wake code tests only bits in
     // `need`, and of `all` runs untested the Any bits, which every change
     // satisfies; a bit no binding sets can never pass its test. A joined summary
-    // of the unit's context (docs/design/modular-compilation.md).
+    // of the unit's context.
     // Without SimulationConfig::port_wake_needs every bit is needed and none is
     // assumed, which is the code the record's mask alone decides.
     uint32_t need = ~0u;
