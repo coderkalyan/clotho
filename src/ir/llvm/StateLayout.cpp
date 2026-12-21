@@ -20,16 +20,9 @@ namespace clotho::ir::backend {
 // zero to re-arm -- so the queued/not-queued discipline is unchanged by the
 // trigger bits riding above it.
 //
-// Words live in one array, clotho.wake, of slots `{ word, handle, entry,
-// record }`: an instance's owned processes take a contiguous run of slots
-// starting at its wake_base, at their dense def-local ordinals (twin instances
-// lower identical ordinals), and the processes of no instance take the run after
-// them. The handle is what a static subscription pushes; a thunk group's is the
-// address of its slot with bit 0 set, so the drain finds the group's entry and
-// the record it is handed in the line the waker has just written. A static
-// waiter list names its subscribers by slot index, so a wake touches the list,
-// then only the slots it wakes, and the slots of a design are a few dense lines
-// rather than one pair per process scattered through the instance records.
+// Words live in one array, clotho.wake, of slots `{ word, handle, entry, record }`.
+// An instance's processes take a contiguous run starting at its wake_base; the
+// processes of no instance follow.
 void Backend::build_sched_flags() {
     const auto procs = mod_.processes();
     proc_sched_anchor_.assign(std::max<size_t>(procs.size(), 1), ~0u);
@@ -58,34 +51,24 @@ void Backend::build_sched_flags() {
     }
     n_wake_ = std::max<uint32_t>(root_base + n_root, 1);
     auto* const wake_arr = llvm::ArrayType::get(wake_ty(), n_wake_);
-    // Its entries and records are filled by fill_instance_records, once every
-    // entry exists.
     wake_gv_ = new llvm::GlobalVariable(env_->llmod, wake_arr, false, llvm::GlobalValue::InternalLinkage,
                                         llvm::ConstantAggregateZero::get(wake_arr), "clotho.wake");
 }
 
-// The anchor of the instance scope that owns process `p`: no_anchor for a
-// process of no instance (PreInit / package) or of a scope without one.
 uint32_t Backend::process_anchor(const Process& p) const {
     return p.scope != Process::no_scope && p.scope < anchor_of_scope_.size() ? anchor_of_scope_[p.scope]
                                                                               : SignalSlot::no_anchor;
 }
 
-// The LLVM type of a wake word. One place, so a wake slot and every use of its
-// first field agree.
 llvm::IntegerType* Backend::sched_word_ty() {
     return llvm::Type::getInt64Ty(ctx_);
 }
 
-// A process's wake slot: its wake word, the handle its static subscriptions push
-// and, for the front of a thunk group, the entry the drain calls and the record it
-// hands it.
 llvm::StructType* Backend::wake_ty() {
     auto* const ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(ctx_, { sched_word_ty(), ptr, ptr, ptr });
 }
 
-// Unit code reads the instance's slot base from its record, so it names no slot.
 llvm::Value* Backend::wake_slot_value(uint32_t m) {
     const uint32_t aid = proc_sched_anchor_[m];
     if (aid != SignalSlot::no_anchor && aid == own_anchor_) {
@@ -99,7 +82,6 @@ llvm::Value* Backend::wake_slot_value(uint32_t m) {
     return b_.getInt32(wake_slot_[m]);
 }
 
-// Constant pointer to a field of process k's wake slot.
 llvm::Constant* Backend::sched_wake_ptr(uint32_t k, uint32_t member) {
     if (proc_sched_anchor_[k] != SignalSlot::no_anchor) {
         taint("names the wake slot of a process of one instance");
@@ -109,18 +91,12 @@ llvm::Constant* Backend::sched_wake_ptr(uint32_t k, uint32_t member) {
       llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(wake_slot_[k]), b_.getInt32(member) });
 }
 
-// Constant pointer to process k's scheduled flag.
 llvm::Constant* Backend::sched_flag_ptr(uint32_t k) {
     return sched_wake_ptr(k, 0);
 }
 
-// The `{ i(2W) must|may, iW z }` slot struct for a 4-state value of the given
-// width -- just `{ i(2W) }` when the slot needs no z word (a proven never-z
-// signal; frame locals always keep z) -- or the native `{ iW }` for a 2-state
-// one. Identified and memoized per (width, domain, has_z) so every signal of
-// one shape shares one named LLVM type (%logic.8, %logic.nz.4, %bit.4, ...); the
-// single-field form keeps the struct wrapper so GEP paths and array-of-slot
-// addressing stay uniform.
+// Memoized slot struct per (width, domain, has_z). The single-field form keeps
+// the struct wrapper so GEP paths and array-of-slot addressing stay uniform.
 llvm::StructType* Backend::slot_type(uint32_t width, bool four_state, bool has_z) {
     assert((four_state || !has_z) && "a 2-state slot has no z word");
     for (const auto& [w, four, z, ty] : slot_types_) {
@@ -152,28 +128,20 @@ llvm::StructType* Backend::slot_type(uint32_t width, bool four_state, bool has_z
 // The trailing bytes stay a byte array, which holds the inline characters and the
 // length byte.
 llvm::StructType* Backend::str_slot_ty() {
-    if (str_slot_ty_ == nullptr) {
+    if (decls_.str_slot_ty == nullptr) {
         static_assert(sizeof(rt_string) > 8 && sizeof(rt_string) % 8 == 0);
-        str_slot_ty_ = llvm::StructType::create(
+        decls_.str_slot_ty = llvm::StructType::create(
           ctx_, { b_.getInt64Ty(), llvm::ArrayType::get(b_.getInt8Ty(), sizeof(rt_string) - 8) }, "clotho.string");
     }
-    return str_slot_ty_;
+    return decls_.str_slot_ty;
 }
 
-// The empty (owned, inline) rt_string image as a typed constant: all zero bytes
-// (runtime/RuntimeInternal.h, the SSO block).
 llvm::Constant* Backend::str_empty_const() {
     return llvm::ConstantAggregateZero::get(str_slot_ty());
 }
 
-// Construct the empty string in `slot` by zeroing it, the image rt_string_init
-// leaves. Emitted inline so that a string nothing writes costs no call and the
-// optimizer can merge the fill with its neighbours or delete it. No alignment
-// is claimed: a staged nonblocking record holds its handle unaligned.
-//
-// NOTE: word stores, not llvm.memset. Baseline code generation (FastISel) lowers
-// the intrinsic to a call to libc's memset whatever its length, which measured
-// 4.6% MORE instructions than calling rt_string_init on a UVM sequence loop.
+// Zeros `slot` word by word. No alignment is claimed: a staged nonblocking record
+// holds its handle unaligned.
 void Backend::emit_str_init(llvm::Value* slot) {
     static_assert(sizeof(rt_string) % sizeof(uint64_t) == 0);
     auto* const i64 = b_.getInt64Ty();
@@ -182,10 +150,6 @@ void Backend::emit_str_init(llvm::Value* slot) {
     }
 }
 
-// Field index of the relocation epoch inside each container's handle slot
-// (docs/design/data-model.md). A `ref` formed through a place rooted in
-// one of these carries `&handle[epoch_field]` so the callee can detect a
-// restructuring that happened while the ref was live.
 uint32_t Backend::handle_epoch_field(Ref type) const {
     if (is_assoc_type(type)) {
         return 1; // { impl, epoch }
@@ -194,25 +158,17 @@ uint32_t Backend::handle_epoch_field(Ref type) const {
                                : 2u; // { data, len, epoch }
 }
 
-// Whether a type is a dynamic array (LRM 7.5).
 bool Backend::is_dynarr_type(Ref type) const {
     return types::is_dynarr(mod_.pool, type);
 }
 
-// Whether a type is an associative array (LRM 7.8/7.9).
 bool Backend::is_assoc_type(Ref type) const {
     return types::is_assoc(mod_.pool, type);
 }
 
-// Build one instance scope's state struct: the slots of every signal the
-// instance defines (its unit's locals, or the scope's signals for a module
-// built without units), in that order. Children are NOT nested as fields —
-// each scope owns its own state global, so a child scope recurses into its own
-// anchor and struct. Assigns every covered signal's scope-relative GEP path
-// ({k}). Struct types are deduplicated per module definition: the instances of
-// one unit produce identical field lists (join_twin_slots) and share one
-// identified type. Each call is one scope occurrence and records one Anchor;
-// storage_ptr addresses signals anchor-relative.
+// Children are NOT nested as fields; each scope owns its own state global and
+// recurses into its own anchor and struct. Struct types are deduplicated per
+// module definition: instances of one unit share one identified type.
 void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier) {
     const auto aid = static_cast<uint32_t>(anchors_.size());
     anchors_.push_back(Anchor{ .name = hier, .unit = scope.unit, .unit_key = scope.unit_key });
@@ -233,9 +189,6 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
         an.bind_of.try_emplace(static_cast<uint32_t>(e), static_cast<uint32_t>(an.externs.size()));
         an.externs.push_back(e);
     }
-    // The functions the instance defines, and the ones its declarations import.
-    // As with signals, two declarations can name one function; the first stands
-    // for all of them.
     {
         Anchor& an    = anchors_[aid];
         an.fn_locals  = scope.fn_locals;
@@ -272,11 +225,8 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
     build_scope_struct(scope, aid);
 }
 
-// The state struct of one instance scope: its signals' slots, the waiter-list
-// heads of its virtual-interface members, and its GC card and flag fields.
-// Signals local to a comb group (local_net_) get no field:
-// their path is a def-local index past the struct's last field, which keeps
-// them in the def-local signal table (anchor_signals_) and names no storage.
+// State struct for one instance scope. Local nets (local_net_) are excluded:
+// their path is a def-local index past the struct's last field.
 void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     const std::vector<Signal>& defined = scope.unit == InstanceScope::no_unit ? scope.signals : scope.locals;
     const auto dropped = [&](uint32_t si) { return si < local_net_.size() && local_net_[si] != 0; };
@@ -300,12 +250,8 @@ void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
         slots_[si].path = { static_cast<uint32_t>(fields.size()) };
         fields.push_back(slots_[si].storage_ty);
     }
-    // Waiter-list heads for members some `@(edge vif.sig)` parks on (LRM 25.9).
-    // They live in the definition's own state struct, so a waiter reaches the
-    // head exactly the way it reaches the member: the instance base the handle
-    // gave plus a def-local field index. One head per (member, edge) actually
-    // waited on, shaped like an event object so the intrusive list primitives
-    // serve both without a second engine.
+    // Waiter-list heads for `@(edge vif.sig)` (LRM 25.9). One per (member, edge)
+    // waited on, in the definition's own state struct, shaped like an event object.
     anchors_[aid].vif_head_base = static_cast<uint32_t>(fields.size());
     for (const Signal sig : defined) {
         const auto si = static_cast<uint32_t>(sig);
@@ -321,7 +267,7 @@ void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     uint32_t nflags     = 0;
     for (const Signal sig : defined) {
         SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
-        any_handle    = any_handle || reaches_class_handle(s.ir_type);
+        any_handle    = any_handle || queries_.reaches_class_handle(s.ir_type);
         nflags += assign_gc_flags(s, nflags);
     }
     const uint32_t cards_field = add_gc_cards(fields, any_handle);
@@ -349,8 +295,6 @@ void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     }
 }
 
-// Rebuild every instance's state struct without the local nets
-// classify_local_nets found. Runs before emit_state_global.
 void Backend::relayout_local_nets() {
     if (std::none_of(local_net_.begin(), local_net_.end(), [](uint8_t l) { return l != 0; })) {
         return;
@@ -377,20 +321,15 @@ void Backend::relayout_local_nets() {
     }
 }
 
-// Whether a signal's storage was dropped from its instance's state struct.
 bool Backend::slot_dropped(const SignalSlot& s) const {
     return s.anchor != SignalSlot::no_anchor && !s.path.empty() &&
            s.path.front() >= anchors_[s.anchor].ty->getNumElements();
 }
 
-// Give every instance of a unit the same slot shape for each of its signals.
-// z storage is a may-property, so the join is an OR: an instance whose writers
-// cannot produce z pays the z word its twin needs. A canonical shape (a `ref`
-// actual, a member a virtual interface reaches) is a must, and the slot loop
-// already gives it the z word of a 4-state signal, so the OR imposes it on all
-// the instances. A 2-state signal is the native word in every one. Power-on
-// values (init_z, undriven_mask) stay per instance: they are initializer data,
-// not layout.
+// z storage is a may-property: the join is an OR, so an instance whose writers
+// cannot produce z pays the z word its twin needs. A canonical shape (`ref` actual,
+// virtual-interface member) is a must. Power-on values (init_z, undriven_mask)
+// stay per instance: they are initializer data, not layout.
 void Backend::join_twin_slots() {
     for (const std::vector<Signal>& set : facts_.unit_twins) {
         bool has_z = false;
@@ -410,15 +349,10 @@ void Backend::join_twin_slots() {
     }
 }
 
-// Build the design's state types: per-signal slot / storage types, one
-// struct per module definition (own signals only — every instance scope
-// owns a separate state global, children own theirs), and the root
-// `%clotho.state` = { <unscoped signals...> }. Unscoped signals only occur
-// for a module built without hierarchy info (they form one flat root
-// scope). The NBA shadow region is a separate root-level global, not part
-// of any definition struct, because staging is a backend artifact of which
-// signals the design nonblocking-assigns, not part of a module's declared
-// state.
+// Builds the design's state types: per-signal slot / storage types, one struct per
+// module definition (own signals only), and the root `%clotho.state`. The NBA shadow
+// is a separate global, not part of any definition struct: staging is a backend
+// artifact, not part of a module's declared state.
 void Backend::build_state_types() {
     const auto sigs = mod_.signals();
     slots_.resize(sigs.size());
@@ -428,20 +362,14 @@ void Backend::build_state_types() {
     for (uint32_t i = 0; i < sigs.size(); ++i) {
         slots_[i].vif_rec = vif_nba_[i];
     }
-    // Classify NBA targets up front: which signals nonblocking-assign decides
-    // their shadow and commit layout.
     nba_classify();
 
     // A slot keeps its z word when the may-z analysis cannot prove it z-free
-    // or a pointer ABI (out / inout / ref) needs z storage behind it. The
-    // analysis owns every source of z, a constant table's image included
-    // (ir/Analysis.cpp).
+    // or a pointer ABI needs z storage behind it.
     const std::vector<bool> may_z =
       config_.z_elision ? facts_.may_z : std::vector<bool>(sigs.size(), true);
     const std::vector<bool>& ptr_arg = facts_.ptr_arg;
-    // Semantics, not optimization: computed regardless of config_.z_elision.
-    // An undriven 4-state net powers up z (LRM 6.6); everything else x / 0. A
-    // partially-driven packed net powers its undriven bits z per this mask.
+    // An undriven 4-state net powers up z (LRM 6.6); a partially-driven net uses this mask.
     const std::vector<bool>& undriven = facts_.undriven;
     collect_vif_waits();
     uniform_.assign(sigs.size(), 0);
@@ -454,7 +382,6 @@ void Backend::build_state_types() {
         slot.ir_type     = sigs[i].type;
         slot.width       = lay.width == 0 ? 1 : lay.width;
         slot.four_state  = lay.domain == Domain::Four;
-        // A string slot is an opaque rt_string handle: no planes, no z word.
         if (is_string_type(sigs[i].type)) {
             slot.is_string = true;
             slot.has_z     = false;
@@ -468,21 +395,9 @@ void Backend::build_state_types() {
             }
             continue;
         }
-        // A signal whose type contains an unpacked struct (at any nesting),
-        // or a fixed array over a queue / dynamic-array element, is an
-        // aggregate: a recursive storage mirror (nested StructType /
-        // ArrayType / leaf slots), addressed by a composed GEP path. Its
-        // scalar/string leaves reachable by a static (struct-field-only) path
-        // are enumerated for nonblocking staging.
-        //
-        // A `ref` actual of plain array type deliberately does NOT switch models:
-        // it keeps flat storage and only its ELEMENT SHAPE is canonicalized
-        // below. That is sufficient, because a flat `[N x slot]` over canonical
-        // element slots is byte-identical to the canonical mirror (row-major,
-        // same leaf slot type) — only the GEP shape differs, and both sides
-        // compute the same address. Switching models here instead would leave a
-        // ref-actual array and an ordinary one of the SAME type with different
-        // storage, which a whole-array copy between the two cannot express.
+        // A `ref` actual of plain array type does NOT switch to aggregate storage: it
+        // keeps flat storage because a flat `[N x slot]` over canonical element slots
+        // is byte-identical to the canonical mirror, so both sides compute the same address.
         if (needs_agg_storage(sigs[i].type) ||
             (sigs[i].force_agg && is_agg_abi(sigs[i].type))) {
             slot.is_agg     = true;
@@ -492,8 +407,6 @@ void Backend::build_state_types() {
             collect_static_leaves(sigs[i].type, path, slot.static_leaves);
             continue;
         }
-        // A dynamic-array slot is an opaque rt_dynarr handle ({ data, len }):
-        // no planes, no z word; elements live in its heap buffer.
         if (ty.kind == Type::Kind::DynArray) {
             slot.is_dynarr  = true;
             slot.has_z      = false;
@@ -501,8 +414,6 @@ void Backend::build_state_types() {
             slot.storage_ty = slot.slot_ty;
             continue;
         }
-        // A queue slot is an opaque rt_queue ring handle ({ base, head, len,
-        // cap }): no planes, no z word; elements live in its heap ring buffer.
         if (ty.kind == Type::Kind::Queue) {
             slot.is_queue   = true;
             slot.has_z      = false;
@@ -510,8 +421,6 @@ void Backend::build_state_types() {
             slot.storage_ty = slot.slot_ty;
             continue;
         }
-        // An associative-array slot is an opaque rt_assoc handle ({ impl }):
-        // no planes, no z word; entries live in its heap map.
         if (ty.kind == Type::Kind::Assoc) {
             slot.is_assoc   = true;
             slot.has_z      = false;
@@ -519,9 +428,6 @@ void Backend::build_state_types() {
             slot.storage_ty = slot.slot_ty;
             continue;
         }
-        // A real / shortreal slot stores the IEEE-754 bit pattern in a
-        // 2-state word: never z, so it takes the native single-iW form
-        // below (pool layout gives Domain::Two for floats).
         slot.is_real     = mod_.pool.is_float(leaf_type(sigs[i].type));
         slot.init_z      = undriven[i] && sigs[i].is_net && slot.four_state;
         // A partially-driven net: its undriven bits power on z. Only set for a
@@ -532,20 +438,9 @@ void Backend::build_state_types() {
         if (!slot.init_z && slot.four_state && !pmask.empty()) {
             slot.undriven_mask.assign(pmask.begin(), pmask.end());
         }
-        // A signal is the slot its domain gives it. A 2-state signal is the native
-        // iW (or `[N x { iW }]` memory): it carries no z, whatever the may-z
-        // analysis says of the values written to it, so only a 4-state signal has a
-        // z word to elide. A 4-state signal keeps it unless the analysis proves it
-        // never z -- and always for an actual a callee reaches through a pointer
-        // (a `ref` actual, or the out / inout temp of a call; a user signal is
-        // ptr_arg only by being a ref actual, see make_arg_temp), for a member
-        // reachable through a virtual interface (the access is emitted once per
-        // definition against a base chosen at run time, so it cannot depend on what
-        // the analysis proved about one instance's writers, LRM 25.9), and for the
-        // storage of a bound port (uniform_: a child's code reaches it in every
-        // instance, whichever parent signal it is). Those take the CANONICAL
-        // type-derived shape, the same rule an aggregate leaf follows, so that both
-        // sides of an alias agree without either knowing the other.
+        // A 4-state signal keeps its z word unless the analysis proves it never-z
+        // and none of: ptr_arg, vif_reachable, uniform_. Those take the canonical
+        // type-derived shape (LRM 25.9) so both sides of an alias agree.
         uniform_[i] = i < mod_.port_bound.size() && mod_.port_bound[i] != 0 && !facts_.vif_reachable[i] &&
                       !sigs[i].is_event && ty.kind != Type::Kind::UnpackedArray;
         slot.has_z  = slot.four_state && (may_z[i] || slot.init_z || !slot.undriven_mask.empty() ||
@@ -573,14 +468,9 @@ void Backend::build_state_types() {
         }
     }
 
-    // Shadow staging fields for NBA targets. A shadow mirrors the live
-    // i(2W) / iW planes; a partial target adds a dirty mask. Fields are
-    // grouped into one sub-struct per instance scope (per-definition type,
-    // deduplicated like the state structs), then the unscoped signals'
-    // fields flat behind them: an anchored signal's sh_* indices are
-    // def-local, so twin instances stage through identical constants
-    // (shadow_ptr resolves the instance base). Root shadow layout is
-    // otherwise as before — one struct behind the opaque shadow base.
+    // Shadow staging fields for NBA targets. Per-scope fields go into per-definition
+    // sub-structs so sh_* indices are def-local and twin instances stage through
+    // identical constants.
     if (n_nba_ > 0) {
         const auto add_slot_fields = [&](SignalSlot& slot, std::vector<llvm::Type*>& sf) {
             // An aggregate target shadows each static leaf's mm (and z, for a
@@ -601,9 +491,7 @@ void Backend::build_state_types() {
                 return;
             }
             slot.sh_mm_field = static_cast<uint32_t>(sf.size());
-            // A 2-state target shadows a single iW word (no z shadow).
             sf.push_back(int_ty(slot.four_state ? 2 * slot.width : slot.width));
-            // A never-z target stages no z shadow; sh_z_field stays unused.
             if (slot.has_z) {
                 slot.sh_z_field = static_cast<uint32_t>(sf.size());
                 sf.push_back(int_ty(slot.width));
@@ -654,10 +542,6 @@ void Backend::build_state_types() {
                 add_fields(slots_[i], sf);
             }
         }
-        // Anchored scopes' staging lives in per-instance shadow globals
-        // (Anchor::shadow_gv); the root @clotho.nba.shadow holds only the
-        // unscoped signals' fields, and is skipped entirely when every
-        // NBA target is scope-owned.
         if (!sf.empty()) {
             shadow_ty_ = llvm::StructType::create(ctx_, sf, "clotho.nba.shadow");
         }
@@ -670,7 +554,7 @@ void Backend::build_state_types() {
             if (claimed[i]) {
                 continue;
             }
-            any_handle = any_handle || reaches_class_handle(slots_[i].ir_type);
+            any_handle = any_handle || queries_.reaches_class_handle(slots_[i].ir_type);
             nflags += assign_gc_flags(slots_[i], nflags);
         }
         root_cards_field_ = add_gc_cards(root_fields, any_handle);
@@ -679,10 +563,9 @@ void Backend::build_state_types() {
     state_ty_ = llvm::StructType::create(ctx_, root_fields, "clotho.state");
 }
 
-// A region that can hold a class handle ends in one byte of dirty flag for each RT_GC_CARD_BYTES
-// of what lies before them (Gc.h, rt_gc_roots), so that the card of any place in it is a constant
-// offset from the region's own base, whichever instance's region it is. The fields before the
-// cards keep every offset they had.
+// A region that holds a class handle gets one byte of dirty flag for each
+// RT_GC_CARD_BYTES of what precedes them, so the card of any place is at a
+// constant offset from the region's base.
 uint32_t Backend::add_gc_cards(std::vector<llvm::Type*>& fields, bool any_handle) {
     if (!any_handle) {
         return Anchor::no_cards;
@@ -731,8 +614,6 @@ uint32_t Backend::assign_gc_flags(SignalSlot& s, uint32_t first) {
     return static_cast<uint32_t>((bytes + RT_GC_CFLAG_BYTES - 1) >> RT_GC_CFLAG_SHIFT);
 }
 
-// The shapes collect_gc_containers finds entries for: a container that reaches a class handle is
-// a boundary, and unpacked arrays and structs are looked through.
 bool Backend::holds_gc_container(Ref type) {
     assert(type != Ref::Invalid && "a container search needs a real type");
     [[maybe_unused]] static constexpr uint32_t kWalkStepsMax = 1u << 20;
@@ -744,7 +625,7 @@ bool Backend::holds_gc_container(Ref type) {
         const Ref r = work.back();
         work.pop_back();
         if (types::is_container(mod_.pool, r)) {
-            if (reaches_class_handle(r)) {
+            if (queries_.reaches_class_handle(r)) {
                 return true;
             }
             continue;
@@ -765,11 +646,6 @@ const SignalSlot& Backend::slot_of(Signal s) const {
     return slots_[static_cast<uint32_t>(s)];
 }
 
-// The binding through which the code being lowered reaches `s`: the own
-// instance's extern declaration bound to this very signal. Only code that
-// belongs to an instance has one; a signal of the own instance, and one an
-// installed instance context describes, are addressed through the record or the
-// context instead.
 uint32_t Backend::binding_of(const SignalSlot& s) {
     if (own_anchor_ == SignalSlot::no_anchor || s.anchor == own_anchor_ || ctx_override_for(s)) {
         return no_bind;
@@ -787,8 +663,6 @@ uint32_t Backend::binding_of(const SignalSlot& s) {
     return it->second;
 }
 
-// A field of the own instance's record: the parameter of a thunk row, else the
-// instance's record global.
 llvm::Value* Backend::own_field(uint32_t field, llvm::Type* ty) {
     Anchor& a = anchors_[own_anchor_];
     if (own_ctx_ != nullptr) {
@@ -799,8 +673,6 @@ llvm::Value* Backend::own_field(uint32_t field, llvm::Type* ty) {
     return b_.CreateLoad(ty, gep);
 }
 
-// The address of a signal's storage as a link-time constant: what a binding to
-// the signal holds.
 llvm::Constant* Backend::storage_address(const SignalSlot& s) {
     if (slot_dropped(s)) {
         throw BackendError{ "internal: address of a local net outside its comb group" };
@@ -816,8 +688,6 @@ llvm::Constant* Backend::storage_address(const SignalSlot& s) {
     return llvm::ConstantExpr::getInBoundsGetElementPtr(a.ty, sym(a.state_gv), idx);
 }
 
-// The address of a signal's port in its owner's record as a link-time constant:
-// what a binding to the signal holds besides its storage.
 llvm::Constant* Backend::port_address(const SignalSlot& s) {
     assert(s.anchor != SignalSlot::no_anchor && port_of(s) != nullptr);
     const auto si = static_cast<size_t>(&s - slots_.data());
@@ -864,11 +734,6 @@ bool Backend::port_reachable(const SignalSlot& s) {
            (def_relative_for(s) || binding_of(s) != no_bind);
 }
 
-// An element of `s`'s port, wherever the body being lowered reaches it: through a
-// binding for a signal of another instance (the port's address is a field of the
-// own record, so the code names no field of the owner's), else a field of the
-// record the own instance, an installed instance context, or -- in root's code,
-// which names every instance -- the owner's record global supplies.
 llvm::Value* Backend::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
     const PortLayout* pl = port_of(s);
     assert(pl != nullptr && elem != no_port_elem);
@@ -881,13 +746,6 @@ llvm::Value* Backend::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
     return b_.CreateStructGEP(pl->ty, port, elem);
 }
 
-// Pointer to a signal's whole storage (its slot struct, or its [N x slot]
-// memory). A signal of another instance or of a package is the address of a
-// binding of the own instance. One of the own instance (or one an installed
-// instance context describes) is `@clotho.inst.<hier>.state + the
-// scope-relative field path` -- a real symbol plus a def-local addend -- or,
-// inside a group of the instance, the base loaded from its record. An unscoped
-// signal outside a group keeps the direct root GEP.
 llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
     // A local net of the group being lowered lives in the group's alloca.
     if (!local_alloca_.empty()) {
@@ -901,9 +759,6 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
     // A record's state pointer and its bindings are filled at start-up and never
     // written again, so their loads are invariant: every access of a group body
     // shares one base, and a store to a signal forwards to its later loads.
-    // `clotho.base` names whose storage a base load reaches: "own" for the state
-    // of the instance whose code this is, "foreign" for any other (a binding,
-    // another instance's state pointer). annotate_signal_scope reads it.
     const auto mark = [&](llvm::Value* v, bool own) {
         auto* li = llvm::dyn_cast<llvm::LoadInst>(v);
         if (li == nullptr) {
@@ -915,9 +770,6 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
         return v;
     };
     if (const uint32_t k = binding_of(s); k != no_bind) {
-        // Another instance's (or a package's) signal: its address is a binding
-        // of the own instance, filled at startup, so the code names no storage
-        // of a neighbour.
         return mark(own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_)), false);
     }
     std::vector<llvm::Value*> idx;
@@ -938,10 +790,6 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
     return b_.CreateInBoundsGEP(a.ty, base, idx);
 }
 
-// Address of the waiter-list head for one (member, edge) of the instance the
-// current access names: the same base a member access uses, plus the head's
-// def-local field index (see scope_type). Shaped like an event object, so the
-// intrusive list primitives apply unchanged.
 llvm::Value* Backend::vif_head_ptr(Signal sig, uint32_t edge) {
     const SignalSlot& s   = slot_of(sig);
     const auto        si  = static_cast<uint32_t>(sig);
@@ -950,43 +798,21 @@ llvm::Value* Backend::vif_head_ptr(Signal sig, uint32_t edge) {
         throw BackendError{ "internal: no virtual-interface waiter head for this member" };
     }
     Anchor&      a    = anchors_[s.anchor];
-    // A member of another instance, reached through a binding: the head's address
-    // is an element of the signal's port.
     if (llvm::Value* port = bound_port(s); port != nullptr && port_of(s)->vif[edge] != no_port_elem) {
         const PortLayout& pl = *port_of(s);
         return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), b_.CreateStructGEP(pl.ty, port, pl.vif[edge]));
     }
-    // Exactly storage_ptr's base rule: an instance's own group loads its
-    // instance base rather than bake the instance's symbol.
     llvm::Value* base = def_relative_for(s) ? ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_))
                                             : static_cast<llvm::Value*>(sym(a.state_gv));
     return b_.CreateInBoundsGEP(a.ty, base,
                                 { b_.getInt32(0), b_.getInt32(a.vif_head_base + ord) });
 }
 
-// Pointer to one field of the root NBA shadow struct, addressed through a base
-// pointer loaded from a global rather than a constant offset from `state`.
-//
-// NOTE: the indirection is a deliberate defense against CPU memory-dependence
-// mis-speculation, not an abstraction nicety. The shadow region mirrors the
-// live signal region at a constant distance, so state-relative addressing
-// gives a shadow store and a nearby live load of a *different* signal the same
-// (base register, displacement mod 1024) form whenever the distance's low bits
-// line up (e.g. 256 32-bit NBA targets). Zen 4's memory-renaming predictor
-// keys on exactly that form and falsely forwards the store to the load; each
-// false match is a pipeline resync (~1 per staged signal, 3x sim time on
-// register-file-shaped designs, at any codegen level). Loading the shadow base
-// from a global keeps codegen from folding shadow addresses into
-// state+constant, so the colliding form cannot arise.
-// Whether the code being emitted should address `owner`'s per-instance
-// runtime structures def-relatively, through the instance record: inside a
-// single-scope group or a member function of a group spanning instances, for
-// the signals of the instance that function was emitted for (own_anchor_), and
-// for a virtual interface access. Everything else (tasks, functions, commit
-// functions, signals of another instance a body reaches by hierarchical
-// reference) keeps the absolute/folded form until bindings supply those
-// records too. Either form addresses the same storage; this is codegen policy
-// only.
+// The shadow base is loaded from a global (not state+offset) to prevent Zen 4
+// memory-renaming mis-speculation: the shadow mirrors live state at constant distance,
+// so state-relative addressing would produce a colliding (base, displacement) form.
+// Whether the code being emitted addresses `owner`'s structures def-relatively,
+// through the instance record (own-instance groups and virtual-interface accesses).
 bool Backend::def_relative_for(const SignalSlot& owner) const {
     // A virtual interface access is def-relative by construction: the instance
     // is not known until run time, so there is no absolute form to fold to.
@@ -1003,9 +829,6 @@ bool Backend::def_relative_for(const SignalSlot& owner) const {
 llvm::Value* Backend::shadow_ptr(const SignalSlot& owner, uint32_t field) {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     if (owner.anchor != SignalSlot::no_anchor) {
-        // A signal of another instance, reached through a binding: the address of
-        // the shadow slot is an element of the signal's port, so the code names
-        // nothing of the owner's shadow struct.
         if (llvm::Value* port = bound_port(owner); port != nullptr) {
             const PortLayout& pl = *port_of(owner);
             assert(field >= owner.sh_first && field - owner.sh_first < pl.n_shadow);
@@ -1021,9 +844,7 @@ llvm::Value* Backend::shadow_ptr(const SignalSlot& owner, uint32_t field) {
     return b_.CreateInBoundsGEP(shadow_ty_, base, { b_.getInt32(0), b_.getInt32(field) });
 }
 
-// Per-instance opaque shadow base (@clotho.inst.<hier>.shadow_base):
-// created on first unshared shadow access, filled by main right after the
-// ctx fills. Same one-load opacity as the root shadow_base_gv.
+// Per-instance shadow base global. Same one-load opacity as shadow_base_gv.
 llvm::GlobalVariable* Backend::anchor_shadow_base(Anchor& a) {
     if (a.shadow_base_gv == nullptr) {
         auto* ptr        = llvm::PointerType::getUnqual(ctx_);
@@ -1035,15 +856,6 @@ llvm::GlobalVariable* Backend::anchor_shadow_base(Anchor& a) {
     return sym(a.shadow_base_gv);
 }
 
-// Create the state globals — one per instance scope
-// (@clotho.inst.<hier>.state, own signals only) plus the root
-// @clotho.state for unscoped signals and the standalone NBA shadow global
-// — and record each anchor's lowest owned process index, before any body
-// is emitted (storage_ptr resolves through the anchors). Every global's
-// initializer is its power-on state (see emit_main's comment). A reused
-// definition's shareable accesses instead go through its instance context
-// (ensure_ctx), which main fills at startup before init_state and every
-// process.
 void Backend::emit_state_global() {
     auto* state_gv = new llvm::GlobalVariable(env_->llmod, state_ty_, false,
                                               llvm::GlobalValue::InternalLinkage,
@@ -1056,9 +868,6 @@ void Backend::emit_state_global() {
                                               llvm::GlobalValue::InternalLinkage,
                                               scope_state_initializer(a),
                                               "clotho.inst." + a.name + ".state");
-        // ABI alignment (no explicit override): small scope structs pack
-        // into shared cache lines; 64-byte over-alignment measured +1.5%
-        // hazard3 sim from scattering hot signals across lines.
     }
 
     for (Anchor& a : anchors_) {
@@ -1088,9 +897,6 @@ void Backend::emit_state_global() {
     }
 }
 
-// Lazily create the instance record global (see Anchor). The type is computed
-// by build_instance_ctx_layout; only instances actually addressed through
-// their record materialize a global (and a fill in main).
 llvm::GlobalVariable* Backend::ensure_ctx(Anchor& a) {
     if (a.ctx_gv == nullptr) {
         a.ctx_gv = new llvm::GlobalVariable(root_env_->llmod, a.ctx_ty, false,
@@ -1101,16 +907,9 @@ llvm::GlobalVariable* Backend::ensure_ctx(Anchor& a) {
     return sym(a.ctx_gv);
 }
 
-// The address of one instance-record field. The record is the one the body being
-// emitted was handed (own_ctx_: a member function's first parameter) or, for a
-// single-scope group, the instance's record global. `ctx_override_` redirects it
-// to an instance chosen at run time -- a virtual interface access, whose whole
-// point is that the def-local field constants stay while the record they are
-// read from is whichever instance the handle names (LRM 25.9).
+// Address of one instance-record field. `ctx_override_` redirects to an instance
+// chosen at run time — a virtual interface access (LRM 25.9).
 llvm::Value* Backend::ctx_field_ptr(Anchor& a, uint32_t field) {
-    // An installed context describes ONE instance; a field of any other
-    // instance's record (the own instance's, while it writes through a binding)
-    // comes from that record.
     llvm::Value* rec = nullptr;
     if (ctx_override_ != nullptr && ctx_override_anchor_ != SignalSlot::no_anchor &&
         &a == &anchors_[ctx_override_anchor_]) {
@@ -1125,19 +924,10 @@ llvm::Value* Backend::ctx_field_ptr(Anchor& a, uint32_t field) {
       a.ctx_ty, ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
 }
 
-// A def-relative load of one instance-record field.
 llvm::Value* Backend::ctx_field(Anchor& a, uint32_t field, llvm::Type* ty) {
     return b_.CreateLoad(ty, ctx_field_ptr(a, field));
 }
 
-// The record of the instance a deferred store to `s` lands in, which its
-// replay hands to the wait-queue service so it wakes the instance the value
-// actually reached: through a virtual interface handle the one the handle
-// named; inside a subroutine reached through one, the instance formal 0
-// named (the body-wide override); from a member function its own record; for a
-// signal of another instance the record its binding holds (a value the code
-// only carries -- the replay is root's, which knows every layout); from a
-// single-scope group the instance's record global.
 llvm::Value* Backend::record_ptr(const SignalSlot& s, llvm::Value* vif_ctx) {
     if (vif_ctx != nullptr) {
         return vif_ctx;
@@ -1154,23 +944,14 @@ llvm::Value* Backend::record_ptr(const SignalSlot& s, llvm::Value* vif_ctx) {
     return ensure_ctx(anchors_[s.anchor]);
 }
 
-// The anchor a vif-rooted lvalue's context record describes: its representative
-// signal's own scope. no_anchor when the lvalue is not vif-rooted, which makes
-// the CtxOverride a no-op.
 uint32_t Backend::lvalue_ctx_anchor(const LValueInfo& lv) const {
     return lv.vif_ctx != nullptr && lv.is_signal ? slot_of(lv.sig).anchor : SignalSlot::no_anchor;
 }
 
-// Whether the installed instance context (if any) describes `owner`'s scope,
-// and may therefore supply its bases.
 bool Backend::ctx_override_for(const SignalSlot& owner) const {
     return ctx_override_ != nullptr && owner.anchor == ctx_override_anchor_;
 }
 
-// Materialize a single-scope group's deferred sched-flag pointer at the
-// current insert point (a function entry, so it dominates every use): the
-// group's wake word, in the slot at the record's wake base plus its def-local
-// ordinal. No-op when lower_group chose the absolute constant.
 void Backend::materialize_group_ctx() {
     if (sched_ptr_ != nullptr) {
         return;
@@ -1180,8 +961,6 @@ void Backend::materialize_group_ctx() {
     sched_ptr_ = b_.CreateInBoundsGEP(wake_ty(), sym(wake_gv_), { slot, b_.getInt32(0) });
 }
 
-// Global holding &state->shadow; created on first use, initialized in
-// emit_main right after the state allocation (before any process runs).
 llvm::GlobalVariable* Backend::shadow_base_gv() {
     if (shadow_base_gv_ == nullptr) {
         auto* ptr       = llvm::PointerType::getUnqual(ctx_);
@@ -1191,13 +970,9 @@ llvm::GlobalVariable* Backend::shadow_base_gv() {
     return sym(shadow_base_gv_);
 }
 
-// Pointer to an lvalue's mm (field 0) or z (field 1) word, resolving the
-// selected leaf element for a memory target.
 llvm::Value* Backend::lv_field_ptr(const LValue& lv, uint32_t field) {
     if (lv.is_agg) {
-        // Walk the composed GEP path from the aggregate root to the leaf slot,
-        // then select the leaf's mm (0) / z (1) field. Struct fields and array
-        // indices are indistinguishable to the GEP — both are index operands.
+        // Struct fields and array indices are both GEP index operands.
         std::vector<llvm::Value*> idx;
         idx.reserve(lv.agg_path.size() + 2);
         idx.push_back(b_.getInt32(0));
@@ -1214,10 +989,6 @@ llvm::Value* Backend::lv_field_ptr(const LValue& lv, uint32_t field) {
     return b_.CreateStructGEP(lv.slot_ty, lv.base, field);
 }
 
-// The address of the leaf slot an lvalue designates: lv_field_ptr without the
-// final field select. A guard that has to name the slot itself, to pick it or a
-// stand-in (safe_lvalue, a `ref` binding), forms it here; the ordinary load / store
-// path keeps lv_field_ptr's single GEP.
 llvm::Value* Backend::slot_ptr(const LValue& lv) {
     if (lv.is_agg) {
         return agg_slot_ptr(lv);
@@ -1243,11 +1014,8 @@ LValue Backend::slot_lvalue(const LValueInfo& sel, llvm::Value* slot) {
     return lv;
 }
 
-// An lvalue a runtime routine can write through, or that can be read for a snapshot,
-// whether or not `g` is valid. An invalid place stands in for a scratch slot that
-// starts at the element default (LRM 7.4.5), so what the routine writes goes nowhere
-// and what is read is defined. The caller wakes waiters only for the valid place
-// (`g.when_valid`).
+// An invalid place stands in for a scratch slot at the element default (LRM 7.4.5),
+// so writes go nowhere and reads return the defined default.
 LValue Backend::safe_lvalue(const Guarded& g) {
     if (g.valid() == nullptr) {
         return g.unguarded();
@@ -1273,20 +1041,8 @@ llvm::Constant* Backend::slot_default_const(llvm::StructType* slot_ty, uint32_t 
     return llvm::ConstantStruct::get(slot_ty, fields);
 }
 
-// The words a `ref` actual passes (docs/design/data-model.md): the aliased
-// storage pointer, and — for a place inside a container's heap buffer —
-// the relocation epoch of each container the place is rooted in and that
-// epoch's value now (ref_witness_chain).
-//
-// No site record. A staleness report needs the formal's name, which is the
-// callee's own, and the container's name, which the runtime recovers from the
-// epoch pointer — so nothing about the report is caller knowledge that
-// has to be shipped per call.
-//
-// `slot` is the whole storage of the selected place, whatever its class: a
-// plane slot, a managed handle, or an aggregate image. A bit / part selection
-// is not a place a pointer can name, so it is rejected — the frontend guards
-// it too (is_whole_ref_actual), and this is the defensive backstop.
+// The aliased storage pointer, with relocation epochs for a heap-rooted place.
+// A bit or part selection is rejected: not a valid `ref` actual.
 RefActual Backend::ref_actual_arg(const Guarded& raw, Ref type) {
     // An associative-array element is a DEFERRED place, and a `ref` is its third
     // consumer alongside Load and Store: it needs the address itself. Resolve it
@@ -1295,8 +1051,6 @@ RefActual Backend::ref_actual_arg(const Guarded& raw, Ref type) {
     // exactly as a mutating method on `a[k]` does.
     const Guarded g = raw.is_assoc ? assoc_elem_lvalue(raw, /*for_write=*/true) : raw;
     RefActual     ra;
-    // One witness per container level, outermost first, each sampled now. A
-    // stable place has none.
     for (llvm::Value* ep : g.epoch_chain) {
         ra.epochs.push_back(ep);
         ra.expects.push_back(b_.CreateLoad(b_.getInt64Ty(), ep, "ref.epoch.at.call"));
@@ -1305,19 +1059,10 @@ RefActual Backend::ref_actual_arg(const Guarded& raw, Ref type) {
     return ra;
 }
 
-// The witness chain a `ref` call passes: null for a place that cannot move (a
-// module signal, a frame local, a fixed unpacked array element, a struct member,
-// a class property or a whole container handle, which the callee then never
-// checks), else a caller-frame array of (&epoch, expected epoch) pairs, outermost
-// first, ended by a pair whose epoch is null. One shape whatever the actual, so
-// the formal's signature does not depend on any caller.
 llvm::Value* Backend::ref_queue_bound(const Guarded& actual, Index actual_ix) {
-    // A ref formal passed on keeps the bound it was given.
     if (actual.queue_bound != nullptr) {
         return actual.queue_bound;
     }
-    // Otherwise the declared type of the place the actual names. The shapes with no
-    // single declared type (a class property reached through a handle) pass 0.
     const Inst::Payload& p = ir_->payload(actual_ix);
     std::optional<Ref>   declared;
     switch (ir_->tag(actual_ix)) {
@@ -1375,34 +1120,15 @@ llvm::Value* Backend::ref_witness_chain(const RefActual& ra) {
     return chain;
 }
 
-// Pointer to a ref actual's storage: the aliased place the callee holds.
-// A whole scalar is its slot pointer; an unpacked-array or container element is
-// `&array[idx]`; an aggregate is its image pointer; a managed value is its
-// handle pointer. `type` is the formal's type, which names the image an invalid
-// aggregate binds to.
-//
-// A `ref` formal aliases storage for the whole call, so an invalid element (an
-// out-of-range or x/z index, an absent key) cannot simply be dropped the way a
-// store can -- the callee would hold a live pointer past the array and read and
-// write through it. It binds to a discard slot instead, freshly reset to the
-// element default: the callee's reads see what LRM 7.4.5 / Table 7-1 say an
-// invalid element read yields, and its writes go nowhere, which is the
-// no-operation the same clause requires. Mirrors lv_string_ptr's sink redirect
-// for an invalid string element.
-//
-// The clause does not spell out `ref` binding to an invalid element, so this is
-// the reading of it that keeps both halves of 7.4.5 true; the alternative
-// (aliasing real storage) is memory corruption.
+// Storage pointer the `ref` formal aliases. An invalid element binds to a fresh
+// scratch slot at the element default (LRM 7.4.5): the clause does not specify this
+// case, and the alternative (aliasing real storage) is memory corruption.
 llvm::Value* Backend::ref_actual_ptr(const Guarded& g, Ref type) {
     emit_bounds_reports(g, /*is_write=*/true);
     if (g.is_string || g.is_handle) {
-        // A managed place: the ref aliases the handle itself, so the callee's
-        // deep-copy / mutation lands on the actual.
         return g.is_string ? lv_string_ptr(g, StringUse::Place) : lv_handle_ptr(g, HandleUse::Place);
     }
     if (g.is_agg && !g.agg_leaf) {
-        // An aggregate is addressed by its GEP path; the ABI guarantees the
-        // canonical layout on both sides.
         return agg_place_ptr(g, type);
     }
     if (!g.is_agg) {
@@ -1431,13 +1157,6 @@ llvm::Value* Backend::lv_z_ptr(const LValue& lv) {
     return lv_field_ptr(lv, 1);
 }
 
-// Find each design-wide id (IdFamily) every signal has, and remember each id's
-// value for the startup fill: the ids are elements of the signal's port, so the
-// code that uses one names no number. Which families a signal has is joined over
-// the signals at one position of a state type (the instances of a definition lay
-// out one port), because the sets the ids index are joined over twins
-// (nba_classify) and a virtual interface runs code lowered against one instance
-// on another's record.
 void Backend::assign_id_fields() {
     const size_t n = mod_.signals().size();
     id_val_.assign(n, [] {
@@ -1547,13 +1266,6 @@ void Backend::assign_id_fields() {
     }
 }
 
-// Lay out each definition's ports (see PortLayout): per state type and def-local
-// signal position, what any signal at that position has for a writer -- joined
-// over the instances of the type, so every record of the type holds the same
-// ports in the same fields and a virtual interface can name a member by its
-// representative's -- then give every signal its port and the field that holds
-// it (a rank among the type's ports; the record places the ports after its wake
-// pairs, Anchor::ctx_port_base).
 void Backend::build_ports() {
     const size_t n = mod_.signals().size();
     port_layouts_.clear();
@@ -1611,8 +1323,7 @@ void Backend::build_ports() {
 
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     auto* i32 = b_.getInt32Ty();
-    // The elements of a port are a function of the facts alone; a dynamic bucket's
-    // three pieces are adjacent, so a writer's scan reads one line.
+    // Port elements are a function of the facts alone.
     const auto lay_out = [&](const Facts& f) {
         PortLayout               pl;
         std::vector<llvm::Type*> el;
@@ -1657,7 +1368,6 @@ void Backend::build_ports() {
         return pl;
     };
 
-    // (layout index, rank among the type's ports) per type and position.
     ankerl::unordered_dense::map<llvm::StructType*, std::vector<std::pair<uint32_t, uint32_t>>> placed;
     for (const auto& [ty, facts] : joined) {
         auto& at = placed[ty];
@@ -1773,17 +1483,9 @@ uint32_t Backend::wake_mask(uint32_t si, const PortLayout& pl) const {
     return mask;
 }
 
-// Compute each instance context's type (see Anchor): shared per unit, fields
-// sized from the instance's process count (one block-id field per owned
-// process), the definition's ports, bindings and the rest. Runs after fusion
-// grouping, trigger colouring, wait-queue sizing and build_sched_flags (the
-// process ordinals), before lowering.
-//
-// The block-id field of a group function is indexed by the def-local ordinal of
-// its front process, the same ordinal that names the function and indexes its
-// flag in the sched array. The function's NBA blocks are contiguous, so one
-// field holds their first id, and the field is the same in every instance of a
-// unit because every instance has the same groups.
+// Runs after fusion grouping, trigger colouring, wait-queue sizing and
+// build_sched_flags, before lowering. The block-id field of a group function
+// is indexed by the def-local ordinal of its front process.
 void Backend::build_instance_ctx_layout() {
     assign_id_fields();
     build_ports();
@@ -1829,7 +1531,7 @@ void Backend::build_instance_ctx_layout() {
         a.n_fbind        = static_cast<uint32_t>(a.fn_externs.size());
         a.n_defer        = any_defer_ ? a.n_blk : 0;
         a.n_proc         = design_uses_process_ || any_rng ? a.n_blk : 0;
-        a.n_prog         = has_program_initial() ? 1 : 0;
+        a.n_prog         = queries_.has_program_initial() ? 1 : 0;
         a.n_port         = static_cast<uint32_t>(ty_ports_[a.ty].size());
         a.ctx_blk_base   = kCtxFixed;
         a.ctx_wake_base  = a.ctx_blk_base + a.n_blk;
@@ -1876,19 +1578,9 @@ void Backend::build_instance_ctx_layout() {
     }
 }
 
-// Power-up the state struct: undriven 4-state nets come up Z (LRM 6.6 —
-// must 0, may 1, z all-ones), other 4-state signals X (z 0), 2-state 0.
-// Runtime power-on init: unpacked arrays (memories) and events. Every other
-// scalar signal's power-on value — X for a 4-state plane, an empty inline
-// string handle, a clear nba dirty mask — is a compile-time constant folded
-// into the state global's initializer (`state_initializer`), so no per-signal
-// GEP+store is emitted here. Arrays stay a runtime loop: materialising a
-// large memory's X-fill as a global constant would bloat the JIT object's
-// `.data` (a non-zero pattern cannot go in `.bss`), so it is filled in
-// O(1) emitted instructions instead. A declared event is bound here because
-// its object is allocated (LRM Table 6-7's "New event"), before any PreInit
-// process can trigger or wait on it. The variables are a table one loop walks,
-// so root's code does not grow with the number of instances.
+// Power-up: undriven 4-state nets come up Z (LRM 6.6), other 4-state signals X,
+// 2-state 0. Arrays are filled at runtime: a large memory X-fill as a constant
+// would bloat the JIT object's `.data`. Events are allocated here (LRM Table 6-7).
 void Backend::init_state() {
     std::vector<llvm::Constant*> events;
     for (const SignalSlot& s : slots_) {
@@ -1931,12 +1623,8 @@ void Backend::init_state() {
     }
 }
 
-// Constant power-on initializer for one state global. Every state struct
-// is now flat — field k is signal k's storage (scope-relative path {k}) —
-// so the initializer is a direct per-field loop: each signal gets its
-// power-on constant (slot_const), array leaves zeroinitializer (filled at
-// runtime by `init_state`). The shadow global is all-zero (written before
-// read; masks power on clear).
+// Power-on initializer for one state global. Each field holds signal k's power-on
+// constant; array leaves get zeroinitializer (filled at runtime by init_state).
 llvm::Constant* Backend::state_init_fields(llvm::StructType* ty, const std::vector<const SignalSlot*>& by_field) {
     std::vector<llvm::Constant*> elems;
     elems.reserve(ty->getNumElements());
@@ -1969,12 +1657,9 @@ llvm::Constant* Backend::scope_state_initializer(const Anchor& a) {
     return state_init_fields(a.ty, by_field);
 }
 
-// Value stability samples every scalar slot of instance state: its state global,
-// byte offset and size, under the key the code of its unit names it by, (unit,
-// offset), since every instance of a unit has one layout. Unpacked arrays,
-// strings and aggregates are not sampled (docs/design/feedback.md, "Value
-// stability"), nor a local net, which has no slot. The state globals stay local
-// to root; one exported constant array holds their addresses for the host.
+// Samples every scalar slot of instance state. Unpacked arrays, strings, aggregates,
+// and local nets are excluded. State globals stay local to root; one exported array
+// holds their addresses for the host.
 void Backend::plan_stability() {
     if (config_.stability_report.empty()) {
         return;

@@ -1,8 +1,5 @@
-// The scheduler trace's emission (docs/design/scheduler-trace.md): the calls into the
-// runtime's checker (runtime/Trace.h) that report each spawn, park, wake, dispatch, resume
-// and end of an activation. Planted only in a build with CLOTHO_EXTRA_ASSERTS, when the
-// config asks for the check (SimulationConfig::trace_check); otherwise nothing is emitted
-// and the code the backend generates is what it was without the trace.
+// Scheduler trace emission: calls into runtime/Trace.h for each activation event.
+// Planted only when CLOTHO_EXTRA_ASSERTS and SimulationConfig::trace_check; otherwise no-ops.
 
 #include "ir/llvm/Backend.h"
 
@@ -69,18 +66,17 @@ SourceText Backend::trace_process_text(const Process& proc) {
     return SourceText{ .where = "<unknown>" };
 }
 
-// A NUL-terminated string constant of module `m`, once per text.
 llvm::Constant* Backend::trace_string(llvm::Module& m, const std::string& text) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     const auto key = std::make_pair(static_cast<const llvm::Module*>(&m), text);
-    if (const auto it = trace_strings_.find(key); it != trace_strings_.end()) {
+    if (const auto it = decls_.trace_strings.find(key); it != decls_.trace_strings.end()) {
         return it->second;
     }
     llvm::Constant* init = llvm::ConstantDataArray::getString(ctx_, text);
     auto*           gv   = new llvm::GlobalVariable(m, init->getType(), /*isConstant=*/true,
                                                     llvm::GlobalValue::PrivateLinkage, init, "clotho.trace.str");
     gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    trace_strings_.emplace(key, gv);
+    decls_.trace_strings.emplace(key, gv);
     return gv;
 #else
     (void)m;
@@ -92,7 +88,7 @@ llvm::Constant* Backend::trace_string(llvm::Module& m, const std::string& text) 
 llvm::Constant* Backend::trace_control(llvm::Module& m, uint32_t kind, const std::string& where) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     const auto key = std::make_tuple(static_cast<const llvm::Module*>(&m), kind, where);
-    if (const auto it = trace_controls_.find(key); it != trace_controls_.end()) {
+    if (const auto it = decls_.trace_controls.find(key); it != decls_.trace_controls.end()) {
         return it->second;
     }
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -102,7 +98,7 @@ llvm::Constant* Backend::trace_control(llvm::Module& m, uint32_t kind, const std
     auto*       gv   = new llvm::GlobalVariable(m, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init,
                                                 "clotho.trace.ctl");
     gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    trace_controls_.emplace(key, gv);
+    decls_.trace_controls.emplace(key, gv);
     return gv;
 #else
     (void)m;
@@ -128,9 +124,6 @@ llvm::Constant* Backend::trace_signal_name(Signal sig) {
 #endif
 }
 
-// One entry of a list, from the IR fact lower_wait_edges registers by: the storage of a signal
-// in its own instance (through the virtual interface handle where the wait names a member
-// reached through one), or the object an event control names now.
 Backend::TraceEntry Backend::trace_entry(const WaitEdge& e) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     auto* const    none = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
@@ -164,7 +157,7 @@ llvm::Constant* Backend::trace_shape(llvm::Module& m, Signal sig) {
         return none;
     }
     const auto key = std::make_pair(static_cast<const llvm::Module*>(&m), static_cast<uint32_t>(sig));
-    if (const auto it = trace_shapes_.find(key); it != trace_shapes_.end()) {
+    if (const auto it = decls_.trace_shapes.find(key); it != decls_.trace_shapes.end()) {
         return it->second;
     }
     const llvm::DataLayout& dl     = env_->llmod.getDataLayout();
@@ -189,7 +182,7 @@ llvm::Constant* Backend::trace_shape(llvm::Module& m, Signal sig) {
         gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
         result = gv;
     }
-    trace_shapes_.emplace(key, result);
+    decls_.trace_shapes.emplace(key, result);
     return result;
 #else
     (void)m;
@@ -240,7 +233,7 @@ void Backend::emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::
     const std::string where = trace_here();
     const auto        key   = std::make_tuple(static_cast<const llvm::Module*>(&m), where, static_cast<const llvm::Constant*>(name), path);
     llvm::Constant*   site  = nullptr;
-    if (const auto it = trace_change_sites_.find(key); it != trace_change_sites_.end()) {
+    if (const auto it = decls_.trace_change_sites.find(key); it != decls_.trace_change_sites.end()) {
         site = it->second;
     } else {
         auto* const ty   = llvm::StructType::get(ctx_, { ptr, ptr, i32 });
@@ -248,7 +241,7 @@ void Backend::emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::
         auto*       gv   = new llvm::GlobalVariable(m, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init,
                                                     "clotho.trace.chg");
         gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-        trace_change_sites_.emplace(key, gv);
+        decls_.trace_change_sites.emplace(key, gv);
         site = gv;
     }
     uint32_t     flags = 0;
@@ -342,9 +335,6 @@ llvm::Constant* Backend::emit_trace_park(const TracePark& park) {
         b_.CreateCall(rt_fn("rt_trace_waits_for", b_.getVoidTy(), { ptr, ptr, ptr, i64, ptr }),
                       { hdl_, t.x, t.name, b_.getInt64(t.edge), t.shape });
     }
-    // The park's operand: a delay's ticks, or the record or queue it waits on, which the wake that
-    // ends it names too. The handle carries the thread's home tag, which says which batch a `#0`
-    // waits in.
     llvm::Value* arg = park.delay != nullptr ? park.delay
                        : park.rec != nullptr ? b_.CreatePtrToInt(park.rec, i64)
                                              : static_cast<llvm::Value*>(b_.getInt64(0));
@@ -365,13 +355,11 @@ void Backend::emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceC
     auto* const  i32 = b.getInt32Ty();
     llvm::Value* x   = llvm::ConstantPointerNull::get(ptr);
     if (why.sig.has_value()) {
-        // The storage the writer reaches, as the waiter's list names it.
         assert(&b == &b_ && "a signal cause is emitted by the body's own builder");
         x = storage_ptr(slot_of(*why.sig));
     } else if (why.obj != nullptr) {
         x = why.obj;
     }
-    // The cause, and the ring the push goes onto in the bits above it.
     llvm::Value* cause = b.getInt32(why.kind);
     if (why.ring != nullptr) {
         cause = b.CreateOr(cause, b.CreateShl(why.ring, RT_TRACE_QUEUE_SHIFT));
@@ -593,14 +581,13 @@ void Backend::emit_trace_subscribe_event(llvm::Value* h, llvm::Value* obj, llvm:
 #endif
 }
 
-// A nonblocking statement's constant record (rt_trace_nba_site), once per statement in module `m`.
 llvm::Constant* Backend::trace_nba_site(llvm::Module& m, const TraceNba& t, uint32_t path) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     const std::string where = trace_here();
     const uint32_t    flags = path | t.flags;
     const auto        key   = std::make_tuple(static_cast<const llvm::Module*>(&m), where,
                                               static_cast<const llvm::Constant*>(t.name), flags, t.bits0, t.bits1);
-    if (const auto it = trace_nba_sites_.find(key); it != trace_nba_sites_.end()) {
+    if (const auto it = decls_.trace_nba_sites.find(key); it != decls_.trace_nba_sites.end()) {
         return it->second;
     }
     auto* const     ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -612,7 +599,7 @@ llvm::Constant* Backend::trace_nba_site(llvm::Module& m, const TraceNba& t, uint
             llvm::ConstantInt::get(i32, t.bits1) });
     auto* gv = new llvm::GlobalVariable(m, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, "clotho.trace.nba");
     gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    trace_nba_sites_.emplace(key, gv);
+    decls_.trace_nba_sites.emplace(key, gv);
     return gv;
 #else
     (void)m;
@@ -622,10 +609,6 @@ llvm::Constant* Backend::trace_nba_site(llvm::Module& m, const TraceNba& t, uint
 #endif
 }
 
-// The update the store `lv <= rhs` creates, from the lvalue and the value in the way the staging
-// code computes the bits it writes (merge_sel: the value placed at the select's offset, under the
-// store mask), whichever path then stages it. The planes are spilled to word buffers, as the wide
-// selects' are (sel_plane_buf).
 Backend::TraceNba Backend::trace_nba_of(const LValue& lv, Plane rhs, bool gated) {
     TraceNba t;
 #ifdef CLOTHO_EXTRA_ASSERTS
@@ -636,14 +619,10 @@ Backend::TraceNba Backend::trace_nba_of(const LValue& lv, Plane rhs, bool gated)
     t.flags = gated ? RT_TRACE_NBA_GATED : 0;
     t.name  = lv.is_signal ? trace_signal_name(lv.sig) : nullptr;
     t.dst0  = lv_mm_ptr(lv);
-    // The widest plane of an update that the trace compares. A wider one costs two word buffers of
-    // stack in every frame that has the site and a run of wide operations at it, and the vectors
-    // that wide are memories and buses whose NBAs the narrower ones exercise just the same.
     constexpr uint32_t max_bits = 1024;
     if (lv.wide_dyn || (lv.four_state ? 2 * lv.store_width : lv.store_width) > max_bits) {
-        // A runtime-offset select of a very wide vector stages through rt_wide_ins, which builds no
-        // mask the trace could read, and a plane this wide is not spilled: the target's bytes are not
-        // compared.
+        // A runtime-offset select of a very wide vector uses rt_wide_ins, which builds no mask;
+        // a plane this wide is not spilled.
         t.flags |= RT_TRACE_NBA_OPAQUE;
         return t;
     }
@@ -774,11 +753,6 @@ void Backend::emit_trace_trigger(llvm::Value* obj, uint32_t kind) {
 #endif
 }
 
-// A store of a force or a procedural `assign` (its mark says so), reported after it. A state store reports the
-// storage of the state signal it wrote, an apply the target, its range and the state of the layer that owns it
-// (and, for a net's force statement, the signal that holds the forced value), and the resolver's store the net.
-// Only a plain signal is read: a place that can be invalid, an aggregate or a string is not one a force targets,
-// and an apply to one reports no target, which still settles what its statement owes.
 void Backend::emit_trace_override(Index store, const OverrideMark& mark, const Guarded& g) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     (void)store;

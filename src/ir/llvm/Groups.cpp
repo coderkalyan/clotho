@@ -1,5 +1,3 @@
-// Fusion groups, formed per unit, and the schedule groups that let the groups of
-// several instances share one subscription.
 
 #include "ir/llvm/Backend.h"
 
@@ -20,8 +18,6 @@ namespace clotho::ir::backend {
 
 namespace {
 
-// A process's (signal, edge) events as a sorted, deduplicated list: what two
-// processes must agree on to share a wake set.
 using EventSet = std::vector<std::pair<uint32_t, uint32_t>>;
 
 EventSet canonical_events(const std::vector<WaitEvent>& evs) {
@@ -35,10 +31,7 @@ EventSet canonical_events(const std::vector<WaitEvent>& evs) {
     return key;
 }
 
-// Whether one run of a body may store some signal more than once: two stores with
-// one root, or any store in a body with a loop, which may repeat it. Coarse on
-// purpose, since a false yes only gates a member that did not need it; a store of
-// a frame local is no event and does not count.
+// Coarse on purpose: a false positive only gates an extra member; frame locals do not count.
 bool may_store_twice(const Ir& ir) {
     bool                  loop = false;
     std::vector<uint32_t> roots;
@@ -66,20 +59,12 @@ bool may_store_twice(const Ir& ir) {
     return std::adjacent_find(roots.begin(), roots.end()) != roots.end();
 }
 
-// A fusion group of a unit: def-local process ordinals in the order the group
-// runs them. The same list instantiates in every instance of the unit.
 struct UnitGroup {
     std::vector<uint32_t> ords;
-    // Formed by comb fusion (more than one member, different sensitivities).
     bool comb = false;
-    // Parallel to `ords` in a comb group: each member's trigger bit in the group's
-    // wake word, 0 for a member that is not gated (Backend::trig_bit_).
     std::vector<uint32_t> bits;
 };
 
-// The processes of one unit's instances, by def-local ordinal, and what the
-// groups of the unit are. A process that belongs to no instance forms a unit of
-// one pseudo-instance (anchor no_anchor).
 struct Unit {
     std::vector<uint32_t>              anchors;
     std::vector<std::vector<uint32_t>> procs; // [instance][ordinal] -> flat process index
@@ -90,8 +75,7 @@ struct Unit {
     std::vector<std::vector<uint32_t>> adj;    // wake edges between ordinals, over every instance
 };
 
-// The nodes of `adj` (over 0..n-1, restricted to `live`) that sit on a cycle: a
-// strongly connected component of more than one node. Iterative Tarjan.
+// Iterative Tarjan.
 std::vector<uint8_t> cyclic_nodes(uint32_t n, const std::vector<std::vector<uint32_t>>& adj,
                                   const std::vector<uint8_t>& live) {
     constexpr uint32_t    none = UINT32_MAX;
@@ -155,9 +139,6 @@ std::vector<uint8_t> cyclic_nodes(uint32_t n, const std::vector<std::vector<uint
     return cyclic;
 }
 
-// The longest-path level of each live node of the DAG `adj`: how many producers
-// deep it sits, so running nodes by ascending level (ties by ordinal) runs every
-// producer before its consumers.
 std::vector<uint32_t> dag_levels(uint32_t n, const std::vector<std::vector<uint32_t>>& adj,
                                  const std::vector<uint8_t>& live) {
     std::vector<uint32_t> indeg(n, 0);
@@ -192,10 +173,6 @@ std::vector<uint32_t> dag_levels(uint32_t n, const std::vector<std::vector<uint3
     return level;
 }
 
-// Whether every address `ptr` can be is based on `actual`, none is, or the walk cannot
-// tell: followed back through GEPs, phis and selects to `actual` or to a value that is
-// not based on it -- a global, an alloca, an argument of the merged function, or a
-// loaded pointer, which is never based on an argument the body does not capture.
 enum class Based : uint8_t { Yes, No, Unknown };
 
 Based based_on(llvm::Value* ptr, const llvm::Value* actual) {
@@ -230,7 +207,6 @@ Based based_on(llvm::Value* ptr, const llvm::Value* actual) {
     return yes && !no ? Based::Yes : !yes && no ? Based::No : Based::Unknown;
 }
 
-// The address operands of a memory access, or none for anything else.
 llvm::SmallVector<llvm::Value*, 2> access_pointers(llvm::Instruction& inst) {
     if (auto* load = llvm::dyn_cast<llvm::LoadInst>(&inst)) {
         return { load->getPointerOperand() };
@@ -247,19 +223,7 @@ llvm::SmallVector<llvm::Value*, 2> access_pointers(llvm::Instruction& inst) {
     return {};
 }
 
-// Put the body of `call`'s callee in place of the call and delete the callee, which
-// nothing else calls. The blocks move rather than being copied, the arguments become
-// the call's operands, each return continues after the call, and the callee's static
-// allocas join the caller's entry block, where SROA promotes them. This is what LLVM's
-// inliner would do to the call, without its per-call-site cost model and without
-// running the baseline function passes over the callee once on its own and again in
-// the caller.
-//
-// A noalias argument becomes what the inliner keeps of it: a scope that every access
-// based on the argument is in and every access that cannot be based on it is
-// `!noalias` to, declared where the body starts. Only for an argument the body does not
-// capture, so that no pointer it loads can be one based on the argument; the inliner
-// asks the same question instruction by instruction.
+// Noalias scope applies only to arguments the body does not capture.
 void absorb_sole_callee(llvm::CallInst* call) {
     llvm::Function* const callee = call->getCalledFunction();
     llvm::Function* const caller = call->getFunction();
@@ -335,14 +299,7 @@ void absorb_sole_callee(llvm::CallInst* call) {
 
 } // namespace
 
-// S1: how an always process waits for its leading list. The list is a wait at the top of
-// the process's forever loop (LRM 9.2.2, 9.4.2). A process whose body cannot arm its wake
-// word (TagInfo::arms_wake) has that wait done once by the seed, as entries in the buckets
-// and on the event objects of the list (subscribed_statically): the entries stay live, and
-// they are inert whenever the process is elsewhere, because the word is held set from the
-// wake to the re-arm before the next park (S2). A body that does arm it parks at a wait
-// where the word reads "not queued", so there the entries are not inert, and the process
-// waits at the top of its loop as a dynamic waiter instead (waits_at_head).
+// LRM 9.2.2, 9.4.2. Bodies that arm their own wake word wait dynamically at the loop head.
 bool Backend::subscribed_statically(uint32_t k) const {
     const Process& p = mod_.processes()[k];
 
@@ -355,48 +312,8 @@ bool Backend::waits_at_head(uint32_t k) const {
     return p.activation == Activation::Always && !p.wait_events.empty() && facts_.processes[k].arms_wake;
 }
 
-// Fusion groups. A group is ONE function lowered from a unit's code and run
-// with an instance's record, so which processes fuse, in what order, and whether
-// the group is a thunk are decided on the unit, never on an instance's context:
-// every instance of a unit gets the same groups, in the same order, from the
-// same ordinals. A group never mixes instances. What differs between instances
-// (which global signal a port is bound to, what drives it, what sits in a cycle
-// through the parent) enters as a fact joined over them: processes fuse only if
-// they would in EVERY instance, and are left alone if they should not in ANY.
-// With one instance that is exactly the decision of the instance's own context.
-//
-// V1 static process fusion: processes with an identical canonical sensitivity set
-// and self_start flag run as one group, so the fused wake set equals every
-// member's own wake set -- each body still runs exactly when its own trigger
-// fires, and activation counts are unchanged by construction (no
-// over-evaluation possible). Running members back-to-back fixes one of the
-// LRM-allowed same-instant orders (members run in the unit's order: by ordinal).
-//
-// A process is fusable only when:
-//  - it is an Always with a static sensitivity list;
-//  - its body has no suspension point (no #delay, no intra-body @/wait, no
-//    task call — a suspended fused body would stall its siblings);
-//  - it does not blocking-write a signal in its own sensitivity set (the
-//    write would re-wake an already-ran sibling in the unfused schedule,
-//    but lands mid-body under the group's held sched flag when fused).
-//
-// Comb fusion merges dependent comb-eligible singletons within an instance, in
-// producer-before-consumer order, to run in one activation on the union
-// sensitivity (docs/design/comb-logic.md has the LRM as-if argument). Two
-// facts carry the legality: the sched flag is held across the fused body, so an
-// intra-group store cannot re-enqueue the group (the downstream member already
-// runs later in the same activation with final values); and change detection
-// makes a spuriously-run member (pure, reads unchanged) write no changes and wake
-// nobody. Groups are connected components of the wake graph so independent cones
-// are never yoked together (a union sensitivity across unrelated cones would
-// run every body per trigger); nontrivial SCCs (comb loops) keep re-wake fixpoint
-// iteration. The wake graph is the union, over the instances, of the edges
-// between processes of one instance (a wake edge to another instance's process
-// is an ordinary wake: the groups are scheduled normally), so a member order
-// that is topological for it is topological in every instance.
-//
-// Then the groups of different instances that wait on the same events become
-// the rows of one schedule group (build_sched_groups).
+// Fusion is decided per unit across all instances so every instance gets identical groups.
+// Processes fuse only when eligible in every instance; nontrivial SCCs stay on re-wake iteration.
 void Backend::compute_fusion_groups() {
     const auto all    = mod_.processes();
     const auto nprocs = static_cast<uint32_t>(all.size());
@@ -413,49 +330,20 @@ void Backend::compute_fusion_groups() {
     comb_gated_   = 0;
     comb_evicted_ = 0;
 
-    // Position of each process in sub_order_ (its scheduled rank).
     std::vector<uint32_t> pos(nprocs, 0);
     for (uint32_t i = 0; i < nprocs; ++i) {
         pos[sub_order_[i]] = i;
     }
 
-    // Whether process k can lower into a thunk group: a suspension-free
-    // always-with-sensitivity (is_simple_always) the thunk lowering may take.
-    //
-    // A member that can reach a $urandom draw is excluded whatever its shape:
-    // a thunk has no frame to keep the xoshiro state in, so its stream would
-    // restart on every activation. is_simple_always already rejects a body
-    // holding a draw ITSELF (tag_info().blocks_thunk); this covers the ones
-    // that reach one through a call.
-    //
-    // A reactive-home process is excluded too, for a tagged-pointer reason: its
-    // static subscription has to carry kReactiveHomeTag (bit 1) so the wake
-    // path picks the reactive ring, and a thunk "handle" is a function pointer
-    // carrying the thunk tag (bit 0). The two tags are mutually exclusive by
-    // construction -- see kReactiveHomeTag -- so a pointer holding both would
-    // read as neither reactive (the test is bit 1 set AND bit 0 clear) nor as a
-    // maskable thunk, and the drain would call two bytes past the function.
-    // Costs a coroutine frame for each of a program's continuous assigns, a
-    // handful of processes in a testbench; the thunk path exists for wide
-    // combinational designs, which are Active-home by definition.
-    //
-    // The verdict is part of every fusion key below, so a group is a thunk
-    // exactly when its members are.
+    // Bodies reaching $urandom cannot be thunks (no frame for RNG state).
+    // Reactive-home processes cannot be thunks (bit 0 and bit 1 tags are mutually exclusive).
     const auto thunkable = [&](uint32_t k) {
         return config_.thunk && facts_.processes[k].simple_always && !all[k].reactive_home && !rng_procs_[k];
     };
 
-    // Group size is capped so one fused function cannot grow arbitrarily large
-    // (function size / frame size / compile time). Rows of a schedule group are
-    // not capped: they are calls, not code.
+    // Group size is capped; schedule group row counts are not.
     constexpr size_t group_cap = 256;
 
-    // -- The units: which processes are the same process in each instance.
-    //
-    // Flatten expands a unit's processes into every instance in the unit's own
-    // order, so a process is named by its def-local ordinal (the index in the
-    // instance's list, which is also its flag's index in the instance's sched
-    // array). The processes of no instance are one pseudo-instance.
     std::vector<Unit> units;
     {
         std::vector<std::vector<uint32_t>> by_anchor(anchors_.size());
@@ -491,10 +379,6 @@ void Backend::compute_fusion_groups() {
             units.back().procs.push_back(std::move(of_none));
         }
     }
-    // Instances of one unit own the same processes, shaped alike (partition
-    // merges them only when their IR is identical). A unit whose instances
-    // disagree anyway -- which nothing should produce -- is formed instance by
-    // instance instead of trusting its ordinals.
     {
         const auto same_shape = [&](uint32_t p, uint32_t q) {
             const Process& a = all[p];
@@ -526,19 +410,7 @@ void Backend::compute_fusion_groups() {
         units = std::move(checked);
     }
 
-    // -- V1: bucket fusable processes by (the canonical events in every
-    // instance, self_start, reactive_home, thunkable), in ordinal order;
-    // everything else is its own group.
-    //
-    // The events are part of the key per instance, because two ports bound to
-    // one signal in one instance and to two in another are one sensitivity in
-    // the first and two in the second: they fuse only if they are one in all.
-    //
-    // reactive_home is part of the key because a group is ONE function pushed
-    // onto ONE ring: the seed loop makes a single push decision for it and its
-    // static subscription records a single home tag, so fusing a program's
-    // continuous assign (LRM 24.3.1, reactive-home) with a design one would
-    // run half the group in the wrong region.
+    // LRM 24.3.1. `reactive_home` is in the key because a group pushes onto one ring.
     for (Unit& u : units) {
         const auto m = static_cast<uint32_t>(u.procs.front().size());
         u.thunk.assign(m, 0);
@@ -577,16 +449,8 @@ void Backend::compute_fusion_groups() {
         }
     }
 
-    // -- Comb fusion: every comb-eligible process of an instance joins one group,
-    // run in producer-before-consumer order (docs/design/comb-logic.md).
     if (config_.fuse && config_.comb_fuse && nprocs >= 2) {
-        // Candidates: comb-eligible, joined over the instances (eligible in all,
-        // on no cycle in any). The wake graph over ordinals is the union, over
-        // the instances, of the edges between two processes of one instance; a
-        // cycle only the union closes (one instance wires A before B, another B
-        // before A) leaves no order that works for both, so those processes stay
-        // on the re-wake path too.
-        // Writers of each signal, for the segment keys below.
+        // Union cycles across instances stay on the re-wake path.
         std::vector<std::vector<uint32_t>> writers(mod_.signals().size());
         for (uint32_t k = 0; k < nprocs; ++k) {
             for (const Signal s : facts_.processes[k].body.writes) {
@@ -624,19 +488,7 @@ void Backend::compute_fusion_groups() {
                 u.cand[o] = cyclic[o] != 0 ? 0 : u.cand[o];
             }
 
-            // One group per segment (docs/design/comb-logic.md): a
-            // candidate's key is the set of the instance's comb inputs it reaches
-            // backward through candidates. A comb input is a signal it waits on that
-            // another instance writes, or that a comb process of its own instance
-            // left out of the group writes (one on a cycle); a register (written by
-            // a clocked or initial process of the instance) ends the walk. Splitting
-            // by exact key is what lets a parent's logic before and after a child
-            // run in separate groups, so the scheduler can run the child between
-            // them instead of the whole instance twice.
-            //
-            // A signal is named in a key by where the unit first reads it, (ordinal,
-            // position in its wait list): unit code, so the same in every instance.
-            // The keys are joined over the instances, as the candidates are.
+            // Split by exact backward comb-input set so a child runs between parent segments.
             const std::vector<uint32_t> level = dag_levels(m, u.adj, u.cand);
             std::vector<uint32_t>       topo;
             for (uint32_t o = 0; o < m; ++o) {
@@ -700,10 +552,7 @@ void Backend::compute_fusion_groups() {
                 std::sort(c.begin(), c.end(), [&](uint32_t a, uint32_t b) {
                     return level[a] != level[b] ? level[a] < level[b] : a < b;
                 });
-                // Gated members: one whose body may store a signal twice in a run runs
-                // only when its own trigger fired, and holds one bit of the group's wake
-                // word for it (trig_bit_). A member past the word's bits leaves the group
-                // and runs on its own subscription, as it would unfused.
+                // Members past kTriggerBits leave the group and run on their own subscription.
                 UnitGroup g;
                 g.comb         = true;
                 uint32_t gated = 0;
@@ -732,11 +581,6 @@ void Backend::compute_fusion_groups() {
         }
     }
 
-    // -- Instantiate: every instance of a unit gets the unit's groups. Groups are
-    // numbered by their first process (declaration order, as the seed loop and
-    // the subscription order expect), and a group's number in its unit -- the
-    // key the unit-code statistic compares by -- is its position among the unit's
-    // groups by first ordinal.
     struct Placed {
         uint32_t              unit;
         uint32_t              ordinal;
@@ -791,13 +635,7 @@ void Backend::compute_fusion_groups() {
     }
     triggers_ = std::any_of(trig_bit_.begin(), trig_bit_.end(), [](uint32_t b) { return b != 0; });
 
-    // A group subscribes the events of its members: the canonical deduped union
-    // for a fused group, the member's raw list for a singleton (V1 groups: the
-    // union equals the front member's set). A comb group runs every member in
-    // producer-before-consumer order on each activation, so a signal only its own
-    // members write never needs to wake it: its subscription is the union less
-    // those. Writers are direct stores; comb members make no calls
-    // (CombFuse::HasCall).
+    // Comb groups exclude signals written only by their own members from their subscription.
     group_events_.resize(groups_.size());
     std::vector<std::vector<uint32_t>> writers_of(mod_.signals().size());
     for (uint32_t k = 0; k < all.size(); ++k) {
@@ -810,14 +648,7 @@ void Backend::compute_fusion_groups() {
     }
     for (uint32_t g = 0; g < groups_.size(); ++g) {
         if (groups_[g].size() == 1) {
-            // Only a statically subscribed group subscribes (the seed loop in
-            // emit_active_run). A Preponed or Observed process may still carry
-            // wait_events naming the edge its own body tests for, but it is run
-            // explicitly and never woken; a process that waits at its head is woken
-            // through the dynamic buckets (wait_counts). wait_counts sizes the
-            // static lists from this list, and a list's scan walks every entry up
-            // to that count, so leaving those events here would reserve an entry
-            // nothing ever fills.
+            // Only statically subscribed groups contribute to static wait_counts.
             if (subscribed_statically(groups_[g].front())) {
                 group_events_[g] = all[groups_[g].front()].wait_events;
             }
@@ -848,19 +679,7 @@ void Backend::compute_fusion_groups() {
     build_sched_groups(pos);
 }
 
-// The schedule groups: what the seed loop creates one handle for and subscribes
-// once. Fusion groups of one or several instances that wait on the very same
-// (signal, edge) set (every instance's clocked group on one shared clock) are
-// the ROWS of one schedule group: one subscription, one scheduled flag, one
-// dispatcher running each row's group function with that row's instance record.
-// Every instance of a unit forms the same rows, so which schedule group a unit's
-// group lands in is the only thing that varies, and it is link glue.
-//
-// Only thunk groups share, and only the ones whose members all wait on the same
-// events (everything but a comb group): a member of such a group never writes a
-// signal of that set, so no row can be woken by another's store, whatever order
-// they run in. A comb group's members wake each other by design and are ordered
-// for it, within their instance only. It is its own schedule group.
+// Only non-comb thunk groups share a schedule group.
 void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
     const auto all = mod_.processes();
     sched_.clear();
@@ -880,8 +699,6 @@ void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
         sched_of_[g] = static_cast<uint32_t>(sched_.size());
         sched_.push_back(SchedGroup{ .rows = { g } });
     }
-    // Rows run in scheduled-rank order (the order the unfused FIFO would have
-    // popped them); the group subscribes at its earliest member's rank.
     const auto rank = [&](uint32_t g) {
         uint32_t r = UINT32_MAX;
         for (const uint32_t k : groups_[g]) {
@@ -902,39 +719,11 @@ void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
         }
     }
 }
-// The function the scheduler holds for each schedule group: the coroutine ramp
-// of a coroutine group, and for a thunk group the entry that runs its rows.
-//
-//   entry(wake, record, wheel):
-//     row_1(record_1, wheel) ... row_n(record_n, wheel)
-//     wake word = 0                             re-arm: ready to be woken
-//
-// A thunk group's handle is the address of its wake slot in clotho.wake (the wake
-// word, the handle itself, the entry and the record: StateLayout.cpp,
-// build_sched_flags), and the drain hands the entry that slot and the record it
-// finds there. So the entry owns the group's scheduled flag, held across
-// every row: a store of any row finds the group queued and cannot re-enqueue it;
-// that is the timeline a fused body has always had. A row is a group function
-// taking its instance's record, which addresses everything of its own instance
-// through it, and the wake word through the pointer it is passed.
-//
-// A group of one row is the unit's code: its entry sits in the row's unit
-// module, once per row function however many instances run it, and runs the row
-// with the record it is handed. A row that only its entry runs is moved into it
-// once every entry exists (absorb_sole_callee), so the baseline pipeline sees one
-// function per group, not a body and a wrapper for its inliner to merge. No code
-// of root is per instance. Several rows span units: the dispatcher is link glue
-// in root, which names each row's record itself, and its calls are the cost of
-// having no code of one unit inline in another.
-//
-// No entry is noalias on its slot: wakers write the wake word through pointers
-// of their own. A row's `ctx` is noalias all the same, because the word reaches
-// the row as a parameter of its own and never through `ctx`.
+// No entry is noalias on its wake slot; a row's `ctx` is noalias because the word is separate.
 std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm::Function*>& group_fns) {
     auto*                        ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto*                        fnty   = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty, ptr_ty, ptr_ty }, false);
     std::vector<llvm::Function*> fns(sched_.size(), nullptr);
-    // The entry of each row function that has one.
     std::map<llvm::Function*, llvm::Function*> unit_entry;
     for (uint32_t s = 0; s < sched_.size(); ++s) {
         const SchedGroup& sg = sched_[s];
@@ -979,15 +768,11 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
             llvm::Value*   rec = aid != SignalSlot::no_anchor ? static_cast<llvm::Value*>(ensure_ctx(anchors_[aid]))
                                                               : llvm::ConstantPointerNull::get(ptr_ty);
             std::vector<llvm::Value*> args{ rec, wheel_ };
-            // One function serves every row of its unit: called from here once per
-            // instance, it stays a call (inlined it would be copied into each).
             if (!one) {
                 group_fns[r]->addFnAttr(llvm::Attribute::NoInline);
             }
             b_.CreateCall(group_fns[r]->getFunctionType(), sym(group_fns[r]), args);
         }
-        // Parked again at its static control: the trace sees it before the word that lets a waker
-        // push it reads "not queued".
         if (trace_on()) {
             const SourceText at = trace_process_text(mod_.processes()[sg.front]);
             emit_trace_thunk_park(flag, resolve_ ? at.where : fn_->getName().str());
@@ -995,9 +780,6 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         b_.CreateStore(b_.getInt64(0), flag); // re-arm: ready to be woken
         emit_thunk_return();
         fns[s] = fn_;
-        // Swapped as one: the dispatcher, whose slot holds it, and each row it calls
-        // that its unit's copy must define for the recompiled calls to bind to (a row
-        // local to root is copied with the dispatcher anyway).
         swap_entries_.push_back(
           SwapEntry{ .module = fn_->getParent()->getModuleIdentifier(), .symbol = fn_->getName().str() });
         for (const uint32_t r : sg.rows) {
@@ -1007,8 +789,6 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
             }
         }
     }
-    // A row that only its own entry runs becomes that entry's body. A dispatcher in
-    // root calls a row through a declaration, which gave the row external linkage.
     for (const auto& [row, entry] : unit_entry) {
         if (row->hasOneUse() && row->hasLocalLinkage()) {
             absorb_sole_callee(llvm::cast<llvm::CallInst>(row->user_back()));
@@ -1016,7 +796,6 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         swap_entries_.push_back(
           SwapEntry{ .module = entry->getParent()->getModuleIdentifier(), .symbol = entry->getName().str() });
     }
-    // A row of several instances' dispatchers is listed once.
     const auto key = [](const SwapEntry& e) { return std::tie(e.module, e.symbol); };
     std::ranges::sort(swap_entries_, {}, key);
     const auto dup = std::ranges::unique(swap_entries_, {}, key);
@@ -1025,9 +804,6 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
     return fns;
 }
 
-// The entry of a group of one row, in the row's unit module: `entry(wake, record,
-// wheel)` for the instance `record` names, whose wake slot `wake` is. The entry
-// is the same code for every instance of the unit and names none.
 llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     const uint32_t ua   = group_unit_anchor_[g0];
     auto*          ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -1060,25 +836,7 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     return entry;
 }
 
-// A signal is local to its comb group when the group's activation is its whole
-// life, so the group keeps it in an alloca and instance state has no slot for it:
-//  - every process that reads, writes or waits on it is a member of that group,
-//    and no function names it;
-//  - one process writes it, with a whole-signal store at the top level of its
-//    body that comes before every load of it there (so, members running in
-//    producer-before-consumer order, no read ever sees a value from an earlier
-//    activation);
-//  - nothing else can reach it: no waiters (a comb group does not subscribe to
-//    what only it writes), no port, no binding or virtual-interface access, no
-//    event, packed storage only, and no VCD in the design ($dumpvars is decided
-//    at run time);
-//  - the same holds for that signal in every instance of the unit, whose code is
-//    shared.
-// Declaration initializers (PreInit) do not count: they write instance state,
-// which a local net's readers never look at.
-//
-// Runs before the wait queues and the ports exist, so "only its group names it"
-// stands in for "no waiter, no port"; lower_group checks that against them.
+// Local nets must hold in every instance of the unit; PreInit stores do not count.
 void Backend::classify_local_nets() {
     const auto all  = mod_.processes();
     const auto sigs = mod_.signals();
@@ -1101,11 +859,6 @@ void Backend::classify_local_nets() {
     const auto touch = [&](uint32_t s, int64_t g) {
         owner[s] = owner[s] == none ? g : (owner[s] == g ? g : many);
     };
-    // Every signal an IR body names at all: a Signal instruction or a handle in a
-    // side table (a wait's event list, a $readmem target, a virtual interface
-    // member), which Ir::rebased visits whatever tag carries it. Runs before the
-    // wait queues and ports exist, so "only its group names it" stands in for
-    // "no waiter, no port, no other reader".
     struct Names final : HandleMapper {
         std::function<void(uint32_t)> on;
         uint32_t map(HandleFamily family, uint32_t handle) override {
@@ -1120,9 +873,7 @@ void Backend::classify_local_nets() {
         names.on = [&](uint32_t s) { touch(s, g); };
         (void)ir.rebased(names);
     };
-    // A gated member may skip an activation (trig_bit_), so a net it writes keeps its
-    // value across activations, and one it reads must be the stored value: either
-    // way the net needs its state slot.
+    // Gated members may skip activations, so nets they write or read need state slots.
     std::vector<uint8_t> gated(sigs.size(), 0);
     for (uint32_t k = 0; k < all.size(); ++k) {
         if (all[k].activation == Activation::PreInit) {
@@ -1151,7 +902,6 @@ void Backend::classify_local_nets() {
         if (g < 0) {
             continue;
         }
-        // The first top-level whole-signal store of each signal, and the first load.
         const Ir&                         ir = all[k].ir;
         std::map<uint32_t, uint32_t>      store_at;
         for (const Index i : ir.root()) {
@@ -1182,8 +932,7 @@ void Backend::classify_local_nets() {
     std::vector<uint8_t> ok(sigs.size(), 0);
     for (uint32_t s = 0; s < sigs.size(); ++s) {
         const SignalSlot& slot = slots_[s];
-        // A thunk group only: a coroutine group's lowering sets up no alloca, so
-        // it keeps every net in state.
+        // Thunk groups only.
         ok[s] =
           owner[s] >= 0 && thunk_group_[static_cast<uint32_t>(owner[s])] && slot.anchor != SignalSlot::no_anchor &&
           group_unit_anchor_[static_cast<uint32_t>(owner[s])] == slot.anchor && writers[s] == 1 && first_full[s] != 0 &&
@@ -1191,8 +940,6 @@ void Backend::classify_local_nets() {
           !slot.is_array && types::storage_class(mod_.pool, sigs[s].type) == types::StorageClass::Plane &&
           slot.storage_ty != nullptr;
     }
-    // Agree across the instances of a unit: a signal is named by its owner's state
-    // type and its field path there.
     std::map<std::pair<llvm::Type*, std::vector<uint32_t>>, uint8_t> unit_ok;
     for (uint32_t s = 0; s < sigs.size(); ++s) {
         const SignalSlot& slot = slots_[s];
@@ -1228,22 +975,13 @@ uint32_t Backend::trigger_mask(uint32_t g, Signal sig) const {
     return mask;
 }
 
-// A gated member runs exactly when the LRM would run it unfused (9.4.2): an event
-// on one of the signals it waits on happened since the group last ran. An event
-// from outside the group set the member's bit in the group's wake word, through the
-// static list entry the group subscribed with (trigger_mask), whether or not the
-// group was queued already; one from an earlier member's store is in that signal's
-// changed flag, which every changing store sets, including one a later store of the
-// same activation reverts (LRM 4.3). Members run producer-before-consumer, so every
-// store of a member's in-group input precedes the member.
+// LRM 9.4.2, 4.3.
 void Backend::open_group_triggers(const std::vector<uint32_t>& members) {
     group_trig_ = nullptr;
     chg_track_.clear();
     if (std::none_of(members.begin(), members.end(), [&](uint32_t m) { return trig_bit_[m] != 0; })) {
         return;
     }
-    // The thunk path keeps sched_ptr_ null, since a row touches no flag but the one
-    // its entry holds; the word is read here only.
     llvm::Value* word = sched_ptr_;
     if (word == nullptr && own_anchor_ != SignalSlot::no_anchor) {
         materialize_group_ctx();

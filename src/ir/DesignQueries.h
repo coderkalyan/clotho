@@ -1,0 +1,161 @@
+// Questions the LLVM backend asks about a frozen Module: which subroutines
+// program and reactive code reach, whether and how far the design forks, which
+// bodies can reach a $finish, and which types can reach a collected object.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <ankerl/unordered_dense.h>
+
+#include "ir/Ir.h"
+#include "ir/Module.h"
+
+namespace clotho::ir {
+
+class DesignQueries {
+public:
+    explicit DesignQueries(const Module& mod)
+      : mod_(mod) {}
+
+    // Ceiling for fork-child ring slots. The two unbounded shapes (recursion and virtual dispatch)
+    // saturate to this value.
+    static constexpr size_t kMaxForkRingSlots = 1024;
+
+    // Peak live activations of each function body, over the static call and spawn graph.
+    //
+    //     mult(process) = 1
+    //     mult(f)       = Σ over call / spawn edges (b -> f) of mult(b)
+    //
+    // The sum is over edges, not distinct sources: `fork t(); t(); join` gives t mult 2.
+    //
+    // Two shapes make no finite bound possible; both set exact = false with mult saturated to
+    // kMaxForkRingSlots: recursion, and virtual task calls followed only to their static target.
+    // A join_any / join_none site accumulates children with no static limit; its subtree saturates.
+    struct BodyActivations {
+        std::vector<size_t> mult;
+        // Reachable from a fork child through call or spawn edges. A capacity with a chain term
+        // adds only these.
+        std::vector<uint8_t> from_fork;
+        // False when no finite bound exists and `mult` is saturated throughout.
+        bool exact = false;
+    };
+
+    bool design_uses_home_arg() const {
+        return design_uses_home_arg_;
+    }
+
+    uint32_t program_proc_count() const {
+        return program_proc_count_;
+    }
+
+    bool reactive_has_delay() const {
+        return reactive_has_delay_;
+    }
+
+    bool reaches_class_handle(Ref type);
+
+    bool has_preponed() const;
+
+    // Whether the design files a `cover` site's counts (ir::Severity::Cover).
+    bool has_cover_sites() const;
+
+    bool has_observed() const;
+
+    bool has_program() const;
+
+    bool has_program_initial() const;
+
+    bool has_reactive_continuous() const;
+
+    bool has_renba() const;
+
+    bool is_reactive_fn(FunctionId id) const;
+
+    void build_program_fns();
+
+    bool is_program_fn(FunctionId id) const;
+
+    void collect_home_callees(const Ir&                                   ir,
+                              const std::vector<std::vector<FunctionId>>& slot_fns,
+                              const std::vector<std::vector<FunctionId>>& iface_fns,
+                              std::vector<FunctionId>&                    out) const;
+
+    void build_shared_home_fns();
+
+    bool is_reactive_home_fn(FunctionId id) const;
+
+    bool is_shared_home_fn(FunctionId id) const;
+
+    void build_reactive_fns();
+
+    bool reaches_fork(const Ir& ir);
+
+    static bool is_shuffle(const Ir& ir, Index i);
+
+    static bool ir_draws_rng(const Ir& ir);
+
+    static bool scan_finish(const Ir& ir, std::vector<FunctionId>* out);
+
+    std::vector<uint8_t> compute_may_finish(std::vector<uint8_t>* direct_out = nullptr) const;
+
+    size_t fork_child_count() const;
+
+    bool design_forks();
+
+    BodyActivations body_activations() const;
+
+    size_t fork_ring_slots() const;
+
+    static bool ir_has_expect_wait(const Ir& ir);
+
+    static bool ir_has_delay(const Ir& ir);
+
+    bool frame_may_hold_gc_ref(const Function& f);
+
+    bool frame_may_hold_gc_ref(const Process& p);
+
+    bool ir_may_hold_gc_ref(const Ir& ir);
+
+    bool design_has_finish();
+
+private:
+    const Module& mod_;
+
+    // Functions reachable as reactive code (build_reactive_fns).
+    std::vector<bool> reactive_fns_;
+
+    // Whether any reactive body contains a #delay; lower_finish must empty the re-inactive batch
+    // if true, whatever order the bodies lower in.
+    bool reactive_has_delay_ = false;
+
+    // Functions reachable from program code (build_program_fns).
+    std::vector<bool> program_fns_;
+
+    // Whether reactive-home code reaches the body (reactive_home_fns_) and whether ordinary code
+    // reaches it too (shared_home_fns_). A body both reach reads the calling thread's home (LRM 24.3.1).
+    std::vector<bool> reactive_home_fns_;
+    std::vector<bool> shared_home_fns_;
+
+    // Whether any body reads the `home` ramp parameter. The parameter is in every signature;
+    // this says whether any body uses it.
+    bool design_uses_home_arg_ = false;
+
+    // Number of program `initial` processes for the LRM 24.3 implicit-finish countdown.
+    // Zero elides the mechanism.
+    uint32_t program_proc_count_ = 0;
+
+    std::optional<bool> design_has_finish_;
+
+    std::optional<bool>                 design_forks_;
+
+    // Memoized reaches_class_handle() per type Ref; design-wide because the answer depends only
+    // on the intern pool.
+    ankerl::unordered_dense::map<uint32_t, bool> reaches_class_handle_;
+};
+
+} // namespace clotho::ir

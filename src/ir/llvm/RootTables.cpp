@@ -1,17 +1,3 @@
-// Root from tables: what differs per instance or per group is data, and the code of
-// root is a few loops over it, the same size for any design (docs/design/
-// modular-compilation.md, step 3).
-//
-//   - the instance records are the initializers of their globals;
-//   - the groups that run once (PreInit, Preponed, Observed, Re-NBA, Final) are a
-//     table behind `clotho.run_once`;
-//   - the seed creates the handle of every group, starts the ones that start now and
-//     subscribes the sensitive ones, from the rows of `clotho.seed.*` behind
-//     `clotho.seed`.
-//
-// A table is built in the order the straight-line code used to be emitted in, so
-// the order of what has an order (the rings' contents, the links of an event's
-// waiter list) is what it always was.
 
 #include "ir/llvm/Backend.h"
 
@@ -19,7 +5,6 @@ namespace clotho::ir::backend {
 
 namespace {
 
-// What a row of the seed says of its group (the `kind` word).
 constexpr uint32_t kSeedFlag      = 1; // set the group's wake word before it is queued
 constexpr uint32_t kSeedRingShift = 1; // the ring it is queued on, two bits (SeedRing)
 constexpr uint32_t kSeedRingMask  = 3;
@@ -30,30 +15,16 @@ enum SeedRing : uint32_t { RingNone, RingActive, RingReactive, RingCont };
 
 } // namespace
 
-// The power-on value of every instance record, as the initializer of its global, and
-// the other constants main used to store: the entry and record of each thunk group
-// (in its clotho.wake slot), the trigger masks of the guarded ones (clotho.wake.mask) and
-// the static waiter lists (clotho.wait.static). Nothing here is code, so nothing
-// grows with the instance count but data.
-//
-// A record is filled from facts the compile knows: where the instance's storage is,
-// what its ports hold of the owner's side (ids, dump-var index, shadow, wake
-// lists), the instances its bindings name. Only what a run changes is not: the
-// wake slots (the seed fills their handles) and the counters.
 void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
     auto* const ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto* const null   = llvm::ConstantPointerNull::get(ptr_ty);
-    // The drain hands the entry of a group of one row its record (its wake slot),
-    // whether or not the row's code ever addressed it.
     for (const SchedGroup& sg : sched_) {
         const uint32_t ua = group_unit_anchor_[sg.rows.front()];
         if (sg.thunk && sg.rows.size() == 1 && ua != SignalSlot::no_anchor) {
             ensure_ctx(anchors_[ua]);
         }
     }
-    // A binding names the record of the instance that owns its signal or its
-    // function, so that record must exist before anything is filled; creating it
-    // can make the owner an instance with bindings of its own to fill.
+    // Ensure owner records exist before filling bindings.
     for (bool grew = true; grew;) {
         grew = false;
         for (Anchor& a : anchors_) {
@@ -77,8 +48,6 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
         }
     }
 
-    // Every record field starts as zero; `ports` holds the elements of each port
-    // field.
     struct Record {
         std::vector<llvm::Constant*>              fields;
         std::vector<std::vector<llvm::Constant*>> ports;
@@ -130,28 +99,20 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
         if (a.first_vcd >= 0) {
             set(ai, kCtxFirstVcd, b_.getInt32(static_cast<uint32_t>(a.first_vcd)));
         }
-        // The instance's name, which its code reads for `%m` and banners.
         set(ai, a.ctx_name_base, sym(inst_path_global(ai)));
-        // The flat ids of the `disable` targets and covergroup types it declares.
         for (uint32_t k = 0; k < a.disable_locals.size(); ++k) {
             set(ai, a.ctx_dis_base + k, b_.getInt32(a.disable_locals[k]));
         }
         for (uint32_t k = 0; k < a.cover_locals.size(); ++k) {
             set(ai, a.ctx_cov_base + k, b_.getInt32(a.cover_locals[k]));
         }
-        // The waiter queue of each `expect` it declares, which both halves of the
-        // statement reach through the record.
         for (uint32_t k = 0; k < a.expect_locals.size(); ++k) {
             set(ai, a.ctx_expect_base + k, sym(expect_queue(a.expect_locals[k])));
         }
-        // The DPI scope each context import it declares runs in.
         for (uint32_t k = 0; k < a.dpi_ctx_locals.size(); ++k) {
             const Function& fn = mod_.function(a.dpi_ctx_locals[k]);
             set(ai, a.ctx_dpi_base + k, b_.getInt32(dpi_scope_of(fn, fn.dpi_scope)));
         }
-        // The imports this instance's code reads: where each signal is, who owns it
-        // (nobody, for a package's) and where its port is in the owner's record
-        // (nowhere, for a signal with no port).
         for (uint32_t k = 0; k < a.bind_used.size(); ++k) {
             if (a.bind_used[k] == 0) {
                 continue;
@@ -162,8 +123,6 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
                 s.anchor != SignalSlot::no_anchor ? static_cast<llvm::Constant*>(sym(anchors_[s.anchor].ctx_gv)) : null);
             set(ai, a.ctx_bind_base + 3 * k + 2, port_of(s) != nullptr ? port_address(s) : null);
         }
-        // The functions this instance's code calls in other instances: whose record
-        // each is passed.
         for (uint32_t k = 0; k < a.fbind_used.size(); ++k) {
             if (a.fbind_used[k] == 0) {
                 continue;
@@ -180,14 +139,8 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
             if (pl == nullptr) {
                 continue;
             }
-            // The signal's port: its ids, dump-var index, shadow slots, static waiter
-            // lists (the address of this instance's own, which holds exactly its own
-            // subscribers, or of the empty one), dynamic buckets and vif waiter heads.
             const uint32_t rank = port_field_[si];
             const auto     put  = [&](uint32_t elem, llvm::Constant* v) { set_port(ai, rank, elem, v); };
-            // A canonical port (uniform) holds every id and the dump-var index
-            // whether or not this instance has them, and its readers test for
-            // no_id and -1 at run time.
             const bool canon = uniform(sj);
             for (uint32_t f = 0; f < kIdFamilies; ++f) {
                 if (pl->id[f] != no_port_elem && id_val_[si][f] != no_id) {
@@ -203,7 +156,6 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
             }
             if (pl->mask != no_port_elem) {
                 const uint32_t mask = wake_mask(si, *pl);
-                // The code of the port's writers was emitted for the joined bits.
                 assert((mask & ~pl->need) == 0 && (pl->all & ~mask) == 0 &&
                        "an instance's wake mask lies within its port's joined bits");
                 put(pl->mask, b_.getInt32(mask));
@@ -230,8 +182,6 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
         assert(anchors_[aid].ctx_gv != nullptr && "a block id is filled into a record that exists");
         set(aid, field, b_.getInt32(first_id));
     }
-    // Each owned process's design-wide index, which its instance's code reads for
-    // its control block and its random stream, and each program instance's index.
     for (uint32_t k = 0; k < mod_.processes().size(); ++k) {
         const uint32_t pa = proc_sched_anchor_[k];
         if (pa != SignalSlot::no_anchor && anchors_[pa].ctx_gv != nullptr && anchors_[pa].n_proc != 0) {
@@ -244,18 +194,11 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
             set(pa, anchors_[pa].ctx_prog_base, b_.getInt32(inst));
         }
     }
-    // The first wake slot of each instance, from which its code finds the slots and
-    // masks of the processes it owns.
     for (uint32_t ai = 0; ai < anchors_.size(); ++ai) {
         if (anchors_[ai].ctx_gv != nullptr) {
             set(ai, anchors_[ai].ctx_wake_base, b_.getInt32(anchors_[ai].wake_base));
         }
     }
-    // The entry each thunk group's handle runs and the record it is handed, in the
-    // group's wake slot: the handle is the slot's address (the seed), and the drain
-    // finds both beside the word. Only the entry of a group of one row of one
-    // instance reads the record (emit_unit_entry); a dispatcher addresses each
-    // row's record itself.
     auto* const                  wty = wake_ty();
     auto* const                  word0 = llvm::ConstantInt::get(sched_word_ty(), 0);
     std::vector<llvm::Constant*> slots(n_wake_, llvm::ConstantAggregateZero::get(wty));
@@ -273,8 +216,6 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
         slots[wake_slot_[sched_[g].front]] = llvm::ConstantStruct::get(wty, { word0, null, sym(procs[g]), rec });
     }
     wake_gv_->setInitializer(llvm::ConstantArray::get(llvm::cast<llvm::ArrayType>(wake_gv_->getValueType()), slots));
-    // Where the host swaps a unit entry for a recompiled one (docs/design/TIERING.md,
-    // "Swapping code"): the slots and their count, by a name it can look up.
     if (config_.tier_up_after.has_value()) {
         auto* const ty  = llvm::StructType::get(ctx_, { llvm::PointerType::getUnqual(ctx_), b_.getInt64Ty() });
         auto* const tab = new llvm::GlobalVariable(root_env_->llmod,
@@ -285,7 +226,6 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
                                                    kSwapWakeSymbol);
         tab->setDSOLocal(true);
     }
-    // The static waiter lists, whose entries the seed's subscriptions planned.
     for (uint32_t si = 0; si < sta_list_.size(); ++si) {
         for (uint32_t e = 0; e < 3; ++e) {
             assert((sta_list_[si][e] == 0 || sta_next_[si][e] == sta_table_[sta_list_[si][e]]) &&
@@ -315,40 +255,35 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
     }
 }
 
-// `clotho.run_once(table, count, wheel, stops)`: for each row `{ ramp, first argument }`,
-// build the group's frame, run its body to completion and release it. What a
-// region's groups are is the table's business, so this is one function for every
-// region and every design. When `stops` is set and a $finish has been taken, no
-// further row starts: only the Final rows run after a $finish.
 llvm::Function* Backend::run_once_fn() {
-    if (run_once_fn_ != nullptr) {
-        return run_once_fn_;
+    if (decls_.run_once_fn != nullptr) {
+        return decls_.run_once_fn;
     }
     InRoot in_root(*this);
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* const i32  = b_.getInt32Ty();
     auto* const ramp = llvm::FunctionType::get(ptr, { ptr, ptr }, false);
-    run_once_fn_ =
+    decls_.run_once_fn =
       llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr, i32, ptr, b_.getInt1Ty() }, false),
                              llvm::Function::InternalLinkage,
                              "clotho.run_once",
                              env_->llmod);
-    run_once_fn_->addFnAttr(llvm::Attribute::NoInline);
-    llvm::Value* const table = run_once_fn_->getArg(0);
-    llvm::Value* const count = run_once_fn_->getArg(1);
-    llvm::Value* const wheel = run_once_fn_->getArg(2);
-    llvm::Value* const stops = run_once_fn_->getArg(3);
+    decls_.run_once_fn->addFnAttr(llvm::Attribute::NoInline);
+    llvm::Value* const table = decls_.run_once_fn->getArg(0);
+    llvm::Value* const count = decls_.run_once_fn->getArg(1);
+    llvm::Value* const wheel = decls_.run_once_fn->getArg(2);
+    llvm::Value* const stops = decls_.run_once_fn->getArg(3);
     table->setName("table");
     count->setName("count");
     wheel->setName("wheel");
     stops->setName("stops");
 
     llvm::IRBuilder<> tb(ctx_);
-    auto* const       entry = llvm::BasicBlock::Create(ctx_, "entry", run_once_fn_);
-    auto* const       head  = llvm::BasicBlock::Create(ctx_, "once.head", run_once_fn_);
-    auto* const       body  = llvm::BasicBlock::Create(ctx_, "once.body", run_once_fn_);
-    auto* const       done  = llvm::BasicBlock::Create(ctx_, "once.done", run_once_fn_);
-    auto* const       live  = design_has_finish() ? llvm::BasicBlock::Create(ctx_, "once.live", run_once_fn_) : body;
+    auto* const       entry = llvm::BasicBlock::Create(ctx_, "entry", decls_.run_once_fn);
+    auto* const       head  = llvm::BasicBlock::Create(ctx_, "once.head", decls_.run_once_fn);
+    auto* const       body  = llvm::BasicBlock::Create(ctx_, "once.body", decls_.run_once_fn);
+    auto* const       done  = llvm::BasicBlock::Create(ctx_, "once.done", decls_.run_once_fn);
+    auto* const       live  = queries_.design_has_finish() ? llvm::BasicBlock::Create(ctx_, "once.live", decls_.run_once_fn) : body;
     tb.SetInsertPoint(entry);
     tb.CreateBr(head);
     tb.SetInsertPoint(head);
@@ -366,7 +301,6 @@ llvm::Function* Backend::run_once_fn() {
     llvm::Value* fn  = tb.CreateLoad(ptr, tb.CreateStructGEP(row, r, 0));
     llvm::Value* arg = tb.CreateLoad(ptr, tb.CreateStructGEP(row, r, 1));
     llvm::Value* hdl = tb.CreateCall(ramp, fn, { arg, wheel });
-    // The processes of these regions have no row of their own to name them by.
     emit_trace_spawn(tb, hdl, RT_TRACE_ORG_PROCESS, "<run-once process>", nullptr);
     emit_trace_dispatch(tb, hdl, RT_TRACE_RUN_ONCE);
     tb.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });
@@ -375,15 +309,9 @@ llvm::Function* Backend::run_once_fn() {
     tb.CreateBr(head);
     tb.SetInsertPoint(done);
     tb.CreateRetVoid();
-    return run_once_fn_;
+    return decls_.run_once_fn;
 }
 
-// Run every group of `which` once: a call of `clotho.run_once` on the table of the
-// groups, which is built the first time and shared by every site that runs them
-// (the Preponed groups run at time zero and at every step).
-//
-// A group of these activations is lowered as a coroutine whose body has no timing,
-// so one resume runs it to completion and destroy releases the frame.
 void Backend::emit_run_once(Activation which, llvm::Value* wheel, const std::vector<llvm::Function*>& procs) {
     auto it = run_tables_.find(which);
     if (it == run_tables_.end()) {
@@ -408,7 +336,6 @@ void Backend::emit_run_once(Activation which, llvm::Value* wheel, const std::vec
     if (table == nullptr) {
         return;
     }
-    // The checker is told which region's bodies run (R4.1): the bodies carry no origin of their own.
     uint32_t once = 0;
     switch (which) {
         case Activation::PreInit: once = RT_TRACE_ORG_PREINIT; break;
@@ -425,24 +352,7 @@ void Backend::emit_run_once(Activation which, llvm::Value* wheel, const std::vec
     emit_trace_once(0);
 }
 
-// The seed. Every group the drain runs (not the ones that run once, above) has a row
-// of `clotho.seed.rows`, in the order the groups were created in, except that the
-// groups of the always processes that wait at their head (waits_at_head) come first:
-//
-//   { ramp, first argument, wake word, kind, static list subscriptions }
-//
-// `clotho.seed` makes the group's handle (the ramp's frame, or for a thunk group, with
-// no ramp, the address of its wake slot with bit 0 set), sets its wake word if it
-// starts now, and queues it on its ring in its turn. The groups that start after every
-// other body (always_comb, LRM 9.2.2.2) are queued afterwards, in `clotho.seed.late`
-// order. A group that is on some static waiter list then gets the handle those lists
-// push into its wake slot: the lists themselves are constant data (plan_static_subscribe)
-// and name the group by its slot. A persistent event waiter is linked onto its object
-// in `clotho.seed.events` order, which is the order of the waiter list the
-// straight-line code made.
-//
-// Nothing is decided at run time that the compile did not: in what order the lists'
-// entries are, which ring a group goes on.
+// LRM 9.2.2.2. `waits_at_head` groups lead `clotho.seed.rows`.
 void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& procs) {
     const auto all      = mod_.processes();
     auto* const ptr_ty  = llvm::PointerType::getUnqual(ctx_);
@@ -461,9 +371,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
     std::vector<uint32_t> row_of(procs.size(), ~0u);
     std::vector<uint32_t> late;
     std::array<bool, 4>   rings{};
-    // The trace's view of each row (docs/design/scheduler-trace.md): what created it, the control
-    // its static subscription parks at, and that subscription's list, which the IR's wait events
-    // give and the buckets do not.
     struct TraceRow {
         llvm::Constant* origin = nullptr;
         llvm::Constant* ctl    = nullptr;
@@ -474,25 +381,14 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
     std::vector<std::vector<llvm::Constant*>> trace_entries(procs.size());
     auto* const                               trace_entry_ty = llvm::StructType::get(ctx_, { ptr_ty, ptr_ty, i64, ptr_ty });
 
-    // Schedule groups with an always_comb / always_latch member start after every other
-    // body. A fused group is ONE body, so a continuous assignment fused with such a
-    // procedure starts with it: 4.9.1 and 4.7 leave the order of its time-zero
-    // evaluation open, and keeping the fusion is what the procedure's cone is worth.
-    // `g` numbers SCHEDULE groups, which are fewer than the fusion groups once rows
-    // merge, so the members are those of the group's rows, never `groups_[g]`. The
-    // rows of a schedule group share one handle and one seed decision, so one late
-    // row starts them all late.
+    // LRM 4.9.1, 4.7. One late row defers the entire schedule group.
     const auto starts_late = [&](uint32_t g) {
         return std::any_of(sched_[g].rows.begin(), sched_[g].rows.end(), [&](uint32_t row) {
             return std::any_of(groups_[row].begin(), groups_[row].end(),
                                [&](uint32_t m) { return all[m].starts_after_procedures; });
         });
     };
-    // The groups in the order their rows are made, which is the order they are queued for
-    // the first drain. An always that waits at its head goes first: its first run only
-    // registers it, and it has to be listening before any other body runs, as a static
-    // subscription (made before the drain, S4) is. The others keep the order they were
-    // created in.
+    // `waits_at_head` groups must run first so they are listening before other bodies execute.
     std::vector<uint32_t> order;
     order.reserve(procs.size());
     for (const bool head : { true, false }) {
@@ -523,63 +419,32 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         }
         uint32_t ring = RingNone;
         if (subscribed_statically(k)) {
-            // Subscribed below. A continuously-active process (continuous assign / port
-            // copy / always_comb) also runs once now, so it settles from the pre-init
-            // values rather than waiting for an input edge that a declaration
-            // initializer never generates. It runs body-first then parks on its wait,
-            // so later input changes still wake it.
-            //
-            // Marked scheduled as it is enqueued: a seed-time store from a process
-            // draining earlier in the same first drain (an initial block) services this
-            // static subscription and would re-push the already-queued handle without
-            // the flag, so N such processes overflow the nproc-sized active queue. The
-            // flag is cleared when the body reaches its wait-suspend (lower_process).
+            // Mark scheduled when enqueued so an early seed-time store cannot double-queue it.
             if (p.self_start) {
                 row.kind |= kSeedFlag;
                 if (starts_late(g)) {
-                    // always_comb / always_latch (LRM 9.2.2.2): queued behind every other
-                    // body, so it runs once they have all started.
+                    // LRM 9.2.2.2.
                     row.kind |= kSeedLate;
                     ring = p.reactive_home ? RingCont : RingActive;
                 } else if (p.reactive_home) {
-                    // A reactive-home group -- a program's continuous assign (LRM
-                    // 24.3.1) -- settles in slot 0's REACTIVE region rather than its
-                    // Active one, so its stores land after the design has settled and
-                    // design readers of what it drives are woken into the Active region
-                    // of the next iteration of 4.4.2's loop. A ring entry is a bare
-                    // handle either way: the home tag belongs to a PARKED handle. Its
-                    // ring is the reactive CONTINUOUS one, which the reactive drain
-                    // empties before the reactive ring a program `initial` is seeded
-                    // on, so no program code starts ahead of the copy that feeds it.
+                    // LRM 24.3.1, 4.4.2. Reactive-home continuous groups start on the reactive continuous ring.
                     ring = RingCont;
                 } else {
                     ring = RingActive;
                 }
             }
         } else if (p.activation == Activation::Reactive) {
-            // A program `initial` (LRM 24.3) starts in the Reactive region, so it is
-            // seeded onto the reactive ring instead of the active one. Marked scheduled
-            // as it is enqueued, for the reason above: anything that pushes it again
-            // before it runs double-queues it, here by a FORCE-WAKE (`$exit`, LRM 24.7,
-            // names every `initial` of its program instance by static control block).
+            // LRM 24.3, 24.7. Marked scheduled so a force-wake cannot double-queue it.
             row.kind |= kSeedFlag;
             ring = RingReactive;
         } else if (starts_late(g)) {
-            // An always_comb / always_latch that reads nothing has no wait list; it
-            // still runs once, after the others.
             row.kind |= kSeedLate;
             ring = p.reactive_home ? RingCont : RingActive;
         } else {
-            // A process that starts running now: an initial, an always that loops in its
-            // body, or one that waits for its list at its head (waits_at_head), which runs
-            // only as far as that wait.
             ring = RingActive;
         }
         row.kind |= ring << kSeedRingShift;
         rings[ring] = true;
-        // A static subscription of a reactive-home group records its handle with the
-        // continuous home tag, the only place the home can be stated: the always-loop's
-        // park never re-records it.
         if (p.reactive_home && design_uses_reactive_) {
             row.kind |= kSeedTag;
         }
@@ -589,13 +454,10 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         row_of[g] = static_cast<uint32_t>(rows.size());
         rows.push_back(row);
         if (trace_on()) {
-            // Where the group is: its process, resolved, or else the function the scheduler holds.
             SourceText at = trace_process_text(p);
             if (!resolve_) {
                 at.where = procs[g]->getName().str();
             }
-            // What the checker holds the group to (R15, R17, R25): the IR's facts about its
-            // processes, read here and not from the choices above, which are what it checks.
             const auto any_member = [&](auto&& pred) {
                 return std::any_of(sched_[g].rows.begin(), sched_[g].rows.end(), [&](uint32_t row) {
                     return std::any_of(groups_[row].begin(), groups_[row].end(), [&](uint32_t m) { return pred(all[m]); });
@@ -626,11 +488,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         return;
     }
 
-    // The static subscriptions, in topological order of the blocking-write wake graph
-    // (compute_subscription_order): list entry order is subscription order, the FIFO
-    // drain pops in list order, so a settle wave runs producers before consumers and
-    // each acyclic cascade settles in one wave. A schedule group subscribes once, at
-    // its earliest member's rank, with its canonical event set and its wake slot.
+    // Static subscriptions are emitted in topological order.
     std::vector<bool> subscribed(procs.size(), false);
     struct EventSub {
         uint32_t        row;
@@ -650,7 +508,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         assert((!all[f].reactive_home || !design_uses_reactive_ || design_uses_reactive_cont_) &&
                "a continuous tag needs the continuous ring's strip");
         for (const WaitEvent& w : sched_[g].events) {
-            // Only a comb group has gated members, and it is a schedule group of its own.
             const uint32_t  trig = trigger_mask(sched_[g].rows.front(), w.signal);
             StaticSub       s    = plan_static_subscribe(w.signal, static_cast<uint32_t>(w.edge), wake_slot_[f], trig);
             llvm::Constant* name = trace_on() ? trace_string(root_env_->llmod, mod_.signal(w.signal).name) : nullptr;
@@ -669,8 +526,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         }
     }
 
-    // The trace's tables: one row per seed row, the list of each row's static subscription, and
-    // the name of the variable of each persistent event waiter.
     auto* const           trace_row_ty   = llvm::StructType::get(ctx_, { ptr_ty, ptr_ty, ptr_ty, i32 });
     llvm::GlobalVariable* trace_rows_gv  = nullptr;
     llvm::GlobalVariable* trace_names_gv = nullptr;
@@ -706,7 +561,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         }
     }
 
-    // The tables.
     auto* const row_ty = llvm::StructType::get(ctx_, { ptr_ty, ptr_ty, ptr_ty, i32, i32 });
     llvm::GlobalVariable* const row_gv = [&] {
         std::vector<llvm::Constant*> v;
@@ -748,7 +602,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
     }
     const bool any_tag = std::any_of(rows.begin(), rows.end(), [](const Row& r) { return (r.kind & kSeedTag) != 0; });
 
-    // `clotho.seed(wheel)`.
     InRoot in_root(*this);
     const auto ip = b_.saveIP();
     auto* const seed = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty }, false),
@@ -759,7 +612,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
     const auto block = [&](const char* name) { return llvm::BasicBlock::Create(ctx_, name, seed); };
     b_.SetInsertPoint(block("entry"));
 
-    // Queue `h` on the ring `ring` names (an i32 value); a row of no ring queues nothing.
     const auto push = [&](llvm::Value* ring, llvm::Value* h) {
         auto* const done = block("seed.queued");
         auto* const sw   = b_.CreateSwitch(ring, done, 3);
@@ -773,8 +625,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
             emit(b_, h);
             b_.CreateBr(done);
         };
-        // The checker sees a queued group as a wake of the activation the seed just created, onto
-        // the ring the arm pushes to.
         const auto seeded = [&](llvm::IRBuilder<>& b, llvm::Value* v, uint32_t queue) {
             emit_trace_wake(b, v, { .kind = RT_TRACE_SEED, .ring = b.getInt32(queue) });
         };
@@ -790,7 +640,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         return b_.CreateStructGEP(row_ty, b_.CreateInBoundsGEP(row_ty, row_gv, i), f);
     };
     const auto handle_slot = [&](llvm::Value* i) { return b_.CreateInBoundsGEP(handles_ty, handles_gv, { b_.getInt32(0), i }); };
-    // for (i = 0; i < n; ++i) body(i)
     const auto count_loop = [&](uint32_t n, const char* name, auto&& body) {
         auto* const pre  = b_.GetInsertBlock();
         auto* const head = block((std::string(name) + ".head").c_str());
@@ -807,8 +656,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         b_.CreateBr(head);
         b_.SetInsertPoint(done);
     };
-    // The handle a subscription records: the group's, with the continuous home tag when
-    // the row says so.
     const auto sub_handle = [&](llvm::Value* i, llvm::Value* kind) -> llvm::Value* {
         llvm::Value* h = b_.CreateLoad(ptr_ty, handle_slot(i));
         if (!any_tag) {
@@ -819,7 +666,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         return b_.CreateIntToPtr(b_.CreateOr(b_.CreatePtrToInt(h, i64), tag), ptr_ty);
     };
 
-    // Create and start, in the order of the groups.
     count_loop(static_cast<uint32_t>(rows.size()), "seed", [&](llvm::Value* i) {
         llvm::Value* ramp = b_.CreateLoad(ptr_ty, row_field(i, 0));
         llvm::Value* wake = b_.CreateLoad(ptr_ty, row_field(i, 2));
@@ -828,11 +674,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         auto* const  coro  = block("seed.coro");
         auto* const  join  = block("seed.join");
         b_.CreateCondBr(b_.CreateICmpEQ(ramp, llvm::ConstantPointerNull::get(ptr_ty)), thunk, coro);
-        // A thunk group is not ramped (no frame): its "handle" is the address of its wake
-        // pair with the low bit set, so the drain calls the entry stored there directly
-        // instead of resuming a coroutine. Pairs are aligned, so bit 0 is a free tag; coro
-        // handles (rt_alloc) leave it clear. The tagged pointer flows through subscription
-        // and queue push unchanged.
+        // Bit 0 marks a thunk handle (the aligned wake-slot address).
         b_.SetInsertPoint(thunk);
         llvm::Value* tagged = b_.CreateIntToPtr(b_.CreateOr(b_.CreatePtrToInt(wake, i64), b_.getInt64(1)), ptr_ty);
         b_.CreateBr(join);
@@ -853,7 +695,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
             emit_trace_seed_row(h, tfield(0, ptr_ty), tfield(1, ptr_ty), tfield(2, ptr_ty), tfield(3, i32),
                                 b_.CreateICmpEQ(ring_of(kind), b_.getInt32(RingNone)));
         }
-        // The time-zero settle run must evaluate every member: every trigger bit set.
+        // Set all trigger bits for the time-zero settle run.
         auto* const flag = block("seed.flag");
         auto* const next = block("seed.next");
         b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(kind, b_.getInt32(kSeedFlag)), b_.getInt32(0)), flag, next);
@@ -861,17 +703,12 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         b_.CreateStore(b_.getInt64(~uint64_t{ 0 }), wake);
         b_.CreateBr(next);
         b_.SetInsertPoint(next);
-        // A group that starts late is queued below; every other in its turn.
         llvm::Value* in_turn = b_.CreateSelect(b_.CreateICmpNE(b_.CreateAnd(kind, b_.getInt32(kSeedLate)), b_.getInt32(0)),
                                                b_.getInt32(RingNone), ring_of(kind));
         push(in_turn, h);
     });
 
-    // The time-zero run of an always_comb / always_latch (LRM 9.2.2.2, 9.2.2.3): "after
-    // all initial and always procedures have been started so that the outputs of the
-    // procedure are consistent with the inputs". Both rings are FIFO, so enqueuing
-    // these after every other body makes each of them run after those have started. A
-    // continuous assignment is not a procedure and keeps its source position above.
+    // LRM 9.2.2.2, 9.2.2.3.
     if (late_gv != nullptr) {
         count_loop(static_cast<uint32_t>(late.size()), "late", [&](llvm::Value* j) {
             llvm::Value* i = b_.CreateLoad(i32, b_.CreateInBoundsGEP(late_gv->getValueType(), late_gv, { b_.getInt32(0), j }));
@@ -879,8 +716,6 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         });
     }
 
-    // The handle each static list pushes for the group: in the group's wake slot,
-    // beside the word the list's scan tests.
     if (any_listed) {
         count_loop(static_cast<uint32_t>(rows.size()), "sub", [&](llvm::Value* i) {
             auto* const  listed = block("sub.listed");
@@ -896,9 +731,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         });
     }
 
-    // The persistent event waiters: a node of the contiguous pool, linked onto the list
-    // of the object the variable's own handle names now -- after the declaration
-    // initializers ran, which can have re-pointed it.
+    // Linked after declaration initializers run (they may reassign the event variable).
     if (events_gv != nullptr) {
         count_loop(static_cast<uint32_t>(event_subs.size()), "evsub", [&](llvm::Value* t) {
             llvm::Value* e = b_.CreateInBoundsGEP(event_ty, events_gv, t);
@@ -908,7 +741,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
             llvm::Value* row  = field(2, i32);
             llvm::Value* kind = b_.CreateLoad(i32, row_field(row, 3));
             llvm::Value* wake = b_.CreateLoad(ptr_ty, row_field(row, 2));
-            // A persistent subscription is never unlinked, so it needs no owner.
+            // Persistent subscriptions are never unlinked, so no owner is recorded.
             emit_event_link(obj, node, sub_handle(row, kind), wake, /*record_owner=*/false);
             if (trace_names_gv != nullptr) {
                 llvm::Value* group = b_.CreateLoad(ptr_ty, handle_slot(row));

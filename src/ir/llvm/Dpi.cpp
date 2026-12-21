@@ -1,17 +1,12 @@
-// DPI-C: import and export marshalling and open arrays.
 
 #include "ir/llvm/Backend.h"
 
 namespace clotho::ir::backend {
 
-// 32-bit chunk count of a width-W packed vector (the svBitVecVal / svLogicVecVal
-// element count).
 uint32_t Backend::dpi_nchunks(uint32_t w) {
     return (w + 31) / 32;
 }
 
-// Spill an iW plane into a fresh entry-block buffer of `nchunks` 32-bit words
-// (zero-extended above W), returned as a pointer the runtime reads as uint32*.
 llvm::Value* Backend::dpi_spill_words(llvm::Value* plane, uint32_t nchunks) {
     auto* bufty = int_ty(nchunks * 32);
     auto* buf   = entry_alloca(bufty, "dpi.words");
@@ -19,34 +14,26 @@ llvm::Value* Backend::dpi_spill_words(llvm::Value* plane, uint32_t nchunks) {
     return buf;
 }
 
-// Load an iW value back from an `nchunks`-word buffer.
 llvm::Value* Backend::dpi_load_words(llvm::Value* buf, uint32_t nchunks, uint32_t w) {
     return b_.CreateTrunc(b_.CreateLoad(int_ty(nchunks * 32), buf), int_ty(w));
 }
 
-// A fresh svVecVal scratch: nchunks 32-bit words for a bit vector, 2*nchunks
-// (interleaved {aval,bval}) for a logic vector.
 llvm::Value* Backend::dpi_vec_alloca(DpiCType ct, uint32_t nchunks) {
     return entry_alloca(int_ty((ct == DpiCType::BitVec ? 1u : 2u) * nchunks * 32), "dpi.vec");
 }
 
-// Fill an svVecVal scratch from a value Plane in the domain `four` (input build /
-// inout copy-in).
 void Backend::dpi_vec_copyin(DpiCType ct, Plane pl, bool four, uint32_t w, llvm::Value* scratch) {
     const uint32_t nc = dpi_nchunks(w);
     if (ct == DpiCType::BitVec) {
-        // svBitVecVal: the (2-state) value plane chunked is already the layout.
         b_.CreateStore(b_.CreateZExtOrTrunc(must_of(pl, four), int_ty(nc * 32)), scratch);
         return;
     }
-    // svLogicVecVal: spill must/may/z; the runtime computes aval/bval + interleave.
     llvm::Value* zv = (!four || pl.z == nullptr) ? zero(w) : pl.z;
     b_.CreateCall(dpi_pack_logicvec_fn(), { dpi_spill_words(must_of(pl, four), nc),
                                             dpi_spill_words(may_of(pl, four), nc),
                                             dpi_spill_words(zv, nc), b_.getInt32(nc), scratch });
 }
 
-// Reconstruct a value Plane from an svVecVal scratch (output / inout copy-out).
 Plane Backend::dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w) {
     const uint32_t nc = dpi_nchunks(w);
     if (ct == DpiCType::BitVec) {
@@ -60,9 +47,6 @@ Plane Backend::dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w) {
                   dpi_load_words(zv, nc, w));
 }
 
-// Element GEP into a marshalled svVecVal buffer: `[N*nch x elem]` where elem is
-// `{ i32, i32 }` (svLogicVecVal) or `i32` (svBitVecVal). `flat` is the element's
-// flat position k*nch + c.
 llvm::Value* Backend::dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat) {
     auto* i32   = b_.getInt32Ty();
     auto* elem  = is_logic ? static_cast<llvm::Type*>(llvm::StructType::get(ctx_, { i32, i32 }))
@@ -71,12 +55,6 @@ llvm::Value* Backend::dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_
     return b_.CreateInBoundsGEP(arrty, buf, { b_.getInt32(0), flat });
 }
 
-// Inline per-element pack (design `[N x slot]` storage -> svVecVal buffer) for a
-// marshalled open-array element, any width. N is a compile-time constant (fixed
-// unpacked-array actual), so this is a constant-trip loop; each element loads the
-// native iW / i2W slot fields and LLVM legalizes the ops at any width — the
-// unaligned `may` region (mm bits [W, 2W)) is a single `lshr i2W, W`, no
-// hand-rolled funnel shift, and no separate C marshal to keep in sync.
 void Backend::emit_dpi_oa_pack_ir(llvm::Value*      storage,
                                   llvm::Value*      buf,
                                   llvm::StructType* slot,
@@ -114,8 +92,6 @@ void Backend::emit_dpi_oa_pack_ir(llvm::Value*      storage,
         aval       = b_.CreateAnd(may, b_.CreateNot(z));
         bval       = b_.CreateXor(must, may);
     } else {
-        // 2-state: the value is the low W bits of field 0 (the native iW, or the
-        // must region of a 4-state i2W) — mirrors the C pack_bit low-W read.
         auto* raw = b_.CreateLoad(slot->getElementType(0), b_.CreateStructGEP(slot, slotptr, 0));
         aval      = b_.CreateZExtOrTrunc(raw, iW);
     }
@@ -124,7 +100,7 @@ void Backend::emit_dpi_oa_pack_ir(llvm::Value*      storage,
         auto* flat  = b_.CreateAdd(base, b_.getInt32(c));
         auto* eptr  = dpi_oa_buf_elem(buf, n * nch, is_logic, flat);
         auto* shamt = llvm::ConstantInt::get(iW, 32u * c); // 32c < ew, never poison
-        // ZExtOrTrunc, not Trunc: iW may be narrower than i32 (w < 32).
+        // ZExtOrTrunc because iW may be narrower than i32.
         auto* ac    = b_.CreateZExtOrTrunc(b_.CreateLShr(aval, shamt), i32);
         if (is_logic) {
             auto* i32x2 = llvm::StructType::get(ctx_, { i32, i32 });
@@ -140,10 +116,6 @@ void Backend::emit_dpi_oa_pack_ir(llvm::Value*      storage,
     b_.SetInsertPoint(done);
 }
 
-// Inline per-element unpack (svVecVal buffer -> design storage) — the reverse of
-// emit_dpi_oa_pack_ir, for an output/inout element of any width. Reassembles
-// aval/bval from the chunks, reconstructs mm = must | (may << W) with a single
-// `shl i2W`, and writes the z field when present.
 void Backend::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
                                     llvm::Value*      storage,
                                     llvm::StructType* slot,
@@ -177,8 +149,7 @@ void Backend::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
         auto* shamt = llvm::ConstantInt::get(iW, 32u * c);
         auto* ac    = is_logic ? b_.CreateLoad(i32, b_.CreateStructGEP(i32x2, eptr, 0))
                                : b_.CreateLoad(i32, eptr);
-        // ZExtOrTrunc, not ZExt: iW may be narrower than i32 (w < 32), and the
-        // trunc also drops the chunk's undefined bits above W.
+        // ZExtOrTrunc because iW may be narrower than i32.
         aval = b_.CreateOr(aval, b_.CreateShl(b_.CreateZExtOrTrunc(ac, iW), shamt));
         if (is_logic) {
             auto* bc = b_.CreateLoad(i32, b_.CreateStructGEP(i32x2, eptr, 1));
@@ -206,10 +177,6 @@ void Backend::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
     b_.SetInsertPoint(done);
 }
 
-// The ir::Type Ref of a DPI open-array actual: resolve the operand's lvalue leaf
-// to its root Signal / Local / Arg and read that root's declared type (the whole
-// unpacked-array type, carrying element / left / right). The actual is always a
-// whole array (build_call_args passes its lvalue leaf).
 Ref Backend::open_array_type_ref(Index a) {
     const Index root = lvalue_root(*ir_, a).root;
     switch (ir_->tag(root)) {
@@ -225,9 +192,6 @@ Ref Backend::open_array_type_ref(Index a) {
     }
 }
 
-// Materialize an rt_svopen descriptor on the stack from its seven fields (data
-// pointer + six i32s). Fields may be runtime Values (dynamic-array length) or
-// constants (fixed array), so all are passed as Values.
 llvm::Value* Backend::emit_svopen(llvm::Value* data,
                                   llvm::Value* left,
                                   llvm::Value* right,
@@ -247,14 +211,7 @@ llvm::Value* Backend::emit_svopen(llvm::Value* data,
     return desc;
 }
 
-// Build the svOpenArrayHandle for a dynamic-array open-array actual (LRM 7.5).
-// The actual is a runtime `{ data, len }` handle; for a named-scalar element the
-// heap buffer is already a contiguous C `T[len]`, so the descriptor points
-// straight at it (zero-copy, all directions — the C reads/writes the heap in
-// place; a fixed-size view, so it never resizes). Bounds are the array's natural
-// 0-based [0 : len-1]. Packed elements (a runtime-sized marshal scratch) are a
-// follow-up. NOTE: an empty array (len == 0) yields right == -1; a C consumer
-// must use svSize, not svLow..svHigh, to bound an empty array.
+// LRM 7.5. Empty array yields right == -1; C callers must use svSize.
 llvm::Value* Backend::build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref, DpiCType elem_ct) {
     const DynElem e            = dynarr_elem(arr_ref);
     const bool    named_scalar = elem_ct == DpiCType::Byte || elem_ct == DpiCType::Shortint ||
@@ -274,13 +231,7 @@ llvm::Value* Backend::build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref, Dpi
                        b_.getInt32(ew / 8), b_.getInt32(ew), b_.getInt32(0));
 }
 
-// Build the svOpenArrayHandle (rt_svopen*) for a DPI open-array argument
-// (LRM 35.5.6.2). Named-scalar (byte/shortint/int/longint) elements are zero-copy
-// — Clotho's native `[N x iW]` element storage is already a contiguous C array —
-// so the descriptor points straight at the design array (the C reads and, for
-// output/inout, writes it directly). Packed bit/logic elements are marshalled in
-// inline LLVM IR into a contiguous svVecVal buffer: packed in for input/inout,
-// and recorded in `backs` for the unpack-back after the call for output/inout.
+// LRM 35.5.6.2. Named-scalar arrays are zero-copy; packed arrays marshal via svVecVal.
 llvm::Value* Backend::build_dpi_open_array_desc(Index                       a,
                                                 DpiCType                    elem_ct,
                                                 ArgDir                      dir,
@@ -289,14 +240,11 @@ llvm::Value* Backend::build_dpi_open_array_desc(Index                       a,
     const Ref    arr_ref = open_array_type_ref(a);
     const Type&  at      = std::get<Type>(mod_.pool.get(arr_ref));
     if (at.kind == Type::Kind::DynArray) {
-        // Dynamic array actual (LRM 7.5): a runtime `{ data, len }` handle. A
-        // named-scalar element is zero-copy — the heap buffer is already the C
-        // array; packed/queue elements (marshal to a runtime-sized scratch) are a
-        // follow-up (see docs/design/dpi-c.md).
+        // LRM 7.5. Packed dynamic arrays are not yet supported.
         return build_dpi_dynarray_desc(lv, arr_ref, elem_ct);
     }
     if (at.kind != Type::Kind::UnpackedArray) {
-        // Queue actuals need a ring-de-indexed marshal; deferred.
+        // TODO: queue open-array actuals.
         throw BackendError{ "DPI open-array actual must be a fixed-size unpacked "
                             "array or dynamic array (queue deferred)" };
     }
@@ -311,9 +259,6 @@ llvm::Value* Backend::build_dpi_open_array_desc(Index                       a,
     const bool     pack_in  = dir != ArgDir::Out;   // input / inout read the actual
     const bool     copy_out = dir != ArgDir::In;    // output / inout write it back
 
-    // Use the actual element storage slot (`lv.slot_ty`) — not a conservative
-    // reconstruction — so may-z elision (a `{ i2W }` slot with no z word) is
-    // reflected in the has_z flag the marshal needs.
     llvm::StructType* slot   = lv.slot_ty;
     const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(slot));
     llvm::Value*      storage = lv.base; // whole `[N x slot]` storage pointer
@@ -326,14 +271,8 @@ llvm::Value* Backend::build_dpi_open_array_desc(Index                       a,
         case DpiCType::Shortint:
         case DpiCType::Int:
         case DpiCType::Longint: {
-            // Zero-copy requires the native single-iW element slot (stride ==
-            // C element size); a 4-state element would not be C-layout, so
-            // marshal it as a bit vector instead (the mm plane's low W bits are
-            // the value).
             if (!lv.four_state && stride == ew / 8) {
-                // The C reads/writes the design array directly; an output/inout
-                // write lands in storage with no copy-back (and, per DPI, does not
-                // trigger wait/NBA scheduling on the array — a documented gap).
+                // Known gap: DPI writes to zero-copy arrays do not trigger waits or NBA scheduling.
                 data       = storage;
                 elem_bytes = ew / 8;
                 is_logic   = 0;
@@ -388,11 +327,6 @@ llvm::Value* Backend::build_dpi_open_array_desc(Index                       a,
                        b_.getInt32(elem_bytes), b_.getInt32(ew), b_.getInt32(is_logic));
 }
 
-// Lazily create one of the DPI caller-identity globals (see the member
-// declarations). Internal linkage: a DPI `.o` links into the same JITDylib, but
-// nothing outside the generated module has any business reading these -- the
-// protocol is entirely between an import-task call site and an export-task
-// thunk. Created on first use, so a design with no DPI tasks emits none.
 llvm::GlobalVariable* Backend::dpi_caller_gv(llvm::GlobalVariable*& slot, llvm::Type* ty, const char* name) {
     if (slot == nullptr) {
         slot = new llvm::GlobalVariable(root_env_->llmod, ty, false, llvm::GlobalValue::InternalLinkage,
@@ -402,50 +336,38 @@ llvm::GlobalVariable* Backend::dpi_caller_gv(llvm::GlobalVariable*& slot, llvm::
 }
 
 llvm::GlobalVariable* Backend::dpi_in_task_gv() {
-    return dpi_caller_gv(dpi_in_task_gv_, b_.getInt8Ty(), "clotho.dpi.in_import_task");
+    return dpi_caller_gv(decls_.dpi_in_task_gv, b_.getInt8Ty(), "clotho.dpi.in_import_task");
 }
 
 llvm::GlobalVariable* Backend::dpi_caller_proc_gv() {
-    return dpi_caller_gv(dpi_caller_proc_gv_, raw_ptr_ty(), "clotho.dpi.caller_proc");
+    return dpi_caller_gv(decls_.dpi_caller_proc_gv, raw_ptr_ty(), "clotho.dpi.caller_proc");
 }
 
 llvm::GlobalVariable* Backend::dpi_caller_home_gv() {
-    return dpi_caller_gv(dpi_caller_home_gv_, b_.getInt8Ty(), "clotho.dpi.caller_home");
+    return dpi_caller_gv(decls_.dpi_caller_home_gv, b_.getInt8Ty(), "clotho.dpi.caller_home");
 }
 
 llvm::GlobalVariable* Backend::dpi_caller_rng_gv() {
-    return dpi_caller_gv(dpi_caller_rng_gv_, raw_ptr_ty(), "clotho.dpi.caller_rng");
+    return dpi_caller_gv(decls_.dpi_caller_rng_gv, raw_ptr_ty(), "clotho.dpi.caller_rng");
 }
 
-// Publish this call site's identity, returning what was there. Only the pieces
-// the design's task ABI actually carries are written (the same design_uses_*
-// gates declare_task uses); in_import_task is unconditional because LRM 35.8's
-// legality rule is.
+// LRM 35.8.
 Backend::DpiCallerSave Backend::dpi_publish_caller() {
     DpiCallerSave saved;
     auto* i8 = b_.getInt8Ty();
     saved.in_task = b_.CreateLoad(i8, dpi_in_task_gv(), "dpi.in_task.save");
     b_.CreateStore(b_.getInt8(1), dpi_in_task_gv());
     if (design_uses_process_) {
-        // The calling THREAD's control block: an exported task reached from this
-        // C runs in that thread (LRM 9.7), so `process::self()` inside it must
-        // name the process that entered the import task, not "no caller".
+        // LRM 9.7.
         saved.proc = b_.CreateLoad(raw_ptr_ty(), dpi_caller_proc_gv(), "dpi.proc.save");
         b_.CreateStore(proc_arg(), dpi_caller_proc_gv());
     }
-    if (design_uses_home_arg_) {
-        // ... and its scheduling home region (LRM 24.3.1), which decides where a
-        // `#0` inside the exported task lands. callee_home() is this thread's
-        // answer here, exactly as at an ordinary task call.
+    if (queries_.design_uses_home_arg()) {
+        // LRM 24.3.1.
         saved.home = b_.CreateLoad(i8, dpi_caller_home_gv(), "dpi.home.save");
         b_.CreateStore(callee_home(), dpi_caller_home_gv());
     }
-    // ... and its RNG stream. LRM 18.13 gives every thread an independent
-    // stream, and an exported task is not a thread -- it runs on the caller's,
-    // so a `$urandom` inside it must continue the caller's sequence. This is
-    // where an export TASK differs from an export FUNCTION, which correctly
-    // passes the module-wide state (see emit_dpi_export): a function reached
-    // from C has no calling thread at all, a task always does.
+    // LRM 18.13. Exported tasks continue the caller thread's RNG; exported functions use the fallback state.
     saved.rng = b_.CreateLoad(raw_ptr_ty(), dpi_caller_rng_gv(), "dpi.rng.save");
     b_.CreateStore(rng_slot_, dpi_caller_rng_gv());
     return saved;
@@ -462,17 +384,8 @@ void Backend::dpi_restore_caller(const DpiCallerSave& saved) {
     b_.CreateStore(saved.rng, dpi_caller_rng_gv());
 }
 
-// Lower a `call` to a DPI-C import (LRM 35): marshal each argument — scalar by
-// value (input) or through a C-native scratch pointer (output / inout), packed
-// vector always through an svBitVecVal* / svLogicVecVal* scratch — call the
-// external symbol directly (no state pointer), and convert the C return back to
-// a Plane. The frontend guards unsupported types, so no ref servicing.
+// LRM 35.
 void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
-    // Same signature-arity invariant as lower_call_common / lower_task_call_inst:
-    // the loop below indexes dpi_arg_ctypes / arg_dirs / param_types by the
-    // actual's position. A DPI import is never a class method, so the receiver
-    // splice that motivated the check cannot reach here -- the guard is uniform
-    // across all three marshalling loops so the invariant has one statement.
     if (ir_->region(ci.args).size() != f.param_types.size()) {
         throw BackendError{ std::format("internal: DPI call to '{}' passes {} arguments for {} formals",
                                         f.name, ir_->region(ci.args).size(),
@@ -480,9 +393,6 @@ void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
     }
     llvm::Function*           cf = sym(fn_decls_[static_cast<uint32_t>(ci.func)]);
     std::vector<llvm::Value*> argv;
-    // output / inout scratches to read back into the caller temp after the
-    // call; the frontend's CopyOutArg then copies temp -> actual. `cty` is null
-    // for a vec scratch (read back via dpi_vec_copyout instead).
     struct DpiOut {
         Index        temp;
         DpiCType     ct;
@@ -497,23 +407,14 @@ void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
         const DpiCType ct  = f.dpi_arg_ctypes[k];
         const ArgDir   dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
         const uint32_t w   = width_of(f.param_types[k]);
-        // Scratch allocas are entry-block-hoisted (entry_alloca), so a DPI call
-        // in a loop does not grow the stack per iteration.
         if (ct == DpiCType::String) {
-            // input string -> const char*: the handle's bytes are already NUL-
-            // terminated (rt_string_data), so pass the pointer directly, no
-            // copy. Valid for the call's duration; the C must not retain it.
-            // output / inout string is frontend-guarded.
+            // Passed directly as NUL-terminated rt_string_data; valid only for the call duration.
             argv.push_back(b_.CreateCall(str_data_fn(), { str_of(a) }));
         } else if (ct == DpiCType::OpenArray) {
-            // Open array (LRM 35.5.6.2): build the svOpenArrayHandle descriptor
-            // (zero-copy or marshalled) and pass it; a marshalled output/inout is
-            // recorded in oa_backs for the unpack-back after the call.
+            // LRM 35.5.6.2.
             argv.push_back(
               build_dpi_open_array_desc(a, f.dpi_arg_elem_ctypes[k], dir, oa_backs));
         } else if (is_dpi_vec(ct)) {
-            // Packed vector: always by pointer. Input builds the scratch from the
-            // value; output leaves it empty for the C to fill; inout copies in.
             llvm::Value* scratch = dpi_vec_alloca(ct, dpi_nchunks(w));
             if (dir == ArgDir::In) {
                 emit_encoding_check(value_of(a), type_of(a).four_state, i);
@@ -545,14 +446,9 @@ void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
         }
         ++k;
     }
-    // An import TASK publishes the calling thread's identity for the duration of
-    // the C call, so an exported task the C reaches can run on that thread
-    // (LRM 35.8). An import FUNCTION publishes nothing: 35.8 makes an exported
-    // task illegal from one, and the export-task thunk detects exactly that by
-    // finding in_import_task still 0.
+    // LRM 35.8. Only import tasks publish caller identity.
     const DpiCallerSave saved = f.is_dpi_task ? dpi_publish_caller() : DpiCallerSave{};
-    // A context import runs in its declaration scope (LRM 35.5.3) and gives the caller's
-    // back when it returns, whatever svSetScope the C did.
+    // LRM 35.5.3.
     llvm::Value* scope_prev =
       f.dpi_context ? b_.CreateCall(svdpi_scope_enter_fn(), { dpi_scope_value(ci.func) }) : nullptr;
     llvm::Value* r = b_.CreateCall(cf->getFunctionType(), cf, argv);
@@ -568,27 +464,18 @@ void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
                            : dpi_c_to_plane(o.ct, b_.CreateLoad(o.cty, o.scratch));
         lower_store(lvalue_of(o.temp).unguarded(), pl);
     }
-    // Marshalled open-array output/inout: unpack the C-written svVecVal scratch
-    // back into the design element storage (inline IR, native iW/i2W). A
-    // zero-copy element was written in place, not here.
     for (const OaMarshalBack& o : oa_backs) {
         emit_dpi_oa_unpack_ir(o.buf, o.storage, o.slot, o.n, o.ew, o.nch, o.has_z != 0, o.is_logic);
     }
     if (f.dpi_ret_ctype == DpiCType::String) {
-        // The C returns a NUL-terminated char*; copy it into this call's result
-        // handle (str_of(i), alloc'd by build_str_temps). C keeps ownership.
         b_.CreateCall(dpi_str_out_fn(),
                       { str_of(i), r, alloc_site_global(loc_text(i), "string") });
     } else if (f.dpi_ret_ctype != DpiCType::Void) {
         set_value(i, dpi_c_to_plane(f.dpi_ret_ctype, r));
     }
-    // An import task falls through both arms: dpi_ret_ctype is Void because the
-    // SV task has no result, so its i32 C return -- 35.9's disable
-    // acknowledgement -- is discarded. TODO: T3 reads it, and a 1 must then
-    // unwind the enclosing disable rather than being dropped here.
+    // TODO: read the i32 disable acknowledgement from import tasks (LRM 35.9).
 }
 
-// Whether the design has any DPI import or export — gates the svScope init.
 bool Backend::design_uses_dpi() const {
     if (!mod_.dpi_exports.empty()) {
         return true;
@@ -601,9 +488,7 @@ bool Backend::design_uses_dpi() const {
     return false;
 }
 
-// The DPI scopes (LRM 35.5.3) in registration order: the tops first, so the first of
-// them stays the default scope, then the scope of every export and every context
-// import. Keyed by "i:" + the instance-path name, or "g:" + a package's / `$unit`'s.
+// LRM 35.5.3.
 void Backend::build_dpi_scopes() {
     dpi_scope_names_.clear();
     dpi_scope_index_.clear();
@@ -637,9 +522,6 @@ void Backend::build_dpi_scopes() {
     }
 }
 
-// The full name of the scope `text` (Function::dpi_scope / DpiExport::scope) names for
-// a subroutine of `declaring`'s instance: the instance's path, then the generate blocks.
-// A subroutine of no instance carries the whole name.
 std::string Backend::dpi_scope_name(const Function& declaring, const std::string& text) const {
     const uint32_t a = subroutine_anchor(declaring);
     return a == SignalSlot::no_anchor ? text : anchors_[a].name + text;
@@ -654,11 +536,6 @@ uint32_t Backend::dpi_scope_of(const Function& declaring, const std::string& tex
     return it->second;
 }
 
-// The index of the scope the context import `callee` runs in, as an IR value. An import
-// the instance whose code is being lowered declares is its unit's ordinal-th, whose scope
-// sits in the instance's record, so the code names no scope; one of no instance has the
-// same scope in every instance and is the constant, and another instance's is that
-// instance's own, which a shared lowering cannot have.
 llvm::Value* Backend::dpi_scope_value(FunctionId callee) {
     const auto [owner, ordinal] = dpi_ctx_owner_.at(static_cast<uint32_t>(callee));
     const Function& fn          = mod_.function(callee);
@@ -672,11 +549,9 @@ llvm::Value* Backend::dpi_scope_value(FunctionId callee) {
     return b_.getInt32(dpi_scope_of(fn, fn.dpi_scope));
 }
 
-// Emit one C-ABI thunk per `export "DPI-C"` (LRM 35.5). Runs last (after
-// emit_main creates @clotho.state and every SV function is declared).
+// LRM 35.5. Must run after emit_main creates @clotho.state.
 void Backend::emit_dpi_exports() {
-    // One C symbol per c_identifier: the exports of it from several scopes (LRM 35.4)
-    // share it, in the order the design declares them.
+    // LRM 35.4.
     std::vector<std::vector<const DpiExport*>>              groups;
     ankerl::unordered_dense::map<std::string_view, size_t> by_name;
     for (const DpiExport& ex : mod_.dpi_exports) {
@@ -691,9 +566,6 @@ void Backend::emit_dpi_exports() {
     }
 }
 
-// The C-visible parameter type of an export formal: an input scalar passes by
-// value; output/inout scalars, packed vectors (any direction), and input
-// strings pass by pointer — mirroring declare_dpi_import.
 llvm::Type* Backend::dpi_export_c_param_ty(DpiCType ct, ArgDir dir) {
     if (is_dpi_vec(ct) || ct == DpiCType::String || dir != ArgDir::In) {
         return raw_ptr_ty();
@@ -701,11 +573,6 @@ llvm::Type* Backend::dpi_export_c_param_ty(DpiCType ct, ArgDir dir) {
     return dpi_c_llvm_ty(ct);
 }
 
-// Copy every output / inout cell back to its C pointer and release the input
-// string temporaries. Shared by the function and task arms of emit_dpi_export:
-// a task reaches it only on the completed path, so it has exactly one caller
-// per arm, but the marshal is delicate enough (real reconstruction, vec
-// chunking, x/z) that a second copy would be a standing correctness hazard.
 void Backend::emit_dpi_export_copyout(const std::vector<ExpOut>& outs, const std::vector<llvm::Value*>& str_temps) {
     for (const ExpOut& o : outs) {
         Plane pl = o.four ? Plane{ b_.CreateLoad(int_ty(2 * o.w), o.mm_ptr), b_.CreateLoad(int_ty(o.w), o.z_ptr) }
@@ -724,18 +591,7 @@ void Backend::emit_dpi_export_copyout(const std::vector<ExpOut>& outs, const std
     }
 }
 
-// A C-callable entry point `<c_ret> <cid>(<c_args>)` (external linkage) that
-// marshals C arguments into the exported subroutine's plane ABI, calls it
-// against the design-state global, and marshals results back to C. Input
-// scalar/chandle/real/vec and input string args; output/inout
-// scalar/chandle/real/vec args; scalar/chandle/real/void return (the frontend
-// guards the rest). The marshal reuses the import helpers in reverse.
-//
-// An exported TASK (LRM 35.8) shares all of that -- 35.7's argument rules apply
-// to a task unchanged -- and differs in three places: its C prototype returns
-// `int` whatever the SV side says, the callee is a coroutine that must be
-// ramped and resumed rather than called, and the caller identity is real
-// rather than absent (see dpi_publish_caller).
+// LRM 35.7, 35.8.
 void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
     const DpiExport& ex = *targets.front();
     const Function&  f  = mod_.function(ex.func);
@@ -755,26 +611,13 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
     for (size_t k = 0; k < ex.arg_ctypes.size(); ++k) {
         cparams.push_back(dpi_export_c_param_ty(ex.arg_ctypes[k], ex.arg_dirs[k]));
     }
-    // LRM 35.8: "The return value of an exported task is an int value that
-    // indicates if a disable is active or not on the current execution thread."
-    // An SV task has no result, so this return is generated, never marshalled;
-    // T1 always answers 0, since there is no disable protocol yet (T3).
+    // LRM 35.8. Always returns 0 until disable protocol is wired.
     auto* cret  = ex.is_task ? b_.getInt32Ty() : dpi_c_llvm_ty(ex.ret_ctype);
     auto* fnty  = llvm::FunctionType::get(cret, cparams, false);
     auto* thunk = llvm::Function::Create(fnty, llvm::Function::ExternalLinkage, ex.extern_name, env_->llmod);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", thunk));
 
-    // LRM 35.8's legality rule, enforced where it becomes decidable. "It is
-    // never legal to call an exported task from within an imported function.
-    // This semantics is identical to native SystemVerilog semantics, in which it
-    // is illegal for a function to perform a task enable." The SV half is
-    // slang's ("cannot invoke a task from within a function"); the C half is
-    // only knowable at run time, because WHICH DPI frame is live is a property
-    // of the call chain rather than of this thunk. clotho.dpi.in_import_task is
-    // 1 exactly while an import-TASK call is in flight, so 0 here means the
-    // innermost DPI frame belongs to an imported function -- or that no DPI
-    // import reached this C at all, which is equally unrunnable: there would be
-    // no thread whose time, region and RNG stream the task could borrow.
+    // LRM 35.8. Calling an exported task from an imported function (or outside an import task) is fatal.
     if (ex.is_task) {
         auto* legal_bb = llvm::BasicBlock::Create(ctx_, "dpi.task.legal", thunk);
         auto* bad_bb   = llvm::BasicBlock::Create(ctx_, "dpi.task.no_frame", thunk);
@@ -792,37 +635,19 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
 
     auto*                     ptr_ty = llvm::PointerType::getUnqual(ctx_);
     std::vector<llvm::Value*> argv;
-    // The record of the instance that declares the subroutine (reserved before main
-    // filled it), or the root state for a package's.
     argv.push_back(nullptr); // the record of the instance: per target, filled at the call
-    // The RNG stream the exported subroutine draws from (LRM 18.13). A FUNCTION
-    // has no calling process -- native C drove the call -- so it draws from the
-    // module-wide state main seeds at startup. A TASK does have one: it runs on
-    // the thread that entered the import task, so a `$urandom` inside it has to
-    // continue THAT thread's sequence, which the import-task call site parked in
-    // clotho.dpi.caller_rng.
+    // LRM 18.13.
     argv.push_back(ex.is_task ? static_cast<llvm::Value*>(
                                   b_.CreateLoad(ptr_ty, dpi_caller_rng_gv(), "dpi.rng"))
                               : static_cast<llvm::Value*>(sym(rng_global_)));
-    // A task's ABI carries the wheel (declare_task); a function's does not, since
-    // a function cannot reach a timing control.
     if (ex.is_task) {
         argv.push_back(sym(wheel_gv_));
     }
-    // The calling thread. A function has none, so `process::self()` inside an
-    // exported function has no answer and reports a located fatal rather than
-    // inventing one. A task has one, and carrying it is the whole point of the
-    // caller-identity globals: `process::self()` inside an exported task names
-    // the process that entered the import task. (The import call site publishes
-    // it only in a design with control blocks, so no other design has one.)
     argv.push_back(ex.is_task && design_uses_process_
                      ? static_cast<llvm::Value*>(b_.CreateLoad(ptr_ty, dpi_caller_proc_gv(), "dpi.proc"))
                      : static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr_ty)));
-    // Its scheduling home region (LRM 24.3.1), the same split: an exported
-    // function inherits nothing because no thread called it; an exported task
-    // inherits the region of the thread that did, which is what decides where a
-    // `#0` inside it would land.
-    argv.push_back(ex.is_task && design_uses_home_arg_
+    // LRM 24.3.1.
+    argv.push_back(ex.is_task && queries_.design_uses_home_arg()
                      ? static_cast<llvm::Value*>(b_.CreateLoad(b_.getInt8Ty(), dpi_caller_home_gv(), "dpi.home"))
                      : static_cast<llvm::Value*>(b_.getInt8(0)));
     for (size_t k = 0; k < ex.arg_ctypes.size(); ++k) {
@@ -835,24 +660,16 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
         if (ct == DpiCType::String) { // input only (guarded)
             auto* h = entry_alloca(str_slot_ty(), "dpi.exp.str");
             emit_str_init(h);
-            // h receives a copy of the C const char*. The export thunk is
-            // emitted per exported subroutine rather than from a lowered
-            // instruction, so no Index locates this copy.
             b_.CreateCall(dpi_str_out_fn(),
                           { h, cparam,
                             alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
             argv.push_back(h);
             str_temps.push_back(h);
         } else if (dir == ArgDir::In) {
-            // Input value -> plane. A vec unpacks the C svVecVal; a scalar decodes
-            // the C value directly.
             const Plane pl = is_dpi_vec(ct) ? dpi_vec_copyout(ct, cparam, w)
                                             : dpi_c_to_plane(ct, cparam);
             push_scalar_arg(argv, pl, four);
         } else {
-            // output / inout: the SV ABI is a pointer to the formal's cell, and one
-            // to its z cell when 4-state, which the callee writes. inout copies the
-            // C value in first.
             llvm::Value* mm_ptr = entry_alloca(int_ty(four ? 2 * w : w), "dpi.exp.mm");
             llvm::Value* z_ptr  = four ? entry_alloca(int_ty(w), "dpi.exp.z") : nullptr;
             if (dir == ArgDir::Inout) {
@@ -875,8 +692,6 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
         }
     }
 
-    // The call into the exported subroutine. One scope exports it: that one, whatever
-    // scope is current. Several: the one whose scope is current, else a located fatal.
     const auto dispatch = [&]() -> llvm::Value* {
         const auto call_into = [&](size_t k) -> llvm::Value* {
             argv[0] = callee_record(targets[k]->func);
@@ -935,8 +750,6 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
             b_.CreateRetVoid();
             return;
         }
-        // Unpack the SV result (one iW, or the {mm, z} struct) into a Plane, then
-        // marshal to C.
         const ValueType t  = value_type_of(mod_.pool, f.return_type);
         Plane           rp = t.four_state ? Plane{ b_.CreateExtractValue(r, { 0 }), b_.CreateExtractValue(r, { 1 }) }
                                           : two_val(r);
@@ -947,9 +760,6 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
         return;
     }
 
-    // A task is a coroutine, so drive it exactly the way lower_task_call_inst
-    // drives an SV task enable: null the record so the callee sees no parent and
-    // enqueues nobody, ramp it, resume once, then ask whether it finished.
     llvm::Value* record = entry_alloca(ptr_ty, "dpi.task_record");
     b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), record);
     argv.push_back(record);
@@ -963,33 +773,19 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
     auto* susp_bb = llvm::BasicBlock::Create(ctx_, "dpi.task.suspended", thunk);
     b_.CreateCondBr(done, done_bb, susp_bb);
 
-    // Not done: the task parked on a delay / event control / `wait`.
-    // lower_task_call_inst's async arm would store the CALLER's coroutine handle
-    // in the record and suspend, but this caller is a native C frame -- it has
-    // no handle and no way to be parked, which is exactly what phase T2 adds.
-    // Refuse loudly rather than return to C with the task half-run: its outputs
-    // are unwritten and its body never completes, so continuing would be a
-    // silent wrong answer (PRINCIPLES.md).
-    // TODO: T2 -- hand the baton to a pooled worker stack here and take
-    // lower_task_call_inst's async arm at the import-task call site instead.
+    // TODO: suspendable exported task (needs pooled worker stack). Refused loudly instead of returning half-run.
     b_.SetInsertPoint(susp_bb);
     b_.CreateCall(dpi_export_task_suspended_fn(), { b_.CreateGlobalString(ex.extern_name) });
     b_.CreateUnreachable();
 
-    // Done: it ran to completion in zero time and its epilogue has already
-    // written the output / inout cells, so destroy the frame and marshal back.
     b_.SetInsertPoint(done_bb);
     b_.CreateCall(coro_intr(llvm::Intrinsic::coro_destroy), { hdl });
     emit_dpi_export_copyout(outs, str_temps);
-    // 0 = "no disable is active on the current execution thread" (LRM 35.8), the
-    // only answer T1 can give. TODO: T3 returns 1 for a disable-terminated task.
+    // LRM 35.8. TODO: return 1 when the task was terminated by disable.
     b_.CreateRet(b_.getInt32(0));
 }
 
-// Marshal an SV scalar value (a Plane the frontend resized to the formal type, in
-// the domain `four`) to its DPI-C native argument (LRM 35.5.6). A 2-state integer
-// passes its value plane; a scalar logic packs to svLogic (0/1/2=Z/3=X); a real
-// rides its fp.
+// LRM 35.5.6.
 llvm::Value* Backend::dpi_arg_to_c(DpiCType t, Plane p, bool four) {
     switch (t) {
         case DpiCType::Byte:
@@ -1004,15 +800,11 @@ llvm::Value* Backend::dpi_arg_to_c(DpiCType t, Plane p, bool four) {
         case DpiCType::Shortreal:
             return fp_of(p);
         case DpiCType::Chandle:
-            // The i64 handle bits reinterpreted as an opaque void*.
             return b_.CreateIntToPtr(cast(must_of(p, four), 64, false), raw_ptr_ty());
         case DpiCType::BitScalar:
             return cast(must_of(p, four), 8, false); // zext the 1-bit value to svBit
         case DpiCType::LogicScalar: {
-            // svLogic: sv_0=0, sv_1=1, sv_z=2, sv_x=3. z wins; else 1 for a
-            // definite 1; else 3 (X) for any other unknown; else 0. The formal
-            // is width 1. A 4-state Plane may carry no z plane (never-z), so
-            // materialize the z bit safely rather than through z_of (nullptr).
+            // Materialize z safely because a 4-state Plane may have no z plane.
             const uint32_t w    = width_of(p, four);
             llvm::Value*   zbit = (!four || p.z == nullptr) ? b_.getFalse()
                                                             : b_.CreateICmpNE(p.z, zero(w));
@@ -1027,7 +819,6 @@ llvm::Value* Backend::dpi_arg_to_c(DpiCType t, Plane p, bool four) {
     }
 }
 
-// Convert a DPI-C native return value back to a Plane of the SV return type.
 Plane Backend::dpi_c_to_plane(DpiCType t, llvm::Value* r) {
     switch (t) {
         case DpiCType::Byte:
@@ -1039,12 +830,10 @@ Plane Backend::dpi_c_to_plane(DpiCType t, llvm::Value* r) {
         case DpiCType::Shortreal:
             return real_plane(r);
         case DpiCType::Chandle:
-            // The returned void* reinterpreted as the i64 handle value.
             return two_val(b_.CreatePtrToInt(r, int_ty(64)));
         case DpiCType::BitScalar:
             return two_val(b_.CreateTrunc(r, int_ty(1)));
         case DpiCType::LogicScalar: {
-            // Decode svLogic (i8): 0->0, 1->1, 2->Z, 3->X into must/may/z (i1).
             llvm::Value* must = b_.CreateICmpEQ(r, b_.getInt8(1));
             llvm::Value* may  = b_.CreateICmpNE(r, b_.getInt8(0));
             llvm::Value* z    = b_.CreateICmpEQ(r, b_.getInt8(2));

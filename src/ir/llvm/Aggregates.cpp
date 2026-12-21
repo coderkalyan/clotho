@@ -4,10 +4,7 @@
 
 namespace clotho::ir::backend {
 
-// Leaf slot type for a scalar / real aggregate leaf. A 4-state leaf carries a
-// z plane conservatively (there is no per-leaf may-z analysis under an
-// aggregate), so z assigned to a member is representable; a 2-state / real
-// leaf is the native single-iW form.
+// 4-state leaf carries z conservatively (no per-leaf may-z analysis under an aggregate).
 llvm::StructType* Backend::agg_leaf_slot_ty(Ref type) {
     const Layout   lay  = mod_.pool.layout(type);
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
@@ -15,21 +12,9 @@ llvm::StructType* Backend::agg_leaf_slot_ty(Ref type) {
     return slot_type(w, four, /*has_z=*/four);
 }
 
-// Recursive LLVM storage type mirroring an (aggregate) IR type: a nested
-// StructType per unpacked struct, one ArrayType per unpacked-array dimension,
-// and a leaf slot for each scalar / string / real. Unlike the flat memory
-// path this does NOT flatten array dimensions, so arbitrary nesting
-// (array-of-struct, struct-with-array-member, ...) is a direct mirror.
-//
-// NOTE: one StructType per list of field types, as slot_type is one per shape,
-// not one per struct type or per use. scope_type gives the instances of a
-// definition one state struct only when their field types are the same objects,
-// and the pool does not merge struct types with the same members: each
-// declaration the front end lowers interns its own. A type per use gave each
-// instance with an unpacked struct member a state struct of its own, so the
-// port layout that the instances of a definition share split, and code a
-// virtual interface handle runs against the representative's layout read
-// another instance's record.
+// One StructType per list of field types, not per struct type or per use. If field types
+// differ between instances of a definition, their state struct splits and a virtual interface
+// handle reading the representative's layout reads the wrong instance's record.
 llvm::Type* Backend::agg_storage_ty(Ref type) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
@@ -56,10 +41,8 @@ llvm::Type* Backend::agg_storage_ty(Ref type) {
     return agg_leaf_slot_ty(type);
 }
 
-// Power-on the properties of a freshly-allocated class object body (LRM 8.8):
-// the caller has already zeroed the block (2-state leaves and class-handle
-// properties power on 0 / null, string leaves empty), so this writes X into
-// 4-state leaves, per-property, reusing emit_agg_init.
+// LRM 8.8: power-on initialization. Caller has already zeroed the block; this writes X
+// into 4-state leaves only.
 void Backend::emit_class_body_init(Ref class_ref, llvm::Value* body_ptr) {
     const Type&               t       = std::get<Type>(mod_.pool.get(class_ref));
     llvm::Type*               root_ty = class_body_ty(class_ref);
@@ -73,10 +56,8 @@ void Backend::emit_class_body_init(Ref class_ref, llvm::Value* body_ptr) {
     }
 }
 
-// Copy a whole aggregate from src to dst (both pointers to its storage). One
-// memcpy when no leaf owns heap — its byte image is then the value; otherwise a
-// per-leaf deep copy, since duplicating a string / container leaf's bytes would
-// duplicate ownership of its allocation (emit_agg_deep_copy).
+// One memcpy when no leaf owns heap; otherwise a per-leaf deep copy to avoid
+// duplicating ownership of a string or container leaf's allocation.
 void Backend::emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type) {
     if (has_heap_leaf(type)) {
         std::vector<llvm::Value*> path;
@@ -89,9 +70,6 @@ void Backend::emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type
     b_.CreateMemCpy(dst, al, src, al, sz);
 }
 
-// Fill an LValue's leaf metadata (slot type, width, domain flags) from the
-// scalar / string / handle leaf type a select chain has resolved to.
-// Conservative z for a 4-state leaf, matching agg_leaf_slot_ty.
 void Backend::fill_agg_leaf(LValueInfo& lv, Ref leaf_type) {
     const Type& t = std::get<Type>(mod_.pool.get(leaf_type));
     if (t.kind == Type::Kind::String) {
@@ -121,11 +99,8 @@ void Backend::fill_agg_leaf(LValueInfo& lv, Ref leaf_type) {
     lv.bit_off          = b_.getInt64(0);
 }
 
-// Enumerate an aggregate's scalar/string leaves reachable by a STATIC path
-// (struct fields only). Recursion stops at an unpacked-array dimension — a
-// leaf under an array has a runtime element index, so it is not static and
-// takes the deferred nonblocking path, not the block-commit shadow. `path`
-// accumulates the constant GEP field indices from the aggregate root.
+// Stops at an unpacked-array dimension: a leaf under an array has a runtime index
+// and takes the deferred nonblocking path, not the block-commit shadow.
 void Backend::collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
@@ -160,36 +135,20 @@ void Backend::collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::
     out.push_back(leaf);
 }
 
-// Whether an IR type is a scalar / string / real leaf (as opposed to an
-// unpacked struct or array that a select must descend further).
 bool Backend::is_leaf_type(Ref type) const {
     return !types::is_aggregate(mod_.pool, type);
 }
 
-// Derive member `field_index`'s lvalue from an aggregate lvalue: push the
-// constant field index onto the aggregate GEP path and resolve the leaf
-// metadata if the member is a scalar/string (a struct/array member stays
-// interior for a further select). Shared by MemberSelect and the AggEq
-// member walk.
 Guarded Backend::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
     const Type& st = std::get<Type>(mod_.pool.get(struct_type));
     const Ref   mt = mod_.pool.struct_fields(st.fields_id)[field_index].type;
-    // Skip a polymorphic class's vtable-pointer header (LLVM field 0); the
-    // logical field path stays 0-based (only signal-shadow leaf matching uses
-    // it, and class objects are heap, not signals).
-    // True while nothing has been selected yet, i.e. this member is reached
-    // DIRECTLY off the object body -- read before the push below.
+    // Skip the vtable header (LLVM field 0); logical field paths stay 0-based.
     const bool off_body = lv.agg_path.empty();
     lv.agg_path.push_back(b_.getInt32(field_index + class_header_words(struct_type)));
     lv.agg_field_path.push_back(field_index);
-    // The change notifiers of a waited-on class property (LRM 9.4.2), resolved
-    // here because this is the one member-GEP chokepoint. Found only for a property off
-    // the body, so `chg_body` is that body and a notifier is a sibling field of it.
-    // Descending into an aggregate property KEEPS it: the property is one variable (LRM
-    // 9.4.2.2), so a store to any member of it is a change of it, classified on the leaf
-    // by the bracket a scalar property's store rides. Nothing else has one to keep: a
-    // scalar has no member, and a container's elements are selected through ElemSelect,
-    // which builds a fresh place.
+    // LRM 9.4.2: change notifiers resolved here, the one member-GEP chokepoint.
+    // Descending into an aggregate property keeps the notifier: a store to any
+    // member is a change of the property (LRM 9.4.2.2).
     if (off_body) {
         lv.chg = mod_.change_notify(struct_type, field_index);
         if (lv.chg != nullptr) {
@@ -199,15 +158,9 @@ Guarded Backend::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
             lv.chg_body_ty = lv.root_ty;
         }
     }
-    // The write barrier's precision knob: a member that cannot reach a class
-    // handle cannot be the store that needs remembering, so `obj.count = 5` and
-    // `obj.name = "x"` drop the owner here and emit nothing, while `obj.h`,
-    // `obj.q` and `obj.nested.h` keep it. reaches_class_handle is the transitive
-    // question, so an aggregate member and a nested struct member keep the owner
-    // of the object they belong to -- which is the right owner, since an interior
-    // aggregate is part of that same object's traced image.
+    // Drops the GC owner when the member cannot reach a class handle.
     if ((lv.gc_owner != nullptr || lv.gc_ref_slot != nullptr || lv.gc_state_base != nullptr) &&
-        !reaches_class_handle(mt)) {
+        !queries_.reaches_class_handle(mt)) {
         lv.gc_owner      = nullptr;
         lv.gc_ref_slot   = nullptr;
         lv.gc_ref_chain  = nullptr;
@@ -220,12 +173,6 @@ Guarded Backend::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
     return lv;
 }
 
-// Derive the `pos`-th (0-based) element's lvalue from a fixed unpacked-array
-// lvalue, for a constant-index aggregate walk (whole-array `==` / copy). A
-// recursive-storage (is_agg) array pushes a nested-GEP index step; a flat
-// memory advances the single flattened leaf index by pos * inner leaf count
-// -- the same two storage models the runtime ElemSelect path handles, minus
-// the verdict (an in-bounds constant position is always valid).
 Guarded Backend::agg_elem(Guarded lv, Ref array_type, uint32_t pos) {
     const Type& at = std::get<Type>(mod_.pool.get(array_type));
     if (lv.is_agg) {
@@ -243,14 +190,7 @@ Guarded Backend::agg_elem(Guarded lv, Ref array_type, uint32_t pos) {
     return lv;
 }
 
-// Recursive power-on fill for an aggregate whose storage is already zero: X into
-// every 4-state leaf. 2-state / real leaves and string leaves (an empty string is
-// all zero) are what the zeroed storage already holds: a signal's is the state
-// global's zeroinitializer, a frame slot's is init_frame's memset, a class
-// body's is the allocator's. Array dimensions become
-// runtime loops (keeping init O(size) in emitted instructions), struct fields
-// straight-line GEPs. `root_ty` is the aggregate's storage type; `path`
-// accumulates GEP indices from its root.
+// Precondition: storage is already zeroed. Writes X into 4-state leaves only.
 void Backend::emit_agg_init(Ref                        type,
                             llvm::Value*               base,
                             std::vector<llvm::Value*>& path,
@@ -288,8 +228,6 @@ void Backend::emit_agg_init(Ref                        type,
         }
         return;
     }
-    // Leaf: GEP through the path to the slot, then init only if it needs a
-    // non-zero power-on (4-state -> X).
     std::vector<llvm::Value*> idx;
     idx.reserve(path.size() + 2);
     idx.push_back(b_.getInt32(0));
@@ -297,15 +235,8 @@ void Backend::emit_agg_init(Ref                        type,
         idx.push_back(s);
     }
     if (t.kind == Type::Kind::Event) {
-        // LRM Table 6-7: an event's default value is a NEW event, so every event
-        // leaf of an aggregate -- an array element, a struct member, a class
-        // property -- binds its own object. This one arm serves all three,
-        // because module signals (init_state), frame locals (init_frame) and
-        // class object bodies (emit_class_body_init) all reach this walk.
-        // The event is allocated before it is stored, and that allocation can run a
-        // collection with the object this body belongs to live only in a register: the
-        // collection finds it on the stack and promotes it, and then the store lands in
-        // an old object nothing has logged. The barrier follows the allocation, then.
+        // LRM Table 6-7: each event leaf binds its own new object. The barrier
+        // follows the allocation because a collection can run before the store.
         llvm::Value* event = b_.CreateCall(event_new_fn());
         llvm::Value* where = b_.CreateInBoundsGEP(root_ty, base, idx);
         if (object_body) {
@@ -335,10 +266,6 @@ void Backend::emit_agg_init(Ref                        type,
     b_.CreateStore(x_mm(w), b_.CreateInBoundsGEP(root_ty, base, idx));
 }
 
-// Recursive teardown for an aggregate's heap-owning leaves: rt_string_deinit
-// on every string leaf, rt_dynarr_delete / rt_queue_delete_all on every
-// handle leaf. The mirror of emit_agg_init; plane leaves need nothing. Call
-// sites gate on has_heap_leaf so a plane-only aggregate emits no walk.
 void Backend::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
@@ -395,24 +322,8 @@ void Backend::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Val
     }
 }
 
-// Recursive per-leaf deep copy of one aggregate storage image into another (both
-// pointers to `root_ty`, addressed by the same GEP path): every string leaf is
-// rt_string_assign'd and every container leaf deep-copied, so the destination
-// ends up owning its own heap. A subtree with no heap leaf is one memcpy — there
-// the byte image IS the value.
-//
-// This is what a BY-VALUE copy of a managed-leaf aggregate needs and what
-// emit_agg_storage_copy cannot do: duplicating the bytes of a string or
-// container leaf would leave two owners of one allocation, and the second
-// deinit would free it twice (docs/design/data-model.md, the "Aggregate,
-// managed leaf" row). The sibling of emit_agg_init / emit_agg_deinit, walking
-// the same array loop and struct recursion.
-//
-// Precondition: the destination's managed leaves are already CONSTRUCTED, which
-// every storage this runs on satisfies — a frame slot (init_frame), a signal
-// (init_state), a proto-filled call temp. rt_string_assign / the handle assign
-// release what the destination held, so a repeated copy into the same storage
-// neither leaks nor double-frees.
+// Precondition: the destination's managed leaves are already constructed.
+// rt_string_assign and handle assigns release what the destination held.
 void Backend::emit_agg_deep_copy(Ref                        type,
                                  llvm::Value*               dst,
                                  llvm::Value*               src,
@@ -428,8 +339,6 @@ void Backend::emit_agg_deep_copy(Ref                        type,
         return b_.CreateInBoundsGEP(root_ty, base, idx);
     };
     if (!has_heap_leaf(type)) {
-        // Plane-only subtree: one memcpy of its image, whatever its shape. This
-        // is the LLVM-side equivalent of rt_elem_copy's POD-gap walk.
         llvm::Type* st = agg_storage_ty(type);
         const auto  sz = env_->llmod.getDataLayout().getTypeAllocSize(st);
         const auto  al = env_->llmod.getDataLayout().getABITypeAlign(st);
@@ -468,8 +377,6 @@ void Backend::emit_agg_deep_copy(Ref                        type,
         }
         return;
     }
-    // A heap-owning leaf: has_heap_leaf above proved it is a string or a
-    // container handle, so no plane leaf reaches here.
     llvm::Value* d = sub_ptr(dst);
     llvm::Value* s = sub_ptr(src);
     if (t.kind == Type::Kind::String) {
@@ -479,10 +386,7 @@ void Backend::emit_agg_deep_copy(Ref                        type,
     emit_handle_assign(d, s, type);
 }
 
-// One leaf's slot constant from its canonical val / xz planes: `mm` packs
-// must | may << W (or is the bare value for a 2-state slot), plus the z
-// plane when the slot keeps one. The compile-time twin of lower_constant's
-// VPI ingest.
+// One leaf's slot constant: `mm` packs must | may << W for 4-state, or the bare value for 2-state.
 llvm::Constant* Backend::const_leaf(llvm::StructType*        slot_ty,
                                     uint32_t                 width,
                                     bool                     four_state,
@@ -512,13 +416,8 @@ llvm::Constant* Backend::const_slot(const SignalSlot& s, std::span<const uint8_t
     return const_leaf(s.slot_ty, s.width, s.four_state, s.has_z, planes);
 }
 
-// Recursive baked image for an aggregate constant table, walking the IR type
-// and the signal's own storage type in lockstep and consuming the pool image
-// leaf-major (the order append_const_image wrote it). The storage type is
-// threaded rather than rebuilt because agg_storage_ty mints a fresh
-// StructType per call, so only the signal's own types have the right
-// identity. An aggregate leaf slot always carries its z plane
-// (agg_leaf_slot_ty), which is why the flags here are type-derived.
+// The storage type is passed in rather than rebuilt: agg_storage_ty mints a fresh StructType
+// per call, so only the signal's own type has the right identity.
 llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
@@ -549,9 +448,7 @@ llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<cons
     return leaf;
 }
 
-// The whole storage image of a materialized constant table (Module.h
-// SignalInfo::const_data): the pool holds its canonical planes leaf-major, so
-// each leaf decodes independently into this signal's slot layout.
+// The pool holds constant planes leaf-major; each leaf decodes into this signal's slot layout.
 llvm::Constant* Backend::const_data_init(const SignalSlot& s, Ref const_data) {
     std::span<const uint8_t> img = mod_.pool.bytes(const_data);
     if (s.is_agg) {
@@ -569,38 +466,24 @@ llvm::Constant* Backend::const_data_init(const SignalSlot& s, Ref const_data) {
     return llvm::ConstantArray::get(llvm::cast<llvm::ArrayType>(s.storage_ty), elems);
 }
 
-// Power-on constant for one signal's storage. A materialized constant table
-// is its own baked image (nothing ever writes it, so the static initializer
-// IS the value). Other arrays and string arrays are zeroinitialized (filled
-// at runtime by `init_state`); a scalar string is the empty inline handle, which
-// is all zero; a declared event is null until `init_state` binds its object; a
-// scalar plane is X (4-state) or 0 (2-state) with the z word set for an
-// undriven-net may-z seed.
 llvm::Constant* Backend::slot_const(const SignalSlot& s) {
     const Ref const_data = mod_.signals()[static_cast<size_t>(&s - slots_.data())].const_data;
     if (const_data != Ref::Invalid) {
         return const_data_init(s, const_data);
     }
     if (s.is_array || s.is_agg) {
-        // Zeroinitialized, which is every string leaf's empty value; the runtime
-        // fill (init_state -> emit_array_init / emit_agg_init) writes X into
-        // 4-state leaves.
         return llvm::ConstantAggregateZero::get(s.storage_ty);
     }
     if (s.is_dynarr) {
-        // Empty array handle: { null data, 0 len } == zeroinitializer.
         return llvm::ConstantAggregateZero::get(s.storage_ty);
     }
     if (s.is_queue) {
-        // Empty queue handle: { null base, 0 head, 0 len, 0 cap } == zeroinitializer.
         return llvm::ConstantAggregateZero::get(s.storage_ty);
     }
     if (s.is_assoc) {
-        // Empty associative-array handle: { null impl } == zeroinitializer.
         return llvm::ConstantAggregateZero::get(s.storage_ty);
     }
     if (s.is_string) {
-        // Empty inline handle: all zero, as rt_string_init leaves it.
         return str_empty_const();
     }
     llvm::Constant* mm = s.four_state ? x_mm(s.width) : zero(s.width);
@@ -611,9 +494,6 @@ llvm::Constant* Backend::slot_const(const SignalSlot& s) {
     return llvm::ConstantStruct::get(s.slot_ty, fields);
 }
 
-// Apply `callee` (rt_string_deinit) to a string signal's handle, or to every
-// element handle of an array-of-string signal (a runtime loop, like
-// emit_array_init).
 void Backend::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee) {
     llvm::Value* base = storage_ptr(s);
     if (!s.is_array) {
@@ -642,17 +522,10 @@ void Backend::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee call
     b_.SetInsertPoint(done);
 }
 
-// Initialise an unpacked-array signal: a runtime loop over its elements
-// storing the per-element power-on value (X for 4-state, 0 for 2-state) into
-// each leaf slot. A loop keeps init O(elem_count) emitted instructions, so a
-// large memory does not bloat the IR.
 void Backend::emit_array_init(const SignalSlot& s) {
     const uint32_t w   = s.width;
     auto*          i32 = b_.getInt32Ty();
-    // An event array takes the flat storage model (its element is a plain
-    // 64-bit word), but its power-on value is not a constant: LRM Table 6-7
-    // binds each element to its OWN new object, so the loop stores a fresh
-    // handle per element instead of one shared image.
+    // LRM Table 6-7: each event element binds its own new object.
     const bool     evt = std::get<Type>(mod_.pool.get(s.ir_type)).kind == Type::Kind::Event ||
                      types::has_ctor_leaf(mod_.pool, s.ir_type);
     llvm::Value*   mm  = s.four_state ? x_mm(w) : zero(w);
@@ -675,10 +548,7 @@ void Backend::emit_array_init(const SignalSlot& s) {
     b_.CreateStore(evt ? b_.CreateCall(event_new_fn()) : mm,
                    b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), idx, b_.getInt32(0) }));
     if (s.has_z) {
-        // An undriven net array's elements default to z like any net, and so do
-        // the elements (or bits) of a partially driven one that no driver reaches:
-        // the loop starts every element all-z and the stores below give each
-        // element a driver reaches its own mask.
+        // Undriven net: start all-z and the stores below give each driven element its mask.
         b_.CreateStore((s.init_z || !s.undriven_mask.empty()) ? ones(w) : zero(w),
                        b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), idx, b_.getInt32(1) }));
     }
@@ -699,8 +569,6 @@ void Backend::emit_array_init(const SignalSlot& s) {
     }
 }
 
-// `&array[elem_idx]` for a flat (non-aggregate) unpacked-array element
-// lvalue, or the base when the whole storage is addressed.
 llvm::Value* Backend::flat_elem_ptr(const LValue& lv) {
     if (lv.elem_idx == nullptr) {
         return lv.base;
@@ -712,46 +580,26 @@ llvm::Value* Backend::flat_elem_ptr(const LValue& lv) {
                                 { b_.getInt32(0), lv.elem_idx });
 }
 
-// THE resolver for "a pointer to this place's whole storage image", whichever
-// storage model it is in: the recursive aggregate mirror, or flat `[N x slot]`.
-//
-// A fixed unpacked array has two storage models -- flat with per-signal
-// z-elision, and the canonical mirror when anything struct- or container-
-// bearing is involved -- so a whole-object copy can legitimately have one model
-// on each side (`v.m = tmp`, a struct member assigned a plain array). Every
-// caller that resolved only one of them crashed on the other: agg_slot_ptr
-// dereferences a null root_ty for a flat lvalue.
+// Resolves a place's whole-storage pointer for either storage model (recursive aggregate
+// mirror or flat `[N x slot]`). A whole-object copy can have one model on each side.
 llvm::Value* Backend::agg_image_ptr(const LValue& lv) {
     return lv.is_agg ? agg_slot_ptr(lv) : flat_elem_ptr(lv);
 }
 
-// The per-element slot type of a whole-array place, per its storage model. Two
-// places of the same array TYPE agree byte for byte exactly when these agree,
-// which is what decides memcpy vs an element-wise copy.
-//
-// Always answered from the place whose bytes it describes, never from the type
-// alone: the two models disagree precisely when one side's may-z analysis elided
-// a z plane the other keeps, and that is invisible in the type.
+// Two places byte-agree only when their element slots agree. Answered from the place,
+// not the type: may-z elision is per-signal and invisible in the type.
 llvm::StructType* Backend::image_elem_slot(const LValueInfo& lv, Ref type) {
     if (lv.is_agg) {
         return agg_leaf_slot_ty(leaf_type(type));
     }
-    // A flat aggregate place is always a module signal, for the reasons
-    // emit_agg_ret_copy enumerates (every non-signal aggregate lvalue is rooted
-    // in the canonical mirror). Loud rather than an assert, because the Release
-    // fallback is slot_of(Signal{ 0 }) -- some unrelated signal's element shape,
-    // i.e. exactly the silent stride corruption this function decides.
     if (!lv.is_signal) {
         throw BackendError{ "internal: flat aggregate place is not a signal" };
     }
     return slot_of(lv.sig).slot_ty;
 }
 
-// A read-only image of what an out-of-range whole-object read must yield
-// (LRM 7.4.5 / Table 7-1), laid out exactly like the source it stands in
-// for. An aggregate source shares the type-derived recursive storage, so
-// agg_proto_global serves; a flat array's per-element slot is z-elided per
-// SIGNAL, so its image has to be built against that signal's slot type.
+// LRM 7.4.5: out-of-range read returns the type's power-on image. A flat array's
+// image uses the signal's own slot type (z-elision is per signal).
 llvm::Constant* Backend::agg_copy_proto(Ref type, const LValueInfo& slv) {
     if (slv.is_agg) {
         return agg_proto_global(type);
@@ -766,19 +614,15 @@ llvm::Constant* Backend::agg_copy_proto(Ref type, const LValueInfo& slv) {
                                     "clotho.arr.proto");
 }
 
-// The image of an aggregate place for a consumer that only reads it: the place where
-// its select is valid, the type's power-on image (LRM 7.4.5 / Table 7-1) where not.
-// The image is a constant, so a read of it is safe wherever the pointer ends up.
+// Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).
 llvm::Value* Backend::agg_read_ptr(const Guarded& g, Ref type) {
     return g.pointer_or(
       b_, [&](const LValue& lv) { return agg_image_ptr(lv); },
       [&]() -> llvm::Value* { return agg_copy_proto(type, g); });
 }
 
-// A writable image of an aggregate type that stands in for an invalid place a
-// callee writes through for the whole call (agg_place_ptr). One per type, shared:
-// it starts as the type's power-on image, and every use resets it before handing it
-// out, so a heap leaf the previous callee left in it is released first.
+// Every use resets the sink to the type's power-on image before handing it out,
+// releasing any heap leaf left by the previous caller.
 llvm::GlobalVariable* Backend::agg_sink_global(Ref type) {
     const auto key = static_cast<uint32_t>(type);
     if (const auto it = env_->agg_sinks.find(key); it != env_->agg_sinks.end()) {
@@ -792,14 +636,8 @@ llvm::GlobalVariable* Backend::agg_sink_global(Ref type) {
     return gv;
 }
 
-// The image of an aggregate place for a consumer that writes through it for a whole
-// call (a `ref`, `out` or `inout` formal): the place where its select is valid, and
-// the type's writable sink where not. The callee's reads then see the element
-// default and its writes go nowhere (LRM 7.4.5), as for a plane slot (ref_actual_ptr).
-//
-// The sink is reset to the type's power-on image before it is handed out, but only
-// on the invalid path: an aggregate is too big to rewrite on every call that binds
-// a valid element.
+// LRM 7.4.5: on the invalid path, reads return the default and writes go nowhere.
+// The sink is reset only on the invalid path; an aggregate is too large to rewrite on every call.
 llvm::Value* Backend::agg_place_ptr(const Guarded& g, Ref type) {
     llvm::GlobalVariable* sink = nullptr;
     if (g.valid() != nullptr) {
@@ -827,49 +665,19 @@ llvm::Value* Backend::agg_place_ptr(const Guarded& g, Ref type) {
     return ptr;
 }
 
-// The whole-object copy itself, once the destination is known good: one memcpy of
-// the storage, or an element-wise pass when z-elision left the two arrays
-// different per-element layouts. Split out of the AggCopy case so an invalid
-// destination can skip all of it (LRM 7.4.5: the write performs no operation)
-// without the guard having to thread through every exit.
 void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv) {
-    // Both sides resolve through the ONE image resolver, so either may be in
-    // either storage model. That matters because a whole-object copy can
-    // legitimately mix them: `v.m = tmp` assigns a plain array into a struct
-    // member, and the member is in the canonical mirror while `tmp` is flat. The
-    // source resolves through its own guard, so an invalid select copies the
-    // type's power-on image.
     llvm::Value* const dst = agg_image_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv, info.type);
     llvm::Type* st = nullptr;
-    // Which storage model a place is in is decided by its TYPE for everything
-    // struct- or container-bearing (needs_agg_storage), so both sides of such a
-    // copy are necessarily in the canonical mirror and its own type is the
-    // memcpy shape. Only a PLAIN scalar-leaf array can differ between the two
-    // sides, and only in its per-element slot, which is may-z-analysed per
-    // signal in the flat model and type-derived in the mirror.
     if (needs_agg_storage(info.type) || !is_agg_abi(info.type)) {
         st = agg_storage_ty(info.type);
     } else {
-        // Each side's element slot comes from ITS OWN place. The source's guard
-        // redirects the POINTER only -- to the Table 7-1 image an invalid select
-        // must read (LRM 7.4.5), which agg_copy_proto lays out in the SOURCE's
-        // shape, against slot_of(slv.sig), for precisely that reason. Taking
-        // d_slot for the source instead sized the memcpy for the destination AND
-        // strode the source with the destination's element size, so every
-        // element past the first read the wrong bytes, silently, whenever the two
-        // elisions disagreed. It was reachable for any offset source, because an
-        // ElemSelect on a fixed unpacked array always carries a verdict (even for
-        // a constant, statically in-range index): a sub-array actual on a
-        // 4-state NET port copied 8 bytes out of the 4-byte z-elided variable
-        // behind it.
+        // Each side's slot comes from its own place. Using d_slot for the source
+        // would stride the source with the destination's element size, silently
+        // reading wrong bytes when z-elisions disagree.
         llvm::StructType* const d_slot = image_elem_slot(dlv, info.type);
         llvm::StructType* const s_slot = image_elem_slot(slv, info.type);
         if (d_slot != s_slot) {
-            // The two element layouts differ only in the z word's presence (the
-            // mm plane is an identical i(2W)), so copy element-wise, filling the
-            // dest z with 0 when the source is never-z. The leaf facts come from
-            // the TYPE, so this works whichever model each side is in.
             const Layout lay = mod_.pool.layout(leaf_type(info.type));
             emit_array_zdiff_copy(dst, src, d_slot, s_slot, lay.width == 0 ? 1 : lay.width,
                                   lay.domain == Domain::Four, array_leaf_count(info.type),
@@ -878,29 +686,16 @@ void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Gu
                                     signal_has_waiters(dlv.sig));
             return;
         }
-        // Equal slots make the two images byte-identical -- both are row-major
-        // runs of the same leaf -- so the copy stays ONE memcpy. A design that
-        // never mixes a z-carrying place with a z-elided one therefore emits
-        // exactly the code it did before.
-        //
-        // The count comes from the copy TYPE, not the whole signal: a multi-dim
-        // element select (`arr[i][j]`) addresses a SUB-array, whose flat leaf
-        // offset the resolver above has already applied.
+        // Equal slots make both images byte-identical, so the copy stays one memcpy.
         st = llvm::ArrayType::get(d_slot, array_leaf_count(info.type));
     }
     const auto sz = env_->llmod.getDataLayout().getTypeAllocSize(st);
     const auto al = env_->llmod.getDataLayout().getABITypeAlign(st);
-    // A blocking whole-object copy into a signal must wake its Any-edge
-    // readers (a continuous / port copy or a comb process feeds off the
-    // destination), but only when the bytes actually change — an
-    // unconditional wake would never settle a feedback delta wave. Detect
-    // the change with a memcmp of old dest vs new source *before* the copy.
+    // Wake only on change to avoid an unsettled feedback delta wave.
     const bool service = !silent_stores_ && dlv.is_signal &&
                          signal_has_waiters(dlv.sig);
-    // A blocking whole-object copy into a `ref` formal wakes through the call's thunk, when the bytes change.
     const bool ref_service = !silent_stores_ && dlv.ref_wake_fn != nullptr;
-    // And one into a waited-on class property, or a member or element of one (LRM 9.4.2.2:
-    // the property is one variable), fires its any-change notifier, when the bytes change.
+    // LRM 9.4.2.2: a store to any member of the property is a change.
     const bool chg_service = !silent_stores_ && dlv.chg != nullptr;
     if (chg_service && !dlv.chg->wants(Edge::Any)) {
         throw BackendError{ "internal: aggregate class property change notifier with no any-change field" };
@@ -943,39 +738,17 @@ void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Gu
     }
 }
 
-// The copy-out of a whole aggregate FUNCTION RESULT (LRM 13.4.1's by-value
-// return): the callee writes the returned object into the trailing out-param
-// the caller owns, which lower_call_common always allocates in the CANONICAL
-// storage mirror (agg_storage_ty).
-//
-// The returned object need not be in that model, and usually is not. A
-// function local declared without `automatic` has STATIC lifetime (LRM
-// 13.4.2), so `return a;` returns a module SIGNAL -- and a plain scalar-leaf
-// array signal keeps FLAT `[N x slot]` storage whose element slot is may-z
-// analysed per signal, which is NARROWER than the type-derived canonical leaf
-// whenever the analysis wins. `logic [7:0] a[0:1]` written only with 2-state
-// constants gets `[2 x { i16 }]`, four bytes, against the canonical
-// `[2 x { i16, i8 }]`'s eight. A memcpy of agg_storage_ty bytes would read
-// four bytes past the end of the signal, so the element SHAPES decide the copy
-// here exactly as they do for a place-to-place AggCopy above.
+// A static-lifetime local is a module signal in flat `[N x slot]` storage. Its element
+// slot may be narrower than the canonical mirror; a memcpy of agg_storage_ty bytes would
+// read past the signal.
 void Backend::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) {
-    // Resolves either storage model, and keeps agg_slot_ptr's loud refusal of
-    // a deferred associative place (its base is null; nothing to copy from). An
-    // invalid select (`return a[i]` with `i` outside `a`) returns the type's
-    // power-on image (LRM 7.4.5).
     llvm::Value* const src = agg_read_ptr(slv, type);
     if (slv.is_agg) {
-        // Both ends are the same type-derived mirror, so the whole-storage
-        // copy -- deep, when a leaf owns heap -- is exact.
         emit_agg_storage_copy(dst, src, type);
         return;
     }
-    // A flat aggregate place is always a module signal: build_frame_layout
-    // gives every is_agg_abi local the canonical mirror, and every other
-    // aggregate lvalue is rooted in one (a call temp, a class property, a
-    // container element). Loud rather than an assert, because the Release
-    // fallback would be slot_of(Signal{ 0 }) -- some unrelated signal's element
-    // shape, i.e. the silent corruption this function exists to prevent.
+    // A flat aggregate place is always a module signal (build_frame_layout gives every
+    // agg_abi local the canonical mirror). The loud failure prevents silent corruption.
     if (!slv.is_signal) {
         throw BackendError{ "internal: flat aggregate return value is not a signal" };
     }
@@ -983,26 +756,14 @@ void Backend::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) 
            "a struct- or container-bearing type is in the mirror on both sides");
     const SignalSlot& ss = slot_of(slv.sig);
     if (is_string_type(type)) {
-        // A string-leaf array is flat `[N x rt_string]` and its mirror is that
-        // same leaf slot nested once per dimension: identical bytes in the same
-        // row-major order. So the per-leaf deep copy a string leaf needs (it
-        // GEPs the mirror from BOTH pointers) addresses the flat source
-        // correctly, and no shape conversion arises -- a string slot carries no
-        // planes for the may-z analysis to narrow.
         assert(ss.slot_ty == str_slot_ty() && "a string leaf has one slot shape");
         emit_agg_storage_copy(dst, src, type);
         return;
     }
-    // Nothing past the string case owns heap: a container leaf would have made
-    // needs_agg_storage true, and a struct leaf with a managed member likewise.
     assert(!has_heap_leaf(type) && "a plane-leaf array's byte image is its value");
     llvm::StructType* const canon = agg_leaf_slot_ty(leaf_type(type));
     const uint32_t          count = array_leaf_count(type);
     if (ss.slot_ty == canon) {
-        // Equal element slots make the two images byte-identical, since a
-        // nested mirror and a flat run of the same leaf are both row-major with
-        // no padding between elements. Asserted rather than trusted: it is the
-        // whole licence for the memcpy.
         assert(env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(type)) ==
                  env_->llmod.getDataLayout().getTypeAllocSize(
                    llvm::ArrayType::get(canon, count)) &&
@@ -1010,23 +771,15 @@ void Backend::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) 
         emit_agg_storage_copy(dst, src, type);
         return;
     }
-    // The shapes differ, so convert element by element. Both images are
-    // row-major over their own leaf slot, which is what lets the multi-dim
-    // destination mirror be addressed as one flat run of `count` leaves. No
-    // wait service: the destination is the caller's private buffer, not state.
+    // No wait service: the destination is the caller's private buffer, not state.
     const Layout lay = mod_.pool.layout(leaf_type(type));
     emit_array_zdiff_copy(dst, src, canon, ss.slot_ty, lay.width == 0 ? 1 : lay.width,
                           lay.domain == Domain::Four, count, Signal{ 0 },
                           /*service=*/false);
 }
 
-// Element-wise whole-(sub-)array copy of a 2-state array. Its elements are the
-// native `{ iW }` slots, which the word-move loop of emit_array_zdiff_copy (one
-// packed must|may pair per element) does not address, and a memcpy would not wake
-// the destination's waiters, so each element goes through the ordinary lower_load /
-// lower_store pair, which is exactly how a scalar assignment between two slots of
-// this shape is lowered. A converting copy cannot cheaply prove nothing changed, so
-// it wakes the waiters unconditionally.
+// 2-state elements are `{iW}` slots that the word-move loop in emit_array_zdiff_copy
+// does not address. Wakes unconditionally since change detection is not cheap.
 void Backend::emit_array_convert_copy(llvm::Value*      d_base,
                                       llvm::Value*      s_base,
                                       llvm::StructType* d_slot,
@@ -1077,15 +830,8 @@ void Backend::emit_array_convert_copy(llvm::Value*      d_base,
     }
 }
 
-// Element-wise whole-(sub-)array copy for two plain (non-struct) 4-state
-// unpacked arrays of the SAME element width whose z-elided slots differ only in
-// the z word's presence (the dest is may-z, the source proven never-z, or vice
-// versa). A memcpy is invalid (element strides differ); the mm plane is an
-// identical i(2W) in both, so loop over `count` elements copying each mm word
-// and, into a z-capable dest, its z word (0 when the source is never-z).
-// `d_base` / `s_base` point at the first copied element (already offset for a
-// sub-array). `service` wakes the dest's Any-edge readers on any change. A 2-state
-// array takes emit_array_convert_copy instead.
+// Copies two 4-state arrays of the same element width whose z-elided slots differ
+// only in the z word's presence. A memcpy is invalid because element strides differ.
 void Backend::emit_array_zdiff_copy(llvm::Value*      d_base,
                                     llvm::Value*      s_base,
                                     llvm::StructType* d_slot,
@@ -1143,11 +889,9 @@ void Backend::emit_array_zdiff_copy(llvm::Value*      d_base,
     if (d_z_ptr != nullptr) {
         b_.CreateStore(s_z, d_z_ptr);
     } else if (config_.xz_audit) {
-        // The destination was proved never-z (z elision) and has no z word, so a z
-        // in the source would be dropped here without any value passing the audit.
+        // A z in the source would be dropped without any value passing the audit.
         emit_xz_audit_trap(b_.getFalse(), b_.CreateICmpNE(s_z, zero(leaf_width)), cur_inst_);
     }
-    // The audit check above may have split the body; the back edge leaves its last block.
     idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
     b_.CreateBr(head);
 
@@ -1163,10 +907,7 @@ void Backend::emit_array_zdiff_copy(llvm::Value*      d_base,
     }
 }
 
-// Pointer to a state field at a runtime byte offset (the NBA commit loop
-// reads its offsets from the meta table, erasing the field types). Offsets
-// are DataLayout field offsets, so accesses stay naturally aligned even
-// though the GEP is dynamic.
+// Offsets are DataLayout field offsets, so accesses stay naturally aligned.
 llvm::Value* Backend::field_ptr_var(llvm::Value* base, llvm::Value* off) {
     return b_.CreateInBoundsGEP(b_.getInt8Ty(), base, off);
 }

@@ -15,14 +15,11 @@ namespace clotho::ir::backend {
 
 namespace {
 
-// Whether `c` may appear in a name LLVM prints without quotes.
 bool bare_name_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' ||
            c == '$' || c == '-';
 }
 
-// One past the closing quote of the quoted run whose opening quote is `s[open]`;
-// an escape is a doubled backslash or a backslash and two hex digits.
 size_t quoted_end(std::string_view s, size_t open) {
     size_t j = open + 1;
     while (j < s.size() && s[j] != '"') {
@@ -31,9 +28,6 @@ size_t quoted_end(std::string_view s, size_t open) {
     }
     return std::min(j + 1, s.size());
 }
-
-// One past the end of the name after the sigil at `s[at]` (`@` or `%`): a bare
-// name or a quoted one.
 size_t name_end(std::string_view s, size_t at) {
     size_t j = at + 1;
     if (j < s.size() && s[j] == '"') {
@@ -45,7 +39,6 @@ size_t name_end(std::string_view s, size_t at) {
     return j;
 }
 
-// The name a token spells, unquoted and unescaped.
 std::string token_name(std::string_view tok) {
     tok.remove_prefix(1);
     if (tok.size() < 2 || tok.front() != '"') {
@@ -66,12 +59,10 @@ std::string token_name(std::string_view tok) {
     return name;
 }
 
-// A line clipped for a message.
 std::string clip(const std::string& line) {
     return line.size() <= 240 ? line : line.substr(0, 240) + " ...";
 }
 
-// The part of `s` around its byte `at`.
 std::string window(const std::string& s, size_t at) {
     const size_t lo = at > 48 ? at - 48 : 0;
     const size_t hi = std::min(s.size(), at + 72);
@@ -137,9 +128,6 @@ static bool is_sink(const llvm::GlobalVariable& gv) {
            name.starts_with("clotho.str.sink");
 }
 
-// The private constants of the function's own module that its instructions name,
-// directly or through other constants, and the backend's helpers in that module it
-// calls (Helpers), with what they name in turn.
 void CodeText::gather(const llvm::Constant* c, ankerl::unordered_dense::set<const llvm::Constant*>& seen) {
     if (!seen.insert(c).second) {
         return;

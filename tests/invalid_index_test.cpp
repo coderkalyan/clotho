@@ -14,7 +14,7 @@ using namespace clotho;
 // LRM 7.4.5 / 7.8.6 / 7.10.1: an element access with an invalid index (outside the
 // container, or with an x/z bit) reads the Table 7-1 default and writes nothing.
 //
-// The backend guarantees it by type (Guarded in src/ir/llvm/Backend.h): a place
+// The backend guarantees it by type (Guarded in src/ir/llvm/LValue.h): a place
 // whose select may be invalid cannot reach memory except through a guard. These
 // tests are the other half: every consumer of an element place -- load, store,
 // compound assignment, nonblocking write, whole-aggregate copy, `ref` and by-value

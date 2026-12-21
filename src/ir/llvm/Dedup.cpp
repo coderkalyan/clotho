@@ -5,25 +5,6 @@
 
 namespace clotho::ir::backend {
 
-// Comb-fusion coverage probe: verdict histogram over Always processes plus
-// the count V1 fusion left in singleton groups (the comb-fusion
-// opportunity). Measurement only, printed under `--stat=comb-fuse`; the
-// grouping itself is not landed.
-// Module-deduplication detector (`--stat=dedup`): canonicalize each
-// attributed process body to definition-relative form and report how many
-// bodies across instances of reused definitions are byte-identical — the
-// shareable population one compiled body per definition would cover, and
-// what blocks the rest. Read-only; sharing itself is future work.
-//
-// Canonical form: every payload-level Signal reference under the process's
-// home instance subtree is rewritten to its def-relative field path; a
-// reference outside the subtree stays absolute (an unscoped/package signal
-// is the same signal for every instance, so twins still match on it; a
-// cross-instance hierarchical reference differs per instance and honestly
-// blocks matching). V1 keeps the extra buffer raw, so a body carrying a
-// signal inside an extra record (Wait / StoreNbEvent / EventTriggerNbDelayed)
-// or a FunctionId (per-instance function copies) hashes instance-specific —
-// counted as blockers, not miscounted as twins.
 void Backend::report_dedup_stat() {
     struct Key {
         llvm::StructType* ty;
@@ -37,7 +18,6 @@ void Backend::report_dedup_stat() {
         }
     };
 
-    // Instantiation count per definition state type (the anchors' reuse rule).
     ankerl::unordered_dense::map<llvm::StructType*, uint32_t> ty_uses;
     for (const Anchor& a : anchors_) {
         ty_uses[a.ty]++;
@@ -57,7 +37,7 @@ void Backend::report_dedup_stat() {
         ++attributed;
         const Anchor& home = anchors_[anchor_of_scope_[p.scope]];
         if (ty_uses[home.ty] < 2) {
-            continue; // unique definition: nothing to share with
+            continue;
         }
         ++eligible;
 
@@ -70,9 +50,7 @@ void Backend::report_dedup_stat() {
         bool       xhier = false;
         const auto canon_signal = [&](Signal sig) {
             const SignalSlot& s = slot_of(sig);
-            // Own-scope signal: canonical by its def-local field path.
-            // (Scopes no longer nest, so a descendant instance's signal is
-            // instance-specific like any other cross-hierarchy reference.)
+            // An own-scope signal is canonicalized by its def-local field path.
             if (s.anchor != SignalSlot::no_anchor &&
                 &anchors_[s.anchor] == &home) {
                 put32(1u);
@@ -132,9 +110,7 @@ void Backend::report_dedup_stat() {
             covered += n;
         }
     }
-    // Shape mode (`--stat=dedup-sets`): remember the twin sets so
-    // report_dedup_shapes can compare the lowered LLVM functions after the
-    // groups exist.
+    // Shape mode (`--stat=dedup-sets`): builds shape_sets_ for report_dedup_shapes.
     if (stat_on(config_.stats, Stat::DedupSets)) {
         ankerl::unordered_dense::map<Key, uint32_t, KeyHash> set_of;
         for (const auto& [proc, key] : proc_keys) {
@@ -161,19 +137,9 @@ void Backend::report_dedup_stat() {
                  (unsigned long long)blocked_xhier);
 }
 
-// Shape-equality proof (`--stat=dedup-sets`): for every twin set the
-// detector found, print each member's lowered LLVM function and compare
-// them after normalizing the only legitimately instance-specific tokens —
-// the function's own name and the @clotho.inst.* symbols (numbered by
-// first occurrence per function, so two distinct symbols at one position
-// versus one reused symbol still differ). A remaining mismatch is a
-// per-instance bake the def-relative families missed; sharing must not
-// proceed past a DIFF. Only singleton fusion groups compare — a fused
-// function mixes members, so per-process comparison is meaningless there.
-//
-// With `number_inst_symbols` off only the function's own name is normalized:
-// two functions that print the same then name the very same symbols, which is
-// what merging them into one function needs.
+// Normalize the LLVM IR of `fn` for shape comparison. With `number_inst_symbols` on,
+// @clotho.inst.* symbols are replaced by per-function occurrence numbers; with it off, only
+// the function's own name is replaced.
 std::string Backend::normalize_shape(llvm::Function* fn, llvm::ModuleSlotTracker* mst, bool number_inst_symbols) {
     std::string raw;
     {
@@ -235,7 +201,6 @@ void Backend::report_dedup_shapes(const std::vector<llvm::Function*>& group_fns)
             const std::string other = normalize_shape(group_fns[group_of_[procs[m]]]);
             if (other != first) {
                 same = false;
-                // First mismatching line, for diagnosis.
                 std::istringstream a(first), b(other);
                 std::string        la, lb;
                 while (std::getline(a, la) && std::getline(b, lb)) {
@@ -256,18 +221,6 @@ void Backend::report_dedup_shapes(const std::vector<llvm::Function*>& group_fns)
                  (unsigned long long)skipped);
 }
 
-// `--stat=unit-code`: what is still emitted once per instance of a unit rather
-// than once per unit (docs/design/modular-compilation.md, step 3). For every
-// unit with several instances, the groups are counted per unit (its fusion
-// groups) and per instance, with the functions emitted for them: a group is
-// lowered once per unit and every instance runs it with its own record, so the
-// two numbers agree unless the code names something of the instance it was
-// lowered for (a function copy only it calls, its name, a covergroup index, a
-// disable target, another instance's nonblocking staging, a process-local
-// stream or control block). Those are counted by what stopped sharing. A group
-// of no instance has no unit to share in and is counted apart. The functions
-// and tasks are counted the same way on a line of their own: per unit and per
-// instance, with the functions emitted for them.
 void Backend::report_unit_code(const std::vector<llvm::Function*>& group_fns) {
     ankerl::unordered_dense::set<uint64_t>            unit_groups;
     ankerl::unordered_dense::set<llvm::Function*>     emitted;
@@ -344,15 +297,7 @@ void Backend::report_unit_code(const std::vector<llvm::Function*>& group_fns) {
 }
 
 // -- Verifying shared code --
-//
-// SimulationConfig::verify_shared_code. A unit's group is lowered once and run
-// by every instance whose imports are alike, so what an instance's own lowering
-// would have baked (and the taint list missed) is silently wrong code for the
-// others. The check lowers the group again for each such instance, the way it
-// was lowered before groups were shared, and compares.
 
-// The last global and the last function root's module holds now (both lists only
-// ever get appended to), and the names of what follows them after.
 Backend::RootMark Backend::root_mark() const {
     const llvm::Module& mod = root_env_->llmod;
     return RootMark{ mod.global_empty() ? nullptr : &*std::prev(mod.global_end()),
@@ -362,7 +307,6 @@ Backend::RootMark Backend::root_mark() const {
 std::string Backend::root_added_since(const RootMark& mark) const {
     std::string         out;
     const llvm::Module& mod = root_env_->llmod;
-    // Newest first, so each name goes in front of the ones after it.
     const auto add = [&](const llvm::GlobalValue& gv) { out = "@" + gv.getName().str() + (out.empty() ? "" : ", ") + out; };
     for (auto it = mod.global_end(); it != mod.global_begin() && &*std::prev(it) != mark.last_global;) {
         add(*--it);
@@ -379,9 +323,6 @@ ModuleEnv& Backend::scratch_env(llvm::Module& scratch, const ModuleEnv& real) {
     return env;
 }
 
-// Lower group `g` for its own instance into a scratch module and take back out
-// of the backend what lowering registers outside it. The function stays in the
-// scratch module (see verify_modules_).
 Backend::OwnLowering Backend::lower_for_own_instance(uint32_t g) {
     Anchor&        a = anchors_[group_unit_anchor_[g]];
     llvm::Module&  scratch = *verify_modules_.emplace_back(std::make_unique<llvm::Module>("clotho.verify", ctx_));
@@ -414,10 +355,6 @@ Backend::OwnLowering Backend::lower_for_own_instance(uint32_t g) {
     return own;
 }
 
-// How the own lowering of group `g` differs from the code its instance runs when
-// it shares `rep`'s: the printed code, the NBA blocks the shared code registers
-// for it against the ones it registers itself, and the record fields that hold
-// their first ids. Empty when it does not.
 std::string Backend::shared_code_differs(uint32_t g, SharedGroup& rep, const OwnLowering& own) {
     const uint32_t ua = group_unit_anchor_[g];
     std::string    differs;
@@ -461,8 +398,6 @@ std::string Backend::shared_code_differs(uint32_t g, SharedGroup& rep, const Own
             break;
         }
     }
-    // The code that commits each block: the function the shared lowering emitted
-    // against the one this instance's own lowering did.
     for (size_t b = 0; b < shared.size() && b < own.blocks.size(); ++b) {
         const CodeText theirs(shared[b].fn, module_helpers_);
         const CodeText mine(own.blocks[b].fn, module_helpers_);
@@ -507,12 +442,6 @@ void Backend::verify_shared_group(uint32_t g, SharedGroup& rep) {
                         first.span };
 }
 
-// Lower subroutine `f` again, for its own instance and into a scratch module as
-// it would have been without sharing, and check it is the function `rep` shares
-// with it: the same printed code (CodeText), with nothing of its instance
-// baked in (a taint). The declaration it lowers into is a scratch one, and
-// everything the lowering marked in its instance's record is put back, so the
-// emitted modules are the same with the check on and off.
 void Backend::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
     const auto           started = std::chrono::steady_clock::now();
     const auto           id      = static_cast<FunctionId>(f);
@@ -570,8 +499,6 @@ void Backend::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
         differs += "  " + CodeText::difference(CodeText(rep.fn, module_helpers_), own_text);
     }
     rep.fn->setLinkage(linkage);
-    // The NBA blocks it registers for the instance, and the record fields that hold their
-    // first ids, against the ones the shared code's blocks give it.
     const auto shared_bl = shared_blocks_of(subroutine_home_[rep.f].anchor, rep.block_lo, rep.block_hi, home.anchor);
     const auto same_block = [](const BlockCommit& x, const BlockCommit& y) {
         return x.sigs.size() == y.sigs.size() &&
@@ -625,25 +552,19 @@ void Backend::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
 void Backend::report_finish_stat() const {
     const auto nf = static_cast<uint32_t>(mod_.function_count());
 
-    // Seeds and closure from the very computation the emitter gates on. This
-    // used to be a byte-for-byte second copy of compute_may_finish, scan
-    // lambda included, and it drifted: the copy could not gain a fix the
-    // original got. A stat that disagrees with the code it reports on is worse
-    // than no stat.
     std::vector<uint8_t>       direct;
-    const std::vector<uint8_t> may = compute_may_finish(&direct);
+    const std::vector<uint8_t> may = queries_.compute_may_finish(&direct);
 
-    // The population that matters: call sites needing a post-call test.
     uint64_t   sites = 0, proc_direct = 0, fn_direct = 0, fn_may = 0;
     const auto count_sites = [&](const Ir& ir) {
         std::vector<FunctionId> cs;
-        scan_finish(ir, &cs);
+        queries_.scan_finish(ir, &cs);
         for (const FunctionId c : cs) {
             sites += may[static_cast<uint32_t>(c)] != 0 ? 1 : 0;
         }
     };
     for (const Process& p : mod_.processes()) {
-        proc_direct += scan_finish(p.ir, nullptr) ? 1 : 0;
+        proc_direct += queries_.scan_finish(p.ir, nullptr) ? 1 : 0;
         count_sites(p.ir);
     }
     for (uint32_t f = 0; f < nf; ++f) {
@@ -668,10 +589,6 @@ void Backend::report_finish_stat() const {
     }
 }
 
-// `--stat=never-x`: the reach of the x/z analysis over the design's 4-state
-// signals (docs/design/x-and-z.md). A signal counts when any leaf under
-// its type is 4-state, the same test the analysis seeds by. Nets and variables
-// are counted apart, because the v1 register rule marks every net may-x.
 void Backend::report_never_x_stat() const {
     struct Count {
         uint64_t all = 0, no_x = 0, no_z = 0, neither = 0;

@@ -1,4 +1,3 @@
-// LLVM backend entry points: build the modules, run the LLVM pipeline, emit IR.
 
 #include "ir/llvm/Backend.h"
 
@@ -34,28 +33,7 @@ namespace {
 
 using namespace backend;
 
-// Print a backend refusal the way every other Clotho diagnostic prints:
-// `file:line:col: error: <message> [<code>]`, exactly the shape
-// Diagnostic.cpp's render produces for the frontend's own guards.
-//
-// Three properties this buys, all of which the old `llvm backend error: <text>`
-// line lacked. A LOCATION, from the span lower_region attached, so the user can
-// find the construct. A stable CODE, so a refusal is filterable and waivable
-// like any other item. And no stage name: which pass refused is Clotho's
-// business, and "llvm backend" says nothing to someone whose `$value$plusargs`
-// was rejected.
-//
-// The code follows the message, because the message is the classification the
-// user reads. A guard whose text opens with "internal:" reports a broken backend
-// invariant -- a Clotho bug, not a language feature -- and every such guard in
-// this file is spelled that way; everything else is a legal construct the
-// backend does not lower, which is the frontend's own `unsupported-construct`.
-//
-// NOTE: this cannot build a clotho::Diagnostic and hand it back. Diagnostic.h
-// sits ABOVE the IR layer (it includes ir/Ir.h) and clotho_ir must not depend on
-// the frontend -- see the clotho_ir_core / clotho split in CMakeLists.txt. The
-// rendering is duplicated rather than the layering inverted; the two are pinned
-// together by tests/plusargs_test.cpp.
+// Internal invariant guards open with "internal:"; others use `unsupported-construct`.
 void report_backend_error(const BackendError& e, const LocResolver& resolve) {
     const std::string_view code =
       e.message.starts_with("internal:") ? "internal-error" : "unsupported-construct";
@@ -65,9 +43,7 @@ void report_backend_error(const BackendError& e, const LocResolver& resolve) {
         llvm::errs() << at.where << ": ";
     }
     llvm::errs() << "error: " << e.message << " [" << code << "]\n";
-    // The source line and a caret under it, as the frontend's own errors draw them.
-    // The padding keeps the line's tabs, so the caret lines up whatever the
-    // terminal's tab width is.
+    // Preserve leading tabs so the caret aligns regardless of tab width.
     if (!at.line.empty() && at.column >= 1 && at.column <= at.line.size() + 1) {
         std::string pad;
         for (uint32_t i = 0; i + 1 < at.column; ++i) {
@@ -78,30 +54,7 @@ void report_backend_error(const BackendError& e, const LocResolver& resolve) {
     }
 }
 
-// Clamp every access-alignment CLAIM the pointer cannot prove down to the 8
-// bytes the data model does guarantee.
-//
-// IRBuilder's default load/store claim is the value type's ABI alignment -- 16
-// for the i128-and-wider plane of a 4-state 33..64-bit (or any >=128-bit) slot
-// -- and the aggregate-copy memcpys claim the aggregate's ABI alignment the
-// same way. On x86-64 a claim of 16 makes codegen select the ALIGNED vector
-// move (vmovdqa, #GP on a misaligned address; the wide-compare PTEST lowering
-// is where it first bit). The claim is only as good as the pointer under it, and
-// the builder cannot see where a pointer came from: a place reached through a
-// `ref` formal or inside a container payload is laid out by its own rules, and
-// a claim taken from the value type says nothing about them.
-//
-// The proof rule: a claim getKnownAlignment can re-derive from the pointer is
-// kept -- an alloca (its own align), a global plus constant offset (the
-// align-64 state global's fields), an argument or call carrying an align
-// attribute. Everything else -- a GC object body, a malloc'd container payload,
-// a ref formal -- is clamped to 8, the floor every storage base and every slot
-// layout does guarantee (GC handle 16, malloc >= 16, rt_alloc 64; i64-and-wider
-// leaves sit at 8-aligned offsets). The later pipeline only re-raises an
-// alignment it can re-prove the
-// same way, so the clamp survives instcombine. Cost: an unprovable-but-true 16
-// (a malloc'd payload) loses the aligned-vector encoding; on this
-// microarchitecture the unaligned encodings are penalty-free on aligned data.
+// Clamp unprovable pointer alignments to 8 bytes (minimum guaranteed floor) to avoid aligned-move #GP.
 void clamp_unproven_align(llvm::Module& m) {
     const llvm::DataLayout& dl = m.getDataLayout();
     const llvm::Align       floor{ 8 };
@@ -123,10 +76,6 @@ void clamp_unproven_align(llvm::Module& m) {
                         st->setAlignment(floor);
                     }
                 } else if (auto* mi = llvm::dyn_cast<llvm::MemIntrinsic>(&inst)) {
-                    // The aggregate-copy memcpys (emit_agg_storage_copy /
-                    // emit_agg_deep_copy) claim the aggregate's ABI alignment on
-                    // both ends; codegen expands a small constant-size memcpy
-                    // inline with the same aligned vector moves.
                     const llvm::MaybeAlign dst = mi->getDestAlign();
                     if (dst && *dst > floor && !proven(mi->getRawDest(), mi, *dst)) {
                         mi->setDestAlignment(floor);
@@ -143,18 +92,7 @@ void clamp_unproven_align(llvm::Module& m) {
     }
 }
 
-// Baseline instruction selection (FastISel) folds an address computation into the
-// load or store that uses it only inside one basic block. An address EarlyCSE
-// computed once for several blocks is a value live across them: it holds a
-// register through all of them or is spilled where it is made and reloaded in
-// each block that uses it, where a constant displacement on the base would have
-// cost nothing. A GEP with constant indices is free to compute where it is used, so
-// give each block that uses one its own copy and let the access fold it. The
-// base is then what each block reloads, once, however many fields it touches --
-// the whole difference between code addressed through an instance record
-// (everything one displacement off the record, which the entry of a group holds
-// in one argument) and code addressed through absolute symbols, which never
-// needed a register.
+// Clone constant-index GEPs per block so FastISel folds displacements into loads and stores.
 struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
     llvm::PreservedAnalyses run(llvm::Function& f, llvm::FunctionAnalysisManager& /*fam*/) {
         llvm::SmallVector<llvm::GetElementPtrInst*, 32> geps;
@@ -167,8 +105,7 @@ struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
         }
         bool changed = false;
         for (llvm::GetElementPtrInst* gep : geps) {
-            // The uses outside the GEP's own block, a copy per block. A phi use is
-            // read on the edge, not in its block, and keeps the original.
+            // Phi uses keep the original GEP.
             llvm::SmallVector<llvm::Use*, 8> outside;
             for (llvm::Use& use : gep->uses()) {
                 auto* user = llvm::cast<llvm::Instruction>(use.getUser());
@@ -197,32 +134,10 @@ struct RematAddressPass : llvm::PassInfoMixin<RematAddressPass> {
 
 } // namespace
 
-// Lower the coroutine intrinsics emitted for each process and clean up the
-// generated code (the baseline pipeline: fast compile, no loop/GVN passes). CoroSplit
-// (with CoroEarly/CoroCleanup) is mandatory: without it the llvm.coro.*
-// intrinsics survive to codegen and the module won't compile. The pre-split
-// sroa/early-cse/simplifycfg/instcombine run inside the CGSCC nest (after
-// inlining, before split) so promoted values never reach the coroutine frame;
-// the post-split function passes clean the resume functions, which do not exist
-// earlier. instcombine is what folds the z-elision zero-plane traffic and the
-// plane-extraction trunc/lshr chains; instsimplify is not enough (measured:
-// no sim-time win). no-verify-fixpoint: LLVM 23
-// errors if instcombine's single iteration does not converge on our
-// non-canonical IR. Returns false (reason on errs()) only if the pipeline
-// string is rejected. Exposed (not file-local) so Jit.cpp can run it per
-// module after a bitcode context migration (parallel compilation).
+// CoroSplit is mandatory. Use `no-verify-fixpoint` for LLVM 23 single-iteration instcombine.
 bool optimize_module(llvm::Module& m, bool o3) {
-    // The runtime's own functions the module calls come in first, so the pipeline
-    // inlines them and folds what they are called with. A queue that is only pushed
-    // and popped inline can leave its descriptor, and the kernels it points at, with
-    // no reader, which the baseline pipeline does not sweep on its own, so it ends with a global DCE
-    // exactly when something was linked.
+    // Run global DCE when runtime bitcode was linked to sweep dead container descriptors.
     const bool linked = link_runtime_bitcode(m);
-    // A comb group's function is one straight-line run of thousands of member
-    // bodies (rocket-chip's largest: about 7,500 loads), so the walks that find a
-    // store a load can take its value from run far past LLVM's defaults, which
-    // give up and keep the reload. Set once, as an `llc` command line would,
-    // before any module of the process is optimized (units optimize in parallel).
     static const bool limits_set = [] {
         const auto& options = llvm::cl::getRegisteredOptions();
         for (const char* name : { "memssa-check-limit", "earlycse-mssa-optimization-cap", "memdep-block-scan-limit",
@@ -252,16 +167,9 @@ bool optimize_module(llvm::Module& m, bool o3) {
 
     llvm::ModulePassManager mpm;
     if (o3) {
-        // LLVM O3 mode: LLVM's full default<O3> pipeline, which contains
-        // the mandatory coro passes (CoroEarly / CoroSplit in the CGSCC nest /
-        // CoroCleanup) plus the loop/GVN/vectorizer stack the baseline omits.
         mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
     }
     else {
-        // Store-to-load forwarding inside a group function: EarlyCSE over
-        // MemorySSA asks alias analysis whether a call clobbers a load (the plain
-        // pass forgets every load at any call), and GVN forwards across the joins
-        // of 4-state diamonds, where EarlyCSE's MemorySSA check gives up.
         if (auto err = pb.parsePassPipeline(mpm,
                                             std::string("coro-early,"
                                             "cgscc(inline,function(sroa,early-cse<memssa>,simplifycfg,instcombine<no-verify-fixpoint>),coro-split),"
@@ -270,7 +178,6 @@ bool optimize_module(llvm::Module& m, bool o3) {
             llvm::errs() << "llvm backend: bad coroutine pipeline: " << llvm::toString(std::move(err)) << "\n";
             return false;
         }
-        // Last, so nothing merges the copies again.
         mpm.addPass(llvm::createModuleToFunctionPassAdaptor(RematAddressPass()));
     }
     mpm.run(m, mam);
@@ -278,19 +185,7 @@ bool optimize_module(llvm::Module& m, bool o3) {
 }
 
 bool select_codegen(bool o3, bool profiled) {
-    // NOTE: LLVM picks the register-allocation pipeline from the target machine's
-    // optimization level alone; the only way to have the baseline's -O0 code
-    // generation (FastISel) feed the greedy allocator is LLVM's own command-line
-    // options, which are process-global. They are set as an `llc` command line
-    // would set them, and every one is reset to LLVM's default under LLVM O3 mode,
-    // so a process that compiles both ways in turn gets each exactly. Two
-    // compilations of different kinds must not overlap in one process.
-    //
-    // The greedy allocator and the coalescer cut the instructions hazard3 executes
-    // by about a quarter for about a tenth more compile time (measurements in the
-    // commit that added this). The other passes the optimized allocation pipeline
-    // brings in -- machine scheduling, LICM and copy propagation -- cost compile
-    // time and bought no instructions, so they stay off.
+    // LLVM's regalloc flags are process-global; do not overlap baseline and O3 compiles in one process.
     static constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral> kBaseline[] = {
         { "optimize-regalloc", "true" },
         { "enable-misched", "false" },
@@ -317,9 +212,6 @@ bool select_codegen(bool o3, bool profiled) {
             return false;
         }
     }
-    // With a profile's weights, block placement orders blocks by the ext-TSP
-    // objective over the profile's edge counts, with either pipeline: the order BOLT
-    // picks from an exact profile.
     return set("enable-ext-tsp-block-placement", "true", profiled);
 }
 
@@ -335,19 +227,11 @@ llvm::Expected<llvm::orc::JITTargetMachineBuilder> host_target() {
 BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
                                       const llvm::TargetMachine& target, const SimulationConfig& config,
                                       const LocResolver& resolve) {
-    // Every route to code generation passes here, the hand-built modules of the
-    // backend tests included: the backend asserts the invariants the verifier's rules
-    // state and repairs none of them.
     assert_well_typed(m, resolve);
 
-    // Not the design's name: a unit module can be named like the design.
     auto root = std::make_unique<llvm::Module>("clotho.root", ctx);
 
-    // Pin the modules to the target's triple and DataLayout before any IR is
-    // built: the state/frame struct layouts, the NBA meta table's baked byte
-    // offsets, and load/store alignments are all DataLayout-derived, so they
-    // must be computed against the layout codegen will actually use. Unit
-    // modules copy the root's triple/DataLayout at creation (unit_env).
+    // Pin triple and DataLayout before emitting any IR; unit modules copy root's.
     root->setTargetTriple(target.getTargetTriple());
     root->setDataLayout(target.createDataLayout());
 
@@ -365,16 +249,10 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
     }
     built.modules.insert(built.modules.begin(), std::move(root));
 
-    // Correct the over-claimed access alignments before anything downstream
-    // (verification, the coro pipeline, codegen) can act on them.
     for (const auto& mod : built.modules) {
         clamp_unproven_align(*mod);
     }
 
-    // Verify every freshly-built (pre-split) module. Coro intrinsics are still
-    // intact — the caller decides whether/how to run optimize_module (build_modules
-    // does so inline below; run_jit defers it to migrate each module into its own
-    // LLVMContext first, see Jit.cpp).
     for (const auto& mod : built.modules) {
         if (llvm::verifyModule(*mod, &llvm::errs())) {
             return {};
@@ -392,8 +270,6 @@ BuiltDesign build_modules(const Module& m, llvm::LLVMContext& ctx, const llvm::T
     if (!config.lower_coro) {
         return built;
     }
-    // Lower the coroutines per module and verify again — the second pass
-    // guards against malformed coro lowering.
     for (const auto& mod : built.modules) {
         if (!optimize_module(*mod, config.o3)) {
             return {};
@@ -405,10 +281,7 @@ BuiltDesign build_modules(const Module& m, llvm::LLVMContext& ctx, const llvm::T
     return built;
 }
 
-// Every module of `built`, in order, as bitcode; `built` is left empty. A
-// read-only traversal of the context the modules share, so it is done on one
-// thread: nothing is written into the context's uniquing tables, but concurrent
-// readers of one LLVMContext are not worth the risk.
+// Single-threaded read-only traversal of the shared LLVMContext.
 static std::vector<ModuleBitcode> serialize_modules(BuiltDesign& built) {
     std::vector<ModuleBitcode> bitcode(built.modules.size());
     for (size_t i = 0; i < built.modules.size(); ++i) {
@@ -420,10 +293,6 @@ static std::vector<ModuleBitcode> serialize_modules(BuiltDesign& built) {
     return bitcode;
 }
 
-// The built modules, each moved by a bitcode round trip into `shared` -- or, with
-// none, into a context of its own, kept in `owned` -- so a module reloaded alone
-// names its types as its own text says, where modules still sharing the building
-// context suffix a type name another module holds.
 static bool reload_modules(BuiltDesign& built, llvm::LLVMContext* shared,
                            std::vector<std::unique_ptr<llvm::LLVMContext>>& owned,
                            std::vector<std::unique_ptr<llvm::Module>>&      out) {
@@ -451,11 +320,6 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                                       std::vector<ModuleBitcode>*        keep) {
     const bool stat = stat_on(config.stats, Stat::Parallel);
 
-    // Each buffer below is reparsed into its own fresh LLVMContext, so optimize_module,
-    // verification and `consume` for different modules run concurrently instead of
-    // serializing on one shared context's lock. The modules and the context that
-    // holds them go now: only the bitcode is needed, and a large design's IR is
-    // many times its bitcode.
     const auto                       t_serialize = std::chrono::steady_clock::now();
     std::vector<ModuleBitcode>       bitcode     = serialize_modules(built);
     build_ctx.reset();
@@ -525,11 +389,6 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
                 max_i  = i;
             }
         }
-        // max_ms is the longest single module's optimize+verify+consume time -- a
-        // hard wall-time floor no thread count can beat. sum/max_ms is the speedup
-        // ceiling (vs a hypothetical fully-serial run of just this phase); compare
-        // against the measured speedup to see how much headroom load imbalance (a
-        // few big modules dominating) is costing.
         fprintf(stderr,
                 "PARALLEL_STAT modules=%zu jobs=%u sum_ms=%.1f max_ms=%.1f (module %zu) ceiling=%.2fx\n",
                 stat_ms.size(),
@@ -562,7 +421,6 @@ SharedCodeCheck check_shared_code(const Module& m, const LocResolver& resolve) {
         llvm::consumeError(tm.takeError());
         return { SharedCodeCheck::Outcome::Refused, "cannot create the target machine" };
     }
-    // Declared before the backend so they outlive it.
     llvm::LLVMContext ctx;
     llvm::Module      root("clotho.root", ctx);
     root.setTargetTriple((*tm)->getTargetTriple());
@@ -604,16 +462,7 @@ bool emit_llvm(const Module& m, llvm::raw_ostream& os, const SimulationConfig& c
     if (built.modules.empty()) {
         return false;
     }
-    // One linked module: the unit modules are separate
-    // llvm::Modules, and printing each in turn gives a file llvm-as rejects at the
-    // second `; ModuleID`.
-    //
-    // The modules are first reloaded into a fresh context (a bitcode round trip,
-    // as run_jit does). Linked inside the context that built them, the IR mover
-    // finds each unit's named state types still held by the source modules and
-    // gives the linked copies no name -- `%0 = type { %1, %1 }` for what was
-    // `%alu.state` -- which is the readable part of this output. In a fresh
-    // context the names are free.
+    // Reload modules into a fresh context before linking so named state types are preserved.
     llvm::LLVMContext                               linked_ctx;
     std::vector<std::unique_ptr<llvm::LLVMContext>> no_owned;
     std::vector<std::unique_ptr<llvm::Module>>      reloaded;
@@ -622,7 +471,6 @@ bool emit_llvm(const Module& m, llvm::raw_ostream& os, const SimulationConfig& c
     }
     std::unique_ptr<llvm::Module> root = std::move(reloaded.front());
     for (size_t i = 1; i < reloaded.size(); ++i) {
-        // Reports its own diagnostic through the context's handler.
         llvm::Linker linker(*root);
         if (linker.linkInModule(std::move(reloaded[i]))) {
             return false;
@@ -667,19 +515,11 @@ bool emit_llvm_modules(const Module& m, std::vector<ModuleIr>& out, const Simula
     return true;
 }
 
-// The machine objects are generated for. Not target.createTargetMachine(): that
-// asks for a JIT target machine, and on x86-64 a JIT one defaults to the large code
-// model, whose absolute 64-bit addresses in the code are text relocations a macOS
-// link refuses. Only the triple, CPU and features carry over; the code model and
-// target options are the platform's defaults for ordinary compiled code. One per
-// thread: a TargetMachine is not meant to be shared.
+// Do not use target.createTargetMachine(): its x86-64 JIT large code model breaks macOS linking. One per thread.
 static llvm::Expected<std::unique_ptr<llvm::TargetMachine>>
 object_machine(const llvm::orc::JITTargetMachineBuilder& target, bool o3) {
     llvm::Triple triple = target.getTargetTriple();
 #if defined(__APPLE__)
-    // The host triple names the macOS LLVM was built on. An executable links for the
-    // oldest macOS clotho itself runs on (link_host in src/link/Link.cpp), and lld
-    // warns about each object that claims a newer one.
     const unsigned min = __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__;
     triple.setOSName("macosx" + std::to_string(min / 10000) + "." + std::to_string(min / 100 % 100));
 #endif
@@ -703,22 +543,11 @@ object_machine(const llvm::orc::JITTargetMachineBuilder& target, bool o3) {
     return tm;
 }
 
-// See the declaration. Code generation is LLVM's own pipeline for `tm`'s level, as
-// TargetMachine::addPassesToEmitFile builds it, spelled out only to add machine
-// block placement for baseline code.
 llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module, llvm::TargetMachine& tm) {
     const bool baseline = tm.getOptLevel() == llvm::CodeGenOptLevel::None;
     if (baseline) {
-        // HACK, not a profile: no profile exists. Instruction selection copies the
-        // IR's branch weights onto the machine CFG's edges only when optimizing or
-        // when the target machine declares a profile in use (LLVM 23,
-        // SelectionDAGISel.cpp, maintainPGOProfile); otherwise every edge gets an
-        // equal share and block placement keeps each rare body inline. `IRUse` with
-        // no file opens that gate and nothing else: the selector's other uses of it
-        // also need a profile summary, which no module has; the only other reader in
-        // LLVM 23's code generators wants a SampleUse file (TargetPassConfig.cpp);
-        // and optimize_module's PassBuilder never sees this target machine. Recheck
-        // all three on an LLVM upgrade.
+        // Set IRUse with no profile file so SelectionDAGISel copies branch weights onto machine edges
+        // for baseline block placement (LLVM 23). Recheck on LLVM upgrades.
         tm.setPGOOption(llvm::PGOOptions("", "", "", "", llvm::PGOOptions::IRUse));
     }
     llvm::SmallVector<char, 0> object;
@@ -728,10 +557,7 @@ llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module,
     llvm::TargetPassConfig*    config = tm.createPassConfig(pm);
     pm.add(config);
     pm.add(mmi);
-    // The libcall tables addPassesToEmitFile registers. Without them instruction
-    // selection sees a default, tripleless set with no libcalls available: on
-    // x86-64 Windows, i128 division lowers through one (LowerWin64_i128OP) and
-    // crashes the legalizer when it is missing.
+    // Register libcall tables or i128 division crashes selection on Win64.
     const llvm::TargetOptions& options = tm.Options;
     pm.add(new llvm::TargetLibraryInfoWrapperPass(llvm::TargetLibraryInfoImpl(tm.getTargetTriple(), options.VecLib)));
     pm.add(new llvm::RuntimeLibraryInfoWrapper(tm.getTargetTriple(),
@@ -741,9 +567,6 @@ llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module,
                                                options.MCOptions.ABIName,
                                                options.VecLib));
     if (baseline) {
-        // LLVM schedules block placement only above CodeGenOptLevel::None
-        // (TargetPassConfig::addMachinePasses); baseline code runs it right after
-        // prolog/epilog insertion.
         config->insertPass(&llvm::PrologEpilogCodeInserterID, &llvm::MachineBlockPlacementID);
     }
     if (config->addISelPasses()) {
