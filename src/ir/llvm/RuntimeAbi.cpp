@@ -23,7 +23,6 @@ llvm::StructType* Backend::arg_struct_ty() {
       ctx_, { b_.getInt32Ty(), b_.getInt32Ty(), raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_fwrite(i32 desc, const char* fmt, i32 argc, const rt_arg* argv)
 llvm::FunctionCallee Backend::fwrite_fn() {
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_fwrite", b_.getVoidTy(), { i32, raw_ptr_ty(), i32, raw_ptr_ty() });
@@ -31,61 +30,47 @@ llvm::FunctionCallee Backend::fwrite_fn() {
 
 // -- $strobe (LRM 21.2.2) --
 
-// void rt_strobe_pend(ptr handle) — queue one $strobe invocation's ramped
-// (not yet resumed) coroutine handle to run in the Postponed region of the
-// current time step (LRM 21.2.2).
+// void rt_strobe_pend(ptr handle) — queues in the Postponed region (LRM 21.2.2).
 llvm::FunctionCallee Backend::strobe_pend_fn() {
     return rt_fn("rt_strobe_pend", b_.getVoidTy(), { raw_ptr_ty() });
 }
 
-// ptr rt_strobe_pop(void) — pop and return the next queued handle (FIFO —
-// same-instant $strobe calls print in call order), or null when empty.
+// ptr rt_strobe_pop(void) — FIFO order; same-instant $strobe calls print in call order.
 llvm::FunctionCallee Backend::strobe_pop_fn() {
     return rt_fn("rt_strobe_pop", raw_ptr_ty(), {});
 }
 
 // -- $monitor (LRM 21.2.2) --
 
-// rt_monitor_emit(i32 desc, ptr fmt, i32 argc, ptr argv) — like rt_fwrite but
-// prints only when an argument value other than a $time one changed since the
-// last emit (LRM 21.2.2).
+// rt_monitor_emit(i32 desc, ptr fmt, i32 argc, ptr argv) — like rt_fwrite but change-detecting (LRM 21.2.2).
 llvm::FunctionCallee Backend::monitor_emit_fn() {
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_monitor_emit", b_.getVoidTy(), { i32, raw_ptr_ty(), i32, raw_ptr_ty() });
 }
 
-// rt_monitor_set(ptr ramp, ptr record) — register the monitor body's ramp function
-// pointer and the record of the instance it belongs to as the single active
-// monitor (enabled, output-primed reset).
+// rt_monitor_set(ptr ramp, ptr record) — registers as the single active monitor (output-primed reset).
 llvm::FunctionCallee Backend::monitor_set_fn() {
     return rt_fn("rt_monitor_set", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// rt_monitor_enable(i32 on) — $monitoron / $monitoroff.
 llvm::FunctionCallee Backend::monitor_enable_fn() {
     return rt_fn("rt_monitor_enable", b_.getVoidTy(), { b_.getInt32Ty() });
 }
 
-// ptr rt_monitor_active_ramp(void) — the registered ramp fn ptr if a monitor is
-// active and enabled, else null (drives the Postponed-region per-instant run).
 llvm::FunctionCallee Backend::monitor_active_ramp_fn() {
     return rt_fn("rt_monitor_active_ramp", raw_ptr_ty(), {});
 }
 
-// ptr rt_monitor_active_record(void) — the record the registered body takes as its
-// first argument.
 llvm::FunctionCallee Backend::monitor_active_record_fn() {
     return rt_fn("rt_monitor_active_record", raw_ptr_ty(), {});
 }
 
 // -- $timeformat / %t --
 
-// void rt_timeformat_init(i64 tick_fs, i32 default_units)
 llvm::FunctionCallee Backend::timeformat_init_fn() {
     return rt_fn("rt_timeformat_init", b_.getVoidTy(), { b_.getInt64Ty(), b_.getInt32Ty() });
 }
 
-// void rt_timeformat_set(i32 units, i32 precision, const char* suffix, i32 suffix_len, i32 min_width)
 llvm::FunctionCallee Backend::timeformat_set_fn() {
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_timeformat_set", b_.getVoidTy(), { i32, i32, raw_ptr_ty(), i32, i32 });
@@ -93,25 +78,18 @@ llvm::FunctionCallee Backend::timeformat_set_fn() {
 
 // -- Simulation control --
 
-// void rt_finish_coop(ptr banner, i64 now, i32 arg) — the cooperative form.
-// Deliberately NOT noreturn: it prints the banner, sets rt_finishing, and
-// returns so the caller can leave through its own epilogue and free its
-// frame.
+// void rt_finish_coop(ptr banner, i64 now, i32 arg) — not noreturn: sets rt_finishing and returns
+// so callers leave through their own epilogues and free their frames.
 llvm::FunctionCallee Backend::finish_coop_fn() {
     return rt_fn("rt_finish_coop", b_.getVoidTy(),
                  { raw_ptr_ty(), b_.getInt64Ty(), b_.getInt32Ty() });
 }
 
-// void rt_observed_case_violation(ptr banner, i64 now, i32 kind, ptr gen) — queues the
-// report for the Observed region (rt_observed_flush emits it). kind selects
-// the message (0 = no match, 1 = overlap); gen is the executing thread's report
-// generation counter, or null.
 llvm::FunctionCallee Backend::observed_case_violation_fn() {
     return rt_fn("rt_observed_case_violation", b_.getVoidTy(),
                  { raw_ptr_ty(), b_.getInt64Ty(), b_.getInt32Ty(), raw_ptr_ty() });
 }
 
-// ptr rt_gen_cell_alloc() / void rt_gen_cell_free(ptr) — a fork child's report generation.
 llvm::FunctionCallee Backend::gen_cell_alloc_fn() {
     return rt_fn("rt_gen_cell_alloc", raw_ptr_ty(), {});
 }
@@ -120,33 +98,22 @@ llvm::FunctionCallee Backend::gen_cell_free_fn() {
     return rt_fn("rt_gen_cell_free", b_.getVoidTy(), { raw_ptr_ty() });
 }
 
-// void rt_observed_flush() — emit + clear every Observed-region report queued
-// this instant.
 llvm::FunctionCallee Backend::observed_flush_fn() {
     return rt_fn("rt_observed_flush", b_.getVoidTy(), {});
 }
 
-// void rt_severity(i32 level, ptr banner, ptr path, ptr tail, ptr fmt, i32 argc,
-// ptr argv) — renders the message and writes the labelled diagnostic to stderr,
-// then returns (non-fatal). `path` is a borrowed rt_string (null for none) and
-// `tail` a C string (null for none) the banner continues with after it.
 llvm::FunctionCallee Backend::severity_fn() {
     return rt_fn("rt_severity", b_.getVoidTy(),
                  { b_.getInt32Ty(), raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty(),
                    raw_ptr_ty() });
 }
 
-// void rt_defer_report(i32 level, i64 is_final, ptr gen, i64 gen_val, ptr
-// banner, ptr path, ptr tail, ptr fmt, i32 argc, ptr argv) — queue a deferred
-// assertion report; the banner is as rt_severity's.
 llvm::FunctionCallee Backend::defer_report_fn() {
     return rt_fn("rt_defer_report", b_.getVoidTy(),
                  { b_.getInt32Ty(), b_.getInt64Ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty(), raw_ptr_ty(),
                    raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty(), raw_ptr_ty() });
 }
 
-// void rt_defer_flush_observed() / rt_defer_flush_final() — mature the queued
-// observed (#0) / final deferred reports.
 llvm::FunctionCallee Backend::defer_flush_observed_fn() {
     return rt_fn("rt_defer_flush_observed", b_.getVoidTy(), {});
 }
@@ -166,9 +133,6 @@ llvm::StructType* Backend::bounds_site_ty() {
       ctx_, { ptr, ptr, ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32 });
 }
 
-// void rt_bounds_report(ptr site, i64 index, i64 extent, i32 flags, i64 now)
-// — writes one warning to stderr and returns; see Runtime.h for the flag
-// bits and the extent convention.
 llvm::FunctionCallee Backend::bounds_report_fn() {
     auto* i64 = b_.getInt64Ty();
     return rt_fn("rt_bounds_report", b_.getVoidTy(),
@@ -177,11 +141,7 @@ llvm::FunctionCallee Backend::bounds_report_fn() {
 
 // -- Runtime-offset bit / part select of a very wide vector (LRM 11.5.1) --
 
-// void rt_wide_sel(const void* mm, const void* z, u32 width, i64 base, u32 cwidth,
-//                  i64 off, u32 n, u32 unknown, u64* must, u64* may, u64* z_out)
-//
-// A null `may` is a 2-state slot, a null `z` a slot without a z field; the planes a
-// slot lacks have no buffer either (Runtime.h).
+// A null `may` is a 2-state slot, a null `z` a slot without a z field.
 llvm::FunctionCallee Backend::wide_sel_fn() {
     auto* i32 = b_.getInt32Ty();
     auto* i64 = b_.getInt64Ty();
@@ -191,8 +151,6 @@ llvm::FunctionCallee Backend::wide_sel_fn() {
       { raw_ptr_ty(), raw_ptr_ty(), i32, i64, i32, i64, i32, i32, raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_wide_ins(void* mm, void* z, u32 width, i64 base, u32 cwidth, i64 off,
-//                  u32 n, u32 unknown, const u64* must, const u64* may, const u64* z)
 llvm::FunctionCallee Backend::wide_ins_fn() {
     auto* i32 = b_.getInt32Ty();
     auto* i64 = b_.getInt64Ty();
@@ -204,8 +162,6 @@ llvm::FunctionCallee Backend::wide_ins_fn() {
 
 // -- Multiply, divide and modulo of very wide integers --
 
-// void rt_wide_mul / rt_wide_udiv / rt_wide_sdiv / rt_wide_umod / rt_wide_smod(
-//     u64* out, const u64* a, const u64* b, u32 width): all five share one shape.
 llvm::FunctionCallee Backend::wide_arith_fn(const char* name) {
     return rt_fn(name, b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty() });
@@ -227,25 +183,18 @@ llvm::StructType* Backend::null_site_ty() {
     return llvm::StructType::get(ctx_, { raw_ptr_ty(), raw_ptr_ty(), i32, i32, i32, i32 });
 }
 
-// void rt_divzero_report(ptr site, i64 now) -- one warning to stderr; returns.
 llvm::FunctionCallee Backend::divzero_report_fn() {
     return rt_fn("rt_divzero_report", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt64Ty() });
 }
 
-// void rt_null_handle(ptr site, i64 now) — prints the located fatal and ends
-// the simulation; never returns (see Runtime.h).
 llvm::FunctionCallee Backend::null_handle_fn() {
     return rt_fn("rt_null_handle", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt64Ty() });
 }
 
-// void rt_encoding_violation(ptr site, i64 now) — a located internal error; never
-// returns (see Runtime.h).
 llvm::FunctionCallee Backend::encoding_violation_fn() {
     return rt_fn("rt_encoding_violation", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt64Ty() });
 }
 
-// void rt_xz_audit_violation(ptr site, ptr inst, i32 planes, i64 now) — a located
-// internal error; never returns (see Runtime.h).
 llvm::FunctionCallee Backend::xz_audit_violation_fn() {
     return rt_fn(
       "rt_xz_audit_violation", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty(), b_.getInt64Ty() });
@@ -296,8 +245,6 @@ llvm::StructType* Backend::tagged_site_ty() {
                                          raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), i32, i32 });
 }
 
-// void rt_tagged_access(ptr site, i64 tag, i32 tag_unknown, i64 now) — prints
-// the located fatal and ends the simulation; never returns (see Runtime.h).
 llvm::FunctionCallee Backend::tagged_access_fn() {
     return rt_fn("rt_tagged_access", b_.getVoidTy(),
                  { raw_ptr_ty(), b_.getInt64Ty(), b_.getInt32Ty(), b_.getInt64Ty() });
@@ -314,9 +261,8 @@ llvm::StructType* Backend::alloc_site_ty() {
                                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), i32, i32, i32, raw_ptr_ty() });
 }
 
-// void rt_sim_run(ptr state, ptr wheel, ptr drain, ptr finals) — wraps the
-// drain in the $finish catch (a setjmp target) so a $finish returns here with
-// state live, then runs the final blocks (LRM 9.2.3). See runtime/Scheduler.cpp.
+// Wraps the drain in the $finish catch so a $finish returns with state live, then runs the
+// final blocks (LRM 9.2.3).
 llvm::FunctionCallee Backend::sim_run_fn() {
     auto* ptr = raw_ptr_ty();
     return rt_fn("rt_sim_run", b_.getVoidTy(), { ptr, ptr, ptr, ptr });
@@ -324,36 +270,29 @@ llvm::FunctionCallee Backend::sim_run_fn() {
 
 // -- File I/O (LRM 1800-2023 §21.3) --
 
-// i32 rt_fopen_mcd(const char* name, i32 name_len)
 llvm::FunctionCallee Backend::fopen_mcd_fn() {
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_fopen_mcd", i32, { raw_ptr_ty(), i32, i32 });
 }
 
-// i32 rt_fopen_fd(const char* name, i32 name_len, i32 name_fwd,
-//                 const char* mode, i32 mode_len, i32 mode_fwd)
 llvm::FunctionCallee Backend::fopen_fd_fn() {
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_fopen_fd", i32, { raw_ptr_ty(), i32, i32, raw_ptr_ty(), i32, i32 });
 }
 
-// void rt_fclose(i32 desc)
 llvm::FunctionCallee Backend::fclose_fn() {
     return rt_fn("rt_fclose", b_.getVoidTy(), { b_.getInt32Ty() });
 }
 
-// i32 rt_system(const char* cmd, i32 cmd_len, i32 cmd_fwd, i32 has_arg)
 llvm::FunctionCallee Backend::system_fn() {
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_system", i32, { raw_ptr_ty(), i32, i32, i32 });
 }
 
-// void rt_fflush(i32 desc) — flush a descriptor's output buffers (0 => all).
 llvm::FunctionCallee Backend::fflush_fn() {
     return rt_fn("rt_fflush", b_.getVoidTy(), { b_.getInt32Ty() });
 }
 
-// i32 rt_fgets(i8* mm, i8* z, i32 width, i32 fd, i32 flags)
 llvm::FunctionCallee Backend::fgets_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -361,7 +300,6 @@ llvm::FunctionCallee Backend::fgets_fn() {
     return env_->llmod.getOrInsertFunction("rt_fgets", fnty);
 }
 
-// i32 rt_fgets_str(rt_string* dst, i32 fd, const rt_alloc_site*)
 llvm::FunctionCallee Backend::fgets_str_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -369,8 +307,6 @@ llvm::FunctionCallee Backend::fgets_str_fn() {
     return env_->llmod.getOrInsertFunction("rt_fgets_str", fnty);
 }
 
-// void rt_sformat(i8* mm, i8* z, i32 width, const char* fmt, i32 argc, const rt_arg* argv,
-//                 i32 flags, const rt_fmt_dyn* dyn)
 llvm::FunctionCallee Backend::sformat_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -378,8 +314,6 @@ llvm::FunctionCallee Backend::sformat_fn() {
     return env_->llmod.getOrInsertFunction("rt_sformat", fnty);
 }
 
-// void rt_sformat_str(rt_string* dst, const char* fmt, i32 argc, const rt_arg* argv,
-//                     const rt_alloc_site*, const rt_fmt_dyn* dyn)
 llvm::FunctionCallee Backend::sformat_str_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* fnty =
@@ -392,7 +326,6 @@ llvm::StructType* Backend::fmt_dyn_struct_ty() {
     return llvm::StructType::get(ctx_, { b_.getInt64Ty(), raw_ptr_ty() });
 }
 
-// i32 rt_ferror(i32 fd, i8* mm, i8* z, i32 width, i32 flags)
 llvm::FunctionCallee Backend::ferror_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -400,7 +333,6 @@ llvm::FunctionCallee Backend::ferror_fn() {
     return env_->llmod.getOrInsertFunction("rt_ferror", fnty);
 }
 
-// i32 rt_ferror_str(i32 fd, rt_string* dst, const rt_alloc_site*)
 llvm::FunctionCallee Backend::ferror_str_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -416,7 +348,6 @@ llvm::StructType* Backend::scan_arg_struct_ty() {
       ctx_, { ptr, ptr, b_.getInt32Ty(), b_.getInt32Ty(), ptr, ptr });
 }
 
-// i32 rt_fscanf(i32 fd, const char* fmt, i32 argc, const rt_scan_arg* args)
 llvm::FunctionCallee Backend::fscanf_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -424,8 +355,6 @@ llvm::FunctionCallee Backend::fscanf_fn() {
     return env_->llmod.getOrInsertFunction("rt_fscanf", fnty);
 }
 
-// i32 rt_sscanf(const char* buf, i32 len, i32 fwd, const char* fmt, i32 argc,
-//               const rt_scan_arg* args)
 llvm::FunctionCallee Backend::sscanf_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -433,10 +362,6 @@ llvm::FunctionCallee Backend::sscanf_fn() {
     return env_->llmod.getOrInsertFunction("rt_sscanf", fnty);
 }
 
-// i32 rt_readmem(const char* path, i32 path_len, i8* mm_base, i8* z_base,
-//                i32 stride, i32 width, i64* inner, i32 inner_dims,
-//                i64 decl_left, i64 decl_right, i64 lo_word, i64 word_count,
-//                i64 ring_head, i64 ring_cap, i64 start, i64 finish, i32 flags, ptr site)
 llvm::FunctionCallee Backend::readmem_fn() {
     auto* ptr = raw_ptr_ty();
     auto* i32 = b_.getInt32Ty();
@@ -445,10 +370,6 @@ llvm::FunctionCallee Backend::readmem_fn() {
                  { ptr, i32, ptr, ptr, i32, i32, ptr, i32, i64, i64, i64, i64, i64, i64, i64, i64, i32, ptr });
 }
 
-// i32 rt_fread(i32 fd, i8* mm, i8* z, i32 stride, i32 width, i32 four,
-//              i64* inner, i32 inner_dims, i64 decl_left, i64 decl_right,
-//              i64 lo_word, i64 word_count, i64 ring_head, i64 ring_cap,
-//              i64 start, i64 max_count, i32 flags, ptr site, i64 now)
 llvm::FunctionCallee Backend::fread_fn() {
     auto* ptr = raw_ptr_ty();
     auto* i32 = b_.getInt32Ty();
@@ -457,9 +378,6 @@ llvm::FunctionCallee Backend::fread_fn() {
                  { i32, ptr, ptr, i32, i32, i32, ptr, i32, i64, i64, i64, i64, i64, i64, i64, i64, i32, ptr, i64 });
 }
 
-// i32 rt_readmem_assoc(const char* path, i32 path_len, ptr handle, ptr ops, i32 key_width, i32 stride,
-//                      i32 width, i32 z_off, i64* inner, i32 inner_dims, i64 start, i64 finish, i32 flags,
-//                      ptr alloc, ptr site)
 llvm::FunctionCallee Backend::readmem_assoc_fn() {
     auto* ptr = raw_ptr_ty();
     auto* i32 = b_.getInt32Ty();
@@ -467,8 +385,6 @@ llvm::FunctionCallee Backend::readmem_assoc_fn() {
     return rt_fn("rt_readmem_assoc", i32, { ptr, i32, ptr, ptr, i32, i32, i32, i32, ptr, i32, i64, i64, i32, ptr, ptr });
 }
 
-// i32 rt_fread_assoc(i32 fd, ptr handle, ptr ops, i32 key_width, i32 stride, i32 width, i32 z_off,
-//                    i64* inner, i32 inner_dims, i64 start, i64 max_count, i32 flags, ptr alloc, ptr site)
 llvm::FunctionCallee Backend::fread_assoc_fn() {
     auto* ptr = raw_ptr_ty();
     auto* i32 = b_.getInt32Ty();
@@ -482,12 +398,10 @@ llvm::FunctionCallee Backend::vcd_open_fn() {
     return rt_fn("rt_vcd_open", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty() });
 }
 
-// void rt_vcd_begin(rt_wheel*, i64 tick_fs, i32 units)
 llvm::FunctionCallee Backend::vcd_begin_fn() {
     return rt_fn("rt_vcd_begin", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt64Ty(), b_.getInt32Ty() });
 }
 
-// void rt_vcd_scope(i8* name, i32 len, i32 kind)
 llvm::FunctionCallee Backend::vcd_scope_fn() {
     return rt_fn("rt_vcd_scope", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty() });
 }
@@ -496,15 +410,12 @@ llvm::FunctionCallee Backend::vcd_upscope_fn() {
     return rt_fn("rt_vcd_upscope", b_.getVoidTy(), {});
 }
 
-// void rt_vcd_var(i8* name, i32 len, i32 width, i32 flags, i8* mm, i8* z)
 llvm::FunctionCallee Backend::vcd_var_fn() {
     auto* ptr = raw_ptr_ty();
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_vcd_var", b_.getVoidTy(), { ptr, i32, i32, i32, ptr, ptr });
 }
 
-// void rt_vcd_array(i8* name, i32 len, i32 count, i32 width, i32 flags, i8* mm_base,
-//                   i8* z_base, i32 stride, i64 left, i64 right)
 llvm::FunctionCallee Backend::vcd_array_fn() {
     auto* ptr = raw_ptr_ty();
     auto* i32 = b_.getInt32Ty();
@@ -512,7 +423,6 @@ llvm::FunctionCallee Backend::vcd_array_fn() {
     return rt_fn("rt_vcd_array", b_.getVoidTy(), { ptr, i32, i32, i32, i32, ptr, ptr, i32, i64, i64 });
 }
 
-// void rt_vcd_alias(i8* name, i32 len, i32 width, i32 flags, i32 target)
 llvm::FunctionCallee Backend::vcd_alias_fn() {
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_vcd_alias", b_.getVoidTy(), { raw_ptr_ty(), i32, i32, i32, i32 });
@@ -554,8 +464,7 @@ llvm::FunctionCallee Backend::random_fn() {
 
 // -- Probabilistic distribution functions (LRM §20.15.2) and $random(seed) --
 
-// rt_dist_<op>(i32 seed, i32 params...) -> i64 {seed:32, draw:32}. `nparam`
-// is the count of distribution parameters after the seed (1 or 2).
+// Return type is {seed:32, draw:32}; nparam is the count of params after the seed (1 or 2).
 llvm::FunctionCallee Backend::dist_fn(const char* name, unsigned nparam) {
     std::vector<llvm::Type*> params(nparam + 1, b_.getInt32Ty());
     return rt_fn(name, b_.getInt64Ty(), params);
@@ -571,17 +480,13 @@ llvm::FunctionCallee Backend::urandom_seed_fn() {
 
 // -- randc cyclic randomization (LRM §18.6) --
 
-// i32 rt_randc_next(i64* seen, i32 nvals, i64* rng): one cyclic draw for a
-// randc property (LRM §18.6), against that property's remaining-value bitmap
-// and the object's own RNG state. Both are passed as raw pointers to class
-// properties, so the runtime needs no knowledge of the class layout.
+// One cyclic draw (LRM 18.6) against that property's remaining-value bitmap and its RNG state.
 llvm::FunctionCallee Backend::randc_next_fn() {
     return rt_fn("rt_randc_next", b_.getInt32Ty(), { raw_ptr_ty(), b_.getInt32Ty(), raw_ptr_ty() });
 }
 
 // -- Plusargs (LRM §21.6) --
 
-// i32 rt_test_plusargs(const char* s, i32 len)
 llvm::FunctionCallee Backend::test_plusargs_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -589,7 +494,6 @@ llvm::FunctionCallee Backend::test_plusargs_fn() {
     return env_->llmod.getOrInsertFunction("rt_test_plusargs", fnty);
 }
 
-// i32 rt_value_plusargs(const char* prefix, i32 prefix_len, i32 conv, const rt_scan_arg* arg)
 llvm::FunctionCallee Backend::value_plusargs_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -597,8 +501,6 @@ llvm::FunctionCallee Backend::value_plusargs_fn() {
     return env_->llmod.getOrInsertFunction("rt_value_plusargs", fnty);
 }
 
-// i32 rt_value_plusargs_str(const char* prefix, i32 prefix_len, i32 conv, rt_string* dst,
-//                           const rt_alloc_site*)
 llvm::FunctionCallee Backend::value_plusargs_str_fn() {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -608,9 +510,6 @@ llvm::FunctionCallee Backend::value_plusargs_str_fn() {
 
 // -- Deferred nonblocking writes to unpacked-array elements --
 
-// Deferred array-NBA record buffers (rt_nba_arr_*). The runtime owns the
-// growable per-array buffers; the backend defines and fills the fixed-stride
-// records and emits the monomorphized commit.
 llvm::FunctionCallee Backend::nba_arr_slot_fn() {
     return rt_fn("rt_nba_arr_slot", raw_ptr_ty(), { b_.getInt32Ty(), b_.getInt32Ty() });
 }
@@ -653,7 +552,6 @@ llvm::StructType* Backend::elem_ops_ty() {
     return decls_.elem_ops_ty;
 }
 
-// The rt_elem_leaf mirror type: { i64 offset, ptr ops }.
 llvm::StructType* Backend::elem_leaf_ty() {
     if (decls_.elem_leaf_ty == nullptr) {
         decls_.elem_leaf_ty = llvm::StructType::create(ctx_, { b_.getInt64Ty(), raw_ptr_ty() }, "clotho.elemleaf");
@@ -675,33 +573,25 @@ llvm::StructType* Backend::dynarr_slot_ty() {
 }
 
 // -- Dynamic array runtime (rt_dynarr_*, LRM 7.5) --
-// void rt_dynarr_new(rt_dynarr*, i64 stride, i64 n, const void* proto)
-// void rt_dynarr_new(rt_dynarr*, const rt_elem_ops*, i64 n, const rt_alloc_site*)
 llvm::FunctionCallee Backend::dynarr_new_fn() {
     return rt_fn("rt_dynarr_new", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty() });
 }
 
-// void rt_dynarr_new_copy(rt_dynarr*, i64 stride, i64 n, const void* proto, const rt_dynarr* src)
-// void rt_dynarr_new_copy(rt_dynarr*, const rt_elem_ops*, i64 n, const rt_dynarr* src,
-//                         const rt_alloc_site*)
 llvm::FunctionCallee Backend::dynarr_new_copy_fn() {
     return rt_fn("rt_dynarr_new_copy", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_dynarr_delete(rt_dynarr*, const rt_elem_ops*)
 llvm::FunctionCallee Backend::dynarr_delete_fn() {
     return rt_fn("rt_dynarr_delete", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_dynarr_assign(rt_dynarr*, const rt_dynarr*, const rt_elem_ops*, const rt_alloc_site*)
 llvm::FunctionCallee Backend::dynarr_assign_fn() {
     return rt_fn("rt_dynarr_assign", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_dynarr_move(rt_dynarr* dst, rt_dynarr* src, const rt_elem_ops*)
 llvm::FunctionCallee Backend::dynarr_move_fn() {
     return rt_fn("rt_dynarr_move", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
@@ -709,19 +599,16 @@ llvm::FunctionCallee Backend::dynarr_move_fn() {
 
 // -- Array ordering methods (LRM 7.12.2) --
 
-// void rt_dynarr_reverse(rt_dynarr*, const rt_elem_ops*)  (LRM 7.12.2)
 llvm::FunctionCallee Backend::dynarr_reverse_fn() {
     return rt_fn("rt_dynarr_reverse", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_dynarr_sort(rt_dynarr*, const rt_elem_ops*, i32 kind, i32 width, i32 rev)
 llvm::FunctionCallee Backend::dynarr_sort_fn() {
     return rt_fn("rt_dynarr_sort", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty(),
                    b_.getInt32Ty() });
 }
 
-// void rt_dynarr_shuffle(rt_dynarr*, const rt_elem_ops*, i64* rng)  (LRM 7.12.2)
 llvm::FunctionCallee Backend::dynarr_shuffle_fn() {
     return rt_fn("rt_dynarr_shuffle", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
@@ -744,77 +631,58 @@ llvm::StructType* Backend::queue_slot_ty() {
     return decls_.queue_slot_ty;
 }
 
-// void rt_dynarr_assign_queue(rt_dynarr*, const rt_queue*, const rt_elem_ops*, const rt_alloc_site*)
 llvm::FunctionCallee Backend::dynarr_assign_queue_fn() {
     return rt_fn("rt_dynarr_assign_queue", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
 // -- Queue runtime (rt_queue_*, LRM 7.10) --
-// void rt_queue_push_{back,front}(rt_queue*, const rt_elem_ops*, u64 bound, const void* elem,
-//                                 const rt_alloc_site*)
 llvm::FunctionCallee Backend::queue_push_fn(bool front) {
     return rt_fn(front ? "rt_queue_push_front" : "rt_queue_push_back", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_queue_pop_{back,front}(rt_queue*, const rt_elem_ops*, void* out)
 llvm::FunctionCallee Backend::queue_pop_fn(bool front) {
     return rt_fn(front ? "rt_queue_pop_front" : "rt_queue_pop_back", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_queue_insert(rt_queue*, const rt_elem_ops*, u64 bound, u64 i, const void* elem,
-//                      const rt_alloc_site*)
 llvm::FunctionCallee Backend::queue_insert_fn() {
     return rt_fn("rt_queue_insert", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), b_.getInt64Ty(), raw_ptr_ty(),
                    raw_ptr_ty() });
 }
 
-// void rt_queue_delete_idx(rt_queue*, const rt_elem_ops*, u64 i)
 llvm::FunctionCallee Backend::queue_delete_idx_fn() {
     return rt_fn("rt_queue_delete_idx", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty() });
 }
 
-// void rt_queue_delete_all(rt_queue*, const rt_elem_ops*)
 llvm::FunctionCallee Backend::queue_delete_all_fn() {
     return rt_fn("rt_queue_delete_all", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_queue_assign_dynarr(rt_queue*, const rt_dynarr*, const rt_elem_ops*, u64 bound,
-//                             const rt_alloc_site*)
 llvm::FunctionCallee Backend::queue_assign_dynarr_fn() {
     return rt_fn("rt_queue_assign_dynarr", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty() });
 }
 
-// void rt_queue_assign(rt_queue*, const rt_queue*, const rt_elem_ops*, u64 bound,
-//                      const rt_alloc_site*)
 llvm::FunctionCallee Backend::queue_assign_fn() {
     return rt_fn("rt_queue_assign", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty() });
 }
 
-// void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops*)
 llvm::FunctionCallee Backend::queue_move_fn() {
     return rt_fn("rt_queue_move", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_queue_append_range(rt_queue* dst, const rt_queue* src,
-//                            const rt_elem_ops*, u64 bound, i64 lo, i64 hi,
-//                            const rt_alloc_site*)
 llvm::FunctionCallee Backend::queue_append_range_fn() {
     return rt_fn("rt_queue_append_range", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), b_.getInt64Ty(),
                    b_.getInt64Ty(), raw_ptr_ty() });
 }
 
-// A call of one of the queue engine's element operations. A site that runs at most once
-// is marked cold, and the runtime bitcode link (ir/llvm/RuntimeBitcode.cpp) leaves it a
-// call into the runtime: inlining the engine there is code that is compiled and never
-// pays for itself.
+// A site that runs at most once is marked cold.
 llvm::CallInst* Backend::queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
     llvm::CallInst* call = b_.CreateCall(callee, args);
     if (runs_once_ && loop_targets_.empty()) {
@@ -823,27 +691,21 @@ llvm::CallInst* Backend::queue_engine_call(llvm::FunctionCallee callee, llvm::Ar
     return call;
 }
 
-// void rt_queue_reverse(rt_queue*, const rt_elem_ops*)  (LRM 7.12.2)
 llvm::FunctionCallee Backend::queue_reverse_fn() {
     return rt_fn("rt_queue_reverse", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_queue_sort(rt_queue*, const rt_elem_ops*, i32 kind, i32 width, i32 rev)
 llvm::FunctionCallee Backend::queue_sort_fn() {
     return rt_fn("rt_queue_sort", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty(),
                    b_.getInt32Ty() });
 }
 
-// void rt_queue_shuffle(rt_queue*, const rt_elem_ops*, i64* rng)  (LRM 7.12.2)
 llvm::FunctionCallee Backend::queue_shuffle_fn() {
     return rt_fn("rt_queue_shuffle", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_container_format_p(rt_string* out, const void* handle, i32 is_queue,
-//   i32 kind, i32 width, i32 is_signed, i32 four_state, i32 has_z, i32 z_off, i64 stride,
-//   const rt_alloc_site*)
 llvm::FunctionCallee Backend::container_fmt_p_fn() {
     return rt_fn("rt_container_format_p", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt32Ty(),
@@ -851,9 +713,6 @@ llvm::FunctionCallee Backend::container_fmt_p_fn() {
                    b_.getInt64Ty(), raw_ptr_ty() });
 }
 
-// void rt_tagged_format_p(rt_string* dst, const rt_arg* v, u32 width, u32 tag_bits,
-//                         u32 count, const char* const* names, const u32* name_lens,
-//                         const u32* widths, const u32* signs, const rt_alloc_site*)
 llvm::FunctionCallee Backend::tagged_fmt_p_fn() {
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_tagged_format_p", b_.getVoidTy(),
@@ -862,29 +721,22 @@ llvm::FunctionCallee Backend::tagged_fmt_p_fn() {
 }
 
 // -- Associative-array key scratch buffer --
-
-// -- Variable-length associative-array key scratch. See Runtime.h for the mark/pop contract. --
-// u32 rt_keybuf_begin(void)
 llvm::FunctionCallee Backend::keybuf_begin_fn() {
     return rt_fn("rt_keybuf_begin", b_.getInt32Ty(), {});
 }
 
-// void rt_keybuf_append(const void* bytes, u32 len)
 llvm::FunctionCallee Backend::keybuf_append_fn() {
     return rt_fn("rt_keybuf_append", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt32Ty() });
 }
 
-// void rt_keybuf_span(u32 mark, const u8** out_ptr, u32* out_len)
 llvm::FunctionCallee Backend::keybuf_span_fn() {
     return rt_fn("rt_keybuf_span", b_.getVoidTy(), { b_.getInt32Ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_keybuf_end(u32 mark)
 llvm::FunctionCallee Backend::keybuf_end_fn() {
     return rt_fn("rt_keybuf_end", b_.getVoidTy(), { b_.getInt32Ty() });
 }
 
-// u8 rt_key_span_eq(const u8* a, u32 alen, const u8* b, u32 blen)
 llvm::FunctionCallee Backend::key_span_eq_fn() {
     return rt_fn("rt_key_span_eq", b_.getInt8Ty(),
                  { raw_ptr_ty(), b_.getInt32Ty(), raw_ptr_ty(), b_.getInt32Ty() });
@@ -903,74 +755,59 @@ llvm::StructType* Backend::assoc_slot_ty() {
     return decls_.assoc_slot_ty;
 }
 
-// -- Associative-array runtime entry points (LRM 7.8/7.9). Keys pass as a
-// normalized byte span (ptr + i32 len); the value element lifecycle rides the
-// rt_elem_ops descriptor. --
-// void* rt_assoc_get_ptr(rt_assoc*, const u8* kptr, u32 klen)
+// -- Associative-array runtime (LRM 7.8/7.9) --
+
 llvm::FunctionCallee Backend::assoc_get_ptr_fn() {
     return rt_fn("rt_assoc_get_ptr", raw_ptr_ty(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty() });
 }
 
-// void* rt_assoc_put_ptr(rt_assoc*, const rt_elem_ops*, const u8* kptr, u32 klen,
-//                        const rt_alloc_site*)
 llvm::FunctionCallee Backend::assoc_put_ptr_fn() {
     return rt_fn("rt_assoc_put_ptr", raw_ptr_ty(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty(), raw_ptr_ty() });
 }
 
-// i32 rt_assoc_exists(rt_assoc*, const u8* kptr, u32 klen)
 llvm::FunctionCallee Backend::assoc_exists_fn() {
     return rt_fn("rt_assoc_exists", b_.getInt32Ty(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty() });
 }
 
-// void rt_assoc_delete_key(rt_assoc*, const rt_elem_ops*, const u8* kptr, u32 klen)
 llvm::FunctionCallee Backend::assoc_delete_key_fn() {
     return rt_fn("rt_assoc_delete_key", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty() });
 }
 
-// void rt_assoc_delete_all(rt_assoc*, const rt_elem_ops*)
 llvm::FunctionCallee Backend::assoc_delete_all_fn() {
     return rt_fn("rt_assoc_delete_all", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void* rt_assoc_default_ptr(rt_assoc*, const rt_elem_ops*, const rt_alloc_site*)
 llvm::FunctionCallee Backend::assoc_default_ptr_fn() {
     return rt_fn("rt_assoc_default_ptr", raw_ptr_ty(), { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_assoc_reset(rt_assoc*, const rt_elem_ops*)
 llvm::FunctionCallee Backend::assoc_reset_fn() {
     return rt_fn("rt_assoc_reset", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// u64 rt_assoc_num(rt_assoc*)
 llvm::FunctionCallee Backend::assoc_num_fn() {
     return rt_fn("rt_assoc_num", b_.getInt64Ty(), { raw_ptr_ty() });
 }
 
-// i32 rt_assoc_first/last(rt_assoc*, const u8** out_ptr, u32* out_len)
 llvm::FunctionCallee Backend::assoc_end_fn(bool last) {
     return rt_fn(last ? "rt_assoc_last" : "rt_assoc_first", b_.getInt32Ty(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// i32 rt_assoc_next/prev(rt_assoc*, const u8* cur, u32 curlen, const u8** out, u32* outlen)
 llvm::FunctionCallee Backend::assoc_step_fn(bool prev) {
     return rt_fn(prev ? "rt_assoc_prev" : "rt_assoc_next", b_.getInt32Ty(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt32Ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_assoc_assign(rt_assoc* dst, const rt_assoc* src, const rt_elem_ops*,
-//                      const rt_alloc_site*)
 llvm::FunctionCallee Backend::assoc_assign_fn() {
     return rt_fn("rt_assoc_assign", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_assoc_move(rt_assoc* dst, rt_assoc* src, const rt_elem_ops*)
 llvm::FunctionCallee Backend::assoc_move_fn() {
     return rt_fn("rt_assoc_move", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
@@ -978,8 +815,6 @@ llvm::FunctionCallee Backend::assoc_move_fn() {
 
 // -- SystemVerilog string objects --
 
-// String runtime (rt_string_*); every ptr is an rt_string handle except
-// where noted.
 llvm::FunctionCallee Backend::str_deinit_fn() {
     return rt_fn("rt_string_deinit", b_.getVoidTy(), { raw_ptr_ty() });
 }
@@ -988,12 +823,10 @@ llvm::FunctionCallee Backend::str_assign_fn() {
     return rt_fn("rt_string_assign", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_string_move(rt_string* dst, rt_string* src)
 llvm::FunctionCallee Backend::str_move_fn() {
     return rt_fn("rt_string_move", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_string_assign_bytes(rt_string*, const char* bytes, i64 len, const rt_alloc_site*)
 llvm::FunctionCallee Backend::str_assign_bytes_fn() {
     return rt_fn("rt_string_assign_bytes", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty() });
@@ -1017,9 +850,7 @@ llvm::FunctionCallee Backend::str_repl_fn() {
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty() });
 }
 
-// [[noreturn]] void rt_string_repl_invalid(i64 count, i32 unknown, ptr site, i64 now)
-// — the located fatal for a negative or x/z runtime replication multiplier
-// (the LRM 11.4.12.1 string deviation; see lower/Expr.cpp's Replication case).
+// Fatal for a negative or x/z replication multiplier (LRM 11.4.12.1 string deviation).
 llvm::FunctionCallee Backend::str_repl_invalid_fn() {
     return rt_fn("rt_string_repl_invalid", b_.getVoidTy(),
                  { b_.getInt64Ty(), b_.getInt32Ty(), raw_ptr_ty(), b_.getInt64Ty() });
@@ -1042,9 +873,6 @@ llvm::FunctionCallee Backend::str_upper_fn() {
     return rt_fn("rt_string_toupper", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// void rt_enum_name(rt_string* dst, const u8* val, u32 vbytes, u32 count,
-//                   const u8* values, const char* const* names, const u32* lens,
-//                   u32 width, u32 fmt_fallback, u32 is_signed, const rt_alloc_site*)
 llvm::FunctionCallee Backend::enum_name_fn() {
     auto* i32 = b_.getInt32Ty();
     return rt_fn("rt_enum_name", b_.getVoidTy(),
@@ -1121,7 +949,6 @@ llvm::FunctionCallee Backend::str_realtoa_fn() {
 
 // -- Coroutine frame allocation --
 
-// Coroutine frame allocation, sim-owned: ptr rt_alloc(i64) / void rt_free(ptr).
 llvm::FunctionCallee Backend::alloc_fn() {
     return rt_fn("rt_alloc", raw_ptr_ty(), { b_.getInt64Ty() });
 }
@@ -1215,7 +1042,6 @@ llvm::FunctionCallee Backend::proc_randstate_set_fn() {
 
 // -- Timing wheel --
 
-// Timing wheel (rt_wheel_*); the ptr parameter is the rt_wheel.
 llvm::FunctionCallee Backend::wheel_init_fn() {
     return rt_fn("rt_wheel_init", b_.getVoidTy(), { raw_ptr_ty() });
 }
@@ -1242,10 +1068,7 @@ llvm::FunctionCallee Backend::dpi_export_task_no_task_frame_fn() {
     return rt_fn("rt_dpi_export_task_no_task_frame", b_.getVoidTy(), { raw_ptr_ty() });
 }
 
-// The current DPI scope (LRM 35.5.3, runtime/Svdpi.cpp): enter sets the scope of an
-// index and returns the one it replaced, leave restores that one, index reads the
-// current one for an export thunk several scopes share, whose no-scope fatal takes the
-// c_identifier and the exporters' names and never returns.
+// DPI scope management (LRM 35.5.3): enter/leave save and restore the scope around a call.
 llvm::FunctionCallee Backend::svdpi_scope_enter_fn() {
     return rt_fn("rt_svdpi_scope_enter", raw_ptr_ty(), { b_.getInt32Ty() });
 }
@@ -1266,20 +1089,17 @@ llvm::FunctionCallee Backend::wheel_now_fn() {
     return rt_fn("rt_wheel_now", b_.getInt64Ty(), { raw_ptr_ty() });
 }
 
-// void rt_wheel_schedule_rel(rt_wheel*, rt_timer*, i64 delay, rt_timer_fn)
 llvm::FunctionCallee Backend::wheel_schedule_rel_fn() {
     return rt_fn("rt_wheel_schedule_rel", b_.getVoidTy(),
                  { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty() });
 }
 
-// int rt_wheel_advance(rt_wheel*, void* ctx)
 llvm::FunctionCallee Backend::wheel_advance_fn() {
     return rt_fn("rt_wheel_advance", b_.getInt32Ty(), { raw_ptr_ty(), raw_ptr_ty() });
 }
 
 // -- Deferred nonblocking intra-assignment stores (LRM 9.4.5) --
 
-// Deferred nonblocking intra-assignment stores (rt_intra_*, LRM 9.4.5).
 llvm::FunctionCallee Backend::intra_alloc_fn() {
     return rt_fn("rt_intra_alloc", raw_ptr_ty(), { b_.getInt32Ty(), b_.getInt32Ty() });
 }
@@ -1331,10 +1151,7 @@ llvm::FunctionCallee Backend::intra_reset_fn() {
 
 // -- Inertial continuous-assignment delay (`assign #d lhs = rhs`, LRM 10.3.3) --
 
-// Inertial continuous-assignment delay (rt_inertial_*, LRM 10.3.3). The
-// decide call takes plain 0/1 flags (not the value planes themselves), so
-// it is width-agnostic — the backend does the value compares in IR against
-// the pointer rt_inertial_buf returns.
+// The decide call takes plain 0/1 flags, not value planes, so it is width-agnostic.
 llvm::FunctionCallee Backend::inertial_buf_fn() {
     return rt_fn("rt_inertial_buf", raw_ptr_ty(), { b_.getInt32Ty(), b_.getInt32Ty() });
 }
@@ -1375,8 +1192,7 @@ llvm::FunctionCallee Backend::dpi_unpack_logicvec_fn() {
     return rt_fn("rt_dpi_unpack_logicvec", b_.getVoidTy(), { p, b_.getInt32Ty(), p, p, p });
 }
 
-// void rt_dpi_str_out(rt_string* dst, const char* p, const rt_alloc_site*) — copy a
-// returned C string.
+// rt_dpi_str_out(rt_string* dst, const char* p, const rt_alloc_site*) — copies a returned C string.
 llvm::FunctionCallee Backend::dpi_str_out_fn() {
     auto* p = raw_ptr_ty();
     return rt_fn("rt_dpi_str_out", b_.getVoidTy(), { p, p, p });
@@ -1463,25 +1279,10 @@ llvm::StructType* Backend::gc_frame_ty() {
     return decls_.gc_frame_ty;
 }
 
-// rt_gc_mutator (Gc.h): { ptr cursor, ptr limit, i64 budget_left, i32 reserved,
-// i32 request, ptr frames_head }.
-//
-// Mirrored because this one is an ADDRESSING contract, not just an argument
-// type, and it is the widest one in the file: generated code reads AND
-// WRITES these fields directly. `request` at every safepoint
-// (emit_gc_safepoint); `cursor` / `limit` at every inlined allocation
-// (emit_gc_alloc_fast); `frames_head` at
-// every coroutine ramp and cleanup (emit_gc_frame_link / emit_gc_frame_unlink).
-// So a field added, widened or reordered ahead of any of them silently moves the
-// bytes generated code touches -- and unlike the poll, the allocator's stores
-// would corrupt the heap rather than merely misread a flag.
-//
-// rt_gc_init catches exactly that: gc_mutator_request_offset() and
-// gc_mutator_bytes() below are handed over in rt_gc_config and compared against
-// the runtime's own offsetof and sizeof. The size check is what
-// makes the other offsets trustworthy: this mirror and the C struct are
-// both padding-free LP64 layouts, so agreeing on the total is agreeing on every
-// field boundary.
+// rt_gc_mutator (Gc.h): { ptr cursor, ptr limit, i64 budget_left, i32 reserved, i32 request,
+// ptr frames_head }. Generated code reads and writes `request`, `cursor`, `limit`, and
+// `frames_head` directly; a field reordering silently corrupts the heap. rt_gc_init
+// validates this mirror's layout against the runtime's.
 llvm::StructType* Backend::gc_mutator_ty() {
     if (decls_.gc_mutator_ty == nullptr) {
         decls_.gc_mutator_ty = llvm::StructType::create(
@@ -1493,15 +1294,8 @@ llvm::StructType* Backend::gc_mutator_ty() {
     return decls_.gc_mutator_ty;
 }
 
-// rt_gc_config: { i64 nursery_bytes, i64 heap_bytes_max,
-// i32 stress, i32 stats, i32 map_vptr_offset, i32 request_offset,
-// i32 mutator_bytes, i32 full_every, i32 reserved }.
-//
-// `full_every` is the generational policy knob: one full
-// collection per that many collections, 0 leaving the choice to the runtime's
-// heap-growth heuristic. It is a config field rather than a mode because a young
-// collection reclaims no old garbage, so how often the collector re-derives which
-// lines hold old survivors is a tuning question, not a compile-time one.
+// rt_gc_config (Gc.h). `full_every`: one full collection per N minor collections;
+// 0 lets the runtime's heap-growth heuristic decide.
 llvm::StructType* Backend::gc_config_ty() {
     if (decls_.gc_config_ty == nullptr) {
         decls_.gc_config_ty = llvm::StructType::create(
@@ -1514,11 +1308,8 @@ llvm::StructType* Backend::gc_config_ty() {
     return decls_.gc_config_ty;
 }
 
-// -- Garbage collection entry points (src/runtime/Gc.h) ----------------------
-// rt_fn declares on demand, so each of these lands in the module only if some
-// emitter actually calls it: a design that never allocates carries no
-// rt_gc_alloc declaration, and one whose every frame is unregistered carries no
-// rt_gc_frame_link.
+// -- Garbage collection entry points (Gc.h) --
+// Declared on demand: a design that never allocates carries no rt_gc_alloc declaration.
 llvm::FunctionCallee Backend::gc_init_fn() {
     return rt_fn("rt_gc_init", b_.getVoidTy(), { raw_ptr_ty() });
 }
@@ -1531,8 +1322,7 @@ llvm::FunctionCallee Backend::gc_mutator_fn() {
     return rt_fn("rt_gc_mutator_current", raw_ptr_ty(), {});
 }
 
-// (mutator, size, map, site): the site is the `new`'s rt_alloc_site, or null for an
-// allocation with no statement to name (Gc.h, rt_gc_alloc).
+// A null site means no source statement to name (Gc.h, rt_gc_alloc).
 llvm::FunctionCallee Backend::gc_alloc_fn() {
     return rt_fn("rt_gc_alloc", raw_ptr_ty(),
                  { raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty(), raw_ptr_ty() });
@@ -1542,14 +1332,12 @@ llvm::FunctionCallee Backend::gc_roots_add_fn() {
     return rt_fn("rt_gc_roots_add", b_.getVoidTy(), { raw_ptr_ty() });
 }
 
-// A runtime-owned or constant region scanned conservatively at every collection (Gc.h,
-// rt_gc_range_add): the NBA shadows that can stage a class handle.
+// NBA shadows that can stage a class handle, scanned conservatively at every collection.
 llvm::FunctionCallee Backend::gc_range_add_fn() {
     return rt_fn("rt_gc_range_add", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt64Ty() });
 }
 
-// An object's identity number and its inverse (Gc.h, rt_gc_identity): what a handle
-// is serialized as in an associative-array key.
+// A handle's identity number for use as an associative-array key.
 llvm::FunctionCallee Backend::gc_identity_fn() {
     return rt_fn("rt_gc_identity", b_.getInt64Ty(), { raw_ptr_ty() });
 }
@@ -1558,8 +1346,7 @@ llvm::FunctionCallee Backend::gc_identity_object_fn() {
     return rt_fn("rt_gc_identity_object", raw_ptr_ty(), { b_.getInt64Ty() });
 }
 
-// The NBA staging queues that can hold a class handle (Gc.h, rt_gc_nba_words_add): the
-// collector reads the staged records of the shared rt_nba_arr_* buffers at every collection.
+// The NBA staging queues that can hold a class handle, registered for the collector.
 llvm::FunctionCallee Backend::gc_nba_words_add_fn() {
     return rt_fn("rt_gc_nba_words_add", b_.getVoidTy(), { b_.getInt32Ty(), b_.getInt32Ty() });
 }
@@ -1569,9 +1356,7 @@ llvm::FunctionCallee Backend::gc_nba_container_add_fn() {
                  { b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt32Ty(), raw_ptr_ty() });
 }
 
-// The container-root ABI (Gc.h). The containers of design state are entries of a region's root
-// table; the add / remove pair takes a live rt_dynarr / rt_queue / rt_assoc address for a frame
-// local or a body temporary.
+// The container-root ABI (Gc.h): add / remove for frame-local and body-temporary containers.
 
 llvm::FunctionCallee Backend::gc_container_add_fn() {
     return rt_fn("rt_gc_container_add", b_.getVoidTy(),

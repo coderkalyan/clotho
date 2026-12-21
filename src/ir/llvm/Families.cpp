@@ -1,6 +1,4 @@
-// Functions and tasks once per family: the order they are lowered in, what
-// decides a family, and how an instance's subroutine becomes the function of
-// the instance that lowered the family's code first.
+// Functions and tasks once per family.
 
 #include "ir/llvm/Backend.h"
 
@@ -22,10 +20,6 @@ void Backend::direct_callees(const Ir& ir, std::vector<FunctionId>& out) {
     }
 }
 
-// Where every function belongs, and the order they are lowered in: the strongly
-// connected components of the call graph, callees before callers (Tarjan's
-// algorithm emits a component once everything it reaches is out), the functions
-// in id order wherever the graph leaves a choice.
 void Backend::plan_subroutines() {
     const auto nf = static_cast<uint32_t>(mod_.function_count());
     subroutine_home_.assign(nf, SubroutineHome{});
@@ -121,10 +115,6 @@ ModuleEnv* Backend::subroutine_env(FunctionId id) {
     return f.is_dpi ? root_env_.get() : home_env(a);
 }
 
-// The unit's key and the subroutine's own name, so a symbol says whose it is in
-// a profile and names nothing of the instance. Every module links into one, so a
-// symbol is unique across them: two functions of one name in one unit (copies
-// that stayed apart) get a count.
 std::string Backend::subroutine_base(const Function& f) {
     if (const uint32_t a = subroutine_anchor(f); a != SignalSlot::no_anchor) {
         return unit_symbol(anchors_[a]);
@@ -132,7 +122,6 @@ std::string Backend::subroutine_base(const Function& f) {
     return f.unit_key.empty() ? std::string(kRootSymbol) : f.unit_key;
 }
 
-// subroutine_base, the kind and the subroutine's name, counted when taken.
 std::string Backend::subroutine_symbol(const Function& f, std::string_view kind) {
     std::string base = subroutine_base(f);
     base += kind;
@@ -145,18 +134,9 @@ std::string Backend::subroutine_symbol(const Function& f, std::string_view kind)
     return n == 0 ? base : base + "." + std::to_string(n);
 }
 
-// What decides the code of subroutine `f`. Two subroutines of one unit's
-// instances with equal keys lower alike: the same body over the same layout, the
-// same facts of how the design uses it and the same calls. The facts are those
-// lowering reads of a function rather than of its body (the home region its
-// parks answer to, the random stream it owns, whether a `$exit` in it ends the
-// program of its own instance or another's), and a call's one fact of its callee
-// (whether it may finish, which decides
-// whether a test of rt_finishing follows the call). A callee is named by the
-// function it is declared as: callees are settled before their callers, so
-// instances whose callee is the one function of a family call it alike, and
-// instances whose callees were lowered apart do not match. A call of the
-// function itself is one of the family's own.
+// What decides the code of subroutine `f`. A callee is named by the function it is declared
+// as, so instances whose callee is one lowered function call it alike, and instances whose
+// callees were lowered apart do not match.
 std::vector<uint64_t> Backend::subroutine_key(uint32_t f, const std::vector<uint32_t>& scc) const {
     const auto           id   = static_cast<FunctionId>(f);
     const Function&      fu   = mod_.function(id);
@@ -183,8 +163,6 @@ std::vector<uint64_t> Backend::subroutine_key(uint32_t f, const std::vector<uint
     return key;
 }
 
-// What decides the code of group `g` besides its unit and position: the key of
-// its instance's bindings, and the functions its processes call, as declared.
 std::vector<uint64_t> Backend::group_key(uint32_t g, uint32_t anchor) const {
     std::vector<uint64_t> key = code_key(anchor);
     std::vector<FunctionId> callees;
@@ -205,16 +183,9 @@ void Backend::lower_subroutine(FunctionId id) {
     } else {
         lower_function(id);
     }
-    // The commit functions of the NBA blocks it registered, in the module it went into.
     emit_block_commits(first_block, fn_decls_[static_cast<uint32_t>(id)]);
 }
 
-// Lower every function and task, callees first. The ones of an instance of a
-// unit that has several are shared: the first whose key is new is lowered, in
-// its unit's module, with a taint watching what it bakes of its instance; every
-// later one with the same key is that function when the lowering baked nothing
-// (and an instance that did bake something lowers its own). Every other
-// subroutine is lowered as it always was, apart from living in its unit's module.
 void Backend::lower_subroutines() {
     for (size_t oi = 0; oi < subroutine_order_.size(); ++oi) {
         const uint32_t f = subroutine_order_[oi];
@@ -255,8 +226,6 @@ void Backend::lower_subroutines() {
             continue;
         }
         if (it != subroutine_families_.end()) {
-            // The family's first baked something of its instance, so this one
-            // does too: lowered for itself.
             lower_subroutine(id);
             instance_fns_.insert(fn_decls_[f]);
             ++unshared_subroutines_[it->second.taint];
@@ -279,14 +248,9 @@ void Backend::lower_subroutines() {
     env_ = root_env_.get();
 }
 
-// Lower a cycle of subroutines (a strongly connected component of the call graph).
-// The members of one instance of a unit that has several are a family together when
-// they all belong to that instance: the key of the cycle is its members' keys in
-// the unit's order, each naming the members it calls by their place in the cycle,
-// so a cycle lowered once is the cycle of every instance whose key matches. The
-// first of a key is lowered with a taint watching the whole cycle; a later one is
-// those functions when nothing was baked. Any other cycle (a member of another
-// instance, a unit of one instance) is lowered as it always was, member by member.
+// Lower a cycle of subroutines. The members of one instance of a unit that has several are a
+// family when they all belong to that instance: the cycle's key is its members' keys in unit
+// order. Any other cycle is lowered member by member.
 void Backend::lower_cycle(std::vector<uint32_t> members) {
     const auto anchor_of = [&](uint32_t m) { return subroutine_home_[m].anchor; };
     const uint32_t anch  = anchor_of(members.front());

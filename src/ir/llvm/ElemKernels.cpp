@@ -6,7 +6,6 @@ namespace clotho::ir::backend {
 
 namespace {
 
-// Field numbers of rt_elem_ops (runtime/Runtime.h), which elem_ops_ty mirrors.
 constexpr unsigned kFieldKind    = 0;
 constexpr unsigned kFieldNleaves = 1;
 constexpr unsigned kFieldStride  = 2;
@@ -18,22 +17,10 @@ constexpr unsigned kFieldDestroy = 11;
 constexpr unsigned kFieldBound   = 12;
 constexpr unsigned kFieldCount   = 13;
 
-// An aggregate element with more heap leaves than this is copied and destroyed by a
-// loop over its leaf table, not by one statement per leaf: a kernel's size then
-// follows the number of DISTINCT leaf types, which is what `string tags[1000]` needs
-// it to, and not the number of leaves. Below it the unrolled form is smaller than
-// the loop and the optimizer can see through it. The number is where a kernel stops
-// being small enough to be inlined into the engine anyway (about a call and two
-// address computations per leaf against the inliner's default threshold), so past it
-// the loop costs nothing the unrolled form would have kept.
 constexpr uint32_t kElemKernelLeavesUnrolledMax = 16;
 
-// What an element descriptor says about its element, read back out of the constant
-// the backend built it as (elem_ops_for). The kernels are the interpreter of a
-// descriptor (rt_elem_init, rt_elem_copy and rt_elem_deinit in runtime/Containers.cpp,
-// which the other containers still use) specialized to one descriptor, so they read
-// the descriptor itself rather than walk the type a second time: a leaf the table
-// lists is a leaf the kernel handles, and the two cannot drift.
+// Kernels read the descriptor rather than walking the type again, so a leaf the
+// table lists is a leaf the kernel handles and the two cannot drift.
 struct ElemOpsView {
     uint32_t              kind    = 0;
     uint32_t              nleaves = 0;
@@ -41,13 +28,10 @@ struct ElemOpsView {
     // A queue element's own `[$:N]` max index; 0 for everything else.
     uint64_t              bound   = 0;
     llvm::GlobalVariable* proto   = nullptr;
-    // The descriptor of a container element's own element; null otherwise.
     llvm::GlobalVariable* inner = nullptr;
-    // The `leaves` table of an aggregate element and its initializer; null otherwise.
     const llvm::GlobalVariable* table  = nullptr;
     const llvm::ConstantArray*  leaves = nullptr;
 
-    // One `{ i64 offset, ptr ops }` entry of the leaf table.
     const llvm::ConstantStruct* leaf(uint32_t i) const {
         assert(i < nleaves && "a leaf index is within the table");
         return llvm::cast<llvm::ConstantStruct>(leaves->getOperand(i));
@@ -67,7 +51,6 @@ struct ElemOpsView {
 };
 
 ElemOpsView view_of(const llvm::Constant* ops) {
-    // A descriptor is its global, or the initializer that global holds.
     const auto* global = llvm::dyn_cast<llvm::GlobalVariable>(ops);
     const auto* init   = llvm::cast<llvm::ConstantStruct>(global != nullptr ? global->getInitializer() : ops);
     assert(init->getNumOperands() == kFieldCount && "a descriptor has every rt_elem_ops field");
@@ -87,8 +70,6 @@ ElemOpsView view_of(const llvm::Constant* ops) {
     return v;
 }
 
-// The distinct leaf descriptors of an aggregate whose kind `wants`, in the order the
-// table first lists them.
 std::vector<const llvm::GlobalVariable*> leaf_types(const ElemOpsView& v, bool (*wants)(uint32_t kind)) {
     std::vector<const llvm::GlobalVariable*> out;
     for (uint32_t i = 0; i < v.nleaves; ++i) {
@@ -100,8 +81,7 @@ std::vector<const llvm::GlobalVariable*> leaf_types(const ElemOpsView& v, bool (
     return out;
 }
 
-// Leaves a destroy has work for: everything that owns heap. An event's object is
-// the collector's to free.
+// An event's object is the collector's to free.
 bool owns_heap(uint32_t kind) {
     return kind != rt_elem_pod && kind != rt_elem_event;
 }
@@ -116,10 +96,6 @@ bool any_leaf(uint32_t /*kind*/) {
     return true;
 }
 
-// A constant as numbers appended to `key`: the same bytes in the same shape give the
-// same numbers, whatever the (nominal) LLVM type they are written in. A prefix code,
-// so two constants that differ in shape cannot give one sequence. What it does not
-// know it keys by identity, which only ever separates.
 void append_constant(const llvm::Constant* c, const llvm::DataLayout& dl, std::vector<uint64_t>& key) {
     if (const auto* number = llvm::dyn_cast<llvm::ConstantInt>(c)) {
         key.push_back(1);
@@ -161,11 +137,6 @@ void append_constant(const llvm::Constant* c, const llvm::DataLayout& dl, std::v
     }
 }
 
-// Everything an element descriptor says that the engine and the kernels read, as
-// numbers appended to `key`: two descriptors with the same numbers describe one
-// layout, and what the kernels do is a function of the layout alone. A container's
-// element and an aggregate's leaves are descriptors in their own right and are
-// walked. The kernels' own pointers are not part of it: they follow from the rest.
 void append_layout(const llvm::Constant* ops, const llvm::DataLayout& dl, std::vector<uint64_t>& key) {
     const auto* global = llvm::dyn_cast<llvm::GlobalVariable>(ops);
     const auto* init   = llvm::cast<llvm::ConstantStruct>(global != nullptr ? global->getInitializer() : ops);
@@ -204,11 +175,7 @@ llvm::Value* Backend::elem_byte_ptr(llvm::Value* base, uint64_t offset) {
     return offset == 0 ? base : b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, offset);
 }
 
-// Walk the leaf table of an aggregate in a loop, threading one i64 through it: `body`
-// is emitted once, inside the loop, and returns the value to carry to the next
-// leaf. Returns the value after the last one. The table is a constant global, so
-// the leaf's offset and descriptor are two loads; the loop's header block dominates
-// its exit, which is why the value carried at the header is also the one after.
+// The header dominates the exit, so the value carried at the header is also the value after the last leaf.
 llvm::Value* Backend::emit_leaf_loop(
   const llvm::GlobalVariable*                                                                          table,
   uint32_t                                                                                             nleaves,
@@ -248,8 +215,6 @@ llvm::Value* Backend::emit_leaf_loop(
     return carried;
 }
 
-// `arm(D)` for the descriptor `leaf_ops` points at, among `types`: a compare and branch
-// per distinct type, and nothing for a descriptor the list does not hold.
 void Backend::emit_leaf_dispatch(const std::vector<const llvm::GlobalVariable*>&         types,
                                  llvm::Value*                                            leaf_ops,
                                  const std::function<void(const llvm::GlobalVariable*)>& arm) {
@@ -269,14 +234,8 @@ void Backend::emit_leaf_dispatch(const std::vector<const llvm::GlobalVariable*>&
     b_.SetInsertPoint(join);
 }
 
-// The interpreter's rt_elem_init: put a fresh element in the uninitialized slot `p`.
-// An element's power-on image is the proto, except that an event is a NEW event
-// object (LRM Table 6-7), so that is the one thing a constant cannot say.
-//
-// An aggregate's proto image already covers every leaf whose power-on value is a
-// constant, which is every leaf but an event, so the interpreter's per-leaf
-// re-initialization of a string or container leaf copies bytes already there and
-// is left out here.
+// An aggregate's proto image covers every leaf with a constant power-on value, so
+// per-leaf re-initialization of string and container leaves is left out.
 void Backend::emit_elem_init(const llvm::Constant* ops, llvm::Value* p) {
     const ElemOpsView v = view_of(ops);
     if (v.kind == rt_elem_event) {
@@ -308,7 +267,6 @@ void Backend::emit_elem_init(const llvm::Constant* ops, llvm::Value* p) {
       });
 }
 
-// The interpreter's rt_elem_copy: assign the element at `src` over the constructed one at `dst`.
 void Backend::emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site) {
     const ElemOpsView v = view_of(ops);
     switch (v.kind) {
@@ -338,9 +296,7 @@ void Backend::emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::
     }
 }
 
-// An aggregate: deep-assign every heap leaf, then raw-copy the plain bytes between
-// the leaf slots. The gap walk relies on the table being sorted by offset, the same
-// contract the interpreter relies on (collect_elem_leaves).
+// Relies on the table being sorted by offset.
 void Backend::emit_elem_copy_aggregate(const llvm::Constant* ops,
                                        llvm::Value*          dst,
                                        llvm::Value*          src,
@@ -367,8 +323,6 @@ void Backend::emit_elem_copy_aggregate(const llvm::Constant* ops,
         return;
     }
 
-    // Past the cap: the same two passes over the table. Every leaf first, through the
-    // arm for its descriptor ...
     const std::vector<const llvm::GlobalVariable*> types = leaf_types(v, any_leaf);
     emit_leaf_loop(
       v.table, v.nleaves, b_.getInt64(0), [&](llvm::Value* offset, llvm::Value* leaf_ops, llvm::Value* carried) {
@@ -380,9 +334,7 @@ void Backend::emit_elem_copy_aggregate(const llvm::Constant* ops,
           });
           return carried;
       });
-    // ... then the bytes between them, carrying the end of the previous leaf. A leaf
-    // is as long as its own descriptor says, which differs between leaf types, so it
-    // is read from the descriptor the table names rather than fixed here.
+    // Leaf length comes from the descriptor; it differs between leaf types.
     const auto copy_gap = [&](llvm::Value* from, llvm::Value* to) {
         auto*        fn    = b_.GetInsertBlock()->getParent();
         auto*        gap   = llvm::BasicBlock::Create(ctx_, "leaf.gap", fn);
@@ -408,7 +360,6 @@ void Backend::emit_elem_copy_aggregate(const llvm::Constant* ops,
     copy_gap(end, b_.getInt64(v.stride));
 }
 
-// The interpreter's rt_elem_deinit: release whatever the element in `p` owns.
 void Backend::emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p) {
     const ElemOpsView v = view_of(ops);
     switch (v.kind) {
@@ -457,9 +408,7 @@ void Backend::emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p) {
     }
 }
 
-// void copy(void* dst, const void* src, const rt_alloc_site* site): construct a copy
-// of the element at `src` in the uninitialized slot `dst`. This is what a push
-// does to the new slot, and the engine calls it through rt_elem_ops::copy.
+// Constructs a copy of the element at `src` into the uninitialized slot `dst`.
 llvm::Function* Backend::elem_copy_kernel(const llvm::Constant* ops) {
     auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() }, false);
     auto* fn   = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.elem.ops.copy", env_->llmod);
@@ -476,7 +425,6 @@ llvm::Function* Backend::elem_copy_kernel(const llvm::Constant* ops) {
     return fn;
 }
 
-// void destroy(void* slot): release what the element in `slot` owns.
 llvm::Function* Backend::elem_destroy_kernel(const llvm::Constant* ops) {
     auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), { raw_ptr_ty() }, false);
     auto* fn   = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.elem.ops.destroy", env_->llmod);
@@ -489,15 +437,7 @@ llvm::Function* Backend::elem_destroy_kernel(const llvm::Constant* ops) {
     return fn;
 }
 
-// The descriptor of a queue's element: the initializer of elem_ops_for as a global of
-// its own, with the element's kernels filled in when it owns heap. A plain-bytes
-// element has no kernels to call (the engine copies it with memcpy), so its
-// descriptor is the plain one. The kernels are the only way the rt_queue_*
-// functions copy or destroy a managed element, so a queue is never handed a
-// descriptor without them, whichever of those functions it reaches, and the
-// descriptor chain (`inner`) of a queue of queues is the same form at every level.
-// The plain global is not made for an element only queues use: the initializer is
-// all the kernels read.
+// A plain-bytes element has no kernels (the engine copies it with memcpy).
 llvm::Constant* Backend::queue_elem_ops(Ref elem_type) {
     llvm::ConstantStruct* init = elem_ops_init(elem_type);
     if (view_of(init).kind == rt_elem_pod) {
@@ -521,8 +461,6 @@ llvm::Constant* Backend::queue_elem_ops(Ref elem_type) {
     }
     assert(fields[kFieldCopy]->isNullValue() && "a plain descriptor has no copy kernel");
     assert(fields[kFieldDestroy]->isNullValue() && "a plain descriptor has no destroy kernel");
-    // The engine reads the kernels by the runtime struct's offsets, the mirror lays
-    // them out by the module's DataLayout: the two have to agree.
     [[maybe_unused]] const llvm::StructLayout* layout = env_->llmod.getDataLayout().getStructLayout(elem_ops_ty());
     assert(layout->getSizeInBytes() == sizeof(rt_elem_ops) && "the mirror is as big as rt_elem_ops");
     assert(layout->getElementOffset(kFieldCopy) == offsetof(rt_elem_ops, copy) && "copy is where the engine reads it");

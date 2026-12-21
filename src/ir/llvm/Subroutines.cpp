@@ -7,13 +7,8 @@
 
 namespace clotho::ir::backend {
 
-// Tell LLVM what a thunk group's memory accesses can overlap, so a store to a
-// signal forwards to the group's later loads of it. Three scopes: the own
-// instance's state, other instances' state (reached through a binding or
-// another record), and the instance record. The calls a group body makes into
-// wake service (`notify`, a bound port's store service, the NBA enqueue) touch
-// wake slots, waiter lists, rings and records, never signal state, and are
-// `noalias` against the state scopes.
+// Tell LLVM what a thunk group's memory accesses can overlap. Three alias scopes:
+// own state, foreign state, and the instance record. Wake-service calls are noalias.
 static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
     const auto is_state_gv = [](const llvm::Value* v) {
         const auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(v);
@@ -32,12 +27,8 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
         return n == "clotho.wake" || n == "clotho.wake.mask" || n == "clotho.active" ||
                n == "clotho.active_tail" || n == "clotho.ring_mask";
     };
-    // Three scopes. Own state: storage reached through a base load tagged
-    // `clotho.base` "own" (StateLayout storage_ptr). Foreign state: through one
-    // tagged "foreign" (a binding, another instance's state pointer); a foreign
-    // base never points into the own instance's state. The record: port wake
-    // service writes its dynamic-list headers. A state global (no base load) is
-    // in both state scopes, so it is disambiguated only against the record.
+    // Own state: through a base load tagged `clotho.base` "own". Foreign state:
+    // through "foreign". A state global is in both state scopes.
     const unsigned base_kind = fn.getContext().getMDKindID("clotho.base");
     const auto record_mem = [&](const llvm::Value* p) {
         return ctx != nullptr && llvm::getUnderlyingObject(p, 16) == ctx;
@@ -120,14 +111,8 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
 }
 
 
-// Lower one fusion group (usually a singleton). A coroutine group lowers to one
-// coroutine: the members of a fused one share one frame, one sched flag (the
-// first member's slot) and one wait suspend, and run back-to-back per wake. A
-// thunk group lowers to one plain function, a ROW of a schedule group
-// (emit_sched_entries), that runs its members back-to-back for the instance
-// whose record it is handed. Either way the members run in the order
-// compute_fusion_groups gave them (see there for the legality argument), and
-// the per-member value tables are swapped in around each member's body.
+// Lower one fusion group. A coroutine group lowers to one coroutine whose members
+// share a frame and run back-to-back per wake. A thunk group lowers to one plain function.
 llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     const auto     all        = mod_.processes();
     const uint32_t proc_index = members.front();
@@ -135,8 +120,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     ir_                       = &proc.ir;
     cur_inst_                 = Index{ 0 };
     frame_slots_.clear(); // a process has no frame; deinit sees only temps
-    // The NBA blocks this lowering registers get their commit functions when it is
-    // done (emit_block_commits), in the module the body went into.
     const auto first_block = static_cast<uint32_t>(block_commits_.size());
 
     // A group of an instance addresses everything of that instance through its
@@ -181,14 +164,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // instance record after lowering, once the ids are known (ctx_blk_fills_).
     group_first_block_ = -1;
 
-    // Name a process by its owner: a group of an instance is
-    // <unit key>.p<def-local ordinal>, so its symbol is a function of its unit
-    // alone -- no instance name, no design-wide process number -- and the unit's
-    // module does not change when instances come or go. A group of no instance
-    // keeps @<module>.p<flat index>; source-offset naming would collide across
-    // instances of one module (processes share the AST location); proc.loc still
-    // carries the source mapping. A fused group is named by its first member
-    // plus its size.
     const uint32_t ua   = group_unit_anchor_[g_];
     std::string    name = ua != SignalSlot::no_anchor
                             ? unit_symbol(anchors_[ua]) + ".p" + std::to_string(proc_sched_ord_[proc_index])
@@ -196,8 +171,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     if (members.size() > 1) {
         name += ".f" + std::to_string(members.size());
     }
-    // Where the process is, for the trace: the park of its static control and of the wait at
-    // its head name it.
     SourceText trace_at;
     if (trace_on()) {
         trace_at = trace_process_text(proc);
@@ -206,7 +179,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         }
     }
 
-    // Per-member table setup, run before lowering anything of that member.
     const auto select_member = [&](uint32_t m) {
         ir_             = &all[m].ir;
         cur_inst_       = Index{ 0 };
@@ -216,17 +188,12 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         lvals_.assign(n, std::optional<Guarded>{});
         types_ = value_types(mod_, *ir_);
     };
-    // Lower the body of the selected member. A process that starts once and ends
-    // (an `initial`, a program `initial`, a `final`) runs what is outside its loops
-    // at most once; the others are woken again, so none of it is.
     const auto lower_member_body = [&](uint32_t m) {
         const Activation a = all[m].activation;
         runs_once_         = a == Activation::Initial || a == Activation::Reactive || a == Activation::Final;
         lower_region(ir_->root());
         runs_once_ = false;
     };
-    // Lower one member under its trigger (member_runs): a gated member of a comb
-    // group runs only when one of its own signals changed, any other every time.
     const auto run_member = [&](uint32_t m, auto&& lower) {
         llvm::Value* const run = member_runs(m);
         if (run == nullptr) {
@@ -242,38 +209,13 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         b_.SetInsertPoint(next);
     };
 
-    // Coroutine elision: a suspension-free always-with-sensitivity group (see
-    // is_simple_always) carries no state across activations, so instead of a
-    // coroutine it lowers to a plain function run once per activation. The
-    // scheduler holds the ENTRY of its schedule group (emit_sched_entries), a
-    // tagged pointer the drain calls directly (no frame, no suspend switch, no
-    // CoroSplit), and the entry owns the sched-flag timeline: the flag is held
-    // set across every row and cleared at the end, so same-instant re-triggers
-    // behave as they do for a coroutine always-loop.
-    //
-    // The function is a ROW, `void(ptr ctx, ptr wheel)`: it takes the record of
-    // the instance it runs for (@clotho.inst.<hier>.ctx) and addresses everything
-    // of that instance through it. It is code of its unit, so one function serves
-    // every instance whose code is the same; signals of other instances it
-    // reaches stay absolute.
+    // A simple always-with-sensitivity group lowers to a plain function (thunk)
+    // rather than a coroutine: it carries no state across activations.
 
-    // A thunk group is not a thread: no frame, no handle, no control block, and
-    // proc_arg's own contract already says such a body passes null. Reset here,
-    // ahead of both thunk paths, because they return before the coroutine path's
-    // reset at the ramp -- a leftover value is a constant GEP naming some
-    // PREVIOUSLY lowered process's block, so a function called from a thunk would
-    // be handed the wrong thread. Today nothing dereferences it (a thunk cannot
-    // suspend or park, so no poll or state store reads it, and a design with no
-    // process op has no `self()` to observe it), which is why it has never
-    // bitten; LRM 24.3's termination turning the blocks on for any program that
-    // forks widens the population it is latent in, so fix it rather than reason
-    // about it again.
+    // A thunk group is not a thread: proc_arg passes null. Reset pcb_ here, ahead of
+    // both thunk paths, because they return before the coroutine path's reset. A leftover
+    // value from a previous lowering would name the wrong thread's block.
     pcb_ = nullptr;
-    // What a thunk body starts from: no thread, no wait or fork state, not a
-    // task, stores that generate events. The last is a property of the process
-    // being lowered (a PreInit or Preponed capture has silent stores), so a
-    // thunk group must not inherit it from the process lowered before it: every
-    // member store would wake nobody.
     const auto reset_thunk_state = [&] {
         awaiter_       = nullptr;
         record_        = nullptr;
@@ -292,10 +234,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     if (thunk_group_[g_]) {
         auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
         auto* fnty   = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty, ptr_ty }, false);
-        // Internal: its callers are the entry of its schedule group, in this
-        // module when the group has no other row (where the body is moved into
-        // the entry, emit_sched_entries), or a dispatcher in root, which promotes
-        // it through sym().
         fn_ = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, name, env_->llmod);
         fn_->getArg(0)->setName("ctx");
         wheel_ = fn_->getArg(1);
@@ -305,21 +243,14 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         }
         reset_thunk_state();
         b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
-        // The `state` callees still take is the root's. A thunk group cannot
-        // reach a draw (compute_fusion_groups excludes one that can), so the RNG
-        // pointer only ever travels as a callee's ABI argument and is never
-        // dereferenced.
+        // The state callees take is root's. A thunk cannot draw, so the RNG pointer
+        // is never dereferenced.
         state_     = sym(state_global_);
         rng_slot_  = sym(rng_global_);
         own_ctx_   = own_anchor_ != SignalSlot::no_anchor ? fn_->getArg(0) : nullptr;
         sched_ptr_ = nullptr;
         begin_activation();
-        // With feedback on: one count of the activation stands for each member's
-        // executions (plan_feedback).
         emit_group_count(g_);
-        // Each local net a member writes lives in an alloca for this activation
-        // (classify_local_nets), so SROA makes it a value and instance state
-        // never sees it.
         local_alloca_.clear();
         if (group_comb_[g_]) {
             for (const uint32_t m : members) {
@@ -328,8 +259,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
                     if (local_net_[si] == 0 || local_alloca_.contains(si)) {
                         continue;
                     }
-                    // classify_local_nets runs before the wait queues and ports
-                    // exist; check its stand-in against them now.
                     if (signal_has_waiters(s) || port_of(slots_[si]) != nullptr) {
                         throw BackendError{ "internal: local net '" + mod_.signal(s).name +
                                             "' has a waiter or a port" };
@@ -338,10 +267,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
                 }
             }
         }
-        // Run each member body per activation, freeing its string temporaries
-        // afterward — a thunk has no frame to persist them in (a per-call cost
-        // paid only by string-using bodies). frame_slots_ is empty for a
-        // process, so deinit_body_strings frees exactly this member's temps.
         open_group_triggers(members);
         for (size_t i = 0; i < members.size(); ++i) {
             run_member(members[i], [&] {
@@ -364,17 +289,11 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         return fn_;
     }
 
-    // A process lowers to a switched-resume LLVM coroutine:
-    // `ptr @<module>.<offset>(ptr noalias state, ptr wheel)`. The ramp runs the
-    // body until the first #delay (or to completion) and returns the coroutine
-    // handle; the scheduler resumes/destroys through that handle. A #delay (see
-    // lower_delay) schedules a wheel timer and suspends; the timer's callback
-    // resumes the coroutine when the delay elapses. A delay-free process runs
-    // straight to the final suspend.
+    // A process lowers to a switched-resume LLVM coroutine. The ramp runs the body
+    // until the first #delay (or to completion) and returns the handle.
     auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto* fnty   = llvm::FunctionType::get(ptr_ty, { ptr_ty, ptr_ty }, false);
     fn_          = llvm::Function::Create(fnty, llvm::Function::ExternalLinkage, name, env_->llmod);
-    // Mark it pre-split so the CoroSplit pass picks it up.
     fn_->setPresplitCoroutine();
     // The ramp of a group of an instance takes the record of the instance it
     // runs for (ramp_arg), like a thunk row, so one ramp serves every instance of
@@ -413,12 +332,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // A program block's `initial` (LRM 24.3). Drives the region-restoring
     // resume in emit_suspend and the 24.3 implicit finish below.
     in_program_body_ = proc.activation == Activation::Reactive;
-    // A continuous process declared inside a program (LRM 24.3.1): reactive-
-    // home like a program `initial`, but NOT one -- it never reaches its end,
-    // so it must stay out of in_program_body_, which is what counts the
-    // implicit-finish countdown down. Fusion groups are home-homogeneous by
-    // group key (compute_fusion_groups), so the front member answers for the
-    // whole group.
+    // A continuous process declared inside a program (LRM 24.3.1): reactive-home
+    // but NOT counted for the implicit-finish countdown.
     in_reactive_home_body_ = proc.reactive_home;
     // A process is a thread ROOT: it has no caller to inherit a home from, so
     // its lexical answer above is the whole truth and home_ptr, if one is
@@ -435,22 +350,13 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     auto* alloc_bb = llvm::BasicBlock::Create(ctx_, "coro.alloc", fn_);
     auto* begin_bb = llvm::BasicBlock::Create(ctx_, "coro.begin", fn_);
 
-    // Identify the coroutine; coro.alloc lets the optimizer skip the dynamic
-    // frame allocation when the frame can live on the caller's stack.
     b_.SetInsertPoint(entry);
     materialize_group_ctx();
     auto* id   = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_id), { b_.getInt32(0), null, null, null });
     auto* need = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_alloc), { id });
-    // Over-allocate by coro.align: with an over-aligned frame (e.g. an i128
-    // plane spill) CoroSplit lays out fields past coro.size unless the
-    // allocation covers the realignment slack (LLVM coroutine contract).
-    //
-    // When this frame is REGISTERED these are hoisted out of coro.alloc into the
-    // entry block, because the frame registry below needs the byte count in
-    // coro.begin -- including on the elided path, where coro.alloc never runs.
-    // Both intrinsics are pure and CoroSplit folds each to a constant, so the
-    // hoist costs nothing; it is gated only to keep the unregistered ramp's
-    // instruction order free of a hoist that would serve nothing there.
+    // Over-allocate by coro.align: CoroSplit lays out fields past coro.size for
+    // over-aligned frames unless the allocation covers the slack (LLVM coroutine contract).
+    // When the frame is registered, coro.size/align are hoisted to entry for the registry.
     llvm::Value* size  = nullptr;
     llvm::Value* align = nullptr;
     const auto   frame_bytes = [&] {
@@ -487,12 +393,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     if (gc_frame) {
         emit_gc_frame_link(size);
     }
-    // String rvalue temporaries live in the coroutine frame (CoroSplit spills
-    // any that survive a suspend) and are constructed once, in the ramp —
-    // per member, with each member's inst-indexed pointers snapshotted for
-    // its body lowering below. (str_temp_list_ ends up holding only the
-    // last member's temps; it feeds deinit_body_strings, which an
-    // always-loop group never reaches.)
+    // String rvalue temporaries live in the coroutine frame, constructed once in
+    // the ramp, one per member.
     std::vector<std::vector<llvm::Value*>> member_strs;
     std::vector<std::vector<llvm::Value*>> member_dynarr;
     std::vector<std::vector<llvm::Value*>> member_agg_elem;
@@ -509,8 +411,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     ir_ = &proc.ir;
     cur_inst_ = Index{ 0 };
 
-    // Shared epilogue, built up front so #delay suspends and the final suspend
-    // can all branch to it. cleanup frees the frame (coro.free -> rt_free); ret
     // ends the coroutine and returns the handle to whoever resumed it.
     auto* trap_bb     = llvm::BasicBlock::Create(ctx_, "coro.trap", fn_);
     auto* free_bb     = llvm::BasicBlock::Create(ctx_, "coro.free", fn_);
@@ -530,10 +430,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // coro.final. A $finish still branches straight there (emit_finish_exit) and
     // is deliberately not counted -- it has already ended the simulation.
     program_end_bb_ = in_program_body_ ? llvm::BasicBlock::Create(ctx_, "program.end", fn_) : nullptr;
-    // The program instance a `$exit` in this body names (LRM 24.7). For a
-    // program `initial` that is simply the instance it belongs to; a subroutine
-    // and a fork child get theirs from the owner closure instead (build_function
-    // / lower_task).
     cur_program_inst_ = in_program_body_ ? program_inst_of(proc_index) : kNoProgramInst;
 
     b_.SetInsertPoint(coro_cleanup_bb_);
@@ -551,12 +447,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     b_.CreateCall(coro_intr(llvm::Intrinsic::coro_end), { hdl_, b_.getFalse(), none });
     b_.CreateRet(hdl_);
 
-    // Initial suspend: the ramp builds the frame and immediately suspends here,
-    // returning the handle WITHOUT running the body. The scheduler runs the body
-    // on the first coro.resume. This makes "create a process" and "wake a
-    // process" the same operation — resume a handle — so both flow through the
-    // active queue uniformly. The default edge returns to the creator; case 0
-    // (first resume) enters the body; case 1 is a destroy before first resume.
+    // Initial suspend: the ramp suspends before running the body, returning the handle.
+    // "Create a process" and "wake a process" are both a coro.resume.
     b_.SetInsertPoint(begin_bb);
     auto* start_bb = llvm::BasicBlock::Create(ctx_, "coro.start", fn_);
     auto* init     = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getFalse() });
@@ -564,19 +456,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     sw_init->addCase(b_.getInt8(0), start_bb);
     sw_init->addCase(b_.getInt8(1), coro_cleanup_bb_);
 
-    // Process body. lower_region appends into start_bb (and into any blocks a
-    // #delay / @-wait suspend creates), leaving the insert point on a
-    // terminator-less block that falls through to the final suspend.
     b_.SetInsertPoint(start_bb);
-    // Per-process $urandom RNG (LRM §18.13): allocate the xoshiro256++ state
-    // in the coroutine frame and seed it once here in the ramp, before the
-    // body loop, so it persists across activations (the loop back-edge is
-    // below this point) and CoroSplit frames it. The seed selector is the
-    // process index — an independent, run-stable stream per process,
-    // schedule-independent; $urandom(seed) reseeds in place. A process that
-    // cannot reach a draw (its own or one in a subroutine it calls, a child it
-    // forks or a deferred body it ramps) materializes nothing and passes the
-    // module-wide state along, which by that proof nothing dereferences.
+    // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
     if (rng_procs_[proc_index]) {
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
         b_.CreateCall(urandom_seed_fn(), { rng_slot_, b_.CreateZExt(proc_index_value(proc_index), b_.getInt64Ty()) });
@@ -590,20 +471,10 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     emit_proc_publish_rng();
     acts_node_ = nullptr;
     emit_pcb_acts_link();
-    // A program `initial` can be terminated before it has ever run, and this is
-    // the only body kind that can: `$exit` (LRM 24.7) names every `initial` of
-    // its program instance by that procedure's STATIC control block, including
-    // one the seed loop has queued but the reactive drain has not yet resumed.
-    // Such a procedure has no activation for the mark walk to force-wake --
-    // pcb->acts is linked just above, AFTER the initial suspend, so it is still
-    // null while the process sits queued -- and every other abort poll sits after
-    // a suspending op, so without this test it would run everything up to its
-    // first park after having been terminated. The same hole as an unstarted fork
-    // child's (lower_task), reached by a different route; the two are the whole
-    // set, since nothing can name a design process before it starts.
+    // A program `initial` can be killed by `$exit` (LRM 24.7) before it has run:
+    // pcb->acts is linked after the initial suspend, so it has no activation the mark
+    // walk can force-wake.
     //
-    // It leaves through program.end, which counts it down: 24.3 asks only that a
-    // procedure have "reached its end", and one terminated by $exit has.
     if (in_program_body_ && pcb_ != nullptr) {
         auto*        live = llvm::BasicBlock::Create(ctx_, "program.initial.live", fn_);
         llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
@@ -615,14 +486,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     if (subscribed_statically(proc_index)) {
         assert(std::ranges::all_of(members, [&](uint32_t m) { return subscribed_statically(m); }) &&
                "the members of a fused group are all simple_always, so none arms its wake word");
-        // An always block with a sensitivity list. It is subscribed to its
-        // signals' static queues from the seed loop (emit_active_run) and left
-        // parked at the initial suspend; the first wake resumes here. So the
-        // loop is body-first: run the bodies for the trigger that woke us,
-        // re-arm the scheduled flag, suspend until the next trigger, repeat.
-        // The bodies therefore run only on a trigger, never at time zero, with
-        // the flag held set across them (it is cleared just before the
-        // suspend), so the group's own stores can never re-wake it mid-body.
+        // An always block with a sensitivity list runs body-first: resumes on a
+        // trigger, runs all members, re-arms the flag, then parks again.
         auto* loop_bb = llvm::BasicBlock::Create(ctx_, "always.loop", fn_);
         b_.CreateBr(loop_bb);
         b_.SetInsertPoint(loop_bb);
@@ -640,8 +505,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         }
         close_group_triggers();
         static_sub_body_ = false;
-        // The park of the static subscription itself: the one park that arms the word and
-        // is not a body's (emit_arm_wake_word).
         b_.CreateStore(b_.getInt64(0), sched_ptr_); // re-arm: ready to be woken
         emit_wait_suspend({ .kind = RT_TRACE_CTL_STATIC, .where = &trace_at }); // park until next trigger
         // A `kill` of this thread (LRM 9.7) force-wakes the process here, and so does a `suspend`
@@ -653,13 +516,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         // unreachable; build it in a dead block so the IR stays well-formed.
         b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "always.exit", fn_));
     } else if (waits_at_head(proc_index)) {
-        // An always whose body parks at an intra-body control that arms its wake word. Its
-        // leading list cannot be a static subscription: the entry would find the word armed
-        // at that park and wake the process there, for an event the park does not name
-        // (S1, B51). So the list is the first wait of the loop, as LRM 9.2.2 and 9.4.2 write
-        // it, `forever begin @(list) body end`: the seed runs the process as far as that
-        // wait, and from then on it is an ordinary waiter that holds a bucket slot only
-        // while it is parked there (wait_counts).
+        // An always whose body parks at an intra-body @event (LRM 9.2.2, 9.4.2).
+        // The leading list cannot be a static subscription (S1, B51).
         //
         // Never fused: a fused member is simple_always, and none of these is. Nor
         // continuously active or reactive-home, which have no intra-body park.
@@ -695,11 +553,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         lower_member_body(proc_index);
     }
 
-    // Final suspend: the default edge returns the (now-done) handle to the
-    // resumer, which destroys it; case 1 is the destroy re-entry; resuming a
-    // finished coroutine (case 0) is undefined, so trap. The LRM 24.3 rules
-    // run first, in program.end, which every path by which a program `initial`
-    // reaches its end goes through (emit_program_end, proc_abort_exit).
+    // Final suspend: the default edge returns the done handle to the resumer.
     if (in_program_body_) {
         b_.CreateBr(program_end_bb_);
         b_.SetInsertPoint(program_end_bb_);
@@ -708,9 +562,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
 
     b_.CreateBr(coro_final_bb_);
     b_.SetInsertPoint(coro_final_bb_);
-    // A completing process releases its string temporaries. (An always loop
-    // reaches here only by finishing — otherwise its temps persist, bounded
-    // and capacity-reused.)
     deinit_body_strings();
     emit_fork_record_abandon();
     // ... and stops being a thread (LRM 9.7): FINISHED, children re-parented,
@@ -742,18 +593,10 @@ bool Backend::is_void(Ref type) const {
     return type == mod_.pool.void_type;
 }
 
-// Whether a scalar formal or result of IR type `type` crosses a call in the
-// 4-state form, the (i(2W), iW) plane pair. A 2-state one is one native iW
-// the IR type decides
-// and nothing about the value does.
 bool Backend::abi_four_state(Ref type) const {
     return mod_.pool.layout(type).domain == Domain::Four;
 }
 
-// An `In` scalar actual as ABI words: the iW value of a 2-state formal, the
-// (must|may, z) planes of a 4-state one. ir::verify's call-arg-domain rule makes
-// the actual's domain its formal's, so nothing is converted here. A real
-// travels as its bit pattern, a 2-state word.
 void Backend::push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, bool four) {
     if (pl.fp != nullptr) {
         pl = real_to_planes(fp_of(pl));
@@ -765,10 +608,6 @@ void Backend::push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, bool fo
     }
 }
 
-// An `Out` or `Inout` scalar actual's temp as ABI words: a pointer to the value
-// word of its slot the callee writes through, then a pointer to its z word when
-// the formal is 4-state. The temp is a whole cell of the formal's own type, so its
-// slot is the one its domain gives it.
 void Backend::push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, bool four) {
     assert(lv.four_state == four && "an out / inout temp is the native slot of its domain");
     argv.push_back(lv_mm_ptr(lv));
@@ -777,8 +616,6 @@ void Backend::push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue&
     }
 }
 
-// The LLVM type a function returns: void, one iW for a 2-state result, or the
-// `{ i(2W), iW }` result planes of a 4-state one.
 llvm::Type* Backend::fn_return_ty(Ref return_type) {
     if (is_void(return_type)) {
         return b_.getVoidTy();
@@ -817,25 +654,17 @@ llvm::Type* Backend::dpi_c_llvm_ty(DpiCType t) {
         case DpiCType::BitVec:
         case DpiCType::LogicVec:
         case DpiCType::OpenArray:
-            // A packed vector / open array is always passed by pointer and is
-            // never a return type; declare_dpi_import emits the pointer directly,
-            // so this is never reached for a by-value slot.
             throw BackendError{ "internal: DPI vec / open array has no by-value C type" };
     }
     throw BackendError{ "internal: unknown DPI C type" };
 }
 
-// A packed-vector DPI arg (svBitVecVal* / svLogicVecVal*), passed by pointer in
-// every direction — as opposed to a by-value scalar.
 bool Backend::is_dpi_vec(DpiCType ct) {
     return ct == DpiCType::BitVec || ct == DpiCType::LogicVec;
 }
 
-// Declare a DPI-C import (LRM 35) as an external C function with its native
-// scalar signature (no `state` param, no plane-pair expansion). extern_name
-// resolves at JIT link time against a --dpi-lib shared object. A `pure` import
-// is side-effect-free, so mark it readnone + willreturn + nounwind so the
-// optimizer can CSE / hoist / DCE the call.
+// Declare a DPI-C import (LRM 35) as an external C function. A `pure` import
+// is marked readnone + willreturn + nounwind.
 llvm::Function* Backend::declare_dpi_import(FunctionId id) {
     const Function&          f   = mod_.function(id);
     auto*                    ptr = llvm::PointerType::getUnqual(ctx_);
@@ -844,19 +673,11 @@ llvm::Function* Backend::declare_dpi_import(FunctionId id) {
     for (size_t k = 0; k < f.dpi_arg_ctypes.size(); ++k) {
         const ArgDir   dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
         const DpiCType ct  = f.dpi_arg_ctypes[k];
-        // A packed vector is a pointer in every direction (svBitVecVal* /
-        // svLogicVecVal*); an open array is a pointer (svOpenArrayHandle); a
-        // scalar is by value for input, by pointer for output / inout (the C
-        // function writes through it).
         const bool by_ptr = is_dpi_vec(ct) || ct == DpiCType::OpenArray || dir != ArgDir::In;
         params.push_back(by_ptr ? ptr : dpi_c_llvm_ty(ct));
     }
-    // An import TASK's C prototype returns `int` even though the SV task has no
-    // return value (LRM 35.8: "imported tasks return an int value that is used
-    // to indicate that the imported task has acknowledged a disable"). The SV
-    // side never sees it -- dpi_ret_ctype stays Void, so lower_dpi_call binds no
-    // result Plane and drops the value. Reading it is the disable protocol (LRM
-    // 35.9), phase T3.
+    // An import task returns `int` even though the SV task has no return value
+    // (LRM 35.8). The SV side ignores it; reading it is the disable protocol (LRM 35.9).
     llvm::Type* rty  = f.is_dpi_task ? b_.getInt32Ty() : dpi_c_llvm_ty(f.dpi_ret_ctype);
     auto* fnty   = llvm::FunctionType::get(rty, params, false);
     auto  callee = env_->llmod.getOrInsertFunction(f.extern_name, fnty);
@@ -873,8 +694,6 @@ llvm::Function* Backend::declare_dpi_import(FunctionId id) {
     return fn;
 }
 
-// Create (but do not yet lower) a function's declaration, so calls — including
-// recursive and forward ones — resolve before any body is emitted.
 llvm::Function* Backend::declare_function(FunctionId id) {
     const Function& f = mod_.function(id);
     if (f.is_dpi) {
@@ -886,39 +705,19 @@ llvm::Function* Backend::declare_function(FunctionId id) {
     auto*                    ptr = llvm::PointerType::getUnqual(ctx_);
     std::vector<llvm::Type*> params;
     params.push_back(ptr); // state
-    // The caller's xoshiro256++ state (LRM 18.13). Unconditional rather than
-    // gated on whether the callee draws: every entry of a vtable slot and every
-    // $monitor body is called through ONE FunctionType, which no per-callee bit
-    // can vary -- the monitor ramp pointer even round-trips through the C
-    // runtime as a void*. One pointer register on a call that does not need it
-    // is the price of that uniformity.
+    // The caller's RNG state (LRM 18.13). Unconditional so every vtable entry
+    // and $monitor body shares one FunctionType.
     params.push_back(ptr); // rng
-    // The calling THREAD's process control block (LRM 9.7), so
-    // `process::self()` inside a subroutine names the caller rather than the
-    // callee -- a task or function is not a thread. Always present, null where
-    // the design has no control blocks: a signature that depended on whether
-    // some other unit names `process` would make a unit's code change with
-    // its callers'..
+    // The calling thread's process control block (LRM 9.7): `process::self()` inside
+    // a subroutine names the caller. Always present so the signature does not vary.
     params.push_back(ptr); // proc
-    // The calling THREAD's scheduling home region (LRM 24.3.1): "a section of
-    // sequential code anywhere in the design or testbench inherits the
-    // scheduling region of the thread that calls it". A FUNCTION cannot suspend
-    // and so has no home of its own to answer for -- but LRM 13.4.4 lets one
-    // spawn a `fork ... join_none` child, and that child is a thread whose park
-    // sites need the answer. Sits beside `proc` because it is the same kind of
-    // thing: the second of the two facts a callee inherits from its caller's
-    // thread rather than from its own declaration. Always present, for the
-    // reason `proc` is.
+    // The calling thread's scheduling home region (LRM 24.3.1). A function cannot
+    // suspend, so this only matters for a fork child it spawns (LRM 13.4.4).
     params.push_back(llvm::Type::getInt8Ty(ctx_)); // home
     for (size_t k = 0; k < f.param_types.size(); ++k) {
         const Ref     pt  = f.param_types[k];
         const ArgDir dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
         if (dir == ArgDir::Ref) {
-            // The actual's storage pointer and its witness chain: null for a
-            // place that cannot move, else the caller's array of (&epoch,
-            // expected epoch) pairs, one per container level, ended by a null
-            // epoch. One shape for every caller, so the callee's
-            // signature never depends on how any of them binds the formal.
             params.push_back(ptr); // &actual storage
             params.push_back(ptr); // witness chain, or null
             if (is_queue_type(pt)) {
@@ -930,8 +729,6 @@ llvm::Function* Backend::declare_function(FunctionId id) {
             }
             continue;
         }
-        // A dynamic array or queue is one handle pointer regardless of
-        // direction (the callee copies in / out through it); never a (mm, z) pair.
         if (is_handle_type(pt)) {
             params.push_back(ptr); // &actual (rt_dynarr* / rt_queue*)
             continue;
@@ -944,11 +741,7 @@ llvm::Function* Backend::declare_function(FunctionId id) {
             continue;
         }
         if (is_string_type(pt) || is_agg_abi(pt)) {
-            // A string handle or an aggregate's storage passes by ONE pointer in
-            // every direction: In copies in through it, an out / inout formal
-            // copies the frame Local back out through the same pointer (a string
-            // by rt_string_move, a struct-bearing aggregate by storage copy).
-            // (A dynamic array is handled above, one pointer too.)
+            // A string or aggregate passes by one pointer in every direction.
             params.push_back(ptr);
             continue;
         }
@@ -959,8 +752,7 @@ llvm::Function* Backend::declare_function(FunctionId id) {
             params.push_back(int_ty(w)); // z
         }
     }
-    // A string, aggregate, dynamic-array, or queue result returns through a
-    // trailing out-param the caller owns (its call-site temp) — no plane form.
+    // A string, aggregate, or handle result returns through a trailing out-param.
     llvm::Type* rty = fn_return_ty(f.return_type);
     if (is_string_type(f.return_type) || is_agg_abi(f.return_type) ||
         is_handle_type(f.return_type)) {
@@ -974,16 +766,6 @@ llvm::Function* Backend::declare_function(FunctionId id) {
     return fn;
 }
 
-// A task is a switched-resume coroutine. Its signature is:
-//   ptr @<instance>.task.<name>(ptr noalias record, ptr rng, ptr wheel, ptr proc,
-//                          i8 home, <per formal>, ptr record)
-// where each 2-state input formal contributes one iW and each 4-state one an
-// (i(2W) mm, iW z) pair, each output / inout formal one pointer to its caller
-// temp's slot (two, mm and z, when 4-state), and an unpacked aggregate formal
-// ONE storage pointer in every direction (like a function's, see declare_function).
-// `record` is a { ptr parent } slot: the body stores the completing coroutine's
-// continuation there (see lower_task / lower_task_call_inst). It returns the
-// coroutine handle, like a process.
 llvm::Function* Backend::declare_task(FunctionId id) {
     const Function&          f   = mod_.function(id);
     auto*                    ptr = llvm::PointerType::getUnqual(ctx_);
@@ -992,17 +774,11 @@ llvm::Function* Backend::declare_task(FunctionId id) {
     params.push_back(ptr); // rng
     params.push_back(ptr); // wheel
     params.push_back(ptr); // proc — the calling thread's control block
-    // The calling thread's home region, LRM 24.3.1's "inherits the scheduling
-    // region of the thread that calls it". This is the load-bearing one: a task
-    // reached from both a program `initial` and an ordinary process is lowered
-    // ONCE, so its park sites cannot fold a home, and the only authority on
-    // which region the running thread belongs to is the caller. See
-    // build_shared_home_fns for who actually reads it. Present in every
-    // signature, like `proc`, whether or not the design has a body that reads it.
+    // The calling thread's home region (LRM 24.3.1). A task shared between reactive
+    // and ordinary callers cannot fold a lexical home, so park sites read it at runtime.
     params.push_back(llvm::Type::getInt8Ty(ctx_)); // home
     for (size_t k = 0; k < f.param_types.size(); ++k) {
         if (f.arg_dirs[k] == ArgDir::Ref) {
-            // The same shape declare_function builds.
             params.push_back(ptr); // &actual storage
             params.push_back(ptr); // witness chain, or null
             if (is_queue_type(f.param_types[k])) {
@@ -1015,16 +791,10 @@ llvm::Function* Backend::declare_task(FunctionId id) {
         } else if (is_handle_type(f.param_types[k])) {
             params.push_back(ptr); // &actual (rt_dynarr* / rt_queue*), any direction
         } else if (is_agg_abi(f.param_types[k])) {
-            // An unpacked struct / whole unpacked array: one pointer to the
-            // caller's storage, in every direction. The prologue copies it into
-            // the frame Local (emit_agg_copyin) and the completion epilogue
-            // copies an output / inout Local back through it (emit_copyout), so
-            // the pass-by-value copy straddles the task's suspends.
+            // An unpacked struct: one storage pointer in every direction.
             params.push_back(ptr);
         } else if (is_string_type(f.param_types[k])) {
-            // One rt_string handle pointer in every direction, like a container:
-            // In deep-copies it into the frame slot, an out / inout formal moves
-            // the frame slot back through it in the completion epilogue.
+            // One rt_string handle pointer in every direction.
             params.push_back(ptr);
         } else if (f.arg_dirs[k] == ArgDir::In) {
             const uint32_t w    = width_of(f.param_types[k]);
@@ -1062,9 +832,6 @@ llvm::Value* Backend::callee_record(FunctionId fid) {
     if (callee == own_anchor_ && own_ctx_ != nullptr) {
         return own_ctx_;
     }
-    // An instance's code reaches another instance's function through the binding
-    // its extern declaration of the function holds (filled at startup), so the
-    // code names no record of a neighbour.
     if (own_anchor_ != SignalSlot::no_anchor && own_ctx_ != nullptr) {
         Anchor&    a  = anchors_[own_anchor_];
         const auto it = a.fn_bind_of.find(static_cast<uint32_t>(fid));
@@ -1088,13 +855,8 @@ llvm::Function* Backend::vtable_entry(FunctionId fid) {
     return sym(vtable_thunks_.at(static_cast<uint32_t>(fid)));
 }
 
-// A virtual call cannot name the record of the instance its callee belongs to --
-// the callee is chosen at run time, from a vtable that can mix methods of a
-// package class and of a class an instance declares -- so a method of an instance
-// is entered through a thunk of the same signature that supplies it. The thunk is
-// root glue: the record it names is the only per-instance thing in it, and a
-// class an instance declares has that one instance, whose function the thunk
-// calls in its unit's module.
+// A virtual call cannot name the record of the instance its callee belongs to, so
+// a method of an instance is entered through a thunk that supplies the record.
 void Backend::make_vtable_entries() {
     ModuleEnv* const real_env = env_;
     env_                      = root_env_.get();
@@ -1140,51 +902,28 @@ void Backend::reserve_export_records() {
     }
 }
 
-// How many LLVM parameters formal k occupies:
-//   2 — a `ref`: the aliased storage pointer and the witness chain, and a queue's
-//       actual's bound as a third (i64)
-//   1 — an aggregate storage pointer, a container handle pointer, a string
-//       handle (each one pointer in every direction), or a 2-state scalar (one
-//       iW, or the one pointer to its slot for an out / inout)
-//   2 — a 4-state scalar: the (must|may, z) plane pair, or the (&mm, &z)
-//       out / inout pointer pair
 uint32_t Backend::formal_param_count(const Function& f, size_t k) const {
     if (!f.arg_dirs.empty() && f.arg_dirs[k] == ArgDir::Ref) {
-        // A queue also carries its actual's bound (ref_queue_bound), and a design
-        // with ref wakes passes the wake thunk and its context after it.
         return 2 + (is_queue_type(f.param_types[k]) ? 1 : 0) + (design_ref_wake_ ? 2 : 0);
     }
-    // An aggregate is one storage pointer, in every direction (function or task).
     if (is_agg_abi(f.param_types[k])) {
         return 1;
     }
-    // A container handle is one pointer in every direction (input / output /
-    // inout all pass &actual; the callee copies in/out through it).
     if (is_handle_type(f.param_types[k])) {
         return 1;
     }
-    // A string is one rt_string handle pointer in every direction, like the other
-    // Managed types: In deep-copies through it,
-    // out / inout moves the callee's frame slot back through it.
     if (is_string_type(f.param_types[k])) {
         return 1;
     }
     return abi_four_state(f.param_types[k]) ? 2 : 1;
 }
 
-// LLVM arg index of the `home` parameter (declare_function / declare_task),
-// right after `proc`, which is right after the fixed head -- `state, rng` for a
-// function, `state, rng, wheel` for a task. Both are in every signature, so no
-// body's position of a formal depends on what the rest of the design does: a
-// virtual call reaches its callee through one vtable slot, and a unit's code is
-// the same whoever calls it.
+// LLVM arg index of the `home` parameter. Both `proc` and `home` are always present
+// so no body's formal position depends on what the rest of the design does.
 uint32_t Backend::home_param_index(bool is_task) const {
     return is_task ? 4u : 3u;
 }
 
-// LLVM arg index of each formal's first parameter for `f`'s signature shape:
-// functions start after `state, rng, proc, home`, tasks after `state, rng,
-// wheel, proc, home`. The record slot follows all formals.
 std::vector<uint32_t> Backend::param_indices(const Function& f) const {
     std::vector<uint32_t> idx(f.param_types.size());
     uint32_t              cur = home_param_index(f.is_task) + 1;
@@ -1195,7 +934,6 @@ std::vector<uint32_t> Backend::param_indices(const Function& f) const {
     return idx;
 }
 
-// LLVM param index of the task's record slot: right after the last formal.
 uint32_t Backend::task_record_param(const Function& f) const {
     const auto idx = param_indices(f);
     if (idx.empty()) {
@@ -1204,8 +942,6 @@ uint32_t Backend::task_record_param(const Function& f) const {
     return idx.back() + formal_param_count(f, f.param_types.size() - 1);
 }
 
-// Build a function's frame struct: one slot field per local, in Local-handle
-// order (a Local's index is its GEP field index).
 void Backend::build_frame_layout(const Function& f) {
     const size_t n = f.local_types.size();
     frame_slots_.assign(n, FrameSlot{});
@@ -1290,8 +1026,6 @@ void Backend::init_frame() {
             // automatic variable is initialized on each entry; Table 6-7: 0).
             const llvm::DataLayout& dl = env_->llmod.getDataLayout();
             b_.CreateMemSet(slot, b_.getInt8(0), dl.getTypeAllocSize(s.storage_ty), dl.getABITypeAlign(s.storage_ty));
-            // Recursive fill (X into 4-state leaves, init string leaves); an
-            // input formal's slot is then overwritten by copy-in.
             std::vector<llvm::Value*> path;
             emit_agg_init(s.ir_type, slot, path, s.storage_ty);
             // Any handle-bearing container leaf is now an empty container at a
@@ -1315,8 +1049,6 @@ void Backend::init_frame() {
             emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot, s.slot_ty);
             continue;
         }
-        // A 2-state local is a single iW field (comes up 0); a 4-state local is the
-        // packed word (X) plus a cleared z field.
         if (!s.four_state) {
             b_.CreateStore(zero(s.width), b_.CreateStructGEP(s.slot_ty, slot, 0));
             continue;
@@ -1327,18 +1059,8 @@ void Backend::init_frame() {
     }
 }
 
-// Release every string owned by the current body: frame-local string slots
-// plus the string rvalue temporaries. Emitted once per body, in the epilogue
-// every exit of it goes through: a function's (lower_function), a task's
-// completion epilogue, a process's final suspend.
-//
-// The strings are tested together: their flag bytes are OR-ed and one branch
-// skips the releases when none of them owns a buffer, which is nearly every
-// activation (a UVM sequence loop made 438 rt_string_deinit calls per item, under
-// 1% of them on a string with a buffer). Sound because every caller is about to
-// drop the storage, so nothing reads a string this leaves un-reset. The slot
-// addresses are formed again in the release block rather than carried into it:
-// baseline code generation spills a value that lives across blocks.
+// Release every string and container local owned by the current body. Strings are
+// tested together: their flag bytes are OR-ed to skip releases when none owns a buffer.
 void Backend::deinit_body_strings() {
     const auto each_string = [&](const auto& visit) {
         for (uint32_t i = 0; i < frame_slots_.size(); ++i) {
@@ -1419,18 +1141,8 @@ void Backend::deinit_body_strings() {
     }
 }
 
-// Lower a function body into its (already declared) LLVM function. Reuses the
-// shared instruction lowering — Arg reads a parameter, Local addresses the
-// frame, Call invokes another function.
-//
-// Every way out of the body goes through one epilogue, emitted here after the
-// body: `fn.copyout` copies output / inout formals back (LRM 13.5) and falls
-// into `fn.teardown`, which releases the body and returns. A `return` delivers
-// its result and branches to the first; a $finish exit branches to the second,
-// since it has no caller left to copy anything out to. One epilogue rather than
-// one per exit because a body has many exits -- every `return`, and every call
-// that could reach a $finish -- and a copy of the teardown at each was a quarter
-// of a UVM design's code.
+// Lower a function body. Every exit goes through one epilogue: `fn.copyout` copies
+// output / inout formals back (LRM 13.5) and falls into `fn.teardown`.
 void Backend::lower_function(FunctionId id) {
     const Function& f = mod_.function(id);
     // A subroutine reached through a virtual interface handle addresses its
@@ -1439,13 +1151,8 @@ void Backend::lower_function(FunctionId id) {
     // any other signal the body touches keeps the absolute form.
     const BodyCtx body_ctx(*this, f);
     if (f.is_dpi) {
-        // A DPI import is only an external declaration (declare_dpi_import);
-        // its body is native C, so there is nothing to lower.
         return;
     }
-    // A function of an instance addresses it through the record it is passed, like
-    // a group (own_ctx_, set at the entry below); one of no instance addresses
-    // absolutely.
     own_anchor_ = subroutine_anchor(f);
     own_ctx_    = nullptr;
     ir_ = &f.ir;
@@ -1458,11 +1165,8 @@ void Backend::lower_function(FunctionId id) {
     // meaningful for a body one KIND of caller reaches; see reactive_home.
     in_reactive_home_fn_ = queries_.is_reactive_home_fn(id);
     cur_program_inst_    = program_exit_owner_of(id);
-    // Take the home from the calling THREAD instead of folding it when the body
-    // has no single lexical answer -- reached from both reactive and ordinary
-    // code, LRM 24.3.1's "inherits the scheduling region of the thread that
-    // calls it" -- or when an `expect` can move that thread's home mid-body
-    // (LRM 16.17). See home_ptr.
+    // Take the home from the calling thread when reached from both reactive and ordinary
+    // code (LRM 24.3.1), or when an `expect` can move it mid-body (LRM 16.17).
     body_home_is_runtime_ = queries_.is_shared_home_fn(id) || queries_.ir_has_expect_wait(f.ir);
     home_ptr_         = nullptr;
     cur_is_task_      = false;
@@ -1488,36 +1192,21 @@ void Backend::lower_function(FunctionId id) {
         state_ = fn_->getArg(0);
         state_->setName("state");
     }
-    // A function body runs inside the caller's thread, so its $urandom draws
-    // come from the caller's state (LRM 18.13). Unlike a task's, this pointer
-    // cannot outlive the call: a function is atomic.
     rng_slot_ = fn_->getArg(1);
     rng_slot_->setName("rng");
-    // A function is not a thread either: `process::self()` inside one names the
-    // caller, so the block travels as a parameter (LRM 9.7). The parameter is
-    // in every signature; a design with no control blocks never reads it.
     pcb_ = nullptr;
     fn_->getArg(2)->setName("proc");
     if (design_uses_process_) {
         pcb_ = fn_->getArg(2);
     }
-    // Nor does it have a home region of its own: a function cannot suspend, so
-    // it only carries the calling thread's home onward -- to a `fork ...
-    // join_none` child it spawns (LRM 13.4.4), whose park sites do need it.
-    // Straight from the parameter, with no frame slot: there is no suspend for
-    // the value to have to survive.
     home_arg_ = nullptr;
     fn_->getArg(home_param_index(/*is_task=*/false))->setName("home");
     if (queries_.design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/false));
     }
-    // A function takes no wheel parameter, but the clock is a global, so event
-    // ops and any other time read resolve here exactly as they do in a task.
     wheel_ = wheel_gv_ != nullptr ? sym(wheel_gv_) : nullptr;
 
     frame_ = b_.CreateAlloca(frame_ty_, nullptr, "frame");
-    // A scalar result waits here for the epilogue to return it. Any other kind is
-    // delivered straight into the caller's out-param at the `return`.
     fn_result_      = fn_->getReturnType()->isVoidTy() ? nullptr
                                                        : b_.CreateAlloca(fn_->getReturnType(), nullptr, "result");
     fn_copyout_bb_  = llvm::BasicBlock::Create(ctx_, "fn.copyout");
@@ -1553,12 +1242,8 @@ void Backend::lower_function(FunctionId id) {
     b_.SetInsertPoint(fn_teardown_bb_);
     deinit_body_strings();
     if (fn_result_ == nullptr) {
-        // Checked on the LLVM return type, not the IR one: a string / aggregate /
-        // handle result is void at the ABI (it returns through a trailing out-param).
         b_.CreateRetVoid();
     } else if (auto* rty = llvm::dyn_cast<llvm::StructType>(fn_->getReturnType())) {
-        // A 4-state result's two planes, loaded one at a time: baseline code
-        // generation has no fast path for a load of the whole struct.
         llvm::Value* agg = llvm::UndefValue::get(rty);
         for (unsigned plane = 0; plane < 2; ++plane) {
             llvm::Value* v = b_.CreateLoad(rty->getElementType(plane), b_.CreateStructGEP(rty, fn_result_, plane));
@@ -1610,8 +1295,6 @@ void Backend::emit_agg_copyin(const Function& f) {
     }
 }
 
-// Materialize the body-wide instance context at the current insert point (the
-// entry block, so it dominates every use). No-op unless the body takes one.
 void Backend::arm_body_ctx() {
     if (body_ctx_fn_ == nullptr) {
         return;
@@ -1634,10 +1317,6 @@ void Backend::lower_task(FunctionId id) {
     cur_inst_         = Index{ 0 };
     cur_fn_           = &f;
     cur_sub_ordinal_  = subroutine_home_[static_cast<uint32_t>(id)].ordinal;
-    // Same two answers a function's prologue records, and here they are the ones
-    // that matter: a task suspends, so its park sites are where the home region
-    // is actually spent. LRM 24.5's `module ... task T; #5; endtask` called from
-    // a program is exactly the shared case body_home_is_runtime_ names.
     in_reactive_home_fn_  = queries_.is_reactive_home_fn(id);
     cur_program_inst_     = program_exit_owner_of(id);
     body_home_is_runtime_ = queries_.is_shared_home_fn(id) || queries_.ir_has_expect_wait(f.ir);
@@ -1658,8 +1337,6 @@ void Backend::lower_task(FunctionId id) {
     own_anchor_  = subroutine_anchor(f);
     own_ctx_     = nullptr;
     if (own_anchor_ != SignalSlot::no_anchor) {
-        // The record of the instance the task belongs to; the root state it
-        // replaces is read by nothing here.
         own_ctx_ = fn_->getArg(0);
         own_ctx_->setName("ctx");
         state_ = sym(state_global_);
@@ -1691,12 +1368,8 @@ void Backend::lower_task(FunctionId id) {
     b_.SetInsertPoint(entry);
     auto* cid  = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_id), { b_.getInt32(0), null, null, null });
     auto* need = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_alloc), { cid });
-    // Over-allocate by coro.align: with an over-aligned frame (e.g. an i128
-    // plane spill) CoroSplit lays out fields past coro.size unless the
-    // allocation covers the realignment slack (LLVM coroutine contract).
-    // Hoisted out of coro.alloc when this frame is registered, for the reason the
-    // process ramp gives: the frame registry in coro.begin needs the byte count on
-    // the elided path too.
+    // Over-allocate by coro.align (LLVM coroutine contract). Hoisted to entry
+    // when registered, so the frame registry reads the byte count on the elided path.
     llvm::Value* size        = nullptr;
     llvm::Value* align       = nullptr;
     const auto   frame_bytes = [&] {
@@ -1762,14 +1435,8 @@ void Backend::lower_task(FunctionId id) {
     // placement and for the same reason: a `disable` reads it while we are parked.
     disable_node_ = f.disable_target != kNoDisableTarget
       ? b_.CreateAlloca(disable_node_ty(), nullptr, "disable_node") : nullptr;
-    // The RNG (LRM 18.13). A plain task runs in its caller's thread, so it
-    // draws straight from the caller's state; a body that can outlive the ramp
-    // site -- a fork child, a deferred $strobe / $monitor / action body -- takes
-    // one draw from it and seeds a state of its own here instead, both because
-    // the pointer would dangle and because LRM 18.14.1 gives a spawned thread
-    // its own generator seeded from its parent's. Placed with the frame allocas
-    // so CoroSplit spills it, and in the RAMP so the seeding draw happens while
-    // the ramping context is still on the stack.
+    // The RNG (LRM 18.13). A fork child or runtime-ramped body seeds its own state
+    // from one draw (LRM 18.14.1), since it can outlive the ramp.
     rng_slot_ = fn_->getArg(1);
     rng_slot_->setName("rng");
     if (rng_own_[static_cast<uint32_t>(id)] && rng_fns_[static_cast<uint32_t>(id)]) {
@@ -1777,30 +1444,19 @@ void Backend::lower_task(FunctionId id) {
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
         b_.CreateCall(urandom_seed_fn(), { rng_slot_, seed });
     }
-    // Process control (LRM 9.7). A fork child IS a thread, so it takes a pooled
-    // control block and links itself in as a child of the spawning thread -- that
-    // link is the descendant relation `kill` / `disable fork` / `wait fork` walk.
-    // A plain task activation is NOT a thread: it runs in its caller's, so it
-    // carries the caller's block through unchanged (LRM 13.3).
+    // Process control (LRM 9.7). A fork child takes a pooled control block linked
+    // as a child of the spawning thread. A plain task carries the caller's block (LRM 13.3).
     pcb_ = nullptr;
     fn_->getArg(3)->setName("proc");
     if (design_uses_process_) {
         llvm::Value* caller = fn_->getArg(3);
         pcb_ = f.is_fork_child ? b_.CreateCall(proc_alloc_fn(), { caller }) : caller;
-        // A fork child owns its state (it was reseeded above), so it publishes its
-        // own; a plain task activation publishes nothing -- the thread's block
-        // already names the caller's state.
         if (f.is_fork_child) {
             emit_proc_publish_rng();
         }
     }
-    // The calling thread's home region (LRM 24.3.1). Read in the RAMP, where the
-    // caller's context is still live; home_ptr spills it into the frame at
-    // coro.begin so it survives every suspend, and lower_task_call_inst hands
-    // whatever is in that slot to the next callee down -- which is how "all
-    // subsequent blocking statements in that thread" stays true through a chain
-    // of task enables. A fork child inherits the same way: it is spawned with
-    // the spawning thread's current home (lower_fork), not with a lexical one.
+    // The calling thread's home region (LRM 24.3.1). Read in the ramp; spilled to
+    // the frame by home_ptr so it survives every suspend.
     home_arg_ = nullptr;
     fn_->getArg(home_param_index(/*is_task=*/true))->setName("home");
     if (queries_.design_uses_home_arg()) {
@@ -1825,7 +1481,6 @@ void Backend::lower_task(FunctionId id) {
             emit_disable_link(target, node, spawn_sched_, /*ends_thread=*/true);
             fork_disable_nodes_.emplace_back(target, node);
         }
-        // The link splits the ramp's block; the initial suspend below goes at its end.
         begin_bb = b_.GetInsertBlock();
     }
 
@@ -1853,8 +1508,6 @@ void Backend::lower_task(FunctionId id) {
     b_.CreateCall(coro_intr(llvm::Intrinsic::coro_end), { hdl_, b_.getFalse(), none });
     b_.CreateRet(hdl_);
 
-    // Initial suspend: park after building the frame, return the handle without
-    // running the body. The caller runs the body on the first resume (case 0).
     b_.SetInsertPoint(begin_bb);
     auto* start_bb = llvm::BasicBlock::Create(ctx_, "coro.start", fn_);
     auto* init     = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getFalse() });
@@ -1868,11 +1521,6 @@ void Backend::lower_task(FunctionId id) {
     auto* final_bb    = llvm::BasicBlock::Create(ctx_, "coro.final", fn_);
     task_epilogue_bb_ = epilogue_bb;
 
-    // Body: initialize the frame, copy parameters in (per direction), then run.
-    // The aggregate copy-in belongs here and not in the ramp: it reads the
-    // caller's storage through the passed pointer, which is the call's input
-    // value, and the body starts on the caller's first resume — the same instant
-    // the call is made (LRM 13.5.1 copies in at the call).
     b_.SetInsertPoint(start_bb);
     bind_ref_formals(f);
     init_frame();
@@ -1909,15 +1557,9 @@ void Backend::lower_task(FunctionId id) {
             b_.SetInsertPoint(alive);
         }
     }
-    // A thread can be aborted before it has ever run: `kill`, `disable fork` and
-    // LRM 24.3's program termination all mark a just-ramped fork child whose body
-    // has not started, and the mark walk finds no activation to force-wake for it
-    // -- pcb->acts is linked immediately above, in the BODY, so it is still null
-    // while the child sits queued at its initial suspend. Without this test such a
-    // child would go on to run everything up to its first park (printing, storing,
-    // even forking threads of its own) after having been terminated, since every
-    // other abort poll sits AFTER a suspending op. One load, in a fork child of a
-    // process-control design only.
+    // A fork child can be killed (LRM 24.3) before it has run: pcb->acts is linked
+    // in the body, so it is null while queued. Without this check such a child would
+    // run up to its first park.
     if (f.is_fork_child && pcb_ != nullptr) {
         auto*        alive = llvm::BasicBlock::Create(ctx_, "fork.child.alive", fn_);
         llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
@@ -1928,13 +1570,7 @@ void Backend::lower_task(FunctionId id) {
     lower_region(ir_->root());
     branch_to(epilogue_bb);
 
-    // Epilogue: copy output / inout formals back through their pointers, then
-    // resume the caller (the record's parent, if any) and fall into the final
-    // suspend. In the synchronous path the caller never wrote a parent (it reads
-    // the task `done` and resumes inline), so the load is null and nothing is
-    // enqueued; in the blocked path the caller stored its handle before
-    // suspending, so we push it onto the ring that handle names -- the caller
-    // may be reactive code, and emit_wake_push is what reads which.
+    // Epilogue: copy output / inout formals back, then resume the caller.
     b_.SetInsertPoint(epilogue_bb);
     // Off every list this child joined in its ramp, before anything can wake it.
     for (const auto& [target, node] : fork_disable_nodes_) {
@@ -1975,32 +1611,16 @@ void Backend::lower_task(FunctionId id) {
     emit_pcb_acts_unlink();
     emit_fork_record_abandon();
     if (f.is_fork_child) {
-        // A fork child is a THREAD, so this is where it stops existing (LRM 9.7):
-        // publish FINISHED, hand its live children to its own parent, wake
-        // everything in `p.await()` on it, and drop the thread's reference to the
-        // block. Before the join bookkeeping below, so an awaiting thread and the
-        // joining parent are queued in that order. One a `disable` ended is KILLED.
+        // A fork child is a thread (LRM 9.7): publish FINISHED, re-parent children,
+        // wake `await`ers. A `disable`-ended one is KILLED.
         emit_proc_disable_kill();
         emit_proc_complete();
     }
     llvm::Value* rec    = fn_->getArg(task_record_param(f));
     auto*        has_bb = llvm::BasicBlock::Create(ctx_, "task.wake", fn_);
     if (f.is_fork_child) {
-        // Fork-child epilogue (LRM 9.3.2). Decrement the shared live count, then
-        // resume the parent iff this completion is the one it is waiting for. A
-        // null `parent` means nobody is parked -- the parent has not suspended yet
-        // (a child finishing synchronously inside the spawn loop), has already
-        // been resumed, or never parks at all (`join_none`).
-        //
-        // Under `join` the due completion is the LAST one, so the test is against
-        // a constant 0 and the record needs neither wake_at nor a refcount: it is
-        // a slot in the parent's frame, and the parent is still parked on us.
-        // Under the detaching kinds the record is heap and the due count is
-        // whatever the site stored in wake_at (W-1 for `join_any`, never reached
-        // for `join_none`); since count only decreases, that is true at most once
-        // and needs no claim flag. Those children also drop a reference on the way
-        // out, because the parent may be long gone -- and once dropped, nothing
-        // below may touch the record.
+        // Fork-child epilogue (LRM 9.3.2). Decrement the shared live count and
+        // resume the parent iff this is the due completion.
         const bool   heap   = f.fork_kind != ForkKind::Join || design_uses_process_;
         auto*        rty    = fork_record_ty(heap);
         auto*        cntp   = b_.CreateStructGEP(rty, rec, 0);
@@ -2057,10 +1677,8 @@ void Backend::lower_task(FunctionId id) {
     own_ctx_          = nullptr;
 }
 
-// Record each ref formal's pointer and witness chain into ref_ptr_ (Local k ==
-// formal k), so local_lvalue aliases the actual's storage live and can check the
-// actual's container epochs on every access. Called in the callee prologue of
-// both functions and tasks. A ref formal takes no copy-in / copy-out.
+// Record each ref formal's pointer and witness chain into ref_ptr_ so local_lvalue
+// aliases the actual's storage live. A ref formal takes no copy-in / copy-out.
 void Backend::bind_ref_formals(const Function& f) {
     for (uint32_t k = 0; k < f.param_types.size(); ++k) {
         if (f.arg_dirs.empty() || f.arg_dirs[k] != ArgDir::Ref) {
@@ -2083,15 +1701,8 @@ void Backend::bind_ref_formals(const Function& f) {
     }
 }
 
-// Prologue (function and task): copy each formal's parameter into its frame
-// Local (Local k == formal k). Inputs read their value planes; inouts load
-// through their caller pointer; outputs keep the frame's default (X / 0) until
-// the body assigns them. Ref formals are bound separately (bind_ref_formals) and
-// skipped here.
 void Backend::emit_copyin(const Function& f) {
     for (uint32_t k = 0; k < f.param_types.size(); ++k) {
-        // An aggregate formal is passed by pointer and copied in by
-        // emit_agg_copyin (function entry / task body start).
         if (is_agg_abi(f.param_types[k])) {
             continue;
         }
@@ -2101,10 +1712,6 @@ void Backend::emit_copyin(const Function& f) {
             continue;
         }
         if (is_handle_type(f.param_types[k])) {
-            // Deep copy the caller's handle into the frame handle for input /
-            // inout (value semantics; init_frame left the slot empty). Output
-            // keeps the empty frame — it is filled by the body, copied out at
-            // return.
             if (f.arg_dirs[k] == ArgDir::In || f.arg_dirs[k] == ArgDir::Inout) {
                 // A bounded formal truncates what the actual holds. No call site is in
                 // scope in a prologue, so the report points at the subroutine.
@@ -2115,12 +1722,6 @@ void Backend::emit_copyin(const Function& f) {
             continue;
         }
         if (is_string_type(f.param_types[k])) {
-            // Deep copy the caller's handle into the frame local for input /
-            // inout (value semantics; the frame slot was init'd by init_frame).
-            // An output formal keeps that empty string — the body fills it and
-            // the epilogue moves it out (LRM 13.5). Prologue copy-in is ABI
-            // plumbing with no Index in scope, so the allocation reports its
-            // location as "<unknown>".
             if (f.arg_dirs[k] == ArgDir::In || f.arg_dirs[k] == ArgDir::Inout) {
                 b_.CreateCall(str_assign_fn(),
                               { b_.CreateStructGEP(frame_ty_, frame_, k),
@@ -2156,11 +1757,6 @@ void Backend::emit_copyout(const Function& f) {
             continue;
         }
         const uint32_t base = param_llvm_index_[k];
-        // An aggregate output / inout formal: copy the frame Local's storage back
-        // through the actual's pointer (the reverse of emit_agg_copyin). For a
-        // struct-bearing formal that pointer is the actual's own storage; for a
-        // plain (flat-stored) array it is the caller's canonical temp, which the
-        // frontend then copies into the actual (emit_call_copyouts).
         if (is_agg_abi(f.param_types[k])) {
             // The actual may be a class property or design state, which the caller
             // cannot have remembered for a store that happens now.
@@ -2173,8 +1769,6 @@ void Backend::emit_copyout(const Function& f) {
                                   b_.CreateStructGEP(frame_ty_, frame_, k), f.param_types[k]);
             continue;
         }
-        // A dynamic-array / queue output / inout formal deep-copies its frame
-        // handle back into the caller's handle (the single passed pointer).
         if (is_handle_type(f.param_types[k])) {
             if (queries_.reaches_class_handle(f.param_types[k])) {
                 emit_gc_note_ref_store(fn_->getArg(base),
@@ -2209,8 +1803,6 @@ void Backend::emit_copyout(const Function& f) {
     }
 }
 
-// Lower a void `return` (no operand): a task branches to its copy-out +
-// caller-resume epilogue, a void function to its own (lower_function).
 void Backend::lower_ret_void() {
     if (cur_is_task_) {
         b_.CreateBr(leave_blocks(0, task_epilogue_bb_));
@@ -2219,22 +1811,9 @@ void Backend::lower_ret_void() {
     b_.CreateBr(fn_copyout_bb_);
 }
 
-// Lower a non-void function `return`: deliver the result, then leave through the
-// function's epilogue (lower_function). The branch terminates the block, so any
-// instructions after it in the region are unreachable (lower_region stops). A
-// 2-state result is one iW and a 4-state one the `{ i(2W), iW }` return struct,
-// both stored for the epilogue to return; a string / aggregate / handle result
-// is copied out through the trailing out-param here.
-//
-// The result is delivered BEFORE the epilogue copies output / inout formals
-// back: the operand of `return` is evaluated where the statement executes, and an
-// output formal is a local variable of the subroutine until the return passes it
-// back (LRM 13.5.1: arguments are copied into the subroutine area; 13.5: "Execution
-// of the return from the subroutine shall pass values from the output and inout
-// type arguments"). It is also what makes `return o;` of a string output `o`
-// work, since the copy-out moves the string out of the frame. Icarus rejects
-// output arguments on functions, so no oracle has run it; tests/string_test.cpp,
-// "a function returns the value of its own output argument", pins it.
+// Lower a non-void function `return`. The result is delivered before the epilogue
+// copies output / inout formals back (LRM 13.5.1): an output formal is a local
+// variable of the subroutine until return passes it back.
 void Backend::lower_ret(Index value) {
     if (is_string_type(cur_fn_->return_type) && !is_agg_abi(cur_fn_->return_type)) {
         // The value may be one of the body's strings, which the epilogue releases.
@@ -2244,8 +1823,6 @@ void Backend::lower_ret(Index value) {
         return;
     }
     if (is_agg_abi(cur_fn_->return_type)) {
-        // Copy the aggregate result (the Ret operand is its lvalue) out through
-        // the trailing storage-pointer out-param the caller owns.
         emit_agg_ret_copy(fn_->getArg(fn_->arg_size() - 1), lvalue_of(value),
                           cur_fn_->return_type);
         b_.CreateBr(fn_copyout_bb_);
@@ -2262,9 +1839,6 @@ void Backend::lower_ret(Index value) {
         b_.CreateBr(fn_copyout_bb_);
         return;
     }
-    // A scalar result crosses by domain: one iW for a 2-state value, the
-    // `{ i(2W), iW }` struct for a 4-state one (a real returns as its bit
-    // pattern, a 2-state word).
     Plane pl = value_of(value);
     if (pl.fp != nullptr) {
         pl = real_to_planes(fp_of(pl));
@@ -2280,9 +1854,6 @@ void Backend::lower_ret(Index value) {
     b_.CreateBr(fn_copyout_bb_);
 }
 
-// Lower a `call`: pass the state pointer plus each scalar argument in its
-// formal's domain (the frontend has resized each to its parameter width), then
-// unpack the result into a Plane. A void callee yields no value.
 void Backend::lower_call_inst(Index i) {
     const auto      ci = ir_->extra_data<CallInfo>(ir_->payload(i).extra);
     const Function& f  = mod_.function(ci.func);
@@ -2301,16 +1872,7 @@ void Backend::lower_call_inst(Index i) {
     emit_finish_check(callee_may_finish(ci.func));
 }
 
-// Lower a virtual method call (LRM 8.20): resolve the callee from the receiver
-// object's vtable, then share the direct-call marshaling. The receiver handle
-// is the first argument operand; its object body holds the vtable pointer at
-// field 0, and slot `vci.slot` selects the concrete override.
-// Load the callee (function or task ramp) for a virtual dispatch from the
-// receiver object's vtable: handle (arg 0) -> object body -> vtable pointer
-// (body field 0) -> slot. Shared by virtual function and virtual task calls.
-// The receiver takes the same null guard a property access does: LRM 8.4 puts
-// a virtual method reached through a null handle in exactly the class of
-// illegal accesses, and the vtable load is the first thing that would fault.
+// Lower a virtual method call (LRM 8.20). The null guard matches LRM 8.4.
 llvm::Value* Backend::load_vtable_callee(const VirtualCallInfo& vci, Index at) {
     const std::span<const Index> args   = ir_->region(vci.args);
     llvm::Value*                 handle = must_of(args[0]);
@@ -2342,11 +1904,6 @@ void Backend::lower_virtual_call_inst(Index i) {
     emit_finish_check(virtual_call_may_finish());
 }
 
-// Shared marshaling + result handling for a direct or a virtual method call
-// (they differ only in how the callee is obtained). Passes the state and RNG
-// pointers plus each scalar argument in its formal's domain (the frontend has
-// resized each to its parameter width), calls `callee` with `fnty`, and unpacks
-// the result into a Plane. A void callee yields no value.
 void Backend::lower_call_common(Index               i,
                                 const Function&     f,
                                 llvm::FunctionType* fnty,
@@ -2366,11 +1923,7 @@ void Backend::lower_call_common(Index               i,
     }
     std::vector<llvm::Value*> argv;
     argv.push_back(record);
-    // A function body runs in the caller's thread, so $urandom inside one
-    // continues the caller's stream (LRM 18.13, 18.14.1).
     argv.push_back(rng_slot_);
-    // A function runs in its caller's thread, so `process::self()` inside one
-    // names the caller (LRM 9.7).
     argv.push_back(proc_arg());
     // ... and its scheduling region, for the same reason (LRM 24.3.1). A
     // function cannot suspend, so this only matters for a `fork ... join_none`
@@ -2384,11 +1937,6 @@ void Backend::lower_call_common(Index               i,
     for (Index a : ir_->region(arg_slice)) {
         const ArgDir dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
         if (dir == ArgDir::Ref) {
-            // The ref: aliased storage, and the chain of the actual's container
-            // epochs as they are now (null when it cannot move), which the
-            // callee reports a stale ref through.
-            // Every storage class goes through here — a plane slot, a managed
-            // handle, an aggregate image — so `ref` has one shape.
             const Guarded&   lv = lvalue_of(a);
             // A `ref` formal is a raw interior pointer into the actual's storage that
             // the CALLEE writes through. The callee's own barrier finds the owner from
@@ -2403,7 +1951,6 @@ void Backend::lower_call_common(Index               i,
             }
             const bool woken = push_ref_wake(argv, lv, f.param_types[k]);
             if (woken) {
-                // The callee wakes at each write.
             } else if (!is_handle_type(f.param_types[k])) {
                 ref_svc.emplace_back(lv, service_snapshot(lv));
             } else if (lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
@@ -2415,9 +1962,6 @@ void Backend::lower_call_common(Index               i,
                 ref_svc.emplace_back(lv, ServiceSnapshot{ .container = true });
             }
         } else if (is_handle_type(f.param_types[k])) {
-            // A dynamic array / queue / associative array passes one handle
-            // pointer (the actual) in every by-value direction; the callee
-            // copies in / out through it.
             const Guarded& alv = lvalue_of(a);
             argv.push_back(lv_handle_ptr(alv, HandleUse::Place));
             // An out / inout container actual is filled BY THE CALLEE through this
@@ -2440,19 +1984,8 @@ void Backend::lower_call_common(Index               i,
             // caller's storage acquires no reference through this write.
             argv.push_back(dir == ArgDir::In ? str_of(a) : lv_string_ptr(lvalue_of(a), StringUse::Place));
         } else if ((dir == ArgDir::Out || dir == ArgDir::Inout) && !is_agg_abi(f.param_types[k])) {
-            // An output / inout scalar temp: pass the pointer to its value word,
-            // and to its z word when 4-state; the callee copies out through them
-            // (the caller copies the temp back to the actual after the call —
-            // frontend emit_call_copyouts).
             push_scalar_out_arg(argv, lvalue_of(a).unguarded(), abi_four_state(f.param_types[k]));
         } else if (is_agg_abi(f.param_types[k])) {
-            // An aggregate actual passes its storage pointer, one per formal in
-            // every direction (the frontend emitted it as an lvalue): In copies
-            // it in, an out / inout copies the frame Local back out through the
-            // same pointer (emit_copyout). An out / inout actual is always a caller
-            // temp, which the frontend assigns to the actual after the call
-            // (Lowerer::build_call_args), so the pointer is never into a
-            // container's payload and the copy-out needs no barrier of the call's.
             argv.push_back(agg_arg_ptr(lvalue_of(a), f.param_types[k], dir));
             assert((dir == ArgDir::In || lvalue_of(a).epoch_chain.empty()) &&
                    "an aggregate output actual is a caller temp, not a place in a container's payload");
@@ -2486,8 +2019,6 @@ void Backend::lower_call_common(Index               i,
         return;
     }
     if (is_string_type(f.return_type)) {
-        // The callee assigns the result into this call's temp handle (the
-        // trailing out-param); str_of(i) was pre-set by build_str_temps.
         argv.push_back(str_of(i));
         b_.CreateCall(fnty, callee, argv);
         for (auto& [lv, snap] : ref_svc) {
@@ -2527,15 +2058,8 @@ void Backend::lower_call_common(Index               i,
     }
 }
 
-// Whether a task enable hands its callee a pointer into THIS coroutine's frame that the callee
-// can store a class handle through while this coroutine is parked in the call
-// (rt_gc_frame::open): a `ref` formal, or the copy-out of an output or inout formal
-// (emit_copyout), of a type that can hold a handle. A place known to be in an object or in
-// design state is not in the frame, and the callee's barrier logs it (emit_gc_note_ref_store).
-// A container formal moves the container's own words, which are not handles: its elements are
-// in a payload the container roots cover. Any other place may be in the frame. A `ref` this
-// coroutine forwards from one of its own formals is covered by the frame it is bound in, which
-// is open for the whole of the call that bound it.
+// Whether a task enable passes the callee a pointer into this frame that the callee
+// can store a class handle through while this coroutine is parked.
 bool Backend::task_call_opens_frame(const Function& tf, std::span<const Index> args) {
     for (uint32_t k = 0; k < args.size(); ++k) {
         if (tf.arg_dirs[k] == ArgDir::In) {
@@ -2560,11 +2084,6 @@ bool Backend::task_call_opens_frame(const Function& tf, std::span<const Index> a
 // it. Only valid inside a coroutine — the frontend never emits a TaskCall in a
 // plain function.
 void Backend::lower_task_call_inst(Index i) {
-    // Direct (TaskCall) vs virtual (TaskCallVirtual) differ only in how the task
-    // ramp callee is obtained; a virtual task loads it from the receiver's vtable
-    // (the slot holds the task ramp pointer, like a function). The FunctionType
-    // comes from the resolved method's declared task signature (shared by every
-    // override).
     const bool          virt = ir_->tag(i) == Inst::Tag::TaskCallVirtual;
     const FunctionId    fid  = virt ? ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra).func
                                     : ir_->extra_data<TaskCallInfo>(ir_->payload(i).extra).func;
@@ -2582,9 +2101,6 @@ void Backend::lower_task_call_inst(Index i) {
     llvm::Value* record = record_slot();
     b_.CreateStore(null, record);
 
-    // Ramp arguments: state, rng, wheel, per-formal planes / pointers, record.
-    // A task runs in the calling process's thread (LRM 13.3), so it draws from
-    // the caller's RNG rather than one of its own.
     const std::span<const Index> args = ir_->region(argslice);
     // The same signature-arity check lower_call_common makes, for the same
     // reason: the loop below indexes tf.arg_dirs / tf.param_types by the
@@ -2598,7 +2114,6 @@ void Backend::lower_task_call_inst(Index i) {
     argv.push_back(virt ? dispatch_record() : callee_record(fid));
     argv.push_back(rng_slot_);
     argv.push_back(wheel_);
-    // A task runs in its caller's thread too, so it carries the caller's block.
     argv.push_back(proc_arg());
     // ... and its home region, which is the whole of LRM 24.5: "when a task
     // within a design module is called from a program, it shall use the reactive
@@ -2617,10 +2132,6 @@ void Backend::lower_task_call_inst(Index i) {
     std::vector<std::pair<Guarded, ServiceSnapshot>> ref_svc;
     for (uint32_t k = 0; k < args.size(); ++k) {
         if (tf.arg_dirs[k] == ArgDir::Ref) {
-            // The ref, as at a function call: aliased storage and the chain of
-            // the actual's container epochs as they are now. A task is
-            // where the epoch earns its keep — it can suspend, and the container
-            // can be restructured by another process while the ref stays live.
             const Guarded&   lv = lvalue_of(args[k]);
             // Nothing is recorded for the owner here. The callee writes through a raw
             // interior pointer, and a record made at the call is consumed by any
@@ -2636,7 +2147,6 @@ void Backend::lower_task_call_inst(Index i) {
             }
             const bool woken = push_ref_wake(argv, lv, tf.param_types[k]);
             if (woken) {
-                // The callee wakes at each write, not at this call's return.
             } else if (!is_handle_type(tf.param_types[k])) {
                 ref_svc.emplace_back(lv, service_snapshot(lv));
             } else if (lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
@@ -2646,8 +2156,6 @@ void Backend::lower_task_call_inst(Index i) {
                 ref_svc.emplace_back(lv, ServiceSnapshot{ .container = true });
             }
         } else if (is_handle_type(tf.param_types[k])) {
-            // One handle pointer for every by-value direction; callee copies
-            // in / out through it.
             const Guarded& alv = lvalue_of(args[k]);
             argv.push_back(lv_handle_ptr(alv, HandleUse::Place));
             if (tf.arg_dirs[k] == ArgDir::Out || tf.arg_dirs[k] == ArgDir::Inout) {
@@ -2657,14 +2165,6 @@ void Backend::lower_task_call_inst(Index i) {
                 }
             }
         } else if (is_agg_abi(tf.param_types[k])) {
-            // An unpacked struct / whole unpacked array actual: one storage
-            // pointer for every direction (the frontend emitted it as an lvalue —
-            // the actual itself for a struct-bearing input, a canonical temp
-            // otherwise). The callee copies in at its body start and copies an
-            // output / inout back at completion, so the caller must keep the
-            // storage alive across the task's suspends: an output / inout actual
-            // is a frame Local or a signal, never a short-lived alloca and never a
-            // place in a container's payload.
             argv.push_back(agg_arg_ptr(lvalue_of(args[k]), tf.param_types[k], tf.arg_dirs[k]));
             assert((tf.arg_dirs[k] == ArgDir::In || lvalue_of(args[k]).epoch_chain.empty()) &&
                    "an aggregate output actual is a caller temp, not a place in a container's payload");
@@ -2681,8 +2181,6 @@ void Backend::lower_task_call_inst(Index i) {
         } else if (tf.arg_dirs[k] == ArgDir::In) {
             push_scalar_arg(argv, value_of(args[k]), abi_four_state(tf.param_types[k]));
         } else {
-            // An output / inout temp: pass the pointer to its value word, and to
-            // its z word when 4-state.
             push_scalar_out_arg(argv, lvalue_of(args[k]).unguarded(), abi_four_state(tf.param_types[k]));
         }
     }
@@ -2711,16 +2209,10 @@ void Backend::lower_task_call_inst(Index i) {
     auto* cont_bb  = llvm::BasicBlock::Create(ctx_, "task.cont", fn_);
     b_.CreateCondBr(done, sync_bb, async_bb);
 
-    // Synchronous: the task ran to completion with no time. It already copied
-    // outputs back; destroy it and continue inline.
     b_.SetInsertPoint(sync_bb);
     b_.CreateCall(coro_intr(llvm::Intrinsic::coro_destroy), { task_hdl });
     b_.CreateBr(cont_bb);
 
-    // Blocked: park our handle so the task resumes us, into the ring that
-    // handle names, when it completes; then suspend. The task drives itself
-    // through the wheel / wait queues and the scheduler destroys it on
-    // completion (coro.done in the drain loop).
     b_.SetInsertPoint(async_bb);
     b_.CreateStore(parked_handle(b_, hdl_), record);
     if (opens_frame) {
@@ -2739,13 +2231,8 @@ void Backend::lower_task_call_inst(Index i) {
     emit_finish_check(virt ? virtual_call_may_finish() : callee_may_finish(fid));
 }
 
-// Build the runtime rt_arg[] descriptor array shared by every $display-family
-// format call: stack-allocate one slot per value operand plus one shared word
-// buffer holding every integral operand's must / xz / z planes (ceil(w/64)
-// words each, zero-extended above the operand width). The descriptor's plane
-// fields point into that buffer, so an operand of any width is passed in full.
+// Build the runtime rt_arg[] descriptor array for every $display-family call.
 // Returns the descriptor array pointer (null when there are no operands).
-// `who` is unused now that no width is rejected; kept for call-site clarity.
 llvm::Value* Backend::build_rt_args(std::span<const Index> args, std::span<const uint32_t> signs) {
     const auto n = static_cast<uint32_t>(args.size());
     assert(signs.size() == args.size());
@@ -2753,8 +2240,6 @@ llvm::Value* Backend::build_rt_args(std::span<const Index> args, std::span<const
         return llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     }
 
-    // Pass 1: size the shared plane buffer (three planes per integral operand,
-    // one word per real; strings carry the handle in `val` directly).
     std::vector<uint32_t> words(n, 0);
     uint32_t              total = 0;
     for (uint32_t k = 0; k < n; ++k) {
@@ -2777,8 +2262,6 @@ llvm::Value* Backend::build_rt_args(std::span<const Index> args, std::span<const
     llvm::Value*      planes = total != 0 ? b_.CreateAlloca(i64, b_.getInt32(total), "fmt_planes") : nullptr;
     auto*             null   = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
 
-    // Store an iW plane, zero-extended to a whole number of words, into the
-    // shared buffer at word offset `off`; return the element pointer.
     uint32_t off = 0;
     auto     put = [&](llvm::Value* plane, uint32_t nwords) {
         llvm::Value* ep = b_.CreateConstInBoundsGEP1_32(i64, planes, off);
@@ -2818,8 +2301,6 @@ llvm::Value* Backend::build_rt_args(std::span<const Index> args, std::span<const
             store_field(sty, elt, 4, null);
             continue;
         }
-        // The runtime receives these planes translated to val / xz / z, so a value
-        // that breaks the invariants would print as something it is not.
         emit_encoding_check(p, t.four_state, cur_inst_);
         // xz = must ^ may marks every unknown bit (X and Z); z marks the Z
         // subset. The runtime distinguishes them per bit.

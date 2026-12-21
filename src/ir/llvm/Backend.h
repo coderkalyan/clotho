@@ -1,6 +1,3 @@
-// Internal to the LLVM backend: the Backend class and the value helpers its files share.
-// Only src/ir/llvm/*.cpp include this.
-
 #pragma once
 
 #include "ir/DesignQueries.h"
@@ -64,109 +61,30 @@
 #include "runtime/Runtime.h"
 #include "runtime/Trace.h"
 
-// LLVM backend rationale.
-//
-// 4-state lowering (must/may/z, three planes). Each bit is carried as a pair of
-// monotone planes plus a z marker:
-//   * `must` — the bit is definitely 1.
-//   * `may`  — the bit could be 1.
-//   * `z`    — the bit is high-impedance (collapses to X for logic).
-// Per bit: 0 = (must 0, may 0), 1 = (must 1, may 1), X = (must 0, may 1); the
-// invariant is must => may. Z is encoded as X in must/may with its z plane set.
-// This makes the common logic ops monotone and cheap: AND/OR are just per-plane
-// &/|, NOT is a swap+complement. The z plane passes through loads/stores and is
-// cleared by the logic ops (their result is never Z).
-// To reconstruct canonical 4-state when needed: xz = must ^ may, val = must.
-//
-// Z elision. The may-z analysis (Analysis.h) proves most signals can never carry a
-// z bit; a proven never-z signal stores no z word in its slot (see slot_type)
-// and its loads materialize a constant-zero z plane instead. SSA values,
-// function ABIs, and frame locals keep their z plane regardless — the zero
-// constants fold in LLVM — so only persistent storage changes shape.
-//
-// State / ABI. Signals are persistent module state laid out with LLVM's type
-// system. Every signal owns a `{ i(2W) must|may, iW z }` slot struct — without
-// the z word when the signal is proven never-z (an
-// unpacked-array signal an `[N x slot]` of leaf slots); every module definition
-// gets one identified struct type listing its scope's slots followed by one
-// field per child instance (the child definition's struct, replicated per
-// instantiation); the root `%clotho.state` composes the top-level instances
-// plus the NBA shadow region. Each process takes a `ptr` to the root and
-// reaches a field through constant-index GEPs, so LLVM computes and owns all
-// offsets/padding (the module carries the target's DataLayout).
-//
-// Inferred types. The IR stores no per-instruction result type; the shared
-// typing (ir/Typing.h) derives width / domain / signedness for each value from
-// its operands and declared types, the same derivation the IR verifier checks.
-//
-// Scope (initial). Nonblocking assignment is lowered identically to blocking
-// (no two-phase next-state staging yet); event / sensitivity gating is left
-// to a future top-level sim loop; Arg / Ret (functions, tasks), unpacked arrays
-// and memories are unsupported and rejected.
-
 namespace clotho::ir::backend {
 
-// Raised on a construct the backend cannot lower; caught at the top level and
-// rendered as an ordinary located diagnostic (report_backend_error).
 struct BackendError {
     std::string message;
-    // Source extent of the offending construct. Filled in by lower_region for
-    // any guard tripped while lowering an instruction, so the ~50 refusals under
-    // it need not thread a location by hand -- the same trick lower/Lowerer.h's
-    // cur_range_ plays for the frontend's own ~290 lowering guards. Stays
-    // invalid for a whole-design guard (an instance-hierarchy or DPI-signature
-    // check), which has no construct to point at.
+    // Invalid for a whole-design guard, which has no construct to point at.
     SourceSpan span{};
 };
 
-// Per-compilation-unit emission state: the llvm::Module IR is currently being
-// emitted into, plus the memo mapping symbols defined in *other* units to this
-// module's local external declarations (Backend::sym). Prep for the
-// per-definition module split: today the whole design is one unit and every
-// symbol is local, so the memo stays empty; the split instantiates one env per
-// unit and swaps the active one between emission passes.
 struct ModuleEnv {
     llvm::Module& llmod;
-    // Whether this is root's: the module that defines every design-wide global, so
-    // a use of one is local and a fact fixed at emission (the ring's mask) is an
-    // immediate. A scratch env of the verification is root's when the env it
-    // stands in for is.
+    // True for the module that defines every design-wide global.
     bool is_root = false;
-    // Defining GlobalValue -> this module's declaration of it. Identity
-    // mappings are not stored (sym returns the definition directly).
+    // Identity mappings are not stored (sym returns the definition directly).
     ankerl::unordered_dense::map<llvm::GlobalValue*, llvm::GlobalValue*> decls;
-    // Internal constants with non-unique names, duplicated per module rather
-    // than externalized: rt_elem_ops descriptors keyed by element type Ref,
-    // and the write-only string sink. Memoized per env so each unit creates
-    // its own copies.
     ankerl::unordered_dense::map<uint32_t, llvm::Constant*> elem_ops;
-    // The descriptors' initializers, keyed the same way: what a descriptor says about
-    // its element, before it is a global (elem_ops_init), so that the one form a
-    // queue uses (elem_ops_kernels) does not leave the plain one behind unused.
     ankerl::unordered_dense::map<uint32_t, llvm::ConstantStruct*> elem_ops_inits;
-    // The descriptors a queue is handed for an element that owns heap: the same
-    // initializer with its copy / destroy kernels filled in (queue_elem_ops).
     ankerl::unordered_dense::map<uint32_t, llvm::Constant*> elem_ops_kernels;
-    // The same descriptors keyed by layout (ElemKernels.cpp append_layout), so that
-    // element types that lay out alike share one.
     std::map<std::vector<uint64_t>, llvm::Constant*> elem_ops_layouts;
     llvm::GlobalVariable* str_sink  = nullptr;
-    // The read-only empty-string image an ambiguous string ternary yields
-    // (str_empty_global).
     llvm::GlobalVariable* str_empty = nullptr;
-    // Write-only sink handles for out-of-range nested-container elements, keyed by
-    // element type Ref (handle_sink_global).
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
-    // Writable images of an aggregate type that an out-of-range aggregate `ref` / `out`
-    // actual is bound to, keyed by the type Ref (agg_sink_global).
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> agg_sinks;
-    // (the borrowed string handle of an instance's path is a global of root, one per
-    // anchor: Backend::inst_path_global; the record holds its address.)
 };
 
-// Builds the shared state struct and lowers every process. One instance per
-// emit; `lower_process` is reused across processes (the per-process value tables
-// are reset each time).
 class Backend {
 public:
     Backend(const Module& mod, llvm::LLVMContext& ctx, llvm::Module& llmod, const SimulationConfig& config,
@@ -182,17 +100,14 @@ public:
     }
 
     std::vector<std::unique_ptr<llvm::Module>> take_unit_modules();
-    // What each feedback counter the modules define means (BuiltDesign::feedback).
     feedback::Map take_feedback() {
         return std::move(feedback_);
     }
 
-    // The unit entries a recompile can replace (BuiltDesign::swap_entries).
     std::vector<SwapEntry> take_swap_entries() {
         return std::move(swap_entries_);
     }
 
-    // The slots value stability samples (BuiltDesign::stability).
     stability::Layout take_stability() {
         return std::move(stability_);
     }
@@ -203,16 +118,12 @@ public:
 
     llvm::IntegerType* sched_word_ty();
 
-    // Constant pointer to a field of process k's wake slot in clotho.wake: 0 the wake
-    // word (what sched_flag_ptr returns), 1 the handle its static subscriptions push.
+    // `member`: 0 = wake word, 1 = static-subscription handle.
     llvm::Constant* sched_wake_ptr(uint32_t k, uint32_t member);
 
     llvm::Constant* sched_flag_ptr(uint32_t k);
 
-    // A process's wake slot: `{ i64 wake word, ptr handle, ptr entry, ptr record }`,
-    // the element of clotho.wake. The handle is the one a static subscription
-    // pushes; the entry and record are a thunk group's, what the drain calls and
-    // hands it.
+    // `{ i64 wake word, ptr handle, ptr entry, ptr record }`, the element of clotho.wake.
     llvm::StructType* wake_ty();
 
     // The index of process `m`'s wake slot, as the code being lowered names it: the
@@ -226,11 +137,8 @@ private:
     llvm::Function* sym(llvm::Function* f);
     llvm::GlobalVariable* sym(llvm::GlobalVariable* g);
 
-    // A design-numbering id the code being lowered uses (a runtime buffer index
-    // or a trigger id), as an IR value: the field of the record of the instance
-    // that owns `sig` -- the own instance's, or the one a binding or an installed
-    // context names -- and an immediate where no record describes the signal
-    // (code outside a group, a signal of no instance).
+    // The id as an IR value: from the record of the owning instance, or an immediate when
+    // no record describes the signal (code outside a group, signal of no instance).
     llvm::Value* id_value(Signal sig, IdFamily family, uint32_t id);
 
     llvm::Value* arr_id_value(Signal sig);
@@ -245,26 +153,16 @@ private:
 
     llvm::Value* trigger_id_value(Signal sig, uint32_t edge);
 
-    // Join which id families each signal has over the signals at one position of
-    // a state type, and record each id's value for the fill (build_ports,
-    // build_instance_ctx_layout).
     void assign_id_fields();
 
     ModuleEnv& unit_env(const Anchor& a);
 
-    // The module the code of anchor `a` is emitted into: its unit's when emission
-    // is split, root's when it is not or when `a` is no instance. Every site that
-    // decides where an instance's group, subroutine or entry goes asks here, so
-    // what calls a row and the row agree on the module.
+    // Every site that decides where an instance's group, subroutine or entry goes asks here,
+    // so callers and callees agree on the module.
     ModuleEnv* home_env(uint32_t a);
 
-    // A scratch env over `scratch` for the verification, standing in for `real`:
-    // code lowered into it is the code `real` would get (see ModuleEnv::is_root).
     ModuleEnv& scratch_env(llvm::Module& scratch, const ModuleEnv& real);
 
-    // Makes root the active module for its scope: what is created for every unit
-    // to share (a singleton global, a trampoline) is defined in root whichever
-    // unit's code asked for it first, and its body refers to symbols as root's.
     class InRoot {
     public:
         explicit InRoot(Backend& b)
@@ -283,9 +181,6 @@ private:
         ModuleEnv* saved_;
     };
 
-    // What names the code of the instance of `a` in its unit's module: the
-    // unit's key, or the instance's own name for a scope built without a unit,
-    // which is a unit of its own.
     std::string unit_symbol(const Anchor& a) const;
 
     // -- LLVM type helpers --
@@ -315,23 +210,13 @@ private:
 
     bool is_assoc_type(Ref type) const;
 
-    // Per-element slot facts for a dynamic array's element (a POD scalar in phase
-    // 1). Mirrors the scalar-signal slot choice: 4-state keeps its z plane
-    // (`{ i2W, iW }`); 2-state and real take the native single-iW form.
     struct DynElem {
         llvm::StructType* slot_ty    = nullptr;
         uint32_t          width      = 0;
         bool              four_state = false;
         bool              has_z      = false;
-        // Managed element shapes: a string handle slot, or a nested container
-        // (dynamic array / queue) handle slot. Width / domain fields are
-        // meaningless for these.
         bool is_string = false;
         bool is_handle = false;
-        // An aggregate (unpacked struct / fixed unpacked array) element. `agg_ty`
-        // is its recursive storage type; the slot holds the flat aggregate image.
-        // Only trivially-copyable (POD-leaf) aggregates reach here (frontend
-        // guard) -- a managed leaf would need the kind-4 rt_elem_ops leaf table.
         bool        is_agg = false;
         llvm::Type* agg_ty = nullptr;
         Ref         elem_type{};
@@ -341,9 +226,6 @@ private:
 
     uint64_t dynarr_stride(const DynElem& e);
 
-    // The %p runtime descriptor of a queue / dynamic-array container: the
-    // element format facts (kind 0 int / 1 real / 2 string, plane layout) plus
-    // the container flavor. Used by rt_container_format_p.
     struct ContainerFmt {
         int32_t  is_queue  = 0;
         int32_t  kind      = 0;
@@ -356,30 +238,9 @@ private:
     };
     ContainerFmt container_fmt(Ref container_type);
 
-    // -- Garbage collection: the rt_gc_* ABI mirrors -----------------------------
-    //
-    // src/runtime/Gc.h declares these as part of the JIT-callable C ABI, so each
-    // gc_*_ty mirror (declared with the runtime ABI below) must match its C struct
-    // BIT FOR BIT -- the same "must match the runtime struct exactly" contract
-    // elem_ops_ty carries, and the same
-    // lockstep two-file edit. The two things that cannot be checked structurally,
-    // the vptr-to-map offset and the offset of the request flag generated code
-    // polls, are cross-checked at run time by rt_gc_init against
-    // gc_map_vptr_offset() and gc_mutator_request_offset() below (Gc.h).
-    //
-    // A design that declares no class pays essentially nothing for the collector, by
-    // construction rather than by a shortcut. The safepoint is an inlined
-    // load-test-branch (emit_gc_safepoint) and a coroutine frame is registered
-    // only when it can hold a reference (frame_may_hold_gc_ref), which no frame of
-    // a class-free design can.
-
-    // rt_gc_frame (Gc.h): { ptr prev, ptr next, ptr base, i64 bytes, i8 ran, i8 open }.
-    //
-    // Field indices, named for the same reason GcMutField's are: emit_gc_frame_link
-    // and emit_gc_frame_unlink write these slots inline, so a reorder here has to be
-    // a reorder of names and not of anonymous integers. `prev` being field 0 is load
-    // bearing -- both emitters aim a store at &node->prev by using the node pointer
-    // itself -- and both assert it against the DataLayout.
+    // -- Garbage collection: rt_gc_* ABI mirrors. Each *_ty must match its C struct field for field. --
+    // rt_gc_frame field indices. `prev` is field 0: emit_gc_frame_link stores at &node->prev
+    // by using the node pointer itself; both emitters assert this against the DataLayout.
     static constexpr unsigned kGcFramePrev  = 0;
     static constexpr unsigned kGcFrameNext  = 1;
     static constexpr unsigned kGcFrameBase  = 2;
@@ -389,11 +250,6 @@ private:
 
     uint32_t gc_frame_off(unsigned field);
 
-    // Field indices into gc_mutator_ty(), in rt_gc_mutator declaration order
-    // (Gc.h). Named so that every offset below reads as a field name rather
-    // than as a magic argument to getElementOffset, and so that inserting a field in
-    // the mirror without renumbering here cannot compile to a plausible-looking
-    // wrong offset.
     enum class GcMutField : unsigned {
         Cursor     = 0,
         Limit      = 1,
@@ -430,39 +286,18 @@ private:
 
     std::vector<uint32_t> elem_handle_offsets(Ref elem_type, const DynElem& e);
 
-    // What the descriptor of `elem_type` says (ir/llvm/Containers.cpp), and the global
-    // that holds it for the containers that interpret it.
     llvm::ConstantStruct* elem_ops_init(Ref elem_type);
     llvm::Constant*       elem_ops_for(Ref elem_type);
     llvm::Constant*       elem_ops_global(Ref container_type);
 
-    // The descriptor of a QUEUE's element, in its one form: the initializer of
-    // elem_ops_for plus a copy and a destroy kernel when the element owns heap
-    // (ir/llvm/ElemKernels.cpp). Every rt_queue_* function reads the element's
-    // lifecycle from these, whether the design calls the runtime or has the function
-    // linked in, so a queue is never handed the plain descriptor. `elem_type` is the
-    // queue's ELEMENT type.
     llvm::Constant* queue_elem_ops(Ref elem_type);
-    // void copy(dst, src, site) / void destroy(slot) for the element `ops` describes,
-    // which is a descriptor global or the initializer of one.
     llvm::Function* elem_copy_kernel(const llvm::Constant* ops);
     llvm::Function* elem_destroy_kernel(const llvm::Constant* ops);
-    // The kernels' bodies: the interpreter of an element descriptor (the runtime's
-    // rt_elem_init / rt_elem_copy / rt_elem_deinit in runtime/Containers.cpp, which the
-    // other containers still use), specialized to one descriptor.
     void emit_elem_init(const llvm::Constant* ops, llvm::Value* p);
     void emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
     void emit_elem_copy_aggregate(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
     void emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p);
     llvm::Value* elem_byte_ptr(llvm::Value* base, uint64_t offset);
-    // An aggregate with more leaves than kElemKernelLeavesUnrolledMax walks its leaf
-    // table in a loop instead of one statement per leaf: `body` is emitted once, inside
-    // the loop, with the leaf's byte offset, its descriptor pointer and one i64 carried
-    // from the previous leaf (`carried_init` for the first), and returns the value to
-    // carry on. The loop returns the value after the last leaf and leaves the insert
-    // point after it. emit_leaf_dispatch picks the code for a leaf's descriptor among
-    // the `types` the table holds, which is as many arms as there are distinct leaf
-    // descriptors rather than leaves.
     llvm::Value* emit_leaf_loop(
       const llvm::GlobalVariable* table,
       uint32_t                    nleaves,
@@ -472,14 +307,8 @@ private:
                             llvm::Value*                                            leaf_ops,
                             const std::function<void(const llvm::GlobalVariable*)>& arm);
 
-    // Sort comparator descriptor for the element of `array_type` (LRM 7.12.2
-    // sort()/rsort()). `kind`: 0 = unsigned integral, 1 = signed integral,
-    // 2 = real, 3 = unsigned 4-state integral, 4 = signed 4-state integral.
-    // Derived from the element value type; the frontend has already restricted the
-    // element to an integral of width <= 64 or a real (sort_uses_iter_path routes
-    // everything else through the IR permutation sort). The 4-state kinds read the
-    // slot's must/may planes, which is why they are separate kinds rather than a
-    // flag on the other two -- a 2-state element must not pay a plane test.
+    // `kind` values (LRM 7.12.2): 0 unsigned integral, 1 signed, 2 real, 3 unsigned 4-state,
+    // 4 signed 4-state. 4-state kinds are separate so a 2-state element avoids a plane test.
     struct SortDesc {
         uint32_t kind;
         uint32_t width;
@@ -503,8 +332,6 @@ private:
 
     void fire_prop_notifier(const LValueInfo& lv, Edge edge);
 
-    // Where the handle of design-wide change notifier `k` is kept
-    // (ir::ChangeNotify::shared): an element of clotho.chg_shared.
     llvm::Constant* chg_shared_slot(uint32_t k);
 
     bool str_signal_waited(const LValueInfo& lv) const;
@@ -561,9 +388,6 @@ private:
     void collect_class_handles(Ref type, uint64_t base, llvm::Type* storage,
                                std::vector<uint32_t>& out);
 
-    // Whether storage of this type holds a dynamic array, queue or associative array that can
-    // reach a class handle, through unpacked arrays and structs: a container of design state
-    // the collector walks by flag.
     bool holds_gc_container(Ref type);
 
     std::vector<uint32_t> class_handle_offsets(Ref class_ref);
@@ -576,45 +400,16 @@ private:
 
     uint64_t gc_object_bytes(Ref class_ref);
 
-    // -- Container roots (Gc.h) ---
+    // -- Container roots --
     //
-    // A container's payload is malloc'd, not GC-heap memory, so neither existing root
-    // path finds the handles inside it: a precise root table describes state-buffer
-    // WORDS, and a conservative frame scan sees only a pointer to a ring the collector
-    // rejects for not being in a block. A handle-bearing container is therefore traced
-    // from its handle, precisely, through its element descriptor -- and something has
-    // to name that handle.
-    //
-    // WHICH containers are roots is decided by where the container's own storage
-    // lives, and getting it wrong in either direction is a bug: a class-property
-    // container registered as a root leaks its whole subtree forever, and a
-    // frame-local container left unregistered frees live objects.
-    //
-    //   design state / static class property -> a root. A constant table registered
-    //       once at startup (emit_gc_root_tables); the storage never moves.
-    //   frame local, or a body temporary       -> a root while the activation lives.
-    //       rt_gc_container_add beside the existing init, _remove beside the existing
-    //       deinit (init_frame / build_*_temps and deinit_body_strings).
-    //   class property                         -> NOT a root. Reached through the
-    //       owning object's rt_gc_map leaves (class_elem_leaves), so a container
-    //       inside a dead object keeps nothing alive.
-    //
-    // The third row is why this walk is NOT wired into emit_agg_init / emit_agg_deinit
-    // even though those already visit every container leaf: emit_class_body_init and
-    // class_finalizer_fn call them for a class BODY, so a registration hidden in that
-    // walk would silently make every class-property container a root. Keeping the
-    // registration in its own walk means the class paths cannot register anything by
-    // construction, rather than by remembering to pass the right flag at eight call
-    // sites.
+    // A class-property container is NOT a root: it is reached through the owning object's
+    // rt_gc_map leaves, so registering it as a root would leak the whole subtree after the
+    // object dies. This walk is kept separate from emit_agg_init so the class path cannot
+    // accidentally register class-property containers.
 
-    // One handle-bearing container inside a storage image: its byte offset from the
-    // image base, and its own type -- which names both the runtime kind and the
-    // rt_elem_ops descriptor.
     struct GcContainer {
         uint64_t offset;
         Ref      type;
-        // Index of the flag byte of the container's first word in its region's flags
-        // (gc_roots_global; frame-resident containers have none).
         uint32_t flag = 0;
     };
 
@@ -625,16 +420,6 @@ private:
 
     void emit_gc_nba_queues();
 
-    // Register (Add) or unregister (Remove) every handle-bearing container inside a
-    // FRAME-RESIDENT image at `base`, whose storage is a root for exactly as long as
-    // the activation lives (Gc.h:239-241).
-    //
-    // Add and Remove share one walk, so they visit the same containers in the same
-    // order and the pairing is structural. Statically a body may emit two Removes
-    // for one Add -- a thunk-elided process runs deinit_body_strings at its normal
-    // end and again in its $finish exit -- but only one exit executes, so
-    // dynamically each add is matched exactly once, which is the same discipline
-    // the emit_handle_delete calls beside it already rely on.
     enum class GcRootOp : uint8_t { Add, Remove };
     void emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base,
                                  llvm::Type* storage);
@@ -653,12 +438,8 @@ private:
     Guarded agg_elem(Guarded lv, Ref array_type, uint32_t pos);
 
     void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
-    // The state struct of one instance scope, without the local nets of its comb
-    // group (local_net_).
     void build_scope_struct(const InstanceScope& scope, uint32_t aid);
-    // Rebuild the state structs once classify_local_nets has run.
     void relayout_local_nets();
-    // A local net's slot: no field of its instance's state struct.
     bool slot_dropped(const SignalSlot& s) const;
 
     void join_twin_slots();
@@ -671,8 +452,6 @@ private:
 
     void build_state_types();
 
-    // Walk a StoreNb's lvalue chain to its root signal, reporting whether the
-    // target is the whole signal (a bare Signal lvalue) or a bit/part-select.
     struct NbaTarget {
         Signal sig;
         bool   whole;
@@ -701,52 +480,28 @@ private:
 
     llvm::Value* storage_ptr(const SignalSlot& s);
 
-    // The binding (an index into the own anchor's externs) through which the
-    // code being lowered reaches `s`, or no_bind when it addresses `s` directly:
-    // a signal of the own instance, one an installed instance context supplies,
-    // and every access outside a group of an instance. Marks the binding used.
+    // `no_bind` when the signal is addressed directly.
     static constexpr uint32_t no_bind = ~0u;
     uint32_t                  binding_of(const SignalSlot& s);
 
-    // One field of the own instance's record, whatever instance context is
-    // installed for another instance's signals.
     llvm::Value* own_field(uint32_t field, llvm::Type* ty);
 
-    // The constant address of a signal's storage, as a binding is filled with.
     llvm::Constant* storage_address(const SignalSlot& s);
 
-    // The constant address of `s`'s port in its owner's record, as a binding is
-    // filled with. `s` must have a port and an owner instance.
     llvm::Constant* port_address(const SignalSlot& s);
 
-    // The record of the instance that owns `s` when the code reaches it through a
-    // binding, else null (the signal is addressed directly, or belongs to no
-    // instance). Nothing but the record a deferred write saves (record_ptr)
-    // reads it: a writer finds what it needs of `s` in its port.
     llvm::Value* bound_record(const SignalSlot& s);
 
-    // The address of `s`'s port when the code reaches it through a binding, else
-    // null.
     llvm::Value* bound_port(const SignalSlot& s);
 
-    // `s`'s port layout, or null when nothing of it is reached from outside.
     const PortLayout* port_of(const SignalSlot& s) const;
 
-    // The wake mask of canonical port layout `pl` for signal `si` (PortLayout::mask):
-    // the bits for the buckets, triggers and dump index `si` has.
     uint32_t wake_mask(uint32_t si, const PortLayout& pl) const;
 
-    // Whether the body being lowered reaches `s`'s port: through the own record,
-    // an installed instance context, or a binding.
     bool port_reachable(const SignalSlot& s);
 
-    // The address of element `elem` of `s`'s port, wherever the body reaches it
-    // (the own record, an installed instance context, a binding, or -- outside
-    // any instance's code -- the owner's record global).
     llvm::Value* port_elem_ptr(const SignalSlot& s, uint32_t elem);
 
-    // Lay out each definition's ports (see PortLayout) and give every signal its
-    // port and the record field that holds it.
     void build_ports();
 
     llvm::Value* vif_head_ptr(Signal sig, uint32_t edge);
@@ -763,26 +518,14 @@ private:
 
     llvm::Value* ctx_field(Anchor& a, uint32_t field, llvm::Type* ty);
 
-    // The address of a field of the instance record ctx_field reads.
     llvm::Value* ctx_field_ptr(Anchor& a, uint32_t field);
 
-    // The record of the instance a store to `s` lands in (see record_ptr).
     llvm::Value* record_ptr(const SignalSlot& s, llvm::Value* vif_ctx);
 
-    // The anchor of the instance scope that owns process `p`, or no_anchor.
     uint32_t process_anchor(const Process& p) const;
 
-    // Install a runtime instance context for the duration of one access (see
-    // LValue::vif_ctx). Every def-relative base -- storage, NBA shadow, wait
-    // buckets, dump-var index -- then resolves against that instance instead of
-    // the one whose body is being emitted.
-    //
-    // The ANCHOR is half the override: a record only describes the definition it
-    // was laid out for, so it may serve only signals of that anchor. A body-wide
-    // install (a ctx-parameterized subroutine) can otherwise reach a signal of
-    // some other scope -- a hierarchical reference out of the interface -- whose
-    // ctx_ty is a different layout, and GEP a plausible offset off the wrong
-    // record. ctx_override_for is the gate every base consults.
+    // The record may serve only signals of that anchor: a different anchor's ctx_ty is a
+    // different layout, and GEP off the wrong record gives a plausible but wrong offset.
     class CtxOverride {
     public:
         CtxOverride(Backend& be, llvm::Value* ctx, uint32_t anchor)
@@ -816,14 +559,8 @@ private:
     llvm::GlobalVariable* shadow_base_gv();
 
     llvm::Value* lv_field_ptr(const LValue& lv, uint32_t field);
-    // The address of the leaf slot an lvalue designates, without a field select.
     llvm::Value* slot_ptr(const LValue& lv);
-    // The same selection rooted at `slot` itself, as a whole-slot lvalue.
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
-    // An lvalue that can be dereferenced whether or not `g` is valid: `g` itself when
-    // it cannot be invalid, else its leaf slot where valid and a scratch slot (holding
-    // the element default) where not. For a runtime routine that writes through raw
-    // pointers, and for snapshots taken before such a write.
     LValue safe_lvalue(const Guarded& g);
     llvm::Constant* slot_default_const(llvm::StructType* slot_ty, uint32_t width, bool four_state,
                                        bool has_z);
@@ -832,12 +569,8 @@ private:
 
     llvm::Value* ref_witness_chain(const RefActual& ra);
 
-    // The bound word a queue `ref` formal is passed: the actual's own (a ref formal passed
-    // on keeps the one it was given), else its declared type's.
     llvm::Value* ref_queue_bound(const Guarded& actual, Index actual_ix);
 
-    // The max index a queue operation on `lv` enforces: the bound a `ref` formal was passed
-    // if `lv` is one, else `type_bound`, its declared type's.
     llvm::Value* queue_bound_of(const LValueInfo& lv, uint64_t type_bound);
 
     llvm::Value* ref_actual_ptr(const Guarded& lv, Ref type);
@@ -850,15 +583,6 @@ private:
     llvm::Function* lower_group(const std::vector<uint32_t>& members);
 
     // -- Functions --
-    //
-    // Each ir::Function becomes a plain (non-coroutine) LLVM function
-    //   <result> @<mod>.fn.<name>(ptr state, ptr rng, <formals...>)
-    // where a scalar formal or result crosses by domain: a 2-state one as one iW
-    // (one pointer to the iW slot for an out / inout), a 4-state one as the
-    // (i(2W), iW) plane pair ((ptr, ptr) for an out / inout; `{ i(2W), iW }` for a
-    // result). Void return / no result for a void function. Locals live in a
-    // per-call stack frame buffer, so recursion and `automatic` lifetime are just
-    // ordinary stack frames; module signals are still reached through `state`.
 
     uint32_t width_of(Ref type) const;
 
@@ -882,44 +606,18 @@ private:
 
     llvm::Function* declare_task(FunctionId id);
 
-    // -- The record of a subroutine's instance --
-    //
-    // A function or task of an instance takes that instance's record as its first
-    // argument and addresses the instance through it, as a group does: its own
-    // storage, ids, wake buckets and the rest from the record, other instances'
-    // signals through bindings. One of no instance (a package's, `$unit`'s, a
-    // virtual interface body) takes the root state, which nothing reads, and
-    // addresses absolutely.
-
-    // The anchor of the instance `f` belongs to, or no_anchor.
     uint32_t subroutine_anchor(const Function& f) const;
 
-    // The first argument of a direct call of `fid`: the record of the instance it
-    // belongs to -- the caller's own when it is the same instance, the one its
-    // function binding holds (Anchor::fn_externs) when the caller names it by an
-    // extern declaration -- else the root state. A caller that names the record
-    // of another instance by its symbol cannot be shared (taint).
+    // A caller that names the record of another instance by its symbol cannot be shared (taint).
     llvm::Value* callee_record(FunctionId fid);
 
-    // What a virtual dispatch passes: the callee is chosen at run time, so its
-    // record cannot be, and a vtable entry of an instance's method is a thunk
-    // that supplies it (vtable_entry). The root state, like any callee that
-    // belongs to no instance reads.
     llvm::Value* dispatch_record();
 
-    // The pointer a vtable or an interface-method table holds for `fid`: the
-    // function itself, or for one of an instance a root thunk of the same
-    // signature that calls it with the instance's record.
     llvm::Function* vtable_entry(FunctionId fid);
 
-    // The thunks of every vtable entry that needs one, made before any body so
-    // the records they name exist when main fills them.
     void make_vtable_entries();
 
-    // The records of the instances that export a subroutine to C, created before
-    // main fills them: the export thunks come after it.
     void reserve_export_records();
-
 
     uint32_t formal_param_count(const Function& f, size_t k) const;
 
@@ -940,17 +638,6 @@ private:
     void emit_agg_copyin(const Function& f);
 
     // -- Tasks --
-    //
-    // A task is a switched-resume coroutine (like a process) that also carries a
-    // per-call frame (like a function). The ramp builds the frame and parks at the
-    // initial suspend; the caller (a process or another task) drives it via
-    // lower_task_call_inst. The body may suspend on #delay / @event, in which case
-    // the caller suspends too; on completion the task copies output / inout formals
-    // back through their pointers and resumes the caller (the record's parent).
-    // Installs the instance context of a ctx-parameterized subroutine (see
-    // Function::takes_iface_ctx) for its whole body. Held by value in the body
-    // lowerer so it unwinds with the frame; the override itself is materialized
-    // once the entry block exists, by arm().
     class BodyCtx {
     public:
         BodyCtx(Backend& be, const Function& f)
@@ -996,165 +683,101 @@ private:
     void build_enqueue_trampoline();
 
     // -- The scheduler trace --
-    //
-    // Each emit_trace_* helper plants one call into the runtime's checker (runtime/Trace.h) in a
-    // build with CLOTHO_EXTRA_ASSERTS when the config asks for the check, and emits nothing
-    // otherwise, so the code a shipped build generates is unchanged. A park site cannot compile
-    // without saying what it parks for (TracePark), nor a wake site without its cause
-    // (TraceCause).
 
-    // What a park waits for. `kind` is RT_TRACE_CTL_*.
     struct TracePark {
         uint32_t                  kind  = 0;
-        // An event control: its list, from the IR facts and not from the buckets.
         std::span<const WaitEdge> edges = {};
-        // A delay control: the ticks, an i64 (0: the `#0` region).
         llvm::Value*              delay = nullptr;
-        // A park on a record or a queue (a join, a task call, a semaphore or mailbox, `await`,
-        // `wait fork`, `expect`): the address that names it, which the wake that ends the park
-        // names too (B43).
         llvm::Value*              rec   = nullptr;
-        // Where the construct is, when it is not the instruction being lowered.
         const SourceText*         where = nullptr;
     };
 
-    // What pushed an activation: RT_TRACE_*, and what it names -- the signal a store wrote and
-    // the change it made (RT_TRACE_POS ...) for a bucket's scan, the object for an event's, the
-    // record or queue a park waits on for a completion's, and the ring it pushes onto.
     struct TraceCause {
         uint32_t              kind = 0;
         std::optional<Signal> sig  = std::nullopt;
         uint32_t              fact = 0;
         llvm::Value*          obj  = nullptr;
-        // An i32 (RT_TRACE_QUEUE_*); null: the Active ring.
         llvm::Value*          ring = nullptr;
     };
 
     bool trace_on() const;
 
-    // Where the instruction being lowered is, for a control or an origin.
     std::string trace_here();
 
-    // `where` as the control of a park names it.
     std::string trace_where(const TracePark& park);
 
-    // Where process `proc` is, for the control of its static subscription: its span, resolved.
     SourceText trace_process_text(const Process& proc);
 
-    // A NUL-terminated string constant of module `m`, once per text.
     llvm::Constant* trace_string(llvm::Module& m, const std::string& text);
 
-    // The constant record of a park site or an origin (rt_trace_control), in the module `m`.
     llvm::Constant* trace_control(llvm::Module& m, uint32_t kind, const std::string& where);
 
-    // A signal's name as a constant string for a report, or a null pointer where the code that
-    // names it is shared by instances that bind it differently.
     llvm::Constant* trace_signal_name(Signal sig);
 
-    // The entry of a list for one wait edge: the storage or object it names, and its name and
-    // edge.
     struct TraceEntry {
         llvm::Value* x;
         llvm::Value* name;
         uint32_t     edge;
-        // The rt_trace_shape of the storage (null: the checker reads nothing there).
         llvm::Value* shape;
     };
     TraceEntry trace_entry(const WaitEdge& e);
 
-    // How the checker reads the bytes of signal `sig`'s storage (rt_trace_shape), as a constant of
-    // module `m`, or a null pointer for storage it does not read: an event, a string, a container,
-    // an aggregate, or one past a size that keeps the park's copy small.
     llvm::Constant* trace_shape(llvm::Module& m, Signal sig);
 
-    // What a bracket saw of one write: i1 values, null where the bracket did not compute or
-    // read one (S19 skips what no waiter consumes).
     struct TraceSeen {
         llvm::Value* old_must = nullptr;
         llvm::Value* old_may  = nullptr;
         llvm::Value* new_must = nullptr;
         llvm::Value* new_may  = nullptr;
-        llvm::Value* diff     = nullptr; // a must or may bit differs
-        llvm::Value* zdiff    = nullptr; // the z word differs
-        llvm::Value* pos      = nullptr; // the facts the code computed
+        llvm::Value* diff     = nullptr;
+        llvm::Value* zdiff    = nullptr;
+        llvm::Value* pos      = nullptr;
         llvm::Value* neg      = nullptr;
         llvm::Value* any      = nullptr;
         bool         four     = false;
         bool         has_z    = false;
-        // A write the code does not classify: it wakes every level waiter.
         bool         level    = false;
     };
 
-    // The bits of a write from the words before and after: bit 0 of the planes, whether they
-    // differ and whether the z word does.
     TraceSeen trace_seen_words(llvm::Value* old_mm, llvm::Value* new_mm, llvm::Value* old_z, llvm::Value* new_z,
                                uint32_t width, bool four, bool has_z);
 
-    // Report a write of the storage `x` (null: no waiter names it) before its wakes
-    // (rt_trace_change); `path` is RT_TRACE_CHG_*.
     void emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::Value* x, const TraceSeen& seen);
 
-    // A new activation: `a` is the handle its ramp returned, `parent` the creator's (null: none).
     void emit_trace_spawn(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t origin, const std::string& where,
                           llvm::Value* parent);
 
-    // The park of the body being lowered. Returns its control, which the resume names; null when
-    // nothing is emitted.
     llvm::Constant* emit_trace_park(const TracePark& park);
 
     void emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceCause& why);
 
-    // Whether the dispatch of `a` may go on (an i1), or null when nothing is emitted.
     llvm::Value* emit_trace_dispatch(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t how);
 
     void emit_trace_resume(llvm::Value* a, llvm::Constant* control);
 
     void emit_trace_end(llvm::Value* a);
 
-    // The node of activation `a` goes on the list of occupants of a `disable` target (`list`, the
-    // address of its head), comes off it, is declared by the IR to be on it for the activation's
-    // whole life (a fork child), or is linked by the ramp of a fork child before the spawn that
-    // announces it (RT_TRACE_BLOCK_*).
     void emit_trace_block(llvm::Value* a, llvm::Value* list, uint32_t how);
 
-    // A `disable` is about to walk the list of occupants at `list`; the activation running it is
-    // this body's own, when it has one.
     void emit_trace_disable(llvm::Value* list);
 
-    // The walk of a `disable` (`list`) or a `kill` (null) marks the activation with handle `a` to
-    // leave (RT_TRACE_ABORT_*).
     void emit_trace_abort(llvm::Value* a, llvm::Value* list, uint32_t kind);
 
-    // R22: the body's own activation (null in a function) forks onto the join record `rec`
-    // (`kind`: RT_TRACE_JOIN_*, `width` children); fork child `a` completes into `rec`; the
-    // activation is past the join of `rec`.
     void emit_trace_fork(llvm::Value* rec, uint32_t kind, uint32_t width);
     void emit_trace_child_done(llvm::Value* a, llvm::Value* rec);
     void emit_trace_join(llvm::Value* rec);
 
-    // clotho.run_once is about to run the bodies of one region (RT_TRACE_ORG_PREINIT ...), or has.
     void emit_trace_once(uint32_t kind);
 
-    // A thunk group parks at its static control when its entry returns: `wake` is its wake slot.
     void emit_trace_thunk_park(llvm::Value* wake, const std::string& where);
 
-    // The seed's reports of one row: the spawn of its handle `h`, its static list (`n` entries at
-    // `list`, from the IR's wait events) and, when `parked_now` (an i1), its park at the static
-    // control `ctl`, which is where a group that is not queued now waits.
     void emit_trace_seed_row(llvm::Value* h, llvm::Value* origin, llvm::Value* ctl, llvm::Value* list, llvm::Value* n,
                              llvm::Value* parked_now);
 
-    // R16: the generated code armed the inertial record `rec` of site `idx` (the dense id of its target, an
-    // i32) for the decision's `epoch` (an i64), `ticks` (an i64) from now.
     void emit_trace_inertial_arm(llvm::Value* idx, llvm::Value* rec, llvm::Value* ticks, llvm::Value* epoch);
 
-    // One event the seed links a persistent waiter onto joins the static list of the group `h`.
     void emit_trace_subscribe_event(llvm::Value* h, llvm::Value* obj, llvm::Value* name);
 
-    // A nonblocking update as the checker is told of it (rt_trace_nba_create): the planes of its
-    // target and the bits and mask the statement writes into them, positioned at the target's bit
-    // offset, as word buffers of the planes' width rounded up to 64-bit words (a null mask is every
-    // bit). Nothing is emitted when `on` is false.
     struct TraceNba {
         bool            on    = false;
         llvm::Value*    dst0  = nullptr;
@@ -1165,49 +788,32 @@ private:
         llvm::Value*    mask1 = nullptr;
         uint32_t        bits0 = 0;
         uint32_t        bits1 = 0;
-        // RT_TRACE_NBA_GATED, RT_TRACE_NBA_OPAQUE.
         uint32_t        flags = 0;
         llvm::Constant* name  = nullptr;
     };
 
-    // The update the store `lv <= rhs` creates, computed from the lvalue and the value the way the
-    // staging code computes the bits it writes, whichever path stages it. `gated`: a force or assign
-    // can drop it at its commit.
     TraceNba trace_nba_of(const LValue& lv, Plane rhs, bool gated);
 
-    // The statement's constant record (rt_trace_nba_site) in module `m`, once per statement.
     llvm::Constant* trace_nba_site(llvm::Module& m, const TraceNba& t, uint32_t path);
 
-    // Report the update: created now (`rec` null, `path` RT_TRACE_NBA_BLOCK ... RT_TRACE_NBA_ZERO), or
-    // armed on the record `rec` for the timer or the event to release (RT_TRACE_NBA_TIMER, _EVENT);
-    // a timer's delay is `ticks` (an i64).
     void emit_trace_nba(llvm::Value* rec, const TraceNba& t, uint32_t path, llvm::Value* ticks = nullptr);
 
-    // One event a `<= @e` record waits for: the storage of a signal (`edge` RT_TRACE_POS ...) or an event
-    // object (RT_TRACE_OBJ).
     struct TraceTrigger {
         llvm::Value* x;
         uint32_t     edge;
     };
 
-    // The events of the `<= @e` record `rec` just armed, and its repeat count `count` (an i32).
     void emit_trace_nba_events(llvm::Value* rec, llvm::Value* count, llvm::ArrayRef<TraceTrigger> trigs);
 
-    // The scheduler enters `region` (RT_TRACE_REG_*).
     void emit_trace_region(uint32_t region);
 
-    // The NBA or Re-NBA commit begins or ends.
     void emit_trace_nba_pass(bool begin, uint32_t region);
 
-    // A `->>` links event object `obj` onto the pend chain, or `obj` triggers (RT_TRACE_TRIGGER_*).
     void emit_trace_pend(llvm::Value* obj);
     void emit_trace_trigger(llvm::Value* obj, uint32_t kind);
 
-    // Report the store `store` of a force or a procedural `assign`, which
-    // its mark says is one (ir::OverrideMark), after it: `lv` is the lvalue it stored.
     void emit_trace_override(Index store, const OverrideMark& mark, const Guarded& lv);
 
-    // Every park of a coroutine goes through here, and says what it parks for.
     void emit_suspend(const char* label, const TracePark& park);
 
     void lower_delay(Index amount);
@@ -1216,31 +822,16 @@ private:
 
     void emit_entry(llvm::Value* q, llvm::Value* slot_idx, llvm::Value* handle, llvm::Value* flag_ptr);
 
-    // One persistent subscription as the seed's tables hold it (plan_static_subscribe):
-    // an event's node and the variable whose object it links onto. A signal's
-    // subscription is an entry of its static waiter list, which plan_static_subscribe
-    // writes into the table itself, so it returns no slot.
     struct StaticSub {
-        // The node of the persistent pool that links onto the object's list.
-        llvm::Constant* slot = nullptr;
-        // The address of the variable's handle, which names the object when the
-        // links are made.
-        llvm::Constant* handle   = nullptr;
+        llvm::Constant* slot   = nullptr;
+        llvm::Constant* handle = nullptr;
         bool            is_event = false;
     };
 
-    // Subscribe the group whose wake slot is `wake_slot` to (sig, edge): the next
-    // entry of the signal's static waiter list, or a node of an event's. `trigger`
-    // is the wake-word bits the entry sets beside bit 0 (trigger_mask).
     StaticSub plan_static_subscribe(Signal sig, uint32_t edge, uint32_t wake_slot, uint32_t trigger);
 
-    // The trigger bits of the gated members of fusion group `g` that wait on `sig`
-    // (trig_bit_): what an event on `sig` sets in the group's wake word. 0 for a
-    // group with no gated member.
     uint32_t trigger_mask(uint32_t g, Signal sig) const;
 
-    // The word of clotho.wait.static: i64 in a design with gated comb members
-    // (triggers_), whose entries carry trigger bits, i32 otherwise.
     llvm::IntegerType* sta_word_ty();
 
     void emit_dynamic_register(Signal sig, uint32_t edge);
@@ -1249,42 +840,20 @@ private:
 
     void lower_wait(ExtraIndex info);
 
-    // The events of an intra-body wait, from a Wait op (lower_wait) or, for a process that
-    // waits at its head (waits_at_head), from its leading list.
     void lower_wait_edges(std::span<const WaitEdge> events, const SourceText* where = nullptr);
 
-    // The one place a body arms its process's wake word before a park (TagInfo::arms_wake).
     void emit_arm_wake_word();
 
-    // How always process `k` waits for its leading list.
-    // Subscribed statically: the seed subscribes it once and the body runs body-first in a
-    // forever loop. Waits at its head: its body holds a park that arms its wake word, so
-    // the static entry would wake it there (B51); it is started by the seed and waits for the
-    // list as an ordinary intra-body control, each time round its loop. Neither for an
-    // always with no list, which loops in its body, nor for any other process.
     bool subscribed_statically(uint32_t k) const;
     bool waits_at_head(uint32_t k) const;
 
-    // -- Root from tables (RootTables.cpp) --
-    //
-    // What differs per instance or per group is data root's loops walk, so the code
-    // of root is the same size for any design: the instance records are initializers
-    // of their globals, and the creation, start and subscription of every group, the
-    // run-once regions and the dump registration are tables behind one loop each.
 
-    // The power-on value of every instance record (and the other link-time constants
-    // of root's globals), as the initializers of the globals themselves.
     void fill_instance_records(const std::vector<llvm::Function*>& procs);
 
-    // Run the groups of one activation once each, in order, from a table: a call of
-    // `clotho.run_once` and no code of its own per group. Nothing is emitted when the
-    // design has none.
     void emit_run_once(Activation which, llvm::Value* wheel, const std::vector<llvm::Function*>& procs);
 
     llvm::Function* run_once_fn();
 
-    // The seed (emit_active_run): create every group's handle, start the ones that
-    // start now and subscribe the sensitive ones, from tables behind `clotho.seed`.
     void emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& procs);
 
     llvm::Constant* program_live_ptr();
@@ -1295,27 +864,14 @@ private:
 
     uint32_t program_exit_owner_of(FunctionId id) const;
 
-    // What a subroutine's key says of the program its `$exit` ends: none or
-    // ambiguous as they are, the instance the subroutine belongs to as one value,
-    // any other instance as itself.
     uint32_t program_exit_relation(FunctionId id, uint32_t anchor) const;
 
-    // The anchor whose records hold program instance `inst` (that of its processes).
     uint32_t program_inst_anchor(uint32_t inst) const;
 
-    // Program instance `inst` as an IR value: the own record's field when the body
-    // being lowered is that instance's, else the constant (which taints).
     llvm::Value* program_inst_value(uint32_t inst);
 
-    // The design-wide index of process `k` as an IR value, read from the record of
-    // the instance that owns it when that is the instance being lowered, else a
-    // constant (which taints).
     llvm::Value* proc_index_value(uint32_t k);
 
-    // The flat id of `disable` target `t` / covergroup type `t` as an IR value: read
-    // from the own record when the instance being lowered declares it, a constant
-    // for one of no instance (a package's: the same in every instance), and a
-    // constant that taints for another instance's.
     llvm::Value* disable_target_value(uint32_t t);
     llvm::Value* cover_type_value(uint32_t t);
 
@@ -1339,10 +895,6 @@ private:
 
     void emit_gc_root_tables();
 
-    // Emit `body(row)` once for each of `rows`, as one loop over a private
-    // constant table of them, `row` being the address of the entry. What root
-    // sets up for each instance goes through here, so that root's code is the
-    // same size however many instances the design has.
     void emit_rows(const std::vector<llvm::Constant*>& rows, llvm::Type* row_ty, const char* name,
                    llvm::function_ref<void(llvm::Value* row)> body);
 
@@ -1368,18 +920,10 @@ private:
 
     llvm::Constant* cover_config_global();
 
-    // Per-(signal, edge) capacities for the two wait queues. Indexed
-    // [signal][static_cast<uint32_t>(edge)] (0=pos, 1=neg, 2=any).
     struct WaitCounts {
-        // Static queue: one slot per sensitivity wait event (an always block's
-        // @(edge sig)). Membership is fixed for the whole run, so this is exact.
         std::vector<std::array<uint32_t, 3>> sta;
-        // Dynamic queue: one slot per distinct process that does an intra-body
-        // @(edge sig). A process holds at most one such slot per (signal, edge)
-        // at a time.
         std::vector<std::array<uint32_t, 3>> dyn;
     };
-
     static bool edge_is_handle(const WaitEdge& e);
 
     WaitCounts wait_counts() const;
@@ -1390,17 +934,10 @@ private:
 
     llvm::StructType* event_node_ty();
 
-    // Field indices of event_obj_ty, the mirror of rt_event. Field 0 is the
-    // collector's descriptor word.
     static constexpr uint32_t kEventTrig    = 1;
     static constexpr uint32_t kEventWaiters = 2;
-    // Next object on the NBA pending chain, or null when this one is not on it.
     static constexpr uint32_t kEventNextPend = 3;
-    // The event's runtime dump-var index, or -1 when it is not dumped. Carried in
-    // the object because a fire reached through a handle does not know which
-    // declared event it landed on, and the VCD dirty set is index-based.
     static constexpr uint32_t kEventVcd     = 4;
-    // The object's id as a `<= @e` / `->> @(e)` control, or 0 (rt_event_trig_id).
     static constexpr uint32_t kEventTrigId  = 5;
     static constexpr uint32_t kEventPending = 6;
 
@@ -1414,9 +951,6 @@ private:
     // the node must come off that object, not off whatever `a` names on resume.
     static constexpr uint32_t kNodeOwner  = 4;
 
-    // The object a handle names (the null object for a null handle), the same for
-    // a handle known not to be null, and the object a declared event names now
-    // (see Events.cpp).
     llvm::Value* event_obj_of(llvm::Value* handle);
 
     llvm::Value* event_obj_live(llvm::Value* handle);
@@ -1439,16 +973,6 @@ private:
 
     void build_rng_global();
 
-    // Comb-fusion eligibility (analysis only — grouping lands with the comb
-    // fusion phase). A member of a union-sensitivity fused group can be run
-    // when its own trigger did NOT fire. Such a spurious run is unobservable —
-    // hence LRM-legal under the as-if rule — only when the body is a pure
-    // deterministic function of its signal reads and every write is
-    // change-detected: unchanged reads recompute unchanged values, and
-    // service_wait_queue skips the wake scan when old == new, so nothing
-    // downstream can tell the run happened. The verdict enumerates exactly the
-    // conditions that argument needs; purity is a whitelist, so a new IR tag
-    // defaults to ineligible.
 
     void report_dedup_stat();
 
@@ -1460,26 +984,11 @@ private:
     void report_unit_code(const std::vector<llvm::Function*>& group_fns);
 
     // -- Code once --
-
-    // The code of a unit's group is lowered once, from the first instance whose
-    // imports are alike, and every instance runs it with its own record; the
-    // functions and tasks of a unit are lowered once too (below). Lowering that
-    // bakes something of the instance it is lowered for (a symbol of its
-    // storage, a function copy only it calls, its name, a covergroup index)
-    // cannot be shared: it taints the lowering, and the instances lower their
-    // own. `taint` is a no-op outside a shared lowering.
+    // `taint` is a no-op when no shared lowering is active.
     void taint(const char* why);
 
-    // What decides the code of the groups and subroutines of the instance of
-    // `anchor`: the owner and position of every signal its bindings name, and
-    // which of them alias. Instances with equal keys lower alike.
     std::vector<uint64_t> code_key(uint32_t anchor) const;
 
-    // What decides whether group `g` of the instance of `anchor` lowers like the
-    // same group of another instance: its code key, and the functions the group
-    // names, as declared. A function is the one declaration to every instance
-    // of its family and another to an instance outside it, so instances whose
-    // calls land in different functions lower differently.
     std::vector<uint64_t> group_key(uint32_t g, uint32_t anchor) const;
 
     // -- Subroutines once --
@@ -1579,7 +1088,7 @@ private:
     // members it calls are named by their place in it.
     std::vector<uint64_t> subroutine_key(uint32_t f, const std::vector<uint32_t>& scc = {}) const;
 
-    // Lower the members of one cycle of the call graph (see Families.cpp).
+    // Lower the members of one cycle of the call graph.
     void lower_cycle(std::vector<uint32_t> members);
 
     // Lower every function and task, callees first, once per family.
@@ -1841,17 +1350,15 @@ private:
 
     void ensure_active_queue();
 
-    // Threaded dispatch of the active queue (Scheduler.cpp): root's
-    // `ptr clotho.active_next()`, which pops the next activation when the active
-    // drain is running a chain and it is a thunk, and the return of a thunk entry
-    // that tail-calls that activation's entry or returns to the drain.
+    // Root's `ptr clotho.active_next()`, which pops the next activation when the active drain
+    // is running a chain and it is a thunk, and the return of a thunk entry that tail-calls
+    // that activation's entry or returns to the drain.
     llvm::Function* active_next_fn();
     void            emit_thunk_return();
 
     void ensure_inactive_queue();
 
-    // Buffer selectors for rt_ring_overflow's diagnostic. Kept in step with the
-    // names the runtime prints (src/runtime/Scheduler.cpp).
+    // Buffer selectors for rt_ring_overflow's diagnostic, in the order the runtime prints.
     static constexpr uint32_t kRingActive      = 0;
     static constexpr uint32_t kRingReactive    = 1;
     static constexpr uint32_t kRingInactive    = 2;
@@ -1922,8 +1429,7 @@ private:
     // program's port copy, `assign` or net resolver -- as against program
     // procedural code. emit_wake_push reads it back to pick the reactive
     // CONTINUOUS ring, which the reactive drain empties ahead of the reactive ring,
-    // so a program thread never runs while a continuous process that feeds it is
-    // still queued (docs/design/program-blocks.md).
+    // so a program thread never runs while a continuous process that feeds it is still queued.
     //
     // A refinement of the home tag, not a third region: `(addr & 3) ==
     // kReactiveHomeTag` is still true for it, and `(addr & 7) == kReactiveContTag`
@@ -2023,12 +1529,8 @@ private:
     // handle onto the active queue rather than resuming inline. Control then loops
     // back to drain the queue, so a whole time-instant's worth of woken processes
     // runs together. Repeat until no timers remain.
-    // Max process activations at a single time instant before the drain is
-    // declared a non-converging zero-delay oscillation and aborted. Far above any
-    // real single-instant settle wave (clotho's largest benches settle in well
-    // under 500k activations per timestep — combchain ~400k), with a ~25x margin,
-    // so it never trips on legitimate designs; low enough to abort in a few
-    // seconds (before a typical test-harness timeout mistakes it for a hang).
+    // Max process activations at a single time instant before declaring a non-converging
+    // zero-delay oscillation and aborting.
     static constexpr uint64_t kOscillationLimit = 10'000'000;
 
     llvm::Value* emit_nba_any_staged();
@@ -2046,13 +1548,11 @@ private:
 
     llvm::Function* coro_intr(llvm::Intrinsic::ID id, llvm::ArrayRef<llvm::Type*> tys = {});
 
-    // -- Runtime ABI (runtime/Runtime.h, Gc.h, Coverage.h C ABI; RuntimeAbi.cpp) --
+    // -- Runtime ABI --
     //
-    // rt_fn declares (or fetches) one runtime entry point; each *_fn helper
-    // below pins one C signature. Every pointer parameter is an opaque ptr, so
-    // the LLVM-side signature is the C one with pointers erased; a helper
-    // carries a comment only where the C signature is not obvious from it. Each
-    // *_ty below mirrors a runtime C struct and must match it field for field.
+    // rt_fn declares (or fetches) one runtime entry point; each *_fn helper pins one C signature.
+    // Every pointer parameter is an opaque ptr. Each *_ty mirrors a runtime C struct and must
+    // match it field for field.
 
     llvm::FunctionCallee rt_fn(const char* name, llvm::Type* ret, llvm::ArrayRef<llvm::Type*> params);
     llvm::Type* raw_ptr_ty();
@@ -2096,8 +1596,7 @@ private:
     llvm::FunctionCallee xz_audit_violation_fn();
 
     // Under CLOTHO_EXTRA_ASSERTS, check a 4-state value's invariants where it is
-    // stored, passed or returned (docs/design/kernel.md, Values); emits nothing
-    // otherwise. `at` locates the report.
+    // stored, passed or returned; emits nothing otherwise. `at` locates the report.
     void emit_encoding_check(Plane v, bool four, Index at);
 
     // With SimulationConfig::xz_audit, check instruction `i`'s value against the
@@ -2373,7 +1872,7 @@ private:
     llvm::FunctionCallee cover_type_point_query_fn(const char* name, llvm::Type* ret);
     llvm::FunctionCallee cover_design_coverage_fn();
 
-    // -- Coroutine frame registry (docs/design/garbage-collection.md, F2) -----
+    // -- Coroutine frame registry --
 
     void emit_gc_frame_link(llvm::Value* frame_bytes);
 
@@ -2392,7 +1891,7 @@ private:
     // callee can store a class handle through.
     bool task_call_opens_frame(const Function& tf, std::span<const Index> args);
 
-    // -- Allocation (docs/design/garbage-collection.md, F3) ------------------
+    // -- Allocation --
 
     bool gc_alloc_is_inline(Ref class_ref);
 
@@ -2404,7 +1903,7 @@ private:
     // null for an allocation that has no statement to name.
     llvm::Value* emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site);
 
-    // -- Safepoints (docs/design/garbage-collection.md, F1) --------------------
+    // -- Safepoints --
 
     llvm::Value* gc_mutator_cur();
 
@@ -2711,9 +2210,9 @@ private:
 
     void lower_queue_shuffle(Index i);
 
-    // -- Associative arrays (LRM 7.8/7.9). The value element rides the dynarr
-    // element slot machinery; keys are normalized to order-preserving byte spans
-    // (docs/design/dynamic-arrays.md) built here from the interned key type. --
+    // -- Associative arrays (LRM 7.8/7.9). The value element rides the dynarr element slot
+    // machinery; keys are normalized to order-preserving byte spans built here from the interned
+    // key type. --
 
     // The key kind facts of an assoc type: wildcard (`[*]`), string, an unpacked
     // aggregate (struct / fixed array, LRM 7.8.5), or a typed integral key of width
@@ -2728,8 +2227,7 @@ private:
         // is a string / queue / dynamic array / associative array: the span has
         // no compile-time bound, so it normalizes into the shared rt_keybuf_*
         // scratch (normalize_variable_agg_key) instead of an entry-block alloca.
-        // False keeps today's fixed encoding byte for byte, with no runtime call
-        // (docs/design/assoc-keys.md P1).
+        // False keeps today's fixed encoding byte for byte, with no runtime call.
         bool     is_variable = false;
         Ref      key_ty      = Ref::Invalid;
         uint32_t W           = 0;
@@ -3350,8 +2848,7 @@ private:
 
     void lower_readmem(Index i);
 
-    // -- Value-change dump (VCD, LRM §21.7; runtime in src/runtime/Vcd.cpp,
-    //    design in docs/VCD.md) --
+    // -- Value-change dump (VCD, LRM §21.7) --
 
     llvm::Constant* finishing_gv();
 
@@ -3361,22 +2858,6 @@ private:
                                 llvm::Value* extra = nullptr);
 
     bool design_uses_vcd() const;
-
-    // Any StrobePend instruction anywhere in the design (a process body, or a
-    // task or function it calls)? Scans functions too.
-
-    // Any Observed-region report source in the design? Gates the per-instant
-    // Observed-region flush (see emit_active_run). Currently a unique/priority
-    // case violation (CaseViol); deferred immediate assertions will extend this.
-    // CaseViol can live in a task body a process calls, so scan functions too.
-
-    // Does this process body carry a deferred immediate assertion, i.e. a
-    // Severity node with a non-zero `defer` (LRM 16.4)? A deferred assertion in a
-    // called function/task is rejected in the frontend, so a process scan covers
-    // every case the backend must handle.
-
-    // Any deferred immediate assertion (LRM 16.4) in the design? Gates the
-    // Observed / Postponed deferred-report flushes in emit_active_run.
 
     llvm::Value* defer_gen_ptr();
 
@@ -3403,9 +2884,6 @@ private:
 
     bool fn_needs_gen(FunctionId id) const;
 
-    // Any $monitor / $fmonitor registration in the design? Gates the per-instant
-    // Postponed-region monitor run (see emit_active_run).
-
     void build_vcd_index();
 
     void vcd_index_scope(const InstanceScope& sc, uint32_t& next);
@@ -3431,7 +2909,7 @@ private:
 
     void lower_dump_vars();
 
-    // The dump registration is a table (Vcd.cpp, VcdRows) that one loop of root walks:
+    // The dump registration is a table that one loop of root walks:
     // a scope, an upscope, a scalar $var or an unpacked array's $vars per row.
     struct VcdRows;
 
@@ -3816,8 +3294,7 @@ private:
     Plane lower_select(Plane cond, bool cond_four, Plane a, Plane b, bool four);
 
     // -- Concat / Repl / stream reversal: first operand occupies the most-significant bits.
-    // Replication and block reversal are built from independent terms; a concatenation from
-    // runs of a word chained and joined as a tree (Ops.cpp). --
+    // Replication and block reversal are built from independent terms. --
 
     Plane lower_concat(Index i);
 
@@ -4186,12 +3663,7 @@ private:
     // not a touched scalar (an unnamed temporary, a string, or an unpacked array —
     // array elements are always-scanned, not instrumented).
     bool                  design_uses_vcd_ = false;
-    // Any StrobePend instruction anywhere in the design? Gates the per-instant
-    // Postponed-region drain loop (emit_active_run), so a design with no
-    // $strobe pays nothing.
-    // Whole-design analysis results (Analysis.h), computed once at the top of
-    // run() and read by every stage. Replaces what used to be a dozen private
-    // analyses recomputed across several walks of the instruction arrays.
+    // Whole-design analysis results, computed once at the top of run() and read by every stage.
     DesignFacts facts_;
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
@@ -4515,9 +3987,6 @@ private:
     std::vector<bool>   rng_own_;
     // Per process (indexed as Module::processes()): reaches a draw.
     std::vector<bool>   rng_procs_;
-    // Reused scratch for staging array-NBA value/mask bytes before a push call
-    // (one per process, hoisted to coro.begin so a loop of element NBAs does not
-    // grow the stack). Layout: [16]mm_val [16]mm_mask [8]z_val [8]z_mask.
     llvm::BasicBlock*   coro_cleanup_bb_ = nullptr;
     llvm::BasicBlock*   coro_final_bb_   = nullptr;
     // Per-subroutine may-finish closure; see compute_may_finish.
@@ -4626,12 +4095,9 @@ private:
     // ordered for each other). Such a group is always a schedule group of its
     // own, never one of several rows (build_sched_groups).
     std::vector<bool>                   group_comb_;
-    // Per process: the wake-word bit (1..kTriggerBits) of a gated comb-group
-    // member, 0 for any other process. A member is gated when its body may store
-    // one signal more than once in a run, so a run its own trigger did not ask for
-    // could make a change that reverts, which is an event (LRM 4.3, 9.4.2); it runs
-    // only when one of its signals changed (docs/design/comb-logic.md, "Gated
-    // members").
+    // Per process: the wake-word bit (1..kTriggerBits) of a gated comb-group member, 0 for any
+    // other. A member is gated when its body may store one signal more than once in a run
+    // (LRM 4.3, 9.4.2); it runs only when one of its signals changed.
     std::vector<uint32_t> trig_bit_;
     // Some comb member of the design is gated: only then do static list entries
     // carry trigger bits, so a design without one pays nothing for them.
@@ -4759,7 +4225,7 @@ private:
     // Each `q <= rhs` deep-copies the RHS into a staged rt_queue in a per-queue
     // runtime buffer (indexed after the array + aggregate buffers) in the Active
     // region; the NBA region moves that buffer into the live handle and wakes the
-    // signal (Any-edge). See docs/design/queue-nba-and-nonpod.md.
+    // signal (Any-edge).
     std::vector<Signal>     handle_nba_sigs_;
     // Container type of each handle_nba_sigs_ entry, parallel to it. Recorded from
     // the op rather than re-derived from the signal; see the registration comment.
@@ -4773,7 +4239,7 @@ private:
     // Whole-scalar targets of a nonblocking intra-assignment delay (`x <= #d y`,
     // StoreNbDelay). Each gets a dense id; a per-target record (rt_intra_*) holds
     // the sampled value on the wheel until `now + d`, then the NBA region commits
-    // it (emit_intra_commit). See docs/design/intra-assignment-timing.md.
+    // it (emit_intra_commit).
     std::vector<Signal>     intra_nba_sigs_;
 
     // The subset of intra_nba_sigs_ that are inertial continuous-assignment delay
@@ -4781,7 +4247,7 @@ private:
     // (a nonblocking assign that commits in the NBA region), a continuous assign
     // updates its net in the active region — visible to same-instant processes — so
     // these commit in a pre-active phase after the wheel tick (emit_active_run),
-    // ahead of the active drain. See LRM 10.3.3 (docs/LRM_NOTES.md, note 9).
+    // ahead of the active drain (LRM 10.3.3).
     std::vector<Signal>     inertial_sigs_;
 
     // Per (signal, edge): the dense trigger id if that signal+edge fires a

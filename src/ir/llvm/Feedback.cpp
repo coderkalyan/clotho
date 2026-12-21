@@ -1,6 +1,4 @@
-// Branch feedback in the LLVM backend: where each owner's counters live and the
-// increment a probe runs. Where the probes go and what
-// they mean is decided by ir/Feedback.h, which knows nothing of LLVM.
+// Branch feedback in the LLVM backend: where each owner's counters live and the increment a probe runs.
 
 #include "ir/llvm/Backend.h"
 
@@ -37,8 +35,6 @@ void Backend::plan_feedback() {
         }
         saved = std::move(*parsed);
     }
-    // What the saved profile covered, reported once: a body it has whose layout
-    // changed since, or none at all, simply gets no weights.
     uint32_t used    = 0;
     uint32_t stale   = 0;
     uint32_t missing = 0;
@@ -50,8 +46,6 @@ void Backend::plan_feedback() {
     const auto owner_symbol = [&](uint32_t anchor) {
         return (anchor != SignalSlot::no_anchor ? unit_symbol(anchors_[anchor]) : std::string(kRootSymbol)) + ".fb";
     };
-    // A call returns to its caller unless the callee can end the run, which the
-    // call's lowering tests for (emit_finish_check) with the same answer.
     const auto may_end_run = [&](const Ir& ir, Index i) {
         switch (ir.tag(i)) {
             case Inst::Tag::Call:
@@ -63,14 +57,8 @@ void Backend::plan_feedback() {
         }
     };
 
-    // A thunk group runs each of its members from the start once per activation, so
-    // the executions of each are the group's activations, one counter at the
-    // group's start counting them for all: a fused comb group would otherwise
-    // count each of its thousands of members on its own. That holds up to the
-    // first member that can leave the group early (end the run); the later ones
-    // count their own. The members of each process's group by def-local ordinal,
-    // empty for one counted by itself. Every instance of a body must agree, since
-    // the layout is the body's: one that does not counts by itself everywhere.
+    // A thunk group counts one activation per all its members unless a member can exit early;
+    // later members then count their own.
     const auto procs = mod_.processes();
     using Members    = std::vector<uint32_t>;
     std::vector<Members> entry_group(procs.size());
@@ -113,10 +101,8 @@ void Backend::plan_feedback() {
             }
         }
     }
-    // Each group counter by owner and members.
     std::map<std::pair<uint32_t, Members>, uint32_t> group_counter;
 
-    // The module each owner's array is defined in, and each owner's bodies by key.
     std::vector<ModuleEnv*>                             envs;
     std::vector<std::map<feedback::BodyKey, uint32_t>>  body_of;
     ankerl::unordered_dense::map<std::string, uint32_t> owner_of;
@@ -228,7 +214,6 @@ void Backend::plan_feedback() {
                      stale,
                      missing);
     }
-    // The counter each thunk group bumps at its start, if any member reads it.
     group_fb_.assign(groups_.size(), FeedbackCounter{});
     for (uint32_t g = 0; g < groups_.size(); ++g) {
         const Members& ords = entry_group[groups_[g].front()];
@@ -250,9 +235,6 @@ void Backend::plan_feedback() {
     for (size_t o = 0; o < feedback_.owners.size(); ++o) {
         const feedback::Owner& owner = feedback_.owners[o];
         auto* const            ty    = llvm::ArrayType::get(b_.getInt64Ty(), owner.counters);
-        // External: the JIT reads the counters back by this name after the run.
-        // Defined here, so local to whatever links it: under a small code model
-        // instruction selection that optimizes bumps a counter with one `inc` of a pc-relative address.
         auto* const gv = new llvm::GlobalVariable(envs[o]->llmod,
                                                   ty,
                                                   false,
@@ -278,7 +260,6 @@ void Backend::emit_group_count(uint32_t g) {
 
 namespace {
 
-// A site's generated-branch ordinal when it reports one of the IR's branches.
 constexpr uint32_t kIrSite = UINT32_MAX;
 
 constexpr llvm::StringLiteral kSiteKind = "clotho.site";
@@ -396,7 +377,6 @@ namespace clotho::ir {
 
 namespace {
 
-// `counts` as branch weights, scaled into LLVM's 32-bit range.
 llvm::MDNode* branch_weights(llvm::LLVMContext& ctx, std::span<const uint64_t> counts) {
     const uint64_t                 most  = counts.empty() ? 0 : *std::ranges::max_element(counts);
     const uint64_t                 scale = most / UINT32_MAX + 1;
@@ -419,7 +399,6 @@ void apply_profile(llvm::Module& m, const feedback::Weights& weights) {
     }
     llvm::LLVMContext& ctx  = m.getContext();
     const unsigned     kind = ctx.getMDKindID(backend::kSiteKind);
-    // The last body looked up: a function's sites mostly name one.
     const llvm::MDNode*          last_body = nullptr;
     const feedback::BodyWeights* bw        = nullptr;
     for (llvm::Function& f : m) {

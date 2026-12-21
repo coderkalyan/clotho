@@ -6,8 +6,6 @@ namespace clotho::ir::backend {
 
 namespace {
 
-// The lvalue of a StoreNb or StoreNbGated, the two nonblocking stores that commit
-// in the current instant's NBA region.
 Index plain_nba_lvalue(const Ir& ir, Index store) {
     return ir.tag(store) == Inst::Tag::StoreNb ? ir.payload(store).binary.l : ir.payload(store).op_extra.op;
 }
@@ -16,10 +14,8 @@ Index plain_nba_lvalue(const Ir& ir, Index store) {
 
 Backend::NbaTarget Backend::nba_target(const Ir& ir, Index lv) const {
     const LvalueRoot r = lvalue_root(ir, lv);
-    // A member reached through a virtual interface stages through the
-    // REPRESENTATIVE's def-local shadow fields and block ordinal; which
-    // instance's shadow those name is resolved at run time from the handle
-    // (LValue::vif_ctx), exactly as a reused definition's own body does.
+    // A member through a virtual interface uses the representative's shadow fields;
+    // the instance is resolved at runtime from the handle.
     if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
         return { ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal, r.whole };
     }
@@ -29,10 +25,7 @@ Backend::NbaTarget Backend::nba_target(const Ir& ir, Index lv) const {
     return { ir.payload(r.root).signal, r.whole };
 }
 
-// Whether an lvalue select chain contains a runtime-indexed select (BitSelect /
-// DynPartSelect), i.e. its written-bit mask is not a compile-time constant. A
-// constant-index BitSelect is treated as dynamic too (conservative — the field is
-// allocated but the commit still uses a constant mask when bit_off folds).
+// A constant-index BitSelect is treated as dynamic too (conservative).
 bool Backend::lvalue_has_dynamic_select(const Ir& ir, Index lv) {
     for (;;) {
         switch (ir.tag(lv)) {
@@ -52,9 +45,7 @@ bool Backend::lvalue_has_dynamic_select(const Ir& ir, Index lv) {
     }
 }
 
-// Whether an lvalue chain contains a bit/part-select (a within-element select
-// for a memory: BitSelect / PartSelect / DynPartSelect), as opposed to only an
-// ElemSelect array index. Determines whether an array target needs a write mask.
+// Whether an lvalue chain contains a bit/part-select (determines whether an array target needs a write mask).
 bool Backend::lvalue_has_subselect(const Ir& ir, Index lv) {
     for (;;) {
         switch (ir.tag(lv)) {
@@ -75,9 +66,6 @@ bool Backend::lvalue_has_subselect(const Ir& ir, Index lv) {
     }
 }
 
-// Whether an lvalue chain contains an unpacked-array element select (a
-// runtime element index). For an aggregate NBA target this discriminates a
-// static-path leaf (block-commit shadow) from a runtime one (deferred path).
 bool Backend::lvalue_has_elem_select(const Ir& ir, Index lv) {
     for (;;) {
         switch (ir.tag(lv)) {
@@ -98,29 +86,18 @@ bool Backend::lvalue_has_elem_select(const Ir& ir, Index lv) {
     }
 }
 
-// Whether an lvalue chain designates a `string` place: walked down from the
-// root's own type, since this runs BEFORE lowering (nba_classify_ir) and there
-// is no LValue yet. True for a whole string signal / local, a string member of
-// an unpacked struct, and a string element of a fixed unpacked array, composed
-// to any depth — exactly the places whose NBA record must hold an owned handle
-// rather than bytes.
 bool Backend::lvalue_is_string_place(const Ir& ir, Index lv) const {
     const Ref leaf = lvalue_place_type(ir, lv);
     return leaf != Ref::Invalid && std::get<Type>(mod_.pool.get(leaf)).kind == Type::Kind::String;
 }
 
-// The IR type an lvalue chain designates, or Ref::Invalid for a shape whose
-// type cannot be walked statically (a bit / part select, a container element, a
-// handle deref — none of which can be a string place).
+// Returns Ref::Invalid for shapes that cannot be walked statically (bit/part select, container element).
 Ref Backend::lvalue_place_type(const Ir& ir, Index lv) const {
     switch (ir.tag(lv)) {
         case Inst::Tag::Signal:
             return mod_.signal(ir.payload(lv).signal).type;
         case Inst::Tag::IfaceSignal:
-            // A member reached through a virtual interface handle: its type is the
-            // representative's, as nba_target takes the representative's signal. Without this
-            // a whole string through a handle was classified as a scalar array-queue write
-            // while lowering staged a string record, which nothing committed.
+        // Uses the representative's type, as nba_target takes the representative's signal.
             return mod_.signal(ir.extra_data<IfaceMember>(ir.payload(lv).op_extra.extra).signal).type;
         case Inst::Tag::Local:
             return ir.payload(lv).local.type;
@@ -143,19 +120,7 @@ Ref Backend::lvalue_place_type(const Ir& ir, Index lv) const {
     }
 }
 
-// Register a nonblocking intra-assignment (or inertial continuous-assign)
-// target and record how its deferred record must be shaped. The record reuses
-// plain NBA's lvalue encoding, so each target shape mirrors the masking rule
-// of its plain-NBA sibling: a scalar select is masked whenever it is not the
-// whole signal (like nba_partial), while an array element or aggregate leaf is
-// masked only for a select *below* the element/leaf (like arr_masked /
-// agg_masked) because a whole-element write replaces the element outright.
-//
-// An array target must NOT be marked `nba`: array signals are deliberately
-// never block-commit targets (their writes are per element) and instead wake through
-// service_any_waiters, as the block commit's edge facts need a whole-signal word --
-// Every other shape
-// keeps the flag, exactly as a plain NBA to the same target would set it.
+// An array target must NOT be marked `nba`: array signals are never block-commit targets.
 void Backend::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t) {
     SignalSlot& s  = slots_[static_cast<uint32_t>(t.sig)];
     const Ref   ty = mod_.signals()[static_cast<uint32_t>(t.sig)].type;
@@ -181,11 +146,6 @@ void Backend::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget&
     }
 }
 
-// Classify the plain NBAs to signals that also take timed ones. Such a write copies
-// itself onto the ready list (emit_intra_nba_ordered), so the record has to be able to
-// encode its shape: classifying it as an intra site too sets the flags the record
-// type is built from (`intra_masked`, `intra_ptr`). The set of intra targets is
-// complete only after every body has been scanned, hence a second pass.
 void Backend::classify_ordered_plain(const Ir& ir) {
     if (intra_nba_sigs_.empty()) {
         return;
@@ -197,26 +157,17 @@ void Backend::classify_ordered_plain(const Ir& ir) {
         }
         const Index     lv_idx = plain_nba_lvalue(ir, idx);
         const NbaTarget t      = nba_target(ir, lv_idx);
-        // A string place stages an owned handle, which the record does not hold; its
-        // writes take the string path and are not copied.
         if (is_intra_target(t.sig) && !lvalue_is_string_place(ir, lv_idx)) {
             classify_intra_target(ir, lv_idx, t);
         }
     }
 }
 
-// Mark NBA-target signals reached by one IR body (a process or a task): set
-// `nba`, `nba_partial` (any bit/part-select site), `nba_dyn` (any runtime-indexed
-// select), and collect unpacked-array targets for the runtime deferred queue.
 void Backend::nba_classify_ir(const Ir& ir) {
     const auto sigs = mod_.signals();
     for (size_t k = 0; k < ir.inst_count(); ++k) {
         const auto idx = static_cast<Index>(k);
-        // A nonblocking intra-assignment delay (`x <= #d y`) or an inertial
-        // continuous-assignment delay (`assign #d x = y`, LRM 10.3.3). The
-        // value is held in a deferred record on the wheel, not the shadow, so
-        // the target is tracked separately for the intra-commit loop;
-        // classify_intra_target also decides the record's shape.
+        // LRM 10.3.3: value held in a deferred record on the wheel, not the shadow.
         if (ir.tag(idx) == Inst::Tag::StoreNbDelay ||
             ir.tag(idx) == Inst::Tag::StoreInertialDelay) {
             const NbaTarget t = nba_target(ir, ir.payload(idx).op_extra.op);
@@ -228,21 +179,15 @@ void Backend::nba_classify_ir(const Ir& ir) {
             }
             continue;
         }
-        // A nonblocking intra-assignment event (`x <= @e y`): the target is an
-        // intra target (deferred record + NBA-region commit), and the trigger
-        // (signal, edge) gets a dense id so both wake paths can fire its records.
+        // Target is an intra target (deferred record + NBA-region commit).
         if (ir.tag(idx) == Inst::Tag::StoreNbEvent) {
             const NbaTarget t = nba_target(ir, ir.payload(idx).op_extra.op);
             classify_intra_target(ir, ir.payload(idx).op_extra.op, t);
-            // Every LISTED trigger needs its own dense id: `@(a or b)` puts the
-            // record on both lists, and signal_has_waiters / has_bucket key edge
-            // detection off `trigger_id(sig, e) >= 0`, so a listed signal that
-            // nothing else is sensitive to still has to be watched.
+            // Every listed trigger needs its own dense id even when no other process is sensitive to it.
             const auto trigs = ir.intra_trigs(ir.payload(idx).op_extra.extra);
             for (const IntraTrigger& tr : trigs) {
                 if (mod_.signals()[static_cast<uint32_t>(tr.signal)].is_event) {
-                    // Waits on the event OBJECT (trigger_id_value), so it takes no
-                    // dense id and needs no signal-edge detection.
+                    // Event-object trigger: no dense id needed.
                     design_uses_event_triggers_   = true;
                     design_uses_intra_event_objs_ = true;
                     continue;
@@ -258,9 +203,6 @@ void Backend::nba_classify_ir(const Ir& ir) {
             continue;
         }
         if (ir.tag(idx) == Inst::Tag::EventTriggerNbEvent) {
-            // `->> @(x) e` needs a dense trigger id on the watched (signal,
-            // edge) -- the same id space the intra-assignment event mechanism
-            // uses -- so the wake can find its registrations.
             const auto info = ir.extra_data<EventDetachInfo>(ir.payload(idx).op_extra.extra);
             if (mod_.signals()[static_cast<uint32_t>(info.signal)].is_event) {
                 design_uses_event_triggers_ = true;
@@ -275,38 +217,20 @@ void Backend::nba_classify_ir(const Ir& ir) {
             continue;
         }
         if (ir.tag(idx) == Inst::Tag::EventTriggerNb) {
-            // `->> e` defers its wake to the NBA region. The target is a handle,
-            // so there is no compile-time event to record: the region drains a
-            // runtime pending chain instead, and only needs to know the design
-            // contains at least one such trigger.
             design_uses_nb_events_ = true;
             continue;
         }
         if (ir.tag(idx) == Inst::Tag::EventTriggerNbDelayed) {
-            // `->> #d e` arms a wheel timer for a positive delay, but a zero one
-            // (a literal `#0`, or a runtime value that is 0 or x/z, LRM 9.4.1)
-            // pends the event like `->> e`, so the NBA region needs its chain. The
-            // delay reaches here as arithmetic over a constant, not a constant
-            // itself, so this cannot tell a nonzero literal from a runtime value;
-            // the cost is one pointer test per NBA check in such a design.
+            // LRM 9.4.1: a zero delay pends the event in the NBA region.
             design_uses_nb_events_ = true;
             continue;
         }
-        // A whole-container nonblocking assignment (`q <= rhs`, `d <= rhs`,
-        // `a <= rhs` -- its own op): the target signal defers a staged deep copy
-        // into a per-signal buffer, moved into the live handle in the NBA region.
         if (ir.tag(idx) == Inst::Tag::HandleCopyNb) {
             const NbaTarget t = nba_target(ir, ir.payload(idx).op_extra.op);
             if (std::find(handle_nba_sigs_.begin(), handle_nba_sigs_.end(), t.sig) ==
                 handle_nba_sigs_.end()) {
                 handle_nba_sigs_.push_back(t.sig);
-                // The CONTAINER's type, taken from the op the way staging does.
-                // Deriving it from the signal instead does not work: the signal
-                // may be a fixed array OF containers, or a struct with a
-                // container member, and then its type is the array or the
-                // struct. The commit sizes its record and picks its move
-                // function from this, so a mismatch reads a queue's 32 bytes
-                // out of an 8-byte assoc handle.
+                // Container type comes from the op, not the signal: the signal may be an array of containers.
                 handle_nba_types_.push_back(
                   ir.extra_data<QueueArg>(ir.payload(idx).op_extra.extra).queue_type);
             }
@@ -317,36 +241,18 @@ void Backend::nba_classify_ir(const Ir& ir) {
         }
         const Index     lv_idx = plain_nba_lvalue(ir, idx);
         const NbaTarget t      = nba_target(ir, lv_idx);
-        // An NBA to any string PLACE — a whole string signal, a string member of
-        // an unpacked struct, a string element of a fixed array — takes its own
-        // record range: the staged value is an owned rt_string, which neither the
-        // plane shadow nor the byte-image array / aggregate records can hold. The
-        // record carries the leaf's destination pointer, so one range per ROOT
-        // signal serves every leaf of it. Must precede the aggregate and array
-        // branches below, which would otherwise claim the same store.
+        // Must precede the aggregate branch: a string takes its own record, not the plane shadow.
         if (lvalue_is_string_place(ir, lv_idx)) {
             if (std::find(string_nba_sigs_.begin(), string_nba_sigs_.end(), t.sig) == string_nba_sigs_.end()) {
                 string_nba_sigs_.push_back(t.sig);
             }
             continue;
         }
-        // Nonblocking assignment into an aggregate. A STATIC-path leaf (struct
-        // fields only) commits through the per-leaf aggregate shadow (block
-        // commit). A leaf reached through a runtime array index has no
-        // compile-time address, so it defers a (dest-slot-pointer, value)
-        // record replayed by memcpy — the aggregate analogue of the array
-        // deferred queue. A signal can take both paths (different sites).
         if (contains_struct(sigs[static_cast<uint32_t>(t.sig)].type)) {
             SignalSlot& s       = slots_[static_cast<uint32_t>(t.sig)];
             const bool  runtime = lvalue_has_elem_select(ir, lv_idx);
             const bool  partial = lvalue_has_subselect(ir, lv_idx);
             s.nba               = true;
-            // A static whole-leaf write commits from the block shadow; a
-            // runtime array index OR a partial (bit/part-select) leaf write
-            // defers (the partial one needs a masked read-modify-write). So does every
-            // write to a member some handle writes (SignalSlot::vif_rec): the block
-            // commit addresses the writer's own instance, and the destination here is
-            // whichever instance the handle named.
             if (runtime || partial || s.vif_rec) {
                 if (std::find(agg_nba_sigs_.begin(), agg_nba_sigs_.end(), t.sig) == agg_nba_sigs_.end()) {
                     agg_nba_sigs_.push_back(t.sig);
@@ -357,11 +263,7 @@ void Backend::nba_classify_ir(const Ir& ir) {
             }
             continue;
         }
-        // A member some handle nonblocking-writes takes the same deferred
-        // queue, for the same reason an array element does: the destination is
-        // not a compile-time address. Every writer routes here, including the
-        // interface's own and a module port's, so the instant's writes commit
-        // in execution order rather than split across two phases.
+        // All writers to a vif member route to the deferred queue so writes commit in execution order.
         if (slots_[static_cast<uint32_t>(t.sig)].vif_rec) {
             if (std::find(array_nba_sigs_.begin(), array_nba_sigs_.end(), t.sig) ==
                 array_nba_sigs_.end()) {
@@ -379,17 +281,12 @@ void Backend::nba_classify_ir(const Ir& ir) {
             }
             continue;
         }
-        // An unpacked-array element NBA uses the runtime deferred queue, not
-        // the per-signal shadow; record the array signal for wake servicing.
-        // (slot.is_array is not set until the placement loop below, so test
-        // the type directly here.)
+        // (slot.is_array is not set until the placement loop below, so the type is tested directly.)
         if (std::get<Type>(mod_.pool.get(sigs[static_cast<uint32_t>(t.sig)].type)).kind ==
             Type::Kind::UnpackedArray) {
             if (std::find(array_nba_sigs_.begin(), array_nba_sigs_.end(), t.sig) == array_nba_sigs_.end()) {
                 array_nba_sigs_.push_back(t.sig);
             }
-            // A within-element bit/part-select (below the element index) means
-            // this array's deferred records must carry a write mask.
             if (lvalue_has_subselect(ir, lv_idx)) {
                 slots_[static_cast<uint32_t>(t.sig)].arr_masked = true;
             }
@@ -402,20 +299,14 @@ void Backend::nba_classify_ir(const Ir& ir) {
     }
 }
 
-// Find every NBA-target signal across all processes and tasks and mark its slot:
-// `nba`, `nba_partial` and the rest of its shape. A task NBA stages
-// into the same per-signal shadow and commits in its caller's NBA region, so its
-// targets must be classified here too. Bucket assignment happens later in
-// build_nba_state once widths are final.
+// Must run before build_nba_state (nba flags).
 void Backend::nba_classify() {
     trigger_id_.assign(mod_.signals().size(), { -1, -1, -1 });
     intra_trigger_edge_.assign(mod_.signals().size(), { false, false, false });
     for (const Process& p : mod_.processes()) {
         nba_classify_ir(p.ir);
     }
-    // Scan every subroutine body: a nonblocking assignment to a module signal is
-    // legal in both a task and a function (LRM 13.4.4), and either stages into the
-    // signal's shadow. A subroutine with no NBA records nothing.
+    // LRM 13.4.4: a nonblocking assignment in a task stages into the signal's shadow.
     for (uint32_t i = 0; i < mod_.function_count(); ++i) {
         nba_classify_ir(mod_.function(static_cast<FunctionId>(i)).ir);
     }
@@ -425,9 +316,7 @@ void Backend::nba_classify() {
     for (uint32_t i = 0; i < mod_.function_count(); ++i) {
         classify_ordered_plain(mod_.function(static_cast<FunctionId>(i)).ir);
     }
-    // The shadow is layout: every instance of a unit stages the same fields,
-    // so a signal one instance nonblocking-writes from outside (a hierarchical
-    // NBA) gets a shadow in all of them (join_twin_slots).
+    // Shadow is layout: a signal one instance writes from outside gets a shadow in all instances.
     for (const std::vector<Signal>& set : facts_.unit_twins) {
         bool nba = false, partial = false, dyn = false, agg = false;
         for (const Signal sig : set) {
@@ -445,9 +334,7 @@ void Backend::nba_classify() {
             s.nba_agg     = agg;
         }
     }
-    // The ids a signal has are record fields at def-local ordinals, so every
-    // instance of a unit must have the same ones: a buffer one instance's
-    // writers need (a hierarchical NBA into one twin only) exists in all of them.
+    // Record fields are at def-local ordinals, so every instance must have the same ones.
     for (const std::vector<Signal>& set : facts_.unit_twins) {
         bool am = false, gm = false, im = false, ip = false;
         uint32_t it = 0;
@@ -508,17 +395,11 @@ void Backend::nba_classify() {
     }
 }
 
-// Build the nonblocking-assignment update state: which scalar targets commit
-// through blocks, and the enqueue stub their stores call. A block's commit code
-// is emitted with the lowering of the body that registers it (emit_block_commits),
-// in that body's unit; the table of descriptors and the stub's body are root
-// glue, built once the block count is known (finalize_block_nba). Must run
-// after build_state_layout (nba flags).
+// Must run after build_state_layout (nba flags).
 void Backend::build_nba_state() {
     auto* i32       = llvm::Type::getInt32Ty(ctx_);
     const auto sigs = mod_.signals();
 
-    // Every scalar (non-array) NBA target commits through the block-commit path.
     for (uint32_t i = 0; i < sigs.size(); ++i) {
         SignalSlot& s = slots_[i];
         if (s.nba) {
@@ -526,10 +407,7 @@ void Backend::build_nba_state() {
         }
     }
 
-    // Declare the block-commit enqueue stub up front so StoreNb lowering can call
-    // it (its body + the worklist/pending globals are emitted post-lowering by
-    // finalize_block_nba, once the block count is known). Declared only when some
-    // signal actually takes the block path.
+    // Declared up front; body is emitted post-lowering by finalize_block_nba.
     const bool any_block = std::any_of(slots_.begin(), slots_.end(), [](const SignalSlot& s) { return s.nba_block; });
     if (any_block) {
         auto* fnty = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), { i32 }, false);
@@ -538,20 +416,10 @@ void Backend::build_nba_state() {
     }
 }
 
-// Register the current straight-line block (the live insert basic block) as the
-// owner of a whole-signal scalar NBA to `sig`. The first whole-scalar StoreNb in
-// a block emits one enqueue call (deduped at runtime by block_pending); every
-// target in the block is gathered into the block's commit function. Keyed on the
-// LLVM insert block, so back-to-back fused members that share one block coalesce
-// into a single enqueue + commit.
+// Keyed on the current insert block, so fused members sharing one block coalesce into a single enqueue.
 void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) {
-    // The record's block-id fields are indexed by a group's process ordinal or by a
-    // subroutine's ordinal in its unit; a body that belongs to no instance keeps its
-    // absolute ids.
     const bool in_group = own_anchor_ != SignalSlot::no_anchor;
-    // Open a new block on the first NBA of a segment (the enqueue call is emitted
-    // once, here, at that first store's insert point; it runs unconditionally
-    // because same-epoch stores are straight-line co-executed).
+    // Enqueue call emitted once at the first store; runs unconditionally because same-epoch stores are co-executed.
     if (cur_block_epoch_ != static_cast<int64_t>(cur_seg_epoch_)) {
         cur_block_id_    = static_cast<uint32_t>(block_commits_.size());
         block_commits_.push_back({});
@@ -559,12 +427,6 @@ void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) 
         cur_block_epoch_ = static_cast<int64_t>(cur_seg_epoch_);
         llvm::Value* id  = b_.getInt32(cur_block_id_);
         if (in_group) {
-            // Instance-relative: the instance record's field for this function
-            // (a single-scope group, or a member of a group spanning instances)
-            // holds its first block id, and a later block adds its local
-            // ordinal -- a function's blocks are id-contiguous because they
-            // open only while it lowers. main stores the first id once the
-            // ids are known (ctx_blk_fills_).
             Anchor&        a     = anchors_[own_anchor_];
             const uint32_t field = cur_fn_ != nullptr ? a.ctx_subblk_base + cur_sub_ordinal_ : a.ctx_blk_base + own_ordinal_;
             if (group_first_block_ < 0) {
@@ -582,8 +444,7 @@ void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) 
     if (it == sigs.end()) {
         sigs.push_back({ sig, mask, dynamic, nba_hold_ });
     } else {
-        // Every write rooted at a forceable variable is gated in the frontend
-        // (store_or_gate), so the block's writes to one signal agree on the hold.
+        // Writes to one signal in a block agree on the hold (store_or_gate gates them in the frontend).
         if (it->hold != nba_hold_) {
             throw BackendError{ "internal: gated and ungated nonblocking writes to one signal in one block" };
         }
@@ -594,8 +455,6 @@ void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) 
     }
 }
 
-// Sentinel stored in a block's `next` when it is not enqueued (doubles as the
-// dedup marker); distinct from null, which marks the chain end.
 llvm::Constant* Backend::block_not_queued() {
     return llvm::ConstantExpr::getIntToPtr(llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx_), 1),
                                            llvm::PointerType::getUnqual(ctx_));
@@ -606,10 +465,6 @@ llvm::StructType* Backend::nba_desc_ty() {
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr });
 }
 
-// Threaded-dispatch tail of a block's commit function, emitted at its single exit
-// after the copy/service work: reset this block's link to NOT_QUEUED, then
-// musttail-call the commit function of the next pending block (or ret at the chain
-// end). `desc` is the block's own descriptor, whose `next` is that link.
 void Backend::emit_block_commit_tail(llvm::Value* desc) {
     auto*        ptr   = llvm::PointerType::getUnqual(ctx_);
     auto*        nullp = llvm::ConstantPointerNull::get(ptr);
@@ -632,10 +487,6 @@ void Backend::emit_block_commit_tail(llvm::Value* desc) {
     b_.CreateRetVoid();
 }
 
-// The commit function of every block a lowering registered (block ids from `first`
-// on), emitted at the end of that lowering, in the module it went into: the
-// writer's unit, or root for a body of no instance. They are named from `owner`, the
-// function that lowering made, so a unit's symbols stay a function of the unit.
 void Backend::emit_block_commits(uint32_t first, llvm::Function* owner) {
     const auto n = static_cast<uint32_t>(block_commits_.size());
     for (uint32_t id = first; id < n; ++id) {
@@ -643,14 +494,7 @@ void Backend::emit_block_commits(uint32_t first, llvm::Function* owner) {
     }
 }
 
-// Emit block `id`'s commit function `void(desc)`: one straight-line copy body per
-// whole-signal scalar target the block writes (shadow planes -> live state) and,
-// where the target has waiters, service its wait queues; then the threaded tail.
-// It is code of the writer's unit: the instance it commits for is the record its
-// descriptor holds, and everything of that instance (and of the others the writer
-// reaches through bindings) is addressed through records, exactly as the stores
-// that staged the block did -- so the instances of a unit that share the writer's
-// code share this function too, each with its own descriptor.
+// Code of the writer's unit: each instance of a unit shares this function with its own descriptor.
 void Backend::emit_block_commit_fn(uint32_t id, const std::string& name) {
     BlockCommit& bc    = block_commits_[id];
     auto*        voidty = llvm::Type::getVoidTy(ctx_);
@@ -660,9 +504,6 @@ void Backend::emit_block_commit_fn(uint32_t id, const std::string& name) {
     fn->getArg(0)->setName("desc");
     bc.fn = fn;
 
-    // The body being lowered is the caller's: put back what this changes.
-    // emit_block_commit_body's service and VCD helpers build control flow at the
-    // insert point and read the context of the writer.
     llvm::IRBuilderBase::InsertPoint saved_ip     = b_.saveIP();
     llvm::Function* const            saved_fn     = fn_;
     llvm::Value* const               saved_state  = state_;
@@ -693,24 +534,16 @@ void Backend::emit_block_commit_fn(uint32_t id, const std::string& name) {
     b_.restoreIP(saved_ip);
 }
 
-// Block `id`'s commit body: one straight-line copy per signal (no loop), using
-// compile-time slot/shadow offsets within the writer's record. Emits into the
-// current insert point (own_anchor_ / own_ctx_ already those of the writer). A target
-// without waiters skips the edge compute and the wait-queue scan entirely.
+// No loop per signal; uses compile-time slot/shadow offsets.
 void Backend::emit_block_commit_body(uint32_t id) {
     for (const BlockSig& bs : block_commits_[id].sigs) {
         const SignalSlot& s = slot_of(bs.sig);
-        // A signal of another instance, which the writer reaches through a binding,
-        // finds its storage in the binding and its shadow, wake buckets, ids and
-        // dump-var index in the signal's port, as the store that staged it did.
         if (s.nba_agg) {
             assert(bs.hold.force == NbaHold::no_hold && "a force target is never an unpacked aggregate");
             emit_agg_commit(bs.sig, bs.mask);
             continue;
         }
-        // A force or procedural `assign` active now overrides the update (LRM
-        // 10.6.2 decides when the update happens, not when the NBA executed): skip
-        // the merge and the wake, and only clear the dirty mask for the next instant.
+        // LRM 10.6.2: a force or procedural assign active now overrides the update.
         llvm::BasicBlock* after_hold = nullptr;
         if (bs.hold.force != NbaHold::no_hold) {
             auto* fn     = b_.GetInsertBlock()->getParent();
@@ -790,9 +623,7 @@ void Backend::emit_block_commit_body(uint32_t id) {
     }
 }
 
-// Whether a force or procedural `assign` holds a gated NBA target now: either
-// state signal nonzero, read from wherever the writer's code reaches it (its own
-// record, or a binding when the state lives in another instance).
+// Read through the writer's binding when the state lives in another instance.
 llvm::Value* Backend::nba_hold_active(const NbaHold& hold) {
     const auto nonzero = [&](Signal sig) {
         const SignalSlot& g = slot_of(sig);
@@ -809,9 +640,6 @@ llvm::Value* Backend::nba_hold_active(const NbaHold& hold) {
     return active;
 }
 
-// The state signals a StoreNbGated names. Through a virtual interface handle an
-// operand is IfaceSignal(handle, state); the state named is then the
-// representative's, at the def-local position every instance shares.
 NbaHold Backend::nba_hold_of(const Ir& ir, Index store) {
     const auto info  = ir.extra_data<StoreNbGatedInfo>(ir.payload(store).op_extra.extra);
     const auto state = [&](Index lv) {
@@ -826,8 +654,6 @@ NbaHold Backend::nba_hold_of(const Ir& ir, Index store) {
     return hold;
 }
 
-// Pointer to an aggregate leaf's mm (0) / z (1) field, via the leaf's static
-// constant GEP path from the aggregate storage root.
 llvm::Value* Backend::agg_leaf_ptr(llvm::Value*                 base,
                                    llvm::Type*                  root_ty,
                                    const std::vector<uint32_t>& path,
@@ -842,11 +668,7 @@ llvm::Value* Backend::agg_leaf_ptr(llvm::Value*                 base,
     return b_.CreateInBoundsGEP(root_ty, base, idx);
 }
 
-// Commit an aggregate NBA target within a block: copy each static leaf whose
-// leaf-set bit is set from its shadow slot to live storage, then wake level
-// (Any-edge) readers if any leaf changed. A leaf is a whole slot (not a bit
-// range), so this copies planes, not masked words; edge sensitivity on an
-// aggregate member is rejected in the frontend, so Any is the only bucket.
+// A leaf is a whole slot (no masked words); only Any-edge readers are woken.
 void Backend::emit_agg_commit(Signal sig, const llvm::APInt& mask) {
     const SignalSlot& s       = slot_of(sig);
     llvm::Value*      live    = storage_ptr(s);
@@ -883,10 +705,6 @@ void Backend::emit_agg_commit(Signal sig, const llvm::APInt& mask) {
     }
 }
 
-// Finalize the block-commit path after all bodies are lowered: the table of block
-// descriptors by block id (the commit function and the writer's record of each, which
-// are what link a unit's commit code to its instances) and the threaded-dispatch
-// head, then the enqueue stub's body. No-op when the path was never used.
 void Backend::finalize_block_nba() {
     own_anchor_ = SignalSlot::no_anchor;
     if (nba_block_enqueue_fn_ == nullptr) {
@@ -903,8 +721,6 @@ void Backend::finalize_block_nba() {
                                 : static_cast<llvm::Constant*>(nullp);
         descs.push_back(llvm::ConstantStruct::get(desc_ty, { sym(bc.fn), rec, block_not_queued() }));
     }
-    // A declared-but-unused stub (no block ever registered) still needs a body to
-    // verify; it is never called.
     if (descs.empty()) {
         descs.push_back(llvm::ConstantAggregateZero::get(desc_ty));
     }
@@ -914,9 +730,6 @@ void Backend::finalize_block_nba() {
     block_head_gv_ = new llvm::GlobalVariable(env_->llmod, ptr, false, llvm::GlobalValue::InternalLinkage,
                                               llvm::ConstantPointerNull::get(ptr), "clotho.nba_block_head");
 
-    // Enqueue stub body: if block id is not queued (its descriptor's `next` is
-    // NOT_QUEUED), push it on the intrusive chain (next = block_head; block_head =
-    // the descriptor); else it is already pending, so do nothing.
     auto* entry = llvm::BasicBlock::Create(ctx_, "entry", nba_block_enqueue_fn_);
     auto* push  = llvm::BasicBlock::Create(ctx_, "push", nba_block_enqueue_fn_);
     auto* done  = llvm::BasicBlock::Create(ctx_, "done", nba_block_enqueue_fn_);
@@ -934,21 +747,13 @@ void Backend::finalize_block_nba() {
 }
 
 
-// Whether any nonblocking update is staged: the block-commit chain head, the
-// shared array / aggregate / queue record buffers, the intra-assignment
-// record pools, and each `->> e` pending flag.
-//
-// Every one of these is CONSUMED by emit_nba_commit, so this test re-arms:
-// asking it again later in the same instant reports only what was staged
-// since the last commit. That is what lets the Re-NBA region reuse both
-// halves after the NBA region has already run and cleared them.
+// Each check is consumed by emit_nba_commit, so calling again reports only what staged since
+// the last commit. This lets the Re-NBA region reuse both paths.
 llvm::Value* Backend::emit_nba_any_staged() {
     auto*        ptr_ty = llvm::PointerType::getUnqual(ctx_);
     llvm::Value* any    = b_.getFalse();
     if (!array_nba_sigs_.empty() || !agg_nba_sigs_.empty() || !handle_nba_sigs_.empty() ||
         !string_nba_sigs_.empty()) {
-        // rt_nba_arr_any is the total across the shared array + aggregate +
-        // queue + string buffers.
         any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(nba_arr_any_fn(), {}), b_.getInt32(0)));
     }
     if (!block_commits_.empty()) {
@@ -959,7 +764,6 @@ llvm::Value* Backend::emit_nba_any_staged() {
         any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(intra_any_fn(), {}), b_.getInt32(0)));
     }
     if (design_uses_nb_events_) {
-        // Any `->> e` staged this instant: the pending chain is non-empty.
         llvm::Value* head = b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), sym(event_pend_head_gv_));
         any = b_.CreateOr(
           any, b_.CreateICmpNE(head, llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_))));
@@ -967,24 +771,11 @@ llvm::Value* Backend::emit_nba_any_staged() {
     return any;
 }
 
-// Commit every staged nonblocking update at the builder's insert point. The
-// emitted code is left unterminated, so the caller supplies the branch: the
-// NBA region loops back to the active drain, the Re-NBA region to the
-// reactive one.
-//
-// Position-independent by construction -- every block this creates hangs off
-// b_.GetInsertBlock()->getParent(), as do the four commit helpers it calls --
-// which is what makes a second copy after the Reactive region possible.
 void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t region) {
-    // Root code: the whole-design commit names the design-wide numbers of the NBA
-    // record buffers it drains (arr_idx, handle_buf_idx, ...), so it is never lowered
-    // as a shared unit's code.
     assert(!share_active_ && "the whole-design NBA commit is code of root, never of a shared unit");
     emit_trace_nba_pass(true, region);
     auto*      ptr_ty   = llvm::PointerType::getUnqual(ctx_);
     const bool uses_vcd = design_uses_vcd();
-    // Block-commit scalar NBAs: call the head block's commit function; it
-    // musttail-chains through every pending block and returns here.
     if (!block_commits_.empty()) {
         auto*        cfn    = b_.GetInsertBlock()->getParent();
         auto*        run    = llvm::BasicBlock::Create(ctx_, "nblk.run", cfn);
@@ -999,9 +790,6 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
         b_.CreateBr(after);
         b_.SetInsertPoint(after);
     }
-    // Deferred writes through a runtime array index: replay each array's
-    // typed records and each aggregate's memcpy records (both from the
-    // shared rt_nba_arr_* buffers), waking Any-edge readers, then reset.
     if (!array_nba_sigs_.empty() || !agg_nba_sigs_.empty() || !handle_nba_sigs_.empty() ||
         !string_nba_sigs_.empty()) {
         for (const Signal sig : array_nba_sigs_) {
@@ -1016,10 +804,7 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
         for (const Signal sig : string_nba_sigs_) {
             emit_string_whole_commit(sig);
         }
-        // VCD: touch each dumped array that took an NBA write this instant,
-        // so the flush scans its elements only on write instants (not every
-        // instant). The runtime queue has no per-element index, so touch the
-        // whole element range; the flush diff still emits only what changed.
+        // No per-element index in the runtime queue: touch the whole range; the flush diff suppresses unchanged.
         if (uses_vcd) {
             for (const Signal sig : array_nba_sigs_) {
                 if (vcd_index_[static_cast<uint32_t>(sig)] < 0 || slot_of(sig).vif_rec) {
@@ -1059,22 +844,10 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
     emit_trace_nba_pass(false, region);
 }
 
-// Per intra-NBA signal: dense id and the record StructType. The rt_timer
-// (fields 0-1) sits at offset 0 so the record base is the timer pointer handed
-// to the wheel; the runtime reads `idx` (field 2) to route the fire and owns
-// `seq` (field 3); `count` (field 4) is the `@e` event countdown (unused by
-// `#d`); `epoch` (field 5) is the inertial continuous-assign deschedule stamp
-// (unused by transport records). Header layout mirrors rt_intra_rec
-// (Runtime.h); the runtime never interprets the tail.
-//
-// The tail carries whatever the target shape needs, mirroring the plain-NBA
-// record for the same shape so the two read alike:
-//   scalar signal { iMM mm_val, [iW z_val], [iW mask] }
-//   array element { iMM mm_val, [iW z_val], [iW mask], ptr mm_ptr, [ptr z_ptr] }
-//   aggregate leaf { ptr dst, i32 nbytes, [i32 pad], [maxb x i8] payload, [maxb x i8] mask }
-// A scalar destination is re-derived at commit from storage_ptr (a link-time
-// constant); an array element or aggregate leaf must carry the pointer that
-// the select resolved to when the statement executed (LRM 9.4.5).
+// Header layout (fields 0-5): rt_timer, idx (routes fire), seq, count (#d vs @e countdown), epoch (inertial).
+// Tail layout: scalar { iMM, [iW z], [iW mask] }; array { same, ptr mm_ptr, [ptr z_ptr] };
+// aggregate { ptr dst, i32 nbytes, [i32 pad], [maxb x i8] payload, [maxb x i8] mask }.
+// An array element or aggregate leaf carries the destination pointer resolved at execution time (LRM 9.4.5).
 uint32_t Backend::intra_idx(Signal sig) const {
     const auto it = std::find(intra_nba_sigs_.begin(), intra_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(it - intra_nba_sigs_.begin());
@@ -1084,20 +857,12 @@ bool Backend::is_intra_target(Signal sig) const {
     return std::find(intra_nba_sigs_.begin(), intra_nba_sigs_.end(), sig) != intra_nba_sigs_.end();
 }
 
-// Whether this signal's intra records stage a class handle, which makes a record in flight a
-// GC root: until its delay elapses it may hold the only reference to the object it carries
-// (LRM 9.4.5 samples the right-hand side now and lets the program drop its own references).
-// Only an aggregate or an array gets here -- a scalar handle target is refused in the frontend --
-// and the answer is the type's, so a design that stages no handle emits exactly what it did.
+// Until the delay elapses, the record may hold the only reference to the object it carries (LRM 9.4.5).
 bool Backend::intra_rec_rooted(const SignalSlot& s) {
     return (s.is_agg || s.is_array) && queries_.reaches_class_handle(s.ir_type);
 }
 
-// Index of an aggregate record's payload; the mask follows it. The payload is a byte image of
-// one leaf's slot, so a handle leaf sits at its start, and a rooted record is scanned by the
-// collector one aligned word at a time (rt_gc_range_add): after `i32 nbytes` the payload would
-// start 4 bytes off a word boundary and the handle would be invisible. A pad moves it there --
-// for a rooted site only, so every other aggregate record keeps its layout.
+// A pad aligns the payload so the collector can scan the handle at a word boundary (intra_agg_payload).
 uint32_t Backend::intra_agg_payload(const SignalSlot& s) {
     return intra_rec_rooted(s) ? 9 : 8;
 }
@@ -1108,15 +873,11 @@ llvm::StructType* Backend::intra_rec_ty(const SignalSlot& s) {
     auto*                    i64 = b_.getInt64Ty();
     std::vector<llvm::Type*> f   = { ptr, ptr, i32, i32, i32, i64 };
     if (s.is_agg) {
-        // An aggregate has no flat value (s.width / s.slot_ty are unused), and
-        // one signal's leaves differ in width, so the payload is a byte image
-        // of the widest leaf replayed by memcpy -- exactly agg_rec_ty's
-        // width-agnostic encoding.
         auto* bytes = llvm::ArrayType::get(b_.getInt8Ty(), agg_max_leaf_bytes(s.ir_type));
         f.push_back(ptr);
         f.push_back(i32);
         if (intra_rec_rooted(s)) {
-            f.push_back(i32); // see intra_agg_payload
+            f.push_back(i32);
         }
         f.push_back(bytes);
         if (s.intra_masked) {
@@ -1140,28 +901,16 @@ llvm::StructType* Backend::intra_rec_ty(const SignalSlot& s) {
             f.push_back(ptr);
         }
         if (s.intra_ptr) {
-            // The instance the handle resolved to, so the commit's wake reports
-            // the transition of the instance the value actually landed in --
-            // mirrors arr_rec_ctx on the plain-NBA record for the same member.
             f.push_back(ptr);
         }
     }
     if (s.intra_trigs > 1) {
-        // The dense trigger ids this record registered on, so rt_intra_event_fire
-        // can remove it from the ones that did not fire. It lives in the RECORD
-        // rather than in a constant global because a trigger id is a per-INSTANCE
-        // id (a field of the instance record): twin instances of one definition
-        // share the emitted code and have different ids, so a baked-in array
-        // would name the wrong instance's triggers. Placed last so that adding it
-        // moves no existing tail index.
+        // Trigger ids live in the record (not a constant global) because a trigger id is per-instance.
         f.push_back(llvm::ArrayType::get(i32, s.intra_trigs));
     }
     return llvm::StructType::get(ctx_, f);
 }
 
-// Tail field indices of the scalar / array variant (mm_val=6, z_val=7 are
-// fixed). Each is meaningful only when the corresponding field exists, like
-// the arr_rec_* accessors.
 uint32_t Backend::intra_rec_mask(const SignalSlot& s) const {
     return s.has_z ? 8 : 7;
 }
@@ -1178,7 +927,6 @@ uint32_t Backend::intra_rec_ctx(const SignalSlot& s) const {
     return intra_rec_mm_ptr(s) + (s.has_z ? 2 : 1);
 }
 
-// Index of the trailing `[intra_trigs x i32]`; only when s.intra_trigs > 1.
 uint32_t Backend::intra_rec_trigs(const SignalSlot& s) {
     if (s.is_agg) {
         return intra_agg_payload(s) + (s.intra_masked ? 2 : 1);
@@ -1193,8 +941,6 @@ uint32_t Backend::intra_rec_trigs(const SignalSlot& s) {
     return i;
 }
 
-// Per array-NBA signal: dense id (buffer index) and the record StructType
-// { ptr mm_ptr, iMM mm_val, [ptr z_ptr, iW z_val], [iW mask] }.
 uint32_t Backend::arr_idx(Signal sig) const {
     const auto it = std::find(array_nba_sigs_.begin(), array_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(it - array_nba_sigs_.begin());
@@ -1211,14 +957,11 @@ llvm::StructType* Backend::arr_rec_ty(const SignalSlot& s) {
         f.push_back(int_ty(s.width));
     }
     if (s.vif_rec) {
-        // The instance the write landed in, so the replay can wake ITS waiters
-        // rather than the representative's.
         f.push_back(ptr);
     }
     return llvm::StructType::get(ctx_, f);
 }
 
-// Field indices within the record (mm_ptr=0, mm_val=1 are fixed).
 uint32_t Backend::arr_rec_z_ptr(const SignalSlot&) const {
     return 2;
 }
@@ -1236,31 +979,20 @@ uint32_t Backend::arr_rec_ctx(const SignalSlot& s) const {
 }
 
 void Backend::lower_store(const LValue& lv, Plane rhs) {
-    // A real RHS stores as its bit pattern; reals have no bit-selects, so
-    // a real store always takes a whole-storage path (2-state real slot:
-    // the single iW word below).
     if (rhs.fp != nullptr) {
         rhs = real_to_planes(fp_of(rhs));
     }
-    // A runtime-offset select on storage too wide to read-modify-write inline:
-    // the runtime merges into the containing word (rt_wide_ins) and drops the
-    // bits outside the container (LRM 11.5.1). wide_dyn_store_planes checks the
-    // value where it crosses into the runtime.
+    // LRM 11.5.1: runtime merges into the containing word.
     if (lv.wide_dyn) {
         wide_dyn_store(lv, rhs);
         return;
     }
-    // A select that may be out of range writes plainly where it is in range and
-    // through the mask otherwise.
     if (has_fast_path(lv)) {
         select_paths(lv.nest_valid, [&] { lower_store(plain_of(lv), rhs); }, [&] { lower_store(slow_of(lv), rhs); });
         return;
     }
-    // Every other store to a signal or a frame local passes here: the one place to
-    // check the value that is about to be written.
     emit_encoding_check(rhs, lv.four_state, cur_inst_);
 
-    // A constant select writes the words that hold its bits, not the whole slot.
     if (!selects_whole(lv)) {
         if (const auto win = static_window(lv)) {
             store_window(lv, *win, lv_mm_ptr(lv), lv.has_z ? lv_z_ptr(lv) : nullptr, rhs);
@@ -1271,9 +1003,6 @@ void Backend::lower_store(const LValue& lv, Plane rhs) {
     const uint32_t s_width = lv.store_width;
     llvm::Value*   mp      = lv_mm_ptr(lv);
 
-    // 2-state slot: store the single iW value (the must plane of a 4-state RHS
-    // drops any x/z to 0 per LRM 6.3.1; a 2-state RHS is the value itself). No z
-    // word.
     if (!lv.four_state) {
         llvm::Value* v = must_of(rhs, false);
         if (selects_whole(lv)) {
@@ -1286,13 +1015,8 @@ void Backend::lower_store(const LValue& lv, Plane rhs) {
         return;
     }
 
-    // A packed slot is a 4-state slot, and ir::verify's store-domain rule gives it a
-    // 4-state value.
 
-    // Whole-storage store: the frontend context-sizes the RHS to the lvalue
-    // width (via an inserted conversion), so rhs already matches the storage width
-    // and the planes store directly. A never-z slot drops the RHS z plane —
-    // the may-z analysis proved it zero here.
+    // A never-z slot drops the RHS z plane (may-z analysis proved it zero).
     if (selects_whole(lv)) {
         b_.CreateStore(rhs.mm, mp);
         if (lv.has_z) {
@@ -1301,7 +1025,6 @@ void Backend::lower_store(const LValue& lv, Plane rhs) {
         return;
     }
 
-    // Partial store: read-modify-write each plane at the storage width.
     llvm::Value* zp  = lv.has_z ? lv_z_ptr(lv) : nullptr;
     const Plane  old = { b_.CreateLoad(int_ty(2 * s_width), mp),
                          lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(s_width), zp))
@@ -1316,21 +1039,11 @@ void Backend::lower_store(const LValue& lv, Plane rhs) {
     }
 }
 
-// Stage a nonblocking assignment: write the sampled RHS into the target's shadow
-// (whole-signal direct, or merged-with-mask for a part-select target) and register
-// the enclosing block on the threaded commit chain (with this site's mask). Repeat
-// NBAs to one signal in a block accumulate in the shadow. No wait queues are
-// serviced here — that happens in the NBA region after the active drain.
 void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
-    // The update this statement creates, reported once whichever way it is staged. A force or a
-    // procedural assign on the target (a gated store) can have its commit drop it.
     emit_trace_nba(nullptr, trace_nba_of(lv, rhs, nba_hold_.force != NbaHold::no_hold), RT_TRACE_NBA_BLOCK);
     const SignalSlot& s  = slot_of(lv.sig);
 
-    // Aggregate static-path leaf: stage the whole leaf into its shadow slot
-    // and register its leaf-set bit. The value is leaf-width (frontend
-    // conversion), so no bit merge. (Runtime-path aggregate NBA is rejected in
-    // nba_classify, so the path is static here.)
+    // Runtime-path aggregate NBA is rejected in nba_classify; this path is always static.
     if (lv.is_agg) {
         const int      k = agg_static_leaf_index(s, lv.agg_field_path);
         const AggLeaf& m = s.static_leaves[static_cast<uint32_t>(k)];
@@ -1347,10 +1060,7 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
         return;
     }
 
-    // A runtime-offset select on storage too wide to read-modify-write inline:
-    // stage into the shadow through rt_wide_ins, and record the same bits in the
-    // dirty mask, which is itself one 2-state plane of the signal's width -- so
-    // the same call stages it, and the commit's word-wise merge is unchanged.
+    // LRM 11.5.1: stage through rt_wide_ins; dirty mask uses same call.
     if (lv.wide_dyn) {
         wide_dyn_store_planes(lv, shadow_ptr(s, s.sh_mm_field),
                               s.has_z ? shadow_ptr(s, s.sh_z_field) : nullptr, s.width,
@@ -1362,8 +1072,6 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
 
     llvm::Value* mp = shadow_ptr(s, s.sh_mm_field);
 
-    // A constant select stages into the words that hold its bits, and marks only
-    // those in the dirty mask.
     if (s.nba_partial && !selects_whole(lv)) {
         if (const auto win = static_window(lv)) {
             store_window(lv, *win, mp, s.has_z ? shadow_ptr(s, s.sh_z_field) : nullptr, rhs);
@@ -1375,8 +1083,6 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
         }
     }
 
-    // A select that may be out of range stages plainly where it is in range and
-    // through the mask otherwise. The signal is registered once, after either.
     if (s.nba_partial && has_fast_path(lv)) {
         select_paths(
           lv.nest_valid, [&] { stage_partial(plain_of(lv), s, rhs); }, [&] { stage_partial(slow_of(lv), s, rhs); });
@@ -1384,7 +1090,6 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
         return;
     }
 
-    // 2-state target: stage the single iW value into the iW shadow. No z.
     if (!s.four_state) {
         if (!s.nba_partial) {
             b_.CreateStore(must_of(rhs, false), mp);
@@ -1396,8 +1101,7 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
     }
 
     if (!s.nba_partial) {
-        // Whole-signal target: the RHS is already signal-width (frontend conversion),
-        // so the shadow planes store directly — no mask, no read-modify-write.
+        // RHS is already signal-width (frontend conversion); no mask needed.
         b_.CreateStore(rhs.mm, mp);
         if (s.has_z) {
             b_.CreateStore(rhs.z, shadow_ptr(s, s.sh_z_field));
@@ -1408,9 +1112,6 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
     register_block_store(lv, s);
 }
 
-// Merge the selected bits of a partial-capable target into its shadow (a whole-
-// signal site selects every bit, so it merges the full word) and record them in a
-// dynamic dirty mask. A never-z target stages no z shadow (and its commit loop skips z).
 void Backend::stage_partial(const LValue& lv, const SignalSlot& s, Plane rhs) {
     llvm::Value* mp    = shadow_ptr(s, s.sh_mm_field);
     llvm::Value* bmask = store_mask(lv, s.width);
@@ -1433,9 +1134,6 @@ void Backend::stage_partial(const LValue& lv, const SignalSlot& s, Plane rhs) {
     stage_dyn_mask(s, bmask);
 }
 
-// For a dynamic-mask signal, OR this site's written bits into its runtime dirty
-// mask shadow field (the commit reads it). Static-only signals have no field and
-// use a compile-time mask instead.
 void Backend::stage_dyn_mask(const SignalSlot& s, llvm::Value* bmask) {
     if (!s.nba_dyn) {
         return;
@@ -1444,12 +1142,6 @@ void Backend::stage_dyn_mask(const SignalSlot& s, llvm::Value* bmask) {
     b_.CreateStore(b_.CreateOr(b_.CreateLoad(int_ty(s.width), maskp), bmask), maskp);
 }
 
-// The wide-select form of stage_dyn_mask: set the selected in-range bits of the
-// dirty mask instead of OR-ing a storage-width value into it, whose construction
-// is the O(width^2) shift this path exists to avoid. The mask is one `s.width`-bit
-// 2-state plane, so rt_wide_ins addresses it like any other; writing all-ones over
-// exactly the bits the site wrote is the same accumulation, since the helper only
-// touches those bits and never clears one.
 void Backend::wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s) {
     if (!s.nba_dyn) {
         return; // A dynamic site always makes the signal nba_dyn; belt and braces.
@@ -1458,15 +1150,8 @@ void Backend::wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s) {
                           /*four=*/false, two_val(ones(lv.width)));
 }
 
-// Compile-time mask (signal-width APInt) of the bits this static site writes:
-// all-ones for a whole-signal site, else the constant [lsb, lsb+width) range, cut
-// to the signal: a constant select that hangs over it writes only the bits inside
-// (LRM 11.5.1). `lsb` is signed, below zero for `v[1:-2]`. A select that hangs over
-// the container it sits in (`a[0][10:7]` of `logic [3:0][7:0] a`) carries the mask
-// of what it writes, which is narrower than the vector alone makes it: the rest of
-// the vector is not this site's, and its shadow bits are stale.
-// Precondition: the site is static (constant bit_off), i.e. the signal is not
-// nba_dyn.
+// LRM 11.5.1: a select that hangs over its container writes only the bits inside.
+// Precondition: site is static (constant bit_off).
 llvm::APInt Backend::site_const_mask(const LValueInfo& lv, const SignalSlot& s) const {
     if (lv.width == s.width && is_zero_const(lv.bit_off)) {
         return llvm::APInt::getAllOnes(s.width);
@@ -1481,9 +1166,6 @@ llvm::APInt Backend::site_const_mask(const LValueInfo& lv, const SignalSlot& s) 
                    : llvm::APInt(s.width, 0);
 }
 
-// Index of the aggregate static leaf whose constant field path equals `fpath`
-// (the MemberSelect chain's field indices). Linear over the small static-leaf
-// list; -1 if not found (never, for a well-formed static-path NBA).
 int Backend::agg_static_leaf_index(const SignalSlot& s, const std::vector<uint32_t>& fpath) const {
     for (uint32_t k = 0; k < s.static_leaves.size(); ++k) {
         if (s.static_leaves[k].path == fpath) {
@@ -1493,19 +1175,12 @@ int Backend::agg_static_leaf_index(const SignalSlot& s, const std::vector<uint32
     return -1;
 }
 
-// Leaf-set mask for an aggregate block registration: one bit per static leaf,
-// bit k set for the written leaf k. Unioned per block; the aggregate commit
-// copies the leaves whose bit is set. Width is the static-leaf count — an
-// aggregate signal's BlockSig mask lives in this space.
 llvm::APInt Backend::leaf_set_mask(const SignalSlot& s, uint32_t leaf) const {
     llvm::APInt m(static_cast<uint32_t>(s.static_leaves.size()), 0);
     m.setBit(leaf);
     return m;
 }
 
-// Register this NBA store's target on the current block, recording the commit
-// mask: a runtime dirty-mask field for a dynamic-select signal, else the union
-// of this site's compile-time mask.
 void Backend::register_block_store(const LValueInfo& lv, const SignalSlot& s) {
     if (s.nba_dyn) {
         block_register(lv.sig, llvm::APInt(s.width, 0), /*dynamic=*/true);
@@ -1514,17 +1189,12 @@ void Backend::register_block_store(const LValueInfo& lv, const SignalSlot& s) {
     }
 }
 
-// Deferred-buffer index for an aggregate NBA signal: the aggregate buffers
-// follow the array buffers in the shared runtime index space (rt_nba_arr_*).
 uint32_t Backend::agg_buf_idx(Signal sig) const {
     const auto it = std::find(agg_nba_sigs_.begin(), agg_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(array_nba_sigs_.size()) +
            static_cast<uint32_t>(it - agg_nba_sigs_.begin());
 }
 
-// Runtime buffer index of a whole-container NBA signal — after the array and
-// aggregate buffers in the shared rt_nba_arr_* index space.
-// Position of a signal within handle_nba_sigs_ / handle_nba_types_.
 uint32_t Backend::handle_nba_slot(Signal sig) const {
     const auto it = std::find(handle_nba_sigs_.begin(), handle_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(it - handle_nba_sigs_.begin());
@@ -1535,12 +1205,7 @@ uint32_t Backend::handle_buf_idx(Signal sig) const {
            handle_nba_slot(sig);
 }
 
-// Deferred whole-container NBA record: { ptr dest_handle, <handle slot> staged
-// [, ptr ctx] }. The staged field is the container's own runtime handle struct, so
-// one record shape covers a queue, a dynamic array and an associative array; its
-// ownership moves to dest_handle at commit. A member some handle writes
-// (SignalSlot::vif_rec) also records the instance the write landed in, whose
-// readers the commit wakes.
+// Deferred whole-container NBA record: { ptr dest_handle, <handle slot> staged [, ptr ctx] }.
 llvm::StructType* Backend::handle_rec_ty(Signal sig) {
     llvm::Type* staged = handle_slot_ty(handle_nba_types_[handle_nba_slot(sig)]);
     if (slot_of(sig).vif_rec) {
@@ -1549,9 +1214,6 @@ llvm::StructType* Backend::handle_rec_ty(Signal sig) {
     return llvm::StructType::get(ctx_, { raw_ptr_ty(), staged });
 }
 
-// Move one staged container handle into a live one (the NBA commit): ownership
-// transfer, so the destination's prior elements are freed and no second deep
-// copy happens.
 void Backend::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type) {
     if (is_assoc_type(type)) {
         b_.CreateCall(assoc_move_fn(), { dst, src, elem_ops_global(type) });
@@ -1561,17 +1223,10 @@ void Backend::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type) {
                   { dst, src, elem_ops_global(type) });
 }
 
-// Stage a whole-container nonblocking assignment: reserve a record, capture the
-// live dest handle pointer (stable — the signal slot never moves, only its heap
-// buffer does, which the commit's move handles), zero the staged handle to the
-// empty image, and deep-copy the RHS into it. The NBA region moves the staged
-// buffer into dest.
 void Backend::emit_handle_whole_nba(Index i) {
     const auto&       p    = ir_->payload(i).op_extra;
     const auto        qa   = ir_->extra_data<QueueArg>(p.extra);
     const Guarded&    dlv  = lvalue_of(p.op);
-    // Signal-keyed like the deferred store family (handle_buf_idx(dlv.sig)), so the destination is
-    // design state, whose card is logged here, at the staging (see StoreNbDelay).
     assert(dlv.gc_owner == nullptr && "a whole-container NBA targets a signal");
     emit_gc_container_barrier(dlv);
     auto*             rt   = handle_rec_ty(dlv.sig);
@@ -1579,8 +1234,6 @@ void Backend::emit_handle_whole_nba(Index i) {
     llvm::Value*      rec  = b_.CreateCall(nba_arr_slot_fn(),
                                            { handle_id_value(dlv.sig), b_.getInt32(strd) });
     b_.CreateAlignedStore(lv_handle_ptr(dlv, HandleUse::Place), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
-    // Every container handle's empty image is all-zero, so a memset constructs
-    // the staging handle the deep copy below then assigns into.
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
     const auto   hsz    = env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(qa.queue_type));
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(hsz), llvm::MaybeAlign{ 1 });
@@ -1593,17 +1246,8 @@ void Backend::emit_handle_whole_nba(Index i) {
     }
 }
 
-// Replay a container's deferred whole-NBA records: move each staged handle into
-// its dest handle (push order, later write wins), then wake Any-edge readers: per
-// record, of the instance it landed in, for a member some handle writes (the
-// records of one pass may name different instances, as emit_array_commit's do).
 void Backend::emit_handle_whole_commit(Signal sig) {
-    // The CONTAINER's type, as recorded when this signal was registered --
-    // never re-derived from the signal. `int fa[2][string]` is an array of
-    // assocs and `struct { int a[string]; }` is a struct with one, so the
-    // signal's type is the array or the struct in those cases while staging
-    // sized its record from the assoc. The mismatch made the commit take the
-    // wrong stride and dispatch rt_dynarr_move over an 8-byte assoc handle.
+    // Container type comes from the registration, not the signal: the signal may be an array of containers.
     const Ref      type = handle_nba_types_[handle_nba_slot(sig)];
     auto*          rt   = handle_rec_ty(sig);
     const auto     strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
@@ -1648,34 +1292,22 @@ void Backend::emit_handle_whole_commit(Signal sig) {
     }
 }
 
-// Position of a signal within string_nba_sigs_.
 uint32_t Backend::str_nba_slot(Signal sig) const {
     const auto it = std::find(string_nba_sigs_.begin(), string_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(it - string_nba_sigs_.begin());
 }
 
-// Runtime buffer index of a whole-string NBA signal — the fourth range of the
-// shared rt_nba_arr_* index space, after array, aggregate and container.
 uint32_t Backend::str_buf_idx(Signal sig) const {
     return static_cast<uint32_t>(array_nba_sigs_.size() + agg_nba_sigs_.size() + handle_nba_sigs_.size()) +
            str_nba_slot(sig);
 }
 
-// Deferred whole-string NBA record: { ptr dest_handle, rt_string staged }. The
-// staged handle OWNS its value between the Active region (where it is assigned)
-// and the NBA region (where it is moved into dest), which is what gives the LRM
-// 4.9.4 sample-now / commit-later semantics for a heap-owning value.
+// Staged handle owns its value until the NBA commit (LRM 4.9.4 sample-now / commit-later).
 llvm::StructType* Backend::str_rec_ty() {
     return llvm::StructType::get(ctx_, { raw_ptr_ty(), str_slot_ty() });
 }
 
-// Stage a whole-string nonblocking assignment: reserve a record, capture the
-// live destination handle pointer (stable — the signal slot never moves, only
-// its heap buffer does, which the commit's move releases), CONSTRUCT the staged
-// handle and deep-copy the RHS into it.
-//
-// A reserved record is not known to be zero, so the staged handle is constructed
-// (zeroed) before the assign reads a capacity out of it.
+// Reserved record is not zeroed; the staged handle is constructed before the deep copy.
 void Backend::emit_string_whole_nba(const LValue& lv, Index rhs) {
     auto*        rt   = str_rec_ty();
     const auto   strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
@@ -1687,15 +1319,7 @@ void Backend::emit_string_whole_nba(const LValue& lv, Index rhs) {
                   { staged, str_of(rhs), alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
 }
 
-// Replay a string's deferred whole-NBA records: move each staged handle into its
-// destination (push order, so the last write of the instant wins and every
-// superseded buffer is freed exactly once — the move releases what the
-// destination held). rt_string_move re-inits the staged handle, so the record's
-// retained capacity is left as a valid empty string for the next instant.
-//
-// What waits on the signal is woken if some record changed the characters it
-// replaced: each record is an update of its own (LRM 4.9.4), and a string's value
-// is its content (str_chg_snapshot). No VCD touch: a string has no $var form.
+// rt_string_move re-inits the staged handle. Wakes on content change (LRM 4.9.4).
 void Backend::emit_string_whole_commit(Signal sig) {
     auto*          rt     = str_rec_ty();
     const auto     strd   = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
@@ -1740,8 +1364,6 @@ void Backend::emit_string_whole_commit(Signal sig) {
     }
 }
 
-// Largest leaf slot byte size across an aggregate type (sizes the deferred
-// record's payload so any leaf's value fits).
 uint32_t Backend::agg_max_leaf_bytes(Ref type) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
@@ -1764,17 +1386,8 @@ uint32_t Backend::agg_max_leaf_bytes(Ref type) {
     return static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(slot));
 }
 
-// Deferred aggregate-NBA record: { ptr dest_slot, i32 nbytes, [i32 pad,] [max x i8]
-// payload [, [max x i8] mask] }. `payload` holds the new leaf value in the
-// leaf's own slot byte layout. Without a mask the commit memcpies `nbytes` of
-// it to `dest_slot`; with a mask (any partial site in the aggregate) the
-// commit does a byte-wise masked read-modify-write. Either way a leaf of any
-// width / domain replays uniformly (no per-leaf monomorphization).
-//
-// The pad exists only for an aggregate that can hold a class handle. The queue is a GC
-// root (rt_gc_nba_words_add) scanned one aligned word at a time, and a handle leaf sits at
-// the start of the payload, which after `i32 nbytes` would be 4 bytes off a word boundary
-// and invisible to the scan (the same reason as intra_agg_payload).
+// Deferred aggregate-NBA record: { ptr dest_slot, i32 nbytes, [i32 pad,] [max x i8] payload [, mask] }.
+// Pad aligns payload so a handle leaf is at a word boundary for the collector (same reason as intra_agg_payload).
 bool Backend::agg_rec_rooted(const SignalSlot& s) {
     return queries_.reaches_class_handle(s.ir_type);
 }
@@ -1804,31 +1417,16 @@ llvm::StructType* Backend::agg_rec_ty(const SignalSlot& s) {
     return llvm::StructType::get(ctx_, f);
 }
 
-// Pointer to a whole aggregate ARGUMENT's storage image. An `input` actual may
-// be an associative-array value, which is a deferred place: resolve it with
-// get_ptr, because passing by value only reads it and LRM 7.8.6 forbids a read
-// creating the entry. An out / inout aggregate actual is a caller temp
-// (lower/Subroutines.cpp's make_canonical_agg_temp), so it never arrives deferred.
-//
-// An input is only read, so an invalid place (an out-of-range or x/z index, an
-// absent key) hands the callee the type's power-on image (LRM 7.4.5); an out /
-// inout is written through the pointer, so it hands over a private image instead
-// and the write goes nowhere.
+// LRM 7.4.5: an invalid input returns the type's default; an invalid output writes nowhere.
+// LRM 7.8.6: a read of an associative-array input must not create an entry.
 llvm::Value* Backend::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     const Guarded r = g.is_assoc ? assoc_elem_lvalue(g, /*for_write=*/false) : g;
     emit_bounds_reports(r, /*is_write=*/dir != ArgDir::In);
     return dir == ArgDir::In ? agg_read_ptr(r, type) : agg_place_ptr(r, type);
 }
 
-// Pointer to the leaf SLOT an aggregate lvalue designates (its agg_path,
-// without the final mm/z field select).
 llvm::Value* Backend::agg_slot_ptr(const LValue& lv) {
     if (lv.is_assoc) {
-        // Every supported aggregate-assoc access resolves the map slot (base)
-        // via assoc_elem_lvalue BEFORE reaching here. A deferred assoc lvalue
-        // arriving with is_assoc still set is a whole-aggregate use in an
-        // unhandled context (a by-value subroutine argument, a raw rvalue
-        // read) whose base is null -- fail loud rather than GEP null.
         throw BackendError{ "whole unpacked struct / array value of an associative "
                             "array in this context is not supported" };
     }
@@ -1841,16 +1439,6 @@ llvm::Value* Backend::agg_slot_ptr(const LValue& lv) {
     return b_.CreateInBoundsGEP(lv.root_ty, lv.base, idx);
 }
 
-// Stage a nonblocking write to an aggregate leaf reached through a runtime
-// array index: reserve a record and fill it with the destination slot pointer,
-// the leaf's slot byte count, and the new value written in the leaf's own slot
-// layout. The NBA region replays it by memcpy (later write to the same leaf
-// wins). Whole-leaf only — a partial leaf write is guarded in the frontend.
-//
-// The caller opens the place's guard, so no record is staged for an invalid
-// element (LRM 7.4.5: the write performs no operation): its destination would
-// point past the array, and the NBA region memcpys through that pointer
-// unconditionally when it replays the record.
 void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
     emit_trace_nba(nullptr, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_AGG);
     const SignalSlot& s      = slot_of(lv.sig);
@@ -1864,19 +1452,15 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
     const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
     b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 1), a1);
 
-    // Byte offset of the leaf slot's z field (4-state leaves only).
     const uint32_t zoff = (lv.four_state && lv.has_z)
                             ? static_cast<uint32_t>(env_->llmod.getDataLayout().getStructLayout(lv.slot_ty)->getElementOffset(1))
                             : 0;
-    // Write a plane value into the payload at the slot's field offset.
     auto put = [&](llvm::Value* region, llvm::Value* v, uint32_t off) {
         llvm::Value* p = off == 0 ? region : b_.CreateInBoundsGEP(i8, region, { b_.getInt32(off) });
         b_.CreateAlignedStore(v, p, a1);
     };
 
     llvm::Value* payload = b_.CreateStructGEP(rt, rec, agg_rec_payload(s));
-    // The value, positioned at the leaf's bit offset (partial select), in slot
-    // layout: mm plane at offset 0, z plane at zoff.
     if (!lv.four_state) {
         put(payload, place_val(lv, must_of(rhs, false), W), 0);
     } else {
@@ -1888,9 +1472,6 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
             put(payload, place_val(lv, f.z, W), zoff);
         }
     }
-    // The write mask, same layout: which bits this store touches (all-ones for
-    // a whole-leaf write). Padding bytes of the mask stay garbage but only
-    // ever gate the dest slot's own padding, which is never read.
     if (s.agg_masked) {
         llvm::Value* mask   = store_mask(lv, W);
         llvm::Value* mask_p = b_.CreateStructGEP(rt, rec, agg_rec_payload(s) + 1);
@@ -1904,9 +1485,7 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
         }
     }
     if (s.vif_rec) {
-        // The instance the write landed in: through a handle the one it named, inside a
-        // subroutine reached through one the instance formal 0 named, else the member's
-        // own (the resolution order of emit_array_nba, which the two must share).
+        // Resolution order: through a handle the instance it named, in a subroutine the formal-0 instance.
         llvm::Value* ctx = lv.vif_ctx;
         if (ctx == nullptr && ctx_override_for(s)) {
             ctx = ctx_override_;
@@ -1918,9 +1497,6 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
     }
 }
 
-// Replay an aggregate's deferred records: memcpy each record's payload to its
-// destination slot (push order, later write wins), then wake level (Any-edge)
-// readers if any record was staged.
 void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
     const SignalSlot& s      = slot_of(sig);
     const uint32_t    idx    = agg_buf_idx(sig);
@@ -1948,10 +1524,6 @@ void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
     if (!s.agg_masked) {
         b_.CreateMemCpy(dest, llvm::MaybeAlign{ 1 }, payload, llvm::MaybeAlign{ 1 }, nbytes);
     } else {
-        // Byte-wise masked read-modify-write: dest[j] = (dest[j] & ~m) | (val[j] & m).
-        // Width-agnostic — a mask byte of 0 leaves dest[j] unchanged, so an
-        // unselected bit (or a garbage padding byte gating dest padding) is a
-        // no-op. Mirrors the array masked commit without monomorphizing width.
         llvm::Value* mask_r = b_.CreateStructGEP(rt, rec, agg_rec_payload(s) + 1);
         auto*        bh     = llvm::BasicBlock::Create(ctx_, "aggnba.bh", fn);
         auto*        bb     = llvm::BasicBlock::Create(ctx_, "aggnba.bb", fn);
@@ -1972,9 +1544,7 @@ void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
         b_.CreateBr(bh);
         b_.SetInsertPoint(bd);
     }
-    // A member written through a virtual interface wakes the readers of the instance the
-    // record landed in, per record: the records of one pass may name different instances
-    // (emit_array_commit does the same for an array element).
+    // vif member: wake per record (records may name different instances).
     if (s.vif_rec && signal_has_waiters(sig)) {
         llvm::Value* rec_ctx = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, agg_rec_ctx(s)));
         CtxOverride  ov(*this, rec_ctx, s.anchor);
@@ -1995,26 +1565,14 @@ void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
     }
 }
 
-// Stage a nonblocking write to an unpacked-array element: reserve a fixed-stride
-// record slot in this array's deferred buffer (rt_nba_arr_slot) and fill it with
-// the destination pointer(s), the positioned value, and (for a masked target) the
-// write mask. The NBA region replays it. Element width is unrestricted — the
-// value is a native iMM word of any size.
-//
-// The caller opens the place's guard: a variable-indexed element outside the
-// array's declared bound (LRM 7.4.5 / 11.5.1) is a no-op, so no record is staged
-// at all -- lv_mm_ptr(lv) below would otherwise compute an out-of-bounds
-// destination pointer that the NBA region later dereferences unconditionally when
-// replaying the record.
+// LRM 7.4.5 / 11.5.1: caller opens the guard; no record for an out-of-bounds index.
 void Backend::emit_array_nba(const LValue& lv, Plane rhs) {
     emit_trace_nba(nullptr, trace_nba_of(lv, rhs, arr_hold_.count(static_cast<uint32_t>(lv.sig)) != 0), RT_TRACE_NBA_ARRAY);
     const uint32_t    W = lv.store_width;
     const SignalSlot& s = slot_of(lv.sig);
-    const llvm::Align a1{ 1 }; // records live in an unaligned byte buffer
+    const llvm::Align a1{ 1 };
 
-    // A bounds-checked select restricts the mask to the in-range bits and aligns
-    // the value poison-free (LRM 11.5.1); a whole/constant target's mask folds to
-    // all-ones and is elided (unmasked signals carry no mask field).
+    // LRM 11.5.1: bounds-checked select restricts mask to in-range bits.
     llvm::Value* mask_w = s.arr_masked ? store_mask(lv, W) : nullptr;
     llvm::Value* mm_val;
     if (!s.four_state) {
@@ -2032,7 +1590,6 @@ void Backend::emit_array_nba(const LValue& lv, Plane rhs) {
     b_.CreateAlignedStore(lv_mm_ptr(lv), b_.CreateStructGEP(rt, rec, 0), a1);
     b_.CreateAlignedStore(mm_val, b_.CreateStructGEP(rt, rec, 1), a1);
     if (s.has_z) {
-        // has_z implies a 4-state element, so rhs is 4-state here.
         b_.CreateAlignedStore(lv_z_ptr(lv), b_.CreateStructGEP(rt, rec, arr_rec_z_ptr(s)), a1);
         b_.CreateAlignedStore(place_val(lv, rhs.z, W), b_.CreateStructGEP(rt, rec, arr_rec_z_val(s)), a1);
     }
@@ -2040,28 +1597,11 @@ void Backend::emit_array_nba(const LValue& lv, Plane rhs) {
         b_.CreateAlignedStore(mask_w, b_.CreateStructGEP(rt, rec, arr_rec_mask(s)), a1);
     }
     if (s.vif_rec) {
-        // Through a handle, the instance it named; inside a subroutine reached
-        // through one, the instance formal 0 named (the body-wide override);
-        // from the member's own instance, that instance's own record. Either
-        // way the replay wakes the instance the value actually landed in.
         b_.CreateAlignedStore(record_ptr(s, lv.vif_ctx), b_.CreateStructGEP(rt, rec, arr_rec_ctx(s)), a1);
     }
 }
 
-// Replay array `sig`'s deferred records in push order (later write to an element
-// wins): a monomorphized loop of typed masked/plain stores into the live element
-// slots, then wake its Any-edge readers if it took any write.
-// Arm a nonblocking intra-assignment delay (`x <= #d y`): reserve a stable
-// record from the target signal's pool, fill it with the sampled value planes
-// (monomorphized per width / z-ness), and schedule it on the wheel for
-// `now + ticks` with rt_intra_cb. The process does not suspend. The NBA region
-// of the fired instant commits the record (emit_intra_commit).
-// Pack a freshly-sampled intra-assignment RHS into the deferred record's mm
-// form for a whole-scalar target of slot `s`: a real rides as its IEEE-754 bit
-// pattern in the native slot, a 2-state target as its value, and a 4-state
-// target as the packed must|may word. `rhs` is replaced in place by a real's bit
-// pattern; z is stored by the caller under s.has_z (a real / 2-state slot has
-// none). Shared by the delay (`<= #d`) and event (`<= @e`) arms.
+// Pack a freshly-sampled intra-assignment RHS into the record's mm form for a whole-scalar target.
 llvm::Value* Backend::intra_pack_mm(const SignalSlot& s, Plane& rhs) {
     if (rhs.fp != nullptr) {
         rhs = real_to_planes(fp_of(rhs));
@@ -2072,28 +1612,13 @@ llvm::Value* Backend::intra_pack_mm(const SignalSlot& s, Plane& rhs) {
     return rhs.mm;
 }
 
-// Fill a deferred record's payload from the sampled RHS: the value positioned
-// at the target's bit offset inside its destination word, the write mask when
-// the target writes less than that word, and -- for an array element or
-// aggregate leaf -- the destination pointer this select resolves to right now.
-// LRM 9.4.5 evaluates the LHS index and the RHS when the statement executes and
-// defers only the update, so both are baked in here rather than recomputed at
-// commit. Mirrors emit_array_nba / emit_agg_nba, whose plain-NBA records carry
-// the same fields; positioning each plane separately is why this cannot reuse
-// intra_pack_mm's already-packed word. Shared by the delay (`<= #d`) and event
-// (`<= @e`) arms so the two cannot drift.
 void Backend::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec) {
     const SignalSlot& s = slot_of(lv.sig);
     if (rhs.fp != nullptr) {
-        // A real rides as its IEEE-754 bit pattern in the native slot.
         rhs = real_to_planes(fp_of(rhs));
     }
     if (lv.wide_dyn) {
-        // TODO: a runtime-offset select into storage wider than
-        // wide_dyn_select_bits addresses 64-bit words through rt_wide_ins
-        // (wide_dyn_store_planes is where plain NBA routes one) rather than
-        // building a storage-width mask, which is the only encoding the
-        // deferred record has room for.
+        // TODO: runtime-offset select on a very wide vector cannot be encoded in the deferred record.
         throw BackendError{ "nonblocking intra-assignment timing on a runtime-offset "
                             "select of a very wide vector is not supported" };
     }
@@ -2103,11 +1628,6 @@ void Backend::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* 
     }
     const llvm::Align a1{ 1 }; // record lives in an unaligned pooled block
     const uint32_t    W = lv.store_width;
-    // A whole target's bit_off is a constant zero and its mask folds to
-    // all-ones (and is elided when no site of this signal is partial), so the
-    // hot whole-scalar path keeps emitting a bare plane store. A bounds-checked
-    // dynamic select positions poison-free and restricts to the in-range bits
-    // (LRM 11.5.1).
     llvm::Value* mm_val;
     if (!s.four_state) {
         mm_val = place_val(lv, must_of(rhs, false), W);
@@ -2119,7 +1639,6 @@ void Backend::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* 
     }
     b_.CreateAlignedStore(mm_val, b_.CreateStructGEP(rt, rec, 6), a1);
     if (s.has_z) {
-        // has_z implies a 4-state target, so rhs is 4-state here.
         b_.CreateAlignedStore(place_val(lv, rhs.z, W), b_.CreateStructGEP(rt, rec, 7), a1);
     }
     if (s.intra_masked) {
@@ -2132,21 +1651,11 @@ void Backend::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* 
         }
     }
     if (s.intra_ptr) {
-        // Through a handle, the instance it named; inside a subroutine reached
-        // through one, the instance formal 0 named (the body-wide override);
-        // from the member's own instance, that instance's own record. Resolved
-        // HERE, at statement execution, which is what LRM 10.4.2 requires of a
-        // "virtual interface reference" in an lvalue. Same resolution order as
-        // emit_array_nba's arr_rec_ctx, deliberately -- the two paths must agree
-        // on which instance a given statement writes.
+        // Resolved at statement execution (LRM 10.4.2). Same resolution order as emit_array_nba.
         b_.CreateAlignedStore(record_ptr(s, lv.vif_ctx), b_.CreateStructGEP(rt, rec, intra_rec_ctx(s)), a1);
     }
 }
 
-// Fill an aggregate-leaf record: the destination slot pointer, its byte count,
-// and the leaf's byte image (the value, plus a mask when the write is partial)
-// in slot layout. One aggregate's leaves differ in width, so the payload is the
-// width-agnostic byte encoding of agg_rec_ty, replayed by memcpy at commit.
 void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec) {
     const SignalSlot& s  = slot_of(lv.sig);
     const uint32_t    W  = lv.store_width;
@@ -2156,7 +1665,6 @@ void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructTy
     const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
     b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 7), a1);
 
-    // Byte offset of the leaf slot's z field (4-state leaves only).
     const uint32_t zoff =
       (lv.four_state && lv.has_z)
         ? static_cast<uint32_t>(
@@ -2179,8 +1687,6 @@ void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructTy
             put(payload, place_val(lv, f.z, W), zoff);
         }
     }
-    // Padding bytes of the mask stay garbage but only ever gate the
-    // destination slot's own padding, which is never read.
     if (s.intra_masked) {
         llvm::Value* mask   = store_mask(lv, W);
         llvm::Value* mask_p = b_.CreateStructGEP(rt, rec, intra_agg_payload(s) + 1);
@@ -2195,12 +1701,7 @@ void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructTy
     }
 }
 
-// Arm a nonblocking intra-assignment delay (`x <= #d y`). The caller opens the
-// place's guard: a variable index outside the declared bound (LRM 7.4.5 / 11.5.1)
-// is a no-op, so nothing is armed at all. Otherwise the record would carry an
-// out-of-bounds destination pointer that the NBA region dereferences
-// unconditionally when it replays -- and for a scalar select, an unrestricted
-// mask. Mirrors emit_array_nba.
+// LRM 7.4.5 / 11.5.1: caller opens the guard; no record for an out-of-bounds index.
 void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks, bool restates) {
     const SignalSlot& s      = slot_of(lv.sig);
     llvm::StructType* rt     = intra_rec_ty(s);
@@ -2211,16 +1712,9 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
       b_.CreateCall(intra_rec_rooted(s) ? intra_alloc_rooted_fn() : intra_alloc_fn(), { idxv, b_.getInt32(stride) });
     b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2)); // idx routes the fire
     fill_intra_payload(lv, rhs, rt, rec);
-    // A zero delay creates its update now; a timed one when the timer fires, so the record is armed
-    // for the timer to release. The copy a plain NBA makes of itself restates an update that its own
-    // statement created already.
     const TraceNba traced = restates ? TraceNba{} : trace_nba_of(lv, rhs, false);
 
-    // Arm the wheel for `now + ticks`. A zero delay cannot arm the wheel
-    // (deadline must be > now) and its update lands in the current instant's
-    // NBA region, so link the record straight onto the ready list (rt_intra_now).
-    // A compile-time-constant delay emits only the taken path; a runtime delay
-    // that happens to be zero branches to the same immediate path.
+    // A zero delay cannot arm the wheel; link the record straight to the ready list.
     auto  schedule  = [&] {
         emit_trace_nba(rec, traced, RT_TRACE_NBA_TIMER, ticks);
         b_.CreateCall(wheel_schedule_rel_fn(), { wheel_, rec, ticks, intra_cb_trampoline() });
@@ -2251,26 +1745,12 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
     b_.SetInsertPoint(contb);
 }
 
-// A plain NBA to a signal that also takes `<= #d` / `<= @e`. NBA updates are performed in
-// the order they were created (LRM 4.6 b), 10.4.2, 15.5.1): a
-// plain NBA's is created when it executes, a timed one's when its delay elapses or its
-// event occurs. So this write is later than every deferred update of the signal released
-// before it executed: those records are already on the ready list. But the write stages
-// into the block shadow (or the array / aggregate queue), which commits BEFORE the
-// ready list, so left alone it would lose to them. When such a record is waiting, also
-// copy the write onto the list behind it: the record carries the value and mask the
-// staged write used, so replaying it re-applies exactly the bits this write selects.
-//
-// The staged write itself is unchanged: a record released AFTER this write executed goes
-// behind it on the list (its batch is later, intra_ready_push), so the write commits first
-// and the update after it, as creation order says. A write executed while no record is
-// waiting anywhere costs one load of rt_intra_total.
+// A plain NBA to a signal that also takes timed writes: stages into the block shadow but the ready
+// list commits after it, so this write would lose to waiting records. Copies onto the list behind them
+// to preserve creation order (LRM 10.4.2, 15.5.1).
 void Backend::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
     if (lv.wide_dyn) {
-        // TODO: a runtime-offset select of a very wide vector stages through
-        // rt_wide_ins, which the deferred record has no room to encode (see
-        // fill_intra_payload). Refused rather than left ordered wrongly against the
-        // timed updates of the same vector.
+        // TODO: runtime-offset select of a very wide vector cannot be encoded in the deferred record.
         throw BackendError{ "nonblocking assignment to a runtime-offset select of a very wide "
                             "vector that also takes a timed nonblocking assignment is not "
                             "supported" };
@@ -2279,8 +1759,6 @@ void Backend::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
     auto* probe = llvm::BasicBlock::Create(ctx_, "intraord.probe", fn);
     auto* copy  = llvm::BasicBlock::Create(ctx_, "intraord.copy", fn);
     auto* cont  = llvm::BasicBlock::Create(ctx_, "intraord.cont", fn);
-    // A word every simulation keeps, ahead of the per-site count: it is zero for almost
-    // every write, and the count is a call into the runtime.
     b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(b_.getInt32Ty(), intra_total_gv()), b_.getInt32(0)), probe, cont);
 
     b_.SetInsertPoint(probe);
@@ -2295,16 +1773,7 @@ void Backend::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
     b_.SetInsertPoint(cont);
 }
 
-// Arm (or reschedule) an inertial continuous-assignment delay (`assign #d x = y`,
-// LRM 10.3.3). Evaluate the RHS now and ask rt_inertial_decide, comparing it to
-// both the target net's current value and any still-pending scheduled value:
-//   - equal to the pending value  -> keep the running timer (step b), arm nothing;
-//   - equal to the current net    -> deschedule the pending store (step c), nothing;
-//   - otherwise                   -> deschedule + arm a fresh epoch-stamped store
-//                                     for `now + d` (steps a/d).
-// A stale (descheduled) record still on the wheel is dropped when it fires
-// (rt_inertial_cb), which is what rejects a pulse narrower than the delay. The
-// committed record rides the same NBA-region commit as `x <= #d` (emit_intra_commit).
+// LRM 10.3.3: deschedule and re-arm on each change; stale records are dropped when they fire.
 void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks) {
     const SignalSlot& s      = slot_of(lv.sig);
     const llvm::Align a1{ 1 };
@@ -2315,8 +1784,6 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     auto*             mmty   = int_ty(s.four_state ? 2 * W : W);
     auto*             zty    = int_ty(W);
 
-    // Freshly-evaluated RHS planes for the decide compare below, unpositioned:
-    // the record's own copy is filled (and positioned) by fill_intra_payload.
     llvm::Value* mm_val;
     if (!s.four_state) {
         mm_val = must_of(rhs, false);
@@ -2325,23 +1792,12 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     }
     llvm::Value* z_val = s.has_z ? rhs.z : nullptr;
 
-    // Current net value planes (the step-c "equals current LHS" compare).
+    // Current net value (the "equals current LHS" compare).
     llvm::Value* cur_mm = b_.CreateLoad(mmty, lv_mm_ptr(lv));
     llvm::Value* cur_z  = s.has_z ? b_.CreateLoad(zty, lv_z_ptr(lv)) : nullptr;
 
-    // The site's persistent pending-value buffer (rt_inertial_buf): holds
-    // whatever was armed last time, at any width. Every compare below is an
-    // ordinary `icmp eq` on values loaded into registers, never a runtime
-    // byte-memcmp of memory -- an odd (non-byte-multiple) width's padding
-    // bits are otherwise unspecified across two independently materialized
-    // buffers, so `icmp` is the only representation-independent way to
-    // compare an arbitrary-width iN for equality.
-    // NOTE: StructType::get(Context, {single_elem}) is genuinely ambiguous
-    // with StructType::get(Context, isPacked) -- a lone Type* argument binds
-    // to `bool isPacked` (a standard pointer-to-bool conversion) in
-    // preference to ArrayRef<Type*>'s initializer_list constructor (a
-    // user-defined conversion), silently building an EMPTY packed struct.
-    // An explicit SmallVector sidesteps the ambiguity entirely.
+    // `icmp eq` on register values, not memcmp: odd-width padding bits are unspecified in memory.
+    // SmallVector avoids a lone-Type* constructor ambiguity in StructType::get.
     llvm::SmallVector<llvm::Type*, 2> buf_fields{ mmty };
     if (s.has_z) {
         buf_fields.push_back(zty);
@@ -2364,14 +1820,11 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     llvm::Value* ep = b_.CreateCall(inertial_decide_fn(),
                                     { idxv, b_.CreateZExt(same_as_pending, i32), b_.CreateZExt(same_as_cur, i32) });
 
-    // ep == 0 -> arm nothing (kept timer / no change). Only the taken block
-    // reserves a record; a spurious alloc on the not-taken path would leak.
     auto* armbb = llvm::BasicBlock::Create(ctx_, "inertial.arm", fn_);
     auto* contb = llvm::BasicBlock::Create(ctx_, "inertial.done", fn_);
     b_.CreateCondBr(b_.CreateICmpNE(ep, b_.getInt64(0)), armbb, contb);
 
     b_.SetInsertPoint(armbb);
-    // Remember this arm's value for the next call's "same as pending" compare.
     b_.CreateStore(mm_val, pend_mm_ptr);
     if (s.has_z) {
         b_.CreateStore(z_val, pend_z_ptr);
@@ -2379,18 +1832,10 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     llvm::Value* rec = b_.CreateCall(intra_alloc_fn(), { idxv, b_.getInt32(stride) });
     b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2)); // idx routes the fire
     b_.CreateAlignedStore(ep, b_.CreateStructGEP(rt, rec, 5), a1); // deschedule stamp
-    // One record contract: the shared filler positions the planes and writes the
-    // mask this signal's record type carries. A continuous-assign target is a
-    // whole net, where positioning folds away and the mask is all-ones -- but a
-    // delayed gate driving one bit of a vector (emit_gate_as_process, LRM 28.16)
-    // reaches here with a bit-select lvalue and does need both.
+    // LRM 28.16: a delayed gate may have a bit-select lvalue, so the filler must handle both.
     fill_intra_payload(lv, rhs, rt, rec);
-    // The checker is told of the record the decision asked for, before it is armed.
     emit_trace_inertial_arm(idxv, rec, ticks, ep);
 
-    // Arm the wheel for `now + ticks` with rt_inertial_cb. A zero delay cannot
-    // arm the wheel, so its store lands in the current instant's NBA region via
-    // an immediate callback (the epoch guard passes — ep is the freshest stamp).
     auto* nullp    = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     auto  schedule = [&] {
         b_.CreateCall(wheel_schedule_rel_fn(), { wheel_, rec, ticks, inertial_cb_trampoline() });
@@ -2418,12 +1863,7 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     b_.SetInsertPoint(contb);
 }
 
-// Arm a nonblocking intra-assignment event (`x <= @e y` / `repeat(N) @e`):
-// reserve a record, fill the sampled value planes and the countdown, and
-// register it on trigger `trig_id`. The process does not suspend. When the
-// trigger edge fires (blocking store or NBA commit), rt_intra_event_fire counts
-// the record down and, at zero, moves it to the target ready list for the NBA
-// region (emit_intra_commit). Same value/plane layout as emit_intra_nba_arm.
+// When the trigger edge fires, rt_intra_event_fire counts the record down and moves it to the ready list.
 void Backend::emit_intra_event_arm(const LValue&                lv,
                                    Plane                        rhs,
                                    llvm::Value*                 count,
@@ -2440,29 +1880,14 @@ void Backend::emit_intra_event_arm(const LValue&                lv,
     b_.CreateStore(cast(count, 32, false), b_.CreateStructGEP(rt, rec, 4)); // event countdown
     fill_intra_payload(lv, rhs, rt, rec);
     emit_trace_nba(rec, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_EVENT);
-    // The events the record waits for, and how many occurrences release it (R11).
     emit_trace_nba_events(rec, cast(count, 32, false), traced);
     if (trig_ids.size() == 1) {
         b_.CreateCall(intra_event_register_fn(), { trig_ids[0], rec });
         return;
     }
-    // `@(a or b)`: one record on several trigger lists, where the whole list is
-    // the event and the FIRST edge to bring the countdown to zero matures the
-    // store. The runtime then has to remove the record from the triggers that
-    // did not fire, which it does by pointer identity -- so it needs the id
-    // list, and the list has to outlive the arm.
-    //
-    // It goes in the RECORD's own tail: the record is stable from arm to commit
-    // (the wheel and the pending lists both hold pointers into it), and a
-    // trigger id is a per-INSTANCE link-time constant, so a compile-time
-    // constant global would bake one instance's ids into code twin instances
-    // share. The tail is sized to the longest list over this signal's sites, so
-    // a signal whose every site names one trigger carries no array at all.
-    //
-    // Lazy removal ("mark it matured and let the other lists skip it") is
-    // rejected: a committed record goes back to its site freelist, so a stale
-    // pointer left on another trigger's list can later match a REUSED record and
-    // mature it early.
+    // `@(a or b)`: the record goes on several trigger lists; the first edge to mature it removes it from
+    // the others. Lazy removal is rejected: a freed record can be reused, so a stale pointer would
+    // mature a different record early.
     auto* i32     = b_.getInt32Ty();
     auto* arr_ty  = llvm::ArrayType::get(i32, s.intra_trigs);
     auto* ids     = b_.CreateStructGEP(rt, rec, intra_rec_trigs(s));
@@ -2474,18 +1899,8 @@ void Backend::emit_intra_event_arm(const LValue&                lv,
                   { ids, b_.getInt32(static_cast<uint32_t>(trig_ids.size())), rec });
 }
 
-// Commit intra-NBA signal `sig`'s fired records in the NBA region: apply each
-// record's sampled planes to its destination (ready-list order, so the
-// last-armed write to a given bit wins, LRM 10.4.2), then wake readers once and
-// return the records to the pool.
-//
-// The destination depends on the target shape. A whole scalar or a select of one
-// lives at a link-time-constant address, so storage_ptr is hoisted out of the
-// loop and the wake compares the net old->new value with edge semantics. An
-// array element's address was resolved when the statement executed and travels
-// in the record, so it is loaded per record and the wake is level-only.
+// Last-armed write to a bit wins (LRM 10.4.2). Array element's destination pointer travels in the record.
 void Backend::emit_intra_commit(Signal sig) {
-    // Root code: it names the design-wide number of the record buffer it drains.
     assert(!share_active_ && "a whole-signal intra-assignment commit is code of root, never of a shared unit");
     const SignalSlot& s = slot_of(sig);
     if (s.is_agg) {
@@ -2500,10 +1915,6 @@ void Backend::emit_intra_commit(Signal sig) {
     auto*             rt   = intra_rec_ty(s);
     const llvm::Align a1{ 1 };
     const uint32_t    idx  = intra_idx(sig);
-    // A scalar destination is a typed GEP into design state; an array element
-    // pointer arrives opaque from the record, but design state is rt_alloc'd
-    // (64-byte aligned) and elements sit at naturally aligned offsets, so the
-    // ABI alignment holds either way -- emit_array_commit relies on the same.
     const llvm::Align mm_al = env_->llmod.getDataLayout().getABITypeAlign(mmty);
     const llvm::Align z_al  = env_->llmod.getDataLayout().getABITypeAlign(zty);
 
@@ -2514,7 +1925,6 @@ void Backend::emit_intra_commit(Signal sig) {
     auto* after = llvm::BasicBlock::Create(ctx_, "intra.after", fn);
     auto* skip  = llvm::BasicBlock::Create(ctx_, "intra.skip", fn);
 
-    // No fired record for this signal -> nothing to commit / wake / release.
     llvm::Value* n = b_.CreateCall(intra_ready_count_fn(), { b_.getInt32(idx) });
     b_.CreateCondBr(b_.CreateICmpNE(n, b_.getInt32(0)), run, skip);
 
@@ -2540,10 +1950,7 @@ void Backend::emit_intra_commit(Signal sig) {
     b_.CreateCondBr(b_.CreateICmpULT(i, n), body, after);
 
     b_.SetInsertPoint(body);
-    // A handle-written member wakes inside this loop, and the wake can release a record of
-    // this very site: that pushes onto the list the loop reads through, and a push may
-    // reallocate it. So that path re-reads the list's base for each record rather than trust
-    // the pointer taken before the loop.
+    // A wake inside this loop can push onto the list; re-read base per record.
     llvm::Value* rec_base = s.intra_ptr ? b_.CreateCall(intra_ready_base_fn(), { b_.getInt32(idx) }) : base;
     llvm::Value* recp     = b_.CreateLoad(ptr, b_.CreateInBoundsGEP(ptr, rec_base, i));
     llvm::Value* dst_mm = live_mm;
@@ -2554,11 +1961,7 @@ void Backend::emit_intra_commit(Signal sig) {
                    ? b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_z_ptr(s)), a1)
                    : nullptr;
     }
-    // A handle-written member wakes PER RECORD, not once for the pass: two
-    // records of the same signal may have landed in different instances, and a
-    // scalar member has real edge semantics (`@(posedge intf.sig)` is legal,
-    // unlike `@(posedge mem[i])`). Snapshot before the store so the transition
-    // can be classified after it -- exactly emit_array_commit's vif_rec path.
+    // Per-record wake for a vif member (records may land in different instances).
     llvm::Value* rec_old_mm =
       s.intra_ptr ? b_.CreateAlignedLoad(mmty, dst_mm, mm_al) : nullptr;
     llvm::Value* rec_old_z =
@@ -2566,8 +1969,6 @@ void Backend::emit_intra_commit(Signal sig) {
     llvm::Value* mm_val = b_.CreateAlignedLoad(mmty, b_.CreateStructGEP(rt, recp, 6), a1);
     llvm::Value* mask   = nullptr;
     if (s.intra_masked) {
-        // A partial write merges into the live word. The mask is one bit per
-        // storage bit, so the packed must|may word needs it doubled.
         mask               = b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, intra_rec_mask(s)), a1);
         llvm::Value* mask2 = !s.four_state ? mask
                                            : b_.CreateOr(b_.CreateZExt(mask, mmty),
@@ -2592,8 +1993,6 @@ void Backend::emit_intra_commit(Signal sig) {
         }
     }
     if (s.intra_ptr) {
-        // Re-read through the recorded pointer: a masked merge means the
-        // committed word is not the staged one.
         llvm::Value* new_mm  = b_.CreateAlignedLoad(mmty, dst_mm, mm_al);
         llvm::Value* new_z   = s.has_z ? b_.CreateAlignedLoad(zty, dst_z, z_al) : nullptr;
         llvm::Value* rec_ctx = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, intra_rec_ctx(s)), a1);
@@ -2606,22 +2005,13 @@ void Backend::emit_intra_commit(Signal sig) {
 
     b_.SetInsertPoint(after);
     if (s.intra_ptr) {
-        // Already woken per record above, with that record's own instance and
-        // edge facts; a second whole-pass wake would report the representative
-        // instance's transition instead.
     } else if (s.is_array) {
-        // An element write carries no edge semantics (slang rejects
-        // @(posedge mem[i])), so wake the array's level readers -- the service
-        // the plain array commit uses. An array has no whole-signal word to take
-        // edge facts from, so the edge-aware service is not merely unnecessary
-        // but invalid. `after` is reached only when a record committed, which is
-        // the write-happened guard.
+        // Edge semantics rejected for array elements; wake level-only.
         if (signal_has_waiters(sig)) {
             service_any_waiters(sig);
         }
         vcd_touch_array(sig);
     } else {
-        // Wake edge readers once, on the net change over all committed records.
         if (signal_has_waiters(sig)) {
             llvm::Value* new_mm = b_.CreateAlignedLoad(mmty, live_mm, mm_al);
             llvm::Value* new_z  = s.has_z ? b_.CreateAlignedLoad(zty, live_z, z_al) : nullptr;
@@ -2629,20 +2019,13 @@ void Backend::emit_intra_commit(Signal sig) {
         }
         vcd_touch_signal(sig);
     }
-    // Only the `n` records this commit applied are released. The wake above can satisfy a
-    // `<= @` control of this very signal, and the record it releases is an update created
-    // in this region: it commits in the next pass, not freed unapplied with the rest.
+    // Only the n records this commit applied are released; the wake above can release its own records.
     b_.CreateCall(intra_rec_rooted(s) ? intra_release_rooted_fn() : intra_release_fn(), { b_.getInt32(idx), n });
     b_.CreateBr(skip);
 
     b_.SetInsertPoint(skip);
 }
 
-// Commit an aggregate intra-NBA signal's fired records: memcpy each record's
-// byte payload into the destination slot it captured at arm time, or a
-// byte-wise masked read-modify-write when the leaf write is partial. Mirrors
-// emit_agg_array_commit. An aggregate has no flat value, so readers wake
-// level-only rather than through the edge-aware comparison.
 void Backend::emit_intra_agg_commit(Signal sig) {
     const SignalSlot& s   = slot_of(sig);
     auto*             i32 = b_.getInt32Ty();
@@ -2729,9 +2112,7 @@ void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
     auto*             rt     = arr_rec_ty(s);
     const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     const llvm::Align a1{ 1 };
-    // The live element pointer arrives opaque from the record, but the design
-    // state is rt_alloc'd (64-byte aligned) and array elements sit at naturally
-    // aligned offsets, so each element word meets its ABI alignment.
+    // Design state is rt_alloc'd (64-byte aligned); element words meet ABI alignment.
     const llvm::Align mm_al  = env_->llmod.getDataLayout().getABITypeAlign(mmty);
     const llvm::Align z_al   = env_->llmod.getDataLayout().getABITypeAlign(zty);
 
@@ -2751,16 +2132,13 @@ void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
 
     b_.SetInsertPoint(body);
     llvm::Value* recp   = b_.CreateInBoundsGEP(i8, base, b_.CreateMul(idx, b_.getInt32(stride)));
-    // A gated member (arr_hold_): a record that landed in an instance whose force
-    // or assign is active now is dropped, as its block commit would drop it (LRM
-    // 10.6.2). The state sits beside the member in the record's own instance.
+    // LRM 10.6.2: a force or assign active now drops this record, as the block commit does.
     llvm::BasicBlock* next = nullptr;
     if (const auto h = arr_hold_.find(static_cast<uint32_t>(sig)); h != arr_hold_.end()) {
         const auto same_instance = [&](Signal state) {
             return state == NbaHold::no_hold || slot_of(state).anchor == s.anchor;
         };
         if (!same_instance(h->second.force) || !same_instance(h->second.assign)) {
-            // The replay reads the state through the record's instance.
             throw BackendError{ "internal: a member's force state is not in the member's instance" };
         }
         llvm::Value* held = nullptr;
@@ -2775,10 +2153,7 @@ void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
     }
     llvm::Value* mm_ptr = b_.CreateLoad(ptr, b_.CreateStructGEP(rt, recp, 0));
     llvm::Value* mm_val = b_.CreateAlignedLoad(mmty, b_.CreateStructGEP(rt, recp, 1), a1);
-    // A member written through a virtual interface wakes per record, not once
-    // for the whole pass: each record may have landed in a different instance,
-    // and a scalar member has real edge semantics (an array element does not).
-    // Snapshot before the store so the transition can be classified after it.
+    // vif member: snapshot before the store; wakes per record (records may land in different instances).
     llvm::Value* old_mm = s.vif_rec ? b_.CreateAlignedLoad(mmty, mm_ptr, mm_al) : nullptr;
     llvm::Value* old_z  = nullptr;
     llvm::Value* mask   = nullptr;
@@ -2810,8 +2185,6 @@ void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
         }
     }
     if (s.vif_rec) {
-        // Re-read through the recorded pointer: the store above may have been a
-        // masked merge, so the committed word is not the staged one.
         llvm::Value* new_mm = b_.CreateAlignedLoad(mmty, mm_ptr, mm_al);
         if (s.has_z) {
             llvm::Value* z_ptr =
@@ -2831,8 +2204,7 @@ void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
     b_.CreateBr(head);
 
     b_.SetInsertPoint(done);
-    // Wake the array's level readers if it took any write this pass. A vif
-    // member woke per record above, with its own edge facts.
+    // vif member already woke per record.
     if (!s.vif_rec && signal_has_waiters(sig)) {
         auto* svc  = llvm::BasicBlock::Create(ctx_, "arr.svc", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "arr.svc.cont", fn);

@@ -1,7 +1,4 @@
-// The code a recompile within the run replaces a unit's entries with
-//: a copy of the unit module that keeps
-// only the bodies the entries reach and binds everything else to the first
-// compilation, which stays linked.
+// The code a recompile within the run replaces a unit's entries with.
 
 #include "ir/llvm/Backend.h"
 
@@ -12,8 +9,6 @@ namespace clotho::ir {
 
 namespace {
 
-// Drop every store to the counter array `gv`; the loads and adds that fed them
-// are dead and go with the optimizer.
 void drop_counter_stores(llvm::GlobalVariable& gv) {
     llvm::SmallVector<llvm::StoreInst*, 64> dead;
     llvm::SmallVector<llvm::Value*, 16>     work{ &gv };
@@ -34,7 +29,6 @@ void drop_counter_stores(llvm::GlobalVariable& gv) {
     }
 }
 
-// Every function a kept body or kept initializer names, through constants.
 void reach(llvm::Constant*                            c,
            llvm::SmallPtrSetImpl<llvm::Constant*>&    seen,
            llvm::SmallVectorImpl<llvm::GlobalValue*>& out) {
@@ -59,8 +53,6 @@ void make_swap_copy(llvm::Module& m, std::span<const std::string> entries, std::
         }
     }
 
-    // What the entries reach: functions through their bodies, and the module's
-    // own (local) globals through their initializers, which the copy keeps.
     llvm::SmallPtrSet<llvm::GlobalValue*, 32>    kept;
     llvm::SmallVector<llvm::GlobalValue*, 64>    work;
     llvm::SmallPtrSet<llvm::Constant*, 32>       seen;
@@ -93,7 +85,6 @@ void make_swap_copy(llvm::Module& m, std::span<const std::string> entries, std::
         }
     }
 
-    // Every global the module defines for all to see is the first compilation's.
     for (llvm::GlobalVariable& gv : llvm::make_early_inc_range(m.globals())) {
         if (gv.isDeclaration() || gv.hasLocalLinkage()) {
             continue;
@@ -119,9 +110,6 @@ void make_swap_copy(llvm::Module& m, std::span<const std::string> entries, std::
             f.setComdat(nullptr);
         }
     }
-    // What the entries do not reach goes. Every reference out of it is dropped
-    // first, so a local definition nothing kept names has no use left: it is
-    // erased, and an exported one becomes a declaration.
     llvm::SmallVector<llvm::GlobalValue*, 64> dead;
     for (llvm::Function& f : m) {
         if (!f.isDeclaration() && !kept.contains(&f)) {
