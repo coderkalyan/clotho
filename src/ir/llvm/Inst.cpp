@@ -2214,9 +2214,6 @@ Plane Backend::lower_load(const LValue& lv) {
 
     if (!lv.four_state) {
         llvm::Value* v = b_.CreateLoad(int_ty(w), lv_mm_ptr(lv));
-        if (selects_whole(lv)) {
-            return two_val(v);
-        }
         // LRM 11.5.1.
         if (lv.masked()) {
             llvm::Value* shifted = align_shl(v, b_.CreateNeg(lv.bit_off), w);
@@ -2227,11 +2224,8 @@ Plane Backend::lower_load(const LValue& lv) {
         return two_val(cast(b_.CreateLShr(v, off), lv.width, false));
     }
 
-    llvm::Value*   mm = b_.CreateLoad(int_ty(2 * w), lv_mm_ptr(lv));
-    llvm::Value* z = lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(w), lv_z_ptr(lv))) : zero(w);
-    if (selects_whole(lv)) {
-        return { mm, z };
-    }
+    llvm::Value* mm   = b_.CreateLoad(int_ty(2 * w), lv_mm_ptr(lv));
+    llvm::Value* z    = lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(w), lv_z_ptr(lv))) : zero(w);
     const Plane full = { mm, z };
     // LRM 11.5.1.
     if (lv.masked()) {

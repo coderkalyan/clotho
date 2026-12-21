@@ -992,27 +992,14 @@ void Backend::lower_store(const LValue& lv, Plane rhs) {
     llvm::Value*   mp      = lv_mm_ptr(lv);
 
     if (!lv.four_state) {
-        llvm::Value* v = must_of(rhs, false);
-        if (selects_whole(lv)) {
-            b_.CreateStore(v, mp);
-            return;
-        }
+        llvm::Value* v    = must_of(rhs, false);
         llvm::Value* old  = b_.CreateLoad(int_ty(s_width), mp);
         llvm::Value* mask = store_mask(lv, s_width);
         b_.CreateStore(merge_sel(old, v, lv, s_width, mask), mp);
         return;
     }
 
-
     // A never-z slot drops the RHS z plane (may-z analysis proved it zero).
-    if (selects_whole(lv)) {
-        b_.CreateStore(rhs.mm, mp);
-        if (lv.has_z) {
-            b_.CreateStore(rhs.z, lv_z_ptr(lv));
-        }
-        return;
-    }
-
     llvm::Value* zp  = lv.has_z ? lv_z_ptr(lv) : nullptr;
     const Plane  old = { b_.CreateLoad(int_ty(2 * s_width), mp),
                          lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(s_width), zp))
@@ -1141,9 +1128,6 @@ void Backend::wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s) {
 // LRM 11.5.1: a select that hangs over its container writes only the bits inside.
 // Precondition: site is static (constant bit_off).
 llvm::APInt Backend::site_const_mask(const LValueInfo& lv, const SignalSlot& s) const {
-    if (lv.width == s.width && is_zero_const(lv.bit_off)) {
-        return llvm::APInt::getAllOnes(s.width);
-    }
     if (const auto* m = llvm::dyn_cast_or_null<llvm::ConstantInt>(lv.range_mask)) {
         return m->getValue();
     }
