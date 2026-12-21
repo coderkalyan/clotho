@@ -1661,7 +1661,7 @@ TEST_CASE("legal source slang elaborates differently from the LRM is refused") {
             "protected envelopes cannot be decrypted");
 }
 
-// -- Values wider than an LLVM integer (docs/design/kernel.md, Values) --
+// -- Values wider than an LLVM integer --
 
 TEST_CASE("a value too wide for an LLVM integer is refused where its width is introduced") {
     // LLVM's integers stop at 2^23 bits, so a 2-state value may be 2^23 bits wide and a

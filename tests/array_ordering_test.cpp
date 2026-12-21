@@ -400,7 +400,7 @@ TEST_CASE("sort an element wider than 64 bits") {
 // LRM 11.4.4 makes a relational compare with an unknown operand yield x, which
 // is not an ordering at all -- feeding it to a comparison sort is an INCONSISTENT
 // comparator, not merely an unspecified result. Clotho therefore defines a total
-// order (docs/design/array-methods.md): an element or key carrying ANY x or z bit
+// order (docs/design/containers.md): an element or key carrying ANY x or z bit
 // is "unknown", all unknowns are mutually equal, and unknown precedes every
 // defined value ascending (so it follows every defined value descending). The
 // sort is stable, which is what makes the position of mutually-equal unknowns

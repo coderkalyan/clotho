@@ -3,7 +3,7 @@
 // Value typing of the process IR: the width, domain and signedness of the value
 // each instruction produces. Nothing is stored on an instruction; its type
 // follows from its operands' types and the types its payload declares
-// (docs/design/kernel.md, "Values").
+// (src/ir/Verify.h).
 //
 // This is the one derivation of those types. The backend (ir/llvm) lowers with
 // it and the IR verifier (Verify.h) checks against it, so a rule the verifier

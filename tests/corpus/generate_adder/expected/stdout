@@ -1,0 +1,25 @@
+ 0: 0+3+0=0_3  00+ff=0_ff (255 signed -1)  0000+ffff=0_ffff direct 0ffff
+ 1: 7+8+1=1_0  25+f4=1_1a (26 signed 26)  1003+f446=1_044a direct 1044a
+ 2: e+d+0=1_b  4a+e9=1_33 (51 signed 51)  2006+e88d=1_0893 direct 10893
+ 3: 5+2+1=0_8  6f+de=1_4e (78 signed 78)  3009+dcd4=1_0cde direct 10cde
+ 4: c+7+0=1_3  94+d3=1_67 (103 signed 103)  400c+d11b=1_1127 direct 11127
+ 5: 3+c+1=1_0  b9+c8=1_82 (130 signed -126)  500f+c562=1_1572 direct 11572
+ 6: a+1+0=0_b  de+bd=1_9b (155 signed -101)  6012+b9a9=1_19bb direct 119bb
+ 7: 1+6+1=0_8  03+b2=0_b6 (182 signed -74)  7015+adf0=1_1e06 direct 11e06
+ 8: 8+b+0=1_3  28+a7=0_cf (207 signed -49)  8018+a237=1_224f direct 1224f
+ 9: f+0+1=1_0  4d+9c=0_ea (234 signed -22)  901b+967e=1_269a direct 1269a
+10: 6+5+0=0_b  72+91=1_03 (3 signed 3)  a01e+8ac5=1_2ae3 direct 12ae3
+11: d+a+1=1_8  97+86=1_1e (30 signed 30)  b021+7f0c=1_2f2e direct 12f2e
+12: 4+f+0=1_3  bc+7b=1_37 (55 signed 55)  c024+7353=1_3377 direct 13377
+13: b+4+1=1_0  e1+70=1_52 (82 signed 82)  d027+679a=1_37c2 direct 137c2
+14: 2+9+0=0_b  06+65=0_6b (107 signed 107)  e02a+5be1=1_3c0b direct 13c0b
+15: 9+e+1=1_8  2b+5a=0_86 (134 signed -122)  f02d+5028=1_4056 direct 14056
+16: 0+3+0=0_3  50+4f=0_9f (159 signed -97)  0030+446f=0_449f direct 0449f
+17: 7+8+1=1_0  75+44=0_ba (186 signed -70)  1033+38b6=0_48ea direct 048ea
+18: e+d+0=1_b  9a+39=0_d3 (211 signed -45)  2036+2cfd=0_4d33 direct 04d33
+19: 5+2+1=0_8  bf+2e=0_ee (238 signed -18)  3039+2144=0_517e direct 0517e
+20: c+7+0=1_3  e4+23=1_07 (7 signed 7)  403c+158b=0_55c7 direct 055c7
+21: 3+c+1=1_0  09+18=0_22 (34 signed 34)  503f+09d2=0_5a12 direct 05a12
+22: a+1+0=0_b  2e+0d=0_3b (59 signed 59)  6042+fe19=1_5e5b direct 15e5b
+23: 1+6+1=0_8  53+02=0_56 (86 signed 86)  7045+f260=1_62a6 direct 162a6
+x in: x0x10000+00000001 = xxx10001 carry x

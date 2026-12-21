@@ -64,7 +64,7 @@ constexpr uint32_t plane_bytes(uint32_t width) {
 
 // The widest integer a value can be held in: LLVM's IntegerType::MAX_INT_BITS, which
 // the backend asserts it equals (this layer does not see LLVM). Values of any width up to
-// it are plain LLVM integers (docs/design/kernel.md, "Values"); a wider one has no
+// it are plain LLVM integers; a wider one has no
 // representation, and the frontend refuses it at the declaration or expression that
 // introduces the width.
 constexpr uint32_t max_integer_bits = 1u << 23;
@@ -125,7 +125,7 @@ struct Type {
         // Associative array (LRM §7.8/7.9): a runtime-sized key->value map. Not
         // plane-sized — layout() reports width 0 and runtime storage is an
         // opaque rt_assoc handle (a pointer to an ankerl map + cached sorted key
-        // index; see docs/design/dynamic-arrays.md). `element` is the
+        // index; see docs/design/containers.md). `element` is the
         // value type; `fields_id` stashes the interned KEY type Ref; `right` is
         // 1 for a wildcard index (`[*]`, LRM 7.8.1 — `fields_id` then names a
         // canonical unsigned integral placeholder) and 0 for a typed key. Keys
@@ -152,7 +152,7 @@ struct Type {
         // handle -- so it is also the power-on default Table 7-1 asks for.
         // Plane-sized so every storage class, container and call-ABI path carries
         // it with no special case, exactly as a class handle is. See
-        // docs/design/event-handles.md.
+        // docs/design/events.md.
         Event,
         // Virtual interface (LRM §25.9): a reference type, like Class and Event.
         // The value is a 64-bit handle to one elaborated interface instance -- the
@@ -166,7 +166,7 @@ struct Type {
         // per-interface type identity: slang polices which instance may be assigned
         // to which variable (parameters and modport are part of the type), so one
         // interned kind serves every virtual interface in the design, exactly as
-        // one Event kind serves every event. See docs/design/interfaces.md.
+        // one Event kind serves every event. See docs/design/classes.md.
         VirtualIface,
     };
 

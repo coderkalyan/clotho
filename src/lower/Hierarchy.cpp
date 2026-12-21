@@ -52,7 +52,7 @@ void Lowerer::lower_instance(const InstanceSymbol& inst,
     // By port kind, all four shapes need no instance-level check:
     //  - interface / modport: no copy process exists at all, since
     //    canonical_value_symbol resolves both sides onto the interface
-    //    instance's own signal (docs/design/interfaces.md), so the program's
+    //    instance's own signal (docs/design/classes.md), so the program's
     //    reactive code reads and writes it exactly as it does through a
     //    hierarchical name -- which is already how the landed tests reach it;
     //  - input / output value port: a reactive-home copy (wire_ports);
@@ -415,7 +415,7 @@ void Lowerer::register_iface_instance(const slang::ast::InstanceBodySymbol& body
     // clockvars live in the block's own scope. collect_clocking_block has
     // already created all of it (the Collect walk above), and every piece is a
     // signal of THIS instance's scope, so a handle reaches them like any other
-    // member -- see docs/design/interfaces.md.
+    // member -- see docs/design/classes.md.
     for (const auto& cb : body.membersOfType<slang::ast::ClockingBlockSymbol>()) {
         const auto st = clocking_.find(&cb);
         if (st == clocking_.end()) {
@@ -1335,7 +1335,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
             // An interface port carries no value to copy: the interface
             // instance owns the storage and every reference to it (plain,
             // modport, or hierarchical) resolves to that shared ir::Signal
-            // via canonical_value_symbol (LRM 25, docs/design/interfaces.md).
+            // via canonical_value_symbol (LRM 25, docs/design/classes.md).
             // Nothing to wire here.
             continue;
         }

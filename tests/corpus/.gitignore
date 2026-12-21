@@ -1,0 +1,6 @@
+# Sources a case's fetch.sh copies or clones (case.toml `fetch`).
+*/src/
+picorv32/firmware/
+hazard3/config.vh
+hazard3/hazard3_config_inst.vh
+hazard3/firmware.hex

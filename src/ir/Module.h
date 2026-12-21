@@ -1072,7 +1072,7 @@ public:
     // across all design timescales (LRM Table 20-3). Seeds the runtime's
     // $timeformat default at startup.
     int32_t timeformat_units = 0;
-    // Interface classes (LRM 8.26, docs/design/interface-classes.md). All three are
+    // Interface classes (LRM 8.26, docs/design/classes.md). All three are
     // zero / unset in a design that declares no interface class, and then no
     // descriptor grows a byte: the two counts are what gate the interface regions
     // of class_desc_ty, so the emitted layout is bit-identical to what a design
@@ -1211,7 +1211,7 @@ public:
 
     // Record that `class_ref` is the built-in `process` class (LRM 9.7). Its object
     // names a native control block, which the object's finalizer releases
-    // (docs/design/process-class.md). Keyed on the interned Ref, like
+    // (docs/design/processes.md). Keyed on the interned Ref, like
     // set_iface_type_id, so each Lowerer that interns `std::process` registers its own.
     void set_process_class(Ref class_ref) {
         process_classes_.push_back(class_ref);

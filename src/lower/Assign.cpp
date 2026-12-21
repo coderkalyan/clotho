@@ -1300,8 +1300,7 @@ ir::Index Lowerer::lower_packed_pattern(const Expression& expr, ir::Builder& b) 
 // member, element, call result, `?:` or fixed-array slice already is one
 // (lower_array_operand / lower_lvalue); a queue rvalue materializes through
 // materialize_queue_rvalue; anything else (a `T'{...}` cast pattern) is built into
-// a temp. The one helper every aggregate equality and ambiguous `?:` goes through
-// (docs/design/aggregate-equality.md).
+// a temp. The one helper every aggregate equality and ambiguous `?:` goes through.
 ir::Index Lowerer::lower_agg_eq_operand(const Expression& e, ir::Builder& b) {
     if (is_queue(e)) {
         return materialize_queue_rvalue(e, b);

@@ -162,6 +162,16 @@ jobs:
           git clone https://github.com/coderkalyan/libsva ../libsva
           git -C ../libsva checkout "$LIBSVA_REF"
 
+      # Sources corpus cases fetch rather than keep (tests/corpus/README.md); the
+      # Test step requires them (CLOTHO_CORPUS_REQUIRE_SOURCES).
+      - name: Fetch corpus sources
+        run: |
+          set -eux
+          # Windows' python3 is the Store's installer stub.
+          py=python3
+          if [ "$RUNNER_OS" = Windows ]; then py=python; fi
+          "$py" tests/corpus/fetch.py tests/corpus
+
       # -- caches -----------------------------------------------------------
       # Restored here on every run, saved after the tests only where plan's
       # save_caches says, and saved even when the tests fail. Each key is a
@@ -233,6 +243,7 @@ jobs:
           # suspended processes' memory allocated, which the in-process suite
           # reports as leaks (docs/TODO.md); every other finding still fails.
           ASAN_OPTIONS: detect_leaks=0
+          CLOTHO_CORPUS_REQUIRE_SOURCES: "1"
         run: |
           set -eu
           # One CTest entry per test file (CMakeLists.txt), run in parallel. Each
@@ -332,6 +343,67 @@ jobs:
                 echo "deleting $key"
                 gh cache delete "$id"
               done
+
+  # The differential corpus's expected outputs are Icarus Verilog's, committed
+  # (tests/corpus/README.md). This job builds the pinned Icarus, simulates every case
+  # with it, and fails if a committed output differs or is missing; the regenerated
+  # outputs are uploaded either way, so a new case's can be reviewed and committed by
+  # someone without Icarus. It needs no clotho build.
+  corpus-expected:
+    name: corpus expected outputs
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ICARUS_TAG: v13_0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore Icarus
+        id: icarus
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/icarus
+          key: icarus/${{ env.ICARUS_TAG }}
+
+      - name: Build Icarus
+        if: steps.icarus.outputs.cache-hit != 'true'
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf gperf flex bison
+          git clone --depth 1 --branch "$ICARUS_TAG" https://github.com/steveicarus/iverilog "$RUNNER_TEMP/iverilog"
+          cd "$RUNNER_TEMP/iverilog"
+          sh autoconf.sh
+          ./configure --prefix="$HOME/icarus"
+          make -j "$(nproc)"
+          make install
+
+      - name: Save Icarus
+        if: ${{ steps.icarus.outputs.cache-hit != 'true' && needs.plan.outputs.save_caches == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/icarus
+          key: icarus/${{ env.ICARUS_TAG }}
+
+      - name: Compare the expected outputs with Icarus's
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/icarus/bin:$PATH"
+          iverilog -V | head -n 1
+          tests/corpus/fetch.py tests/corpus
+          tests/corpus/regenerate.py --check --out corpus-expected tests/corpus
+
+      - name: Upload the regenerated outputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-expected
+          path: corpus-expected
+          retention-days: 14
 
   # sv-tests (https://github.com/chipsalliance/sv-tests) against the linux-x64
   # binary, nightly. Any crash fails the job (docs/VERIFICATION.md); the

@@ -33,6 +33,17 @@ CI: it runs every design the suite lowers once per backend gate in a process of 
 own, which multiplies the suite's time. Run it locally before changing a gate or the
 scheduler's wake paths.
 
+## Differential corpus
+
+Every build job runs the corpus cases (`tests/corpus/README.md`) as part of the
+suite, against the Icarus Verilog outputs committed beside them, so no build job
+needs Icarus. The `corpus expected outputs` job, on every push, builds Icarus at the
+pinned tag (cached; saved like the other caches), simulates every case with
+`tests/corpus/regenerate.py --check`, and fails when a committed output differs from
+Icarus's or is missing. What Icarus produced is uploaded as the `corpus-expected`
+artifact either way, which is where a new case's expected outputs come from when
+its author has no Icarus.
+
 ## sv-tests
 
 Nightly, and on `workflow_dispatch` with `sv_tests` set, the `sv-tests` job runs

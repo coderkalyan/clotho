@@ -1517,7 +1517,7 @@ namespace {
 // array and never comes from here (RT_PROC_STATIC marks it, so a reference count
 // reaching zero on one is not a free). Chunks are never resized or moved, so a
 // block address stays valid across growth while a thread is parked on it or an
-// object names it. See docs/design/process-class.md.
+// object names it. See docs/design/processes.md.
 
 constexpr uint32_t kProcChunk = 64;
 
@@ -1603,7 +1603,7 @@ extern "C" void rt_run_init(void* event_pend_head) {
     // 1. Process control blocks, first: the only pool that can hold pointers into
     // the outgoing module, since rt_proc::parent chains through blocks a dead
     // design's fork tree linked. proc_take (:5824) allocates chunks and never
-    // frees them, which is the leak docs/design/process-class.md accounted for.
+    // frees them, which is a leak.
     // There is no static first chunk to preserve: a statically created process
     // lives in the backend's clotho.proc_pcb array, is addressed by direct GEP,
     // and is kept off the freelist by RT_PROC_STATIC (Runtime.h:1520-1530), so
@@ -1788,7 +1788,7 @@ extern "C" void rt_proc_obj_retain(void* pcb) {
     static_cast<rt_proc*>(pcb)->refs += 1;
 }
 
-// The finalizer's half of the object <-> block pair (docs/design/process-class.md):
+// The finalizer's half of the object <-> block pair (docs/design/processes.md):
 // the object is being reclaimed, so the block's weak memo of it stops naming
 // it -- a later `self()` then mints a fresh object instead of returning a dead one --
 // and the reference the object held on the block drops. The block returns to the

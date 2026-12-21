@@ -583,7 +583,7 @@ void assert_well_typed([[maybe_unused]] const Module& m, [[maybe_unused]] const 
     for (const Violation& v : found) {
         std::println(stderr, "{}", format(m, v, resolve));
     }
-    assert(found.empty() && "the lowered IR violates the typing rules of docs/design/kernel.md");
+    assert(found.empty() && "the lowered IR violates the typing rules of src/ir/Verify.h");
 #endif
 }
 

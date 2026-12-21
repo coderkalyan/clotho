@@ -241,7 +241,7 @@ const Elem elems[] = {
     { "class handle", "class EC;\n    int v;\nendclass", "typedef EC ET;",
       "$$ = new;\n$$.v = 13;", "$display(\"%0d\", $$.v);", "13\n", t_handle },
     // An event is a 64-bit handle with reference semantics, exactly like a class
-    // handle (docs/design/event-handles.md): a bare event variable assigns, holds
+    // handle (docs/design/events.md): a bare event variable assigns, holds
     // null and reads `.triggered`. `$$ = null` then `.triggered` is 0 -- the null
     // object never triggers. The shapes that still refuse (events in aggregates,
     // across ports, as subroutine arguments) stay on the allowlist below.

@@ -375,7 +375,7 @@ struct PowInfo {
 };
 
 // Which equality an `agg_eq` computes (LRM 11.4.5). The two differ only at a leaf
-// that can hold x or z (docs/design/aggregate-equality.md).
+// that can hold x or z.
 enum class AggEqMode : uint32_t {
     // `==` / `!=`: an x or z bit makes a leaf compare ambiguous, which folds to x.
     Logical,
@@ -419,7 +419,7 @@ struct IfaceInst {
 // being reached through the handle, named by a REPRESENTATIVE signal -- any real
 // instance's copy of that member. Every instance of one definition lays its
 // members out identically, so the representative supplies the def-local field
-// index while the handle supplies the base. See docs/design/interfaces.md.
+// index while the handle supplies the base. See docs/design/classes.md.
 struct IfaceMember {
     Signal signal;
 };
@@ -591,7 +591,7 @@ struct VirtualCallInfo {
     // interface-class HANDLE (LRM 8.26): `slot` is then meaningless, because slot
     // numbers are per single-inheritance hierarchy and two unrelated implementers
     // of one interface do not agree on one. kNoIface for an ordinary virtual call.
-    // See docs/design/interface-classes.md.
+    // See docs/design/classes.md.
     uint32_t iface_index;
     // Static class type of the receiver: gives the object-body layout (the vtable
     // pointer sits at body field 0 of a polymorphic class).
@@ -619,7 +619,7 @@ enum class ForkKind : uint32_t {
 // lower_fork / lower/Subroutines.cpp's build_fork_child). They are rvalues, not places: the shared
 // variable lives in the box, which the GC keeps alive off each child's own frame,
 // so a child may outlive the activation that declared the variable. That holds for
-// every join kind, `join` included -- see docs/design/fork-join.md for why the
+// every join kind, `join` included -- see docs/design/processes.md for why the
 // predecessor's ArgDir::Ref pointer into the parent frame was not sound even
 // there. The list is shared rather than per-child because a child that never
 // touches a capture only carries one unused scalar parameter, and one list keeps
@@ -637,7 +637,7 @@ struct ForkInfo {
 // instruction performs. Split across three tags rather than one, so value-ness and
 // suspension are properties of the TAG (which every analysis keys on) rather than of
 // the payload: ProcQuery yields a value, ProcCtl does not, ProcWait parks.
-// See docs/design/process-class.md.
+// See docs/design/processes.md.
 // u32-wide (not u8) so ProcCtlInfo has no padding: the ExtraPayload concept
 // requires a unique object representation.
 enum class ProcOp : uint32_t {
@@ -1663,8 +1663,8 @@ struct Inst {
         AggCopy,
         // 1-bit equality of two whole unpacked aggregates or containers (payload:
         // op_extra -> AggEqInfo; op is the left lvalue), `==` or `===` by
-        // AggEqInfo::mode. The backend expands it by recursion over the type
-        // (docs/design/aggregate-equality.md); `!=` / `!==` are a Lnot of this.
+        // AggEqInfo::mode. The backend expands it by recursion over the type.
+        // `!=` / `!==` are a Lnot of this.
         AggEq,
 
         // -- Dynamic-array operations on a handle lvalue (LRM 7.5) --
@@ -1769,7 +1769,7 @@ struct Inst {
         // Each lowers to its rt_assoc_* runtime call; keys cross the ABI as
         // normalized order-preserving byte spans, built by a backend converter
         // keyed on the interned Assoc type (element = value, fields_id = key,
-        // right = wildcard flag). See docs/design/dynamic-arrays.md.
+        // right = wildcard flag). See docs/design/containers.md.
         // a[k] element select producing an lvalue (payload: op_extra ->
         // AssocArg, whose arg is the key value/lvalue; op is the handle lvalue).
         // A Load of it calls rt_assoc_get_ptr (absent -> element default, no
@@ -2166,7 +2166,7 @@ struct Inst {
         // suspends the parent until all children complete. `ForkKind::Join` and
         // `JoinAny` park the parent and are legal only inside a coroutine (a process
         // or a task); `JoinNone` parks nobody and is legal in a plain FUNCTION body
-        // too, which is what LRM 13.4.4 requires (docs/design/fork-join.md).
+        // too, which is what LRM 13.4.4 requires (docs/design/processes.md).
         // LRM 9.3.2.
         Fork,
 
@@ -2580,7 +2580,7 @@ struct Inst {
         // Every one carries `extra -> ProcCtlInfo`, whose `op` selects the method.
         // A thread's control block is native, untraced storage (a static slot per
         // process, a pooled record per fork child) and a `process` handle is an
-        // ordinary class handle onto it; see docs/design/process-class.md.
+        // ordinary class handle onto it; see docs/design/processes.md.
         //
         // Value-producing: `process::self()`, `p.status()`, `p.get_randstate()`.
         ProcQuery,
@@ -2609,7 +2609,7 @@ struct Inst {
         // new head) or wake it (`WakeHead` / `WakeAll`).
         SyncCtl,
 
-        // -- Interface classes (LRM 8.26, docs/design/interface-classes.md) --
+        // -- Interface classes (LRM 8.26, docs/design/classes.md) --
         // Does the object a handle refers to belong to a class that implements the
         // payload interface class? (payload: op_type -> op is the handle value,
         // type is the interned interface Kind::Class.) Yields a 1-bit 2-state

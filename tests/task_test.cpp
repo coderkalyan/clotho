@@ -536,7 +536,7 @@ TEST_CASE("ref of an unpacked struct aliases the actual") {
 
 // -- Guarded gaps: must fail loudly (PRINCIPLES.md), not silently miscompile. --
 
-// An event is a 64-bit handle (docs/design/event-handles.md), so it passes like any
+// An event is a 64-bit handle (docs/design/events.md), so it passes like any
 // other scalar in every direction. LRM 15.5.5's own example is a task that triggers
 // the caller's event through an `input` formal; `ref` retargets the caller's
 // variable, as it does for a class handle.
@@ -709,7 +709,7 @@ TEST_CASE("disable of an enclosing block inside a task leaves that block") {
     )") == "t done at 5\n");
 }
 
-// LRM 9.6.2 ends "all activities enabled within the named block" (docs/design/disable.md), and
+// LRM 9.6.2 ends "all activities enabled within the named block" (docs/design/processes.md), and
 // the children a task forks are activity enabled within it, so they are activations of the
 // task's target and end with it.
 // A task whose body forked was refused ("the abort cannot claim that park") because the join

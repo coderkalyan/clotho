@@ -350,7 +350,7 @@ void rt_wide_ins(void*           mm,
 // out = a * b (rt_wide_mul), a / b (rt_wide_udiv, rt_wide_sdiv) or a % b (rt_wide_umod,
 // rt_wide_smod) of two `width`-bit values. The backend calls these for an operand wider
 // than `wide_arith_bits` (128), where LLVM's own lowering is a bit-serial divide and a
-// multiply whose compile time grows as width^2 (docs/design/kernel.md).
+// multiply whose compile time grows as width^2.
 //
 // `out`, `a` and `b` are little-endian arrays of ceil(width / 64) words, the in-memory
 // layout of an i(width), with the bits above `width` zero in both operands and in the
@@ -1240,7 +1240,7 @@ enum {
 // key bytes are the only copy of it. They are present exactly when the key type
 // can reach a class or event handle. The shape is a program (rt_key_* below), not
 // a table of offsets, because a key that holds a string or a container has no
-// fixed layout (assoc-keys.md): the collector walks the bytes the way the
+// fixed layout (containers.md): the collector walks the bytes the way the
 // serializer wrote them. A bare handle key is the one-word program { handle }.
 // A handle is 8 big-endian bytes and unsigned, so there is no sign flip to undo
 // (emit_key_bytes).
@@ -1392,7 +1392,7 @@ void rt_dynarr_move(rt_dynarr* dst, rt_dynarr* src, const rt_elem_ops* ops);
 // reverse() is element-agnostic (whole-slot move) and takes no kind.
 //
 // The 4-state kinds read the slot's must/may planes and order under clotho's
-// total order for unknowns (docs/design/array-methods.md): an element with any
+// total order for unknowns (docs/design/containers.md): an element with any
 // x or z bit precedes every defined element ascending, all unknowns are mutually
 // equal, and the sort is stable so their input order survives. `rev` orders
 // descending directly there rather than reversing an ascending sort, which would
@@ -1571,7 +1571,7 @@ void rt_queue_sort(rt_queue* h, const rt_elem_ops* ops, uint32_t kind, uint32_t 
                    uint32_t rev);
 void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng);
 
-// -- Associative-array key scratch buffer (docs/design/assoc-keys.md P1) --
+// -- Associative-array key scratch buffer --
 //
 // A FIXED key (every leaf integral / handle-shaped) normalizes into a
 // compile-time-sized entry-block alloca with no runtime call, unchanged from
@@ -1612,7 +1612,7 @@ uint8_t rt_key_span_eq(const uint8_t* a, uint32_t alen, const uint8_t* b, uint32
 // else points at a heap AssocMap (an ankerl map of normalized-key-bytes ->
 // element slot bytes, plus a lazily-rebuilt sorted key index for ordered
 // traversal). Keys reach the runtime as normalized order-preserving byte spans
-// built by the backend (docs/design/dynamic-arrays.md) — the runtime is
+// built by the backend (docs/design/containers.md) — the runtime is
 // key-kind-agnostic: it hashes the span, compares with memcmp, and sorts
 // lexicographically. Copies are eager deep copies; handles never share storage.
 typedef struct rt_assoc {
@@ -1634,7 +1634,7 @@ void* rt_assoc_get_ptr(rt_assoc* h, const uint8_t* kptr, uint32_t klen);
 // initializing) the entry if absent (LRM 7.8). Valid until the next mutation.
 // `site` locates the write for an allocation-failure report. A created entry
 // starts from the element default, NOT from the pattern default (see
-// docs/design/dynamic-arrays.md).
+// docs/design/containers.md).
 void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uint8_t* kptr, uint32_t klen,
                        const rt_alloc_site* site);
 
@@ -2003,7 +2003,7 @@ uint64_t rt_event_timer_take(void* timer);
 // A block outlives its thread while a `process` object still names it, because
 // LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact. That is the
 // whole reason the block is not simply frame-resident.
-// See docs/design/process-class.md.
+// See docs/design/processes.md.
 
 // Mirror of the backend's `%clotho.pcb`. Field order and types must match it
 // exactly, like rt_event -- the two change together.

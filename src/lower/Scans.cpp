@@ -474,7 +474,7 @@ void ClassPropReadScan::handle(const MemberAccessExpression& ma) {
 // Whether a fork-captured automatic of this type can carry a change notifier, i.e.
 // whether a `wait` reading one can ever be woken. Exactly the class-property
 // partition, because a capture box IS a one-field class object
-// (docs/design/fork-join.md) and its field takes the same notifier machinery:
+// (docs/design/processes.md) and its field takes the same notifier machinery:
 // one classified word, a string's content, a container's mutation surface, or an
 // aggregate's members. A captured event has none and needs none: it is waited on
 // through the object it holds (Lowerer::expr_wait_deps).
@@ -1604,7 +1604,7 @@ bool SpeculationScan::node_safe(const slang::ast::Expression& e) {
 }
 
 // A read of a `ref` formal emits a relocation-epoch check that is a located
-// fatal by default (docs/design/ref-args.md, docs/design/data-model.md), so it
+// fatal by default (docs/design/data-model.md), so it
 // is not speculatable even though it is spelled as a bare name.
 bool SpeculationScan::is_ref_formal(const slang::ast::Symbol& sym) {
     const auto* fa = sym.as_if<slang::ast::FormalArgumentSymbol>();

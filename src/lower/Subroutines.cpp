@@ -234,7 +234,7 @@ void Lowerer::lower_call(const CallExpression& call, ir::Builder& b) {
 }
 
 // The synthetic one-field class a captured automatic of type `inner` lives in
-// (docs/design/fork-join.md). Interned per inner type.
+// (docs/design/processes.md). Interned per inner type.
 //
 // A class and not a new kind of heap cell because a class already is everything a
 // box needs: ClassNew allocates it on the GC fast path, its trace map falls out of
@@ -380,14 +380,15 @@ ir::Index Lowerer::this_handle(ir::Builder& b, ir::SourceLoc l) {
 }
 
 // Find what the body's fork children reference, and box the formals among it, before
-// the body is lowered (docs/design/fork-join.md).
+// the body is lowered (docs/design/processes.md).
 //
 // A formal and `this` are one variable for the activation, so each gets its box
 // here, at entry: one ClassNew per boxed formal per activation, paid only by a body
 // that spawns a child touching it. A boxed formal keeps its localmap entry, the
 // ABI's copy-in slot (formal k == Local k); value_lvalue consults `boxed` first, so
 // that slot is read once, below. An automatic the body declares is boxed where it is
-// declared instead (box_if_captured).
+// declared instead (box_if_captured). The implicit return variable (LRM 13.4.1) is
+// one variable for the activation too, and is boxed here when it lives in the frame.
 void Lowerer::install_capture_boxes(const SubroutineSymbol& sub, const Statement& body, ir::Builder& b) {
     BoxCandidateScan scan;
     body.visit(scan);
@@ -399,21 +400,26 @@ void Lowerer::install_capture_boxes(const SubroutineSymbol& sub, const Statement
     }
     const ir::SourceLoc l = to_source_loc(sub.location);
     // In declaration order: a stable order keeps the emitted IR deterministic.
+    // TODO(#175): a static subroutine's formals are statically
+    // allocated and shared by every use (LRM 13.3.1, 13.4.2), which a per-activation
+    // box contradicts; main does not keep them between calls either. Refused, as
+    // before, until they have static storage.
+    const bool is_static = sub.defaultLifetime == slang::ast::VariableLifetime::Static;
     for (const FormalArgumentSymbol* fa : sub.getArguments()) {
-        if (!scan.candidates.contains(fa)) {
-            continue;
+        if (scan.candidates.contains(fa)) {
+            if (is_static && fa->direction != slang::ast::ArgumentDirection::In &&
+                fa->direction != slang::ast::ArgumentDirection::Ref) {
+                fail("a fork child that uses the output or inout formal '" + std::string(fa->name) +
+                     "' of a static subroutine is not supported: static formals are not yet statically "
+                     "allocated");
+            }
+            box_formal_capture(*fa, b, l);
         }
-        if (fa->direction != slang::ast::ArgumentDirection::In) {
-            // TODO: capture of an output / inout formal. Its copy-out reads the
-            // formal's own frame slot, which does not see writes made through the
-            // box, so the box would have to be copied back before every return.
-            // Raised here, where the fork's join kind is not in scope, so the
-            // wording names the construct rather than a kind.
-            fail("a fork child that reads the enclosing subroutine's '" + std::string(fa->name) +
-                 "' is not supported: capturing an output or inout formal would lose "
-                 "the writes made through it");
-        }
-        box_one_capture(*fa, b, l);
+    }
+    if (sub.returnValVar != nullptr && scan.candidates.contains(sub.returnValVar) &&
+        fn_ctx_->localmap.contains(sub.returnValVar)) {
+        box_one_capture(*sub.returnValVar, b, l);
+        fn_ctx_->boxed_return_var = sub.returnValVar;
     }
     // `this` last, and only if a child needs it. It is an ordinary automatic of
     // this frame -- slang makes it a VariableSymbol with Automatic lifetime -- but
@@ -441,11 +447,53 @@ void Lowerer::box_one_capture(const ValueSymbol& vs, ir::Builder& b, ir::SourceL
     const ir::Index obj = b.class_new(cls, l);
     b.binary(ir::Inst::Tag::Store, dst, obj, l);
     // The formal's own Local, which the backend's prologue has filled.
-    const uint32_t  k       = fn_local(vs);
-    const ir::Index box_lv  = boxed_lvalue({ slot, cls }, b, l);
-    const ir::Index arg_val = b.unary(ir::Inst::Tag::Load, b.local(k, inner, l), l);
-    b.binary(ir::Inst::Tag::Store, box_lv, arg_val, l);
+    emit_place_copy(boxed_lvalue({ slot, cls }, b, l), b.local(fn_local(vs), inner, l), inner, b, l);
     fn_ctx_->boxed[&vs] = { slot, cls };
+}
+
+// Box a captured formal. An `output` / `inout` formal's copy-out (LRM 13.5) reads its
+// frame Local, which does not see writes made through the box, so it is also listed
+// for the copy-back every exit runs (sync_capture_boxes). A write a detached child
+// makes after the return lands only in the box and is lost: the copy-out happened at
+// the return.
+void Lowerer::box_formal_capture(const FormalArgumentSymbol& fa, ir::Builder& b, ir::SourceLoc l) {
+    if (fa.direction == slang::ast::ArgumentDirection::Ref) {
+        refuse_ref_capture(fa);
+    }
+    box_one_capture(fa, b, l);
+    if (fa.direction != slang::ast::ArgumentDirection::In) {
+        fn_ctx_->box_copy_back.push_back(&fa);
+    }
+}
+
+// TODO: capture of a `ref` formal (LRM 9.3.2 allows a `join` child, and any child of a
+// `ref static` one, to use it). It aliases the actual, so a box holding a copy would
+// lose the writes; it needs a by-reference capture ABI (issue #141). Raised where the
+// fork's join kind is not in scope, so the wording names the construct, not a kind.
+void Lowerer::refuse_ref_capture(const FormalArgumentSymbol& fa) {
+    fail("a fork child that reads the enclosing subroutine's ref argument '" + std::string(fa.name) +
+         "' is not supported");
+}
+
+// Copy each boxed `output` / `inout` formal back into the frame Local the backend's
+// copy-out reads, and with `with_return_var` the boxed return variable into the Local
+// a bare `return;` and the end of the body return. Run before every exit that returns
+// to the caller; an exit that returns an expression leaves the return variable alone,
+// since that Local may already hold the staged result (agg_return_operand).
+void Lowerer::sync_capture_boxes(ir::Builder& b, ir::SourceLoc l, bool with_return_var) {
+    if (fn_ctx_ == nullptr) {
+        return;
+    }
+    const auto copy_back = [&](const ValueSymbol& vs) {
+        const ir::Ref inner = lower_type(vs.getType());
+        emit_place_copy(b.local(fn_local(vs), inner, l), boxed_lvalue(fn_ctx_->boxed.at(&vs), b, l), inner, b, l);
+    };
+    for (const ValueSymbol* vs : fn_ctx_->box_copy_back) {
+        copy_back(*vs);
+    }
+    if (with_return_var && fn_ctx_->boxed_return_var != nullptr) {
+        copy_back(*fn_ctx_->boxed_return_var);
+    }
 }
 
 // Box an automatic at its declaration if a fork child of the body references it.
@@ -517,7 +565,7 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::Source
 }
 
 // The box handle a fork child's formal takes, by value: an rvalue, so nothing the
-// child holds points into the parent's activation (docs/design/fork-join.md).
+// child holds points into the parent's activation (docs/design/processes.md).
 ir::Index Lowerer::capture_handle(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l) {
     if (fn_ctx_ != nullptr) {
         if (const auto bx = fn_ctx_->boxed.find(&vs); bx != fn_ctx_->boxed.end()) {
@@ -1465,6 +1513,7 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
 
     // Fall-through return: the void Ret drives the backend's copy-out epilogue.
     const ir::SourceLoc el = to_source_loc(sub.location);
+    sync_capture_boxes(b, el, true);
     sync_formal_mirrors(b, el);
     b.ret_void(el);
 
@@ -1541,7 +1590,7 @@ ir::FunctionId Lowerer::build_fork_child(const Statement&                    bod
     for (const ValueSymbol* sym : captures) {
         // The box handle, by value. Reference semantics come from the box, not
         // from the ABI, so nothing points into the parent's frame and the child
-        // may outlive it (docs/design/fork-join.md). box_class_for, not
+        // may outlive it (docs/design/processes.md). box_class_for, not
         // box_class_type: the parent minted the NOTIFIED variant for a symbol
         // some `wait` reads, and the child's stores must resolve the same
         // (class, field) change-notify entry or they would fire nothing.
@@ -1902,6 +1951,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     // An aggregate result's Ret operand is its lvalue (the backend copies its
     // storage out through the trailing return out-param), not a loaded value.
     const ir::SourceLoc el = to_source_loc(sub.location);
+    sync_capture_boxes(b, el, true);
     if (is_void) {
         sync_formal_mirrors(b, el);
         b.ret_void(el);
@@ -2026,7 +2076,7 @@ std::optional<ir::Index> Lowerer::lower_user_call(const CallExpression& call, ir
     // Through an INTERFACE-class handle (LRM 8.26) the same call dispatches on
     // the design-wide index of the method's name instead of a vtable slot: slot
     // numbers are per single-inheritance hierarchy, so two unrelated implementers
-    // of one interface do not agree on one (docs/design/interface-classes.md).
+    // of one interface do not agree on one (docs/design/classes.md).
     ir::Index c;
     if (is_virtual) {
         const ir::Ref    recv  = virtual_recv_class(call);
@@ -2644,6 +2694,19 @@ void Lowerer::emit_container_place_copy(ir::Index     dst,
             return;
         default:
             fail("internal: a container copy between places that are not containers");
+    }
+}
+
+// Copy the value at place `src` into place `dst`, both of `type`, with assignment's
+// value semantics: a container deep-copies, an unpacked aggregate copies element by
+// element, anything else (a string included) is one Load and Store.
+void Lowerer::emit_place_copy(ir::Index dst, ir::Index src, ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
+    if (is_handle_ref(type)) {
+        emit_container_place_copy(dst, type, src, type, b, l);
+    } else if (is_agg_abi_ref(type)) {
+        emit_agg_copy(dst, src, type, ir::Inst::Tag::Store, b, l);
+    } else {
+        b.binary(ir::Inst::Tag::Store, dst, b.unary(ir::Inst::Tag::Load, src, l), l);
     }
 }
 

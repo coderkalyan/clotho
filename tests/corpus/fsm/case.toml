@@ -1,0 +1,6 @@
+description = "A Moore (typedef enum, always_ff/always_comb) and a Mealy (localparam states) sequence detector on one bit stream."
+files = ["fsm.sv"]
+top = ["tb"]
+
+[vcd]
+file = "fsm.vcd"

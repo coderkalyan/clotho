@@ -1,0 +1,3 @@
+# Expected outputs are compared byte for byte; a checkout must not change their line endings.
+# They are Icarus output, checked by CI, so GitHub folds them in a diff.
+*/expected/* -text linguist-generated=true

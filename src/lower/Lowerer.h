@@ -765,7 +765,7 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 }
 
 // Every symbol a fork child references anywhere in a body: the candidates for a
-// capture box (docs/design/fork-join.md). Run over a body before it is lowered,
+// capture box (docs/design/processes.md). Run over a body before it is lowered,
 // because a boxed variable is boxed for every access, the ones before the `fork`
 // included, and so has to be known when its declaration is reached.
 //
@@ -780,7 +780,7 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 // carry only a packed integral or a dynamic array, which is why `join` refused a
 // string / real / unpacked / queue / handle local outright. `join`'s "the parent
 // outlives every child" also has one real counterexample: `kill` on a joining parent
-// (docs/design/process-class.md), which left a child holding a pointer into a freed
+// (docs/design/processes.md), which left a child holding a pointer into a freed
 // coroutine frame. One storage rule for all three kinds retires both problems, and
 // costs nothing in a body whose forks capture nothing.
 struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
@@ -1002,7 +1002,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 // it refuses everywhere else.
                 break;
             case StatementKind::DisableFork:
-                // Lowerable everywhere else (LRM 9.6.3, docs/design/process-class.md
+                // Lowerable everywhere else (LRM 9.6.3, docs/design/processes.md
                 // ), but not here, and the reason is identity rather than region: an
                 // action block is not a thread of its own -- it is pended as a task
                 // body and runs on the monitor process's control block -- so the
@@ -4064,6 +4064,12 @@ private:
                                  std::vector<ir::Ref>&    param_types,
                                  std::vector<ir::ArgDir>& arg_dirs);
 
+    void declare_rand_join_formals(const RsProd&            p,
+                                   const RandSeqCtx&        rs,
+                                   FnCtx&                   ctx,
+                                   std::vector<ir::Ref>&    param_types,
+                                   std::vector<ir::ArgDir>& arg_dirs);
+
     void push_capture_args(const RandSeqCtx& rs, std::vector<ir::Index>& args, ir::Builder& b, ir::SourceLoc l);
 
     const RandSeqCtx& randseq_block(const RandSequenceStatement& rs);
@@ -4177,9 +4183,21 @@ private:
 
     void gen_rand_join(const RsProd::Rule& rule, const RandSeqCtx& rs, const RandSeqRuleVars& vars, ir::Builder& b);
 
+    // A boxed `output` / `inout` formal of a `rand join` operand: the driver's cell of
+    // `type` the copy-out reads, and the cell holding the box of class `cls` the
+    // units write.
+    struct RandJoinBox {
+        ir::Index cell;
+        ir::Index handle;
+        ir::Ref   cls;
+        ir::Ref   type;
+    };
+
     ir::Index bind_rand_join_formal(const FormalArgumentSymbol& fa,
                                     const Expression&           actual_expr,
+                                    bool                        boxed,
                                     std::vector<CopyOutArg>&    outs,
+                                    std::vector<RandJoinBox>&   unbox,
                                     ir::Builder&                b,
                                     ir::SourceLoc               l);
 
@@ -5445,7 +5463,7 @@ private:
         const ValueSymbol* this_var = nullptr;
         // Captured automatics that live in a GC box rather than in the frame, so a
         // fork child can share them after this activation is gone (LRM 9.3.2,
-        // docs/design/fork-join.md). Consulted by value_lvalue BEFORE localmap: a
+        // docs/design/processes.md). Consulted by value_lvalue BEFORE localmap: a
         // boxed formal keeps its localmap entry, the ABI's copy-in slot, but every
         // access goes through the box.
         struct Boxed {
@@ -5457,6 +5475,13 @@ private:
         // automatic of this body found here is boxed where it is declared
         // (box_if_captured).
         ankerl::unordered_dense::set<const ValueSymbol*> fork_refs;
+        // Boxed storage that is also read out of its frame Local: an `output` /
+        // `inout` formal, which the backend copies out of the Local at return (LRM
+        // 13.5), and the implicit return variable (LRM 13.4.1), which a bare
+        // `return;` and the end of the body return. sync_capture_boxes copies each
+        // box back into its Local before every exit that returns to the caller.
+        std::vector<const ValueSymbol*> box_copy_back;
+        const ValueSymbol*              boxed_return_var = nullptr;
         // Set while lowering a randsequence production body (LRM 18.17). The two
         // synthesized `output` formals: `$abort`, which a `break` with no enclosing
         // loop raises and every caller tests (18.17.6), and `$result`, which a
@@ -5524,6 +5549,12 @@ private:
     void install_capture_boxes(const SubroutineSymbol& sub, const Statement& body, ir::Builder& b);
 
     void box_one_capture(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l);
+
+    void box_formal_capture(const FormalArgumentSymbol& fa, ir::Builder& b, ir::SourceLoc l);
+
+    [[noreturn]] void refuse_ref_capture(const FormalArgumentSymbol& fa);
+
+    void sync_capture_boxes(ir::Builder& b, ir::SourceLoc l, bool with_return_var);
 
     void box_if_captured(const VariableSymbol& vs, bool force_frame, ir::Builder& b);
 
@@ -6267,6 +6298,8 @@ private:
                                    ir::Builder&  b,
                                    ir::SourceLoc l);
 
+    void emit_place_copy(ir::Index dst, ir::Index src, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
+
     bool is_whole_ref_actual(const Expression& a);
 
     ir::Index lower_ref_actual(const Expression& actual, ir::Builder& b);
@@ -6513,7 +6546,7 @@ private:
     // The named begin blocks enclosing the statement currently being lowered,
     // outermost first. They extend the %m hierarchical name (LRM §21.2.1.5), and
     // a `disable` resolves its target against them (LRM 9.6.2 — a lexically
-    // enclosing target is the form V1 lowers, see docs/design/disable.md).
+    // enclosing target is the form V1 lowers, see docs/design/processes.md).
     // Saved/cleared around subroutine body lowering: a body is built at its first
     // call site, whose block nesting is not the body's — which is also what makes
     // "the target encloses me in the same unit" decidable from this stack alone.

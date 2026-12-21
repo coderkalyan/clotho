@@ -467,8 +467,8 @@ TEST_CASE("arithmetic/bitwise ops mix a 4-state left operand with a 2-state righ
     CHECK(out == "2 3 1 21 20\n");
 }
 
-// The call ABI is by domain (docs/design/kernel.md, Calls and the runtime
-// boundary): a 2-state scalar formal or result is one native iW, an out / inout
+// The call ABI is by domain:
+// a 2-state scalar formal or result is one native iW, an out / inout
 // formal one pointer to an iW slot, and a 4-state scalar keeps the plane pair
 // ((ptr, ptr) for an out / inout). Checked on unoptimized IR, where the
 // declaration is the one the backend wrote.

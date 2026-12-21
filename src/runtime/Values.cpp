@@ -279,8 +279,7 @@ extern "C" void rt_wide_ins(void*           mmp,
 //
 // An operand or a result is a little-endian array of ceil(width / 64) words, the in-memory
 // layout of an iW, with the bits above `width` zero. Every result is what the LLVM
-// operation at that width gives, wrapped modulo 2^width, plus the 2-state divide rules of
-// docs/design/kernel.md: a zero divisor gives 0, and the signed MIN / -1 wraps (quotient
+// operation at that width gives, wrapped modulo 2^width, plus the 2-state divide rules: a zero divisor gives 0, and the signed MIN / -1 wraps (quotient
 // MIN, remainder 0). A 4-state divide handles x and a zero divisor in generated code and
 // never passes one here.
 

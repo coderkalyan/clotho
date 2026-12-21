@@ -6,7 +6,7 @@ namespace clotho::lower {
 
 // An unpacked struct / fixed unpacked array is a legal associative-array index
 // type (LRM 7.8.5) when equality is defined for it. Clotho's key model
-// (docs/design/assoc-keys.md) admits every leaf with a byte-serializable
+// (docs/design/containers.md) admits every leaf with a byte-serializable
 // value: an integral / handle-shaped leaf gets a fixed-width big-endian span,
 // a `string` leaf (P1) gets a length-prefixed one, a queue / dynamic-array
 // leaf (P2) gets a count-prefixed one of its own recursively-normalized
@@ -48,7 +48,7 @@ void Lowerer::guard_agg_key_leaves(const slang::ast::Type& kt, ir::Ref kr) {
     if (t.kind == ir::Type::Kind::Assoc) {
         // P3: count-prefixed leaf, `(key, value)` pairs in the nested map's own
         // sorted-key order -- canonical because two equal-content maps then
-        // produce identical bytes (assoc-keys.md). The nested map's OWN
+        // produce identical bytes (containers.md). The nested map's OWN
         // key type was already fully validated when IT was declared (every
         // legal-index-type check ran then); nothing further to check here.
         return;
@@ -172,7 +172,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // rt_elem_ops descriptor a queue / dynamic-array element does, so it
         // admits the same set (guard_container_element); keys reach the runtime
         // as normalized order-preserving byte spans built in the backend
-        // (docs/design/dynamic-arrays.md).
+        // (docs/design/containers.md).
         //
         // What is special about an assoc value is only that `a[k]` is a DEFERRED
         // place: the entry's slot address depends on whether the access reads
@@ -211,7 +211,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
                 kt.as_if<slang::ast::DynamicArrayType>() == nullptr &&
                 kt.as_if<slang::ast::AssociativeArrayType>() == nullptr) {
                 // 7.8.5 makes a real (or real-containing) index type illegal; every
-                // other type slang gives `==` normalizes to a byte span (assoc-keys.md):
+                // other type slang gives `==` normalizes to a byte span (containers.md):
                 // a chandle / event / virtual interface already lowers to a flat 64-bit
                 // handle word, an unpacked union already lowers identically to a packed
                 // union (one flat is_packed integral value), a queue / dynamic array (P2)
@@ -417,7 +417,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // the `->>` pending state). Handle semantics come out of the ordinary
         // scalar machinery -- assignment aliases, `==` is identity, `null` is the
         // all-zero power-on default -- exactly as for a class handle.
-        // See docs/design/event-handles.md.
+        // See docs/design/events.md.
         return module_.pool.event_type;
     }
     if (ct.isCHandle()) {
@@ -841,7 +841,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
             b.binary(ir::Inst::Tag::Store, slot, val, l);
         }
         for (const auto& [key, val] : *cv.map()) {
-            // P4c (docs/design/assoc-keys.md): `lower_constant` cannot pool a
+            // P4c: `lower_constant` cannot pool a
             // queue / dynamic-array / associative-array / string-in-struct key
             // as a compile-time constant (it has no static byte image -- that
             // is exactly why the Queue/DynArray/Assoc branches above build

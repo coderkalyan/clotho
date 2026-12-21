@@ -82,7 +82,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             // An event is a plane-typed handle value (LRM 15.5.5), so it needs
             // no special case here: `e2 = e1` merges by copying the handle,
             // `e == null` is an identity compare, and passing one is a scalar
-            // copy. See docs/design/event-handles.md.
+            // copy. See docs/design/events.md.
             if (sym.kind == SymbolKind::Parameter) {
                 const ParameterSymbol& p = sym.as<ParameterSymbol>();
                 return b.constant(lower_param_constant(p, p.getType()), l);
@@ -707,7 +707,7 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, ir::Builder& b) {
     // whole struct / fixed unpacked array / queue / dynamic array / associative
     // array value cannot be loaded, so every equality-family operator reduces to
     // one AggEq node, `==` or `===` by its mode, which the backend expands by
-    // recursion over the type (docs/design/aggregate-equality.md). slang wraps
+    // recursion over the type. slang wraps
     // each operand in a bitstream Conversion, so the aggregate type is on the
     // unwrapped operand.
     if (bin.op == B::Equality || bin.op == B::Inequality || bin.op == B::CaseEquality ||

@@ -205,7 +205,7 @@ public:
     // (lowered to llvm.memcpy of the storage; caller ensures no string leaf).
     Index agg_copy(Index dst, Index src, Ref type, SourceLoc loc);
     // 1-bit equality of two whole unpacked-aggregate or container lvalues of
-    // `type`, `==` or `===` by `mode` (docs/design/aggregate-equality.md).
+    // `type`, `==` or `===` by `mode`.
     Index agg_eq(Index lhs, Index rhs, Ref type, AggEqMode mode, SourceLoc loc);
     // Dynamic-array operations on the handle lvalue `arr` (LRM 7.5). new /
     // delete / copy are statements; size yields a 32-bit int. Each emits its
@@ -262,7 +262,7 @@ public:
     Index queue_shuffle(Index q, Ref queue_type, SourceLoc loc);
     // Associative-array operations on the handle lvalue `a` (LRM 7.8/7.9).
     // `assoc_type` is the interned Assoc type (value element + key type). See
-    // docs/design/dynamic-arrays.md.
+    // docs/design/containers.md.
     // a[key] element select producing an lvalue: a Load calls rt_assoc_get_ptr
     // (absent -> element default, no create); a Store calls rt_assoc_put_ptr.
     Index assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc, bool for_write = false);

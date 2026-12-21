@@ -20,13 +20,18 @@ bool bare_name_char(char c) {
            c == '$' || c == '-';
 }
 
+size_t quoted_end(std::string_view s, size_t open) {
+    size_t j = open + 1;
+    while (j < s.size() && s[j] != '"') {
+        const bool doubled = s[j] == '\\' && j + 1 < s.size() && s[j + 1] == '\\';
+        j += s[j] != '\\' ? 1 : doubled ? 2 : 3;
+    }
+    return std::min(j + 1, s.size());
+}
 size_t name_end(std::string_view s, size_t at) {
     size_t j = at + 1;
     if (j < s.size() && s[j] == '"') {
-        for (++j; j < s.size() && s[j] != '"'; ++j) {
-            j += s[j] == '\\' ? 2 : 0;
-        }
-        return std::min(j + 1, s.size());
+        return quoted_end(s, j);
     }
     while (j < s.size() && bare_name_char(s[j])) {
         ++j;
@@ -167,6 +172,11 @@ std::string CodeText::rewrite(std::string_view text, unsigned depth) {
         if (c == '@' || c == '%') {
             const size_t end = name_end(text, i);
             out += token(text.substr(i, end - i), depth);
+            i = end;
+        } else if (c == 'c' && i + 1 < text.size() && text[i + 1] == '"' && (i == 0 || !bare_name_char(text[i - 1]))) {
+            // A data literal holds bytes, which name nothing.
+            const size_t end = quoted_end(text, i + 1);
+            out.append(text.substr(i, end - i));
             i = end;
         } else if (c == '#' && i > 0 && text[i - 1] == ' ' && i + 1 < text.size() && text[i + 1] >= '0' &&
                    text[i + 1] <= '9') {

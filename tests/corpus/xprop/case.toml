@@ -1,0 +1,3 @@
+description = "x and z through operators, conditionals, case, casez and casex, and a net with two drivers."
+files = ["xprop.sv"]
+top = ["tb"]

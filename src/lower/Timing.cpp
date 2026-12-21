@@ -528,7 +528,7 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
             // trigger forms take the handle as a value and work; the wait does
             // not, because a WaitEdge names a signal.
             // TODO: carry the handle value on a WaitEdge so `@(<any event
-            // expression>)` works; see docs/design/event-handles.md.
+            // expression>)` works; see docs/design/events.md.
             fail("waiting on an event held in a subroutine argument or an "
                  "automatic local is not supported (triggering one is)");
         }
@@ -1022,7 +1022,7 @@ ir::Signal Lowerer::trigger_target(const Expression& target) {
                        target.kind == ExpressionKind::HierarchicalValue;
     if (!named || !target.type->isEvent()) {
         // TODO: triggering an event element of an array / struct member, or an
-        // event through a handle expression (docs/design/event-handles.md).
+        // event through a handle expression (docs/design/events.md).
         fail("unsupported event trigger target");
     }
     return signal_of(target.as<ValueExpressionBase>().symbol);
@@ -1197,7 +1197,7 @@ const SignalEventControl& Lowerer::clocking_event(const ClockingBlockSymbol& cb)
 //
 // Canonicalized first, which is what keeps the recommended shape legal: a
 // signal reached through an interface port or a modport collapses onto the
-// INTERFACE instance's own storage (docs/design/interfaces.md), and the clause
+// INTERFACE instance's own storage (docs/design/classes.md), and the clause
 // above calls that a design signal.
 //
 // The walk stops at the first InstanceBody because climbing past one reaches
@@ -1787,7 +1787,7 @@ const Lowerer::ClockingBlockState& Lowerer::clocking_state(const ClockingBlockSy
 // is re-read on every pass.
 //
 // Fork-captured automatics each live in a GC box (a one-field synthetic class,
-// docs/design/fork-join.md), not a signal, so the signal collector sees none of
+// docs/design/processes.md), not a signal, so the signal collector sees none of
 // them; each parks on its box's hidden change notifier instead, minted by
 // box_class_for because the design-wide pre-pass (WaitPropScan) saw this
 // expression.

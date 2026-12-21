@@ -26,7 +26,10 @@ oracle below is first class and none is sufficient alone:
 - **External simulators.** Icarus Verilog for event semantics; Verilator only
   for race-free designs. They cover a shrinking share of what Clotho
   implements and are sometimes wrong. A disagreement with the LRM goes to a
-  human and is decided by the LRM.
+  human and is decided by the LRM. The differential corpus
+  (`tests/corpus/README.md`) holds whole designs with Icarus's stdout, exit
+  status and waveform committed beside them, checked under `clotho run` and
+  `clotho build` on every platform CI builds.
 - **Self-consistency.** A design produces identical output under every
   semantics-preserving configuration: optimization levels, optional passes,
   `clotho run` and `clotho build`.

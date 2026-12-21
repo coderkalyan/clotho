@@ -396,7 +396,7 @@ FourSlot slot_four(const uint8_t* p, uint32_t width) {
 }
 
 // Ascending three-way compare of two 4-state slots under clotho's total order
-// (docs/design/array-methods.md): a slot carrying ANY x or z bit is unknown, all
+// (docs/design/containers.md): a slot carrying ANY x or z bit is unknown, all
 // unknowns are mutually equal, and an unknown precedes every defined value.
 // Defined values compare numerically at the element's signedness. Returns < 0,
 // 0 or > 0. LRM 11.4.4's own answer -- x -- is not an ordering at all, so it
@@ -908,7 +908,7 @@ extern "C" void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* 
 }
 namespace {
 
-// -- Associative-array key scratch buffer (docs/design/assoc-keys.md P1) --
+// -- Associative-array key scratch buffer --
 // See the rationale at the declaration (Runtime.h).
 std::vector<uint8_t> g_keybuf;
 
@@ -944,7 +944,7 @@ namespace {
 // -- Associative arrays (LRM 7.8/7.9) --
 //
 // The map is keyed by the backend's normalized order-preserving key bytes
-// (docs/design/dynamic-arrays.md), so hashing / equality / ordering are all
+// (docs/design/containers.md), so hashing / equality / ordering are all
 // key-kind-agnostic byte operations. The value is the element slot bytes (which
 // may carry managed sub-handles, serviced through the rt_elem_ops descriptor).
 

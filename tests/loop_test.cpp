@@ -655,7 +655,7 @@ TEST_CASE("break outside a loop is rejected") {
 // language has, since SV has no labelled break — so it belongs beside
 // break/continue. Oracle: iverilog. Everything else about `disable` (a task
 // target, a remote target, `disable fork`) is refused; see task_test.cpp and
-// fork_test.cpp, and docs/design/disable.md for the phasing. --
+// fork_test.cpp. --
 
 // LRM 9.6.2 examples 1 and 2: the block ends where it ends, and execution
 // resumes at the statement AFTER it — which is a point in the middle of the
