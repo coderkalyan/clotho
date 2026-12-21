@@ -152,12 +152,12 @@ llvm::StructType* Backend::slot_type(uint32_t width, bool four_state, bool has_z
 // The trailing bytes stay a byte array, which holds the inline characters and the
 // length byte.
 llvm::StructType* Backend::str_slot_ty() {
-    if (str_slot_ty_ == nullptr) {
+    if (decls_.str_slot_ty == nullptr) {
         static_assert(sizeof(rt_string) > 8 && sizeof(rt_string) % 8 == 0);
-        str_slot_ty_ = llvm::StructType::create(
+        decls_.str_slot_ty = llvm::StructType::create(
           ctx_, { b_.getInt64Ty(), llvm::ArrayType::get(b_.getInt8Ty(), sizeof(rt_string) - 8) }, "clotho.string");
     }
-    return str_slot_ty_;
+    return decls_.str_slot_ty;
 }
 
 // The empty (owned, inline) rt_string image as a typed constant: all zero bytes

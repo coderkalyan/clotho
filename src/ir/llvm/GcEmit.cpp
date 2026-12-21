@@ -209,7 +209,7 @@ uint32_t Backend::class_header_words(Ref class_ref) const {
 
 llvm::StructType* Backend::class_body_ty(Ref class_ref) {
     const auto key = static_cast<uint32_t>(class_ref);
-    if (const auto it = class_body_ty_.find(key); it != class_body_ty_.end()) {
+    if (const auto it = decls_.class_body_ty.find(key); it != decls_.class_body_ty.end()) {
         return it->second;
     }
     const Type&              t = std::get<Type>(mod_.pool.get(class_ref));
@@ -221,7 +221,7 @@ llvm::StructType* Backend::class_body_ty(Ref class_ref) {
         fields.push_back(agg_storage_ty(f.type));
     }
     auto* st              = llvm::StructType::create(ctx_, fields, "clotho.class.body");
-    class_body_ty_[key]   = st;
+    decls_.class_body_ty[key]   = st;
     return st;
 }
 

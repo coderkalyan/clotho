@@ -533,8 +533,8 @@ struct Backend::VcdRows {
 // addressing every instance absolutely (no record, no sharing watch), into root, and
 // the one loop that makes the runtime calls the table's rows stand for.
 llvm::Function* Backend::vcd_register_fn() {
-    if (vcd_register_fn_ != nullptr) {
-        return vcd_register_fn_;
+    if (decls_.vcd_register_fn != nullptr) {
+        return decls_.vcd_register_fn;
     }
     // What the caller's lowering holds that the walk must not see.
     InRoot     in_root(*this);
@@ -562,10 +562,10 @@ llvm::Function* Backend::vcd_register_fn() {
 
     auto* const ptr = llvm::PointerType::getUnqual(ctx_);
     auto* const i32 = b_.getInt32Ty();
-    vcd_register_fn_ = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), {}, false),
+    decls_.vcd_register_fn = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), {}, false),
                                               llvm::Function::InternalLinkage, "clotho.vcd.register", env_->llmod);
     llvm::IRBuilder<> tb(ctx_);
-    const auto        block = [&](const char* name) { return llvm::BasicBlock::Create(ctx_, name, vcd_register_fn_); };
+    const auto        block = [&](const char* name) { return llvm::BasicBlock::Create(ctx_, name, decls_.vcd_register_fn); };
     auto* const       entry = block("entry");
     auto* const       head  = block("vcd.head");
     auto* const       body  = block("vcd.row");
@@ -610,7 +610,7 @@ llvm::Function* Backend::vcd_register_fn() {
 
     verifying_    = verifying;
     share_active_ = share;
-    return vcd_register_fn_;
+    return decls_.vcd_register_fn;
 }
 
 void Backend::vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind) {

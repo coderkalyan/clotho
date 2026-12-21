@@ -88,11 +88,11 @@ llvm::Function* Backend::native_cb_trampoline(const char* name, llvm::FunctionCa
 }
 
 llvm::Function* Backend::intra_cb_trampoline() {
-    return native_cb_trampoline("clotho.intra_cb", intra_cb_fn(), intra_cb_tramp_);
+    return native_cb_trampoline("clotho.intra_cb", intra_cb_fn(), decls_.intra_cb_tramp);
 }
 
 llvm::Function* Backend::inertial_cb_trampoline() {
-    return native_cb_trampoline("clotho.inertial_cb", inertial_cb_fn(), inertial_cb_tramp_);
+    return native_cb_trampoline("clotho.inertial_cb", inertial_cb_fn(), decls_.inertial_cb_tramp);
 }
 
 // The wheel-expiry callback for a process #delay: pull the handle the awaiter
@@ -100,22 +100,22 @@ llvm::Function* Backend::inertial_cb_trampoline() {
 // timer in the design, so the region cannot be baked in here -- a program
 // `initial` and an ordinary always block both come through this function.
 llvm::Function* Backend::enqueue_trampoline() {
-    if (enqueue_fn_ == nullptr) {
+    if (decls_.enqueue_fn == nullptr) {
         InRoot in_root(*this);
         build_enqueue_trampoline();
     }
-    return sym(enqueue_fn_);
+    return sym(decls_.enqueue_fn);
 }
 
 void Backend::build_enqueue_trampoline() {
     auto* ptr   = llvm::PointerType::getUnqual(ctx_);
     auto* fnty  = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr }, false);
-    enqueue_fn_ = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.enqueue_timer", env_->llmod);
+    decls_.enqueue_fn = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.enqueue_timer", env_->llmod);
 
     llvm::IRBuilder<> tb(ctx_);
-    tb.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", enqueue_fn_));
+    tb.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", decls_.enqueue_fn));
     if (!park_claim_wanted()) {
-        llvm::Value* hp  = tb.CreateStructGEP(awaiter_ty(), enqueue_fn_->getArg(0), 2);
+        llvm::Value* hp  = tb.CreateStructGEP(awaiter_ty(), decls_.enqueue_fn->getArg(0), 2);
         llvm::Value* hdl = tb.CreateLoad(ptr, hp);
         emit_wake_push(tb, hdl, { .kind = RT_TRACE_TIMER });
         tb.CreateRetVoid();
@@ -126,9 +126,9 @@ void Backend::build_enqueue_trampoline() {
     // Whoever claims it pushes; the loser only frees. A claimed-but-not-fired
     // record is exactly how an abandoned timer stays harmless: the activation has
     // long since walked away, and this never touches its frame again.
-    auto*        rec   = enqueue_fn_->getArg(0);
+    auto*        rec   = decls_.enqueue_fn->getArg(0);
     auto*        aw    = awaiter_ty();
-    auto*        fn    = enqueue_fn_;
+    auto*        fn    = decls_.enqueue_fn;
     auto*        mine  = llvm::BasicBlock::Create(ctx_, "timer.claim", fn);
     auto*        done  = llvm::BasicBlock::Create(ctx_, "timer.done", fn);
     llvm::Value* state = tb.CreateLoad(tb.getInt32Ty(), tb.CreateStructGEP(aw, rec, 4));
@@ -194,7 +194,7 @@ void Backend::emit_suspend(const char* label, const TracePark& park) {
     // (rt_gc_frame, Gc.h).
     emit_gc_frame_resumed();
     // Whoever ran while this thread was parked published its own generation.
-    if (gen_gv_ != nullptr) {
+    if (decls_.gen_gv != nullptr) {
         if (llvm::Value* gen = body_gen(); gen != nullptr) {
             store_gen(gen);
         }
@@ -229,14 +229,14 @@ llvm::Constant* Backend::ramp_arg(uint32_t s) {
 // them left running, and "all their descendent threads have ended" reduces to
 // "this counter is zero".
 llvm::Constant* Backend::program_live_ptr() {
-    if (program_live_gv_ == nullptr) {
+    if (decls_.program_live_gv == nullptr) {
         auto* i32        = llvm::Type::getInt32Ty(ctx_);
-        program_live_gv_ = new llvm::GlobalVariable(root_env_->llmod, i32, false,
+        decls_.program_live_gv = new llvm::GlobalVariable(root_env_->llmod, i32, false,
                                                     llvm::GlobalValue::InternalLinkage,
                                                     llvm::ConstantInt::get(i32, queries_.program_proc_count()),
                                                     "clotho.program_live");
     }
-    return sym(program_live_gv_);
+    return sym(decls_.program_live_gv);
 }
 
 // Partition the program `initial` procedures into program INSTANCES, which is
@@ -509,7 +509,7 @@ uint32_t Backend::program_inst_of(uint32_t proc_index) const {
 // end. One i32 per program instance, initialized to that instance's count.
 // Created on first use, so a design with no program never emits it.
 llvm::Value* Backend::program_inst_live_ptr(llvm::Value* inst) {
-    if (program_inst_live_gv_ == nullptr) {
+    if (decls_.program_inst_live_gv == nullptr) {
         auto* i32 = llvm::Type::getInt32Ty(ctx_);
         auto* ty  = llvm::ArrayType::get(i32, std::max<size_t>(program_inst_procs_.size(), 1));
         std::vector<llvm::Constant*> init;
@@ -520,15 +520,15 @@ llvm::Value* Backend::program_inst_live_ptr(llvm::Value* inst) {
         if (init.empty()) {
             init.push_back(llvm::ConstantInt::get(i32, 0));
         }
-        program_inst_live_arr_ty_ = ty;
-        program_inst_live_gv_     = new llvm::GlobalVariable(root_env_->llmod,
+        decls_.program_inst_live_arr_ty = ty;
+        decls_.program_inst_live_gv     = new llvm::GlobalVariable(root_env_->llmod,
                                                              ty,
                                                              false,
                                                              llvm::GlobalValue::InternalLinkage,
                                                              llvm::ConstantArray::get(ty, init),
                                                              "clotho.program_inst_live");
     }
-    return b_.CreateInBoundsGEP(program_inst_live_arr_ty_, sym(program_inst_live_gv_), { b_.getInt32(0), inst });
+    return b_.CreateInBoundsGEP(decls_.program_inst_live_arr_ty, sym(decls_.program_inst_live_gv), { b_.getInt32(0), inst });
 }
 
 // Everything LRM 24.3 requires when ONE program `initial` procedure reaches its
@@ -874,8 +874,8 @@ void Backend::ensure_active_queue() {
 // with the trace on the checker sees the dispatch here, as there: one it refuses
 // is popped and runs nothing, so the chain returns to the drain.
 llvm::Function* Backend::active_next_fn() {
-    if (active_next_fn_ != nullptr) {
-        return active_next_fn_;
+    if (decls_.active_next_fn != nullptr) {
+        return decls_.active_next_fn;
     }
     ensure_active_queue();
     auto*         ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -889,7 +889,7 @@ llvm::Function* Backend::active_next_fn() {
       llvm::FunctionType::get(ptr, {}, false), llvm::Function::InternalLinkage, "clotho.active_next", root);
     f->addFnAttr(llvm::Attribute::NoInline);
     f->addFnAttr(llvm::Attribute::NoUnwind);
-    active_next_fn_ = f;
+    decls_.active_next_fn = f;
 
     const auto        block = [&](const char* name) { return llvm::BasicBlock::Create(ctx_, name, f); };
     auto*             entry = block("entry");

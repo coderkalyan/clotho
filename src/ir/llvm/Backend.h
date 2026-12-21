@@ -58,6 +58,7 @@
 #include "ir/llvm/Frame.h"
 #include "ir/llvm/LValue.h"
 #include "ir/llvm/Plane.h"
+#include "ir/llvm/RuntimeDecls.h"
 #include "ir/llvm/StateLayout.h"
 #include "runtime/Gc.h"
 #include "runtime/Runtime.h"
@@ -2009,7 +2010,7 @@ private:
     void            emit_static_scan_rt(llvm::Value* list, const TraceCause& why);
 
     // A port's storage woken through one shared function per LLVM module and port
-    // layout (the bound_notify_fns_ / bound_store_fns_ caches).
+    // layout (the decls_.bound_notify_fns / decls_.bound_store_fns caches).
     llvm::Function* bound_notify_fn(const PortLayout& pl);
     llvm::Function* bound_store_fn(const PortLayout& pl, bool four);
     void            emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want, llvm::Value* x);
@@ -3480,8 +3481,6 @@ private:
 
     Plane dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w);
 
-    llvm::StructType* rt_svopen_ty_ = nullptr;
-
     // A marshalled open-array output/inout argument to unpack back after the call
     // (inline IR, emit_dpi_oa_unpack_ir). Only recorded for a marshalled (packed)
     // element in a non-input direction — a named-scalar zero-copy element has the C
@@ -4055,6 +4054,7 @@ private:
     // -- State --
 
     const Module&           mod_;
+    RuntimeDecls decls_;
     DesignQueries queries_{ mod_ };
     llvm::LLVMContext&      ctx_;
     // Root compilation unit (the module handed in by build_modules) and the
@@ -4066,15 +4066,6 @@ private:
     // identity (one unit per elaborated definition content).
     std::vector<std::unique_ptr<ModuleEnv>>                       unit_envs_;
     std::vector<std::unique_ptr<llvm::Module>>                    unit_modules_;
-    // The one per-target table the remote `disable` form needs (LRM 9.6.2), lazily
-    // created in the root unit and indexed by target id: the head of the list of
-    // activations currently inside that block, or running that task.
-    llvm::GlobalVariable*   disable_head_gv_  = nullptr;
-    // The static per-process control blocks (LRM 9.7): one array element per
-    // process, at a constant address, with the starting state carried by the
-    // initializer. A fork child's block comes from the runtime pool instead.
-    llvm::GlobalVariable*   proc_pcb_gv_      = nullptr;
-    llvm::ArrayType*        proc_pcb_arr_ty_  = nullptr;
     std::map<std::pair<uint32_t, llvm::StructType*>, ModuleEnv*> unit_env_of_;
     // Per flat signal and id family: whether the signal has an id there (joined
     // over the signals at one position of a state type, so the layout of a port is
@@ -4095,8 +4086,6 @@ private:
     // cannot be.
     bool                                                 share_active_ = false;
     const char*                                          taint_why_    = nullptr;
-    // The borrowed path handle of each instance (inst_path_global), by anchor.
-    ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> inst_path_gvs_;
     // Thunk groups lowered per instance after all, by what stopped sharing them.
     std::map<std::string, uint64_t>                      unshared_;
     // Subroutines of multi-instance units lowered per instance after all, by what
@@ -4149,24 +4138,6 @@ private:
     // The timing wheel's storage (clotho.wheel). A global so a function body, which
     // has no wheel parameter, can still read the clock.
     llvm::GlobalVariable*   wheel_gv_     = nullptr;
-    // DPI caller identity across a native C frame (LRM 35.8), lazily created by
-    // dpi_caller_gv and written with save/restore around every import-TASK call
-    // (lower_dpi_call). An export FUNCTION thunk needs none of this -- C drove that
-    // call, so there is no calling thread -- but an export TASK runs on behalf of
-    // the process that entered the import task, and that process's identity has to
-    // cross the C frame somehow. A global is enough because exactly one of
-    // {simulation stack, C} runs at a time in T1, and save/restore handles the
-    // nesting an exported task calling another import task creates.
-    //
-    // in_import_task is the one that is ALWAYS emitted once the design has DPI
-    // tasks: it answers 35.8's legality question ("is the innermost DPI frame a
-    // task?"), which is not conditional on whether the design happens to mention
-    // `process`. The other three carry ABI arguments and so are gated on exactly
-    // the conditions that put those arguments in the task signature.
-    llvm::GlobalVariable* dpi_in_task_gv_     = nullptr; // i8: an import-task frame is live
-    llvm::GlobalVariable* dpi_caller_proc_gv_ = nullptr; // ptr: calling thread's PCB
-    llvm::GlobalVariable* dpi_caller_home_gv_ = nullptr; // i8: calling thread's home region
-    llvm::GlobalVariable* dpi_caller_rng_gv_  = nullptr; // ptr: calling thread's RNG state
     // Slot-type memo, one `{ iW }` / `{ i(2W)[, iW] }` per (width, domain, has_z).
     std::vector<std::tuple<uint32_t, bool, bool, llvm::StructType*>> slot_types_;
     // Per-definition state-struct memo: (definition name, field types, type).
@@ -4217,8 +4188,6 @@ private:
     // one, when the owning instance is the one whose body is being emitted.
     llvm::Value* ctx_override_        = nullptr;
     uint32_t     ctx_override_anchor_ = SignalSlot::no_anchor;
-    // The root function that registers the design's dump variables, built on first use.
-    llvm::Function* vcd_register_fn_ = nullptr;
 
     // VCD dirty set (meaningful iff design_uses_vcd_). vcd_index_[sig] is the
     // runtime dump-var index of a dumped scalar signal, or -1 when the signal is
@@ -4307,7 +4276,6 @@ private:
     // i.e. is in reactive_home_fns_. Says nothing about a shared body, whose home is
     // body_home_is_runtime_'s business; see reactive_home.
     bool in_reactive_home_fn_ = false;
-    llvm::GlobalVariable* program_live_gv_ = nullptr;
     // The LRM 24.3 program-INSTANCE partition (build_program_instances): how many
     // `initial` procedures each program instance declares, and which instance each
     // process belongs to (kNoProgramInst for a process that is not a program
@@ -4334,23 +4302,12 @@ private:
     // emit_program_end's own lookup, which asks a different question (which instance
     // is the process that is ENDING part of) and happens to coincide for a process.
     uint32_t cur_program_inst_ = kNoProgramInst;
-    // [ninst x i32] live-`initial` counters and [ninst x pcb] termination roots,
-    // both created on first use by a program body that can have descendants.
-    llvm::GlobalVariable* program_inst_live_gv_     = nullptr;
-    llvm::ArrayType*      program_inst_live_arr_ty_ = nullptr;
-    llvm::GlobalVariable* program_root_gv_          = nullptr;
-    llvm::ArrayType*      program_root_arr_ty_      = nullptr;
     // Where the body currently lowering runs LRM 24.3's end-of-`initial` rules
     // (emit_program_end). Non-null only while a program `initial` body lowers.
     llvm::BasicBlock* program_end_bb_ = nullptr;
     // Current group's deferred-assertion generation-counter group id (-1 = none);
     // set per group in lower_group. Per-group generation globals, created lazily.
     int32_t                            cur_defer_group_ = -1;
-    // Per-group generation globals of a group that belongs to no instance, created
-    // lazily; an instance's groups keep theirs in its record (Anchor::ctx_defer_base).
-    std::vector<llvm::GlobalVariable*> defer_gen_gv_;
-    // The ptr global holding the running thread's report generation (gen_global).
-    llvm::GlobalVariable* gen_gv_ = nullptr;
     // While lowering a task or function that needs the generation: the frame slot
     // holding the pointer read at entry (a fork child's own cell), else null.
     llvm::Value* gen_slot_ = nullptr;
@@ -4383,12 +4340,6 @@ private:
     // build_vcd_index registered it hidden: storage no scope lists (a temporary a
     // parent binds to a child's port), dumped under the alias's name only.
     std::vector<uint8_t> vcd_hidden_;
-    // The shared static scans (static_scan_fn) per LLVM module and shape.
-    std::map<std::tuple<llvm::Module*, bool, uint32_t>, llvm::Function*> static_scan_fns_;
-    // bound_notify_fn per LLVM module, port layout and joined wake bits (need, all).
-    std::map<std::tuple<llvm::Module*, llvm::StructType*, uint32_t, uint32_t>, llvm::Function*> bound_notify_fns_;
-    // bound_store_fn per LLVM module, port layout, plane count and joined wake bits.
-    std::map<std::tuple<llvm::Module*, llvm::StructType*, bool, uint32_t, uint32_t>, llvm::Function*> bound_store_fns_;
     // Every function the three caches above hold, in whichever module: the helpers the
     // shared-code check compares by their code (CodeText::Helpers).
     ankerl::unordered_dense::set<const llvm::Function*> module_helpers_;
@@ -4432,19 +4383,6 @@ private:
     // Empty for a caller with no SourceContext (the tests); see loc_text.
     const LocResolver&      resolve_;
 #ifdef CLOTHO_EXTRA_ASSERTS
-    // The constants the trace emits, once per module: a control by (kind, location), a string by
-    // its text.
-    std::map<std::tuple<const llvm::Module*, uint32_t, std::string>, llvm::Constant*> trace_controls_;
-    std::map<std::pair<const llvm::Module*, std::string>, llvm::Constant*>            trace_strings_;
-    // The nonblocking statements' records: by module, location, target name, flags, and the two
-    // plane widths.
-    std::map<std::tuple<const llvm::Module*, std::string, const llvm::Constant*, uint32_t, uint32_t, uint32_t>, llvm::Constant*>
-      trace_nba_sites_;
-    // The records of the brackets' writes (by module, location, name and path) and the shape of each
-    // signal's storage, per module.
-    std::map<std::tuple<const llvm::Module*, std::string, const llvm::Constant*, uint32_t>, llvm::Constant*>
-      trace_change_sites_;
-    std::map<std::pair<const llvm::Module*, uint32_t>, llvm::Constant*> trace_shapes_;
 #endif
     llvm::Value*           frame_ = nullptr;
     std::vector<FrameSlot> frame_slots_;
@@ -4634,15 +4572,9 @@ private:
     uint32_t cur_sub_ordinal_ = 0;
     // (anchor, ctx field, first block id) triples main stores at startup.
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> ctx_blk_fills_;
-    // The shared timer callback (pushes a woken handle onto the active queue) and
-    // the active/inactive queue globals, all built once per module. The inactive
+    // The active/inactive queue globals, built once per module. The inactive
     // queue holds processes parked on a zero delay (#0): drained into active at
     // the same instant, after active settles but before NBA.
-    llvm::Function*                     enqueue_fn_        = nullptr;
-    // JIT-local forwarders for the two native wheel-expiry callbacks; see
-    // native_cb_trampoline.
-    llvm::Function*                     intra_cb_tramp_    = nullptr;
-    llvm::Function*                     inertial_cb_tramp_ = nullptr;
     llvm::GlobalVariable*               active_gv_         = nullptr;
     llvm::GlobalVariable*               active_head_gv_    = nullptr;
     llvm::GlobalVariable*               active_tail_gv_    = nullptr;
@@ -4650,7 +4582,6 @@ private:
     // Set by the active drain around a thunk call: only then may a thunk's return
     // pop the active queue (emit_thunk_return); other callers see it clear.
     llvm::GlobalVariable*               active_chain_gv_   = nullptr;
-    llvm::Function*                     active_next_fn_    = nullptr;
     llvm::GlobalVariable*               inactive_gv_       = nullptr;
     llvm::GlobalVariable*               inactive_top_gv_   = nullptr;
     // The reactive region set (LRM 4.4.2.6 / 4.4.2.7), duals of the two above:
@@ -4669,20 +4600,6 @@ private:
     llvm::GlobalVariable*               reactive_cont_gv_      = nullptr;
     llvm::GlobalVariable*               reactive_cont_head_gv_ = nullptr;
     llvm::GlobalVariable*               reactive_cont_tail_gv_ = nullptr;
-    llvm::GlobalVariable*               pend_record_gv_     = nullptr;
-    // Per-`expect` waiter queues (LRM 16.17), keyed by flat monitor index and
-    // created on demand by expect_queue: `{ i32 count, [cap x ptr] parked handles }`,
-    // one root global each. Same shape as the inactive batch -- push at the top,
-    // drain the whole thing -- because an expect's cohort is drained in one go and
-    // never partially. A unit's code never names one: the instance's record holds
-    // the address of each queue of its own (Anchor::ctx_expect_base), the handles
-    // start 8 bytes in (expect_handles_offset), and `cap` is no number the code
-    // holds.
-    //
-    // Sized like the rings, and the same bound justifies it exactly: a process can
-    // be parked on at most one `expect` at a time, so one slot per process is
-    // enough for every waiter one monitor can hold.
-    ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> expect_queue_;
     llvm::ArrayType*                    queue_arr_ty_      = nullptr;
     uint32_t                            active_mask_       = 0;
     llvm::GlobalVariable*               ring_mask_gv_      = nullptr; // active_mask_ as a constant global
@@ -4817,9 +4734,6 @@ private:
     // the signal.
     llvm::GlobalVariable* chg_shared_gv_ = nullptr;
     llvm::ArrayType*      chg_shared_ty_ = nullptr;
-    // The design's single detached `->> #d e` on-expiry thunk (clotho.ev_delay).
-    // One rather than one-per-event: the timer node carries the handle.
-    llvm::Function*                                    event_delay_thunk_ = nullptr;
     // Per-process wake placement (build_sched_flags): owning anchor (~0 = none),
     // dense def-local ordinal within that owner (or among the processes of no
     // instance), and the index of the process's wake slot in clotho.wake.
@@ -4829,10 +4743,8 @@ private:
     // The wake slots of every process (clotho.wake), indexed by wake slot.
     llvm::GlobalVariable*               wake_gv_      = nullptr;
     uint32_t                            n_wake_       = 0;
-    // `clotho.run_once(table, count, wheel)` (run_once_fn), and the table of each
-    // activation emit_run_once has built, with its row count: the Preponed table is
-    // walked from two sites and built once.
-    llvm::Function* run_once_fn_ = nullptr;
+    // The table of each activation emit_run_once has built, with its row count:
+    // the Preponed table is walked from two sites and built once.
     std::map<Activation, std::pair<llvm::GlobalVariable*, uint32_t>> run_tables_;
 
     // Nonblocking-assignment update state, built in build_nba_state(). A StoreNb
@@ -5065,14 +4977,8 @@ private:
     // completeness device HandleUse::Mutate is for containers: a string write site
     // that forgets its bracket fails the build instead of parking a waiter forever.
     uint32_t str_chg_open_ = 0;
-    // Memoized `%clotho.string` handle slot type.
-    llvm::StructType* str_slot_ty_ = nullptr;
-    // Memoized class object-body StructType per Kind::Class Ref (see class_body_ty).
-    ankerl::unordered_dense::map<uint32_t, llvm::StructType*> class_body_ty_;
     // Memoized unpacked-struct storage mirror per field-type list (see agg_storage_ty).
     std::map<std::vector<llvm::Type*>, llvm::StructType*> agg_struct_tys_;
-    // Memoized `%clotho.dynarr` handle slot type ({ ptr data, i64 len }).
-    llvm::StructType* dynarr_slot_ty_ = nullptr;
     // Result-handle temporaries for dynamic-array / queue-returning calls in the
     // current body: alloca'd empty in the prologue, passed as the callee's trailing
     // out-param, and freed (by handle type) at every body exit.
@@ -5089,27 +4995,6 @@ private:
     // Per-pop-instruction result buffer (null for a non-aggregate element), snapshot
     // per fused member exactly like dynarr_ret_.
     std::vector<llvm::Value*> agg_elem_ret_;
-    // Memoized rt_elem_leaf mirror type ({ i64 offset, ptr ops }).
-    llvm::StructType* elem_leaf_ty_ = nullptr;
-    // Memoized `%clotho.queue` handle slot type ({ ptr base, i64 head, len, cap }).
-    llvm::StructType* queue_slot_ty_ = nullptr;
-    // Memoized `%clotho.assoc` handle slot type ({ ptr impl }).
-    llvm::StructType* assoc_slot_ty_ = nullptr;
-    llvm::StructType* elem_ops_ty_ = nullptr;
-    // Memoized rt_gc_* ABI mirrors (src/runtime/Gc.h); null until first asked for.
-    llvm::StructType* gc_map_ty_     = nullptr;
-    llvm::StructType* gc_roots_ty_   = nullptr;
-    llvm::StructType* gc_frame_ty_   = nullptr;
-    // The coverage model's four record types plus its config (Coverage.h).
-    llvm::StructType* cover_range_ty_  = nullptr;
-    llvm::StructType* cover_bin_ty_    = nullptr;
-    llvm::StructType* cover_point_ty_  = nullptr;
-    llvm::StructType* cover_type_ty_   = nullptr;
-    llvm::StructType* cover_config_ty_ = nullptr;
-    // rt_gc_container (Gc.h), the container-root ABI.
-    llvm::StructType* gc_container_ty_ = nullptr;
-    llvm::StructType* gc_config_ty_  = nullptr;
-    llvm::StructType* gc_mutator_ty_ = nullptr;
 };
 
 } // namespace clotho::ir::backend

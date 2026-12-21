@@ -211,7 +211,7 @@ void Backend::lower_reactive_pend(Index i) {
 // drained whole and never partially: the count goes back to zero in the same
 // step that empties it, so there is no wraparound to mask for.
 llvm::GlobalVariable* Backend::expect_queue(uint32_t monitor) {
-    if (const auto it = expect_queue_.find(monitor); it != expect_queue_.end()) {
+    if (const auto it = decls_.expect_queue.find(monitor); it != decls_.expect_queue.end()) {
         return it->second;
     }
     // queue_arr_ty_ is shared by every queue, and the drain pushes onto the
@@ -221,7 +221,7 @@ llvm::GlobalVariable* Backend::expect_queue(uint32_t monitor) {
     auto* gv = new llvm::GlobalVariable(root_env_->llmod, ty, false, llvm::GlobalValue::InternalLinkage,
                                         llvm::ConstantAggregateZero::get(ty),
                                         "clotho.expect" + std::to_string(monitor));
-    expect_queue_.emplace(monitor, gv);
+    decls_.expect_queue.emplace(monitor, gv);
     return gv;
 }
 
@@ -384,16 +384,16 @@ void Backend::lower_expect_wake(Index i) {
 // it, and no code ever writes a parent here. So one slot that stays null
 // serves every pend, however many are live at once.
 llvm::Value* Backend::pend_record_slot() {
-    if (pend_record_gv_ == nullptr) {
+    if (decls_.pend_record_gv == nullptr) {
         auto* ptr_ty    = llvm::PointerType::getUnqual(ctx_);
-        pend_record_gv_ = new llvm::GlobalVariable(root_env_->llmod,
+        decls_.pend_record_gv = new llvm::GlobalVariable(root_env_->llmod,
                                                    ptr_ty,
                                                    false,
                                                    llvm::GlobalValue::InternalLinkage,
                                                    llvm::ConstantPointerNull::get(ptr_ty),
                                                    "clotho.pend_record");
     }
-    return sym(pend_record_gv_);
+    return sym(decls_.pend_record_gv);
 }
 
 // Leave the body being lowered the way a $finish must: through its own
@@ -521,7 +521,7 @@ void Backend::lower_case_viol(Index i) {
     const auto        info   = ir_->extra_data<CaseViolInfo>(ir_->payload(i).extra);
     const std::string banner = ir_->extra_bytes(info.banner, info.banner_len);
     llvm::Value*      now    = b_.CreateCall(wheel_now_fn(), { wheel_ });
-    llvm::Value*      gen    = gen_gv_ != nullptr ? load_gen()
+    llvm::Value*      gen    = decls_.gen_gv != nullptr ? load_gen()
                                                   : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     b_.CreateCall(observed_case_violation_fn(),
                   { b_.CreateGlobalString(banner), now, b_.getInt32(info.kind), gen });
@@ -580,7 +580,7 @@ void Backend::lower_severity(Index i) {
     // (a task keeps what it read at entry in its frame; a fork child's is its own cell), which is
     // null at run time when that thread has no counter.
     llvm::Value* gen = cur_fn_ == nullptr ? defer_gen_ptr()
-                       : gen_gv_ == nullptr ? nullptr
+                       : decls_.gen_gv == nullptr ? nullptr
                        : gen_slot_ != nullptr ? static_cast<llvm::Value*>(b_.CreateLoad(raw_ptr_ty(), gen_slot_))
                                               : load_gen();
     auto*        i64 = b_.getInt64Ty();
@@ -1749,15 +1749,15 @@ llvm::Value* Backend::defer_gen_ptr_for(uint32_t g) {
         return b_.CreateInBoundsGEP(
           a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.ctx_defer_base + proc_sched_ord_[groups_[g].front()]) });
     }
-    if (defer_gen_gv_.size() <= g) {
-        defer_gen_gv_.resize(g + 1, nullptr);
+    if (decls_.defer_gen_gv.size() <= g) {
+        decls_.defer_gen_gv.resize(g + 1, nullptr);
     }
-    if (defer_gen_gv_[g] == nullptr) {
-        defer_gen_gv_[g] = new llvm::GlobalVariable(
+    if (decls_.defer_gen_gv[g] == nullptr) {
+        decls_.defer_gen_gv[g] = new llvm::GlobalVariable(
           root_env_->llmod, b_.getInt64Ty(), false, llvm::GlobalValue::InternalLinkage,
           b_.getInt64(0), "clotho.defer.gen." + std::to_string(g));
     }
-    return sym(defer_gen_gv_[g]);
+    return sym(decls_.defer_gen_gv[g]);
 }
 
 // Bump the current group's deferred-assertion generation at an activation
@@ -1780,12 +1780,12 @@ void Backend::emit_defer_gen_bump_at(llvm::Value* gen, uint64_t delta) {
 // start of the lowering (Backend::run) in a design that can use it, so that no body
 // lowering makes it: root must come out of a verifying re-lowering as it went in.
 llvm::Value* Backend::gen_global() {
-    if (gen_gv_ == nullptr) {
+    if (decls_.gen_gv == nullptr) {
         auto* null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-        gen_gv_    = new llvm::GlobalVariable(root_env_->llmod, raw_ptr_ty(), false,
+        decls_.gen_gv    = new llvm::GlobalVariable(root_env_->llmod, raw_ptr_ty(), false,
                                               llvm::GlobalValue::InternalLinkage, null, "clotho.gen");
     }
-    return sym(gen_gv_);
+    return sym(decls_.gen_gv);
 }
 
 llvm::Value* Backend::load_gen() {

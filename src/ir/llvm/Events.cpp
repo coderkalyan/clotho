@@ -1406,7 +1406,7 @@ void Backend::fire_port_trigger(Signal sig, uint32_t edge) {
 llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
     llvm::Module* const m   = &env_->llmod;
     const auto          key = std::make_tuple(m, pl.ty, pl.need, pl.all);
-    if (const auto it = bound_notify_fns_.find(key); it != bound_notify_fns_.end()) {
+    if (const auto it = decls_.bound_notify_fns.find(key); it != decls_.bound_notify_fns.end()) {
         return it->second;
     }
     auto* const              ptr = llvm::PointerType::getUnqual(ctx_);
@@ -1422,7 +1422,7 @@ llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
                                                      *m);
     f->addFnAttr(llvm::Attribute::NoInline);
     f->addFnAttr(llvm::Attribute::NoUnwind);
-    bound_notify_fns_.emplace(key, f);
+    decls_.bound_notify_fns.emplace(key, f);
     module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
@@ -1496,7 +1496,7 @@ void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Val
 llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
     llvm::Module* const m   = &env_->llmod;
     const auto          key = std::make_tuple(m, pl.ty, four, pl.need, pl.all);
-    if (const auto it = bound_store_fns_.find(key); it != bound_store_fns_.end()) {
+    if (const auto it = decls_.bound_store_fns.find(key); it != decls_.bound_store_fns.end()) {
         return it->second;
     }
     auto* const              i32 = b_.getInt32Ty();
@@ -1512,7 +1512,7 @@ llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
                                                      *m);
     f->addFnAttr(llvm::Attribute::NoInline);
     f->addFnAttr(llvm::Attribute::NoUnwind);
-    bound_store_fns_.emplace(key, f);
+    decls_.bound_store_fns.emplace(key, f);
     module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
@@ -1822,11 +1822,11 @@ void Backend::service_dynamic_queue(Signal sig, uint32_t edge) {
 // enqueue_trampoline: returning the bare definition to a second module is a
 // cross-module global reference, which LLVM rejects.
 llvm::Function* Backend::event_delay_thunk() {
-    if (event_delay_thunk_ == nullptr) {
+    if (decls_.event_delay_thunk == nullptr) {
         InRoot in_root(*this);
         build_event_delay_thunk();
     }
-    return sym(event_delay_thunk_);
+    return sym(decls_.event_delay_thunk);
 }
 
 void Backend::build_event_delay_thunk() {
@@ -1835,10 +1835,10 @@ void Backend::build_event_delay_thunk() {
     llvm::IRBuilder<> save(ctx_);
     auto*             saved_bb = b_.GetInsertBlock();
     auto              saved_pt = b_.GetInsertPoint();
-    event_delay_thunk_ =
+    decls_.event_delay_thunk =
       llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.ev_delay", env_->llmod);
-    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", event_delay_thunk_));
-    emit_event_pend_guarded(b_.CreateCall(event_timer_take_fn(), { event_delay_thunk_->getArg(0) }));
+    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", decls_.event_delay_thunk));
+    emit_event_pend_guarded(b_.CreateCall(event_timer_take_fn(), { decls_.event_delay_thunk->getArg(0) }));
     b_.CreateRetVoid();
     if (saved_bb != nullptr) {
         b_.SetInsertPoint(saved_bb, saved_pt);
@@ -2300,7 +2300,7 @@ llvm::Function* Backend::static_scan_fn(bool vcd, uint32_t edge) {
     const bool          traced = trace_on();
     llvm::Module* const m      = &env_->llmod;
     const auto          key    = std::make_tuple(m, vcd, traced ? edge : 0u);
-    if (const auto it = static_scan_fns_.find(key); it != static_scan_fns_.end()) {
+    if (const auto it = decls_.static_scan_fns.find(key); it != decls_.static_scan_fns.end()) {
         return it->second;
     }
     auto* const              ptr = llvm::PointerType::getUnqual(ctx_);
@@ -2316,7 +2316,7 @@ llvm::Function* Backend::static_scan_fn(bool vcd, uint32_t edge) {
         name += ".e" + std::to_string(edge);
     }
     llvm::Function* const f = shared_fn(*m, llvm::FunctionType::get(b_.getVoidTy(), params, false), name);
-    static_scan_fns_.emplace(key, f);
+    decls_.static_scan_fns.emplace(key, f);
     module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);

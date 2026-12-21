@@ -306,7 +306,7 @@ void Backend::lower_fork_inst(Index i) {
         }
     }
     // An inline child published its own generation (it is a thread of its own, LRM 16.4.2).
-    if (!none && gen_gv_ != nullptr) {
+    if (!none && decls_.gen_gv != nullptr) {
         if (llvm::Value* gen = body_gen(); gen != nullptr) {
             store_gen(gen);
         }
@@ -787,7 +787,7 @@ llvm::Value* Backend::pcb_field(llvm::Value* pcb, uint32_t field) {
 // state, so a design pays no startup code for them at all -- and every process's
 // block is valid from time zero, before its own ramp has run.
 llvm::GlobalVariable* Backend::proc_pcb_table() {
-    if (proc_pcb_gv_ == nullptr) {
+    if (decls_.proc_pcb_gv == nullptr) {
         const auto n  = std::max<size_t>(mod_.processes().size(), 1);
         auto*      ty = llvm::ArrayType::get(pcb_ty(), n);
         auto*      i32 = b_.getInt32Ty();
@@ -799,13 +799,13 @@ llvm::GlobalVariable* Backend::proc_pcb_table() {
             fields.push_back(null);
         }
         auto* one = llvm::ConstantStruct::get(pcb_ty(), fields);
-        proc_pcb_arr_ty_ = ty;
-        proc_pcb_gv_ =
+        decls_.proc_pcb_arr_ty = ty;
+        decls_.proc_pcb_gv =
           new llvm::GlobalVariable(root_env_->llmod, ty, false, llvm::GlobalValue::InternalLinkage,
                                    llvm::ConstantArray::get(ty, std::vector<llvm::Constant*>(n, one)),
                                    "clotho.proc_pcb");
     }
-    return proc_pcb_gv_;
+    return decls_.proc_pcb_gv;
 }
 
 // The design-wide index of process `k` as an IR value. A process of the instance
@@ -826,7 +826,7 @@ llvm::Value* Backend::proc_index_value(uint32_t k) {
 
 llvm::Value* Backend::proc_pcb_slot(uint32_t proc_index) {
     auto* gv = proc_pcb_table();
-    return b_.CreateInBoundsGEP(proc_pcb_arr_ty_, sym(gv), { b_.getInt32(0), proc_index_value(proc_index) });
+    return b_.CreateInBoundsGEP(decls_.proc_pcb_arr_ty, sym(gv), { b_.getInt32(0), proc_index_value(proc_index) });
 }
 
 // The per-program-instance TERMINATION ROOT (LRM 24.3): one static control block
@@ -854,7 +854,7 @@ llvm::Value* Backend::proc_pcb_slot(uint32_t proc_index) {
 // in clotho.proc_pcb. Created on first use, so a design with no program never
 // emits it.
 llvm::Value* Backend::program_root_pcb(llvm::Value* inst) {
-    if (program_root_gv_ == nullptr) {
+    if (decls_.program_root_gv == nullptr) {
         const auto                   n    = std::max<size_t>(program_inst_procs_.size(), 1);
         auto*                        ty   = llvm::ArrayType::get(pcb_ty(), n);
         auto*                        i32  = b_.getInt32Ty();
@@ -866,8 +866,8 @@ llvm::Value* Backend::program_root_pcb(llvm::Value* inst) {
             fields.push_back(null);
         }
         auto* one            = llvm::ConstantStruct::get(pcb_ty(), fields);
-        program_root_arr_ty_ = ty;
-        program_root_gv_ =
+        decls_.program_root_arr_ty = ty;
+        decls_.program_root_gv =
           new llvm::GlobalVariable(root_env_->llmod,
                                    ty,
                                    false,
@@ -875,7 +875,7 @@ llvm::Value* Backend::program_root_pcb(llvm::Value* inst) {
                                    llvm::ConstantArray::get(ty, std::vector<llvm::Constant*>(n, one)),
                                    "clotho.program_root");
     }
-    return b_.CreateInBoundsGEP(program_root_arr_ty_, sym(program_root_gv_), { b_.getInt32(0), inst });
+    return b_.CreateInBoundsGEP(decls_.program_root_arr_ty, sym(decls_.program_root_gv), { b_.getInt32(0), inst });
 }
 
 // Move this thread's LRM 9.7 state from `from` to `to`, preserving the flag bits
@@ -2121,7 +2121,7 @@ llvm::StructType* Backend::disable_node_ty() {
 // Head of target `t`'s activation list.
 llvm::Value* Backend::disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t) {
     auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
-    return disable_slot(b, disable_head_gv_, "head", ptr_ty, llvm::ConstantPointerNull::get(ptr_ty), t);
+    return disable_slot(b, decls_.disable_head_gv, "head", ptr_ty, llvm::ConstantPointerNull::get(ptr_ty), t);
 }
 
 // Link this activation at the head of its target's list. Emitted in the task

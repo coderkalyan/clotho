@@ -642,23 +642,23 @@ llvm::FunctionCallee Backend::nba_arr_reset_fn() {
 // and are APPENDED, so every field that predates them keeps its offset and
 // this mirror grows in lockstep by growing (Runtime.h:909-911).
 llvm::StructType* Backend::elem_ops_ty() {
-    if (elem_ops_ty_ == nullptr) {
-        elem_ops_ty_ = llvm::StructType::create(
+    if (decls_.elem_ops_ty == nullptr) {
+        decls_.elem_ops_ty = llvm::StructType::create(
           ctx_,
           { b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt64Ty(), raw_ptr_ty(), raw_ptr_ty(),
             raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty(), raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(),
             b_.getInt64Ty() },
           "clotho.elemops");
     }
-    return elem_ops_ty_;
+    return decls_.elem_ops_ty;
 }
 
 // The rt_elem_leaf mirror type: { i64 offset, ptr ops }.
 llvm::StructType* Backend::elem_leaf_ty() {
-    if (elem_leaf_ty_ == nullptr) {
-        elem_leaf_ty_ = llvm::StructType::create(ctx_, { b_.getInt64Ty(), raw_ptr_ty() }, "clotho.elemleaf");
+    if (decls_.elem_leaf_ty == nullptr) {
+        decls_.elem_leaf_ty = llvm::StructType::create(ctx_, { b_.getInt64Ty(), raw_ptr_ty() }, "clotho.elemleaf");
     }
-    return elem_leaf_ty_;
+    return decls_.elem_leaf_ty;
 }
 
 // -- SystemVerilog dynamic arrays --
@@ -667,11 +667,11 @@ llvm::StructType* Backend::elem_leaf_ty() {
 // (`%clotho.dynarr = { ptr, i64, i64 }`), memoized. Must mirror the runtime
 // rt_dynarr layout ({ void* data, u64 len, u64 epoch }).
 llvm::StructType* Backend::dynarr_slot_ty() {
-    if (dynarr_slot_ty_ == nullptr) {
-        dynarr_slot_ty_ = llvm::StructType::create(
+    if (decls_.dynarr_slot_ty == nullptr) {
+        decls_.dynarr_slot_ty = llvm::StructType::create(
           ctx_, { raw_ptr_ty(), b_.getInt64Ty(), b_.getInt64Ty() }, "clotho.dynarr");
     }
-    return dynarr_slot_ty_;
+    return decls_.dynarr_slot_ty;
 }
 
 // -- Dynamic array runtime (rt_dynarr_*, LRM 7.5) --
@@ -734,14 +734,14 @@ llvm::FunctionCallee Backend::dynarr_shuffle_fn() {
 // runtime rt_queue layout
 // ({ void* base, u64 head, u64 len, u64 cap, u64 epoch }).
 llvm::StructType* Backend::queue_slot_ty() {
-    if (queue_slot_ty_ == nullptr) {
-        queue_slot_ty_ = llvm::StructType::create(ctx_,
+    if (decls_.queue_slot_ty == nullptr) {
+        decls_.queue_slot_ty = llvm::StructType::create(ctx_,
                                                   { raw_ptr_ty(), b_.getInt64Ty(),
                                                     b_.getInt64Ty(), b_.getInt64Ty(),
                                                     b_.getInt64Ty() },
                                                   "clotho.queue");
     }
-    return queue_slot_ty_;
+    return decls_.queue_slot_ty;
 }
 
 // void rt_dynarr_assign_queue(rt_dynarr*, const rt_queue*, const rt_elem_ops*, const rt_alloc_site*)
@@ -897,11 +897,11 @@ llvm::FunctionCallee Backend::key_span_eq_fn() {
 // memoized. Must mirror the runtime rt_assoc layout
 // ({ void* impl, u64 epoch }).
 llvm::StructType* Backend::assoc_slot_ty() {
-    if (assoc_slot_ty_ == nullptr) {
-        assoc_slot_ty_ =
+    if (decls_.assoc_slot_ty == nullptr) {
+        decls_.assoc_slot_ty =
           llvm::StructType::create(ctx_, { raw_ptr_ty(), b_.getInt64Ty() }, "clotho.assoc");
     }
-    return assoc_slot_ty_;
+    return decls_.assoc_slot_ty;
 }
 
 // -- Associative-array runtime entry points (LRM 7.8/7.9). Keys pass as a
@@ -1389,12 +1389,12 @@ llvm::FunctionCallee Backend::dpi_str_out_fn() {
 // { ptr data, i32 left, i32 right, i32 nelem, i32 elem_bytes, i32 elem_width,
 // i32 is_logic }. Memoized; must match the C layout exactly.
 llvm::StructType* Backend::rt_svopen_ty() {
-    if (rt_svopen_ty_ == nullptr) {
+    if (decls_.rt_svopen_ty == nullptr) {
         auto* i32 = b_.getInt32Ty();
-        rt_svopen_ty_ = llvm::StructType::create(
+        decls_.rt_svopen_ty = llvm::StructType::create(
           ctx_, { raw_ptr_ty(), i32, i32, i32, i32, i32, i32 }, "clotho.svopen");
     }
-    return rt_svopen_ty_;
+    return decls_.rt_svopen_ty;
 }
 
 // -- Garbage collector struct mirrors and entry points (src/runtime/Gc.h) --
@@ -1403,8 +1403,8 @@ llvm::StructType* Backend::rt_svopen_ty() {
 // { i64 size, i32 nhandles, i32 nleaves, ptr handles, ptr leaves, ptr finalize,
 //   i32 weak_referent, i32 weak_notify, ptr weak_shared }.
 llvm::StructType* Backend::gc_map_ty() {
-    if (gc_map_ty_ == nullptr) {
-        gc_map_ty_ = llvm::StructType::create(ctx_,
+    if (decls_.gc_map_ty == nullptr) {
+        decls_.gc_map_ty = llvm::StructType::create(ctx_,
                                               { b_.getInt64Ty(),
                                                 b_.getInt32Ty(),
                                                 b_.getInt32Ty(),
@@ -1416,14 +1416,14 @@ llvm::StructType* Backend::gc_map_ty() {
                                                 raw_ptr_ty() },
                                               "clotho.gcmap");
     }
-    return gc_map_ty_;
+    return decls_.gc_map_ty;
 }
 
 // rt_gc_roots (Gc.h): { ptr base, i32 nhandles, i32 bytes, ptr offsets, i32 cards, i32 flags,
 // i32 ncontainers, i32 reserved, ptr containers }.
 llvm::StructType* Backend::gc_roots_ty() {
-    if (gc_roots_ty_ == nullptr) {
-        gc_roots_ty_ = llvm::StructType::create(ctx_,
+    if (decls_.gc_roots_ty == nullptr) {
+        decls_.gc_roots_ty = llvm::StructType::create(ctx_,
                                                 { raw_ptr_ty(),
                                                   b_.getInt32Ty(),
                                                   b_.getInt32Ty(),
@@ -1435,7 +1435,7 @@ llvm::StructType* Backend::gc_roots_ty() {
                                                   raw_ptr_ty() },
                                                 "clotho.gcroots");
     }
-    return gc_roots_ty_;
+    return decls_.gc_roots_ty;
 }
 
 // rt_gc_container (Gc.h): { i64 offset, i32 kind, i32 flag, ptr ops }.
@@ -1444,24 +1444,24 @@ llvm::StructType* Backend::gc_roots_ty() {
 // elements already use, which is what lets the collector treat a root entry, a
 // class-map leaf and a nested element as one shape.
 llvm::StructType* Backend::gc_container_ty() {
-    if (gc_container_ty_ == nullptr) {
-        gc_container_ty_ = llvm::StructType::create(
+    if (decls_.gc_container_ty == nullptr) {
+        decls_.gc_container_ty = llvm::StructType::create(
           ctx_, { b_.getInt64Ty(), b_.getInt32Ty(), b_.getInt32Ty(), raw_ptr_ty() },
           "clotho.gccontainer");
     }
-    return gc_container_ty_;
+    return decls_.gc_container_ty;
 }
 
 // rt_gc_frame (Gc.h): { ptr prev, ptr next, ptr base, i64 bytes, i8 ran, i8 open }. Gc.cpp
 // asserts the same offsets of the C struct, so a reordering fails in both.
 llvm::StructType* Backend::gc_frame_ty() {
-    if (gc_frame_ty_ == nullptr) {
-        gc_frame_ty_ = llvm::StructType::create(
+    if (decls_.gc_frame_ty == nullptr) {
+        decls_.gc_frame_ty = llvm::StructType::create(
           ctx_,
           { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), b_.getInt8Ty(), b_.getInt8Ty() },
           "clotho.gcframe");
     }
-    return gc_frame_ty_;
+    return decls_.gc_frame_ty;
 }
 
 // rt_gc_mutator (Gc.h): { ptr cursor, ptr limit, i64 budget_left, i32 reserved,
@@ -1484,14 +1484,14 @@ llvm::StructType* Backend::gc_frame_ty() {
 // both padding-free LP64 layouts, so agreeing on the total is agreeing on every
 // field boundary.
 llvm::StructType* Backend::gc_mutator_ty() {
-    if (gc_mutator_ty_ == nullptr) {
-        gc_mutator_ty_ = llvm::StructType::create(
+    if (decls_.gc_mutator_ty == nullptr) {
+        decls_.gc_mutator_ty = llvm::StructType::create(
           ctx_,
           { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), b_.getInt32Ty(), b_.getInt32Ty(),
             raw_ptr_ty() },
           "clotho.gcmutator");
     }
-    return gc_mutator_ty_;
+    return decls_.gc_mutator_ty;
 }
 
 // rt_gc_config (Gc.h:233-246): { i64 nursery_bytes, i64 heap_bytes_max,
@@ -1504,15 +1504,15 @@ llvm::StructType* Backend::gc_mutator_ty() {
 // collection reclaims no old garbage, so how often the collector re-derives which
 // lines hold old survivors is a tuning question, not a compile-time one.
 llvm::StructType* Backend::gc_config_ty() {
-    if (gc_config_ty_ == nullptr) {
-        gc_config_ty_ = llvm::StructType::create(
+    if (decls_.gc_config_ty == nullptr) {
+        decls_.gc_config_ty = llvm::StructType::create(
           ctx_,
           { b_.getInt64Ty(), b_.getInt64Ty(), b_.getInt32Ty(), b_.getInt32Ty(),
             b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt32Ty(),
             b_.getInt32Ty() },
           "clotho.gcconfig");
     }
-    return gc_config_ty_;
+    return decls_.gc_config_ty;
 }
 
 // -- Garbage collection entry points (src/runtime/Gc.h) ----------------------
@@ -1630,23 +1630,23 @@ llvm::FunctionCallee Backend::gc_note_state_store_fn() {
 // -- Functional coverage struct mirrors and entry points (src/runtime/Coverage.h) --
 
 llvm::StructType* Backend::cover_range_ty() {
-    if (cover_range_ty_ == nullptr) {
-        cover_range_ty_ = llvm::StructType::create(ctx_, { b_.getInt64Ty(), b_.getInt64Ty() }, "clotho.coverrange");
+    if (decls_.cover_range_ty == nullptr) {
+        decls_.cover_range_ty = llvm::StructType::create(ctx_, { b_.getInt64Ty(), b_.getInt64Ty() }, "clotho.coverrange");
     }
-    return cover_range_ty_;
+    return decls_.cover_range_ty;
 }
 
 llvm::StructType* Backend::cover_bin_ty() {
-    if (cover_bin_ty_ == nullptr) {
-        cover_bin_ty_ = llvm::StructType::create(
+    if (decls_.cover_bin_ty == nullptr) {
+        decls_.cover_bin_ty = llvm::StructType::create(
           ctx_, { raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty(), raw_ptr_ty() }, "clotho.coverbin");
     }
-    return cover_bin_ty_;
+    return decls_.cover_bin_ty;
 }
 
 llvm::StructType* Backend::cover_point_ty() {
-    if (cover_point_ty_ == nullptr) {
-        cover_point_ty_ = llvm::StructType::create(ctx_,
+    if (decls_.cover_point_ty == nullptr) {
+        decls_.cover_point_ty = llvm::StructType::create(ctx_,
                                                    { raw_ptr_ty(),
                                                      raw_ptr_ty(),
                                                      b_.getInt32Ty(),
@@ -1663,12 +1663,12 @@ llvm::StructType* Backend::cover_point_ty() {
                                                      b_.getInt32Ty() },
                                                    "clotho.coverpoint");
     }
-    return cover_point_ty_;
+    return decls_.cover_point_ty;
 }
 
 llvm::StructType* Backend::cover_type_ty() {
-    if (cover_type_ty_ == nullptr) {
-        cover_type_ty_ = llvm::StructType::create(ctx_,
+    if (decls_.cover_type_ty == nullptr) {
+        decls_.cover_type_ty = llvm::StructType::create(ctx_,
                                                   { raw_ptr_ty(),
                                                     raw_ptr_ty(),
                                                     b_.getInt32Ty(),
@@ -1684,12 +1684,12 @@ llvm::StructType* Backend::cover_type_ty() {
                                                     b_.getInt32Ty() },
                                                   "clotho.covertype");
     }
-    return cover_type_ty_;
+    return decls_.cover_type_ty;
 }
 
 llvm::StructType* Backend::cover_config_ty() {
-    if (cover_config_ty_ == nullptr) {
-        cover_config_ty_ = llvm::StructType::create(ctx_,
+    if (decls_.cover_config_ty == nullptr) {
+        decls_.cover_config_ty = llvm::StructType::create(ctx_,
                                                     { raw_ptr_ty(),
                                                       b_.getInt32Ty(),
                                                       b_.getInt32Ty(),
@@ -1699,7 +1699,7 @@ llvm::StructType* Backend::cover_config_ty() {
                                                       raw_ptr_ty() },
                                                     "clotho.coverconfig");
     }
-    return cover_config_ty_;
+    return decls_.cover_config_ty;
 }
 
 // -- Functional coverage entry points (src/runtime/Coverage.h) --------------

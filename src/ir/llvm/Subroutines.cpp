@@ -168,7 +168,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // group is the running thread from here until it parks, so it publishes its counter.
     const auto begin_activation = [&] {
         emit_defer_gen_bump();
-        if (gen_gv_ != nullptr && cur_defer_group_ >= 0) {
+        if (decls_.gen_gv != nullptr && cur_defer_group_ >= 0) {
             store_gen(defer_gen_ptr());
         }
     };
@@ -1746,7 +1746,7 @@ void Backend::lower_task(FunctionId id) {
     gen_slot_        = nullptr;
     cur_defer_group_ = -1;
     llvm::Value* gen_cell = nullptr;
-    if (gen_gv_ != nullptr && fn_needs_gen(id)) {
+    if (decls_.gen_gv != nullptr && fn_needs_gen(id)) {
         gen_slot_ = b_.CreateAlloca(raw_ptr_ty(), nullptr, "gen");
         llvm::Value* init;
         if (f.is_fork_child && facts_.fn_report[static_cast<uint32_t>(id)] != 0) {

@@ -320,28 +320,28 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
 // region's groups are is the table's business, so this is one function for every
 // region and every design.
 llvm::Function* Backend::run_once_fn() {
-    if (run_once_fn_ != nullptr) {
-        return run_once_fn_;
+    if (decls_.run_once_fn != nullptr) {
+        return decls_.run_once_fn;
     }
     InRoot in_root(*this);
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* const i32  = b_.getInt32Ty();
     auto* const ramp = llvm::FunctionType::get(ptr, { ptr, ptr }, false);
-    run_once_fn_     = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr, i32, ptr }, false),
+    decls_.run_once_fn     = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr, i32, ptr }, false),
                                               llvm::Function::InternalLinkage, "clotho.run_once", env_->llmod);
-    run_once_fn_->addFnAttr(llvm::Attribute::NoInline);
-    llvm::Value* const table = run_once_fn_->getArg(0);
-    llvm::Value* const count = run_once_fn_->getArg(1);
-    llvm::Value* const wheel = run_once_fn_->getArg(2);
+    decls_.run_once_fn->addFnAttr(llvm::Attribute::NoInline);
+    llvm::Value* const table = decls_.run_once_fn->getArg(0);
+    llvm::Value* const count = decls_.run_once_fn->getArg(1);
+    llvm::Value* const wheel = decls_.run_once_fn->getArg(2);
     table->setName("table");
     count->setName("count");
     wheel->setName("wheel");
 
     llvm::IRBuilder<> tb(ctx_);
-    auto* const       entry = llvm::BasicBlock::Create(ctx_, "entry", run_once_fn_);
-    auto* const       head  = llvm::BasicBlock::Create(ctx_, "once.head", run_once_fn_);
-    auto* const       body  = llvm::BasicBlock::Create(ctx_, "once.body", run_once_fn_);
-    auto* const       done  = llvm::BasicBlock::Create(ctx_, "once.done", run_once_fn_);
+    auto* const       entry = llvm::BasicBlock::Create(ctx_, "entry", decls_.run_once_fn);
+    auto* const       head  = llvm::BasicBlock::Create(ctx_, "once.head", decls_.run_once_fn);
+    auto* const       body  = llvm::BasicBlock::Create(ctx_, "once.body", decls_.run_once_fn);
+    auto* const       done  = llvm::BasicBlock::Create(ctx_, "once.done", decls_.run_once_fn);
     tb.SetInsertPoint(entry);
     tb.CreateBr(head);
     tb.SetInsertPoint(head);
@@ -363,7 +363,7 @@ llvm::Function* Backend::run_once_fn() {
     tb.CreateBr(head);
     tb.SetInsertPoint(done);
     tb.CreateRetVoid();
-    return run_once_fn_;
+    return decls_.run_once_fn;
 }
 
 // Run every group of `which` once: a call of `clotho.run_once` on the table of the

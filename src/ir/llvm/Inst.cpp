@@ -2554,7 +2554,7 @@ uint32_t Backend::body_scope() const {
 // and nothing may write through it. A global of root, one per instance, whose
 // address the instance's record holds (Anchor::ctx_name_base).
 llvm::GlobalVariable* Backend::inst_path_global(uint32_t anchor) {
-    llvm::GlobalVariable*& slot = inst_path_gvs_[anchor];
+    llvm::GlobalVariable*& slot = decls_.inst_path_gvs[anchor];
     if (slot != nullptr) {
         return slot;
     }

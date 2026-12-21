@@ -402,19 +402,19 @@ llvm::GlobalVariable* Backend::dpi_caller_gv(llvm::GlobalVariable*& slot, llvm::
 }
 
 llvm::GlobalVariable* Backend::dpi_in_task_gv() {
-    return dpi_caller_gv(dpi_in_task_gv_, b_.getInt8Ty(), "clotho.dpi.in_import_task");
+    return dpi_caller_gv(decls_.dpi_in_task_gv, b_.getInt8Ty(), "clotho.dpi.in_import_task");
 }
 
 llvm::GlobalVariable* Backend::dpi_caller_proc_gv() {
-    return dpi_caller_gv(dpi_caller_proc_gv_, raw_ptr_ty(), "clotho.dpi.caller_proc");
+    return dpi_caller_gv(decls_.dpi_caller_proc_gv, raw_ptr_ty(), "clotho.dpi.caller_proc");
 }
 
 llvm::GlobalVariable* Backend::dpi_caller_home_gv() {
-    return dpi_caller_gv(dpi_caller_home_gv_, b_.getInt8Ty(), "clotho.dpi.caller_home");
+    return dpi_caller_gv(decls_.dpi_caller_home_gv, b_.getInt8Ty(), "clotho.dpi.caller_home");
 }
 
 llvm::GlobalVariable* Backend::dpi_caller_rng_gv() {
-    return dpi_caller_gv(dpi_caller_rng_gv_, raw_ptr_ty(), "clotho.dpi.caller_rng");
+    return dpi_caller_gv(decls_.dpi_caller_rng_gv, raw_ptr_ty(), "clotho.dpi.caller_rng");
 }
 
 // Publish this call site's identity, returning what was there. Only the pieces

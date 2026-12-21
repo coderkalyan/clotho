@@ -73,14 +73,14 @@ SourceText Backend::trace_process_text(const Process& proc) {
 llvm::Constant* Backend::trace_string(llvm::Module& m, const std::string& text) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     const auto key = std::make_pair(static_cast<const llvm::Module*>(&m), text);
-    if (const auto it = trace_strings_.find(key); it != trace_strings_.end()) {
+    if (const auto it = decls_.trace_strings.find(key); it != decls_.trace_strings.end()) {
         return it->second;
     }
     llvm::Constant* init = llvm::ConstantDataArray::getString(ctx_, text);
     auto*           gv   = new llvm::GlobalVariable(m, init->getType(), /*isConstant=*/true,
                                                     llvm::GlobalValue::PrivateLinkage, init, "clotho.trace.str");
     gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    trace_strings_.emplace(key, gv);
+    decls_.trace_strings.emplace(key, gv);
     return gv;
 #else
     (void)m;
@@ -92,7 +92,7 @@ llvm::Constant* Backend::trace_string(llvm::Module& m, const std::string& text) 
 llvm::Constant* Backend::trace_control(llvm::Module& m, uint32_t kind, const std::string& where) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     const auto key = std::make_tuple(static_cast<const llvm::Module*>(&m), kind, where);
-    if (const auto it = trace_controls_.find(key); it != trace_controls_.end()) {
+    if (const auto it = decls_.trace_controls.find(key); it != decls_.trace_controls.end()) {
         return it->second;
     }
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -102,7 +102,7 @@ llvm::Constant* Backend::trace_control(llvm::Module& m, uint32_t kind, const std
     auto*       gv   = new llvm::GlobalVariable(m, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init,
                                                 "clotho.trace.ctl");
     gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    trace_controls_.emplace(key, gv);
+    decls_.trace_controls.emplace(key, gv);
     return gv;
 #else
     (void)m;
@@ -164,7 +164,7 @@ llvm::Constant* Backend::trace_shape(llvm::Module& m, Signal sig) {
         return none;
     }
     const auto key = std::make_pair(static_cast<const llvm::Module*>(&m), static_cast<uint32_t>(sig));
-    if (const auto it = trace_shapes_.find(key); it != trace_shapes_.end()) {
+    if (const auto it = decls_.trace_shapes.find(key); it != decls_.trace_shapes.end()) {
         return it->second;
     }
     const llvm::DataLayout& dl     = env_->llmod.getDataLayout();
@@ -189,7 +189,7 @@ llvm::Constant* Backend::trace_shape(llvm::Module& m, Signal sig) {
         gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
         result = gv;
     }
-    trace_shapes_.emplace(key, result);
+    decls_.trace_shapes.emplace(key, result);
     return result;
 #else
     (void)m;
@@ -240,7 +240,7 @@ void Backend::emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::
     const std::string where = trace_here();
     const auto        key   = std::make_tuple(static_cast<const llvm::Module*>(&m), where, static_cast<const llvm::Constant*>(name), path);
     llvm::Constant*   site  = nullptr;
-    if (const auto it = trace_change_sites_.find(key); it != trace_change_sites_.end()) {
+    if (const auto it = decls_.trace_change_sites.find(key); it != decls_.trace_change_sites.end()) {
         site = it->second;
     } else {
         auto* const ty   = llvm::StructType::get(ctx_, { ptr, ptr, i32 });
@@ -248,7 +248,7 @@ void Backend::emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::
         auto*       gv   = new llvm::GlobalVariable(m, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init,
                                                     "clotho.trace.chg");
         gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-        trace_change_sites_.emplace(key, gv);
+        decls_.trace_change_sites.emplace(key, gv);
         site = gv;
     }
     uint32_t     flags = 0;
@@ -600,7 +600,7 @@ llvm::Constant* Backend::trace_nba_site(llvm::Module& m, const TraceNba& t, uint
     const uint32_t    flags = path | t.flags;
     const auto        key   = std::make_tuple(static_cast<const llvm::Module*>(&m), where,
                                               static_cast<const llvm::Constant*>(t.name), flags, t.bits0, t.bits1);
-    if (const auto it = trace_nba_sites_.find(key); it != trace_nba_sites_.end()) {
+    if (const auto it = decls_.trace_nba_sites.find(key); it != decls_.trace_nba_sites.end()) {
         return it->second;
     }
     auto* const     ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -612,7 +612,7 @@ llvm::Constant* Backend::trace_nba_site(llvm::Module& m, const TraceNba& t, uint
             llvm::ConstantInt::get(i32, t.bits1) });
     auto* gv = new llvm::GlobalVariable(m, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, "clotho.trace.nba");
     gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    trace_nba_sites_.emplace(key, gv);
+    decls_.trace_nba_sites.emplace(key, gv);
     return gv;
 #else
     (void)m;
