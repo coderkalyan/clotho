@@ -119,7 +119,7 @@ TEST_CASE("fork: event-controlled children write shared parent variables") {
 
 TEST_CASE("fork: join serializes reuse across loop iterations") {
     // Each iteration blocks at the join, so children never overlap: the bounded
-    // static ring holds (docs/design/fork-join.md).
+    // static ring holds (docs/design/processes.md).
     const std::string out = run_capture(R"(
         module t;
           logic [7:0] a = 0, b = 0;
@@ -333,7 +333,7 @@ TEST_CASE("fork: one task's fork, two concurrent calls, children reading its for
 // packed integral or a dynamic array); a string, real, unpacked, queue or class
 // handle was named and refused. The storage rule is now one GC box per captured
 // variable for every join kind, so the repertoire is the declared type
-// (docs/design/fork-join.md).
+// (docs/design/processes.md).
 TEST_CASE("fork: a join child captures a non-integral task local") {
     const std::string out = run_capture(R"(
         module t;
@@ -402,8 +402,7 @@ TEST_CASE("fork: a child reads and writes a class property through the implicit 
 
 // `disable fork` (LRM 9.6.3) and `wait fork` (LRM 9.6.1) both land with the
 // `process` control blocks that carry the descendant set they need -- the behaviour
-// is pinned in tests/process_test.cpp, and docs/design/process-class.md records
-// why fork V3 turned out to be a corollary of LRM 9.7 rather than a phase of its own.
+// is pinned in tests/process_test.cpp.
 // What fork keeps here is the ring-bound reasoning the detaching kinds rest on.
 
 // `disable` reaching INTO a detached child (LRM 9.6.2 × 9.3.2). A `join_none` child
@@ -494,7 +493,7 @@ TEST_CASE("fork: a join_none child outlives the parent that spawned it") {
 
 TEST_CASE("fork: join_none spawns an unbounded number of live children") {
     // A loop around a join_none accumulates children with no static bound — the
-    // shape the whole capacity argument rests on (docs/design/fork-join.md). 100 of
+    // shape the whole capacity argument rests on (docs/design/processes.md). 100 of
     // them are live at one instant, well past the one-slot-per-process baseline.
     const std::string out = run_capture(R"(
         module t;
@@ -672,8 +671,7 @@ TEST_CASE("fork: join_any inside a task resumes it on the first completion") {
 // enclosing scope's automatic a reference to THAT variable -- which is why the clause
 // has to spell `automatic int k = j;` to get a copy -- so parent and child share one
 // `k` and the child's write is visible to the parent. Copying at spawn would lose it.
-// iverilog agrees on the sharing; Verilator copies and deviates
-// (docs/design/fork-join.md records the three-way measurement).
+// iverilog agrees on the sharing; Verilator copies and deviates.
 //
 // The storage is a per-variable GC box, which is what lets the child outlive the
 // activation the variable was declared in.
@@ -1035,7 +1033,7 @@ TEST_CASE("fork: LRM 9.3.2's own example initializes a fork-scope declaration at
 //
 //   bare `j`        -- a reference to the enclosing automatic IS that one variable
 //                      (9.3.2), so every child reads its final value: 444. This is the
-//                      deliberate reading recorded in docs/design/fork-join.md and it
+//                      deliberate reading and it
 //                      is NOT changed by spawn-time initialization.
 //   fork-scope `k`  -- the clause's opt-in to a per-iteration copy: 123.
 //   body-local `m`  -- a declaration of the CHILD's own block, entered when the child

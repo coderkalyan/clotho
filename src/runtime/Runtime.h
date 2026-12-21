@@ -2003,7 +2003,7 @@ uint64_t rt_event_timer_take(void* timer);
 // A block outlives its thread while a `process` object still names it, because
 // LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact. That is the
 // whole reason the block is not simply frame-resident.
-// See docs/design/process-class.md.
+// See docs/design/processes.md.
 
 // Mirror of the backend's `%clotho.pcb`. Field order and types must match it
 // exactly, like rt_event -- the two change together.

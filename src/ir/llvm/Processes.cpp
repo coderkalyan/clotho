@@ -140,7 +140,7 @@ void Backend::emit_fork_record_release(llvm::IRBuilder<>& b, llvm::Value* rec) {
 // child the parent is not waiting for: LRM 9.3.2 has the parent continue and the
 // children start when it next blocks or ends. `join_none` therefore queues every
 // child, and `join_any` runs them only until one completes and queues the rest --
-// which is also what makes their live count unbounded (docs/design/fork-join.md).
+// which is also what makes their live count unbounded (docs/design/processes.md).
 void Backend::lower_fork_inst(Index i) {
     const auto fi     = ir_->extra_data<ForkInfo>(ir_->payload(i).extra);
     const auto kids   = ir_->region(fi.children); // FunctionId u32s
@@ -153,7 +153,7 @@ void Backend::lower_fork_inst(Index i) {
     // A `join` record is normally a frame slot, which is sound because the parent
     // outlives every child. `kill` breaks that: the parent can be aborted with
     // children still live, and a child decrementing a freed frame's record is a
-    // use-after-free (docs/design/process-class.md, hazard 2). So in a design
+    // use-after-free. So in a design
     // with process control every kind takes the heap, refcounted record.
     const bool heap   = fi.kind != ForkKind::Join || design_uses_process_;
     auto*      rty    = fork_record_ty(heap);
@@ -174,7 +174,7 @@ void Backend::lower_fork_inst(Index i) {
         // suspend between the alloc and the release for an abort to land in, and
         // it never stores a parent for a surviving child to wake. That also keeps
         // the slot -- an alloca hoisted to coro.begin -- off the one path a plain
-        // FUNCTION can reach (LRM 13.4.4, docs/design/fork-join.md).
+        // FUNCTION can reach (LRM 13.4.4, docs/design/processes.md).
         if (design_uses_process_ && !none) {
             b_.CreateStore(rec, fork_live_slot());
         }
@@ -189,7 +189,7 @@ void Backend::lower_fork_inst(Index i) {
     // captured enclosing-frame local, rec). Each capture is an ArgDir::Ref
     // formal of every child (lower/Statements.cpp's lower_fork), passed exactly as
     // A capture is a GC box HANDLE by value, for every join kind
-    // (docs/design/fork-join.md), so there is no place to bind, no relocation
+    // (docs/design/processes.md), so there is no place to bind, no relocation
     // epoch to carry and no signal-waiter snapshot to take: a handle is a handle
     // whoever holds it, and the box stays alive off the child's own frame, which
     // is a conservative GC root.
@@ -761,7 +761,7 @@ void Backend::emit_wait_abort_exit(llvm::BasicBlock* leave) {
 //   { i32 ctl, i32 refs, ptr acts, ptr waiters, ptr rng, ptr join_rec,
 //     ptr obj, ptr parent, ptr first_child, ptr next_sib, ptr prev_sib }
 //
-// See docs/design/process-class.md.
+// See docs/design/processes.md.
 llvm::StructType* Backend::pcb_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     auto* i32 = b_.getInt32Ty();
@@ -970,7 +970,7 @@ void Backend::emit_proc_park_notify() {
 // The `process` object naming `pcb`, created on first demand and memoized in the
 // block. One object per thread is what makes handle identity a pointer compare:
 // `process::self() == process::self()` has to hold, and clotho compares class
-// handles with a bare icmp (docs/design/process-class.md).
+// handles with a bare icmp (docs/design/processes.md).
 //
 // The object is a collected class body like any other: the allocator returns
 // the handle with the body zeroed and its metadata written, FINALIZE included, and its

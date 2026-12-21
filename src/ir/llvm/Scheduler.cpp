@@ -697,7 +697,7 @@ void Backend::emit_program_end(uint32_t proc_index) {
         // instance's node and NOT including it, since the node is not a thread.
         // Every marked thread is force-woken exactly once and leaves through its
         // own abort exit, so nothing is destroyed from outside and there is no
-        // second termination protocol (docs/design/process-class.md).
+        // second termination protocol (docs/design/processes.md).
         // Before the implicit $finish below, which is the clause's own order.
         lower_proc_kill(root, /*with_self=*/false);
         b_.CreateBr(rest);
@@ -936,7 +936,7 @@ void Backend::ensure_active_queue() {
     // body containing a fork is shared by every call site and can have several
     // live activations at once -- so fork_ring_slots() counts activations over
     // the spawn / call graph (its derivation is there, and in
-    // docs/design/fork-join.md). Whatever it returns, emit_active_push checks
+    // docs/design/processes.md). Whatever it returns, emit_active_push checks
     // the bound at run time and reports rather than overwriting a live handle.
     // join_any / join_none are unbounded and rejected by the frontend until
     // V2's growable ring.
@@ -1078,8 +1078,7 @@ void Backend::ensure_inactive_queue() {
 // The ring-overflow guard the capacity argument above leans on: a ring holding
 // `cap` live handles cannot take another without overwriting one, and the
 // overwritten entry is a live coroutine -- corruption with no diagnostic, the
-// one failure mode PRINCIPLES.md forbids. Report it and end the simulation instead
-// (docs/design/fork-join.md, "Defense in depth"). `ring` is the runtime's ring
+// one failure mode PRINCIPLES.md forbids. Report it and end the simulation instead. `ring` is the runtime's ring
 // selector (0 active, 1 reactive), a value rather than a constant because
 // emit_wake_push picks its ring at run time.
 //

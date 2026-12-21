@@ -7,7 +7,7 @@ namespace clotho::lower {
 // Lower the built-in `process` class (LRM 9.7). Unlike a user class, its body is
 // not a property table: slang synthesizes only method signatures, so the object
 // carries ONE hidden `chandle` naming the thread's control block (a native,
-// untraced record — see docs/design/process-class.md). Everything else about
+// untraced record — see docs/design/processes.md). Everything else about
 // the handle is an ordinary class handle: a 64-bit 2-state word, `null` == 0,
 // `==` an identity compare, storable in a variable or a class property.
 //

@@ -484,7 +484,7 @@ void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
             // immediate children", including descendants of children that have
             // already terminated -- which the control-block tree gives by
             // re-parenting a completing thread's live children
-            // (docs/design/process-class.md). Exactly `kill` over the
+            // (docs/design/processes.md). Exactly `kill` over the
             // subtree, with the caller itself spared.
             b.proc_ctl(ir::ProcOp::DisableFork, {}, loc(stmt));
             break;
@@ -500,7 +500,7 @@ void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
             }
             // LRM 9.6.1: block until every descendant has completed. One pointer
             // test on the control-block tree, because a completing thread
-            // re-parents its live children (docs/design/process-class.md).
+            // re-parents its live children (docs/design/processes.md).
             b.proc_wait(ir::ProcOp::WaitFork, {}, loc(stmt));
             break;
         case StatementKind::WaitOrder:
@@ -521,7 +521,7 @@ void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
 // one — a sibling block, or a block in another process — marks whatever
 // activation is inside the target region and force-wakes it, so the abort runs
 // in that activation's own frame at its own poll point. See
-// docs/design/disable.md.
+// docs/design/processes.md.
 void Lowerer::lower_disable(const slang::ast::DisableStatement& s, ir::Builder& b) {
     const Symbol& target = *s.target.as<slang::ast::ArbitrarySymbolExpression>().symbol;
 
@@ -689,8 +689,8 @@ void Lowerer::lower_fork(const BlockStatement& blk, ir::Builder& b) {
     // A child body gets its OWN frame, and may outlive both the activation that
     // forked it and the next entry to the block it was forked in. So an automatic
     // or a formal of the enclosing body that a child references lives in a GC box,
-    // and the child receives the box HANDLE by value (docs/design/fork-join.md
-    // V4): of the formal's one box in a subroutine, of the box made at the
+    // and the child receives the box HANDLE by value:
+    // of the formal's one box in a subroutine, of the box made at the
     // variable's declaration otherwise (box_if_captured).
     //
     // One rule for all three join kinds. The predecessor passed a fat
@@ -699,7 +699,7 @@ void Lowerer::lower_fork(const BlockStatement& blk, ir::Builder& b) {
     // kind: the ref ABI could carry only a packed integral or a dynamic array, so
     // a string / real / unpacked / queue / handle capture was refused outright;
     // and a `kill` on a joining parent frees the frame under children that abort
-    // later (docs/design/process-class.md), so even `join` did not really
+    // later (docs/design/processes.md), so even `join` did not really
     // guarantee the lifetime the pointer needed. The box has reference semantics,
     // and a live coroutine frame is a conservative GC root, so it outlives the
     // parent activation with no refcount and no ownership surgery.

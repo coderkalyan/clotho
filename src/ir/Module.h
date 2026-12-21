@@ -1211,7 +1211,7 @@ public:
 
     // Record that `class_ref` is the built-in `process` class (LRM 9.7). Its object
     // names a native control block, which the object's finalizer releases
-    // (docs/design/process-class.md). Keyed on the interned Ref, like
+    // (docs/design/processes.md). Keyed on the interned Ref, like
     // set_iface_type_id, so each Lowerer that interns `std::process` registers its own.
     void set_process_class(Ref class_ref) {
         process_classes_.push_back(class_ref);

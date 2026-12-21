@@ -1486,7 +1486,7 @@ bool Backend::frame_may_hold_gc_ref(const Process& p) {
 //   * a call whose return type is a handle (Call), or any virtual dispatch;
 //   * a reference to a formal or a declared local of handle type (Arg / Local);
 //   * `process::self()` (ProcQuery), which reads no storage and calls nothing: its
-//     object is a collected class body (docs/design/process-class.md) that only
+//     object is a collected class body (docs/design/processes.md) that only
 //     a handle in a frame word may keep alive across a suspend;
 //   * a wait on a declared event (Wait), whose frame-resident node names the
 //     object without the body ever reading the variable.
