@@ -1590,7 +1590,7 @@ TEST_CASE("gc: a dropped UVM-shaped tree of assoc children is reclaimed") {
 //   - reusing the STORAGE offsets. An unpacked struct's storage is an LLVM struct
 //     GEP'd by field index (agg_member, ir/llvm/Aggregates.cpp), so a handle member is
 //     8-byte aligned and its predecessors are padded; the serialized span is
-//     `ceil(W/8)` per leaf with no padding at all (assoc-keys.md, agg_key_bytes at
+//     `ceil(W/8)` per leaf with no padding at all (containers.md, agg_key_bytes at
 //     ir/llvm/AssocArrays.cpp, agg_key_bytes). The two agree only by accident, and the mixed-width
 //     case exists to make them disagree by three bytes.
 //
@@ -2009,7 +2009,7 @@ TEST_CASE("gc: an assoc KEY holding a fixed array of handles keeps every element
 //   bit [12:0] w   13            2                   3                 4
 //   Cell c         64            8                   5                 8
 //
-// `ceil(W/8)` per leaf with no padding (assoc-keys.md) puts the handle at 5; the
+// `ceil(W/8)` per leaf with no padding (containers.md) puts the handle at 5; the
 // LLVM struct layout agg_member GEPs (ir/llvm/Aggregates.cpp) puts the member at 8,
 // three bytes later, because `shortint` is 2-aligned and the handle is 8-aligned.
 // A walk reusing the storage offsets reads bytes 8..15 of a 13-byte span: the tail of

@@ -627,7 +627,7 @@ TEST_CASE("assoc invalid (x/z) index: literals, queue and struct entries and nes
 }
 
 // The warning 7.8.6 asks for is the one every invalid-index report is: `--sanitize=bounds`
-// (docs/design/assoc-keys.md, P4b). An index the cast to a 2-state type would have hidden
+// (P4b). An index the cast to a 2-state type would have hidden
 // reports like a 4-state index of the type's own width does: a read once, a write once and a
 // read-modify-write twice; `exists` and `delete` of such an index say nothing (7.9.2).
 TEST_CASE("assoc invalid (x/z) index into a 2-state index type warns under --sanitize=bounds") {
@@ -765,7 +765,7 @@ TEST_CASE("assoc: handle keys iterate in the order their objects were first numb
     CHECK(run_capture(src) == "3 0 5 1 \n3 0 5 1 4 \n2 0 3 1 \n7 39 51 52 \n");
 }
 
-// docs/design/assoc-keys.md's P0-P3 phases admit every LRM 7.8.5 index type;
+// P0-P3 phases admit every LRM 7.8.5 index type;
 // what remains here is one non-lvalue-expression corner.
 TEST_CASE("assoc key types Clotho still refuses loudly") {
     SUBCASE("dynamic-array key from a non-lvalue expression") {
@@ -782,7 +782,7 @@ TEST_CASE("assoc key types Clotho still refuses loudly") {
     }
 }
 
-// P3 (docs/design/assoc-keys.md): an associative-array leaf, or a bare
+// P3: an associative-array leaf, or a bare
 // associative array itself, as a key -- completing LRM 7.8.5's own motivating
 // example. Count-prefixed `(key, value)` pairs in the nested map's own
 // sorted-key order, so two equal-content maps produce identical bytes
@@ -912,7 +912,7 @@ TEST_CASE("assoc associative-array keys") {
     }
 }
 
-// P2 (docs/design/assoc-keys.md): a queue / dynamic-array leaf, or a bare queue /
+// P2: a queue / dynamic-array leaf, or a bare queue /
 // dynamic array itself, as a key. Count-prefixed (u32 be count || each element
 // recursively normalized in the container's own order -- its identity per
 // LRM 11.4.5 / 7.10), so it composes with P1's string leaves and nests to any
@@ -1094,7 +1094,7 @@ TEST_CASE("assoc queue / dynamic-array keys") {
     }
 }
 
-// P1 (docs/design/assoc-keys.md): a string leaf inside a struct/array key. The
+// P1: a string leaf inside a struct/array key. The
 // key type is classified fixed vs variable at lowering (AssocKeyInfo::is_variable);
 // a variable key's string leaf is length-prefixed (u32 be length || bytes) rather
 // than raw-concatenated, which is what makes it injective -- two leaves of
@@ -1265,7 +1265,7 @@ TEST_CASE("assoc struct key with a string member") {
     }
 }
 
-// P0 (docs/design/assoc-keys.md): chandle / event / virtual-interface / unpacked-
+// P0: chandle / event / virtual-interface / unpacked-
 // union keys. All four already lower to a flat handle-shaped or is_packed integral
 // value in the type pool, so admitting them needed no new backend machinery -- see
 // the widened admit-list guard in lower_type's AssociativeArrayType arm.
@@ -1887,7 +1887,7 @@ TEST_CASE("ref through an associative entry sees writes and detects both levels"
 // already uses -- keyed by rt_assoc_first / next instead of by an index
 // (lower/SystemTasks.cpp's build_assoc_p_string). Ordering is asserted only for integral and
 // string keys; LRM 7.8.5 leaves it implementation-defined otherwise
-// (docs/design/assoc-keys.md).
+// (docs/design/containers.md).
 TEST_CASE("%p of an associative array renders '{key:value} in key order") {
     SUBCASE("integral key, integral value, as a direct operand") {
         const std::string out = run_capture(R"(
@@ -2036,7 +2036,7 @@ TEST_CASE("array query functions (LRM 20.7): a non-integral associative key is r
     CHECK(r.diagnostic_text().find("non-integral") != std::string::npos);
 }
 
-// P4a (docs/design/assoc-keys.md): whole-associative-array equality (LRM
+// P4a: whole-associative-array equality (LRM
 // 11.4.5 / 7.9) used to be silently wrong -- is_assoc was absent from the
 // aggregate-equality dispatch, so `a == b` fell through to the scalar plane
 // path and compared handle words instead of contents. Two maps are equal iff
@@ -2139,7 +2139,7 @@ TEST_CASE("assoc whole-array equality (P4a)") {
     }
 }
 
-// P4c (docs/design/assoc-keys.md): a whole-array `'{key: value, ...}` literal
+// P4c: a whole-array `'{key: value, ...}` literal
 // pattern used lower_expr for the key, bypassing lower_assoc_key -- wrong for
 // any key needing a PLACE rather than a plane value (an aggregate key, or a
 // bare queue / dynamic-array / associative-array key). Unreachable before
@@ -2184,7 +2184,7 @@ TEST_CASE("assoc literal pattern with a non-scalar key (P4c)") {
     }
 }
 
-// P4d (docs/design/assoc-keys.md): `%p` of an assoc renders each key by the
+// P4d: `%p` of an assoc renders each key by the
 // ordinary %p leaf rules (LRM 21.2.1.6), in sorted-key order. An unpacked
 // struct / fixed-array key has no plane value, and the pre-existing code
 // unconditionally tried to Load-and-format it through the SCALAR leaf path

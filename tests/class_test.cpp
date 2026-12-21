@@ -2619,7 +2619,7 @@ TEST_CASE("class registration: a property whose type fails after interning must 
 
 // -- Interface classes (LRM 8.26) --
 //
-// Oracle situation, measured on this workstation (docs/design/interface-classes.md):
+// Oracle situation, measured on this workstation:
 // iverilog 13 cannot parse an `interface class` at all ("syntax error" on the
 // declaration), so it is no oracle here. Verilator 5.050 implements a large subset
 // and every expectation below that it can run was cross-checked against it; the two
@@ -2818,7 +2818,7 @@ TEST_CASE("interface class: a diamond and an inherited parameter") {
 // implements 'I' but is missing implementation for 'f'". slang's flattened
 // `getImplementedInterfaces()` has the same blind spot -- it is written only for the
 // class carrying the `implements` clause -- which is why the interface closure here
-// unions the whole base chain (docs/design/interface-classes.md).
+// unions the whole base chain (docs/design/classes.md).
 TEST_CASE("interface class: the implementation comes from a base class") {
     constexpr std::string_view src = R"(
         interface class I; pure virtual function int f(); endclass
@@ -2939,7 +2939,7 @@ TEST_CASE("interface class: a pure virtual task consumes time through the handle
 // **LRM 8.26.5 only.** Verilator 5.050 folds this to a guaranteed failure
 // (`%Warning-CASTCONST: $cast will always return zero`) and then dereferences null at
 // run time; slang emits the same wrong verdict as a warning, which clotho drops for
-// an interface operand (docs/design/interface-classes.md).
+// an interface operand (docs/design/classes.md).
 TEST_CASE("interface class: $cast between two interface handles") {
     constexpr std::string_view src = R"(
         interface class PutImp; pure virtual function void put(int a); endclass

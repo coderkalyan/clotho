@@ -2323,7 +2323,7 @@ llvm::Value* Backend::load_vtable_callee(const VirtualCallInfo& vci, Index at) {
         // interface-method table instead, which sits at a design-wide constant
         // NEGATIVE offset from the vptr. Same instruction count as an ordinary
         // virtual call: one vptr load, one callee load, both at constant offsets
-        // (docs/design/interface-classes.md).
+        // (docs/design/classes.md).
         const int64_t off = desc_field_vptr_offset(/*field=*/0) +
                             static_cast<int64_t>(vci.iface_index) * 8;
         llvm::Value* entry = b_.CreateGEP(b_.getInt8Ty(), vptr, b_.getInt64(off));

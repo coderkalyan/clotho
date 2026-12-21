@@ -125,7 +125,7 @@ struct Type {
         // Associative array (LRM §7.8/7.9): a runtime-sized key->value map. Not
         // plane-sized — layout() reports width 0 and runtime storage is an
         // opaque rt_assoc handle (a pointer to an ankerl map + cached sorted key
-        // index; see docs/design/dynamic-arrays.md). `element` is the
+        // index; see docs/design/containers.md). `element` is the
         // value type; `fields_id` stashes the interned KEY type Ref; `right` is
         // 1 for a wildcard index (`[*]`, LRM 7.8.1 — `fields_id` then names a
         // canonical unsigned integral placeholder) and 0 for a typed key. Keys
@@ -166,7 +166,7 @@ struct Type {
         // per-interface type identity: slang polices which instance may be assigned
         // to which variable (parameters and modport are part of the type), so one
         // interned kind serves every virtual interface in the design, exactly as
-        // one Event kind serves every event. See docs/design/interfaces.md.
+        // one Event kind serves every event. See docs/design/classes.md.
         VirtualIface,
     };
 

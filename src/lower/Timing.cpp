@@ -1197,7 +1197,7 @@ const SignalEventControl& Lowerer::clocking_event(const ClockingBlockSymbol& cb)
 //
 // Canonicalized first, which is what keeps the recommended shape legal: a
 // signal reached through an interface port or a modport collapses onto the
-// INTERFACE instance's own storage (docs/design/interfaces.md), and the clause
+// INTERFACE instance's own storage (docs/design/classes.md), and the clause
 // above calls that a design signal.
 //
 // The walk stops at the first InstanceBody because climbing past one reaches

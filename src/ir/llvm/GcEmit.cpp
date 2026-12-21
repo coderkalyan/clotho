@@ -104,7 +104,7 @@ llvm::Constant* Backend::gc_offsets_global(const std::vector<uint32_t>& offsets,
 // `emit_variable_agg_key_bytes` writes a variable one, all as struct fields in
 // declaration order, then array elements in order, a length before a string, a
 // count before a container's elements, and `ceil(W/8)` bytes per scalar leaf with
-// no padding (assoc-keys.md). Keeping the same shape is what makes this program
+// no padding (containers.md). Keeping the same shape is what makes this program
 // provably the one the bytes were written by. The layout is SERIALIZED, not
 // storage: a storage walk would place a handle after a struct's padding.
 //
@@ -259,7 +259,7 @@ llvm::StructType* Backend::class_body_ty(Ref class_ref) {
 // iface_slot_count), which is what makes an entry's offset a constant at a site
 // that does not know the object's class. They are emitted only when the design
 // declares an interface class; otherwise this is byte-for-byte the descriptor
-// clotho has always emitted (docs/design/interface-classes.md).
+// clotho has always emitted (docs/design/classes.md).
 llvm::StructType* Backend::class_desc_ty(size_t slots) {
     auto* display = llvm::ArrayType::get(b_.getInt32Ty(), kMaxClassDepth);
     auto* vtable  = llvm::ArrayType::get(raw_ptr_ty(), slots);
