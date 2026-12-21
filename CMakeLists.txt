@@ -614,6 +614,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Verify.cpp
   src/ir/Analysis.cpp
   src/ir/DesignQueries.cpp
+  src/ir/ReactiveCheck.cpp
   src/ir/Eval.cpp
   src/ir/Feedback.cpp
   src/ir/Stability.cpp

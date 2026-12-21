@@ -34,6 +34,8 @@
 
 #include <ankerl/unordered_dense.h>
 
+#include <array>
+
 #include "Ir.h"
 
 namespace clotho::ir {
@@ -358,6 +360,12 @@ struct DesignFacts {
     // write through one may land in any of them: the value sweep folds such a
     // write into every reachable signal.
     std::vector<bool> vif_reachable;
+
+    // LRM 25.9, 10.4.2. Some handle nonblocking-writes the signal, and LRM 25.9:
+    // some handle waits on it, per Edge. Both are spread to every instance of
+    // the signal's definition, which share one state layout.
+    std::vector<bool>                vif_nba;
+    std::vector<std::array<bool, 3>> vif_wait;
 
     // The signal each instance of a multi-instance unit holds for one of the
     // unit's signals, one set per unit signal. A unit's process groups are lowered

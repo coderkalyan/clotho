@@ -1,6 +1,7 @@
 // Questions the LLVM backend asks about a frozen Module: which subroutines
 // program and reactive code reach, whether and how far the design forks, which
-// bodies can reach a $finish, and which types can reach a collected object.
+// bodies can reach a $finish, which bodies draw from the RNG, and which types
+// can reach a collected object.
 
 #pragma once
 
@@ -95,9 +96,17 @@ public:
 
     bool reaches_fork(const Ir& ir);
 
-    static bool is_shuffle(const Ir& ir, Index i);
+    // LRM 8.26, 18.14. `process_randstate` is DesignUses::process_randstate: it gives every
+    // thread its own generator state. The three queries below require this first.
+    void build_rng_fns(bool process_randstate);
 
-    static bool ir_draws_rng(const Ir& ir);
+    // Whether the function draws from a generator state of its own.
+    bool fn_owns_rng(FunctionId id) const;
+
+    // Whether the process (an index into Module::processes()) reaches a draw.
+    bool proc_draws_rng(size_t proc) const;
+
+    bool any_proc_draws_rng() const;
 
     static bool scan_finish(const Ir& ir, std::vector<FunctionId>* out);
 
@@ -124,7 +133,22 @@ public:
     bool design_has_finish();
 
 private:
+    // LRM 8.26. Per virtual slot and per interface slot, every class's implementation.
+    struct DispatchTables {
+        std::vector<std::vector<FunctionId>> slot_fns;
+        std::vector<std::vector<FunctionId>> iface_fns;
+    };
+
+    DispatchTables dispatch_tables() const;
+
+    static bool is_shuffle(const Ir& ir, Index i);
+
+    static bool ir_draws_rng(const Ir& ir);
+
     const Module& mod_;
+
+    std::vector<bool> rng_own_fns_;
+    std::vector<bool> rng_procs_;
 
     // Functions reachable as reactive code (build_reactive_fns).
     std::vector<bool> reactive_fns_;

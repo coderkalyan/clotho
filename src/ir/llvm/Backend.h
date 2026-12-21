@@ -443,12 +443,6 @@ private:
 
     void join_twin_slots();
 
-    void collect_vif_nba();
-
-    void spread_by_definition(std::vector<bool>& mark);
-
-    void collect_vif_waits();
-
     void build_state_types();
 
     struct NbaTarget {
@@ -886,12 +880,6 @@ private:
 
     void emit_program_end(uint32_t proc_index);
 
-    void reject_unsupported_reactive_code();
-
-    void reject_unsupported_reactive(const std::string& where, const Ir& ir);
-
-    void reject_resume_once(const Ir& ir, std::string_view region, std::string_view what);
-
     void emit_main(const std::vector<llvm::Function*>& procs);
 
     // -- Precise global roots ------------------------------------------------
@@ -968,8 +956,6 @@ private:
     void build_instance_ctx_layout();
 
     void compute_subscription_order();
-
-    void build_rng_fns();
 
     void build_rng_global();
 
@@ -3049,11 +3035,9 @@ private:
     // Port-bound scalar signals use a uniform shape and port layout across all units.
     std::vector<uint8_t> uniform_;
     bool                 uniform(Signal sig) const;
-    // Spread to every instance of a definition so state layout stays def-uniform.
-    std::vector<std::array<bool, 3>>     vif_wait_;
+    // Per signal and Edge with DesignFacts::vif_wait: the waiter-list head's field, counted from
+    // its Anchor::vif_head_base.
     std::vector<std::array<uint32_t, 3>> vif_head_ord_;
-    // Members some handle nonblocking-writes (see SignalSlot::vif_rec).
-    std::vector<bool> vif_nba_;
     llvm::Value* ctx_override_        = nullptr;
     uint32_t     ctx_override_anchor_ = SignalSlot::no_anchor;
 
@@ -3262,12 +3246,7 @@ private:
     // The heap join record this body is parked on (fork_live_slot), or null.
     llvm::Value*        fork_live_  = nullptr;
     // Fallback xoshiro256++ state for DPI exports and $monitor bodies.
-    llvm::GlobalVariable* rng_global_ = nullptr;
-    std::vector<bool>   rng_fns_;
-    // LRM 9.3.2, 18.14.1. Bodies that outlive their caller own and seed their own RNG.
-    std::vector<bool>   rng_own_;
-    // Per process (indexed as Module::processes()): reaches a draw.
-    std::vector<bool>   rng_procs_;
+    llvm::GlobalVariable* rng_global_      = nullptr;
     llvm::BasicBlock*   coro_cleanup_bb_ = nullptr;
     llvm::BasicBlock*   coro_final_bb_   = nullptr;
     // Per-subroutine may-finish closure; see compute_may_finish.

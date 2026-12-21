@@ -24,6 +24,7 @@
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/Threading.h>
 
+#include "ir/ReactiveCheck.h"
 #include "ir/Verify.h"
 #include "ir/llvm/RuntimeBitcode.h"
 
@@ -235,6 +236,11 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
     root->setTargetTriple(target.getTargetTriple());
     root->setDataLayout(target.createDataLayout());
 
+    if (auto refusal = check_reactive_code(m)) {
+        report_backend_error(BackendError{ std::move(*refusal) }, resolve);
+        return {};
+    }
+
     BuiltDesign built;
     try {
         Backend be(m, ctx, *root, config, resolve);
@@ -427,6 +433,9 @@ SharedCodeCheck check_shared_code(const Module& m, const LocResolver& resolve) {
     root.setDataLayout((*tm)->createDataLayout());
     SimulationConfig config;
     config.verify_shared_code = true;
+    if (auto refusal = check_reactive_code(m)) {
+        return { SharedCodeCheck::Outcome::Refused, std::move(*refusal) };
+    }
     try {
         Backend be(m, ctx, root, config, resolve);
         be.run();

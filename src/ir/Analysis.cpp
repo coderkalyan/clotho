@@ -1,11 +1,16 @@
 #include "Analysis.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <variant>
+
+#include <ankerl/unordered_dense.h>
 
 #include "Module.h"
 #include "TypeModel.h"
@@ -2528,6 +2533,116 @@ void join_twin_bodies(const Module& m, DesignFacts& facts) {
     }
 }
 
+// Joins the marks of every instance of each definition into all of them: a virtual interface
+// handle picks its instance at run time, and instances of a definition share one state layout.
+template<class Mark, class Join>
+void spread_by_definition(const Module& m, std::vector<Mark>& marks, Join join) {
+    ankerl::unordered_dense::map<std::string, std::vector<Mark>> want;
+    const auto note = [&](auto&& self, const InstanceScope& sc) -> void {
+        auto& w = want[sc.def_name];
+        w.resize(std::max(w.size(), sc.signals.size()), Mark{});
+        for (uint32_t k = 0; k < sc.signals.size(); ++k) {
+            w[k] = join(w[k], marks[static_cast<uint32_t>(sc.signals[k])]);
+        }
+        for (const InstanceScope& c : sc.children) {
+            self(self, c);
+        }
+    };
+    const auto apply = [&](auto&& self, const InstanceScope& sc) -> void {
+        const auto& w = want[sc.def_name];
+        for (uint32_t k = 0; k < sc.signals.size() && k < w.size(); ++k) {
+            const auto si = static_cast<uint32_t>(sc.signals[k]);
+            marks[si]     = join(marks[si], w[k]);
+        }
+        for (const InstanceScope& c : sc.children) {
+            self(self, c);
+        }
+    };
+    for (const InstanceScope& top : m.tops()) {
+        note(note, top);
+    }
+    for (const InstanceScope& top : m.tops()) {
+        apply(apply, top);
+    }
+}
+
+// Signals some handle nonblocking-writes (DesignFacts::vif_nba).
+std::vector<bool> collect_vif_nba(const Module& m) {
+    std::vector<bool> vif_nba(m.signals().size(), false);
+    bool              any  = false;
+    const auto        scan = [&](const Ir& ir, bool whole_body_is_vif) {
+        for (size_t k = 0; k < ir.inst_count(); ++k) {
+            const auto idx      = static_cast<Index>(k);
+            const bool deferred = ir.tag(idx) == Inst::Tag::StoreNbDelay || ir.tag(idx) == Inst::Tag::StoreNbEvent;
+            const bool gated    = ir.tag(idx) == Inst::Tag::StoreNbGated;
+            const bool handle   = ir.tag(idx) == Inst::Tag::HandleCopyNb;
+            if (ir.tag(idx) != Inst::Tag::StoreNb && !deferred && !gated && !handle) {
+                continue;
+            }
+            const LvalueRoot r =
+              lvalue_root(ir, deferred || gated || handle ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
+            if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
+                vif_nba[static_cast<uint32_t>(ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal)] =
+                  true;
+                any = true;
+                continue;
+            }
+            // Inside handle-dispatched subroutines, bare member references are handle writes.
+            if (whole_body_is_vif && ir.tag(r.root) == Inst::Tag::Signal) {
+                vif_nba[static_cast<uint32_t>(ir.payload(r.root).signal)] = true;
+                any                                                       = true;
+            }
+        }
+    };
+    for (const Process& pr : m.processes()) {
+        scan(pr.ir, /*whole_body_is_vif=*/false);
+    }
+    for (size_t f = 0; f < m.function_count(); ++f) {
+        const Function& fn = m.function(static_cast<FunctionId>(f));
+        scan(fn.ir, fn.takes_iface_ctx);
+    }
+    if (any) {
+        spread_by_definition(m, vif_nba, std::logical_or<bool>{});
+    }
+    return vif_nba;
+}
+
+// Signals some handle waits on, per edge (DesignFacts::vif_wait).
+std::vector<std::array<bool, 3>> collect_vif_waits(const Module& m) {
+    const auto                       n = m.signals().size();
+    std::vector<std::array<bool, 3>> vif_wait(n, { false, false, false });
+    const auto                       scan = [&](const Ir& ir) {
+        for (size_t k = 0; k < ir.inst_count(); ++k) {
+            const auto idx = static_cast<Index>(k);
+            if (ir.tag(idx) != Inst::Tag::Wait) {
+                continue;
+            }
+            for (const WaitEdge& we : ir.wait_edges(ir.payload(idx).extra)) {
+                if (we.inst != kNoWaitHandle) {
+                    vif_wait[static_cast<uint32_t>(we.signal)][we.edge] = true;
+                }
+            }
+        }
+    };
+    for (const Process& pr : m.processes()) {
+        scan(pr.ir);
+    }
+    for (size_t f = 0; f < m.function_count(); ++f) {
+        scan(m.function(static_cast<FunctionId>(f)).ir);
+    }
+    std::array<bool, 3> any{ false, false, false };
+    for (uint32_t i = 0; i < n; ++i) {
+        for (uint32_t e = 0; e < 3; ++e) {
+            any[e] = any[e] || vif_wait[i][e];
+        }
+    }
+    if (any[0] || any[1] || any[2]) {
+        spread_by_definition(m, vif_wait, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
+            return std::array<bool, 3>{ a[0] || b[0], a[1] || b[1], a[2] || b[2] };
+        });
+    }
+    return vif_wait;
+}
 } // namespace
 
 DesignFacts analyze(const Module& m, AnalyzeOptions options) {
@@ -2588,6 +2703,8 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     facts.ptr_arg = std::move(st.ptr_arg);
     facts.ref_arg = std::move(st.ref_arg);
     facts.uses = st.uses;
+    facts.vif_nba  = collect_vif_nba(m);
+    facts.vif_wait = collect_vif_waits(m);
 
     // Flatten the per-signal partial masks. A signal gets a mask only when it is a
     // candidate that was touched, has some driven bits, was never written whole,

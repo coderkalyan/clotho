@@ -146,7 +146,7 @@ std::vector<uint64_t> Backend::subroutine_key(uint32_t f, const std::vector<uint
     key.insert(key.end(), code.begin(), code.end());
     key.push_back(queries_.is_reactive_home_fn(id) ? 1 : 0);
     key.push_back(queries_.is_shared_home_fn(id) ? 1 : 0);
-    key.push_back(rng_own_[f] && rng_fns_[f] ? 1 : 0);
+    key.push_back(queries_.fn_owns_rng(static_cast<FunctionId>(f)) ? 1 : 0);
     key.push_back(program_exit_relation(id, home.anchor));
     std::vector<FunctionId> callees;
     direct_callees(fu.ir, callees);

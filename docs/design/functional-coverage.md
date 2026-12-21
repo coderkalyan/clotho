@@ -85,7 +85,7 @@ processes), and changes none of them.
   type's instance registry: every Observed process is resumed at every settled
   point of every time step whether or not the clock moved, so 200 instances of 8
   types pay 8 resumes, not 200.
-- An Observed body may not suspend or fork (`reject_resume_once`), so an
+- An Observed body may not suspend or fork, so an
   `option.*` setter or user `sample()` override reaching timing control must
   refuse. Observed stores are ordinary design writes and the drain re-settles
   after Observed, so bin counters must be state nothing waits on (monitor

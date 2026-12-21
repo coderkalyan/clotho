@@ -2411,8 +2411,8 @@ void ReactiveSafetyChecker::handle(const AssignmentExpression& a) {
     // ordinary NBA region rather than its Re-NBA one, and 4.4.2.8 scopes Re-NBA
     // to updates issued from the reactive region set without saying which
     // slot's region a delayed one belongs to. The LRM does not settle it, so it
-    // is refused rather than guessed; the backend refuses the same
-    // three tags with the same reason.
+    // is refused rather than guessed; check_reactive_code
+    // (ir/ReactiveCheck.cpp) refuses the same three tags.
     if (a.timingControl != nullptr) {
         reject("an intra-assignment delay",
                "the update commits in a later time slot's ordinary NBA region rather than that "
@@ -2433,7 +2433,7 @@ void ReactiveSafetyChecker::handle(const CallExpression& c) {
     // used to be a second, independent reason -- a body records one home region
     // and is lowered once -- and the backend refused it separately; LRM 24.3.1
     // now puts the home on the THREAD, so a shared body reads its caller's
-    // (build_shared_home_fns in ir/llvm/Analyses.cpp) and the question is settled.
+    // (build_shared_home_fns in ir/DesignQueries.cpp) and the question is settled.
     // What remains is only the untraced-body one.
     //
     // A user *function* needs no check at all: LRM 13.4.4 forbids a timing

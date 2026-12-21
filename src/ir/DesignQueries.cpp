@@ -120,17 +120,8 @@ void DesignQueries::collect_home_callees(const Ir&                              
     }
 }
 
-// Finds the subroutines that take their scheduling region from the calling thread (LRM 24.3.1,
-// 24.5). These are the ones reached both from reactive-home code (program code and action
-// blocks) and from ordinary code. A subroutine reached from only one kind has a fixed region.
-void DesignQueries::build_shared_home_fns() {
-    const size_t nfn = mod_.function_count();
-    shared_home_fns_.assign(nfn, false);
-    reactive_home_fns_.assign(nfn, false);
-    design_uses_home_arg_ = false;
-
-    std::vector<std::vector<FunctionId>> slot_fns;
-    std::vector<std::vector<FunctionId>> iface_fns;
+DesignQueries::DispatchTables DesignQueries::dispatch_tables() const {
+    DispatchTables tables;
     const auto collect = [](std::vector<std::vector<FunctionId>>& into, const std::vector<FunctionId>& from) {
         if (into.size() < from.size()) {
             into.resize(from.size());
@@ -140,9 +131,22 @@ void DesignQueries::build_shared_home_fns() {
         }
     };
     for (const ClassDesc& vt : mod_.class_descs()) {
-        collect(slot_fns, vt.slots);
-        collect(iface_fns, vt.iface_slots);
+        collect(tables.slot_fns, vt.slots);
+        collect(tables.iface_fns, vt.iface_slots);
     }
+    return tables;
+}
+
+// Finds the subroutines that take their scheduling region from the calling thread (LRM 24.3.1,
+// 24.5). These are the ones reached both from reactive-home code (program code and action
+// blocks) and from ordinary code. A subroutine reached from only one kind has a fixed region.
+void DesignQueries::build_shared_home_fns() {
+    const size_t nfn = mod_.function_count();
+    shared_home_fns_.assign(nfn, false);
+    reactive_home_fns_.assign(nfn, false);
+    design_uses_home_arg_ = false;
+
+    const auto [slot_fns, iface_fns] = dispatch_tables();
     const auto close = [&](std::vector<bool>& into, std::vector<FunctionId>& seeds) {
         while (!seeds.empty()) {
             const auto f = static_cast<uint32_t>(seeds.back());
@@ -308,6 +312,141 @@ bool DesignQueries::ir_draws_rng(const Ir& ir) {
         }
     }
     return false;
+}
+
+// Finds the functions and processes that draw from the RNG, closed over callers, and the
+// functions that need a generator state of their own.
+void DesignQueries::build_rng_fns(bool process_randstate) {
+    const size_t      nfn   = mod_.function_count();
+    const auto        procs = mod_.processes();
+    std::vector<bool> draws(nfn, false);
+    // LRM 9.3.2, 18.14.1. Bodies that outlive their caller own and seed their own RNG.
+    std::vector<bool> detached(nfn, false);
+    rng_procs_.assign(procs.size(), false);
+
+    // LRM 8.26. Virtual calls reach every override in the slot.
+    const auto [slot_fns, iface_fns] = dispatch_tables();
+
+    // MonitorSet is excluded (ramped from main with the fallback state).
+    const auto callees = [&](const Ir& ir, std::vector<FunctionId>& out) {
+        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+            const auto           i = static_cast<Index>(k);
+            const Inst::Payload& p = ir.payload(i);
+            switch (ir.tag(i)) {
+                case Inst::Tag::Call:
+                    out.push_back(ir.extra_data<CallInfo>(p.extra).func);
+                    break;
+                case Inst::Tag::TaskCall:
+                    out.push_back(ir.extra_data<TaskCallInfo>(p.extra).func);
+                    break;
+                case Inst::Tag::CallVirtual:
+                case Inst::Tag::TaskCallVirtual: {
+                    const auto                                  vci = ir.extra_data<VirtualCallInfo>(p.extra);
+                    const std::vector<std::vector<FunctionId>>& table =
+                      vci.iface_index != kNoIface ? iface_fns : slot_fns;
+                    const uint32_t idx = vci.iface_index != kNoIface ? vci.iface_index : vci.slot;
+                    if (idx < table.size()) {
+                        out.insert(out.end(), table[idx].begin(), table[idx].end());
+                    }
+                    break;
+                }
+                case Inst::Tag::Fork:
+                    for (const Index kid : ir.region(ir.extra_data<ForkInfo>(p.extra).children)) {
+                        out.push_back(static_cast<FunctionId>(kid));
+                    }
+                    break;
+                case Inst::Tag::StrobePend:
+                case Inst::Tag::ReactivePend:
+                    out.push_back(ir.extra_data<StrobePendInfo>(p.extra).func);
+                    break;
+                default:
+                    break;
+            }
+        }
+    };
+
+    const auto note_detached = [&](const Ir& ir) {
+        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+            const auto i = static_cast<Index>(k);
+            switch (ir.tag(i)) {
+                case Inst::Tag::StrobePend:
+                case Inst::Tag::ReactivePend:
+                case Inst::Tag::MonitorSet:
+                    detached[static_cast<uint32_t>(ir.extra_data<StrobePendInfo>(ir.payload(i).extra).func)] = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+    };
+
+    std::vector<std::vector<uint32_t>> callers(nfn);
+    std::vector<FunctionId>            tmp;
+    std::vector<uint32_t>              work;
+    for (uint32_t f = 0; f < nfn; ++f) {
+        const Function& fu = mod_.function(static_cast<FunctionId>(f));
+        detached[f]        = detached[f] || fu.is_fork_child;
+        if (ir_draws_rng(fu.ir)) {
+            draws[f] = true;
+            work.push_back(f);
+        }
+        note_detached(fu.ir);
+        tmp.clear();
+        callees(fu.ir, tmp);
+        for (const FunctionId c : tmp) {
+            callers[static_cast<uint32_t>(c)].push_back(f);
+        }
+    }
+    while (!work.empty()) {
+        const uint32_t f = work.back();
+        work.pop_back();
+        for (const uint32_t c : callers[f]) {
+            if (!draws[c]) {
+                draws[c] = true;
+                work.push_back(c);
+            }
+        }
+    }
+    for (size_t k = 0; k < procs.size(); ++k) {
+        note_detached(procs[k].ir);
+        if (ir_draws_rng(procs[k].ir)) {
+            rng_procs_[k] = true;
+            continue;
+        }
+        tmp.clear();
+        callees(procs[k].ir, tmp);
+        rng_procs_[k] =
+          std::any_of(tmp.begin(), tmp.end(), [&](FunctionId c) { return draws[static_cast<uint32_t>(c)]; });
+    }
+    // LRM 9.7, 18.14. Dynamic process::srandom/set_randstate forces per-thread RNG states.
+    if (process_randstate) {
+        std::fill(rng_procs_.begin(), rng_procs_.end(), true);
+        for (uint32_t f = 0; f < nfn; ++f) {
+            if (mod_.function(static_cast<FunctionId>(f)).is_fork_child) {
+                detached[f] = true;
+                draws[f]    = true;
+            }
+        }
+    }
+    rng_own_fns_.assign(nfn, false);
+    for (uint32_t f = 0; f < nfn; ++f) {
+        rng_own_fns_[f] = detached[f] && draws[f];
+    }
+}
+
+bool DesignQueries::fn_owns_rng(FunctionId id) const {
+    const auto k = static_cast<uint32_t>(id);
+    assert(k < rng_own_fns_.size() && "build_rng_fns runs first");
+    return rng_own_fns_[k];
+}
+
+bool DesignQueries::proc_draws_rng(size_t proc) const {
+    assert(proc < rng_procs_.size() && "build_rng_fns runs first");
+    return rng_procs_[proc];
+}
+
+bool DesignQueries::any_proc_draws_rng() const {
+    return std::find(rng_procs_.begin(), rng_procs_.end(), true) != rng_procs_.end();
 }
 
 // Whether `ir` contains a Finish ($finish, $stop, or a fatal $fatal). Also appends its call edges
