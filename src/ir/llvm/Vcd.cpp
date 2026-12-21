@@ -271,20 +271,20 @@ void Backend::vcd_touch_lvalue(const LValueInfo& lv) {
     const SignalSlot& s = slot_of(lv.sig);
     if (s.is_array) {
         if (lv.elem_idx != nullptr) {
-            emit_guarded_vcd_touch(vcd_touch_fn(), [&] {
+            emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
                 return llvm::SmallVector<llvm::Value*, 2>{
                     b_.CreateAdd(vcd_index_value(lv.sig, base), lv.elem_idx)
                 };
             });
         } else {
-            emit_guarded_vcd_touch(vcd_touch_range_fn(), [&] {
+            emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch_range), [&] {
                 return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(lv.sig, base),
                                                            b_.getInt32(s.elem_count) };
             });
         }
         return;
     }
-    emit_guarded_vcd_touch(vcd_touch_fn(), [&] {
+    emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
         return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(lv.sig, base) };
     });
 }
@@ -298,7 +298,7 @@ void Backend::vcd_touch_signal(Signal sig) {
     }
     const int32_t base = vcd_index_[static_cast<uint32_t>(sig)];
     if (base >= 0) {
-        emit_guarded_vcd_touch(vcd_touch_fn(), [&] {
+        emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
             return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base) };
         });
     }
@@ -323,7 +323,7 @@ bool Backend::vcd_touch_bound(Signal sig) {
     llvm::Value* const index = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(port_of(s)->ty, bound_port(s), port_of(s)->vcd));
     b_.CreateCondBr(b_.CreateICmpNE(index, b_.getInt32(~0u)), touch, cont);
     b_.SetInsertPoint(touch);
-    b_.CreateCall(vcd_touch_fn(), { index });
+    b_.CreateCall(RUNTIME_FN(rt_vcd_touch), { index });
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
     return true;
@@ -335,7 +335,7 @@ void Backend::vcd_touch_array(Signal sig) {
     }
     const int32_t base = vcd_index_[static_cast<uint32_t>(sig)];
     if (base >= 0) {
-        emit_guarded_vcd_touch(vcd_touch_range_fn(), [&] {
+        emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch_range), [&] {
             return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base),
                                                        b_.getInt32(slot_of(sig).elem_count) };
         });
@@ -347,7 +347,7 @@ void Backend::vcd_touch_event_obj(llvm::Value* obj) {
         return;
     }
     llvm::Value* idx = b_.CreateLoad(b_.getInt32Ty(), event_field(obj, kEventVcd));
-    emit_guarded_vcd_touch(vcd_touch_fn(), [&] {
+    emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
         return llvm::SmallVector<llvm::Value*, 2>{ idx };
     }, b_.CreateICmpSGE(idx, b_.getInt32(0)));
 }
@@ -358,7 +358,7 @@ void Backend::vcd_touch_event_unused(Signal sig) {
     }
     const int32_t base = vcd_index_[static_cast<uint32_t>(sig)];
     if (base >= 0) {
-        emit_guarded_vcd_touch(vcd_touch_fn(), [&] {
+        emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
             return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base) };
         });
     }
@@ -373,8 +373,8 @@ void Backend::lower_dump_file(Index i) {
     uint32_t      fwd   = 0;
     if (fty.is_string) {
         llvm::Value* handle = str_of(fname);
-        path                = b_.CreateCall(str_data_fn(), { handle });
-        len                 = b_.CreateTrunc(b_.CreateCall(str_len_fn(), { handle }), b_.getInt32Ty());
+        path                = b_.CreateCall(RUNTIME_FN(rt_string_data), { handle });
+        len                 = b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { handle }), b_.getInt32Ty());
         fwd                 = 1;
     } else {
         const uint32_t fbytes = std::max<uint32_t>((fty.width + 7) / 8, 1);
@@ -382,20 +382,20 @@ void Backend::lower_dump_file(Index i) {
         len                   = b_.getInt32(fbytes);
         b_.CreateAlignedStore(must_of(fname), path, llvm::Align(1));
     }
-    b_.CreateCall(vcd_open_fn(), { path, len, b_.getInt32(fwd) });
+    b_.CreateCall(RUNTIME_FN(rt_vcd_open), { path, len, b_.getInt32(fwd) });
 }
 
 void Backend::lower_dump_limit(Index i) {
     const Index n = ir_->payload(i).unary;
-    b_.CreateCall(vcd_limit_fn(), { cast(must_of(n), 64, false) });
+    b_.CreateCall(RUNTIME_FN(rt_vcd_limit), { cast(must_of(n), 64, false) });
 }
 
 // Registration runs in root (vcd_register_fn) so unit code names no instance.
 void Backend::lower_dump_vars() {
-    b_.CreateCall(vcd_begin_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_vcd_begin),
                   { wheel_, b_.getInt64(mod_.tick_fs), b_.getInt32(mod_.timeformat_units) });
     b_.CreateCall(sym(vcd_register_fn()), {});
-    b_.CreateCall(vcd_start_fn(), {});
+    b_.CreateCall(RUNTIME_FN(rt_vcd_start), {});
 }
 
 struct Backend::VcdRows {
@@ -492,20 +492,20 @@ llvm::Function* Backend::vcd_register_fn() {
         tb.SetInsertPoint(bb);
     };
     arm(VcdRows::Scope, "vcd.scope");
-    tb.CreateCall(vcd_scope_fn(), { field(2, ptr), field(1, i32), field(4, i32) });
+    tb.CreateCall(RUNTIME_FN(rt_vcd_scope), { field(2, ptr), field(1, i32), field(4, i32) });
     tb.CreateBr(latch);
     arm(VcdRows::Upscope, "vcd.upscope");
-    tb.CreateCall(vcd_upscope_fn(), {});
+    tb.CreateCall(RUNTIME_FN(rt_vcd_upscope), {});
     tb.CreateBr(latch);
     arm(VcdRows::Var, "vcd.var");
-    tb.CreateCall(vcd_var_fn(), { field(2, ptr), field(1, i32), field(3, i32), field(4, i32), field(5, ptr), field(6, ptr) });
+    tb.CreateCall(RUNTIME_FN(rt_vcd_var), { field(2, ptr), field(1, i32), field(3, i32), field(4, i32), field(5, ptr), field(6, ptr) });
     tb.CreateBr(latch);
     arm(VcdRows::Array, "vcd.array");
-    tb.CreateCall(vcd_array_fn(), { field(2, ptr), field(1, i32), field(7, i32), field(3, i32), field(4, i32), field(5, ptr),
+    tb.CreateCall(RUNTIME_FN(rt_vcd_array), { field(2, ptr), field(1, i32), field(7, i32), field(3, i32), field(4, i32), field(5, ptr),
                                     field(6, ptr), field(8, i32), field(9, b_.getInt64Ty()), field(10, b_.getInt64Ty()) });
     tb.CreateBr(latch);
     arm(VcdRows::Alias, "vcd.alias");
-    tb.CreateCall(vcd_alias_fn(), { field(2, ptr), field(1, i32), field(3, i32), field(4, i32), field(7, i32) });
+    tb.CreateCall(RUNTIME_FN(rt_vcd_alias), { field(2, ptr), field(1, i32), field(3, i32), field(4, i32), field(7, i32) });
     tb.CreateBr(latch);
     tb.SetInsertPoint(latch);
     i->addIncoming(tb.CreateAdd(i, tb.getInt32(1)), latch);
@@ -660,16 +660,16 @@ void Backend::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
 void Backend::lower_dump_control(DumpCtl ctl) {
     switch (ctl) {
         case DumpCtl::Off:
-            b_.CreateCall(vcd_nullary_fn("rt_vcd_off"), {});
+            b_.CreateCall(RUNTIME_FN(rt_vcd_off), {});
             return;
         case DumpCtl::On:
-            b_.CreateCall(vcd_nullary_fn("rt_vcd_on"), {});
+            b_.CreateCall(RUNTIME_FN(rt_vcd_on), {});
             return;
         case DumpCtl::All:
-            b_.CreateCall(vcd_nullary_fn("rt_vcd_all"), {});
+            b_.CreateCall(RUNTIME_FN(rt_vcd_all), {});
             return;
         case DumpCtl::Flush:
-            b_.CreateCall(vcd_nullary_fn("rt_vcd_dumpflush"), {});
+            b_.CreateCall(RUNTIME_FN(rt_vcd_dumpflush), {});
             return;
     }
     throw BackendError{ "internal: unknown dump control" };

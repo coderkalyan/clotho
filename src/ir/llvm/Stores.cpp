@@ -754,14 +754,14 @@ llvm::Value* Backend::emit_nba_any_staged() {
     llvm::Value* any    = b_.getFalse();
     if (!array_nba_sigs_.empty() || !agg_nba_sigs_.empty() || !handle_nba_sigs_.empty() ||
         !string_nba_sigs_.empty()) {
-        any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(nba_arr_any_fn(), {}), b_.getInt32(0)));
+        any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_nba_arr_any), {}), b_.getInt32(0)));
     }
     if (!block_commits_.empty()) {
         any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateLoad(ptr_ty, sym(block_head_gv_)),
                                                llvm::ConstantPointerNull::get(ptr_ty)));
     }
     if (!intra_nba_sigs_.empty()) {
-        any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(intra_any_fn(), {}), b_.getInt32(0)));
+        any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_intra_any), {}), b_.getInt32(0)));
     }
     if (design_uses_nb_events_) {
         llvm::Value* head = b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), sym(event_pend_head_gv_));
@@ -815,7 +815,7 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
                 auto* nextbb = llvm::BasicBlock::Create(ctx_, "vcd.arr.next", fn);
                 // Nonzero record count == the array took writes this instant
                 // (records are not reset until nba_arr_reset below).
-                auto* dirty  = b_.CreateCall(nba_arr_count_fn(), { b_.getInt32(arr_idx(sig)) });
+                auto* dirty  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(arr_idx(sig)) });
                 b_.CreateCondBr(b_.CreateICmpNE(dirty, b_.getInt32(0)), svc, nextbb);
                 b_.SetInsertPoint(svc);
                 vcd_touch_array(sig);
@@ -823,7 +823,7 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
                 b_.SetInsertPoint(nextbb);
             }
         }
-        b_.CreateCall(nba_arr_reset_fn(), {});
+        b_.CreateCall(RUNTIME_FN(rt_nba_arr_reset), {});
     }
     // Deferred nonblocking intra-assignment stores that fired this instant:
     // each site commits its ready records (last fire wins), wakes readers,
@@ -1216,10 +1216,10 @@ llvm::StructType* Backend::handle_rec_ty(Signal sig) {
 
 void Backend::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type) {
     if (is_assoc_type(type)) {
-        b_.CreateCall(assoc_move_fn(), { dst, src, elem_ops_global(type) });
+        b_.CreateCall(RUNTIME_FN(rt_assoc_move), { dst, src, elem_ops_global(type) });
         return;
     }
-    b_.CreateCall(is_queue_type(type) ? queue_move_fn() : dynarr_move_fn(),
+    b_.CreateCall(is_queue_type(type) ? RUNTIME_FN(rt_queue_move) : RUNTIME_FN(rt_dynarr_move),
                   { dst, src, elem_ops_global(type) });
 }
 
@@ -1231,7 +1231,7 @@ void Backend::emit_handle_whole_nba(Index i) {
     emit_gc_container_barrier(dlv);
     auto*             rt   = handle_rec_ty(dlv.sig);
     const auto        strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
-    llvm::Value*      rec  = b_.CreateCall(nba_arr_slot_fn(),
+    llvm::Value*      rec  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot),
                                            { handle_id_value(dlv.sig), b_.getInt32(strd) });
     b_.CreateAlignedStore(lv_handle_ptr(dlv, HandleUse::Place), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
@@ -1253,8 +1253,8 @@ void Backend::emit_handle_whole_commit(Signal sig) {
     const auto     strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     auto*          i8   = b_.getInt8Ty();
     const uint32_t idx  = handle_buf_idx(sig);
-    llvm::Value*   base  = b_.CreateCall(nba_arr_base_fn(), { b_.getInt32(idx) });
-    llvm::Value*   count = b_.CreateCall(nba_arr_count_fn(), { b_.getInt32(idx) });
+    llvm::Value*   base  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(idx) });
+    llvm::Value*   count = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(idx) });
 
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* head  = llvm::BasicBlock::Create(ctx_, "hnba.head", fn);
@@ -1311,11 +1311,11 @@ llvm::StructType* Backend::str_rec_ty() {
 void Backend::emit_string_whole_nba(const LValue& lv, Index rhs) {
     auto*        rt   = str_rec_ty();
     const auto   strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
-    llvm::Value* rec  = b_.CreateCall(nba_arr_slot_fn(), { str_id_value(lv.sig), b_.getInt32(strd) });
+    llvm::Value* rec  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot), { str_id_value(lv.sig), b_.getInt32(strd) });
     b_.CreateAlignedStore(lv_string_ptr(lv, StringUse::Place), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
     emit_str_init(staged);
-    b_.CreateCall(str_assign_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_string_assign),
                   { staged, str_of(rhs), alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
 }
 
@@ -1326,8 +1326,8 @@ void Backend::emit_string_whole_commit(Signal sig) {
     auto*          i8     = b_.getInt8Ty();
     const uint32_t idx    = str_buf_idx(sig);
     const bool     waited = signal_has_waiters(sig);
-    llvm::Value*   base   = b_.CreateCall(nba_arr_base_fn(), { b_.getInt32(idx) });
-    llvm::Value*   count  = b_.CreateCall(nba_arr_count_fn(), { b_.getInt32(idx) });
+    llvm::Value*   base   = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(idx) });
+    llvm::Value*   count  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(idx) });
 
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* head  = llvm::BasicBlock::Create(ctx_, "snba.head", fn);
@@ -1346,8 +1346,8 @@ void Backend::emit_string_whole_commit(Signal sig) {
     llvm::Value* dest   = b_.CreateAlignedLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
     llvm::Value* differs =
-      waited ? b_.CreateICmpNE(b_.CreateCall(str_cmp_fn(), { dest, staged }), b_.getInt32(0)) : b_.getFalse();
-    b_.CreateCall(str_move_fn(), { dest, staged });
+      waited ? b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { dest, staged }), b_.getInt32(0)) : b_.getFalse();
+    b_.CreateCall(RUNTIME_FN(rt_string_move), { dest, staged });
     k->addIncoming(b_.CreateAdd(k, b_.getInt32(1)), b_.GetInsertBlock());
     any->addIncoming(b_.CreateOr(any, differs), b_.GetInsertBlock());
     b_.CreateBr(head);
@@ -1447,7 +1447,7 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
     auto*             i8     = b_.getInt8Ty();
     auto*             rt     = agg_rec_ty(s);
     const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
-    llvm::Value* rec = b_.CreateCall(nba_arr_slot_fn(), { agg_id_value(lv.sig), b_.getInt32(stride) });
+    llvm::Value* rec = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot), { agg_id_value(lv.sig), b_.getInt32(stride) });
     b_.CreateAlignedStore(agg_slot_ptr(lv), b_.CreateStructGEP(rt, rec, 0), a1);
     const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
     b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 1), a1);
@@ -1503,8 +1503,8 @@ void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
     auto*             rt     = agg_rec_ty(s);
     const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     auto*             i8     = b_.getInt8Ty();
-    llvm::Value*      base   = b_.CreateCall(nba_arr_base_fn(), { b_.getInt32(idx) });
-    llvm::Value*      count  = b_.CreateCall(nba_arr_count_fn(), { b_.getInt32(idx) });
+    llvm::Value*      base   = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(idx) });
+    llvm::Value*      count  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(idx) });
 
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* head  = llvm::BasicBlock::Create(ctx_, "aggnba.head", fn);
@@ -1586,7 +1586,7 @@ void Backend::emit_array_nba(const LValue& lv, Plane rhs) {
 
     llvm::StructType* rt     = arr_rec_ty(s);
     const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
-    llvm::Value*      rec    = b_.CreateCall(nba_arr_slot_fn(), { arr_id_value(lv.sig), b_.getInt32(stride) });
+    llvm::Value*      rec    = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot), { arr_id_value(lv.sig), b_.getInt32(stride) });
     b_.CreateAlignedStore(lv_mm_ptr(lv), b_.CreateStructGEP(rt, rec, 0), a1);
     b_.CreateAlignedStore(mm_val, b_.CreateStructGEP(rt, rec, 1), a1);
     if (s.has_z) {
@@ -1709,7 +1709,7 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
     llvm::Value*      idxv   = intra_id_value(lv.sig);
 
     llvm::Value* rec =
-      b_.CreateCall(intra_rec_rooted(s) ? intra_alloc_rooted_fn() : intra_alloc_fn(), { idxv, b_.getInt32(stride) });
+      b_.CreateCall(intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
     b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2)); // idx routes the fire
     fill_intra_payload(lv, rhs, rt, rec);
     const TraceNba traced = restates ? TraceNba{} : trace_nba_of(lv, rhs, false);
@@ -1717,11 +1717,11 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
     // A zero delay cannot arm the wheel; link the record straight to the ready list.
     auto  schedule  = [&] {
         emit_trace_nba(rec, traced, RT_TRACE_NBA_TIMER, ticks);
-        b_.CreateCall(wheel_schedule_rel_fn(), { wheel_, rec, ticks, intra_cb_trampoline() });
+        b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, rec, ticks, intra_cb_trampoline() });
     };
     auto immediate = [&] {
         emit_trace_nba(nullptr, traced, RT_TRACE_NBA_ZERO);
-        b_.CreateCall(intra_now_fn(), { rec });
+        b_.CreateCall(RUNTIME_FN(rt_intra_now), { rec });
     };
 
     if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
@@ -1763,7 +1763,7 @@ void Backend::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
 
     b_.SetInsertPoint(probe);
     llvm::Value* waiting =
-      b_.CreateICmpNE(b_.CreateCall(intra_ready_count_fn(), { intra_id_value(lv.sig) }), b_.getInt32(0));
+      b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_intra_ready_count), { intra_id_value(lv.sig) }), b_.getInt32(0));
     b_.CreateCondBr(waiting, copy, cont);
 
     b_.SetInsertPoint(copy);
@@ -1804,7 +1804,7 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     }
     llvm::StructType* buf_ty          = llvm::StructType::get(ctx_, buf_fields);
     const uint32_t    buf_bytes       = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(buf_ty));
-    llvm::Value*      buf             = b_.CreateCall(inertial_buf_fn(), { idxv, b_.getInt32(buf_bytes) });
+    llvm::Value*      buf             = b_.CreateCall(RUNTIME_FN(rt_inertial_buf), { idxv, b_.getInt32(buf_bytes) });
     llvm::Value*      pend_mm_ptr     = b_.CreateStructGEP(buf_ty, buf, 0);
     llvm::Value*      pend_mm         = b_.CreateLoad(mmty, pend_mm_ptr);
     llvm::Value*      same_as_pending = b_.CreateICmpEQ(mm_val, pend_mm);
@@ -1817,7 +1817,7 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
         same_as_cur         = b_.CreateAnd(same_as_cur, b_.CreateICmpEQ(z_val, cur_z));
     }
     auto*        i32 = b_.getInt32Ty();
-    llvm::Value* ep = b_.CreateCall(inertial_decide_fn(),
+    llvm::Value* ep = b_.CreateCall(RUNTIME_FN(rt_inertial_decide),
                                     { idxv, b_.CreateZExt(same_as_pending, i32), b_.CreateZExt(same_as_cur, i32) });
 
     auto* armbb = llvm::BasicBlock::Create(ctx_, "inertial.arm", fn_);
@@ -1829,7 +1829,7 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     if (s.has_z) {
         b_.CreateStore(z_val, pend_z_ptr);
     }
-    llvm::Value* rec = b_.CreateCall(intra_alloc_fn(), { idxv, b_.getInt32(stride) });
+    llvm::Value* rec = b_.CreateCall(RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
     b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2)); // idx routes the fire
     b_.CreateAlignedStore(ep, b_.CreateStructGEP(rt, rec, 5), a1); // deschedule stamp
     // LRM 28.16: a delayed gate may have a bit-select lvalue, so the filler must handle both.
@@ -1838,9 +1838,9 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
 
     auto* nullp    = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     auto  schedule = [&] {
-        b_.CreateCall(wheel_schedule_rel_fn(), { wheel_, rec, ticks, inertial_cb_trampoline() });
+        b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, rec, ticks, inertial_cb_trampoline() });
     };
-    auto immediate = [&] { b_.CreateCall(inertial_cb_fn(), { rec, nullp }); };
+    auto immediate = [&] { b_.CreateCall(RUNTIME_FN(rt_inertial_cb), { rec, nullp }); };
 
     if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
         if (c->isZero()) {
@@ -1875,14 +1875,14 @@ void Backend::emit_intra_event_arm(const LValue&                lv,
     llvm::Value*      idxv   = intra_id_value(lv.sig);
 
     llvm::Value* rec =
-      b_.CreateCall(intra_rec_rooted(s) ? intra_alloc_rooted_fn() : intra_alloc_fn(), { idxv, b_.getInt32(stride) });
+      b_.CreateCall(intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
     b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2));
     b_.CreateStore(cast(count, 32, false), b_.CreateStructGEP(rt, rec, 4)); // event countdown
     fill_intra_payload(lv, rhs, rt, rec);
     emit_trace_nba(rec, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_EVENT);
     emit_trace_nba_events(rec, cast(count, 32, false), traced);
     if (trig_ids.size() == 1) {
-        b_.CreateCall(intra_event_register_fn(), { trig_ids[0], rec });
+        b_.CreateCall(RUNTIME_FN(rt_intra_event_register), { trig_ids[0], rec });
         return;
     }
     // `@(a or b)`: the record goes on several trigger lists; the first edge to mature it removes it from
@@ -1895,7 +1895,7 @@ void Backend::emit_intra_event_arm(const LValue&                lv,
         b_.CreateAlignedStore(trig_ids[k], b_.CreateConstInBoundsGEP2_32(arr_ty, ids, 0, k),
                               llvm::Align{ 1 });
     }
-    b_.CreateCall(intra_event_register_group_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_intra_event_register_group),
                   { ids, b_.getInt32(static_cast<uint32_t>(trig_ids.size())), rec });
 }
 
@@ -1925,11 +1925,11 @@ void Backend::emit_intra_commit(Signal sig) {
     auto* after = llvm::BasicBlock::Create(ctx_, "intra.after", fn);
     auto* skip  = llvm::BasicBlock::Create(ctx_, "intra.skip", fn);
 
-    llvm::Value* n = b_.CreateCall(intra_ready_count_fn(), { b_.getInt32(idx) });
+    llvm::Value* n = b_.CreateCall(RUNTIME_FN(rt_intra_ready_count), { b_.getInt32(idx) });
     b_.CreateCondBr(b_.CreateICmpNE(n, b_.getInt32(0)), run, skip);
 
     b_.SetInsertPoint(run);
-    llvm::Value* base    = b_.CreateCall(intra_ready_base_fn(), { b_.getInt32(idx) });
+    llvm::Value* base    = b_.CreateCall(RUNTIME_FN(rt_intra_ready_base), { b_.getInt32(idx) });
     llvm::Value* live_mm = nullptr;
     llvm::Value* live_z  = nullptr;
     llvm::Value* old_mm  = nullptr;
@@ -1951,7 +1951,7 @@ void Backend::emit_intra_commit(Signal sig) {
 
     b_.SetInsertPoint(body);
     // A wake inside this loop can push onto the list; re-read base per record.
-    llvm::Value* rec_base = s.intra_ptr ? b_.CreateCall(intra_ready_base_fn(), { b_.getInt32(idx) }) : base;
+    llvm::Value* rec_base = s.intra_ptr ? b_.CreateCall(RUNTIME_FN(rt_intra_ready_base), { b_.getInt32(idx) }) : base;
     llvm::Value* recp     = b_.CreateLoad(ptr, b_.CreateInBoundsGEP(ptr, rec_base, i));
     llvm::Value* dst_mm = live_mm;
     llvm::Value* dst_z  = live_z;
@@ -2020,7 +2020,7 @@ void Backend::emit_intra_commit(Signal sig) {
         vcd_touch_signal(sig);
     }
     // Only the n records this commit applied are released; the wake above can release its own records.
-    b_.CreateCall(intra_rec_rooted(s) ? intra_release_rooted_fn() : intra_release_fn(), { b_.getInt32(idx), n });
+    b_.CreateCall(intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_release_rooted) : RUNTIME_FN(rt_intra_release), { b_.getInt32(idx), n });
     b_.CreateBr(skip);
 
     b_.SetInsertPoint(skip);
@@ -2042,11 +2042,11 @@ void Backend::emit_intra_agg_commit(Signal sig) {
     auto* after = llvm::BasicBlock::Create(ctx_, "intraagg.after", fn);
     auto* skip  = llvm::BasicBlock::Create(ctx_, "intraagg.skip", fn);
 
-    llvm::Value* n = b_.CreateCall(intra_ready_count_fn(), { b_.getInt32(idx) });
+    llvm::Value* n = b_.CreateCall(RUNTIME_FN(rt_intra_ready_count), { b_.getInt32(idx) });
     b_.CreateCondBr(b_.CreateICmpNE(n, b_.getInt32(0)), run, skip);
 
     b_.SetInsertPoint(run);
-    llvm::Value* base = b_.CreateCall(intra_ready_base_fn(), { b_.getInt32(idx) });
+    llvm::Value* base = b_.CreateCall(RUNTIME_FN(rt_intra_ready_base), { b_.getInt32(idx) });
     auto*        pre  = b_.GetInsertBlock();
     b_.CreateBr(head);
 
@@ -2094,7 +2094,7 @@ void Backend::emit_intra_agg_commit(Signal sig) {
     if (signal_has_waiters(sig)) {
         service_any_waiters(sig);
     }
-    b_.CreateCall(intra_rec_rooted(s) ? intra_release_rooted_fn() : intra_release_fn(), { b_.getInt32(idx), n });
+    b_.CreateCall(intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_release_rooted) : RUNTIME_FN(rt_intra_release), { b_.getInt32(idx), n });
     b_.CreateBr(skip);
 
     b_.SetInsertPoint(skip);
@@ -2116,8 +2116,8 @@ void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
     const llvm::Align mm_al  = env_->llmod.getDataLayout().getABITypeAlign(mmty);
     const llvm::Align z_al   = env_->llmod.getDataLayout().getABITypeAlign(zty);
 
-    llvm::Value* n    = b_.CreateCall(nba_arr_count_fn(), { b_.getInt32(arr_idx(sig)) });
-    llvm::Value* base = b_.CreateCall(nba_arr_base_fn(), { b_.getInt32(arr_idx(sig)) });
+    llvm::Value* n    = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(arr_idx(sig)) });
+    llvm::Value* base = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(arr_idx(sig)) });
     auto*        fn    = b_.GetInsertBlock()->getParent();
     auto*        head  = llvm::BasicBlock::Create(ctx_, "arr.head", fn);
     auto*        body  = llvm::BasicBlock::Create(ctx_, "arr.body", fn);

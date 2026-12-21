@@ -29,7 +29,7 @@ void Backend::dpi_vec_copyin(DpiCType ct, Plane pl, bool four, uint32_t w, llvm:
         return;
     }
     llvm::Value* zv = (!four || pl.z == nullptr) ? zero(w) : pl.z;
-    b_.CreateCall(dpi_pack_logicvec_fn(), { dpi_spill_words(must_of(pl, four), nc),
+    b_.CreateCall(RUNTIME_FN(rt_dpi_pack_logicvec), { dpi_spill_words(must_of(pl, four), nc),
                                             dpi_spill_words(may_of(pl, four), nc),
                                             dpi_spill_words(zv, nc), b_.getInt32(nc), scratch });
 }
@@ -42,7 +42,7 @@ Plane Backend::dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w) {
     llvm::Value* must = entry_alloca(int_ty(nc * 32), "dpi.must");
     llvm::Value* may  = entry_alloca(int_ty(nc * 32), "dpi.may");
     llvm::Value* zv   = entry_alloca(int_ty(nc * 32), "dpi.z");
-    b_.CreateCall(dpi_unpack_logicvec_fn(), { scratch, b_.getInt32(nc), must, may, zv });
+    b_.CreateCall(RUNTIME_FN(rt_dpi_unpack_logicvec), { scratch, b_.getInt32(nc), must, may, zv });
     return packed(dpi_load_words(must, nc, w), dpi_load_words(may, nc, w),
                   dpi_load_words(zv, nc, w));
 }
@@ -409,7 +409,7 @@ void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
         const uint32_t w   = width_of(f.param_types[k]);
         if (ct == DpiCType::String) {
             // Passed directly as NUL-terminated rt_string_data; valid only for the call duration.
-            argv.push_back(b_.CreateCall(str_data_fn(), { str_of(a) }));
+            argv.push_back(b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(a) }));
         } else if (ct == DpiCType::OpenArray) {
             // LRM 35.5.6.2.
             argv.push_back(
@@ -450,10 +450,10 @@ void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
     const DpiCallerSave saved = f.is_dpi_task ? dpi_publish_caller() : DpiCallerSave{};
     // LRM 35.5.3.
     llvm::Value* scope_prev =
-      f.dpi_context ? b_.CreateCall(svdpi_scope_enter_fn(), { dpi_scope_value(ci.func) }) : nullptr;
+      f.dpi_context ? b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_enter), { dpi_scope_value(ci.func) }) : nullptr;
     llvm::Value* r = b_.CreateCall(cf->getFunctionType(), cf, argv);
     if (scope_prev != nullptr) {
-        b_.CreateCall(svdpi_scope_leave_fn(), { scope_prev });
+        b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_leave), { scope_prev });
     }
     if (f.is_dpi_task) {
         dpi_restore_caller(saved);
@@ -468,7 +468,7 @@ void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
         emit_dpi_oa_unpack_ir(o.buf, o.storage, o.slot, o.n, o.ew, o.nch, o.has_z != 0, o.is_logic);
     }
     if (f.dpi_ret_ctype == DpiCType::String) {
-        b_.CreateCall(dpi_str_out_fn(),
+        b_.CreateCall(RUNTIME_FN(rt_dpi_str_out),
                       { str_of(i), r, alloc_site_global(loc_text(i), "string") });
     } else if (f.dpi_ret_ctype != DpiCType::Void) {
         set_value(i, dpi_c_to_plane(f.dpi_ret_ctype, r));
@@ -587,7 +587,7 @@ void Backend::emit_dpi_export_copyout(const std::vector<ExpOut>& outs, const std
         }
     }
     for (llvm::Value* h : str_temps) {
-        b_.CreateCall(str_deinit_fn(), { h });
+        b_.CreateCall(RUNTIME_FN(rt_string_deinit), { h });
     }
 }
 
@@ -625,7 +625,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
                                         b_.getInt8(0)),
                         legal_bb, bad_bb);
         b_.SetInsertPoint(bad_bb);
-        b_.CreateCall(dpi_export_task_no_task_frame_fn(), { b_.CreateGlobalString(ex.extern_name) });
+        b_.CreateCall(RUNTIME_FN(rt_dpi_export_task_no_task_frame), { b_.CreateGlobalString(ex.extern_name) });
         b_.CreateUnreachable();
         b_.SetInsertPoint(legal_bb);
     }
@@ -660,7 +660,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
         if (ct == DpiCType::String) { // input only (guarded)
             auto* h = entry_alloca(str_slot_ty(), "dpi.exp.str");
             emit_str_init(h);
-            b_.CreateCall(dpi_str_out_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_dpi_str_out),
                           { h, cparam,
                             alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
             argv.push_back(h);
@@ -715,7 +715,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
         }
         auto* none_bb = llvm::BasicBlock::Create(ctx_, "dpi.scope.none", thunk);
         auto* join_bb = llvm::BasicBlock::Create(ctx_, "dpi.scope.join", thunk);
-        auto* sw = b_.CreateSwitch(b_.CreateCall(svdpi_scope_index_fn(), {}, "dpi.scope"), none_bb, targets.size());
+        auto* sw = b_.CreateSwitch(b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_index), {}, "dpi.scope"), none_bb, targets.size());
         std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> arms;
         ankerl::unordered_dense::set<uint32_t>                  seen;
         for (size_t k = 0; k < targets.size(); ++k) {
@@ -731,7 +731,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
             arms.emplace_back(v, b_.GetInsertBlock());
         }
         b_.SetInsertPoint(none_bb);
-        b_.CreateCall(dpi_export_no_scope_fn(), { b_.CreateGlobalString(ex.extern_name), b_.CreateGlobalString(exporters) });
+        b_.CreateCall(RUNTIME_FN(rt_dpi_export_no_scope), { b_.CreateGlobalString(ex.extern_name), b_.CreateGlobalString(exporters) });
         b_.CreateUnreachable();
         b_.SetInsertPoint(join_bb);
         if (arms.front().first->getType()->isVoidTy()) {
@@ -775,7 +775,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
 
     // TODO: suspendable exported task (needs pooled worker stack). Refused loudly instead of returning half-run.
     b_.SetInsertPoint(susp_bb);
-    b_.CreateCall(dpi_export_task_suspended_fn(), { b_.CreateGlobalString(ex.extern_name) });
+    b_.CreateCall(RUNTIME_FN(rt_dpi_export_task_suspended), { b_.CreateGlobalString(ex.extern_name) });
     b_.CreateUnreachable();
 
     b_.SetInsertPoint(done_bb);

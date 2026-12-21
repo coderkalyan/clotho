@@ -49,7 +49,7 @@ void Backend::emit_delay_timer(llvm::Value* ticks) {
     llvm::Value* aw    = slot;
     if (park_claim_wanted()) {
         const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(aw_ty);
-        aw                  = b_.CreateCall(alloc_fn(), { b_.getInt64(size) });
+        aw                  = b_.CreateCall(RUNTIME_FN(rt_alloc), { b_.getInt64(size) });
         b_.CreateStore(slot, b_.CreateStructGEP(aw_ty, aw, 3));
         b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(aw_ty, aw, 4));
         b_.CreateStore(aw, slot);
@@ -58,7 +58,7 @@ void Backend::emit_delay_timer(llvm::Value* ticks) {
         }
     }
     b_.CreateStore(parked_handle(b_, hdl_), b_.CreateStructGEP(aw_ty, aw, 2));
-    b_.CreateCall(wheel_schedule_rel_fn(), { wheel_, aw, ticks, enqueue_trampoline() });
+    b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, aw, ticks, enqueue_trampoline() });
 }
 
 void Backend::emit_entry(llvm::Value* q, llvm::Value* slot_idx, llvm::Value* handle, llvm::Value* flag_ptr) {
@@ -1093,7 +1093,7 @@ void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Val
         when(has(bit), label, emit);
     };
     if (!intra_trigger_edge_.empty()) {
-        wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(intra_moment_fn(), {}); });
+        wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(RUNTIME_FN(rt_intra_moment), {}); });
     }
     for (const uint32_t e : { static_cast<uint32_t>(Edge::Any), static_cast<uint32_t>(Edge::Positive),
                               static_cast<uint32_t>(Edge::Negative) }) {
@@ -1170,7 +1170,7 @@ llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
     }
     if (pl.vcd != no_port_elem && (pl.need & vcd_bit) != 0) {
         const auto touch = [&] {
-            emit_guarded_vcd_touch(vcd_touch_fn(), [&] {
+            emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
                 return llvm::SmallVector<llvm::Value*, 2>{ b_.CreateLoad(i32,
                                                                          b_.CreateStructGEP(pl.ty, port, pl.vcd)) };
             });
@@ -1265,7 +1265,7 @@ void Backend::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
     auto* cont = llvm::BasicBlock::Create(ctx_, "moment.cont", fn);
     b_.CreateCondBr(hit, body, cont);
     b_.SetInsertPoint(body);
-    b_.CreateCall(intra_moment_fn(), {});
+    b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -1278,7 +1278,7 @@ void Backend::fire_event_trigger(Signal sig, uint32_t edge) {
 }
 
 void Backend::emit_trigger_fire(llvm::Value* trig_id) {
-    b_.CreateCall(intra_event_fire_fn(), { trig_id });
+    b_.CreateCall(RUNTIME_FN(rt_intra_event_fire), { trig_id });
     // Detached `->> @(x) e` subscriptions are pended, not fired (LRM 15.5.1).
     if (!design_uses_detached_events_) {
         return;
@@ -1288,7 +1288,7 @@ void Backend::emit_trigger_fire(llvm::Value* trig_id) {
     auto* head = llvm::BasicBlock::Create(ctx_, "evdet.head", fn);
     auto* body = llvm::BasicBlock::Create(ctx_, "evdet.body", fn);
     auto* done = llvm::BasicBlock::Create(ctx_, "evdet.done", fn);
-    llvm::Value* n     = b_.CreateCall(event_detach_fire_fn(), { trig_id });
+    llvm::Value* n     = b_.CreateCall(RUNTIME_FN(rt_event_detach_fire), { trig_id });
     auto* entry = b_.GetInsertBlock();
     b_.CreateBr(head);
     b_.SetInsertPoint(head);
@@ -1296,7 +1296,7 @@ void Backend::emit_trigger_fire(llvm::Value* trig_id) {
     idx->addIncoming(b_.getInt32(0), entry);
     b_.CreateCondBr(b_.CreateICmpULT(idx, n), body, done);
     b_.SetInsertPoint(body);
-    emit_event_pend_guarded(b_.CreateCall(event_detach_ready_fn(), { idx }));
+    emit_event_pend_guarded(b_.CreateCall(RUNTIME_FN(rt_event_detach_ready), { idx }));
     idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
     b_.CreateBr(head);
     b_.SetInsertPoint(done);
@@ -1390,7 +1390,7 @@ void Backend::build_event_delay_thunk() {
     decls_.event_delay_thunk =
       llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.ev_delay", env_->llmod);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", decls_.event_delay_thunk));
-    emit_event_pend_guarded(b_.CreateCall(event_timer_take_fn(), { decls_.event_delay_thunk->getArg(0) }));
+    emit_event_pend_guarded(b_.CreateCall(RUNTIME_FN(rt_event_timer_take), { decls_.event_delay_thunk->getArg(0) }));
     b_.CreateRetVoid();
     if (saved_bb != nullptr) {
         b_.SetInsertPoint(saved_bb, saved_pt);
@@ -1485,7 +1485,7 @@ void Backend::emit_event_pend_drain(llvm::Value* wheel) {
 // Stamp the event object's trigger time and wake every waiter on its list.
 void Backend::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t trigger) {
     emit_trace_trigger(obj, trigger);
-    b_.CreateStore(b_.CreateCall(wheel_now_fn(), { wheel }), event_field(obj, kEventTrig));
+    b_.CreateStore(b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel }), event_field(obj, kEventTrig));
     vcd_touch_event_obj(obj);
     emit_event_wake_list(obj, { .kind = RT_TRACE_EVENT, .obj = obj });
     // A `@`/`wait` on an event property (LRM 9.4.2) re-evaluates on every trigger.
@@ -1506,7 +1506,7 @@ void Backend::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t tri
     b_.SetInsertPoint(ctrl);
     // One occurrence of the event is one release moment for the records it matures.
     if (design_uses_intra_event_objs_) {
-        b_.CreateCall(intra_moment_fn(), {});
+        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
     }
     emit_trigger_fire(b_.CreateOr(id, b_.getInt32(RT_TRIG_EVENT)));
     b_.CreateBr(done);
@@ -1643,7 +1643,7 @@ void Backend::emit_event_unlink(llvm::Value* node) {
 // Lower `e.triggered` (LRM 15.5.3): 1 iff the last trigger tick equals the current tick.
 Plane Backend::lower_event_triggered(llvm::Value* obj) {
     llvm::Value* stamp = b_.CreateLoad(b_.getInt64Ty(), event_field(obj, kEventTrig));
-    llvm::Value* now   = b_.CreateCall(wheel_now_fn(), { wheel_ });
+    llvm::Value* now   = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
     return two_val(b_.CreateICmpEQ(stamp, now));
 }
 
@@ -1809,7 +1809,7 @@ llvm::Function* Backend::static_scan_fn(bool vcd, uint32_t edge) {
     emit_static_scan_rt(f->getArg(0), why);
     if (vcd) {
         llvm::Value* const idx = f->getArg(1);
-        emit_guarded_vcd_touch(vcd_touch_fn(), [&] { return llvm::SmallVector<llvm::Value*, 2>{ idx }; });
+        emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] { return llvm::SmallVector<llvm::Value*, 2>{ idx }; });
     }
     b_.CreateRetVoid();
     return f;

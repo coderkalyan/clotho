@@ -138,11 +138,9 @@ constexpr size_t flat_count() {
     }
 }
 
-// The LLVM struct `name` mirroring C struct `S`. `Members` must be every member of `S`, as
-// pointers to members, in declaration order. The member list is checked at compile time, and the
-// layout on `dl` against the host compiler's layout of `S` when the mirror is built.
 template <class S, auto... Members>
-llvm::StructType* mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llvm::StringRef name) {
+llvm::StructType* build_mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llvm::StringRef name,
+                               bool literal) {
     static_assert(std::is_standard_layout_v<S> && std::is_trivially_default_constructible_v<S> &&
                     std::is_aggregate_v<S>,
                   "a mirrored struct is a plain C struct");
@@ -153,10 +151,11 @@ llvm::StructType* mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llv
     const std::array<llvm::Type*, sizeof...(Members)> fields{
         storage_type<typename MemberOf<decltype(Members)>::Type>(ctx)...
     };
-    llvm::StructType* st = llvm::StructType::create(ctx, fields, name);
+    llvm::StructType* st = literal ? llvm::StructType::get(ctx, fields)
+                                   : llvm::StructType::create(ctx, fields, name);
 
-    const S                                       probe{};
-    const auto*                                   base = reinterpret_cast<const char*>(&probe);
+    const S                                                         probe{};
+    const auto*                                                     base = reinterpret_cast<const char*>(&probe);
     [[maybe_unused]] const std::array<uint64_t, sizeof...(Members)> offsets{
         static_cast<uint64_t>(reinterpret_cast<const char*>(&(probe.*Members)) - base)...
     };
@@ -167,6 +166,20 @@ llvm::StructType* mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llv
                "a mirror member's offset differs from the C struct's (members out of order?)");
     }
     return st;
+}
+
+// The LLVM struct `name` mirroring C struct `S`. `Members` must be every member of `S`, as
+// pointers to members, in declaration order. The member list is checked at compile time, and the
+// layout on `dl` against the host compiler's layout of `S` when the mirror is built.
+template <class S, auto... Members>
+llvm::StructType* mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llvm::StringRef name) {
+    return build_mirror<S, Members...>(ctx, dl, name, /*literal=*/false);
+}
+
+// Same checks as `mirror`, returning an unnamed literal struct type.
+template <class S, auto... Members>
+llvm::StructType* mirror_literal(llvm::LLVMContext& ctx, const llvm::DataLayout& dl) {
+    return build_mirror<S, Members...>(ctx, dl, "", /*literal=*/true);
 }
 
 } // namespace clotho::ir::backend::rt_types

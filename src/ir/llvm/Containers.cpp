@@ -270,26 +270,26 @@ void Backend::emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type, c
                                  std::string_view name) {
     if (is_assoc_type(type)) {
         b_.CreateCall(
-          assoc_assign_fn(),
+          RUNTIME_FN(rt_assoc_assign),
           { dst, src, elem_ops_global(type), alloc_site_global(at, "associative array") });
         return;
     }
     if (is_queue_type(type)) {
         const uint64_t bound = std::get<Type>(mod_.pool.get(type)).left;
-        b_.CreateCall(queue_assign_fn(), { dst, src, elem_ops_global(type), b_.getInt64(bound),
+        b_.CreateCall(RUNTIME_FN(rt_queue_assign), { dst, src, elem_ops_global(type), b_.getInt64(bound),
                                            alloc_site_global(at, "queue", bound != 0 ? name : std::string_view{}) });
         return;
     }
-    b_.CreateCall(dynarr_assign_fn(), { dst, src, elem_ops_global(type), alloc_site_global(at, "dynamic array") });
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_assign), { dst, src, elem_ops_global(type), alloc_site_global(at, "dynamic array") });
 }
 
 void Backend::emit_handle_delete(llvm::Value* handle, Ref type) {
     if (is_assoc_type(type)) {
         // Destroying drops the pattern default too; `a.delete()` keeps it (rt_assoc_delete_all).
-        b_.CreateCall(assoc_reset_fn(), { handle, elem_ops_global(type) });
+        b_.CreateCall(RUNTIME_FN(rt_assoc_reset), { handle, elem_ops_global(type) });
         return;
     }
-    b_.CreateCall(is_queue_type(type) ? queue_delete_all_fn() : dynarr_delete_fn(),
+    b_.CreateCall(is_queue_type(type) ? RUNTIME_FN(rt_queue_delete_all) : RUNTIME_FN(rt_dynarr_delete),
                   { handle, elem_ops_global(type) });
 }
 
@@ -421,7 +421,7 @@ llvm::Value* Backend::str_chg_snapshot(const Guarded& lv) {
     snap->setAlignment(llvm::Align(alignof(rt_string)));
     ++str_chg_open_;
     emit_str_init(snap);
-    b_.CreateCall(str_assign_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_string_assign),
                   { snap, lv_string_ptr(lv, StringUse::Read),
                     alloc_site_global(SourceText{ .where = "<change notifier>" }, "string") });
     return snap;
@@ -433,7 +433,7 @@ void Backend::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     }
     --str_chg_open_;
     llvm::Value* changed =
-      b_.CreateICmpNE(b_.CreateCall(str_cmp_fn(), { snap, lv_string_ptr(lv, StringUse::Read) }), b_.getInt32(0));
+      b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { snap, lv_string_ptr(lv, StringUse::Read) }), b_.getInt32(0));
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* body = llvm::BasicBlock::Create(ctx_, "chgs.body", fn);
     auto* cont = llvm::BasicBlock::Create(ctx_, "chgs.cont", fn);
@@ -452,7 +452,7 @@ void Backend::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     }
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
-    b_.CreateCall(str_deinit_fn(), { snap });
+    b_.CreateCall(RUNTIME_FN(rt_string_deinit), { snap });
 }
 
 void Backend::build_dynarr_temps() {
@@ -532,7 +532,7 @@ void Backend::lower_dyn_array_new(Index i) {
     // LRM 7.5.1. Sign-extend signed counts so negative counts are rejected instead of wrapping.
     llvm::Value* n = cast(must_of(da.arg), 64, true);
     emit_gc_container_barrier(lvalue_of(p.op));
-    b_.CreateCall(dynarr_new_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_new),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     elem_ops_global(da.array_type),
                     n,
@@ -545,7 +545,7 @@ void Backend::lower_dyn_array_new_init(Index i) {
     llvm::Value* n = cast(must_of(da.size), 64, true);
     // Plain `new[n]` adds no reference; `new[n](src)` copies elements in and needs a barrier.
     emit_gc_container_barrier(lvalue_of(p.op));
-    b_.CreateCall(dynarr_new_copy_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_new_copy),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     elem_ops_global(da.array_type),
                     n,
@@ -564,7 +564,7 @@ void Backend::lower_dyn_array_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
     emit_gc_container_barrier(lvalue_of(p.op));
-    b_.CreateCall(dynarr_assign_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_assign),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     lv_handle_ptr(lvalue_of(da.arg), HandleUse::Read),
                     elem_ops_global(da.array_type),
@@ -576,7 +576,7 @@ void Backend::lower_dyn_array_copy_queue(Index i) {
     const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
     // LRM 7.5.1.
     emit_gc_container_barrier(lvalue_of(p.op));
-    b_.CreateCall(dynarr_assign_queue_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_assign_queue),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     lv_handle_ptr(lvalue_of(da.arg), HandleUse::Read),
                     elem_ops_global(da.array_type),
@@ -586,14 +586,14 @@ void Backend::lower_dyn_array_copy_queue(Index i) {
 // LRM 7.12.2.
 void Backend::lower_dyn_array_reverse(Index i) {
     const auto& p = ir_->payload(i).op_type;
-    b_.CreateCall(dynarr_reverse_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_reverse),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), elem_ops_global(p.type) });
 }
 
 void Backend::lower_dyn_array_sort(Index i, bool reversed) {
     const auto&    p = ir_->payload(i).op_type;
     const SortDesc d = dynarr_sort_desc(p.type);
-    b_.CreateCall(dynarr_sort_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_sort),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     elem_ops_global(p.type),
                     b_.getInt32(d.kind),
@@ -605,7 +605,7 @@ void Backend::lower_dyn_array_shuffle(Index i) {
     const auto& p = ir_->payload(i).op_type;
     // rng_slot_ is non-null in every body.
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    b_.CreateCall(dynarr_shuffle_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_shuffle),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), elem_ops_global(p.type), rng_slot_ });
 }
 
@@ -682,7 +682,7 @@ void Backend::lower_queue_push(Index i, bool front) {
     // Only ops that add a reference are instrumented; relocations change no reference.
     emit_gc_container_barrier(lvalue_of(p.op));
     if (e.is_string) {
-        queue_engine_call(queue_push_fn(front),
+        queue_engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
                           { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                             ops,
                             bound,
@@ -693,7 +693,7 @@ void Backend::lower_queue_push(Index i, bool front) {
     if (e.is_agg || e.is_handle) {
         llvm::Value* src = e.is_agg ? agg_read_ptr(lvalue_of(qa.arg), e.elem_type)
                                     : lv_handle_ptr(lvalue_of(qa.arg), HandleUse::Read);
-        queue_engine_call(queue_push_fn(front),
+        queue_engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
                           { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                             ops,
                             bound,
@@ -703,7 +703,7 @@ void Backend::lower_queue_push(Index i, bool front) {
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     lower_store(elem_scratch_lvalue(scratch, e), value_of(qa.arg));
-    queue_engine_call(queue_push_fn(front),
+    queue_engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
                       { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                         ops,
                         bound,
@@ -721,9 +721,9 @@ void Backend::lower_queue_pop(Index i, bool front) {
     if (e.is_string) {
         // LRM Table 7-1.
         llvm::Value* out = str_of(i);
-        b_.CreateCall(str_deinit_fn(), { out });
+        b_.CreateCall(RUNTIME_FN(rt_string_deinit), { out });
         emit_str_init(out);
-        queue_engine_call(queue_pop_fn(front), { handle, ops, out });
+        queue_engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
         return;
     }
     if (e.is_agg) {
@@ -734,7 +734,7 @@ void Backend::lower_queue_pop(Index i, bool front) {
             emit_agg_deinit(e.elem_type, out, path, e.agg_ty);
         }
         emit_agg_proto_fill(out, e);
-        queue_engine_call(queue_pop_fn(front), { handle, ops, out });
+        queue_engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
         LValue lv{};
         lv.base    = out;
         lv.root_ty = e.agg_ty;
@@ -746,7 +746,7 @@ void Backend::lower_queue_pop(Index i, bool front) {
         // LRM Table 7-1.
         llvm::Value* out = agg_elem_ret_[static_cast<uint32_t>(i)];
         emit_handle_delete(out, e.elem_type);
-        queue_engine_call(queue_pop_fn(front), { handle, ops, out });
+        queue_engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
         LValue lv{};
         lv.base        = out;
         lv.slot_ty     = e.slot_ty;
@@ -757,7 +757,7 @@ void Backend::lower_queue_pop(Index i, bool front) {
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     b_.CreateStore(elem_default_const(e), scratch);
-    queue_engine_call(queue_pop_fn(front), { handle, ops, scratch });
+    queue_engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, scratch });
     Plane         v = lower_load(elem_scratch_lvalue(scratch, e));
     const ValueType t = type_of(i);
     if (t.is_real) {
@@ -780,20 +780,20 @@ void Backend::lower_queue_insert(Index i) {
     // Inserting at `size` is an append, so `[0, size]` is legal.
     emit_queue_bounds_check(i, handle, qi.idx, qlv, /*allow_append=*/true);
     if (e.is_string) {
-        queue_engine_call(queue_insert_fn(), { handle, ops, bound, idx, str_of(qi.val),
+        queue_engine_call(RUNTIME_FN(rt_queue_insert), { handle, ops, bound, idx, str_of(qi.val),
                                                alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
         return;
     }
     if (e.is_agg || e.is_handle) {
         llvm::Value* src = e.is_agg ? agg_read_ptr(lvalue_of(qi.val), e.elem_type)
                                     : lv_handle_ptr(lvalue_of(qi.val), HandleUse::Read);
-        queue_engine_call(queue_insert_fn(),
+        queue_engine_call(RUNTIME_FN(rt_queue_insert),
                           { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     lower_store(elem_scratch_lvalue(scratch, e), value_of(qi.val));
-    queue_engine_call(queue_insert_fn(),
+    queue_engine_call(RUNTIME_FN(rt_queue_insert),
                       { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
 }
 
@@ -804,7 +804,7 @@ void Backend::lower_queue_delete_idx(Index i) {
     const Guarded& qlv   = lvalue_of(p.op);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_queue_bounds_check(i, handle, qa.arg, qlv, /*allow_append=*/false);
-    queue_engine_call(queue_delete_idx_fn(), { handle, elem_ops_global(qa.queue_type), idx });
+    queue_engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, elem_ops_global(qa.queue_type), idx });
 }
 
 void Backend::lower_queue_delete_all(Index i) {
@@ -817,7 +817,7 @@ void Backend::lower_queue_copy(Index i) {
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
     emit_gc_container_barrier(lvalue_of(p.op));
     const uint64_t bound = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
-    b_.CreateCall(queue_assign_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_queue_assign),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     lv_handle_ptr(lvalue_of(qa.arg), HandleUse::Read),
                     elem_ops_global(qa.queue_type),
@@ -830,7 +830,7 @@ void Backend::lower_queue_copy_dynarr(Index i) {
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
     emit_gc_container_barrier(lvalue_of(p.op));
     const uint64_t bound = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
-    b_.CreateCall(queue_assign_dynarr_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_queue_assign_dynarr),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     lv_handle_ptr(lvalue_of(qa.arg), HandleUse::Read),
                     elem_ops_global(qa.queue_type),
@@ -850,7 +850,7 @@ void Backend::lower_queue_append_range(Index i) {
     lo               = b_.CreateSelect(bad, b_.getInt64(1), lo);
     hi               = b_.CreateSelect(bad, b_.getInt64(0), hi);
     emit_gc_container_barrier(lvalue_of(p.op));
-    queue_engine_call(queue_append_range_fn(),
+    queue_engine_call(RUNTIME_FN(rt_queue_append_range),
                       { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                         lv_handle_ptr(lvalue_of(qs.src), HandleUse::Read),
                         elem_ops_global(qs.queue_type),
@@ -863,14 +863,14 @@ void Backend::lower_queue_append_range(Index i) {
 // LRM 7.12.2.
 void Backend::lower_queue_reverse(Index i) {
     const auto& p = ir_->payload(i).op_type;
-    b_.CreateCall(queue_reverse_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_queue_reverse),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), elem_ops_global(p.type) });
 }
 
 void Backend::lower_queue_sort(Index i, bool reversed) {
     const auto&    p = ir_->payload(i).op_type;
     const SortDesc d = dynarr_sort_desc(p.type);
-    b_.CreateCall(queue_sort_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_queue_sort),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     elem_ops_global(p.type),
                     b_.getInt32(d.kind),
@@ -881,7 +881,7 @@ void Backend::lower_queue_sort(Index i, bool reversed) {
 void Backend::lower_queue_shuffle(Index i) {
     const auto& p = ir_->payload(i).op_type;
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    b_.CreateCall(queue_shuffle_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_queue_shuffle),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), elem_ops_global(p.type), rng_slot_ });
 }
 

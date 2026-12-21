@@ -242,7 +242,7 @@ void Backend::emit_elem_init(const llvm::Constant* ops, llvm::Value* p) {
         // The element form, which never collects: `p` is a slot of a container
         // operation in progress, and what that operation has built so far is in
         // a buffer no collection would find.
-        b_.CreateStore(b_.CreateCall(event_new_elem_fn()), p);
+        b_.CreateStore(b_.CreateCall(RUNTIME_FN(rt_event_new_elem)), p);
         return;
     }
     b_.CreateMemCpy(p, llvm::MaybeAlign(), v.proto, llvm::MaybeAlign(), v.stride);
@@ -277,16 +277,16 @@ void Backend::emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::
             b_.CreateMemCpy(dst, llvm::MaybeAlign(), src, llvm::MaybeAlign(), v.stride);
             return;
         case rt_elem_string:
-            b_.CreateCall(str_assign_fn(), { dst, src, site });
+            b_.CreateCall(RUNTIME_FN(rt_string_assign), { dst, src, site });
             return;
         case rt_elem_dynarr:
-            b_.CreateCall(dynarr_assign_fn(), { dst, src, v.inner, site });
+            b_.CreateCall(RUNTIME_FN(rt_dynarr_assign), { dst, src, v.inner, site });
             return;
         case rt_elem_queue:
-            b_.CreateCall(queue_assign_fn(), { dst, src, v.inner, b_.getInt64(v.bound), site });
+            b_.CreateCall(RUNTIME_FN(rt_queue_assign), { dst, src, v.inner, b_.getInt64(v.bound), site });
             return;
         case rt_elem_assoc:
-            b_.CreateCall(assoc_assign_fn(), { dst, src, v.inner, site });
+            b_.CreateCall(RUNTIME_FN(rt_assoc_assign), { dst, src, v.inner, site });
             return;
         case rt_elem_aggregate:
             emit_elem_copy_aggregate(ops, dst, src, site);
@@ -370,16 +370,16 @@ void Backend::emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p) {
             // handle names it (LRM 15.5.5.2).
             return;
         case rt_elem_string:
-            b_.CreateCall(str_deinit_fn(), { p });
+            b_.CreateCall(RUNTIME_FN(rt_string_deinit), { p });
             return;
         case rt_elem_dynarr:
-            b_.CreateCall(dynarr_delete_fn(), { p, v.inner });
+            b_.CreateCall(RUNTIME_FN(rt_dynarr_delete), { p, v.inner });
             return;
         case rt_elem_queue:
-            b_.CreateCall(queue_delete_all_fn(), { p, v.inner });
+            b_.CreateCall(RUNTIME_FN(rt_queue_delete_all), { p, v.inner });
             return;
         case rt_elem_assoc:
-            b_.CreateCall(assoc_reset_fn(), { p, v.inner });
+            b_.CreateCall(RUNTIME_FN(rt_assoc_reset), { p, v.inner });
             return;
         case rt_elem_aggregate: {
             if (!v.looped()) {

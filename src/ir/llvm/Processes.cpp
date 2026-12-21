@@ -86,7 +86,7 @@ void Backend::emit_fork_record_release(llvm::IRBuilder<>& b, llvm::Value* rec) {
     auto*           live = llvm::BasicBlock::Create(ctx_, "fork.rec.live", fn);
     b.CreateCondBr(b.CreateICmpEQ(left, b.getInt32(0)), dead, live);
     b.SetInsertPoint(dead);
-    b.CreateCall(free_fn(), { rec });
+    b.CreateCall(RUNTIME_FN(rt_free), { rec });
     b.CreateBr(live);
     b.SetInsertPoint(live);
 }
@@ -110,7 +110,7 @@ void Backend::lower_fork_inst(Index i) {
     llvm::Value* rec = nullptr;
     if (heap) {
         const uint64_t rsize = env_->llmod.getDataLayout().getTypeAllocSize(rty);
-        rec                  = b_.CreateCall(alloc_fn(), { b_.getInt64(rsize) });
+        rec                  = b_.CreateCall(RUNTIME_FN(rt_alloc), { b_.getInt64(rsize) });
         b_.CreateStore(b_.getInt32(any ? width - 1 : 0), b_.CreateStructGEP(rty, rec, 2));
         b_.CreateStore(b_.getInt32(width + 1), b_.CreateStructGEP(rty, rec, 3));
         // Published in a frame slot so an abort can find the record (emit_fork_record_abandon).
@@ -711,7 +711,7 @@ llvm::Value* Backend::emit_proc_object(llvm::Value* pcb, Ref class_ref) {
     // The PCB pointer stored as chandle (not a class handle; collector never follows it).
     b_.CreateStore(b_.CreatePtrToInt(pcb, b_.getInt64Ty()), b_.CreateStructGEP(body_ty, obj, 1));
     b_.CreateStore(obj, slot);
-    b_.CreateCall(proc_obj_retain_fn(), { pcb });
+    b_.CreateCall(RUNTIME_FN(rt_proc_obj_retain), { pcb });
     auto* made = b_.GetInsertBlock();
     b_.CreateBr(done);
 
@@ -782,10 +782,10 @@ void Backend::emit_proc_complete() {
     llvm::Value*      forkw = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "fork_waiters");
     // Notify before the state is written: a woken thread cannot run until this one has left.
     emit_proc_status_notify(pcb_);
-    llvm::Value* waiters    = b_.CreateCall(proc_complete_fn(), { pcb_, forkw });
+    llvm::Value* waiters    = b_.CreateCall(RUNTIME_FN(rt_proc_complete), { pcb_, forkw });
     emit_proc_wake_waiters(waiters, pcb_);
     emit_proc_wake_waiters(b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), forkw), nullptr);
-    b_.CreateCall(proc_thread_done_fn(), { pcb_ });
+    b_.CreateCall(RUNTIME_FN(rt_proc_thread_done), { pcb_ });
 }
 
 // Publish this activation on its thread's activation stack (LRM 9.7). Uses disable_node_ty so
@@ -931,7 +931,7 @@ void Backend::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_o
     auto* fn   = b_.GetInsertBlock()->getParent();
 
     llvm::Value* chain =
-      b_.CreateCall(proc_mark_kill_fn(), { target, b_.getInt32(with_self ? 1 : 0) });
+      b_.CreateCall(RUNTIME_FN(rt_proc_mark_kill), { target, b_.getInt32(with_self ? 1 : 0) });
 
     auto* walk = llvm::BasicBlock::Create(ctx_, "kill.walk", fn);
     auto* body = llvm::BasicBlock::Create(ctx_, "kill.node", fn);
@@ -1016,12 +1016,12 @@ void Backend::lower_proc_query(Index i) {
         case ProcOp::StateFormat: {
             // obj.get_randstate() (LRM 18.13.4): the same 64 hex digits, from the caller-side copy of the four words.
             llvm::Value* state = agg_slot_ptr(lvalue_of(args[0]).unguarded());
-            b_.CreateCall(proc_randstate_get_fn(), { str_of(i), state, alloc_site_global(loc_text(i), "string") });
+            b_.CreateCall(RUNTIME_FN(rt_proc_randstate_get), { str_of(i), state, alloc_site_global(loc_text(i), "string") });
             return;
         }
         case ProcOp::RandstateGet: {
             llvm::Value* rng = proc_rng_of(proc_pcb_of(must_of(args[0]), i));
-            b_.CreateCall(proc_randstate_get_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_proc_randstate_get),
                           { str_of(i), rng, alloc_site_global(loc_text(i), "string") });
             return;
         }
@@ -1223,7 +1223,7 @@ void Backend::lower_proc_ctl(Index i) {
             // LRM 18.14: seed that thread's generator. Same splitmix64 expansion
             // `$urandom(seed)` uses, so a seed means the same thing either way.
             llvm::Value* rng = proc_rng_of(proc_pcb_of(must_of(args[0]), i));
-            b_.CreateCall(urandom_seed_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_urandom_seed),
                           { rng, b_.CreateZExt(cast(must_of(args[1]), 32, false),
                                                b_.getInt64Ty()) });
             return;
@@ -1231,15 +1231,15 @@ void Backend::lower_proc_ctl(Index i) {
         case ProcOp::StateParse: {
             // obj.set_randstate(s) (LRM 18.13.5): parse into the caller-side copy.
             llvm::Value* state = agg_slot_ptr(lvalue_of(args[0]).unguarded());
-            llvm::Value* now   = b_.CreateCall(wheel_now_fn(), { wheel_ });
-            b_.CreateCall(proc_randstate_set_fn(),
+            llvm::Value* now   = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+            b_.CreateCall(RUNTIME_FN(rt_proc_randstate_set),
                           { state, str_of(args[1]), null_site_global(loc_text(i), NullKind::Class), now });
             return;
         }
         case ProcOp::RandstateSet: {
             llvm::Value* rng = proc_rng_of(proc_pcb_of(must_of(args[0]), i));
-            llvm::Value* now = b_.CreateCall(wheel_now_fn(), { wheel_ });
-            b_.CreateCall(proc_randstate_set_fn(),
+            llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+            b_.CreateCall(RUNTIME_FN(rt_proc_randstate_set),
                           { rng, str_of(args[1]),
                             null_site_global(loc_text(i), NullKind::Class), now });
             return;
@@ -1274,8 +1274,8 @@ void Backend::lower_proc_wait(Index i) {
         auto* cont = llvm::BasicBlock::Create(ctx_, "await.other", fn);
         b_.CreateCondBr(b_.CreateICmpEQ(pcb, pcb_), bad, cont);
         b_.SetInsertPoint(bad);
-        llvm::Value* now = b_.CreateCall(wheel_now_fn(), { wheel_ });
-        auto* call = b_.CreateCall(proc_await_self_fn(),
+        llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+        auto* call = b_.CreateCall(RUNTIME_FN(rt_proc_await_self),
                                    { null_site_global(loc_text(i), NullKind::Class), now });
         call->addFnAttr(llvm::Attribute::NoReturn);
         call->addFnAttr(llvm::Attribute::Cold);
