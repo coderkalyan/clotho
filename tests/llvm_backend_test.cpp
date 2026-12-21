@@ -8986,12 +8986,12 @@ a: 7 1 2
 }
 
 // LRM 21.4: $readmem addresses are indices of the memory; no address argument
-// starts at the lowest index. Two designs because the whole in one fails twin
-// mode with or without negative bounds (issue 174).
+// starts at the lowest index.
 TEST_CASE("$readmemh into a memory with negative bounds follows the declared addresses") {
-    constexpr std::string_view memory = R"sv(
+    constexpr std::string_view                design = R"sv(
 module t;
   reg [7:0] m[-2:1];
+  reg [7:0] r[1:-2];
   task automatic clear; for (int i = -2; i <= 1; i = i + 1) m[i] = 8'hxx; endtask
   task automatic show(string tag); $display("%s: %h %h %h %h", tag, m[-2], m[-1], m[0], m[1]); endtask
   initial begin
@@ -9000,13 +9000,6 @@ module t;
     clear; $readmemh("readmem_d4.hex", m, 1, -2);         show("D  d4 1,-2      ");
     clear; $readmemh("readmem_at0.hex", m);               show("G  @0 none      ");
     clear; $readmemh("readmem_at0.hex", m, 1, -2);        show("J  @0 1,-2      ");
-  end
-endmodule
-)sv";
-    constexpr std::string_view descending = R"sv(
-module t;
-  reg [7:0] r[1:-2];
-  initial begin
     for (int i = -2; i <= 1; i = i + 1) r[i] = 8'hxx;
     $readmemh("readmem_d4.hex", r);
     $display("K  r[1:-2] d4 none: r[-2]=%h r[-1]=%h r[0]=%h r[1]=%h", r[-2], r[-1], r[0], r[1]);
@@ -9021,13 +9014,12 @@ endmodule
     for (const auto& [path, text] : data) {
         write_file(path, text);
     }
-    CHECK(run_capture(memory) == R"sv(A  d4 none      : 11 22 33 44
+    CHECK(run_capture(design) == R"sv(A  d4 none      : 11 22 33 44
 C  d3 -1        : xx 11 22 33
 D  d4 1,-2      : 44 33 22 11
 G  @0 none      : xx xx aa bb
 J  @0 1,-2      : xx bb aa xx
-)sv");
-    CHECK(run_capture(descending) == R"sv(K  r[1:-2] d4 none: r[-2]=11 r[-1]=22 r[0]=33 r[1]=44
+K  r[1:-2] d4 none: r[-2]=11 r[-1]=22 r[0]=33 r[1]=44
 )sv");
     for (const auto& [path, text] : data) {
         std::remove(path);

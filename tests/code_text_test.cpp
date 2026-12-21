@@ -110,6 +110,26 @@ llvm::Function* calling(llvm::Module& m, const std::string& name, llvm::Function
     return fn;
 }
 
+// A group that passes a private constant holding a data literal that ends in a
+// backslash, then a pointer to the private constant `inner_name` names.
+llvm::Function* holding(llvm::Module& m, const std::string& name, const std::string& inner_name) {
+    llvm::LLVMContext& ctx = m.getContext();
+    llvm::IRBuilder<>  b(ctx);
+    auto*              inner   = b.CreateGlobalString("x", inner_name, 0, &m);
+    const uint8_t      bytes[] = { 'a', '\\' };
+    auto*              literal = llvm::ConstantDataArray::get(ctx, bytes);
+    auto*              ty      = llvm::StructType::get(ctx, { literal->getType(), b.getPtrTy() });
+    auto*              holder  = new llvm::GlobalVariable(
+      m, ty, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantStruct::get(ty, { literal, inner }), "holder");
+    auto* fn = llvm::Function::Create(
+      llvm::FunctionType::get(b.getVoidTy(), {}, false), llvm::Function::ExternalLinkage, name, m);
+    b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "entry", fn));
+    b.CreateCall(m.getOrInsertFunction("rt_put", llvm::FunctionType::get(b.getVoidTy(), { b.getPtrTy() }, false)),
+                 { holder });
+    b.CreateRetVoid();
+    return fn;
+}
+
 bool has(const std::string& text, std::string_view needle) {
     return text.find(needle) != std::string::npos;
 }
@@ -127,6 +147,14 @@ TEST_CASE("code text: the same group lowered for two instances compares equal") 
     llvm::Function* own = lower(b, { .name = "clotho.inst.top.g[1].b.p0", .text_name = ".str.7" });
     CHECK(CodeText(shared, kNone).raw != CodeText(own, kNone).raw);
     CHECK(same(shared, own));
+}
+
+TEST_CASE("code text: a name after a data literal that ends in a backslash is still a name") {
+    // Catches an escaped backslash (`\\`) before the closing quote read as the start of a hex escape, which
+    // swallows the quote and every name after it.
+    llvm::LLVMContext ctx;
+    llvm::Module      a("a", ctx), b("b", ctx);
+    CHECK(same(holding(a, "x", "inner"), holding(b, "y", "inner.9")));
 }
 
 TEST_CASE("code text: code that does something else compares different") {

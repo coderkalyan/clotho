@@ -79,6 +79,21 @@ TEST_CASE("twin mode: a check that finds a mismatch fails the lowering that comp
     CHECK_THROWS_WITH_AS(lower_text("module t; endmodule"), "shared code differs", std::runtime_error);
 }
 
+TEST_CASE("twin mode: a source line that reads like a constant's name is data, not a reference") {
+    // Catches a name-like byte sequence (`@0`) inside a data literal, a site's source line, read as a reference.
+    const TwinScope   scope(test::suite_twin_check);
+    const LowerResult r = lower_text(R"(
+module t;
+  task automatic show(string tag); $display("%s", tag); endtask
+  initial begin
+    show("G"); // @0
+    $display("K %h", 8'h1);
+  end
+endmodule
+)");
+    CHECK(r.ok);
+}
+
 TEST_CASE("twin mode: the twin lowering is not itself twinned, and a design that fails is not twinned") {
     int             calls = 0;
     const TwinScope scope([&](const LowerResult&) {
