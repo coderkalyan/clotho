@@ -580,6 +580,11 @@ private:
     // -- Per-process lowering --
 
     llvm::Function* lower_group(const std::vector<uint32_t>& members);
+    llvm::Function* emit_thunk_group(const std::vector<uint32_t>&        members,
+                                     uint32_t                            g,
+                                     const std::string&                  name,
+                                     const std::function<void()>&        begin_activation,
+                                     const std::function<void(uint32_t)>& emit_member);
 
     // -- Functions --
 
