@@ -378,7 +378,7 @@ bool sort_kind_four(uint32_t kind) {
 
 // One 4-state element slot decoded: the definite value (the must plane) and the
 // mask of bits that are x or z. A 4-state slot is `{ i(2W) must|may, iW z }` with
-// must in bits [0,W) and may in [W,2W) (ir/llvm/Backend.h), so `must ^ may` is
+// must in bits [0,W) and may in [W,2W) (ir/llvm/Plane.h), so `must ^ may` is
 // the unknown mask -- the same decode the element renderers do, and a bounded
 // (2W+7)/8-byte read inside the mm field. The z plane is never read: Z is encoded
 // as X in must/may with the z bit set alongside, and the ordering does not

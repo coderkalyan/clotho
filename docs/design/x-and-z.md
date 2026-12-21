@@ -40,7 +40,7 @@ as XOR, `==` and arithmetic, test for an unknown bit and branch. For 1-bit
 values, the most common width in RTL, they use a truth table instead: the two
 operands' 2-bit codes index a 32-bit constant holding all 16 results, so the
 operation is a shift and a truncation, with no branch. The tables are generated
-at compile time from the same rules as the wide operators (`src/ir/llvm/Backend.h`).
+at compile time from the same rules as the wide operators.
 
 **z is a third plane.** The combination `must 1, may 0` is unused, and could
 have encoded z in two bits. Clotho does not, because z behaves like x almost
