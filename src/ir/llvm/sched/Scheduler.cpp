@@ -125,8 +125,8 @@ void Backend::emit_suspend(const char* label, const TracePark& park) {
 }
 
 llvm::Constant* Backend::ramp_arg(uint32_t s) {
-    const uint32_t aid = group_unit_anchor_[sched_[s].rows.front()];
-    if (sched_[s].thunk || aid == SignalSlot::no_anchor) {
+    const uint32_t aid = sched_state_.group_unit_anchor[sched_state_.sched[s].rows.front()];
+    if (sched_state_.sched[s].thunk || aid == SignalSlot::no_anchor) {
         return sym(state_global_);
     }
     return ensure_ctx(anchors_[aid]);
@@ -231,7 +231,7 @@ uint32_t Backend::program_exit_owner_of(FunctionId id) const {
 
 uint32_t Backend::program_inst_anchor(uint32_t inst) const {
     const uint32_t first = sched_state_.program_inst_procs[inst].front();
-    return proc_sched_anchor_[first];
+    return sched_state_.proc_sched_anchor[first];
 }
 
 uint32_t Backend::program_exit_relation(FunctionId id, uint32_t anchor) const {
@@ -948,7 +948,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     auto* wcheck  = llvm::BasicBlock::Create(ctx_, "wheel.check", fn);
     auto* wtick   = llvm::BasicBlock::Create(ctx_, "wheel.tick", fn);
     auto* active_in = trace_on() ? llvm::BasicBlock::Create(ctx_, "active.enter", fn) : check;
-    const bool has_thunk = std::any_of(sched_.begin(), sched_.end(),
+    const bool has_thunk = std::any_of(sched_state_.sched.begin(), sched_state_.sched.end(),
                                         [](const SchedGroup& sg) { return sg.thunk; });
     auto* thunk_fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty, ptr_ty, ptr_ty }, false);
     const auto call_thunk = [&](llvm::Value* addr) {

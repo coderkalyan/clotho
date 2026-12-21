@@ -578,10 +578,10 @@ llvm::GlobalVariable* Backend::proc_pcb_table() {
 }
 
 llvm::Value* Backend::proc_index_value(uint32_t k) {
-    const uint32_t pa = proc_sched_anchor_[k];
+    const uint32_t pa = sched_state_.proc_sched_anchor[k];
     if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr && anchors_[pa].n_proc != 0) {
         Anchor& a = anchors_[pa];
-        return ctx_field(a, a.ctx_proc_base + proc_sched_ord_[k], b_.getInt32Ty());
+        return ctx_field(a, a.ctx_proc_base + sched_state_.proc_sched_ord[k], b_.getInt32Ty());
     }
     if (pa != SignalSlot::no_anchor) {
         taint("names a process of another instance");

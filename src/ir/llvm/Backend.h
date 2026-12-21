@@ -1069,7 +1069,7 @@ private:
     llvm::Function* emit_unit_entry(llvm::Function* row, uint32_t g0);
 
     // Decide which signals live only within one comb group's activation
-    // (local_net_), before the state layout is final.
+    // (sched_state_.local_net), before the state layout is final.
     void classify_local_nets();
 
     void open_group_triggers(const std::vector<uint32_t>& members);
@@ -3035,9 +3035,7 @@ private:
     // Twin sets (process indices) recorded by report_dedup_stat under
     // `--stat=dedup-sets`, compared post-lowering by report_dedup_shapes.
     std::vector<std::vector<uint32_t>> shape_sets_;
-    std::vector<uint32_t> group_unit_anchor_;
     std::vector<uint32_t> group_unit_;
-    std::vector<uint32_t> group_unit_ordinal_;
     // Def-local signal table per anchor (slot.path's last element), kept from
     // build_wait_queues for the ctx layout and block-signal translation.
     std::vector<std::vector<Signal>> anchor_signals_;
@@ -3292,40 +3290,7 @@ private:
     uint32_t cur_sub_ordinal_ = 0;
     // (anchor, ctx field, first block id) triples main stores at startup.
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> ctx_blk_fills_;
-    // Process indices in static-subscription order (compute_subscription_order).
-    std::vector<uint32_t>               sub_order_;
-    std::vector<std::vector<uint32_t>>  wake_adj_;
-    std::vector<uint8_t>                scc_nontrivial_;
-    // Sizes of the groups the comb-fusion pass formed (measurement only, for
-    // the `--stat=comb-fuse` probe).
-    std::vector<uint32_t>               comb_group_sizes_;
-    // Gated comb members (trig_bit_) and members left out of their comb group for
-    // want of a trigger bit, counted per unit (measurement only, `--stat=comb-fuse`).
-    uint32_t comb_gated_   = 0;
-    uint32_t comb_evicted_ = 0;
-    std::vector<std::vector<uint32_t>>  groups_;
-    std::vector<uint32_t>               group_of_;
-    std::vector<std::vector<WaitEvent>> group_events_;
-    std::vector<bool>                   thunk_group_;
-    // Never shares a schedule group with other rows.
-    std::vector<bool>                   group_comb_;
-    // LRM 4.3, 9.4.2.
-    std::vector<uint32_t> trig_bit_;
-    // Some comb member of the design is gated: only then do static list entries
-    // carry trigger bits, so a design without one pays nothing for them.
-    bool triggers_ = false;
-    llvm::Value*                               group_trig_ = nullptr;
-    std::unordered_map<uint32_t, llvm::Value*> chg_track_;
-    std::vector<uint8_t>                       local_net_;
     std::unordered_map<uint32_t, llvm::Value*> local_alloca_;
-    struct SchedGroup {
-        std::vector<uint32_t>  rows;
-        std::vector<WaitEvent> events;
-        uint32_t               front = 0;
-        bool                   thunk = false;
-    };
-    std::vector<SchedGroup>             sched_;
-    std::vector<uint32_t>               sched_of_;
 
     bool                                               design_uses_nb_events_ = false;
     // True when the design contains any `->> @(x) e`, so a signal wake also drains
@@ -3333,8 +3298,6 @@ private:
     bool                                               design_uses_detached_events_ = false;
     bool design_uses_event_triggers_ = false;
     bool design_uses_intra_event_objs_ = false;
-    std::vector<uint32_t>               proc_sched_anchor_;
-    std::vector<uint32_t>               proc_sched_ord_;
 
     uint32_t                n_nba_  = 0; // distinct NBA-target signals
     std::vector<Signal>     array_nba_sigs_;

@@ -65,7 +65,7 @@ void Backend::emit_run_once(Activation which, llvm::Value* wheel, const std::vec
         const auto                   all = mod_.processes();
         std::vector<llvm::Constant*> rows;
         for (uint32_t g = 0; g < procs.size(); ++g) {
-            if (all[sched_[g].front].activation != which) {
+            if (all[sched_state_.sched[g].front].activation != which) {
                 continue;
             }
             rows.push_back(llvm::ConstantStruct::get(wait_elem_ty(), { sym(procs[g]), ramp_arg(g) }));

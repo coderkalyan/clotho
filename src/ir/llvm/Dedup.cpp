@@ -189,16 +189,16 @@ void Backend::report_dedup_shapes(const std::vector<llvm::Function*>& group_fns)
         const std::vector<uint32_t>& procs = shape_sets_[k];
         bool singleton = true;
         for (const uint32_t p : procs) {
-            singleton = singleton && groups_[group_of_[p]].size() == 1;
+            singleton = singleton && sched_state_.groups[sched_state_.group_of[p]].size() == 1;
         }
         if (!singleton) {
             ++skipped;
             continue;
         }
-        const std::string first = normalize_shape(group_fns[group_of_[procs.front()]]);
+        const std::string first = normalize_shape(group_fns[sched_state_.group_of[procs.front()]]);
         bool              same  = true;
         for (size_t m = 1; m < procs.size() && same; ++m) {
-            const std::string other = normalize_shape(group_fns[group_of_[procs[m]]]);
+            const std::string other = normalize_shape(group_fns[sched_state_.group_of[procs[m]]]);
             if (other != first) {
                 same = false;
                 std::istringstream a(first), b(other);
@@ -225,8 +225,8 @@ void Backend::report_unit_code(const std::vector<llvm::Function*>& group_fns) {
     ankerl::unordered_dense::set<uint64_t>            unit_groups;
     ankerl::unordered_dense::set<llvm::Function*>     emitted;
     uint64_t                                          instance_groups = 0, coroutines = 0, unanchored = 0;
-    for (uint32_t g = 0; g < groups_.size(); ++g) {
-        const uint32_t aid = group_unit_anchor_[g];
+    for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
+        const uint32_t aid = sched_state_.group_unit_anchor[g];
         if (aid == SignalSlot::no_anchor) {
             ++unanchored;
             continue;
@@ -235,13 +235,13 @@ void Backend::report_unit_code(const std::vector<llvm::Function*>& group_fns) {
         if (unit == InstanceScope::no_unit || unit_instances_.at(unit) < 2) {
             continue;
         }
-        unit_groups.insert((static_cast<uint64_t>(unit) << 32) | group_unit_ordinal_[g]);
+        unit_groups.insert((static_cast<uint64_t>(unit) << 32) | sched_state_.group_unit_ordinal[g]);
         emitted.insert(group_fns[g]);
         ++instance_groups;
-        coroutines += thunk_group_[g] ? 0 : 1;
+        coroutines += sched_state_.thunk_group[g] ? 0 : 1;
     }
     uint64_t shared = 0, rows = 0;
-    for (const SchedGroup& sg : sched_) {
+    for (const SchedGroup& sg : sched_state_.sched) {
         if (sg.rows.size() > 1) {
             ++shared;
             rows += sg.rows.size();
@@ -324,7 +324,7 @@ ModuleEnv& Backend::scratch_env(llvm::Module& scratch, const ModuleEnv& real) {
 }
 
 Backend::OwnLowering Backend::lower_for_own_instance(uint32_t g) {
-    Anchor&        a = anchors_[group_unit_anchor_[g]];
+    Anchor&        a = anchors_[sched_state_.group_unit_anchor[g]];
     llvm::Module&  scratch = *verify_modules_.emplace_back(std::make_unique<llvm::Module>("clotho.verify", ctx_));
     scratch.setTargetTriple(root_env_->llmod.getTargetTriple());
     scratch.setDataLayout(root_env_->llmod.getDataLayout());
@@ -339,7 +339,7 @@ Backend::OwnLowering Backend::lower_for_own_instance(uint32_t g) {
     share_active_                       = true;
     taint_why_                          = nullptr;
     OwnLowering own;
-    own.fn        = lower_group(groups_[g]);
+    own.fn        = lower_group(sched_state_.groups[g]);
     own.taint     = std::exchange(taint_why_, nullptr);
     own.root_added = root_added_since(mark);
     verifying_    = false;
@@ -356,7 +356,7 @@ Backend::OwnLowering Backend::lower_for_own_instance(uint32_t g) {
 }
 
 std::string Backend::shared_code_differs(uint32_t g, SharedGroup& rep, const OwnLowering& own) {
-    const uint32_t ua = group_unit_anchor_[g];
+    const uint32_t ua = sched_state_.group_unit_anchor[g];
     std::string    differs;
     if (own.taint != nullptr) {
         differs += std::format("  lowered for itself, the group bakes something of its instance: {}\n", own.taint);
@@ -423,12 +423,12 @@ void Backend::verify_shared_group(uint32_t g, SharedGroup& rep) {
     if (differs.empty()) {
         return;
     }
-    const Anchor& a    = anchors_[group_unit_anchor_[g]];
+    const Anchor& a    = anchors_[sched_state_.group_unit_anchor[g]];
     std::string   unit = a.ty->getName().str();
     if (unit.ends_with(".state")) {
         unit.resize(unit.size() - 6);
     }
-    const Process& first = mod_.processes()[groups_[g].front()];
+    const Process& first = mod_.processes()[sched_state_.groups[g].front()];
     std::string    at;
     if (resolve_ && first.span.valid()) {
         at = " (" + resolve_(first.span).where + ")";
@@ -437,7 +437,7 @@ void Backend::verify_shared_group(uint32_t g, SharedGroup& rep) {
                                     "lowers for itself\n  group {}{}, lowered once for '{}' and run by '{}' too\n{}"
                                     "  a fact of one instance is baked into code the others run: move it into the "
                                     "instance record, or taint the lowering (Backend::taint)",
-                                    unit, a.name, group_unit_ordinal_[g], at, anchors_[group_unit_anchor_[rep.g]].name,
+                                    unit, a.name, sched_state_.group_unit_ordinal[g], at, anchors_[sched_state_.group_unit_anchor[rep.g]].name,
                                     a.name, differs),
                         first.span };
 }
@@ -631,7 +631,7 @@ void Backend::report_comb_fuse_stat() const {
         ++always;
         const CombFuse v = facts_.processes[k].comb_fuse;
         counts[static_cast<size_t>(v)]++;
-        if (v == CombFuse::Eligible && groups_[group_of_[k]].size() == 1) {
+        if (v == CombFuse::Eligible && sched_state_.groups[sched_state_.group_of[k]].size() == 1) {
             ++singleton_eligible;
         }
     }
@@ -648,16 +648,16 @@ void Backend::report_comb_fuse_stat() const {
                  (unsigned long long)counts[static_cast<size_t>(CombFuse::NbaWrite)],
                  (unsigned long long)counts[static_cast<size_t>(CombFuse::UnsupportedWrite)],
                  (unsigned long long)counts[static_cast<size_t>(CombFuse::ReadOutsideSens)]);
-    if (!comb_group_sizes_.empty()) {
+    if (!sched_state_.comb_group_sizes.empty()) {
         uint64_t members = 0, mx = 0;
-        for (const uint32_t s : comb_group_sizes_) {
+        for (const uint32_t s : sched_state_.comb_group_sizes) {
             members += s;
             mx = std::max<uint64_t>(mx, s);
         }
         std::fprintf(stderr, "comb-fuse: %zu comb groups, %llu members (max %llu): ",
-                     comb_group_sizes_.size(), (unsigned long long)members,
+                     sched_state_.comb_group_sizes.size(), (unsigned long long)members,
                      (unsigned long long)mx);
-        std::vector<uint32_t> sorted(comb_group_sizes_.begin(), comb_group_sizes_.end());
+        std::vector<uint32_t> sorted(sched_state_.comb_group_sizes.begin(), sched_state_.comb_group_sizes.end());
         std::sort(sorted.rbegin(), sorted.rend());
         for (size_t i = 0; i < sorted.size() && i < 24; ++i) {
             std::fprintf(stderr, "%u ", sorted[i]);
@@ -665,8 +665,8 @@ void Backend::report_comb_fuse_stat() const {
         std::fprintf(stderr, "%s\n", sorted.size() > 24 ? "..." : "");
         std::fprintf(stderr,
                      "comb-fuse: %u gated members, %u left out for want of a trigger bit (per unit)\n",
-                     comb_gated_,
-                     comb_evicted_);
+                     sched_state_.comb_gated,
+                     sched_state_.comb_evicted);
     }
 }
 

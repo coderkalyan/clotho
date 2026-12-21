@@ -7,15 +7,24 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/GlobalVariable.h>
+#include <llvm/IR/Value.h>
 
 #include "ir/Module.h"
 
 namespace clotho::ir::backend {
+
+struct SchedGroup {
+    std::vector<uint32_t>  rows;
+    std::vector<WaitEvent> events;
+    uint32_t               front = 0;
+    bool                   thunk = false;
+};
 
 struct SchedState {
     // The timing wheel's storage (clotho.wheel). A global so a function body, which
@@ -115,6 +124,59 @@ struct SchedState {
     // The table of each activation emit_run_once has built, with its row count:
     // the Preponed table is walked from two sites and built once.
     std::map<Activation, std::pair<llvm::GlobalVariable*, uint32_t>> run_tables;
+
+    std::vector<uint32_t> group_unit_anchor;
+
+    std::vector<uint32_t> group_unit_ordinal;
+
+    // Process indices in static-subscription order (compute_subscription_order).
+    std::vector<uint32_t>               sub_order;
+
+    std::vector<std::vector<uint32_t>>  wake_adj;
+
+    std::vector<uint8_t>                scc_nontrivial;
+
+    // Sizes of the groups the comb-fusion pass formed (measurement only, for
+    // the `--stat=comb-fuse` probe).
+    std::vector<uint32_t>               comb_group_sizes;
+
+    // Gated comb members (trig_bit) and members left out of their comb group for
+    // want of a trigger bit, counted per unit (measurement only, `--stat=comb-fuse`).
+    uint32_t comb_gated   = 0;
+
+    uint32_t comb_evicted = 0;
+
+    std::vector<std::vector<uint32_t>>  groups;
+
+    std::vector<uint32_t>               group_of;
+
+    std::vector<std::vector<WaitEvent>> group_events;
+
+    std::vector<bool>                   thunk_group;
+
+    // Never shares a schedule group with other rows.
+    std::vector<bool>                   group_comb;
+
+    // LRM 4.3, 9.4.2.
+    std::vector<uint32_t> trig_bit;
+
+    // Some comb member of the design is gated: only then do static list entries
+    // carry trigger bits, so a design without one pays nothing for them.
+    bool triggers = false;
+
+    llvm::Value*                               group_trig = nullptr;
+
+    std::unordered_map<uint32_t, llvm::Value*> chg_track;
+
+    std::vector<uint8_t>                       local_net;
+
+    std::vector<SchedGroup>             sched;
+
+    std::vector<uint32_t>               sched_of;
+
+    std::vector<uint32_t>               proc_sched_anchor;
+
+    std::vector<uint32_t>               proc_sched_ord;
 };
 
 } // namespace clotho::ir::backend

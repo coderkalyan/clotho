@@ -260,12 +260,12 @@ void Backend::compute_subscription_order() {
     const auto     all    = mod_.processes();
     const auto     nprocs = static_cast<uint32_t>(all.size());
     const uint32_t nsigs  = static_cast<uint32_t>(mod_.signals().size());
-    sub_order_.resize(nprocs);
+    sched_state_.sub_order.resize(nprocs);
     for (uint32_t k = 0; k < nprocs; ++k) {
-        sub_order_[k] = k;
+        sched_state_.sub_order[k] = k;
     }
-    wake_adj_.assign(nprocs, {});
-    scc_nontrivial_.assign(nprocs, 0);
+    sched_state_.wake_adj.assign(nprocs, {});
+    sched_state_.scc_nontrivial.assign(nprocs, 0);
     if (nprocs < 2) {
         return;
     }
@@ -298,7 +298,7 @@ void Backend::compute_subscription_order() {
         }
     }
 
-    std::vector<std::vector<uint32_t>>& adj = wake_adj_;
+    std::vector<std::vector<uint32_t>>& adj = sched_state_.wake_adj;
     std::vector<uint32_t>               stamp(nprocs, UINT32_MAX);
     for (uint32_t k = 0; k < nprocs; ++k) {
         std::vector<Signal> writes = facts_.processes[k].body.writes;
@@ -381,7 +381,7 @@ void Backend::compute_subscription_order() {
             scc_size[scc_rank[k]]++;
         }
         for (uint32_t k = 0; k < nprocs; ++k) {
-            scc_nontrivial_[k] = scc_size[scc_rank[k]] > 1 ? 1 : 0;
+            sched_state_.scc_nontrivial[k] = scc_size[scc_rank[k]] > 1 ? 1 : 0;
         }
     }
 
@@ -389,7 +389,7 @@ void Backend::compute_subscription_order() {
     const uint32_t        nscc = nprocs - next_rank;
     const auto            dense = [&](uint32_t p) { return scc_rank[p] - next_rank; };
     std::vector<uint32_t> level(nscc, 0);
-    std::vector<uint32_t> by_rank = sub_order_;
+    std::vector<uint32_t> by_rank = sched_state_.sub_order;
     std::stable_sort(by_rank.begin(), by_rank.end(),
                      [&](uint32_t a, uint32_t b) { return scc_rank[a] < scc_rank[b]; });
     for (const uint32_t u : by_rank) {
@@ -399,7 +399,7 @@ void Backend::compute_subscription_order() {
             }
         }
     }
-    std::stable_sort(sub_order_.begin(), sub_order_.end(),
+    std::stable_sort(sched_state_.sub_order.begin(), sched_state_.sub_order.end(),
                      [&](uint32_t a, uint32_t b) { return level[dense(a)] < level[dense(b)]; });
 }
 

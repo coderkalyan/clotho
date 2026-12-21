@@ -166,7 +166,7 @@ std::vector<uint64_t> Backend::subroutine_key(uint32_t f, const std::vector<uint
 std::vector<uint64_t> Backend::group_key(uint32_t g, uint32_t anchor) const {
     std::vector<uint64_t> key = code_key(anchor);
     std::vector<FunctionId> callees;
-    for (const uint32_t p : groups_[g]) {
+    for (const uint32_t p : sched_state_.groups[g]) {
         direct_callees(mod_.processes()[p].ir, callees);
     }
     key.push_back(callees.size());

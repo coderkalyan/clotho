@@ -121,11 +121,11 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     frame_slots_.clear(); // a process has no frame; deinit sees only temps
     const auto first_block = static_cast<uint32_t>(block_commits_.size());
 
-    const uint32_t g_ = group_of_[proc_index];
-    own_anchor_       = group_unit_anchor_[g_];
+    const uint32_t g_ = sched_state_.group_of[proc_index];
+    own_anchor_       = sched_state_.group_unit_anchor[g_];
     own_ctx_          = nullptr;
     if (own_anchor_ != SignalSlot::no_anchor) {
-        own_ordinal_ = proc_sched_ord_[proc_index];
+        own_ordinal_ = sched_state_.proc_sched_ord[proc_index];
     }
     sched_ptr_ = own_anchor_ != SignalSlot::no_anchor ? nullptr : sched_flag_ptr(proc_index);
 
@@ -148,9 +148,9 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // Block ids are contiguous per function because block_register only runs during lowering.
     group_first_block_ = -1;
 
-    const uint32_t ua   = group_unit_anchor_[g_];
+    const uint32_t ua   = sched_state_.group_unit_anchor[g_];
     std::string    name = ua != SignalSlot::no_anchor
-                            ? unit_symbol(anchors_[ua]) + ".p" + std::to_string(proc_sched_ord_[proc_index])
+                            ? unit_symbol(anchors_[ua]) + ".p" + std::to_string(sched_state_.proc_sched_ord[proc_index])
                             : std::string(kRootSymbol) + ".p" + std::to_string(proc_index);
     if (members.size() > 1) {
         name += ".f" + std::to_string(members.size());
@@ -213,7 +213,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         silent_stores_ = false;
         hdl_           = nullptr;
     };
-    if (thunk_group_[g_]) {
+    if (sched_state_.thunk_group[g_]) {
         auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
         auto* fnty   = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty, ptr_ty }, false);
         fn_ = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, name, env_->llmod);
@@ -234,11 +234,11 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         begin_activation();
         emit_group_count(g_);
         local_alloca_.clear();
-        if (group_comb_[g_]) {
+        if (sched_state_.group_comb[g_]) {
             for (const uint32_t m : members) {
                 for (const Signal s : facts_.processes[m].body.writes) {
                     const auto si = static_cast<uint32_t>(s);
-                    if (local_net_[si] == 0 || local_alloca_.contains(si)) {
+                    if (sched_state_.local_net[si] == 0 || local_alloca_.contains(si)) {
                         continue;
                     }
                     if (signal_has_waiters(s) || port_of(slots_[si]) != nullptr) {

@@ -1318,7 +1318,7 @@ llvm::Value* Backend::defer_gen_ptr() {
 
 // LRM 16.4.4.
 llvm::Value* Backend::defer_gen_ptr_for(uint32_t g) {
-    const uint32_t ga = group_unit_anchor_[g];
+    const uint32_t ga = sched_state_.group_unit_anchor[g];
     if (ga != SignalSlot::no_anchor) {
         Anchor&      a   = anchors_[ga];
         llvm::Value* rec = nullptr;
@@ -1329,7 +1329,7 @@ llvm::Value* Backend::defer_gen_ptr_for(uint32_t g) {
             rec = ensure_ctx(a);
         }
         return b_.CreateInBoundsGEP(
-          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.ctx_defer_base + proc_sched_ord_[groups_[g].front()]) });
+          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.ctx_defer_base + sched_state_.proc_sched_ord[sched_state_.groups[g].front()]) });
     }
     if (decls_.defer_gen_gv.size() <= g) {
         decls_.defer_gen_gv.resize(g + 1, nullptr);

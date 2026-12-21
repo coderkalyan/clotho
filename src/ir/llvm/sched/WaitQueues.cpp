@@ -26,7 +26,7 @@ Backend::StaticSub Backend::plan_static_subscribe(Signal sig, uint32_t edge, uin
     const uint32_t list = sched_state_.sta_list[i][edge];
     assert(list != 0 && sched_state_.sta_next[i][edge] < sched_state_.sta_table[list] && "a subscription has an entry of its list");
     assert((trigger & 1u) == 0 && "bit 0 of a wake word is the queued flag, which every entry sets");
-    assert((triggers_ || trigger == 0) && "trigger bits only where some comb member is gated");
+    assert((sched_state_.triggers || trigger == 0) && "trigger bits only where some comb member is gated");
     sched_state_.sta_table[list + kListHeader + sched_state_.sta_next[i][edge]++] = wake_slot | (static_cast<uint64_t>(trigger) << 32);
     return sub;
 }
@@ -67,7 +67,7 @@ Backend::WaitCounts Backend::wait_counts() const {
     // instances that share a wake set subscribe once between them. The scan
     // reads every slot up to the capacity, so over-allocation would read a
     // null flag ptr.
-    for (const SchedGroup& sg : sched_) {
+    for (const SchedGroup& sg : sched_state_.sched) {
         for (const WaitEvent& w : sg.events) {
             c.sta[static_cast<uint32_t>(w.signal)][static_cast<uint32_t>(w.edge)]++;
         }
@@ -419,7 +419,7 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
     }
     llvm::Value* track = nullptr;
     if (g.is_signal) {
-        if (const auto it = chg_track_.find(static_cast<uint32_t>(g.sig)); it != chg_track_.end()) {
+        if (const auto it = sched_state_.chg_track.find(static_cast<uint32_t>(g.sig)); it != sched_state_.chg_track.end()) {
             track = it->second;
         }
     }
@@ -1280,22 +1280,22 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     left->addIncoming(count, entry);
     llvm::Value* const sub = b_.CreateLoad(ety, cur);
     llvm::Value* const index =
-      triggers_ ? b_.CreateAnd(sub, b_.getInt64(0xffffffffu)) : b_.CreateZExt(sub, b_.getInt64Ty());
-    llvm::Value* const trigger = triggers_ ? b_.CreateLShr(sub, b_.getInt64(32)) : nullptr;
+      sched_state_.triggers ? b_.CreateAnd(sub, b_.getInt64(0xffffffffu)) : b_.CreateZExt(sub, b_.getInt64Ty());
+    llvm::Value* const trigger = sched_state_.triggers ? b_.CreateLShr(sub, b_.getInt64(32)) : nullptr;
     llvm::Value* const slot    = b_.CreateInBoundsGEP(slot_ty, slots, index);
     llvm::Value* const fptr    = b_.CreateStructGEP(slot_ty, slot, 0);
     llvm::Value* const old     = b_.CreateLoad(word, fptr);
     auto* const        queued  = b_.CreateICmpNE(old, b_.getInt64(0));
     llvm::BasicBlock*  bits    = cont;
-    if (triggers_) {
+    if (sched_state_.triggers) {
         bits = llvm::BasicBlock::Create(ctx_, "nsta.bits", fn);
     }
     b_.CreateCondBr(queued, bits, wake);
     b_.SetInsertPoint(wake);
-    b_.CreateStore(triggers_ ? b_.CreateOr(trigger, b_.getInt64(1)) : b_.getInt64(1), fptr);
+    b_.CreateStore(sched_state_.triggers ? b_.CreateOr(trigger, b_.getInt64(1)) : b_.getInt64(1), fptr);
     emit_wake_push(b_, b_.CreateLoad(ptr, b_.CreateStructGEP(slot_ty, slot, 1)), why);
     b_.CreateBr(cont);
-    if (triggers_) {
+    if (sched_state_.triggers) {
         b_.SetInsertPoint(bits);
         auto* const set = llvm::BasicBlock::Create(ctx_, "nsta.set", fn);
         b_.CreateCondBr(b_.CreateICmpEQ(trigger, b_.getInt64(0)), cont, set);
@@ -1314,7 +1314,7 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
 }
 
 llvm::IntegerType* Backend::sta_word_ty() {
-    return triggers_ ? b_.getInt64Ty() : b_.getInt32Ty();
+    return sched_state_.triggers ? b_.getInt64Ty() : b_.getInt32Ty();
 }
 
 namespace {
