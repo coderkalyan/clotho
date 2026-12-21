@@ -578,10 +578,10 @@ llvm::GlobalVariable* Backend::proc_pcb_table() {
 }
 
 llvm::Value* Backend::proc_index_value(uint32_t k) {
-    const uint32_t pa = proc_sched_anchor_[k];
+    const uint32_t pa = sched_state_.proc_sched_anchor[k];
     if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr && anchors_[pa].n_proc != 0) {
         Anchor& a = anchors_[pa];
-        return ctx_field(a, a.ctx_proc_base + proc_sched_ord_[k], b_.getInt32Ty());
+        return ctx_field(a, a.ctx_proc_base + sched_state_.proc_sched_ord[k], b_.getInt32Ty());
     }
     if (pa != SignalSlot::no_anchor) {
         taint("names a process of another instance");
@@ -599,7 +599,7 @@ llvm::Value* Backend::proc_pcb_slot(uint32_t proc_index) {
 // implicit $finish. Parentless `initial`s stay off the kill walk so they end normally.
 llvm::Value* Backend::program_root_pcb(llvm::Value* inst) {
     if (decls_.program_root_gv == nullptr) {
-        const auto                   n    = std::max<size_t>(program_inst_procs_.size(), 1);
+        const auto                   n    = std::max<size_t>(sched_state_.program_inst_procs.size(), 1);
         auto*                        ty   = llvm::ArrayType::get(pcb_ty(), n);
         auto*                        i32  = b_.getInt32Ty();
         auto*                        ptr  = llvm::PointerType::getUnqual(ctx_);

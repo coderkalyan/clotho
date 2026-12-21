@@ -200,7 +200,7 @@ llvm::Value* Backend::expect_trace_id(uint32_t monitor) {
 }
 
 llvm::StructType* Backend::expect_queue_ty() {
-    return llvm::StructType::get(ctx_, { llvm::Type::getInt32Ty(ctx_), queue_arr_ty_ });
+    return llvm::StructType::get(ctx_, { llvm::Type::getInt32Ty(ctx_), sched_state_.queue_arr_ty });
 }
 
 llvm::Value* Backend::expect_handle_slot(llvm::Value* queue, llvm::Value* idx) {
@@ -341,16 +341,16 @@ void Backend::lower_finish(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_finish_coop), args);
     // Emptying the active ring stops the settle wave at the drain's queue-empty edge.
     ensure_active_queue();
-    b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(active_tail_gv_)), sym(active_head_gv_));
-    if (reactive_head_gv_ != nullptr) {
-        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(reactive_tail_gv_)),
-                       sym(reactive_head_gv_));
+    b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(sched_state_.active_tail_gv)), sym(sched_state_.active_head_gv));
+    if (sched_state_.reactive_head_gv != nullptr) {
+        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(sched_state_.reactive_tail_gv)),
+                       sym(sched_state_.reactive_head_gv));
     }
-    if (reactive_cont_head_gv_ != nullptr) {
-        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(reactive_cont_tail_gv_)), sym(reactive_cont_head_gv_));
+    if (sched_state_.reactive_cont_head_gv != nullptr) {
+        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(sched_state_.reactive_cont_tail_gv)), sym(sched_state_.reactive_cont_head_gv));
     }
-    if (re_inactive_top_gv_ != nullptr) {
-        b_.CreateStore(b_.getInt32(0), sym(re_inactive_top_gv_));
+    if (sched_state_.re_inactive_top_gv != nullptr) {
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.re_inactive_top_gv));
     }
     emit_finish_exit();
     // LRM 20.2.
@@ -1318,7 +1318,7 @@ llvm::Value* Backend::defer_gen_ptr() {
 
 // LRM 16.4.4.
 llvm::Value* Backend::defer_gen_ptr_for(uint32_t g) {
-    const uint32_t ga = group_unit_anchor_[g];
+    const uint32_t ga = sched_state_.group_unit_anchor[g];
     if (ga != SignalSlot::no_anchor) {
         Anchor&      a   = anchors_[ga];
         llvm::Value* rec = nullptr;
@@ -1329,7 +1329,7 @@ llvm::Value* Backend::defer_gen_ptr_for(uint32_t g) {
             rec = ensure_ctx(a);
         }
         return b_.CreateInBoundsGEP(
-          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.ctx_defer_base + proc_sched_ord_[groups_[g].front()]) });
+          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.ctx_defer_base + sched_state_.proc_sched_ord[sched_state_.groups[g].front()]) });
     }
     if (decls_.defer_gen_gv.size() <= g) {
         decls_.defer_gen_gv.resize(g + 1, nullptr);
@@ -1409,6 +1409,27 @@ void Backend::emit_display_to(const DisplayInfo& info, llvm::Value* desc, llvm::
     llvm::Value*                 arr     = build_rt_args(args, ir_->words(info.signs));
     llvm::Value*                 fmt_ptr = b_.CreateGlobalString(fmt);
     b_.CreateCall(sink, { desc, fmt_ptr, b_.getInt32(static_cast<uint32_t>(args.size())), arr });
+}
+
+// LRM 20.15.2.
+llvm::FunctionCallee Backend::dist_callee(uint32_t fn) {
+    switch (static_cast<DistOp>(fn)) {
+        case DistOp::Uniform:
+            return RUNTIME_FN(rt_dist_uniform);
+        case DistOp::Normal:
+            return RUNTIME_FN(rt_dist_normal);
+        case DistOp::Exponential:
+            return RUNTIME_FN(rt_dist_exponential);
+        case DistOp::Poisson:
+            return RUNTIME_FN(rt_dist_poisson);
+        case DistOp::ChiSquare:
+            return RUNTIME_FN(rt_dist_chi_square);
+        case DistOp::StudentT:
+            return RUNTIME_FN(rt_dist_t);
+        case DistOp::Erlang:
+            return RUNTIME_FN(rt_dist_erlang);
+    }
+    throw BackendError{ "internal: unknown dist op" };
 }
 
 } // namespace clotho::ir::backend

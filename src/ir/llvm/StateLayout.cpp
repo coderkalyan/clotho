@@ -7,92 +7,9 @@
 
 namespace clotho::ir::backend {
 
-// Per-process wake word, one i64 per process. Bit 0 is the "scheduled"
-// flag: non-zero while the process is already queued to run this instant,
-// which is how a persistent (always-block) wait entry avoids being woken
-// more than once per instant when several of its sensitivity signals change
-// together. Bits 1..kTriggerBits are TRIGGER bits of a comb group's gated
-// members (trig_bit_): a static list entry ORs in the bits of the members that
-// wait on its signal (trigger_mask), so the group's row runs a gated member only
-// when one of its own signals fired. The seed's time-zero run sets every bit.
-//
-// The whole word is tested against zero, never against one, and cleared to
-// zero to re-arm -- so the queued/not-queued discipline is unchanged by the
-// trigger bits riding above it.
-//
-// Words live in one array, clotho.wake, of slots `{ word, handle, entry, record }`.
-// An instance's processes take a contiguous run starting at its wake_base; the
-// processes of no instance follow.
-void Backend::build_sched_flags() {
-    const auto procs = mod_.processes();
-    proc_sched_anchor_.assign(std::max<size_t>(procs.size(), 1), ~0u);
-    proc_sched_ord_.assign(std::max<size_t>(procs.size(), 1), 0);
-    wake_slot_.assign(std::max<size_t>(procs.size(), 1), 0);
-    std::vector<uint32_t> owned(anchors_.size(), 0);
-    uint32_t              n_root = 0;
-    for (uint32_t k = 0; k < procs.size(); ++k) {
-        if (const uint32_t aid = process_anchor(procs[k]); aid != SignalSlot::no_anchor) {
-            proc_sched_anchor_[k] = aid;
-            proc_sched_ord_[k]    = owned[aid]++;
-        } else {
-            proc_sched_ord_[k] = n_root++;
-        }
-    }
-    uint32_t next = 0;
-    for (uint32_t a = 0; a < anchors_.size(); ++a) {
-        anchors_[a].n_owned   = owned[a];
-        anchors_[a].wake_base = next;
-        next += owned[a];
-    }
-    const uint32_t root_base = next;
-    for (uint32_t k = 0; k < procs.size(); ++k) {
-        const uint32_t aid = proc_sched_anchor_[k];
-        wake_slot_[k]      = (aid != SignalSlot::no_anchor ? anchors_[aid].wake_base : root_base) + proc_sched_ord_[k];
-    }
-    n_wake_ = std::max<uint32_t>(root_base + n_root, 1);
-    auto* const wake_arr = llvm::ArrayType::get(wake_ty(), n_wake_);
-    wake_gv_ = new llvm::GlobalVariable(env_->llmod, wake_arr, false, llvm::GlobalValue::InternalLinkage,
-                                        llvm::ConstantAggregateZero::get(wake_arr), "clotho.wake");
-}
-
 uint32_t Backend::process_anchor(const Process& p) const {
     return p.scope != Process::no_scope && p.scope < anchor_of_scope_.size() ? anchor_of_scope_[p.scope]
                                                                               : SignalSlot::no_anchor;
-}
-
-llvm::IntegerType* Backend::sched_word_ty() {
-    return llvm::Type::getInt64Ty(ctx_);
-}
-
-llvm::StructType* Backend::wake_ty() {
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    return llvm::StructType::get(ctx_, { sched_word_ty(), ptr, ptr, ptr });
-}
-
-llvm::Value* Backend::wake_slot_value(uint32_t m) {
-    const uint32_t aid = proc_sched_anchor_[m];
-    if (aid != SignalSlot::no_anchor && aid == own_anchor_) {
-        Anchor&            a    = anchors_[aid];
-        llvm::Value* const base = ctx_field(a, a.ctx_wake_base, b_.getInt32Ty());
-        return b_.CreateAdd(base, b_.getInt32(proc_sched_ord_[m]));
-    }
-    if (aid != SignalSlot::no_anchor) {
-        taint("names the wake slot of a process of one instance");
-    }
-    return b_.getInt32(wake_slot_[m]);
-}
-
-llvm::Constant* Backend::sched_wake_ptr(uint32_t k, uint32_t member) {
-    if (proc_sched_anchor_[k] != SignalSlot::no_anchor) {
-        taint("names the wake slot of a process of one instance");
-    }
-    return llvm::ConstantExpr::getInBoundsGetElementPtr(
-      wake_gv_->getValueType(), sym(wake_gv_),
-      llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(wake_slot_[k]), b_.getInt32(member) });
-}
-
-llvm::Constant* Backend::sched_flag_ptr(uint32_t k) {
-    return sched_wake_ptr(k, 0);
 }
 
 // Memoized slot struct per (width, domain, has_z). The single-field form keeps
@@ -225,11 +142,11 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
     build_scope_struct(scope, aid);
 }
 
-// State struct for one instance scope. Local nets (local_net_) are excluded:
+// State struct for one instance scope. Local nets (sched_state_.local_net) are excluded:
 // their path is a def-local index past the struct's last field.
 void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     const std::vector<Signal>& defined = scope.unit == InstanceScope::no_unit ? scope.signals : scope.locals;
-    const auto dropped = [&](uint32_t si) { return si < local_net_.size() && local_net_[si] != 0; };
+    const auto dropped = [&](uint32_t si) { return si < sched_state_.local_net.size() && sched_state_.local_net[si] != 0; };
     std::vector<llvm::Type*>   fields;
     // Fields by ABI alignment, widest first, declaration order within a class,
     // so the struct carries no padding between slots. Every access goes through
@@ -291,32 +208,6 @@ void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     for (const Signal sig : defined) {
         if (dropped(static_cast<uint32_t>(sig))) {
             slots_[static_cast<uint32_t>(sig)].path = { next++ };
-        }
-    }
-}
-
-void Backend::relayout_local_nets() {
-    if (std::none_of(local_net_.begin(), local_net_.end(), [](uint8_t l) { return l != 0; })) {
-        return;
-    }
-    // The first layout's types stay in the context, unused; they give up their
-    // names so the new ones keep `<def>.state`.
-    for (auto& [def, fields, ty] : def_types_) {
-        ty->setName("");
-    }
-    def_types_.clear();
-    std::vector<const InstanceScope*> work;
-    for (const InstanceScope& top : mod_.tops()) {
-        work.push_back(&top);
-    }
-    while (!work.empty()) {
-        const InstanceScope* s = work.back();
-        work.pop_back();
-        if (s->id < anchor_of_scope_.size() && anchor_of_scope_[s->id] != SignalSlot::no_anchor) {
-            build_scope_struct(*s, anchor_of_scope_[s->id]);
-        }
-        for (const InstanceScope& c : s->children) {
-            work.push_back(&c);
         }
     }
 }
@@ -958,7 +849,7 @@ void Backend::materialize_group_ctx() {
     }
     Anchor&            a    = anchors_[own_anchor_];
     llvm::Value* const slot = b_.CreateAdd(ctx_field(a, a.ctx_wake_base, b_.getInt32Ty()), b_.getInt32(own_ordinal_));
-    sched_ptr_ = b_.CreateInBoundsGEP(wake_ty(), sym(wake_gv_), { slot, b_.getInt32(0) });
+    sched_ptr_ = b_.CreateInBoundsGEP(wake_ty(), sym(sched_state_.wake_gv), { slot, b_.getInt32(0) });
 }
 
 llvm::GlobalVariable* Backend::shadow_base_gv() {
@@ -1296,8 +1187,8 @@ void Backend::build_ports() {
             const auto si = static_cast<uint32_t>(sigs[pos]);
             Facts&     f  = facts[pos];
             for (uint32_t e = 0; e < 3; ++e) {
-                f.sta[e] = f.sta[e] || sta_has_[si][e];
-                f.dyn[e] = f.dyn[e] || wait_dyn_gv_[si][e] != nullptr;
+                f.sta[e] = f.sta[e] || sched_state_.sta_has[si][e];
+                f.dyn[e] = f.dyn[e] || sched_state_.wait_dyn_gv[si][e] != nullptr;
                 f.vif[e] = f.vif[e] || vif_wait_[si][e];
             }
             for (uint32_t k = 0; k < kIdFamilies; ++k) {
@@ -1475,8 +1366,8 @@ uint32_t Backend::wake_mask(uint32_t si, const PortLayout& pl) const {
     uint32_t mask = 0;
     for (uint32_t e = 0; e < 3; ++e) {
         const uint32_t trig = static_cast<uint32_t>(IdFamily::TrigPos) + e;
-        mask |= (sta_list_[si][e] != 0 ? 1u : 0u) << (PortLayout::mask_sta + e);
-        mask |= (wait_dyn_gv_[si][e] != nullptr ? 1u : 0u) << (PortLayout::mask_dyn + e);
+        mask |= (sched_state_.sta_list[si][e] != 0 ? 1u : 0u) << (PortLayout::mask_sta + e);
+        mask |= (sched_state_.wait_dyn_gv[si][e] != nullptr ? 1u : 0u) << (PortLayout::mask_dyn + e);
         mask |= (id_val_[si][trig] != no_id ? 1u : 0u) << (PortLayout::mask_trig + e);
     }
     mask |= (pl.vcd != no_port_elem && vcd_index_[si] >= 0 ? 1u : 0u) << PortLayout::mask_vcd;

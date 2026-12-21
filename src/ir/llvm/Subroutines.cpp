@@ -121,11 +121,11 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     frame_slots_.clear(); // a process has no frame; deinit sees only temps
     const auto first_block = static_cast<uint32_t>(block_commits_.size());
 
-    const uint32_t g_ = group_of_[proc_index];
-    own_anchor_       = group_unit_anchor_[g_];
+    const uint32_t g_ = sched_state_.group_of[proc_index];
+    own_anchor_       = sched_state_.group_unit_anchor[g_];
     own_ctx_          = nullptr;
     if (own_anchor_ != SignalSlot::no_anchor) {
-        own_ordinal_ = proc_sched_ord_[proc_index];
+        own_ordinal_ = sched_state_.proc_sched_ord[proc_index];
     }
     sched_ptr_ = own_anchor_ != SignalSlot::no_anchor ? nullptr : sched_flag_ptr(proc_index);
 
@@ -148,9 +148,9 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // Block ids are contiguous per function because block_register only runs during lowering.
     group_first_block_ = -1;
 
-    const uint32_t ua   = group_unit_anchor_[g_];
+    const uint32_t ua   = sched_state_.group_unit_anchor[g_];
     std::string    name = ua != SignalSlot::no_anchor
-                            ? unit_symbol(anchors_[ua]) + ".p" + std::to_string(proc_sched_ord_[proc_index])
+                            ? unit_symbol(anchors_[ua]) + ".p" + std::to_string(sched_state_.proc_sched_ord[proc_index])
                             : std::string(kRootSymbol) + ".p" + std::to_string(proc_index);
     if (members.size() > 1) {
         name += ".f" + std::to_string(members.size());
@@ -193,82 +193,24 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         b_.SetInsertPoint(next);
     };
 
-    // A simple always-with-sensitivity group lowers to a plain function (thunk)
-    // rather than a coroutine: it carries no state across activations.
-
     // Reset pcb_ before thunk returns so a stale value from a previous lowering is never used.
     pcb_ = nullptr;
-    const auto reset_thunk_state = [&] {
-        awaiter_       = nullptr;
-        record_        = nullptr;
-        fork_record_   = nullptr;
-        fork_live_     = nullptr;
-        disable_node_  = nullptr;
-        fork_disable_nodes_.clear();
-        spawn_sched_   = nullptr;
-        block_nodes_.clear();
-        event_wait_nodes_.clear();
-        sync_nodes_.clear();
-        cur_is_task_   = false;
-        silent_stores_ = false;
-        hdl_           = nullptr;
-    };
-    if (thunk_group_[g_]) {
-        auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
-        auto* fnty   = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty, ptr_ty }, false);
-        fn_ = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, name, env_->llmod);
-        fn_->getArg(0)->setName("ctx");
-        wheel_ = fn_->getArg(1);
-        wheel_->setName("wheel");
-        if (own_anchor_ != SignalSlot::no_anchor) {
-            fn_->addParamAttr(0, llvm::Attribute::NoAlias);
-        }
-        reset_thunk_state();
-        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
-        // The state callees take is root's. A thunk cannot draw, so the RNG pointer
-        // is never dereferenced.
-        state_     = sym(state_global_);
-        rng_slot_  = sym(rng_global_);
-        own_ctx_   = own_anchor_ != SignalSlot::no_anchor ? fn_->getArg(0) : nullptr;
-        sched_ptr_ = nullptr;
-        begin_activation();
-        emit_group_count(g_);
-        local_alloca_.clear();
-        if (group_comb_[g_]) {
-            for (const uint32_t m : members) {
-                for (const Signal s : facts_.processes[m].body.writes) {
-                    const auto si = static_cast<uint32_t>(s);
-                    if (local_net_[si] == 0 || local_alloca_.contains(si)) {
-                        continue;
-                    }
-                    if (signal_has_waiters(s) || port_of(slots_[si]) != nullptr) {
-                        throw BackendError{ "internal: local net '" + mod_.signal(s).name +
-                                            "' has a waiter or a port" };
-                    }
-                    local_alloca_[si] = b_.CreateAlloca(slots_[si].storage_ty, nullptr, "net");
-                }
-            }
-        }
-        open_group_triggers(members);
-        for (size_t i = 0; i < members.size(); ++i) {
-            run_member(members[i], [&] {
-                select_member(members[i]);
+    if (sched_state_.thunk_group[g_]) {
+        const auto emit_member = [&](uint32_t m) {
+            run_member(m, [&] {
+                select_member(m);
                 str_vals_.assign(ir_->inst_count(), nullptr);
                 build_str_temps();
                 build_dynarr_temps();
                 build_agg_elem_temps();
-                lower_member_body(members[i]);
+                lower_member_body(m);
                 deinit_body_strings();
             });
-        }
-        close_group_triggers();
-        local_alloca_.clear();
-        b_.CreateRetVoid();
-        annotate_signal_scope(*fn_, own_ctx_);
-        own_ctx_   = nullptr;
-        sched_ptr_ = nullptr;
-        emit_block_commits(first_block, fn_);
-        return fn_;
+        };
+        llvm::Function* const f = emit_thunk_group(members, g_, name, begin_activation, emit_member);
+        annotate_signal_scope(*f, own_anchor_ != SignalSlot::no_anchor ? f->getArg(0) : nullptr);
+        emit_block_commits(first_block, f);
+        return f;
     }
 
     // A process lowers to a switched-resume LLVM coroutine. The ramp runs the body
@@ -1099,7 +1041,7 @@ void Backend::lower_function(FunctionId id) {
     if (queries_.design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/false));
     }
-    wheel_ = wheel_gv_ != nullptr ? sym(wheel_gv_) : nullptr;
+    wheel_ = sched_state_.wheel_gv != nullptr ? sym(sched_state_.wheel_gv) : nullptr;
 
     frame_ = b_.CreateAlloca(frame_ty_, nullptr, "frame");
     fn_result_      = fn_->getReturnType()->isVoidTy() ? nullptr

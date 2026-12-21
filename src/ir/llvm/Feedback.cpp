@@ -62,15 +62,15 @@ void Backend::plan_feedback() {
     const auto procs = mod_.processes();
     using Members    = std::vector<uint32_t>;
     std::vector<Members> entry_group(procs.size());
-    for (uint32_t g = 0; g < groups_.size(); ++g) {
-        if (!thunk_group_[g]) {
+    for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
+        if (!sched_state_.thunk_group[g]) {
             continue;
         }
         Members ords;
-        for (const uint32_t m : groups_[g]) {
-            ords.push_back(proc_sched_ord_[m]);
+        for (const uint32_t m : sched_state_.groups[g]) {
+            ords.push_back(sched_state_.proc_sched_ord[m]);
         }
-        for (const uint32_t m : groups_[g]) {
+        for (const uint32_t m : sched_state_.groups[g]) {
             entry_group[m]  = ords;
             const Ir& ir    = procs[m].ir;
             bool      leave = false;
@@ -89,13 +89,13 @@ void Backend::plan_feedback() {
         std::map<std::pair<std::string, uint32_t>, std::optional<Members>> agreed;
         for (uint32_t k = 0; k < procs.size(); ++k) {
             const auto [it, fresh] =
-              agreed.try_emplace(std::pair(owner_symbol(process_anchor(procs[k])), proc_sched_ord_[k]), entry_group[k]);
+              agreed.try_emplace(std::pair(owner_symbol(process_anchor(procs[k])), sched_state_.proc_sched_ord[k]), entry_group[k]);
             if (!fresh && it->second != entry_group[k]) {
                 it->second = std::nullopt;
             }
         }
         for (uint32_t k = 0; k < procs.size(); ++k) {
-            const auto& a = agreed.at(std::pair(owner_symbol(process_anchor(procs[k])), proc_sched_ord_[k]));
+            const auto& a = agreed.at(std::pair(owner_symbol(process_anchor(procs[k])), sched_state_.proc_sched_ord[k]));
             if (!a) {
                 entry_group[k].clear();
             }
@@ -189,7 +189,7 @@ void Backend::plan_feedback() {
     for (uint32_t k = 0; k < procs.size(); ++k) {
         const uint32_t a = process_anchor(procs[k]);
         add(a,
-            { feedback::BodyKey::Kind::Process, proc_sched_ord_[k] },
+            { feedback::BodyKey::Kind::Process, sched_state_.proc_sched_ord[k] },
             procs[k].ir,
             procs[k].span,
             home_env(a),
@@ -214,16 +214,16 @@ void Backend::plan_feedback() {
                      stale,
                      missing);
     }
-    group_fb_.assign(groups_.size(), FeedbackCounter{});
-    for (uint32_t g = 0; g < groups_.size(); ++g) {
-        const Members& ords = entry_group[groups_[g].front()];
-        const auto     oit  = owner_of.find(owner_symbol(process_anchor(procs[groups_[g].front()])));
-        if (!thunk_group_[g] || oit == owner_of.end()) {
+    group_fb_.assign(sched_state_.groups.size(), FeedbackCounter{});
+    for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
+        const Members& ords = entry_group[sched_state_.groups[g].front()];
+        const auto     oit  = owner_of.find(owner_symbol(process_anchor(procs[sched_state_.groups[g].front()])));
+        if (!sched_state_.thunk_group[g] || oit == owner_of.end()) {
             continue;
         }
         Members all;
-        for (const uint32_t m : groups_[g]) {
-            all.push_back(proc_sched_ord_[m]);
+        for (const uint32_t m : sched_state_.groups[g]) {
+            all.push_back(sched_state_.proc_sched_ord[m]);
         }
         assert((ords.empty() || ords == all) && "a counted member names its own group");
         if (const auto cit = group_counter.find(std::pair(oit->second, all)); cit != group_counter.end()) {

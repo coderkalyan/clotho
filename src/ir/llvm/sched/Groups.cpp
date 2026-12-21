@@ -317,22 +317,22 @@ bool Backend::waits_at_head(uint32_t k) const {
 void Backend::compute_fusion_groups() {
     const auto all    = mod_.processes();
     const auto nprocs = static_cast<uint32_t>(all.size());
-    groups_.clear();
-    group_of_.assign(nprocs, 0);
-    group_events_.clear();
-    group_comb_.clear();
+    sched_state_.groups.clear();
+    sched_state_.group_of.assign(nprocs, 0);
+    sched_state_.group_events.clear();
+    sched_state_.group_comb.clear();
     group_unit_.clear();
-    group_unit_ordinal_.clear();
-    group_unit_anchor_.clear();
-    thunk_group_.clear();
-    comb_group_sizes_.clear();
-    trig_bit_.assign(nprocs, 0);
-    comb_gated_   = 0;
-    comb_evicted_ = 0;
+    sched_state_.group_unit_ordinal.clear();
+    sched_state_.group_unit_anchor.clear();
+    sched_state_.thunk_group.clear();
+    sched_state_.comb_group_sizes.clear();
+    sched_state_.trig_bit.assign(nprocs, 0);
+    sched_state_.comb_gated   = 0;
+    sched_state_.comb_evicted = 0;
 
     std::vector<uint32_t> pos(nprocs, 0);
     for (uint32_t i = 0; i < nprocs; ++i) {
-        pos[sub_order_[i]] = i;
+        pos[sched_state_.sub_order[i]] = i;
     }
 
     // Bodies reaching $urandom cannot be thunks (no frame for RNG state).
@@ -349,7 +349,7 @@ void Backend::compute_fusion_groups() {
         std::vector<std::vector<uint32_t>> by_anchor(anchors_.size());
         std::vector<uint32_t>              of_none;
         for (uint32_t k = 0; k < nprocs; ++k) {
-            const uint32_t a = proc_sched_anchor_[k];
+            const uint32_t a = sched_state_.proc_sched_anchor[k];
             (a == SignalSlot::no_anchor ? of_none : by_anchor[a]).push_back(k);
         }
         ankerl::unordered_dense::map<uint32_t, uint32_t> of_design_unit;
@@ -462,7 +462,7 @@ void Backend::compute_fusion_groups() {
             for (uint32_t o = 0; o < m; ++o) {
                 bool ok = true;
                 for (const auto& pj : u.procs) {
-                    ok = ok && scc_nontrivial_[pj[o]] == 0 && facts_.processes[pj[o]].comb_fuse == CombFuse::Eligible;
+                    ok = ok && sched_state_.scc_nontrivial[pj[o]] == 0 && facts_.processes[pj[o]].comb_fuse == CombFuse::Eligible;
                 }
                 u.cand[o] = ok ? 1 : 0;
             }
@@ -472,9 +472,9 @@ void Backend::compute_fusion_groups() {
                     if (u.cand[o] == 0) {
                         continue;
                     }
-                    for (const uint32_t q : wake_adj_[u.procs[j][o]]) {
-                        if (proc_sched_anchor_[q] == u.anchors[j] && u.cand[proc_sched_ord_[q]] != 0) {
-                            u.adj[o].push_back(proc_sched_ord_[q]);
+                    for (const uint32_t q : sched_state_.wake_adj[u.procs[j][o]]) {
+                        if (sched_state_.proc_sched_anchor[q] == u.anchors[j] && u.cand[sched_state_.proc_sched_ord[q]] != 0) {
+                            u.adj[o].push_back(sched_state_.proc_sched_ord[q]);
                         }
                     }
                 }
@@ -504,10 +504,10 @@ void Backend::compute_fusion_groups() {
                 const uint32_t anchor   = u.anchors[j];
                 const auto     is_input = [&](uint32_t s) {
                     for (const uint32_t w : writers[s]) {
-                        if (proc_sched_anchor_[w] != anchor) {
+                        if (sched_state_.proc_sched_anchor[w] != anchor) {
                             return true;
                         }
-                        if (u.cand[proc_sched_ord_[w]] == 0 && facts_.processes[w].comb_fuse == CombFuse::Eligible) {
+                        if (u.cand[sched_state_.proc_sched_ord[w]] == 0 && facts_.processes[w].comb_fuse == CombFuse::Eligible) {
                             return true;
                         }
                     }
@@ -563,7 +563,7 @@ void Backend::compute_fusion_groups() {
                     }
                     std::erase(u.ug[u.ug_of[o]].ords, o);
                     if (twice && gated == kTriggerBits) {
-                        ++comb_evicted_;
+                        ++sched_state_.comb_evicted;
                         u.ug.push_back({ { o }, false, {} });
                         continue;
                     }
@@ -571,7 +571,7 @@ void Backend::compute_fusion_groups() {
                     g.ords.push_back(o);
                     g.bits.push_back(twice ? 1u << gated : 0u);
                 }
-                comb_gated_ += gated;
+                sched_state_.comb_gated += gated;
                 u.ug.push_back(std::move(g));
                 merged = true;
             }
@@ -616,27 +616,27 @@ void Backend::compute_fusion_groups() {
     std::stable_sort(placed.begin(), placed.end(),
                      [&](const Placed& a, const Placed& b) { return first_proc(a) < first_proc(b); });
 
-    groups_.reserve(placed.size());
+    sched_state_.groups.reserve(placed.size());
     for (Placed& p : placed) {
-        const auto g = static_cast<uint32_t>(groups_.size());
+        const auto g = static_cast<uint32_t>(sched_state_.groups.size());
         for (size_t i = 0; i < p.procs.size(); ++i) {
-            group_of_[p.procs[i]] = g;
-            trig_bit_[p.procs[i]] = p.bits.empty() ? 0 : p.bits[i];
+            sched_state_.group_of[p.procs[i]] = g;
+            sched_state_.trig_bit[p.procs[i]] = p.bits.empty() ? 0 : p.bits[i];
         }
         group_unit_.push_back(p.unit);
-        group_unit_ordinal_.push_back(p.ordinal);
-        group_unit_anchor_.push_back(p.anchor);
-        group_comb_.push_back(p.comb);
-        thunk_group_.push_back(p.thunk);
+        sched_state_.group_unit_ordinal.push_back(p.ordinal);
+        sched_state_.group_unit_anchor.push_back(p.anchor);
+        sched_state_.group_comb.push_back(p.comb);
+        sched_state_.thunk_group.push_back(p.thunk);
         if (p.comb) {
-            comb_group_sizes_.push_back(static_cast<uint32_t>(p.procs.size()));
+            sched_state_.comb_group_sizes.push_back(static_cast<uint32_t>(p.procs.size()));
         }
-        groups_.push_back(std::move(p.procs));
+        sched_state_.groups.push_back(std::move(p.procs));
     }
-    triggers_ = std::any_of(trig_bit_.begin(), trig_bit_.end(), [](uint32_t b) { return b != 0; });
+    sched_state_.triggers = std::any_of(sched_state_.trig_bit.begin(), sched_state_.trig_bit.end(), [](uint32_t b) { return b != 0; });
 
     // Comb groups exclude signals written only by their own members from their subscription.
-    group_events_.resize(groups_.size());
+    sched_state_.group_events.resize(sched_state_.groups.size());
     std::vector<std::vector<uint32_t>> writers_of(mod_.signals().size());
     for (uint32_t k = 0; k < all.size(); ++k) {
         for (const Signal s : facts_.processes[k].body.writes) {
@@ -646,22 +646,22 @@ void Backend::compute_fusion_groups() {
             }
         }
     }
-    for (uint32_t g = 0; g < groups_.size(); ++g) {
-        if (groups_[g].size() == 1) {
+    for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
+        if (sched_state_.groups[g].size() == 1) {
             // Only statically subscribed groups contribute to static wait_counts.
-            if (subscribed_statically(groups_[g].front())) {
-                group_events_[g] = all[groups_[g].front()].wait_events;
+            if (subscribed_statically(sched_state_.groups[g].front())) {
+                sched_state_.group_events[g] = all[sched_state_.groups[g].front()].wait_events;
             }
             continue;
         }
         std::vector<WaitEvent> evs;
-        for (const uint32_t m : groups_[g]) {
+        for (const uint32_t m : sched_state_.groups[g]) {
             evs.insert(evs.end(), all[m].wait_events.begin(), all[m].wait_events.end());
         }
         std::set<uint32_t> own;
-        if (group_comb_[g]) {
-            const std::set<uint32_t> members(groups_[g].begin(), groups_[g].end());
-            for (const uint32_t m : groups_[g]) {
+        if (sched_state_.group_comb[g]) {
+            const std::set<uint32_t> members(sched_state_.groups[g].begin(), sched_state_.groups[g].end());
+            for (const uint32_t m : sched_state_.groups[g]) {
                 for (const Signal s : facts_.processes[m].body.writes) {
                     const auto& ws = writers_of[static_cast<uint32_t>(s)];
                     if (std::all_of(ws.begin(), ws.end(), [&](uint32_t w) { return members.contains(w); })) {
@@ -672,7 +672,7 @@ void Backend::compute_fusion_groups() {
         }
         for (const auto& [s, e] : canonical_events(evs)) {
             if (!own.contains(static_cast<uint32_t>(s))) {
-                group_events_[g].push_back(WaitEvent{ static_cast<Signal>(s), static_cast<Edge>(e) });
+                sched_state_.group_events[g].push_back(WaitEvent{ static_cast<Signal>(s), static_cast<Edge>(e) });
             }
         }
     }
@@ -682,39 +682,39 @@ void Backend::compute_fusion_groups() {
 // Only non-comb thunk groups share a schedule group.
 void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
     const auto all = mod_.processes();
-    sched_.clear();
-    sched_of_.assign(groups_.size(), 0);
+    sched_state_.sched.clear();
+    sched_state_.sched_of.assign(sched_state_.groups.size(), 0);
     std::map<std::tuple<EventSet, bool, bool>, uint32_t> shared;
-    for (uint32_t g = 0; g < groups_.size(); ++g) {
-        const Process& front = all[groups_[g].front()];
-        if (thunk_group_[g] && !group_comb_[g] && !group_events_[g].empty()) {
-            auto       key = std::make_tuple(canonical_events(group_events_[g]), front.self_start, front.reactive_home);
-            const auto [it, fresh] = shared.try_emplace(std::move(key), static_cast<uint32_t>(sched_.size()));
+    for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
+        const Process& front = all[sched_state_.groups[g].front()];
+        if (sched_state_.thunk_group[g] && !sched_state_.group_comb[g] && !sched_state_.group_events[g].empty()) {
+            auto       key = std::make_tuple(canonical_events(sched_state_.group_events[g]), front.self_start, front.reactive_home);
+            const auto [it, fresh] = shared.try_emplace(std::move(key), static_cast<uint32_t>(sched_state_.sched.size()));
             if (!fresh) {
-                sched_[it->second].rows.push_back(g);
-                sched_of_[g] = it->second;
+                sched_state_.sched[it->second].rows.push_back(g);
+                sched_state_.sched_of[g] = it->second;
                 continue;
             }
         }
-        sched_of_[g] = static_cast<uint32_t>(sched_.size());
-        sched_.push_back(SchedGroup{ .rows = { g } });
+        sched_state_.sched_of[g] = static_cast<uint32_t>(sched_state_.sched.size());
+        sched_state_.sched.push_back(SchedGroup{ .rows = { g } });
     }
     const auto rank = [&](uint32_t g) {
         uint32_t r = UINT32_MAX;
-        for (const uint32_t k : groups_[g]) {
+        for (const uint32_t k : sched_state_.groups[g]) {
             r = std::min(r, pos[k]);
         }
         return r;
     };
-    for (SchedGroup& sg : sched_) {
+    for (SchedGroup& sg : sched_state_.sched) {
         std::stable_sort(sg.rows.begin(), sg.rows.end(), [&](uint32_t a, uint32_t b) { return rank(a) < rank(b); });
-        sg.front = groups_[sg.rows.front()].front();
-        sg.thunk = thunk_group_[sg.rows.front()];
+        sg.front = sched_state_.groups[sg.rows.front()].front();
+        sg.thunk = sched_state_.thunk_group[sg.rows.front()];
         if (sg.rows.size() == 1) {
-            sg.events = group_events_[sg.rows.front()];
+            sg.events = sched_state_.group_events[sg.rows.front()];
             continue;
         }
-        for (const auto& [s, e] : canonical_events(group_events_[sg.rows.front()])) {
+        for (const auto& [s, e] : canonical_events(sched_state_.group_events[sg.rows.front()])) {
             sg.events.push_back(WaitEvent{ static_cast<Signal>(s), static_cast<Edge>(e) });
         }
     }
@@ -723,16 +723,16 @@ void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
 std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm::Function*>& group_fns) {
     auto*                        ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto*                        fnty   = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty, ptr_ty, ptr_ty }, false);
-    std::vector<llvm::Function*> fns(sched_.size(), nullptr);
+    std::vector<llvm::Function*> fns(sched_state_.sched.size(), nullptr);
     std::map<llvm::Function*, llvm::Function*> unit_entry;
-    for (uint32_t s = 0; s < sched_.size(); ++s) {
-        const SchedGroup& sg = sched_[s];
+    for (uint32_t s = 0; s < sched_state_.sched.size(); ++s) {
+        const SchedGroup& sg = sched_state_.sched[s];
         if (!sg.thunk) {
             fns[s] = group_fns[sg.rows.front()];
             continue;
         }
         const uint32_t g0  = sg.rows.front();
-        const uint32_t ua  = group_unit_anchor_[g0];
+        const uint32_t ua  = sched_state_.group_unit_anchor[g0];
         const bool     one = sg.rows.size() == 1;
         if (one && ua != SignalSlot::no_anchor) {
             llvm::Function*& entry = unit_entry[group_fns[g0]];
@@ -744,7 +744,7 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         }
         size_t procs = 0;
         for (const uint32_t r : sg.rows) {
-            procs += groups_[r].size();
+            procs += sched_state_.groups[r].size();
         }
         std::string name = std::string(kRootSymbol) + ".p" + std::to_string(sg.front);
         if (procs > 1) {
@@ -764,7 +764,7 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         sched_ptr_              = flag;
 
         for (const uint32_t r : sg.rows) {
-            const uint32_t aid = group_unit_anchor_[r];
+            const uint32_t aid = sched_state_.group_unit_anchor[r];
             llvm::Value*   rec = aid != SignalSlot::no_anchor ? static_cast<llvm::Value*>(ensure_ctx(anchors_[aid]))
                                                               : llvm::ConstantPointerNull::get(ptr_ty);
             std::vector<llvm::Value*> args{ rec, wheel_ };
@@ -805,7 +805,7 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
 }
 
 llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
-    const uint32_t ua   = group_unit_anchor_[g0];
+    const uint32_t ua   = sched_state_.group_unit_anchor[g0];
     auto*          ptr  = llvm::PointerType::getUnqual(ctx_);
     auto*          fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr, ptr }, false);
     env_   = home_env(ua);
@@ -817,13 +817,13 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     fn_->getArg(1)->setName("ctx");
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
     own_anchor_  = ua;
-    own_ordinal_ = proc_sched_ord_[groups_[g0].front()];
+    own_ordinal_ = sched_state_.proc_sched_ord[sched_state_.groups[g0].front()];
     own_ctx_     = fn_->getArg(1);
     sched_ptr_   = flag;
     std::vector<llvm::Value*> args{ own_ctx_, wheel_ };
     b_.CreateCall(row->getFunctionType(), row, args);
     if (trace_on()) {
-        const SourceText at = trace_process_text(mod_.processes()[groups_[g0].front()]);
+        const SourceText at = trace_process_text(mod_.processes()[sched_state_.groups[g0].front()]);
         emit_trace_thunk_park(flag, resolve_ ? at.where : fn_->getName().str());
     }
     b_.CreateStore(b_.getInt64(0), flag); // re-arm: ready to be woken
@@ -840,14 +840,14 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
 void Backend::classify_local_nets() {
     const auto all  = mod_.processes();
     const auto sigs = mod_.signals();
-    local_net_.assign(sigs.size(), 0);
+    sched_state_.local_net.assign(sigs.size(), 0);
     if (facts_.uses.vcd || config_.as_written) {
         return;
     }
     std::vector<int64_t> group(all.size(), -1);
-    for (uint32_t g = 0; g < groups_.size(); ++g) {
-        if (group_comb_[g]) {
-            for (const uint32_t m : groups_[g]) {
+    for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
+        if (sched_state_.group_comb[g]) {
+            for (const uint32_t m : sched_state_.groups[g]) {
                 group[m] = g;
             }
         }
@@ -891,7 +891,7 @@ void Backend::classify_local_nets() {
         for (const WaitEvent& w : all[k].wait_events) {
             touch(static_cast<uint32_t>(w.signal), g);
         }
-        if (trig_bit_[k] != 0) {
+        if (sched_state_.trig_bit[k] != 0) {
             Names names;
             names.on = [&](uint32_t s) { gated[s] = 1; };
             (void)all[k].ir.rebased(names);
@@ -934,8 +934,8 @@ void Backend::classify_local_nets() {
         const SignalSlot& slot = slots_[s];
         // Thunk groups only.
         ok[s] =
-          owner[s] >= 0 && thunk_group_[static_cast<uint32_t>(owner[s])] && slot.anchor != SignalSlot::no_anchor &&
-          group_unit_anchor_[static_cast<uint32_t>(owner[s])] == slot.anchor && writers[s] == 1 && first_full[s] != 0 &&
+          owner[s] >= 0 && sched_state_.thunk_group[static_cast<uint32_t>(owner[s])] && slot.anchor != SignalSlot::no_anchor &&
+          sched_state_.group_unit_anchor[static_cast<uint32_t>(owner[s])] == slot.anchor && writers[s] == 1 && first_full[s] != 0 &&
           gated[s] == 0 && !uniform(static_cast<Signal>(s)) && !facts_.vif_reachable[s] && !sigs[s].is_event &&
           !slot.is_array && types::storage_class(mod_.pool, sigs[s].type) == types::StorageClass::Plane &&
           slot.storage_ty != nullptr;
@@ -954,20 +954,20 @@ void Backend::classify_local_nets() {
     for (uint32_t s = 0; s < sigs.size(); ++s) {
         const SignalSlot& slot = slots_[s];
         if (slot.anchor != SignalSlot::no_anchor && unit_ok[{ anchors_[slot.anchor].ty, slot.path }] != 0) {
-            local_net_[s] = 1;
+            sched_state_.local_net[s] = 1;
         }
     }
 }
 
 uint32_t Backend::trigger_mask(uint32_t g, Signal sig) const {
     uint32_t mask = 0;
-    for (const uint32_t m : groups_[g]) {
-        if (trig_bit_[m] == 0) {
+    for (const uint32_t m : sched_state_.groups[g]) {
+        if (sched_state_.trig_bit[m] == 0) {
             continue;
         }
         for (const WaitEvent& w : mod_.processes()[m].wait_events) {
             if (w.signal == sig) {
-                mask |= trig_bit_[m];
+                mask |= sched_state_.trig_bit[m];
                 break;
             }
         }
@@ -977,9 +977,9 @@ uint32_t Backend::trigger_mask(uint32_t g, Signal sig) const {
 
 // LRM 9.4.2, 4.3.
 void Backend::open_group_triggers(const std::vector<uint32_t>& members) {
-    group_trig_ = nullptr;
-    chg_track_.clear();
-    if (std::none_of(members.begin(), members.end(), [&](uint32_t m) { return trig_bit_[m] != 0; })) {
+    sched_state_.group_trig = nullptr;
+    sched_state_.chg_track.clear();
+    if (std::none_of(members.begin(), members.end(), [&](uint32_t m) { return sched_state_.trig_bit[m] != 0; })) {
         return;
     }
     llvm::Value* word = sched_ptr_;
@@ -990,14 +990,14 @@ void Backend::open_group_triggers(const std::vector<uint32_t>& members) {
     } else if (word == nullptr) {
         word = sched_flag_ptr(members.front());
     }
-    group_trig_ = b_.CreateLoad(sched_word_ty(), word, "trig");
+    sched_state_.group_trig = b_.CreateLoad(sched_word_ty(), word, "trig");
     std::set<uint32_t> written;
     for (const uint32_t m : members) {
-        if (trig_bit_[m] != 0) {
+        if (sched_state_.trig_bit[m] != 0) {
             for (const WaitEvent& w : mod_.processes()[m].wait_events) {
                 const auto s = static_cast<uint32_t>(w.signal);
-                if (written.contains(s) && !chg_track_.contains(s)) {
-                    chg_track_[s] = entry_alloca(b_.getInt1Ty(), "chg");
+                if (written.contains(s) && !sched_state_.chg_track.contains(s)) {
+                    sched_state_.chg_track[s] = entry_alloca(b_.getInt1Ty(), "chg");
                 }
             }
         }
@@ -1005,24 +1005,24 @@ void Backend::open_group_triggers(const std::vector<uint32_t>& members) {
             written.insert(static_cast<uint32_t>(s));
         }
     }
-    for (const auto& [s, slot] : chg_track_) {
+    for (const auto& [s, slot] : sched_state_.chg_track) {
         b_.CreateStore(b_.getFalse(), slot);
     }
 }
 
 void Backend::close_group_triggers() {
-    group_trig_ = nullptr;
-    chg_track_.clear();
+    sched_state_.group_trig = nullptr;
+    sched_state_.chg_track.clear();
 }
 
 llvm::Value* Backend::member_runs(uint32_t m) {
-    if (trig_bit_[m] == 0) {
+    if (sched_state_.trig_bit[m] == 0) {
         return nullptr;
     }
-    assert(group_trig_ != nullptr && "a gated member's group opened its triggers");
-    llvm::Value* run = b_.CreateICmpNE(b_.CreateAnd(group_trig_, b_.getInt64(trig_bit_[m])), b_.getInt64(0));
+    assert(sched_state_.group_trig != nullptr && "a gated member's group opened its triggers");
+    llvm::Value* run = b_.CreateICmpNE(b_.CreateAnd(sched_state_.group_trig, b_.getInt64(sched_state_.trig_bit[m])), b_.getInt64(0));
     for (const WaitEvent& w : mod_.processes()[m].wait_events) {
-        if (const auto it = chg_track_.find(static_cast<uint32_t>(w.signal)); it != chg_track_.end()) {
+        if (const auto it = sched_state_.chg_track.find(static_cast<uint32_t>(w.signal)); it != sched_state_.chg_track.end()) {
             run = b_.CreateOr(run, b_.CreateLoad(b_.getInt1Ty(), it->second));
         }
     }

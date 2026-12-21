@@ -840,7 +840,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
     //    parked coroutine records the region it parked from, and every wake path
     //    -- a static subscription, the timer wheel, a join record -- pushes the
     //    handle onto the ring that handle names rather than onto the Active one
-    //    (emit_wake_push, src/ir/llvm/Scheduler.cpp), so a body that blocks on an
+    //    (emit_wake_push, src/ir/llvm/sched/Scheduler.cpp), so a body that blocks on an
     //    event comes back in Reactive. LRM 24.3.1 asks for exactly that, and asks
     //    it of the THREAD rather than of the wake site -- said there of the region
     //    set's other inhabitant, a program block, which clotho already runs this

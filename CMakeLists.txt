@@ -650,7 +650,6 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Families.cpp
   src/ir/llvm/Feedback.cpp
   src/ir/llvm/GcEmit.cpp
-  src/ir/llvm/Groups.cpp
   src/ir/llvm/Inst.cpp
   src/ir/llvm/LlvmBackend.cpp
   src/ir/llvm/Ops.cpp
@@ -659,7 +658,15 @@ add_library(clotho_ir STATIC
   src/ir/llvm/RuntimeAbi.cpp
   src/ir/llvm/RuntimeBitcode.cpp
   src/ir/llvm/Sanitizers.cpp
-  src/ir/llvm/Scheduler.cpp
+  src/ir/llvm/sched/CombFuseStat.cpp
+  src/ir/llvm/sched/EventObjs.cpp
+  src/ir/llvm/sched/Groups.cpp
+  src/ir/llvm/sched/RunOnce.cpp
+  src/ir/llvm/sched/SchedFlags.cpp
+  src/ir/llvm/sched/Scheduler.cpp
+  src/ir/llvm/sched/SubscriptionOrder.cpp
+  src/ir/llvm/sched/ThunkGroup.cpp
+  src/ir/llvm/sched/WaitQueues.cpp
   src/ir/llvm/StateLayout.cpp
   src/ir/llvm/Stores.cpp
   src/ir/llvm/Subroutines.cpp

@@ -641,7 +641,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
                                   b_.CreateLoad(ptr_ty, dpi_caller_rng_gv(), "dpi.rng"))
                               : static_cast<llvm::Value*>(sym(rng_global_)));
     if (ex.is_task) {
-        argv.push_back(sym(wheel_gv_));
+        argv.push_back(sym(sched_state_.wheel_gv));
     }
     argv.push_back(ex.is_task && design_uses_process_
                      ? static_cast<llvm::Value*>(b_.CreateLoad(ptr_ty, dpi_caller_proc_gv(), "dpi.proc"))

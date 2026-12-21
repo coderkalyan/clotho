@@ -764,7 +764,7 @@ llvm::Value* Backend::emit_nba_any_staged() {
         any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_intra_any), {}), b_.getInt32(0)));
     }
     if (design_uses_nb_events_) {
-        llvm::Value* head = b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), sym(event_pend_head_gv_));
+        llvm::Value* head = b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), sym(sched_state_.event_pend_head_gv));
         any = b_.CreateOr(
           any, b_.CreateICmpNE(head, llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_))));
     }

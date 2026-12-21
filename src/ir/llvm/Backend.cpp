@@ -120,23 +120,23 @@ void Backend::run() {
     // TODO: continuous `assign` / sensitivity-less `always` runs only once (RHS sensitivity not yet inferred).
     std::vector<llvm::Function*> group_fns;
     std::map<std::tuple<uint32_t, uint32_t, std::vector<uint64_t>>, SharedGroup> once;
-    for (uint32_t g = 0; g < groups_.size(); ++g) {
-        const uint32_t ua = group_unit_anchor_[g];
+    for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
+        const uint32_t ua = sched_state_.group_unit_anchor[g];
         env_ = home_env(ua);
         const bool candidate = config_.dedup && ua != SignalSlot::no_anchor &&
                                anchors_[ua].unit != InstanceScope::no_unit;
         if (!candidate) {
-            group_fns.push_back(lower_group(groups_[g]));
+            group_fns.push_back(lower_group(sched_state_.groups[g]));
             continue;
         }
-        auto key = std::make_tuple(anchors_[ua].unit, group_unit_ordinal_[g], group_key(g, ua));
+        auto key = std::make_tuple(anchors_[ua].unit, sched_state_.group_unit_ordinal[g], group_key(g, ua));
         if (const auto it = once.find(key); it != once.end()) {
             SharedGroup& rep = it->second;
             if (config_.verify_shared_code) {
                 verify_shared_group(g, rep);
             }
             group_fns.push_back(rep.fn);
-            shared_instances_.emplace_back(ua, group_unit_anchor_[rep.g]);
+            shared_instances_.emplace_back(ua, sched_state_.group_unit_anchor[rep.g]);
             const auto base = static_cast<uint32_t>(block_commits_.size());
             for (BlockCommit& bc : shared_blocks(rep, ua)) {
                 block_commits_.push_back(std::move(bc));
@@ -150,7 +150,7 @@ void Backend::run() {
         const auto fill_lo  = ctx_blk_fills_.size();
         share_active_       = true;
         taint_why_          = nullptr;
-        llvm::Function* fn  = lower_group(groups_[g]);
+        llvm::Function* fn  = lower_group(sched_state_.groups[g]);
         share_active_       = false;
         group_fns.push_back(fn);
         if (taint_why_ == nullptr) {
@@ -349,7 +349,7 @@ std::vector<uint64_t> Backend::code_key(uint32_t anchor) const {
 }
 
 std::vector<Backend::BlockCommit> Backend::shared_blocks(const SharedGroup& rep, uint32_t anchor) const {
-    return shared_blocks_of(group_unit_anchor_[rep.g], rep.block_lo, rep.block_hi, anchor);
+    return shared_blocks_of(sched_state_.group_unit_anchor[rep.g], rep.block_lo, rep.block_hi, anchor);
 }
 
 std::vector<Backend::BlockCommit> Backend::shared_blocks_of(uint32_t rep_anchor, uint32_t block_lo, uint32_t block_hi,

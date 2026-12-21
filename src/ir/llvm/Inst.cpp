@@ -1624,7 +1624,7 @@ void Backend::lower_inst(Index i) {
             } else if (p.label == kDisableOwnTarget) {
                 emit_defer_gen_bump_at(defer_gen_ptr(), kGenDisableBump);
             } else {
-                emit_defer_gen_bump_at(defer_gen_ptr_for(group_of_[mod_.disable_flush_proc[p.label]]),
+                emit_defer_gen_bump_at(defer_gen_ptr_for(sched_state_.group_of[mod_.disable_flush_proc[p.label]]),
                                        kGenDisableBump);
             }
             return;
