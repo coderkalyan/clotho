@@ -56,6 +56,7 @@
 #include "ir/llvm/LValue.h"
 #include "ir/llvm/Plane.h"
 #include "ir/llvm/RuntimeDecls.h"
+#include "ir/llvm/RuntimeTypes.h"
 #include "ir/llvm/StateLayout.h"
 #include "runtime/Gc.h"
 #include "runtime/Runtime.h"
@@ -84,6 +85,10 @@ struct ModuleEnv {
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> agg_sinks;
 };
+
+// The runtime function `f`, an rt_* function a runtime header declares, declared in the module
+// being emitted with the type of its C declaration. For use in Backend members.
+#define RUNTIME_FN(f) rt<&f>(#f)
 
 class Backend {
 public:
@@ -1380,6 +1385,19 @@ private:
     // -- Runtime ABI --
 
     llvm::FunctionCallee rt_fn(const char* name, llvm::Type* ret, llvm::ArrayRef<llvm::Type*> params);
+
+    // Called through RUNTIME_FN.
+    template <auto Fn>
+    llvm::FunctionCallee rt(llvm::StringRef name) {
+        return rt_types::declare<Fn>(env_->llmod, name);
+    }
+
+    // The mirror of C struct `S` (rt_types::mirror), laid out by the module being emitted.
+    template <class S, auto... Members>
+    llvm::StructType* rt_mirror(llvm::StringRef name) {
+        return rt_types::mirror<S, Members...>(ctx_, env_->llmod.getDataLayout(), name);
+    }
+
     llvm::Type* raw_ptr_ty();
 
     llvm::StructType* arg_struct_ty();

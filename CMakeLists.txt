@@ -1201,6 +1201,7 @@ set(CLOTHO_TEST_SOURCES
   tests/real_test.cpp
   tests/wheel_test.cpp
   tests/runtime_test.cpp
+  tests/runtime_types_test.cpp
   tests/coff_arm64_test.cpp
   tests/compound_test.cpp
   tests/final_test.cpp

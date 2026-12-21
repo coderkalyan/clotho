@@ -21,8 +21,7 @@ llvm::StructType* Backend::arg_struct_ty() {
 }
 
 llvm::FunctionCallee Backend::fwrite_fn() {
-    auto* i32 = b_.getInt32Ty();
-    return rt_fn("rt_fwrite", b_.getVoidTy(), { i32, raw_ptr_ty(), i32, raw_ptr_ty() });
+    return RUNTIME_FN(rt_fwrite);
 }
 
 // -- $strobe (LRM 21.2.2) --
@@ -1225,14 +1224,10 @@ llvm::StructType* Backend::gc_container_ty() {
     return decls_.gc_container_ty;
 }
 
-// rt_gc_frame (Gc.h): { ptr prev, ptr next, ptr base, i64 bytes, i8 ran, i8 open }. Gc.cpp
-// asserts the same offsets of the C struct, so a reordering fails in both.
 llvm::StructType* Backend::gc_frame_ty() {
     if (decls_.gc_frame_ty == nullptr) {
-        decls_.gc_frame_ty = llvm::StructType::create(
-          ctx_,
-          { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty(), b_.getInt8Ty(), b_.getInt8Ty() },
-          "clotho.gcframe");
+        decls_.gc_frame_ty = rt_mirror<rt_gc_frame, &rt_gc_frame::prev, &rt_gc_frame::next, &rt_gc_frame::base,
+                                       &rt_gc_frame::bytes, &rt_gc_frame::ran, &rt_gc_frame::open>("clotho.gcframe");
     }
     return decls_.gc_frame_ty;
 }
