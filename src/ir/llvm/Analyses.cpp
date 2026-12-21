@@ -1,33 +1,10 @@
-// Design analyses run by the backend: reachability, fusion groups, subscription order, reactive and program closures.
 
 #include "ir/llvm/Backend.h"
 
 namespace clotho::ir::backend {
 
-// Append the byte offset of every class-handle word in `type`'s INLINE storage
-// to `out`, `base` being the offset of that storage. Covers a bare handle, and
-// handles nested inside fixed unpacked arrays and unpacked structs; it does not
-// descend through a dynamic array / queue / associative array, whose elements
-// live in a separate heap buffer this table cannot address. Those elements ARE
-// Those elements are traced by their own rt_elem_ops (`handles` / `inner`, elem_ops_for),
-// reached either from a container root table or from an owning object's map
-// leaves -- so a container handle is a
-// BOUNDARY here, not a hole. reaches_class_handle answers the transitive
-// question.
-//
-// "Class handle" here means any handle to a collected object, which an event
-// handle is too (types::is_object_handle). That predicate is precisely what
-// keeps a `chandle` out of the table: chandle lowers to a plain unsigned 64-bit
-// integer type (lower/Types.cpp, lower_type). Tracing one would hand the
-// collector a foreign DPI pointer, which it never allocated
-//
-// Explicit worklist, never recursion (TigerStyle): the storage tree of an
-// array-of-struct-of-array property is arbitrarily deep.
+// Container handles are boundaries (traced via rt_elem_ops). `chandle` is excluded.
 void Backend::collect_class_handles(Ref type, uint64_t base, llvm::Type* storage, std::vector<uint32_t>& out) {
-    // Every step pops one node of a finite storage tree, so the walk terminates
-    // for any type the frontend can build; the cap turns a malformed type graph
-    // (a struct transitively containing itself BY VALUE) into a loud crash
-    // rather than a hang (TigerStyle).
     [[maybe_unused]] static constexpr uint32_t kWalkStepsMax = 1u << 24;
     struct Node {
         Ref         type;
@@ -67,30 +44,17 @@ void Backend::collect_class_handles(Ref type, uint64_t base, llvm::Type* storage
                 ++f;
             }
         }
-        // Anything else -- a scalar, a real, a string, a container handle -- owns
-        // no inline class handle. A container's ELEMENTS may, and they are traced
-        // through that container's own rt_elem_ops rather than from here.
     }
 }
 
-// Which members a nonblocking write through a handle targets. The write names
-// one representative instance's signal; the mark is spread across the
-// definition, because the handle may name any instance and every writer of the
-// member has to agree on the path.
+// Spread marks across every instance of each definition.
 void Backend::collect_vif_nba() {
     const auto n = mod_.signals().size();
     vif_nba_.assign(n, false);
     bool any = false;
-    // A write whose lvalue reaches through a handle names it syntactically.
     const auto scan = [&](const Ir& ir, bool whole_body_is_vif) {
         for (size_t k = 0; k < ir.inst_count(); ++k) {
             const auto idx = static_cast<Index>(k);
-            // The deferred stores count too (`vif.sig <= #d x` / `<= @e x`): the
-            // mark is what gives their records the resolved instance, and it also
-            // has to move the member's plain NBAs onto the same pointer-carrying
-            // path so the two agree on where the member lives. So does a
-            // whole-container NBA (`vif.q <= rhs`), whose record then carries the
-            // instance its commit wakes.
             const bool deferred =
               ir.tag(idx) == Inst::Tag::StoreNbDelay || ir.tag(idx) == Inst::Tag::StoreNbEvent;
             const bool gated  = ir.tag(idx) == Inst::Tag::StoreNbGated;
@@ -106,12 +70,7 @@ void Backend::collect_vif_nba() {
                 any = true;
                 continue;
             }
-            // Inside a subroutine reached through a handle, a bare member
-            // reference IS a write through a handle -- the instance is the one
-            // formal 0 named, not the one the body was lowered against. Its
-            // lvalue is an ordinary Signal, so nothing about the statement says
-            // so; the body does. Without this the write stages into the
-            // representative's block shadow and commits into the wrong instance.
+            // Inside handle-dispatched subroutines, bare member references are handle writes.
             if (whole_body_is_vif && ir.tag(r.root) == Inst::Tag::Signal) {
                 vif_nba_[static_cast<uint32_t>(ir.payload(r.root).signal)] = true;
                 any = true;
@@ -130,9 +89,6 @@ void Backend::collect_vif_nba() {
     }
 }
 
-// Spread a per-signal mark across every instance of each definition, by
-// (definition name, index within its own scope) -- the pair that identifies a
-// member independently of which instance it belongs to.
 void Backend::spread_by_definition(std::vector<bool>& mark) {
     ankerl::unordered_dense::map<std::string, std::vector<bool>> want;
     const auto note = [&](auto&& self, const InstanceScope& sc) -> void {
@@ -163,10 +119,6 @@ void Backend::spread_by_definition(std::vector<bool>& mark) {
     }
 }
 
-// Which (member, edge) pairs a `@(edge vif.sig)` parks on. The wait names one
-// representative instance's signal; every instance of that definition needs the
-// head, because the handle may name any of them, so the mark is spread by
-// definition exactly as DesignFacts::vif_reachable is.
 void Backend::collect_vif_waits() {
     const auto n = mod_.signals().size();
     vif_wait_.assign(n, { false, false, false });
@@ -190,8 +142,6 @@ void Backend::collect_vif_waits() {
     for (size_t f = 0; f < mod_.function_count(); ++f) {
         scan(mod_.function(static_cast<FunctionId>(f)).ir);
     }
-    // Spread each mark across the definition: a representative's def-local
-    // position is shared by its twins, and the layout must be too.
     std::array<bool, 3> any{ false, false, false };
     for (uint32_t i = 0; i < n; ++i) {
         for (uint32_t e = 0; e < 3; ++e) {
@@ -201,7 +151,6 @@ void Backend::collect_vif_waits() {
     if (!any[0] && !any[1] && !any[2]) {
         return;
     }
-    // Index within its own scope -> the edges wanted, per definition name.
     ankerl::unordered_dense::map<std::string, std::vector<std::array<bool, 3>>> want;
     const auto note = [&](auto&& self, const InstanceScope& sc) -> void {
         auto& w = want[sc.def_name];
@@ -236,9 +185,6 @@ void Backend::collect_vif_waits() {
     }
 }
 
-// Reject what the reactive region set cannot yet run: in the bodies
-// build_reactive_fns classified as reactive, and in the resume-once region
-// processes.
 void Backend::reject_unsupported_reactive_code() {
     for (size_t k = 0; k < mod_.function_count(); ++k) {
         if (queries_.is_reactive_fn(static_cast<FunctionId>(k))) {
@@ -255,39 +201,19 @@ void Backend::reject_unsupported_reactive_code() {
     }
 }
 
-// What reactive code may not contain. Every rejection here is a hole in the
-// region set, not a source error, so each names what is missing. The
-// frontend's ReactiveSafetyChecker refuses the same shapes with a source
-// location; this is the backend's independent backstop and the two are kept
-// in agreement deliberately.
+// Independent backend backstop mirroring ReactiveSafetyChecker.
 void Backend::reject_unsupported_reactive(const std::string& where, const Ir& ir) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
         switch (ir.tag(static_cast<Index>(k))) {
             case Inst::Tag::StoreNbDelay:
             case Inst::Tag::StoreNbEvent:
             case Inst::Tag::StoreInertialDelay:
-                // TODO: not a wake-path problem -- none of these three
-                // suspends the issuing process, so the parked handle has
-                // nothing to say about them. What is unsettled is the COMMIT
-                // region. A plain `x <= y` issued in Reactive commits in
-                // Re-NBA (re_nba.commit in emit_active_run). These carry their
-                // own timing, so the update lands in a LATER time slot, where
-                // emit_intra_commit runs it in that slot's ordinary NBA region
-                // -- not its Re-NBA one. LRM 4.4.2.8 describes Re-NBA as the
-                // region for nonblocking updates issued from the reactive
-                // region set, without saying which slot's region a delayed one
-                // belongs to, and the LRM does not settle it. Refused rather than
-                // guessed.
+                // TODO: delayed/event NBA in Reactive (LRM 4.4.2.8 does not settle which slot's region commits it).
                 throw BackendError{ "a delayed or event-controlled nonblocking assignment in "
                                     "reactive code (the action block of a concurrent assertion, "
                                     "here in '" +
                                     where + "') is not supported" };
             case Inst::Tag::ExpectWait:
-                // Owned by the `expect` lowering (ExpectStmt); recorded here
-                // because this function is the backend's single backstop for
-                // what reactive code may contain. ExpectWake needs no case: it
-                // is emitted only by emit_monitor into its own Observed
-                // process and can never appear in a body a user wrote.
                 throw BackendError{ "an `expect` inside reactive code (the action block of a "
                                     "concurrent assertion) is not supported: it blocks the "
                                     "executing process until its property completes, and an "
@@ -299,16 +225,10 @@ void Backend::reject_unsupported_reactive(const std::string& where, const Ir& ir
     }
 }
 
-// What a resume-once region process may not contain -- an Observed body
-// (an emit_run_once region) or a Re-NBA one (the same). Both are run to
-// completion by a single resume at a point where the NBA region has already
-// committed, so neither may suspend, and neither is in the reactive region set
-// that LRM 4.4.2.8 scopes the update region to.
+// LRM 4.4.2.8. Resume-once processes may not suspend or stage NBAs.
 void Backend::reject_resume_once(const Ir& ir, std::string_view region, std::string_view what) {
     if (queries_.reaches_fork(ir)) {
-        // Same reason as the Delay / Wait case below, one call deep: a spawned
-        // child would be pushed onto a ring this region's straight-line run never
-        // drains. LRM 13.4.4 refuses the source shape too (check_spawn_roots).
+        // LRM 13.4.4.
         throw BackendError{ "a fork in a " + std::string(region) + "-region process (" +
                             std::string(what) + ") is not supported" };
     }
@@ -316,9 +236,7 @@ void Backend::reject_resume_once(const Ir& ir, std::string_view region, std::str
         switch (ir.tag(static_cast<Index>(k))) {
             case Inst::Tag::Delay:
             case Inst::Tag::Wait:
-                // TODO: a body that suspends needs its region to be a queue that
-                // can be re-entered, not a straight-line run. Resuming it once
-                // would silently truncate the body.
+                // TODO: suspendable Observed/Re-NBA bodies.
                 throw BackendError{ "a timing control in a " + std::string(region) + "-region process (" +
                                     std::string(what) + ") is not supported" };
             case Inst::Tag::StoreNb:
@@ -328,13 +246,7 @@ void Backend::reject_resume_once(const Ir& ir, std::string_view region, std::str
             case Inst::Tag::StoreInertialDelay:
             case Inst::Tag::EventTriggerNb:
             case Inst::Tag::EventTriggerNbDelayed:
-                // LRM 4.4.2.8 scopes the update region to nonblocking assignments
-                // made from the REACTIVE region set, and neither of these
-                // processes is in it; committing one there would be clotho
-                // inventing a schedule the LRM does not give. A clocking block
-                // drive is not one of these: LRM 14.16 puts the value change
-                // itself in Re-NBA, which is where that body already runs, so it
-                // stores directly.
+                // LRM 4.4.2.8, 14.16.
                 throw BackendError{ "a nonblocking assignment in a " + std::string(region) +
                                     "-region process (" + std::string(what) + ") is not supported" };
             default:
@@ -343,32 +255,7 @@ void Backend::reject_resume_once(const Ir& ir, std::string_view region, std::str
     }
 }
 
-// Static-subscription order: a topological sort of processes over the
-// blocking-write wake graph (edge P -> Q iff P blocking-writes a signal in
-// Q's sensitivity list). Wait-queue bucket entries fill in subscription
-// order and the FIFO drain pops in bucket order, so subscribing in this
-// order runs producers before consumers within a settle wave: an acyclic
-// blocking cascade settles in one wave regardless of source order.
-//
-// NBA writes are deliberately not edges — a commit lands between drains and
-// starts a fresh wave, so they cannot cause same-wave re-evaluation, and
-// excluding them removes the clocked feedback that would otherwise make
-// every sequential design one big SCC.
-//
-// Cycles (combinational loops): Tarjan SCC + condensation order, so only
-// the processes inside a loop keep declaration order among themselves;
-// everything downstream of the loop is still placed after it. Convergence
-// is unaffected either way — re-wake-on-change still iterates SCCs.
-//
-// Mixed home regions need nothing here. An edge whose endpoints sit in
-// different rings (a program's reactive-home continuous assign feeding a
-// design process, LRM 24.3.2) can never be a same-wave ordering constraint:
-// the two rings drain in separate passes, and the reader is only reached by
-// the active re-settle after the whole reactive drain (emit_active_run), which
-// is exactly 24.3.2's "next iteration of the overall scheduling loop". So a
-// cross-home edge costs at worst a conservative rank, never a lost wave. The
-// other consumer of these edges, comb fusion, refuses to merge across homes
-// outright (compute_fusion_groups).
+// LRM 24.3.2. NBA writes are excluded from wake edges so clocked feedback does not form SCCs.
 void Backend::compute_subscription_order() {
     const auto     all    = mod_.processes();
     const auto     nprocs = static_cast<uint32_t>(all.size());
@@ -383,13 +270,6 @@ void Backend::compute_subscription_order() {
         return;
     }
 
-    // Blocking-written signals of one IR body: Store roots plus out/inout
-    // TaskCall actuals (copy-out writes the actual in the caller). Roots
-    // that are not signals (function locals / formals) are skipped.
-
-    // Per-function write sets, closed transitively over calls (memoized
-    // DFS; an in-progress callee — recursion — contributes what it has so
-    // far, an over- or under-approximation that only perturbs ordering).
     const auto                       nf = static_cast<uint32_t>(mod_.function_count());
     std::vector<std::vector<Signal>> fn_writes(nf);
     std::vector<uint8_t>             fn_state(nf, 0); // 0 new, 1 visiting, 2 done
@@ -408,9 +288,6 @@ void Backend::compute_subscription_order() {
         fn_state[f] = 2;
     };
 
-    // Readers: processes woken by each signal (any edge). One that waits at its head
-    // (waits_at_head) counts like a statically subscribed one: the same writes wake it,
-    // and the order only ranks.
     std::vector<std::vector<uint32_t>> readers(nsigs);
     for (uint32_t k = 0; k < nprocs; ++k) {
         if (all[k].activation != Activation::Always) {
@@ -421,8 +298,6 @@ void Backend::compute_subscription_order() {
         }
     }
 
-    // Adjacency, deduplicated with a per-source stamp. Kept as a member:
-    // the comb-fusion pass reuses these edges for component grouping.
     std::vector<std::vector<uint32_t>>& adj = wake_adj_;
     std::vector<uint32_t>               stamp(nprocs, UINT32_MAX);
     for (uint32_t k = 0; k < nprocs; ++k) {
@@ -443,9 +318,7 @@ void Backend::compute_subscription_order() {
         }
     }
 
-    // Iterative Tarjan. SCCs complete in reverse condensation-topo order
-    // (an SCC finishes only after everything it reaches), so assigning
-    // descending ranks as they complete numbers SCCs in topo order.
+    // Iterative Tarjan.
     std::vector<uint32_t> scc_rank(nprocs, 0);
     uint32_t              next_rank = nprocs; // descending as SCCs complete
     {
@@ -502,9 +375,6 @@ void Backend::compute_subscription_order() {
         }
     }
 
-    // Nontrivial SCC membership (multi-process combinational loop): those
-    // processes have no producer-before-consumer order, so comb fusion
-    // must leave them on the re-wake iteration path.
     {
         std::vector<uint32_t> scc_size(nprocs, 0);
         for (uint32_t k = 0; k < nprocs; ++k) {
@@ -515,21 +385,13 @@ void Backend::compute_subscription_order() {
         }
     }
 
-    // Order by longest-path level in the condensation, not by raw SCC
-    // number: distinct SCC numbers would also order UNRELATED processes by
-    // arbitrary DFS completion, gratuitously shuffling them against
-    // declaration order (measured as a few percent of extra comb
-    // re-evaluation on picorv32). Levels give every process the earliest
-    // slot its producers allow; everything else keeps declaration order
-    // via the stable sort.
+    // Order by condensation longest-path level to avoid shuffling unrelated processes.
     const uint32_t        nscc = nprocs - next_rank;
     const auto            dense = [&](uint32_t p) { return scc_rank[p] - next_rank; };
     std::vector<uint32_t> level(nscc, 0);
     std::vector<uint32_t> by_rank = sub_order_;
     std::stable_sort(by_rank.begin(), by_rank.end(),
                      [&](uint32_t a, uint32_t b) { return scc_rank[a] < scc_rank[b]; });
-    // Cross-SCC edges always point to a higher rank (the successor SCC
-    // completed first), so one ascending pass relaxes in topo order.
     for (const uint32_t u : by_rank) {
         for (const uint32_t v : adj[u]) {
             if (dense(v) != dense(u)) {
@@ -541,14 +403,7 @@ void Backend::compute_subscription_order() {
                      [&](uint32_t a, uint32_t b) { return level[dense(a)] < level[dense(b)]; });
 }
 
-// Which bodies can reach an RNG draw, and which own their state.
-//
-// The `ptr rng` ABI parameter itself is unconditional (declare_function), so
-// this decides only where a state is MATERIALIZED: a process allocates and
-// seeds one in its coroutine frame iff it can reach a draw, and everything
-// else hands callees the module-wide fallback. Must run before
-// compute_fusion_groups, which reads rng_procs_ to keep a reaching process
-// off the thunk path.
+// Must run before compute_fusion_groups.
 void Backend::build_rng_fns() {
     const size_t nfn   = mod_.function_count();
     const auto   procs = mod_.processes();
@@ -556,13 +411,7 @@ void Backend::build_rng_fns() {
     rng_own_.assign(nfn, false);
     rng_procs_.assign(procs.size(), false);
 
-    // Virtual dispatch picks the body out of a vtable SLOT at run time, so a
-    // virtual call reaches every function that can occupy that slot -- the same
-    // union the ref ABI takes (Analysis.cpp). Following the statically named
-    // target alone, as collect_callees does, would miss an override's draw and
-    // silently leave its caller without a state to hand it.
-    // Two numbering spaces: ordinary vtable slots, and the design-wide
-    // interface-method indices an interface-handle dispatch uses (LRM 8.26).
+    // LRM 8.26. Virtual calls reach every override in the slot.
     std::vector<std::vector<FunctionId>> slot_fns;
     std::vector<std::vector<FunctionId>> iface_fns;
     const auto collect = [](std::vector<std::vector<FunctionId>>& into, const std::vector<FunctionId>& from) {
@@ -578,11 +427,7 @@ void Backend::build_rng_fns() {
         collect(iface_fns, vt.iface_slots);
     }
 
-    // Every body whose draws are charged to `ir`'s own state: its callees, the
-    // fork children it spawns and the deferred bodies it ramps (both seed
-    // themselves from this state at the ramp, so this body needs one).
-    // Deliberately NOT MonitorSet: that only registers the body, which the
-    // Postponed drain ramps from main against the module-wide state.
+    // MonitorSet is excluded (ramped from main with the fallback state).
     const auto callees = [&](const Ir& ir, std::vector<FunctionId>& out) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto           i = static_cast<Index>(k);
@@ -620,10 +465,6 @@ void Backend::build_rng_fns() {
         }
     };
 
-    // A body that can outlive the pointer it was handed owns its state instead
-    // of sharing it: a fork child (its parent's frame goes away under join_none
-    // / join_any) and a deferred $strobe / $monitor / action body (ramped now,
-    // resumed in a later region, possibly from main).
     const auto note_detached = [&](const Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto i = static_cast<Index>(k);
@@ -640,8 +481,6 @@ void Backend::build_rng_fns() {
         }
     };
 
-    // Reverse edges, then a worklist from every direct drawer: `rng_fns_[f]`
-    // ends up true iff f can reach a draw.
     std::vector<std::vector<uint32_t>> callers(nfn);
     std::vector<FunctionId>            tmp;
     std::vector<uint32_t>              work;
@@ -681,11 +520,7 @@ void Backend::build_rng_fns() {
             return rng_fns_[static_cast<uint32_t>(c)];
         });
     }
-    // `p.srandom(seed)` / `p.set_randstate(s)` name their target through a HANDLE,
-    // so which thread gets reseeded is not statically known (LRM 9.7, 18.14). A
-    // design that uses any of the three therefore gives every thread its own
-    // generator state instead of letting one share the module-wide fallback --
-    // reseeding that would perturb every other sharer's stream.
+    // LRM 9.7, 18.14. Dynamic process::srandom/set_randstate forces per-thread RNG states.
     if (facts_.uses.process_randstate) {
         std::fill(rng_procs_.begin(), rng_procs_.end(), true);
         for (uint32_t f = 0; f < nfn; ++f) {
@@ -697,10 +532,6 @@ void Backend::build_rng_fns() {
     }
 }
 
-// The module-wide fallback xoshiro256++ state. Created once in run() so main
-// can seed it before anything runs; 32 bytes and one splitmix64 call, paid
-// unconditionally so that every context without a process of its own -- a DPI
-// export thunk, the $monitor ramp -- has a defined stream.
 void Backend::build_rng_global() {
     auto* arrty = llvm::ArrayType::get(llvm::Type::getInt64Ty(ctx_), 4);
     rng_global_ = new llvm::GlobalVariable(env_->llmod, arrty, false,

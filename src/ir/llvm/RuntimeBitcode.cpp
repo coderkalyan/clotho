@@ -1,4 +1,3 @@
-// Links the runtime's own functions, compiled to bitcode at build time, into a generated module.
 
 #include "ir/llvm/RuntimeBitcode.h"
 
@@ -29,15 +28,11 @@ namespace clotho::ir {
 
 namespace {
 
-// The engine functions a design always gets inlined: one element, constant work.
 constexpr std::array<std::string_view, 4> kInlined = { "rt_queue_push_back",
                                                        "rt_queue_push_front",
                                                        "rt_queue_pop_back",
                                                        "rt_queue_pop_front" };
 
-// The engine functions that move a run of elements, and which of their parameters is
-// the element descriptor (runtime/Queue.cpp). A copy of one per descriptor has the
-// stride and the kernel calls folded in; the call to it drops that parameter.
 struct Specialized {
     std::string_view name;
     unsigned         descriptor_param;
@@ -48,25 +43,15 @@ constexpr std::array<Specialized, 3> kSpecialized = {
     Specialized{ "rt_queue_append_range", 2 },
 };
 
-// What the bitcode defines: the seven functions above, and what they call is the
-// runtime's. The rest of the queue's functions (assign, delete_all, move, ...) are the
-// runtime's own and are not in it, so a module that declares only those has nothing
-// to link, and nothing is parsed for it. That includes every design with a queue, whose
-// teardown calls rt_queue_delete_all, and every one without.
 bool is_engine_entry(std::string_view name) {
     return std::ranges::find(kInlined, name) != kInlined.end() ||
            std::ranges::any_of(kSpecialized, [&](const Specialized& s) { return s.name == name; });
 }
 
-// The module's own name for the engine's copy of `name`. It is not the runtime's name:
-// a call that runs at most once keeps calling the runtime's function of that name, and
-// both can be in one module.
 std::string engine_copy_name(std::string_view name) {
     return std::string(name) + ".engine";
 }
 
-// The calls of `f` that may run more than once, which is all of them that the backend
-// has not marked cold (Backend::queue_engine_call).
 std::vector<llvm::CallBase*> repeated_calls(llvm::Function& f) {
     std::vector<llvm::CallBase*> calls;
     for (llvm::User* user : f.users()) {
@@ -78,7 +63,6 @@ std::vector<llvm::CallBase*> repeated_calls(llvm::Function& f) {
     return calls;
 }
 
-// Whether the module calls an engine function from somewhere that may run more than once.
 bool has_repeated_engine_call(llvm::Module& m) {
     for (llvm::Function& f : m) {
         if (f.isDeclaration() && is_engine_entry(f.getName()) && !repeated_calls(f).empty()) {
@@ -88,13 +72,7 @@ bool has_repeated_engine_call(llvm::Module& m) {
     return false;
 }
 
-// The bitcode is compiled for clang's baseline CPU and carries that CPU as string
-// attributes (target-cpu, target-features, tune-cpu, ...). A caller with none, which
-// is every generated function (the target machine picks the CPU), is "conflicting"
-// to the inliner and the call is refused, so they go; what is left are the
-// attributes that describe the code (nounwind, memory, ...). The stack protector and
-// unwind table a distribution's clang adds by default describe the build, not the
-// code, and are not wanted in a design's functions either.
+// Strip target-cpu/features/tune attributes so the inliner does not reject the bitcode.
 void strip_build_attributes(llvm::Function& f) {
     std::vector<std::string> names;
     for (const llvm::Attribute a : f.getAttributes().getFnAttrs()) {
@@ -114,11 +92,6 @@ void strip_build_attributes(llvm::Function& f) {
     }
 }
 
-// Give the engine's copy of every engine function the bitcode defines a name of its own
-// (engine_copy_name), and point the calls that may run more than once at it, with a
-// declaration in `m` for the link to resolve. A call that runs at most once stays a
-// call of the runtime's function, which the bitcode no longer defines under that name,
-// so the link cannot resolve it either. Returns whether any call was pointed there.
 bool route_repeated_calls(llvm::Module& m, llvm::Module& src) {
     for (llvm::Function& f : src) {
         if (!f.isDeclaration() && is_engine_entry(f.getName())) {
@@ -150,10 +123,6 @@ bool route_repeated_calls(llvm::Module& m, llvm::Module& src) {
     return routed;
 }
 
-// `generic` with its descriptor parameter replaced by the constant `ops`, as a new
-// internal function without that parameter. Cloned with the constant propagated and
-// the branches it decides pruned, so what is copied is the code this descriptor
-// needs; the optimizer's own folding does the rest.
 llvm::Function* clone_for_descriptor(llvm::Function& generic, unsigned descriptor_param, llvm::GlobalVariable* ops) {
     const llvm::FunctionType* generic_ty = generic.getFunctionType();
     assert(descriptor_param < generic_ty->getNumParams() && "the descriptor is a parameter");
@@ -176,24 +145,16 @@ llvm::Function* clone_for_descriptor(llvm::Function& generic, unsigned descripto
     llvm::SmallVector<llvm::ReturnInst*, 4> returns;
     llvm::ClonedCodeInfo                    info;
     llvm::CloneAndPruneFunctionInto(clone, &generic, vmap, /*ModuleLevelChanges=*/false, returns, "", info);
-    // Out of line is the point: the copy is shared by every call site with this
-    // descriptor, and inlining it back into each would undo that.
+    // Leave descriptor-specialized copies out of line so call sites share them.
     clone->addFnAttr(llvm::Attribute::NoInline);
     return clone;
 }
 
-// The field numbers of rt_elem_ops (runtime/Runtime.h) the link step reads; the
-// backend's mirror of the struct (ir/llvm/RuntimeAbi.cpp) keeps them in lockstep.
+// Must match rt_elem_ops in Runtime.h and RuntimeAbi.cpp.
 constexpr unsigned kDescriptorKindField   = 0;
 constexpr unsigned kDescriptorStrideField = 2;
 
-// What decides which copy of an engine function a descriptor gets. A plain-bytes
-// element (rt_elem_pod) is moved and copied by its stride alone: the engine reads no
-// other field of its descriptor, and hands it on only to rt_queue_drop_tail, which
-// reads the same two, so every plain-bytes descriptor of one stride can use the copy
-// built for the first, and a design with many such element types (a queue of each
-// width) pays for a few copies, not one per type. Any other descriptor has kernels of
-// its own and so a copy of its own.
+// Plain-bytes descriptors (rt_elem_pod) share copies by stride.
 struct CopyKey {
     const llvm::GlobalVariable* descriptor = nullptr; // null for plain bytes
     uint64_t                    stride     = 0;       // 0 otherwise
@@ -214,8 +175,6 @@ CopyKey copy_key(const llvm::GlobalVariable* ops) {
     return { nullptr, llvm::cast<llvm::ConstantInt>(init->getOperand(kDescriptorStrideField))->getZExtValue() };
 }
 
-// Replace every call to `generic` that names a constant descriptor with a call to that
-// descriptor's copy (copy_key), and drop `generic` when nothing else calls it.
 void specialize_on_descriptor(llvm::Function& generic, unsigned descriptor_param) {
     std::vector<llvm::CallBase*> sites;
     for (llvm::User* user : generic.users()) {
@@ -249,7 +208,6 @@ void specialize_on_descriptor(llvm::Function& generic, unsigned descriptor_param
     }
 }
 
-// What the engine functions linked into `m` are to become (header comment).
 void apply_inlining_policy(llvm::Module& m) {
     for (const std::string_view name : kInlined) {
         if (llvm::Function* f = m.getFunction(engine_copy_name(name)); f != nullptr && !f->isDeclaration()) {
@@ -276,7 +234,6 @@ bool link_runtime_bitcode(llvm::Module& m) {
     const llvm::MemoryBufferRef buffer(llvm::StringRef(reinterpret_cast<const char*>(image.data()), image.size()),
                                        "clotho.runtime.bc");
 
-    // Lazy: only the functions the link asks for are read out of the image.
     auto parsed = llvm::getLazyBitcodeModule(buffer, m.getContext());
     if (!parsed) {
         llvm::report_fatal_error(llvm::Twine("clotho: the embedded runtime bitcode does not parse: ") +
@@ -287,23 +244,16 @@ bool link_runtime_bitcode(llvm::Module& m) {
         return false;
     }
 
-    // The bitcode was compiled for the machine clotho was built on, the module is
-    // for the one it will run on or be built for (--cpu changes the CPU, never the
-    // triple), and generated code reads the queue handle by byte offset, so the
-    // layout of the two is the module's to state.
+    // Keep the module's triple and DataLayout, not the bitcode's.
     src->setTargetTriple(m.getTargetTriple());
     src->setDataLayout(m.getDataLayout());
     for (llvm::Function& f : *src) {
         strip_build_attributes(f);
         if (f.isDeclaration()) {
-            // A declaration the bitcode makes (rt_queue_grow) is as external as the
-            // ones the backend makes: the runtime may sit beyond a direct call's
-            // reach in a JIT.
             f.setDSOLocal(false);
         }
     }
-    // What describes the build (module flags, the compiler's ident, errno's TBAA
-    // node) is not the design's to inherit.
+    // Drop build-specific module flags, ident, and TBAA metadata.
     std::vector<llvm::NamedMDNode*> metadata;
     for (llvm::NamedMDNode& node : src->named_metadata()) {
         metadata.push_back(&node);
@@ -312,8 +262,6 @@ bool link_runtime_bitcode(llvm::Module& m) {
         node->eraseFromParent();
     }
 
-    // Internalize what came in, and only that: the module's own definitions are
-    // not this link's to change.
     const auto internalize = [](llvm::Module& dest, const llvm::StringSet<>& linked) {
         llvm::internalizeModule(dest,
                                 [&linked](const llvm::GlobalValue& gv) { return !linked.contains(gv.getName()); });

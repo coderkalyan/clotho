@@ -1,4 +1,3 @@
-// Runtime checks: bounds, null handles, reference epochs, tagged unions and allocation sites.
 
 #include "ir/Printer.h"
 #include "ir/llvm/Backend.h"
@@ -6,23 +5,12 @@
 
 namespace clotho::ir::backend {
 
-// The index value a report shows: the design's own, widened to i64 with the
-// index expression's own signedness. The bounds checks themselves lean on
-// unsigned wrap to catch a negative index in one compare; a report that
-// reused that value would print 4294967295 where the design wrote -1.
+// Widen with the index's own signedness so a report prints -1 rather than 4294967295.
 llvm::Value* Backend::bounds_index(Index idx_expr) {
     return cast(must_of(idx_expr), 64, true);
 }
 
-// One constant rt_bounds_site per instrumented access. Everything the report
-// knows at compile time lives here instead of in the argument list, which
-// keeps the call to the values that are genuinely dynamic. `left`/`right`
-// are ignored by the runtime when the check passes an extent instead.
-//
-// `idx` locates the index expression and drives the message's location line
-// and caret; `acc` locates the expression being indexed, underlined beside
-// it. Pass the same SourceText for both where there is no separate index
-// (an empty-queue pop).
+// Pass the same SourceText for `idx` and `acc` when there is no separate index.
 llvm::Constant* Backend::bounds_site_global(const SourceText&  idx,
                                             const SourceText&  acc,
                                             const std::string& name,
@@ -32,8 +20,6 @@ llvm::Constant* Backend::bounds_site_global(const SourceText&  idx,
                                             int32_t            width) {
     auto*       i32 = b_.getInt32Ty();
     auto* const rec = bounds_site_ty();
-    // The snippet is the index's line, so an access position on some other
-    // line has no column to underline there.
     const bool  same = acc.line_no == idx.line_no;
     auto*       init =
       llvm::ConstantStruct::get(rec, { b_.CreateGlobalString(idx.where, "bounds.at"),
@@ -53,8 +39,6 @@ llvm::Constant* Backend::bounds_site_global(const SourceText&  idx,
                                     llvm::GlobalValue::PrivateLinkage, init, "clotho.bounds.site");
 }
 
-// The name to report for whatever `lv` addresses. A local / formal has none
-// in the backend (frame slots carry no name), so it says what it is.
 std::string Backend::bounds_name(const LValueInfo& lv) const {
     return lv.is_signal ? mod_.signal(lv.sig).name : std::string("<local>");
 }
@@ -63,21 +47,11 @@ std::string Backend::queue_site_name(const LValueInfo& lv, uint64_t bound) const
     if (bound == 0 || !lv.is_signal) {
         return {};
     }
-    // The declared name alone: the signal's full name carries its instance's path, which
-    // differs between instances that run this code (shared code bakes no instance fact).
+    // Declared name alone so shared code bakes no instance path.
     const std::string& full = mod_.signal(lv.sig).name;
     return full.substr(full.rfind('.') == std::string::npos ? 0 : full.rfind('.') + 1);
 }
 
-// Record an array-element check on `target` (the lvalue the select produces)
-// for later reporting. `named` is the lvalue that knows what was indexed --
-// the same as `target` for an in-place fixed-array select, the base lvalue
-// for a dynamic array or queue whose element lvalue is built fresh. Pass
-// `extent` for a runtime-sized container, or null plus the declared
-// `left`/`right` for one bounded by its declaration.
-//
-// Reported at the access rather than here: a select is not yet a read or a
-// write, and the direction is half the report.
 void Backend::add_elem_bounds_check(LValueInfo&       target,
                                     Index             at,
                                     const LValueInfo& named,
@@ -100,14 +74,7 @@ void Backend::add_elem_bounds_check(LValueInfo&       target,
     });
 }
 
-// Record a packed bit / part-select check (LRM 11.5.1). Unlike an array
-// element, the index the backend sees is the frontend's LSB-relative bit
-// position (lower_packed_offset normalized it against the declared range),
-// so the report names the container by WIDTH rather than by a declared
-// [msb:lsb] it cannot reconstruct. For the usual `[N-1:0]` declaration the
-// two coincide.
-// TODO(xsan): carry the declared range on the select records so a
-// `logic [15:8]` vector reports the index the design actually wrote.
+// LRM 11.5.1. TODO(xsan): carry the declared [msb:lsb] range on select records.
 void Backend::add_select_bounds_check(LValueInfo&          target,
                                       Index                at,
                                       Index                off_expr,
@@ -129,12 +96,7 @@ void Backend::add_select_bounds_check(LValueInfo&          target,
     });
 }
 
-// A string character index (LRM 6.16.2 / 6.16.3). The bound lives only
-// inside rt_string_getc / rt_string_putc, which silently return 0 / do
-// nothing, so unlike every other site this one materializes its own
-// predicate: a length load and two compares, emitted only under the
-// sanitizer. Reported on the spot -- getc is a read and putc a write, with
-// no lvalue to carry the check to.
+// LRM 6.16.2, 6.16.3.
 void Backend::emit_string_bounds_check(Index              at,
                                        llvm::Value*       str,
                                        Index              idx_expr,
@@ -157,11 +119,7 @@ void Backend::emit_string_bounds_check(Index              at,
                        is_write);
 }
 
-// The index argument of a queue method (LRM 7.10.2.2 - 7.10.2.5). Same
-// shape as a string index: the bound is enforced inside the runtime, so the
-// check loads the queue's length itself. `limit` is the largest legal index
-// -- `len` for insert, whose index may equal the size (an append), `len - 1`
-// for delete.
+// LRM 7.10.2.2 - 7.10.2.5. `limit` is `len` for insert, `len - 1` for delete.
 void Backend::emit_queue_bounds_check(Index             at,
                                       llvm::Value*      handle,
                                       Index             idx_expr,
@@ -185,10 +143,7 @@ void Backend::emit_queue_bounds_check(Index             at,
                        /*is_write=*/true);
 }
 
-// pop_front / pop_back on an empty queue (LRM 7.10.2.4 - 7.10.2.5: the
-// result is the Table 7-1 element default, the queue is untouched, and the
-// clause explicitly permits a warning). No index to report -- the finding
-// is that the queue had nothing in it.
+// LRM 7.10.2.4, 7.10.2.5, Table 7-1.
 void Backend::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const LValueInfo& named) {
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
@@ -206,16 +161,7 @@ void Backend::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const L
                        /*is_write=*/false);
 }
 
-// LRM 7.8.6 (P4b): an index that is or contains x or z is an invalid
-// associative-array key. The read-yields-default / write-is-dropped
-// behaviour is already implemented by the `kvalid` gate this wraps
-// (assoc_elem_lvalue); only the WARNING the clause also asks for is new
-// here, and only under --sanitize=bounds -- Clotho's existing, deliberate
-// performance/compliance tradeoff for this whole category of runtime
-// report (matches RT_BOUNDS_EMPTY_POP and friends). `kvalid` null means
-// the key type is 2-state (or has no x/z concept at all -- string, queue,
-// dynamic array, associative array): statically always valid, nothing to
-// report.
+// LRM 7.8.6. Warning is emitted only under --sanitize=bounds; null `kvalid` means statically valid.
 void Backend::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& lv, bool for_write) {
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds) || kvalid == nullptr) {
         return;
@@ -231,11 +177,7 @@ void Backend::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo&
                        for_write);
 }
 
-// One --sanitize=bounds check: a branch on the in-range predicate the access
-// itself uses, into a cold block that reports and falls through. Emitted
-// BEFORE the access, so the report fires whether or not the LRM then lets
-// the access proceed (an out-of-range read still yields the element
-// default, an out-of-range write is still dropped).
+// Emitted before the access so the report fires regardless of whether the access proceeds.
 void Backend::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* bad  = llvm::BasicBlock::Create(ctx_, "bounds.bad", fn);
@@ -244,8 +186,7 @@ void Backend::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
 
     b_.SetInsertPoint(bad);
     auto* const  i32   = b_.getInt32Ty();
-    // bit 0 = write, bit 1 = the index carried x/z, bit 2 = a part-select
-    // that kept its in-range bits.
+    // Bits: 0=write, 1=x/z index, 2=partial part-select.
     llvm::Value* flags = b_.getInt32(is_write ? 1 : 0);
     if (bc.unknown != nullptr) {
         flags = b_.CreateOr(flags, b_.CreateShl(b_.CreateZExt(bc.unknown, i32), b_.getInt32(1)));
@@ -253,7 +194,7 @@ void Backend::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
     if (bc.partial != nullptr) {
         flags = b_.CreateOr(flags, b_.CreateShl(b_.CreateZExt(bc.partial, i32), b_.getInt32(2)));
     }
-    // -1 marks "bounded by the declared range in the site record".
+    // -1 means bounded by the declared range in the site record.
     llvm::Value* extent = bc.extent != nullptr ? bc.extent : b_.getInt64(-1);
     llvm::Value* now    = b_.CreateCall(wheel_now_fn(), { wheel_ });
     b_.CreateCall(bounds_report_fn(), { bc.site, bc.index, extent, flags, now });
@@ -262,17 +203,12 @@ void Backend::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
     b_.SetInsertPoint(cont);
 }
 
-// Drain every check `lv` accumulated on the way to this access. No check
-// exists unless the sanitizer is on, so this is a no-op otherwise and the
-// emitted code is unchanged.
 void Backend::emit_bounds_reports(const LValueInfo& lv, bool is_write) {
     for (const BoundsCheck& bc : lv.bounds_checks) {
         emit_bounds_report(bc, is_write);
     }
 }
 
-// One constant rt_null_site per guarded dereference. Everything the fatal
-// knows is compile-time, so only the simulation time travels as an argument.
 llvm::Constant* Backend::null_site_global(const SourceText& at, NullKind kind) {
     auto* const i32  = b_.getInt32Ty();
     auto* const rec  = null_site_ty();
@@ -287,13 +223,7 @@ llvm::Constant* Backend::null_site_global(const SourceText& at, NullKind kind) {
                                     "clotho.null.site");
 }
 
-// Guard a class-handle dereference against null (LRM 8.4). The handle is raw
-// pointer bits, so an unguarded inttoptr hands the property GEP address zero
-// and the design dies in a segfault that names nothing; this turns it into a
-// located fatal instead. Cost on the hot path is one compare against zero and
-// a not-taken branch, weighted so the cold block sinks out of line; where the
-// same handle value reaches two derefs unchanged, CSE folds the second
-// compare away.
+// LRM 8.4.
 void Backend::emit_null_handle_check(llvm::Value* handle, Index at, NullKind kind) {
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* bad  = llvm::BasicBlock::Create(ctx_, "null.deref", fn);
@@ -313,8 +243,6 @@ void Backend::emit_null_handle_check(llvm::Value* handle, Index at, NullKind kin
     b_.SetInsertPoint(cont);
 }
 
-// One --sanitize=divzero check: a cold block that reports and falls through, so the
-// 2-state divide still gives 0. The branch exists only under the sanitizer.
 void Backend::emit_divzero_check(llvm::Value* divisor_zero) {
     if (!sanitizer_on(config_.sanitizers, Sanitizer::DivZero)) {
         return;
@@ -332,20 +260,12 @@ void Backend::emit_divzero_check(llvm::Value* divisor_zero) {
     b_.SetInsertPoint(cont);
 }
 
-// Check a 4-state value's encoding invariants (EncodingCheck.h) where it is stored,
-// passed, returned or handed to the runtime. `four` is the domain of the IR type the
-// value came from; a 2-state value has no invariants to break.
-//
-// Generated only when Clotho is built with CLOTHO_EXTRA_ASSERTS -- it costs a few
-// bit operations and a branch per value -- and nothing is emitted otherwise. A
-// constant that is well formed folds to no code. A violation is a Clotho bug,
-// reported with the location of the instruction being lowered.
+// Emitted only under CLOTHO_EXTRA_ASSERTS.
 void Backend::emit_encoding_check(Plane v, bool four, Index at) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!four || v.fp != nullptr) {
         return;
     }
-    // A value with no z plane (a never-z select, an elided slot) has none to violate.
     llvm::Value* z   = v.z != nullptr ? v.z : zero(v.mm->getType()->getIntegerBitWidth() / 2);
     llvm::Value* bad = encoding_violated(b_, v.mm, z);
     if (const auto* folded = llvm::dyn_cast<llvm::ConstantInt>(bad); folded != nullptr && folded->isZero()) {
@@ -358,7 +278,7 @@ void Backend::emit_encoding_check(Plane v, bool four, Index at) {
     br->setMetadata(llvm::LLVMContext::MD_prof,
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
     b_.SetInsertPoint(fail);
-    // rt_diag_now rather than the wheel: a function body has no wheel argument.
+    // Use rt_diag_now because function bodies have no wheel argument.
     llvm::Value* now  = b_.CreateCall(rt_fn("rt_diag_now", b_.getInt64Ty(), {}), {});
     auto*        call = b_.CreateCall(encoding_violation_fn(),
                                       { null_site_global(loc_text(at), NullKind::Class), now });
@@ -373,20 +293,12 @@ void Backend::emit_encoding_check(Plane v, bool four, Index at) {
 #endif
 }
 
-// The x/z audit of instruction `i` (SimulationConfig::xz_audit): test the planes
-// of the value lower_inst just computed for it against what the value sweep
-// claims of it. Unknown bits are may & ~must (the encoding keeps must within may),
-// z bits the z plane, and x bits the unknown bits that are not z. A claim with a
-// bit against it ends the run (rt_xz_audit_violation). Only a 4-state packed value
-// is tested: a 2-state, real or string value has no plane to carry x or z, and an
-// lvalue derivation or a statement computes no value here.
+// Only 4-state packed values are audited.
 void Backend::emit_xz_audit(Index i) {
     if (!config_.xz_audit) {
         return;
     }
     const auto found = audit_bits_.find(ir_);
-    // Every body the backend lowers is a process or a function the sweep covered;
-    // one it did not would be a body whose stores no storage fact has seen.
     assert(found != audit_bits_.end() && "the x/z audit lowers a body the value sweep never swept");
     const ValueBits& bits = *found->second;
     const auto       k    = static_cast<uint32_t>(i);
@@ -407,8 +319,6 @@ void Backend::emit_xz_audit(Index i) {
     emit_xz_audit_trap(x_bad, z_bad, i);
 }
 
-// The failing half of an x/z audit check at instruction `at`: when `x_bad` or
-// `z_bad` holds, end the run (rt_xz_audit_violation) naming the planes.
 void Backend::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index at) {
     llvm::Value* bad = b_.CreateOr(x_bad, z_bad);
     if (const auto* folded = llvm::dyn_cast<llvm::ConstantInt>(bad); folded != nullptr && folded->isZero()) {
@@ -422,7 +332,7 @@ void Backend::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index a
     b_.SetInsertPoint(fail);
     llvm::Value* planes =
       b_.CreateOr(b_.CreateZExt(x_bad, b_.getInt32Ty()), b_.CreateShl(b_.CreateZExt(z_bad, b_.getInt32Ty()), 1));
-    // rt_diag_now rather than the wheel: a function body has no wheel argument.
+    // Use rt_diag_now because function bodies have no wheel argument.
     llvm::Value* now  = b_.CreateCall(rt_fn("rt_diag_now", b_.getInt64Ty(), {}), {});
     auto*        call = b_.CreateCall(xz_audit_violation_fn(),
                                       { null_site_global(loc_text(at), NullKind::Class),
@@ -435,10 +345,6 @@ void Backend::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index a
     b_.SetInsertPoint(cont);
 }
 
-// The site record for one dereference of a ref formal, built in the CALLEE:
-// where the stale access is, and the callee's name for the formal. The
-// container's name is not here — the runtime resolves it from the epoch pointer
-// (rt_ref_names), so no part of the report rides on the call.
 llvm::Constant* Backend::ref_site_global(const SourceText& at, std::string_view formal) {
     auto* const i32  = b_.getInt32Ty();
     auto* const rec  = ref_site_ty();
@@ -453,15 +359,7 @@ llvm::Constant* Backend::ref_site_global(const SourceText& at, std::string_view 
                                     "clotho.ref.site");
 }
 
-// Register the design's epoch-to-name table before any process runs
-//. One entry per container signal, keyed by
-// the address of its relocation epoch, which is the only handle a staleness
-// report holds. Signals only: their handles live in the state global at a fixed
-// address, whereas a container in a class body or inside another container's
-// buffer has none to key on and is reported unnamed.
-//
-// Emitted only for a design that can actually produce a report -- one with a
-// ref actual inside a container's buffer -- so the ordinary design pays nothing.
+// Signal handles only; containers in class bodies or other containers have no fixed address.
 void Backend::emit_ref_name_table() {
     if (!facts_.uses.ref_epoch) {
         return;
@@ -476,8 +374,6 @@ void Backend::emit_ref_name_table() {
         }
         auto* const epoch = llvm::dyn_cast<llvm::Constant>(b_.CreateStructGEP(
           handle_slot_ty(info.type), signal_lvalue(sig).base, handle_epoch_field(info.type)));
-        // A signal reached through a runtime anchor load has no constant
-        // address; it cannot be a table key, and is reported unnamed.
         if (epoch == nullptr) {
             continue;
         }
@@ -496,27 +392,9 @@ void Backend::emit_ref_name_table() {
                   { gv, b_.getInt64(rows.size()) });
 }
 
-// Guard one dereference of a `ref` formal against its actual's container
-// having been restructured since the ref was formed.
-// Emitted by local_lvalue, so it covers every read and write through the
-// formal, including those that straddle a task's suspend — which is exactly
-// when a container can move under a live ref.
-//
-// The site record is built HERE, in the callee, and names this dereference:
-// both of its fields are callee knowledge (the formal's name, and where the
-// stale access happens), so no site travels with the call.
-//
-// A place that cannot move passes no chain, and that is nearly every `ref`, so
-// the whole guard is one compare of the chain pointer against null. Behind it
-// the outermost witness is checked inline -- one load, one compare and a
-// not-taken branch, weighted so the cold block sinks out of line -- and a
-// mismatch, or a deeper level to check, goes to rt_ref_check, which walks the
-// chain outermost first: level n's witness lives in level n-1's buffer, so it is
-// only safe to load once level n-1 has been proven current. rt_ref_stale may
-// return (warn mode), so the slow block rejoins rather than trapping.
+// Check the outermost witness inline; walk deeper levels in rt_ref_check (which may return in warn mode).
 void Backend::emit_ref_epoch_check(const RefBinding& rb) {
     if (rb.chain == nullptr) {
-        // Not a bound formal: nothing to check.
         return;
     }
     auto* const fn   = b_.GetInsertBlock()->getParent();
@@ -527,7 +405,6 @@ void Backend::emit_ref_epoch_check(const RefBinding& rb) {
     auto* const check = llvm::BasicBlock::Create(ctx_, "ref.check", fn);
     auto* const moved = llvm::BasicBlock::Create(ctx_, "ref.moved", fn);
     auto* const done  = llvm::BasicBlock::Create(ctx_, "ref.ok", fn);
-    // Both guards are taken on a rare path: a ref that can move, and one that did.
     const auto  rare_true = llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20);
 
     auto* br = b_.CreateCondBr(b_.CreateICmpNE(rb.chain, null), check, done);
@@ -550,12 +427,7 @@ void Backend::emit_ref_epoch_check(const RefBinding& rb) {
     b_.SetInsertPoint(done);
 }
 
-// Guard one tagged-union member access against the union's current tag (LRM
-// 11.9). Cost on the hot path is one equality compare against the member's tag
-// constant (plus, for a 4-state union, one must-vs-may compare that rejects an
-// x/z tag) and a not-taken branch, weighted so the cold block sinks out of
-// line; where the same tag value reaches two accesses unchanged, CSE folds the
-// second compare away.
+// LRM 11.9.
 void Backend::lower_tagged_check(Index i) {
     const auto& p    = ir_->payload(i);
     const auto  info = ir_->extra_data<TaggedCheckInfo>(p.op_extra.extra);
@@ -564,9 +436,7 @@ void Backend::lower_tagged_check(Index i) {
     llvm::Value* const must = must_of(pl, four);
     llvm::Value* const may  = may_of(pl, four);
 
-    // A tag bit that is x or z has must != may, and LRM 11.9 leaves an
-    // uninitialized tagged union's tag bits undefined — such a tag selects no
-    // member, so it must report rather than compare equal to one.
+    // LRM 11.9. Reject x/z tag bits (must != may).
     llvm::Value* const defined = b_.CreateICmpEQ(must, may);
     llvm::Value* const hit =
       b_.CreateICmpEQ(must, llvm::ConstantInt::get(must->getType(), info.expected));
@@ -593,8 +463,6 @@ void Backend::lower_tagged_check(Index i) {
     b_.SetInsertPoint(cont);
 }
 
-// One constant rt_tagged_site per guarded access, plus the member-name table
-// the report indexes by the tag actually held.
 llvm::Constant* Backend::tagged_site_global(const SourceText& at, const TaggedCheckInfo& info) {
     auto* const i32 = b_.getInt32Ty();
     auto* const rec = tagged_site_ty();
@@ -634,10 +502,7 @@ llvm::Constant* Backend::tagged_site_global(const SourceText& at, const TaggedCh
                                     "clotho.tagged.site");
 }
 
-// One constant rt_alloc_site per allocating call. Everything the fatal knows
-// is compile-time, so only the simulation time travels as an argument.
-// `what` is the diagnostic noun naming the container being grown; `name` is its declared
-// name for a report that names it (empty: no name, a null pointer in the record).
+// Empty `name` stores a null pointer in the record.
 llvm::Constant* Backend::alloc_site_global(const SourceText& at, std::string_view what, std::string_view name) {
     auto* const i32  = b_.getInt32Ty();
     auto* const rec  = alloc_site_ty();
