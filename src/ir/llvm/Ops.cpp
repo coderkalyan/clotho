@@ -342,7 +342,8 @@ bool Backend::selects_whole(const LValueInfo& lv) {
 }
 
 bool Backend::is_zero_const(llvm::Value* v) {
-    return peepholes::is_const_zero(v);
+    const auto* c = llvm::dyn_cast<llvm::ConstantInt>(v);
+    return c != nullptr && c->isZero();
 }
 
 // LRM 6.6, Tables 6-2 to 6-4.

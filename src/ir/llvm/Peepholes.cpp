@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include <llvm/ADT/APInt.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Intrinsics.h>
 
@@ -21,37 +22,9 @@ llvm::Value* zext_or_trunc(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t to) {
 
 } // namespace
 
-bool is_const_zero(const llvm::Value* v) {
-    const auto* c = llvm::dyn_cast<llvm::ConstantInt>(v);
-    return c != nullptr && c->isZero();
-}
-
-ConstZeroBranch classify_zero_branch(const llvm::Value* v) {
-    const auto* c = llvm::dyn_cast<llvm::ConstantInt>(v);
-    if (c == nullptr) {
-        return ConstZeroBranch::Dynamic;
-    }
-    return c->isZero() ? ConstZeroBranch::Zero : ConstZeroBranch::NonZero;
-}
-
 bool check_is_statically_false(const llvm::Value* bad) {
-    return is_const_zero(bad);
-}
-
-bool guard_is_const_zero(const llvm::Value* ok) {
-    return is_const_zero(ok);
-}
-
-ConstZeroBranch classify_assoc_key_unknown(const llvm::Value* ux) {
-    return classify_zero_branch(ux);
-}
-
-bool agg_key_is_statically_valid(const llvm::Value* valid) {
-    return valid != nullptr && llvm::isa<llvm::Constant>(valid);
-}
-
-bool array_init_needs_z_store(const llvm::APInt& zbits) {
-    return !zbits.isAllOnes();
+    const auto* c = llvm::dyn_cast<llvm::ConstantInt>(bad);
+    return c != nullptr && c->isZero();
 }
 
 llvm::Value* byte_reverse(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width) {
@@ -119,7 +92,9 @@ llvm::Value* replicate(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t pw, uint32
 namespace clotho::ir::backend {
 
 // Emission-time IR-triple peephole: match `[Concat, lvalue leaf, Store]` to build
-// directly into the target (alias-safe). Skip waited-on strings because the
+// directly into the target (alias-safe). Essential for linear string appends:
+// makes dst == src so rt_string_concat appends in place with amortized growth
+// (str_append: 896 ms O(n^2) -> 1.2 ms O(n)). Skip waited-on strings because the
 // before-value is needed to detect changes.
 bool Backend::forwarded_string_store(Index j) {
     if (ir_->tag(j) != Inst::Tag::Store) {

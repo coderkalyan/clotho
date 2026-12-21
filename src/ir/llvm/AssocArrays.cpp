@@ -189,9 +189,6 @@ Backend::AssocKeySpan Backend::normalize_agg_key(const Guarded& key_lv, const As
     llvm::Value*   any_x   = nullptr;
     emit_agg_key_bytes(info.key_ty, key_lv, scratch, arr_ty, 0, any_x, info.is_signed);
     llvm::Value* valid = any_x == nullptr ? nullptr : b_.CreateNot(any_x);
-    if (peepholes::agg_key_is_statically_valid(valid)) {
-        valid = nullptr; // every leaf 2-state: statically valid
-    }
     return { scratch, b_.getInt32(nbytes), valid };
 }
 
@@ -333,10 +330,6 @@ llvm::Value* Backend::integral_key_valid(Plane pl, bool four) {
         return nullptr;
     }
     llvm::Value* ux = any_unknown(pl, four);
-    // A literal x/z key folds `any_unknown()` to constant true.
-    if (const auto kind = peepholes::classify_assoc_key_unknown(ux); kind != peepholes::ConstZeroBranch::Dynamic) {
-        return kind == peepholes::ConstZeroBranch::Zero ? nullptr : b_.getInt1(false);
-    }
     return b_.CreateNot(ux);
 }
 

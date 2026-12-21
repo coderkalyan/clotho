@@ -1643,14 +1643,6 @@ void Backend::lower_inst(Index i) {
                 llvm::Value* node = b_.CreateCall(RUNTIME_FN(rt_event_timer_new), { handle });
                 b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, node, ticks, event_delay_thunk() });
             };
-            if (const auto kind = peepholes::classify_zero_branch(ticks); kind != peepholes::ConstZeroBranch::Dynamic) {
-                if (kind == peepholes::ConstZeroBranch::Zero) {
-                    emit_event_pend_guarded(handle);
-                } else {
-                    schedule();
-                }
-                return;
-            }
             auto* fn    = b_.GetInsertBlock()->getParent();
             auto* zbb   = llvm::BasicBlock::Create(ctx_, "evdelay.zero", fn);
             auto* nzbb  = llvm::BasicBlock::Create(ctx_, "evdelay.sched", fn);

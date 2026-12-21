@@ -1712,14 +1712,6 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
         b_.CreateCall(RUNTIME_FN(rt_intra_now), { rec });
     };
 
-    if (const auto kind = peepholes::classify_zero_branch(ticks); kind != peepholes::ConstZeroBranch::Dynamic) {
-        if (kind == peepholes::ConstZeroBranch::Zero) {
-            immediate();
-        } else {
-            schedule();
-        }
-        return;
-    }
     auto* zbb   = llvm::BasicBlock::Create(ctx_, "intra.zero", fn_);
     auto* nzbb  = llvm::BasicBlock::Create(ctx_, "intra.sched", fn_);
     auto* contb = llvm::BasicBlock::Create(ctx_, "intra.armed", fn_);
@@ -1830,24 +1822,15 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     };
     auto immediate = [&] { b_.CreateCall(RUNTIME_FN(rt_inertial_cb), { rec, nullp }); };
 
-    if (const auto kind = peepholes::classify_zero_branch(ticks); kind != peepholes::ConstZeroBranch::Dynamic) {
-        if (kind == peepholes::ConstZeroBranch::Zero) {
-            immediate();
-        } else {
-            schedule();
-        }
-        b_.CreateBr(contb);
-    } else {
-        auto* zbb  = llvm::BasicBlock::Create(ctx_, "inertial.zero", fn_);
-        auto* nzbb = llvm::BasicBlock::Create(ctx_, "inertial.sched", fn_);
-        b_.CreateCondBr(b_.CreateICmpEQ(ticks, b_.getInt64(0)), zbb, nzbb);
-        b_.SetInsertPoint(zbb);
-        immediate();
-        b_.CreateBr(contb);
-        b_.SetInsertPoint(nzbb);
-        schedule();
-        b_.CreateBr(contb);
-    }
+    auto* zbb  = llvm::BasicBlock::Create(ctx_, "inertial.zero", fn_);
+    auto* nzbb = llvm::BasicBlock::Create(ctx_, "inertial.sched", fn_);
+    b_.CreateCondBr(b_.CreateICmpEQ(ticks, b_.getInt64(0)), zbb, nzbb);
+    b_.SetInsertPoint(zbb);
+    immediate();
+    b_.CreateBr(contb);
+    b_.SetInsertPoint(nzbb);
+    schedule();
+    b_.CreateBr(contb);
     b_.SetInsertPoint(contb);
 }
 
