@@ -705,7 +705,7 @@ llvm::FunctionCallee Backend::keybuf_end_fn() {
 }
 
 llvm::FunctionCallee Backend::key_span_eq_fn() {
-    return rt_fn("rt_key_span_eq", b_.getInt8Ty(),
+    return rt_fn("rt_key_span_eq", b_.getInt32Ty(),
                  { raw_ptr_ty(), b_.getInt32Ty(), raw_ptr_ty(), b_.getInt32Ty() });
 }
 

@@ -893,7 +893,7 @@ Plane Backend::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref ty
     llvm::Value* la = b_.CreateLoad(b_.getInt32Ty(), kla);
     llvm::Value* pb = b_.CreateLoad(raw_ptr_ty(), kpb);
     llvm::Value* lb = b_.CreateLoad(b_.getInt32Ty(), klb);
-    llvm::Value* same_key = b_.CreateICmpNE(b_.CreateCall(key_span_eq_fn(), { pa, la, pb, lb }), b_.getInt8(0));
+    llvm::Value* same_key = b_.CreateICmpNE(b_.CreateCall(key_span_eq_fn(), { pa, la, pb, lb }), b_.getInt32(0));
     auto* clear = llvm::BasicBlock::Create(ctx_, "aeq.clear", fn);
     b_.CreateCondBr(same_key, vals, clear);
     b_.SetInsertPoint(clear);
