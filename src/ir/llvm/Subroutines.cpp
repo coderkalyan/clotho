@@ -425,7 +425,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // needed at all, seeds from it. The one thing that can still change it is
     // an `expect` (LRM 16.17), which moves the thread to Reactive for good and
     // so has to be read at each park rather than folded (see home_ptr).
-    body_home_is_runtime_ = ir_has_expect_wait(proc.ir);
+    body_home_is_runtime_ = queries_.ir_has_expect_wait(proc.ir);
     home_ptr_             = nullptr;
     home_arg_             = nullptr;
 
@@ -461,7 +461,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // heap. A fused group's members share one coroutine, so any member that can
     // decides for the whole frame.
     const bool gc_frame = std::ranges::any_of(members, [&](uint32_t m) {
-                              return frame_may_hold_gc_ref(all[m]);
+                              return queries_.frame_may_hold_gc_ref(all[m]);
                           });
     if (gc_frame) {
         frame_bytes();
@@ -1456,14 +1456,14 @@ void Backend::lower_function(FunctionId id) {
     // The body's LEXICAL home region (LRM 24.3.1): Reactive when reactive code
     // -- a program block, an assertion action block -- is what reaches it. Only
     // meaningful for a body one KIND of caller reaches; see reactive_home.
-    in_reactive_home_fn_ = is_reactive_home_fn(id);
+    in_reactive_home_fn_ = queries_.is_reactive_home_fn(id);
     cur_program_inst_    = program_exit_owner_of(id);
     // Take the home from the calling THREAD instead of folding it when the body
     // has no single lexical answer -- reached from both reactive and ordinary
     // code, LRM 24.3.1's "inherits the scheduling region of the thread that
     // calls it" -- or when an `expect` can move that thread's home mid-body
     // (LRM 16.17). See home_ptr.
-    body_home_is_runtime_ = is_shared_home_fn(id) || ir_has_expect_wait(f.ir);
+    body_home_is_runtime_ = queries_.is_shared_home_fn(id) || queries_.ir_has_expect_wait(f.ir);
     home_ptr_         = nullptr;
     cur_is_task_      = false;
     gen_slot_         = nullptr;
@@ -1508,7 +1508,7 @@ void Backend::lower_function(FunctionId id) {
     // the value to have to survive.
     home_arg_ = nullptr;
     fn_->getArg(home_param_index(/*is_task=*/false))->setName("home");
-    if (design_uses_home_arg_) {
+    if (queries_.design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/false));
     }
     // A function takes no wheel parameter, but the clock is a global, so event
@@ -1638,9 +1638,9 @@ void Backend::lower_task(FunctionId id) {
     // that matter: a task suspends, so its park sites are where the home region
     // is actually spent. LRM 24.5's `module ... task T; #5; endtask` called from
     // a program is exactly the shared case body_home_is_runtime_ names.
-    in_reactive_home_fn_  = is_reactive_home_fn(id);
+    in_reactive_home_fn_  = queries_.is_reactive_home_fn(id);
     cur_program_inst_     = program_exit_owner_of(id);
-    body_home_is_runtime_ = is_shared_home_fn(id) || ir_has_expect_wait(f.ir);
+    body_home_is_runtime_ = queries_.is_shared_home_fn(id) || queries_.ir_has_expect_wait(f.ir);
     home_ptr_         = nullptr;
     cur_is_task_      = true;
     runs_once_        = false; // and a task
@@ -1706,7 +1706,7 @@ void Backend::lower_task(FunctionId id) {
     // Register this frame only when it can hold a reference into the collected
     // heap (frame_may_hold_gc_ref); a task whose frame cannot holds nothing the
     // collector needs to find, so it pays neither the link nor the unlink.
-    const bool gc_frame = frame_may_hold_gc_ref(f);
+    const bool gc_frame = queries_.frame_may_hold_gc_ref(f);
     if (gc_frame) {
         frame_bytes();
     }
@@ -1803,7 +1803,7 @@ void Backend::lower_task(FunctionId id) {
     // the spawning thread's current home (lower_fork), not with a lexical one.
     home_arg_ = nullptr;
     fn_->getArg(home_param_index(/*is_task=*/true))->setName("home");
-    if (design_uses_home_arg_) {
+    if (queries_.design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/true));
     }
     acts_node_ = nullptr;
@@ -2164,7 +2164,7 @@ void Backend::emit_copyout(const Function& f) {
         if (is_agg_abi(f.param_types[k])) {
             // The actual may be a class property or design state, which the caller
             // cannot have remembered for a store that happens now.
-            if (reaches_class_handle(f.param_types[k])) {
+            if (queries_.reaches_class_handle(f.param_types[k])) {
                 emit_gc_note_ref_store(fn_->getArg(base),
                                        nullptr,
                                        env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(f.param_types[k])));
@@ -2176,7 +2176,7 @@ void Backend::emit_copyout(const Function& f) {
         // A dynamic-array / queue output / inout formal deep-copies its frame
         // handle back into the caller's handle (the single passed pointer).
         if (is_handle_type(f.param_types[k])) {
-            if (reaches_class_handle(f.param_types[k])) {
+            if (queries_.reaches_class_handle(f.param_types[k])) {
                 emit_gc_note_ref_store(fn_->getArg(base),
                                        nullptr,
                                        env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(f.param_types[k])));
@@ -2199,7 +2199,7 @@ void Backend::emit_copyout(const Function& f) {
         const Plane v = lower_load(local_lvalue(k));
         // A class or event handle is one word stored through the caller's pointer, which in a
         // process is a state signal, so the store is logged here (rt_gc_note_ref_store).
-        if (reaches_class_handle(f.param_types[k])) {
+        if (queries_.reaches_class_handle(f.param_types[k])) {
             emit_gc_note_ref_store(fn_->getArg(base), nullptr, sizeof(void*));
         }
         b_.CreateStore(v.mm, fn_->getArg(base));
@@ -2542,7 +2542,7 @@ bool Backend::task_call_opens_frame(const Function& tf, std::span<const Index> a
             continue;
         }
         const Ref type = tf.param_types[k];
-        if (!reaches_class_handle(type) || is_handle_type(type)) {
+        if (!queries_.reaches_class_handle(type) || is_handle_type(type)) {
             continue;
         }
         const Guarded& lv = lvalue_of(args[k]);

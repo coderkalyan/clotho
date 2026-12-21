@@ -409,8 +409,8 @@ Backend::WaitCounts Backend::wait_counts() const {
     // everything else is already covered by `chains`; additive rather than a
     // replacement, so a design without a fork keeps exactly its previous
     // capacities and cannot regress.
-    if (fork_child_count() != 0) {
-        const BodyActivations            act = body_activations();
+    if (queries_.fork_child_count() != 0) {
+        const DesignQueries::BodyActivations            act = queries_.body_activations();
         std::vector<std::array<size_t, 3>> fork_dyn(n, { 0, 0, 0 });
         for (size_t fi = 0; fi < mod_.function_count(); ++fi) {
             const Function& f = mod_.function(static_cast<FunctionId>(fi));
@@ -436,7 +436,7 @@ Backend::WaitCounts Backend::wait_counts() const {
                     }
                     seen.push_back(key);
                     auto& slot = fork_dyn[static_cast<uint32_t>(we.signal)][we.edge];
-                    slot       = std::min(slot + act.mult[fi], kMaxForkRingSlots);
+                    slot       = std::min(slot + act.mult[fi], DesignQueries::kMaxForkRingSlots);
                 }
             }
         }

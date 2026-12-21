@@ -1090,7 +1090,7 @@ bool Backend::is_intra_target(Signal sig) const {
 // Only an aggregate or an array gets here -- a scalar handle target is refused in the frontend --
 // and the answer is the type's, so a design that stages no handle emits exactly what it did.
 bool Backend::intra_rec_rooted(const SignalSlot& s) {
-    return (s.is_agg || s.is_array) && reaches_class_handle(s.ir_type);
+    return (s.is_agg || s.is_array) && queries_.reaches_class_handle(s.ir_type);
 }
 
 // Index of an aggregate record's payload; the mask follows it. The payload is a byte image of
@@ -1776,7 +1776,7 @@ uint32_t Backend::agg_max_leaf_bytes(Ref type) {
 // the start of the payload, which after `i32 nbytes` would be 4 bytes off a word boundary
 // and invisible to the scan (the same reason as intra_agg_payload).
 bool Backend::agg_rec_rooted(const SignalSlot& s) {
-    return reaches_class_handle(s.ir_type);
+    return queries_.reaches_class_handle(s.ir_type);
 }
 
 uint32_t Backend::agg_rec_payload(const SignalSlot& s) {

@@ -214,111 +214,6 @@ llvm::Constant* Backend::ramp_arg(uint32_t s) {
     return ensure_ctx(anchors_[aid]);
 }
 
-// Whether the design has anything to sample. A design with no concurrent
-// assertions must pay nothing for this region existing.
-bool Backend::has_preponed() const {
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Preponed) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether any Final process files a `cover` site's counts. Only asked with `--coverage` on.
-bool Backend::has_cover_sites() const {
-    for (const Process& p : mod_.processes()) {
-        if (p.activation != Activation::Final) {
-            continue;
-        }
-        for (size_t i = 0; i < p.ir.inst_count(); ++i) {
-            const auto at = static_cast<Index>(i);
-            if (p.ir.tag(at) == Inst::Tag::Severity &&
-                p.ir.extra_data<SeverityInfo>(p.ir.payload(at).extra).level == static_cast<uint32_t>(Severity::Cover)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-// Whether any process runs in the Observed region. A design with no
-// concurrent assertions must pay nothing for the region existing.
-bool Backend::has_observed() const {
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Observed) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether any process belongs to the reactive region set by being program
-// code (LRM 24.3): a program block's `initial`, or a continuous construct
-// declared inside a program, whose home is Reactive too (24.3.1). Either
-// presence alone means the design needs the reactive region set even with no
-// concurrent assertion anywhere -- and a program whose only member is an
-// `assign` has no Activation::Reactive process at all, so both arms are
-// load-bearing. A design with no program pays nothing, exactly like
-// has_observed.
-bool Backend::has_program() const {
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Reactive || p.reactive_home) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether any process is a reactive-home CONTINUOUS one: a program's port copy,
-// `assign`, or the resolver of a net a program drives (LRM 24.3.1, 24.3.2).
-// Narrower than has_program(), which a program with only `initial`s satisfies as
-// well: only a continuous process needs the reactive continuous ring, and a
-// design without one emits the two-ring scheduler it always did.
-// ir::Process::reactive_home is set on Activation::Always processes only, so this
-// is "any reactive-home process that is not an `initial`".
-bool Backend::has_reactive_continuous() const {
-    for (const Process& p : mod_.processes()) {
-        if (p.reactive_home) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether any process is a program block's `initial` PROCEDURE (LRM 24.3).
-// Deliberately narrower than has_program(): the clause's two rules -- terminate
-// a program's descendant threads when all its `initial`s have ended, then end
-// the simulation when every program's have -- count `initial` procedures, and a
-// program's reactive-home continuous code (24.3.1) is not one and never reaches
-// an end. Keyed on the activation alone so it cannot start answering yes for
-// one.
-bool Backend::has_program_initial() const {
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Reactive) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether any process runs in the Re-NBA region. A design with no clocking
-// block pays nothing for the region existing, exactly like has_observed.
-bool Backend::has_renba() const {
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::ReNba) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether `id` is reachable as reactive code (build_reactive_fns).
-bool Backend::is_reactive_fn(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < reactive_fns_.size() && reactive_fns_[k];
-}
-
 // The LRM 24.3 live-program counter: how many program `initial` procedures
 // have not yet completed, DESIGN-WIDE. Created on first use, so a design with
 // no program never emits it.
@@ -338,7 +233,7 @@ llvm::Constant* Backend::program_live_ptr() {
         auto* i32        = llvm::Type::getInt32Ty(ctx_);
         program_live_gv_ = new llvm::GlobalVariable(root_env_->llmod, i32, false,
                                                     llvm::GlobalValue::InternalLinkage,
-                                                    llvm::ConstantInt::get(i32, program_proc_count_),
+                                                    llvm::ConstantInt::get(i32, queries_.program_proc_count()),
                                                     "clotho.program_live");
     }
     return sym(program_live_gv_);
@@ -365,7 +260,7 @@ void Backend::build_program_instances() {
     const size_t nproc = all.size();
     program_inst_procs_.clear();
     program_inst_of_proc_.clear();
-    if (!has_program_initial()) {
+    if (!queries_.has_program_initial()) {
         return;
     }
     program_inst_of_proc_.assign(nproc, kNoProgramInst);
@@ -813,7 +708,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
     // against it. Only for a design that has a covergroup, or `cover` statements under
     // `--coverage` (whose report needs the path): rt_cover_init would otherwise be a
     // declaration nothing needs, and the runtime treats an uninitialized model as an empty one.
-    if (!mod_.cover_types.empty() || (!config_.coverage_report.empty() && has_cover_sites())) {
+    if (!mod_.cover_types.empty() || (!config_.coverage_report.empty() && queries_.has_cover_sites())) {
         b_.CreateCall(cover_init_fn(), { cover_config_global() });
     }
     emit_gc_root_tables();
@@ -941,7 +836,7 @@ void Backend::ensure_active_queue() {
     // join_any / join_none are unbounded and rejected by the frontend until
     // V2's growable ring.
     const auto cap =
-      std::bit_ceil(std::max<size_t>(mod_.processes().size() + fork_ring_slots(), 1));
+      std::bit_ceil(std::max<size_t>(mod_.processes().size() + queries_.fork_ring_slots(), 1));
     active_mask_   = static_cast<uint32_t>(cap - 1);
     ring_mask_gv_  = new llvm::GlobalVariable(root_env_->llmod, i32, true, llvm::GlobalValue::InternalLinkage,
                                               llvm::ConstantInt::get(i32, active_mask_), "clotho.ring_mask");
@@ -1149,7 +1044,7 @@ void Backend::emit_len_full_check(llvm::IRBuilder<>& b, llvm::Value* len, llvm::
 // guard has to cover a design that disables but never forks -- which it did not
 // when the gate was `design_forks()` alone.
 bool Backend::ring_guard_wanted() {
-    return design_forks() || design_uses_disable_ || design_uses_process_;
+    return queries_.design_forks() || design_uses_disable_ || design_uses_process_;
 }
 
 // Whether a park must be CLAIMABLE: the per-arm heap `#delay` record with its
@@ -1457,32 +1352,6 @@ llvm::Value* Backend::parked_handle(llvm::IRBuilder<>& b, llvm::Value* handle) {
     return b.CreateIntToPtr(b.CreateOr(b.CreatePtrToInt(handle, i64), tag), llvm::PointerType::getUnqual(ctx_));
 }
 
-// Whether `ir` executes an `expect`, i.e. whether its home region can change
-// while it runs. Direct occurrences only: an expect inside a task would need
-// the region to travel up the call chain to the process's frame, which this
-// per-frame slot cannot do, and the `expect` lowering refuses that shape.
-bool Backend::ir_has_expect_wait(const Ir& ir) {
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        if (ir.tag(static_cast<Index>(k)) == Inst::Tag::ExpectWait) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Whether `ir` holds a `#delay`. Asked of a reactive-home body so run() knows
-// to create the re-inactive batch before anything lowers: a `#0` in reactive
-// code parks there rather than in the inactive queue (emit_zero_delay_push),
-// and lower_finish has to see the batch to empty it.
-bool Backend::ir_has_delay(const Ir& ir) {
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        if (ir.tag(static_cast<Index>(k)) == Inst::Tag::Delay) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // Wake a parked handle into the ring it named when it parked. Branch-free
 // like the rest of the scheduler: the two rings share queue_arr_ty_ and
 // active_mask_, so only the array and the tail counter differ and both are
@@ -1730,7 +1599,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // which is what the longjmp did.
     // A design with no $finish anywhere cannot set the flag, so it gets the
     // plain edge and pays nothing at all.
-    if (design_has_finish()) {
+    if (queries_.design_has_finish()) {
         auto* fincheck = llvm::BasicBlock::Create(ctx_, "active.finished", fn);
         b_.CreateCondBr(b_.CreateICmpNE(hd, tl), body, fincheck);
         b_.SetInsertPoint(fincheck);
@@ -1861,7 +1730,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // Queue empty: this instant has fully settled.
     b_.SetInsertPoint(wcheck);
     // The Observed region has code of its own: a body, or a report to flush.
-    if (has_observed() || design_uses_observed_ || design_uses_defer_) {
+    if (queries_.has_observed() || design_uses_observed_ || design_uses_defer_) {
         emit_trace_region(RT_TRACE_REG_OBSERVED);
     }
     // Observed region (LRM 4.4.2.5): run the processes that evaluate property
@@ -1875,7 +1744,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // build_reactive_fns). Unlike Preponed its stores are ordinary design writes,
     // NOT silent_stores_: it may wake an Active process, and the active set is
     // re-settled when it does.
-    if (has_observed()) {
+    if (queries_.has_observed()) {
         emit_run_once(Activation::Observed, wheel, procs);
         // An Observed body's stores are ordinary design writes, so it can wake
         // an Active process. The LRM's time-slot loop always re-enters the
@@ -1923,7 +1792,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         // Re-NBA (LRM 4.4.2.8), the reactive region set's dual of the NBA
         // region. Gated on has_nba exactly as nba.check/nba.commit are: a
         // design that stages no nonblocking updates emits none of it.
-        auto* rncheck   = (has_nba || has_renba()) ? llvm::BasicBlock::Create(ctx_, "re_nba.check", fn) : rdone;
+        auto* rncheck   = (has_nba || queries_.has_renba()) ? llvm::BasicBlock::Create(ctx_, "re_nba.check", fn) : rdone;
         auto* rncommit  = has_nba ? llvm::BasicBlock::Create(ctx_, "re_nba.commit", fn) : nullptr;
         auto* ripromote = has_re_inactive
           ? llvm::BasicBlock::Create(ctx_, "re_inactive.promote", fn) : nullptr;
@@ -1963,7 +1832,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         // The $finish test sits on the queue-empty edge for the reason it does
         // in the active drain: a cooperative finish empties this ring itself
         // (lower_finish), so the wave it was in ends on the next trip here.
-        if (design_has_finish()) {
+        if (queries_.design_has_finish()) {
             auto* rfin = llvm::BasicBlock::Create(ctx_, "reactive.finished", fn);
             b_.CreateCondBr(ready, rbody, rfin);
             b_.SetInsertPoint(rfin);
@@ -2072,7 +1941,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             b_.CreateBr(reactive_in);
         }
 
-        if (has_nba || has_renba()) {
+        if (has_nba || queries_.has_renba()) {
             // Re-NBA (LRM 4.4.2.8). Both reactive queues have settled here, so
             // anything still staged was staged BY reactive code: the NBA region
             // ran and drained long before the Observed region pended any of
@@ -2099,7 +1968,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             // nonblocking write to the same variable arbitrary.
             // Run once (LRM 4.4.2.8), like the Observed ones; their stores are ordinary
             // design writes for the same reason: a driven signal must wake its readers.
-            if (has_renba()) {
+            if (queries_.has_renba()) {
                 emit_run_once(Activation::ReNba, wheel, procs);
             }
             if (has_nba) {
@@ -2248,7 +2117,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // (LRM 10.3.3) both belong at the top of a new time step, ahead of the
     // active drain, and in that order: sampling precedes every update of
     // the step it names, including a CA release.
-    const bool preponed = has_preponed();
+    const bool preponed = queries_.has_preponed();
     if (preponed || !inertial_sigs_.empty()) {
         emit_trace_region(RT_TRACE_REG_PREPONED);
     }

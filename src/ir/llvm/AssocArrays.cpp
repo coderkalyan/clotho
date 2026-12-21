@@ -1080,7 +1080,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
         const Type& at = std::get<Type>(mod_.pool.get(aa.assoc_type));
         if (at.right == 0) {
             const Ref key_type = static_cast<Ref>(at.fields_id);
-            if ((is_handle_type(key_type) || is_agg_abi(key_type)) && reaches_class_handle(key_type)) {
+            if ((is_handle_type(key_type) || is_agg_abi(key_type)) && queries_.reaches_class_handle(key_type)) {
                 key_bytes =
                   std::max<uint64_t>(2 * sizeof(void*),
                                      env_->llmod.getDataLayout().getTypeAllocSize(

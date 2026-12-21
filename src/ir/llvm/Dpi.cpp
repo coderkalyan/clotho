@@ -433,7 +433,7 @@ Backend::DpiCallerSave Backend::dpi_publish_caller() {
         saved.proc = b_.CreateLoad(raw_ptr_ty(), dpi_caller_proc_gv(), "dpi.proc.save");
         b_.CreateStore(proc_arg(), dpi_caller_proc_gv());
     }
-    if (design_uses_home_arg_) {
+    if (queries_.design_uses_home_arg()) {
         // ... and its scheduling home region (LRM 24.3.1), which decides where a
         // `#0` inside the exported task lands. callee_home() is this thread's
         // answer here, exactly as at an ordinary task call.
@@ -822,7 +822,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
     // function inherits nothing because no thread called it; an exported task
     // inherits the region of the thread that did, which is what decides where a
     // `#0` inside it would land.
-    argv.push_back(ex.is_task && design_uses_home_arg_
+    argv.push_back(ex.is_task && queries_.design_uses_home_arg()
                      ? static_cast<llvm::Value*>(b_.CreateLoad(b_.getInt8Ty(), dpi_caller_home_gv(), "dpi.home"))
                      : static_cast<llvm::Value*>(b_.getInt8(0)));
     for (size_t k = 0; k < ex.arg_ctypes.size(); ++k) {

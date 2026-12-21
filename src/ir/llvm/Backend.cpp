@@ -45,7 +45,7 @@ void Backend::run() {
     if (stat_on(config_.stats, Stat::CombFuse)) {
         report_comb_fuse_stat();
     }
-    may_finish_ = compute_may_finish(); // before any body: lower_call reads it
+    may_finish_ = queries_.compute_may_finish(); // before any body: lower_call reads it
     // The running thread's report generation (LRM 16.4.2) is published through one global,
     // made here and only when some body needs it. Bodies the runtime ramps on its own
     // (a $strobe / $monitor / action-block body) are threads nothing can flush: they publish
@@ -91,35 +91,35 @@ void Backend::run() {
     // a descendant at all -- with no fork anywhere a program `initial` has
     // none, the walk is provably empty, and a program-only design keeps paying
     // nothing for the blocks.
-    design_uses_process_ = facts_.uses.process || (has_program_initial() && design_forks());
+    design_uses_process_ = facts_.uses.process || (queries_.has_program_initial() && queries_.design_forks());
     design_uses_suspend_ = facts_.uses.process_suspend;
     design_uses_status_  = facts_.uses.process_status;
     // The reactive region set (LRM 4.4.2.5 - 4.4.2.7): wanted when there is
     // pass/fail code to schedule, a process in Observed that could schedule
     // some, or a program block, whose `initial` procedures run in Reactive
     // (LRM 24.3). Everything it costs sits behind this one flag.
-    design_uses_reactive_ = facts_.uses.reactive || has_observed() || has_program() || has_renba();
+    design_uses_reactive_ = facts_.uses.reactive || queries_.has_observed() || queries_.has_program() || queries_.has_renba();
     // A program's port copy, `assign` or net resolver (LRM 24.3.1) is what the
     // reactive continuous ring and its tag exist for, so a design with only
     // `initial`s or assertions in Reactive emits the two-ring scheduler it always did.
-    design_uses_reactive_cont_ = has_reactive_continuous();
+    design_uses_reactive_cont_ = queries_.has_reactive_continuous();
     if (design_uses_reactive_) {
         // Before any body lowers: the classification decides which region a #0
         // inside reactive code parks in, both queues have to exist ahead of
         // lower_finish, which empties whichever of them were created, and
         // build_shared_home_fns decides the SIGNATURE every subroutine ramp
         // gets (see declare_task), so it has to precede declare_function.
-        build_reactive_fns();
+        queries_.build_reactive_fns();
         reject_unsupported_reactive_code(); // after build_reactive_fns: walks its classification
-        build_program_fns();
-        build_shared_home_fns(); // after both: intersects their two closures
+        queries_.build_program_fns();
+        queries_.build_shared_home_fns(); // after both: intersects their two closures
         build_program_instances();
         build_program_exit_owners(); // after build_program_instances: seeds from its partition
         ensure_reactive_queue();
         if (design_uses_reactive_cont_) {
             ensure_reactive_cont_queue();
         }
-        if (reactive_has_delay_) {
+        if (queries_.reactive_has_delay()) {
             ensure_re_inactive_queue();
         }
     }

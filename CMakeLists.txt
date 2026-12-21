@@ -613,6 +613,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Typing.cpp
   src/ir/Verify.cpp
   src/ir/Analysis.cpp
+  src/ir/DesignQueries.cpp
   src/ir/Eval.cpp
   src/ir/Feedback.cpp
   src/ir/Stability.cpp
