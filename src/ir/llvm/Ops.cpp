@@ -27,9 +27,6 @@ llvm::Value* Backend::range_bits(uint32_t W, llvm::Value* lo, llvm::Value* hi) {
 
 // Poison-free and saturating: |s| >= W yields 0.
 llvm::Value* Backend::align_shl(llvm::Value* v, llvm::Value* s, uint32_t W) {
-    if (llvm::Value* folded = peepholes::align_shl_const(b_, v, s, W)) {
-        return folded;
-    }
     auto*        st   = s->getType();
     llvm::Value* neg  = b_.CreateICmpSLT(s, llvm::ConstantInt::get(st, 0));
     llvm::Value* amt  = b_.CreateSelect(neg, b_.CreateNeg(s), s);
@@ -278,11 +275,7 @@ void Backend::store_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, llv
     llvm::Value*   p     = bit_words(b_, ptr, field_bits, lo, n, ty, shift);
     const auto     width = ty->getIntegerBitWidth();
     const auto     align = field_bits <= 64 ? llvm::MaybeAlign() : llvm::MaybeAlign(8);
-    if (peepholes::store_bits_is_full(shift, n, width)) {
-        b_.CreateAlignedStore(v, p, align);
-        return;
-    }
-    llvm::Value* old  = b_.CreateAlignedLoad(ty, p, align);
+    llvm::Value*   old   = b_.CreateAlignedLoad(ty, p, align);
     llvm::Value* mask = llvm::ConstantInt::get(ctx_, llvm::APInt::getBitsSet(width, shift, shift + n));
     llvm::Value* put  = b_.CreateShl(cast(v, width, false), shift);
     b_.CreateAlignedStore(b_.CreateOr(b_.CreateAnd(old, b_.CreateNot(mask)), put), p, align);
@@ -1009,8 +1002,13 @@ Plane Backend::lower_bnot(Plane a, bool four) {
     if (!four) {
         return two_val(b_.CreateNot(a.mm));
     }
-    const uint32_t w = width_of(a, four);
-    return { peepholes::bnot_swap_4s(b_, a.mm, w), zero(w) };
+    // Invert both packed planes and rotate by w to swap must/may (~may, ~must).
+    const uint32_t w       = width_of(a, four);
+    auto*          wide    = int_ty(2 * w);
+    llvm::Value*   notted  = b_.CreateNot(a.mm);
+    llvm::Value*   amount  = llvm::ConstantInt::get(wide, w);
+    llvm::Value*   swapped = b_.CreateIntrinsic(llvm::Intrinsic::fshl, { wide }, { notted, notted, amount });
+    return { swapped, zero(w) };
 }
 
 Plane Backend::lower_reduce(Inst::Tag tag, Plane a, bool four) {
@@ -1518,7 +1516,7 @@ struct Pieces {
 };
 
 Piece piece_of(llvm::Value* v, uint32_t w) {
-    return peepholes::is_const_zero(v) ? Piece{ nullptr, w } : Piece{ v, w };
+    return Piece{ v, w };
 }
 
 llvm::Value* widen(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t to) {

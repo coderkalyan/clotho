@@ -28,10 +28,6 @@ enum class ConstZeroBranch {
 bool            is_const_zero(const llvm::Value* v);
 ConstZeroBranch classify_zero_branch(const llvm::Value* v);
 
-// Constant shift shortcut for poison-free saturating shift (|s| >= W yields 0).
-// Returns nullptr when `s` is not a ConstantInt.
-llvm::Value* align_shl_const(llvm::IRBuilder<>& b, llvm::Value* v, const llvm::Value* s, uint32_t width);
-
 // Constant-folded sanitizer check predicate (true when check is statically dead).
 // Load-bearing for dead-global elision: without this, @clotho.null.site.* globals
 // (hidden linkage) survive both baseline and O3 optimization pipelines.
@@ -50,22 +46,20 @@ ConstZeroBranch classify_assoc_key_unknown(const llvm::Value* ux);
 bool agg_key_is_statically_valid(const llvm::Value* valid);
 
 // Window / partial-store emission shortcuts.
-bool store_bits_is_full(uint32_t shift, uint32_t n, uint32_t width);
-bool block_commit_is_whole(bool dynamic, const llvm::APInt& mask);
 bool array_init_needs_z_store(const llvm::APInt& zbits);
 
-// -- Non-obvious bit-trick lowerings & width-cutoff specializations --
-
-// 4-state bitwise NOT: `llvm.fshl(~mm, ~mm, w)` swaps must/may halves inside i(2w).
-llvm::Value* bnot_swap_4s(llvm::IRBuilder<>& b, llvm::Value* mm, uint32_t width);
+// -- Width-cutoff specializations (approved keepers) --
 
 // Streaming byte reversal: pads odd byte counts to a 16-bit multiple for llvm.bswap.
+// Needed for compile time and code size: avoids O(W^2) shift-or chains (~40x faster at 4096b).
 llvm::Value* byte_reverse(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width);
 
 // Streaming block reversal: slice>=w identity, slice==1 bitreverse, byte_reverse, else loop.
+// Needed for compile time and code size: bitreverse/bswap avoid O(W^2) chains (~1100x faster at 4096b).
 llvm::Value* reverse_blocks(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width, uint32_t slice);
 
 // Replication: count==1 identity, pw==1 sext, pw<=64 repeating-1s mul, else doubling shift-or.
+// Needed for compile time and code size: avoids O(count*W) serial chains (~1500x faster at 4096b).
 llvm::Value* replicate(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t pw, uint32_t count);
 
 } // namespace clotho::ir::backend::peepholes

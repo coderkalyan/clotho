@@ -34,18 +34,6 @@ ConstZeroBranch classify_zero_branch(const llvm::Value* v) {
     return c->isZero() ? ConstZeroBranch::Zero : ConstZeroBranch::NonZero;
 }
 
-llvm::Value* align_shl_const(llvm::IRBuilder<>& b, llvm::Value* v, const llvm::Value* s, uint32_t width) {
-    const auto* c = llvm::dyn_cast<llvm::ConstantInt>(s);
-    if (c == nullptr) {
-        return nullptr;
-    }
-    const int64_t k = c->getSExtValue();
-    if (k <= -int64_t{ width } || k >= int64_t{ width }) {
-        return llvm::ConstantInt::get(b.getIntNTy(width), 0);
-    }
-    return k == 0 ? v : k > 0 ? b.CreateShl(v, k) : b.CreateLShr(v, -k);
-}
-
 bool check_is_statically_false(const llvm::Value* bad) {
     return is_const_zero(bad);
 }
@@ -62,23 +50,8 @@ bool agg_key_is_statically_valid(const llvm::Value* valid) {
     return valid != nullptr && llvm::isa<llvm::Constant>(valid);
 }
 
-bool store_bits_is_full(uint32_t shift, uint32_t n, uint32_t width) {
-    return shift == 0 && n == width;
-}
-
-bool block_commit_is_whole(bool dynamic, const llvm::APInt& mask) {
-    return !dynamic && mask.isAllOnes();
-}
-
 bool array_init_needs_z_store(const llvm::APInt& zbits) {
     return !zbits.isAllOnes();
-}
-
-llvm::Value* bnot_swap_4s(llvm::IRBuilder<>& b, llvm::Value* mm, uint32_t width) {
-    auto*        wide   = b.getIntNTy(2 * width);
-    llvm::Value* notted = b.CreateNot(mm);
-    llvm::Value* amount = llvm::ConstantInt::get(wide, width);
-    return b.CreateIntrinsic(llvm::Intrinsic::fshl, { wide }, { notted, notted, amount });
 }
 
 llvm::Value* byte_reverse(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width) {

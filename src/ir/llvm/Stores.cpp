@@ -571,39 +571,27 @@ void Backend::emit_block_commit_body(uint32_t id) {
         llvm::Value*      old_z    = nullptr;
         llvm::Value*      new_z    = nullptr;
 
-        if (peepholes::block_commit_is_whole(bs.dynamic, bs.mask)) {
-            // Whole-signal (or full-width) target: copy the planes directly.
-            new_mm = b_.CreateLoad(mmty, sh_mm);
-            b_.CreateStore(new_mm, live_mm);
-            if (s.has_z) {
-                old_z = b_.CreateLoad(zty, live_z);
-                new_z = b_.CreateLoad(zty, sh_z);
-                b_.CreateStore(new_z, live_z);
-            }
-        } else {
-            // Masked RMW: mask is a compile-time immediate for a static-select
-            // target, or the runtime dirty field for a dynamic-select one.
-            llvm::Value* maskw = bs.dynamic
-                                   ? static_cast<llvm::Value*>(b_.CreateLoad(zty, shadow_ptr(s, s.sh_mask_field)))
-                                   : static_cast<llvm::Value*>(llvm::ConstantInt::get(zty, bs.mask));
-            // A 2-state (iW) word masks directly; a packed (i2W) word replicates
-            // the W-bit mask into both must|may halves.
-            llvm::Value* mm_mask = !s.four_state ? maskw
-                                                 : b_.CreateOr(b_.CreateZExt(maskw, mmty),
-                                                               b_.CreateShl(b_.CreateZExt(maskw, mmty),
-                                                                            llvm::ConstantInt::get(mmty, W)));
-            llvm::Value* sh_mm_v = b_.CreateLoad(mmty, sh_mm);
-            new_mm = b_.CreateOr(b_.CreateAnd(old_mm, b_.CreateNot(mm_mask)), b_.CreateAnd(sh_mm_v, mm_mask));
-            b_.CreateStore(new_mm, live_mm);
-            if (s.has_z) {
-                old_z                = b_.CreateLoad(zty, live_z);
-                llvm::Value* sh_z_v  = b_.CreateLoad(zty, sh_z);
-                new_z = b_.CreateOr(b_.CreateAnd(old_z, b_.CreateNot(maskw)), b_.CreateAnd(sh_z_v, maskw));
-                b_.CreateStore(new_z, live_z);
-            }
-            if (bs.dynamic) {
-                b_.CreateStore(zero(W), shadow_ptr(s, s.sh_mask_field)); // clear for next instant
-            }
+        // Masked RMW: mask is a compile-time immediate for a static-select
+        // target, or the runtime dirty field for a dynamic-select one.
+        llvm::Value* maskw = bs.dynamic ? static_cast<llvm::Value*>(b_.CreateLoad(zty, shadow_ptr(s, s.sh_mask_field)))
+                                        : static_cast<llvm::Value*>(llvm::ConstantInt::get(zty, bs.mask));
+        // A 2-state (iW) word masks directly; a packed (i2W) word replicates
+        // the W-bit mask into both must|may halves.
+        llvm::Value* mm_mask =
+          !s.four_state ? maskw
+                        : b_.CreateOr(b_.CreateZExt(maskw, mmty),
+                                      b_.CreateShl(b_.CreateZExt(maskw, mmty), llvm::ConstantInt::get(mmty, W)));
+        llvm::Value* sh_mm_v = b_.CreateLoad(mmty, sh_mm);
+        new_mm               = b_.CreateOr(b_.CreateAnd(old_mm, b_.CreateNot(mm_mask)), b_.CreateAnd(sh_mm_v, mm_mask));
+        b_.CreateStore(new_mm, live_mm);
+        if (s.has_z) {
+            old_z               = b_.CreateLoad(zty, live_z);
+            llvm::Value* sh_z_v = b_.CreateLoad(zty, sh_z);
+            new_z               = b_.CreateOr(b_.CreateAnd(old_z, b_.CreateNot(maskw)), b_.CreateAnd(sh_z_v, maskw));
+            b_.CreateStore(new_z, live_z);
+        }
+        if (bs.dynamic) {
+            b_.CreateStore(zero(W), shadow_ptr(s, s.sh_mask_field)); // clear for next instant
         }
         // The wake a blocking store to this signal makes (edge facts, the buckets of
         // its instance's record, `<= @e` triggers), then its dump-var touch, which
