@@ -6193,7 +6193,7 @@ private:
     // The wake slots of every process (clotho.wake), indexed by wake slot.
     llvm::GlobalVariable*               wake_gv_      = nullptr;
     uint32_t                            n_wake_       = 0;
-    // `clotho.run_once(table, count, wheel)` (run_once_fn), and the table of each
+    // `clotho.run_once(table, count, wheel, stops)` (run_once_fn), and the table of each
     // activation emit_run_once has built, with its row count: the Preponed table is
     // walked from two sites and built once.
     llvm::Function* run_once_fn_ = nullptr;
