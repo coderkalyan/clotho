@@ -269,6 +269,30 @@ void Lowerer::declare_capture_formals(const RandSeqCtx&        rs,
     }
 }
 
+// The declared formals of a `rand join` operand's `plan` and `step`, each a reference
+// to the driver's cell for it (bind_rand_join_formal). For a formal a fork child of
+// the block captures that cell holds the activation's box handle instead, so every
+// unit, and every child any unit forks, shares the one variable (LRM 18.17.7).
+void Lowerer::declare_rand_join_formals(const RsProd&            p,
+                                        const RandSeqCtx&        rs,
+                                        FnCtx&                   ctx,
+                                        std::vector<ir::Ref>&    param_types,
+                                        std::vector<ir::ArgDir>& arg_dirs) {
+    for (const FormalArgumentSymbol* fa : p.arguments) {
+        const uint32_t k = fn_local(*fa);
+        if (rs.fork_refs.contains(fa)) {
+            if (fa->direction == slang::ast::ArgumentDirection::Ref) {
+                refuse_ref_capture(*fa);
+            }
+            const ir::Ref cls  = box_class_for(*fa, lower_type(fa->getType()));
+            ctx.local_types[k] = cls;
+            ctx.boxed[fa]      = { k, cls };
+        }
+        param_types.push_back(ctx.local_types[k]);
+        arg_dirs.push_back(ir::ArgDir::Ref);
+    }
+}
+
 // The matching actuals, resolved in whichever body is making the call: the
 // enclosing procedural body at the randsequence statement, or a production's own
 // frame when one production calls another. value_lvalue and capture_handle both
@@ -478,7 +502,16 @@ void Lowerer::build_production(const RsProd& p, const RandSeqCtx& rs, ir::Functi
         const ir::Index dst  = b.local(ctx.randseq_abort, bit1, l);
         const ir::Index zero = b.constant(module_.pool.put_int(bit1, 0), l);
         b.binary(ir::Inst::Tag::Store, dst, zero, l);
+        // A formal a fork child of the block captures: one variable per activation
+        // (LRM 18.17.7, "arguments passed down to a production are available
+        // throughout the production"), boxed as a subroutine's formal is.
+        for (const FormalArgumentSymbol* fa : p.arguments) {
+            if (rs.fork_refs.contains(fa)) {
+                box_formal_capture(*fa, b, l);
+            }
+        }
         gen_production(p, rs, b);
+        sync_capture_boxes(b, l, false);
     } catch (const LowerError& e) {
         b.rollback(body_mark);
         failure = e;
@@ -543,11 +576,7 @@ void Lowerer::build_production_plan(const RsProd& p, const RandSeqCtx& rs, ir::F
     ctx.randseq_abort = anon_local(make_int_type(1, false));
     // As `step`: a reference to the driver's activation cell, so `plan`'s weight
     // expressions read exactly what the units will.
-    for (const FormalArgumentSymbol* fa : p.arguments) {
-        param_types.push_back(lower_type(fa->getType()));
-        arg_dirs.push_back(ir::ArgDir::Ref);
-        fn_local(*fa);
-    }
+    declare_rand_join_formals(p, rs, ctx, param_types, arg_dirs);
     declare_capture_formals(rs, ctx, param_types, arg_dirs);
 
     const ir::Builder::Mark   body_mark = b.mark();
@@ -650,11 +679,7 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
     // a per-call copy: `step` is entered once per unit, so a copy would lose an
     // `input` the body mutated and would repeat an `output` copy-out at every
     // unit. bind_rand_join_formal set the cells up.
-    for (const FormalArgumentSymbol* fa : p.arguments) {
-        param_types.push_back(lower_type(fa->getType()));
-        arg_dirs.push_back(ir::ArgDir::Ref);
-        fn_local(*fa);
-    }
+    declare_rand_join_formals(p, rs, ctx, param_types, arg_dirs);
     // Then the rule variables, in rand_join_rule_vars' order. Registering each
     // symbol against its ref formal is all it takes: value_lvalue resolves a
     // reference to one straight to the formal's slot, so gen_rule's ordinary
@@ -864,6 +889,7 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
         std::vector<ir::Index>  formals;  // one lvalue per declared formal
         std::vector<ir::Index>  rulevars; // one lvalue per (rule, result variable)
         std::vector<CopyOutArg> outs;     // output / inout copy-backs, run once at the end
+        std::vector<RandJoinBox> unbox;    // boxed output / inout formals, copied back first
     };
     std::vector<Operand> ops;
     ops.reserve(rule.prods.size());
@@ -894,7 +920,9 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
             fail("randsequence production argument count mismatch");
         }
         for (size_t k = 0; k < op.prod->arguments.size(); k++) {
-            op.formals.push_back(bind_rand_join_formal(*op.prod->arguments[k], *op.item->args[k], op.outs, b, l));
+            const FormalArgumentSymbol& fa = *op.prod->arguments[k];
+            op.formals.push_back(
+              bind_rand_join_formal(fa, *op.item->args[k], rs.fork_refs.contains(&fa), op.outs, op.unbox, b, l));
         }
         // LRM 18.17.7's implicit result variables. Default-initialized here and
         // not per unit: a slot written by one unit is read by a later one, and a
@@ -989,8 +1017,13 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
 
     // One copy-out per output / inout formal, after the last unit: the
     // production's activation spans the whole interleaving, so LRM 18.17.7's
-    // "similar to a task call" puts its completion here and not at each unit.
+    // "similar to a task call" puts its completion here and not at each unit. A
+    // boxed formal's value is in its box, so the cell is brought up to date first.
     for (const Operand& op : ops) {
+        for (const RandJoinBox& bx : op.unbox) {
+            const ir::Index box = box_field_lvalue(b.unary(ir::Inst::Tag::Load, bx.handle, l), bx.cls, b, l);
+            emit_place_copy(bx.cell, box, bx.type, b, l);
+        }
         emit_call_copyouts(op.outs, b, l);
     }
 }
@@ -1006,9 +1039,16 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
 // Everything else takes a driver-frame cell: copied in for `input` / `inout`,
 // default-initialized for `output`, and recorded in `outs` for the single
 // copy-back the caller runs after the interleaving finishes.
+//
+// A formal a fork child of the block captures (`boxed`) is passed as a second cell
+// holding the activation's box, initialized from the first, so a child forked by
+// one unit shares the variable with every later unit. An `output` / `inout` one
+// is listed in `unbox` so the box is copied back into the cell before the copy-out.
 ir::Index Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
                                          const Expression&           actual_expr,
+                                         bool                        boxed,
                                          std::vector<CopyOutArg>&    outs,
+                                         std::vector<RandJoinBox>&   unbox,
                                          ir::Builder&                b,
                                          ir::SourceLoc               l) {
     const auto dir = fa.direction;
@@ -1045,7 +1085,17 @@ ir::Index Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
     if (dir != slang::ast::ArgumentDirection::In) {
         outs.push_back(CopyOutArg{ cell, actual, lower_type(*actual->type), &fa.getType(), agg, pty });
     }
-    return cell;
+    if (!boxed) {
+        return cell;
+    }
+    const ir::Ref   cls    = box_class_for(fa, pty);
+    const ir::Index handle = make_arg_temp(cls, b, l);
+    b.binary(ir::Inst::Tag::Store, handle, b.class_new(cls, l), l);
+    emit_place_copy(box_field_lvalue(b.unary(ir::Inst::Tag::Load, handle, l), cls, b, l), cell, pty, b, l);
+    if (dir != slang::ast::ArgumentDirection::In) {
+        unbox.push_back({ cell, handle, cls, pty });
+    }
+    return handle;
 }
 
 // Every implicit result variable of every rule of `p`, in rule order then
@@ -1408,6 +1458,7 @@ void Lowerer::emit_abort_check(ir::Builder& b, ir::SourceLoc l) {
     }
     const ir::Ref bit1 = make_int_type(1, false);
     b.open_region();
+    sync_capture_boxes(b, l, false);
     b.ret_void(l);
     const ir::ExtraSlice abort_region = b.close_region();
     b.open_region();
