@@ -310,7 +310,7 @@ llvm::Value* Backend::intra_id_value(Signal sig) {
 // LRM 15.5.5.1. Assigned on first use for declared events.
 llvm::Value* Backend::trigger_id_value(Signal sig, uint32_t edge) {
     if (mod_.signal(sig).is_event) {
-        return b_.CreateCall(event_trig_id_fn(), { event_obj_for(sig) });
+        return b_.CreateCall(RUNTIME_FN(rt_event_trig_id), { event_obj_for(sig) });
     }
     return id_value(sig, static_cast<IdFamily>(static_cast<uint32_t>(IdFamily::TrigPos) + edge),
                     static_cast<uint32_t>(trigger_id(sig, edge)));

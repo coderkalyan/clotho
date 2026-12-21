@@ -393,7 +393,7 @@ llvm::Constant* Backend::class_finalizer_fn(Ref class_ref) {
     if (process) {
         // Block pointer stored as a 2-state word so the collector never follows it.
         llvm::Value* w = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(root_ty, body, hdr));
-        b_.CreateCall(proc_obj_release_fn(), { b_.CreateIntToPtr(w, raw_ptr_ty()), body });
+        b_.CreateCall(RUNTIME_FN(rt_proc_obj_release), { b_.CreateIntToPtr(w, raw_ptr_ty()), body });
     }
     for (const Field& fld : flds) {
         const uint32_t idx = hdr + f++;
@@ -542,10 +542,10 @@ void Backend::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, 
                              ? base
                              : b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, c.offset);
         if (op == GcRootOp::Remove) {
-            b_.CreateCall(gc_container_remove_fn(), { ptr });
+            b_.CreateCall(RUNTIME_FN(rt_gc_container_remove), { ptr });
             continue;
         }
-        b_.CreateCall(gc_container_add_fn(),
+        b_.CreateCall(RUNTIME_FN(rt_gc_container_add),
                       { ptr, b_.getInt32(gc_container_kind(c.type)), elem_ops_for(c.type) });
     }
 }
@@ -630,7 +630,7 @@ void Backend::emit_gc_root_tables() {
     }
     assert(emitted <= by_region.size() && "one table per region at most");
     emit_rows(root_rows, ptr, "clotho.gcroots.regions", [&](llvm::Value* row) {
-        b_.CreateCall(gc_roots_add_fn(), { b_.CreateLoad(ptr, row) });
+        b_.CreateCall(RUNTIME_FN(rt_gc_roots_add), { b_.CreateLoad(ptr, row) });
     });
     std::vector<bool> shadow_roots(anchors_.size() + 1, false);
     for (const SignalSlot& s : slots_) {
@@ -649,7 +649,7 @@ void Backend::emit_gc_root_tables() {
           range_ty, { sym(shadow), b_.getInt64(dl.getTypeAllocSize(shadow->getValueType())) }));
     }
     emit_rows(shadow_rows, range_ty, "clotho.gcshadows.regions", [&](llvm::Value* row) {
-        b_.CreateCall(gc_range_add_fn(),
+        b_.CreateCall(RUNTIME_FN(rt_gc_range_add),
                       { b_.CreateLoad(ptr, b_.CreateStructGEP(range_ty, row, 0)),
                         b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(range_ty, row, 1)) });
     });
@@ -665,13 +665,13 @@ void Backend::emit_gc_nba_queues() {
     for (const Signal sig : array_nba_sigs_) {
         const SignalSlot& s = slot_of(sig);
         if (queries_.reaches_class_handle(s.ir_type)) {
-            b_.CreateCall(gc_nba_words_add_fn(), { b_.getInt32(arr_idx(sig)), stride_of(arr_rec_ty(s)) });
+            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(arr_idx(sig)), stride_of(arr_rec_ty(s)) });
         }
     }
     for (const Signal sig : agg_nba_sigs_) {
         const SignalSlot& s = slot_of(sig);
         if (agg_rec_rooted(s)) {
-            b_.CreateCall(gc_nba_words_add_fn(), { b_.getInt32(agg_buf_idx(sig)), stride_of(agg_rec_ty(s)) });
+            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(agg_buf_idx(sig)), stride_of(agg_rec_ty(s)) });
         }
     }
     for (const Signal sig : handle_nba_sigs_) {
@@ -681,7 +681,7 @@ void Backend::emit_gc_nba_queues() {
         }
         llvm::StructType* rt     = handle_rec_ty(sig);
         const uint32_t    offset = static_cast<uint32_t>(dl.getStructLayout(rt)->getElementOffset(1));
-        b_.CreateCall(gc_nba_container_add_fn(),
+        b_.CreateCall(RUNTIME_FN(rt_gc_nba_container_add),
                       { b_.getInt32(handle_buf_idx(sig)), stride_of(rt), b_.getInt32(offset),
                         b_.getInt32(gc_container_kind(type)), elem_ops_for(type) });
     }
@@ -869,7 +869,7 @@ void Backend::emit_gc_frame_resumed() {
     llvm::CondBrInst* br = b_.CreateCondBr(b_.CreateICmpEQ(ran, b_.getInt8(0), "gc.retired"), retired, done);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
     b_.SetInsertPoint(retired);
-    auto* call = b_.CreateCall(gc_frame_ran_fn(), { gc_frame_node_ });
+    auto* call = b_.CreateCall(RUNTIME_FN(rt_gc_frame_ran), { gc_frame_node_ });
     call->addFnAttr(llvm::Attribute::Cold);
     b_.CreateBr(done);
     b_.SetInsertPoint(done);
@@ -960,7 +960,7 @@ llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
 
     b_.SetInsertPoint(slow);
     llvm::Value* slow_hdl =
-      b_.CreateCall(gc_alloc_slow_fn(),
+      b_.CreateCall(RUNTIME_FN(rt_gc_alloc_slow),
                     { gc_mutator_cur(), b_.getInt64(size), map,
                       site != nullptr ? site : llvm::Constant::getNullValue(raw_ptr_ty()) },
                     "gc.slowhdl");
@@ -992,7 +992,7 @@ llvm::Value* Backend::gc_mutator_cur() {
         llvm::BasicBlock& entry = fn->getEntryBlock();
         b_.SetInsertPoint(&entry, entry.getFirstInsertionPt());
     }
-    gc_mutator_cur_ = b_.CreateCall(gc_mutator_fn(), {}, "gc.mut");
+    gc_mutator_cur_ = b_.CreateCall(RUNTIME_FN(rt_gc_mutator_current), {}, "gc.mut");
     b_.SetInsertPoint(saved_bb, saved_pt);
     return gc_mutator_cur_;
 }
@@ -1013,7 +1013,7 @@ void Backend::emit_gc_safepoint(llvm::Value* wheel) {
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     b_.SetInsertPoint(collect);
-    b_.CreateCall(gc_safepoint_slow_fn(), {});
+    b_.CreateCall(RUNTIME_FN(rt_gc_safepoint_slow), {});
     const bool weak_waits = std::ranges::any_of(mod_.weak_classes(), [&](const WeakClass& weak) {
         return mod_.change_notify(weak.class_ref, weak.referent_field) != nullptr;
     });
@@ -1064,7 +1064,7 @@ void Backend::emit_gc_barrier(llvm::Value* owner) {
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     b_.SetInsertPoint(remember);
-    auto* call = b_.CreateCall(gc_remember_fn(), { owner });
+    auto* call = b_.CreateCall(RUNTIME_FN(rt_gc_remember), { owner });
     call->addFnAttr(llvm::Attribute::Cold);
     b_.CreateBr(done);
     b_.SetInsertPoint(done);
@@ -1121,7 +1121,7 @@ void Backend::carry_gc_place(LValueInfo& to, const LValueInfo& from) {
 void Backend::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, uint64_t bytes) {
     assert(slot != nullptr && "a ref store names the place it aliases");
     auto* null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-    auto* call = b_.CreateCall(gc_note_ref_store_fn(), { slot, chain != nullptr ? chain : null, b_.getInt64(bytes) });
+    auto* call = b_.CreateCall(RUNTIME_FN(rt_gc_note_ref_store), { slot, chain != nullptr ? chain : null, b_.getInt64(bytes) });
     call->addFnAttr(llvm::Attribute::Cold);
 }
 
@@ -1169,7 +1169,7 @@ void Backend::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite wha
     llvm::CondBrInst* br = b_.CreateCondBr(clean, cold, done);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
     b_.SetInsertPoint(cold);
-    auto* call = b_.CreateCall(gc_note_state_store_fn(), { addr, b_.getInt64(span) });
+    auto* call = b_.CreateCall(RUNTIME_FN(rt_gc_note_state_store), { addr, b_.getInt64(span) });
     call->addFnAttr(llvm::Attribute::Cold);
     b_.CreateBr(done);
     b_.SetInsertPoint(done);

@@ -344,7 +344,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     if (!gc_frame) {
         frame_bytes();
     }
-    auto* mem = b_.CreateCall(alloc_fn(), { b_.CreateAdd(size, align) });
+    auto* mem = b_.CreateCall(RUNTIME_FN(rt_alloc), { b_.CreateAdd(size, align) });
     b_.CreateBr(begin_bb);
 
     b_.SetInsertPoint(begin_bb);
@@ -395,7 +395,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     b_.CreateCondBr(b_.CreateICmpNE(freed, null), free_bb, coro_ret_bb_);
 
     b_.SetInsertPoint(free_bb);
-    b_.CreateCall(free_fn(), { freed });
+    b_.CreateCall(RUNTIME_FN(rt_free), { freed });
     b_.CreateBr(coro_ret_bb_);
 
     b_.SetInsertPoint(coro_ret_bb_);
@@ -415,7 +415,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
     if (rng_procs_[proc_index]) {
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
-        b_.CreateCall(urandom_seed_fn(), { rng_slot_, b_.CreateZExt(proc_index_value(proc_index), b_.getInt64Ty()) });
+        b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, b_.CreateZExt(proc_index_value(proc_index), b_.getInt64Ty()) });
     } else {
         rng_slot_ = sym(rng_global_);
     }
@@ -997,7 +997,7 @@ void Backend::deinit_body_strings() {
         auto* br      = b_.CreateCondBr(owns, release, done);
         br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
         b_.SetInsertPoint(release);
-        each_string([&](llvm::Value* slot) { b_.CreateCall(str_deinit_fn(), { slot }); });
+        each_string([&](llvm::Value* slot) { b_.CreateCall(RUNTIME_FN(rt_string_deinit), { slot }); });
         b_.CreateBr(done);
         b_.SetInsertPoint(done);
     }
@@ -1265,7 +1265,7 @@ void Backend::lower_task(FunctionId id) {
     if (!gc_frame) {
         frame_bytes();
     }
-    auto* mem = b_.CreateCall(alloc_fn(), { b_.CreateAdd(size, align) });
+    auto* mem = b_.CreateCall(RUNTIME_FN(rt_alloc), { b_.CreateAdd(size, align) });
     b_.CreateBr(begin_bb);
 
     b_.SetInsertPoint(begin_bb);
@@ -1291,7 +1291,7 @@ void Backend::lower_task(FunctionId id) {
         gen_slot_ = b_.CreateAlloca(raw_ptr_ty(), nullptr, "gen");
         llvm::Value* init;
         if (f.is_fork_child && facts_.fn_report[static_cast<uint32_t>(id)] != 0) {
-            gen_cell = init = b_.CreateCall(gen_cell_alloc_fn(), {});
+            gen_cell = init = b_.CreateCall(RUNTIME_FN(rt_gen_cell_alloc), {});
         } else if (f.is_fork_child || gen_root_[static_cast<uint32_t>(id)] != 0) {
             init = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
         } else {
@@ -1310,7 +1310,7 @@ void Backend::lower_task(FunctionId id) {
     if (rng_own_[static_cast<uint32_t>(id)] && rng_fns_[static_cast<uint32_t>(id)]) {
         llvm::Value* seed = emit_xoshiro_next(rng_slot_);
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
-        b_.CreateCall(urandom_seed_fn(), { rng_slot_, seed });
+        b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });
     }
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
     // as a child of the spawning thread. A plain task carries the caller's block (LRM 13.3).
@@ -1318,7 +1318,7 @@ void Backend::lower_task(FunctionId id) {
     fn_->getArg(3)->setName("proc");
     if (design_uses_process_) {
         llvm::Value* caller = fn_->getArg(3);
-        pcb_ = f.is_fork_child ? b_.CreateCall(proc_alloc_fn(), { caller }) : caller;
+        pcb_ = f.is_fork_child ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
         if (f.is_fork_child) {
             emit_proc_publish_rng();
         }
@@ -1357,13 +1357,13 @@ void Backend::lower_task(FunctionId id) {
     }
     if (gen_cell != nullptr) {
         // The child ends: its pending reports can no longer be flushed and mature.
-        b_.CreateCall(gen_cell_free_fn(), { b_.CreateLoad(raw_ptr_ty(), gen_slot_) });
+        b_.CreateCall(RUNTIME_FN(rt_gen_cell_free), { b_.CreateLoad(raw_ptr_ty(), gen_slot_) });
     }
     auto* freed = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_free), { cid, hdl_ });
     b_.CreateCondBr(b_.CreateICmpNE(freed, null), free_bb, coro_ret_bb_);
 
     b_.SetInsertPoint(free_bb);
-    b_.CreateCall(free_fn(), { freed });
+    b_.CreateCall(RUNTIME_FN(rt_free), { freed });
     b_.CreateBr(coro_ret_bb_);
 
     b_.SetInsertPoint(coro_ret_bb_);
@@ -1576,7 +1576,7 @@ void Backend::emit_copyin(const Function& f) {
         }
         if (is_string_type(f.param_types[k])) {
             if (f.arg_dirs[k] == ArgDir::In || f.arg_dirs[k] == ArgDir::Inout) {
-                b_.CreateCall(str_assign_fn(),
+                b_.CreateCall(RUNTIME_FN(rt_string_assign),
                               { b_.CreateStructGEP(frame_ty_, frame_, k),
                                 fn_->getArg(base),
                                 alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
@@ -1631,7 +1631,7 @@ void Backend::emit_copyout(const Function& f) {
         }
         // Safe to move instead of copy because copy-out immediately precedes deinit_body_strings.
         if (is_string_type(f.param_types[k])) {
-            b_.CreateCall(str_move_fn(), { fn_->getArg(base), b_.CreateStructGEP(frame_ty_, frame_, k) });
+            b_.CreateCall(RUNTIME_FN(rt_string_move), { fn_->getArg(base), b_.CreateStructGEP(frame_ty_, frame_, k) });
             continue;
         }
         const Plane v = lower_load(local_lvalue(k));
@@ -1659,7 +1659,7 @@ void Backend::lower_ret_void() {
 void Backend::lower_ret(Index value) {
     if (is_string_type(cur_fn_->return_type) && !is_agg_abi(cur_fn_->return_type)) {
         // The value may be one of the body's strings, which the epilogue releases.
-        b_.CreateCall(str_assign_fn(), { fn_->getArg(fn_->arg_size() - 1), str_of(value),
+        b_.CreateCall(RUNTIME_FN(rt_string_assign), { fn_->getArg(fn_->arg_size() - 1), str_of(value),
                                          alloc_site_global(loc_text(value), "string") });
         b_.CreateBr(fn_copyout_bb_);
         return;

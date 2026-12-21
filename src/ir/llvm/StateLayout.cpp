@@ -1607,7 +1607,7 @@ void Backend::init_state() {
     }
     auto* ptr = raw_ptr_ty();
     emit_rows(events, ptr, "clotho.init.events", [&](llvm::Value* row) {
-        b_.CreateStore(b_.CreateCall(event_new_fn()), b_.CreateLoad(ptr, row));
+        b_.CreateStore(b_.CreateCall(RUNTIME_FN(rt_event_new)), b_.CreateLoad(ptr, row));
     });
     // A design-wide change notifier is the object one of those events just got
     // (SignalInfo::shared_notify). Its handle is copied to clotho.chg_shared, where

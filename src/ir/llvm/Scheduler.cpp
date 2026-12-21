@@ -49,11 +49,11 @@ llvm::Function* Backend::native_cb_trampoline(const char* name, llvm::FunctionCa
 }
 
 llvm::Function* Backend::intra_cb_trampoline() {
-    return native_cb_trampoline("clotho.intra_cb", intra_cb_fn(), decls_.intra_cb_tramp);
+    return native_cb_trampoline("clotho.intra_cb", RUNTIME_FN(rt_intra_cb), decls_.intra_cb_tramp);
 }
 
 llvm::Function* Backend::inertial_cb_trampoline() {
-    return native_cb_trampoline("clotho.inertial_cb", inertial_cb_fn(), decls_.inertial_cb_tramp);
+    return native_cb_trampoline("clotho.inertial_cb", RUNTIME_FN(rt_inertial_cb), decls_.inertial_cb_tramp);
 }
 
 llvm::Function* Backend::enqueue_trampoline() {
@@ -96,7 +96,7 @@ void Backend::build_enqueue_trampoline() {
     tb.CreateBr(done);
 
     tb.SetInsertPoint(done);
-    tb.CreateCall(free_fn(), { rec });
+    tb.CreateCall(RUNTIME_FN(rt_free), { rec });
     tb.CreateRetVoid();
 }
 
@@ -334,7 +334,7 @@ void Backend::emit_program_end(uint32_t proc_index) {
         // so rt_proc_complete does not lose them and one subtree walk covers them all.
         llvm::Value* inst_value = program_inst_value(inst);
         llvm::Value* root       = program_root_pcb(inst_value);
-        b_.CreateCall(proc_adopt_fn(), { root, pcb_ });
+        b_.CreateCall(RUNTIME_FN(rt_proc_adopt), { root, pcb_ });
         llvm::Value* ilive = program_inst_live_ptr(inst_value);
         llvm::Value* ni    = b_.CreateSub(b_.CreateLoad(i32, ilive), b_.getInt32(1));
         b_.CreateStore(ni, ilive);
@@ -357,8 +357,8 @@ void Backend::emit_program_end(uint32_t proc_index) {
     b_.CreateCondBr(b_.CreateICmpEQ(n, b_.getInt32(0)), last, more);
 
     b_.SetInsertPoint(last);
-    llvm::Value* now = b_.CreateCall(wheel_now_fn(), { wheel_ });
-    b_.CreateCall(finish_coop_fn(),
+    llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+    b_.CreateCall(RUNTIME_FN(rt_finish_coop),
                   { b_.CreateGlobalString("implicit $finish from program"), now, b_.getInt32(0) });
     if (active_head_gv_ != nullptr) {
         b_.CreateStore(b_.CreateLoad(i32, sym(active_tail_gv_)), sym(active_head_gv_));
@@ -416,16 +416,16 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
     auto* entry = llvm::BasicBlock::Create(ctx_, "entry", main);
     b_.SetInsertPoint(entry);
     // Must run before anything allocates so rt_gc_init validates our DataLayout offsets.
-    b_.CreateCall(gc_init_fn(), { gc_config_global() });
+    b_.CreateCall(RUNTIME_FN(rt_gc_init), { gc_config_global() });
     // Reset global runtime pools before any allocation or wait-queue setup.
-    b_.CreateCall(run_init_fn(), { sym(event_pend_head_gv_) });
+    b_.CreateCall(RUNTIME_FN(rt_run_init), { sym(event_pend_head_gv_) });
     // LRM 19. Must run before any `new` registers a covergroup instance.
     if (!mod_.cover_types.empty() || (!config_.coverage_report.empty() && queries_.has_cover_sites())) {
-        b_.CreateCall(cover_init_fn(), { cover_config_global() });
+        b_.CreateCall(RUNTIME_FN(rt_cover_init), { cover_config_global() });
     }
     emit_gc_root_tables();
     // LRM 18.13. Seeded outside the process-index range.
-    b_.CreateCall(urandom_seed_fn(), { sym(rng_global_), b_.getInt64(~0ull) });
+    b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { sym(rng_global_), b_.getInt64(~0ull) });
 
     // 64-byte aligned to cover any packed-vector alignment in the state struct.
     llvm::Value* state = sym(state_global_);
@@ -444,8 +444,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
 
     // LRM 35.5.3. Index 0 clears the runtime table; always register at least one scope.
     if (design_uses_dpi()) {
-        const llvm::FunctionCallee reg = rt_fn("rt_svdpi_scope_register", b_.getVoidTy(),
-                                               { raw_ptr_ty(), b_.getInt32Ty(), b_.getInt32Ty() });
+        const llvm::FunctionCallee reg = RUNTIME_FN(rt_svdpi_scope_register);
         for (uint32_t k = 0; k < dpi_scope_names_.size(); ++k) {
             const std::string& name = dpi_scope_names_[k];
             b_.CreateCall(reg, { b_.CreateGlobalString(name),
@@ -456,16 +455,16 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
 
     // Global so plain functions (which have no wheel parameter) can read the clock.
     llvm::Value* wheel = sym(wheel_gv_);
-    b_.CreateCall(wheel_init_fn(), { wheel });
+    b_.CreateCall(RUNTIME_FN(rt_wheel_init), { wheel });
 
-    b_.CreateCall(timeformat_init_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_timeformat_init),
                   { b_.getInt64(mod_.tick_fs), b_.getInt32(static_cast<uint32_t>(mod_.timeformat_units)) });
 
-    b_.CreateCall(sim_run_fn(), { state, wheel, drain, finals });
+    b_.CreateCall(RUNTIME_FN(rt_sim_run), { state, wheel, drain, finals });
 
     for (const SignalSlot& s : slots_) {
         if (s.is_string) {
-            emit_string_slot_op(s, str_deinit_fn());
+            emit_string_slot_op(s, RUNTIME_FN(rt_string_deinit));
         } else if (s.is_dynarr || s.is_queue || s.is_assoc) {
             emit_handle_delete(storage_ptr(s), s.ir_type);
         } else if (s.is_agg && has_heap_leaf(s.ir_type)) {
@@ -474,9 +473,9 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
         }
     }
     // Runs after signal teardown so finalizers and signal deinits do not double-free.
-    b_.CreateCall(gc_shutdown_fn(), {});
+    b_.CreateCall(RUNTIME_FN(rt_gc_shutdown), {});
 
-    b_.CreateCall(wheel_deinit_fn(), { wheel });
+    b_.CreateCall(RUNTIME_FN(rt_wheel_deinit), { wheel });
     b_.CreateRet(llvm::ConstantInt::get(i32, 0));
 }
 
@@ -610,7 +609,7 @@ void Backend::emit_ring_full_check(llvm::IRBuilder<>& b, llvm::Value* head_ptr, 
     auto*           ok   = llvm::BasicBlock::Create(ctx_, "ring.push", fn);
     b.CreateCondBr(b.CreateICmpUGE(live, cap), bad, ok);
     b.SetInsertPoint(bad);
-    b.CreateCall(ring_overflow_fn(), { ring, cap });
+    b.CreateCall(RUNTIME_FN(rt_ring_overflow), { ring, cap });
     b.CreateUnreachable();
     b.SetInsertPoint(ok);
 }
@@ -631,7 +630,7 @@ void Backend::emit_len_full_check(llvm::IRBuilder<>& b, llvm::Value* len, llvm::
     auto*           ok  = llvm::BasicBlock::Create(ctx_, "ring.push", fn);
     b.CreateCondBr(b.CreateICmpUGE(len, cap), bad, ok);
     b.SetInsertPoint(bad);
-    b.CreateCall(ring_overflow_fn(), { b.getInt32(which), cap });
+    b.CreateCall(RUNTIME_FN(rt_ring_overflow), { b.getInt32(which), cap });
     b.CreateUnreachable();
     b.SetInsertPoint(ok);
 }
@@ -917,11 +916,11 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // Clear residual array-NBA buffers left by a prior run in this process.
     if (!array_nba_sigs_.empty() || !agg_nba_sigs_.empty() || !handle_nba_sigs_.empty() ||
         !string_nba_sigs_.empty()) {
-        b_.CreateCall(nba_arr_reset_fn(), {});
+        b_.CreateCall(RUNTIME_FN(rt_nba_arr_reset), {});
     }
     // Reclaim residual intra-assignment records left by a prior run.
     if (!intra_nba_sigs_.empty()) {
-        b_.CreateCall(intra_reset_fn(), {});
+        b_.CreateCall(RUNTIME_FN(rt_intra_reset), {});
     }
 
     // LRM 6.8. Run before process creation so initializers generate no events.
@@ -997,7 +996,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         b_.CreateStore(n, sym(osc_count_gv_));
         b_.CreateCondBr(b_.CreateICmpUGT(n, b_.getInt64(kOscillationLimit)), osc_abort, osc_ok);
         b_.SetInsertPoint(osc_abort);
-        b_.CreateCall(oscillation_abort_fn(), { wheel });
+        b_.CreateCall(RUNTIME_FN(rt_oscillation_abort), { wheel });
         b_.CreateUnreachable();
         b_.SetInsertPoint(osc_ok);
     }
@@ -1098,10 +1097,10 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     }
     // LRM 4.4.2.4, 12.4.2, 12.5.3, 16.4.
     if (design_uses_observed_) {
-        b_.CreateCall(observed_flush_fn(), {});
+        b_.CreateCall(RUNTIME_FN(rt_observed_flush), {});
     }
     if (design_uses_defer_) {
-        b_.CreateCall(defer_flush_observed_fn(), {});
+        b_.CreateCall(RUNTIME_FN(rt_defer_flush_observed), {});
     }
     // LRM 4.4.2.6, 4.4.2.7.
     if (design_uses_reactive_) {
@@ -1158,7 +1157,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             b_.CreateStore(n, sym(osc_count_gv_));
             b_.CreateCondBr(b_.CreateICmpUGT(n, b_.getInt64(kOscillationLimit)), osc_abort, osc_ok);
             b_.SetInsertPoint(osc_abort);
-            b_.CreateCall(oscillation_abort_fn(), { wheel });
+            b_.CreateCall(RUNTIME_FN(rt_oscillation_abort), { wheel });
             b_.CreateUnreachable();
             b_.SetInsertPoint(osc_ok);
         }
@@ -1266,10 +1265,10 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         emit_trace_region(RT_TRACE_REG_POSTPONED);
     }
     if (design_uses_defer_) {
-        b_.CreateCall(defer_flush_final_fn(), {});
+        b_.CreateCall(RUNTIME_FN(rt_defer_flush_final), {});
     }
     if (uses_vcd) {
-        b_.CreateCall(vcd_flush_fn(), { b_.CreateCall(wheel_now_fn(), { wheel }) });
+        b_.CreateCall(RUNTIME_FN(rt_vcd_flush), { b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel }) });
     }
     // LRM 21.2.2. Strobe bodies never suspend.
     if (design_uses_strobe_) {
@@ -1279,7 +1278,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         auto* done_bb = llvm::BasicBlock::Create(ctx_, "strobe.done", fn);
         b_.CreateBr(pop_bb);
         b_.SetInsertPoint(pop_bb);
-        llvm::Value* hdl = b_.CreateCall(strobe_pop_fn(), {});
+        llvm::Value* hdl = b_.CreateCall(RUNTIME_FN(rt_strobe_pop), {});
         b_.CreateCondBr(
           b_.CreateICmpNE(hdl, llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_))),
           run_bb, done_bb);
@@ -1296,7 +1295,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         auto* run_bb  = llvm::BasicBlock::Create(ctx_, "monitor.run", fn);
         auto* cont_bb = llvm::BasicBlock::Create(ctx_, "monitor.cont", fn);
         auto* ptr_ty  = llvm::PointerType::getUnqual(ctx_);
-        llvm::Value* ramp = b_.CreateCall(monitor_active_ramp_fn(), {});
+        llvm::Value* ramp = b_.CreateCall(RUNTIME_FN(rt_monitor_active_ramp), {});
         b_.CreateCondBr(b_.CreateICmpNE(ramp, llvm::ConstantPointerNull::get(ptr_ty)),
                         run_bb, cont_bb);
         b_.SetInsertPoint(run_bb);
@@ -1305,7 +1304,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         // Must match declare_task's parameter list.
         auto* rampty = llvm::FunctionType::get(
           ptr_ty, { ptr_ty, ptr_ty, ptr_ty, ptr_ty, llvm::Type::getInt8Ty(ctx_), ptr_ty }, false);
-        std::vector<llvm::Value*> margv{ b_.CreateCall(monitor_active_record_fn(), {}), sym(rng_global_), wheel,
+        std::vector<llvm::Value*> margv{ b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {}), sym(rng_global_), wheel,
                                          llvm::ConstantPointerNull::get(ptr_ty), b_.getInt8(0), record };
         llvm::Value* hdl = b_.CreateCall(rampty, ramp, margv);
         emit_trace_spawn(b_, hdl, RT_TRACE_ORG_MONITOR, "<$monitor>", nullptr);
@@ -1315,7 +1314,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         b_.CreateBr(cont_bb);
         b_.SetInsertPoint(cont_bb);
     }
-    llvm::Value* ticked = b_.CreateCall(wheel_advance_fn(), { wheel, wheel });
+    llvm::Value* ticked = b_.CreateCall(RUNTIME_FN(rt_wheel_advance), { wheel, wheel });
     // Not a safepoint because the wheel is idle and teardown immediately frees every object.
     auto* live = llvm::BasicBlock::Create(ctx_, "wheel.ticked", fn);
     b_.CreateCondBr(b_.CreateICmpNE(ticked, b_.getInt32(0)), live, wdone);
@@ -1344,7 +1343,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
 
     b_.SetInsertPoint(wdone);
     if (uses_vcd) {
-        b_.CreateCall(vcd_close_fn(), {});
+        b_.CreateCall(RUNTIME_FN(rt_vcd_close), {});
     }
 }
 
@@ -1359,22 +1358,22 @@ void Backend::build_wheel_global() {
 }
 
 // LRM 20.15.2.
-const char* Backend::dist_symbol(uint32_t fn) {
+llvm::FunctionCallee Backend::dist_callee(uint32_t fn) {
     switch (static_cast<DistOp>(fn)) {
         case DistOp::Uniform:
-            return "rt_dist_uniform";
+            return RUNTIME_FN(rt_dist_uniform);
         case DistOp::Normal:
-            return "rt_dist_normal";
+            return RUNTIME_FN(rt_dist_normal);
         case DistOp::Exponential:
-            return "rt_dist_exponential";
+            return RUNTIME_FN(rt_dist_exponential);
         case DistOp::Poisson:
-            return "rt_dist_poisson";
+            return RUNTIME_FN(rt_dist_poisson);
         case DistOp::ChiSquare:
-            return "rt_dist_chi_square";
+            return RUNTIME_FN(rt_dist_chi_square);
         case DistOp::StudentT:
-            return "rt_dist_t";
+            return RUNTIME_FN(rt_dist_t);
         case DistOp::Erlang:
-            return "rt_dist_erlang";
+            return RUNTIME_FN(rt_dist_erlang);
     }
     throw BackendError{ "internal: unknown dist op" };
 }

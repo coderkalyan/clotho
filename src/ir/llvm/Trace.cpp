@@ -293,7 +293,7 @@ void Backend::emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::
     if (dyn != nullptr) {
         seen = b_.CreateOr(seen, dyn);
     }
-    b_.CreateCall(rt_fn("rt_trace_change", b_.getVoidTy(), { ptr, ptr, i32 }),
+    b_.CreateCall(RUNTIME_FN(rt_trace_change),
                   { site, x != nullptr ? x : llvm::ConstantPointerNull::get(ptr), seen });
 #else
     (void)path;
@@ -311,7 +311,7 @@ void Backend::emit_trace_spawn(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t or
     }
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
     llvm::Value* org = trace_control(*b.GetInsertBlock()->getModule(), origin, where);
-    b.CreateCall(rt_fn("rt_trace_spawn", b.getVoidTy(), { ptr, ptr, ptr }),
+    b.CreateCall(RUNTIME_FN(rt_trace_spawn),
                  { a, org, parent != nullptr ? parent : llvm::ConstantPointerNull::get(ptr) });
 #else
     (void)b;
@@ -327,18 +327,17 @@ llvm::Constant* Backend::emit_trace_park(const TracePark& park) {
     if (!trace_on()) {
         return nullptr;
     }
-    auto* const     ptr = llvm::PointerType::getUnqual(ctx_);
     auto* const     i64 = b_.getInt64Ty();
     llvm::Constant* ctl = trace_control(*b_.GetInsertBlock()->getModule(), park.kind, trace_where(park));
     for (const WaitEdge& e : park.edges) {
         const TraceEntry t = trace_entry(e);
-        b_.CreateCall(rt_fn("rt_trace_waits_for", b_.getVoidTy(), { ptr, ptr, ptr, i64, ptr }),
+        b_.CreateCall(RUNTIME_FN(rt_trace_waits_for),
                       { hdl_, t.x, t.name, b_.getInt64(t.edge), t.shape });
     }
     llvm::Value* arg = park.delay != nullptr ? park.delay
                        : park.rec != nullptr ? b_.CreatePtrToInt(park.rec, i64)
                                              : static_cast<llvm::Value*>(b_.getInt64(0));
-    b_.CreateCall(rt_fn("rt_trace_park", b_.getVoidTy(), { ptr, ptr, i64 }), { parked_handle(b_, hdl_), ctl, arg });
+    b_.CreateCall(RUNTIME_FN(rt_trace_park), { parked_handle(b_, hdl_), ctl, arg });
     return ctl;
 #else
     (void)park;
@@ -352,7 +351,6 @@ void Backend::emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceC
         return;
     }
     auto* const  ptr = llvm::PointerType::getUnqual(ctx_);
-    auto* const  i32 = b.getInt32Ty();
     llvm::Value* x   = llvm::ConstantPointerNull::get(ptr);
     if (why.sig.has_value()) {
         assert(&b == &b_ && "a signal cause is emitted by the body's own builder");
@@ -364,7 +362,7 @@ void Backend::emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceC
     if (why.ring != nullptr) {
         cause = b.CreateOr(cause, b.CreateShl(why.ring, RT_TRACE_QUEUE_SHIFT));
     }
-    b.CreateCall(rt_fn("rt_trace_wake", b.getVoidTy(), { ptr, i32, ptr, i32 }), { a, cause, x, b.getInt32(why.fact) });
+    b.CreateCall(RUNTIME_FN(rt_trace_wake), { a, cause, x, b.getInt32(why.fact) });
 #else
     (void)b;
     (void)a;
@@ -377,9 +375,7 @@ llvm::Value* Backend::emit_trace_dispatch(llvm::IRBuilder<>& b, llvm::Value* a, 
     if (!trace_on()) {
         return nullptr;
     }
-    auto* const  ptr = llvm::PointerType::getUnqual(ctx_);
-    auto* const  i32 = b.getInt32Ty();
-    llvm::Value* go  = b.CreateCall(rt_fn("rt_trace_dispatch", i32, { ptr, i32 }), { a, b.getInt32(how) });
+    llvm::Value* go  = b.CreateCall(RUNTIME_FN(rt_trace_dispatch), { a, b.getInt32(how) });
     return b.CreateICmpNE(go, b.getInt32(0));
 #else
     (void)b;
@@ -394,8 +390,7 @@ void Backend::emit_trace_resume(llvm::Value* a, llvm::Constant* control) {
     if (control == nullptr) {
         return;
     }
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(rt_fn("rt_trace_resume", b_.getVoidTy(), { ptr, ptr }), { a, control });
+    b_.CreateCall(RUNTIME_FN(rt_trace_resume), { a, control });
 #else
     (void)a;
     (void)control;
@@ -407,7 +402,7 @@ void Backend::emit_trace_end(llvm::Value* a) {
     if (!trace_on()) {
         return;
     }
-    b_.CreateCall(rt_fn("rt_trace_end", b_.getVoidTy(), { llvm::PointerType::getUnqual(ctx_) }), { a });
+    b_.CreateCall(RUNTIME_FN(rt_trace_end), { a });
 #else
     (void)a;
 #endif
@@ -418,8 +413,7 @@ void Backend::emit_trace_block(llvm::Value* a, llvm::Value* list, uint32_t how) 
     if (!trace_on() || a == nullptr) {
         return;
     }
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(rt_fn("rt_trace_block", b_.getVoidTy(), { ptr, ptr, b_.getInt32Ty() }), { a, list, b_.getInt32(how) });
+    b_.CreateCall(RUNTIME_FN(rt_trace_block), { a, list, b_.getInt32(how) });
 #else
     (void)a;
     (void)list;
@@ -433,7 +427,7 @@ void Backend::emit_trace_disable(llvm::Value* list) {
         return;
     }
     auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(rt_fn("rt_trace_disable", b_.getVoidTy(), { ptr, ptr }),
+    b_.CreateCall(RUNTIME_FN(rt_trace_disable),
                   { hdl_ != nullptr ? static_cast<llvm::Value*>(hdl_) : llvm::ConstantPointerNull::get(ptr), list });
 #else
     (void)list;
@@ -446,7 +440,7 @@ void Backend::emit_trace_abort(llvm::Value* a, llvm::Value* list, uint32_t kind)
         return;
     }
     auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(rt_fn("rt_trace_abort", b_.getVoidTy(), { ptr, ptr, b_.getInt32Ty() }),
+    b_.CreateCall(RUNTIME_FN(rt_trace_abort),
                   { a, list != nullptr ? list : llvm::ConstantPointerNull::get(ptr), b_.getInt32(kind) });
 #else
     (void)a;
@@ -461,10 +455,9 @@ void Backend::emit_trace_fork(llvm::Value* rec, uint32_t kind, uint32_t width) {
         return;
     }
     auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    auto* const i32 = b_.getInt32Ty();
     // A function has no activation: a fork there can only be a join_none, which parks nobody.
     llvm::Value* a = in_coroutine_body() ? static_cast<llvm::Value*>(hdl_) : llvm::ConstantPointerNull::get(ptr);
-    b_.CreateCall(rt_fn("rt_trace_fork", b_.getVoidTy(), { ptr, ptr, i32, i32 }),
+    b_.CreateCall(RUNTIME_FN(rt_trace_fork),
                   { a, rec, b_.getInt32(kind), b_.getInt32(width) });
 #else
     (void)rec;
@@ -478,8 +471,7 @@ void Backend::emit_trace_child_done(llvm::Value* a, llvm::Value* rec) {
     if (!trace_on()) {
         return;
     }
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(rt_fn("rt_trace_child_done", b_.getVoidTy(), { ptr, ptr }), { a, rec });
+    b_.CreateCall(RUNTIME_FN(rt_trace_child_done), { a, rec });
 #else
     (void)a;
     (void)rec;
@@ -491,8 +483,7 @@ void Backend::emit_trace_join(llvm::Value* rec) {
     if (!trace_on()) {
         return;
     }
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(rt_fn("rt_trace_join", b_.getVoidTy(), { ptr, ptr }), { hdl_, rec });
+    b_.CreateCall(RUNTIME_FN(rt_trace_join), { hdl_, rec });
 #else
     (void)rec;
 #endif
@@ -503,7 +494,7 @@ void Backend::emit_trace_once(uint32_t kind) {
     if (!trace_on()) {
         return;
     }
-    b_.CreateCall(rt_fn("rt_trace_once", b_.getVoidTy(), { b_.getInt32Ty() }), { b_.getInt32(kind) });
+    b_.CreateCall(RUNTIME_FN(rt_trace_once), { b_.getInt32(kind) });
 #else
     (void)kind;
 #endif
@@ -520,7 +511,7 @@ void Backend::emit_trace_thunk_park(llvm::Value* wake, const std::string& where)
     auto* const  i64 = b_.getInt64Ty();
     llvm::Value* a   = b_.CreateIntToPtr(b_.CreateOr(b_.CreatePtrToInt(wake, i64), b_.getInt64(1)), ptr);
     llvm::Value* ctl = trace_control(*b_.GetInsertBlock()->getModule(), RT_TRACE_CTL_STATIC, where);
-    b_.CreateCall(rt_fn("rt_trace_park", b_.getVoidTy(), { ptr, ptr, i64 }), { a, ctl, b_.getInt64(0) });
+    b_.CreateCall(RUNTIME_FN(rt_trace_park), { a, ctl, b_.getInt64(0) });
 #else
     (void)wake;
     (void)where;
@@ -531,17 +522,15 @@ void Backend::emit_trace_seed_row(llvm::Value* h, llvm::Value* origin, llvm::Val
                                   llvm::Value* n, llvm::Value* parked_now) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
-    auto* const i32  = b_.getInt32Ty();
-    auto* const i64  = b_.getInt64Ty();
-    b_.CreateCall(rt_fn("rt_trace_spawn", b_.getVoidTy(), { ptr, ptr, ptr }),
+    b_.CreateCall(RUNTIME_FN(rt_trace_spawn),
                   { h, origin, llvm::ConstantPointerNull::get(ptr) });
-    b_.CreateCall(rt_fn("rt_trace_subscribe", b_.getVoidTy(), { ptr, ptr, i32 }), { h, list, n });
+    b_.CreateCall(RUNTIME_FN(rt_trace_subscribe), { h, list, n });
     llvm::Function* fn   = b_.GetInsertBlock()->getParent();
     auto* const     park = llvm::BasicBlock::Create(ctx_, "trace.park", fn);
     auto* const     done = llvm::BasicBlock::Create(ctx_, "trace.parked", fn);
     b_.CreateCondBr(parked_now, park, done);
     b_.SetInsertPoint(park);
-    b_.CreateCall(rt_fn("rt_trace_park", b_.getVoidTy(), { ptr, ptr, i64 }), { h, ctl, b_.getInt64(0) });
+    b_.CreateCall(RUNTIME_FN(rt_trace_park), { h, ctl, b_.getInt64(0) });
     b_.CreateBr(done);
     b_.SetInsertPoint(done);
 #else
@@ -559,8 +548,7 @@ void Backend::emit_trace_inertial_arm(llvm::Value* idx, llvm::Value* rec, llvm::
     if (!trace_on()) {
         return;
     }
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(rt_fn("rt_trace_inertial_arm", b_.getVoidTy(), { b_.getInt32Ty(), ptr, b_.getInt64Ty(), b_.getInt64Ty() }),
+    b_.CreateCall(RUNTIME_FN(rt_trace_inertial_arm),
                   { idx, rec, ticks, epoch });
 #else
     (void)idx;
@@ -572,8 +560,7 @@ void Backend::emit_trace_inertial_arm(llvm::Value* idx, llvm::Value* rec, llvm::
 
 void Backend::emit_trace_subscribe_event(llvm::Value* h, llvm::Value* obj, llvm::Value* name) {
 #ifdef CLOTHO_EXTRA_ASSERTS
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(rt_fn("rt_trace_subscribe_event", b_.getVoidTy(), { ptr, ptr, ptr }), { h, obj, name });
+    b_.CreateCall(RUNTIME_FN(rt_trace_subscribe_event), { h, obj, name });
 #else
     (void)h;
     (void)obj;
@@ -671,11 +658,11 @@ void Backend::emit_trace_nba(llvm::Value* rec, const TraceNba& t, uint32_t path,
     llvm::Constant* site = trace_nba_site(*b_.GetInsertBlock()->getModule(), t, path);
     const auto      or_none = [&](llvm::Value* v) { return v != nullptr ? v : static_cast<llvm::Value*>(none); };
     if (rec == nullptr) {
-        b_.CreateCall(rt_fn("rt_trace_nba_create", b_.getVoidTy(), { ptr, ptr, ptr, ptr, ptr, ptr, ptr }),
+        b_.CreateCall(RUNTIME_FN(rt_trace_nba_create),
                       { site, t.dst0, or_none(t.dst1), or_none(t.val0), or_none(t.mask0), or_none(t.val1), or_none(t.mask1) });
         return;
     }
-    b_.CreateCall(rt_fn("rt_trace_nba_stage", b_.getVoidTy(), { ptr, b_.getInt64Ty(), ptr, ptr, ptr, ptr, ptr, ptr, ptr }),
+    b_.CreateCall(RUNTIME_FN(rt_trace_nba_stage),
                   { rec, ticks != nullptr ? ticks : b_.getInt64(0), site, t.dst0, or_none(t.dst1), or_none(t.val0),
                     or_none(t.mask0), or_none(t.val1), or_none(t.mask1) });
 #else
@@ -691,10 +678,8 @@ void Backend::emit_trace_nba_events(llvm::Value* rec, llvm::Value* count, llvm::
     if (!trace_on()) {
         return;
     }
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    auto* const i32 = b_.getInt32Ty();
     for (const TraceTrigger& t : trigs) {
-        b_.CreateCall(rt_fn("rt_trace_nba_event", b_.getVoidTy(), { ptr, i32, ptr, i32 }),
+        b_.CreateCall(RUNTIME_FN(rt_trace_nba_event),
                       { rec, count, t.x, b_.getInt32(t.edge) });
     }
 #else
@@ -709,8 +694,7 @@ void Backend::emit_trace_region(uint32_t region) {
     if (!trace_on()) {
         return;
     }
-    auto* const i32 = b_.getInt32Ty();
-    b_.CreateCall(rt_fn("rt_trace_region", b_.getVoidTy(), { i32 }), { b_.getInt32(region) });
+    b_.CreateCall(RUNTIME_FN(rt_trace_region), { b_.getInt32(region) });
 #else
     (void)region;
 #endif
@@ -721,8 +705,7 @@ void Backend::emit_trace_nba_pass(bool begin, uint32_t region) {
     if (!trace_on()) {
         return;
     }
-    auto* const i32 = b_.getInt32Ty();
-    b_.CreateCall(rt_fn("rt_trace_nba_pass", b_.getVoidTy(), { i32, i32 }), { b_.getInt32(begin ? 1 : 0), b_.getInt32(region) });
+    b_.CreateCall(RUNTIME_FN(rt_trace_nba_pass), { b_.getInt32(begin ? 1 : 0), b_.getInt32(region) });
 #else
     (void)begin;
     (void)region;
@@ -734,7 +717,7 @@ void Backend::emit_trace_pend(llvm::Value* obj) {
     if (!trace_on()) {
         return;
     }
-    b_.CreateCall(rt_fn("rt_trace_pend", b_.getVoidTy(), { llvm::PointerType::getUnqual(ctx_) }), { obj });
+    b_.CreateCall(RUNTIME_FN(rt_trace_pend), { obj });
 #else
     (void)obj;
 #endif
@@ -745,7 +728,7 @@ void Backend::emit_trace_trigger(llvm::Value* obj, uint32_t kind) {
     if (!trace_on()) {
         return;
     }
-    b_.CreateCall(rt_fn("rt_trace_trigger", b_.getVoidTy(), { llvm::PointerType::getUnqual(ctx_), b_.getInt32Ty() }),
+    b_.CreateCall(RUNTIME_FN(rt_trace_trigger),
                   { obj, b_.getInt32(kind) });
 #else
     (void)obj;
@@ -769,7 +752,7 @@ void Backend::emit_trace_override(Index store, const OverrideMark& mark, const G
     llvm::Module&         m    = *b_.GetInsertBlock()->getModule();
     llvm::Constant* const site = trace_control(m, RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(mark.kind), trace_here());
     const auto            apply_fn = [&] {
-        return rt_fn("rt_trace_override_apply", b_.getVoidTy(), { ptr, ptr, ptr, ptr, ptr, i32, i32, ptr, ptr });
+        return RUNTIME_FN(rt_trace_override_apply);
     };
     if (apply) {
         const LValue state = lvalue_of(mark.state).unguarded();
@@ -783,7 +766,7 @@ void Backend::emit_trace_override(Index store, const OverrideMark& mark, const G
         case OverrideKind::ForceState:
         case OverrideKind::AssignState:
         case OverrideKind::SiteState:
-            b_.CreateCall(rt_fn("rt_trace_override_state", b_.getVoidTy(), { ptr, ptr }), { site, slot_ptr(lv) });
+            b_.CreateCall(RUNTIME_FN(rt_trace_override_state), { site, slot_ptr(lv) });
             return;
         case OverrideKind::ForceApply:
         case OverrideKind::AssignApply:
@@ -802,7 +785,7 @@ void Backend::emit_trace_override(Index store, const OverrideMark& mark, const G
             return;
         }
         case OverrideKind::Resolve:
-            b_.CreateCall(rt_fn("rt_trace_override_resolve", b_.getVoidTy(), { ptr, ptr, ptr, ptr }),
+            b_.CreateCall(RUNTIME_FN(rt_trace_override_resolve),
                           { site, slot_ptr(lv), trace_signal_name(lv.sig), trace_shape(m, lv.sig) });
             return;
     }

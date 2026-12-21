@@ -105,7 +105,7 @@ void Backend::emit_string_bounds_check(Index              at,
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
-    llvm::Value* len   = b_.CreateCall(str_len_fn(), { str });
+    llvm::Value* len   = b_.CreateCall(RUNTIME_FN(rt_string_len), { str });
     llvm::Value* index = bounds_index(idx_expr);
     emit_bounds_report(BoundsCheck{
                          .inrange = b_.CreateAnd(b_.CreateICmpSGE(index, b_.getInt64(0)),
@@ -196,8 +196,8 @@ void Backend::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
     }
     // -1 means bounded by the declared range in the site record.
     llvm::Value* extent = bc.extent != nullptr ? bc.extent : b_.getInt64(-1);
-    llvm::Value* now    = b_.CreateCall(wheel_now_fn(), { wheel_ });
-    b_.CreateCall(bounds_report_fn(), { bc.site, bc.index, extent, flags, now });
+    llvm::Value* now    = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+    b_.CreateCall(RUNTIME_FN(rt_bounds_report), { bc.site, bc.index, extent, flags, now });
     b_.CreateBr(cont);
 
     b_.SetInsertPoint(cont);
@@ -233,9 +233,9 @@ void Backend::emit_null_handle_check(llvm::Value* handle, Index at, NullKind kin
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     b_.SetInsertPoint(bad);
-    llvm::Value* now  = b_.CreateCall(wheel_now_fn(), { wheel_ });
+    llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
     auto*        call =
-      b_.CreateCall(null_handle_fn(), { null_site_global(loc_text(at), kind), now });
+      b_.CreateCall(RUNTIME_FN(rt_null_handle), { null_site_global(loc_text(at), kind), now });
     call->addFnAttr(llvm::Attribute::NoReturn);
     call->addFnAttr(llvm::Attribute::Cold);
     b_.CreateUnreachable();
@@ -254,8 +254,8 @@ void Backend::emit_divzero_check(llvm::Value* divisor_zero) {
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     b_.SetInsertPoint(bad);
-    llvm::Value* now = b_.CreateCall(wheel_now_fn(), { wheel_ });
-    b_.CreateCall(divzero_report_fn(), { null_site_global(loc_text(cur_inst_), NullKind::Class), now });
+    llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+    b_.CreateCall(RUNTIME_FN(rt_divzero_report), { null_site_global(loc_text(cur_inst_), NullKind::Class), now });
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -279,8 +279,8 @@ void Backend::emit_encoding_check(Plane v, bool four, Index at) {
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
     b_.SetInsertPoint(fail);
     // Use rt_diag_now because function bodies have no wheel argument.
-    llvm::Value* now  = b_.CreateCall(rt_fn("rt_diag_now", b_.getInt64Ty(), {}), {});
-    auto*        call = b_.CreateCall(encoding_violation_fn(),
+    llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_diag_now), {});
+    auto*        call = b_.CreateCall(RUNTIME_FN(rt_encoding_violation),
                                       { null_site_global(loc_text(at), NullKind::Class), now });
     call->addFnAttr(llvm::Attribute::NoReturn);
     call->addFnAttr(llvm::Attribute::Cold);
@@ -333,8 +333,8 @@ void Backend::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index a
     llvm::Value* planes =
       b_.CreateOr(b_.CreateZExt(x_bad, b_.getInt32Ty()), b_.CreateShl(b_.CreateZExt(z_bad, b_.getInt32Ty()), 1));
     // Use rt_diag_now because function bodies have no wheel argument.
-    llvm::Value* now  = b_.CreateCall(rt_fn("rt_diag_now", b_.getInt64Ty(), {}), {});
-    auto*        call = b_.CreateCall(xz_audit_violation_fn(),
+    llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_diag_now), {});
+    auto*        call = b_.CreateCall(RUNTIME_FN(rt_xz_audit_violation),
                                       { null_site_global(loc_text(at), NullKind::Class),
                                         b_.CreateGlobalString(tag_name(ir_->tag(at)), "xz_audit.inst"),
                                         planes,
@@ -388,8 +388,7 @@ void Backend::emit_ref_name_table() {
       new llvm::GlobalVariable(env_->llmod, arr, /*isConstant=*/true,
                                llvm::GlobalValue::PrivateLinkage,
                                llvm::ConstantArray::get(arr, rows), "clotho.ref.names");
-    b_.CreateCall(rt_fn("rt_ref_names", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt64Ty() }),
-                  { gv, b_.getInt64(rows.size()) });
+    b_.CreateCall(RUNTIME_FN(rt_ref_names), { gv, b_.getInt64(rows.size()) });
 }
 
 // Check the outermost witness inline; walk deeper levels in rt_ref_check (which may return in warn mode).
@@ -421,7 +420,7 @@ void Backend::emit_ref_epoch_check(const RefBinding& rb) {
 
     b_.SetInsertPoint(moved);
     llvm::Constant* const site = ref_site_global(loc_text(cur_inst_), rb.formal);
-    b_.CreateCall(ref_check_fn(), { site, rb.chain, wheel_ })->addFnAttr(llvm::Attribute::Cold);
+    b_.CreateCall(RUNTIME_FN(rt_ref_check), { site, rb.chain, wheel_ })->addFnAttr(llvm::Attribute::Cold);
     b_.CreateBr(done);
 
     b_.SetInsertPoint(done);
@@ -450,9 +449,9 @@ void Backend::lower_tagged_check(Index i) {
                     llvm::MDBuilder(ctx_).createBranchWeights(1u << 20, 1));
 
     b_.SetInsertPoint(bad);
-    llvm::Value* now  = b_.CreateCall(wheel_now_fn(), { wheel_ });
+    llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
     auto*        call = b_.CreateCall(
-      tagged_access_fn(),
+      RUNTIME_FN(rt_tagged_access),
       { tagged_site_global(loc_text(i), info),
         b_.CreateZExt(must, b_.getInt64Ty()),
         b_.CreateZExt(b_.CreateNot(defined), b_.getInt32Ty()), now });

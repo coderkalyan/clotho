@@ -602,7 +602,7 @@ llvm::Value* Backend::lower_string_mux(Plane cond, bool cond_four, Index a, Inde
         return sel;
     }
     llvm::Value* known = b_.CreateICmpEQ(must_of(cond, cond_four), may_of(cond, cond_four));
-    llvm::Value* eq    = b_.CreateICmpEQ(b_.CreateCall(str_cmp_fn(), { x, y }), b_.getInt32(0));
+    llvm::Value* eq    = b_.CreateICmpEQ(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { x, y }), b_.getInt32(0));
     llvm::Value* amb   = b_.CreateSelect(eq, x, str_empty_global());
     return b_.CreateSelect(known, sel, amb);
 }
@@ -722,7 +722,7 @@ Plane Backend::lower_real_math_binary(Index i) {
 }
 
 // Operands spilled zero-extended to whole words; no suspend between the three accesses.
-llvm::Value* Backend::wide_arith(const char* routine, llvm::Value* a, llvm::Value* b) {
+llvm::Value* Backend::wide_arith(llvm::FunctionCallee callee, llvm::Value* a, llvm::Value* b) {
     const uint32_t w    = bits_of(a);
     const uint32_t bits = sel_buf_bits(w);
     assert(w > wide_arith_bits);
@@ -733,12 +733,12 @@ llvm::Value* Backend::wide_arith(const char* routine, llvm::Value* a, llvm::Valu
     llvm::Value* b_buf  = entry_alloca(buf_ty, "warith.b");
     b_.CreateStore(cast(a, bits, false), a_buf);
     b_.CreateStore(cast(b, bits, false), b_buf);
-    b_.CreateCall(wide_arith_fn(routine), { out, a_buf, b_buf, b_.getInt32(w) });
+    b_.CreateCall(callee, { out, a_buf, b_buf, b_.getInt32(w) });
     return cast(b_.CreateLoad(buf_ty, out), w, false);
 }
 
 llvm::Value* Backend::lower_mul(llvm::Value* a, llvm::Value* b) {
-    return bits_of(a) > wide_arith_bits ? wide_arith("rt_wide_mul", a, b) : b_.CreateMul(a, b);
+    return bits_of(a) > wide_arith_bits ? wide_arith(RUNTIME_FN(rt_wide_mul), a, b) : b_.CreateMul(a, b);
 }
 
 Plane Backend::lower_arith(Inst::Tag tag, Plane a, Plane b, bool four) {
@@ -810,8 +810,9 @@ Plane Backend::lower_divmod(Inst::Tag tag, Plane a, Plane b, bool four) {
     const bool     is_div = tag == Inst::Tag::UDiv || tag == Inst::Tag::SDiv;
     const bool     sign   = tag == Inst::Tag::SDiv || tag == Inst::Tag::SMod;
 
-    const char* const wide_routine = sign ? (is_div ? "rt_wide_sdiv" : "rt_wide_smod")
-                                          : (is_div ? "rt_wide_udiv" : "rt_wide_umod");
+    const llvm::FunctionCallee wide_routine =
+      sign ? (is_div ? RUNTIME_FN(rt_wide_sdiv) : RUNTIME_FN(rt_wide_smod))
+           : (is_div ? RUNTIME_FN(rt_wide_udiv) : RUNTIME_FN(rt_wide_umod));
 
     // 2-state div/mod by 0 yields 0. Guard divisor and INT_MIN / -1 against poison.
     if (!four) {
@@ -912,7 +913,7 @@ Plane Backend::lower_pow(Plane a, bool a_four, Plane b, bool b_four, bool base_s
         b_.CreateStore(cast(must_of(b, b_four), sel_buf_bits(ew), false), exp);
         const uint32_t flags = (base_signed ? uint32_t{ RT_POW_BASE_SIGNED } : 0u) | (exp_signed ? uint32_t{ RT_POW_EXP_SIGNED } : 0u);
         llvm::Value*   is_x  = b_.CreateICmpNE(
-          b_.CreateCall(pow_fn(), { out, base, exp, b_.getInt32(w), b_.getInt32(ew), b_.getInt32(flags) }),
+          b_.CreateCall(RUNTIME_FN(rt_pow), { out, base, exp, b_.getInt32(w), b_.getInt32(ew), b_.getInt32(flags) }),
           b_.getInt32(0));
         return std::pair{ cast(b_.CreateLoad(int_ty(sel_buf_bits(w)), out), w, false), is_x };
     };
@@ -1252,7 +1253,7 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
     }
     if (t.kind == Type::Kind::String) {
         llvm::Value* c = b_.CreateCall(
-          str_cmp_fn(), { lv_string_ptr(lhs, StringUse::Read), lv_string_ptr(rhs, StringUse::Read) });
+          RUNTIME_FN(rt_string_cmp), { lv_string_ptr(lhs, StringUse::Read), lv_string_ptr(rhs, StringUse::Read) });
         llvm::Value* bit = b_.CreateICmpEQ(c, b_.getInt32(0));
         return known(bit_plane(bit, bit), true);
     }

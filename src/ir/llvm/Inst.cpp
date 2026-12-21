@@ -101,7 +101,7 @@ llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
     // Invalid elements redirect to the sink handle (LRM 7.4.5, 7.5.1, Table 7-1).
     const auto sink = [&]() -> llvm::Value* {
         llvm::Value* s = str_sink_global();
-        b_.CreateCall(str_deinit_fn(), { s });
+        b_.CreateCall(RUNTIME_FN(rt_string_deinit), { s });
         emit_str_init(s);
         return s;
     };
@@ -648,7 +648,7 @@ void Backend::lower_inst(Index i) {
             if (gc_alloc_is_inline(class_ref)) {
                 body = emit_gc_alloc_fast(class_ref, site);
             } else {
-                body = b_.CreateCall(gc_alloc_fn(),
+                body = b_.CreateCall(RUNTIME_FN(rt_gc_alloc),
                                      { gc_mutator_cur(), b_.getInt64(gc_object_bytes(class_ref)),
                                        class_gc_map_global(class_ref), site });
             }
@@ -761,7 +761,7 @@ void Backend::lower_inst(Index i) {
                 }
                 // LRM 9.4.2, 6.16. A waited-on string notifies only when characters differ.
                 llvm::Value* snap = str_chg_snapshot(lv);
-                b_.CreateCall(str_assign_fn(), { lv_string_ptr(lv, StringUse::Write), str_of(p.binary.r),
+                b_.CreateCall(RUNTIME_FN(rt_string_assign), { lv_string_ptr(lv, StringUse::Write), str_of(p.binary.r),
                                                  alloc_site_global(loc_text(i), "string") });
                 str_chg_after(lv, snap);
                 return;
@@ -1293,8 +1293,8 @@ void Backend::lower_inst(Index i) {
                 br->setMetadata(llvm::LLVMContext::MD_prof,
                                 llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
                 b_.SetInsertPoint(bad);
-                llvm::Value* now  = b_.CreateCall(wheel_now_fn(), { wheel_ });
-                auto*        call = b_.CreateCall(str_repl_invalid_fn(),
+                llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+                auto*        call = b_.CreateCall(RUNTIME_FN(rt_string_repl_invalid),
                                                   { b_.getInt64(0), b_.getInt32(1), site, now });
                 call->addFnAttr(llvm::Attribute::NoReturn);
                 call->addFnAttr(llvm::Attribute::Cold);
@@ -1302,7 +1302,7 @@ void Backend::lower_inst(Index i) {
                 b_.SetInsertPoint(cont);
             }
             llvm::Value* n = cast(must_of(p.binary.r), 64, true);
-            b_.CreateCall(str_repl_fn(), { str_of(i), str_of(p.binary.l), n, site });
+            b_.CreateCall(RUNTIME_FN(rt_string_repl), { str_of(i), str_of(p.binary.l), n, site });
             return;
         }
         case Inst::Tag::StreamReverse:
@@ -1326,7 +1326,7 @@ void Backend::lower_inst(Index i) {
         }
 
         case Inst::Tag::StrLen: {
-            llvm::Value* n = b_.CreateCall(str_len_fn(), { str_of(p.unary) });
+            llvm::Value* n = b_.CreateCall(RUNTIME_FN(rt_string_len), { str_of(p.unary) });
             llvm::Value* v = b_.CreateTrunc(n, int_ty(32));
             set_value(i, two_val(v));
             return;
@@ -1335,7 +1335,7 @@ void Backend::lower_inst(Index i) {
             llvm::Value* str = str_of(p.binary.l);
             llvm::Value* idx = cast(must_of(p.binary.r), 32, true);
             emit_string_bounds_check(i, str, p.binary.r, "<string>", /*is_write=*/false);
-            llvm::Value* c = b_.CreateCall(str_getc_fn(), { str, idx });
+            llvm::Value* c = b_.CreateCall(RUNTIME_FN(rt_string_getc), { str, idx });
             llvm::Value* v = b_.CreateTrunc(c, int_ty(8));
             set_value(i, two_val(v));
             return;
@@ -1349,7 +1349,7 @@ void Backend::lower_inst(Index i) {
             llvm::Value*  idx  = cast(must_of(sp.index), 32, true);
             llvm::Value* ch = cast(must_of(sp.ch), 32, false);
             emit_string_bounds_check(i, str, sp.index, bounds_name(lv), /*is_write=*/true);
-            b_.CreateCall(str_putc_fn(), { str, idx, ch });
+            b_.CreateCall(RUNTIME_FN(rt_string_putc), { str, idx, ch });
             str_chg_after(lv, snap);
             return;
         }
@@ -1359,17 +1359,17 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::StrAtobin: {
             using T          = Inst::Tag;
             const T tag      = ir_->tag(i);
-            auto    fn       = tag == T::StrAtoi    ? str_atoi_fn()
-                              : tag == T::StrAtohex ? str_atohex_fn()
-                              : tag == T::StrAtooct ? str_atooct_fn()
-                                                    : str_atobin_fn();
+            auto    fn       = tag == T::StrAtoi    ? RUNTIME_FN(rt_string_atoi)
+                              : tag == T::StrAtohex ? RUNTIME_FN(rt_string_atohex)
+                              : tag == T::StrAtooct ? RUNTIME_FN(rt_string_atooct)
+                                                    : RUNTIME_FN(rt_string_atobin);
             llvm::Value* v = b_.CreateCall(fn, { str_of(p.unary) });
             // LRM 6.16.9: the result is an `integer`, 4-state though never x or z.
             set_value(i, known_plane(v, type_of(i).four_state));
             return;
         }
         case Inst::Tag::StrAtoreal: {
-            llvm::Value* v = b_.CreateCall(str_atoreal_fn(), { str_of(p.unary) });
+            llvm::Value* v = b_.CreateCall(RUNTIME_FN(rt_string_atoreal), { str_of(p.unary) });
             set_value(i, real_plane(v));
             return;
         }
@@ -1379,10 +1379,10 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::StrBintoa: {
             using T          = Inst::Tag;
             const T tag      = ir_->tag(i);
-            auto    fn       = tag == T::StrItoa      ? str_itoa_fn()
-                              : tag == T::StrHextoa   ? str_hextoa_fn()
-                              : tag == T::StrOctoa    ? str_octtoa_fn()
-                                                      : str_bintoa_fn();
+            auto    fn       = tag == T::StrItoa      ? RUNTIME_FN(rt_string_itoa)
+                              : tag == T::StrHextoa   ? RUNTIME_FN(rt_string_hextoa)
+                              : tag == T::StrOctoa    ? RUNTIME_FN(rt_string_octtoa)
+                                                      : RUNTIME_FN(rt_string_bintoa);
             const Guarded& lv = lvalue_of(p.binary.l);
             llvm::Value*  v        = cast(must_of(p.binary.r), 32, true);
             llvm::Value* snap = str_chg_snapshot(lv);
@@ -1395,21 +1395,21 @@ void Backend::lower_inst(Index i) {
             const Guarded& lv = lvalue_of(p.binary.l);
             llvm::Value*  v  = fp_of(value_of(p.binary.r));
             llvm::Value* snap = str_chg_snapshot(lv);
-            b_.CreateCall(str_realtoa_fn(), { lv_string_ptr(lv, StringUse::Write), v,
+            b_.CreateCall(RUNTIME_FN(rt_string_realtoa), { lv_string_ptr(lv, StringUse::Write), v,
                                               alloc_site_global(loc_text(i), "string") });
             str_chg_after(lv, snap);
             return;
         }
         case Inst::Tag::StrCmp:
         case Inst::Tag::StrICmp: {
-            auto         fn = ir_->tag(i) == Inst::Tag::StrCmp ? str_cmp_fn() : str_icmp_fn();
+            auto         fn = ir_->tag(i) == Inst::Tag::StrCmp ? RUNTIME_FN(rt_string_cmp) : RUNTIME_FN(rt_string_icmp);
             llvm::Value* c  = b_.CreateCall(fn, { str_of(p.binary.l), str_of(p.binary.r) });
             set_value(i, two_val(c));
             return;
         }
         case Inst::Tag::StrUpper:
         case Inst::Tag::StrLower: {
-            auto fn = ir_->tag(i) == Inst::Tag::StrUpper ? str_upper_fn() : str_lower_fn();
+            auto fn = ir_->tag(i) == Inst::Tag::StrUpper ? RUNTIME_FN(rt_string_toupper) : RUNTIME_FN(rt_string_tolower);
             b_.CreateCall(
               fn, { str_of(i), str_of(p.unary), alloc_site_global(loc_text(i), "string") });
             return;
@@ -1418,7 +1418,7 @@ void Backend::lower_inst(Index i) {
             const auto   ss = ir_->extra_data<StrSubstrInfo>(p.op_extra.extra);
             llvm::Value* si = cast(must_of(ss.i), 32, true);
             llvm::Value* sj = cast(must_of(ss.j), 32, true);
-            b_.CreateCall(str_substr_fn(), { str_of(i), str_of(p.op_extra.op), si, sj,
+            b_.CreateCall(RUNTIME_FN(rt_string_substr), { str_of(i), str_of(p.op_extra.op), si, sj,
                                              alloc_site_global(loc_text(i), "string") });
             return;
         }
@@ -1452,7 +1452,7 @@ void Backend::lower_inst(Index i) {
             const uint32_t spill  = plane_bytes(type_of(p.op_extra.op).width);
             llvm::Value*   valbuf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(spill), "enum.val");
             b_.CreateAlignedStore(must_of(p.op_extra.op), valbuf, llvm::Align(1));
-            b_.CreateCall(enum_name_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_enum_name),
                           { str_of(i),
                             valbuf,
                             b_.getInt32(vbytes),
@@ -1469,7 +1469,7 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::ContainerFmtP: {
             const auto&        pt = p.op_type;
             const ContainerFmt cf = container_fmt(pt.type);
-            b_.CreateCall(container_fmt_p_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_container_format_p),
                           { str_of(i),
                             lv_handle_ptr(lvalue_of(pt.op), HandleUse::Read),
                             b_.getInt32(cf.is_queue),
@@ -1523,7 +1523,7 @@ void Backend::lower_inst(Index i) {
                                                        llvm::ConstantArray::get(uty, signs),
                                                        "clotho.tagfmt.signs");
 
-            b_.CreateCall(tagged_fmt_p_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_tagged_format_p),
                           { str_of(i), arr, b_.getInt32(info.width), b_.getInt32(info.tag_bits),
                             b_.getInt32(count), ng, lg, wg, sg,
                             alloc_site_global(loc_text(i), "string") });
@@ -1535,7 +1535,7 @@ void Backend::lower_inst(Index i) {
             const uint32_t pb  = plane_bytes(t.width);
             llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.pack");
             b_.CreateAlignedStore(must_of(p.unary), buf, llvm::Align(1));
-            b_.CreateCall(str_from_packed_fn(), { str_of(i), buf, b_.getInt32(t.width),
+            b_.CreateCall(RUNTIME_FN(rt_string_from_packed), { str_of(i), buf, b_.getInt32(t.width),
                                                   alloc_site_global(loc_text(i), "string") });
             return;
         }
@@ -1543,7 +1543,7 @@ void Backend::lower_inst(Index i) {
             const ValueType to  = value_type_of(mod_.pool, p.op_type.type);
             const uint32_t pb  = plane_bytes(to.width);
             llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.unpack");
-            b_.CreateCall(str_to_packed_fn(), { str_of(p.op_type.op), buf, b_.getInt32(to.width) });
+            b_.CreateCall(RUNTIME_FN(rt_string_to_packed), { str_of(p.op_type.op), buf, b_.getInt32(to.width) });
             llvm::Value* v = b_.CreateAlignedLoad(int_ty(to.width), buf, llvm::Align(1));
             set_value(i, known_plane(v, to.four_state));
             return;
@@ -1556,7 +1556,7 @@ void Backend::lower_inst(Index i) {
             b_.CreateAlignedStore(must_of(p.binary.r), buf, llvm::Align(1));
             const Guarded& alv = lvalue_of(p.binary.l);
             llvm::Value*  snap = str_chg_snapshot(alv);
-            b_.CreateCall(str_append_packed_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_string_append_packed),
                           { lv_string_ptr(alv, StringUse::Write), buf, b_.getInt32(t.width),
                             alloc_site_global(loc_text(i), "string") });
             str_chg_after(alv, snap);
@@ -1645,7 +1645,7 @@ void Backend::lower_inst(Index i) {
             return;
 
         case Inst::Tag::EventNew:
-            set_value(i, two_val(b_.CreateCall(event_new_fn())));
+            set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_event_new))));
             return;
 
         case Inst::Tag::EventTrigger:
@@ -1660,7 +1660,7 @@ void Backend::lower_inst(Index i) {
 
         case Inst::Tag::EventTriggerNbEvent: {
             const auto info = ir_->extra_data<EventDetachInfo>(p.op_extra.extra);
-            b_.CreateCall(event_detach_register_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_event_detach_register),
                           { trigger_id_value(info.signal, info.edge),
                             must_of(p.op_extra.op), b_.getInt32(info.count) });
             return;
@@ -1672,8 +1672,8 @@ void Backend::lower_inst(Index i) {
             llvm::Value* handle   = must_of(p.binary.r);
             llvm::Value* ticks    = cast(must_of(p.binary.l), 64, false);
             auto         schedule = [&] {
-                llvm::Value* node = b_.CreateCall(event_timer_new_fn(), { handle });
-                b_.CreateCall(wheel_schedule_rel_fn(), { wheel_, node, ticks, event_delay_thunk() });
+                llvm::Value* node = b_.CreateCall(RUNTIME_FN(rt_event_timer_new), { handle });
+                b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, node, ticks, event_delay_thunk() });
             };
             if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
                 if (c->isZero()) {
@@ -1741,20 +1741,20 @@ void Backend::lower_inst(Index i) {
             return;
         case Inst::Tag::MonitorSet: {
             const FunctionId body = ir_->extra_data<StrobePendInfo>(ir_->payload(i).extra).func;
-            b_.CreateCall(monitor_set_fn(), { sym(fn_decls_[static_cast<uint32_t>(body)]), callee_record(body) });
+            b_.CreateCall(RUNTIME_FN(rt_monitor_set), { sym(fn_decls_[static_cast<uint32_t>(body)]), callee_record(body) });
             return;
         }
         case Inst::Tag::MonitorEmit: {
             const auto& p = ir_->payload(i).op_extra;
             emit_display_to(ir_->extra_data<DisplayInfo>(p.extra),
-                            cast(must_of(p.op), 32, true), monitor_emit_fn());
+                            cast(must_of(p.op), 32, true), RUNTIME_FN(rt_monitor_emit));
             return;
         }
         case Inst::Tag::MonitorOn:
-            b_.CreateCall(monitor_enable_fn(), { b_.getInt32(1) });
+            b_.CreateCall(RUNTIME_FN(rt_monitor_enable), { b_.getInt32(1) });
             return;
         case Inst::Tag::MonitorOff:
-            b_.CreateCall(monitor_enable_fn(), { b_.getInt32(0) });
+            b_.CreateCall(RUNTIME_FN(rt_monitor_enable), { b_.getInt32(0) });
             return;
 
         case Inst::Tag::TimeFormat:
@@ -1805,16 +1805,16 @@ void Backend::lower_inst(Index i) {
             return;
 
         case Inst::Tag::Fgetc:
-            lower_file_unary(i, "rt_fgetc");
+            lower_file_unary(i, RUNTIME_FN(rt_fgetc));
             return;
         case Inst::Tag::Feof:
-            lower_file_unary(i, "rt_feof");
+            lower_file_unary(i, RUNTIME_FN(rt_feof));
             return;
         case Inst::Tag::Ftell:
-            lower_file_unary(i, "rt_ftell");
+            lower_file_unary(i, RUNTIME_FN(rt_ftell));
             return;
         case Inst::Tag::Rewind:
-            lower_file_unary(i, "rt_rewind");
+            lower_file_unary(i, RUNTIME_FN(rt_rewind));
             return;
         case Inst::Tag::Ungetc:
             lower_ungetc(i);
@@ -1885,7 +1885,7 @@ void Backend::lower_inst(Index i) {
 
         case Inst::Tag::SimTime: {
             // LRM 20.3.1. `scale` is a power of ten, so `(now + scale/2) / scale` rounds half up.
-            llvm::Value* now = b_.CreateCall(wheel_now_fn(), { wheel_ });
+            llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
             if (p.scale > 1) {
                 now = b_.CreateUDiv(b_.CreateAdd(now, b_.getInt64(p.scale / 2)),
                                     b_.getInt64(p.scale));
@@ -1900,11 +1900,11 @@ void Backend::lower_inst(Index i) {
 
         case Inst::Tag::HandleIdentity:
             set_value(i, two_val(b_.CreateCall(
-                           gc_identity_fn(), { b_.CreateIntToPtr(cast(must_of(p.unary), 64, false), raw_ptr_ty()) })));
+                           RUNTIME_FN(rt_gc_identity), { b_.CreateIntToPtr(cast(must_of(p.unary), 64, false), raw_ptr_ty()) })));
             return;
 
         case Inst::Tag::Random: {
-            llvm::Value* draw = b_.CreateCall(random_fn(), {});
+            llvm::Value* draw = b_.CreateCall(RUNTIME_FN(rt_random), {});
             set_value(i, two_val(draw));
             return;
         }
@@ -1914,7 +1914,7 @@ void Backend::lower_inst(Index i) {
             const auto   info = ir_->extra_data<DistUnaryInfo>(p.extra);
             llvm::Value* seed = cast(must_of(p.op), 32, true);
             llvm::Value* p1   = cast(must_of(info.p1), 32, true);
-            set_value(i, two_val(b_.CreateCall(dist_fn(dist_symbol(info.fn), 1), { seed, p1 })));
+            set_value(i, two_val(b_.CreateCall(dist_callee(info.fn), { seed, p1 })));
             return;
         }
         case Inst::Tag::DistBinary: {
@@ -1923,8 +1923,7 @@ void Backend::lower_inst(Index i) {
             llvm::Value* seed = cast(must_of(p.op), 32, true);
             llvm::Value* p1   = cast(must_of(info.p1), 32, true);
             llvm::Value* p2   = cast(must_of(info.p2), 32, true);
-            set_value(
-              i, two_val(b_.CreateCall(dist_fn(dist_symbol(info.fn), 2), { seed, p1, p2 })));
+            set_value(i, two_val(b_.CreateCall(dist_callee(info.fn), { seed, p1, p2 })));
             return;
         }
 
@@ -1934,7 +1933,7 @@ void Backend::lower_inst(Index i) {
 
         case Inst::Tag::UrandomSeeded: {
             llvm::Value* seed = cast(must_of(ir_->payload(i).unary), 64, false);
-            b_.CreateCall(urandom_seed_fn(), { rng_slot_, seed });
+            b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });
             set_value(i, lower_urandom());
             return;
         }
@@ -1967,7 +1966,7 @@ void Backend::lower_inst(Index i) {
             const auto&  p    = ir_->payload(i).binary;
             llvm::Value* rng  = agg_slot_ptr(lvalue_of(p.l).unguarded());
             llvm::Value* seed = cast(must_of(p.r), 64, false);
-            b_.CreateCall(urandom_seed_fn(), { rng, seed });
+            b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng, seed });
             return;
         }
 
@@ -1977,7 +1976,7 @@ void Backend::lower_inst(Index i) {
             const auto   info = ir_->extra_data<RandcInfo>(p.extra);
             llvm::Value* seen = agg_slot_ptr(lvalue_of(p.op).unguarded());
             llvm::Value* rng  = agg_slot_ptr(lvalue_of(info.rng).unguarded());
-            set_value(i, two_val(b_.CreateCall(randc_next_fn(),
+            set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_randc_next),
                                                { seen, b_.getInt32(info.nvals), rng })));
             return;
         }
@@ -2051,7 +2050,7 @@ void Backend::lower_string_constant(Index i, Ref ref) {
     const std::span<const uint8_t> bytes = mod_.pool.bytes(ref);
     llvm::Value*                   glob  = b_.CreateGlobalString(
       llvm::StringRef(reinterpret_cast<const char*>(bytes.data()), bytes.size()), "str.lit");
-    b_.CreateCall(str_assign_bytes_fn(), { str_of(i), glob, b_.getInt64(bytes.size()),
+    b_.CreateCall(RUNTIME_FN(rt_string_assign_bytes), { str_of(i), glob, b_.getInt64(bytes.size()),
                                            alloc_site_global(loc_text(i), "string") });
 }
 
@@ -2114,12 +2113,12 @@ void Backend::lower_string_concat(Index i) {
         b_.CreateStore(str_of(parts[k]),
                        b_.CreateInBoundsGEP(arr_ty, arr, { b_.getInt32(0), b_.getInt32(k) }));
     }
-    b_.CreateCall(str_concat_fn(), { str_of(i), arr, b_.getInt32(n),
+    b_.CreateCall(RUNTIME_FN(rt_string_concat), { str_of(i), arr, b_.getInt32(n),
                                      alloc_site_global(loc_text(i), "string") });
 }
 
 Plane Backend::lower_string_relation(Inst::Tag tag, Index l, Index r) {
-    llvm::Value*             c = b_.CreateCall(str_cmp_fn(), { str_of(l), str_of(r) });
+    llvm::Value*             c = b_.CreateCall(RUNTIME_FN(rt_string_cmp), { str_of(l), str_of(r) });
     llvm::CmpInst::Predicate pred;
     switch (tag) {
         case Inst::Tag::Eq: pred = llvm::CmpInst::ICMP_EQ; break;
@@ -2330,7 +2329,7 @@ Plane Backend::wide_dyn_load(const LValue& lv) {
     args.push_back(om);
     args.push_back(oy);
     args.push_back(oz);
-    b_.CreateCall(wide_sel_fn(), args);
+    b_.CreateCall(RUNTIME_FN(rt_wide_sel), args);
 
     llvm::Value* must = cast(b_.CreateLoad(bt, om), n, false);
     if (!lv.four_state) {
@@ -2361,7 +2360,7 @@ void Backend::wide_dyn_store_planes(const LValue& lv,
     args.push_back(spill(must_of(rhs, four), "wins.must"));
     args.push_back(four ? spill(may_of(rhs, true), "wins.may") : null);
     args.push_back(zp != nullptr ? spill(rhs.z != nullptr ? rhs.z : zero(n), "wins.z") : null);
-    b_.CreateCall(wide_ins_fn(), args);
+    b_.CreateCall(RUNTIME_FN(rt_wide_ins), args);
 }
 
 void Backend::wide_dyn_store(const LValue& lv, Plane rhs) {

@@ -126,14 +126,14 @@ llvm::Value* Backend::key_leaf_word(llvm::Value* mustval, Ref type) {
     if (!types::is_object_handle(mod_.pool, type)) {
         return mustval;
     }
-    return b_.CreateCall(gc_identity_fn(), { b_.CreateIntToPtr(cast(mustval, 64, false), raw_ptr_ty()) });
+    return b_.CreateCall(RUNTIME_FN(rt_gc_identity), { b_.CreateIntToPtr(cast(mustval, 64, false), raw_ptr_ty()) });
 }
 
 llvm::Value* Backend::key_leaf_value(llvm::Value* word, Ref type) {
     if (!types::is_object_handle(mod_.pool, type)) {
         return word;
     }
-    return b_.CreatePtrToInt(b_.CreateCall(gc_identity_object_fn(), { cast(word, 64, false) }), b_.getInt64Ty());
+    return b_.CreatePtrToInt(b_.CreateCall(RUNTIME_FN(rt_gc_identity_object), { cast(word, 64, false) }), b_.getInt64Ty());
 }
 
 std::pair<llvm::Value*, llvm::Value*> Backend::normalize_integral_key(llvm::Value* mustval, const AssocKeyInfo& info) {
@@ -217,13 +217,13 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
     }
     if (t.kind == Type::Kind::String) {
         llvm::Value* sh  = lv_string_ptr(lv, StringUse::Read);
-        llvm::Value* dat = b_.CreateCall(str_data_fn(), { sh });
-        llvm::Value* len = cast(b_.CreateCall(str_len_fn(), { sh }), 32, false);
+        llvm::Value* dat = b_.CreateCall(RUNTIME_FN(rt_string_data), { sh });
+        llvm::Value* len = cast(b_.CreateCall(RUNTIME_FN(rt_string_len), { sh }), 32, false);
         auto*        lty = llvm::ArrayType::get(b_.getInt8Ty(), 4);
         auto*        lsc = entry_alloca(lty, "assoc.vkey.slen");
         emit_key_bytes(len, 32, false, lsc, lty, 0);
-        b_.CreateCall(keybuf_append_fn(), { lsc, b_.getInt32(4) });
-        b_.CreateCall(keybuf_append_fn(), { dat, len });
+        b_.CreateCall(RUNTIME_FN(rt_keybuf_append), { lsc, b_.getInt32(4) });
+        b_.CreateCall(RUNTIME_FN(rt_keybuf_append), { dat, len });
         return;
     }
     if (t.kind == Type::Kind::Queue || t.kind == Type::Kind::DynArray) {
@@ -235,7 +235,7 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
         auto*           cty       = llvm::ArrayType::get(b_.getInt8Ty(), 4);
         auto*           csc       = entry_alloca(cty, "assoc.vkey.qcount");
         emit_key_bytes(count32, 32, false, csc, cty, 0);
-        b_.CreateCall(keybuf_append_fn(), { csc, b_.getInt32(4) });
+        b_.CreateCall(RUNTIME_FN(rt_keybuf_append), { csc, b_.getInt32(4) });
         auto* idx_a = entry_alloca(b_.getInt64Ty(), "assoc.vkey.qidx");
         b_.CreateStore(b_.getInt64(0), idx_a);
         auto* fn   = b_.GetInsertBlock()->getParent();
@@ -257,16 +257,16 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
     if (t.kind == Type::Kind::Assoc) {
         // Sorted-key order; each pair is `u32 klen || key || value` (nested bare string keys need klen, LRM 6.16.8).
         llvm::Value*    handle  = lv_handle_ptr(lv, HandleUse::Read);
-        llvm::Value*    count64 = b_.CreateCall(assoc_num_fn(), { handle });
+        llvm::Value*    count64 = b_.CreateCall(RUNTIME_FN(rt_assoc_num), { handle });
         llvm::Value*    count32 = cast(count64, 32, false);
         auto*           cty     = llvm::ArrayType::get(b_.getInt8Ty(), 4);
         auto*           csc     = entry_alloca(cty, "assoc.vkey.acount");
         emit_key_bytes(count32, 32, false, csc, cty, 0);
-        b_.CreateCall(keybuf_append_fn(), { csc, b_.getInt32(4) });
+        b_.CreateCall(RUNTIME_FN(rt_keybuf_append), { csc, b_.getInt32(4) });
 
         auto* kptr_a = entry_alloca(raw_ptr_ty(), "assoc.vkey.akptr");
         auto* klen_a = entry_alloca(b_.getInt32Ty(), "assoc.vkey.aklen");
-        llvm::Value* got0 = b_.CreateCall(assoc_end_fn(/*last=*/false), { handle, kptr_a, klen_a });
+        llvm::Value* got0 = b_.CreateCall(RUNTIME_FN(rt_assoc_first), { handle, kptr_a, klen_a });
         auto*        have_a = entry_alloca(b_.getInt1Ty(), "assoc.vkey.ahave");
         b_.CreateStore(b_.CreateTrunc(got0, b_.getInt1Ty()), have_a);
 
@@ -283,13 +283,13 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
         auto*        lty2 = llvm::ArrayType::get(b_.getInt8Ty(), 4);
         auto*        lsc2 = entry_alloca(lty2, "assoc.vkey.aklenpfx");
         emit_key_bytes(klen, 32, false, lsc2, lty2, 0);
-        b_.CreateCall(keybuf_append_fn(), { lsc2, b_.getInt32(4) });
-        b_.CreateCall(keybuf_append_fn(), { kptr, klen });
-        llvm::Value*  vslot = b_.CreateCall(assoc_get_ptr_fn(), { handle, kptr, klen });
+        b_.CreateCall(RUNTIME_FN(rt_keybuf_append), { lsc2, b_.getInt32(4) });
+        b_.CreateCall(RUNTIME_FN(rt_keybuf_append), { kptr, klen });
+        llvm::Value*  vslot = b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { handle, kptr, klen });
         const DynElem ve    = dynarr_elem(type);
         LValue        vlv   = tmp_elem_lvalue(vslot, ve, b_.getInt64(0));
         emit_variable_agg_key_bytes(t.element, vlv, any_x_slot, /*is_signed=*/false);
-        llvm::Value* got = b_.CreateCall(assoc_step_fn(/*prev=*/false), { handle, kptr, klen, kptr_a, klen_a });
+        llvm::Value* got = b_.CreateCall(RUNTIME_FN(rt_assoc_next), { handle, kptr, klen, kptr_a, klen_a });
         b_.CreateStore(b_.CreateTrunc(got, b_.getInt1Ty()), have_a);
         b_.CreateBr(head);
         b_.SetInsertPoint(done);
@@ -309,21 +309,21 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
     auto*           arr_ty = llvm::ArrayType::get(b_.getInt8Ty(), nbytes);
     auto*           scratch = entry_alloca(arr_ty, "assoc.vkey.leaf");
     emit_key_bytes(key_leaf_word(must_of(pl, leaf.four_state), type), W, is_signed, scratch, arr_ty, 0);
-    b_.CreateCall(keybuf_append_fn(), { scratch, b_.getInt32(nbytes) });
+    b_.CreateCall(RUNTIME_FN(rt_keybuf_append), { scratch, b_.getInt32(nbytes) });
 }
 
 // Self-contained begin/build/span/end so nested resolutions cannot clobber the span.
 Backend::AssocKeySpan Backend::normalize_variable_agg_key(const Guarded& key_lv, const AssocKeyInfo& info) {
-    llvm::Value* mark      = b_.CreateCall(keybuf_begin_fn(), {});
+    llvm::Value* mark      = b_.CreateCall(RUNTIME_FN(rt_keybuf_begin), {});
     llvm::Value* any_x_slot = entry_alloca(b_.getInt1Ty(), "assoc.vkey.anyx");
     b_.CreateStore(b_.getInt1(false), any_x_slot);
     emit_variable_agg_key_bytes(info.key_ty, key_lv, any_x_slot, info.is_signed);
     llvm::Value* ptr_slot = entry_alloca(raw_ptr_ty(), "assoc.vkey.ptr");
     llvm::Value* len_slot = entry_alloca(b_.getInt32Ty(), "assoc.vkey.len");
-    b_.CreateCall(keybuf_span_fn(), { mark, ptr_slot, len_slot });
+    b_.CreateCall(RUNTIME_FN(rt_keybuf_span), { mark, ptr_slot, len_slot });
     llvm::Value* ptr = b_.CreateLoad(raw_ptr_ty(), ptr_slot);
     llvm::Value* len = b_.CreateLoad(b_.getInt32Ty(), len_slot);
-    b_.CreateCall(keybuf_end_fn(), { mark });
+    b_.CreateCall(RUNTIME_FN(rt_keybuf_end), { mark });
     llvm::Value* valid = b_.CreateNot(b_.CreateLoad(b_.getInt1Ty(), any_x_slot));
     return { ptr, len, valid };
 }
@@ -345,8 +345,8 @@ Backend::AssocKeySpan Backend::normalize_assoc_key_value(Index key, Ref assoc_ty
     const AssocKeyInfo info = assoc_key_info(assoc_type);
     if (info.is_string) {
         llvm::Value* sh = str_of(key);
-        return { b_.CreateCall(str_data_fn(), { sh }),
-                 cast(b_.CreateCall(str_len_fn(), { sh }), 32, false),
+        return { b_.CreateCall(RUNTIME_FN(rt_string_data), { sh }),
+                 cast(b_.CreateCall(RUNTIME_FN(rt_string_len), { sh }), 32, false),
                  nullptr };
     }
     if (info.is_agg) {
@@ -363,8 +363,8 @@ Backend::AssocKeySpan Backend::normalize_assoc_key_lvalue(const Guarded& key_lv,
     const AssocKeyInfo info = assoc_key_info(assoc_type);
     if (info.is_string) {
         llvm::Value* sh = lv_string_ptr(key_lv, StringUse::Read);
-        return { b_.CreateCall(str_data_fn(), { sh }),
-                 cast(b_.CreateCall(str_len_fn(), { sh }), 32, false),
+        return { b_.CreateCall(RUNTIME_FN(rt_string_data), { sh }),
+                 cast(b_.CreateCall(RUNTIME_FN(rt_string_len), { sh }), 32, false),
                  nullptr };
     }
     if (info.is_agg) {
@@ -383,7 +383,7 @@ void Backend::denormalize_assoc_key(llvm::Value*  kptr,
     const AssocKeyInfo info = assoc_key_info(assoc_type);
     if (info.is_string) {
         llvm::Value* snap = str_chg_snapshot(key_lv);
-        b_.CreateCall(str_assign_bytes_fn(), { lv_string_ptr(key_lv, StringUse::Write), kptr,
+        b_.CreateCall(RUNTIME_FN(rt_string_assign_bytes), { lv_string_ptr(key_lv, StringUse::Write), kptr,
                                                cast(klen, 64, false),
                                                alloc_site_global(loc_text(at), "string") });
         str_chg_after(key_lv, snap);
@@ -490,7 +490,7 @@ void Backend::denormalize_variable_agg_key(Ref            type,
             leaf.agg_leaf = true;
         }
         llvm::Value* snap = str_chg_snapshot(leaf);
-        b_.CreateCall(str_assign_bytes_fn(), { lv_string_ptr(leaf, StringUse::Write), datptr,
+        b_.CreateCall(RUNTIME_FN(rt_string_assign_bytes), { lv_string_ptr(leaf, StringUse::Write), datptr,
                                                cast(len32, 64, false),
                                                alloc_site_global(loc_text(at), "string") });
         str_chg_after(leaf, snap);
@@ -504,7 +504,7 @@ void Backend::denormalize_variable_agg_key(Ref            type,
         const DynElem   e   = dynarr_elem(type);
         auto* tmp = entry_alloca(dynarr_slot_ty(), "assoc.vkey.qtmp");
         b_.CreateStore(llvm::Constant::getNullValue(dynarr_slot_ty()), tmp);
-        b_.CreateCall(dynarr_new_fn(),
+        b_.CreateCall(RUNTIME_FN(rt_dynarr_new),
                      { tmp, ops, n64, alloc_site_global(loc_text(at), "assoc key traversal") });
         llvm::Value* tdata = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(dynarr_slot_ty(), tmp, 0));
 
@@ -532,12 +532,12 @@ void Backend::denormalize_variable_agg_key(Ref            type,
 
         llvm::Value* dst = lv_handle_ptr(lv, HandleUse::Mutate);
         if (t.kind == Type::Kind::DynArray) {
-            b_.CreateCall(dynarr_move_fn(), { dst, tmp, ops });
+            b_.CreateCall(RUNTIME_FN(rt_dynarr_move), { dst, tmp, ops });
         } else {
-            b_.CreateCall(queue_assign_dynarr_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_queue_assign_dynarr),
                          { dst, tmp, ops, b_.getInt64(t.left),
                            alloc_site_global(loc_text(at), "assoc key traversal") });
-            b_.CreateCall(dynarr_delete_fn(), { tmp, ops });
+            b_.CreateCall(RUNTIME_FN(rt_dynarr_delete), { tmp, ops });
         }
         off = b_.CreateLoad(b_.getInt32Ty(), eoff_a);
         return;
@@ -547,7 +547,7 @@ void Backend::denormalize_variable_agg_key(Ref            type,
         llvm::Value*    count64 = cast(count32, 64, false);
         llvm::Constant* ops     = elem_ops_global(type); // the nested map's VALUE ops
         llvm::Value*    dst     = lv_handle_ptr(lv, HandleUse::Mutate);
-        b_.CreateCall(assoc_reset_fn(), { dst, ops }); // drop stale entries + default first
+        b_.CreateCall(RUNTIME_FN(rt_assoc_reset), { dst, ops }); // drop stale entries + default first
 
         auto* eoff_a = entry_alloca(b_.getInt32Ty(), "assoc.vkey.aeoff");
         b_.CreateStore(b_.CreateAdd(off, b_.getInt32(4)), eoff_a);
@@ -567,7 +567,7 @@ void Backend::denormalize_variable_agg_key(Ref            type,
         llvm::Value* klenptr   = b_.CreateInBoundsGEP(b_.getInt8Ty(), kbase, eoff);
         llvm::Value* klen      = denormalize_key_word(klenptr, 0, 32, false, 32);
         llvm::Value* kbytesptr = b_.CreateInBoundsGEP(b_.getInt8Ty(), klenptr, b_.getInt32(4));
-        llvm::Value* slot      = b_.CreateCall(assoc_put_ptr_fn(),
+        llvm::Value* slot      = b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr),
                                                { dst, ops, kbytesptr, klen,
                                                  alloc_site_global(loc_text(at), "assoc key traversal") });
         llvm::Value*  voff = b_.CreateAdd(b_.CreateAdd(eoff, b_.getInt32(4)), klen);
@@ -618,13 +618,13 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     }
     const auto slot_ptr = [&]() -> llvm::Value* {
         if (lv.assoc_default) {
-            return b_.CreateCall(assoc_default_ptr_fn(),
+            return b_.CreateCall(RUNTIME_FN(rt_assoc_default_ptr),
                                  { lv.assoc_handle, lv.assoc_ops,
                                    alloc_site_global(at, "associative array") });
         }
         if (for_write) {
             if (kvalid == nullptr) {
-                return b_.CreateCall(assoc_put_ptr_fn(),
+                return b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr),
                                      { lv.assoc_handle, lv.assoc_ops, kptr, klen,
                                        alloc_site_global(at, "associative array") });
             }
@@ -635,7 +635,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
             auto* from  = b_.GetInsertBlock();
             b_.CreateCondBr(kvalid, putbb, cont);
             b_.SetInsertPoint(putbb);
-            llvm::Value* p = b_.CreateCall(assoc_put_ptr_fn(),
+            llvm::Value* p = b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr),
                                           { lv.assoc_handle, lv.assoc_ops, kptr, klen,
                                             alloc_site_global(at, "associative array") });
             auto* putend = b_.GetInsertBlock();
@@ -652,12 +652,12 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
             auto* fn    = b_.GetInsertBlock()->getParent();
             auto* miss  = llvm::BasicBlock::Create(ctx_, "assoc.absent", fn);
             auto* cont  = llvm::BasicBlock::Create(ctx_, "assoc.found", fn);
-            llvm::Value* got = b_.CreateCall(assoc_get_ptr_fn(), { lv.assoc_handle, kptr, klen });
+            llvm::Value* got = b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { lv.assoc_handle, kptr, klen });
             auto* from = b_.GetInsertBlock();
             b_.CreateCondBr(b_.CreateICmpEQ(got, llvm::Constant::getNullValue(raw_ptr_ty())),
                             miss, cont);
             b_.SetInsertPoint(miss);
-            llvm::Value* def = b_.CreateCall(assoc_default_ptr_fn(),
+            llvm::Value* def = b_.CreateCall(RUNTIME_FN(rt_assoc_default_ptr),
                                              { lv.assoc_handle, lv.assoc_ops,
                                                alloc_site_global(at, "associative array") });
             auto* missend = b_.GetInsertBlock();
@@ -668,7 +668,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
             phi->addIncoming(def, missend);
             return phi;
         }
-        return b_.CreateCall(assoc_get_ptr_fn(), { lv.assoc_handle, kptr, klen });
+        return b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { lv.assoc_handle, kptr, klen });
     };
     const bool checked = !lv.assoc_default && !for_write;
     // LRM Table 7-1.
@@ -726,7 +726,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
 
 void Backend::lower_assoc_num(Index i) {
     const auto&  p   = ir_->payload(i).op_type;
-    llvm::Value* n   = b_.CreateCall(assoc_num_fn(), { lv_handle_ptr(lvalue_of(p.op), HandleUse::Read) });
+    llvm::Value* n   = b_.CreateCall(RUNTIME_FN(rt_assoc_num), { lv_handle_ptr(lvalue_of(p.op), HandleUse::Read) });
     set_value(i, two_val(cast(n, 32, false)));
 }
 
@@ -736,7 +736,7 @@ void Backend::lower_assoc_exists(Index i) {
     const auto   aa   = ir_->extra_data<AssocArg>(p.extra);
     const auto   span = normalize_assoc_key_value(aa.arg, aa.assoc_type);
     llvm::Value* r =
-      b_.CreateCall(assoc_exists_fn(), { lv_handle_ptr(lvalue_of(p.op), HandleUse::Read), span.ptr, span.len });
+      b_.CreateCall(RUNTIME_FN(rt_assoc_exists), { lv_handle_ptr(lvalue_of(p.op), HandleUse::Read), span.ptr, span.len });
     if (span.valid != nullptr) {
         r = b_.CreateSelect(span.valid, r, zero(32));
     }
@@ -749,7 +749,7 @@ void Backend::lower_assoc_delete_key(Index i) {
     const auto  aa   = ir_->extra_data<AssocArg>(p.extra);
     const auto  span = normalize_assoc_key_value(aa.arg, aa.assoc_type);
     const auto  call = [&] {
-        b_.CreateCall(assoc_delete_key_fn(),
+        b_.CreateCall(RUNTIME_FN(rt_assoc_delete_key),
                       { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                         elem_ops_global(aa.assoc_type),
                         span.ptr,
@@ -772,7 +772,7 @@ void Backend::lower_assoc_delete_key(Index i) {
 // LRM 7.9.2, 7.9.11. Keeps the pattern default.
 void Backend::lower_assoc_delete_all(Index i) {
     const auto& p = ir_->payload(i).op_type;
-    b_.CreateCall(assoc_delete_all_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_assoc_delete_all),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), elem_ops_global(p.type) });
 }
 
@@ -785,7 +785,7 @@ void Backend::lower_assoc_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  aa = ir_->extra_data<AssocArg>(p.extra);
     emit_gc_container_barrier(lvalue_of(p.op));
-    b_.CreateCall(assoc_assign_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_assoc_assign),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     lv_handle_ptr(lvalue_of(aa.arg), HandleUse::Read),
                     elem_ops_global(aa.assoc_type),
@@ -802,13 +802,13 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
     auto*        outlen = entry_alloca(b_.getInt32Ty(), "assoc.kl");
     llvm::Value* status = nullptr;
     if (tag == Inst::Tag::AssocFirst || tag == Inst::Tag::AssocLast) {
-        status = b_.CreateCall(assoc_end_fn(tag == Inst::Tag::AssocLast),
+        status = b_.CreateCall(tag == Inst::Tag::AssocLast ? RUNTIME_FN(rt_assoc_last) : RUNTIME_FN(rt_assoc_first),
                                { handle, outptr, outlen });
     } else {
         // LRM 7.9.6, 7.9.7, 7.8.4, 7.8.6. Invalid probe returns 0 and leaves the argument unchanged.
         const auto cur = normalize_assoc_key_lvalue(key_lv, aa.assoc_type);
-        status =
-          b_.CreateCall(assoc_step_fn(tag == Inst::Tag::AssocPrev), { handle, cur.ptr, cur.len, outptr, outlen });
+        status = b_.CreateCall(tag == Inst::Tag::AssocPrev ? RUNTIME_FN(rt_assoc_prev) : RUNTIME_FN(rt_assoc_next),
+                               { handle, cur.ptr, cur.len, outptr, outlen });
         if (cur.valid != nullptr) {
             if (sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
                 const Guarded arr = lvalue_of(p.op);
@@ -858,7 +858,7 @@ Plane Backend::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref ty
     const Ref      et = t.element;
     llvm::Value*   ha = lv_handle_ptr(lhs, HandleUse::Read);
     llvm::Value*   hb = lv_handle_ptr(rhs, HandleUse::Read);
-    llvm::Value*   size_eq = b_.CreateICmpEQ(b_.CreateCall(assoc_num_fn(), { ha }), b_.CreateCall(assoc_num_fn(), { hb }));
+    llvm::Value*   size_eq = b_.CreateICmpEQ(b_.CreateCall(RUNTIME_FN(rt_assoc_num), { ha }), b_.CreateCall(RUNTIME_FN(rt_assoc_num), { hb }));
 
     auto* i1   = b_.getInt1Ty();
     auto* must = entry_alloca(i1, "aeq.must");
@@ -880,8 +880,8 @@ Plane Backend::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref ty
     b_.CreateCondBr(size_eq, start, done);
 
     b_.SetInsertPoint(start);
-    llvm::Value* got_a = b_.CreateCall(assoc_end_fn(/*last=*/false), { ha, kpa, kla });
-    llvm::Value* got_b = b_.CreateCall(assoc_end_fn(/*last=*/false), { hb, kpb, klb });
+    llvm::Value* got_a = b_.CreateCall(RUNTIME_FN(rt_assoc_first), { ha, kpa, kla });
+    llvm::Value* got_b = b_.CreateCall(RUNTIME_FN(rt_assoc_first), { hb, kpb, klb });
     b_.CreateStore(b_.CreateAnd(b_.CreateTrunc(got_a, i1), b_.CreateTrunc(got_b, i1)), have);
     b_.CreateBr(head);
 
@@ -893,7 +893,7 @@ Plane Backend::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref ty
     llvm::Value* la = b_.CreateLoad(b_.getInt32Ty(), kla);
     llvm::Value* pb = b_.CreateLoad(raw_ptr_ty(), kpb);
     llvm::Value* lb = b_.CreateLoad(b_.getInt32Ty(), klb);
-    llvm::Value* same_key = b_.CreateICmpNE(b_.CreateCall(key_span_eq_fn(), { pa, la, pb, lb }), b_.getInt8(0));
+    llvm::Value* same_key = b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_key_span_eq), { pa, la, pb, lb }), b_.getInt32(0));
     auto* clear = llvm::BasicBlock::Create(ctx_, "aeq.clear", fn);
     b_.CreateCondBr(same_key, vals, clear);
     b_.SetInsertPoint(clear);
@@ -904,7 +904,7 @@ Plane Backend::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref ty
     b_.SetInsertPoint(vals);
     const DynElem ve = dynarr_elem(type);
     const auto elem_lv = [&](llvm::Value* h, llvm::Value* kp, llvm::Value* kl) {
-        llvm::Value* slot = b_.CreateCall(assoc_get_ptr_fn(), { h, kp, kl });
+        llvm::Value* slot = b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { h, kp, kl });
         LValue       lv   = tmp_elem_lvalue(slot, ve, b_.getInt64(0));
         lv.is_string      = ve.is_string;
         return Guarded(lv);
@@ -914,8 +914,8 @@ Plane Backend::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref ty
                                      e_eq, agg_eq_four(et, mode));
     b_.CreateStore(b_.CreateTrunc(must_of(acc, true), i1), must);
     b_.CreateStore(b_.CreateTrunc(may_of(acc, true), i1), may);
-    llvm::Value* na = b_.CreateCall(assoc_step_fn(/*prev=*/false), { ha, pa, la, kpa, kla });
-    llvm::Value* nb = b_.CreateCall(assoc_step_fn(/*prev=*/false), { hb, pb, lb, kpb, klb });
+    llvm::Value* na = b_.CreateCall(RUNTIME_FN(rt_assoc_next), { ha, pa, la, kpa, kla });
+    llvm::Value* nb = b_.CreateCall(RUNTIME_FN(rt_assoc_next), { hb, pb, lb, kpb, klb });
     b_.CreateStore(b_.CreateAnd(b_.CreateTrunc(na, i1), b_.CreateTrunc(nb, i1)), have);
     b_.CreateBr(head);
 

@@ -237,7 +237,7 @@ void Backend::emit_agg_init(Ref                        type,
     if (t.kind == Type::Kind::Event) {
         // LRM Table 6-7: each event leaf binds its own new object. The barrier
         // follows the allocation because a collection can run before the store.
-        llvm::Value* event = b_.CreateCall(event_new_fn());
+        llvm::Value* event = b_.CreateCall(RUNTIME_FN(rt_event_new));
         llvm::Value* where = b_.CreateInBoundsGEP(root_ty, base, idx);
         if (object_body) {
             emit_gc_barrier(base);
@@ -316,7 +316,7 @@ void Backend::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Val
     }
     llvm::Value* slot = b_.CreateInBoundsGEP(root_ty, base, idx);
     if (is_str) {
-        b_.CreateCall(str_deinit_fn(), { slot });
+        b_.CreateCall(RUNTIME_FN(rt_string_deinit), { slot });
     } else {
         emit_handle_delete(slot, type);
     }
@@ -380,7 +380,7 @@ void Backend::emit_agg_deep_copy(Ref                        type,
     llvm::Value* d = sub_ptr(dst);
     llvm::Value* s = sub_ptr(src);
     if (t.kind == Type::Kind::String) {
-        b_.CreateCall(str_assign_fn(), { d, s, alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
+        b_.CreateCall(RUNTIME_FN(rt_string_assign), { d, s, alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
         return;
     }
     emit_handle_assign(d, s, type);
@@ -545,7 +545,7 @@ void Backend::emit_array_init(const SignalSlot& s) {
     b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(s.elem_count)), body, done);
 
     b_.SetInsertPoint(body);
-    b_.CreateStore(evt ? b_.CreateCall(event_new_fn()) : mm,
+    b_.CreateStore(evt ? b_.CreateCall(RUNTIME_FN(rt_event_new)) : mm,
                    b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), idx, b_.getInt32(0) }));
     if (s.has_z) {
         // Undriven net: start all-z and the stores below give each driven element its mask.

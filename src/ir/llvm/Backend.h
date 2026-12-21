@@ -56,7 +56,9 @@
 #include "ir/llvm/LValue.h"
 #include "ir/llvm/Plane.h"
 #include "ir/llvm/RuntimeDecls.h"
+#include "ir/llvm/RuntimeTypes.h"
 #include "ir/llvm/StateLayout.h"
+#include "runtime/Coverage.h"
 #include "runtime/Gc.h"
 #include "runtime/Runtime.h"
 #include "runtime/Trace.h"
@@ -84,6 +86,10 @@ struct ModuleEnv {
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> agg_sinks;
 };
+
+// The runtime function `f`, an rt_* function a runtime header declares, declared in the module
+// being emitted with the type of its C declaration. For use in Backend members.
+#define RUNTIME_FN(f) this->template rt<&f>(#f)
 
 class Backend {
 public:
@@ -1380,45 +1386,32 @@ private:
     // -- Runtime ABI --
 
     llvm::FunctionCallee rt_fn(const char* name, llvm::Type* ret, llvm::ArrayRef<llvm::Type*> params);
+
+    // Called through RUNTIME_FN.
+    template <auto Fn>
+    llvm::FunctionCallee rt(llvm::StringRef name) {
+        return rt_types::declare<Fn>(env_->llmod, name);
+    }
+
+    // The mirror of C struct `S` (rt_types::mirror), laid out by the module being emitted.
+    template <class S, auto... Members>
+    llvm::StructType* rt_mirror(llvm::StringRef name) {
+        return rt_types::mirror<S, Members...>(ctx_, env_->llmod.getDataLayout(), name);
+    }
+
+    template <class S, auto... Members>
+    llvm::StructType* rt_mirror_literal() {
+        return rt_types::mirror_literal<S, Members...>(ctx_, env_->llmod.getDataLayout());
+    }
+
     llvm::Type* raw_ptr_ty();
 
     llvm::StructType* arg_struct_ty();
-    llvm::FunctionCallee fwrite_fn();
 
-    llvm::FunctionCallee strobe_pend_fn();
-    llvm::FunctionCallee strobe_pop_fn();
-
-    llvm::FunctionCallee monitor_emit_fn();
-    llvm::FunctionCallee monitor_set_fn();
-    llvm::FunctionCallee monitor_enable_fn();
-    llvm::FunctionCallee monitor_active_ramp_fn();
-    llvm::FunctionCallee monitor_active_record_fn();
-
-    llvm::FunctionCallee timeformat_init_fn();
-    llvm::FunctionCallee timeformat_set_fn();
-
-    llvm::FunctionCallee finish_coop_fn();
-    llvm::FunctionCallee observed_case_violation_fn();
-    llvm::FunctionCallee gen_cell_alloc_fn();
-    llvm::FunctionCallee gen_cell_free_fn();
-    llvm::FunctionCallee observed_flush_fn();
-    llvm::FunctionCallee severity_fn();
-    llvm::FunctionCallee defer_report_fn();
-    llvm::FunctionCallee defer_flush_observed_fn();
-    llvm::FunctionCallee defer_flush_final_fn();
     llvm::StructType* bounds_site_ty();
-    llvm::FunctionCallee bounds_report_fn();
-    llvm::FunctionCallee divzero_report_fn();
 
-    llvm::FunctionCallee wide_sel_fn();
-    llvm::FunctionCallee wide_ins_fn();
-    llvm::FunctionCallee wide_arith_fn(const char* name);
-    llvm::FunctionCallee pow_fn();
 
     llvm::StructType* null_site_ty();
-    llvm::FunctionCallee null_handle_fn();
-    llvm::FunctionCallee encoding_violation_fn();
-    llvm::FunctionCallee xz_audit_violation_fn();
 
     // Under CLOTHO_EXTRA_ASSERTS, check a 4-state value's invariants where it is
     // stored, passed or returned; emits nothing otherwise. `at` locates the report.
@@ -1431,214 +1424,30 @@ private:
 
     llvm::StructType* ref_site_ty();
     llvm::StructType* ref_witness_ty();
-    llvm::FunctionCallee ref_check_fn();
     llvm::StructType* ref_name_ty();
 
     llvm::StructType* tagged_site_ty();
-    llvm::FunctionCallee tagged_access_fn();
 
     llvm::StructType* alloc_site_ty();
-    llvm::FunctionCallee sim_run_fn();
 
-    llvm::FunctionCallee fopen_mcd_fn();
-    llvm::FunctionCallee fopen_fd_fn();
-    llvm::FunctionCallee fclose_fn();
-    llvm::FunctionCallee system_fn();
-    llvm::FunctionCallee fflush_fn();
-    llvm::FunctionCallee fgets_fn();
-    llvm::FunctionCallee fgets_str_fn();
-    llvm::FunctionCallee sformat_fn();
-    llvm::FunctionCallee sformat_str_fn();
     llvm::StructType* fmt_dyn_struct_ty();
-    llvm::FunctionCallee ferror_fn();
-    llvm::FunctionCallee ferror_str_fn();
     llvm::StructType* scan_arg_struct_ty();
-    llvm::FunctionCallee fscanf_fn();
-    llvm::FunctionCallee sscanf_fn();
-    llvm::FunctionCallee readmem_fn();
-    llvm::FunctionCallee fread_fn();
-    llvm::FunctionCallee readmem_assoc_fn();
-    llvm::FunctionCallee fread_assoc_fn();
 
-    llvm::FunctionCallee vcd_open_fn();
-    llvm::FunctionCallee vcd_begin_fn();
-    llvm::FunctionCallee vcd_scope_fn();
-    llvm::FunctionCallee vcd_upscope_fn();
-    llvm::FunctionCallee vcd_var_fn();
-    llvm::FunctionCallee vcd_array_fn();
-    llvm::FunctionCallee vcd_alias_fn();
-    llvm::FunctionCallee vcd_start_fn();
-    llvm::FunctionCallee vcd_limit_fn();
-    llvm::FunctionCallee vcd_touch_fn();
-    llvm::FunctionCallee vcd_flush_fn();
-    llvm::FunctionCallee vcd_close_fn();
-    llvm::FunctionCallee vcd_nullary_fn(const char* name);
-    llvm::FunctionCallee vcd_touch_range_fn();
 
-    llvm::FunctionCallee random_fn();
-
-    llvm::FunctionCallee dist_fn(const char* name, unsigned nparam);
-
-    llvm::FunctionCallee urandom_seed_fn();
-
-    llvm::FunctionCallee randc_next_fn();
-
-    llvm::FunctionCallee test_plusargs_fn();
-    llvm::FunctionCallee value_plusargs_fn();
-    llvm::FunctionCallee value_plusargs_str_fn();
-
-    llvm::FunctionCallee nba_arr_slot_fn();
-    llvm::FunctionCallee nba_arr_base_fn();
-    llvm::FunctionCallee nba_arr_count_fn();
-    llvm::FunctionCallee nba_arr_any_fn();
-    llvm::FunctionCallee nba_arr_reset_fn();
 
     llvm::StructType* elem_ops_ty();
     llvm::StructType* elem_leaf_ty();
 
     llvm::StructType* dynarr_slot_ty();
-    llvm::FunctionCallee dynarr_new_fn();
-    llvm::FunctionCallee dynarr_new_copy_fn();
-    llvm::FunctionCallee dynarr_delete_fn();
-    llvm::FunctionCallee dynarr_assign_fn();
-    llvm::FunctionCallee dynarr_move_fn();
-
-    llvm::FunctionCallee dynarr_reverse_fn();
-    llvm::FunctionCallee dynarr_sort_fn();
-    llvm::FunctionCallee dynarr_shuffle_fn();
 
     llvm::StructType* queue_slot_ty();
-    llvm::FunctionCallee dynarr_assign_queue_fn();
-    llvm::FunctionCallee queue_push_fn(bool front);
-    llvm::FunctionCallee queue_pop_fn(bool front);
-    llvm::FunctionCallee queue_insert_fn();
-    llvm::FunctionCallee queue_delete_idx_fn();
-    llvm::FunctionCallee queue_delete_all_fn();
-    llvm::FunctionCallee queue_assign_dynarr_fn();
-    llvm::FunctionCallee queue_assign_fn();
-    llvm::FunctionCallee queue_move_fn();
-    llvm::FunctionCallee queue_append_range_fn();
     llvm::CallInst*      queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
-    llvm::FunctionCallee queue_reverse_fn();
-    llvm::FunctionCallee queue_sort_fn();
-    llvm::FunctionCallee queue_shuffle_fn();
-    llvm::FunctionCallee container_fmt_p_fn();
-    llvm::FunctionCallee tagged_fmt_p_fn();
     llvm::FunctionCallee container_eq_fn();
 
-    llvm::FunctionCallee keybuf_begin_fn();
-    llvm::FunctionCallee keybuf_append_fn();
-    llvm::FunctionCallee keybuf_span_fn();
-    llvm::FunctionCallee keybuf_end_fn();
-    llvm::FunctionCallee key_span_eq_fn();
 
     llvm::StructType* assoc_slot_ty();
-    llvm::FunctionCallee assoc_get_ptr_fn();
-    llvm::FunctionCallee assoc_put_ptr_fn();
-    llvm::FunctionCallee assoc_exists_fn();
-    llvm::FunctionCallee assoc_delete_key_fn();
-    llvm::FunctionCallee assoc_delete_all_fn();
-    llvm::FunctionCallee assoc_default_ptr_fn();
-    llvm::FunctionCallee assoc_reset_fn();
-    llvm::FunctionCallee assoc_num_fn();
-    llvm::FunctionCallee assoc_end_fn(bool last);
-    llvm::FunctionCallee assoc_step_fn(bool prev);
-    llvm::FunctionCallee assoc_assign_fn();
-    llvm::FunctionCallee assoc_move_fn();
 
-    llvm::FunctionCallee str_deinit_fn();
-    llvm::FunctionCallee str_assign_fn();
-    llvm::FunctionCallee str_move_fn();
-    llvm::FunctionCallee str_assign_bytes_fn();
-    llvm::FunctionCallee str_len_fn();
-    llvm::FunctionCallee str_data_fn();
-    llvm::FunctionCallee str_concat_fn();
-    llvm::FunctionCallee str_repl_fn();
-    llvm::FunctionCallee str_repl_invalid_fn();
-    llvm::FunctionCallee str_cmp_fn();
-    llvm::FunctionCallee str_icmp_fn();
-    llvm::FunctionCallee str_substr_fn();
-    llvm::FunctionCallee str_upper_fn();
-    llvm::FunctionCallee enum_name_fn();
-    llvm::FunctionCallee str_lower_fn();
-    llvm::FunctionCallee str_putc_fn();
-    llvm::FunctionCallee str_getc_fn();
-    llvm::FunctionCallee str_from_packed_fn();
-    llvm::FunctionCallee str_append_packed_fn();
-    llvm::FunctionCallee str_to_packed_fn();
-    llvm::FunctionCallee str_atoi_fn();
-    llvm::FunctionCallee str_atohex_fn();
-    llvm::FunctionCallee str_atooct_fn();
-    llvm::FunctionCallee str_atobin_fn();
-    llvm::FunctionCallee str_atoreal_fn();
-    llvm::FunctionCallee str_itoa_fn();
-    llvm::FunctionCallee str_hextoa_fn();
-    llvm::FunctionCallee str_octtoa_fn();
-    llvm::FunctionCallee str_bintoa_fn();
-    llvm::FunctionCallee str_realtoa_fn();
-
-    llvm::FunctionCallee alloc_fn();
-    llvm::FunctionCallee free_fn();
-
-    llvm::FunctionCallee event_detach_register_fn();
-    llvm::FunctionCallee event_detach_fire_fn();
-    llvm::FunctionCallee event_detach_ready_fn();
-    llvm::FunctionCallee event_new_fn();
-    llvm::FunctionCallee event_new_elem_fn();
-    llvm::FunctionCallee event_timer_new_fn();
-    llvm::FunctionCallee event_timer_take_fn();
-    llvm::FunctionCallee event_trig_id_fn();
-    llvm::FunctionCallee run_init_fn();
-
-    llvm::FunctionCallee proc_alloc_fn();
-    llvm::FunctionCallee proc_complete_fn();
-    llvm::FunctionCallee proc_mark_kill_fn();
-    llvm::FunctionCallee proc_adopt_fn();
-    llvm::FunctionCallee proc_thread_done_fn();
-    llvm::FunctionCallee proc_obj_retain_fn();
-    llvm::FunctionCallee proc_obj_release_fn();
-    llvm::FunctionCallee proc_await_self_fn();
-    llvm::FunctionCallee proc_randstate_get_fn();
-    llvm::FunctionCallee proc_randstate_set_fn();
-
-    llvm::FunctionCallee wheel_init_fn();
-    llvm::FunctionCallee wheel_deinit_fn();
-    llvm::FunctionCallee oscillation_abort_fn();
-    llvm::FunctionCallee ring_overflow_fn();
-    llvm::FunctionCallee dpi_export_task_suspended_fn();
-    llvm::FunctionCallee dpi_export_task_no_task_frame_fn();
-    llvm::FunctionCallee dpi_export_no_scope_fn();
-    llvm::FunctionCallee svdpi_scope_enter_fn();
-    llvm::FunctionCallee svdpi_scope_leave_fn();
-    llvm::FunctionCallee svdpi_scope_index_fn();
-    llvm::FunctionCallee wheel_now_fn();
-    llvm::FunctionCallee wheel_schedule_rel_fn();
-    llvm::FunctionCallee wheel_advance_fn();
-
-    llvm::FunctionCallee intra_alloc_fn();
-    llvm::FunctionCallee intra_alloc_rooted_fn();
-    llvm::FunctionCallee intra_cb_fn();
-    llvm::FunctionCallee intra_now_fn();
-    llvm::FunctionCallee intra_moment_fn();
     llvm::Constant*      intra_total_gv();
-    llvm::FunctionCallee intra_ready_base_fn();
-    llvm::FunctionCallee intra_ready_count_fn();
-    llvm::FunctionCallee intra_any_fn();
-    llvm::FunctionCallee intra_release_fn();
-    llvm::FunctionCallee intra_release_rooted_fn();
-    llvm::FunctionCallee intra_reset_fn();
-
-    llvm::FunctionCallee inertial_buf_fn();
-    llvm::FunctionCallee inertial_decide_fn();
-    llvm::FunctionCallee inertial_cb_fn();
-
-    llvm::FunctionCallee intra_event_register_fn();
-    llvm::FunctionCallee intra_event_register_group_fn();
-    llvm::FunctionCallee intra_event_fire_fn();
-
-    llvm::FunctionCallee dpi_pack_logicvec_fn();
-    llvm::FunctionCallee dpi_unpack_logicvec_fn();
-    llvm::FunctionCallee dpi_str_out_fn();
 
     llvm::StructType* rt_svopen_ty();
 
@@ -1648,51 +1457,12 @@ private:
     llvm::StructType* gc_frame_ty();
     llvm::StructType* gc_mutator_ty();
     llvm::StructType* gc_config_ty();
-    llvm::FunctionCallee gc_init_fn();
-    llvm::FunctionCallee gc_shutdown_fn();
-    llvm::FunctionCallee gc_mutator_fn();
-    llvm::FunctionCallee gc_alloc_fn();
-    llvm::FunctionCallee gc_roots_add_fn();
-    llvm::FunctionCallee gc_range_add_fn();
-    llvm::FunctionCallee gc_identity_fn();
-    llvm::FunctionCallee gc_identity_object_fn();
-    llvm::FunctionCallee gc_nba_words_add_fn();
-    llvm::FunctionCallee gc_nba_container_add_fn();
-    llvm::FunctionCallee gc_container_add_fn();
-    llvm::FunctionCallee gc_container_remove_fn();
-    llvm::FunctionCallee gc_alloc_slow_fn();
-    llvm::FunctionCallee gc_safepoint_slow_fn();
-    llvm::FunctionCallee gc_remember_fn();
-    llvm::FunctionCallee gc_note_ref_store_fn();
-    llvm::FunctionCallee gc_frame_ran_fn();
 
     llvm::StructType* cover_range_ty();
     llvm::StructType* cover_bin_ty();
     llvm::StructType* cover_point_ty();
     llvm::StructType* cover_type_ty();
     llvm::StructType* cover_config_ty();
-    llvm::FunctionCallee cover_init_fn();
-    llvm::FunctionCallee cover_new_fn();
-    llvm::FunctionCallee cover_ctx_fn();
-    llvm::FunctionCallee cover_first_fn();
-    llvm::FunctionCallee cover_next_fn();
-    llvm::FunctionCallee cover_hit_fn();
-    llvm::FunctionCallee cover_start_fn();
-    llvm::FunctionCallee cover_start_point_fn();
-    llvm::FunctionCallee cover_opt_set_fn();
-    llvm::FunctionCallee cover_opt_get_fn();
-    llvm::FunctionCallee cover_opt_set_str_fn();
-    llvm::FunctionCallee cover_opt_get_str_fn();
-    llvm::FunctionCallee cover_type_opt_set_fn();
-    llvm::FunctionCallee cover_type_opt_get_fn();
-    llvm::FunctionCallee cover_type_opt_set_str_fn();
-    llvm::FunctionCallee cover_type_opt_get_str_fn();
-    llvm::FunctionCallee cover_set_name_fn();
-    llvm::FunctionCallee cover_inst_query_fn(const char* name, llvm::Type* ret);
-    llvm::FunctionCallee cover_point_query_fn(const char* name, llvm::Type* ret);
-    llvm::FunctionCallee cover_type_query_fn(const char* name, llvm::Type* ret);
-    llvm::FunctionCallee cover_type_point_query_fn(const char* name, llvm::Type* ret);
-    llvm::FunctionCallee cover_design_coverage_fn();
 
     // -- Coroutine frame registry --
 
@@ -1745,8 +1515,6 @@ private:
 
     void emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, uint64_t bytes);
 
-    llvm::FunctionCallee gc_note_state_store_fn();
-
     void emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite what);
 
     // The field of the state struct that holds the container flag bytes of a signal's region.
@@ -1791,7 +1559,7 @@ private:
 
     void build_wheel_global();
 
-    static const char* dist_symbol(uint32_t fn);
+    llvm::FunctionCallee dist_callee(uint32_t fn);
 
     void init_state();
 
@@ -2484,7 +2252,7 @@ private:
 
     void lower_fclose(Index i);
 
-    void lower_file_unary(Index i, const char* fn);
+    void lower_file_unary(Index i, llvm::FunctionCallee callee);
 
     void lower_ungetc(Index i);
 
@@ -2856,7 +2624,7 @@ private:
 
     // A multiply, divide or modulo of two iW values through the runtime routine `routine`
     // (rt_wide_mul, rt_wide_udiv, ...): spill both to word buffers, call, reload.
-    llvm::Value* wide_arith(const char* routine, llvm::Value* a, llvm::Value* b);
+    llvm::Value* wide_arith(llvm::FunctionCallee callee, llvm::Value* a, llvm::Value* b);
 
     // a * b as iW, wrapping: LLVM's `mul` up to `wide_arith_bits`, rt_wide_mul above.
     llvm::Value* lower_mul(llvm::Value* a, llvm::Value* b);

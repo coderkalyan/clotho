@@ -123,14 +123,14 @@ void Backend::lower_timeformat(Index i) {
     llvm::Value* sfx_len = nullptr;
     if (info.suffix_value != kNoFormatValue) {
         llvm::Value* handle = str_of(info.suffix_value);
-        sfx_ptr             = b_.CreateCall(str_data_fn(), { handle });
-        sfx_len             = b_.CreateTrunc(b_.CreateCall(str_len_fn(), { handle }), b_.getInt32Ty());
+        sfx_ptr             = b_.CreateCall(RUNTIME_FN(rt_string_data), { handle });
+        sfx_len             = b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { handle }), b_.getInt32Ty());
     } else {
         const std::string suffix = ir_->extra_bytes(info.suffix, info.suffix_len);
         sfx_ptr                  = b_.CreateGlobalString(suffix);
         sfx_len                  = b_.getInt32(static_cast<uint32_t>(suffix.size()));
     }
-    b_.CreateCall(timeformat_set_fn(), { units, prec, sfx_ptr, sfx_len, width });
+    b_.CreateCall(RUNTIME_FN(rt_timeformat_set), { units, prec, sfx_ptr, sfx_len, width });
 }
 
 // LRM 21.2.2. Ramp only; resumed in Postponed. Uses the shared null record.
@@ -144,7 +144,7 @@ void Backend::lower_strobe_pend(Index i) {
     argv.push_back(pend_record_slot());
     llvm::Value* hdl = b_.CreateCall(cf->getFunctionType(), cf, argv);
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_STROBE, trace_here(), in_coroutine_body() ? hdl_ : nullptr);
-    b_.CreateCall(strobe_pend_fn(), { hdl });
+    b_.CreateCall(RUNTIME_FN(rt_strobe_pend), { hdl });
 }
 
 // LRM 4.4.2.5. Ramp only; pushed to the reactive ring. Uses the shared null record.
@@ -335,10 +335,10 @@ bool Backend::virtual_call_may_finish() const {
 void Backend::lower_finish(Index i) {
     const auto        info   = ir_->extra_data<FinishInfo>(ir_->payload(i).extra);
     const std::string banner = ir_->extra_bytes(info.banner, info.banner_len);
-    llvm::Value*      now    = b_.CreateCall(wheel_now_fn(), { wheel_ });
+    llvm::Value*      now    = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
     llvm::Value* args[] = { b_.CreateGlobalString(banner), now, b_.getInt32(info.arg) };
 
-    b_.CreateCall(finish_coop_fn(), args);
+    b_.CreateCall(RUNTIME_FN(rt_finish_coop), args);
     // Emptying the active ring stops the settle wave at the drain's queue-empty edge.
     ensure_active_queue();
     b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(active_tail_gv_)), sym(active_head_gv_));
@@ -362,10 +362,10 @@ void Backend::lower_finish(Index i) {
 void Backend::lower_case_viol(Index i) {
     const auto        info   = ir_->extra_data<CaseViolInfo>(ir_->payload(i).extra);
     const std::string banner = ir_->extra_bytes(info.banner, info.banner_len);
-    llvm::Value*      now    = b_.CreateCall(wheel_now_fn(), { wheel_ });
+    llvm::Value*      now    = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
     llvm::Value*      gen    = decls_.gen_gv != nullptr ? load_gen()
                                                   : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-    b_.CreateCall(observed_case_violation_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_observed_case_violation),
                   { b_.CreateGlobalString(banner), now, b_.getInt32(info.kind), gen });
 }
 
@@ -388,7 +388,7 @@ void Backend::lower_severity(Index i) {
         }
     };
     if (info.defer == 0) {
-        mark_cold(b_.CreateCall(severity_fn(),
+        mark_cold(b_.CreateCall(RUNTIME_FN(rt_severity),
                                 { b_.getInt32(static_cast<int32_t>(info.level)),
                                   b_.CreateGlobalString(banner),
                                   path,
@@ -415,7 +415,7 @@ void Backend::lower_severity(Index i) {
     llvm::Value* gen_arg =
       gen != nullptr ? gen
                      : static_cast<llvm::Value*>(null);
-    mark_cold(b_.CreateCall(defer_report_fn(),
+    mark_cold(b_.CreateCall(RUNTIME_FN(rt_defer_report),
                             { b_.getInt32(static_cast<int32_t>(info.level)),
                               b_.getInt64(info.defer == 2 ? 1 : 0),
                               gen_arg,
@@ -430,20 +430,20 @@ void Backend::lower_severity(Index i) {
 
 void Backend::lower_fflush(Index i) {
     llvm::Value* desc = cast(must_of(ir_->payload(i).unary), 32, true);
-    b_.CreateCall(fflush_fn(), { desc });
+    b_.CreateCall(RUNTIME_FN(rt_fflush), { desc });
 }
 
 void Backend::lower_fopen_fd(Index i) {
     const auto&    p    = ir_->payload(i).binary;
     const AsciiArg n    = spill_ascii_arg(p.l, "fopen.name");
     const AsciiArg m    = spill_ascii_arg(p.r, "fopen.mode");
-    llvm::Value*   desc = b_.CreateCall(fopen_fd_fn(), { n.ptr, n.len, n.fwd, m.ptr, m.len, m.fwd });
+    llvm::Value*   desc = b_.CreateCall(RUNTIME_FN(rt_fopen_fd), { n.ptr, n.len, n.fwd, m.ptr, m.len, m.fwd });
     set_value(i, two_val(desc));
 }
 
 void Backend::lower_fopen_mcd(Index i) {
     const AsciiArg n    = spill_ascii_arg(ir_->payload(i).unary, "fopen.name");
-    llvm::Value*   desc = b_.CreateCall(fopen_mcd_fn(), { n.ptr, n.len, n.fwd });
+    llvm::Value*   desc = b_.CreateCall(RUNTIME_FN(rt_fopen_mcd), { n.ptr, n.len, n.fwd });
     set_value(i, two_val(desc));
 }
 
@@ -452,7 +452,7 @@ void Backend::lower_system(Index i) {
     const auto&    p       = ir_->payload(i).op_imm;
     const AsciiArg c       = spill_ascii_arg(p.op, "system.cmd");
     llvm::Value*   has_arg = b_.getInt32(p.imm != 0 ? 1 : 0);
-    llvm::Value*   rc      = b_.CreateCall(system_fn(), { c.ptr, c.len, c.fwd, has_arg });
+    llvm::Value*   rc      = b_.CreateCall(RUNTIME_FN(rt_system), { c.ptr, c.len, c.fwd, has_arg });
     set_value(i, two_val(rc));
 }
 
@@ -475,8 +475,6 @@ llvm::Value* Backend::cover_type_value(uint32_t t) {
 void Backend::lower_cover_query(Index i) {
     const auto info = ir_->extra_data<CoverInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
-    auto*      i32  = b_.getInt32Ty();
-    auto*      dbl  = b_.getDoubleTy();
     const auto handle = [&]() -> llvm::Value* {
         if (args.empty()) {
             throw BackendError{ "internal: cover_query with no handle operand" };
@@ -494,7 +492,7 @@ void Backend::lower_cover_query(Index i) {
             llvm::Value* path = args.size() == 2 ? str_of(args[1])
                                                  : static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(
                                                      llvm::PointerType::getUnqual(ctx_)));
-            hval(b_.CreateCall(cover_new_fn(),
+            hval(b_.CreateCall(RUNTIME_FN(rt_cover_new),
                                { cover_type_value(info.type_idx),
                                  cast(must_of(args[0]), 64, false),
                                  path,
@@ -503,73 +501,67 @@ void Backend::lower_cover_query(Index i) {
             return;
         }
         case CoverOp::Ctx:
-            hval(b_.CreateCall(cover_ctx_fn(), { handle() }));
+            hval(b_.CreateCall(RUNTIME_FN(rt_cover_ctx), { handle() }));
             return;
         case CoverOp::First:
-            hval(b_.CreateCall(cover_first_fn(), { cover_type_value(info.type_idx) }));
+            hval(b_.CreateCall(RUNTIME_FN(rt_cover_first), { cover_type_value(info.type_idx) }));
             return;
         case CoverOp::Next:
-            hval(b_.CreateCall(cover_next_fn(), { handle() }));
+            hval(b_.CreateCall(RUNTIME_FN(rt_cover_next), { handle() }));
             return;
         case CoverOp::InstCoverage:
-            set_value(i,
-                      real_plane(b_.CreateCall(cover_inst_query_fn("rt_cover_inst_coverage", dbl), { handle() })));
+            set_value(i, real_plane(b_.CreateCall(RUNTIME_FN(rt_cover_inst_coverage), { handle() })));
             return;
         case CoverOp::InstCovered:
-            ival(b_.CreateCall(cover_inst_query_fn("rt_cover_inst_covered", i32), { handle() }));
+            ival(b_.CreateCall(RUNTIME_FN(rt_cover_inst_covered), { handle() }));
             return;
         case CoverOp::InstTotal:
-            ival(b_.CreateCall(cover_inst_query_fn("rt_cover_inst_total", i32), { handle() }));
+            ival(b_.CreateCall(RUNTIME_FN(rt_cover_inst_total), { handle() }));
             return;
         case CoverOp::PointCoverage:
-            set_value(i,
-                      real_plane(b_.CreateCall(cover_point_query_fn("rt_cover_point_coverage", dbl),
-                                               { handle(), b_.getInt32(info.point) })));
+            set_value(i, real_plane(b_.CreateCall(RUNTIME_FN(rt_cover_point_coverage),
+                                                  { handle(), b_.getInt32(info.point) })));
             return;
         case CoverOp::PointCovered:
-            ival(b_.CreateCall(cover_point_query_fn("rt_cover_point_covered", i32),
-                               { handle(), b_.getInt32(info.point) }));
+            ival(b_.CreateCall(RUNTIME_FN(rt_cover_point_covered), { handle(), b_.getInt32(info.point) }));
             return;
         case CoverOp::PointTotal:
-            ival(b_.CreateCall(cover_point_query_fn("rt_cover_point_total", i32),
-                               { handle(), b_.getInt32(info.point) }));
+            ival(b_.CreateCall(RUNTIME_FN(rt_cover_point_total), { handle(), b_.getInt32(info.point) }));
             return;
         case CoverOp::TypeCoverage:
-            set_value(i,
-                      real_plane(b_.CreateCall(cover_type_query_fn("rt_cover_type_coverage", dbl),
-                                               { cover_type_value(info.type_idx) })));
+            set_value(i, real_plane(b_.CreateCall(RUNTIME_FN(rt_cover_type_coverage),
+                                                  { cover_type_value(info.type_idx) })));
             return;
         case CoverOp::TypeCovered:
-            ival(b_.CreateCall(cover_type_query_fn("rt_cover_type_covered", i32), { cover_type_value(info.type_idx) }));
+            ival(b_.CreateCall(RUNTIME_FN(rt_cover_type_covered), { cover_type_value(info.type_idx) }));
             return;
         case CoverOp::TypeTotal:
-            ival(b_.CreateCall(cover_type_query_fn("rt_cover_type_total", i32), { cover_type_value(info.type_idx) }));
+            ival(b_.CreateCall(RUNTIME_FN(rt_cover_type_total), { cover_type_value(info.type_idx) }));
             return;
         case CoverOp::TypePointCoverage:
-            set_value(i,
-                      real_plane(b_.CreateCall(cover_type_point_query_fn("rt_cover_type_point_coverage", dbl),
-                                               { cover_type_value(info.type_idx), b_.getInt32(info.point) })));
+            set_value(i, real_plane(b_.CreateCall(RUNTIME_FN(rt_cover_type_point_coverage),
+                                                  { cover_type_value(info.type_idx), b_.getInt32(info.point) })));
             return;
         case CoverOp::TypePointCovered:
-            ival(b_.CreateCall(cover_type_point_query_fn("rt_cover_type_point_covered", i32),
+            ival(b_.CreateCall(RUNTIME_FN(rt_cover_type_point_covered),
                                { cover_type_value(info.type_idx), b_.getInt32(info.point) }));
             return;
         case CoverOp::TypePointTotal:
-            ival(b_.CreateCall(cover_type_point_query_fn("rt_cover_type_point_total", i32),
+            ival(b_.CreateCall(RUNTIME_FN(rt_cover_type_point_total),
                                { cover_type_value(info.type_idx), b_.getInt32(info.point) }));
             return;
         case CoverOp::OptGet:
             if (args.size() != 2) {
                 throw BackendError{ "internal: cover_query opt_get takes an option id" };
             }
-            set_value(i, two_val(b_.CreateCall(cover_opt_get_fn(),
+            set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_cover_opt_get),
                                                { handle(), b_.getInt32(info.point), cast(must_of(args[1]), 32, false) })));
             return;
         case CoverOp::OptGetStr:
             if (args.size() != 2) {
                 throw BackendError{ "internal: cover_query opt_get_str takes an option id" };
             }
-            b_.CreateCall(cover_opt_get_str_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_opt_get_str),
                           { str_of(i), handle(), b_.getInt32(info.point), cast(must_of(args[1]), 32, false),
                             alloc_site_global(loc_text(i), "string") });
             return;
@@ -577,7 +569,7 @@ void Backend::lower_cover_query(Index i) {
             if (args.size() != 1) {
                 throw BackendError{ "internal: cover_query type_opt_get takes an option id" };
             }
-            set_value(i, two_val(b_.CreateCall(cover_type_opt_get_fn(),
+            set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_get),
                                                { cover_type_value(info.type_idx), b_.getInt32(info.point),
                                                  cast(must_of(args[0]), 32, false) })));
             return;
@@ -585,12 +577,12 @@ void Backend::lower_cover_query(Index i) {
             if (args.size() != 1) {
                 throw BackendError{ "internal: cover_query type_opt_get_str takes an option id" };
             }
-            b_.CreateCall(cover_type_opt_get_str_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_get_str),
                           { str_of(i), cover_type_value(info.type_idx), b_.getInt32(info.point),
                             cast(must_of(args[0]), 32, false), alloc_site_global(loc_text(i), "string") });
             return;
         case CoverOp::DesignCoverage:
-            set_value(i, real_plane(b_.CreateCall(cover_design_coverage_fn(), {})));
+            set_value(i, real_plane(b_.CreateCall(RUNTIME_FN(rt_cover_design_coverage), {})));
             return;
         default:
             throw BackendError{ "internal: non-query op on a cover_query" };
@@ -610,7 +602,7 @@ void Backend::lower_cover_ctl(Index i) {
                 throw BackendError{ "internal: cover_ctl hit takes a value and an x mask" };
             }
             // LRM 19.5.3. Unknown-bit mask excludes x/z from automatic bins.
-            b_.CreateCall(cover_hit_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_hit),
                           { h, b_.getInt32(info.point), cast(must_of(args[1]), 64, false),
                             cast(must_of(args[2]), 64, false) });
             return;
@@ -619,21 +611,21 @@ void Backend::lower_cover_ctl(Index i) {
             if (args.size() != 2) {
                 throw BackendError{ "internal: cover_ctl start takes an enable" };
             }
-            b_.CreateCall(cover_start_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_start),
                           { h, cast(must_of(args[1]), 32, false) });
             return;
         case CoverOp::StartPoint:
             if (args.size() != 2) {
                 throw BackendError{ "internal: cover_ctl start_point takes an enable" };
             }
-            b_.CreateCall(cover_start_point_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_start_point),
                           { h, b_.getInt32(info.point), cast(must_of(args[1]), 32, false) });
             return;
         case CoverOp::OptSet:
             if (args.size() != 3) {
                 throw BackendError{ "internal: cover_ctl opt_set takes an option id and a value" };
             }
-            b_.CreateCall(cover_opt_set_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_opt_set),
                           { h, b_.getInt32(info.point), cast(must_of(args[1]), 32, false), cast(must_of(args[2]), 64, true) });
             return;
         case CoverOp::OptSetStr: {
@@ -641,7 +633,7 @@ void Backend::lower_cover_ctl(Index i) {
                 throw BackendError{ "internal: cover_ctl opt_set_str takes an option id and a string" };
             }
             const AsciiArg s = spill_ascii_arg(args[2], "cover.opt");
-            b_.CreateCall(cover_opt_set_str_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_opt_set_str),
                           { h, b_.getInt32(info.point), cast(must_of(args[1]), 32, false), s.ptr,
                             b_.CreateZExt(s.len, b_.getInt64Ty()) });
             return;
@@ -650,7 +642,7 @@ void Backend::lower_cover_ctl(Index i) {
             if (args.size() != 2) {
                 throw BackendError{ "internal: cover_ctl type_opt_set takes an option id and a value" };
             }
-            b_.CreateCall(cover_type_opt_set_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_set),
                           { cover_type_value(info.type_idx), b_.getInt32(info.point),
                             cast(must_of(args[0]), 32, false), cast(must_of(args[1]), 64, true) });
             return;
@@ -659,7 +651,7 @@ void Backend::lower_cover_ctl(Index i) {
                 throw BackendError{ "internal: cover_ctl type_opt_set_str takes an option id and a string" };
             }
             const AsciiArg s = spill_ascii_arg(args[1], "cover.type_opt");
-            b_.CreateCall(cover_type_opt_set_str_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_type_opt_set_str),
                           { cover_type_value(info.type_idx), b_.getInt32(info.point),
                             cast(must_of(args[0]), 32, false), s.ptr, b_.CreateZExt(s.len, b_.getInt64Ty()) });
             return;
@@ -669,7 +661,7 @@ void Backend::lower_cover_ctl(Index i) {
                 throw BackendError{ "internal: cover_ctl set_inst_name takes a string" };
             }
             const AsciiArg s = spill_ascii_arg(args[1], "cover.name");
-            b_.CreateCall(cover_set_name_fn(),
+            b_.CreateCall(RUNTIME_FN(rt_cover_set_inst_name),
                           { h, s.ptr, b_.CreateZExt(s.len, b_.getInt64Ty()) });
             return;
         }
@@ -680,24 +672,20 @@ void Backend::lower_cover_ctl(Index i) {
 
 void Backend::lower_fclose(Index i) {
     llvm::Value* desc = cast(must_of(ir_->payload(i).unary), 32, true);
-    b_.CreateCall(fclose_fn(), { desc });
+    b_.CreateCall(RUNTIME_FN(rt_fclose), { desc });
 }
 
-void Backend::lower_file_unary(Index i, const char* fn) {
-    llvm::Value* fd   = cast(must_of(ir_->payload(i).unary), 32, true);
-    auto*        i32  = b_.getInt32Ty();
-    auto*        fnty = llvm::FunctionType::get(i32, { i32 }, false);
-    llvm::Value* r    = b_.CreateCall(env_->llmod.getOrInsertFunction(fn, fnty), { fd });
+void Backend::lower_file_unary(Index i, llvm::FunctionCallee callee) {
+    llvm::Value* fd = cast(must_of(ir_->payload(i).unary), 32, true);
+    llvm::Value* r  = b_.CreateCall(callee, { fd });
     set_value(i, two_val(r));
 }
 
 void Backend::lower_ungetc(Index i) {
-    const auto&  p    = ir_->payload(i).binary;
-    llvm::Value* c    = cast(must_of(p.l), 32, true);
-    llvm::Value* fd   = cast(must_of(p.r), 32, true);
-    auto*        i32  = b_.getInt32Ty();
-    auto*        fnty = llvm::FunctionType::get(i32, { i32, i32 }, false);
-    llvm::Value* r = b_.CreateCall(env_->llmod.getOrInsertFunction("rt_ungetc", fnty), { c, fd });
+    const auto&  p  = ir_->payload(i).binary;
+    llvm::Value* c  = cast(must_of(p.l), 32, true);
+    llvm::Value* fd = cast(must_of(p.r), 32, true);
+    llvm::Value* r  = b_.CreateCall(RUNTIME_FN(rt_ungetc), { c, fd });
     set_value(i, two_val(r));
 }
 
@@ -707,9 +695,7 @@ void Backend::lower_fseek(Index i) {
     llvm::Value* fd   = cast(must_of(p.op), 32, true);
     llvm::Value* off  = cast(must_of(info.offset), 32, true);
     llvm::Value* op   = cast(must_of(info.operation), 32, true);
-    auto*        i32  = b_.getInt32Ty();
-    auto*        fnty = llvm::FunctionType::get(i32, { i32, i32, i32 }, false);
-    llvm::Value* r = b_.CreateCall(env_->llmod.getOrInsertFunction("rt_fseek", fnty), { fd, off, op });
+    llvm::Value* r    = b_.CreateCall(RUNTIME_FN(rt_fseek), { fd, off, op });
     set_value(i, two_val(r));
 }
 
@@ -720,14 +706,14 @@ void Backend::lower_fgets(Index i) {
     if (lv.is_string) {
         llvm::Value* snap = str_chg_snapshot(lv);
         llvm::Value* r    = b_.CreateCall(
-          fgets_str_fn(), { lv_string_ptr(lv, StringUse::Write), fd, alloc_site_global(loc_text(i), "string") });
+          RUNTIME_FN(rt_fgets_str), { lv_string_ptr(lv, StringUse::Write), fd, alloc_site_global(loc_text(i), "string") });
         str_chg_after(lv, snap);
         set_value(i, two_val(r));
         return;
     }
     const auto [mm, z, width, flags] = string_dest(lv, "$fgets");
     const ServiceSnapshot old          = service_snapshot(lv);
-    llvm::Value* r = b_.CreateCall(fgets_fn(), { mm, z, b_.getInt32(width), fd, b_.getInt32(flags) });
+    llvm::Value* r = b_.CreateCall(RUNTIME_FN(rt_fgets), { mm, z, b_.getInt32(width), fd, b_.getInt32(flags) });
     service_after_write(lv, old);
     set_value(i, two_val(r));
 }
@@ -767,7 +753,7 @@ Backend::FormatArg Backend::format_arg(Index i, Index fmt_value, ExtraIndex fmt,
     llvm::Value*      ctx = b_.CreateAlloca(sty, nullptr, "fmt_dyn");
     b_.CreateStore(b_.getInt64(scale.value()), b_.CreateStructGEP(sty, ctx, 0));
     b_.CreateStore(alloc_site_global(loc_text(i), "format string"), b_.CreateStructGEP(sty, ctx, 1));
-    return { b_.CreateCall(str_data_fn(), { str_of(fmt_value) }), ctx };
+    return { b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(fmt_value) }), ctx };
 }
 
 void Backend::lower_sformat(Index i) {
@@ -780,14 +766,14 @@ void Backend::lower_sformat(Index i) {
     const Guarded   lv = write_dest(info.dst);
     if (lv.is_string) {
         llvm::Value* snap = str_chg_snapshot(lv);
-        b_.CreateCall(sformat_str_fn(), { lv_string_ptr(lv, StringUse::Write), f.fmt, argc, arr,
+        b_.CreateCall(RUNTIME_FN(rt_sformat_str), { lv_string_ptr(lv, StringUse::Write), f.fmt, argc, arr,
                                           alloc_site_global(loc_text(i), "string"), f.dyn });
         str_chg_after(lv, snap);
         return;
     }
     const auto [mm, z, width, flags] = string_dest(lv, "$sformat / $swrite");
     const ServiceSnapshot old          = service_snapshot(lv);
-    b_.CreateCall(sformat_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_sformat),
                   { mm, z, b_.getInt32(width), f.fmt, argc, arr, b_.getInt32(flags), f.dyn });
     service_after_write(lv, old);
 }
@@ -798,7 +784,7 @@ void Backend::lower_sformatf(Index i) {
     const std::span<const Index> args = ir_->region(info.args);
     llvm::Value*                 arr  = build_rt_args(args, ir_->words(info.signs));
     const FormatArg f = format_arg(i, info.fmt_value, info.fmt, info.fmt_len, info.tick_scale);
-    b_.CreateCall(sformat_str_fn(),
+    b_.CreateCall(RUNTIME_FN(rt_sformat_str),
                   { str_of(i), f.fmt, b_.getInt32(static_cast<uint32_t>(args.size())), arr,
                     alloc_site_global(loc_text(i), "string"), f.dyn });
 }
@@ -810,14 +796,14 @@ void Backend::lower_ferror(Index i) {
     if (lv.is_string) {
         llvm::Value* snap = str_chg_snapshot(lv);
         llvm::Value* r    = b_.CreateCall(
-          ferror_str_fn(), { fd, lv_string_ptr(lv, StringUse::Write), alloc_site_global(loc_text(i), "string") });
+          RUNTIME_FN(rt_ferror_str), { fd, lv_string_ptr(lv, StringUse::Write), alloc_site_global(loc_text(i), "string") });
         str_chg_after(lv, snap);
         set_value(i, two_val(r));
         return;
     }
     const auto [mm, z, width, flags] = string_dest(lv, "$ferror");
     const ServiceSnapshot old          = service_snapshot(lv);
-    llvm::Value* r = b_.CreateCall(ferror_fn(), { fd, mm, z, b_.getInt32(width), b_.getInt32(flags) });
+    llvm::Value* r = b_.CreateCall(RUNTIME_FN(rt_ferror), { fd, mm, z, b_.getInt32(width), b_.getInt32(flags) });
     service_after_write(lv, old);
     set_value(i, two_val(r));
 }
@@ -874,10 +860,10 @@ void Backend::lower_scanf(Index i) {
     llvm::Value* r       = nullptr;
     if (ir_->tag(i) == Inst::Tag::Sscanf) {
         const AsciiArg s = spill_ascii_arg(info.source, "sscanf.buf");
-        r = b_.CreateCall(sscanf_fn(), { s.ptr, s.len, s.fwd, fmt_ptr, b_.getInt32(n), arr });
+        r = b_.CreateCall(RUNTIME_FN(rt_sscanf), { s.ptr, s.len, s.fwd, fmt_ptr, b_.getInt32(n), arr });
     } else {
         llvm::Value* fd = cast(must_of(info.source), 32, true);
-        r               = b_.CreateCall(fscanf_fn(), { fd, fmt_ptr, b_.getInt32(n), arr });
+        r               = b_.CreateCall(RUNTIME_FN(rt_fscanf), { fd, fmt_ptr, b_.getInt32(n), arr });
     }
     for (uint32_t k = 0; k < n; ++k) {
         service_after_write(dests[k], olds[k]);
@@ -890,7 +876,7 @@ void Backend::lower_test_plusargs(Index i) {
     const std::string str  = ir_->extra_bytes(info.str, info.str_len);
     llvm::Value*       str_ptr = b_.CreateGlobalString(str);
     llvm::Value*       r       = b_.CreateCall(
-      test_plusargs_fn(), { str_ptr, b_.getInt32(static_cast<uint32_t>(str.size())) });
+      RUNTIME_FN(rt_test_plusargs), { str_ptr, b_.getInt32(static_cast<uint32_t>(str.size())) });
     set_value(i, two_val(r));
 }
 
@@ -906,7 +892,7 @@ void Backend::lower_value_plusargs(Index i) {
     if (lv.is_string) {
         llvm::Value* snap = str_chg_snapshot(lv);
         llvm::Value* r    = b_.CreateCall(
-          value_plusargs_str_fn(),
+          RUNTIME_FN(rt_value_plusargs_str),
           { prefix_ptr, prefix_len, b_.getInt32(info.conv), lv_string_ptr(lv, StringUse::Write),
             alloc_site_global(loc_text(i), "string") });
         str_chg_after(lv, snap);
@@ -931,7 +917,7 @@ void Backend::lower_value_plusargs(Index i) {
 
     const ServiceSnapshot old = service_snapshot(lv);
     llvm::Value*           r   = b_.CreateCall(
-      value_plusargs_fn(), { prefix_ptr, prefix_len, b_.getInt32(info.conv), arg });
+      RUNTIME_FN(rt_value_plusargs), { prefix_ptr, prefix_len, b_.getInt32(info.conv), arg });
     service_after_write(lv, old);
     set_value(i, two_val(r));
 }
@@ -946,8 +932,8 @@ std::pair<llvm::Value*, uint32_t> Backend::spill_ascii(Index v, const char* name
 Backend::AsciiArg Backend::spill_ascii_arg(Index v, const char* name) {
     if (type_of(v).is_string) {
         llvm::Value* h = str_of(v);
-        return { b_.CreateCall(str_data_fn(), { h }),
-                 b_.CreateTrunc(b_.CreateCall(str_len_fn(), { h }), b_.getInt32Ty()),
+        return { b_.CreateCall(RUNTIME_FN(rt_string_data), { h }),
+                 b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { h }), b_.getInt32Ty()),
                  b_.getInt32(1) };
     }
     const auto [ptr, len] = spill_ascii(v, name);
@@ -1219,7 +1205,7 @@ void Backend::lower_fread_word(Index i) {
     const uint32_t flags  = !dest.four_state ? 4u : 0u;
     const ServiceSnapshot old = service_snapshot(lv);
     const auto     no_ptr = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-    llvm::Value*   r      = b_.CreateCall(fread_fn(),
+    llvm::Value*   r      = b_.CreateCall(RUNTIME_FN(rt_fread),
                                           { fd, mm, z, b_.getInt32(0), b_.getInt32(dest.store_width),
                                             b_.getInt32(four), no_ptr, b_.getInt32(0), b_.getInt64(0),
                                             b_.getInt64(0), b_.getInt64(0), b_.getInt64(1), b_.getInt64(0),
@@ -1247,7 +1233,7 @@ void Backend::lower_fread_mem(Index i) {
             aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(32)));
         }
         llvm::Value* r = b_.CreateCall(
-          fread_assoc_fn(), { fd, t.assoc_handle, t.assoc_ops, b_.getInt32(t.key_width), b_.getInt32(t.stride),
+          RUNTIME_FN(rt_fread_assoc), { fd, t.assoc_handle, t.assoc_ops, b_.getInt32(t.key_width), b_.getInt32(t.stride),
                               b_.getInt32(t.width), b_.getInt32(t.z_off), t.inner.first,
                               b_.getInt32(t.inner.second), start, cnt, aflags,
                               alloc_site_global(loc_text(i), "associative array"),
@@ -1257,9 +1243,9 @@ void Backend::lower_fread_mem(Index i) {
         return;
     }
 
-    llvm::Value* now = b_.CreateCall(wheel_now_fn(), { wheel_ });
+    llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
     llvm::Value* r   = b_.CreateCall(
-      fread_fn(), { fd, t.mm_base, t.z_base, b_.getInt32(t.stride), b_.getInt32(t.width),
+      RUNTIME_FN(rt_fread), { fd, t.mm_base, t.z_base, b_.getInt32(t.stride), b_.getInt32(t.width),
                     b_.getInt32(t.four_state ? 1u : 0u), t.inner.first, b_.getInt32(t.inner.second), t.left,
                     t.right, t.lo_word, t.word_count, t.ring_head, t.ring_cap, start, cnt, b_.getInt32(flags),
                     null_site_global(loc_text(i), NullKind::Class), now });
@@ -1280,8 +1266,8 @@ void Backend::lower_readmem(Index i) {
     const bool    fname_is_str = fty.is_string;
     if (fname_is_str) {
         llvm::Value* handle = str_of(fname);
-        path                = b_.CreateCall(str_data_fn(), { handle });
-        path_len            = b_.CreateTrunc(b_.CreateCall(str_len_fn(), { handle }), b_.getInt32Ty());
+        path                = b_.CreateCall(RUNTIME_FN(rt_string_data), { handle });
+        path_len            = b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { handle }), b_.getInt32Ty());
     } else {
         const uint32_t fbytes = std::max<uint32_t>((fty.width + 7) / 8, 1);
         path                  = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(fbytes), "readmem.path");
@@ -1304,7 +1290,7 @@ void Backend::lower_readmem(Index i) {
             aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(256)));
         }
         llvm::Value* changed = b_.CreateCall(
-          readmem_assoc_fn(), { path, path_len, t.assoc_handle, t.assoc_ops, b_.getInt32(t.key_width),
+          RUNTIME_FN(rt_readmem_assoc), { path, path_len, t.assoc_handle, t.assoc_ops, b_.getInt32(t.key_width),
                                 b_.getInt32(t.stride), b_.getInt32(t.width), b_.getInt32(t.z_off), t.inner.first,
                                 b_.getInt32(t.inner.second), start, finish, aflags,
                                 alloc_site_global(loc_text(i), "associative array"),
@@ -1314,7 +1300,7 @@ void Backend::lower_readmem(Index i) {
     }
 
     llvm::Value* changed =
-      b_.CreateCall(readmem_fn(),
+      b_.CreateCall(RUNTIME_FN(rt_readmem),
                     { path, path_len, t.mm_base, t.z_base, b_.getInt32(t.stride), b_.getInt32(t.width),
                       t.inner.first, b_.getInt32(t.inner.second), t.left, t.right, t.lo_word, t.word_count,
                       t.ring_head, t.ring_cap, start, finish, b_.getInt32(flags),
@@ -1411,7 +1397,7 @@ void Backend::lower_fdisplay(Index i) {
 }
 
 void Backend::emit_display(const DisplayInfo& info, llvm::Value* desc) {
-    emit_display_to(info, desc, fwrite_fn());
+    emit_display_to(info, desc, RUNTIME_FN(rt_fwrite));
 }
 
 void Backend::emit_display_to(const DisplayInfo& info, llvm::Value* desc, llvm::FunctionCallee sink) {

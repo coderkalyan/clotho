@@ -1602,7 +1602,7 @@ void rt_keybuf_end(uint32_t mark);
 // byte-identical, else 0. The backend builds each side's span with the P3
 // assoc-key canonical serializer (count || sorted (key, value) pairs), so
 // byte identity here is exactly map-content equality.
-uint8_t rt_key_span_eq(const uint8_t* a, uint32_t alen, const uint8_t* b, uint32_t blen);
+uint32_t rt_key_span_eq(const uint8_t* a, uint32_t alen, const uint8_t* b, uint32_t blen);
 
 // -- SystemVerilog associative arrays --
 //
