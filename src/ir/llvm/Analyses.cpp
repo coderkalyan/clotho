@@ -539,16 +539,17 @@ bool Backend::is_shared_home_fn(FunctionId id) const {
 }
 
 // Classify every function reachable as reactive code -- the action-block
-// tasks a ReactivePend names, plus their transitive callees -- and reject
-// what the reactive region set cannot yet run. The set is also one of
-// build_shared_home_fns' two seeds, which is what actually decides the region
-// a #0 inside one of them parks in (emit_zero_delay_push).
+// tasks a ReactivePend names, plus their transitive callees. The set is also
+// one of build_shared_home_fns' two seeds, which is what actually decides the
+// region a #0 inside one of them parks in (emit_zero_delay_push). What the
+// reactive region set cannot yet run is refused by
+// reject_unsupported_reactive_code, over this classification.
 //
 // Virtual dispatch is followed through its statically named target only. An
 // action block that reached an override through a class handle would have its
 // body missed here; the frontend cannot currently produce one (an action block
 // lowers to severity tasks and $display), so this is a documented bound rather
-// than a silent one -- and it bounds only the REJECTIONS below, since
+// than a silent one -- and it bounds only the REJECTIONS, since
 // build_shared_home_fns re-closes the same seed over the whole vtable slot
 // before answering the home question.
 void Backend::build_reactive_fns() {
@@ -580,18 +581,18 @@ void Backend::build_reactive_fns() {
         collect_callees(mod_.function(static_cast<FunctionId>(f)).ir, work);
     }
 
+    // A #0 in reactive code parks in the re-inactive batch, which has to exist
+    // before any body lowers (see run()).
     for (size_t k = 0; k < nfn; ++k) {
-        if (reactive_fns_[k]) {
-            const Function& f = mod_.function(static_cast<FunctionId>(k));
-            reject_unsupported_reactive(f.name, f.ir);
+        if (reactive_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
+            reactive_has_delay_ = true;
         }
     }
     for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Observed) {
-            reject_resume_once(p.ir, "Observed", "property evaluation, LRM 4.4.2.5");
-        } else if (p.activation == Activation::ReNba) {
-            reject_resume_once(p.ir, "Re-NBA", "clocking block drives, LRM 4.4.2.8");
-        } else if (p.activation == Activation::Reactive || p.reactive_home) {
+        if (p.activation == Activation::Observed || p.activation == Activation::ReNba) {
+            continue;
+        }
+        if (p.activation == Activation::Reactive || p.reactive_home) {
             // A program `initial` (LRM 24.3) is reactive-home too, and its #0
             // parks in the re-inactive batch exactly as an action block's does.
             // Noted here, before ensure_re_inactive_queue runs, so the batch
@@ -605,12 +606,28 @@ void Backend::build_reactive_fns() {
             // emit_zero_delay_push depends on rather than a live case. The
             // SUBROUTINE half of the same invariant is build_shared_home_fns',
             // which scans every reactive-home body it classifies for a Delay.
-            for (uint32_t k = 0; k < p.ir.inst_count(); ++k) {
-                if (p.ir.tag(static_cast<Index>(k)) == Inst::Tag::Delay) {
-                    reactive_has_delay_ = true;
-                    break;
-                }
+            if (ir_has_delay(p.ir)) {
+                reactive_has_delay_ = true;
             }
+        }
+    }
+}
+
+// Reject what the reactive region set cannot yet run: in the bodies
+// build_reactive_fns classified as reactive, and in the resume-once region
+// processes.
+void Backend::reject_unsupported_reactive_code() {
+    for (size_t k = 0; k < mod_.function_count(); ++k) {
+        if (is_reactive_fn(static_cast<FunctionId>(k))) {
+            const Function& f = mod_.function(static_cast<FunctionId>(k));
+            reject_unsupported_reactive(f.name, f.ir);
+        }
+    }
+    for (const Process& p : mod_.processes()) {
+        if (p.activation == Activation::Observed) {
+            reject_resume_once(p.ir, "Observed", "property evaluation, LRM 4.4.2.5");
+        } else if (p.activation == Activation::ReNba) {
+            reject_resume_once(p.ir, "Re-NBA", "clocking block drives, LRM 4.4.2.8");
         }
     }
 }
@@ -653,11 +670,6 @@ void Backend::reject_unsupported_reactive(const std::string& where, const Ir& ir
                                     "executing process until its property completes, and an "
                                     "action block is a zero-time thunk the reactive drain "
                                     "resumes exactly once" };
-            case Inst::Tag::Delay:
-                // A #0 in reactive code parks in the re-inactive batch, which
-                // has to exist before any body lowers (see run()).
-                reactive_has_delay_ = true;
-                break;
             default:
                 break;
         }

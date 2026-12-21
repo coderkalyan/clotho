@@ -1370,6 +1370,8 @@ private:
 
     void build_reactive_fns();
 
+    void reject_unsupported_reactive_code();
+
     void reject_unsupported_reactive(const std::string& where, const Ir& ir);
 
     bool reaches_fork(const Ir& ir);

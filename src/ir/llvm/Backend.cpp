@@ -110,6 +110,7 @@ void Backend::run() {
         // build_shared_home_fns decides the SIGNATURE every subroutine ramp
         // gets (see declare_task), so it has to precede declare_function.
         build_reactive_fns();
+        reject_unsupported_reactive_code(); // after build_reactive_fns: walks its classification
         build_program_fns();
         build_shared_home_fns(); // after both: intersects their two closures
         build_program_instances();
