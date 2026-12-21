@@ -14,10 +14,7 @@ llvm::Type* Backend::raw_ptr_ty() {
 
 // -- $display / $write --
 
-// The runtime argument descriptor, mirroring `rt_arg` in runtime/Runtime.h:
-//   { i32 width, i32 flags, ptr val, ptr xz, ptr z }
-// Each plane is a pointer to a ceil(width/64)-word little-endian buffer
-// (built in build_rt_args), so operands of any width are carried in full.
+// Mirrors `rt_arg` in runtime/Runtime.h.
 llvm::StructType* Backend::arg_struct_ty() {
     return llvm::StructType::get(
       ctx_, { b_.getInt32Ty(), b_.getInt32Ty(), raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
@@ -122,10 +119,7 @@ llvm::FunctionCallee Backend::defer_flush_final_fn() {
     return rt_fn("rt_defer_flush_final", b_.getVoidTy(), {});
 }
 
-// The rt_bounds_site record (Runtime.h): { ptr where, ptr line, ptr name,
-// i32 line_no, i32 column, i32 end_column, i32 acc_line_no, i32 acc_column,
-// i32 acc_end_column, i32 what, i32 left, i32 right, i32 width }. Field
-// order and types mirror the C struct exactly, so the two change together.
+// Mirrors `rt_bounds_site` in Runtime.h. Field order and types must match.
 llvm::StructType* Backend::bounds_site_ty() {
     auto* i32 = b_.getInt32Ty();
     auto* ptr = raw_ptr_ty();
@@ -202,28 +196,19 @@ llvm::FunctionCallee Backend::xz_audit_violation_fn() {
 
 // -- A `ref` whose actual's container was restructured under it (LRM 13.5.2) --
 
-// The rt_ref_site record (Runtime.h): { ptr where, ptr line, i32 line_no,
-// i32 column, i32 end_column, ptr formal, ptr container }. Field order and
-// types mirror the C struct exactly, so the two change together.
+// Mirrors `rt_ref_site` in Runtime.h. Field order and types must match.
 llvm::StructType* Backend::ref_site_ty() {
     auto* i32 = b_.getInt32Ty();
     return llvm::StructType::get(
       ctx_, { raw_ptr_ty(), raw_ptr_ty(), i32, i32, i32, raw_ptr_ty() });
 }
 
-// The rt_ref_witness record (Runtime.h): { ptr epoch, i64 expect }, one entry of
-// the chain a `ref` actual that can move passes, ended by one whose epoch is
-// null.
+// Mirrors `rt_ref_witness` in Runtime.h. Terminated by a null epoch.
 llvm::StructType* Backend::ref_witness_ty() {
     return llvm::StructType::get(ctx_, { raw_ptr_ty(), b_.getInt64Ty() });
 }
 
-// void rt_ref_check(ptr site, ptr chain, ptr wheel) — walks a ref's witness chain
-// outermost first and reports the first level whose container was restructured:
-// fatal by default, a once-per-site warning under --loose-stale-ref, so it CAN
-// return (see Runtime.h). An epoch that went backwards is a Clotho bug and
-// aborts unconditionally. Only the cold path reaches it: the guard the backend
-// plants in the callee does the common check inline.
+// Can return under --loose-stale-ref. An epoch moving backwards aborts unconditionally.
 llvm::FunctionCallee Backend::ref_check_fn() {
     return rt_fn("rt_ref_check", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
@@ -235,10 +220,7 @@ llvm::StructType* Backend::ref_name_ty() {
 
 // -- Tagged-union member access inconsistent with the current tag (LRM 11.9) --
 
-// The rt_tagged_site record (Runtime.h): { ptr where, ptr line, i32 line_no,
-// i32 column, i32 end_column, ptr member, ptr names, ptr name_lens, i32 count,
-// i32 is_write }. Field order and types mirror the C struct exactly, so the two
-// change together.
+// Mirrors `rt_tagged_site` in Runtime.h. Field order and types must match.
 llvm::StructType* Backend::tagged_site_ty() {
     auto* i32 = b_.getInt32Ty();
     return llvm::StructType::get(ctx_, { raw_ptr_ty(), raw_ptr_ty(), i32, i32, i32,
@@ -252,9 +234,7 @@ llvm::FunctionCallee Backend::tagged_access_fn() {
 
 // -- Checked heap allocation --
 
-// The rt_alloc_site record (Runtime.h): { ptr where, ptr line, ptr what,
-// i32 line_no, i32 column, i32 end_column, ptr name }. Field order and types mirror
-// the C struct exactly, so the two change together.
+// Mirrors `rt_alloc_site` in Runtime.h. Field order and types must match.
 llvm::StructType* Backend::alloc_site_ty() {
     auto* i32 = b_.getInt32Ty();
     return llvm::StructType::get(ctx_,
@@ -532,14 +512,7 @@ llvm::FunctionCallee Backend::nba_arr_reset_fn() {
 
 // -- Container element lifecycle descriptors --
 
-// The rt_elem_ops mirror type:
-// { i32 kind, i32 nleaves, i64 stride, ptr proto, ptr inner, ptr leaves,
-//   i32 nhandles, i32 nkeyshape, ptr handles, ptr keyshape, ptr copy, ptr destroy, i64 bound }.
-// Must match the runtime struct exactly.
-//
-// The last four fields are the collector's
-// and are APPENDED, so every field that predates them keeps its offset and
-// this mirror grows in lockstep by growing.
+// Mirrors `rt_elem_ops`. The last four fields are appended so earlier offsets stay fixed.
 llvm::StructType* Backend::elem_ops_ty() {
     if (decls_.elem_ops_ty == nullptr) {
         decls_.elem_ops_ty = llvm::StructType::create(
@@ -561,9 +534,7 @@ llvm::StructType* Backend::elem_leaf_ty() {
 
 // -- SystemVerilog dynamic arrays --
 
-// The opaque rt_dynarr handle slot type
-// (`%clotho.dynarr = { ptr, i64, i64 }`), memoized. Must mirror the runtime
-// rt_dynarr layout ({ void* data, u64 len, u64 epoch }).
+// Mirrors `rt_dynarr` ({ void* data, u64 len, u64 epoch }).
 llvm::StructType* Backend::dynarr_slot_ty() {
     if (decls_.dynarr_slot_ty == nullptr) {
         decls_.dynarr_slot_ty = llvm::StructType::create(
@@ -616,10 +587,7 @@ llvm::FunctionCallee Backend::dynarr_shuffle_fn() {
 
 // -- SystemVerilog queues --
 
-// The opaque rt_queue ring handle slot type
-// (`%clotho.queue = { ptr, i64, i64, i64, i64 }`), memoized. Must mirror the
-// runtime rt_queue layout
-// ({ void* base, u64 head, u64 len, u64 cap, u64 epoch }).
+// Mirrors `rt_queue` ({ void* base, u64 head, u64 len, u64 cap, u64 epoch }).
 llvm::StructType* Backend::queue_slot_ty() {
     if (decls_.queue_slot_ty == nullptr) {
         decls_.queue_slot_ty = llvm::StructType::create(ctx_,
@@ -744,9 +712,7 @@ llvm::FunctionCallee Backend::key_span_eq_fn() {
 
 // -- SystemVerilog associative arrays --
 
-// The opaque rt_assoc handle slot type (`%clotho.assoc = { ptr, i64 }`),
-// memoized. Must mirror the runtime rt_assoc layout
-// ({ void* impl, u64 epoch }).
+// Mirrors `rt_assoc` ({ void* impl, u64 epoch }).
 llvm::StructType* Backend::assoc_slot_ty() {
     if (decls_.assoc_slot_ty == nullptr) {
         decls_.assoc_slot_ty =
@@ -1200,9 +1166,7 @@ llvm::FunctionCallee Backend::dpi_str_out_fn() {
 
 // -- DPI open arrays (LRM 35.5.6.2) --
 
-// The LLVM struct mirroring the runtime rt_svopen descriptor (Runtime.h):
-// { ptr data, i32 left, i32 right, i32 nelem, i32 elem_bytes, i32 elem_width,
-// i32 is_logic }. Memoized; must match the C layout exactly.
+// Mirrors `rt_svopen` in Runtime.h. Field order and types must match.
 llvm::StructType* Backend::rt_svopen_ty() {
     if (decls_.rt_svopen_ty == nullptr) {
         auto* i32 = b_.getInt32Ty();
@@ -1214,9 +1178,7 @@ llvm::StructType* Backend::rt_svopen_ty() {
 
 // -- Garbage collector struct mirrors and entry points (src/runtime/Gc.h) --
 
-// rt_gc_map (Gc.h):
-// { i64 size, i32 nhandles, i32 nleaves, ptr handles, ptr leaves, ptr finalize,
-//   i32 weak_referent, i32 weak_notify, ptr weak_shared }.
+// Mirrors `rt_gc_map` in Gc.h.
 llvm::StructType* Backend::gc_map_ty() {
     if (decls_.gc_map_ty == nullptr) {
         decls_.gc_map_ty = llvm::StructType::create(ctx_,
@@ -1253,11 +1215,7 @@ llvm::StructType* Backend::gc_roots_ty() {
     return decls_.gc_roots_ty;
 }
 
-// rt_gc_container (Gc.h): { i64 offset, i32 kind, i32 flag, ptr ops }.
-// `ops` is the container's OWN descriptor (kind 2 / 3 / 5), so ops->kind equals
-// `kind` and ops->inner describes the element -- the convention nested container
-// elements already use, which is what lets the collector treat a root entry, a
-// class-map leaf and a nested element as one shape.
+// `ops` is the container's own descriptor (ops->kind equals `kind`).
 llvm::StructType* Backend::gc_container_ty() {
     if (decls_.gc_container_ty == nullptr) {
         decls_.gc_container_ty = llvm::StructType::create(
@@ -1279,10 +1237,8 @@ llvm::StructType* Backend::gc_frame_ty() {
     return decls_.gc_frame_ty;
 }
 
-// rt_gc_mutator (Gc.h): { ptr cursor, ptr limit, i64 budget_left, i32 reserved, i32 request,
-// ptr frames_head }. Generated code reads and writes `request`, `cursor`, `limit`, and
-// `frames_head` directly; a field reordering silently corrupts the heap. rt_gc_init
-// validates this mirror's layout against the runtime's.
+// Mirrors `rt_gc_mutator` in Gc.h. Reordering silently corrupts the heap.
+// rt_gc_init validates this layout against the runtime's.
 llvm::StructType* Backend::gc_mutator_ty() {
     if (decls_.gc_mutator_ty == nullptr) {
         decls_.gc_mutator_ty = llvm::StructType::create(
@@ -1356,8 +1312,6 @@ llvm::FunctionCallee Backend::gc_nba_container_add_fn() {
                  { b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt32Ty(), raw_ptr_ty() });
 }
 
-// The container-root ABI (Gc.h): add / remove for frame-local and body-temporary containers.
-
 llvm::FunctionCallee Backend::gc_container_add_fn() {
     return rt_fn("rt_gc_container_add", b_.getVoidTy(),
                  { raw_ptr_ty(), b_.getInt32Ty(), raw_ptr_ty() });
@@ -1367,51 +1321,34 @@ llvm::FunctionCallee Backend::gc_container_remove_fn() {
     return rt_fn("rt_gc_container_remove", b_.getVoidTy(), { raw_ptr_ty() });
 }
 
-// The out-of-line half of the inlined allocation fast path: the
-// current hole cannot satisfy the request, so the runtime refills and allocates,
-// and refreshes cursor / limit. Reached
-// only on the cold edge emit_gc_alloc_fast branches to.
 llvm::FunctionCallee Backend::gc_alloc_slow_fn() {
     return rt_fn("rt_gc_alloc_slow", raw_ptr_ty(),
                  { raw_ptr_ty(), b_.getInt64Ty(), raw_ptr_ty(), raw_ptr_ty() });
 }
 
-// Only the slow half is ever emitted: generated code polls
-// rt_gc_mutator::request inline (emit_gc_safepoint) and calls this exactly on
-// the taken edge, so reaching it means a collection is due. rt_gc_safepoint,
-// the polling wrapper, stays in the ABI for the runtime's own call sites and
-// the tests and is no longer named by any emitted module.
+// Only the slow half is emitted. Reaching it means a collection is due.
 llvm::FunctionCallee Backend::gc_safepoint_slow_fn() {
     return rt_fn("rt_gc_safepoint_slow", b_.getVoidTy(), {});
 }
 
-// The out-of-line half of the inlined write barrier. Generated code
-// tests `(gcword & (OLD|LOGGED)) == OLD` inline and calls this only on the taken
-// edge, so reaching it means an OLD object has just acquired a reference a young
-// collection would otherwise never look at. Idempotent -- it sets LOGGED -- so a
-// hot object costs the call once per collection cycle, not once per store.
+// Idempotent (sets LOGGED), called once per old object per collection cycle.
 llvm::FunctionCallee Backend::gc_remember_fn() {
     return rt_fn("rt_gc_remember", b_.getVoidTy(), { raw_ptr_ty() });
 }
 
-// rt_gc_note_ref_store (Gc.h): a handle is being stored through a `ref` formal's place.
-// (address, witness chain, bytes stored).
 llvm::FunctionCallee Backend::gc_note_ref_store_fn() {
     return rt_fn("rt_gc_note_ref_store", b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty() });
 }
 
-// rt_gc_frame_ran (Gc.h): the cold half of the resume hook. (frame node)
 llvm::FunctionCallee Backend::gc_frame_ran_fn() {
     return rt_fn("rt_gc_frame_ran", b_.getVoidTy(), { raw_ptr_ty() });
 }
 
-// rt_gc_note_state_store (Gc.h): the cold half of the inline card test of a store into design
-// state. (address, bytes stored).
 llvm::FunctionCallee Backend::gc_note_state_store_fn() {
     return rt_fn("rt_gc_note_state_store", b_.getVoidTy(), { raw_ptr_ty(), b_.getInt64Ty() });
 }
 
-// -- Functional coverage struct mirrors and entry points (src/runtime/Coverage.h) --
+// -- Functional coverage (Coverage.h) --
 
 llvm::StructType* Backend::cover_range_ty() {
     if (decls_.cover_range_ty == nullptr) {
@@ -1486,9 +1423,7 @@ llvm::StructType* Backend::cover_config_ty() {
     return decls_.cover_config_ty;
 }
 
-// -- Functional coverage entry points (src/runtime/Coverage.h) --------------
-// Declared on demand like the collector's, so a design with no covergroup
-// carries none of them and rt_cover_init is never called.
+// -- Functional coverage entry points (Coverage.h) --
 llvm::FunctionCallee Backend::cover_init_fn() {
     return rt_fn("rt_cover_init", b_.getVoidTy(), { raw_ptr_ty() });
 }

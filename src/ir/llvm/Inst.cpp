@@ -3,13 +3,9 @@
 
 namespace clotho::ir::backend {
 
-// Lower a region's instructions in order into the current insert block. A `ret`
-// (function early return) terminates the block; the rest of the region is then
-// unreachable, so stop emitting into the dead tail.
+// Stop emitting once a `ret` terminates the block.
 void Backend::lower_region(std::span<const Index> region) {
-    // Bump the NBA segment epoch on entry and exit so a nested region's NBAs
-    // never share a block-commit with the enclosing straight-line run (a block
-    // must not span a conditional body).
+    // Bump the NBA segment epoch so a nested region's NBAs do not share a block commit.
     ++cur_seg_epoch_;
     for (Index i : region) {
         const Inst::Tag t = ir_->tag(i);
@@ -21,9 +17,7 @@ void Backend::lower_region(std::span<const Index> region) {
         try {
             lower_inst(i);
         } catch (BackendError& e) {
-            // Only fill an EMPTY span: a nested region rethrows through this
-            // handler too, and the innermost instruction is the precise one -- the
-            // `$value$plusargs` call rather than the `if` around it.
+            // Only fill an empty span so an inner instruction keeps its location.
             if (!e.span.valid()) {
                 e.span = SourceSpan{ ir_->loc(i), ir_->end(i) };
             }
@@ -63,23 +57,12 @@ Plane Backend::value_of(Index i) const {
     return values_[static_cast<uint32_t>(i)];
 }
 
-// A value's domain is its IR type's, the single source of truth: nothing here records
-// it, and the operator dispatch hands each operator the domain of its operands'
-// types. No storage or ABI boundary holds a 2-state value packed, so a load, an
-// argument and a call result arrive in their type's domain. A real value stays
-// fp-only; pack/unpack happens at the storage / ABI boundaries.
+// No storage or ABI boundary holds a 2-state value packed. Pack/unpack happens at the boundary.
 void Backend::set_value(Index i, Plane p) {
     values_[static_cast<uint32_t>(i)] = p;
 }
 
-// The engaged check is not defensive padding: every place consumer in the backend
-// funnels through here, so this is the one spot that can turn "an operand the IR
-// used as a place was lowered as a VALUE" into a located refusal. Without it the
-// disengaged optional was dereferenced and its all-zero buffer read as an LValue,
-// which faults on the first null member (bit_off, in ref_actual_ptr) with no
-// diagnostic at all. A call whose actuals did not line up with its signature was
-// how that happened; lower_call_common rejects that shape up front now, and this
-// backstops every other route to it.
+// Backstops every place consumer so a value operand becomes a located refusal instead of a null dereference.
 const Guarded& Backend::lvalue_of(Index i) const {
     const std::optional<Guarded>& lv = lvals_[static_cast<uint32_t>(i)];
     if (!lv.has_value()) {
@@ -100,11 +83,7 @@ void Backend::set_str(Index i, llvm::Value* handle) {
     str_vals_[static_cast<uint32_t>(i)] = handle;
 }
 
-// A waited-on string place (a class property with a notifier, part of a signal with waiters)
-// notifies from a content comparison around the write, so a `Write` here must sit
-// inside a str_chg_snapshot / str_chg_after bracket; that is checked rather than
-// trusted, because a missing notify is a silent permanent park and the check can
-// only fire for a place someone waits on.
+// A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
 llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
     if (use == StringUse::Write && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_ == 0) {
         throw BackendError{ "internal: write to a waited-on string outside a change-notify "
@@ -119,11 +98,7 @@ llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
         // reached through the aggregate GEP path, not the bare base.
         return lv.is_agg ? agg_slot_ptr(lv) : lv.base;
     };
-    // An invalid element (an out-of-range or x/z index of a fixed array, dynamic
-    // array or queue, an absent associative key) redirects to the writable sink
-    // handle, reset to owned-empty right here: an invalid read yields "" (Table 7-1
-    // string default) and an invalid write / mutating method lands in the sink and
-    // is discarded (LRM 7.4.5, 7.5.1).
+    // Invalid elements redirect to the sink handle (LRM 7.4.5, 7.5.1, Table 7-1).
     const auto sink = [&]() -> llvm::Value* {
         llvm::Value* s = str_sink_global();
         b_.CreateCall(str_deinit_fn(), { s });
@@ -143,9 +118,7 @@ llvm::Value* Backend::str_sink_global() {
     return env_->str_sink;
 }
 
-// A read-only owned-empty rt_string handle. Every string consumer borrows its
-// operand pointer and deep-copies what it keeps (Runtime.h: handles never
-// share storage), so a value nobody may write can be shared by every reader.
+// Shared read-only empty handle. Consumers borrow and deep-copy what they keep.
 llvm::Value* Backend::str_empty_global() {
     if (env_->str_empty == nullptr) {
         env_->str_empty = new llvm::GlobalVariable(env_->llmod, str_slot_ty(), /*isConstant=*/true,
@@ -155,9 +128,6 @@ llvm::Value* Backend::str_empty_global() {
     return env_->str_empty;
 }
 
-// Whether an instruction produces a fresh string value that needs its own
-// 32-byte handle (as opposed to yielding a pointer at existing storage, which is
-// what a signal read, a select and an InstPath's borrowed handle do).
 bool Backend::produces_string_temp(Index i) {
     switch (ir_->tag(i)) {
         case Inst::Tag::StrUpper:
@@ -188,17 +158,8 @@ bool Backend::produces_string_temp(Index i) {
     }
 }
 
-// A string Store whose RHS concat builds directly into the store target,
-// making the store itself a no-op. Matches the exact frontend shape of
-// `s = {...}` — consecutive [Concat, lvalue leaf, Store] — so nothing reads
-// the target between the concat write and the store, and the concat has no
-// earlier consumer. rt_string_concat is alias-safe for a target appearing as
-// a prefix part (s = {s, chunk} appends in place); a whole-string leaf target keeps the handle derivable in
-// the prologue, before the leaf instruction itself lowers.
-//
-// Not into a string something waits on: the store is where its waiters are woken,
-// by comparing the characters before and after the write, and a concat
-// built in place leaves no "before".
+// Match `[Concat, lvalue leaf, Store]` to build directly into the target (alias-safe).
+// Skip waited-on strings because the before-value is needed to detect changes.
 bool Backend::forwarded_string_store(Index j) {
     if (ir_->tag(j) != Inst::Tag::Store) {
         return false;
@@ -237,14 +198,7 @@ FunctionId Backend::call_func_id(Index i) const {
                : ir_->extra_data<CallInfo>(ir_->payload(i).extra).func;
 }
 
-// Alloca + init one handle per string-producing instruction, in the body
-// prologue (entry block of a function; right after coro.begin of a process /
-// task). Producers overwrite their temp in place, so a loop reuses its
-// capacity instead of allocating each iteration. A concat consumed by an adjacent
-// forwarded store gets the store target's handle instead of a temp (never
-// init'd — the target already holds a live string). An InstPath gets no temp
-// either: its value is the instance's borrowed path handle,
-// which exists before the body does and is never released.
+// Allocated in the prologue so loops reuse capacity. Forwarded concats use the target handle directly.
 void Backend::build_str_temps() {
     str_temp_list_.clear();
     // A new body: a thunk's shared $finish exit released the previous one's temps.
@@ -261,9 +215,7 @@ void Backend::build_str_temps() {
         if (ir_->tag(i) == Inst::Tag::Concat && k + 2 < ir_->inst_count() &&
             forwarded_string_store(static_cast<Index>(k + 2))) {
             const Inst::Payload& lp = ir_->payload(static_cast<Index>(k + 1));
-            // Resolving a ref formal guards the dereference, and the guard names the
-            // access it guards: the Local at k + 1, not whatever instruction an earlier
-            // body left in cur_inst_ (a different site in each lowering of one body).
+            // Guard names the access at k + 1, not a stale cur_inst_.
             cur_inst_ = static_cast<Index>(k + 1);
             const LValue lv = ir_->tag(static_cast<Index>(k + 1)) == Inst::Tag::Signal
                                 ? signal_lvalue(lp.signal)
@@ -315,9 +267,7 @@ void Backend::lower_inst(Index i) {
                 // String indexing lowers to StrGetc / StrPutc in the frontend.
                 throw BackendError{ "internal: string value in bit_select" };
             }
-            // A bit-select is bounds-checked against its container (LRM
-            // 11.5.1): an out-of-range or x/z index reads x / writes nothing. A
-            // constant index of a constant place is settled at compile time.
+            // LRM 11.5.1.
             const Plane        idxp         = value_of(p.binary.r);
             llvm::Value* const cbase        = lv.bit_off != nullptr ? lv.bit_off : b_.getInt64(0);
             const uint32_t     cwidth       = lv.width;
@@ -340,18 +290,13 @@ void Backend::lower_inst(Index i) {
             const uint32_t     outer_width = lv.width;
             lv.bit_off                     = b_.CreateAdd(lv.bit_off, b_.getInt64(static_cast<int32_t>(ps.lsb)));
             lv.width                       = ps.msb - ps.lsb + 1;
-            // A constant window that hangs over the vector it selects from (`v[11:8]`
-            // of 8 bits, `v[1:-2]`, the element `a[5]` of `a[3:0]`) is out of range
-            // in the bits outside it: they read x (0 for 2-state) and are not written
-            // (LRM 11.5.1).
+            // LRM 11.5.1.
             if (!resolve_constant_select(lv, cbase, outer_width, b_.getFalse())) {
                 const auto first = static_cast<int64_t>(static_cast<int32_t>(ps.lsb));
                 if (first < 0 || first + lv.width > outer_width) {
                     set_select_bounds(lv, cbase, outer_width, lv.width, b_.getFalse());
                 } else if (lv.masked() && lv.width != outer_width) {
-                    // Stacked on a bounds-checked dynamic select (`a[i][3:0]`, `sa[i].lo`):
-                    // the inherited mask still covers the whole outer window, which a
-                    // write must narrow (store_mask).
+                    // Stacked on a bounds-checked dynamic select, a write must narrow the inherited mask.
                     lv.range_mask_outer = true;
                 }
             }
@@ -359,9 +304,7 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::DynPartSelect: {
-            // Bounds-checked against its container (LRM 11.5.1): bits of the
-            // selection that fall outside read x / are not written; a wholly
-            // out-of-range or x/z offset makes the whole select out of range.
+            // LRM 11.5.1.
             Guarded            lv           = lvalue_of(p.op_extra.op);
             const auto         dps          = ir_->extra_data<DynPartSelect>(p.op_extra.extra);
             const Plane        offp         = value_of(dps.offset);
@@ -380,59 +323,28 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::ElemSelect: {
-            // Advance the lvalue's flat leaf index to the selected element:
-            // elem_idx += normalized_index * leaf-elements-per-selected-element
-            // (1 for a leaf select; the inner dimensions' product for an outer
-            // dimension of a multidimensional memory). The base lvalue's
-            // slot_ty and store_width already describe a leaf element (set by
-            // the array's signal slot), so this only shifts to the element and
-            // resets any inherited bit offset.
             Guarded        lv     = lvalue_of(p.op_extra.op);
             const auto     es     = ir_->extra_data<ElemSelect>(p.op_extra.extra);
             const Type&    at     = std::get<Type>(mod_.pool.get(es.array_type));
             const bool     inner_container = at.kind == Type::Kind::DynArray || at.kind == Type::Kind::Queue;
             if (lv.is_assoc && inner_container) {
-                // `a[k][i]`: the base is a DEFERRED assoc entry, and the ring /
-                // bounds arithmetic below needs its slot address now, so the
-                // entry is resolved here. A read resolves get_ptr and
-                // creates nothing (LRM 7.8.6) -- an absent key then yields the
-                // empty-container sink, so the element read is the element
-                // default -- while a write resolves put_ptr and creates the
-                // entry (LRM 7.8), after which an index past the fresh empty
-                // container drops its write (7.10).
-                //
-                // Only a dyn/queue value needs this: its element address is not a
-                // function of the base alone (it loads base/head/len/cap), so the
-                // entry must be resolved first. An AGGREGATE value still composes
-                // deferred -- the select only extends the GEP path, and the
-                // consumer resolves with its direction.
+                // Resolve deferred dyn/queue assoc entries here (LRM 7.8.6, 7.8, 7.10).
+                // Aggregate values stay deferred until the consumer picks read or write.
                 lv = assoc_elem_lvalue(lv, es.for_write != 0);
             }
             if (at.kind == Type::Kind::DynArray) {
-                // Dynamic array (LRM 7.5): the base lvalue addresses the
-                // { data, len } handle. Load the heap data pointer and length,
-                // and build a fresh element lvalue over `[0 x elemslot]` at the
-                // 0-based index, valid only where the index is in range (an
-                // out-of-range read yields the default, a write is a no-op; the
-                // heap is never touched past `len`).
+                // LRM 7.5. The heap is never touched past `len`.
                 const DynElem e       = dynarr_elem(es.array_type);
-                // `d[i] = v` mutates the property's contents, so a for-write
-                // select of a waited-on container notifies here -- the store the
-                // frontend paired this select with follows with no suspend
-                // between.
+                // Notify a waited-on container here since the paired store follows without a suspend.
                 llvm::Value*  handle  = lv_handle_ptr(lv, es.for_write != 0 ? HandleUse::Mutate : HandleUse::Read);
                 llvm::Value*  dataptr = b_.CreateLoad(
                   raw_ptr_ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 0));
                 llvm::Value* len = b_.CreateLoad(
                   b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
-                // The element place is rooted in this handle's heap buffer, so
-                // a `ref` formed through it records the handle's relocation
-                // epoch.
+                // Record the handle's relocation epoch for `ref` checks.
                 llvm::Value* epoch = b_.CreateStructGEP(
                   dynarr_slot_ty(), handle, handle_epoch_field(es.array_type));
-                // LRM 7.4.5 covers "an unpacked array of any kind": an x/z
-                // index is invalid exactly like one past the end, so the
-                // unknown term belongs in the verdict and not only in the report.
+                // LRM 7.4.5. An x/z index is invalid like an out-of-range one.
                 const Plane     idxp    = value_of(es.index);
                 const ElemBelow ei      = elem_index_below(idxp, type_of(es.index), len);
                 llvm::Value*    idx64   = ei.idx64;
@@ -482,12 +394,7 @@ void Backend::lower_inst(Index i) {
                 return;
             }
             if (at.kind == Type::Kind::Queue) {
-                // Queue (LRM 7.10): the base lvalue addresses the
-                // { base, head, len, cap } ring handle. Element i lives at the
-                // physical slot (head + i) mod cap (queue_ring_slot); build a fresh
-                // element lvalue over `[0 x elemslot]` at that physical index with
-                // the in-range predicate i < len. The slot is only addressed when
-                // that holds, and is a plain defined integer when it does not.
+                // LRM 7.10. Only address the ring slot when `i < len`.
                 const DynElem e       = dynarr_elem(es.array_type);
                 llvm::Value*  handle  = lv_handle_ptr(lv, es.for_write != 0 ? HandleUse::Mutate : HandleUse::Read);
                 llvm::Value*  baseptr = b_.CreateLoad(
@@ -498,9 +405,7 @@ void Backend::lower_inst(Index i) {
                   b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 2));
                 llvm::Value* cap = b_.CreateLoad(
                   b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 3));
-                // A place rooted in this ring buffer records the handle's
-                // relocation epoch, so a `ref` formed through it detects a later
-                // push / pop / insert / delete.
+                // Record the handle's relocation epoch for `ref` checks.
                 llvm::Value* epoch = b_.CreateStructGEP(
                   queue_slot_ty(), handle, handle_epoch_field(es.array_type));
                 // An x/z index is invalid for an unpacked array of any kind
@@ -552,12 +457,7 @@ void Backend::lower_inst(Index i) {
                 set_lvalue(i, element_select(el, lv, i, es.index, inrange, unknown, len));
                 return;
             }
-            // A variable index into a fixed-size unpacked array has no static
-            // guarantee of staying in range (LRM 7.4.5 / 11.5.1), and an X/Z
-            // index is itself out of range (Table 7-1 draws no distinction
-            // between an unknown index and one that misses the declared
-            // bound -- both read the element default / no-op the write).
-            // The index is compared at its own width and signedness, not as its low 32 bits.
+            // LRM 7.4.5, 11.5.1, Table 7-1. Compare at the index's own width and signedness.
             const Plane   idxp    = value_of(es.index);
             const ElemPos pos     = fixed_elem_pos(idxp, type_of(es.index), at.left, at.right);
             llvm::Value*  norm    = pos.pos;
@@ -592,19 +492,14 @@ void Backend::lower_inst(Index i) {
             // a[key] (LRM 7.8/7.9): build a deferred assoc element lvalue.
             const auto    aa = ir_->extra_data<AssocArg>(p.op_extra.extra);
             const DynElem e  = dynarr_elem(aa.assoc_type);
-            // A deferred base means `a[k1][k2]`: the outer entry must be resolved
-            // before its map handle can be read. Resolving a READ with put_ptr
-            // creates the outer entry, which LRM 7.8.6 forbids.
+            // Resolve outer deferred assoc entries with get_ptr for reads so no entry is created (LRM 7.8.6).
             const Guarded raw_hlv = lvalue_of(p.op_extra.op);
             const Guarded hlv =
               raw_hlv.is_assoc ? assoc_elem_lvalue(raw_hlv, aa.for_write != 0) : raw_hlv;
             LValue el;
             el.is_assoc          = true;
             el.assoc_handle      = lv_handle_ptr(hlv, HandleUse::Place);
-            // The MAP's change notifier travels onto the deferred element, so
-            // that resolving this place for a write fires it: `a[k] = v` creates
-            // or replaces an entry, which is a mutation of the property even when
-            // the stored value is the one already there (LRM 9.4.3).
+            // LRM 9.4.3. Creating or replacing an entry notifies even if the value is unchanged.
             el.chg         = hlv.chg;
             el.chg_body    = hlv.chg_body;
             el.chg_body_ty = hlv.chg_body_ty;
@@ -615,10 +510,7 @@ void Backend::lower_inst(Index i) {
             el.vif_ctx       = hlv.vif_ctx;
             el.ref_wake_fn   = hlv.ref_wake_fn;
             el.ref_wake_ctx  = hlv.ref_wake_ctx;
-            // An entry's slot lives until that entry is erased, so a `ref`
-            // through it records the map's relocation epoch, appended to whatever
-                // containers the MAP itself sits inside
-                // — `d[i][k]` watches the dynamic array and then the map.
+            // Record the map's relocation epoch after any enclosing container's epoch.
             el.epoch_chain       = hlv.epoch_chain;
             el.epoch_chain.push_back(b_.CreateStructGEP(assoc_slot_ty(), el.assoc_handle,
                                                         handle_epoch_field(aa.assoc_type)));
@@ -631,9 +523,7 @@ void Backend::lower_inst(Index i) {
             el.assoc_val_string  = e.is_string;
             el.assoc_val_handle  = e.is_handle;
             carry_gc_place(el, hlv);
-            // A class-handle KEY is a reference the owner acquires when an entry is
-            // created, even when the value is an int (`int m[Cell]`), and no
-            // further member selection is party to it -- so it cannot ride the value path's owner.
+            // A class-handle key creates an owner reference even when the value type is not a handle.
             el.assoc_put_handle =
               (el.gc_owner != nullptr || el.gc_ref_slot != nullptr || el.gc_state_base != nullptr) &&
               (assoc_key_is_class_handle(aa.assoc_type) ||
@@ -652,10 +542,7 @@ void Backend::lower_inst(Index i) {
             el.has_z       = e.has_z;
             el.four_state  = e.four_state;
             el.store_width = e.width;
-            // A selection offset of zero, not a null one: a bit or part select
-            // stacked on this deferred place ADDS to bit_off, and PartSelect's
-            // unconditional CreateAdd crashed codegen on a null base. A packed
-            // struct or union value element reaches exactly that path.
+            // Use a zero offset rather than null because stacked PartSelect calls CreateAdd on bit_off.
             el.bit_off     = b_.getInt64(0);
             el.width       = e.width;
             set_lvalue(i, el);
@@ -701,10 +588,7 @@ void Backend::lower_inst(Index i) {
             el.has_z       = e.has_z;
             el.four_state  = e.four_state;
             el.store_width = e.width;
-            // A selection offset of zero, not a null one: a bit or part select
-            // stacked on this deferred place ADDS to bit_off, and PartSelect's
-            // unconditional CreateAdd crashed codegen on a null base. A packed
-            // struct or union value element reaches exactly that path.
+            // Use a zero offset rather than null because stacked PartSelect calls CreateAdd on bit_off.
             el.bit_off     = b_.getInt64(0);
             el.width       = e.width;
             set_lvalue(i, el);
@@ -716,10 +600,6 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::ArrSlice: {
-            // Pre-advance the base array lvalue to the slice's first element
-            // (position 0). Downstream elem_select / agg_elem then index the
-            // slice relative to this anchor. Flat-storage arrays only -- an
-            // aggregate-element (array-of-struct) slice is frontend-guarded.
             Guarded    lv = lvalue_of(p.op_extra.op);
             const auto as = ir_->extra_data<ArrSlice>(p.op_extra.extra);
             const Type& st = std::get<Type>(mod_.pool.get(as.slice_type));
@@ -748,11 +628,6 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::IfaceSignal: {
-            // A member of the instance the handle names. The representative
-            // supplies every def-local constant -- field path, slot shape, wait
-            // slots, shadow fields, dump-var offset -- and `vif_ctx` supplies
-            // the instance those constants are resolved against, so this is the
-            // ordinary signal lvalue with one substituted base.
             const auto   rep    = ir_->extra_data<IfaceMember>(p.op_extra.extra).signal;
             llvm::Value* handle = must_of(p.op_extra.op);
             emit_null_handle_check(handle, i, NullKind::Iface);
@@ -764,11 +639,7 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::ClassNew: {
-            // The allocator returns the HANDLE, which is the object's first byte, with
-            // the body already zeroed (2-state and handle leaves power on 0 / null)
-            // and the object's metadata written beside the heap, so no memset is
-            // emitted here. Nothing precedes the body, so every property offset and
-            // the vptr store are plain non-negative offsets off the value a program holds.
+            // The allocator returns the object's first byte already zeroed, so no memset is needed.
             const Ref       class_ref = p.ref;
             llvm::Value*    body      = nullptr;
             // The statement, for the allocator's located fatal (--gc-heap-max, or the
@@ -781,12 +652,8 @@ void Backend::lower_inst(Index i) {
                                      { gc_mutator_cur(), b_.getInt64(gc_object_bytes(class_ref)),
                                        class_gc_map_global(class_ref), site });
             }
-            // Install the descriptor pointer at the object header (field 0), so
-            // a later virtual dispatch (LRM 8.20) and a later `$cast` (LRM 8.16)
-            // both resolve against the concrete type. Before the body is
-            // initialized, not after: binding an event property allocates, an
-            // allocation can collect, and the collector recognizes an object by
-            // this word (rt_gc_find_object) while only a register names it.
+            // LRM 8.20, 8.16. Store the descriptor before initializing the body because event
+            // initialization can collect, and rt_gc_find_object recognizes objects by this word.
             b_.CreateStore(class_vptr(class_ref), b_.CreateStructGEP(class_body_ty(class_ref), body, 0));
             emit_class_body_init(class_ref, body);
             set_value(i, two_val(b_.CreatePtrToInt(body, b_.getInt64Ty())));
@@ -794,10 +661,6 @@ void Backend::lower_inst(Index i) {
         }
         case Inst::Tag::HandleDeref: {
             llvm::Value* handle = must_of(p.op_type.op);
-            // A handle straight out of ClassNew is the address the allocator just
-            // returned, so the property default-initializer stores every `new`
-            // emits need no guard -- and no runtime declaration carries a nonnull
-            // attribute (rt_fn adds none) for the optimizer to fold one away with.
             const bool fresh = ir_->tag(p.op_type.op) == Inst::Tag::ClassNew;
             if (!fresh) {
                 emit_null_handle_check(handle, i);
@@ -807,30 +670,14 @@ void Backend::lower_inst(Index i) {
             lv.root_ty   = class_body_ty(p.op_type.type);
             lv.is_agg    = true;
             lv.is_signal = false;
-            // THE place a write barrier's owner is established: every store into a
-            // class property descends from here, and nothing else in this file
-            // produces an object-rooted lvalue, so "no barrier for design state,
-            // statics or frame locals" holds by construction.
-            // A handle straight out of ClassNew gets the owner too, though the object
-            // is young when the allocator returns it. An allocation can run a collection
-            // and a property initializer or a constructor argument in the
-            // same statement is itself a `new`: the collection finds this object in a
-            // register or on the stack, promotes it, and the store that follows lands in
-            // an old object nothing has logged.
+            // Set the owner even for a fresh ClassNew object because a later property initializer
+            // allocation can collect and promote it before this store.
             lv.gc_owner = lv.base;
             set_lvalue(i, lv);
             return;
         }
         case Inst::Tag::ClassIsA: {
-            // `$cast` type test (LRM 8.16). Read the destination's depth entry
-            // out of the object's ancestor display and compare it against the
-            // destination's id: equal exactly when the object's class is the
-            // destination or descends from it, since display[d] is the ancestor
-            // at depth d and is 0 past the object's own depth.
-            //
-            // Branch-free. A null handle reads the all-zero display of a static
-            // sentinel object rather than faulting, and answers 1 separately:
-            // assigning null to a cast-compatible destination is legal.
+            // LRM 8.16. Branch-free via a zeroed sentinel object; null is handled separately.
             const Ref        dest = p.op_type.type;
             const ClassDesc* cd   = mod_.class_desc(dest);
             if (cd == nullptr) {
@@ -848,15 +695,7 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::ClassImplements: {
-            // `$cast` to an interface-class type (LRM 8.26.5). The object's
-            // descriptor carries a bitmap of the interfaces its class implements
-            // -- transitively and through its base chain -- so the test is one
-            // load of the word holding the destination interface's bit and one
-            // mask, both offsets constant at the site.
-            //
-            // Branch-free, and null-safe by the same sentinel ClassIsA uses: the
-            // stand-in object's bitmap is all zeros ("implements nothing"), and
-            // the null answer comes from the separate compare against 0.
+            // LRM 8.26.5. Branch-free via a zeroed sentinel object; null is handled separately.
             const Ref                     iface = p.op_type.type;
             const std::optional<uint32_t> id    = mod_.iface_type_id(iface);
             if (!id.has_value()) {
@@ -883,24 +722,14 @@ void Backend::lower_inst(Index i) {
             // def-relative base against the instance the handle named.
             CtxOverride ov(*this, raw.vif_ctx, lvalue_ctx_anchor(raw));
             emit_bounds_reports(raw, /*is_write=*/false);
-            // An assoc element resolves its base FIRST (get_ptr for a read: an
-            // absent key yields no slot and no entry is created, LRM 7.8.6), and
-            // only then dispatches on the selected place's storage class. Doing
-            // it in this order is what lets a MANAGED LEAF of an aggregate value
-            // work -- `a[k].name` where `name` is a string reaches here with both
-            // is_assoc and is_string set, and the leaf pointer cannot be formed
-            // until the entry's slot is known.
+            // Resolve assoc entries before dispatching on leaf storage class (LRM 7.8.6).
             const Guarded lv = raw.is_assoc ? assoc_elem_lvalue(raw, /*for_write=*/false) : raw;
             if (lv.is_handle) {
                 // A container handle has no plane value; every legal consumer uses the dedicated ops.
                 throw BackendError{ "plane load of a container handle" };
             }
             if (lv.is_string) {
-                // A string load is the storage handle pointer, not a copy:
-                // every mutation point (Store, string ops) deep-copies, and
-                // producers write into distinct temps. Out of range (or an absent
-                // key) lv_string_ptr redirects to the owned-empty sink, so the
-                // read yields "".
+                // Returns the storage handle pointer, not a copy. Consumers deep-copy on write.
                 set_str(i, lv_string_ptr(lv, StringUse::Read));
                 return;
             }
@@ -918,11 +747,7 @@ void Backend::lower_inst(Index i) {
             const Guarded& raw = lvalue_of(p.binary.l);
             CtxOverride    ov(*this, raw.vif_ctx, lvalue_ctx_anchor(raw));
             emit_bounds_reports(raw, /*is_write=*/true);
-            // As in Load, an assoc element resolves its base before anything
-            // dispatches on the place's storage class -- put_ptr here, which
-            // creates and proto-inits the entry (LRM 7.8: a write to a
-            // nonexistent element adds it). Resolving first is what makes a
-            // managed LEAF of an aggregate value writable.
+            // Resolve assoc entries with put_ptr before dispatching on leaf storage class (LRM 7.8).
             const bool    deferred = raw.is_assoc;
             const Guarded lv       = deferred ? assoc_elem_lvalue(raw, /*for_write=*/true) : raw;
             if (lv.is_handle) {
@@ -934,44 +759,22 @@ void Backend::lower_inst(Index i) {
                 if (!deferred && forwarded_string_store(i)) {
                     return;
                 }
-                // Deep copy, bracketed by the place's CONTENT compare: a waited-on
-                // string wakes its waiters only when the characters differ (LRM
-                // 9.4.2 over a 6.16 value), so `s = s` and a re-assignment of
-                // equal text from a different handle wake nobody.
+                // LRM 9.4.2, 6.16. A waited-on string notifies only when characters differ.
                 llvm::Value* snap = str_chg_snapshot(lv);
                 b_.CreateCall(str_assign_fn(), { lv_string_ptr(lv, StringUse::Write), str_of(p.binary.r),
                                                  alloc_site_global(loc_text(i), "string") });
                 str_chg_after(lv, snap);
                 return;
             }
-            // The generational write barrier. One site covers both store
-            // paths below -- a deferred assoc element and a plain or guarded leaf
-            // -- because gc_owner is non-null for exactly the places whose storage
-            // a young collection does not scan: a class property, an interior
-            // aggregate of one, or an element of a container one owns. The string
-            // path returned above: a string leaf can never hold a handle, so it
-            // never carries an owner.
-            //
-            // Emitted unconditionally rather than only for a class-typed RHS: the
-            // owner test already proves a handle can land here, and a `obj.h = null`
-            // that logs its owner costs a scan, never a miss. Placed BEFORE the
-            // store only because a guarded store may branch away; the
-            // remembered set is consulted at the next collection either way, and
-            // nothing between the barrier and the store allocates, so no collection
-            // can run between them.
+            // Placed before the store because a guarded store may branch away.
+            // Nothing between the barrier and the store allocates.
             emit_gc_barrier_for(lv);
             if (deferred) {
-                // Assoc elements are guarded out of sensitivity lists, so no wait
-                // servicing. A write to an invalid element is a no-op: an element
-                // index outside the fixed-array member of the entry (LRM 7.4.5), an
-                // invalid (x/z) key (7.8.6).
+                // Assoc elements have no wait servicing. Invalid writes are no-ops (LRM 7.4.5, 7.8.6).
                 lv.when_valid(b_, [&](const LValue& v) { lower_store(v, value_of(p.binary.r)); });
                 return;
             }
-            // The snapshot covers the selected storage (whole signal, or one
-            // array element) so an element write wakes Any-edge waiters on a
-            // change to that element rather than always reading element 0. An
-            // invalid element is a no-op (LRM 7.5.1), wait servicing included.
+            // Invalid element writes are no-ops including wait servicing (LRM 7.5.1).
             store_guarded(lv, value_of(p.binary.r));
             // A store of a force or a procedural `assign` is reported after it, when the trace is planted.
             if (ir_->has_override_marks()) {
@@ -996,10 +799,7 @@ void Backend::lower_inst(Index i) {
                 throw BackendError{ "internal: a force or assign target is a string" };
             }
             if (lv.is_string) {
-                // A whole-string NBA stages an owned deep copy in its own record
-                // and moves it into the target in the NBA region. Must precede
-                // value_of below: a string operand has no plane form. No GC
-                // barrier — a string can never hold a class handle.
+                // Must precede value_of because a string operand has no plane form.
                 lv.when_valid(b_, [&](const LValue& v) { emit_string_whole_nba(v, rhs_i); });
                 return;
             }
@@ -1010,28 +810,11 @@ void Backend::lower_inst(Index i) {
             // Every nonblocking route below stages the value in a shadow or a record
             // the NBA region replays by copy, so this is the one place to check it.
             emit_encoding_check(rhs, type_of(rhs_i).four_state, i);
-            // The barrier for a nonblocking write into a class property. It is
-            // emitted at the STAGING site, not at the commit, because the commit is
-            // the runtime's own memcpy out of a staging pool and carries no owner
-            // identity. Frontend-refused today for a class property, so the owner is
-            // null and this is a no-op; kept so a widening cannot skip it.
-            //
-            // Staging and commit ARE separated by a collection now: an allocation that has
-            // outrun its budget collects, in any process of the same active
-            // region. What keeps the staged HANDLE alive across it is that every place one
-            // can sit is a root: the block shadow is a scanned range, record queues are
-            // registered, and a delayed record is rooted.
+            // Emit at staging because commit is a runtime memcpy without owner identity.
+            // Staged handles stay rooted across any collection before commit.
             emit_gc_barrier_for(lv, gc_store_bytes(lv));
-            // Deferral splits three ways: an unpacked-array element defers a
-            // typed record; an aggregate leaf reached through a runtime array
-            // index defers a memcpy record; everything else (a plain signal,
-            // scalar select, or aggregate static leaf) uses the block shadow.
             lv.when_valid(b_, [&](const LValue& v) {
                 if (gated) {
-                    // A force target is a whole integral or real variable, which
-                    // stages in its block unless it is also a timed-NBA target, which
-                    // the frontend refuses, or a member a virtual interface writes,
-                    // whose writes all take the record queue.
                     if (v.is_signal && !v.is_agg && slot_of(v.sig).vif_rec) {
                         emit_array_nba(v, rhs);
                         return;
@@ -1048,9 +831,7 @@ void Backend::lower_inst(Index i) {
                     return;
                 }
                 const bool agg_partial = v.is_agg && v.agg_leaf && !selects_whole(v);
-                // An aggregate leaf is classified before a vif member, so it
-                // takes its own record here too: a vif struct member sent to the array queue
-                // staged a record nothing replayed, or one another queue's commit misread.
+                // Aggregate leaves are classified before vif members so they take the right record queue.
                 if (v.is_signal && !v.is_agg && (slot_of(v.sig).is_array || slot_of(v.sig).vif_rec)) {
                     emit_array_nba(v, rhs);
                 } else if (v.is_agg && (!v.agg_static || agg_partial || slot_of(v.sig).vif_rec)) {
@@ -1058,13 +839,7 @@ void Backend::lower_inst(Index i) {
                 } else {
                     lower_store_nb(v, rhs);
                 }
-                // A signal that also takes timed NBAs keeps this write behind the deferred
-                // updates that were already released. The copy and
-                // its probe name the record list the timed arms stage under, and the arms
-                // install no instance context: a write through a handle names the member's
-                // list, whichever instance the handle named, and the
-                // record carries the instance. The instance's own record would hold another
-                // twin's id, or none at all in a unit of its own.
+                // Timed-NBA signals use the member's record list; the record carries the instance.
                 if (v.is_signal && is_intra_target(v.sig)) {
                     ov.reset();
                     emit_intra_nba_ordered(v, rhs);
@@ -1078,32 +853,18 @@ void Backend::lower_inst(Index i) {
             Guarded    slv  = lvalue_of(info.src);
             emit_bounds_reports(dlv, /*is_write=*/true);
             emit_bounds_reports(slv, /*is_write=*/false);
-            // A whole (trivially-copyable) aggregate value of an associative
-            // array: resolve the deferred slot to its map storage. The dst
-            // put_ptr creates the entry; the src get_ptr may miss, which reads
-            // as the element's power-on image (an absent-key read).
             if (dlv.is_assoc) {
                 dlv = assoc_elem_lvalue(dlv, /*for_write=*/true);
             }
             if (slv.is_assoc) {
                 slv = assoc_elem_lvalue(slv, /*for_write=*/false);
             }
-            // A trivially copyable aggregate is exactly where a class handle hides
-            // in a whole-object assignment: a handle IS trivially copyable (F4, a
-            // bare i64 word), so `obj.rec = other.rec` memcpys handles into the
-            // owner's image with no per-leaf store to instrument. Emitted after the
-            // assoc resolution so `dlv` is the final destination, and before the
-            // guard so the guarded path is covered too. gc_owner is
-            // non-null only when the destination's type can reach a handle, so a
-            // handle-free record copy emits nothing.
+            // Emit after assoc resolution and before the guard so whole-record copies of handles are logged.
             emit_gc_barrier_for(
               dlv,
               std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(info.type)),
                                  2 * sizeof(void*)));
-            // A variable element index on either side (`dst = arr[i]`,
-            // `arr[i] = src`) can miss the array. LRM 7.4.5: reading an
-            // invalid element yields the Table 7-1 image of its type, and
-            // writing one performs no operation. The destination is not copied to.
+            // LRM 7.4.5.
             dlv.when_valid(b_, [&](const LValue& d) { emit_agg_copy(info, d, slv); });
             return;
         }
@@ -1114,31 +875,18 @@ void Backend::lower_inst(Index i) {
             const auto    info  = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
             const Guarded& lv   = lvalue_of(p.op_extra.op);
             emit_bounds_reports(lv, /*is_write=*/true);
-            // No object owner here: all three deferred stores take a whole-SIGNAL lvalue, so the
-            // target is design state. Its card is
-            // logged at the arm, not at the commit that lands in a LATER instant: a collection in
-            // between reads the card and clears it, but it also reaches the sampled handle through
-            // the record, which is a root, and marks it, so the commit stores an old handle. The
-            // shape is asserted rather than trusted: if the frontend ever widens these to a class
-            // property, this fails loudly instead of silently missing a remembered-set entry.
+            // Log the design-state card at arm time so a collection between arm and commit cannot miss it.
             assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
             emit_gc_barrier_for(lv, gc_store_bytes(lv));
             const Plane   rhs   = value_of(info.value);
             emit_encoding_check(rhs, type_of(info.value).four_state, i);
             llvm::Value*  ticks = cast(must_of(info.delay), 64, false);
-            // A variable index outside the declared bound (LRM 7.4.5 / 11.5.1) is a
-            // no-op, so nothing is armed at all. Otherwise the record would carry an
-            // out-of-bounds destination pointer that the NBA region dereferences
-            // unconditionally when it replays -- and for a scalar select, an
-            // unrestricted mask.
+            // LRM 7.4.5, 11.5.1. Do not arm an invalid index.
             lv.when_valid(b_, [&](const LValue& v) { emit_intra_nba_arm(v, rhs, ticks, /*restates=*/false); });
             return;
         }
 
-        // Inertial continuous-assignment delay (`assign #d x = y`, LRM 10.3.3):
-        // evaluate the RHS now, ask the runtime whether to (re)arm a detached
-        // store — a change superseding a still-pending store cancels it (pulse
-        // rejection) — and arm it on the wheel for `now + d`.
+        // LRM 10.3.3.
         case Inst::Tag::StoreInertialDelay: {
             const auto    info  = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
             const Guarded& lv   = lvalue_of(p.op_extra.op);
@@ -1150,9 +898,7 @@ void Backend::lower_inst(Index i) {
             return;
         }
 
-        // Nonblocking intra-assignment event (`x <= @e y`, LRM 9.4.5): sample the
-        // RHS + count now into a deferred record, register it on the trigger's
-        // edge, continue without suspending.
+        // LRM 9.4.5.
         case Inst::Tag::StoreNbEvent: {
             const auto    info  = ir_->extra_data<StoreNbEventInfo>(p.op_extra.extra);
             const Guarded& lv   = lvalue_of(p.op_extra.op);
@@ -1530,9 +1276,6 @@ void Backend::lower_inst(Index i) {
             set_value(i, lower_concat(i));
             return;
         case Inst::Tag::Repl:
-            // Depth guard: a string replication lowers to StrRepl (runtime
-            // count); Repl's count-times-width result type has no meaning
-            // for a string operand.
             if (type_of(p.repl.value).is_string) {
                 throw BackendError{ "internal: string value in repl" };
             }
@@ -1540,9 +1283,7 @@ void Backend::lower_inst(Index i) {
                                     type_of(p.repl.value).width, p.repl.count));
             return;
         case Inst::Tag::StrRepl: {
-            // {count{s}} with a RUNTIME count — a deliberate deviation from LRM 11.4.12.1. Zero is
-            // the clause's own legal case and yields ""; a negative count is refused; an x/z count
-            // is probed here, but only when the count's plane is 4-state.
+            // Deliberate deviation from LRM 11.4.12.1: runtime count supported; negative refused.
             llvm::Constant* site = alloc_site_global(loc_text(i), "string replication");
             if (type_of(p.binary.r).four_state) {
                 auto* fn   = b_.GetInsertBlock()->getParent();
@@ -1577,9 +1318,6 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::ToTwo: {
             const ValueType from = type_of(p.op_type.op);
             const ValueType to   = type_of(i);
-            // Depth guard: an integer conversion would silently extend or drop bits of
-            // a float's bit pattern or a string handle. The frontend converts a float
-            // with ItoF / FtoI / FResize and never hands a string to one.
             if (from.is_string || from.is_real || to.is_string || to.is_real) {
                 throw BackendError{ "internal: conversion of a string or a real value" };
             }
@@ -1685,9 +1423,6 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::EnumName: {
-            // Materialize the member table: one contiguous value-bytes blob
-            // plus parallel name-pointer / length globals, then let the runtime
-            // byte-compare the operand's must plane against each member value.
             const auto         info   = ir_->extra_data<EnumNameInfo>(p.op_extra.extra);
             const auto         start  = static_cast<uint32_t>(info.entries.start);
             const auto         end    = static_cast<uint32_t>(info.entries.end);
@@ -1749,10 +1484,6 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::TaggedFmtP: {
-            // %p of a tagged union: only the run-time tag says which member is
-            // valid, so unlike a struct this cannot be expanded to literal text
-            // at lower time. Marshal the flat value through the ordinary rt_arg
-            // path (planes of any width) and let the runtime pick the member.
             const auto  info = ir_->extra_data<TaggedFmtInfo>(p.op_extra.extra);
             const Index val  = p.op_extra.op;
             // The runtime picks the member by tag and formats it by that member's own
@@ -1799,9 +1530,7 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::StrFromPacked: {
-            // Spill the operand's val plane to a stack buffer (X bits read as
-            // 0 — the runtime consumes must-bits only, a documented
-            // simplification of the LRM cast).
+            // X bits read as 0 because the runtime reads must-bits only.
             const ValueType t   = type_of(p.unary);
             const uint32_t pb  = plane_bytes(t.width);
             llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.pack");
@@ -1862,34 +1591,23 @@ void Backend::lower_inst(Index i) {
             lower_named_block(i);
             return;
         case Inst::Tag::Disable:
-            // Terminator: branch to the end of the enclosing block carrying
-            // this label (LRM 9.6.2). The frontend only emits a Disable for a
-            // block it is lexically inside, so the label is always live here.
+            // LRM 9.6.2.
             {
                 const size_t j = block_index(p.label);
-                // A thread disabling its own outermost block ends, and reads KILLED, like
-                // any other disable of it (LRM 9.6.3, 9.7).
+                // A thread disabling its own outermost block reads KILLED (LRM 9.6.3, 9.7).
                 b_.CreateBr(leave_blocks(j + 1, block_targets_[j].ends_thread ? disable_kill_landing(j)
                                                                                : block_targets_[j].end));
             }
             return;
         case Inst::Tag::DisableRemote:
-            // Not a terminator: the disabling process carries on, and the target
-            // activation aborts itself at its own poll point (LRM 9.6.2).
+            // LRM 9.6.2.
             lower_disable_remote(i);
             return;
         case Inst::Tag::DeferFlush:
-            // LRM 16.4.4: disabling a procedure's outermost scope drops its
-            // pending deferred reports. Same generation bump an activation start
-            // does, so a report queued before this point never matures, but into the
-            // counter's high half: a unique/priority violation report compares only
-            // the low half (LRM 12.4.2.1 has no disable flush point). A target
-            // id names ANOTHER procedure's counter -- the remote case, where the
-            // reports to drop are not this group's.
+            // LRM 16.4.4. Bump the counter's high half so pending deferred reports never mature.
+            // Unique and priority checks compare only the low half (LRM 12.4.2.1).
             if (p.label == kNoDisableTarget && cur_fn_ != nullptr) {
-                // The resume of a task is a flush point of the thread that called it
-                // (LRM 16.4.2), whose counter the task read at entry. Null when that
-                // thread holds none, or the task does not need the generation.
+                // A task resume is a flush point of the calling thread (LRM 16.4.2).
                 if (gen_slot_ != nullptr) {
                     llvm::Value* gen  = b_.CreateLoad(raw_ptr_ty(), gen_slot_);
                     auto*        fn   = b_.GetInsertBlock()->getParent();
@@ -1911,15 +1629,12 @@ void Backend::lower_inst(Index i) {
             }
             return;
         case Inst::Tag::DisableAbort:
-            // Terminator: this activation was named by a `disable` it ran itself
-            // (LRM 9.6.2 example 4). Leave through the epilogue, which sees the
-            // abort mark and skips copy-out.
+            // LRM 9.6.2 example 4. Self-disable exits via the epilogue, skipping copy-out.
             b_.CreateBr(leave_blocks(0, task_epilogue_bb_));
             return;
 
         case Inst::Tag::Delay:
-            // A suspend ends the current NBA segment: post-suspend NBAs stage at a
-            // later instant and must commit in a different NBA region.
+            // Post-suspend NBAs must commit in a different NBA region.
             ++cur_seg_epoch_;
             lower_delay(p.unary);
             return;
@@ -1930,28 +1645,20 @@ void Backend::lower_inst(Index i) {
             return;
 
         case Inst::Tag::EventNew:
-            // LRM Table 6-7's "New event": bind a fresh object and yield its
-            // handle.
             set_value(i, two_val(b_.CreateCall(event_new_fn())));
             return;
 
         case Inst::Tag::EventTrigger:
-            // `-> e` (LRM 15.5.2): resolve the handle, stamp the trigger time and
-            // wake every waiter now. Zero-time — the current process does not
-            // suspend, so it does not end the NBA segment.
+            // LRM 15.5.2. Zero-time trigger does not end the NBA segment.
             emit_event_fire_guarded(must_of(p.unary), wheel_, RT_TRACE_TRIGGER_NOW);
             return;
 
         case Inst::Tag::EventTriggerNb:
-            // `->> e` (LRM 15.5.1): link the object onto the pending chain; the
-            // NBA region stamps + wakes. The triggering process does not block.
+            // LRM 15.5.1.
             emit_event_pend_guarded(must_of(p.unary));
             return;
 
         case Inst::Tag::EventTriggerNbEvent: {
-            // `->> @(x) e`: register a detached one-shot subscription on the
-            // edge and carry on. The wake comes from fire_event_trigger on that
-            // (signal, edge), which pends the event for the NBA region.
             const auto info = ir_->extra_data<EventDetachInfo>(p.op_extra.extra);
             b_.CreateCall(event_detach_register_fn(),
                           { trigger_id_value(info.signal, info.edge),
@@ -1960,24 +1667,12 @@ void Backend::lower_inst(Index i) {
         }
 
         case Inst::Tag::EventTriggerNbDelayed: {
-            // `->> #d e` (LRM 15.5.1): schedule a detached wheel timer that fires
-            // the event `d` ticks from now. The process does not block. The timer
-            // node carries the handle, so ONE thunk serves the whole design (the
-            // target may be any event expression, not a fixed declared one), and
-            // the runtime owns the node because it is what keeps the event alive
-            // until then.
-            //
-            // A zero delay cannot arm the wheel (rt_wheel_schedule_rel needs a
-            // delay above 0). Its delay control expires in the current time slot,
-            // so the trigger is that slot's NBA-region event, which is exactly
-            // `->> e`: link it onto the pending chain instead. A constant delay
-            // emits only the taken path; a runtime one branches on zero, as
-            // emit_intra_nba_arm does for `x <= #d y`.
+            // LRM 15.5.1. rt_wheel_schedule_rel requires a delay above 0, so a zero delay links
+            // onto the pending chain like `->> e`.
             llvm::Value* handle   = must_of(p.binary.r);
             llvm::Value* ticks    = cast(must_of(p.binary.l), 64, false);
             auto         schedule = [&] {
                 llvm::Value* node = b_.CreateCall(event_timer_new_fn(), { handle });
-                // Relative, so the runtime's saturating `now + ticks` applies.
                 b_.CreateCall(wheel_schedule_rel_fn(), { wheel_, node, ticks, event_delay_thunk() });
             };
             if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
@@ -2067,35 +1762,25 @@ void Backend::lower_inst(Index i) {
             return;
 
         case Inst::Tag::Finish:
-            // $finish / $stop: rt_finish prints the banner then exits, never
-            // returning (noreturn), so the optimizer prunes the region tail.
             lower_finish(i);
             return;
 
         case Inst::Tag::ProgramExit:
-            // $exit (LRM 24.7): end this program's `initial` procedures and their
-            // descendants, then leave through this body's abort exit.
+            // LRM 24.7.
             lower_program_exit(i);
             return;
 
         case Inst::Tag::CaseViol:
-            // unique/priority case violation: the report is queued for the
-            // Observed region (rt_observed_case_violation), not emitted here,
-            // so the Active region continues normally after it.
             lower_case_viol(i);
             return;
 
         case Inst::Tag::TaggedCheck:
-            // Tagged-union member access guard (LRM 11.9): falls through when
-            // the tag selects the accessed member, otherwise ends the run.
+            // LRM 11.9.
             lower_tagged_check(i);
             return;
 
         case Inst::Tag::Severity:
-            // $info / $warning / $error / $fatal report (LRM 20.10) or an
-            // immediate-assertion default failure (LRM 16.3): rt_severity
-            // renders the message and returns (non-fatal). $fatal's
-            // termination is a separate Finish following this node.
+            // LRM 20.10, 16.3. $fatal terminates via a separate Finish node.
             lower_severity(i);
             return;
 
@@ -2150,8 +1835,6 @@ void Backend::lower_inst(Index i) {
             lower_sformatf(i);
             return;
 
-        // Bound to the instance's borrowed path handle in the prologue
-        // (build_str_temps): there is nothing to emit where it is evaluated.
         case Inst::Tag::InstPath:
             return;
 
@@ -2201,11 +1884,7 @@ void Backend::lower_inst(Index i) {
             return;
 
         case Inst::Tag::SimTime: {
-            // The clock value is always known: must == may, z == 0. The wheel
-            // counts in the design's smallest time unit; scale the tick count
-            // down to the calling module's time unit, rounding to nearest
-            // (LRM §20.3.1). `scale` is a power of ten, so scale/2 is exact and
-            // (now + scale/2) / scale rounds half up.
+            // LRM 20.3.1. `scale` is a power of ten, so `(now + scale/2) / scale` rounds half up.
             llvm::Value* now = b_.CreateCall(wheel_now_fn(), { wheel_ });
             if (p.scale > 1) {
                 now = b_.CreateUDiv(b_.CreateAdd(now, b_.getInt64(p.scale / 2)),
@@ -2225,17 +1904,12 @@ void Backend::lower_inst(Index i) {
             return;
 
         case Inst::Tag::Random: {
-            // The PRNG draw is always known (no x/z): must == may, z == 0.
             llvm::Value* draw = b_.CreateCall(random_fn(), {});
             set_value(i, two_val(draw));
             return;
         }
 
         case Inst::Tag::DistUnary: {
-            // $dist_* / seeded $random: call the reference routine with the
-            // seed word and parameter(s) (must planes, sign-extended to
-            // i32); the packed {seed, draw} i64 is a definite 2-state value
-            // the frontend slices.
             const auto&  p    = ir_->payload(i).op_extra;
             const auto   info = ir_->extra_data<DistUnaryInfo>(p.extra);
             llvm::Value* seed = cast(must_of(p.op), 32, true);
@@ -2259,7 +1933,6 @@ void Backend::lower_inst(Index i) {
             return;
 
         case Inst::Tag::UrandomSeeded: {
-            // $urandom(seed): reseed the process RNG from `seed`, then draw.
             llvm::Value* seed = cast(must_of(ir_->payload(i).unary), 64, false);
             b_.CreateCall(urandom_seed_fn(), { rng_slot_, seed });
             set_value(i, lower_urandom());
@@ -2267,20 +1940,14 @@ void Backend::lower_inst(Index i) {
         }
 
         case Inst::Tag::UrandomRange: {
-            // $urandom_range(maxval, minval): Lemire multiply-shift of one
-            // draw into [lo, hi]; swap when min > max (LRM §18.13.2). The
-            // negligible bias of the un-rejected multiply-shift is acceptable
-            // (the algorithm is LRM-unspecified).
+            // LRM 18.13.2. Un-rejected Lemire multiply-shift (algorithm is LRM-unspecified).
             llvm::Value* mx = cast(must_of(ir_->payload(i).binary.l), 32, false);
             llvm::Value* mn = cast(must_of(ir_->payload(i).binary.r), 32, false);
             llvm::Value* ge = b_.CreateICmpUGE(mx, mn);
             llvm::Value* hi = b_.CreateSelect(ge, mx, mn);
             llvm::Value* lo = b_.CreateSelect(ge, mn, mx);
-            // range = (hi - lo) + 1, in [1, 2^32], in 64 bits.
             llvm::Value* range =
               b_.CreateAdd(b_.CreateZExt(b_.CreateSub(hi, lo), b_.getInt64Ty()), b_.getInt64(1));
-            // draw32 = high 32 bits of the 64-bit result (already zero-extended
-            // into the low half by the shift).
             llvm::Value* draw32 = b_.CreateLShr(emit_xoshiro_next(rng_slot_), 32);
             llvm::Value* off =
               b_.CreateTrunc(b_.CreateLShr(b_.CreateMul(draw32, range), 32), b_.getInt32Ty());
@@ -2289,26 +1956,14 @@ void Backend::lower_inst(Index i) {
         }
 
         case Inst::Tag::ObjRandom: {
-            // An object's own draw (LRM §18.14.2): the $urandom high-32
-            // extraction, but advancing the 4x64 state the operand lvalue
-            // names rather than the body's frame state.
-            //
-            // There is deliberately no ir_draws_rng / blocks_thunk arm for
-            // this tag. That machinery exists to give a coroutine FRAME its
-            // own RNG state; this state is an ordinary unpacked-array class
-            // property, heap-resident in the object. The single draw of the
-            // creating thread that seeds it is a real Urandom the frontend
-            // emits beside the ClassNew, so the frame machinery already
-            // accounts for every draw that touches a process stream.
+            // LRM 18.14.2. The object's RNG lives in its heap properties, not the coroutine frame.
             llvm::Value* rng = agg_slot_ptr(lvalue_of(ir_->payload(i).unary).unguarded());
             set_value(i, lower_urandom(rng));
             return;
         }
 
         case Inst::Tag::ObjRandSeed: {
-            // obj.srandom(seed) (LRM §18.14.2): splitmix64-expand `seed` over
-            // the object's own state. The same runtime entry as the
-            // per-process reseed -- only the state pointer differs.
+            // LRM 18.14.2.
             const auto&  p    = ir_->payload(i).binary;
             llvm::Value* rng  = agg_slot_ptr(lvalue_of(p.l).unguarded());
             llvm::Value* seed = cast(must_of(p.r), 64, false);
@@ -2317,10 +1972,7 @@ void Backend::lower_inst(Index i) {
         }
 
         case Inst::Tag::RandcNext: {
-            // One cyclic draw for a randc property (LRM §18.6). The 256-bit
-            // remaining-value bitmap and the object's RNG are both class
-            // properties, so both reach the runtime as plain pointers and the
-            // bit selection stays out of the JIT.
+            // LRM 18.6.
             const auto&  p    = ir_->payload(i).op_extra;
             const auto   info = ir_->extra_data<RandcInfo>(p.extra);
             llvm::Value* seen = agg_slot_ptr(lvalue_of(p.op).unguarded());
@@ -2331,9 +1983,6 @@ void Backend::lower_inst(Index i) {
         }
 
         case Inst::Tag::Arg: {
-            // A function / task parameter, located via the per-signature index
-            // table (a string formal is one ptr, a 2-state scalar one iW, a
-            // 4-state one two params).
             const uint32_t k    = p.arg.position;
             const uint32_t base = param_llvm_index_[k];
             if (is_string_type(cur_fn_->param_types[k])) {
@@ -2363,16 +2012,12 @@ void Backend::lower_inst(Index i) {
             return;
         case Inst::Tag::TaskCall:
         case Inst::Tag::TaskCallVirtual:
-            // A task call may suspend the caller (task with #delay / @event) and
-            // stages its own NBAs into the shared shadow; end the segment so the
-            // caller's pre/post-call NBAs never share a block with it.
+            // A task call may suspend and stage its own NBAs into the shared shadow.
             ++cur_seg_epoch_;
             lower_task_call_inst(i);
             ++cur_seg_epoch_;
             return;
         case Inst::Tag::Fork:
-            // A fork spawns child coroutines and (for `join`) suspends the
-            // parent; end the segment so pre/post-fork NBAs never share a block.
             ++cur_seg_epoch_;
             lower_fork_inst(i);
             ++cur_seg_epoch_;
@@ -2387,17 +2032,13 @@ Plane Backend::lower_constant(Ref ref) {
     const std::span<const uint8_t> bytes = mod_.pool.bytes(ref);
     const uint32_t                 pb    = plane_bytes(lay.width);
 
-    // A real constant is its IEEE-754 bit pattern in the val plane.
     if (mod_.pool.is_float(v.type)) {
         llvm::Value* pat = const_from_bytes(bytes.subspan(0, pb), w);
         return real_plane(b_.CreateBitCast(pat, fp_ty(w)));
     }
 
-    // The pool stores canonical val/xz; ingest to must/may/z so 0/1/x/z stay
-    // distinct (case-equality needs to tell a literal x from a literal z).
-    // VPI: x=(val1,xz1), z=(val0,xz1) => must=val&~xz, may=val|xz, z=xz&~val.
+    // Convert canonical val/xz to must/may/z so literal x and z stay distinct.
     llvm::Value* val = const_from_bytes(bytes.subspan(0, pb), w);
-    // A 2-state constant has no x/z: its value is the single iW word.
     if (lay.domain != Domain::Four) {
         return two_val(val);
     }
@@ -2405,9 +2046,7 @@ Plane Backend::lower_constant(Ref ref) {
     return packed(b_.CreateAnd(val, b_.CreateNot(xz)), b_.CreateOr(val, xz), b_.CreateAnd(xz, b_.CreateNot(val)));
 }
 
-// A string literal: copy its interned characters into this instruction's
-// pre-built temp from a private constant global. Length is passed explicitly
-// — never rely on the NUL byte CreateGlobalString appends.
+// Pass length explicitly rather than relying on CreateGlobalString's NUL byte.
 void Backend::lower_string_constant(Index i, Ref ref) {
     const std::span<const uint8_t> bytes = mod_.pool.bytes(ref);
     llvm::Value*                   glob  = b_.CreateGlobalString(
@@ -2416,26 +2055,17 @@ void Backend::lower_string_constant(Index i, Ref ref) {
                                            alloc_site_global(loc_text(i), "string") });
 }
 
-// The scope whose instance an InstPath in the body being lowered names: a function
-// or task body's own, otherwise the process member's.
 uint32_t Backend::body_scope() const {
     return cur_fn_ != nullptr ? cur_fn_->scope : cur_proc_scope_;
 }
 
-// The path of the instance anchored at `anchor`, as the BORROWED string handle an
-// InstPath evaluates to: a read-only rt_string in its heap form whose buffer is the
-// path's own constant bytes. It needs no temp, no init and no release, so a body
-// that reads it only on a rare path (a report) pays nothing for it on the others,
-// and nothing may write through it. A global of root, one per instance, whose
-// address the instance's record holds (Anchor::ctx_name_base).
+// Borrowed read-only rt_string pointing at constant bytes. Do not write through it.
 llvm::GlobalVariable* Backend::inst_path_global(uint32_t anchor) {
     llvm::GlobalVariable*& slot = decls_.inst_path_gvs[anchor];
     if (slot != nullptr) {
         return slot;
     }
 
-    // The handle is { ptr, len, cap, padding, flag } with no padding of its own, which
-    // is what rt_string_heap plus the flag byte come to.
     static_assert(sizeof(char*) == 8 && offsetof(rt_string_heap, ptr) == 0 && offsetof(rt_string_heap, len) == 8 &&
                   offsetof(rt_string_heap, cap) == 16 && sizeof(rt_string_heap) == 24);
     auto*              i8     = b_.getInt8Ty();
@@ -2445,7 +2075,6 @@ llvm::GlobalVariable* Backend::inst_path_global(uint32_t anchor) {
     const std::string& path   = anchors_[anchor].name;
     llvm::Module&      root   = root_env_->llmod;
 
-    // The bytes keep their NUL terminator: a handle's data is also a valid C string.
     llvm::Constant* text  = llvm::ConstantDataArray::getString(ctx_, path, /*AddNull=*/true);
     auto*           bytes = new llvm::GlobalVariable(root, text->getType(), /*isConstant=*/true,
                                                      llvm::GlobalValue::PrivateLinkage, text, "inst.path.str");
@@ -2459,11 +2088,6 @@ llvm::GlobalVariable* Backend::inst_path_global(uint32_t anchor) {
     return slot;
 }
 
-// What an InstPath in the body being lowered evaluates to: the borrowed path handle
-// of the instance `scope` names. A body of that instance reads the address from its
-// record, so the unit's code is the same for every instance and holds no name; code
-// that has no record of it (root glue, a body of another instance) names the root
-// global, which is per instance and so keeps a shared lowering from being shared.
 llvm::Value* Backend::inst_path_handle(uint32_t scope) {
     if (scope == Process::no_scope || scope >= anchor_of_scope_.size() ||
         anchor_of_scope_[scope] == SignalSlot::no_anchor) {
@@ -2480,9 +2104,6 @@ llvm::Value* Backend::inst_path_handle(uint32_t scope) {
     return sym(inst_path_global(anchor));
 }
 
-// String concatenation: gather the part handles into a stack array and hand
-// them to the runtime, which builds into this instruction's temp (alias-safe
-// even when the temp aliases a part).
 void Backend::lower_string_concat(Index i) {
     std::array<Index, 4> scratch;
     const auto           parts  = ir_->operands(i, scratch);
@@ -2497,16 +2118,12 @@ void Backend::lower_string_concat(Index i) {
                                      alloc_site_global(loc_text(i), "string") });
 }
 
-// A string comparison operator: rt_string_cmp then a native compare against
-// zero. Strings carry no X/Z, so the 1-bit result is always definite.
 Plane Backend::lower_string_relation(Inst::Tag tag, Index l, Index r) {
     llvm::Value*             c = b_.CreateCall(str_cmp_fn(), { str_of(l), str_of(r) });
     llvm::CmpInst::Predicate pred;
     switch (tag) {
         case Inst::Tag::Eq: pred = llvm::CmpInst::ICMP_EQ; break;
         case Inst::Tag::Ne: pred = llvm::CmpInst::ICMP_NE; break;
-        // strcmp-style result: a signed int, whichever of the two opcode families the
-        // frontend used (a string compares by content, not by sign).
         case Inst::Tag::ULt:
         case Inst::Tag::SLt:
             pred = llvm::CmpInst::ICMP_SLT;
@@ -2527,7 +2144,6 @@ Plane Backend::lower_string_relation(Inst::Tag tag, Index l, Index r) {
     return two_val(bit);
 }
 
-// Assemble an APInt of `width` bits from little-endian canonical plane bytes.
 llvm::APInt Backend::apint_from_bytes(std::span<const uint8_t> bytes, uint32_t width) {
     const unsigned        words = (width + 63) / 64;
     std::vector<uint64_t> buf(words, 0);
@@ -2535,23 +2151,14 @@ llvm::APInt Backend::apint_from_bytes(std::span<const uint8_t> bytes, uint32_t w
     return llvm::APInt(width, llvm::ArrayRef<uint64_t>(buf.data(), words));
 }
 
-// Build an iW constant from little-endian canonical plane bytes.
 llvm::ConstantInt* Backend::const_from_bytes(std::span<const uint8_t> bytes, uint32_t width) {
     return llvm::ConstantInt::get(ctx_, apint_from_bytes(bytes, width));
 }
 
-// Whole-storage lvalue for a module signal (state struct). A signal the own
-// instance reaches through a binding has its storage in the binding and every
-// other base of an access (wake buckets, shadow, dump-var index, ids) in its
-// port, which the binding names (port_elem_ptr); only a virtual interface member
-// carries an instance context, the record of the instance its handle names.
 LValue Backend::signal_lvalue(Signal sig) {
     const SignalSlot& s = slot_of(sig);
     LValue            lv{};
     if (s.is_agg) {
-        // The aggregate root; a following MemberSelect / ElemSelect chain
-        // extends agg_path and (at a scalar/string leaf) fills the leaf
-        // metadata. A bare aggregate lvalue is never loaded/stored directly.
         lv.base      = storage_ptr(s);
         lv.root_ty   = s.storage_ty;
         lv.is_agg    = true;
@@ -2570,8 +2177,6 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.sig         = sig;
         lv.is_string   = s.is_string;
     }
-    // A class handle can land in this signal's storage, and a young collection reads only the
-    // state slots stored to since the last one: the stores into it are logged.
     if (queries_.reaches_class_handle(s.ir_type)) {
         lv.gc_state_base = lv.base;
         lv.gc_state_sig  = sig;
@@ -2579,13 +2184,7 @@ LValue Backend::signal_lvalue(Signal sig) {
     return lv;
 }
 
-// Whole-storage lvalue for a function-frame local (per-call frame struct). A ref
-// formal has no frame storage: its base is the borrowed actual pointer from the
-// fat ref (bound by bind_ref_formals), through which every load / store is live.
-//
-// Resolving a ref local emits the relocation-epoch check first, so an access
-// through a ref whose actual was a container element that has since moved is
-// reported rather than performed.
+// Ref formals emit the relocation-epoch check before resolving.
 LValue Backend::local_lvalue(uint32_t index) {
     const FrameSlot& s    = frame_slots_[index];
     llvm::Value*     base = nullptr;
@@ -2629,9 +2228,6 @@ LValue Backend::local_lvalue(uint32_t index) {
     return lv;
 }
 
-// A store through a `ref` formal whose type can hold a class handle needs the owner of what
-// the formal aliases remembered, and the callee is the one place that is known to run
-// after the call has reached the store (emit_gc_note_ref_store).
 void Backend::set_gc_ref_place(LValueInfo& lv, uint32_t index) {
     const FrameSlot& s = frame_slots_[index];
     if (s.is_ref && queries_.reaches_class_handle(s.ir_type)) {
@@ -2643,35 +2239,29 @@ void Backend::set_gc_ref_place(LValueInfo& lv, uint32_t index) {
 Plane Backend::lower_load(const LValue& lv) {
     const uint32_t w  = lv.store_width;
 
-    // A runtime-offset select on storage too wide to shift: the runtime reads the
-    // containing word (rt_wide_sel), which also applies LRM 11.5.1's per-bit
-    // out-of-range rule, so no storage-width mask is ever built.
+    // LRM 11.5.1.
     if (lv.wide_dyn) {
         return wide_dyn_load(lv);
     }
 
-    // A select that may be out of range reads plainly where it is in range and
-    // through the mask otherwise (LRM 11.5.1).
+    // LRM 11.5.1.
     if (has_fast_path(lv)) {
         return select_paths_read(
           lv.nest_valid, [&] { return lower_load(plain_of(lv)); }, [&] { return lower_load(slow_of(lv)); });
     }
 
-    // A constant select reads the words that hold its bits, not the whole slot.
     if (!selects_whole(lv)) {
         if (const auto win = static_window(lv)) {
             return load_window(lv, *win);
         }
     }
 
-    // 2-state slot: the stored word IS the iW value.
     if (!lv.four_state) {
         llvm::Value* v = b_.CreateLoad(int_ty(w), lv_mm_ptr(lv));
         if (selects_whole(lv)) {
             return two_val(v);
         }
-        // A bounds-checked select aligns poison-free and reads 0 outside range
-        // (LRM 11.5.1: an out-of-range read of a 2-state value is 0).
+        // LRM 11.5.1.
         if (lv.masked()) {
             llvm::Value* shifted = align_shl(v, b_.CreateNeg(lv.bit_off), w);
             llvm::Value* valid   = align_shl(window_mask(lv, w), b_.CreateNeg(lv.bit_off), w);
@@ -2682,14 +2272,12 @@ Plane Backend::lower_load(const LValue& lv) {
     }
 
     llvm::Value*   mm = b_.CreateLoad(int_ty(2 * w), lv_mm_ptr(lv));
-    // A never-z slot stores no z word; its z plane is a constant zero.
     llvm::Value* z = lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(w), lv_z_ptr(lv))) : zero(w);
     if (selects_whole(lv)) {
         return { mm, z };
     }
     const Plane full = { mm, z };
-    // A bounds-checked select aligns poison-free and forces x on the bits that
-    // fall outside the vector (LRM 11.5.1: must=0, may=1, z=0).
+    // LRM 11.5.1.
     if (lv.masked()) {
         llvm::Value* down  = b_.CreateNeg(lv.bit_off);
         llvm::Value* must  = align_shl(must_of(full, true), down, w);
@@ -2701,22 +2289,13 @@ Plane Backend::lower_load(const LValue& lv) {
                       cast(b_.CreateOr(may, oob), lv.width, false),
                       cast(b_.CreateAnd(zp, valid), lv.width, false));
     }
-    // Bit/part select: unpack, shift each plane down by the offset, re-pack.
     llvm::Value* off = cast(lv.bit_off, w, false);
     return packed(cast(b_.CreateLShr(must_of(full, true), off), lv.width, false),
                   cast(b_.CreateLShr(may_of(full, true), off), lv.width, false),
                   cast(b_.CreateLShr(z, off), lv.width, false));
 }
 
-// The shared leading arguments of the two wide-select helpers, for the planes of
-// one `width`-bit slot: where they live, the container the selection clamps to,
-// the signed storage offset, the selected width, and whether the index is invalid.
-// `zp` null means the slot has no z plane; whether it is 2-state is told by the
-// buffers the caller adds after these (no may buffer), not here.
-//
-// Taking the planes as parameters is what lets the NBA path stage into the shadow
-// slot -- and its dirty mask, a 2-state plane of the same width -- with the same
-// two calls the live store uses.
+// A null `zp` means the slot has no z plane.
 std::vector<llvm::Value*> Backend::wide_dyn_args(const LValue& lv, llvm::Value* mmp, llvm::Value* zp, uint32_t width) {
     auto* null = llvm::Constant::getNullValue(raw_ptr_ty());
     return { mmp,
@@ -2729,10 +2308,7 @@ std::vector<llvm::Value*> Backend::wide_dyn_args(const LValue& lv, llvm::Value* 
              b_.CreateZExt(lv.sel_unknown, b_.getInt32Ty()) };
 }
 
-// A selection plane's spill width: `n` rounded up to whole 64-bit words, which is
-// both what the helpers index and the in-memory layout of an i(n), so one store /
-// load moves a whole plane. Rounding up (rather than using i(n) itself) keeps
-// every byte of the buffer defined.
+// Rounding up to 64-bit words keeps every byte of the buffer defined.
 uint32_t Backend::sel_buf_bits(uint32_t n) {
     return ((n + 63) / 64) * 64;
 }
@@ -2741,9 +2317,6 @@ llvm::AllocaInst* Backend::sel_plane_buf(uint32_t n, const char* name) {
     return entry_alloca(int_ty(sel_buf_bits(n)), name);
 }
 
-// Read a runtime-offset selection out of very wide storage. The helper is handed a
-// buffer for each plane the slot has and none for the others: a 2-state slot reads
-// back one plane, a 4-state slot without a z field two.
 Plane Backend::wide_dyn_load(const LValue& lv) {
     const uint32_t n    = lv.width;
     auto*          bt   = int_ty(sel_buf_bits(n));
@@ -2765,16 +2338,10 @@ Plane Backend::wide_dyn_load(const LValue& lv) {
     }
     const Plane got =
       packed(must, cast(b_.CreateLoad(bt, oy), n, false), lv.has_z ? cast(b_.CreateLoad(bt, oz), n, false) : zero(n));
-    // What rt_wide_sel hands back is a value entering generated code.
     emit_encoding_check(got, true, cur_inst_);
     return got;
 }
 
-// Write a runtime-offset selection into one wide slot's planes: the runtime merges
-// the bits into the containing words and drops the ones outside the container, so
-// there is no read-modify-write of the whole vector here either. `four` / `zp`
-// describe the target planes (the live slot, or an NBA shadow of the same shape),
-// and the runtime is handed only the planes of `rhs` they have.
 void Backend::wide_dyn_store_planes(const LValue& lv,
                                     llvm::Value*  mmp,
                                     llvm::Value*  zp,
@@ -2783,14 +2350,12 @@ void Backend::wide_dyn_store_planes(const LValue& lv,
                                     Plane         rhs) {
     const uint32_t n    = lv.width;
     auto*          null = llvm::Constant::getNullValue(raw_ptr_ty());
-    // Spill each plane zero-extended to the buffer's word count.
     const auto spill = [&](llvm::Value* v, const char* name) -> llvm::Value* {
         auto* buf = sel_plane_buf(n, name);
         b_.CreateStore(cast(v, sel_buf_bits(n), false), buf);
         return buf;
     };
 
-    // The value crosses into the runtime here, whichever store brought it.
     emit_encoding_check(rhs, four, cur_inst_);
     std::vector<llvm::Value*> args = wide_dyn_args(lv, mmp, zp, width);
     args.push_back(spill(must_of(rhs, four), "wins.must"));
@@ -2799,26 +2364,18 @@ void Backend::wide_dyn_store_planes(const LValue& lv,
     b_.CreateCall(wide_ins_fn(), args);
 }
 
-// The live-storage form: what a blocking store to a wide dynamic select does.
 void Backend::wide_dyn_store(const LValue& lv, Plane rhs) {
     wide_dyn_store_planes(lv, lv_mm_ptr(lv), lv.has_z ? lv_z_ptr(lv) : nullptr, lv.store_width,
                           lv.four_state, rhs);
 }
 
-// A read of a place that may be invalid (LRM 7.4.5, 7.5.1, 7.8.6, 7.10.1): where
-// the select is valid, load from the storage; where not, yield the element default
-// (X for 4-state, 0 for 2-state). The storage is only dereferenced on the valid
-// path, so a wild or x/z index never touches memory. Returns the same Plane shape
-// lower_load would (2-state -> two_val; else { i2W, iW }), so the caller's real /
-// domain handling is unchanged.
+// LRM 7.4.5, 7.5.1, 7.8.6, 7.10.1. Only dereference storage on the valid path.
 Plane Backend::load_guarded(const Guarded& g) {
     const Plane otherwise = g.four_state ? Plane{ x_mm(g.width), zero(g.width) }
                                          : two_val(zero(g.width));
     return g.read_or(b_, [&](const LValue& lv) { return lower_load(lv); }, otherwise);
 }
 
-// A blocking store to a place that may be invalid: the store and its wait-queue
-// servicing run only where the select is valid; an invalid write is a no-op.
 void Backend::store_guarded(const Guarded& g, Plane rhs) {
     g.when_valid(b_, [&](const LValue& lv) {
         const ServiceSnapshot old = service_snapshot(lv);
@@ -2832,15 +2389,11 @@ void Backend::lower_cond(Index i) {
     const auto           regs = ir_->extra_data<Regions>(p.op_extra.extra);
     const Plane          cond = value_of(p.op_extra.op);
 
-    // must=1 holds only for a definite 1 (invariant must => may), so X/Z fall
-    // through to else automatically.
     llvm::Value* take = b_.CreateICmpNE(must_of(cond, type_of(p.op_extra.op).four_state), zero(1));
 
     auto* then_bb = llvm::BasicBlock::Create(ctx_, "then", fn_);
     auto* else_bb = llvm::BasicBlock::Create(ctx_, "else", fn_);
     auto* cont_bb = llvm::BasicBlock::Create(ctx_, "endif", fn_);
-    // A cold branch (violation check) biases weights toward the else path so
-    // codegen lays the then-block out of line. A profile's counts replace that guess.
     llvm::MDNode* weights = regs.unlikely ? llvm::MDBuilder(ctx_).createBranchWeights(1, 2000) : nullptr;
     tag_site(b_.CreateCondBr(take, then_bb, else_bb, weights), i);
 
@@ -2857,14 +2410,7 @@ void Backend::lower_cond(Index i) {
     b_.SetInsertPoint(cont_bb);
 }
 
-// Multiway `case` -> llvm switch. Packs the selector planes into an integer
-// match key: for a 2-state selector the key is the bare value; for 4-state
-// it is {may^must, must} with `must` on the low W bits. A clean value keys
-// on its low W bits alone (its unknown half is zero), so the clean cases sit
-// densely in [0, 2^W) and LLVM can build a jump table; any x/z selector sets
-// a bit in the high half, landing outside every case value and falling to
-// the default. This exactly reproduces `===`: the frontend supplies each
-// clean label's value as its case key and guarantees the keys are unique.
+// Key is {may^must, must} so clean cases sit densely in [0, 2^W) and any x/z hits default.
 void Backend::lower_switch(Index i) {
     const Inst::Payload& p    = ir_->payload(i);
     const auto           info = ir_->extra_data<SwitchInfo>(p.op_extra.extra);
@@ -2919,14 +2465,6 @@ void Backend::lower_switch(Index i) {
     b_.SetInsertPoint(cont_bb);
 }
 
-// Value-producing conditional with lazily evaluated branches: short-circuit
-// &&/||/-> (lower_short_circuit) and a `?:` whose arm must not be
-// speculated (lower_lazy_conditional). Branches on the predicate's must bit
-// (a definite 2-state value), lowers only the taken branch's region, and
-// merges the two branch values with a PHI. A side-effecting operand lives
-// inside its own region, so it is never evaluated when the predicate rules
-// it out. LLVM folds the whole thing back to a straight-line select when
-// both branches are side-effect free.
 void Backend::lower_select_lazy(Index i) {
     const Inst::Payload& p    = ir_->payload(i);
     const auto           sel  = ir_->extra_data<SelectLazy>(p.op_extra.extra);
@@ -2939,26 +2477,10 @@ void Backend::lower_select_lazy(Index i) {
     auto* cont_bb = llvm::BasicBlock::Create(ctx_, "sel.end", fn_);
     tag_site(b_.CreateCondBr(take, then_bb, else_bb), i);
 
-    // A string arm carries a borrowed rt_string handle pointer rather than a
-    // Plane, so its merge is one pointer PHI. That is sound because
-    // build_str_temps walks the flat instruction array and allocas + inits
-    // every string temp in the prologue: the not-taken arm's handle exists and
-    // holds "" even though its producer never ran, and the PHI only forwards
-    // the pointer from the block that did execute.
+    // Sound because build_str_temps allocates and initializes every string temp in the prologue.
     const bool is_str = type_of(i).is_string;
-    // A real arm carries no integer plane at all — it rides Plane.fp — so
-    // its merge is one fp PHI, the lazy analogue of the eager Select's
-    // lower_real_mux dispatch. Reached from lower_lazy_conditional whenever
-    // LRM 11.4.11 makes a `?:` real (one arm real, the other cast to real
-    // by slang) and an arm is not speculation-safe, which is what
-    // `(t == 0) ? $realtime : t` is. Without it the arm's fp-only Plane
-    // reached must_of and tripped its real-value depth guard. The
-    // short-circuit operators never arrive here with a real:
-    // lower_short_circuit reduces a real operand to a truth bit (FNe
-    // against 0.0) before the merge.
+    // LRM 11.4.11. A real arm uses Plane.fp and must not fall into must_of.
     const bool is_real = type_of(i).is_real;
-    // Both arms are in the instruction's own domain (ir::verify: select-arm-domain):
-    // the PHIs need identical value types.
     const bool four = type_of(i).four_state;
 
     b_.SetInsertPoint(then_bb);
@@ -3016,20 +2538,13 @@ void Backend::lower_loop(Index i) {
     auto* step_bb = llvm::BasicBlock::Create(ctx_, "loop.step", fn_);
     auto* exit_bb = llvm::BasicBlock::Create(ctx_, "loop.exit", fn_);
 
-    // Entries, where the flow before the loop does not give their count.
     emit_feedback_probe(i, feedback::ProbeKind::LoopEntry);
-    // do-while runs the body before the first test; every other loop tests
-    // first. `continue` -> step, `break` -> exit, innermost loop only.
     b_.CreateBr(lp.bottom_test ? body_bb : head_bb);
 
-    // Header: recompute the predicate, then test it. must=1 only for a
-    // definite 1, so an X/Z condition exits the loop.
     b_.SetInsertPoint(head_bb);
     lower_region(ir_->region(lp.cond));
     llvm::Value* take = b_.CreateICmpNE(must_of(lp.pred), zero(1));
-    // Counted, the test's passing edge gets a block of its own: a do-while's first
-    // pass also enters the body, and is not an outcome of the test. The exits are
-    // the loop's tests less its continues (feedback::layout_body).
+    // The passing edge gets its own block so a do-while's first pass is not counted as a test outcome.
     if (has_feedback_probe(i, feedback::ProbeKind::Edge, 0)) {
         auto* take_bb = llvm::BasicBlock::Create(ctx_, "loop.take", fn_);
         tag_site(b_.CreateCondBr(take, take_bb, exit_bb), i);
@@ -3048,7 +2563,6 @@ void Backend::lower_loop(Index i) {
     loop_targets_.pop_back();
     branch_to(step_bb); // a `return`/`break`/`continue` in the body terminates it; don't double-branch
 
-    // Step, then the back-edge to re-test the condition.
     b_.SetInsertPoint(step_bb);
     lower_region(ir_->region(lp.step));
     b_.CreateBr(head_bb);
@@ -3061,26 +2575,13 @@ void Backend::lower_named_block(Index i) {
 
     auto* end_bb = llvm::BasicBlock::Create(ctx_, "block.end", fn_);
 
-    // A remotely-named block puts THIS activation on the target's list while it
-    // is inside the region, so a `disable` anywhere can find and wake it. The
-    // list, rather than one slot per target, is what lets the block sit in a body
-    // that has several activations at once -- a task, a fork child -- where "the
-    // occupant" is not a single thing. A process body simply never has more than
-    // one node on it.
-    //
-    // A thunk-elided group links nothing: it has no handle to record and, having
-    // no suspend, cannot be inside the region while any other process runs -- so
-    // the list stays empty and a `disable` naming its block is the no-op LRM
-    // 9.6.2 already prescribes for a block that is not currently executing.
+    // A thunk-elided group links nothing because it cannot suspend (LRM 9.6.2).
     const uint32_t remote = bi.remote != 0 && hdl_ != nullptr ? bi.label : kNoDisableTarget;
     llvm::Value*   node   = nullptr;
-    // Asked before the block opens: it is the outermost one only while nothing else is.
     const bool ends_thread = thread_ends_with_block(i);
     if (remote != kNoDisableTarget) {
         node = block_node(bi.label);
-        // awaiter() is forced here rather than at the first #delay: the node
-        // publishes the park slot, and a delay inside the body would create it
-        // too late for that.
+        // Force awaiter() before the body so the park slot exists when the node publishes it.
         emit_disable_link(remote, node, nullptr, ends_thread);
     }
 
@@ -3091,20 +2592,14 @@ void Backend::lower_named_block(Index i) {
     branch_to(end_bb); // a `return` / `break` / `disable` already terminated it
 
     b_.SetInsertPoint(end_bb);
-    // Arrivals here, where a remote `disable` makes them more than the flow shows.
     emit_feedback_probe(i, feedback::ProbeKind::BlockEnd);
-    // Leaving the region, normally or by a disable: this activation is no longer
-    // inside it, and its mark must not survive into a later entry.
     if (remote != kNoDisableTarget) {
         emit_disable_unlink(remote, node);
         b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(disable_node_ty(), node, 5));
     }
 }
 
-// The frame-resident list node for one targeted block in the body being lowered.
-// One per block per activation: a block cannot be inside itself, so a single
-// activation is never on the same block's list twice, and re-entering it in a
-// loop links and unlinks the same node in turn.
+// One node per block per activation because a block cannot be inside itself.
 llvm::Value* Backend::block_node(uint32_t label) {
     auto [it, fresh] = block_nodes_.try_emplace(label, nullptr);
     if (fresh) {
@@ -3114,9 +2609,6 @@ llvm::Value* Backend::block_node(uint32_t label) {
     return it->second;
 }
 
-// Index into block_targets_ of the innermost open block carrying `label`. Innermost
-// first, because a labelled block cannot enclose itself, so the first match walking
-// down is the one the `disable` names.
 size_t Backend::block_index(uint32_t label) const {
     for (size_t n = block_targets_.size(); n > 0; --n) {
         if (block_targets_[n - 1].label == label) {
@@ -3127,23 +2619,12 @@ size_t Backend::block_index(uint32_t label) const {
     throw BackendError{ "internal: disable of a block that does not enclose it" };
 }
 
-// The path from the insertion point out of the open blocks block_targets_[floor..] to
-// `to`, which lies outside all of them. Every remotely-named block among them has this
-// activation's node on its occupant list, and the exits that skip a block's end block
-// -- a `disable` of an outer block, a `break` or `continue` out of a loop it is in, a
-// `return`, and every abort, which goes straight to the epilogue -- would leave that
-// node linked. Its frame is then freed or entered again, and the next walk of the list
-// follows a dangling pointer or goes round a cycle. So the path unlinks each such node,
-// innermost first, and clears its mark as the end block does.
-//
-// It is `to` itself when no remote block is open, so a design without one pays nothing.
+// Unlink open remote-block nodes innermost first on exits that skip the block's end block.
+// Otherwise the reused or freed frame leaves a dangling pointer or cycle.
 llvm::BasicBlock* Backend::leave_blocks(size_t floor, llvm::BasicBlock* to) {
     return leave_from(block_targets_.size(), floor, to);
 }
 
-// The landing that takes block_targets_[top - 1] off its list and continues down to
-// `floor`: one per continuation, kept in the block's entry. Built with the insertion
-// point saved, because the caller is part-way through emitting its own branch.
 llvm::BasicBlock* Backend::leave_from(size_t top, size_t floor, llvm::BasicBlock* to) {
     while (top > floor && block_targets_[top - 1].remote == kNoDisableTarget) {
         --top;
