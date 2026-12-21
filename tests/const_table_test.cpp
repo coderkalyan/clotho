@@ -1,7 +1,7 @@
 // Constant tables: an unpacked-array parameter / localparam read with a runtime
 // index (LRM 6.20 + 11.5.1). Such a parameter has no storage and cannot fold, so
 // the lowerer materializes its value as a read-only signal whose image the
-// backend bakes into the state initializer (docs/design/const-tables.md). The
+// backend bakes into the state initializer. The
 // packed sibling of this feature — a runtime bit/part-select of a packed
 // parameter — lives in packed_range_test.cpp.
 //

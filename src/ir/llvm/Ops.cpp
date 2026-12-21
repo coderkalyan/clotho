@@ -1545,7 +1545,7 @@ bool Backend::agg_eq_four(Ref type, AggEqMode mode) {
 // 0, else X if any member is unknown, else 1 — the Land reduction carries
 // LRM 11.4.5 X-propagation exactly (docs/LRM_NOTES.md, note 13). In Case mode every
 // leaf compares x/z as values and answers a known bit. The answer is in
-// the domain agg_eq_four(type, mode) says (docs/design/aggregate-equality.md).
+// the domain agg_eq_four(type, mode) says.
 Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
     const bool  cased = mode == AggEqMode::Case;
     // A case compare's leaf answer as a known 2-state bit, whatever encoding the leaf
@@ -1592,7 +1592,7 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
     }
     if (t.kind == Type::Kind::Assoc) {
         // Equal iff the same (key, value) set: keys exact, values by this same
-        // recursion (docs/design/aggregate-equality.md).
+        // recursion.
         return known(emit_assoc_eq_loop(lhs, rhs, type, mode), true);
     }
     const ValueType vt = value_type_of(mod_.pool, type);

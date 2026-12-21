@@ -1096,7 +1096,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
     set_value(i, two_val(cast(status, 32, false)));
 }
 
-// `a == b` / `a === b` over two associative arrays (docs/design/aggregate-equality.md):
+// `a == b` / `a === b` over two associative arrays:
 // sizes, then a lock-step walk of both maps in sorted-key order. Keys compare exactly
 // (a differing key set is a definite 0); each value pair compares with the
 // recursive lower_agg_eq in `mode`. Accumulators live in allocas, as in

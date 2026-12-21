@@ -153,8 +153,8 @@ Ref Backend::lvalue_place_type(const Ir& ir, Index lv) const {
 //
 // An array target must NOT be marked `nba`: array signals are deliberately
 // never block-commit targets (their writes are per element) and instead wake through
-// service_any_waiters, as the block commit's edge facts need a whole-signal word --
-// see docs/design/static-arr-nba.md. Every other shape
+// service_any_waiters, as the block commit's edge facts need a whole-signal word.
+// Every other shape
 // keeps the flag, exactly as a plain NBA to the same target would set it.
 void Backend::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t) {
     SignalSlot& s  = slots_[static_cast<uint32_t>(t.sig)];
