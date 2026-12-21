@@ -1357,25 +1357,4 @@ void Backend::build_wheel_global() {
     sched_state_.wheel_gv->setAlignment(llvm::Align(alignof(rt_wheel)));
 }
 
-// LRM 20.15.2.
-llvm::FunctionCallee Backend::dist_callee(uint32_t fn) {
-    switch (static_cast<DistOp>(fn)) {
-        case DistOp::Uniform:
-            return RUNTIME_FN(rt_dist_uniform);
-        case DistOp::Normal:
-            return RUNTIME_FN(rt_dist_normal);
-        case DistOp::Exponential:
-            return RUNTIME_FN(rt_dist_exponential);
-        case DistOp::Poisson:
-            return RUNTIME_FN(rt_dist_poisson);
-        case DistOp::ChiSquare:
-            return RUNTIME_FN(rt_dist_chi_square);
-        case DistOp::StudentT:
-            return RUNTIME_FN(rt_dist_t);
-        case DistOp::Erlang:
-            return RUNTIME_FN(rt_dist_erlang);
-    }
-    throw BackendError{ "internal: unknown dist op" };
-}
-
 } // namespace clotho::ir::backend

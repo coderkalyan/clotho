@@ -362,26 +362,6 @@ void Backend::notify_container_mutation(const LValueInfo& lv) {
     fire_prop_notifier(lv, Edge::Any);
 }
 
-void Backend::service_signal_container_mutation(Signal sig) {
-    const auto i = static_cast<uint32_t>(sig);
-    const auto e = static_cast<uint32_t>(Edge::Any);
-    if (trace_on()) {
-        TraceSeen t;
-        t.level = true;
-        emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(slot_of(sig)), t);
-    }
-    if (sched_state_.sta_has[i][e]) {
-        service_static_queue(sig, e);
-    }
-    if (sched_state_.wait_dyn_gv[i][e] != nullptr) {
-        service_dynamic_queue(sig, e);
-    }
-    if (vif_wait_[i][e]) {
-        emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
-    }
-    fire_event_trigger(sig, e);
-}
-
 // Notifier is an `event` property initialized at `new`, so no null guard is needed.
 void Backend::fire_prop_notifier(const LValueInfo& lv, Edge edge) {
     if (const uint32_t at = lv.chg->field[static_cast<uint32_t>(edge)]; at != kNoNotify) {

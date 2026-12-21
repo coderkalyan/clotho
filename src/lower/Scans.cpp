@@ -2388,7 +2388,7 @@ void ReactiveSafetyChecker::reject(std::string_view what, std::string_view why) 
 // the wake carries the handle's home region -- and a delay is now one of them:
 // a wheel timer records its target as a parked handle, so it fires into the
 // reactive ring of the slot it matures in and that slot's drain resumes it
-// there (emit_delay_timer / emit_wake_push in ir/llvm/Scheduler.cpp). Never legal in
+// there (emit_delay_timer / emit_wake_push in ir/llvm/sched/Scheduler.cpp). Never legal in
 // the inlined copy, which has no second resume at all.
 //
 // So `#0`, `#5` and a run-time `#d` are one case here rather than three. They

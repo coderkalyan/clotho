@@ -659,7 +659,10 @@ add_library(clotho_ir STATIC
   src/ir/llvm/RuntimeAbi.cpp
   src/ir/llvm/RuntimeBitcode.cpp
   src/ir/llvm/Sanitizers.cpp
-  src/ir/llvm/Scheduler.cpp
+  src/ir/llvm/sched/EventObjs.cpp
+  src/ir/llvm/sched/RunOnce.cpp
+  src/ir/llvm/sched/Scheduler.cpp
+  src/ir/llvm/sched/WaitQueues.cpp
   src/ir/llvm/StateLayout.cpp
   src/ir/llvm/Stores.cpp
   src/ir/llvm/Subroutines.cpp
