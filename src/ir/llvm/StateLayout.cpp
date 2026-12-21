@@ -27,7 +27,7 @@ void Backend::build_sched_flags() {
     const auto procs = mod_.processes();
     proc_sched_anchor_.assign(std::max<size_t>(procs.size(), 1), ~0u);
     proc_sched_ord_.assign(std::max<size_t>(procs.size(), 1), 0);
-    wake_slot_.assign(std::max<size_t>(procs.size(), 1), 0);
+    sched_state_.wake_slot.assign(std::max<size_t>(procs.size(), 1), 0);
     std::vector<uint32_t> owned(anchors_.size(), 0);
     uint32_t              n_root = 0;
     for (uint32_t k = 0; k < procs.size(); ++k) {
@@ -47,11 +47,11 @@ void Backend::build_sched_flags() {
     const uint32_t root_base = next;
     for (uint32_t k = 0; k < procs.size(); ++k) {
         const uint32_t aid = proc_sched_anchor_[k];
-        wake_slot_[k]      = (aid != SignalSlot::no_anchor ? anchors_[aid].wake_base : root_base) + proc_sched_ord_[k];
+        sched_state_.wake_slot[k]      = (aid != SignalSlot::no_anchor ? anchors_[aid].wake_base : root_base) + proc_sched_ord_[k];
     }
-    n_wake_ = std::max<uint32_t>(root_base + n_root, 1);
-    auto* const wake_arr = llvm::ArrayType::get(wake_ty(), n_wake_);
-    wake_gv_ = new llvm::GlobalVariable(env_->llmod, wake_arr, false, llvm::GlobalValue::InternalLinkage,
+    sched_state_.n_wake = std::max<uint32_t>(root_base + n_root, 1);
+    auto* const wake_arr = llvm::ArrayType::get(wake_ty(), sched_state_.n_wake);
+    sched_state_.wake_gv = new llvm::GlobalVariable(env_->llmod, wake_arr, false, llvm::GlobalValue::InternalLinkage,
                                         llvm::ConstantAggregateZero::get(wake_arr), "clotho.wake");
 }
 
@@ -79,7 +79,7 @@ llvm::Value* Backend::wake_slot_value(uint32_t m) {
     if (aid != SignalSlot::no_anchor) {
         taint("names the wake slot of a process of one instance");
     }
-    return b_.getInt32(wake_slot_[m]);
+    return b_.getInt32(sched_state_.wake_slot[m]);
 }
 
 llvm::Constant* Backend::sched_wake_ptr(uint32_t k, uint32_t member) {
@@ -87,8 +87,8 @@ llvm::Constant* Backend::sched_wake_ptr(uint32_t k, uint32_t member) {
         taint("names the wake slot of a process of one instance");
     }
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
-      wake_gv_->getValueType(), sym(wake_gv_),
-      llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(wake_slot_[k]), b_.getInt32(member) });
+      sched_state_.wake_gv->getValueType(), sym(sched_state_.wake_gv),
+      llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(sched_state_.wake_slot[k]), b_.getInt32(member) });
 }
 
 llvm::Constant* Backend::sched_flag_ptr(uint32_t k) {
@@ -958,7 +958,7 @@ void Backend::materialize_group_ctx() {
     }
     Anchor&            a    = anchors_[own_anchor_];
     llvm::Value* const slot = b_.CreateAdd(ctx_field(a, a.ctx_wake_base, b_.getInt32Ty()), b_.getInt32(own_ordinal_));
-    sched_ptr_ = b_.CreateInBoundsGEP(wake_ty(), sym(wake_gv_), { slot, b_.getInt32(0) });
+    sched_ptr_ = b_.CreateInBoundsGEP(wake_ty(), sym(sched_state_.wake_gv), { slot, b_.getInt32(0) });
 }
 
 llvm::GlobalVariable* Backend::shadow_base_gv() {
@@ -1296,8 +1296,8 @@ void Backend::build_ports() {
             const auto si = static_cast<uint32_t>(sigs[pos]);
             Facts&     f  = facts[pos];
             for (uint32_t e = 0; e < 3; ++e) {
-                f.sta[e] = f.sta[e] || sta_has_[si][e];
-                f.dyn[e] = f.dyn[e] || wait_dyn_gv_[si][e] != nullptr;
+                f.sta[e] = f.sta[e] || sched_state_.sta_has[si][e];
+                f.dyn[e] = f.dyn[e] || sched_state_.wait_dyn_gv[si][e] != nullptr;
                 f.vif[e] = f.vif[e] || vif_wait_[si][e];
             }
             for (uint32_t k = 0; k < kIdFamilies; ++k) {
@@ -1475,8 +1475,8 @@ uint32_t Backend::wake_mask(uint32_t si, const PortLayout& pl) const {
     uint32_t mask = 0;
     for (uint32_t e = 0; e < 3; ++e) {
         const uint32_t trig = static_cast<uint32_t>(IdFamily::TrigPos) + e;
-        mask |= (sta_list_[si][e] != 0 ? 1u : 0u) << (PortLayout::mask_sta + e);
-        mask |= (wait_dyn_gv_[si][e] != nullptr ? 1u : 0u) << (PortLayout::mask_dyn + e);
+        mask |= (sched_state_.sta_list[si][e] != 0 ? 1u : 0u) << (PortLayout::mask_sta + e);
+        mask |= (sched_state_.wait_dyn_gv[si][e] != nullptr ? 1u : 0u) << (PortLayout::mask_dyn + e);
         mask |= (id_val_[si][trig] != no_id ? 1u : 0u) << (PortLayout::mask_trig + e);
     }
     mask |= (pl.vcd != no_port_elem && vcd_index_[si] >= 0 ? 1u : 0u) << PortLayout::mask_vcd;

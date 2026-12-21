@@ -148,12 +148,12 @@ llvm::Constant* Backend::program_live_ptr() {
 void Backend::build_program_instances() {
     const auto   all   = mod_.processes();
     const size_t nproc = all.size();
-    program_inst_procs_.clear();
-    program_inst_of_proc_.clear();
+    sched_state_.program_inst_procs.clear();
+    sched_state_.program_inst_of_proc.clear();
     if (!queries_.has_program_initial()) {
         return;
     }
-    program_inst_of_proc_.assign(nproc, kNoProgramInst);
+    sched_state_.program_inst_of_proc.assign(nproc, kNoProgramInst);
     std::vector<uint32_t> scope_of_inst;
     for (uint32_t k = 0; k < nproc; ++k) {
         if (all[k].activation != Activation::Reactive) {
@@ -169,26 +169,26 @@ void Backend::build_program_instances() {
         if (inst == kNoProgramInst) {
             inst = static_cast<uint32_t>(scope_of_inst.size());
             scope_of_inst.push_back(all[k].scope);
-            program_inst_procs_.emplace_back();
+            sched_state_.program_inst_procs.emplace_back();
         }
-        program_inst_of_proc_[k] = inst;
-        program_inst_procs_[inst].push_back(k);
+        sched_state_.program_inst_of_proc[k] = inst;
+        sched_state_.program_inst_procs[inst].push_back(k);
     }
 }
 
 // LRM 24.7. kNoProgramInst (ignored), <inst> (owned), or kAmbiguousProgramInst (refused).
 void Backend::build_program_exit_owners() {
     const size_t nfn = mod_.function_count();
-    program_exit_owner_.assign(nfn, kNoProgramInst);
-    if (program_inst_procs_.empty()) {
+    sched_state_.program_exit_owner.assign(nfn, kNoProgramInst);
+    if (sched_state_.program_inst_procs.empty()) {
         return;
     }
     std::vector<FunctionId> work;
     // Per-instance visit stamp so an ambiguous node does not hide functions behind it.
     std::vector<uint32_t> stamp(nfn, kNoProgramInst);
-    for (uint32_t inst = 0; inst < program_inst_procs_.size(); ++inst) {
+    for (uint32_t inst = 0; inst < sched_state_.program_inst_procs.size(); ++inst) {
         work.clear();
-        for (const uint32_t p : program_inst_procs_[inst]) {
+        for (const uint32_t p : sched_state_.program_inst_procs[inst]) {
             collect_callees(mod_.processes()[p].ir, work);
         }
         while (!work.empty()) {
@@ -198,7 +198,7 @@ void Backend::build_program_exit_owners() {
                 continue;
             }
             stamp[f]               = inst;
-            program_exit_owner_[f] = program_exit_owner_[f] == kNoProgramInst ? inst : kAmbiguousProgramInst;
+            sched_state_.program_exit_owner[f] = sched_state_.program_exit_owner[f] == kNoProgramInst ? inst : kAmbiguousProgramInst;
             collect_callees(mod_.function(static_cast<FunctionId>(f)).ir, work);
         }
     }
@@ -217,8 +217,8 @@ void Backend::build_program_exit_owners() {
             continue;
         }
         from_design[f] = true;
-        if (program_exit_owner_[f] != kNoProgramInst) {
-            program_exit_owner_[f] = kAmbiguousProgramInst;
+        if (sched_state_.program_exit_owner[f] != kNoProgramInst) {
+            sched_state_.program_exit_owner[f] = kAmbiguousProgramInst;
         }
         collect_callees(mod_.function(static_cast<FunctionId>(f)).ir, work);
     }
@@ -226,11 +226,11 @@ void Backend::build_program_exit_owners() {
 
 uint32_t Backend::program_exit_owner_of(FunctionId id) const {
     const auto k = static_cast<uint32_t>(id);
-    return k < program_exit_owner_.size() ? program_exit_owner_[k] : kNoProgramInst;
+    return k < sched_state_.program_exit_owner.size() ? sched_state_.program_exit_owner[k] : kNoProgramInst;
 }
 
 uint32_t Backend::program_inst_anchor(uint32_t inst) const {
-    const uint32_t first = program_inst_procs_[inst].front();
+    const uint32_t first = sched_state_.program_inst_procs[inst].front();
     return proc_sched_anchor_[first];
 }
 
@@ -281,7 +281,7 @@ void Backend::lower_program_exit(Index i) {
         throw BackendError{ "internal: `$exit` with no thread control block" };
     }
     // LRM 24.7. with_self marks the `initial` itself; suppress branch_on_self to finish all walks.
-    for (const uint32_t p : program_inst_procs_[cur_program_inst_]) {
+    for (const uint32_t p : sched_state_.program_inst_procs[cur_program_inst_]) {
         lower_proc_kill(proc_pcb_slot(p), /*with_self=*/true, /*branch_on_self=*/false);
     }
     lower_proc_kill(program_root_pcb(program_inst_value(cur_program_inst_)),
@@ -293,17 +293,17 @@ void Backend::lower_program_exit(Index i) {
 }
 
 uint32_t Backend::program_inst_of(uint32_t proc_index) const {
-    return proc_index < program_inst_of_proc_.size() ? program_inst_of_proc_[proc_index] : kNoProgramInst;
+    return proc_index < sched_state_.program_inst_of_proc.size() ? sched_state_.program_inst_of_proc[proc_index] : kNoProgramInst;
 }
 
 // LRM 24.3.
 llvm::Value* Backend::program_inst_live_ptr(llvm::Value* inst) {
     if (decls_.program_inst_live_gv == nullptr) {
         auto* i32 = llvm::Type::getInt32Ty(ctx_);
-        auto* ty  = llvm::ArrayType::get(i32, std::max<size_t>(program_inst_procs_.size(), 1));
+        auto* ty  = llvm::ArrayType::get(i32, std::max<size_t>(sched_state_.program_inst_procs.size(), 1));
         std::vector<llvm::Constant*> init;
-        init.reserve(program_inst_procs_.size());
-        for (const std::vector<uint32_t>& procs : program_inst_procs_) {
+        init.reserve(sched_state_.program_inst_procs.size());
+        for (const std::vector<uint32_t>& procs : sched_state_.program_inst_procs) {
             init.push_back(llvm::ConstantInt::get(i32, procs.size()));
         }
         if (init.empty()) {
@@ -360,17 +360,17 @@ void Backend::emit_program_end(uint32_t proc_index) {
     llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
     b_.CreateCall(RUNTIME_FN(rt_finish_coop),
                   { b_.CreateGlobalString("implicit $finish from program"), now, b_.getInt32(0) });
-    if (active_head_gv_ != nullptr) {
-        b_.CreateStore(b_.CreateLoad(i32, sym(active_tail_gv_)), sym(active_head_gv_));
+    if (sched_state_.active_head_gv != nullptr) {
+        b_.CreateStore(b_.CreateLoad(i32, sym(sched_state_.active_tail_gv)), sym(sched_state_.active_head_gv));
     }
-    if (reactive_head_gv_ != nullptr) {
-        b_.CreateStore(b_.CreateLoad(i32, sym(reactive_tail_gv_)), sym(reactive_head_gv_));
+    if (sched_state_.reactive_head_gv != nullptr) {
+        b_.CreateStore(b_.CreateLoad(i32, sym(sched_state_.reactive_tail_gv)), sym(sched_state_.reactive_head_gv));
     }
-    if (reactive_cont_head_gv_ != nullptr) {
-        b_.CreateStore(b_.CreateLoad(i32, sym(reactive_cont_tail_gv_)), sym(reactive_cont_head_gv_));
+    if (sched_state_.reactive_cont_head_gv != nullptr) {
+        b_.CreateStore(b_.CreateLoad(i32, sym(sched_state_.reactive_cont_tail_gv)), sym(sched_state_.reactive_cont_head_gv));
     }
-    if (re_inactive_top_gv_ != nullptr) {
-        b_.CreateStore(b_.getInt32(0), sym(re_inactive_top_gv_));
+    if (sched_state_.re_inactive_top_gv != nullptr) {
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.re_inactive_top_gv));
     }
     b_.CreateBr(more);
     b_.SetInsertPoint(more);
@@ -418,7 +418,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
     // Must run before anything allocates so rt_gc_init validates our DataLayout offsets.
     b_.CreateCall(RUNTIME_FN(rt_gc_init), { gc_config_global() });
     // Reset global runtime pools before any allocation or wait-queue setup.
-    b_.CreateCall(RUNTIME_FN(rt_run_init), { sym(event_pend_head_gv_) });
+    b_.CreateCall(RUNTIME_FN(rt_run_init), { sym(sched_state_.event_pend_head_gv) });
     // LRM 19. Must run before any `new` registers a covergroup instance.
     if (!mod_.cover_types.empty() || (!config_.coverage_report.empty() && queries_.has_cover_sites())) {
         b_.CreateCall(RUNTIME_FN(rt_cover_init), { cover_config_global() });
@@ -454,7 +454,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
     }
 
     // Global so plain functions (which have no wheel parameter) can read the clock.
-    llvm::Value* wheel = sym(wheel_gv_);
+    llvm::Value* wheel = sym(sched_state_.wheel_gv);
     b_.CreateCall(RUNTIME_FN(rt_wheel_init), { wheel });
 
     b_.CreateCall(RUNTIME_FN(rt_timeformat_init),
@@ -480,7 +480,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
 }
 
 void Backend::ensure_active_queue() {
-    if (active_gv_ != nullptr) {
+    if (sched_state_.active_gv != nullptr) {
         return;
     }
     auto*      ptr_ty = llvm::PointerType::getUnqual(ctx_);
@@ -488,19 +488,19 @@ void Backend::ensure_active_queue() {
     // LRM 9.3.2. Capacity is rounded up to a power of two so monotone indices wrap with a mask.
     const auto cap =
       std::bit_ceil(std::max<size_t>(mod_.processes().size() + queries_.fork_ring_slots(), 1));
-    active_mask_   = static_cast<uint32_t>(cap - 1);
-    ring_mask_gv_  = new llvm::GlobalVariable(root_env_->llmod, i32, true, llvm::GlobalValue::InternalLinkage,
-                                              llvm::ConstantInt::get(i32, active_mask_), "clotho.ring_mask");
+    sched_state_.active_mask   = static_cast<uint32_t>(cap - 1);
+    sched_state_.ring_mask_gv  = new llvm::GlobalVariable(root_env_->llmod, i32, true, llvm::GlobalValue::InternalLinkage,
+                                              llvm::ConstantInt::get(i32, sched_state_.active_mask), "clotho.ring_mask");
 
-    queue_arr_ty_ = llvm::ArrayType::get(ptr_ty, cap);
-    active_gv_    = new llvm::GlobalVariable(root_env_->llmod, queue_arr_ty_, false, llvm::GlobalValue::InternalLinkage,
-                                             llvm::ConstantAggregateZero::get(queue_arr_ty_), "clotho.active");
-    active_head_gv_ = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
+    sched_state_.queue_arr_ty = llvm::ArrayType::get(ptr_ty, cap);
+    sched_state_.active_gv    = new llvm::GlobalVariable(root_env_->llmod, sched_state_.queue_arr_ty, false, llvm::GlobalValue::InternalLinkage,
+                                             llvm::ConstantAggregateZero::get(sched_state_.queue_arr_ty), "clotho.active");
+    sched_state_.active_head_gv = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
                                                llvm::ConstantInt::get(i32, 0), "clotho.active_head");
-    active_tail_gv_ = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
+    sched_state_.active_tail_gv = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
                                                llvm::ConstantInt::get(i32, 0), "clotho.active_tail");
     auto* i64      = llvm::Type::getInt64Ty(ctx_);
-    osc_count_gv_  = new llvm::GlobalVariable(root_env_->llmod, i64, false, llvm::GlobalValue::InternalLinkage,
+    sched_state_.osc_count_gv  = new llvm::GlobalVariable(root_env_->llmod, i64, false, llvm::GlobalValue::InternalLinkage,
                                               llvm::ConstantInt::get(i64, 0), "clotho.osc_count");
 }
 
@@ -515,7 +515,7 @@ llvm::Function* Backend::active_next_fn() {
     auto*         i32  = llvm::Type::getInt32Ty(ctx_);
     auto*         i64  = llvm::Type::getInt64Ty(ctx_);
     llvm::Module& root = root_env_->llmod;
-    active_chain_gv_   = new llvm::GlobalVariable(
+    sched_state_.active_chain_gv   = new llvm::GlobalVariable(
       root, i8, false, llvm::GlobalValue::InternalLinkage, llvm::ConstantInt::get(i8, 0), "clotho.active_chain");
     auto* f = llvm::Function::Create(
       llvm::FunctionType::get(ptr, {}, false), llvm::Function::InternalLinkage, "clotho.active_next", root);
@@ -531,29 +531,29 @@ llvm::Function* Backend::active_next_fn() {
     auto*             pop   = block("next.pop");
     auto*             none  = block("next.none");
     llvm::IRBuilder<> tb(entry);
-    tb.CreateCondBr(tb.CreateICmpNE(tb.CreateLoad(i8, active_chain_gv_), tb.getInt8(0)), head, none);
+    tb.CreateCondBr(tb.CreateICmpNE(tb.CreateLoad(i8, sched_state_.active_chain_gv), tb.getInt8(0)), head, none);
 
     tb.SetInsertPoint(head);
-    llvm::Value* const hd = tb.CreateLoad(i32, active_head_gv_);
-    tb.CreateCondBr(tb.CreateICmpNE(hd, tb.CreateLoad(i32, active_tail_gv_)), slot, none);
+    llvm::Value* const hd = tb.CreateLoad(i32, sched_state_.active_head_gv);
+    tb.CreateCondBr(tb.CreateICmpNE(hd, tb.CreateLoad(i32, sched_state_.active_tail_gv)), slot, none);
 
     tb.SetInsertPoint(slot);
-    llvm::Value* const idx = tb.CreateAnd(hd, tb.getInt32(active_mask_));
+    llvm::Value* const idx = tb.CreateAnd(hd, tb.getInt32(sched_state_.active_mask));
     llvm::Value* const hdl =
-      tb.CreateLoad(ptr, tb.CreateInBoundsGEP(queue_arr_ty_, active_gv_, { tb.getInt32(0), idx }));
+      tb.CreateLoad(ptr, tb.CreateInBoundsGEP(sched_state_.queue_arr_ty, sched_state_.active_gv, { tb.getInt32(0), idx }));
     llvm::Value* const addr = tb.CreatePtrToInt(hdl, i64);
     tb.CreateCondBr(tb.CreateTrunc(addr, tb.getInt1Ty()), count, none);
 
     tb.SetInsertPoint(count);
-    llvm::Value* const n = tb.CreateAdd(tb.CreateLoad(i64, osc_count_gv_), tb.getInt64(1));
+    llvm::Value* const n = tb.CreateAdd(tb.CreateLoad(i64, sched_state_.osc_count_gv), tb.getInt64(1));
     tb.CreateCondBr(tb.CreateICmpUGT(n, tb.getInt64(kOscillationLimit)),
                     none,
                     pop,
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
 
     tb.SetInsertPoint(pop);
-    tb.CreateStore(n, osc_count_gv_);
-    tb.CreateStore(tb.CreateAdd(hd, tb.getInt32(1)), active_head_gv_);
+    tb.CreateStore(n, sched_state_.osc_count_gv);
+    tb.CreateStore(tb.CreateAdd(hd, tb.getInt32(1)), sched_state_.active_head_gv);
     llvm::Value* const next = tb.CreateIntToPtr(tb.CreateAnd(addr, ~static_cast<uint64_t>(1)), ptr);
     ModuleEnv* const   home = env_;
     env_                    = root_env_.get();
@@ -586,14 +586,14 @@ void Backend::emit_thunk_return() {
 }
 
 void Backend::ensure_inactive_queue() {
-    if (inactive_gv_ != nullptr) {
+    if (sched_state_.inactive_gv != nullptr) {
         return;
     }
-    ensure_active_queue(); // queue_arr_ty_ is shared by both queues
+    ensure_active_queue(); // sched_state_.queue_arr_ty is shared by both queues
     auto* i32    = llvm::Type::getInt32Ty(ctx_);
-    inactive_gv_ = new llvm::GlobalVariable(root_env_->llmod, queue_arr_ty_, false, llvm::GlobalValue::InternalLinkage,
-                                            llvm::ConstantAggregateZero::get(queue_arr_ty_), "clotho.inactive");
-    inactive_top_gv_ = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
+    sched_state_.inactive_gv = new llvm::GlobalVariable(root_env_->llmod, sched_state_.queue_arr_ty, false, llvm::GlobalValue::InternalLinkage,
+                                            llvm::ConstantAggregateZero::get(sched_state_.queue_arr_ty), "clotho.inactive");
+    sched_state_.inactive_top_gv = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
                                                 llvm::ConstantInt::get(i32, 0), "clotho.inactive_top");
 }
 
@@ -616,9 +616,9 @@ void Backend::emit_ring_full_check(llvm::IRBuilder<>& b, llvm::Value* head_ptr, 
 
 llvm::Value* Backend::ring_mask(llvm::IRBuilder<>& b) {
     if (env_->is_root) {
-        return b.getInt32(active_mask_);
+        return b.getInt32(sched_state_.active_mask);
     }
-    return b.CreateLoad(b.getInt32Ty(), sym(ring_mask_gv_));
+    return b.CreateLoad(b.getInt32Ty(), sym(sched_state_.ring_mask_gv));
 }
 
 void Backend::emit_len_full_check(llvm::IRBuilder<>& b, llvm::Value* len, llvm::Value* cap, uint32_t which) {
@@ -648,63 +648,63 @@ bool Backend::park_claim_wanted() const {
 void Backend::emit_active_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
     ensure_active_queue();
     auto*        i32  = b.getInt32Ty();
-    llvm::Value* tl   = b.CreateLoad(i32, sym(active_tail_gv_));
-    emit_ring_full_check(b, sym(active_head_gv_), tl, b.getInt32(kRingActive));
+    llvm::Value* tl   = b.CreateLoad(i32, sym(sched_state_.active_tail_gv));
+    emit_ring_full_check(b, sym(sched_state_.active_head_gv), tl, b.getInt32(kRingActive));
     llvm::Value* idx  = b.CreateAnd(tl, ring_mask(b));
-    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(active_gv_), idx);
+    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(sched_state_.active_gv), idx);
     b.CreateStore(handle, slot);
-    b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), sym(active_tail_gv_));
+    b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), sym(sched_state_.active_tail_gv));
 }
 
 void Backend::emit_inactive_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
     ensure_inactive_queue();
     auto*        i32  = b.getInt32Ty();
-    llvm::Value* sp   = b.CreateLoad(i32, sym(inactive_top_gv_));
+    llvm::Value* sp   = b.CreateLoad(i32, sym(sched_state_.inactive_top_gv));
     emit_len_full_check(b, sp, b.CreateAdd(ring_mask(b), b.getInt32(1)), kRingInactive);
-    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(inactive_gv_), sp);
+    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(sched_state_.inactive_gv), sp);
     b.CreateStore(handle, slot);
-    b.CreateStore(b.CreateAdd(sp, b.getInt32(1)), sym(inactive_top_gv_));
+    b.CreateStore(b.CreateAdd(sp, b.getInt32(1)), sym(sched_state_.inactive_top_gv));
 }
 
 // LRM 4.4.2.6, 24.3.
 // TODO: blocking action blocks can queue an unbounded number of ready reactive frames;
 // needs a growable ring.
 void Backend::ensure_reactive_queue() {
-    if (reactive_gv_ != nullptr) {
+    if (sched_state_.reactive_gv != nullptr) {
         return;
     }
-    ensure_active_queue(); // queue_arr_ty_ and active_mask_ are shared
+    ensure_active_queue(); // sched_state_.queue_arr_ty and sched_state_.active_mask are shared
     auto* i32         = llvm::Type::getInt32Ty(ctx_);
-    reactive_gv_      = new llvm::GlobalVariable(root_env_->llmod, queue_arr_ty_, false,
+    sched_state_.reactive_gv      = new llvm::GlobalVariable(root_env_->llmod, sched_state_.queue_arr_ty, false,
                                                  llvm::GlobalValue::InternalLinkage,
-                                                 llvm::ConstantAggregateZero::get(queue_arr_ty_),
+                                                 llvm::ConstantAggregateZero::get(sched_state_.queue_arr_ty),
                                                  "clotho.reactive");
-    reactive_head_gv_ = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
+    sched_state_.reactive_head_gv = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
                                                  llvm::ConstantInt::get(i32, 0), "clotho.reactive_head");
-    reactive_tail_gv_ = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
+    sched_state_.reactive_tail_gv = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
                                                  llvm::ConstantInt::get(i32, 0), "clotho.reactive_tail");
 }
 
 // LRM 24.3.1, 4.7. Drained before the reactive ring so continuous updates settle first.
 void Backend::ensure_reactive_cont_queue() {
-    if (reactive_cont_gv_ != nullptr) {
+    if (sched_state_.reactive_cont_gv != nullptr) {
         return;
     }
-    ensure_reactive_queue(); // queue_arr_ty_ and active_mask_ are shared
+    ensure_reactive_queue(); // sched_state_.queue_arr_ty and sched_state_.active_mask are shared
     auto* i32              = llvm::Type::getInt32Ty(ctx_);
-    reactive_cont_gv_      = new llvm::GlobalVariable(root_env_->llmod,
-                                                      queue_arr_ty_,
+    sched_state_.reactive_cont_gv      = new llvm::GlobalVariable(root_env_->llmod,
+                                                      sched_state_.queue_arr_ty,
                                                       false,
                                                       llvm::GlobalValue::InternalLinkage,
-                                                      llvm::ConstantAggregateZero::get(queue_arr_ty_),
+                                                      llvm::ConstantAggregateZero::get(sched_state_.queue_arr_ty),
                                                       "clotho.reactive_cont");
-    reactive_cont_head_gv_ = new llvm::GlobalVariable(root_env_->llmod,
+    sched_state_.reactive_cont_head_gv = new llvm::GlobalVariable(root_env_->llmod,
                                                       i32,
                                                       false,
                                                       llvm::GlobalValue::InternalLinkage,
                                                       llvm::ConstantInt::get(i32, 0),
                                                       "clotho.reactive_cont_head");
-    reactive_cont_tail_gv_ = new llvm::GlobalVariable(root_env_->llmod,
+    sched_state_.reactive_cont_tail_gv = new llvm::GlobalVariable(root_env_->llmod,
                                                       i32,
                                                       false,
                                                       llvm::GlobalValue::InternalLinkage,
@@ -714,49 +714,49 @@ void Backend::ensure_reactive_cont_queue() {
 
 // LRM 4.4.2.7.
 void Backend::ensure_re_inactive_queue() {
-    if (re_inactive_gv_ != nullptr) {
+    if (sched_state_.re_inactive_gv != nullptr) {
         return;
     }
-    ensure_reactive_queue(); // queue_arr_ty_ is shared by every queue
+    ensure_reactive_queue(); // sched_state_.queue_arr_ty is shared by every queue
     auto* i32           = llvm::Type::getInt32Ty(ctx_);
-    re_inactive_gv_     = new llvm::GlobalVariable(root_env_->llmod, queue_arr_ty_, false,
+    sched_state_.re_inactive_gv     = new llvm::GlobalVariable(root_env_->llmod, sched_state_.queue_arr_ty, false,
                                                    llvm::GlobalValue::InternalLinkage,
-                                                   llvm::ConstantAggregateZero::get(queue_arr_ty_),
+                                                   llvm::ConstantAggregateZero::get(sched_state_.queue_arr_ty),
                                                    "clotho.re_inactive");
-    re_inactive_top_gv_ = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
+    sched_state_.re_inactive_top_gv = new llvm::GlobalVariable(root_env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
                                                    llvm::ConstantInt::get(i32, 0), "clotho.re_inactive_top");
 }
 
 void Backend::emit_reactive_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
     ensure_reactive_queue();
     auto*        i32  = b.getInt32Ty();
-    llvm::Value* tl   = b.CreateLoad(i32, sym(reactive_tail_gv_));
-    emit_ring_full_check(b, sym(reactive_head_gv_), tl, b.getInt32(kRingReactive));
+    llvm::Value* tl   = b.CreateLoad(i32, sym(sched_state_.reactive_tail_gv));
+    emit_ring_full_check(b, sym(sched_state_.reactive_head_gv), tl, b.getInt32(kRingReactive));
     llvm::Value* idx  = b.CreateAnd(tl, ring_mask(b));
-    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(reactive_gv_), idx);
+    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(sched_state_.reactive_gv), idx);
     b.CreateStore(handle, slot);
-    b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), sym(reactive_tail_gv_));
+    b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), sym(sched_state_.reactive_tail_gv));
 }
 
 void Backend::emit_reactive_cont_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
     ensure_reactive_cont_queue();
     auto*        i32 = b.getInt32Ty();
-    llvm::Value* tl  = b.CreateLoad(i32, sym(reactive_cont_tail_gv_));
-    emit_ring_full_check(b, sym(reactive_cont_head_gv_), tl, b.getInt32(kRingReactive));
+    llvm::Value* tl  = b.CreateLoad(i32, sym(sched_state_.reactive_cont_tail_gv));
+    emit_ring_full_check(b, sym(sched_state_.reactive_cont_head_gv), tl, b.getInt32(kRingReactive));
     llvm::Value* idx  = b.CreateAnd(tl, ring_mask(b));
-    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(reactive_cont_gv_), idx);
+    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(sched_state_.reactive_cont_gv), idx);
     b.CreateStore(handle, slot);
-    b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), sym(reactive_cont_tail_gv_));
+    b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), sym(sched_state_.reactive_cont_tail_gv));
 }
 
 void Backend::emit_re_inactive_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
     ensure_re_inactive_queue();
     auto*        i32  = b.getInt32Ty();
-    llvm::Value* sp   = b.CreateLoad(i32, sym(re_inactive_top_gv_));
+    llvm::Value* sp   = b.CreateLoad(i32, sym(sched_state_.re_inactive_top_gv));
     emit_len_full_check(b, sp, b.CreateAdd(ring_mask(b), b.getInt32(1)), kRingReInactive);
-    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(re_inactive_gv_), sp);
+    llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), sym(sched_state_.re_inactive_gv), sp);
     b.CreateStore(handle, slot);
-    b.CreateStore(b.CreateAdd(sp, b.getInt32(1)), sym(re_inactive_top_gv_));
+    b.CreateStore(b.CreateAdd(sp, b.getInt32(1)), sym(sched_state_.re_inactive_top_gv));
 }
 
 // LRM 24.3, 24.3.1. Valid only when body_home_is_runtime_ is false.
@@ -836,17 +836,17 @@ void Backend::emit_wake_push(llvm::IRBuilder<>& b, llvm::Value* parked, const Tr
     llvm::Value*   bare  = b.CreateAnd(addr, llvm::ConstantInt::get(i64, ~strip));
     llvm::Value* hdl  = b.CreateIntToPtr(b.CreateSelect(home, bare, addr),
                                          llvm::PointerType::getUnqual(ctx_));
-    llvm::Value* arr  = b.CreateSelect(home, sym(reactive_gv_), sym(active_gv_));
-    llvm::Value* tp   = b.CreateSelect(home, sym(reactive_tail_gv_), sym(active_tail_gv_));
-    llvm::Value* hp   = b.CreateSelect(home, sym(reactive_head_gv_), sym(active_head_gv_));
+    llvm::Value* arr  = b.CreateSelect(home, sym(sched_state_.reactive_gv), sym(sched_state_.active_gv));
+    llvm::Value* tp   = b.CreateSelect(home, sym(sched_state_.reactive_tail_gv), sym(sched_state_.active_tail_gv));
+    llvm::Value* hp   = b.CreateSelect(home, sym(sched_state_.reactive_head_gv), sym(sched_state_.active_head_gv));
     llvm::Value* cont = nullptr;
     if (design_uses_reactive_cont_) {
         ensure_reactive_cont_queue();
         cont = b.CreateICmpEQ(b.CreateAnd(addr, llvm::ConstantInt::get(i64, 7)),
                               llvm::ConstantInt::get(i64, kReactiveContTag));
-        arr  = b.CreateSelect(cont, sym(reactive_cont_gv_), arr);
-        tp   = b.CreateSelect(cont, sym(reactive_cont_tail_gv_), tp);
-        hp   = b.CreateSelect(cont, sym(reactive_cont_head_gv_), hp);
+        arr  = b.CreateSelect(cont, sym(sched_state_.reactive_cont_gv), arr);
+        tp   = b.CreateSelect(cont, sym(sched_state_.reactive_cont_tail_gv), tp);
+        hp   = b.CreateSelect(cont, sym(sched_state_.reactive_cont_head_gv), hp);
     }
     if (trace_on()) {
         TraceCause pushed = why;
@@ -895,23 +895,23 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     const bool uses_vcd = design_uses_vcd();
 
     // Subscribe static always blocks without resuming them so coro-elide is preserved.
-    b_.CreateStore(b_.getInt32(0), sym(active_head_gv_));
-    b_.CreateStore(b_.getInt32(0), sym(active_tail_gv_));
-    b_.CreateStore(b_.getInt64(0), sym(osc_count_gv_));
-    const bool has_inactive = inactive_gv_ != nullptr; // some #0 was lowered
+    b_.CreateStore(b_.getInt32(0), sym(sched_state_.active_head_gv));
+    b_.CreateStore(b_.getInt32(0), sym(sched_state_.active_tail_gv));
+    b_.CreateStore(b_.getInt64(0), sym(sched_state_.osc_count_gv));
+    const bool has_inactive = sched_state_.inactive_gv != nullptr; // some #0 was lowered
     if (has_inactive) {
-        b_.CreateStore(b_.getInt32(0), sym(inactive_top_gv_));
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.inactive_top_gv));
     }
-    if (reactive_gv_ != nullptr) {
-        b_.CreateStore(b_.getInt32(0), sym(reactive_head_gv_));
-        b_.CreateStore(b_.getInt32(0), sym(reactive_tail_gv_));
+    if (sched_state_.reactive_gv != nullptr) {
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.reactive_head_gv));
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.reactive_tail_gv));
     }
-    if (reactive_cont_gv_ != nullptr) {
-        b_.CreateStore(b_.getInt32(0), sym(reactive_cont_head_gv_));
-        b_.CreateStore(b_.getInt32(0), sym(reactive_cont_tail_gv_));
+    if (sched_state_.reactive_cont_gv != nullptr) {
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.reactive_cont_head_gv));
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.reactive_cont_tail_gv));
     }
-    if (re_inactive_gv_ != nullptr) {
-        b_.CreateStore(b_.getInt32(0), sym(re_inactive_top_gv_));
+    if (sched_state_.re_inactive_gv != nullptr) {
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.re_inactive_top_gv));
     }
     // Clear residual array-NBA buffers left by a prior run in this process.
     if (!array_nba_sigs_.empty() || !agg_nba_sigs_.empty() || !handle_nba_sigs_.empty() ||
@@ -972,8 +972,8 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     }
 
     b_.SetInsertPoint(check);
-    llvm::Value* hd = b_.CreateLoad(i32, sym(active_head_gv_));
-    llvm::Value* tl = b_.CreateLoad(i32, sym(active_tail_gv_));
+    llvm::Value* hd = b_.CreateLoad(i32, sym(sched_state_.active_head_gv));
+    llvm::Value* tl = b_.CreateLoad(i32, sym(sched_state_.active_tail_gv));
     // Keep the $finish check on the queue-empty edge (lower_finish empties the queue).
     if (queries_.design_has_finish()) {
         auto* fincheck = llvm::BasicBlock::Create(ctx_, "active.finished", fn);
@@ -992,17 +992,17 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         auto* osc_ok    = llvm::BasicBlock::Create(ctx_, "active.osc_ok", fn);
         auto* osc_abort = llvm::BasicBlock::Create(ctx_, "active.osc_abort", fn);
         auto* i64       = b_.getInt64Ty();
-        llvm::Value* n  = b_.CreateAdd(b_.CreateLoad(i64, sym(osc_count_gv_)), b_.getInt64(1));
-        b_.CreateStore(n, sym(osc_count_gv_));
+        llvm::Value* n  = b_.CreateAdd(b_.CreateLoad(i64, sym(sched_state_.osc_count_gv)), b_.getInt64(1));
+        b_.CreateStore(n, sym(sched_state_.osc_count_gv));
         b_.CreateCondBr(b_.CreateICmpUGT(n, b_.getInt64(kOscillationLimit)), osc_abort, osc_ok);
         b_.SetInsertPoint(osc_abort);
         b_.CreateCall(RUNTIME_FN(rt_oscillation_abort), { wheel });
         b_.CreateUnreachable();
         b_.SetInsertPoint(osc_ok);
     }
-    b_.CreateStore(b_.CreateAdd(hd, b_.getInt32(1)), sym(active_head_gv_));
-    llvm::Value* idx  = b_.CreateAnd(hd, b_.getInt32(active_mask_));
-    llvm::Value* slot = b_.CreateInBoundsGEP(queue_arr_ty_, sym(active_gv_), { b_.getInt32(0), idx });
+    b_.CreateStore(b_.CreateAdd(hd, b_.getInt32(1)), sym(sched_state_.active_head_gv));
+    llvm::Value* idx  = b_.CreateAnd(hd, b_.getInt32(sched_state_.active_mask));
+    llvm::Value* slot = b_.CreateInBoundsGEP(sched_state_.queue_arr_ty, sym(sched_state_.active_gv), { b_.getInt32(0), idx });
     llvm::Value* hdl  = b_.CreateLoad(ptr_ty, slot);
     if (llvm::Value* go = emit_trace_dispatch(b_, hdl, RT_TRACE_RING)) {
         auto* dispatch = llvm::BasicBlock::Create(ctx_, "active.dispatch", fn);
@@ -1016,12 +1016,12 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         b_.CreateCondBr(b_.CreateTrunc(addr, b_.getInt1Ty()), thunk_bb, coro_bb);
 
         b_.SetInsertPoint(thunk_bb);
-        if (active_chain_gv_ != nullptr) {
-            b_.CreateStore(b_.getInt8(1), active_chain_gv_);
+        if (sched_state_.active_chain_gv != nullptr) {
+            b_.CreateStore(b_.getInt8(1), sched_state_.active_chain_gv);
         }
         call_thunk(addr);
-        if (active_chain_gv_ != nullptr) {
-            b_.CreateStore(b_.getInt8(0), active_chain_gv_);
+        if (sched_state_.active_chain_gv != nullptr) {
+            b_.CreateStore(b_.getInt8(0), sched_state_.active_chain_gv);
         }
         b_.CreateBr(cont);
 
@@ -1040,7 +1040,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
 
     if (has_inactive) {
         b_.SetInsertPoint(icheck);
-        llvm::Value* n = b_.CreateLoad(i32, sym(inactive_top_gv_));
+        llvm::Value* n = b_.CreateLoad(i32, sym(sched_state_.inactive_top_gv));
         b_.CreateCondBr(b_.CreateICmpNE(n, b_.getInt32(0)), ipromote, ncheck);
 
         auto* phead = llvm::BasicBlock::Create(ctx_, "inactive.copy", fn);
@@ -1056,8 +1056,8 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         b_.CreateCondBr(b_.CreateICmpULT(i, n), pbody, pdone);
 
         b_.SetInsertPoint(pbody);
-        llvm::Value* src = b_.CreateInBoundsGEP(queue_arr_ty_, sym(inactive_gv_), { b_.getInt32(0), i });
-        llvm::Value* dst = b_.CreateInBoundsGEP(queue_arr_ty_, sym(active_gv_), { b_.getInt32(0), i });
+        llvm::Value* src = b_.CreateInBoundsGEP(sched_state_.queue_arr_ty, sym(sched_state_.inactive_gv), { b_.getInt32(0), i });
+        llvm::Value* dst = b_.CreateInBoundsGEP(sched_state_.queue_arr_ty, sym(sched_state_.active_gv), { b_.getInt32(0), i });
         llvm::Value* parked = b_.CreateLoad(ptr_ty, src);
         emit_trace_wake(b_, parked, { .kind = RT_TRACE_INACTIVE });
         b_.CreateStore(parked, dst);
@@ -1065,9 +1065,9 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         b_.CreateBr(phead);
 
         b_.SetInsertPoint(pdone);
-        b_.CreateStore(b_.getInt32(0), sym(active_head_gv_));
-        b_.CreateStore(n, sym(active_tail_gv_));
-        b_.CreateStore(b_.getInt32(0), sym(inactive_top_gv_));
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.active_head_gv));
+        b_.CreateStore(n, sym(sched_state_.active_tail_gv));
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.inactive_top_gv));
         b_.CreateBr(active_in);
     }
 
@@ -1090,8 +1090,8 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         emit_run_once(Activation::Observed, wheel, procs);
         // Re-settle Active before Reactive if Observed woke any process.
         auto*        settled = llvm::BasicBlock::Create(ctx_, "observed.settled", fn);
-        llvm::Value* ohd     = b_.CreateLoad(i32, sym(active_head_gv_));
-        llvm::Value* otl     = b_.CreateLoad(i32, sym(active_tail_gv_));
+        llvm::Value* ohd     = b_.CreateLoad(i32, sym(sched_state_.active_head_gv));
+        llvm::Value* otl     = b_.CreateLoad(i32, sym(sched_state_.active_tail_gv));
         b_.CreateCondBr(b_.CreateICmpNE(ohd, otl), active_in, settled);
         b_.SetInsertPoint(settled);
     }
@@ -1109,7 +1109,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         auto* rdestroy  = llvm::BasicBlock::Create(ctx_, "reactive.destroy", fn);
         auto* rcont     = llvm::BasicBlock::Create(ctx_, "reactive.cont", fn);
         auto* rdone     = llvm::BasicBlock::Create(ctx_, "reactive.done", fn);
-        const bool has_re_inactive = re_inactive_gv_ != nullptr; // some #0 in reactive code
+        const bool has_re_inactive = sched_state_.re_inactive_gv != nullptr; // some #0 in reactive code
         // LRM 4.4.2.8.
         auto* rncheck   = (has_nba || queries_.has_renba()) ? llvm::BasicBlock::Create(ctx_, "re_nba.check", fn) : rdone;
         auto* rncommit  = has_nba ? llvm::BasicBlock::Create(ctx_, "re_nba.commit", fn) : nullptr;
@@ -1126,15 +1126,15 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         }
 
         b_.SetInsertPoint(rcheck);
-        llvm::Value* rhd = b_.CreateLoad(i32, sym(reactive_head_gv_));
-        llvm::Value* rtl = b_.CreateLoad(i32, sym(reactive_tail_gv_));
+        llvm::Value* rhd = b_.CreateLoad(i32, sym(sched_state_.reactive_head_gv));
+        llvm::Value* rtl = b_.CreateLoad(i32, sym(sched_state_.reactive_tail_gv));
         // LRM 4.7. Continuous reactive ring has strict priority over reactive.
         llvm::Value* ready     = b_.CreateICmpNE(rhd, rtl);
         llvm::Value* from_cont = nullptr;
         llvm::Value* chd       = nullptr;
-        if (reactive_cont_gv_ != nullptr) {
-            chd       = b_.CreateLoad(i32, sym(reactive_cont_head_gv_));
-            from_cont = b_.CreateICmpNE(chd, b_.CreateLoad(i32, sym(reactive_cont_tail_gv_)));
+        if (sched_state_.reactive_cont_gv != nullptr) {
+            chd       = b_.CreateLoad(i32, sym(sched_state_.reactive_cont_head_gv));
+            from_cont = b_.CreateICmpNE(chd, b_.CreateLoad(i32, sym(sched_state_.reactive_cont_tail_gv)));
             ready     = b_.CreateOr(ready, from_cont);
         }
         if (queries_.design_has_finish()) {
@@ -1153,8 +1153,8 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             auto*        osc_ok    = llvm::BasicBlock::Create(ctx_, "reactive.osc_ok", fn);
             auto*        osc_abort = llvm::BasicBlock::Create(ctx_, "reactive.osc_abort", fn);
             auto*        i64       = b_.getInt64Ty();
-            llvm::Value* n         = b_.CreateAdd(b_.CreateLoad(i64, sym(osc_count_gv_)), b_.getInt64(1));
-            b_.CreateStore(n, sym(osc_count_gv_));
+            llvm::Value* n         = b_.CreateAdd(b_.CreateLoad(i64, sym(sched_state_.osc_count_gv)), b_.getInt64(1));
+            b_.CreateStore(n, sym(sched_state_.osc_count_gv));
             b_.CreateCondBr(b_.CreateICmpUGT(n, b_.getInt64(kOscillationLimit)), osc_abort, osc_ok);
             b_.SetInsertPoint(osc_abort);
             b_.CreateCall(RUNTIME_FN(rt_oscillation_abort), { wheel });
@@ -1162,16 +1162,16 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             b_.SetInsertPoint(osc_ok);
         }
         llvm::Value* rpop  = rhd;
-        llvm::Value* rhead = sym(reactive_head_gv_);
-        llvm::Value* rring = sym(reactive_gv_);
+        llvm::Value* rhead = sym(sched_state_.reactive_head_gv);
+        llvm::Value* rring = sym(sched_state_.reactive_gv);
         if (from_cont != nullptr) {
             rpop  = b_.CreateSelect(from_cont, chd, rhd);
-            rhead = b_.CreateSelect(from_cont, sym(reactive_cont_head_gv_), rhead);
-            rring = b_.CreateSelect(from_cont, sym(reactive_cont_gv_), rring);
+            rhead = b_.CreateSelect(from_cont, sym(sched_state_.reactive_cont_head_gv), rhead);
+            rring = b_.CreateSelect(from_cont, sym(sched_state_.reactive_cont_gv), rring);
         }
         b_.CreateStore(b_.CreateAdd(rpop, b_.getInt32(1)), rhead);
-        llvm::Value* ridx  = b_.CreateAnd(rpop, b_.getInt32(active_mask_));
-        llvm::Value* rslot = b_.CreateInBoundsGEP(queue_arr_ty_, rring, { b_.getInt32(0), ridx });
+        llvm::Value* ridx  = b_.CreateAnd(rpop, b_.getInt32(sched_state_.active_mask));
+        llvm::Value* rslot = b_.CreateInBoundsGEP(sched_state_.queue_arr_ty, rring, { b_.getInt32(0), ridx });
         llvm::Value* rhdl  = b_.CreateLoad(ptr_ty, rslot);
         if (llvm::Value* go = emit_trace_dispatch(b_, rhdl, RT_TRACE_RING)) {
             auto* rdispatch = llvm::BasicBlock::Create(ctx_, "reactive.dispatch", fn);
@@ -1203,7 +1203,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
 
         if (has_re_inactive) {
             b_.SetInsertPoint(richeck);
-            llvm::Value* rn = b_.CreateLoad(i32, sym(re_inactive_top_gv_));
+            llvm::Value* rn = b_.CreateLoad(i32, sym(sched_state_.re_inactive_top_gv));
             b_.CreateCondBr(b_.CreateICmpNE(rn, b_.getInt32(0)), ripromote, rncheck);
 
             auto* rphead = llvm::BasicBlock::Create(ctx_, "re_inactive.copy", fn);
@@ -1219,8 +1219,8 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             b_.CreateCondBr(b_.CreateICmpULT(rk, rn), rpbody, rpdone);
 
             b_.SetInsertPoint(rpbody);
-            llvm::Value* rsrc = b_.CreateInBoundsGEP(queue_arr_ty_, sym(re_inactive_gv_), { b_.getInt32(0), rk });
-            llvm::Value* rdst = b_.CreateInBoundsGEP(queue_arr_ty_, sym(reactive_gv_), { b_.getInt32(0), rk });
+            llvm::Value* rsrc = b_.CreateInBoundsGEP(sched_state_.queue_arr_ty, sym(sched_state_.re_inactive_gv), { b_.getInt32(0), rk });
+            llvm::Value* rdst = b_.CreateInBoundsGEP(sched_state_.queue_arr_ty, sym(sched_state_.reactive_gv), { b_.getInt32(0), rk });
             llvm::Value* rparked = b_.CreateLoad(ptr_ty, rsrc);
             emit_trace_wake(b_, rparked, { .kind = RT_TRACE_INACTIVE, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
             b_.CreateStore(rparked, rdst);
@@ -1228,9 +1228,9 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             b_.CreateBr(rphead);
 
             b_.SetInsertPoint(rpdone);
-            b_.CreateStore(b_.getInt32(0), sym(reactive_head_gv_));
-            b_.CreateStore(rn, sym(reactive_tail_gv_));
-            b_.CreateStore(b_.getInt32(0), sym(re_inactive_top_gv_));
+            b_.CreateStore(b_.getInt32(0), sym(sched_state_.reactive_head_gv));
+            b_.CreateStore(rn, sym(sched_state_.reactive_tail_gv));
+            b_.CreateStore(b_.getInt32(0), sym(sched_state_.re_inactive_top_gv));
             b_.CreateBr(reactive_in);
         }
 
@@ -1255,8 +1255,8 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         b_.SetInsertPoint(rdone);
         // LRM 4.4.2. Re-settle Active if Reactive woke any process.
         auto*        rsettled = llvm::BasicBlock::Create(ctx_, "reactive.settled", fn);
-        llvm::Value* rahd     = b_.CreateLoad(i32, sym(active_head_gv_));
-        llvm::Value* ratl     = b_.CreateLoad(i32, sym(active_tail_gv_));
+        llvm::Value* rahd     = b_.CreateLoad(i32, sym(sched_state_.active_head_gv));
+        llvm::Value* ratl     = b_.CreateLoad(i32, sym(sched_state_.active_tail_gv));
         b_.CreateCondBr(b_.CreateICmpNE(rahd, ratl), active_in, rsettled);
         b_.SetInsertPoint(rsettled);
     }
@@ -1322,7 +1322,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // Safepoint after rt_wheel_advance so fired timers have already enqueued their handles
     // onto the active ring where the root scan reaches them.
     emit_gc_safepoint(wheel);
-    b_.CreateStore(b_.getInt64(0), sym(osc_count_gv_));
+    b_.CreateStore(b_.getInt64(0), sym(sched_state_.osc_count_gv));
     // LRM 4.4.2.1, 10.3.3. Preponed must run before inertial CA release.
     const bool preponed = queries_.has_preponed();
     if (preponed || !inertial_sigs_.empty()) {
@@ -1350,11 +1350,11 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
 // Global so function bodies (which have no wheel parameter) can read the clock.
 void Backend::build_wheel_global() {
     auto* wheel_ty = llvm::ArrayType::get(b_.getInt8Ty(), sizeof(rt_wheel));
-    wheel_gv_      = new llvm::GlobalVariable(env_->llmod, wheel_ty, false,
+    sched_state_.wheel_gv      = new llvm::GlobalVariable(env_->llmod, wheel_ty, false,
                                               llvm::GlobalValue::InternalLinkage,
                                               llvm::ConstantAggregateZero::get(wheel_ty),
                                               "clotho.wheel");
-    wheel_gv_->setAlignment(llvm::Align(alignof(rt_wheel)));
+    sched_state_.wheel_gv->setAlignment(llvm::Align(alignof(rt_wheel)));
 }
 
 // LRM 20.15.2.

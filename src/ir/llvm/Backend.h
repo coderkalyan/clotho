@@ -58,6 +58,7 @@
 #include "ir/llvm/RuntimeDecls.h"
 #include "ir/llvm/RuntimeTypes.h"
 #include "ir/llvm/StateLayout.h"
+#include "ir/llvm/sched/SchedState.h"
 #include "runtime/Coverage.h"
 #include "runtime/Gc.h"
 #include "runtime/Runtime.h"
@@ -2959,6 +2960,7 @@ private:
 
     const Module&           mod_;
     RuntimeDecls decls_;
+    SchedState sched_state_;
     DesignQueries queries_{ mod_ };
     llvm::LLVMContext&      ctx_;
     std::unique_ptr<ModuleEnv> root_env_;
@@ -3021,9 +3023,6 @@ private:
     // through (see shadow_ptr for the mis-speculation hazard it defuses).
     llvm::GlobalVariable*   shadow_base_gv_ = nullptr;
     llvm::GlobalVariable*   state_global_ = nullptr;
-    // The timing wheel's storage (clotho.wheel). A global so a function body, which
-    // has no wheel parameter, can still read the clock.
-    llvm::GlobalVariable*   wheel_gv_     = nullptr;
     // Slot-type memo, one `{ iW }` / `{ i(2W)[, iW] }` per (width, domain, has_z).
     std::vector<std::tuple<uint32_t, bool, bool, llvm::StructType*>> slot_types_;
     std::vector<std::tuple<std::string, std::vector<llvm::Type*>, llvm::StructType*>> def_types_;
@@ -3118,11 +3117,6 @@ private:
     // In a subroutine's key (program_exit_relation): the program instance of the
     // subroutine's own instance, which its code reads from the record.
     static constexpr uint32_t kOwnProgramInst = ~2u;
-    std::vector<std::vector<uint32_t>> program_inst_procs_;
-    std::vector<uint32_t>              program_inst_of_proc_;
-    // Per FunctionId: the program instance whose `initial`s reach that subroutine,
-    // kNoProgramInst for none, kAmbiguousProgramInst for more than one owner.
-    std::vector<uint32_t> program_exit_owner_;
     uint32_t cur_program_inst_ = kNoProgramInst;
     // Where the body currently lowering runs LRM 24.3's end-of-`initial` rules
     // (emit_program_end). Non-null only while a program `initial` body lowers.
@@ -3298,27 +3292,6 @@ private:
     uint32_t cur_sub_ordinal_ = 0;
     // (anchor, ctx field, first block id) triples main stores at startup.
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> ctx_blk_fills_;
-    llvm::GlobalVariable*               active_gv_         = nullptr;
-    llvm::GlobalVariable*               active_head_gv_    = nullptr;
-    llvm::GlobalVariable*               active_tail_gv_    = nullptr;
-    llvm::GlobalVariable*               osc_count_gv_      = nullptr;
-    // Set by the active drain around a thunk call: only then may a thunk's return
-    // pop the active queue (emit_thunk_return); other callers see it clear.
-    llvm::GlobalVariable*               active_chain_gv_   = nullptr;
-    llvm::GlobalVariable*               inactive_gv_       = nullptr;
-    llvm::GlobalVariable*               inactive_top_gv_   = nullptr;
-    // LRM 4.4.2.6, 4.4.2.7.
-    llvm::GlobalVariable*               reactive_gv_       = nullptr;
-    llvm::GlobalVariable*               reactive_head_gv_  = nullptr;
-    llvm::GlobalVariable*               reactive_tail_gv_  = nullptr;
-    llvm::GlobalVariable*               re_inactive_gv_    = nullptr;
-    llvm::GlobalVariable*               re_inactive_top_gv_ = nullptr;
-    llvm::GlobalVariable*               reactive_cont_gv_      = nullptr;
-    llvm::GlobalVariable*               reactive_cont_head_gv_ = nullptr;
-    llvm::GlobalVariable*               reactive_cont_tail_gv_ = nullptr;
-    llvm::ArrayType*                    queue_arr_ty_      = nullptr;
-    uint32_t                            active_mask_       = 0;
-    llvm::GlobalVariable*               ring_mask_gv_      = nullptr; // active_mask_ as a constant global
     // Process indices in static-subscription order (compute_subscription_order).
     std::vector<uint32_t>               sub_order_;
     std::vector<std::vector<uint32_t>>  wake_adj_;
@@ -3353,43 +3326,15 @@ private:
     };
     std::vector<SchedGroup>             sched_;
     std::vector<uint32_t>               sched_of_;
-    // Indexed [signal][edge] (0=pos, 1=neg, 2=any). `sta_list_` index 0 is the shared empty list.
-    std::vector<std::array<uint32_t, 3>>               sta_list_;
-    std::vector<uint64_t>                              sta_table_;
-    llvm::GlobalVariable*                              sta_table_gv_ = nullptr;
-    // Next free entry per (signal, edge) list, handed out by the seed's
-    // subscriptions (plan_static_subscribe).
-    std::vector<std::array<uint32_t, 3>>               sta_next_;
-    // Must stay uniform across twins and virtual interface instances.
-    std::vector<std::array<bool, 3>>                   sta_has_;
 
-    std::vector<std::array<llvm::GlobalVariable*, 3>>  wait_dyn_gv_;
-    std::vector<std::array<llvm::ArrayType*, 3>>       wait_dyn_ty_;
-    std::vector<std::array<llvm::GlobalVariable*, 3>>  wait_dyn_len_gv_;
-    // Sentinel object so waits and `.triggered` on a null event handle need no branch.
-    llvm::GlobalVariable*                              event_null_gv_ = nullptr;
-    llvm::GlobalVariable*                              event_nodes_gv_ = nullptr;
-    llvm::ArrayType*                                   event_nodes_arr_ty_ = nullptr;
-    uint32_t                                           event_node_next_ = 0;
     bool                                               design_uses_nb_events_ = false;
     // True when the design contains any `->> @(x) e`, so a signal wake also drains
     // the detached-subscription list for its (signal, edge).
     bool                                               design_uses_detached_events_ = false;
     bool design_uses_event_triggers_ = false;
     bool design_uses_intra_event_objs_ = false;
-    // Head of the NBA pending chain (clotho.event_pend_head).
-    llvm::GlobalVariable*                              event_pend_head_gv_ = nullptr;
-    llvm::GlobalVariable* chg_shared_gv_ = nullptr;
-    llvm::ArrayType*      chg_shared_ty_ = nullptr;
     std::vector<uint32_t>               proc_sched_anchor_;
     std::vector<uint32_t>               proc_sched_ord_;
-    std::vector<uint32_t>               wake_slot_;
-    // The wake slots of every process (clotho.wake), indexed by wake slot.
-    llvm::GlobalVariable*               wake_gv_      = nullptr;
-    uint32_t                            n_wake_       = 0;
-    // The table of each activation emit_run_once has built, with its row count:
-    // the Preponed table is walked from two sites and built once.
-    std::map<Activation, std::pair<llvm::GlobalVariable*, uint32_t>> run_tables_;
 
     uint32_t                n_nba_  = 0; // distinct NBA-target signals
     std::vector<Signal>     array_nba_sigs_;

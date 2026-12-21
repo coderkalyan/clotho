@@ -1023,7 +1023,7 @@ void Backend::emit_gc_safepoint(llvm::Value* wheel) {
         auto*        walk  = llvm::BasicBlock::Create(ctx_, "gc.weak.walk", fn);
         auto*        fire  = llvm::BasicBlock::Create(ctx_, "gc.weak.fire", fn);
         auto*        fired = llvm::BasicBlock::Create(ctx_, "gc.weak.fired", fn);
-        llvm::Value* headp = sym(event_pend_head_gv_);
+        llvm::Value* headp = sym(sched_state_.event_pend_head_gv);
         llvm::Value* first = b_.CreateLoad(ptr, headp);
         b_.CreateStore(null, headp);
         auto* entry = b_.GetInsertBlock();

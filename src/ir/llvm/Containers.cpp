@@ -370,10 +370,10 @@ void Backend::service_signal_container_mutation(Signal sig) {
         t.level = true;
         emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(slot_of(sig)), t);
     }
-    if (sta_has_[i][e]) {
+    if (sched_state_.sta_has[i][e]) {
         service_static_queue(sig, e);
     }
-    if (wait_dyn_gv_[i][e] != nullptr) {
+    if (sched_state_.wait_dyn_gv[i][e] != nullptr) {
         service_dynamic_queue(sig, e);
     }
     if (vif_wait_[i][e]) {
@@ -396,11 +396,11 @@ void Backend::fire_prop_notifier(const LValueInfo& lv, Edge edge) {
 }
 
 llvm::Constant* Backend::chg_shared_slot(uint32_t k) {
-    if (chg_shared_gv_ == nullptr || k >= chg_shared_ty_->getNumElements()) {
+    if (sched_state_.chg_shared_gv == nullptr || k >= sched_state_.chg_shared_ty->getNumElements()) {
         throw BackendError{ "internal: a design-wide change notifier with no event signal" };
     }
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
-      chg_shared_ty_, sym(chg_shared_gv_), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(k) });
+      sched_state_.chg_shared_ty, sym(sched_state_.chg_shared_gv), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(k) });
 }
 
 bool Backend::str_signal_waited(const LValueInfo& lv) const {

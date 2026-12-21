@@ -77,16 +77,16 @@ Backend::StaticSub Backend::plan_static_subscribe(Signal sig, uint32_t edge, uin
     if (mod_.signal(sig).is_event) {
         sub.is_event = true;
         sub.slot     = llvm::ConstantExpr::getInBoundsGetElementPtr(
-          event_nodes_arr_ty_, event_nodes_gv_,
-          llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(event_node_next_++) });
+          sched_state_.event_nodes_arr_ty, sched_state_.event_nodes_gv,
+          llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(sched_state_.event_node_next++) });
         sub.handle = storage_address(slots_[i]);
         return sub;
     }
-    const uint32_t list = sta_list_[i][edge];
-    assert(list != 0 && sta_next_[i][edge] < sta_table_[list] && "a subscription has an entry of its list");
+    const uint32_t list = sched_state_.sta_list[i][edge];
+    assert(list != 0 && sched_state_.sta_next[i][edge] < sched_state_.sta_table[list] && "a subscription has an entry of its list");
     assert((trigger & 1u) == 0 && "bit 0 of a wake word is the queued flag, which every entry sets");
     assert((triggers_ || trigger == 0) && "trigger bits only where some comb member is gated");
-    sta_table_[list + kListHeader + sta_next_[i][edge]++] = wake_slot | (static_cast<uint64_t>(trigger) << 32);
+    sched_state_.sta_table[list + kListHeader + sched_state_.sta_next[i][edge]++] = wake_slot | (static_cast<uint64_t>(trigger) << 32);
     return sub;
 }
 
@@ -110,7 +110,7 @@ void Backend::emit_dynamic_register(Signal sig, uint32_t edge) {
     llvm::Value* cap =
       port_reachable(s) && binding_of(s) != no_bind
         ? static_cast<llvm::Value*>(b_.CreateLoad(i32, port_elem_ptr(s, port_of(s)->dyn[edge].cap)))
-        : b_.getInt32(static_cast<uint32_t>(wait_dyn_ty_[i][edge]->getNumElements()));
+        : b_.getInt32(static_cast<uint32_t>(sched_state_.wait_dyn_ty[i][edge]->getNumElements()));
     emit_len_full_check(b_, len, cap, kRingWaitDynamic);
     emit_entry(q, len, parked_handle(b_, hdl_), sched_ptr_);
     b_.CreateStore(b_.CreateAdd(len, b_.getInt32(1)), len_ptr);
@@ -333,7 +333,7 @@ llvm::StructType* Backend::event_node_ty() {
 // The object an event handle names, or the null object for a null handle. A null handle names
 // nothing: LRM 15.5.5's `@(null)` parks forever and `null.triggered` reads 0.
 llvm::Value* Backend::event_obj_of(llvm::Value* handle) {
-    return b_.CreateSelect(b_.CreateICmpEQ(handle, b_.getInt64(0)), sym(event_null_gv_),
+    return b_.CreateSelect(b_.CreateICmpEQ(handle, b_.getInt64(0)), sym(sched_state_.event_null_gv),
                            event_obj_live(handle));
 }
 
@@ -368,10 +368,10 @@ void Backend::build_wait_queues() {
     const auto sigs = mod_.signals();
     WaitCounts c    = wait_counts();
 
-    sta_list_.assign(sigs.size(), { 0, 0, 0 });
-    sta_has_.assign(sigs.size(), { false, false, false });
-    sta_next_.assign(sigs.size(), { 0, 0, 0 });
-    sta_table_.assign(kListHeader, 0);
+    sched_state_.sta_list.assign(sigs.size(), { 0, 0, 0 });
+    sched_state_.sta_has.assign(sigs.size(), { false, false, false });
+    sched_state_.sta_next.assign(sigs.size(), { 0, 0, 0 });
+    sched_state_.sta_table.assign(kListHeader, 0);
     for (uint32_t i = 0; i < sigs.size(); ++i) {
         if (sigs[i].is_event) {
             continue;
@@ -380,16 +380,16 @@ void Backend::build_wait_queues() {
             if (c.sta[i][e] == 0) {
                 continue;
             }
-            sta_list_[i][e] = static_cast<uint32_t>(sta_table_.size());
-            sta_has_[i][e]  = true;
-            sta_table_.push_back(c.sta[i][e]);
-            sta_table_.resize(sta_table_.size() + c.sta[i][e], 0);
+            sched_state_.sta_list[i][e] = static_cast<uint32_t>(sched_state_.sta_table.size());
+            sched_state_.sta_has[i][e]  = true;
+            sched_state_.sta_table.push_back(c.sta[i][e]);
+            sched_state_.sta_table.resize(sched_state_.sta_table.size() + c.sta[i][e], 0);
         }
     }
-    auto* const table_ty = llvm::ArrayType::get(sta_word_ty(), sta_table_.size());
-    sta_table_gv_ = new llvm::GlobalVariable(env_->llmod, table_ty, false, llvm::GlobalValue::InternalLinkage,
+    auto* const table_ty = llvm::ArrayType::get(sta_word_ty(), sched_state_.sta_table.size());
+    sched_state_.sta_table_gv = new llvm::GlobalVariable(env_->llmod, table_ty, false, llvm::GlobalValue::InternalLinkage,
                                              llvm::ConstantAggregateZero::get(table_ty), "clotho.wait.static");
-    sta_table_gv_->setAlignment(llvm::Align(8));
+    sched_state_.sta_table_gv->setAlignment(llvm::Align(8));
     anchor_signals_.assign(anchors_.size(), {});
     std::vector<std::vector<Signal>>& by_anchor = anchor_signals_;
     {
@@ -422,20 +422,20 @@ void Backend::build_wait_queues() {
                     for (const uint32_t a : members) {
                         const auto si = static_cast<uint32_t>(by_anchor[a][j]);
                         max_dyn       = std::max(max_dyn, c.dyn[si][e]);
-                        any_sta       = any_sta || sta_has_[si][e];
+                        any_sta       = any_sta || sched_state_.sta_has[si][e];
                     }
                     for (const uint32_t a : members) {
                         const auto si = static_cast<uint32_t>(by_anchor[a][j]);
                         c.dyn[si][e]  = max_dyn;
-                        sta_has_[si][e] = any_sta;
+                        sched_state_.sta_has[si][e] = any_sta;
                     }
                 }
             }
         }
     }
-    wait_dyn_gv_.assign(sigs.size(), { nullptr, nullptr, nullptr });
-    wait_dyn_ty_.assign(sigs.size(), { nullptr, nullptr, nullptr });
-    wait_dyn_len_gv_.assign(sigs.size(), { nullptr, nullptr, nullptr });
+    sched_state_.wait_dyn_gv.assign(sigs.size(), { nullptr, nullptr, nullptr });
+    sched_state_.wait_dyn_ty.assign(sigs.size(), { nullptr, nullptr, nullptr });
+    sched_state_.wait_dyn_len_gv.assign(sigs.size(), { nullptr, nullptr, nullptr });
 
     uint32_t nnodes = 0;
     for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -447,7 +447,7 @@ void Backend::build_wait_queues() {
     auto* nullp  = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     // The object a null handle resolves to (event_obj_of): never triggered, never
     // dumped, and not a collected object, since no handle holds its address.
-    event_null_gv_ = new llvm::GlobalVariable(
+    sched_state_.event_null_gv = new llvm::GlobalVariable(
       env_->llmod, obj_ty, false, llvm::GlobalValue::InternalLinkage,
       llvm::ConstantStruct::get(obj_ty, { nullp, llvm::ConstantInt::get(b_.getInt64Ty(), ~uint64_t{ 0 }),
                                           nullp, nullp,
@@ -455,7 +455,7 @@ void Backend::build_wait_queues() {
                                           llvm::ConstantInt::get(b_.getInt32Ty(), 0),
                                           llvm::ConstantInt::get(b_.getInt8Ty(), 0) }),
       "clotho.event_null");
-    event_pend_head_gv_ = new llvm::GlobalVariable(
+    sched_state_.event_pend_head_gv = new llvm::GlobalVariable(
       env_->llmod, llvm::PointerType::getUnqual(ctx_), false, llvm::GlobalValue::InternalLinkage,
       llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)),
       "clotho.event_pend_head");
@@ -466,22 +466,22 @@ void Backend::build_wait_queues() {
         }
     }
     if (nshared != 0) {
-        chg_shared_ty_ = llvm::ArrayType::get(b_.getInt64Ty(), nshared);
-        chg_shared_gv_ = new llvm::GlobalVariable(env_->llmod,
-                                                  chg_shared_ty_,
+        sched_state_.chg_shared_ty = llvm::ArrayType::get(b_.getInt64Ty(), nshared);
+        sched_state_.chg_shared_gv = new llvm::GlobalVariable(env_->llmod,
+                                                  sched_state_.chg_shared_ty,
                                                   false,
                                                   llvm::GlobalValue::InternalLinkage,
-                                                  llvm::ConstantAggregateZero::get(chg_shared_ty_),
+                                                  llvm::ConstantAggregateZero::get(sched_state_.chg_shared_ty),
                                                   "clotho.chg_shared");
     }
-    event_nodes_arr_ty_ = llvm::ArrayType::get(event_node_ty(), nnodes);
-    event_nodes_gv_ =
+    sched_state_.event_nodes_arr_ty = llvm::ArrayType::get(event_node_ty(), nnodes);
+    sched_state_.event_nodes_gv =
       nnodes == 0 ? nullptr
-                  : new llvm::GlobalVariable(env_->llmod, event_nodes_arr_ty_, false,
+                  : new llvm::GlobalVariable(env_->llmod, sched_state_.event_nodes_arr_ty, false,
                                              llvm::GlobalValue::InternalLinkage,
-                                             llvm::ConstantAggregateZero::get(event_nodes_arr_ty_),
+                                             llvm::ConstantAggregateZero::get(sched_state_.event_nodes_arr_ty),
                                              "clotho.event_nodes");
-    event_node_next_ = 0;
+    sched_state_.event_node_next = 0;
 
     auto* i32  = llvm::Type::getInt32Ty(ctx_);
     auto* elem = wait_elem_ty();
@@ -493,11 +493,11 @@ void Backend::build_wait_queues() {
             const std::string base = "clotho.wait." + sigs[i].name + "." ;
             if (c.dyn[i][e] > 0) {
                 auto* arr          = llvm::ArrayType::get(elem, c.dyn[i][e]);
-                wait_dyn_ty_[i][e] = arr;
-                wait_dyn_gv_[i][e] = new llvm::GlobalVariable(
+                sched_state_.wait_dyn_ty[i][e] = arr;
+                sched_state_.wait_dyn_gv[i][e] = new llvm::GlobalVariable(
                   env_->llmod, arr, false, llvm::GlobalValue::InternalLinkage,
                   llvm::ConstantAggregateZero::get(arr), base + "dyn." + edge_suffix(e));
-                wait_dyn_len_gv_[i][e] = new llvm::GlobalVariable(
+                sched_state_.wait_dyn_len_gv[i][e] = new llvm::GlobalVariable(
                   env_->llmod, i32, false, llvm::GlobalValue::InternalLinkage,
                   llvm::ConstantInt::get(i32, 0), base + "dyn." + edge_suffix(e) + ".len");
             }
@@ -517,7 +517,7 @@ bool Backend::signal_has_waiters(Signal sig) const {
     for (uint32_t e = 0; e < 3; ++e) {
         // A `<= @e` trigger has no coroutine waiter but its edge must still be
         // watched so a store/commit fires its deferred records.
-        if (sta_has_[i][e] || wait_dyn_gv_[i][e] != nullptr ||
+        if (sched_state_.sta_has[i][e] || sched_state_.wait_dyn_gv[i][e] != nullptr ||
             vif_wait_[i][e] || trigger_id(sig, e) >= 0) {
             return true;
         }
@@ -528,13 +528,13 @@ bool Backend::signal_has_waiters(Signal sig) const {
 bool Backend::signal_has_level_waiters(Signal sig) const {
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
-    return uniform(sig) || sta_has_[i][e] || wait_dyn_gv_[i][e] != nullptr;
+    return uniform(sig) || sched_state_.sta_has[i][e] || sched_state_.wait_dyn_gv[i][e] != nullptr;
 }
 
 bool Backend::signal_has_bucket(Signal sig, Edge e) const {
     const auto i = static_cast<uint32_t>(sig);
     const auto k = static_cast<uint32_t>(e);
-    return uniform(sig) || sta_has_[i][k] || wait_dyn_gv_[i][k] != nullptr || vif_wait_[i][k] ||
+    return uniform(sig) || sched_state_.sta_has[i][k] || sched_state_.wait_dyn_gv[i][k] != nullptr || vif_wait_[i][k] ||
            trigger_id(sig, k) >= 0;
 }
 
@@ -971,10 +971,10 @@ void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
             b_.SetInsertPoint(cont);
             continue;
         }
-        if (sta_has_[i][e]) {
+        if (sched_state_.sta_has[i][e]) {
             service_static_queue(sig, e);
         }
-        if (wait_dyn_gv_[i][e] != nullptr) {
+        if (sched_state_.wait_dyn_gv[i][e] != nullptr) {
             service_dynamic_queue(sig, e);
         }
         if (vif_wait_[i][e]) {
@@ -1313,7 +1313,7 @@ llvm::Value* Backend::wait_base(WaitPart part, Signal sig, uint32_t edge) {
     if (s.anchor != SignalSlot::no_anchor) {
         taint("names a wait bucket of one instance");
     }
-    return sym(part == WaitPart::Dynamic ? wait_dyn_gv_[i][edge] : wait_dyn_len_gv_[i][edge]);
+    return sym(part == WaitPart::Dynamic ? sched_state_.wait_dyn_gv[i][edge] : sched_state_.wait_dyn_len_gv[i][edge]);
 }
 
 llvm::Value* Backend::static_list_ptr(Signal sig, uint32_t edge) {
@@ -1325,9 +1325,9 @@ llvm::Value* Backend::static_list_ptr(Signal sig, uint32_t edge) {
     if (s.anchor != SignalSlot::no_anchor) {
         taint("names a static waiter list of one instance");
     }
-    return llvm::ConstantExpr::getInBoundsGetElementPtr(sta_table_gv_->getValueType(), sym(sta_table_gv_),
+    return llvm::ConstantExpr::getInBoundsGetElementPtr(sched_state_.sta_table_gv->getValueType(), sym(sched_state_.sta_table_gv),
                                                         llvm::ArrayRef<llvm::Constant*>{
-                                                          b_.getInt32(0), b_.getInt32(sta_list_[i][edge]) });
+                                                          b_.getInt32(0), b_.getInt32(sched_state_.sta_list[i][edge]) });
 }
 
 // Static list scan: each store site holds one call to the shared scan function, which reads
@@ -1359,7 +1359,7 @@ void Backend::service_static_queue(Signal sig, uint32_t edge) {
     auto* const fn   = b_.GetInsertBlock()->getParent();
     auto* const body = llvm::BasicBlock::Create(ctx_, "nsta.call", fn);
     auto* const cont = llvm::BasicBlock::Create(ctx_, "nsta.skip", fn);
-    b_.CreateCondBr(b_.CreateICmpNE(list, sym(sta_table_gv_)), body, cont);
+    b_.CreateCondBr(b_.CreateICmpNE(list, sym(sched_state_.sta_table_gv)), body, cont);
     b_.SetInsertPoint(body);
     b_.CreateCall(scan, args);
     b_.CreateBr(cont);
@@ -1422,7 +1422,7 @@ void Backend::emit_event_pend(llvm::Value* obj) {
 
     b_.SetInsertPoint(link);
     b_.CreateStore(b_.getInt8(1), pendp);
-    llvm::Value* headp = sym(event_pend_head_gv_);
+    llvm::Value* headp = sym(sched_state_.event_pend_head_gv);
     b_.CreateStore(b_.CreateLoad(ptr, headp), event_field(obj, kEventNextPend));
     b_.CreateStore(obj, headp);
     emit_trace_pend(obj);
@@ -1446,7 +1446,7 @@ void Backend::emit_event_pend_drain(llvm::Value* wheel) {
     auto* body  = llvm::BasicBlock::Create(ctx_, "evpend.fire", fn);
     auto* done  = llvm::BasicBlock::Create(ctx_, "evpend.drained", fn);
 
-    llvm::Value* headp  = sym(event_pend_head_gv_);
+    llvm::Value* headp  = sym(sched_state_.event_pend_head_gv);
     llvm::Value* newest = b_.CreateLoad(ptr, headp);
     b_.CreateStore(null, headp);
     auto* entry = b_.GetInsertBlock();
@@ -1718,7 +1718,7 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     auto*              done    = llvm::BasicBlock::Create(ctx_, "nsta.done", fn);
     llvm::Value* const count   = b_.CreateZExtOrTrunc(b_.CreateLoad(ety, list), i32);
     llvm::Value* const first   = b_.CreateConstInBoundsGEP1_32(ety, list, kListHeader);
-    llvm::Value* const slots = sym(wake_gv_);
+    llvm::Value* const slots = sym(sched_state_.wake_gv);
     auto*              entry = b_.GetInsertBlock();
     b_.CreateCondBr(b_.CreateICmpNE(count, b_.getInt32(0)), body, done);
 
@@ -1871,10 +1871,10 @@ void Backend::service_any_waiters(Signal sig) {
         t.level = true;
         emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(slot_of(sig)), t);
     }
-    if (sta_has_[i][e]) {
+    if (sched_state_.sta_has[i][e]) {
         service_static_queue(sig, e);
     }
-    if (wait_dyn_gv_[i][e] != nullptr) {
+    if (sched_state_.wait_dyn_gv[i][e] != nullptr) {
         service_dynamic_queue(sig, e);
     }
 }

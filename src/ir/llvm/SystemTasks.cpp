@@ -200,7 +200,7 @@ llvm::Value* Backend::expect_trace_id(uint32_t monitor) {
 }
 
 llvm::StructType* Backend::expect_queue_ty() {
-    return llvm::StructType::get(ctx_, { llvm::Type::getInt32Ty(ctx_), queue_arr_ty_ });
+    return llvm::StructType::get(ctx_, { llvm::Type::getInt32Ty(ctx_), sched_state_.queue_arr_ty });
 }
 
 llvm::Value* Backend::expect_handle_slot(llvm::Value* queue, llvm::Value* idx) {
@@ -341,16 +341,16 @@ void Backend::lower_finish(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_finish_coop), args);
     // Emptying the active ring stops the settle wave at the drain's queue-empty edge.
     ensure_active_queue();
-    b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(active_tail_gv_)), sym(active_head_gv_));
-    if (reactive_head_gv_ != nullptr) {
-        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(reactive_tail_gv_)),
-                       sym(reactive_head_gv_));
+    b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(sched_state_.active_tail_gv)), sym(sched_state_.active_head_gv));
+    if (sched_state_.reactive_head_gv != nullptr) {
+        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(sched_state_.reactive_tail_gv)),
+                       sym(sched_state_.reactive_head_gv));
     }
-    if (reactive_cont_head_gv_ != nullptr) {
-        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(reactive_cont_tail_gv_)), sym(reactive_cont_head_gv_));
+    if (sched_state_.reactive_cont_head_gv != nullptr) {
+        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(sched_state_.reactive_cont_tail_gv)), sym(sched_state_.reactive_cont_head_gv));
     }
-    if (re_inactive_top_gv_ != nullptr) {
-        b_.CreateStore(b_.getInt32(0), sym(re_inactive_top_gv_));
+    if (sched_state_.re_inactive_top_gv != nullptr) {
+        b_.CreateStore(b_.getInt32(0), sym(sched_state_.re_inactive_top_gv));
     }
     emit_finish_exit();
     // LRM 20.2.

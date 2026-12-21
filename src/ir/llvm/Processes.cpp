@@ -599,7 +599,7 @@ llvm::Value* Backend::proc_pcb_slot(uint32_t proc_index) {
 // implicit $finish. Parentless `initial`s stay off the kill walk so they end normally.
 llvm::Value* Backend::program_root_pcb(llvm::Value* inst) {
     if (decls_.program_root_gv == nullptr) {
-        const auto                   n    = std::max<size_t>(program_inst_procs_.size(), 1);
+        const auto                   n    = std::max<size_t>(sched_state_.program_inst_procs.size(), 1);
         auto*                        ty   = llvm::ArrayType::get(pcb_ty(), n);
         auto*                        i32  = b_.getInt32Ty();
         auto*                        ptr  = llvm::PointerType::getUnqual(ctx_);

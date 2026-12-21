@@ -1099,7 +1099,7 @@ void Backend::lower_function(FunctionId id) {
     if (queries_.design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/false));
     }
-    wheel_ = wheel_gv_ != nullptr ? sym(wheel_gv_) : nullptr;
+    wheel_ = sched_state_.wheel_gv != nullptr ? sym(sched_state_.wheel_gv) : nullptr;
 
     frame_ = b_.CreateAlloca(frame_ty_, nullptr, "frame");
     fn_result_      = fn_->getReturnType()->isVoidTy() ? nullptr
