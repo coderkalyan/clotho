@@ -506,70 +506,52 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
 }
 
 Plane Backend::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
-    const Type&    t  = std::get<Type>(mod_.pool.get(type));
-    const Ref      et = t.element;
-    llvm::Value*   ha = lv_handle_ptr(lhs, HandleUse::Read);
-    llvm::Value*   hb = lv_handle_ptr(rhs, HandleUse::Read);
-    llvm::Value*   size_eq = b_.CreateICmpEQ(b_.CreateCall(RUNTIME_FN(rt_assoc_num), { ha }), b_.CreateCall(RUNTIME_FN(rt_assoc_num), { hb }));
+    const Ref    et = std::get<Type>(mod_.pool.get(type)).element;
+    llvm::Value* ha = lv_handle_ptr(lhs, HandleUse::Read);
+    llvm::Value* hb = lv_handle_ptr(rhs, HandleUse::Read);
+    auto*        i1 = b_.getInt1Ty();
 
-    auto* i1   = b_.getInt1Ty();
     auto* must = entry_alloca(i1, "aeq.must");
     auto* may  = entry_alloca(i1, "aeq.may");
-    b_.CreateStore(size_eq, must);
-    b_.CreateStore(size_eq, may);
-    auto* kpa  = entry_alloca(raw_ptr_ty(), "aeq.kpa");
-    auto* kla  = entry_alloca(b_.getInt32Ty(), "aeq.kla");
-    auto* kpb  = entry_alloca(raw_ptr_ty(), "aeq.kpb");
-    auto* klb  = entry_alloca(b_.getInt32Ty(), "aeq.klb");
-    auto* have = entry_alloca(i1, "aeq.have");
+    auto* pos  = entry_alloca(b_.getInt64Ty(), "aeq.pos");
+    auto* va   = entry_alloca(raw_ptr_ty(), "aeq.va");
+    auto* vb   = entry_alloca(raw_ptr_ty(), "aeq.vb");
+    b_.CreateStore(b_.getInt1(true), must);
+    b_.CreateStore(b_.getInt1(true), may);
+    b_.CreateStore(b_.getInt64(0), pos);
 
-    auto* fn    = b_.GetInsertBlock()->getParent();
-    auto* start = llvm::BasicBlock::Create(ctx_, "aeq.start", fn);
-    auto* head  = llvm::BasicBlock::Create(ctx_, "aeq.head", fn);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "aeq.body", fn);
-    auto* vals  = llvm::BasicBlock::Create(ctx_, "aeq.vals", fn);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "aeq.done", fn);
-    b_.CreateCondBr(size_eq, start, done);
-
-    b_.SetInsertPoint(start);
-    llvm::Value* got_a = b_.CreateCall(RUNTIME_FN(rt_assoc_first), { ha, kpa, kla });
-    llvm::Value* got_b = b_.CreateCall(RUNTIME_FN(rt_assoc_first), { hb, kpb, klb });
-    b_.CreateStore(b_.CreateAnd(b_.CreateTrunc(got_a, i1), b_.CreateTrunc(got_b, i1)), have);
+    auto* fn     = b_.GetInsertBlock()->getParent();
+    auto* head   = llvm::BasicBlock::Create(ctx_, "aeq.head", fn);
+    auto* vals   = llvm::BasicBlock::Create(ctx_, "aeq.vals", fn);
+    auto* differ = llvm::BasicBlock::Create(ctx_, "aeq.differ", fn);
+    auto* done   = llvm::BasicBlock::Create(ctx_, "aeq.done", fn);
     b_.CreateBr(head);
 
     b_.SetInsertPoint(head);
-    b_.CreateCondBr(b_.CreateLoad(i1, have), body, done);
+    auto* step = b_.CreateSwitch(b_.CreateCall(RUNTIME_FN(rt_assoc_pair), { ha, hb, pos, va, vb }), done);
+    step->addCase(b_.getInt32(rt_assoc_pair_found), vals);
+    step->addCase(b_.getInt32(rt_assoc_pair_differ), differ);
 
-    b_.SetInsertPoint(body);
-    llvm::Value* pa = b_.CreateLoad(raw_ptr_ty(), kpa);
-    llvm::Value* la = b_.CreateLoad(b_.getInt32Ty(), kla);
-    llvm::Value* pb = b_.CreateLoad(raw_ptr_ty(), kpb);
-    llvm::Value* lb = b_.CreateLoad(b_.getInt32Ty(), klb);
-    llvm::Value* same_key = b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_key_span_eq), { pa, la, pb, lb }), b_.getInt32(0));
-    auto* clear = llvm::BasicBlock::Create(ctx_, "aeq.clear", fn);
-    b_.CreateCondBr(same_key, vals, clear);
-    b_.SetInsertPoint(clear);
+    b_.SetInsertPoint(differ);
     b_.CreateStore(b_.getInt1(false), must);
     b_.CreateStore(b_.getInt1(false), may);
     b_.CreateBr(done);
 
     b_.SetInsertPoint(vals);
-    const DynElem ve = dynarr_elem(type);
-    const auto elem_lv = [&](llvm::Value* h, llvm::Value* kp, llvm::Value* kl) {
-        llvm::Value* slot = b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { h, kp, kl });
-        LValue       lv   = tmp_elem_lvalue(slot, ve, b_.getInt64(0));
-        lv.is_string      = ve.is_string;
+    const DynElem ve      = dynarr_elem(type);
+    const auto    elem_lv = [&](llvm::Value* slot) {
+        LValue lv    = tmp_elem_lvalue(b_.CreateLoad(raw_ptr_ty(), slot), ve, b_.getInt64(0));
+        lv.is_string = ve.is_string;
         return Guarded(lv);
     };
-    const Plane e_eq = lower_agg_eq(elem_lv(ha, pa, la), elem_lv(hb, pb, lb), et, mode);
-    const Plane acc  = lower_logical(Inst::Tag::Land, bit_plane(b_.CreateLoad(i1, must), b_.CreateLoad(i1, may)), true,
-                                     e_eq, agg_eq_four(et, mode));
+    const Plane e_eq = lower_agg_eq(elem_lv(va), elem_lv(vb), et, mode);
+    const Plane acc  = lower_logical(
+      Inst::Tag::Land, bit_plane(b_.CreateLoad(i1, must), b_.CreateLoad(i1, may)), true, e_eq, agg_eq_four(et, mode));
+    llvm::Value* some = b_.CreateTrunc(may_of(acc, true), i1);
     b_.CreateStore(b_.CreateTrunc(must_of(acc, true), i1), must);
-    b_.CreateStore(b_.CreateTrunc(may_of(acc, true), i1), may);
-    llvm::Value* na = b_.CreateCall(RUNTIME_FN(rt_assoc_next), { ha, pa, la, kpa, kla });
-    llvm::Value* nb = b_.CreateCall(RUNTIME_FN(rt_assoc_next), { hb, pb, lb, kpb, klb });
-    b_.CreateStore(b_.CreateAnd(b_.CreateTrunc(na, i1), b_.CreateTrunc(nb, i1)), have);
-    b_.CreateBr(head);
+    b_.CreateStore(some, may);
+    // A 0 stays 0 whatever follows (LRM 11.4.7).
+    b_.CreateCondBr(some, head, done);
 
     b_.SetInsertPoint(done);
     return bit_plane(b_.CreateLoad(i1, must), b_.CreateLoad(i1, may));
