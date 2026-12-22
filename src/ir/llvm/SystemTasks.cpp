@@ -1300,9 +1300,10 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
           b_,
           [&](const LValue& lv) -> llvm::Value* { return b_.CreateInBoundsGEP(lv.slot_ty, slot_ptr(lv), first); },
           scratch);
-        const LValue leaf = slot_lvalue(g, slot);
-        t.mm_base         = lv_mm_ptr(leaf);
-        t.z_base          = has_z ? lv_z_ptr(leaf) : no_z;
+        LValue leaf = slot_lvalue(g, slot);
+        leaf.type   = types::leaf_type(mod_.pool, g.type);
+        t.mm_base   = lv_mm_ptr(leaf);
+        t.z_base    = has_z ? lv_z_ptr(leaf) : no_z;
     } else {
         llvm::Value* slot = data;
         if (!queue) {

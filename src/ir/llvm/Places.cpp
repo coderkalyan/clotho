@@ -22,7 +22,7 @@ Guarded Backend::place(Index i, Access access) {
         case Inst::Tag::ElemSelect: {
             const auto es   = ir_->extra_data<ElemSelect>(p.op_extra.extra);
             Guarded    base = place(p.op_extra.op, access);
-            return std::get<Type>(mod_.pool.get(es.array_type)).kind == Type::Kind::UnpackedArray
+            return std::get<Type>(mod_.pool.get(base.type)).kind == Type::Kind::UnpackedArray
                      ? fixed_elem_place(std::move(base), i, es)
                      : container_elem_place(base, i, es, access);
         }
@@ -30,14 +30,14 @@ Guarded Backend::place(Index i, Access access) {
             return slice_place(place(p.op_extra.op, access), ir_->extra_data<ArrSlice>(p.op_extra.extra));
         case Inst::Tag::MemberSelect: {
             const auto ms = ir_->extra_data<MemberSelect>(p.op_extra.extra);
-            return agg_member(place(p.op_extra.op, access), ms.struct_type, ms.field_index);
+            return agg_member(place(p.op_extra.op, access), ms.field_index);
         }
         case Inst::Tag::AssocSelect: {
             const auto aa = ir_->extra_data<AssocArg>(p.op_extra.extra);
-            return entry_place(place(p.op_extra.op, access), aa.assoc_type, aa.arg, access);
+            return entry_place(place(p.op_extra.op, access), aa.arg, access);
         }
         case Inst::Tag::AssocDefault:
-            return entry_place(place(p.op_type.op, access), p.op_type.type, std::nullopt, access);
+            return entry_place(place(p.op_type.op, access), std::nullopt, access);
         default:
             return path_root(i);
     }
@@ -133,10 +133,12 @@ Guarded Backend::const_part_place(Guarded lv, const PartSelect& ps) {
     return lv;
 }
 
-// LRM 7.4.5, 11.5.1, Table 7-1. The index compares at its own width and signedness.
+// LRM 7.4.5, 11.5.1, Table 7-1. The index compares at its own width and signedness, and
+// counts in the range the instruction names, not the place's: an element-wise copy between
+// arrays of different ranges uses one of them for both.
 Guarded Backend::fixed_elem_place(Guarded lv, Index at, const ElemSelect& es) {
-    const Type&        array   = std::get<Type>(mod_.pool.get(es.array_type));
-    const ElemPos      pos     = fixed_elem_pos(value_of(es.index), type_of(es.index), array.left, array.right);
+    const Type&        range   = std::get<Type>(mod_.pool.get(es.array_type));
+    const ElemPos      pos     = fixed_elem_pos(value_of(es.index), type_of(es.index), range.left, range.right);
     llvm::Value* const unknown = any_unknown(es.index);
     llvm::Value* const inrange = b_.CreateAnd(pos.in_range, b_.CreateNot(unknown));
     lv.require(b_, inrange);
@@ -147,10 +149,10 @@ Guarded Backend::fixed_elem_place(Guarded lv, Index at, const ElemSelect& es) {
                           inrange,
                           unknown,
                           nullptr,
-                          static_cast<int32_t>(array.left),
-                          static_cast<int32_t>(array.right));
+                          static_cast<int32_t>(range.left),
+                          static_cast<int32_t>(range.right));
     // The position is not clamped: the verdict above guards the load or store.
-    return agg_elem(std::move(lv), es.array_type, pos.pos);
+    return agg_elem(std::move(lv), pos.pos);
 }
 
 Guarded Backend::slice_place(Guarded lv, const ArrSlice& as) {
@@ -164,8 +166,8 @@ Guarded Backend::slice_place(Guarded lv, const ArrSlice& as) {
 // An element of a dynamic array (LRM 7.5) or a queue (7.10). The buffer is addressed only
 // below its length, and an x or z index is invalid like one out of range (7.4.5).
 Guarded Backend::container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access) {
-    const bool    queue = is_queue_type(es.array_type);
-    const DynElem e     = dynarr_elem(es.array_type);
+    const bool    queue = is_queue_type(box.type);
+    const DynElem e     = dynarr_elem(box.type);
     auto* const   slot  = queue ? queue_slot_ty() : dynarr_slot_ty();
     // A write to an element is a change of the container (LRM 9.4.3).
     llvm::Value* const handle = lv_handle_ptr(box, access == Access::Read ? HandleUse::Read : HandleUse::Mutate);
@@ -186,6 +188,7 @@ Guarded Backend::container_elem_place(const Guarded& box, Index at, const ElemSe
     if (e.is_agg || e.is_handle) {
         el = dyn_agg_elem_lvalue(box, e, data, pos);
     } else {
+        el.type          = e.elem_type;
         el.base          = b_.CreateInBoundsGEP(e.slot_ty, data, cast(pos, 32, false));
         el.slot_ty       = e.slot_ty;
         el.is_signal     = box.is_signal;
@@ -202,16 +205,17 @@ Guarded Backend::container_elem_place(const Guarded& box, Index at, const ElemSe
         }
     }
     el.epoch_chain = box.epoch_chain;
-    el.epoch_chain.push_back(b_.CreateStructGEP(slot, handle, handle_epoch_field(es.array_type)));
+    el.epoch_chain.push_back(b_.CreateStructGEP(slot, handle, handle_epoch_field(box.type)));
     return element_select(el, box, at, es.index, inrange, unknown, len);
 }
 
 // The entry `key` of an associative array, or without a key the array's `'{default: v}` slot
 // (LRM 7.9.11). `Create` allocates an absent entry (7.8.7), `Read` and `Existing` do not
 // (7.8.6); an absent entry and an x or z key give a place that is not valid.
-Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<Index> key, Access access) {
-    const DynElem         e      = dynarr_elem(assoc_type);
-    const Ref             elem   = std::get<Type>(mod_.pool.get(assoc_type)).element;
+Guarded Backend::entry_place(const Guarded& map, std::optional<Index> key, Access access) {
+    const Ref             assoc_type = map.type;
+    const DynElem         e          = dynarr_elem(assoc_type);
+    const Ref             elem       = e.elem_type;
     llvm::Constant* const ops    = elem_ops_global(assoc_type);
     llvm::Value* const    handle = lv_handle_ptr(map, HandleUse::Place);
 
@@ -310,6 +314,7 @@ Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<I
     }
 
     LValue el;
+    el.type        = elem;
     el.base        = slot;
     el.in_entry    = true;
     el.epoch_chain = map.epoch_chain;
@@ -330,7 +335,6 @@ Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<I
     } else {
         el.is_string   = e.is_string;
         el.is_handle   = e.is_handle;
-        el.handle_type = e.elem_type;
         el.slot_ty     = e.slot_ty;
         el.has_z       = e.has_z;
         el.four_state  = e.four_state;
