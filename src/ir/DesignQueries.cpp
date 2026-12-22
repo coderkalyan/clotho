@@ -8,6 +8,25 @@
 
 namespace clotho::ir {
 
+DesignQueries::DesignQueries(const Module& mod, bool process_randstate)
+  : mod_(mod)
+  , calls_(mod) {
+    build_program_fns();
+    build_reactive_fns();
+    build_shared_home_fns();
+    build_rng_fns(process_randstate);
+
+    design_forks_ = fork_child_count() != 0;
+
+    design_has_finish_ = has_program_initial();
+    for (const Process& p : mod_.processes()) {
+        design_has_finish_ = design_has_finish_ || ir_finishes(p.ir);
+    }
+    for (uint32_t f = 0; f < mod_.function_count() && !design_has_finish_; ++f) {
+        design_has_finish_ = ir_finishes(mod_.function(static_cast<FunctionId>(f)).ir);
+    }
+}
+
 // Whether a value of `type` can reach a class or event handle, directly, through container
 // elements, or through an associative-array key (LRM 7.8.3). A class's own fields are not
 // followed: the collector traces those from the object itself, and stopping there also keeps a
@@ -83,8 +102,7 @@ void DesignQueries::build_program_fns() {
 }
 
 bool DesignQueries::is_program_fn(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < program_fns_.size() && program_fns_[k];
+    return program_fns_[static_cast<uint32_t>(id)];
 }
 
 // Finds the subroutines that take their scheduling region from the calling thread (LRM 24.3.1,
@@ -112,6 +130,10 @@ void DesignQueries::build_shared_home_fns() {
         }
     }
     reactive_home_fns_ = calls_.reach(std::move(work), edges);
+    // With no reactive-home body nothing can be shared.
+    if (std::ranges::find(reactive_home_fns_, true) == reactive_home_fns_.end()) {
+        return;
+    }
 
     std::vector<FunctionId> ordinary;
     for (const Process& p : mod_.processes()) {
@@ -138,13 +160,11 @@ void DesignQueries::build_shared_home_fns() {
 }
 
 bool DesignQueries::is_reactive_home_fn(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < reactive_home_fns_.size() && reactive_home_fns_[k];
+    return reactive_home_fns_[static_cast<uint32_t>(id)];
 }
 
 bool DesignQueries::is_shared_home_fn(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < shared_home_fns_.size() && shared_home_fns_[k];
+    return shared_home_fns_[static_cast<uint32_t>(id)];
 }
 
 std::vector<bool> DesignQueries::find_reactive_fns(const Module& mod, const CallGraph& calls) {
@@ -285,13 +305,10 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
 }
 
 bool DesignQueries::fn_owns_rng(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    assert(k < rng_own_fns_.size() && "build_rng_fns runs first");
-    return rng_own_fns_[k];
+    return rng_own_fns_[static_cast<uint32_t>(id)];
 }
 
 bool DesignQueries::proc_draws_rng(size_t proc) const {
-    assert(proc < rng_procs_.size() && "build_rng_fns runs first");
     return rng_procs_[proc];
 }
 
@@ -344,13 +361,6 @@ size_t DesignQueries::fork_child_count() const {
         }
     }
     return n;
-}
-
-bool DesignQueries::design_forks() {
-    if (!design_forks_.has_value()) {
-        design_forks_ = fork_child_count() != 0;
-    }
-    return *design_forks_;
 }
 
 DesignQueries::BodyActivations DesignQueries::body_activations() const {
@@ -537,22 +547,6 @@ bool DesignQueries::ir_may_hold_gc_ref(const Ir& ir) {
     return false;
 }
 
-// Whether the design can finish: some body contains a Finish, or the design has a program
-// `initial`, which ends the simulation implicitly (LRM 24.3).
-bool DesignQueries::design_has_finish() {
-    if (!design_has_finish_.has_value()) {
-        bool found = has_program_initial();
-        for (const Process& p : mod_.processes()) {
-            found = found || ir_finishes(p.ir);
-        }
-        for (uint32_t f = 0; f < mod_.function_count() && !found; ++f) {
-            found = ir_finishes(mod_.function(static_cast<FunctionId>(f)).ir);
-        }
-        design_has_finish_ = found;
-    }
-    return *design_has_finish_;
-}
-
 bool DesignQueries::has_preponed() const {
     for (const Process& p : mod_.processes()) {
         if (p.activation == Activation::Preponed) {
@@ -629,8 +623,7 @@ bool DesignQueries::has_renba() const {
 }
 
 bool DesignQueries::is_reactive_fn(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < reactive_fns_.size() && reactive_fns_[k];
+    return reactive_fns_[static_cast<uint32_t>(id)];
 }
 
 // Whether `ir` itself executes an `expect`. Calls are not followed, because an `expect` reached

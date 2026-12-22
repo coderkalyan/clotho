@@ -10,7 +10,7 @@ std::vector<std::unique_ptr<llvm::Module>> Backend::take_unit_modules() {
 void Backend::run() {
     // Must precede build_state_types.
     facts_ = analyze(mod_, AnalyzeOptions{ .value_bits = config_.xz_audit });
-    queries_.emplace(mod_);
+    queries_.emplace(mod_, facts_.uses.process_randstate);
     if (config_.xz_audit) {
         for (size_t k = 0; k < facts_.process_values.size(); ++k) {
             audit_bits_.emplace(&mod_.processes()[k].ir, &facts_.process_values[k]);
@@ -25,7 +25,6 @@ void Backend::run() {
     build_state_types();
     build_rng_global();  // before any body: every call site passes an RNG pointer
     build_wheel_global(); // before any body: a function reads the clock from it
-    queries_->build_rng_fns(facts_.uses.process_randstate); // before compute_fusion_groups: gates thunk eligibility
     build_sched_flags();     // before compute_fusion_groups: a group is a list of def-local process ordinals
     compute_subscription_order();
     compute_fusion_groups(); // before build_wait_queues: bucket capacities count schedule-group subscriptions
@@ -79,10 +78,6 @@ void Backend::run() {
     // LRM 24.3.1.
     design_uses_reactive_cont_ = queries_->has_reactive_continuous();
     if (design_uses_reactive_) {
-        // Must precede declare_function because build_shared_home_fns affects task signatures.
-        queries_->build_reactive_fns();
-        queries_->build_program_fns();
-        queries_->build_shared_home_fns(); // after both: intersects their two closures
         build_program_instances();
         build_program_exit_owners(); // after build_program_instances: seeds from its partition
         ensure_reactive_queue();
