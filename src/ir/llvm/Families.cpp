@@ -4,21 +4,9 @@
 
 namespace clotho::ir::backend {
 
-void Backend::direct_callees(const Ir& ir, std::vector<FunctionId>& out) {
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const auto i = static_cast<Index>(k);
-        inst_callees(ir, i, out);
-        switch (ir.tag(i)) {
-            case Inst::Tag::StrobePend:
-            case Inst::Tag::ReactivePend:
-            case Inst::Tag::MonitorSet:
-                out.push_back(ir.extra_data<StrobePendInfo>(ir.payload(i).extra).func);
-                break;
-            default:
-                break;
-        }
-    }
-}
+// Every function a body names directly: its call, task enable and fork edges, and the bodies it
+// hands to the Postponed, Reactive and monitor machinery.
+static constexpr EdgeMask kNamedEdges = kStaticCalls | kPend | kMonitor;
 
 void Backend::plan_subroutines() {
     const auto nf = static_cast<uint32_t>(mod_.function_count());
@@ -40,7 +28,7 @@ void Backend::plan_subroutines() {
         std::vector<FunctionId> named;
         for (uint32_t f = 0; f < nf; ++f) {
             named.clear();
-            direct_callees(mod_.function(static_cast<FunctionId>(f)).ir, named);
+            queries_.call_graph().callees(static_cast<FunctionId>(f), kNamedEdges, named);
             std::vector<uint32_t>& out = callees[f];
             out.reserve(named.size());
             for (const FunctionId c : named) {
@@ -149,7 +137,7 @@ std::vector<uint64_t> Backend::subroutine_key(uint32_t f, const std::vector<uint
     key.push_back(queries_.fn_owns_rng(static_cast<FunctionId>(f)) ? 1 : 0);
     key.push_back(program_exit_relation(id, home.anchor));
     std::vector<FunctionId> callees;
-    direct_callees(fu.ir, callees);
+    queries_.call_graph().callees(id, kNamedEdges, callees);
     for (const FunctionId c : callees) {
         const auto at = std::ranges::find(scc, static_cast<uint32_t>(c));
         if (at != scc.end()) {
@@ -167,7 +155,7 @@ std::vector<uint64_t> Backend::group_key(uint32_t g, uint32_t anchor) const {
     std::vector<uint64_t> key = code_key(anchor);
     std::vector<FunctionId> callees;
     for (const uint32_t p : sched_state_.groups[g]) {
-        direct_callees(mod_.processes()[p].ir, callees);
+        queries_.call_graph().callees(mod_.processes()[p], kNamedEdges, callees);
     }
     key.push_back(callees.size());
     for (const FunctionId c : callees) {

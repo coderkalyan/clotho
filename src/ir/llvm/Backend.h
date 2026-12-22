@@ -979,10 +979,6 @@ private:
     // -- Subroutines once --
     // Lowered callees first (SCC order) so callers' keys reflect settled callees; cycles are never shared.
 
-    // Every function `ir` names directly: its call, task enable and fork edges,
-    // and the bodies it hands to the Postponed, Reactive and monitor machinery.
-    static void direct_callees(const Ir& ir, std::vector<FunctionId>& out);
-
     // Where each function belongs (subroutine_home_), how many instances each
     // unit has, and the order the functions are lowered in.
     void plan_subroutines();
