@@ -64,8 +64,8 @@ llvm::Constant* Backend::gc_offsets_global(const std::vector<uint32_t>& offsets,
                                     llvm::ConstantArray::get(arr_ty, words), nm);
 }
 
-// LRM 7.8.3. Serialized layout (not storage layout) matching agg_key_bytes and
-// emit_agg_key_bytes / emit_variable_agg_key_bytes arm for arm.
+// LRM 7.8.3. Serialized layout (not storage layout): the bytes rt_key_encode makes of the
+// table collect_key_fields builds for the same type, arm for arm.
 bool Backend::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip) {
     static constexpr size_t npos = ~size_t{ 0 };
     const auto skip = [&](uint32_t bytes) {
