@@ -3,6 +3,7 @@
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <random>
 #include <span>
@@ -12,6 +13,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Subprocess.h"
 #include "ir/Jit.h"
 #include "runtime/Runtime.h"
 
@@ -2774,6 +2776,322 @@ TEST_CASE("assoc nested: deleting from an existing entry wakes waiters") {
         endmodule
     )";
     CHECK(run_capture(src) == "delete(key) 1\ndelete() 2\nthree 3\nproperty 4\nref 5\n");
+}
+
+// A call that has nothing to assign allocates no entry (LRM 7.8.7), and one that has allocates
+// every entry on the way (LRM 6.24.2, 8.16, 21.3.4, 21.6). The designs and the expected output are
+// an independent author's, derived from the LRM alone.
+TEST_CASE("assoc entry: a write that is not made allocates nothing") {
+    SUBCASE("$cast") {
+        constexpr std::string_view src = R"(
+module top;
+  class Base; endclass
+  class Der extends Base; int v = 3; endclass
+  typedef enum {red, green, blue} col_t;
+  Der   c1 [int];
+  Der   c2 [int][int];
+  col_t e1 [int];
+  col_t e2 [int][int];
+  Base  b;
+  Der   d, old;
+  int   k, ok;
+  initial begin
+    b = new; k = 5; k = k + 5;
+    ok = $cast(c1[1], b);
+    $display("cls-fail  ok=%0d o=%0d e=%0d", ok, c1.num(), c1.exists(1));
+    ok = $cast(c2[1][2], b);
+    $display("cls-fail2 ok=%0d o=%0d e=%0d", ok, c2.num(), c2.exists(1));
+    ok = $cast(e1[1], k);
+    $display("enm-fail  ok=%0d o=%0d e=%0d", ok, e1.num(), e1.exists(1));
+    ok = $cast(e2[1][2], k);
+    $display("enm-fail2 ok=%0d o=%0d e=%0d", ok, e2.num(), e2.exists(1));
+    old = new; old.v = 77;
+    c1[5] = old; c2[5][6] = old; e1[5] = green; e2[5][6] = green;
+    ok = $cast(c1[5], b);
+    $display("cls-keep  ok=%0d o=%0d same=%0d v=%0d", ok, c1.num(), c1[5] == old, c1[5].v);
+    ok = $cast(c2[5][6], b);
+    $display("cls-keep2 ok=%0d o=%0d same=%0d", ok, c2.num(), c2[5][6] == old);
+    ok = $cast(e1[5], k);
+    $display("enm-keep  ok=%0d o=%0d v=%s", ok, e1.num(), e1[5].name());
+    ok = $cast(e2[5][6], k);
+    $display("enm-keep2 ok=%0d o=%0d v=%s", ok, e2.num(), e2[5][6].name());
+    d = new; b = d; k = k - 8;
+    ok = $cast(c1[1], b);
+    $display("cls-ok    ok=%0d o=%0d e=%0d same=%0d v=%0d", ok, c1.num(), c1.exists(1), c1[1] == d, c1[1].v);
+    ok = $cast(c2[1][2], b);
+    $display("cls-ok2   ok=%0d o=%0d i=%0d same=%0d", ok, c2.num(), c2[1].num(), c2[1][2] == d);
+    ok = $cast(e1[1], k);
+    $display("enm-ok    ok=%0d o=%0d v=%s", ok, e1.num(), e1[1].name());
+    ok = $cast(e2[1][2], k);
+    $display("enm-ok2   ok=%0d o=%0d i=%0d v=%s", ok, e2.num(), e2[1].num(), e2[1][2].name());
+    ok = $cast(c1[9], null);
+    $display("null-ok   ok=%0d o=%0d e=%0d null=%0d", ok, c1.num(), c1.exists(9), c1[9] == null);
+  end
+endmodule
+)";
+        CHECK(run_capture(src) ==
+              R"(cls-fail  ok=0 o=0 e=0
+cls-fail2 ok=0 o=0 e=0
+enm-fail  ok=0 o=0 e=0
+enm-fail2 ok=0 o=0 e=0
+cls-keep  ok=0 o=1 same=1 v=77
+cls-keep2 ok=0 o=1 same=1
+enm-keep  ok=0 o=1 v=green
+enm-keep2 ok=0 o=1 v=green
+cls-ok    ok=1 o=2 e=1 same=1 v=3
+cls-ok2   ok=1 o=2 i=1 same=1
+enm-ok    ok=1 o=2 v=blue
+enm-ok2   ok=1 o=2 i=1 v=blue
+null-ok   ok=1 o=3 e=1 null=1
+)");
+    }
+    SUBCASE("$sscanf") {
+        constexpr std::string_view src = R"(
+module top;
+  int    s1 [int];
+  int    s2 [int][int];
+  string t1 [int];
+  string t2 [int][int];
+  int    n;
+  initial begin
+    n = $sscanf("abc", "%d", s1[1]);
+    $display("nomatch  n=%0d o=%0d e=%0d", n, s1.num(), s1.exists(1));
+    n = $sscanf("abc", "%d", s2[1][2]);
+    $display("nomatch2 n=%0d o=%0d e=%0d", n, s2.num(), s2.exists(1));
+    n = $sscanf("", "%d", s1[2]);
+    $display("eof      n=%0d o=%0d e=%0d", n, s1.num(), s1.exists(2));
+    n = $sscanf("", "%d", s2[2][3]);
+    $display("eof2     n=%0d o=%0d e=%0d", n, s2.num(), s2.exists(2));
+    n = $sscanf("5 abc", "%d %d", s1[3], s1[4]);
+    $display("first    n=%0d o=%0d e3=%0d e4=%0d v=%0d", n, s1.num(), s1.exists(3), s1.exists(4), s1[3]);
+    n = $sscanf("5 abc", "%d %d", s2[3][3], s2[4][4]);
+    $display("first2   n=%0d o=%0d e3=%0d e4=%0d v=%0d", n, s2.num(), s2.exists(3), s2.exists(4), s2[3][3]);
+    n = $sscanf("abc", "%d %s", s1[7], t1[7]);
+    $display("strfail  n=%0d o=%0d to=%0d", n, s1.num(), t1.num());
+    n = $sscanf("abc", "%d %s", s2[7][7], t2[7][7]);
+    $display("strfail2 n=%0d o=%0d to=%0d", n, s2.num(), t2.num());
+    n = $sscanf("", "%s", t1[8]);
+    $display("streof   n=%0d to=%0d", n, t1.num());
+    n = $sscanf("", "%s", t2[8][8]);
+    $display("streof2  n=%0d to=%0d", n, t2.num());
+    n = $sscanf("hello world", "%s", t1[1]);
+    $display("strok    n=%0d to=%0d v=%s", n, t1.num(), t1[1]);
+    n = $sscanf("hello world", "%s", t2[1][2]);
+    $display("strok2   n=%0d to=%0d ti=%0d v=%s", n, t2.num(), t2[1].num(), t2[1][2]);
+    n = $sscanf("42", "%d", s1[10]);
+    $display("ok       n=%0d o=%0d v=%0d", n, s1.num(), s1[10]);
+    n = $sscanf("42", "%d", s2[10][11]);
+    $display("ok2      n=%0d o=%0d i=%0d v=%0d", n, s2.num(), s2[10].num(), s2[10][11]);
+    s1[20] = 99; s2[20][21] = 99;
+    n = $sscanf("abc", "%d", s1[20]);
+    $display("keep     n=%0d o=%0d v=%0d", n, s1.num(), s1[20]);
+    n = $sscanf("abc", "%d", s2[20][21]);
+    $display("keep2    n=%0d o=%0d v=%0d", n, s2.num(), s2[20][21]);
+  end
+endmodule
+)";
+        CHECK(run_capture(src) ==
+              R"(nomatch  n=0 o=0 e=0
+nomatch2 n=0 o=0 e=0
+eof      n=-1 o=0 e=0
+eof2     n=-1 o=0 e=0
+first    n=1 o=1 e3=1 e4=0 v=5
+first2   n=1 o=1 e3=1 e4=0 v=5
+strfail  n=0 o=1 to=0
+strfail2 n=0 o=1 to=0
+streof   n=-1 to=0
+streof2  n=-1 to=0
+strok    n=1 to=1 v=hello
+strok2   n=1 to=1 ti=1 v=hello
+ok       n=1 o=2 v=42
+ok2      n=1 o=2 i=1 v=42
+keep     n=0 o=3 v=99
+keep2    n=0 o=3 v=99
+)");
+    }
+    SUBCASE("$value$plusargs and mailbox") {
+        constexpr std::string_view src = R"(
+module top;
+  int    a1 [int];
+  int    a2 [int][int];
+  mailbox #(int) mb;
+  int    n;
+  initial begin
+    n = $value$plusargs("ALLOC_ORACLE_NOSUCH=%d", a1[1]);
+    $display("pa      n=%0d o=%0d e=%0d", n, a1.num(), a1.exists(1));
+    n = $value$plusargs("ALLOC_ORACLE_NOSUCH=%d", a2[1][2]);
+    $display("pa2     n=%0d o=%0d e=%0d", n, a2.num(), a2.exists(1));
+    a1[5] = 88; a2[5][6] = 88;
+    n = $value$plusargs("ALLOC_ORACLE_NOSUCH=%d", a1[5]);
+    $display("pakeep  n=%0d o=%0d v=%0d", n, a1.num(), a1[5]);
+    n = $value$plusargs("ALLOC_ORACLE_NOSUCH=%d", a2[5][6]);
+    $display("pakeep2 n=%0d o=%0d v=%0d", n, a2.num(), a2[5][6]);
+    mb = new;
+    mb.put(42);
+    n = mb.try_get(a1[6]);
+    $display("tryget  ok=%0d o=%0d v=%0d mb=%0d", n > 0, a1.num(), a1[6], mb.num());
+    mb.put(7);
+    n = mb.try_peek(a2[6][7]);
+    $display("trypeek ok=%0d o=%0d i=%0d v=%0d mb=%0d", n > 0, a2.num(), a2[6].num(), a2[6][7], mb.num());
+    n = mb.try_get(a1[5]);
+    $display("tryget2 ok=%0d v=%0d mb=%0d", n > 0, a1[5], mb.num());
+    mb.put(9);
+    n = mb.try_get(a2[8][9]);
+    $display("tryget3 ok=%0d o=%0d i=%0d v=%0d mb=%0d", n > 0, a2.num(), a2[8].num(), a2[8][9], mb.num());
+  end
+endmodule
+)";
+        CHECK(run_capture(src) ==
+              R"(pa      n=0 o=0 e=0
+pa2     n=0 o=0 e=0
+pakeep  n=0 o=1 v=88
+pakeep2 n=0 o=1 v=88
+tryget  ok=1 o=2 v=42 mb=0
+trypeek ok=1 o=2 i=1 v=7 mb=1
+tryget2 ok=1 v=7 mb=0
+tryget3 ok=1 o=3 i=1 v=9 mb=0
+)");
+    }
+}
+
+TEST_CASE("assoc entry: a system call that writes its argument allocates every entry on the way") {
+    std::string       src = R"(
+module top;
+  class Base; endclass
+  class Der extends Base; int v = 3; endclass
+  typedef enum {red, green, blue} col_t;
+  string    ms [int][int];
+  int       mi [int][int];
+  Der       md [int][int];
+  col_t     me [int][int];
+  bit [7:0] mf [int][int];
+  bit [7:0] mr [int][int];
+  bit [7:0] g1 [int], r1 [int];
+  Base b; Der d;
+  int k, n, fd;
+  initial begin
+    $sformat(ms[1][2], "v=%0d", 5);
+    $swrite(ms[3][4], "w=%0d", 6);
+    $display("fmt    o=%0d i1=%0d i3=%0d %s %s", ms.num(), ms[1].num(), ms[3].num(), ms[1][2], ms[3][4]);
+    n = $sscanf("12 34", "%d %d", mi[1][1], mi[2][2]);
+    $display("scan   n=%0d o=%0d i=%0d,%0d v=%0d,%0d", n, mi.num(), mi[1].num(), mi[2].num(), mi[1][1], mi[2][2]);
+    d = new; b = d;
+    n = $cast(md[1][2], b);
+    $display("castc  n=%0d o=%0d i=%0d v=%0d", n, md.num(), md[1].num(), md[1][2].v);
+    k = 1; k = k + 1;
+    n = $cast(me[1][2], k);
+    $display("caste  n=%0d o=%0d i=%0d v=%s", n, me.num(), me[1].num(), me[1][2].name());
+    fd = $fopen("@FILE@", "w"); $fwrite(fd, "a"); $fclose(fd);
+    fd = $fopen("@FILE@", "r"); n = $fgets(mf[1][2], fd); $fclose(fd);
+    $display("fgets  n=%0d o=%0d i=%0d v=%h", n, mf.num(), mf[1].num(), mf[1][2]);
+    fd = $fopen("@FILE@", "r"); n = $fread(mr[1][2], fd); $fclose(fd);
+    $display("fread  n=%0d o=%0d i=%0d v=%h", n, mr.num(), mr[1].num(), mr[1][2]);
+    fd = $fopen("@FILE@", "r"); n = $fgets(g1[1], fd); $fclose(fd);
+    $display("fgets1 n=%0d o=%0d v=%h", n, g1.num(), g1[1]);
+    fd = $fopen("@FILE@", "r"); n = $fread(r1[1], fd); $fclose(fd);
+    $display("fread1 n=%0d o=%0d v=%h", n, r1.num(), r1[1]);
+  end
+endmodule
+)";
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".txt")).generic_string();
+    for (size_t at; (at = src.find("@FILE@")) != std::string::npos;) {
+        src.replace(at, 6, path);
+    }
+    const std::string out = run_capture(src);
+    std::remove(path.c_str());
+    CHECK(out ==
+          R"(fmt    o=2 i1=1 i3=1 v=5 w=6
+scan   n=2 o=2 i=1,1 v=12,34
+castc  n=1 o=1 i=1 v=3
+caste  n=1 o=1 i=1 v=blue
+fgets  n=1 o=1 i=1 v=61
+fread  n=1 o=1 i=1 v=61
+fgets1 n=1 o=1 v=61
+fread1 n=1 o=1 v=61
+)");
+}
+
+// The same for a target that is only part of an entry. The first two calls convert nothing.
+TEST_CASE("assoc entry: $sscanf into part of an entry") {
+    CHECK(run_capture(R"(
+module top;
+  typedef struct { string s; bit [15:0] w; } st_t;
+  bit [15:0] v[int]; int q[int][$]; st_t st[int]; string t[int]; int a[int];
+  int n, calls;
+  function automatic int key(int k); calls++; return k; endfunction
+  initial begin
+    n = $sscanf("qq", "%h", v[1][7:0]);                $display("select %0d %0d", n, v.num());
+    n = $sscanf("qq", "%d", q[1][0]);                  $display("queue %0d %0d", n, q.num());
+    n = $sscanf("qq 5", "%d %s", st[1].w, st[1].s);    $display("member %0d %0d", n, st.num());
+    v[2] = 16'hffff; q[2].push_back(4); t[2] = "old";
+    n = $sscanf("a5", "%h", v[1][7:0]);                $display("select %0d %0d %h", n, v.num(), v[1]);
+    n = $sscanf("a5", "%h", v[2][7:0]);                $display("select %0d %0d %h", n, v.num(), v[2]);
+    n = $sscanf("7", "%d", q[2][0]);                   $display("queue %0d %0d %0d", n, q.num(), q[2][0]);
+    n = $sscanf("5 ab", "%d %s", st[1].w, st[1].s);    $display("member %0d %0d %0d %s", n, st.num(), st[1].w, st[1].s);
+    n = $sscanf("", "%s", t[2]);                       $display("keep %0d %0d %s", n, t.num(), t[2]);
+    n = $sscanf("5 6", "%d %d", a[1], a[1]);           $display("twice %0d %0d %0d", n, a.num(), a[1]);
+    n = $sscanf("8", "%d", a[key(3)]);                 $display("index %0d %0d %0d", n, calls, a[3]);
+  end
+endmodule
+)") == "select 0 0\nqueue 0 0\nmember 0 0\n"
+       "select 1 2 00a5\nselect 1 2 ffa5\nqueue 1 1 7\nmember 2 1 5 ab\n"
+       "keep -1 1 old\ntwice 2 1 6\nindex 1 1 8\n");
+}
+
+// The LRM does not say whether a read that gets nothing assigns its target (21.3.4.2, 21.3.4.4).
+// Clotho leaves the target alone.
+TEST_CASE("assoc entry: $fgets and $fread at end of file allocate nothing") {
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".txt")).generic_string();
+    const std::string out = run_capture(R"(
+module top;
+  bit [7:0] a[int], b[int][int]; string s[int]; int n, fd;
+  initial begin
+    fd = $fopen(")" + path + R"(", "w"); $fclose(fd);
+    fd = $fopen(")" + path + R"(", "r");
+    n = $fgets(a[1], fd);    $display("%0d %0d", n, a.num());
+    n = $fgets(b[1][2], fd); $display("%0d %0d", n, b.num());
+    n = $fgets(s[1], fd);    $display("%0d %0d", n, s.num());
+    n = $fread(a[1], fd);    $display("%0d %0d", n, a.num());
+    n = $fread(b[1][2], fd); $display("%0d %0d", n, b.num());
+    a[1] = 8'haa; s[1] = "old";
+    n = $fgets(a[1], fd); n = $fread(a[1], fd); n = $fgets(s[1], fd);
+    $display("%h %s", a[1], s[1]);
+    $fclose(fd);
+  end
+endmodule
+)");
+    std::remove(path.c_str());
+    CHECK(out == "0 0\n0 0\n0 0\n0 0\n0 0\naa old\n");
+}
+
+// The argument is a `ref` (LRM 15.4.6, 15.4.8), and passing an entry by reference allocates it
+// (7.8.7), so an empty mailbox makes no difference. The index is evaluated once.
+TEST_CASE("assoc entry: try_get and try_peek on an empty mailbox allocate the entry") {
+    CHECK(run_capture(R"(
+module top;
+  typedef struct { int x; string s; int q[$]; } st_t;
+  typedef int iq_t[$];
+  mailbox #(int) mi = new; mailbox #(string) ms = new; mailbox #(st_t) mt = new; mailbox #(iq_t) mq = new;
+  int i[int], ii[int][int]; string s[int]; st_t t[int]; iq_t q[int];
+  int n, calls;
+  function automatic int key(int k); calls++; return k; endfunction
+  initial begin
+    n = mi.try_get(i[1]);     $display("%0d %0d %0d", n, i.num(), i[1]);
+    n = mi.try_peek(i[2]);    $display("%0d %0d %0d", n, i.num(), i[2]);
+    n = mi.try_get(ii[1][2]); $display("%0d %0d %0d", n, ii.num(), ii[1].num());
+    n = ms.try_get(s[1]);     $display("%0d %0d '%s'", n, s.num(), s[1]);
+    n = mt.try_get(t[1]);     $display("%0d %0d %0d", n, t.num(), t[1].q.size());
+    n = mq.try_get(q[1]);     $display("%0d %0d %0d", n, q.num(), q[1].size());
+    i[1] = 5; s[1] = "ab"; t[1].x = 6; t[1].s = "cd"; t[1].q = {7, 8}; q[1] = {9, 10};
+    n = mi.try_get(i[1]); n = ms.try_get(s[1]); n = mt.try_get(t[1]); n = mq.try_get(q[1]);
+    $display("%0d %s %0d %s %0d %0d %0d %0d", i[1], s[1], t[1].x, t[1].s, t[1].q[0], t[1].q[1], q[1][0], q[1][1]);
+    n = mi.try_get(i[key(3)]); mi.put(4); n = mi.try_get(i[key(4)]);
+    $display("%0d %0d %0d", calls, i.num(), i[4]);
+  end
+endmodule
+)") == "0 1 0\n0 2 0\n0 1 1\n0 1 ''\n0 1 0\n0 1 0\n5 ab 6 cd 7 8 9 10\n2 4 4\n");
 }
 
 // `a[i] += x` is `a[i] = a[i] + x` with the index evaluated once (LRM 11.4.1): the write goes to

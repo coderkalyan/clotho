@@ -339,6 +339,8 @@ bool Lowerer::names_assoc_entry(const slang::ast::Expression& e) {
         }
         if (cur->kind == ExpressionKind::ElementSelect) {
             cur = &cur->as<slang::ast::ElementSelectExpression>().value();
+        } else if (cur->kind == ExpressionKind::RangeSelect) {
+            cur = &cur->as<slang::ast::RangeSelectExpression>().value();
         } else if (cur->kind == ExpressionKind::MemberAccess &&
                    cur->as<MemberAccessExpression>().member.kind != SymbolKind::ClassProperty) {
             cur = &cur->as<MemberAccessExpression>().value();
