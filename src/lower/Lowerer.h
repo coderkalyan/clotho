@@ -1965,6 +1965,8 @@ private:
 
     static bool is_assoc_element_select(const slang::ast::Expression& e);
 
+    static bool names_assoc_entry(const slang::ast::Expression& e);
+
     static bool is_string_expr(const slang::ast::Expression& e);
 
     static bool is_string_nba_place(const Expression& e);

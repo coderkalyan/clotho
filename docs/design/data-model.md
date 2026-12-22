@@ -85,6 +85,10 @@ exist, for every entry on the path:
 | `Create` | allocated (LRM 7.8.7) | stores, `ref` actuals, methods that grow a container |
 | `Existing` | nothing happens, nothing allocated | `delete` |
 
+A call that may have nothing to write (`$cast`, `$sscanf`, `$value$plusargs`, `$fgets`,
+`$fread`) reads its target first, and walks the path again with `Create` only once it
+knows that it writes.
+
 A `ref` argument is the one holder of an address past an operation. It checks that
 the container has not changed shape since it was bound.
 

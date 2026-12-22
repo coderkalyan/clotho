@@ -328,6 +328,28 @@ bool Lowerer::is_assoc_element_select(const slang::ast::Expression& e) {
     return e.kind == ExpressionKind::ElementSelect && is_assoc(e.as<slang::ast::ElementSelectExpression>().value());
 }
 
+// Whether an lvalue is an associative-array entry or lies in one, so that writing it
+// allocates the entry (LRM 7.8.7). A class property is storage of its object, wherever
+// the handle to the object was read from.
+bool Lowerer::names_assoc_entry(const slang::ast::Expression& e) {
+    const slang::ast::Expression* cur = &e;
+    while (true) {
+        if (is_assoc_element_select(*cur)) {
+            return true;
+        }
+        if (cur->kind == ExpressionKind::ElementSelect) {
+            cur = &cur->as<slang::ast::ElementSelectExpression>().value();
+        } else if (cur->kind == ExpressionKind::RangeSelect) {
+            cur = &cur->as<slang::ast::RangeSelectExpression>().value();
+        } else if (cur->kind == ExpressionKind::MemberAccess &&
+                   cur->as<MemberAccessExpression>().member.kind != SymbolKind::ClassProperty) {
+            cur = &cur->as<MemberAccessExpression>().value();
+        } else {
+            return false;
+        }
+    }
+}
+
 // True if an expression is of the dynamic `string` type (LRM 6.16).
 bool Lowerer::is_string_expr(const slang::ast::Expression& e) {
     return e.type->getCanonicalType().isString();

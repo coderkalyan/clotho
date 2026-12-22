@@ -642,8 +642,7 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
         if (ct.isUnpackedArray() || ct.isUnpackedStruct() || ct.isUnpackedUnion()) {
             fail("$fscanf / $sscanf into an unpacked aggregate destination is not supported");
         }
-        // TODO(#213): a conversion that runs writes its target, one that does not leaves it alone.
-        outs.push_back(lower_lvalue(*a, b, Access::Read));
+        outs.push_back(lower_lvalue(*a, b, Access::Write));
     }
     return b.scanf(source, is_sscanf, fmt, outs, std::string_view(convs.data(), convs.size()), l);
 }
@@ -1208,8 +1207,17 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
     const ir::Index int1    = b.constant(svint_to_ref(slang::SVInt(32, 1, true), int_ty), l);
     const ir::Index int0    = b.constant(svint_to_ref(slang::SVInt(32, 0, true), int_ty), l);
     const ir::Ref   dest_ty = lower_type(*dest_expr.type);
-    // TODO(#213): a valid cast writes the destination, an invalid one leaves it alone.
-    const ir::Index dst = lower_lvalue(dest_expr, b, Access::Read);
+    const ir::Index dst     = lower_lvalue(dest_expr, b, Access::Write);
+    // An invalid cast leaves the destination unchanged (LRM 6.24.2, 8.16): it is not
+    // assigned, so an absent entry of an associative array is not allocated.
+    const auto store_if = [&](ir::Index valid, ir::Index value) {
+        b.open_region();
+        b.binary(ir::Inst::Tag::Store, dst, value, l);
+        const ir::ExtraSlice then_r = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice else_r = b.close_region();
+        b.cond(valid, then_r, else_r, l);
+    };
     // True for an interface class type (LRM 8.26). `isClass()` holds for one too,
     // so every place that reasons about class identity has to distinguish them.
     const auto is_iface_class = [](const slang::ast::Type& t) {
@@ -1251,12 +1259,10 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
             }
             return int0;
         }
-        // Case 2: only the object's own class decides. Assign on success, keep
-        // the current value on failure.
+        // Case 2: only the object's own class decides.
         const ir::Index valid =
           dest_iface ? b.class_implements(src, dest_ty, l) : b.class_is_a(src, dest_ty, l);
-        const ir::Index cur = b.unary(ir::Inst::Tag::Load, dst, l);
-        b.binary(ir::Inst::Tag::Store, dst, b.select(valid, src, cur, l), l);
+        store_if(valid, src);
         if (task_form) {
             emit_cast_fatal_unless(valid, call, b, l);
         }
@@ -1264,11 +1270,9 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
     }
     const ir::Index conv = coerce(lower_expr(src_expr, b), *src_expr.type, dest_ty, b, l);
     const ir::Ref   bit1 = make_int_type(1, false);
-    // Assign the value on success; keep the current dest on failure. The task form
-    // reports a failure; the function form answers 0.
+    // The task form reports a failure; the function form answers 0.
     const auto assign_if_valid = [&](ir::Index valid) {
-        const ir::Index cur = b.unary(ir::Inst::Tag::Load, dst, l);
-        b.binary(ir::Inst::Tag::Store, dst, b.select(valid, conv, cur, l), l);
+        store_if(valid, conv);
         if (task_form) {
             emit_cast_fatal_unless(valid, call, b, l);
         }
@@ -1892,8 +1896,9 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         if (args.size() != 2) {
             fail("$fgets expects two arguments (str, fd)");
         }
-        // TODO(#213): a read that gets characters writes the target, one at end of file does not.
-        const ir::Index dst = lower_lvalue(*args[0], b, Access::Read);
+        // NOTE: the LRM does not say what a read that gets nothing does to the target
+        // (21.3.4.2); it leaves it alone.
+        const ir::Index dst = lower_lvalue(*args[0], b, Access::Write);
         const ir::Index fd  = lower_expr(*args[1], b);
         return b.fgets(dst, fd, l);
     }
@@ -1992,8 +1997,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
                  " into a real variable is not supported");
         }
         const std::string_view prefix = us.substr(0, pct);
-        // TODO(#213): a match writes the target, no match leaves it alone.
-        const ir::Index dst = lower_lvalue(*args[1], b, Access::Read);
+        const ir::Index        dst    = lower_lvalue(*args[1], b, Access::Write);
         return b.value_plusargs(dst, prefix, conv, l);
     }
 
@@ -2063,8 +2067,8 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         if (args.size() != 2) {
             fail("$fread into a scalar variable takes exactly two arguments");
         }
-        // TODO(#213): a read that gets bytes writes the target, one at end of file does not.
-        const ir::Index dst = lower_lvalue(target, b, Access::Read);
+        // NOTE: as for $fgets, a read that gets nothing leaves the target alone (21.3.4.4).
+        const ir::Index dst = lower_lvalue(target, b, Access::Write);
         const ir::Index fd  = lower_expr(*args[1], b);
         return b.fread_word(dst, fd, l);
     }
