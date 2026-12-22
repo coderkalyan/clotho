@@ -394,8 +394,8 @@ llvm::Constant* Backend::const_slot(const SignalSlot& s, std::span<const uint8_t
     return const_leaf(s.slot_ty, s.width, s.four_state, s.has_z, planes);
 }
 
-// The storage type is passed in rather than rebuilt: agg_storage_ty mints a fresh StructType
-// per call, so only the signal's own type has the right identity.
+// Decodes the planes at `cursor` into a constant of `storage`, the layout of `type` in the
+// signal being initialized.
 llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {

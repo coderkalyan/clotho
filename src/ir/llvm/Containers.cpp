@@ -62,7 +62,7 @@ Backend::ContainerFmt Backend::container_fmt(Ref container_type) {
     return cf;
 }
 
-// Built against the caller's exact `storage` LLVM type (agg_storage_ty mints a fresh StructType per call).
+// The power-on image of `type` in the layout `storage`.
 llvm::Constant* Backend::agg_proto_const(Ref type, llvm::Type* storage) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
