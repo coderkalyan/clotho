@@ -2501,6 +2501,7 @@ concat o=1 i=1 v=a x=5
 concat2 o=3 i=1,1 v=3,c
 )");
     }
+}
 
 // first/last/next/prev answer from the array's current contents (LRM 7.9.4-7.9.7) after any inserts
 // and deletes (LRM 7.9.2) made since an earlier traversal, including a delete of the entry just
