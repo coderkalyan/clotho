@@ -1452,7 +1452,7 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
         }
         const ir::Index rhs   = lower_expr(a.right(), b);
         const ir::Index ticks = scaled_delay(*delay, b);
-        b.store_inertial_delay(lower_lvalue(left, b, Access::Read), rhs, ticks, l);
+        b.store_inertial_delay(lower_lvalue(left, b, Access::Write), rhs, ticks, l);
         add_continuous_process(continuous_events(e), l, b);
         return;
     }

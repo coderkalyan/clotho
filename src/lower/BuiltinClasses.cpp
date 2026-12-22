@@ -675,7 +675,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     // through its own runtime verb, and an aggregate goes leaf-wise (or one
     // memcpy when it owns no heap).
     const auto store_dest = [&](const Expression& d, ir::Index value) {
-        const ir::Index dst = lower_lvalue(d, b, Access::Read);
+        const ir::Index dst = lower_lvalue(d, b, Access::Write);
         switch (value_cat(elem_ty)) {
             case ValueCat::scalar:
             case ValueCat::string:

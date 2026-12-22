@@ -145,7 +145,7 @@ void Lowerer::emit_fixed_array_into_queue(ir::Index         dst,
 // reach here.
 ir::Index Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const ir::Index     dst = lower_lvalue(a.left(), b, Access::Read);
+    const ir::Index     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
         // `d <= other` (LRM 7.5, 10.4.2): a container's value is a heap handle,
@@ -1120,7 +1120,7 @@ void Lowerer::append_queue_pieces(ir::Index dst, const Expression& e, ir::Ref qt
 // not reach here.
 ir::Index Lowerer::lower_queue_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const ir::Index     dst = lower_lvalue(a.left(), b, Access::Read);
+    const ir::Index     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       qty = lower_type(*a.left().type);
     const Expression&   rhs = unwrap_conversion(a.right());
     if (a.isNonBlocking()) {
@@ -1195,7 +1195,7 @@ void Lowerer::emit_queue_store(ir::Index         dst,
 // are ordinary Stores over an AssocSelect and do not reach here.
 ir::Index Lowerer::lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const ir::Index     dst = lower_lvalue(a.left(), b, Access::Read);
+    const ir::Index     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
         if (as_assignment_pattern(a.right()) != nullptr) {
@@ -1411,7 +1411,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
         if (karg->kind == slang::ast::ExpressionKind::Assignment) {
             karg = &karg->as<AssignmentExpression>().left();
         }
-        const ir::Index key_lv = lower_lvalue(*karg, b, Access::Read);
+        const ir::Index key_lv = lower_lvalue(*karg, b, Access::Write);
         using Step             = ir::Builder::AssocStep;
         const Step step        = name == "first"  ? Step::First
                                  : name == "last" ? Step::Last

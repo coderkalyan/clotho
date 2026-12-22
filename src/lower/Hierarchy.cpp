@@ -1472,7 +1472,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // store. Port types are equivalent (LRM 23.3.3), so both sides
                 // share the recursive storage layout (a plain unpacked array is
                 // trivially copyable, so emit_port_agg_copy memcpy's it).
-                const ir::Index dst = lower_lvalue(a.left(), b, Access::Read);
+                const ir::Index dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Index src = port_lvalue(Access::Read);
                 emit_port_agg_copy(dst, src, lower_type(*a.left().type), b, l);
             } else if (a.left().kind == ExpressionKind::Concatenation) {
@@ -1484,7 +1484,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 store_concat(a.left().as<ConcatenationExpression>(), val, ir::Inst::Tag::Store, b, l);
             } else {
                 const ir::Index val = port_rvalue();
-                const ir::Index dst = lower_lvalue(a.left(), b, Access::Read);
+                const ir::Index dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Index src = lower_port_output(a, val, b);
                 // The copy is an implicit continuous assignment (LRM 4.9.6), so a `force`
                 // on the variable it drives overrides it and a `release` re-evaluates it
@@ -1562,9 +1562,9 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const Expression& src = unwrap_conversion(*expr);
                 const ir::Index   av =
                   is_struct_lvalue_shape(src) ? lower_lvalue(src, b, Access::Read) : agg_input_actual(src, ty, b, l);
-                emit_port_agg_copy(port_lvalue(Access::Read), av, ty, b, l);
+                emit_port_agg_copy(port_lvalue(Access::Write), av, ty, b, l);
             } else {
-                const ir::Index dst = port_lvalue(Access::Read);
+                const ir::Index dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
                 b.binary(ir::Inst::Tag::Store, dst, val, l);
             }

@@ -421,7 +421,7 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, ir::Builder& b) {
             place->write(nv, b, l);
             return pre ? nv : cur;
         }
-        const ir::Index lv  = lower_lvalue(u.operand(), b, Access::Read);
+        const ir::Index lv  = lower_lvalue(u.operand(), b, Access::Write);
         const ir::Index cur = b.unary(T::Load, lv, l);
         // `i++` is the read-modify-write `i = i + 1`, so a forced/assigned
         // target drops the update while keeping the expression's value (LRM
@@ -1520,7 +1520,7 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
     const ir::Ref  slice_ty = lower_type(*rs.type);
     const ir::Type at       = std::get<ir::Type>(module_.pool.get(arr_ty));
     const ir::Type st       = std::get<ir::Type>(module_.pool.get(slice_ty));
-    const ir::Index     arr_lv   = lower_lvalue(rs.value(), b, Access::Read);
+    const ir::Index     arr_lv   = lower_lvalue(rs.value(), b, into_slice ? Access::Write : Access::Read);
     const ir::SourceLoc il  = loc(rs.left());
 
     uint32_t  n;
@@ -2044,8 +2044,8 @@ void Lowerer::dispatch_pattern_preds(const slang::ast::PatternCaseStatement& c,
 // struct member access (`x.outer.inner`) composes for free: the base
 // lvalue is itself a part-select, and part-select-of-a-part-select
 // already works (the same shape a multi-dimensional packed select uses).
-// `access` only selects the wording of the LRM 11.9 diagnostic (see
-// check_union_tag); the guard itself is identical for a read and a write.
+// `access` continues down to the base and selects the wording of the LRM 11.9
+// diagnostic (see check_union_tag); the guard itself is identical for both.
 ir::Index Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
                                        ir::Builder&                  b,
                                        ir::SourceLoc                 l,
@@ -2096,7 +2096,7 @@ ir::Index Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
     // overlay the LSB), so it flows to the flat part-select path below — an
     // unpacked union lowers to the same flat plane value as a packed union
     // (max member width / domain), just with possibly-different member widths.
-    const ir::Index base = lower_lvalue(ma.value(), b, Access::Read);
+    const ir::Index base = lower_lvalue(ma.value(), b, access);
     // Every tagged-union member access — read, write, ref argument, force,
     // $fread target — funnels through here, so this is the one place the LRM
     // 11.9 tag check has to be planted.
@@ -2122,7 +2122,7 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
             // $sformat, $*scanf, ... destinations) as an AssignmentExpression
             // whose left side is the target lvalue, the same shape a user
             // task's output actual has. Unwrap to the target.
-            return lower_lvalue(expr.as<AssignmentExpression>().left(), b, Access::Read);
+            return lower_lvalue(expr.as<AssignmentExpression>().left(), b, access);
         case ExpressionKind::NamedValue:
         case ExpressionKind::HierarchicalValue:
             // A hierarchical lvalue (`top.u1.sig = …`, LRM 23.6) writes the
@@ -2145,7 +2145,7 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
         }
         case ExpressionKind::RangeSelect: {
             const RangeSelectExpression& rs   = expr.as<RangeSelectExpression>();
-            const ir::Index              base = lower_lvalue(rs.value(), b, Access::Read);
+            const ir::Index              base = lower_lvalue(rs.value(), b, access);
             return lower_range_select(rs, base, b, l);
         }
         case ExpressionKind::MemberAccess:

@@ -1903,7 +1903,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, ir::Builder
             // needs the handle's own randomize, which is a virtual dispatch here.
             fail("std::randomize of a class handle is not supported");
         }
-        emit_rand_value(lower_lvalue(target, b, Access::Read), ty, drawer, b, loc(target));
+        emit_rand_value(lower_lvalue(target, b, Access::Write), ty, drawer, b, loc(target));
     }
     return b.constant(module_.pool.put_int(lower_type(*call.type), 1), l);
 }

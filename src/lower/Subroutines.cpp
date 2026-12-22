@@ -2500,7 +2500,7 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
                 outs.push_back(oc);
                 continue;
             }
-            args.push_back(lower_lvalue(src, b, Access::Read));
+            args.push_back(lower_lvalue(src, b, Access::Write));
             continue;
         }
         if (dir == slang::ast::ArgumentDirection::In) {
@@ -2583,7 +2583,7 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
             // A fixed-size output formal bound to a dynamic array or queue: the actual
             // is assigned from the formal and takes its size (LRM 7.5.1, 7.10.2).
             emit_fixed_place_into_container(
-              lower_lvalue(*oc.actual, b, Access::Read), oc.actual_ty, oc.temp, oc.agg_ty, b, l);
+              lower_lvalue(*oc.actual, b, Access::Write), oc.actual_ty, oc.temp, oc.agg_ty, b, l);
             continue;
         }
         if (oc.is_agg && is_positional_array_slice(*oc.actual)) {
@@ -2594,7 +2594,7 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
                                     /*into_slice=*/true, ir::Inst::Tag::Store, b, l);
             continue;
         }
-        const ir::Index dst = lower_lvalue(*oc.actual, b, Access::Read);
+        const ir::Index dst = lower_lvalue(*oc.actual, b, Access::Write);
         if (oc.is_container) {
             emit_container_place_copy(dst, oc.actual_ty, oc.temp, lower_type(*oc.formal_ty), b, l);
             continue;
@@ -2765,7 +2765,7 @@ ir::Index Lowerer::lower_ref_actual(const Expression& actual, ir::Builder& b) {
         fail("ref argument actual must be a whole variable, element, member or "
              "class property, not a bit or part select");
     }
-    return lower_lvalue(*a, b, Access::Read);
+    return lower_lvalue(*a, b, Access::Write);
 }
 
 // A fresh, anonymous storage cell for an output / inout call argument, returned
