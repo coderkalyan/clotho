@@ -47,6 +47,38 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
+# A Debug build is the one rebuilt after every edit, so it uses ccache and lld where they
+# are installed. CI and release builds are Release and choose their own.
+#
+# The cache is shared between checkouts in one directory (worktrees): ccache makes paths
+# below it relative and leaves the build directory out of the key. The debug info then
+# names the sources relative to the build directory, or a cached object would name the
+# checkout that compiled it. An object compiled with a precompiled header is not shared.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+  find_program(CLOTHO_CCACHE ccache)
+  if(CLOTHO_CCACHE AND NOT DEFINED CMAKE_C_COMPILER_LAUNCHER AND NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
+    execute_process(COMMAND "${CLOTHO_CCACHE}" --version OUTPUT_VARIABLE clotho_ccache_version)
+    string(REGEX MATCH "[0-9]+[.][0-9]+" clotho_ccache_version "${clotho_ccache_version}")
+    if(clotho_ccache_version VERSION_GREATER_EQUAL 4.8) # the first to take settings as arguments
+      get_filename_component(clotho_checkouts "${CMAKE_CURRENT_SOURCE_DIR}" DIRECTORY)
+      set(CMAKE_CXX_COMPILER_LAUNCHER
+          "${CLOTHO_CCACHE}" "base_dir=${clotho_checkouts}" hash_dir=false
+          sloppiness=pch_defines,time_macros,include_file_mtime,include_file_ctime)
+      set(CMAKE_C_COMPILER_LAUNCHER ${CMAKE_CXX_COMPILER_LAUNCHER})
+      add_compile_options(-ffile-compilation-dir=.)
+      message(STATUS "Debug build: compiling through ${CLOTHO_CCACHE}")
+    endif()
+  endif()
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT DEFINED CMAKE_LINKER_TYPE)
+    get_filename_component(clotho_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    find_program(CLOTHO_LLD ld.lld HINTS "${clotho_compiler_dir}")
+    if(CLOTHO_LLD)
+      set(CMAKE_LINKER_TYPE LLD) # ignored by CMake before 3.29
+      message(STATUS "Debug build: linking with ${CLOTHO_LLD}")
+    endif()
+  endif()
+endif()
+
 # Every build type keeps assert() live, shipped builds included: a violated
 # invariant stops the program and reports where (docs/PRINCIPLES.md), and an
 # assertion compiled out of the binary users run cannot. Measured against
@@ -747,8 +779,8 @@ target_precompile_headers(clotho PRIVATE src/lower/Lowerer.h)
 set_source_files_properties(src/Diagnostic.cpp src/SourceContext.cpp src/SourceMap.cpp src/Sva.cpp
   TARGET_DIRECTORY clotho PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 # ccache caches a file compiled against a Clang PCH only when the PCH carries no
-# timestamp (https://ccache.dev/manual/4.7.4.html#_precompiled_headers); CI sets
-# the matching CCACHE_SLOPPINESS.
+# timestamp (https://ccache.dev/manual/4.7.4.html#_precompiled_headers); CI and
+# the Debug build (above) set the matching sloppiness.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_options(clotho_ir PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
   target_compile_options(clotho PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
