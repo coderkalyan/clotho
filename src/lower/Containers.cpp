@@ -309,6 +309,7 @@ ir::Index Lowerer::lower_dyn_array_method(std::string_view      name,
         return b.convert(b.dyn_array_size(arr, aty, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "delete") {
+        b.delete_receiver(arr);
         return b.dyn_array_delete(arr, aty, l);
     }
     if (name == "reverse") {
@@ -1351,6 +1352,7 @@ ir::Index Lowerer::lower_queue_method(std::string_view      name,
     }
     if (name == "delete") {
         // q.delete() clears all; q.delete(i) removes one element.
+        b.delete_receiver(q);
         if (args.size() > 1) {
             return b.queue_delete(q, lower_index(*args[1], b), /*has_idx*/ true, qty, l);
         }
@@ -1399,6 +1401,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
     }
     if (name == "delete") {
         // a.delete() clears all; a.delete(k) removes one entry.
+        b.delete_receiver(a);
         if (args.size() > 1) {
             return b.assoc_delete(a, lower_assoc_key(*args[1], aty, b, l), /*has_key*/ true, aty, l);
         }

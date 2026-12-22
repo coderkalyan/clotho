@@ -204,23 +204,27 @@ void Backend::denormalize_assoc_key(llvm::Value*  kptr,
 
 Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     const SourceText at{ .where = "<unknown>" };
-    const bool constructs = lv.assoc_elem_type != Ref::Invalid && types::has_ctor_leaf(mod_.pool, lv.assoc_elem_type);
-    AssocKey   key;
+    const bool create = for_write && !lv.assoc_erase;
+    const bool erase  = for_write && lv.assoc_erase;
+    // LRM Table 6-7. The value of an absent entry is an event, which no constant stands for.
+    const bool makes_default =
+      !create && !erase && lv.assoc_elem_type != Ref::Invalid && types::has_ctor_leaf(mod_.pool, lv.assoc_elem_type);
+    AssocKey key;
     if (!lv.assoc_default) {
         key = normalize_assoc_key_value(lv.assoc_key_arg, lv.assoc_key_type);
         // The runtime finds out itself whether a raw key is valid, and the null slot it returns
         // for an invalid one says so, except where a null slot is replaced below.
-        if (key.raw && key.fallible && (constructs || sanitizer_on(config_.sanitizers, Sanitizer::Bounds))) {
+        if (key.raw && key.fallible && (makes_default || sanitizer_on(config_.sanitizers, Sanitizer::Bounds))) {
             key.valid = raw_key_valid(key);
         }
         emit_assoc_key_bounds_check(key.valid, lv, for_write);
     }
     // LRM 7.9.11. Write barrier for handle keys fires on write resolution (put_ptr).
-    if (for_write && lv.assoc_put_handle) {
+    if (create && lv.assoc_put_handle) {
         emit_gc_container_barrier(lv);
     }
     // LRM 9.4.3. Notify before the store (no suspend between notify and store).
-    if (for_write) {
+    if (create) {
         notify_container_mutation(lv);
     }
     const auto slot_ptr = [&]() -> llvm::Value* {
@@ -229,7 +233,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
                                  { lv.assoc_handle, lv.assoc_ops,
                                    alloc_site_global(at, "associative array") });
         }
-        if (for_write) {
+        if (create) {
             llvm::Constant* const site = alloc_site_global(at, "associative array");
             if (key.raw) {
                 return b_.CreateCall(RUNTIME_FN(rt_assoc_put_raw),
@@ -258,7 +262,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
         }
         llvm::Value* got = b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_get_raw) : RUNTIME_FN(rt_assoc_get_ptr),
                                          { lv.assoc_handle, key.ptr, key.desc });
-        if (constructs) {
+        if (makes_default) {
             // LRM 15.5.5.3, 7.9.11. Absent-key event reads share one lazily created event per array.
             auto* fn    = b_.GetInsertBlock()->getParent();
             auto* miss  = llvm::BasicBlock::Create(ctx_, "assoc.absent", fn);
@@ -280,12 +284,24 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
         }
         return got;
     };
-    const bool checked = !lv.assoc_default && (!for_write || (key.raw && key.fallible));
+    const bool checked = !lv.assoc_default && (!create || (key.raw && key.fallible));
     // LRM Table 7-1.
     llvm::Value* slot    = slot_ptr();
     llvm::Value* nonnull = checked
                              ? b_.CreateICmpNE(slot, llvm::Constant::getNullValue(raw_ptr_ty()))
                              : nullptr;
+    // LRM 9.4.3. Only an entry that is there can change. An element a delete can apply to
+    // takes no array default, so its slot is null exactly when the entry is absent.
+    if (erase) {
+        auto* fn    = b_.GetInsertBlock()->getParent();
+        auto* found = llvm::BasicBlock::Create(ctx_, "assoc.erase.found", fn);
+        auto* cont  = llvm::BasicBlock::Create(ctx_, "assoc.erase.cont", fn);
+        b_.CreateCondBr(key.valid != nullptr ? b_.CreateAnd(key.valid, nonnull) : nonnull, found, cont);
+        b_.SetInsertPoint(found);
+        notify_container_mutation(lv);
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
     if (lv.is_agg) {
         Guarded el   = lv.rooted_at(slot);
         el.is_assoc  = false;
@@ -342,11 +358,12 @@ void Backend::lower_assoc_num(Index i) {
 
 // LRM 7.9.1.
 void Backend::lower_assoc_exists(Index i) {
-    const auto&  p    = ir_->payload(i).op_extra;
-    const auto   aa   = ir_->extra_data<AssocArg>(p.extra);
-    const auto   key  = normalize_assoc_key_value(aa.arg, aa.assoc_type);
-    llvm::Value* r    = b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists),
-                                      { lv_handle_ptr(lvalue_of(p.op), HandleUse::Read), key.ptr, key.desc });
+    const auto&  p      = ir_->payload(i).op_extra;
+    const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
+    llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
+    const auto   key    = normalize_assoc_key_value(aa.arg, aa.assoc_type);
+    llvm::Value* r      = b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists),
+                                        { handle, key.ptr, key.desc });
     if (key.valid != nullptr) {
         r = b_.CreateSelect(key.valid, r, zero(32));
     }
@@ -355,13 +372,20 @@ void Backend::lower_assoc_exists(Index i) {
 
 // LRM 7.9.2.
 void Backend::lower_assoc_delete_key(Index i) {
-    const auto& p    = ir_->payload(i).op_extra;
-    const auto  aa   = ir_->extra_data<AssocArg>(p.extra);
-    const auto  key  = normalize_assoc_key_value(aa.arg, aa.assoc_type);
-    const auto  call = [&] {
-        b_.CreateCall(
-          key.raw ? RUNTIME_FN(rt_assoc_delete_raw) : RUNTIME_FN(rt_assoc_delete_key),
-          { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), elem_ops_global(aa.assoc_type), key.ptr, key.desc });
+    const auto&    p    = ir_->payload(i).op_extra;
+    const auto     aa   = ir_->extra_data<AssocArg>(p.extra);
+    const Guarded& recv = lvalue_of(p.op);
+    // A deferred receiver notifies as it resolves, if its entry is there. A direct one
+    // notifies below.
+    const bool    deferred = recv.is_assoc;
+    const Guarded map      = deferred ? assoc_elem_lvalue(recv, /*for_write=*/true) : recv;
+    const auto    key      = normalize_assoc_key_value(aa.arg, aa.assoc_type);
+    const auto    call     = [&] {
+        b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_delete_raw) : RUNTIME_FN(rt_assoc_delete_key),
+                      { lv_handle_ptr(map, deferred ? HandleUse::Place : HandleUse::Mutate),
+                        elem_ops_global(aa.assoc_type),
+                        key.ptr,
+                        key.desc });
     };
     if (key.valid == nullptr) {
         call();
@@ -404,7 +428,7 @@ void Backend::lower_assoc_copy(Index i) {
 void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
     const auto&  p      = ir_->payload(i).op_extra;
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
-    llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Place);
+    llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
     const Guarded& key_lv = lvalue_of(aa.arg);
     assert(key_lv.valid() == nullptr && !key_lv.is_assoc && key_lv.chg == nullptr && key_lv.ref_wake_fn == nullptr &&
            "a traversal's key operand is a compiler cell");
