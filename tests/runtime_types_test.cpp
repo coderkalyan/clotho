@@ -37,9 +37,9 @@ TEST_CASE("a runtime function is declared with the LLVM type of its C declaratio
     CHECK(rt_types::declare<&rt_fwrite>(mod, "rt_fwrite").getCallee() == f.getCallee());
     CHECK(mod.getFunction("rt_fwrite") == f.getCallee());
 
-    // uint32_t rt_key_span_eq(const uint8_t*, uint32_t, const uint8_t*, uint32_t)
-    llvm::FunctionCallee ke = rt_types::declare<&rt_key_span_eq>(mod, "rt_key_span_eq");
-    CHECK(ke.getFunctionType() == llvm::FunctionType::get(i32, { ptr, i32, ptr, i32 }, false));
+    // int rt_assoc_exists(rt_assoc*, const uint8_t*, uint32_t)
+    llvm::FunctionCallee ex = rt_types::declare<&rt_assoc_exists>(mod, "rt_assoc_exists");
+    CHECK(ex.getFunctionType() == llvm::FunctionType::get(i32, { ptr, ptr, i32 }, false));
 }
 
 TEST_CASE("a struct mirror has the C struct's member types and layout") {

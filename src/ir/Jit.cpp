@@ -549,7 +549,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_queue_reverse", &rt_queue_reverse);
     expose("rt_queue_sort", &rt_queue_sort);
     expose("rt_queue_shuffle", &rt_queue_shuffle);
-    expose("rt_key_span_eq", &rt_key_span_eq);
+    expose("rt_assoc_pair", &rt_assoc_pair);
     expose("rt_assoc_get_ptr", &rt_assoc_get_ptr);
     expose("rt_assoc_put_ptr", &rt_assoc_put_ptr);
     expose("rt_assoc_exists", &rt_assoc_exists);
