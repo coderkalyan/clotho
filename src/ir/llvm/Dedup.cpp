@@ -552,26 +552,24 @@ void Backend::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
 void Backend::report_finish_stat() const {
     const auto nf = static_cast<uint32_t>(mod_.function_count());
 
-    std::vector<uint8_t>       direct;
-    const std::vector<uint8_t> may = queries_.compute_may_finish(&direct);
-
     uint64_t                sites = 0, proc_direct = 0, fn_direct = 0, fn_may = 0;
     std::vector<FunctionId> cs;
     const auto              count_sites = [&] {
         for (const FunctionId c : cs) {
-            sites += may[static_cast<uint32_t>(c)] != 0 ? 1 : 0;
+            sites += queries_->may_finish(c) ? 1 : 0;
         }
         cs.clear();
     };
-    const CallGraph& calls = queries_.call_graph();
+    const CallGraph& calls = queries_->call_graph();
     for (const Process& p : mod_.processes()) {
         proc_direct += DesignQueries::ir_finishes(p.ir) ? 1 : 0;
         calls.callees(p, EdgeKind::StaticCalls, cs);
         count_sites();
     }
     for (uint32_t f = 0; f < nf; ++f) {
-        fn_direct += direct[f];
-        fn_may += may[f];
+        const auto id = static_cast<FunctionId>(f);
+        fn_direct += DesignQueries::ir_finishes(mod_.function(id).ir) ? 1 : 0;
+        fn_may += queries_->may_finish(id) ? 1 : 0;
         calls.callees(static_cast<FunctionId>(f), EdgeKind::StaticCalls, cs);
         count_sites();
     }
@@ -584,10 +582,14 @@ void Backend::report_finish_stat() const {
             static_cast<unsigned long long>(fn_may),
             static_cast<unsigned long long>(sites));
     for (uint32_t f = 0; f < nf; ++f) {
-        if (may[f] != 0) {
-            const Function& fn = mod_.function(static_cast<FunctionId>(f));
-            fprintf(stderr, "FINISH_STAT   may-finish %s %s%s\n", fn.is_task ? "task" : "function",
-                    fn.name.c_str(), direct[f] != 0 ? " (direct)" : " (via a callee)");
+        const auto id = static_cast<FunctionId>(f);
+        if (queries_->may_finish(id)) {
+            const Function& fn = mod_.function(id);
+            fprintf(stderr,
+                    "FINISH_STAT   may-finish %s %s%s\n",
+                    fn.is_task ? "task" : "function",
+                    fn.name.c_str(),
+                    DesignQueries::ir_finishes(fn.ir) ? " (direct)" : " (via a callee)");
         }
     }
 }

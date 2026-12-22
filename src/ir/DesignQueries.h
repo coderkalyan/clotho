@@ -7,7 +7,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,11 +18,13 @@
 
 namespace clotho::ir {
 
+// Every whole-design answer is computed by the constructor and does not change afterwards. The
+// one lookup filled on demand is the per-type reaches_class_handle().
 class DesignQueries {
 public:
-    explicit DesignQueries(const Module& mod)
-      : mod_(mod)
-      , calls_(mod) {}
+    // `process_randstate` is DesignUses::process_randstate: it gives every thread its own
+    // generator state (LRM 9.7, 18.14).
+    DesignQueries(const Module& mod, bool process_randstate);
 
     const CallGraph& call_graph() const {
         return calls_;
@@ -83,25 +84,16 @@ public:
 
     bool is_reactive_fn(FunctionId id) const;
 
-    void build_program_fns();
-
     bool is_program_fn(FunctionId id) const;
-
-    void build_shared_home_fns();
 
     bool is_reactive_home_fn(FunctionId id) const;
 
     bool is_shared_home_fn(FunctionId id) const;
 
-    void build_reactive_fns();
+    // Functions reachable from an action block (ReactivePend), by static call edges.
+    static std::vector<bool> find_reactive_fns(const Module& mod, const CallGraph& calls);
 
-    bool reaches_fork(const Process& p) const;
-
-    // LRM 8.26, 18.14. `process_randstate` is DesignUses::process_randstate: it gives every
-    // thread its own generator state. The three queries below require this first.
-    void build_rng_fns(bool process_randstate);
-
-    // Whether the function draws from a generator state of its own.
+    // Whether the function draws from a generator state of its own (LRM 18.14).
     bool fn_owns_rng(FunctionId id) const;
 
     // Whether the process (an index into Module::processes()) reaches a draw.
@@ -112,11 +104,20 @@ public:
     // Whether `ir` itself contains a Finish ($finish, $stop, or a fatal $fatal).
     static bool ir_finishes(const Ir& ir);
 
-    std::vector<uint8_t> compute_may_finish(std::vector<uint8_t>* direct_out = nullptr) const;
+    // Whether the subroutine can reach a $finish.
+    bool may_finish(FunctionId id) const {
+        return may_finish_[static_cast<uint32_t>(id)];
+    }
+
+    bool any_fn_may_finish() const {
+        return any_fn_may_finish_;
+    }
 
     size_t fork_child_count() const;
 
-    bool design_forks();
+    bool design_forks() const {
+        return design_forks_;
+    }
 
     BodyActivations body_activations() const;
 
@@ -132,9 +133,20 @@ public:
 
     bool ir_may_hold_gc_ref(const Ir& ir);
 
-    bool design_has_finish();
+    // Whether the design can finish: some body contains a Finish, or the design has a program
+    // `initial`, which ends the simulation implicitly (LRM 24.3).
+    bool design_has_finish() const {
+        return design_has_finish_;
+    }
 
 private:
+    // The constructor's steps. build_shared_home_fns intersects the closures of the two before it.
+    void build_program_fns();
+    void build_reactive_fns();
+    void build_shared_home_fns();
+    void build_rng_fns(bool process_randstate);
+    void build_may_finish();
+
     static bool is_shuffle(const Ir& ir, Index i);
 
     static bool ir_draws_rng(const Ir& ir);
@@ -168,9 +180,10 @@ private:
     // Zero elides the mechanism.
     uint32_t program_proc_count_ = 0;
 
-    std::optional<bool> design_has_finish_;
-
-    std::optional<bool>                 design_forks_;
+    std::vector<bool> may_finish_;
+    bool              any_fn_may_finish_ = false;
+    bool              design_has_finish_ = false;
+    bool              design_forks_      = false;
 
     // Memoized reaches_class_handle() per type Ref; design-wide because the answer depends only
     // on the intern pool.

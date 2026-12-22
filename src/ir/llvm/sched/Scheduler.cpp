@@ -136,10 +136,12 @@ llvm::Constant* Backend::ramp_arg(uint32_t s) {
 llvm::Constant* Backend::program_live_ptr() {
     if (decls_.program_live_gv == nullptr) {
         auto* i32        = llvm::Type::getInt32Ty(ctx_);
-        decls_.program_live_gv = new llvm::GlobalVariable(root_env_->llmod, i32, false,
-                                                    llvm::GlobalValue::InternalLinkage,
-                                                    llvm::ConstantInt::get(i32, queries_.program_proc_count()),
-                                                    "clotho.program_live");
+        decls_.program_live_gv = new llvm::GlobalVariable(root_env_->llmod,
+                                                          i32,
+                                                          false,
+                                                          llvm::GlobalValue::InternalLinkage,
+                                                          llvm::ConstantInt::get(i32, queries_->program_proc_count()),
+                                                          "clotho.program_live");
     }
     return sym(decls_.program_live_gv);
 }
@@ -150,7 +152,7 @@ void Backend::build_program_instances() {
     const size_t nproc = all.size();
     sched_state_.program_inst_procs.clear();
     sched_state_.program_inst_of_proc.clear();
-    if (!queries_.has_program_initial()) {
+    if (!queries_->has_program_initial()) {
         return;
     }
     sched_state_.program_inst_of_proc.assign(nproc, kNoProgramInst);
@@ -183,7 +185,7 @@ void Backend::build_program_exit_owners() {
     if (sched_state_.program_inst_procs.empty()) {
         return;
     }
-    const CallGraph& calls = queries_.call_graph();
+    const CallGraph& calls = queries_->call_graph();
     for (uint32_t inst = 0; inst < sched_state_.program_inst_procs.size(); ++inst) {
         std::vector<FunctionId> seeds;
         for (const uint32_t p : sched_state_.program_inst_procs[inst]) {
@@ -260,7 +262,7 @@ void Backend::lower_program_exit(Index i) {
     }
     llvm::BasicBlock* exit = proc_abort_exit();
     if (exit == nullptr) {
-        // TODO: `$exit` inside a function (needs a caller poll like may_finish_).
+        // TODO: `$exit` inside a function (needs a caller poll like callee_may_finish).
         throw BackendError{ "`$exit` inside a function is not supported: the function has no "
                             "abort exit, so its caller would keep running past the point "
                             "LRM 24.7 ends the thread" };
@@ -408,7 +410,7 @@ void Backend::emit_main(const std::vector<llvm::Function*>& procs) {
     // Reset global runtime pools before any allocation or wait-queue setup.
     b_.CreateCall(RUNTIME_FN(rt_run_init), { sym(sched_state_.event_pend_head_gv) });
     // LRM 19. Must run before any `new` registers a covergroup instance.
-    if (!mod_.cover_types.empty() || (!config_.coverage_report.empty() && queries_.has_cover_sites())) {
+    if (!mod_.cover_types.empty() || (!config_.coverage_report.empty() && queries_->has_cover_sites())) {
         b_.CreateCall(RUNTIME_FN(rt_cover_init), { cover_config_global() });
     }
     emit_gc_root_tables();
@@ -474,8 +476,7 @@ void Backend::ensure_active_queue() {
     auto*      ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto*      i32    = llvm::Type::getInt32Ty(ctx_);
     // LRM 9.3.2. Capacity is rounded up to a power of two so monotone indices wrap with a mask.
-    const auto cap =
-      std::bit_ceil(std::max<size_t>(mod_.processes().size() + queries_.fork_ring_slots(), 1));
+    const auto cap = std::bit_ceil(std::max<size_t>(mod_.processes().size() + queries_->fork_ring_slots(), 1));
     sched_state_.active_mask   = static_cast<uint32_t>(cap - 1);
     sched_state_.ring_mask_gv  = new llvm::GlobalVariable(root_env_->llmod, i32, true, llvm::GlobalValue::InternalLinkage,
                                               llvm::ConstantInt::get(i32, sched_state_.active_mask), "clotho.ring_mask");
@@ -625,7 +626,7 @@ void Backend::emit_len_full_check(llvm::IRBuilder<>& b, llvm::Value* len, llvm::
 
 // Required for both forks and remote `disable` (LRM 9.6.2).
 bool Backend::ring_guard_wanted() {
-    return queries_.design_forks() || design_uses_disable_ || design_uses_process_;
+    return queries_->design_forks() || design_uses_disable_ || design_uses_process_;
 }
 
 // LRM 9.6.2, 9.6.3, 9.7.
@@ -917,7 +918,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     // A $finish taken by an initializer ends the run before anything starts.
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* wdone = llvm::BasicBlock::Create(ctx_, "wheel.done", fn);
-    if (queries_.design_has_finish()) {
+    if (queries_->design_has_finish()) {
         auto* started = llvm::BasicBlock::Create(ctx_, "preinit.done", fn);
         b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), finishing_gv()), b_.getInt8(0)), wdone, started);
         b_.SetInsertPoint(started);
@@ -963,7 +964,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     llvm::Value* hd = b_.CreateLoad(i32, sym(sched_state_.active_head_gv));
     llvm::Value* tl = b_.CreateLoad(i32, sym(sched_state_.active_tail_gv));
     // Keep the $finish check on the queue-empty edge (lower_finish empties the queue).
-    if (queries_.design_has_finish()) {
+    if (queries_->design_has_finish()) {
         auto* fincheck = llvm::BasicBlock::Create(ctx_, "active.finished", fn);
         b_.CreateCondBr(b_.CreateICmpNE(hd, tl), body, fincheck);
         b_.SetInsertPoint(fincheck);
@@ -1070,11 +1071,11 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     }
 
     b_.SetInsertPoint(wcheck);
-    if (queries_.has_observed() || design_uses_observed_ || design_uses_defer_) {
+    if (queries_->has_observed() || design_uses_observed_ || design_uses_defer_) {
         emit_trace_region(RT_TRACE_REG_OBSERVED);
     }
     // LRM 4.4.2.5. Observed stores are ordinary writes and may re-wake Active processes.
-    if (queries_.has_observed()) {
+    if (queries_->has_observed()) {
         emit_run_once(Activation::Observed, wheel, procs);
         // Re-settle Active before Reactive if Observed woke any process.
         auto*        settled = llvm::BasicBlock::Create(ctx_, "observed.settled", fn);
@@ -1099,7 +1100,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         auto* rdone     = llvm::BasicBlock::Create(ctx_, "reactive.done", fn);
         const bool has_re_inactive = sched_state_.re_inactive_gv != nullptr; // some #0 in reactive code
         // LRM 4.4.2.8.
-        auto* rncheck   = (has_nba || queries_.has_renba()) ? llvm::BasicBlock::Create(ctx_, "re_nba.check", fn) : rdone;
+        auto* rncheck = (has_nba || queries_->has_renba()) ? llvm::BasicBlock::Create(ctx_, "re_nba.check", fn) : rdone;
         auto* rncommit  = has_nba ? llvm::BasicBlock::Create(ctx_, "re_nba.commit", fn) : nullptr;
         auto* ripromote = has_re_inactive
           ? llvm::BasicBlock::Create(ctx_, "re_inactive.promote", fn) : nullptr;
@@ -1125,7 +1126,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             from_cont = b_.CreateICmpNE(chd, b_.CreateLoad(i32, sym(sched_state_.reactive_cont_tail_gv)));
             ready     = b_.CreateOr(ready, from_cont);
         }
-        if (queries_.design_has_finish()) {
+        if (queries_->design_has_finish()) {
             auto* rfin = llvm::BasicBlock::Create(ctx_, "reactive.finished", fn);
             b_.CreateCondBr(ready, rbody, rfin);
             b_.SetInsertPoint(rfin);
@@ -1222,11 +1223,11 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
             b_.CreateBr(reactive_in);
         }
 
-        if (has_nba || queries_.has_renba()) {
+        if (has_nba || queries_->has_renba()) {
             // LRM 4.4.2.8. Reuses active staging state because the earlier commit consumed it.
             b_.SetInsertPoint(rncheck);
             // LRM 14.16, 14.16.2, 4.4.2.8.
-            if (queries_.has_renba()) {
+            if (queries_->has_renba()) {
                 emit_run_once(Activation::ReNba, wheel, procs);
             }
             if (has_nba) {
@@ -1312,7 +1313,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
     emit_gc_safepoint(wheel);
     b_.CreateStore(b_.getInt64(0), sym(sched_state_.osc_count_gv));
     // LRM 4.4.2.1, 10.3.3. Preponed must run before inertial CA release.
-    const bool preponed = queries_.has_preponed();
+    const bool preponed = queries_->has_preponed();
     if (preponed || !inertial_sigs_.empty()) {
         emit_trace_region(RT_TRACE_REG_PREPONED);
     }
