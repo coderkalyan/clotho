@@ -13,6 +13,7 @@
 
 #include <ankerl/unordered_dense.h>
 
+#include "ir/CallGraph.h"
 #include "ir/Ir.h"
 #include "ir/Module.h"
 
@@ -21,7 +22,12 @@ namespace clotho::ir {
 class DesignQueries {
 public:
     explicit DesignQueries(const Module& mod)
-      : mod_(mod) {}
+      : mod_(mod),
+        calls_(mod) {}
+
+    const CallGraph& call_graph() const {
+        return calls_;
+    }
 
     // Ceiling for fork-child ring slots. The two unbounded shapes (recursion and virtual dispatch)
     // saturate to this value.
@@ -145,7 +151,8 @@ private:
 
     static bool ir_draws_rng(const Ir& ir);
 
-    const Module& mod_;
+    const Module&   mod_;
+    const CallGraph calls_;
 
     std::vector<bool> rng_own_fns_;
     std::vector<bool> rng_procs_;

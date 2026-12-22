@@ -66,30 +66,20 @@ bool DesignQueries::reaches_class_handle(Ref type) {
 // Finds the subroutines reachable from program code (LRM 24.3), and counts the program `initial`
 // procedures.
 void DesignQueries::build_program_fns() {
-    const size_t nfn = mod_.function_count();
-    program_fns_.assign(nfn, false);
     program_proc_count_ = 0;
 
-    std::vector<FunctionId> work;
+    std::vector<FunctionId> seeds;
     for (const Process& p : mod_.processes()) {
         if (p.activation == Activation::Reactive) {
             // Counted for the LRM 24.3 implicit $finish.
             ++program_proc_count_;
-            collect_callees(p.ir, work);
+            calls_.callees(p, kStaticCalls, seeds);
         } else if (p.reactive_home) {
             // Continuous program code is reachable but never ends, so it is not counted (LRM 24.3).
-            collect_callees(p.ir, work);
+            calls_.callees(p, kStaticCalls, seeds);
         }
     }
-    while (!work.empty()) {
-        const auto f = static_cast<uint32_t>(work.back());
-        work.pop_back();
-        if (program_fns_[f]) {
-            continue;
-        }
-        program_fns_[f] = true;
-        collect_callees(mod_.function(static_cast<FunctionId>(f)).ir, work);
-    }
+    program_fns_ = calls_.reach(std::move(seeds), kStaticCalls);
 }
 
 bool DesignQueries::is_program_fn(FunctionId id) const {
@@ -211,7 +201,6 @@ bool DesignQueries::is_shared_home_fn(FunctionId id) const {
 // to its static target only.
 void DesignQueries::build_reactive_fns() {
     const size_t nfn = mod_.function_count();
-    reactive_fns_.assign(nfn, false);
 
     std::vector<FunctionId> work;
     const auto seed = [&work](const Ir& ir) {
@@ -228,15 +217,7 @@ void DesignQueries::build_reactive_fns() {
     for (size_t k = 0; k < nfn; ++k) {
         seed(mod_.function(static_cast<FunctionId>(k)).ir);
     }
-    while (!work.empty()) {
-        const auto f = static_cast<uint32_t>(work.back());
-        work.pop_back();
-        if (reactive_fns_[f]) {
-            continue;
-        }
-        reactive_fns_[f] = true;
-        collect_callees(mod_.function(static_cast<FunctionId>(f)).ir, work);
-    }
+    reactive_fns_ = calls_.reach(std::move(work), kStaticCalls);
 
     // A #0 in reactive code needs the re-inactive batch, which must exist before any body lowers.
     for (size_t k = 0; k < nfn; ++k) {
