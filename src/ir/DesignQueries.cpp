@@ -464,22 +464,14 @@ DesignQueries::BodyActivations DesignQueries::body_activations() const {
     }
 
     // Bodies reachable from a fork child.
-    std::vector<uint8_t> from_fork(nfn, 0);
+    std::vector<FunctionId> children;
     for (size_t f = 0; f < nfn; ++f) {
-        from_fork[f] = mod_.function(static_cast<FunctionId>(f)).is_fork_child ? 1 : 0;
-    }
-    const auto synthetic = [](uint32_t from) {
-        return from == kProcessSource || from == kUnboundedSource;
-    };
-    for (bool grew = true; grew;) {
-        grew = false;
-        for (const Edge& e : edges) {
-            if (!synthetic(e.from) && from_fork[e.from] != 0 && from_fork[e.to] == 0) {
-                from_fork[e.to] = 1;
-                grew            = true;
-            }
+        if (mod_.function(static_cast<FunctionId>(f)).is_fork_child) {
+            children.push_back(static_cast<FunctionId>(f));
         }
     }
+    const std::vector<bool> reached = calls_.reach(std::move(children), kStaticCalls);
+    std::vector<uint8_t>    from_fork(reached.begin(), reached.end());
 
     std::vector<size_t> mult(nfn, 0);
     bool                converged = false;
