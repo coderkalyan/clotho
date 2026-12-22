@@ -1958,6 +1958,8 @@ private:
 
     static bool is_assoc_element_select(const slang::ast::Expression& e);
 
+    static bool names_assoc_entry(const slang::ast::Expression& e);
+
     static bool is_string_expr(const slang::ast::Expression& e);
 
     static bool is_string_nba_place(const Expression& e);
@@ -3700,10 +3702,10 @@ private:
 
     void lower_foreach_assoc_dim(const ForeachLoopStatement& f,
                                  size_t                      dim,
-                                 ir::Ref /*ty*/,
-                                 ir::Index     iter_lv,
-                                 ir::Builder&  b,
-                                 ir::SourceLoc l);
+                                 ir::Ref                     ty,
+                                 ir::Index                   iter_lv,
+                                 ir::Builder&                b,
+                                 ir::SourceLoc               l);
 
     // Storage for a hidden compiler temporary: a loop counter, a once-evaluated
     // bound, an iteration flag. Nothing in the source names one and nothing
@@ -4816,6 +4818,13 @@ private:
     ir::Index lower_queue_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_assoc_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+
+    ir::Index lower_assoc_traverse(ir::Index              a,
+                                   const Expression&      arg,
+                                   ir::Builder::AssocStep step,
+                                   ir::Ref                aty,
+                                   ir::Builder&           b,
+                                   ir::SourceLoc          l);
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, ir::Index lv, ir::Builder& b);
 

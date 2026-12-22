@@ -382,11 +382,11 @@ void Backend::denormalize_assoc_key(llvm::Value*  kptr,
                                     Index         at) {
     const AssocKeyInfo info = assoc_key_info(assoc_type);
     if (info.is_string) {
-        llvm::Value* snap = str_chg_snapshot(key_lv);
-        b_.CreateCall(RUNTIME_FN(rt_string_assign_bytes), { lv_string_ptr(key_lv, StringUse::Write), kptr,
-                                               cast(klen, 64, false),
-                                               alloc_site_global(loc_text(at), "string") });
-        str_chg_after(key_lv, snap);
+        b_.CreateCall(RUNTIME_FN(rt_string_assign_bytes),
+                      { lv_string_ptr(key_lv, StringUse::Write),
+                        kptr,
+                        cast(klen, 64, false),
+                        alloc_site_global(loc_text(at), "string") });
         return;
     }
     if (info.is_agg) {
@@ -399,10 +399,9 @@ void Backend::denormalize_assoc_key(llvm::Value*  kptr,
         }
         return;
     }
-    key_lv.when_valid(b_, [&](const LValue& v) {
-        llvm::Value* word = denormalize_key_word(kptr, 0, info.W, info.is_signed, v.store_width);
-        lower_store(v, known_plane(info.wildcard ? word : key_leaf_value(word, info.key_ty), v.four_state));
-    });
+    const LValue v    = key_lv.unguarded();
+    llvm::Value* word = denormalize_key_word(kptr, 0, info.W, info.is_signed, v.store_width);
+    lower_store(v, known_plane(info.wildcard ? word : key_leaf_value(word, info.key_ty), v.four_state));
 }
 
 llvm::Value* Backend::denormalize_key_word(llvm::Value* kptr,
@@ -451,10 +450,9 @@ void Backend::denormalize_agg_key(Ref type, const Guarded& lv, llvm::Value* kptr
     }
     const uint32_t w = mod_.pool.layout(type).width;
     const uint32_t W = w == 0 ? 1 : w;
-    leaf.when_valid(b_, [&](const LValue& v) {
-        llvm::Value* word = denormalize_key_word(kptr, off, W, is_signed, v.store_width);
-        lower_store(v, known_plane(key_leaf_value(word, type), v.four_state));
-    });
+    const LValue   v    = leaf.unguarded();
+    llvm::Value*   word = denormalize_key_word(kptr, off, W, is_signed, v.store_width);
+    lower_store(v, known_plane(key_leaf_value(word, type), v.four_state));
     off += (W + 7) / 8;
 }
 
@@ -489,11 +487,11 @@ void Backend::denormalize_variable_agg_key(Ref            type,
             fill_agg_leaf(leaf, type);
             leaf.agg_leaf = true;
         }
-        llvm::Value* snap = str_chg_snapshot(leaf);
-        b_.CreateCall(RUNTIME_FN(rt_string_assign_bytes), { lv_string_ptr(leaf, StringUse::Write), datptr,
-                                               cast(len32, 64, false),
-                                               alloc_site_global(loc_text(at), "string") });
-        str_chg_after(leaf, snap);
+        b_.CreateCall(RUNTIME_FN(rt_string_assign_bytes),
+                      { lv_string_ptr(leaf, StringUse::Write),
+                        datptr,
+                        cast(len32, 64, false),
+                        alloc_site_global(loc_text(at), "string") });
         off = b_.CreateAdd(off, b_.CreateAdd(b_.getInt32(4), len32));
         return;
     }
@@ -588,10 +586,9 @@ void Backend::denormalize_variable_agg_key(Ref            type,
     }
     const uint32_t w = mod_.pool.layout(type).width;
     const uint32_t W = w == 0 ? 1 : w;
-    leaf.when_valid(b_, [&](const LValue& v) {
-        llvm::Value* word = denormalize_key_word(leafptr, 0, W, is_signed, v.store_width);
-        lower_store(v, known_plane(key_leaf_value(word, type), v.four_state));
-    });
+    const LValue   v    = leaf.unguarded();
+    llvm::Value*   word = denormalize_key_word(leafptr, 0, W, is_signed, v.store_width);
+    lower_store(v, known_plane(key_leaf_value(word, type), v.four_state));
     off = b_.CreateAdd(off, b_.getInt32((W + 7) / 8));
 }
 
@@ -798,6 +795,8 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
     llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Place);
     const Guarded& key_lv = lvalue_of(aa.arg);
+    assert(key_lv.valid() == nullptr && !key_lv.is_assoc && key_lv.chg == nullptr && key_lv.ref_wake_fn == nullptr &&
+           "a traversal's key operand is a compiler cell");
     auto*        outptr = entry_alloca(raw_ptr_ty(), "assoc.kp");
     auto*        outlen = entry_alloca(b_.getInt32Ty(), "assoc.kl");
     llvm::Value* status = nullptr;

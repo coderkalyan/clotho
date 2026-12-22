@@ -1658,22 +1658,24 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
 }
 
 // foreach over an associative-array dimension (LRM 7.9.3/12.7.3): iterate the
-// keys in ascending order, binding the loop variable `iter_lv` to each key.
-// `first(iter_lv)` seeds the min key; `next(iter_lv)` advances to the
-// successor. Each returns 1 while a key remains, 0 at the end.
+// keys in ascending order, assigning each to the loop variable `iter_lv` at the
+// top of the body. A cell of the loop's own walks the array: `first` seeds the
+// min key and `next` advances to the successor. Each returns 1 while a key
+// remains, 0 at the end.
 void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
                                       size_t                      dim,
-                                      ir::Ref /*ty*/,
-                                      ir::Index     iter_lv,
-                                      ir::Builder&  b,
-                                      ir::SourceLoc l) {
+                                      ir::Ref                     ty,
+                                      ir::Index                   iter_lv,
+                                      ir::Builder&                b,
+                                      ir::SourceLoc               l) {
     const ir::Ref  bit1        = make_int_type(1, false);
     const ir::Ref  aty         = foreach_dim_ref(f, dim);
     const TempCell ok          = make_temp_cell(bit1, "foreach_ok");
+    const TempCell key         = make_temp_cell(ty, "foreach_key");
     using Step                 = ir::Builder::AssocStep;
     const ir::Index first_lv   = ok.lv(b, l);
     const ir::Index first_base = foreach_base_lv(f, dim, b, l);
-    const ir::Index first_hit  = b.assoc_traverse(first_base, iter_lv, Step::First, aty, l);
+    const ir::Index first_hit  = b.assoc_traverse(first_base, key.lv(b, l), Step::First, aty, l);
     const ir::Index first_ok   = b.convert(first_hit, bit1, false, l);
     b.binary(ir::Inst::Tag::Store, first_lv, first_ok, l);
 
@@ -1682,13 +1684,18 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
+    if (is_agg_abi_ref(ty)) {
+        emit_port_agg_copy(iter_lv, key.lv(b, l), ty, b, l);
+    } else {
+        emit_agg_copy(iter_lv, key.lv(b, l), ty, ir::Inst::Tag::Store, b, l);
+    }
     lower_foreach_dim(f, dim + 1, b);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
     const ir::Index next_lv   = ok.lv(b, l);
     const ir::Index next_base = foreach_base_lv(f, dim, b, l);
-    const ir::Index next_hit  = b.assoc_traverse(next_base, iter_lv, Step::Next, aty, l);
+    const ir::Index next_hit  = b.assoc_traverse(next_base, key.lv(b, l), Step::Next, aty, l);
     const ir::Index next_ok   = b.convert(next_hit, bit1, false, l);
     b.binary(ir::Inst::Tag::Store, next_lv, next_ok, l);
     const ir::ExtraSlice step = b.close_region();
