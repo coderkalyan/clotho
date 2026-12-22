@@ -8,6 +8,24 @@
 
 namespace clotho::ir {
 
+DesignQueries::DesignQueries(const Module& mod, bool process_randstate)
+  : mod_(mod)
+  , calls_(mod) {
+    build_shared_home_fns();
+    build_rng_fns(process_randstate);
+    build_may_finish();
+
+    design_forks_ = fork_child_count() != 0;
+
+    design_has_finish_ = has_program_initial();
+    for (const Process& p : mod_.processes()) {
+        design_has_finish_ = design_has_finish_ || ir_finishes(p.ir);
+    }
+    for (uint32_t f = 0; f < mod_.function_count() && !design_has_finish_; ++f) {
+        design_has_finish_ = ir_finishes(mod_.function(static_cast<FunctionId>(f)).ir);
+    }
+}
+
 // Whether a value of `type` can reach a class or event handle, directly, through container
 // elements, or through an associative-array key (LRM 7.8.3). A class's own fields are not
 // followed: the collector traces those from the object itself, and stopping there also keeps a
@@ -63,231 +81,83 @@ bool DesignQueries::reaches_class_handle(Ref type) {
     return found;
 }
 
-// Finds the subroutines reachable from program code (LRM 24.3), and counts the program `initial`
-// procedures.
-void DesignQueries::build_program_fns() {
-    const size_t nfn = mod_.function_count();
-    program_fns_.assign(nfn, false);
-    program_proc_count_ = 0;
-
-    std::vector<FunctionId> work;
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Reactive) {
-            // Counted for the LRM 24.3 implicit $finish.
-            ++program_proc_count_;
-            collect_callees(p.ir, work);
-        } else if (p.reactive_home) {
-            // Continuous program code is reachable but never ends, so it is not counted (LRM 24.3).
-            collect_callees(p.ir, work);
-        }
-    }
-    while (!work.empty()) {
-        const auto f = static_cast<uint32_t>(work.back());
-        work.pop_back();
-        if (program_fns_[f]) {
-            continue;
-        }
-        program_fns_[f] = true;
-        collect_callees(mod_.function(static_cast<FunctionId>(f)).ir, work);
-    }
-}
-
-bool DesignQueries::is_program_fn(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < program_fns_.size() && program_fns_[k];
-}
-
-// Call edges of `ir`, with a virtual call expanded to every body its slot can hold. The static
-// target alone would miss an override reached through a handle, which would then run in the
-// wrong region (LRM 24.3.1).
-void DesignQueries::collect_home_callees(const Ir&                                   ir,
-                                   const std::vector<std::vector<FunctionId>>& slot_fns,
-                                   const std::vector<std::vector<FunctionId>>& iface_fns,
-                                   std::vector<FunctionId>&                    out) const {
-    collect_callees(ir, out);
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const auto i = static_cast<Index>(k);
-        if (ir.tag(i) != Inst::Tag::CallVirtual && ir.tag(i) != Inst::Tag::TaskCallVirtual) {
-            continue;
-        }
-        const auto vci = ir.extra_data<VirtualCallInfo>(ir.payload(i).extra);
-        // Interface dispatch (LRM 8.26) indexes its own table.
-        const std::vector<std::vector<FunctionId>>& table = vci.iface_index != kNoIface ? iface_fns : slot_fns;
-        const uint32_t                              idx = vci.iface_index != kNoIface ? vci.iface_index : vci.slot;
-        if (idx < table.size()) {
-            out.insert(out.end(), table[idx].begin(), table[idx].end());
-        }
-    }
-}
-
-DesignQueries::DispatchTables DesignQueries::dispatch_tables() const {
-    DispatchTables tables;
-    const auto collect = [](std::vector<std::vector<FunctionId>>& into, const std::vector<FunctionId>& from) {
-        if (into.size() < from.size()) {
-            into.resize(from.size());
-        }
-        for (size_t s = 0; s < from.size(); ++s) {
-            into[s].push_back(from[s]);
-        }
-    };
-    for (const ClassDesc& vt : mod_.class_descs()) {
-        collect(tables.slot_fns, vt.slots);
-        collect(tables.iface_fns, vt.iface_slots);
-    }
-    return tables;
-}
-
 // Finds the subroutines that take their scheduling region from the calling thread (LRM 24.3.1,
 // 24.5). These are the ones reached both from reactive-home code (program code and action
 // blocks) and from ordinary code. A subroutine reached from only one kind has a fixed region.
 void DesignQueries::build_shared_home_fns() {
     const size_t nfn = mod_.function_count();
     shared_home_fns_.assign(nfn, false);
-    reactive_home_fns_.assign(nfn, false);
     design_uses_home_arg_ = false;
 
-    const auto [slot_fns, iface_fns] = dispatch_tables();
-    const auto close = [&](std::vector<bool>& into, std::vector<FunctionId>& seeds) {
-        while (!seeds.empty()) {
-            const auto f = static_cast<uint32_t>(seeds.back());
-            seeds.pop_back();
-            if (into[f]) {
-                continue;
-            }
-            into[f] = true;
-            collect_home_callees(mod_.function(static_cast<FunctionId>(f)).ir, slot_fns, iface_fns, seeds);
-        }
-    };
-
+    // Reactive-home code is program code (LRM 24.3) and action blocks, with all they call.
     std::vector<FunctionId> work;
+    const auto              pend_targets = [&](auto&& body) { calls_.callees(body, EdgeKind::Reactive, work); };
     for (size_t k = 0; k < nfn; ++k) {
-        const auto id = static_cast<FunctionId>(k);
-        if (is_program_fn(id) || is_reactive_fn(id)) {
-            work.push_back(id);
-        }
+        pend_targets(static_cast<FunctionId>(k));
     }
+    program_proc_count_ = 0;
     for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Reactive || p.reactive_home) {
-            collect_home_callees(p.ir, slot_fns, iface_fns, work);
+        pend_targets(p);
+        // Only an `initial` ends, so only those count for the implicit $finish (LRM 24.3).
+        program_proc_count_ += p.activation == Activation::Reactive ? 1 : 0;
+        const bool program_code = p.activation == Activation::Reactive || p.reactive_home;
+        if (program_code) {
+            calls_.callees(p, EdgeKind::Calls, work);
+        }
+        // Program code (LRM 24.3) and expect bodies park #0 in the re-inactive batch, which must
+        // exist before any body lowers.
+        if (p.activation != Activation::ReNba && p.activation != Activation::Observed &&
+            (program_code || ir_has_expect_wait(p.ir)) && ir_has_delay(p.ir)) {
+            reactive_has_delay_ = true;
         }
     }
-    close(reactive_home_fns_, work);
-
-    std::vector<bool> active(nfn, false);
-    for (const Process& p : mod_.processes()) {
-        if (p.activation != Activation::Reactive && !p.reactive_home) {
-            collect_home_callees(p.ir, slot_fns, iface_fns, work);
-        }
-    }
+    reactive_home_fns_ = calls_.reach(std::move(work), EdgeKind::Calls);
     for (size_t k = 0; k < nfn; ++k) {
-        if (!reactive_home_fns_[k]) {
-            collect_home_callees(mod_.function(static_cast<FunctionId>(k)).ir, slot_fns, iface_fns, work);
-        }
-    }
-    close(active, work);
-
-    for (size_t k = 0; k < nfn; ++k) {
-        shared_home_fns_[k]   = reactive_home_fns_[k] && active[k];
-        design_uses_home_arg_ = design_uses_home_arg_ || shared_home_fns_[k];
-        // A reactive-home body's #0 needs the re-inactive batch, which must exist before any body
-        // lowers.
         if (reactive_home_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
             reactive_has_delay_ = true;
         }
     }
+    // With no reactive-home body nothing can be shared.
+    if (std::ranges::find(reactive_home_fns_, true) == reactive_home_fns_.end()) {
+        return;
+    }
+
+    std::vector<FunctionId> ordinary;
+    for (const Process& p : mod_.processes()) {
+        if (p.activation != Activation::Reactive && !p.reactive_home) {
+            calls_.callees(p, EdgeKind::Calls, ordinary);
+        }
+    }
+    for (size_t k = 0; k < nfn; ++k) {
+        if (!reactive_home_fns_[k]) {
+            calls_.callees(static_cast<FunctionId>(k), EdgeKind::Calls, ordinary);
+        }
+    }
+    const std::vector<bool> active = calls_.reach(std::move(ordinary), EdgeKind::Calls);
+
+    for (size_t k = 0; k < nfn; ++k) {
+        shared_home_fns_[k]   = reactive_home_fns_[k] && active[k];
+        design_uses_home_arg_ = design_uses_home_arg_ || shared_home_fns_[k];
+    }
 }
 
 bool DesignQueries::is_reactive_home_fn(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < reactive_home_fns_.size() && reactive_home_fns_[k];
+    return reactive_home_fns_[static_cast<uint32_t>(id)];
 }
 
 bool DesignQueries::is_shared_home_fn(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < shared_home_fns_.size() && shared_home_fns_[k];
+    return shared_home_fns_[static_cast<uint32_t>(id)];
 }
 
-// Finds the functions reachable from an action block (ReactivePend). A virtual call is followed
-// to its static target only.
-void DesignQueries::build_reactive_fns() {
-    const size_t nfn = mod_.function_count();
-    reactive_fns_.assign(nfn, false);
-
+std::vector<bool> DesignQueries::find_reactive_fns(const Module& mod, const CallGraph& calls) {
     std::vector<FunctionId> work;
-    const auto seed = [&work](const Ir& ir) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto i = static_cast<Index>(k);
-            if (ir.tag(i) == Inst::Tag::ReactivePend) {
-                work.push_back(ir.extra_data<StrobePendInfo>(ir.payload(i).extra).func);
-            }
-        }
-    };
-    for (const Process& p : mod_.processes()) {
-        seed(p.ir);
+    for (const Process& p : mod.processes()) {
+        calls.callees(p, EdgeKind::Reactive, work);
     }
-    for (size_t k = 0; k < nfn; ++k) {
-        seed(mod_.function(static_cast<FunctionId>(k)).ir);
+    for (size_t k = 0; k < mod.function_count(); ++k) {
+        calls.callees(static_cast<FunctionId>(k), EdgeKind::Reactive, work);
     }
-    while (!work.empty()) {
-        const auto f = static_cast<uint32_t>(work.back());
-        work.pop_back();
-        if (reactive_fns_[f]) {
-            continue;
-        }
-        reactive_fns_[f] = true;
-        collect_callees(mod_.function(static_cast<FunctionId>(f)).ir, work);
-    }
-
-    // A #0 in reactive code needs the re-inactive batch, which must exist before any body lowers.
-    for (size_t k = 0; k < nfn; ++k) {
-        if (reactive_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
-            reactive_has_delay_ = true;
-        }
-    }
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Observed || p.activation == Activation::ReNba) {
-            continue;
-        }
-        if (p.activation == Activation::Reactive || p.reactive_home || ir_has_expect_wait(p.ir)) {
-            // Program code (LRM 24.3) and expect bodies park #0 in the re-inactive batch too.
-            if (ir_has_delay(p.ir)) {
-                reactive_has_delay_ = true;
-            }
-        }
-    }
-}
-
-// Whether `ir` forks, or calls something that does (LRM 13.4.4 allows a fork in a function).
-// check_spawn_roots in the frontend reports the same shapes as errors. This is a second check.
-bool DesignQueries::reaches_fork(const Ir& ir) {
-    const auto holds_fork = [](const Ir& body) {
-        for (uint32_t k = 0; k < body.inst_count(); ++k) {
-            if (body.tag(static_cast<Index>(k)) == Inst::Tag::Fork) {
-                return true;
-            }
-        }
-        return false;
-    };
-    if (holds_fork(ir)) {
-        return true;
-    }
-    std::vector<uint8_t>    seen(mod_.function_count(), 0);
-    std::vector<FunctionId> work;
-    collect_callees(ir, work);
-    while (!work.empty()) {
-        const auto f = static_cast<uint32_t>(work.back());
-        work.pop_back();
-        if (f >= seen.size() || seen[f] != 0) {
-            continue;
-        }
-        seen[f]          = 1;
-        const Ir& body   = mod_.function(static_cast<FunctionId>(f)).ir;
-        if (holds_fork(body)) {
-            return true;
-        }
-        collect_callees(body, work);
-    }
-    return false;
+    return calls.reach(std::move(work), EdgeKind::Calls);
 }
 
 bool DesignQueries::is_shuffle(const Ir& ir, Index i) {
@@ -319,51 +189,13 @@ bool DesignQueries::ir_draws_rng(const Ir& ir) {
 void DesignQueries::build_rng_fns(bool process_randstate) {
     const size_t      nfn   = mod_.function_count();
     const auto        procs = mod_.processes();
-    std::vector<bool> draws(nfn, false);
     // LRM 9.3.2, 18.14.1. Bodies that outlive their caller own and seed their own RNG.
     std::vector<bool> detached(nfn, false);
     rng_procs_.assign(procs.size(), false);
 
-    // LRM 8.26. Virtual calls reach every override in the slot.
-    const auto [slot_fns, iface_fns] = dispatch_tables();
-
-    // MonitorSet is excluded (ramped from main with the fallback state).
-    const auto callees = [&](const Ir& ir, std::vector<FunctionId>& out) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto           i = static_cast<Index>(k);
-            const Inst::Payload& p = ir.payload(i);
-            switch (ir.tag(i)) {
-                case Inst::Tag::Call:
-                    out.push_back(ir.extra_data<CallInfo>(p.extra).func);
-                    break;
-                case Inst::Tag::TaskCall:
-                    out.push_back(ir.extra_data<TaskCallInfo>(p.extra).func);
-                    break;
-                case Inst::Tag::CallVirtual:
-                case Inst::Tag::TaskCallVirtual: {
-                    const auto                                  vci = ir.extra_data<VirtualCallInfo>(p.extra);
-                    const std::vector<std::vector<FunctionId>>& table =
-                      vci.iface_index != kNoIface ? iface_fns : slot_fns;
-                    const uint32_t idx = vci.iface_index != kNoIface ? vci.iface_index : vci.slot;
-                    if (idx < table.size()) {
-                        out.insert(out.end(), table[idx].begin(), table[idx].end());
-                    }
-                    break;
-                }
-                case Inst::Tag::Fork:
-                    for (const Index kid : ir.region(ir.extra_data<ForkInfo>(p.extra).children)) {
-                        out.push_back(static_cast<FunctionId>(kid));
-                    }
-                    break;
-                case Inst::Tag::StrobePend:
-                case Inst::Tag::ReactivePend:
-                    out.push_back(ir.extra_data<StrobePendInfo>(p.extra).func);
-                    break;
-                default:
-                    break;
-            }
-        }
-    };
+    // LRM 8.26: a virtual call reaches every override, not the static target. MonitorSet is
+    // excluded (ramped from main with the fallback state).
+    constexpr EdgeKind edges = EdgeKind::Direct | EdgeKind::VirtualAll | EdgeKind::ForkChild | EdgeKind::Pend;
 
     const auto note_detached = [&](const Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
@@ -380,33 +212,17 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
         }
     };
 
-    std::vector<std::vector<uint32_t>> callers(nfn);
-    std::vector<FunctionId>            tmp;
-    std::vector<uint32_t>              work;
+    std::vector<FunctionId> drawers;
     for (uint32_t f = 0; f < nfn; ++f) {
         const Function& fu = mod_.function(static_cast<FunctionId>(f));
         detached[f]        = detached[f] || fu.is_fork_child;
         if (ir_draws_rng(fu.ir)) {
-            draws[f] = true;
-            work.push_back(f);
+            drawers.push_back(static_cast<FunctionId>(f));
         }
         note_detached(fu.ir);
-        tmp.clear();
-        callees(fu.ir, tmp);
-        for (const FunctionId c : tmp) {
-            callers[static_cast<uint32_t>(c)].push_back(f);
-        }
     }
-    while (!work.empty()) {
-        const uint32_t f = work.back();
-        work.pop_back();
-        for (const uint32_t c : callers[f]) {
-            if (!draws[c]) {
-                draws[c] = true;
-                work.push_back(c);
-            }
-        }
-    }
+    std::vector<bool>       draws = calls_.reached_by(drawers, edges);
+    std::vector<FunctionId> tmp;
     for (size_t k = 0; k < procs.size(); ++k) {
         note_detached(procs[k].ir);
         if (ir_draws_rng(procs[k].ir)) {
@@ -414,7 +230,7 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
             continue;
         }
         tmp.clear();
-        callees(procs[k].ir, tmp);
+        calls_.callees(procs[k], edges, tmp);
         rng_procs_[k] =
           std::any_of(tmp.begin(), tmp.end(), [&](FunctionId c) { return draws[static_cast<uint32_t>(c)]; });
     }
@@ -435,13 +251,10 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
 }
 
 bool DesignQueries::fn_owns_rng(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    assert(k < rng_own_fns_.size() && "build_rng_fns runs first");
-    return rng_own_fns_[k];
+    return rng_own_fns_[static_cast<uint32_t>(id)];
 }
 
 bool DesignQueries::proc_draws_rng(size_t proc) const {
-    assert(proc < rng_procs_.size() && "build_rng_fns runs first");
     return rng_procs_[proc];
 }
 
@@ -449,82 +262,28 @@ bool DesignQueries::any_proc_draws_rng() const {
     return std::find(rng_procs_.begin(), rng_procs_.end(), true) != rng_procs_.end();
 }
 
-// Whether `ir` contains a Finish ($finish, $stop, or a fatal $fatal). Also appends its call edges
-// to `out`.
-bool DesignQueries::scan_finish(const Ir& ir, std::vector<FunctionId>* out) {
-    bool finishes = false;
+bool DesignQueries::ir_finishes(const Ir& ir) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const auto idx = static_cast<Index>(k);
-        if (ir.tag(idx) == Inst::Tag::Finish) {
-            finishes = true;
-        }
-        if (out != nullptr) {
-            inst_callees(ir, idx, *out);
+        if (ir.tag(static_cast<Index>(k)) == Inst::Tag::Finish) {
+            return true;
         }
     }
-    return finishes;
+    return false;
 }
 
-// Which subroutines can reach a $finish. If `direct_out` is given, it receives the ones that
-// finish directly.
-std::vector<uint8_t> DesignQueries::compute_may_finish(std::vector<uint8_t>* direct_out) const {
-    const auto                           nf = static_cast<uint32_t>(mod_.function_count());
-    std::vector<uint8_t>                 direct(nf, 0);
-    std::vector<std::vector<FunctionId>> callees(nf);
-    for (uint32_t f = 0; f < nf; ++f) {
-        direct[f] = scan_finish(mod_.function(static_cast<FunctionId>(f)).ir, &callees[f]) ? 1 : 0;
-    }
-    // A DPI import's C code can call any export, so it gets an edge to each.
-    if (!mod_.dpi_exports.empty()) {
-        for (uint32_t f = 0; f < nf; ++f) {
-            if (!mod_.function(static_cast<FunctionId>(f)).is_dpi) {
-                continue;
-            }
-            for (const DpiExport& ex : mod_.dpi_exports) {
-                callees[f].push_back(ex.func);
-            }
+// Which subroutines can reach a $finish.
+void DesignQueries::build_may_finish() {
+    const size_t            nf = mod_.function_count();
+    std::vector<FunctionId> seeds;
+    for (size_t f = 0; f < nf; ++f) {
+        const auto id = static_cast<FunctionId>(f);
+        if (ir_finishes(mod_.function(id).ir)) {
+            seeds.push_back(id);
         }
     }
-    std::vector<uint8_t> may(direct);
-    // Once anything finishes, any virtual call may reach it.
-    if (std::any_of(direct.begin(), direct.end(), [](uint8_t v) { return v != 0; })) {
-        for (uint32_t f = 0; f < nf; ++f) {
-            const Ir& ir = mod_.function(static_cast<FunctionId>(f)).ir;
-            for (uint32_t k = 0; k < ir.inst_count() && may[f] == 0; ++k) {
-                const Inst::Tag tag = ir.tag(static_cast<Index>(k));
-                if (tag == Inst::Tag::CallVirtual || tag == Inst::Tag::TaskCallVirtual) {
-                    may[f] = 1;
-                }
-            }
-        }
-    }
-    // Close backwards over callers with a worklist. A memoized DFS would be wrong on recursion.
-    std::vector<std::vector<uint32_t>> callers(nf);
-    for (uint32_t f = 0; f < nf; ++f) {
-        for (const FunctionId c : callees[f]) {
-            callers[static_cast<uint32_t>(c)].push_back(f);
-        }
-    }
-    std::vector<uint32_t> work;
-    work.reserve(nf);
-    for (uint32_t f = 0; f < nf; ++f) {
-        if (may[f] != 0) {
-            work.push_back(f);
-        }
-    }
-    for (size_t next = 0; next < work.size(); ++next) {
-        for (const uint32_t caller : callers[work[next]]) {
-            if (may[caller] == 0) {
-                may[caller] = 1;
-                work.push_back(caller);
-            }
-        }
-    }
-    assert(work.size() <= nf && "each body is queued at most once");
-    if (direct_out != nullptr) {
-        *direct_out = std::move(direct);
-    }
-    return may;
+    any_fn_may_finish_ = !seeds.empty();
+    // A DPI import's C code can call any export, hence EdgeKind::DpiExport.
+    may_finish_ = calls_.reached_by(seeds, EdgeKind::Calls | EdgeKind::DpiExport);
 }
 
 size_t DesignQueries::fork_child_count() const {
@@ -535,13 +294,6 @@ size_t DesignQueries::fork_child_count() const {
         }
     }
     return n;
-}
-
-bool DesignQueries::design_forks() {
-    if (!design_forks_.has_value()) {
-        design_forks_ = fork_child_count() != 0;
-    }
-    return *design_forks_;
 }
 
 DesignQueries::BodyActivations DesignQueries::body_activations() const {
@@ -595,22 +347,14 @@ DesignQueries::BodyActivations DesignQueries::body_activations() const {
     }
 
     // Bodies reachable from a fork child.
-    std::vector<uint8_t> from_fork(nfn, 0);
+    std::vector<FunctionId> children;
     for (size_t f = 0; f < nfn; ++f) {
-        from_fork[f] = mod_.function(static_cast<FunctionId>(f)).is_fork_child ? 1 : 0;
-    }
-    const auto synthetic = [](uint32_t from) {
-        return from == kProcessSource || from == kUnboundedSource;
-    };
-    for (bool grew = true; grew;) {
-        grew = false;
-        for (const Edge& e : edges) {
-            if (!synthetic(e.from) && from_fork[e.from] != 0 && from_fork[e.to] == 0) {
-                from_fork[e.to] = 1;
-                grew            = true;
-            }
+        if (mod_.function(static_cast<FunctionId>(f)).is_fork_child) {
+            children.push_back(static_cast<FunctionId>(f));
         }
     }
+    const std::vector<bool> reached = calls_.reach(std::move(children), EdgeKind::Calls);
+    std::vector<uint8_t>    from_fork(reached.begin(), reached.end());
 
     std::vector<size_t> mult(nfn, 0);
     bool                converged = false;
@@ -736,30 +480,6 @@ bool DesignQueries::ir_may_hold_gc_ref(const Ir& ir) {
     return false;
 }
 
-// Whether the design can finish: some body contains a Finish, or the design has a program
-// `initial`, which ends the simulation implicitly (LRM 24.3).
-bool DesignQueries::design_has_finish() {
-    if (!design_has_finish_.has_value()) {
-        const auto scan = [](const Ir& ir) {
-            for (size_t k = 0; k < ir.inst_count(); ++k) {
-                if (ir.tag(static_cast<Index>(k)) == Inst::Tag::Finish) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        bool found = has_program_initial();
-        for (const Process& p : mod_.processes()) {
-            found = found || scan(p.ir);
-        }
-        for (uint32_t f = 0; f < mod_.function_count() && !found; ++f) {
-            found = found || scan(mod_.function(static_cast<FunctionId>(f)).ir);
-        }
-        design_has_finish_ = found;
-    }
-    return *design_has_finish_;
-}
-
 bool DesignQueries::has_preponed() const {
     for (const Process& p : mod_.processes()) {
         if (p.activation == Activation::Preponed) {
@@ -833,11 +553,6 @@ bool DesignQueries::has_renba() const {
         }
     }
     return false;
-}
-
-bool DesignQueries::is_reactive_fn(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < reactive_fns_.size() && reactive_fns_[k];
 }
 
 // Whether `ir` itself executes an `expect`. Calls are not followed, because an `expect` reached

@@ -184,7 +184,7 @@ void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     uint32_t nflags     = 0;
     for (const Signal sig : defined) {
         SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
-        any_handle    = any_handle || queries_.reaches_class_handle(s.ir_type);
+        any_handle    = any_handle || queries_->reaches_class_handle(s.ir_type);
         nflags += assign_gc_flags(s, nflags);
     }
     const uint32_t cards_field = add_gc_cards(fields, any_handle);
@@ -439,7 +439,7 @@ void Backend::build_state_types() {
             if (claimed[i]) {
                 continue;
             }
-            any_handle = any_handle || queries_.reaches_class_handle(slots_[i].ir_type);
+            any_handle = any_handle || queries_->reaches_class_handle(slots_[i].ir_type);
             nflags += assign_gc_flags(slots_[i], nflags);
         }
         root_cards_field_ = add_gc_cards(root_fields, any_handle);
@@ -510,7 +510,7 @@ bool Backend::holds_gc_container(Ref type) {
         const Ref r = work.back();
         work.pop_back();
         if (types::is_container(mod_.pool, r)) {
-            if (queries_.reaches_class_handle(r)) {
+            if (queries_->reaches_class_handle(r)) {
                 return true;
             }
             continue;
@@ -1395,7 +1395,7 @@ void Backend::build_instance_ctx_layout() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     any_defer_ = std::any_of(facts_.processes.begin(), facts_.processes.end(),
                              [](const auto& p) { return p.gen_counter; });
-    const bool any_rng = queries_.any_proc_draws_rng();
+    const bool any_rng = queries_->any_proc_draws_rng();
     auto* i32 = b_.getInt32Ty();
     // Per unit, not per state type: two units can lay their own signals out
     // alike (the same definition at different parameters) yet import different
@@ -1407,7 +1407,7 @@ void Backend::build_instance_ctx_layout() {
         a.n_fbind        = static_cast<uint32_t>(a.fn_externs.size());
         a.n_defer        = any_defer_ ? a.n_blk : 0;
         a.n_proc         = design_uses_process_ || any_rng ? a.n_blk : 0;
-        a.n_prog         = queries_.has_program_initial() ? 1 : 0;
+        a.n_prog         = queries_->has_program_initial() ? 1 : 0;
         a.n_port         = static_cast<uint32_t>(ty_ports_[a.ty].size());
         a.ctx_blk_base   = kCtxFixed;
         a.ctx_wake_base  = a.ctx_blk_base + a.n_blk;

@@ -982,10 +982,6 @@ private:
     // -- Subroutines once --
     // Lowered callees first (SCC order) so callers' keys reflect settled callees; cycles are never shared.
 
-    // Every function `ir` names directly: its call, task enable and fork edges,
-    // and the bodies it hands to the Postponed, Reactive and monitor machinery.
-    static void direct_callees(const Ir& ir, std::vector<FunctionId>& out);
-
     // Where each function belongs (subroutine_home_), how many instances each
     // unit has, and the order the functions are lowered in.
     void plan_subroutines();
@@ -2953,7 +2949,8 @@ private:
     const Module&           mod_;
     RuntimeDecls decls_;
     SchedState sched_state_;
-    DesignQueries queries_{ mod_ };
+    // Built in run(), from the analysis results.
+    std::optional<DesignQueries> queries_;
     llvm::LLVMContext&      ctx_;
     std::unique_ptr<ModuleEnv> root_env_;
     ModuleEnv*                 env_;
@@ -3249,9 +3246,7 @@ private:
     // Fallback xoshiro256++ state for DPI exports and $monitor bodies.
     llvm::GlobalVariable* rng_global_      = nullptr;
     llvm::BasicBlock*   coro_cleanup_bb_ = nullptr;
-    llvm::BasicBlock*   coro_final_bb_   = nullptr;
-    // Per-subroutine may-finish closure; see compute_may_finish.
-    std::vector<uint8_t> may_finish_;
+    llvm::BasicBlock*     coro_final_bb_   = nullptr;
     llvm::BasicBlock*   coro_ret_bb_     = nullptr;
     // The current body's scheduled flag: the wake word of its slot in clotho.wake
     // for a process, or a frame-resident alloca for a task.

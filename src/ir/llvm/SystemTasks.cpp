@@ -323,13 +323,12 @@ void Backend::emit_finish_check(bool callee_may_finish) {
 }
 
 bool Backend::callee_may_finish(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < may_finish_.size() && may_finish_[k] != 0;
+    return queries_->may_finish(id);
 }
 
 // Any virtual call is treated as may-finish when any may-finish subroutine exists.
 bool Backend::virtual_call_may_finish() const {
-    return std::any_of(may_finish_.begin(), may_finish_.end(), [](uint8_t v) { return v != 0; });
+    return queries_->any_fn_may_finish();
 }
 
 void Backend::lower_finish(Index i) {

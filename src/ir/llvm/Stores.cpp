@@ -847,7 +847,7 @@ bool Backend::is_intra_target(Signal sig) const {
 
 // Until the delay elapses, the record may hold the only reference to the object it carries (LRM 9.4.5).
 bool Backend::intra_rec_rooted(const SignalSlot& s) {
-    return (s.is_agg || s.is_array) && queries_.reaches_class_handle(s.ir_type);
+    return (s.is_agg || s.is_array) && queries_->reaches_class_handle(s.ir_type);
 }
 
 // A pad aligns the payload so the collector can scan the handle at a word boundary (intra_agg_payload).
@@ -1361,7 +1361,7 @@ uint32_t Backend::agg_max_leaf_bytes(Ref type) {
 // Deferred aggregate-NBA record: { ptr dest_slot, i32 nbytes, [i32 pad,] [max x i8] payload [, mask] }.
 // Pad aligns payload so a handle leaf is at a word boundary for the collector (same reason as intra_agg_payload).
 bool Backend::agg_rec_rooted(const SignalSlot& s) {
-    return queries_.reaches_class_handle(s.ir_type);
+    return queries_->reaches_class_handle(s.ir_type);
 }
 
 uint32_t Backend::agg_rec_payload(const SignalSlot& s) {

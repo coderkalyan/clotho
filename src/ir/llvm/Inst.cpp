@@ -487,7 +487,7 @@ void Backend::lower_inst(Index i) {
             el.assoc_put_handle =
               (el.gc_owner != nullptr || el.gc_ref_slot != nullptr || el.gc_state_base != nullptr) &&
               (assoc_key_is_class_handle(aa.assoc_type) ||
-               queries_.reaches_class_handle(std::get<Type>(mod_.pool.get(aa.assoc_type)).element));
+               queries_->reaches_class_handle(std::get<Type>(mod_.pool.get(aa.assoc_type)).element));
             if (e.is_agg) {
                 // Aggregate value: a deferred is_agg lvalue. A following MemberSelect / ElemSelect
                 // extends the GEP path; the base resolves at Load / Store time.
@@ -2126,7 +2126,7 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.sig         = sig;
         lv.is_string   = s.is_string;
     }
-    if (queries_.reaches_class_handle(s.ir_type)) {
+    if (queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_state_base = lv.base;
         lv.gc_state_sig  = sig;
     }
@@ -2179,7 +2179,7 @@ LValue Backend::local_lvalue(uint32_t index) {
 
 void Backend::set_gc_ref_place(LValueInfo& lv, uint32_t index) {
     const FrameSlot& s = frame_slots_[index];
-    if (s.is_ref && queries_.reaches_class_handle(s.ir_type)) {
+    if (s.is_ref && queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_ref_slot  = ref_ptr_[index].slot;
         lv.gc_ref_chain = ref_ptr_[index].chain;
     }
