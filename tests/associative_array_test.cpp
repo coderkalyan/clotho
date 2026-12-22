@@ -2501,6 +2501,49 @@ concat o=1 i=1 v=a x=5
 concat2 o=3 i=1,1 v=3,c
 )");
     }
+
+// first/last/next/prev answer from the array's current contents (LRM 7.9.4-7.9.7) after any inserts
+// and deletes (LRM 7.9.2) made since an earlier traversal, including a delete of the entry just
+// visited. iverilog 13 cannot parse an associative array.
+TEST_CASE("assoc traversal reflects inserts and deletes made since an earlier traversal") {
+    constexpr std::string_view src = R"(
+        module m;
+            int a[int];
+            int k;
+            task automatic walk();
+                int w;
+                if (a.first(w)) begin
+                    do $write("%0d ", w); while (a.next(w));
+                end
+                $write("| ");
+                if (a.last(w)) begin
+                    do $write("%0d ", w); while (a.prev(w));
+                end
+                $display("n=%0d", a.num());
+            endtask
+            initial begin
+                a[30] = 0; a[10] = 0; a[50] = 0; a[20] = 0; a[40] = 0;
+                walk();
+                a.delete(10); a.delete(40); a[5] = 0; a[35] = 0;
+                walk();
+                a.delete(50); a[60] = 0;
+                walk();
+                if (a.first(k)) begin
+                    do begin $write("%0d ", k); a.delete(k); end while (a.next(k));
+                end
+                $display("n=%0d", a.num());
+                walk();
+                a[7] = 0; a[3] = 0;
+                walk();
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "10 20 30 40 50 | 50 40 30 20 10 n=5\n"
+                              "5 20 30 35 50 | 50 35 30 20 5 n=5\n"
+                              "5 20 30 35 60 | 60 35 30 20 5 n=5\n"
+                              "5 20 30 35 60 n=0\n"
+                              "| n=0\n"
+                              "3 7 | 7 3 n=2\n");
 }
 
 // LRM 7.9.1, 7.9.2: the index names an entry of the inner array, whatever the outer index is.
