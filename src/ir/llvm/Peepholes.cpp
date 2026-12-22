@@ -22,11 +22,6 @@ llvm::Value* zext_or_trunc(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t to) {
 
 } // namespace
 
-bool check_is_statically_false(const llvm::Value* bad) {
-    const auto* c = llvm::dyn_cast<llvm::ConstantInt>(bad);
-    return c != nullptr && c->isZero();
-}
-
 llvm::Value* byte_reverse(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width) {
     assert(width % 8 == 0 && llvm::cast<llvm::IntegerType>(v->getType())->getBitWidth() == width);
     const uint32_t padded  = (width + 15) / 16 * 16;

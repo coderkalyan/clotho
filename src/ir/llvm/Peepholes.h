@@ -10,11 +10,6 @@
 
 namespace clotho::ir::backend::peepholes {
 
-// Constant-folded sanitizer check predicate (true when check is statically dead).
-// Load-bearing for dead-global elision: without this, @clotho.null.site.* globals
-// (hidden linkage) survive both baseline and O3 optimization pipelines.
-bool check_is_statically_false(const llvm::Value* bad);
-
 // -- Width-cutoff specializations (approved keepers) --
 
 // Streaming byte reversal: pads odd byte counts to a 16-bit multiple for llvm.bswap.
