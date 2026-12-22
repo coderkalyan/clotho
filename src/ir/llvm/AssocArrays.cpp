@@ -84,6 +84,19 @@ llvm::Value* Backend::key_leaf_value(llvm::Value* word, Ref type) {
     return b_.CreatePtrToInt(b_.CreateCall(RUNTIME_FN(rt_gc_identity_object), { cast(word, 64, false) }), b_.getInt64Ty());
 }
 
+// The bytes of `v` in reverse order. A byte swap takes whole byte pairs, so an odd number of
+// bytes is swapped with a zero byte on top, which the shift drops.
+llvm::Value* Backend::reverse_bytes(llvm::Value* v) {
+    const uint32_t bits  = v->getType()->getIntegerBitWidth();
+    const uint32_t pairs = (bits + 15) / 16 * 16;
+    assert(bits % 8 == 0 && "only whole bytes have an order");
+    if (bits == 8) {
+        return v;
+    }
+    llvm::Value* swapped = b_.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, cast(v, pairs, false));
+    return cast(b_.CreateLShr(swapped, pairs - bits), bits, false);
+}
+
 // Big-endian with the sign bit flipped for signed keys so byte order matches numeric order.
 std::pair<llvm::Value*, llvm::Value*> Backend::normalize_integral_key(llvm::Value* mustval, const AssocKeyInfo& info) {
     const uint32_t nbytes  = (info.W + 7) / 8;
@@ -92,11 +105,7 @@ std::pair<llvm::Value*, llvm::Value*> Backend::normalize_integral_key(llvm::Valu
     if (info.is_signed) {
         val = b_.CreateXor(val, llvm::ConstantInt::get(int_ty(info.W), llvm::APInt::getSignedMinValue(info.W)));
     }
-    llvm::Value* wide = cast(val, 8 * nbytes, false);
-    for (uint32_t k = 0; k < nbytes; ++k) {
-        b_.CreateStore(b_.CreateTrunc(b_.CreateLShr(wide, 8 * (nbytes - 1 - k)), b_.getInt8Ty()),
-                       b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), scratch, k));
-    }
+    b_.CreateAlignedStore(reverse_bytes(cast(val, 8 * nbytes, false)), scratch, llvm::Align(1));
     return { scratch, b_.getInt32(nbytes) };
 }
 
@@ -183,13 +192,8 @@ void Backend::denormalize_assoc_key(llvm::Value*  kptr,
         return;
     }
     assert(!info.is_agg && "the runtime writes a struct or container key back");
-    const uint32_t nbytes = (info.W + 7) / 8;
-    llvm::Value*   wide   = zero(8 * nbytes);
-    for (uint32_t k = 0; k < nbytes; ++k) {
-        llvm::Value* byte = b_.CreateLoad(b_.getInt8Ty(), b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), kptr, k));
-        wide              = b_.CreateOr(wide, b_.CreateShl(cast(byte, 8 * nbytes, false), 8 * (nbytes - 1 - k)));
-    }
-    llvm::Value* val = cast(wide, info.W, false);
+    llvm::Value* bytes = b_.CreateAlignedLoad(int_ty((info.W + 7) / 8 * 8), kptr, llvm::Align(1));
+    llvm::Value* val   = cast(reverse_bytes(bytes), info.W, false);
     if (info.is_signed) {
         val = b_.CreateXor(val, llvm::ConstantInt::get(int_ty(info.W), llvm::APInt::getSignedMinValue(info.W)));
     }

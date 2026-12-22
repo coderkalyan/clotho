@@ -1857,6 +1857,8 @@ private:
 
     llvm::Value* raw_key_valid(const AssocKey& key);
 
+    llvm::Value* reverse_bytes(llvm::Value* v);
+
     llvm::Value* key_leaf_word(llvm::Value* mustval, Ref type);
     llvm::Value* key_leaf_value(llvm::Value* word, Ref type);
 
