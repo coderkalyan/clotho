@@ -53,7 +53,7 @@ void Backend::emit_dynamic_register(Signal sig, uint32_t edge) {
         ? static_cast<llvm::Value*>(b_.CreateLoad(i32, port_elem_ptr(s, port_of(s)->dyn[edge].cap)))
         : b_.getInt32(static_cast<uint32_t>(sched_state_.wait_dyn_ty[i][edge]->getNumElements()));
     emit_len_full_check(b_, len, cap, kRingWaitDynamic);
-    emit_entry(q, len, parked_handle(b_, hdl_), sched_ptr_);
+    emit_entry(q, len, parked_handle(b_, coro().handle), sched_ptr_);
     b_.CreateStore(b_.CreateAdd(len, b_.getInt32(1)), len_ptr);
 }
 
@@ -1228,7 +1228,7 @@ void Backend::emit_dynamic_remove(Signal sig, uint32_t edge) {
     llvm::Value* src  = b_.CreateInBoundsGEP(elem, q, idx);
     llvm::Value* h    = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(elem, src, 0));
     llvm::Value* f    = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(elem, src, 1));
-    llvm::Value* mine = b_.CreateICmpEQ(h, parked_handle(b_, hdl_));
+    llvm::Value* mine = b_.CreateICmpEQ(h, parked_handle(b_, coro().handle));
     b_.CreateCondBr(mine, cont, keep); // ours -> drop; else -> keep
 
     b_.SetInsertPoint(keep);

@@ -143,7 +143,7 @@ void Backend::lower_strobe_pend(Index i) {
     argv.push_back(callee_home());
     argv.push_back(pend_record_slot());
     llvm::Value* hdl = b_.CreateCall(cf->getFunctionType(), cf, argv);
-    emit_trace_spawn(b_, hdl, RT_TRACE_ORG_STROBE, trace_here(), in_coroutine_body() ? hdl_ : nullptr);
+    emit_trace_spawn(b_, hdl, RT_TRACE_ORG_STROBE, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     b_.CreateCall(RUNTIME_FN(rt_strobe_pend), { hdl });
 }
 
@@ -158,7 +158,7 @@ void Backend::lower_reactive_pend(Index i) {
     argv.push_back(b_.getInt8(kReactiveHomeTag));
     argv.push_back(pend_record_slot());
     llvm::Value* hdl = b_.CreateCall(cf->getFunctionType(), cf, argv);
-    emit_trace_spawn(b_, hdl, RT_TRACE_ORG_PEND, trace_here(), in_coroutine_body() ? hdl_ : nullptr);
+    emit_trace_spawn(b_, hdl, RT_TRACE_ORG_PEND, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     emit_trace_wake(b_, hdl, { .kind = RT_TRACE_PEND, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
     emit_reactive_push(b_, hdl);
 }
@@ -212,7 +212,7 @@ llvm::Value* Backend::expect_handle_slot(llvm::Value* queue, llvm::Value* idx) {
 
 // LRM 16.17. Stored untagged because lower_expect_wake always pushes to the reactive ring.
 void Backend::lower_expect_wait(Index i) {
-    if (cur_fn_ != nullptr) {
+    if (in_subroutine()) {
         // TODO: `expect` inside a task (LRM 16.17).
         throw BackendError{ "an `expect` inside a task or function is not supported: the process it "
                             "blocks would resume in the Active region" };
@@ -223,7 +223,7 @@ void Backend::lower_expect_wait(Index i) {
     auto*        i32  = b_.getInt32Ty();
     llvm::Value* sp   = b_.CreateLoad(i32, q);
     llvm::Value* slot = expect_handle_slot(q, sp);
-    b_.CreateStore(hdl_, slot);
+    b_.CreateStore(coro().handle, slot);
     b_.CreateStore(b_.CreateAdd(sp, b_.getInt32(1)), q);
     // Clear scheduled flag so a later event wake is not dropped.
     emit_arm_wake_word();
@@ -286,27 +286,27 @@ llvm::Value* Backend::pend_record_slot() {
 }
 
 void Backend::emit_finish_exit() {
-    if (cur_fn_ == nullptr) {
-        if (hdl_ != nullptr) {
-            b_.CreateBr(leave_blocks(0, coro_final_bb_));
+    if (!in_subroutine()) {
+        if (coro_.has_value()) {
+            b_.CreateBr(leave_blocks(0, coro().final_bb));
         } else {
             llvm::Function* const fn = b_.GetInsertBlock()->getParent();
-            if (thunk_finish_bb_ == nullptr || thunk_finish_bb_->getParent() != fn) {
+            if (member_.finish_bb == nullptr) {
                 const llvm::IRBuilderBase::InsertPointGuard guard(b_);
-                thunk_finish_bb_ = llvm::BasicBlock::Create(ctx_, "finish.exit", fn);
-                b_.SetInsertPoint(thunk_finish_bb_);
+                member_.finish_bb = llvm::BasicBlock::Create(ctx_, "finish.exit", fn);
+                b_.SetInsertPoint(member_.finish_bb);
                 deinit_body_strings();
                 b_.CreateRetVoid();
             }
-            b_.CreateBr(thunk_finish_bb_);
+            b_.CreateBr(member_.finish_bb);
         }
         return;
     }
-    if (cur_is_task_) {
-        b_.CreateBr(leave_blocks(0, task_epilogue_bb_));
+    if (kind_ == BodyKind::Task) {
+        b_.CreateBr(leave_blocks(0, coro().epilogue_bb));
         return;
     }
-    b_.CreateBr(fn_teardown_bb_);
+    b_.CreateBr(fn_exit_->teardown_bb);
 }
 
 void Backend::emit_finish_check(bool callee_may_finish) {
@@ -398,13 +398,13 @@ void Backend::lower_severity(Index i) {
         return;
     }
     // LRM 16.4. defer==2 selects Postponed (final); defer==1 selects Observed (`#0`).
-    llvm::Value* gen = cur_fn_ == nullptr ? defer_gen_ptr()
-                       : decls_.gen_gv == nullptr ? nullptr
-                       : gen_slot_ != nullptr ? static_cast<llvm::Value*>(b_.CreateLoad(raw_ptr_ty(), gen_slot_))
-                                              : load_gen();
+    llvm::Value* gen     = !in_subroutine()           ? defer_gen_ptr()
+                           : decls_.gen_gv == nullptr ? nullptr
+                           : gen_slot_ != nullptr ? static_cast<llvm::Value*>(b_.CreateLoad(raw_ptr_ty(), gen_slot_))
+                                                  : load_gen();
     auto*        i64 = b_.getInt64Ty();
     llvm::Value* gen_val = static_cast<llvm::Value*>(b_.getInt64(0));
-    if (gen != nullptr && cur_fn_ == nullptr) {
+    if (gen != nullptr && !in_subroutine()) {
         gen_val = b_.CreateLoad(i64, gen);
     } else if (gen != nullptr) {
         auto* fn   = b_.GetInsertBlock()->getParent();
@@ -1543,7 +1543,7 @@ llvm::Value* Backend::body_gen() {
     if (gen_slot_ != nullptr) {
         return b_.CreateLoad(raw_ptr_ty(), gen_slot_);
     }
-    if (cur_fn_ == nullptr && cur_defer_group_ >= 0) {
+    if (!in_subroutine() && cur_defer_group_ >= 0) {
         return defer_gen_ptr();
     }
     return nullptr;

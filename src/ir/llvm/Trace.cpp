@@ -36,15 +36,17 @@ std::string Backend::trace_here() {
     if (!trace_on()) {
         return {};
     }
-    if (!resolve_) {
+    // A commit function, a dispatcher or main is lowered from no instruction.
+    const bool in_body = kind_ != BodyKind::None;
+    if (!resolve_ || !in_body) {
         // Twin instances lower a function under names that differ by LLVM's ".N" suffix.
-        std::string name = fn_ != nullptr ? fn_->getName().str() : std::string("<unknown>");
+        std::string  name = b_.GetInsertBlock()->getParent()->getName().str();
         const size_t dot = name.rfind('.');
         if (dot != std::string::npos && dot + 1 < name.size() &&
             name.find_first_not_of("0123456789", dot + 1) == std::string::npos) {
             name.erase(dot);
         }
-        return name + "#" + std::to_string(static_cast<uint32_t>(cur_inst_));
+        return in_body ? name + "#" + std::to_string(static_cast<uint32_t>(cur_inst_)) : name;
     }
     return loc_text(cur_inst_).where;
 #else
@@ -331,13 +333,12 @@ llvm::Constant* Backend::emit_trace_park(const TracePark& park) {
     llvm::Constant* ctl = trace_control(*b_.GetInsertBlock()->getModule(), park.kind, trace_where(park));
     for (const WaitEdge& e : park.edges) {
         const TraceEntry t = trace_entry(e);
-        b_.CreateCall(RUNTIME_FN(rt_trace_waits_for),
-                      { hdl_, t.x, t.name, b_.getInt64(t.edge), t.shape });
+        b_.CreateCall(RUNTIME_FN(rt_trace_waits_for), { coro().handle, t.x, t.name, b_.getInt64(t.edge), t.shape });
     }
     llvm::Value* arg = park.delay != nullptr ? park.delay
                        : park.rec != nullptr ? b_.CreatePtrToInt(park.rec, i64)
                                              : static_cast<llvm::Value*>(b_.getInt64(0));
-    b_.CreateCall(RUNTIME_FN(rt_trace_park), { parked_handle(b_, hdl_), ctl, arg });
+    b_.CreateCall(RUNTIME_FN(rt_trace_park), { parked_handle(b_, coro().handle), ctl, arg });
     return ctl;
 #else
     (void)park;
@@ -427,8 +428,9 @@ void Backend::emit_trace_disable(llvm::Value* list) {
         return;
     }
     auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    b_.CreateCall(RUNTIME_FN(rt_trace_disable),
-                  { hdl_ != nullptr ? static_cast<llvm::Value*>(hdl_) : llvm::ConstantPointerNull::get(ptr), list });
+    b_.CreateCall(
+      RUNTIME_FN(rt_trace_disable),
+      { coro_.has_value() ? static_cast<llvm::Value*>(coro().handle) : llvm::ConstantPointerNull::get(ptr), list });
 #else
     (void)list;
 #endif
@@ -456,7 +458,8 @@ void Backend::emit_trace_fork(llvm::Value* rec, uint32_t kind, uint32_t width) {
     }
     auto* const ptr = llvm::PointerType::getUnqual(ctx_);
     // A function has no activation: a fork there can only be a join_none, which parks nobody.
-    llvm::Value* a = in_coroutine_body() ? static_cast<llvm::Value*>(hdl_) : llvm::ConstantPointerNull::get(ptr);
+    llvm::Value* a =
+      in_coroutine_body() ? static_cast<llvm::Value*>(coro().handle) : llvm::ConstantPointerNull::get(ptr);
     b_.CreateCall(RUNTIME_FN(rt_trace_fork),
                   { a, rec, b_.getInt32(kind), b_.getInt32(width) });
 #else
@@ -483,7 +486,7 @@ void Backend::emit_trace_join(llvm::Value* rec) {
     if (!trace_on()) {
         return;
     }
-    b_.CreateCall(RUNTIME_FN(rt_trace_join), { hdl_, rec });
+    b_.CreateCall(RUNTIME_FN(rt_trace_join), { coro().handle, rec });
 #else
     (void)rec;
 #endif

@@ -113,29 +113,44 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
 // Lower one fusion group. A coroutine group lowers to one coroutine whose members
 // share a frame and run back-to-back per wake. A thunk group lowers to one plain function.
 llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
-    const auto     all        = mod_.processes();
-    const uint32_t proc_index = members.front();
-    const Process& proc       = all[proc_index];
-    ir_                       = &proc.ir;
-    cur_inst_                 = Index{ 0 };
-    frame_slots_.clear(); // a process has no frame; deinit sees only temps
-    const auto first_block = static_cast<uint32_t>(block_commits_.size());
+    const auto            first_block = static_cast<uint32_t>(block_commits_.size());
+    llvm::Function* const fn          = lower_group_body(members);
+    emit_block_commits(first_block, fn);
+    return fn;
+}
+
+void Backend::begin_member(const Ir& ir) {
+    const size_t n = ir.inst_count();
+    ir_            = &ir;
+    cur_inst_      = Index{ 0 };
+    member_        = MemberState{};
+    member_.types  = value_types(mod_, ir);
+    member_.values.resize(n);
+    member_.lvals.resize(n);
+    member_.strs.resize(n);
+    member_.dynarr_rets.resize(n);
+    member_.agg_elem_rets.resize(n);
+}
+
+llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) {
+    const BodyScope body(*this, BodyKind::Process);
+    const auto      all        = mod_.processes();
+    const uint32_t  proc_index = members.front();
+    const Process&  proc       = all[proc_index];
+    ir_                        = &proc.ir;
 
     const uint32_t g_ = sched_state_.group_of[proc_index];
     own_anchor_       = sched_state_.group_unit_anchor[g_];
-    own_ctx_          = nullptr;
     if (own_anchor_ != SignalSlot::no_anchor) {
         own_ordinal_ = sched_state_.proc_sched_ord[proc_index];
     }
     sched_ptr_ = own_anchor_ != SignalSlot::no_anchor ? nullptr : sched_flag_ptr(proc_index);
 
     // LRM 16.4, 16.4.2. Per-process generation counter drops reports from superseded activations.
-    cur_defer_group_ = -1;
     if (std::any_of(members.begin(), members.end(),
                     [&](uint32_t m) { return facts_.processes[m].gen_counter; })) {
         cur_defer_group_ = static_cast<int32_t>(g_);
     }
-    gen_slot_ = nullptr;
     // An activation start is a flush point of the group's reports (LRM 16.4.2), and the
     // group is the running thread from here until it parks, so it publishes its counter.
     const auto begin_activation = [&] {
@@ -144,9 +159,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
             store_gen(defer_gen_ptr());
         }
     };
-
-    // Block ids are contiguous per function because block_register only runs during lowering.
-    group_first_block_ = -1;
 
     const uint32_t ua   = sched_state_.group_unit_anchor[g_];
     std::string    name = ua != SignalSlot::no_anchor
@@ -163,14 +175,12 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         }
     }
 
-    const auto select_member = [&](uint32_t m) {
-        ir_             = &all[m].ir;
-        cur_inst_       = Index{ 0 };
+    const auto build_member = [&](uint32_t m) {
         cur_proc_scope_ = all[m].scope;
-        const size_t n = ir_->inst_count();
-        values_.assign(n, Plane{});
-        lvals_.assign(n, std::optional<Guarded>{});
-        types_ = value_types(mod_, *ir_);
+        begin_member(all[m].ir);
+        build_str_temps();
+        build_dynarr_temps();
+        build_agg_elem_temps();
     };
     const auto lower_member_body = [&](uint32_t m) {
         const Activation a = all[m].activation;
@@ -193,23 +203,16 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         b_.SetInsertPoint(next);
     };
 
-    // Reset pcb_ before thunk returns so a stale value from a previous lowering is never used.
-    pcb_ = nullptr;
     if (sched_state_.thunk_group[g_]) {
         const auto emit_member = [&](uint32_t m) {
             run_member(m, [&] {
-                select_member(m);
-                str_vals_.assign(ir_->inst_count(), nullptr);
-                build_str_temps();
-                build_dynarr_temps();
-                build_agg_elem_temps();
+                build_member(m);
                 lower_member_body(m);
                 deinit_body_strings();
             });
         };
         llvm::Function* const f = emit_thunk_group(members, g_, name, begin_activation, emit_member);
         annotate_signal_scope(*f, own_anchor_ != SignalSlot::no_anchor ? f->getArg(0) : nullptr);
-        emit_block_commits(first_block, f);
         return f;
     }
 
@@ -233,14 +236,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     if (own_anchor_ == SignalSlot::no_anchor) {
         fn_->addParamAttr(0, llvm::Attribute::NoAlias);
     }
-    awaiter_          = nullptr;
-    record_           = nullptr;
-    fork_record_      = nullptr;
-    fork_live_        = nullptr;
-    disable_node_     = nullptr;
-    fork_disable_nodes_.clear();
-    spawn_sched_      = nullptr;
-    cur_is_task_      = false;
+    coro_.emplace();
     // PreInit stores must not wake processes.
     silent_stores_ = proc.activation == Activation::PreInit ||
                      proc.activation == Activation::Preponed;
@@ -252,8 +248,6 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     in_reactive_home_body_ = proc.reactive_home;
     // An `expect` (LRM 16.17) permanently moves the thread to Reactive, so home_ptr must be read at each park.
     body_home_is_runtime_ = queries_->ir_has_expect_wait(proc.ir);
-    home_ptr_             = nullptr;
-    home_arg_             = nullptr;
 
     auto* none     = llvm::ConstantTokenNone::get(ctx_);
     auto* null     = llvm::ConstantPointerNull::get(ptr_ty);
@@ -292,65 +286,63 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     auto* frame = b_.CreatePHI(ptr_ty, 2);
     frame->addIncoming(null, entry);
     frame->addIncoming(mem, alloc_bb);
-    hdl_        = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_begin), { id, frame });
-    coro_begin_ = llvm::cast<llvm::Instruction>(hdl_);
-    gc_frame_node_ = nullptr;
+    coro().handle = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_begin), { id, frame });
     if (gc_frame) {
         emit_gc_frame_link(size);
     }
     // String rvalue temporaries live in the coroutine frame, constructed once in
     // the ramp, one per member.
-    std::vector<std::vector<llvm::Value*>> member_strs;
-    std::vector<std::vector<llvm::Value*>> member_dynarr;
-    std::vector<std::vector<llvm::Value*>> member_agg_elem;
+    std::vector<MemberState> built;
+    built.reserve(members.size());
     for (const uint32_t m : members) {
-        select_member(m); // sizes the type cache build_str_temps consults
-        str_vals_.assign(ir_->inst_count(), nullptr);
-        build_str_temps();
-        build_dynarr_temps();
-        build_agg_elem_temps();
-        member_strs.push_back(str_vals_);
-        member_dynarr.push_back(dynarr_ret_);
-        member_agg_elem.push_back(agg_elem_ret_);
+        build_member(m);
+        built.push_back(std::move(member_));
     }
-    ir_ = &proc.ir;
+    ir_       = &proc.ir;
     cur_inst_ = Index{ 0 };
+    // Goes on with members[i], in order: the last one's temporaries are what the final suspend releases.
+    const auto resume_member = [&](size_t i) {
+        ir_             = &all[members[i]].ir;
+        cur_inst_       = Index{ 0 };
+        cur_proc_scope_ = all[members[i]].scope;
+        member_         = std::move(built[i]);
+    };
 
     // ends the coroutine and returns the handle to whoever resumed it.
     auto* trap_bb     = llvm::BasicBlock::Create(ctx_, "coro.trap", fn_);
     auto* free_bb     = llvm::BasicBlock::Create(ctx_, "coro.free", fn_);
-    coro_cleanup_bb_  = llvm::BasicBlock::Create(ctx_, "coro.cleanup", fn_);
-    coro_ret_bb_      = llvm::BasicBlock::Create(ctx_, "coro.ret", fn_);
+    coro().cleanup_bb = llvm::BasicBlock::Create(ctx_, "coro.cleanup", fn_);
+    coro().ret_bb     = llvm::BasicBlock::Create(ctx_, "coro.ret", fn_);
     // Branch to final suspend, not cleanup, so the drain loop does not use-after-free the frame.
-    coro_final_bb_    = llvm::BasicBlock::Create(ctx_, "coro.final", fn_);
+    coro().final_bb = llvm::BasicBlock::Create(ctx_, "coro.final", fn_);
     // LRM 24.3. Program `initial` aborts count as reaching their end and branch here.
     // $finish branches straight to coro.final and is not counted.
-    program_end_bb_ = in_program_body_ ? llvm::BasicBlock::Create(ctx_, "program.end", fn_) : nullptr;
+    coro().program_end_bb = in_program_body_ ? llvm::BasicBlock::Create(ctx_, "program.end", fn_) : nullptr;
     cur_program_inst_ = in_program_body_ ? program_inst_of(proc_index) : kNoProgramInst;
 
-    b_.SetInsertPoint(coro_cleanup_bb_);
+    b_.SetInsertPoint(coro().cleanup_bb);
     if (gc_frame) {
         emit_gc_frame_unlink();
     }
-    auto* freed = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_free), { id, hdl_ });
-    b_.CreateCondBr(b_.CreateICmpNE(freed, null), free_bb, coro_ret_bb_);
+    auto* freed = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_free), { id, coro().handle });
+    b_.CreateCondBr(b_.CreateICmpNE(freed, null), free_bb, coro().ret_bb);
 
     b_.SetInsertPoint(free_bb);
     b_.CreateCall(RUNTIME_FN(rt_free), { freed });
-    b_.CreateBr(coro_ret_bb_);
+    b_.CreateBr(coro().ret_bb);
 
-    b_.SetInsertPoint(coro_ret_bb_);
-    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_end), { hdl_, b_.getFalse(), none });
-    b_.CreateRet(hdl_);
+    b_.SetInsertPoint(coro().ret_bb);
+    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_end), { coro().handle, b_.getFalse(), none });
+    b_.CreateRet(coro().handle);
 
     // Initial suspend: the ramp suspends before running the body, returning the handle.
     // "Create a process" and "wake a process" are both a coro.resume.
     b_.SetInsertPoint(begin_bb);
     auto* start_bb = llvm::BasicBlock::Create(ctx_, "coro.start", fn_);
     auto* init     = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getFalse() });
-    auto* sw_init  = b_.CreateSwitch(init, coro_ret_bb_, 2);
+    auto* sw_init  = b_.CreateSwitch(init, coro().ret_bb, 2);
     sw_init->addCase(b_.getInt8(0), start_bb);
-    sw_init->addCase(b_.getInt8(1), coro_cleanup_bb_);
+    sw_init->addCase(b_.getInt8(1), coro().cleanup_bb);
 
     b_.SetInsertPoint(start_bb);
     // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
@@ -361,19 +353,17 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         rng_slot_ = sym(rng_global_);
     }
     // LRM 9.7.
-    pcb_       = design_uses_process_ ? proc_pcb_slot(proc_index) : nullptr;
+    pcb_ = design_uses_process_ ? proc_pcb_slot(proc_index) : nullptr;
     emit_proc_publish_rng();
-    acts_node_ = nullptr;
     emit_pcb_acts_link();
     // LRM 24.7. pcb->acts is linked after the initial suspend, so a queued program initial has no activation.
     if (in_program_body_ && pcb_ != nullptr) {
         auto*        live = llvm::BasicBlock::Create(ctx_, "program.initial.live", fn_);
         llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
         b_.CreateCondBr(
-          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)), program_end_bb_, live);
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)), coro().program_end_bb, live);
         b_.SetInsertPoint(live);
     }
-    static_sub_body_ = false; // set only while a statically subscribed body lowers, below
     if (subscribed_statically(proc_index)) {
         assert(std::ranges::all_of(members, [&](uint32_t m) { return subscribed_statically(m); }) &&
                "the members of a fused group are all simple_always, so none arms its wake word");
@@ -383,14 +373,11 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         b_.CreateBr(loop_bb);
         b_.SetInsertPoint(loop_bb);
         begin_activation(); // activation start = flush point
-        static_sub_body_ = true;
+        static_sub_body_ = true; // until it parks, below
         open_group_triggers(members);
         for (size_t i = 0; i < members.size(); ++i) {
             run_member(members[i], [&] {
-                select_member(members[i]);
-                str_vals_     = member_strs[i];
-                dynarr_ret_   = member_dynarr[i];
-                agg_elem_ret_ = member_agg_elem[i];
+                resume_member(i);
                 lower_region(ir_->root()); // member body (per trigger)
             });
         }
@@ -415,10 +402,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         for (const WaitEvent& w : proc.wait_events) {
             head.push_back(WaitEdge{ .signal = w.signal, .edge = static_cast<uint32_t>(w.edge) });
         }
-        select_member(proc_index);
-        str_vals_     = member_strs.front();
-        dynarr_ret_   = member_dynarr.front();
-        agg_elem_ret_ = member_agg_elem.front();
+        resume_member(0);
         auto* loop_bb = llvm::BasicBlock::Create(ctx_, "always.head", fn_);
         b_.CreateBr(loop_bb);
         b_.SetInsertPoint(loop_bb);
@@ -431,44 +415,31 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     } else {
         // Never fused: a non-always (or sensitivity-less) group is a singleton.
         begin_activation(); // single-shot body: one activation, one flush point
-        select_member(proc_index);
-        str_vals_     = member_strs.front();
-        dynarr_ret_   = member_dynarr.front();
-        agg_elem_ret_ = member_agg_elem.front();
+        resume_member(0);
         lower_member_body(proc_index);
     }
 
     // Final suspend: the default edge returns the done handle to the resumer.
     if (in_program_body_) {
-        b_.CreateBr(program_end_bb_);
-        b_.SetInsertPoint(program_end_bb_);
+        b_.CreateBr(coro().program_end_bb);
+        b_.SetInsertPoint(coro().program_end_bb);
         emit_program_end(proc_index);
     }
 
-    b_.CreateBr(coro_final_bb_);
-    b_.SetInsertPoint(coro_final_bb_);
+    b_.CreateBr(coro().final_bb);
+    b_.SetInsertPoint(coro().final_bb);
     deinit_body_strings();
     emit_fork_record_abandon();
     // LRM 9.7.
     emit_proc_complete();
-    emit_trace_end(hdl_);
+    emit_trace_end(coro().handle);
     auto* res = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getTrue() });
-    auto* sw  = b_.CreateSwitch(res, coro_ret_bb_, 2);
+    auto* sw  = b_.CreateSwitch(res, coro().ret_bb, 2);
     sw->addCase(b_.getInt8(0), trap_bb);
-    sw->addCase(b_.getInt8(1), coro_cleanup_bb_);
+    sw->addCase(b_.getInt8(1), coro().cleanup_bb);
 
     b_.SetInsertPoint(trap_bb);
     b_.CreateUnreachable();
-    in_program_body_ = false;
-    in_reactive_home_body_ = false;
-    body_home_is_runtime_ = false;
-    home_ptr_             = nullptr;
-    // Blocks of a finished function must never be reachable from the next body's
-    // lowering, the event_wait_node hazard: proc_abort_exit reads this one.
-    program_end_bb_   = nullptr;
-    cur_program_inst_ = kNoProgramInst;
-    own_ctx_ = nullptr;
-    emit_block_commits(first_block, fn_);
     return fn_;
 }
 
@@ -920,7 +891,7 @@ void Backend::deinit_body_strings() {
                 visit(b_.CreateStructGEP(frame_ty_, frame_, i));
             }
         }
-        for (llvm::Value* temp : str_temp_list_) {
+        for (llvm::Value* temp : member_.str_temps) {
             visit(temp);
         }
     };
@@ -961,11 +932,11 @@ void Backend::deinit_body_strings() {
             emit_agg_deinit(frame_slots_[i].ir_type, slot, path, frame_slots_[i].storage_ty);
         }
     }
-    for (const auto& [temp, type] : dynarr_temp_list_) {
+    for (const auto& [temp, type] : member_.dynarr_temps) {
         emit_gc_container_roots(GcRootOp::Remove, type, temp, handle_slot_ty(type));
         emit_handle_delete(temp, type);
     }
-    for (const auto& [temp, type] : agg_elem_temp_list_) {
+    for (const auto& [temp, type] : member_.agg_elem_temps) {
         if (is_handle_type(type)) {
             emit_gc_container_roots(GcRootOp::Remove, type, temp, handle_slot_ty(type));
             emit_handle_delete(temp, type);
@@ -986,38 +957,25 @@ void Backend::deinit_body_strings() {
 // output / inout formals back (LRM 13.5) and falls into `fn.teardown`.
 void Backend::lower_function(FunctionId id) {
     const Function& f = mod_.function(id);
-    // LRM 25.9.
-    const BodyCtx body_ctx(*this, f);
     if (f.is_dpi) {
         return;
     }
-    own_anchor_ = subroutine_anchor(f);
-    own_ctx_    = nullptr;
-    ir_ = &f.ir;
-    cur_inst_ = Index{ 0 };
-    cur_fn_           = &f;
-    cur_sub_ordinal_  = subroutine_home_[static_cast<uint32_t>(id)].ordinal;
-    group_first_block_ = -1;
+    const BodyScope body(*this, BodyKind::Function);
+    fn_exit_.emplace();
+    own_anchor_      = subroutine_anchor(f);
+    cur_fn_          = &f;
+    cur_sub_ordinal_ = subroutine_home_[static_cast<uint32_t>(id)].ordinal;
     // LRM 24.3.1.
     in_reactive_home_fn_ = queries_->is_reactive_home_fn(id);
     cur_program_inst_    = program_exit_owner_of(id);
     // Take the home from the calling thread when reached from both reactive and ordinary
     // code (LRM 24.3.1), or when an `expect` can move it mid-body (LRM 16.17).
     body_home_is_runtime_ = queries_->is_shared_home_fn(id) || queries_->ir_has_expect_wait(f.ir);
-    home_ptr_         = nullptr;
-    cur_is_task_      = false;
-    hdl_              = nullptr; // not a coroutine; the last task lowered leaves its handle here
-    gen_slot_         = nullptr;
-    runs_once_        = false; // a function runs as often as it is called
-    param_llvm_index_ = param_indices(f);
+    param_llvm_index_     = param_indices(f);
     build_frame_layout(f);
 
-    fn_            = fn_decls_[static_cast<uint32_t>(id)];
-    const size_t n = ir_->inst_count();
-    values_.assign(n, Plane{});
-    lvals_.assign(n, std::optional<Guarded>{});
-    types_ = value_types(mod_, *ir_);
-    str_vals_.assign(n, nullptr);
+    fn_ = fn_decls_[static_cast<uint32_t>(id)];
+    begin_member(f.ir);
 
     auto* entry = llvm::BasicBlock::Create(ctx_, "entry", fn_);
     b_.SetInsertPoint(entry);
@@ -1031,12 +989,10 @@ void Backend::lower_function(FunctionId id) {
     }
     rng_slot_ = fn_->getArg(1);
     rng_slot_->setName("rng");
-    pcb_ = nullptr;
     fn_->getArg(2)->setName("proc");
     if (design_uses_process_) {
         pcb_ = fn_->getArg(2);
     }
-    home_arg_ = nullptr;
     fn_->getArg(home_param_index(/*is_task=*/false))->setName("home");
     if (queries_->design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/false));
@@ -1044,10 +1000,10 @@ void Backend::lower_function(FunctionId id) {
     wheel_ = sched_state_.wheel_gv != nullptr ? sym(sched_state_.wheel_gv) : nullptr;
 
     frame_ = b_.CreateAlloca(frame_ty_, nullptr, "frame");
-    fn_result_      = fn_->getReturnType()->isVoidTy() ? nullptr
-                                                       : b_.CreateAlloca(fn_->getReturnType(), nullptr, "result");
-    fn_copyout_bb_  = llvm::BasicBlock::Create(ctx_, "fn.copyout");
-    fn_teardown_bb_ = llvm::BasicBlock::Create(ctx_, "fn.teardown");
+    fn_exit_->result =
+      fn_->getReturnType()->isVoidTy() ? nullptr : b_.CreateAlloca(fn_->getReturnType(), nullptr, "result");
+    fn_exit_->copyout_bb  = llvm::BasicBlock::Create(ctx_, "fn.copyout");
+    fn_exit_->teardown_bb = llvm::BasicBlock::Create(ctx_, "fn.teardown");
     // Bind ref formals before build_str_temps so concat forwarding uses the passed pointer.
     bind_ref_formals(f);
     init_frame();
@@ -1060,44 +1016,32 @@ void Backend::lower_function(FunctionId id) {
 
     lower_region(ir_->root());
     if (!b_.GetInsertBlock()->hasTerminator()) {
-        if (fn_result_ != nullptr) {
-            b_.CreateStore(llvm::Constant::getNullValue(fn_->getReturnType()), fn_result_);
+        if (fn_exit_->result != nullptr) {
+            b_.CreateStore(llvm::Constant::getNullValue(fn_->getReturnType()), fn_exit_->result);
         }
-        b_.CreateBr(fn_copyout_bb_);
+        b_.CreateBr(fn_exit_->copyout_bb);
     }
 
-    fn_copyout_bb_->insertInto(fn_);
-    b_.SetInsertPoint(fn_copyout_bb_);
+    fn_exit_->copyout_bb->insertInto(fn_);
+    b_.SetInsertPoint(fn_exit_->copyout_bb);
     emit_copyout(f);
-    b_.CreateBr(fn_teardown_bb_);
-    fn_teardown_bb_->insertInto(fn_);
-    b_.SetInsertPoint(fn_teardown_bb_);
+    b_.CreateBr(fn_exit_->teardown_bb);
+    fn_exit_->teardown_bb->insertInto(fn_);
+    b_.SetInsertPoint(fn_exit_->teardown_bb);
     deinit_body_strings();
-    if (fn_result_ == nullptr) {
+    if (fn_exit_->result == nullptr) {
         b_.CreateRetVoid();
     } else if (auto* rty = llvm::dyn_cast<llvm::StructType>(fn_->getReturnType())) {
         llvm::Value* agg = llvm::UndefValue::get(rty);
         for (unsigned plane = 0; plane < 2; ++plane) {
-            llvm::Value* v = b_.CreateLoad(rty->getElementType(plane), b_.CreateStructGEP(rty, fn_result_, plane));
+            llvm::Value* v =
+              b_.CreateLoad(rty->getElementType(plane), b_.CreateStructGEP(rty, fn_exit_->result, plane));
             agg            = b_.CreateInsertValue(agg, v, { plane });
         }
         b_.CreateRet(agg);
     } else {
-        b_.CreateRet(b_.CreateLoad(fn_->getReturnType(), fn_result_));
+        b_.CreateRet(b_.CreateLoad(fn_->getReturnType(), fn_exit_->result));
     }
-
-    cur_fn_ = nullptr;
-    in_reactive_home_fn_  = false;
-    cur_program_inst_     = kNoProgramInst;
-    body_home_is_runtime_ = false;
-    home_ptr_ = nullptr;
-    home_arg_             = nullptr;
-    frame_  = nullptr;
-    fn_result_      = nullptr;
-    fn_copyout_bb_  = nullptr;
-    fn_teardown_bb_ = nullptr;
-    own_anchor_ = SignalSlot::no_anchor;
-    own_ctx_    = nullptr;
 }
 
 // LRM 13.5.
@@ -1120,11 +1064,12 @@ void Backend::emit_agg_copyin(const Function& f) {
     }
 }
 
+// LRM 25.9. A subroutine called through a virtual interface runs against the record it is passed.
 void Backend::arm_body_ctx() {
-    if (body_ctx_fn_ == nullptr) {
+    if (!cur_fn_->takes_iface_ctx) {
         return;
     }
-    const SignalSlot& s = slot_of(body_ctx_fn_->ctx_member);
+    const SignalSlot& s = slot_of(cur_fn_->ctx_member);
     // Read the handle from its frame Local, not the raw packed ABI parameter.
     llvm::Value* handle =
       b_.CreateLoad(int_ty(64), b_.CreateStructGEP(frame_ty_, frame_, 0), "vif.ctx");
@@ -1135,30 +1080,21 @@ void Backend::arm_body_ctx() {
 
 void Backend::lower_task(FunctionId id) {
     const Function& f = mod_.function(id);
-    const BodyCtx   body_ctx(*this, f);
-    ir_               = &f.ir;
-    cur_inst_         = Index{ 0 };
+    const BodyScope body(*this, BodyKind::Task);
+    coro_.emplace();
     cur_fn_           = &f;
     cur_sub_ordinal_  = subroutine_home_[static_cast<uint32_t>(id)].ordinal;
     in_reactive_home_fn_  = queries_->is_reactive_home_fn(id);
     cur_program_inst_     = program_exit_owner_of(id);
     body_home_is_runtime_ = queries_->is_shared_home_fn(id) || queries_->ir_has_expect_wait(f.ir);
-    home_ptr_         = nullptr;
-    cur_is_task_      = true;
-    runs_once_        = false; // and a task
-    param_llvm_index_ = param_indices(f);
+    param_llvm_index_     = param_indices(f);
     build_frame_layout(f);
 
-    fn_            = fn_decls_[static_cast<uint32_t>(id)];
-    const size_t n = ir_->inst_count();
-    values_.assign(n, Plane{});
-    lvals_.assign(n, std::optional<Guarded>{});
-    types_ = value_types(mod_, *ir_);
-    str_vals_.assign(n, nullptr);
+    fn_ = fn_decls_[static_cast<uint32_t>(id)];
+    begin_member(f.ir);
 
     auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
     own_anchor_  = subroutine_anchor(f);
-    own_ctx_     = nullptr;
     if (own_anchor_ != SignalSlot::no_anchor) {
         own_ctx_ = fn_->getArg(0);
         own_ctx_->setName("ctx");
@@ -1169,16 +1105,6 @@ void Backend::lower_task(FunctionId id) {
     }
     wheel_ = fn_->getArg(2);
     wheel_->setName("wheel");
-    awaiter_ = nullptr;
-    record_  = nullptr;
-    // Reset per llvm::Function because a task may contain a fork with its own coroutine frame.
-    fork_record_ = nullptr;
-    disable_node_ = nullptr;
-    fork_disable_nodes_.clear();
-    spawn_sched_ = nullptr;
-    block_nodes_.clear();
-    event_wait_nodes_.clear();
-    sync_nodes_.clear();
 
     auto* none     = llvm::ConstantTokenNone::get(ctx_);
     auto* null     = llvm::ConstantPointerNull::get(ptr_ty);
@@ -1214,9 +1140,7 @@ void Backend::lower_task(FunctionId id) {
     auto* frame_phi = b_.CreatePHI(ptr_ty, 2);
     frame_phi->addIncoming(null, entry);
     frame_phi->addIncoming(mem, alloc_bb);
-    hdl_           = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_begin), { cid, frame_phi });
-    coro_begin_    = llvm::cast<llvm::Instruction>(hdl_);
-    gc_frame_node_ = nullptr;
+    coro().handle = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_begin), { cid, frame_phi });
     if (gc_frame) {
         emit_gc_frame_link(size);
     }
@@ -1224,10 +1148,7 @@ void Backend::lower_task(FunctionId id) {
     // Placed after coro.begin so CoroSplit spills both into the coroutine frame.
     frame_     = b_.CreateAlloca(frame_ty_, nullptr, "frame");
     sched_ptr_ = b_.CreateAlloca(sched_word_ty(), nullptr, "task_sched");
-    group_first_block_ = -1;
     // LRM 16.4.2. Read in the ramp while the caller is running; republish after each park.
-    gen_slot_        = nullptr;
-    cur_defer_group_ = -1;
     llvm::Value* gen_cell = nullptr;
     if (decls_.gen_gv != nullptr && fn_needs_gen(id)) {
         gen_slot_ = b_.CreateAlloca(raw_ptr_ty(), nullptr, "gen");
@@ -1243,8 +1164,8 @@ void Backend::lower_task(FunctionId id) {
     }
     // And, for a task some `disable` names, this activation's list node — same
     // placement and for the same reason: a `disable` reads it while we are parked.
-    disable_node_ = f.disable_target != kNoDisableTarget
-      ? b_.CreateAlloca(disable_node_ty(), nullptr, "disable_node") : nullptr;
+    coro().disable_node =
+      f.disable_target != kNoDisableTarget ? b_.CreateAlloca(disable_node_ty(), nullptr, "disable_node") : nullptr;
     // The RNG (LRM 18.13). A fork child or runtime-ramped body seeds its own state
     // from one draw (LRM 18.14.1), since it can outlive the ramp.
     rng_slot_ = fn_->getArg(1);
@@ -1256,7 +1177,6 @@ void Backend::lower_task(FunctionId id) {
     }
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
     // as a child of the spawning thread. A plain task carries the caller's block (LRM 13.3).
-    pcb_ = nullptr;
     fn_->getArg(3)->setName("proc");
     if (design_uses_process_) {
         llvm::Value* caller = fn_->getArg(3);
@@ -1267,33 +1187,30 @@ void Backend::lower_task(FunctionId id) {
     }
     // The calling thread's home region (LRM 24.3.1). Read in the ramp; spilled to
     // the frame by home_ptr so it survives every suspend.
-    home_arg_ = nullptr;
     fn_->getArg(home_param_index(/*is_task=*/true))->setName("home");
     if (queries_->design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/true));
     }
-    acts_node_ = nullptr;
-    fork_live_ = nullptr;
     // LRM 9.6.2. Join enclosing block target lists in the ramp so a disable hits queued children.
     // Publish a 1 scheduled flag while queued so force-wake only marks without double-pushing.
     if (f.is_fork_child && design_uses_disable_ && !f.fork_targets.empty()) {
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
-        spawn_sched_ = ab.CreateAlloca(sched_word_ty(), nullptr, "spawn_sched");
-        b_.CreateStore(b_.getInt64(1), spawn_sched_);
+        llvm::IRBuilder<>  ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        llvm::Value* const spawn_sched = ab.CreateAlloca(sched_word_ty(), nullptr, "spawn_sched");
+        b_.CreateStore(b_.getInt64(1), spawn_sched);
         for (const uint32_t target : f.fork_targets) {
             llvm::Value* node = ab.CreateAlloca(disable_node_ty(), nullptr, "fork_node");
-            emit_disable_link(target, node, spawn_sched_, /*ends_thread=*/true);
-            fork_disable_nodes_.emplace_back(target, node);
+            emit_disable_link(target, node, spawn_sched, /*ends_thread=*/true);
+            coro().fork_disable_nodes.emplace_back(target, node);
         }
         begin_bb = b_.GetInsertBlock();
     }
 
     auto* trap_bb    = llvm::BasicBlock::Create(ctx_, "coro.trap", fn_);
     auto* free_bb    = llvm::BasicBlock::Create(ctx_, "coro.free", fn_);
-    coro_cleanup_bb_ = llvm::BasicBlock::Create(ctx_, "coro.cleanup", fn_);
-    coro_ret_bb_     = llvm::BasicBlock::Create(ctx_, "coro.ret", fn_);
+    coro().cleanup_bb = llvm::BasicBlock::Create(ctx_, "coro.cleanup", fn_);
+    coro().ret_bb     = llvm::BasicBlock::Create(ctx_, "coro.ret", fn_);
 
-    b_.SetInsertPoint(coro_cleanup_bb_);
+    b_.SetInsertPoint(coro().cleanup_bb);
     if (gc_frame) {
         emit_gc_frame_unlink();
     }
@@ -1301,29 +1218,29 @@ void Backend::lower_task(FunctionId id) {
         // The child ends: its pending reports can no longer be flushed and mature.
         b_.CreateCall(RUNTIME_FN(rt_gen_cell_free), { b_.CreateLoad(raw_ptr_ty(), gen_slot_) });
     }
-    auto* freed = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_free), { cid, hdl_ });
-    b_.CreateCondBr(b_.CreateICmpNE(freed, null), free_bb, coro_ret_bb_);
+    auto* freed = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_free), { cid, coro().handle });
+    b_.CreateCondBr(b_.CreateICmpNE(freed, null), free_bb, coro().ret_bb);
 
     b_.SetInsertPoint(free_bb);
     b_.CreateCall(RUNTIME_FN(rt_free), { freed });
-    b_.CreateBr(coro_ret_bb_);
+    b_.CreateBr(coro().ret_bb);
 
-    b_.SetInsertPoint(coro_ret_bb_);
-    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_end), { hdl_, b_.getFalse(), none });
-    b_.CreateRet(hdl_);
+    b_.SetInsertPoint(coro().ret_bb);
+    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_end), { coro().handle, b_.getFalse(), none });
+    b_.CreateRet(coro().handle);
 
     b_.SetInsertPoint(begin_bb);
     auto* start_bb = llvm::BasicBlock::Create(ctx_, "coro.start", fn_);
     auto* init     = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getFalse() });
-    auto* sw_init  = b_.CreateSwitch(init, coro_ret_bb_, 2);
+    auto* sw_init  = b_.CreateSwitch(init, coro().ret_bb, 2);
     sw_init->addCase(b_.getInt8(0), start_bb);
-    sw_init->addCase(b_.getInt8(1), coro_cleanup_bb_);
+    sw_init->addCase(b_.getInt8(1), coro().cleanup_bb);
 
     // The completion epilogue and the final suspend are shared by the
     // fall-through end and every explicit `return` (lower_ret branches here).
     auto* epilogue_bb = llvm::BasicBlock::Create(ctx_, "task.epilogue", fn_);
     auto* final_bb    = llvm::BasicBlock::Create(ctx_, "coro.final", fn_);
-    task_epilogue_bb_ = epilogue_bb;
+    coro().epilogue_bb = epilogue_bb;
 
     b_.SetInsertPoint(start_bb);
     bind_ref_formals(f);
@@ -1336,21 +1253,21 @@ void Backend::lower_task(FunctionId id) {
     arm_body_ctx();
     // LRM 9.6.2.
     if (f.disable_target != kNoDisableTarget) {
-        emit_disable_link(f.disable_target, disable_node_, nullptr, f.is_fork_child);
+        emit_disable_link(f.disable_target, coro().disable_node, nullptr, f.is_fork_child);
     }
     emit_pcb_acts_link();
     // A fork child or a runtime-ramped body is its own thread: publish its generation.
     if (gen_slot_ != nullptr && (f.is_fork_child || gen_root_[static_cast<uint32_t>(id)] != 0)) {
         store_gen(b_.CreateLoad(raw_ptr_ty(), gen_slot_));
     }
-    if (!fork_disable_nodes_.empty()) {
+    if (!coro().fork_disable_nodes.empty()) {
         // The body is starting: publish the real scheduled flag in place of the one the
         // ramp held at 1 ...
-        for (const auto& [target, node] : fork_disable_nodes_) {
+        for (const auto& [target, node] : coro().fork_disable_nodes) {
             b_.CreateStore(sched_ptr_, b_.CreateStructGEP(disable_node_ty(), node, 4));
         }
         // Exit immediately if disabled while queued, before any other poll runs.
-        for (const auto& [target, node] : fork_disable_nodes_) {
+        for (const auto& [target, node] : coro().fork_disable_nodes) {
             auto*        alive = llvm::BasicBlock::Create(ctx_, "fork.child.enabled", fn_);
             llvm::Value* mark  = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5));
             b_.CreateCondBr(b_.CreateICmpNE(mark, b_.getInt32(0)), epilogue_bb, alive);
@@ -1371,16 +1288,16 @@ void Backend::lower_task(FunctionId id) {
     // Epilogue: copy output / inout formals back, then resume the caller.
     b_.SetInsertPoint(epilogue_bb);
     // Off every list this child joined in its ramp, before anything can wake it.
-    for (const auto& [target, node] : fork_disable_nodes_) {
+    for (const auto& [target, node] : coro().fork_disable_nodes) {
         emit_disable_unlink(target, node);
     }
     if (f.disable_target != kNoDisableTarget) {
-        emit_disable_unlink(f.disable_target, disable_node_);
+        emit_disable_unlink(f.disable_target, coro().disable_node);
         // LRM 9.6.2. Skip copy-out on abort; still resume the caller.
         auto* skip = llvm::BasicBlock::Create(ctx_, "task.copyout.skip", fn_);
         auto* copy = llvm::BasicBlock::Create(ctx_, "task.copyout", fn_);
         llvm::Value* aborted =
-          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), disable_node_, 5));
+          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), coro().disable_node, 5));
         if (design_uses_status_ && pcb_ != nullptr && !f.is_fork_child) {
             // Tell a fork branch that is directly this task (emit_proc_disable_kill) whether a
             // `disable` ended the activation: its thread was then terminated, not finished.
@@ -1422,7 +1339,7 @@ void Backend::lower_task(FunctionId id) {
         llvm::Value* cnt    = b_.CreateSub(b_.CreateLoad(b_.getInt32Ty(), cntp), b_.getInt32(1));
         // The completion is reported to the record before it is counted, so before the wake it may
         // make (R22).
-        emit_trace_child_done(hdl_, rec);
+        emit_trace_child_done(coro().handle, rec);
         b_.CreateStore(cnt, cntp);
         llvm::Value* parent = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(rty, rec, 1));
         llvm::Value* due    = heap
@@ -1449,27 +1366,14 @@ void Backend::lower_task(FunctionId id) {
     }
 
     b_.SetInsertPoint(final_bb);
-    emit_trace_end(hdl_);
+    emit_trace_end(coro().handle);
     auto* res = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getTrue() });
-    auto* sw  = b_.CreateSwitch(res, coro_ret_bb_, 2);
+    auto* sw  = b_.CreateSwitch(res, coro().ret_bb, 2);
     sw->addCase(b_.getInt8(0), trap_bb);
-    sw->addCase(b_.getInt8(1), coro_cleanup_bb_);
+    sw->addCase(b_.getInt8(1), coro().cleanup_bb);
 
     b_.SetInsertPoint(trap_bb);
     b_.CreateUnreachable();
-
-    cur_fn_           = nullptr;
-    in_reactive_home_fn_  = false;
-    cur_program_inst_     = kNoProgramInst;
-    body_home_is_runtime_ = false;
-    home_ptr_         = nullptr;
-    home_arg_             = nullptr;
-    cur_is_task_      = false;
-    gen_slot_         = nullptr;
-    frame_            = nullptr;
-    task_epilogue_bb_ = nullptr;
-    own_anchor_       = SignalSlot::no_anchor;
-    own_ctx_          = nullptr;
 }
 
 // Record each ref formal's pointer and witness chain into ref_ptr_ so local_lvalue
@@ -1590,11 +1494,11 @@ void Backend::emit_copyout(const Function& f) {
 }
 
 void Backend::lower_ret_void() {
-    if (cur_is_task_) {
-        b_.CreateBr(leave_blocks(0, task_epilogue_bb_));
+    if (kind_ == BodyKind::Task) {
+        b_.CreateBr(leave_blocks(0, coro().epilogue_bb));
         return;
     }
-    b_.CreateBr(fn_copyout_bb_);
+    b_.CreateBr(fn_exit_->copyout_bb);
 }
 
 // LRM 13.5.1. Deliver the result before copying out output and inout formals.
@@ -1603,20 +1507,20 @@ void Backend::lower_ret(Index value) {
         // The value may be one of the body's strings, which the epilogue releases.
         b_.CreateCall(RUNTIME_FN(rt_string_assign), { fn_->getArg(fn_->arg_size() - 1), str_of(value),
                                          alloc_site_global(loc_text(value), "string") });
-        b_.CreateBr(fn_copyout_bb_);
+        b_.CreateBr(fn_exit_->copyout_bb);
         return;
     }
     if (is_agg_abi(cur_fn_->return_type)) {
         emit_agg_ret_copy(fn_->getArg(fn_->arg_size() - 1), lvalue_of(value),
                           cur_fn_->return_type);
-        b_.CreateBr(fn_copyout_bb_);
+        b_.CreateBr(fn_exit_->copyout_bb);
         return;
     }
     if (is_handle_type(cur_fn_->return_type)) {
         // Deep-copy before the epilogue frees body handles.
         emit_handle_assign(fn_->getArg(fn_->arg_size() - 1), lv_handle_ptr(lvalue_of(value), HandleUse::Read),
                            cur_fn_->return_type, loc_text(value), cur_fn_->name + " result");
-        b_.CreateBr(fn_copyout_bb_);
+        b_.CreateBr(fn_exit_->copyout_bb);
         return;
     }
     Plane pl = value_of(value);
@@ -1625,13 +1529,13 @@ void Backend::lower_ret(Index value) {
     }
     emit_encoding_check(pl, abi_four_state(cur_fn_->return_type), cur_inst_);
     if (!abi_four_state(cur_fn_->return_type)) {
-        b_.CreateStore(pl.mm, fn_result_);
+        b_.CreateStore(pl.mm, fn_exit_->result);
     } else {
         auto* rty = llvm::cast<llvm::StructType>(fn_->getReturnType());
-        b_.CreateStore(pl.mm, b_.CreateStructGEP(rty, fn_result_, 0));
-        b_.CreateStore(pl.z, b_.CreateStructGEP(rty, fn_result_, 1));
+        b_.CreateStore(pl.mm, b_.CreateStructGEP(rty, fn_exit_->result, 0));
+        b_.CreateStore(pl.z, b_.CreateStructGEP(rty, fn_exit_->result, 1));
     }
-    b_.CreateBr(fn_copyout_bb_);
+    b_.CreateBr(fn_exit_->copyout_bb);
 }
 
 void Backend::lower_call_inst(Index i) {
@@ -1740,7 +1644,7 @@ void Backend::lower_call_common(Index               i,
     if (is_agg_abi(f.return_type)) {
         // Managed-leaf results use a body-lifetime buffer so leaves are constructed and released at exit.
         auto*        st  = agg_storage_ty(f.return_type);
-        llvm::Value* tmp = agg_elem_ret_[static_cast<uint32_t>(i)];
+        llvm::Value* tmp = member_.agg_elem_rets[static_cast<uint32_t>(i)];
         if (tmp == nullptr) {
             tmp = b_.CreateAlloca(st, nullptr, "call.agg.ret");
         }
@@ -1762,7 +1666,7 @@ void Backend::lower_call_common(Index               i,
         return;
     }
     if (is_handle_type(f.return_type)) {
-        llvm::Value* temp = dynarr_ret_[static_cast<uint32_t>(i)];
+        llvm::Value* temp = member_.dynarr_rets[static_cast<uint32_t>(i)];
         LValue       lv;
         lv.base    = temp;
         lv.slot_ty = handle_slot_ty(f.return_type);
@@ -1886,10 +1790,10 @@ void Backend::lower_task_call_inst(Index i) {
     argv.push_back(record);
 
     // The callee may store a handle into this frame while this coroutine is parked in the call.
-    const bool opens_frame = gc_frame_node_ != nullptr && task_call_opens_frame(tf, args);
+    const bool opens_frame = coro().gc_frame_node != nullptr && task_call_opens_frame(tf, args);
 
     llvm::Value* task_hdl = b_.CreateCall(fnty, cf, argv);
-    emit_trace_spawn(b_, task_hdl, RT_TRACE_ORG_TASK, trace_here(), in_coroutine_body() ? hdl_ : nullptr);
+    emit_trace_spawn(b_, task_hdl, RT_TRACE_ORG_TASK, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     // Hold the scheduled flag set during the inline run so a disable or kill only marks
     // without double-pushing this frame onto the drain.
     if (park_claim_wanted() && sched_ptr_ != nullptr) {
@@ -1909,7 +1813,7 @@ void Backend::lower_task_call_inst(Index i) {
     b_.CreateBr(cont_bb);
 
     b_.SetInsertPoint(async_bb);
-    b_.CreateStore(parked_handle(b_, hdl_), record);
+    b_.CreateStore(parked_handle(b_, coro().handle), record);
     if (opens_frame) {
         emit_gc_frame_open(true);
     }
