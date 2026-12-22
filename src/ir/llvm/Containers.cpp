@@ -663,33 +663,33 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
     // Only ops that add a reference are instrumented; relocations change no reference.
     emit_gc_container_barrier(lvalue_of(p.op));
     if (e.is_string) {
-        queue_engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
-                          { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
-                            ops,
-                            bound,
-                            str_of(qa.arg),
-                            alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
+        engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
+                    { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                      ops,
+                      bound,
+                      str_of(qa.arg),
+                      alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
         return;
     }
     if (e.is_agg || e.is_handle) {
         llvm::Value* src = e.is_agg ? agg_read_ptr(lvalue_of(qa.arg), e.elem_type)
                                     : lv_handle_ptr(lvalue_of(qa.arg), HandleUse::Read);
-        queue_engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
-                          { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
-                            ops,
-                            bound,
-                            src,
-                            alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
+        engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
+                    { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                      ops,
+                      bound,
+                      src,
+                      alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     lower_store(elem_scratch_lvalue(scratch, e), value_of(qa.arg));
-    queue_engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
-                      { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
-                        ops,
-                        bound,
-                        scratch,
-                        alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
+    engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
+                { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                  ops,
+                  bound,
+                  scratch,
+                  alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
 }
 
 void BodyEmitter::lower_queue_pop(Index i, bool front) {
@@ -704,7 +704,7 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
         llvm::Value* out = str_of(i);
         b_.CreateCall(RUNTIME_FN(rt_string_deinit), { out });
         emit_str_init(out);
-        queue_engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
+        engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
         return;
     }
     if (e.is_agg) {
@@ -715,7 +715,7 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
             emit_agg_deinit(e.elem_type, out, path, e.agg_ty);
         }
         emit_agg_proto_fill(out, e);
-        queue_engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
+        engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
         LValue lv{};
         lv.base    = out;
         lv.root_ty = e.agg_ty;
@@ -727,7 +727,7 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
         // LRM Table 7-1.
         llvm::Value* out = member_.agg_elem_rets[static_cast<uint32_t>(i)];
         emit_handle_delete(out, e.elem_type);
-        queue_engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
+        engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
         LValue lv{};
         lv.base        = out;
         lv.slot_ty     = e.slot_ty;
@@ -738,7 +738,7 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     b_.CreateStore(elem_default_const(e), scratch);
-    queue_engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, scratch });
+    engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, scratch });
     Plane         v = lower_load(elem_scratch_lvalue(scratch, e));
     const ValueType t = type_of(i);
     if (t.is_real) {
@@ -761,21 +761,28 @@ void BodyEmitter::lower_queue_insert(Index i) {
     // Inserting at `size` is an append, so `[0, size]` is legal.
     emit_queue_bounds_check(i, handle, qi.idx, qlv, /*allow_append=*/true);
     if (e.is_string) {
-        queue_engine_call(RUNTIME_FN(rt_queue_insert), { handle, ops, bound, idx, str_of(qi.val),
-                                               alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
+        engine_call(RUNTIME_FN(rt_queue_insert),
+                    { handle,
+                      ops,
+                      bound,
+                      idx,
+                      str_of(qi.val),
+                      alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
         return;
     }
     if (e.is_agg || e.is_handle) {
         llvm::Value* src = e.is_agg ? agg_read_ptr(lvalue_of(qi.val), e.elem_type)
                                     : lv_handle_ptr(lvalue_of(qi.val), HandleUse::Read);
-        queue_engine_call(RUNTIME_FN(rt_queue_insert),
-                          { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
+        engine_call(
+          RUNTIME_FN(rt_queue_insert),
+          { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     lower_store(elem_scratch_lvalue(scratch, e), value_of(qi.val));
-    queue_engine_call(RUNTIME_FN(rt_queue_insert),
-                      { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
+    engine_call(
+      RUNTIME_FN(rt_queue_insert),
+      { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
 }
 
 void BodyEmitter::lower_queue_delete_idx(Index i) {
@@ -785,7 +792,7 @@ void BodyEmitter::lower_queue_delete_idx(Index i) {
     const Guarded& qlv   = lvalue_of(p.op);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_queue_bounds_check(i, handle, qa.arg, qlv, /*allow_append=*/false);
-    queue_engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qa.queue_type), idx });
+    engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qa.queue_type), idx });
 }
 
 void BodyEmitter::lower_queue_delete_all(Index i) {
@@ -831,14 +838,14 @@ void BodyEmitter::lower_queue_append_range(Index i) {
     lo               = b_.CreateSelect(bad, b_.getInt64(1), lo);
     hi               = b_.CreateSelect(bad, b_.getInt64(0), hi);
     emit_gc_container_barrier(lvalue_of(p.op));
-    queue_engine_call(RUNTIME_FN(rt_queue_append_range),
-                      { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
-                        lv_handle_ptr(lvalue_of(qs.src), HandleUse::Read),
-                        design_.elem_ops_global(qs.queue_type),
-                        bound,
-                        lo,
-                        hi,
-                        alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
+    engine_call(RUNTIME_FN(rt_queue_append_range),
+                { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                  lv_handle_ptr(lvalue_of(qs.src), HandleUse::Read),
+                  design_.elem_ops_global(qs.queue_type),
+                  bound,
+                  lo,
+                  hi,
+                  alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
 }
 
 // LRM 7.12.2.

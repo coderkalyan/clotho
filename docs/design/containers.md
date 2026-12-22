@@ -194,8 +194,16 @@ For an element that owns heap memory, the backend generates the copy and destroy
 functions from the descriptor and stores pointers to them in it, so after
 inlining, copying a string element is a direct call.
 
-Dynamic arrays, associative arrays and strings call the runtime for every
-operation.
+The encoder of struct, unpacked-array and container keys
+(`src/runtime/AssocKey.cpp`) is in the same bitcode. Each key table whose type is
+used by a call that may run more than once gets its own copy of the encoder, with
+the table's constants folded in and the loop over its fields unrolled, and the
+table's `encode` pointer names it. All uses of a type share the copy. A nested
+container is encoded by the runtime from inside the copy, so a key of nothing else
+gets none. The lookup itself, and the decoder, are runtime calls.
+
+Dynamic arrays and strings call the runtime for every operation, and so do
+associative arrays apart from that encoder.
 
 ## Things that are easy to get wrong
 

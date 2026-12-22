@@ -152,7 +152,7 @@ llvm::StructType* Emitter::queue_slot_ty() {
 }
 
 // A site that runs at most once is marked cold.
-llvm::CallInst* BodyEmitter::queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
+llvm::CallInst* BodyEmitter::engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
     llvm::CallInst* call = b_.CreateCall(callee, args);
     if (runs_once_ && loop_targets_.empty()) {
         call->addFnAttr(llvm::Attribute::Cold);

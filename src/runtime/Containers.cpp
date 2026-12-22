@@ -907,9 +907,6 @@ extern "C" void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* 
     ++h->epoch;
 }
 
-extern "C" uint32_t rt_key_span_eq(const uint8_t* a, uint32_t alen, const uint8_t* b, uint32_t blen) {
-    return (alen == blen && std::memcmp(a, b, alen) == 0) ? 1 : 0;
-}
 namespace {
 
 // -- Associative arrays (LRM 7.8/7.9) --
@@ -1198,15 +1195,16 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
         m       = assoc_new(site);
         h->impl = m;
     }
-    Key key(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen));
-    const auto it = m->entries.find(key);
+    // Looked up by its bytes, so that only a new entry pays for a copy of the key.
+    const std::string_view key(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen));
+    const auto             it = m->entries.find(key);
     if (it != m->entries.end()) {
         // The entry already exists, so nothing about the array's shape changes:
         // a plain overwrite of a present key is the one write that leaves every
         // ref valid, and it does not touch the epoch.
         return it->second.data();
     }
-    auto& slot = m->entries[std::move(key)];
+    auto& slot = m->entries[Key(key)];
     slot.resize(static_cast<size_t>(ops->stride));
     rt_elem_init(ops, slot.data());
     m->order_insert(static_cast<uint32_t>(m->entries.size() - 1));
@@ -1301,6 +1299,33 @@ extern "C" void rt_assoc_reset(rt_assoc* h, const rt_elem_ops* ops) {
 extern "C" uint64_t rt_assoc_num(rt_assoc* h) {
     AssocMap* m = assoc_impl(h);
     return m == nullptr ? 0 : static_cast<uint64_t>(m->entries.size());
+}
+
+extern "C" uint32_t rt_assoc_pair(const rt_assoc* a,
+                                  const rt_assoc* b,
+                                  uint64_t*       pos,
+                                  const void**    va,
+                                  const void**    vb) {
+    const AssocMap* ma  = assoc_impl(const_cast<rt_assoc*>(a));
+    const AssocMap* mb  = assoc_impl(const_cast<rt_assoc*>(b));
+    const uint64_t  num = ma == nullptr ? 0 : ma->entries.size();
+    assert(*pos <= num && "the array did not change between the steps");
+    // Of two arrays with as many entries each, neither has a key of its own if every key of one
+    // is in the other.
+    if (*pos == 0 && num != (mb == nullptr ? 0 : mb->entries.size())) {
+        return rt_assoc_pair_differ;
+    }
+    if (*pos == num) {
+        return rt_assoc_pair_none;
+    }
+    const auto& [key, slot] = ma->entries.values()[static_cast<size_t>((*pos)++)];
+    const auto it           = mb->entries.find(key);
+    if (it == mb->entries.end()) {
+        return rt_assoc_pair_differ;
+    }
+    *va = slot.data();
+    *vb = it->second.data();
+    return rt_assoc_pair_found;
 }
 
 // The collector's precise walk over an associative array (Runtime.h:934-941). The

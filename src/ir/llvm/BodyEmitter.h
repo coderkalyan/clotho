@@ -760,7 +760,7 @@ private:
     // The failing half of an x/z audit check at instruction `at` (emit_xz_audit,
     // and a z an element-wise array copy would drop into a slot with no z word).
     void emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index at);
-    llvm::CallInst*      queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
+    llvm::CallInst*      engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
 
     // -- Coroutine frame registry --
 
@@ -1009,6 +1009,8 @@ private:
     AssocKey raw_key(const Guarded& key_lv, Ref key_type);
 
     llvm::Value* raw_key_valid(const AssocKey& key);
+
+    llvm::CallInst* key_call(const AssocKey& key, llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
 
     llvm::Value* reverse_bytes(llvm::Value* v);
 

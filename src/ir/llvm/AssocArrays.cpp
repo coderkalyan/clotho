@@ -109,6 +109,12 @@ std::pair<llvm::Value*, llvm::Value*> BodyEmitter::normalize_integral_key(llvm::
     return { scratch, b_.getInt32(nbytes) };
 }
 
+// `callee` with an index among its arguments. A call that encodes one can use a copy of the
+// encoder made for its key type.
+llvm::CallInst* BodyEmitter::key_call(const AssocKey& key, llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
+    return key.raw ? engine_call(callee, args) : b_.CreateCall(callee, args);
+}
+
 BodyEmitter::AssocKey BodyEmitter::raw_key(const Guarded& key_lv, Ref key_type) {
     const Guarded lv       = key_lv.is_assoc ? assoc_elem_lvalue(key_lv, /*for_write=*/false) : key_lv;
     const bool    fallible = types::has_four_state_leaf(mod_.pool, key_type);
@@ -232,8 +238,8 @@ Guarded BodyEmitter::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
         if (create) {
             llvm::Constant* const site = alloc_site_global(at, "associative array");
             if (key.raw) {
-                return b_.CreateCall(RUNTIME_FN(rt_assoc_put_raw),
-                                     { lv.assoc_handle, lv.assoc_ops, key.ptr, key.desc, site });
+                return engine_call(RUNTIME_FN(rt_assoc_put_raw),
+                                   { lv.assoc_handle, lv.assoc_ops, key.ptr, key.desc, site });
             }
             if (key.valid == nullptr) {
                 return b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr),
@@ -256,8 +262,9 @@ Guarded BodyEmitter::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
             phi->addIncoming(p, putend);
             return phi;
         }
-        llvm::Value* got = b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_get_raw) : RUNTIME_FN(rt_assoc_get_ptr),
-                                         { lv.assoc_handle, key.ptr, key.desc });
+        llvm::Value* got = key_call(key,
+                                    key.raw ? RUNTIME_FN(rt_assoc_get_raw) : RUNTIME_FN(rt_assoc_get_ptr),
+                                    { lv.assoc_handle, key.ptr, key.desc });
         if (makes_default) {
             // LRM 15.5.5.3, 7.9.11. Absent-key event reads share one lazily created event per array.
             auto* fn    = b_.GetInsertBlock()->getParent();
@@ -356,8 +363,8 @@ void BodyEmitter::lower_assoc_exists(Index i) {
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
     llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
     const auto   key    = normalize_assoc_key_value(aa.arg, aa.assoc_type);
-    llvm::Value* r      = b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists),
-                                        { handle, key.ptr, key.desc });
+    llvm::Value* r      = key_call(
+      key, key.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists), { handle, key.ptr, key.desc });
     if (key.valid != nullptr) {
         r = b_.CreateSelect(key.valid, r, zero(32));
     }
@@ -375,11 +382,12 @@ void BodyEmitter::lower_assoc_delete_key(Index i) {
     const Guarded map      = deferred ? assoc_elem_lvalue(recv, /*for_write=*/true) : recv;
     const auto    key      = normalize_assoc_key_value(aa.arg, aa.assoc_type);
     const auto    call     = [&] {
-        b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_delete_raw) : RUNTIME_FN(rt_assoc_delete_key),
-                      { lv_handle_ptr(map, deferred ? HandleUse::Place : HandleUse::Mutate),
-                        design_.elem_ops_global(aa.assoc_type),
-                        key.ptr,
-                        key.desc });
+        key_call(key,
+                 key.raw ? RUNTIME_FN(rt_assoc_delete_raw) : RUNTIME_FN(rt_assoc_delete_key),
+                 { lv_handle_ptr(map, deferred ? HandleUse::Place : HandleUse::Mutate),
+                   design_.elem_ops_global(aa.assoc_type),
+                   key.ptr,
+                   key.desc });
     };
     if (key.valid == nullptr) {
         call();
@@ -461,7 +469,7 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
                                 : tag == Inst::Tag::AssocLast ? rt_assoc_step_last
                                 : tag == Inst::Tag::AssocNext ? rt_assoc_step_next
                                                               : rt_assoc_step_prev;
-        llvm::Value*   status = b_.CreateCall(
+        llvm::Value*   status = engine_call(
           RUNTIME_FN(rt_assoc_step_raw),
           { handle, key.ptr, key.desc, b_.getInt32(step), alloc_site_global(loc_text(i), "associative array key") });
         set_value(i, two_val(cast(status, 32, false)));
@@ -498,70 +506,52 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
 }
 
 Plane BodyEmitter::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
-    const Type&    t  = std::get<Type>(mod_.pool.get(type));
-    const Ref      et = t.element;
-    llvm::Value*   ha = lv_handle_ptr(lhs, HandleUse::Read);
-    llvm::Value*   hb = lv_handle_ptr(rhs, HandleUse::Read);
-    llvm::Value*   size_eq = b_.CreateICmpEQ(b_.CreateCall(RUNTIME_FN(rt_assoc_num), { ha }), b_.CreateCall(RUNTIME_FN(rt_assoc_num), { hb }));
+    const Ref    et = std::get<Type>(mod_.pool.get(type)).element;
+    llvm::Value* ha = lv_handle_ptr(lhs, HandleUse::Read);
+    llvm::Value* hb = lv_handle_ptr(rhs, HandleUse::Read);
+    auto*        i1 = b_.getInt1Ty();
 
-    auto* i1   = b_.getInt1Ty();
     auto* must = entry_alloca(i1, "aeq.must");
     auto* may  = entry_alloca(i1, "aeq.may");
-    b_.CreateStore(size_eq, must);
-    b_.CreateStore(size_eq, may);
-    auto* kpa  = entry_alloca(raw_ptr_ty(), "aeq.kpa");
-    auto* kla  = entry_alloca(b_.getInt32Ty(), "aeq.kla");
-    auto* kpb  = entry_alloca(raw_ptr_ty(), "aeq.kpb");
-    auto* klb  = entry_alloca(b_.getInt32Ty(), "aeq.klb");
-    auto* have = entry_alloca(i1, "aeq.have");
+    auto* pos  = entry_alloca(b_.getInt64Ty(), "aeq.pos");
+    auto* va   = entry_alloca(raw_ptr_ty(), "aeq.va");
+    auto* vb   = entry_alloca(raw_ptr_ty(), "aeq.vb");
+    b_.CreateStore(b_.getInt1(true), must);
+    b_.CreateStore(b_.getInt1(true), may);
+    b_.CreateStore(b_.getInt64(0), pos);
 
-    auto* fn    = b_.GetInsertBlock()->getParent();
-    auto* start = llvm::BasicBlock::Create(ctx_, "aeq.start", fn);
-    auto* head  = llvm::BasicBlock::Create(ctx_, "aeq.head", fn);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "aeq.body", fn);
-    auto* vals  = llvm::BasicBlock::Create(ctx_, "aeq.vals", fn);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "aeq.done", fn);
-    b_.CreateCondBr(size_eq, start, done);
-
-    b_.SetInsertPoint(start);
-    llvm::Value* got_a = b_.CreateCall(RUNTIME_FN(rt_assoc_first), { ha, kpa, kla });
-    llvm::Value* got_b = b_.CreateCall(RUNTIME_FN(rt_assoc_first), { hb, kpb, klb });
-    b_.CreateStore(b_.CreateAnd(b_.CreateTrunc(got_a, i1), b_.CreateTrunc(got_b, i1)), have);
+    auto* fn     = b_.GetInsertBlock()->getParent();
+    auto* head   = llvm::BasicBlock::Create(ctx_, "aeq.head", fn);
+    auto* vals   = llvm::BasicBlock::Create(ctx_, "aeq.vals", fn);
+    auto* differ = llvm::BasicBlock::Create(ctx_, "aeq.differ", fn);
+    auto* done   = llvm::BasicBlock::Create(ctx_, "aeq.done", fn);
     b_.CreateBr(head);
 
     b_.SetInsertPoint(head);
-    b_.CreateCondBr(b_.CreateLoad(i1, have), body, done);
+    auto* step = b_.CreateSwitch(b_.CreateCall(RUNTIME_FN(rt_assoc_pair), { ha, hb, pos, va, vb }), done);
+    step->addCase(b_.getInt32(rt_assoc_pair_found), vals);
+    step->addCase(b_.getInt32(rt_assoc_pair_differ), differ);
 
-    b_.SetInsertPoint(body);
-    llvm::Value* pa = b_.CreateLoad(raw_ptr_ty(), kpa);
-    llvm::Value* la = b_.CreateLoad(b_.getInt32Ty(), kla);
-    llvm::Value* pb = b_.CreateLoad(raw_ptr_ty(), kpb);
-    llvm::Value* lb = b_.CreateLoad(b_.getInt32Ty(), klb);
-    llvm::Value* same_key = b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_key_span_eq), { pa, la, pb, lb }), b_.getInt32(0));
-    auto* clear = llvm::BasicBlock::Create(ctx_, "aeq.clear", fn);
-    b_.CreateCondBr(same_key, vals, clear);
-    b_.SetInsertPoint(clear);
+    b_.SetInsertPoint(differ);
     b_.CreateStore(b_.getInt1(false), must);
     b_.CreateStore(b_.getInt1(false), may);
     b_.CreateBr(done);
 
     b_.SetInsertPoint(vals);
-    const DynElem ve = design_.dynarr_elem(type);
-    const auto elem_lv = [&](llvm::Value* h, llvm::Value* kp, llvm::Value* kl) {
-        llvm::Value* slot = b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { h, kp, kl });
-        LValue       lv   = tmp_elem_lvalue(slot, ve, b_.getInt64(0));
-        lv.is_string      = ve.is_string;
+    const DynElem ve      = design_.dynarr_elem(type);
+    const auto    elem_lv = [&](llvm::Value* slot) {
+        LValue lv    = tmp_elem_lvalue(b_.CreateLoad(raw_ptr_ty(), slot), ve, b_.getInt64(0));
+        lv.is_string = ve.is_string;
         return Guarded(lv);
     };
-    const Plane e_eq = lower_agg_eq(elem_lv(ha, pa, la), elem_lv(hb, pb, lb), et, mode);
-    const Plane acc  = lower_logical(Inst::Tag::Land, bit_plane(b_.CreateLoad(i1, must), b_.CreateLoad(i1, may)), true,
-                                     e_eq, agg_eq_four(et, mode));
+    const Plane e_eq = lower_agg_eq(elem_lv(va), elem_lv(vb), et, mode);
+    const Plane acc  = lower_logical(
+      Inst::Tag::Land, bit_plane(b_.CreateLoad(i1, must), b_.CreateLoad(i1, may)), true, e_eq, agg_eq_four(et, mode));
+    llvm::Value* some = b_.CreateTrunc(may_of(acc, true), i1);
     b_.CreateStore(b_.CreateTrunc(must_of(acc, true), i1), must);
-    b_.CreateStore(b_.CreateTrunc(may_of(acc, true), i1), may);
-    llvm::Value* na = b_.CreateCall(RUNTIME_FN(rt_assoc_next), { ha, pa, la, kpa, kla });
-    llvm::Value* nb = b_.CreateCall(RUNTIME_FN(rt_assoc_next), { hb, pb, lb, kpb, klb });
-    b_.CreateStore(b_.CreateAnd(b_.CreateTrunc(na, i1), b_.CreateTrunc(nb, i1)), have);
-    b_.CreateBr(head);
+    b_.CreateStore(some, may);
+    // A 0 stays 0 whatever follows (LRM 11.4.7).
+    b_.CreateCondBr(some, head, done);
 
     b_.SetInsertPoint(done);
     return bit_plane(b_.CreateLoad(i1, must), b_.CreateLoad(i1, may));

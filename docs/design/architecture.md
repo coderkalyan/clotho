@@ -173,9 +173,10 @@ them in step.
   constant function pointers in that descriptor, and becomes a direct call once
   inlined. Single-element operations inline, loops stay one copy per layout, and
   sites that run once and memory management stay runtime calls
-  (`containers.md`, "The queue engine is compiled into the design"). Only
-  the queue uses it; dynamic arrays, associative arrays and strings interpret a
-  layout descriptor in the runtime.
+  (`containers.md`, "The queue engine is compiled into the design"). The queue uses
+  it, and the encoder of struct and container keys; everything else in dynamic
+  arrays, associative arrays and strings interprets a layout descriptor in the
+  runtime.
 - Associative arrays are a hash map with a sorted index rebuilt after each
   insert or delete.
 - Every associative-array key is serialized to bytes.

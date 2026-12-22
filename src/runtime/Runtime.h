@@ -1570,9 +1570,6 @@ void rt_queue_sort(rt_queue* h, const rt_elem_ops* ops, uint32_t kind, uint32_t 
                    uint32_t rev);
 void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng);
 
-// 1 if two associative-array keys have the same bytes, else 0.
-uint32_t rt_key_span_eq(const uint8_t* a, uint32_t alen, const uint8_t* b, uint32_t blen);
-
 // -- Associative-array key tables --
 //
 // How a struct, unpacked-array or container key becomes its key bytes
@@ -1706,6 +1703,18 @@ void rt_assoc_reset(rt_assoc* h, const rt_elem_ops* ops);
 
 // a.num() / a.size(): entry count (LRM 7.9.5).
 uint64_t rt_assoc_num(rt_assoc* h);
+
+enum {
+    rt_assoc_pair_none   = 0,
+    rt_assoc_pair_found  = 1,
+    rt_assoc_pair_differ = 2,
+};
+
+// One step of comparing `a` and `b`, neither of which changes between the steps. `*pos` is 0
+// before the first and the runtime's from then on. Returns found and the element slots both
+// arrays have for a key in `*va` and `*vb`, a key per step in no particular order; differ if
+// the two do not have the same keys; none after the last key.
+uint32_t rt_assoc_pair(const rt_assoc* a, const rt_assoc* b, uint64_t* pos, const void** va, const void** vb);
 
 // a.first(k) / a.last(k) (LRM 7.9.3): write the min / max key's normalized span
 // to *out_ptr / *out_len, return 1; return 0 for an empty map. The span points
