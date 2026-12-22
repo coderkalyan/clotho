@@ -187,8 +187,8 @@ bool DesignQueries::ir_draws_rng(const Ir& ir) {
 // Finds the functions and processes that draw from the RNG, closed over callers, and the
 // functions that need a generator state of their own.
 void DesignQueries::build_rng_fns(bool process_randstate) {
-    const size_t nfn   = mod_.function_count();
-    const auto   procs = mod_.processes();
+    const size_t      nfn   = mod_.function_count();
+    const auto        procs = mod_.processes();
     // LRM 9.3.2, 18.14.1. Bodies that outlive their caller own and seed their own RNG.
     std::vector<bool> detached(nfn, false);
     rng_procs_.assign(procs.size(), false);

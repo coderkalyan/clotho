@@ -1,5 +1,5 @@
-#include "ir/llvm/Peepholes.h"
 #include "ir/llvm/Backend.h"
+#include "ir/llvm/Peepholes.h"
 
 #include <algorithm>
 
@@ -51,8 +51,8 @@ llvm::Value* reverse_blocks(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width
         } else if (offset < lo) {
             moved = b.CreateLShr(v, lo - offset);
         }
-        llvm::Value* term = b.CreateAnd(
-          moved, llvm::ConstantInt::get(b.getContext(), llvm::APInt::getBitsSet(width, offset, offset + bw)));
+        llvm::Value* term =
+          b.CreateAnd(moved, llvm::ConstantInt::get(b.getContext(), llvm::APInt::getBitsSet(width, offset, offset + bw)));
         acc = acc != nullptr ? b.CreateOr(acc, term) : term;
     }
     assert(offset == 0);
