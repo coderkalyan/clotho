@@ -1469,7 +1469,7 @@ private:
     llvm::StructType* dynarr_slot_ty();
 
     llvm::StructType* queue_slot_ty();
-    llvm::CallInst*      queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
+    llvm::CallInst*      engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
     llvm::FunctionCallee container_eq_fn();
 
 
