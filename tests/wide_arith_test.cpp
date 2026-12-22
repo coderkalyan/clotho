@@ -756,7 +756,7 @@ TEST_CASE("an operation above 128 bits calls the runtime and one at or below it 
     const std::string narrow = emit_ir(source("128"));
     const std::string wide   = emit_ir(source("129"));
     CHECK(narrow.find("rt_wide_") == std::string::npos);
-    CHECK(narrow.find("mul i128") != std::string::npos);
+    CHECK((narrow.find("mul i128") != std::string::npos || narrow.find("mul nsw i128") != std::string::npos));
     CHECK(wide.find("rt_wide_mul") != std::string::npos);
     CHECK(wide.find("rt_wide_udiv") != std::string::npos);
     CHECK(wide.find("rt_wide_umod") != std::string::npos);

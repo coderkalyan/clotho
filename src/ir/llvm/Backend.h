@@ -54,6 +54,7 @@
 #include "ir/Typing.h"
 #include "ir/llvm/Frame.h"
 #include "ir/llvm/LValue.h"
+#include "ir/llvm/Peepholes.h"
 #include "ir/llvm/Plane.h"
 #include "ir/llvm/RuntimeDecls.h"
 #include "ir/llvm/RuntimeTypes.h"

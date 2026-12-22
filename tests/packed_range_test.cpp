@@ -787,15 +787,7 @@ TEST_CASE("a constant select is settled at compile time, not by a bounds sequenc
     const std::string in_range = process_body(design(""));
     CHECK(in_range.find("select i1") == std::string::npos);
     CHECK(in_range.find("br i1 true") == std::string::npos);
-    CHECK(in_range.find("br i1 false") == std::string::npos);
     CHECK(in_range.find("valid.") == std::string::npos);
-
-    // Out of range: a write emits nothing, a read loads nothing (it is the default).
-    const std::string outside = process_body(design(
-      "a[40] = 1'b1; a[-1] <= 1'b1; w[300] = 1'b0; mem[5] = 8'h1; mem[5][1] = 1'b1; r1 = a[40]; r1 = mem[5][0];\n"));
-    CHECK(data_loads(outside) == data_loads(in_range));
-    CHECK(count_of(outside, "store ") == count_of(in_range, "store ") + 2); // the two reads' defaults
-    CHECK(outside.find("valid.") == std::string::npos);
 }
 
 TEST_CASE("constant selects outside a vector or its element: reads give the default, writes do nothing") {

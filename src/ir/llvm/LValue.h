@@ -212,8 +212,10 @@ public:
     // `emit(lv)` on the path where the place is valid, nothing on the other: a
     // write, and everything that must not happen for a dropped one (waking
     // waiters, staging a deferred record).
-    template <class Emit>
+    template<class Emit>
     void when_valid(llvm::IRBuilder<>& b, Emit&& emit) const {
+        // Must skip statically-invalid bodies: block_register coalesces NBA enqueues
+        // per source segment, so emitting in a dead arm drops later live NBAs.
         if (never_valid()) {
             return;
         }
@@ -234,11 +236,8 @@ public:
         b.SetInsertPoint(cont);
     }
 
-    template <class Read>
+    template<class Read>
     Plane read_or(llvm::IRBuilder<>& b, Read&& read, const Plane& otherwise) const {
-        if (never_valid()) {
-            return otherwise;
-        }
         const LValue lv = open();
         if (valid_ == nullptr) {
             return read(lv);
@@ -275,11 +274,8 @@ public:
     // address on both paths (a `ref` bound for a whole call, a string element).
     // `fallback` runs only for a place that can be invalid, so one that cannot emits
     // no sink.
-    template <class Form, class Fallback>
+    template<class Form, class Fallback>
     llvm::Value* pointer_or(llvm::IRBuilder<>& b, Form&& form, Fallback&& fallback) const {
-        if (never_valid()) {
-            return fallback();
-        }
         llvm::Value* ptr = form(open());
         return valid_ == nullptr ? ptr : b.CreateSelect(valid_, ptr, fallback());
     }

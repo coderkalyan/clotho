@@ -36,9 +36,6 @@ llvm::Value* Backend::gc_mut_ptr(GcMutField f, const char* nm) {
     assert(mut != nullptr && "the mutator pointer is hoisted before any field access");
     assert((f != GcMutField::Cursor || off == 0) &&
            "the cursor heads the mutator, so its address is the mutator pointer");
-    if (off == 0) {
-        return mut;
-    }
     return b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), mut, off, nm);
 }
 
@@ -538,9 +535,7 @@ void Backend::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, 
     std::vector<GcContainer> found;
     collect_gc_containers(type, 0, storage, found);
     for (const GcContainer& c : found) {
-        llvm::Value* ptr = c.offset == 0
-                             ? base
-                             : b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, c.offset);
+        llvm::Value* ptr = b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, c.offset);
         if (op == GcRootOp::Remove) {
             b_.CreateCall(RUNTIME_FN(rt_gc_container_remove), { ptr });
             continue;
