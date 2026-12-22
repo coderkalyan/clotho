@@ -116,6 +116,9 @@ struct LValueInfo {
     // resolved through rt_assoc_default_ptr, which always yields a live slot, so
     // there is no key span and no found-check.
     bool assoc_default = false;
+    // The place is the receiver of a delete method: resolving it for write changes the
+    // entry that is there and allocates none (LRM 7.8.7).
+    bool assoc_erase = false;
     // -- Generational write barrier -------
     //
     // Owner object body pointer; non-null means a store may need rt_gc_remember.
