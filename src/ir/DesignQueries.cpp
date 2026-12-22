@@ -147,11 +147,7 @@ bool DesignQueries::is_shared_home_fn(FunctionId id) const {
     return k < shared_home_fns_.size() && shared_home_fns_[k];
 }
 
-// Finds the functions reachable from an action block (ReactivePend). A virtual call is followed
-// to its static target only.
-void DesignQueries::build_reactive_fns() {
-    const size_t nfn = mod_.function_count();
-
+std::vector<bool> DesignQueries::find_reactive_fns(const Module& mod, const CallGraph& calls) {
     std::vector<FunctionId> work;
     const auto seed = [&work](const Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
@@ -161,13 +157,23 @@ void DesignQueries::build_reactive_fns() {
             }
         }
     };
-    for (const Process& p : mod_.processes()) {
-        seed(p.ir);
+    for (const Process& p : mod.processes()) {
+        if (calls.has_edge(p, kPend)) {
+            seed(p.ir);
+        }
     }
-    for (size_t k = 0; k < nfn; ++k) {
-        seed(mod_.function(static_cast<FunctionId>(k)).ir);
+    for (size_t k = 0; k < mod.function_count(); ++k) {
+        const auto id = static_cast<FunctionId>(k);
+        if (calls.has_edge(id, kPend)) {
+            seed(mod.function(id).ir);
+        }
     }
-    reactive_fns_ = calls_.reach(std::move(work), kStaticCalls);
+    return calls.reach(std::move(work), kStaticCalls);
+}
+
+void DesignQueries::build_reactive_fns() {
+    const size_t nfn = mod_.function_count();
+    reactive_fns_    = find_reactive_fns(mod_, calls_);
 
     // A #0 in reactive code needs the re-inactive batch, which must exist before any body lowers.
     for (size_t k = 0; k < nfn; ++k) {
@@ -186,31 +192,6 @@ void DesignQueries::build_reactive_fns() {
             }
         }
     }
-}
-
-// Whether `p` forks, or calls something that does (LRM 13.4.4 allows a fork in a function).
-// check_spawn_roots in the frontend reports the same shapes as errors. This is a second check.
-bool DesignQueries::reaches_fork(const Process& p) const {
-    const auto holds_fork = [](const Ir& body) {
-        for (uint32_t k = 0; k < body.inst_count(); ++k) {
-            if (body.tag(static_cast<Index>(k)) == Inst::Tag::Fork) {
-                return true;
-            }
-        }
-        return false;
-    };
-    if (holds_fork(p.ir)) {
-        return true;
-    }
-    std::vector<FunctionId> seeds;
-    calls_.callees(p, kStaticCalls, seeds);
-    const std::vector<bool> reached = calls_.reach(std::move(seeds), kStaticCalls);
-    for (size_t f = 0; f < reached.size(); ++f) {
-        if (reached[f] && holds_fork(mod_.function(static_cast<FunctionId>(f)).ir)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 bool DesignQueries::is_shuffle(const Ir& ir, Index i) {

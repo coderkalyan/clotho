@@ -93,9 +93,10 @@ public:
 
     bool is_shared_home_fn(FunctionId id) const;
 
-    void build_reactive_fns();
+    // Functions reachable from an action block (ReactivePend), by static call edges.
+    static std::vector<bool> find_reactive_fns(const Module& mod, const CallGraph& calls);
 
-    bool reaches_fork(const Process& p) const;
+    void build_reactive_fns();
 
     // LRM 8.26, 18.14. `process_randstate` is DesignUses::process_randstate: it gives every
     // thread its own generator state. The three queries below require this first.
