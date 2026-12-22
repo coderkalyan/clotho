@@ -84,6 +84,9 @@ struct ModuleEnv {
     ankerl::unordered_dense::map<uint32_t, llvm::ConstantStruct*> elem_ops_inits;
     ankerl::unordered_dense::map<uint32_t, llvm::Constant*> elem_ops_kernels;
     std::map<std::vector<uint64_t>, llvm::Constant*> elem_ops_layouts;
+    // By key type, the signedness of a bare integral one, and the slot of a flat array's elements.
+    std::map<std::tuple<Ref, bool, llvm::StructType*>, llvm::Constant*> key_tables;
+    ankerl::unordered_dense::map<llvm::Constant*, llvm::Constant*>      key_tables_by_rows;
     llvm::GlobalVariable* str_sink  = nullptr;
     llvm::GlobalVariable* str_empty = nullptr;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
@@ -92,6 +95,24 @@ struct ModuleEnv {
     // type: agg_storage_ty, or a flat `[N x slot]`, whose slot is a property of the signal.
     ankerl::unordered_dense::map<llvm::Type*, llvm::GlobalVariable*>      agg_protos;
     ankerl::unordered_dense::map<llvm::ArrayType*, llvm::GlobalVariable*> arr_protos;
+};
+
+// One rt_key_field of a table under construction (KeyTables.cpp).
+struct KeyField {
+    uint32_t        kind       = 0;
+    uint32_t        width      = 0;
+    uint32_t        word       = 0;
+    uint32_t        z_off      = 0;
+    bool            four_state = false;
+    bool            is_signed  = false;
+    uint64_t        offset     = 0;
+    uint64_t        count      = 1;
+    uint64_t        stride     = 0;
+    llvm::Constant* inner      = nullptr;
+    llvm::Constant* ops        = nullptr;
+    uint64_t        bound      = 0;
+
+    bool operator==(const KeyField&) const = default;
 };
 
 // The runtime function `f`, an rt_* function a runtime header declares, declared in the module
@@ -1440,11 +1461,13 @@ private:
 
     llvm::StructType* elem_ops_ty();
     llvm::StructType* elem_leaf_ty();
+    llvm::StructType* key_field_ty();
+    llvm::StructType* key_table_ty();
 
     llvm::StructType* dynarr_slot_ty();
 
     llvm::StructType* queue_slot_ty();
-    llvm::CallInst*      queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
+    llvm::CallInst*      engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
     llvm::FunctionCallee container_eq_fn();
 
 
@@ -1791,76 +1814,59 @@ private:
     struct AssocKeyInfo {
         bool     wildcard    = false;
         bool     is_string   = false;
+        // A struct, unpacked-array or container key.
         bool     is_agg      = false;
-        // True when an aggregate key has a variable-length leaf and needs rt_keybuf_* scratch.
-        bool     is_variable = false;
         Ref      key_ty      = Ref::Invalid;
         uint32_t W           = 0;
         bool     is_signed   = false;
     };
 
-    bool key_type_is_variable(Ref type);
-
     AssocKeyInfo assoc_key_info(Ref assoc_type);
 
     uint32_t agg_key_bytes(Ref type);
 
-    // Null `valid` means statically valid; false when an x/z bit is present (LRM 7.8.4, 7.8.5, 7.8.6).
-    struct AssocKeySpan {
-        llvm::Value* ptr   = nullptr;
-        llvm::Value* len   = nullptr;
-        llvm::Value* valid = nullptr;
+    void collect_key_fields(Ref                    type,
+                            bool                   is_signed,
+                            uint64_t               offset,
+                            llvm::StructType*      flat_slot,
+                            std::vector<KeyField>& out);
+
+    llvm::Constant* key_table(Ref type, bool is_signed = false, llvm::StructType* flat_slot = nullptr);
+
+    // An index as the runtime takes it. An integral or string one is its key bytes: `desc` is their
+    // number, and `valid` is false if it has an x or z bit, null if it cannot (LRM 7.8.4, 7.8.6).
+    // Any other is `raw`: the address of its value, with its rt_key_table in `desc`, which only the
+    // rt_assoc_*_raw functions read. They find an invalid one themselves, so `valid` is null until
+    // someone asks raw_key_valid; `fallible` says whether there can be an invalid one.
+    struct AssocKey {
+        llvm::Value* ptr      = nullptr;
+        llvm::Value* desc     = nullptr;
+        llvm::Value* valid    = nullptr;
+        bool         raw      = false;
+        bool         fallible = false;
     };
 
-    void emit_key_bytes(llvm::Value*     mustval,
-                        uint32_t         W,
-                        bool             is_signed,
-                        llvm::Value*     scratch,
-                        llvm::ArrayType* arr_ty,
-                        uint32_t         off);
+    AssocKey raw_key(const Guarded& key_lv, Ref key_type);
+
+    llvm::Value* raw_key_valid(const AssocKey& key);
+
+    llvm::CallInst* key_call(const AssocKey& key, llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
+
+    llvm::Value* reverse_bytes(llvm::Value* v);
 
     llvm::Value* key_leaf_word(llvm::Value* mustval, Ref type);
     llvm::Value* key_leaf_value(llvm::Value* word, Ref type);
 
     std::pair<llvm::Value*, llvm::Value*> normalize_integral_key(llvm::Value* mustval, const AssocKeyInfo& info);
 
-    uint32_t emit_agg_key_bytes(Ref              type,
-                                const Guarded&   lv,
-                                llvm::Value*     scratch,
-                                llvm::ArrayType* arr_ty,
-                                uint32_t         off,
-                                llvm::Value*&    any_x,
-                                bool             is_signed);
-
-    AssocKeySpan normalize_agg_key(const Guarded& key_lv, const AssocKeyInfo& info);
-
-    void emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Value* any_x_slot, bool is_signed);
-
-    AssocKeySpan normalize_variable_agg_key(const Guarded& key_lv, const AssocKeyInfo& info);
-
     llvm::Value* integral_key_valid(Plane pl, bool four);
 
-    AssocKeySpan normalize_assoc_key_value(Index key, Ref assoc_type);
+    AssocKey normalize_assoc_key_value(Index key, Ref assoc_type);
 
-    AssocKeySpan normalize_assoc_key_lvalue(const Guarded& key_lv, Ref assoc_type);
+    AssocKey normalize_assoc_key_lvalue(const Guarded& key_lv, Ref assoc_type);
 
     void denormalize_assoc_key(llvm::Value* kptr, llvm::Value* klen, Ref assoc_type,
                                const Guarded& key_lv, Index at);
-
-    llvm::Value* denormalize_key_word(llvm::Value* kptr,
-                                      uint32_t     off,
-                                      uint32_t     W,
-                                      bool         is_signed,
-                                      uint32_t     store_width);
-
-    void denormalize_agg_key(Ref type, const Guarded& lv, llvm::Value* kptr, uint32_t& off, bool is_signed);
-
-    void denormalize_variable_agg_key(Ref            type,
-                                      const Guarded& lv,
-                                      llvm::Value*   kbase,
-                                      llvm::Value*&  off,
-                                      Index          at,
-                                      bool           is_signed);
 
     Guarded assoc_elem_lvalue(const Guarded& lv, bool for_write);
 
