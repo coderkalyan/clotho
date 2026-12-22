@@ -1506,7 +1506,7 @@ ir::Ref Lowerer::foreach_dim_ref(const ForeachLoopStatement& f, size_t dim) {
 // TempCell::lv re-emits. Read-only: measuring a container never creates an entry
 // (LRM 7.8.6), and the body's own accesses carry their own direction.
 ir::Index Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir::Builder& b, ir::SourceLoc l) {
-    ir::Index base = lower_lvalue(f.arrayRef, b);
+    ir::Index base = lower_lvalue(f.arrayRef, b, Access::Read);
     for (size_t k = 0; k < dim; ++k) {
         const ir::Ref   cref = foreach_dim_ref(f, k);
         // Read now: lowering the loop variable below can grow the pool.
@@ -3171,7 +3171,7 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
         // A dynamic-array result is returned as its handle lvalue; the backend
         // deep-copies it into the caller's result handle (LRM 13.4 value return).
         if (is_handle_ref(fn_ctx_->ret_type)) {
-            const ir::Index operand = lower_lvalue(*r.expr, b);
+            const ir::Index operand = lower_lvalue(*r.expr, b, Access::Read);
             sync_capture_boxes(b, l, false);
             sync_formal_mirrors(b, l);
             b.unary(ir::Inst::Tag::Ret, operand, l);

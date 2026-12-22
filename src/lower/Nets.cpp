@@ -444,7 +444,7 @@ ir::Index Lowerer::select_base_lvalue(const Expression& base, ir::Builder& b, ir
         return tmp;
     }
 
-    return lower_lvalue(base, b);
+    return lower_lvalue(base, b, Access::Read);
 }
 
 // Record the net-driver coverage of one continuous-assignment lvalue. A
@@ -1452,7 +1452,7 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
         }
         const ir::Index rhs   = lower_expr(a.right(), b);
         const ir::Index ticks = scaled_delay(*delay, b);
-        b.store_inertial_delay(lower_lvalue(left, b), rhs, ticks, l);
+        b.store_inertial_delay(lower_lvalue(left, b, Access::Read), rhs, ticks, l);
         add_continuous_process(continuous_events(e), l, b);
         return;
     }
@@ -1911,11 +1911,11 @@ ir::Index Lowerer::gated_store(const AssignmentExpression& a, const ForceInfo& f
         // forced value (it is what storage holds), and only the write-back is
         // gated, so a forced target keeps its value. Evaluation order matches
         // lower_compound_assign so a side-effecting index behaves identically.
-        lv  = lower_lvalue(a.left(), b, /*is_write=*/true);
+        lv  = lower_lvalue(a.left(), b, Access::Write);
         rhs = lower_compound_rhs(a, lv, b);
     } else {
         rhs = lower_expr(a.right(), b);
-        lv  = lower_lvalue(a.left(), b, /*is_write=*/true);
+        lv  = lower_lvalue(a.left(), b, Access::Write);
     }
     store_or_gate(&fi, tag, lv, rhs, b, l);
     return rhs;

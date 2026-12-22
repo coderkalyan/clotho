@@ -1071,7 +1071,7 @@ ir::Index Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
     } else if (agg) {
         const Expression& src = unwrap_conversion(*actual);
         if (is_struct_lvalue_shape(src)) {
-            emit_agg_copy(cell, lower_lvalue(src, b), pty, ir::Inst::Tag::Store, b, l);
+            emit_agg_copy(cell, lower_lvalue(src, b, Access::Read), pty, ir::Inst::Tag::Store, b, l);
         } else {
             emit_agg_store(cell, pty, src, ir::Inst::Tag::Store, b, l);
         }
@@ -1903,7 +1903,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, ir::Builder
             // needs the handle's own randomize, which is a virtual dispatch here.
             fail("std::randomize of a class handle is not supported");
         }
-        emit_rand_value(lower_lvalue(target, b), ty, drawer, b, loc(target));
+        emit_rand_value(lower_lvalue(target, b, Access::Read), ty, drawer, b, loc(target));
     }
     return b.constant(module_.pool.put_int(lower_type(*call.type), 1), l);
 }
