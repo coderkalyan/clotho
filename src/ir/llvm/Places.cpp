@@ -237,7 +237,7 @@ Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<I
     };
     const auto site = [&] { return alloc_site_global(SourceText{ .where = "<unknown>" }, "associative array"); };
     const auto dflt = [&]() -> llvm::Value* {
-        return b_.CreateCall(RUNTIME_FN(rt_assoc_default_ptr), { handle, ops, site() });
+        return b_.CreateCall(RUNTIME_FN(rt_assoc_default_ptr), { handle, ops, b_.getInt32(key ? 0 : 1), site() });
     };
     const auto find = [&]() -> llvm::Value* {
         return key_call(

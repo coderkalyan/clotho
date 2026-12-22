@@ -1673,19 +1673,20 @@ typedef struct rt_assoc {
 // element default). The pointer is valid until the next mutation of `h`.
 void* rt_assoc_get_ptr(rt_assoc* h, const uint8_t* kptr, uint32_t klen);
 
-// a[key] write: pointer to the element slot for `key`, creating (and proto-
-// initializing) the entry if absent (LRM 7.8). Valid until the next mutation.
-// `site` locates the write for an allocation-failure report. A created entry
-// starts from the element default, NOT from the pattern default (see
-// docs/design/containers.md).
+// a[key] write: pointer to the element slot for `key`, creating the entry if
+// absent. A created entry starts from the pattern default if a literal gave one,
+// else from the element default (LRM 7.8.7). Valid until the next mutation.
+// `site` locates the write for an allocation-failure report.
 void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uint8_t* kptr, uint32_t klen,
                        const rt_alloc_site* site);
 
 // Writable pointer to the array's pattern default slot (LRM 7.9.11's
 // `'{default: v}`), creating and proto-initializing it on first use. The default
 // is per-array state, not an entry: it is invisible to num/exists/first/next and
-// survives a.delete(). Valid until the next mutation of `h`.
-void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops, const rt_alloc_site* site);
+// survives a.delete(). `given` is nonzero for the value of a literal, and zero for
+// the event that reads of absent keys share, which no entry starts from. Valid
+// until the next mutation of `h`.
+void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops, int given, const rt_alloc_site* site);
 
 // a.exists(key) -> 0/1 (LRM 7.9.1).
 int rt_assoc_exists(rt_assoc* h, const uint8_t* kptr, uint32_t klen);

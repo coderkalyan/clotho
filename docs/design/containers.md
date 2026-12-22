@@ -117,10 +117,10 @@ note 71).
 
 **The `'{default: v}` value** is part of the array's value, not an entry. It
 survives `delete()`, travels with a whole-array copy, and is cleared by a literal
-that does not set one. `num`, `exists`, `first` and `next` never see it. A
-created entry starts from the element type's default, not the pattern default.
-These are corners the LRM leaves open, decided together so that the rule stays
-"the default is part of the value".
+that does not set one. `num`, `exists`, `first` and `next` never see it. A new
+entry starts from it (7.8.7), so `a[k][0] = 1` changes one bit of the default.
+What `delete()` and a copy do with it the LRM leaves open; the rule is that the
+default is part of the value.
 
 ## Nonblocking assignment to a whole container
 
