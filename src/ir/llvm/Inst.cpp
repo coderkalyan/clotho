@@ -158,39 +158,7 @@ bool Backend::produces_string_temp(Index i) {
     }
 }
 
-// Match `[Concat, lvalue leaf, Store]` to build directly into the target (alias-safe).
-// Skip waited-on strings because the before-value is needed to detect changes.
-bool Backend::forwarded_string_store(Index j) {
-    if (ir_->tag(j) != Inst::Tag::Store) {
-        return false;
-    }
-    const Inst::Payload& p  = ir_->payload(j);
-    const auto           ji = static_cast<uint32_t>(j);
-    if (static_cast<uint32_t>(p.binary.r) + 2 != ji || static_cast<uint32_t>(p.binary.l) + 1 != ji) {
-        return false;
-    }
-    if (ir_->tag(p.binary.r) != Inst::Tag::Concat || !type_of(p.binary.r).is_string) {
-        return false;
-    }
-    switch (ir_->tag(p.binary.l)) {
-        case Inst::Tag::Signal: {
-            const Signal      sig = ir_->payload(p.binary.l).signal;
-            const SignalSlot& s   = slot_of(sig);
-            return s.is_string && !s.is_array && !signal_has_waiters(sig);
-        }
-        case Inst::Tag::Local: {
-            const uint32_t idx = ir_->payload(p.binary.l).local.index;
-            if (idx >= frame_slots_.size() || !frame_slots_[idx].is_string) {
-                return false;
-            }
-            // A `ref` formal's actual may be one (the call passes the thunk that wakes it
-            // or touches its dump, in a design where some ref actual has waiters or is dumped).
-            return !(frame_slots_[idx].is_ref && design_ref_wake_);
-        }
-        default:
-            return false;
-    }
-}
+// `Backend::forwarded_string_store` lives in Peepholes.cpp.
 
 FunctionId Backend::call_func_id(Index i) const {
     return ir_->tag(i) == Inst::Tag::CallVirtual
@@ -482,7 +450,7 @@ void Backend::lower_inst(Index i) {
                 return;
             }
             const uint32_t stride = array_leaf_count(at.element);
-            llvm::Value*   off    = stride == 1 ? norm : b_.CreateMul(norm, b_.getInt32(stride));
+            llvm::Value*   off    = peepholes::mul_by_stride(b_, norm, stride);
             lv.elem_idx           = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
             lv.bit_off            = b_.getInt64(0);
             set_lvalue(i, lv);
@@ -607,10 +575,7 @@ void Backend::lower_inst(Index i) {
                 throw BackendError{ "aggregate-element unpacked-array slice not supported" };
             }
             const uint32_t stride = array_leaf_count(st.element);
-            if (as.first_pos != 0) {
-                llvm::Value* off = b_.getInt32(as.first_pos * stride);
-                lv.elem_idx      = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
-            }
+            lv.elem_idx           = peepholes::add_const_offset(b_, lv.elem_idx, as.first_pos * stride);
             lv.bit_off = b_.getInt64(0);
             set_lvalue(i, lv);
             return;
@@ -1675,8 +1640,8 @@ void Backend::lower_inst(Index i) {
                 llvm::Value* node = b_.CreateCall(RUNTIME_FN(rt_event_timer_new), { handle });
                 b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, node, ticks, event_delay_thunk() });
             };
-            if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-                if (c->isZero()) {
+            if (const auto kind = peepholes::classify_zero_branch(ticks); kind != peepholes::ConstZeroBranch::Dynamic) {
+                if (kind == peepholes::ConstZeroBranch::Zero) {
                     emit_event_pend_guarded(handle);
                 } else {
                     schedule();
@@ -1886,10 +1851,7 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::SimTime: {
             // LRM 20.3.1. `scale` is a power of ten, so `(now + scale/2) / scale` rounds half up.
             llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-            if (p.scale > 1) {
-                now = b_.CreateUDiv(b_.CreateAdd(now, b_.getInt64(p.scale / 2)),
-                                    b_.getInt64(p.scale));
-            }
+            now              = peepholes::scale_time_ticks(b_, now, p.scale);
             set_value(i, two_val(now));
             return;
         }

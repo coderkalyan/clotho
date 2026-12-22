@@ -27,12 +27,8 @@ llvm::Value* Backend::range_bits(uint32_t W, llvm::Value* lo, llvm::Value* hi) {
 
 // Poison-free and saturating: |s| >= W yields 0.
 llvm::Value* Backend::align_shl(llvm::Value* v, llvm::Value* s, uint32_t W) {
-    if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(s)) {
-        const int64_t k = c->getSExtValue();
-        if (k <= -int64_t{ W } || k >= int64_t{ W }) {
-            return zero(W);
-        }
-        return k == 0 ? v : k > 0 ? b_.CreateShl(v, k) : b_.CreateLShr(v, -k);
+    if (llvm::Value* folded = peepholes::align_shl_const(b_, v, s, W)) {
+        return folded;
     }
     auto*        st   = s->getType();
     llvm::Value* neg  = b_.CreateICmpSLT(s, llvm::ConstantInt::get(st, 0));
@@ -264,7 +260,7 @@ static llvm::Value* bit_words(llvm::IRBuilder<>& b,
     const uint32_t w1 = (lo + n - 1) / 64;
     ty                = b.getIntNTy(64 * (w1 - w0 + 1));
     shift             = lo % 64;
-    return w0 == 0 ? ptr : b.CreateConstInBoundsGEP1_64(b.getInt64Ty(), ptr, w0);
+    return peepholes::bit_words_gep(b, ptr, w0);
 }
 
 llvm::Value* Backend::load_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, uint32_t n) {
@@ -282,7 +278,7 @@ void Backend::store_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, llv
     llvm::Value*   p     = bit_words(b_, ptr, field_bits, lo, n, ty, shift);
     const auto     width = ty->getIntegerBitWidth();
     const auto     align = field_bits <= 64 ? llvm::MaybeAlign() : llvm::MaybeAlign(8);
-    if (shift == 0 && n == width) {
+    if (peepholes::store_bits_is_full(shift, n, width)) {
         b_.CreateAlignedStore(v, p, align);
         return;
     }
@@ -306,7 +302,7 @@ Plane Backend::load_window(const LValue& lv, const StaticWindow& w) {
     const uint32_t W     = lv.store_width;
     const uint32_t n     = lv.width;
     llvm::Value*   mm    = lv_mm_ptr(lv);
-    const auto     place = [&](llvm::Value* v) { return w.len == n ? v : b_.CreateShl(cast(v, n, false), w.pad); };
+    const auto     place = [&](llvm::Value* v) { return peepholes::window_place_bits(b_, v, w.len, w.pad, n); };
     if (!lv.four_state) {
         return two_val(place(load_bits(mm, W, w.at, w.len)));
     }
@@ -322,7 +318,7 @@ Plane Backend::load_window(const LValue& lv, const StaticWindow& w) {
 
 void Backend::store_window(const LValueInfo& lv, const StaticWindow& w, llvm::Value* mm, llvm::Value* z, Plane rhs) {
     const uint32_t W    = lv.store_width;
-    const auto     part = [&](llvm::Value* v) { return cast(w.pad == 0 ? v : b_.CreateLShr(v, w.pad), w.len, false); };
+    const auto part = [&](llvm::Value* v) { return cast(peepholes::window_extract_bits(b_, v, w.pad), w.len, false); };
     if (!lv.four_state) {
         store_bits(mm, W, w.at, part(must_of(rhs, false)));
         return;
@@ -353,8 +349,7 @@ bool Backend::selects_whole(const LValueInfo& lv) {
 }
 
 bool Backend::is_zero_const(llvm::Value* v) {
-    auto* c = llvm::dyn_cast<llvm::ConstantInt>(v);
-    return c != nullptr && c->isZero();
+    return peepholes::is_const_zero(v);
 }
 
 // LRM 6.6, Tables 6-2 to 6-4.
@@ -1014,12 +1009,8 @@ Plane Backend::lower_bnot(Plane a, bool four) {
     if (!four) {
         return two_val(b_.CreateNot(a.mm));
     }
-    const uint32_t w       = width_of(a, four);
-    auto*          wide    = int_ty(2 * w);
-    llvm::Value*   notted  = b_.CreateNot(a.mm);
-    llvm::Value*   amount  = llvm::ConstantInt::get(wide, w);
-    llvm::Value*   swapped = b_.CreateIntrinsic(llvm::Intrinsic::fshl, { wide }, { notted, notted, amount });
-    return { swapped, zero(w) };
+    const uint32_t w = width_of(a, four);
+    return { peepholes::bnot_swap_4s(b_, a.mm, w), zero(w) };
 }
 
 Plane Backend::lower_reduce(Inst::Tag tag, Plane a, bool four) {
@@ -1408,7 +1399,7 @@ Backend::Truth Backend::truth_of(Plane a) {
 }
 
 llvm::Value* Backend::nonzero(Plane a) {
-    return width_of(a, false) == 1 ? a.mm : b_.CreateICmpNE(a.mm, zero(width_of(a, false)));
+    return peepholes::nonzero_i1(b_, a.mm, width_of(a, false));
 }
 
 Plane Backend::lower_logical(Inst::Tag tag, Plane a, bool a_four, Plane b, bool b_four) {
@@ -1527,8 +1518,7 @@ struct Pieces {
 };
 
 Piece piece_of(llvm::Value* v, uint32_t w) {
-    const auto* c = llvm::dyn_cast<llvm::ConstantInt>(v);
-    return c != nullptr && c->isZero() ? Piece{ nullptr, w } : Piece{ v, w };
+    return peepholes::is_const_zero(v) ? Piece{ nullptr, w } : Piece{ v, w };
 }
 
 llvm::Value* widen(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t to) {
@@ -1679,40 +1669,12 @@ Plane Backend::lower_concat(Index i) {
 
 // Pad odd byte counts with a top zero byte because llvm.bswap requires even bytes.
 llvm::Value* Backend::byte_reverse(llvm::Value* v, uint32_t w) {
-    assert(w % 8 == 0 && bits_of(v) == w);
-    const uint32_t padded  = (w + 15) / 16 * 16;
-    llvm::Value*   swapped = b_.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, cast(v, padded, false));
-    return padded == w ? swapped : cast(b_.CreateLShr(swapped, padded - w), w, false);
+    return peepholes::byte_reverse(b_, v, w);
 }
 
 // LRM 11.4.14.2.
 llvm::Value* Backend::reverse_blocks(llvm::Value* v, uint32_t w, uint32_t slice) {
-    assert(slice > 0 && bits_of(v) == w);
-    if (slice >= w) {
-        return v; // A single block.
-    }
-    if (slice == 1) {
-        return b_.CreateUnaryIntrinsic(llvm::Intrinsic::bitreverse, v);
-    }
-    if (slice == 8 && w % 8 == 0) {
-        return byte_reverse(v, w);
-    }
-    llvm::Value* acc    = nullptr;
-    uint32_t     offset = w;
-    for (uint32_t lo = 0; lo < w; lo += slice) {
-        const uint32_t bw = std::min(slice, w - lo);
-        offset -= bw;
-        llvm::Value* moved = v;
-        if (offset > lo) {
-            moved = b_.CreateShl(v, offset - lo);
-        } else if (offset < lo) {
-            moved = b_.CreateLShr(v, lo - offset);
-        }
-        llvm::Value* term = b_.CreateAnd(moved, llvm::ConstantInt::get(ctx_, llvm::APInt::getBitsSet(w, offset, offset + bw)));
-        acc               = acc != nullptr ? b_.CreateOr(acc, term) : term;
-    }
-    assert(offset == 0);
-    return acc;
+    return peepholes::reverse_blocks(b_, v, w, slice);
 }
 
 Plane Backend::lower_stream_reverse(Plane v, bool four, uint32_t slice) {
@@ -1726,26 +1688,7 @@ Plane Backend::lower_stream_reverse(Plane v, bool four, uint32_t slice) {
 
 // LRM 11.4.12.1. Multiply for <=1 word parts; doubling chain for wider parts.
 llvm::Value* Backend::replicate(llvm::Value* v, uint32_t pw, uint32_t count) {
-    assert(count > 0 && bits_of(v) == pw);
-    const uint32_t w = pw * count;
-    if (count == 1) {
-        return v;
-    }
-    if (pw == 1) {
-        return b_.CreateSExt(v, int_ty(w));
-    }
-    if (pw <= 64) {
-        llvm::APInt copies(w, 0);
-        for (uint32_t c = 0; c < count; ++c) {
-            copies.setBit(c * pw);
-        }
-        return b_.CreateMul(cast(v, w, false), llvm::ConstantInt::get(ctx_, copies));
-    }
-    llvm::Value* r = cast(v, w, false);
-    for (uint32_t have = 1; have < count; have *= 2) {
-        r = b_.CreateOr(r, b_.CreateShl(r, have * pw));
-    }
-    return r;
+    return peepholes::replicate(b_, v, pw, count);
 }
 
 Plane Backend::lower_repl(Plane v, bool four, uint32_t part_width, uint32_t count) {

@@ -268,7 +268,7 @@ void Backend::emit_encoding_check(Plane v, bool four, Index at) {
     }
     llvm::Value* z   = v.z != nullptr ? v.z : zero(v.mm->getType()->getIntegerBitWidth() / 2);
     llvm::Value* bad = encoding_violated(b_, v.mm, z);
-    if (const auto* folded = llvm::dyn_cast<llvm::ConstantInt>(bad); folded != nullptr && folded->isZero()) {
+    if (peepholes::check_is_statically_false(bad)) {
         return;
     }
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -321,7 +321,7 @@ void Backend::emit_xz_audit(Index i) {
 
 void Backend::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index at) {
     llvm::Value* bad = b_.CreateOr(x_bad, z_bad);
-    if (const auto* folded = llvm::dyn_cast<llvm::ConstantInt>(bad); folded != nullptr && folded->isZero()) {
+    if (peepholes::check_is_statically_false(bad)) {
         return;
     }
     auto* fn   = b_.GetInsertBlock()->getParent();

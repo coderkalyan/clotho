@@ -571,7 +571,7 @@ void Backend::emit_block_commit_body(uint32_t id) {
         llvm::Value*      old_z    = nullptr;
         llvm::Value*      new_z    = nullptr;
 
-        if (!bs.dynamic && bs.mask.isAllOnes()) {
+        if (peepholes::block_commit_is_whole(bs.dynamic, bs.mask)) {
             // Whole-signal (or full-width) target: copy the planes directly.
             new_mm = b_.CreateLoad(mmty, sh_mm);
             b_.CreateStore(new_mm, live_mm);
@@ -1724,8 +1724,8 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
         b_.CreateCall(RUNTIME_FN(rt_intra_now), { rec });
     };
 
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-        if (c->isZero()) {
+    if (const auto kind = peepholes::classify_zero_branch(ticks); kind != peepholes::ConstZeroBranch::Dynamic) {
+        if (kind == peepholes::ConstZeroBranch::Zero) {
             immediate();
         } else {
             schedule();
@@ -1842,8 +1842,8 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     };
     auto immediate = [&] { b_.CreateCall(RUNTIME_FN(rt_inertial_cb), { rec, nullp }); };
 
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-        if (c->isZero()) {
+    if (const auto kind = peepholes::classify_zero_branch(ticks); kind != peepholes::ConstZeroBranch::Dynamic) {
+        if (kind == peepholes::ConstZeroBranch::Zero) {
             immediate();
         } else {
             schedule();

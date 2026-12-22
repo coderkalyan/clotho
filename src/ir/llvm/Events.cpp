@@ -8,8 +8,8 @@ namespace clotho::ir::backend {
 void Backend::lower_delay(Index amount) {
     llvm::Value* ticks = cast(must_of(amount), 64, false);
 
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-        if (c->isZero()) {
+    if (const auto kind = peepholes::classify_zero_branch(ticks); kind != peepholes::ConstZeroBranch::Dynamic) {
+        if (kind == peepholes::ConstZeroBranch::Zero) {
             emit_zero_delay_push(b_, hdl_);
         } else {
             emit_delay_timer(ticks);

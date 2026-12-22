@@ -562,7 +562,7 @@ void Backend::emit_array_init(const SignalSlot& s) {
     const llvm::APInt mask(s.elem_count * w, s.undriven_mask);
     for (uint32_t e = 0; e < s.elem_count; ++e) {
         const llvm::APInt zbits = mask.extractBits(w, e * w);
-        if (!zbits.isAllOnes()) {
+        if (peepholes::array_init_needs_z_store(zbits)) {
             b_.CreateStore(llvm::ConstantInt::get(ctx_, zbits),
                            b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), b_.getInt32(e), b_.getInt32(1) }));
         }

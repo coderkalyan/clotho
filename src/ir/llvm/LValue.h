@@ -11,6 +11,7 @@
 
 #include "ir/Ir.h"
 #include "ir/Module.h"
+#include "ir/llvm/Peepholes.h"
 #include "ir/llvm/Plane.h"
 
 namespace clotho::ir::backend {
@@ -174,10 +175,11 @@ public:
         if (ok == nullptr || never_valid()) {
             return;
         }
-        if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(ok)) {
-            if (c->isZero()) {
-                valid_ = ok;
-            }
+        if (peepholes::guard_is_const_zero(ok)) {
+            valid_ = ok;
+            return;
+        }
+        if (llvm::isa<llvm::ConstantInt>(ok)) {
             return;
         }
         valid_ = valid_ != nullptr ? b.CreateAnd(valid_, ok) : ok;
@@ -188,8 +190,7 @@ public:
     }
 
     bool never_valid() const {
-        const auto* c = llvm::dyn_cast_or_null<llvm::ConstantInt>(valid_);
-        return c != nullptr && c->isZero();
+        return valid_ != nullptr && peepholes::guard_is_const_zero(valid_);
     }
 
     // The same selection rooted at another pointer, verdict carried: an
