@@ -68,7 +68,7 @@ The in-run swap covers thunks, which have no frame to migrate.
   reach; every other definition binds to the baseline's: a global becomes a
   declaration (a constant `available_externally`), an external function
   `available_externally`. A unit module therefore has no local global whose
-  address can matter (`Backend::run` exports them under a name of the module's),
+  address can matter (`DesignEmitter::run` exports them under a name of the module's),
   and under `--tier-up` neither has root, whose dispatchers name records, wake
   words and the active queue; an `unnamed_addr` constant stays local, and the copy
   may hold its own. The copy is weighted by the run's counters

@@ -1,10 +1,10 @@
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
 // A simple always-with-sensitivity group lowers to a plain function (thunk)
 // rather than a coroutine: it carries no state across activations.
-llvm::Function* Backend::emit_thunk_group(const std::vector<uint32_t>&         members,
+llvm::Function* BodyEmitter::emit_thunk_group(const std::vector<uint32_t>&         members,
                                           uint32_t                             g,
                                           const std::string&                   name,
                                           const std::function<void()>&         begin_activation,
@@ -21,24 +21,24 @@ llvm::Function* Backend::emit_thunk_group(const std::vector<uint32_t>&         m
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
     // The state callees take is root's. A thunk cannot draw, so the RNG pointer
     // is never dereferenced.
-    state_     = sym(state_global_);
-    rng_slot_  = sym(rng_global_);
+    state_     = design_.sym(design_.state_global_);
+    rng_slot_  = design_.sym(design_.rng_global_);
     own_ctx_   = own_anchor_ != SignalSlot::no_anchor ? fn_->getArg(0) : nullptr;
     sched_ptr_ = nullptr;
     begin_activation();
     emit_group_count(g);
-    if (sched_state_.group_comb[g]) {
+    if (design_.sched_state_.group_comb[g]) {
         for (const uint32_t m : members) {
-            for (const Signal s : facts_.processes[m].body.writes) {
+            for (const Signal s : design_.facts_.processes[m].body.writes) {
                 const auto si = static_cast<uint32_t>(s);
-                if (sched_state_.local_net[si] == 0 || local_alloca_.contains(si)) {
+                if (design_.sched_state_.local_net[si] == 0 || local_alloca_.contains(si)) {
                     continue;
                 }
-                if (signal_has_waiters(s) || port_of(slots_[si]) != nullptr) {
+                if (design_.signal_has_waiters(s) || design_.port_of(design_.slots_[si]) != nullptr) {
                     throw BackendError{ "internal: local net '" + mod_.signal(s).name +
                                         "' has a waiter or a port" };
                 }
-                local_alloca_[si] = b_.CreateAlloca(slots_[si].storage_ty, nullptr, "net");
+                local_alloca_[si] = b_.CreateAlloca(design_.slots_[si].storage_ty, nullptr, "net");
             }
         }
     }
@@ -46,7 +46,7 @@ llvm::Function* Backend::emit_thunk_group(const std::vector<uint32_t>&         m
     for (const uint32_t m : members) {
         emit_member(m);
     }
-    close_group_triggers();
+    design_.close_group_triggers();
     b_.CreateRetVoid();
     return fn_;
 }

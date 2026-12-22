@@ -237,7 +237,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     builder.setJITTargetMachineBuilder(std::move(*jtmb));
 
     // Every unit's code and data in one reservation. Generated code reaches the
-    // globals of other units PC-relatively (Backend::sym marks them dso_local),
+    // globals of other units PC-relatively (DesignEmitter::sym marks them dso_local),
     // which needs all of them within 2 GiB of each other. The default memory
     // manager maps each unit separately, and under ASan's allocator those mappings
     // landed far apart and failed to link ("out of range of Delta32 fixup"). The
@@ -807,7 +807,7 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
 #endif
 
     // Everything else the generated code calls outside the runtime is in the C
-    // library (libm's routines, Backend::libm_call), which every build links
+    // library (libm's routines, BodyEmitter::libm_call), which every build links
     // shared, so expose the process symbol table to the JIT for those calls.
     auto process = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
       (*jit)->getDataLayout().getGlobalPrefix());

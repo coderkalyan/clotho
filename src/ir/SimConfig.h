@@ -182,7 +182,7 @@ struct SimulationConfig {
     // Share one compiled body across twin instances of a reused module
     // definition: thunk groups of one unit whose lowered functions print
     // identically, symbols included, collapse onto ONE function (each instance
-    // passes its own record), see the code-once lowering in Backend::run. The
+    // passes its own record), see the code-once lowering in DesignEmitter::run. The
     // gate is literal post-lowering IR identity, so semantics are byte-identical
     // either way. Disable for bisection / debugging.
     bool dedup = true;
@@ -197,7 +197,7 @@ struct SimulationConfig {
     // first instance of its unit whose imports are alike, and every other
     // instance runs that code with its own record; a lowering that bakes
     // something of its instance is kept off that path by a list of the things
-    // known to (Backend::taint), which can miss one. With this on, each
+    // known to (DesignEmitter::taint), which can miss one. With this on, each
     // instance that shares a group also lowers it for itself, into a scratch
     // module, and the two must be the same code up to what legitimately differs
     // (the function's name, the numbering of constants and attribute groups); a

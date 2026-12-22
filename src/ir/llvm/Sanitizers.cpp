@@ -1,17 +1,17 @@
 
 #include "ir/Printer.h"
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 #include "ir/llvm/EncodingCheck.h"
 
 namespace clotho::ir::backend {
 
 // Widen with the index's own signedness so a report prints -1 rather than 4294967295.
-llvm::Value* Backend::bounds_index(Index idx_expr) {
+llvm::Value* BodyEmitter::bounds_index(Index idx_expr) {
     return cast(must_of(idx_expr), 64, true);
 }
 
 // Pass the same SourceText for `idx` and `acc` when there is no separate index.
-llvm::Constant* Backend::bounds_site_global(const SourceText&  idx,
+llvm::Constant* BodyEmitter::bounds_site_global(const SourceText&  idx,
                                             const SourceText&  acc,
                                             const std::string& name,
                                             BoundsWhat         what,
@@ -39,11 +39,11 @@ llvm::Constant* Backend::bounds_site_global(const SourceText&  idx,
                                     llvm::GlobalValue::PrivateLinkage, init, "clotho.bounds.site");
 }
 
-std::string Backend::bounds_name(const LValueInfo& lv) const {
+std::string Emitter::bounds_name(const LValueInfo& lv) const {
     return lv.is_signal ? mod_.signal(lv.sig).name : std::string("<local>");
 }
 
-std::string Backend::queue_site_name(const LValueInfo& lv, uint64_t bound) const {
+std::string Emitter::queue_site_name(const LValueInfo& lv, uint64_t bound) const {
     if (bound == 0 || !lv.is_signal) {
         return {};
     }
@@ -52,7 +52,7 @@ std::string Backend::queue_site_name(const LValueInfo& lv, uint64_t bound) const
     return full.substr(full.rfind('.') == std::string::npos ? 0 : full.rfind('.') + 1);
 }
 
-void Backend::add_elem_bounds_check(LValueInfo&       target,
+void BodyEmitter::add_elem_bounds_check(LValueInfo&       target,
                                     Index             at,
                                     const LValueInfo& named,
                                     Index             idx_expr,
@@ -75,7 +75,7 @@ void Backend::add_elem_bounds_check(LValueInfo&       target,
 }
 
 // LRM 11.5.1. TODO(xsan): carry the declared [msb:lsb] range on select records.
-void Backend::add_select_bounds_check(LValueInfo&          target,
+void BodyEmitter::add_select_bounds_check(LValueInfo&          target,
                                       Index                at,
                                       Index                off_expr,
                                       const SelectVerdict& v,
@@ -97,7 +97,7 @@ void Backend::add_select_bounds_check(LValueInfo&          target,
 }
 
 // LRM 6.16.2, 6.16.3.
-void Backend::emit_string_bounds_check(Index              at,
+void BodyEmitter::emit_string_bounds_check(Index              at,
                                        llvm::Value*       str,
                                        Index              idx_expr,
                                        const std::string& name,
@@ -120,7 +120,7 @@ void Backend::emit_string_bounds_check(Index              at,
 }
 
 // LRM 7.10.2.2 - 7.10.2.5. `limit` is `len` for insert, `len - 1` for delete.
-void Backend::emit_queue_bounds_check(Index             at,
+void BodyEmitter::emit_queue_bounds_check(Index             at,
                                       llvm::Value*      handle,
                                       Index             idx_expr,
                                       const LValueInfo& named,
@@ -144,7 +144,7 @@ void Backend::emit_queue_bounds_check(Index             at,
 }
 
 // LRM 7.10.2.4, 7.10.2.5, Table 7-1.
-void Backend::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const LValueInfo& named) {
+void BodyEmitter::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const LValueInfo& named) {
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
@@ -162,7 +162,7 @@ void Backend::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const L
 }
 
 // LRM 7.8.6. Warning is emitted only under --sanitize=bounds; null `kvalid` means statically valid.
-void Backend::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& lv, bool for_write) {
+void BodyEmitter::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& lv, bool for_write) {
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds) || kvalid == nullptr) {
         return;
     }
@@ -178,7 +178,7 @@ void Backend::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo&
 }
 
 // Emitted before the access so the report fires regardless of whether the access proceeds.
-void Backend::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
+void BodyEmitter::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* bad  = llvm::BasicBlock::Create(ctx_, "bounds.bad", fn);
     auto* cont = llvm::BasicBlock::Create(ctx_, "bounds.ok", fn);
@@ -203,13 +203,13 @@ void Backend::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
     b_.SetInsertPoint(cont);
 }
 
-void Backend::emit_bounds_reports(const LValueInfo& lv, bool is_write) {
+void BodyEmitter::emit_bounds_reports(const LValueInfo& lv, bool is_write) {
     for (const BoundsCheck& bc : lv.bounds_checks) {
         emit_bounds_report(bc, is_write);
     }
 }
 
-llvm::Constant* Backend::null_site_global(const SourceText& at, NullKind kind) {
+llvm::Constant* BodyEmitter::null_site_global(const SourceText& at, NullKind kind) {
     auto* const i32  = b_.getInt32Ty();
     auto* const rec  = null_site_ty();
     auto*       init = llvm::ConstantStruct::get(
@@ -224,7 +224,7 @@ llvm::Constant* Backend::null_site_global(const SourceText& at, NullKind kind) {
 }
 
 // LRM 8.4.
-void Backend::emit_null_handle_check(llvm::Value* handle, Index at, NullKind kind) {
+void BodyEmitter::emit_null_handle_check(llvm::Value* handle, Index at, NullKind kind) {
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* bad  = llvm::BasicBlock::Create(ctx_, "null.deref", fn);
     auto* cont = llvm::BasicBlock::Create(ctx_, "deref.ok", fn);
@@ -243,7 +243,7 @@ void Backend::emit_null_handle_check(llvm::Value* handle, Index at, NullKind kin
     b_.SetInsertPoint(cont);
 }
 
-void Backend::emit_divzero_check(llvm::Value* divisor_zero) {
+void BodyEmitter::emit_divzero_check(llvm::Value* divisor_zero) {
     if (!sanitizer_on(config_.sanitizers, Sanitizer::DivZero)) {
         return;
     }
@@ -261,7 +261,7 @@ void Backend::emit_divzero_check(llvm::Value* divisor_zero) {
 }
 
 // Emitted only under CLOTHO_EXTRA_ASSERTS.
-void Backend::emit_encoding_check(Plane v, bool four, Index at) {
+void BodyEmitter::emit_encoding_check(Plane v, bool four, Index at) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!four || v.fp != nullptr) {
         return;
@@ -291,12 +291,12 @@ void Backend::emit_encoding_check(Plane v, bool four, Index at) {
 }
 
 // Only 4-state packed values are audited.
-void Backend::emit_xz_audit(Index i) {
+void BodyEmitter::emit_xz_audit(Index i) {
     if (!config_.xz_audit) {
         return;
     }
-    const auto found = audit_bits_.find(ir_);
-    assert(found != audit_bits_.end() && "the x/z audit lowers a body the value sweep never swept");
+    const auto found = design_.audit_bits_.find(ir_);
+    assert(found != design_.audit_bits_.end() && "the x/z audit lowers a body the value sweep never swept");
     const ValueBits& bits = *found->second;
     const auto       k    = static_cast<uint32_t>(i);
     const Plane      v    = value_of(i);
@@ -316,7 +316,7 @@ void Backend::emit_xz_audit(Index i) {
     emit_xz_audit_trap(x_bad, z_bad, i);
 }
 
-void Backend::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index at) {
+void BodyEmitter::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index at) {
     llvm::Value* bad  = b_.CreateOr(x_bad, z_bad);
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* fail = llvm::BasicBlock::Create(ctx_, "xz_audit.bad", fn);
@@ -339,7 +339,7 @@ void Backend::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index a
     b_.SetInsertPoint(cont);
 }
 
-llvm::Constant* Backend::ref_site_global(const SourceText& at, std::string_view formal) {
+llvm::Constant* BodyEmitter::ref_site_global(const SourceText& at, std::string_view formal) {
     auto* const i32  = b_.getInt32Ty();
     auto* const rec  = ref_site_ty();
     auto*       init = llvm::ConstantStruct::get(
@@ -354,8 +354,8 @@ llvm::Constant* Backend::ref_site_global(const SourceText& at, std::string_view 
 }
 
 // Signal handles only; containers in class bodies or other containers have no fixed address.
-void Backend::emit_ref_name_table() {
-    if (!facts_.uses.ref_epoch) {
+void BodyEmitter::emit_ref_name_table() {
+    if (!design_.facts_.uses.ref_epoch) {
         return;
     }
     auto* const                  rec = ref_name_ty();
@@ -386,7 +386,7 @@ void Backend::emit_ref_name_table() {
 }
 
 // Check the outermost witness inline; walk deeper levels in rt_ref_check (which may return in warn mode).
-void Backend::emit_ref_epoch_check(const RefBinding& rb) {
+void BodyEmitter::emit_ref_epoch_check(const RefBinding& rb) {
     if (rb.chain == nullptr) {
         return;
     }
@@ -421,7 +421,7 @@ void Backend::emit_ref_epoch_check(const RefBinding& rb) {
 }
 
 // LRM 11.9.
-void Backend::lower_tagged_check(Index i) {
+void BodyEmitter::lower_tagged_check(Index i) {
     const auto& p    = ir_->payload(i);
     const auto  info = ir_->extra_data<TaggedCheckInfo>(p.op_extra.extra);
     const Plane pl   = value_of(p.op_extra.op);
@@ -456,7 +456,7 @@ void Backend::lower_tagged_check(Index i) {
     b_.SetInsertPoint(cont);
 }
 
-llvm::Constant* Backend::tagged_site_global(const SourceText& at, const TaggedCheckInfo& info) {
+llvm::Constant* BodyEmitter::tagged_site_global(const SourceText& at, const TaggedCheckInfo& info) {
     auto* const i32 = b_.getInt32Ty();
     auto* const rec = tagged_site_ty();
 
@@ -496,7 +496,7 @@ llvm::Constant* Backend::tagged_site_global(const SourceText& at, const TaggedCh
 }
 
 // Empty `name` stores a null pointer in the record.
-llvm::Constant* Backend::alloc_site_global(const SourceText& at, std::string_view what, std::string_view name) {
+llvm::Constant* BodyEmitter::alloc_site_global(const SourceText& at, std::string_view what, std::string_view name) {
     auto* const i32  = b_.getInt32Ty();
     auto* const rec  = alloc_site_ty();
     llvm::Constant* name_ptr = name.empty()

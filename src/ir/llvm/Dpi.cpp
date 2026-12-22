@@ -1,28 +1,28 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
-uint32_t Backend::dpi_nchunks(uint32_t w) {
+uint32_t Emitter::dpi_nchunks(uint32_t w) {
     return (w + 31) / 32;
 }
 
-llvm::Value* Backend::dpi_spill_words(llvm::Value* plane, uint32_t nchunks) {
+llvm::Value* BodyEmitter::dpi_spill_words(llvm::Value* plane, uint32_t nchunks) {
     auto* bufty = int_ty(nchunks * 32);
     auto* buf   = entry_alloca(bufty, "dpi.words");
     b_.CreateStore(b_.CreateZExtOrTrunc(plane, bufty), buf);
     return buf;
 }
 
-llvm::Value* Backend::dpi_load_words(llvm::Value* buf, uint32_t nchunks, uint32_t w) {
+llvm::Value* BodyEmitter::dpi_load_words(llvm::Value* buf, uint32_t nchunks, uint32_t w) {
     return b_.CreateTrunc(b_.CreateLoad(int_ty(nchunks * 32), buf), int_ty(w));
 }
 
-llvm::Value* Backend::dpi_vec_alloca(DpiCType ct, uint32_t nchunks) {
+llvm::Value* BodyEmitter::dpi_vec_alloca(DpiCType ct, uint32_t nchunks) {
     return entry_alloca(int_ty((ct == DpiCType::BitVec ? 1u : 2u) * nchunks * 32), "dpi.vec");
 }
 
-void Backend::dpi_vec_copyin(DpiCType ct, Plane pl, bool four, uint32_t w, llvm::Value* scratch) {
+void BodyEmitter::dpi_vec_copyin(DpiCType ct, Plane pl, bool four, uint32_t w, llvm::Value* scratch) {
     const uint32_t nc = dpi_nchunks(w);
     if (ct == DpiCType::BitVec) {
         b_.CreateStore(b_.CreateZExtOrTrunc(must_of(pl, four), int_ty(nc * 32)), scratch);
@@ -34,7 +34,7 @@ void Backend::dpi_vec_copyin(DpiCType ct, Plane pl, bool four, uint32_t w, llvm:
                                             dpi_spill_words(zv, nc), b_.getInt32(nc), scratch });
 }
 
-Plane Backend::dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w) {
+Plane BodyEmitter::dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w) {
     const uint32_t nc = dpi_nchunks(w);
     if (ct == DpiCType::BitVec) {
         return two_val(dpi_load_words(scratch, nc, w));
@@ -47,7 +47,7 @@ Plane Backend::dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w) {
                   dpi_load_words(zv, nc, w));
 }
 
-llvm::Value* Backend::dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat) {
+llvm::Value* BodyEmitter::dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat) {
     auto* i32   = b_.getInt32Ty();
     auto* elem  = is_logic ? static_cast<llvm::Type*>(llvm::StructType::get(ctx_, { i32, i32 }))
                            : static_cast<llvm::Type*>(i32);
@@ -55,7 +55,7 @@ llvm::Value* Backend::dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_
     return b_.CreateInBoundsGEP(arrty, buf, { b_.getInt32(0), flat });
 }
 
-void Backend::emit_dpi_oa_pack_ir(llvm::Value*      storage,
+void BodyEmitter::emit_dpi_oa_pack_ir(llvm::Value*      storage,
                                   llvm::Value*      buf,
                                   llvm::StructType* slot,
                                   uint32_t          n,
@@ -116,7 +116,7 @@ void Backend::emit_dpi_oa_pack_ir(llvm::Value*      storage,
     b_.SetInsertPoint(done);
 }
 
-void Backend::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
+void BodyEmitter::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
                                     llvm::Value*      storage,
                                     llvm::StructType* slot,
                                     uint32_t          n,
@@ -177,7 +177,7 @@ void Backend::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
     b_.SetInsertPoint(done);
 }
 
-Ref Backend::open_array_type_ref(Index a) {
+Ref BodyEmitter::open_array_type_ref(Index a) {
     const Index root = lvalue_root(*ir_, a).root;
     switch (ir_->tag(root)) {
         case Inst::Tag::Signal:
@@ -192,7 +192,7 @@ Ref Backend::open_array_type_ref(Index a) {
     }
 }
 
-llvm::Value* Backend::emit_svopen(llvm::Value* data,
+llvm::Value* BodyEmitter::emit_svopen(llvm::Value* data,
                                   llvm::Value* left,
                                   llvm::Value* right,
                                   llvm::Value* nelem,
@@ -212,8 +212,8 @@ llvm::Value* Backend::emit_svopen(llvm::Value* data,
 }
 
 // LRM 7.5. Empty array yields right == -1; C callers must use svSize.
-llvm::Value* Backend::build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref, DpiCType elem_ct) {
-    const DynElem e            = dynarr_elem(arr_ref);
+llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref, DpiCType elem_ct) {
+    const DynElem e            = design_.dynarr_elem(arr_ref);
     const bool    named_scalar = elem_ct == DpiCType::Byte || elem_ct == DpiCType::Shortint ||
                               elem_ct == DpiCType::Int || elem_ct == DpiCType::Longint;
     if (!named_scalar || e.four_state) {
@@ -232,7 +232,7 @@ llvm::Value* Backend::build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref, Dpi
 }
 
 // LRM 35.5.6.2. Named-scalar arrays are zero-copy; packed arrays marshal via svVecVal.
-llvm::Value* Backend::build_dpi_open_array_desc(Index                       a,
+llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                       a,
                                                 DpiCType                    elem_ct,
                                                 ArgDir                      dir,
                                                 std::vector<OaMarshalBack>& backs) {
@@ -327,71 +327,71 @@ llvm::Value* Backend::build_dpi_open_array_desc(Index                       a,
                        b_.getInt32(elem_bytes), b_.getInt32(ew), b_.getInt32(is_logic));
 }
 
-llvm::GlobalVariable* Backend::dpi_caller_gv(llvm::GlobalVariable*& slot, llvm::Type* ty, const char* name) {
+llvm::GlobalVariable* DesignEmitter::dpi_caller_gv(llvm::GlobalVariable*& slot, llvm::Type* ty, const char* name) {
     if (slot == nullptr) {
-        slot = new llvm::GlobalVariable(root_env_->llmod, ty, false, llvm::GlobalValue::InternalLinkage,
+        slot = new llvm::GlobalVariable(root_env_.llmod, ty, false, llvm::GlobalValue::InternalLinkage,
                                         llvm::Constant::getNullValue(ty), name);
     }
     return sym(slot);
 }
 
-llvm::GlobalVariable* Backend::dpi_in_task_gv() {
+llvm::GlobalVariable* DesignEmitter::dpi_in_task_gv() {
     return dpi_caller_gv(decls_.dpi_in_task_gv, b_.getInt8Ty(), "clotho.dpi.in_import_task");
 }
 
-llvm::GlobalVariable* Backend::dpi_caller_proc_gv() {
+llvm::GlobalVariable* DesignEmitter::dpi_caller_proc_gv() {
     return dpi_caller_gv(decls_.dpi_caller_proc_gv, raw_ptr_ty(), "clotho.dpi.caller_proc");
 }
 
-llvm::GlobalVariable* Backend::dpi_caller_home_gv() {
+llvm::GlobalVariable* DesignEmitter::dpi_caller_home_gv() {
     return dpi_caller_gv(decls_.dpi_caller_home_gv, b_.getInt8Ty(), "clotho.dpi.caller_home");
 }
 
-llvm::GlobalVariable* Backend::dpi_caller_rng_gv() {
+llvm::GlobalVariable* DesignEmitter::dpi_caller_rng_gv() {
     return dpi_caller_gv(decls_.dpi_caller_rng_gv, raw_ptr_ty(), "clotho.dpi.caller_rng");
 }
 
 // LRM 35.8.
-Backend::DpiCallerSave Backend::dpi_publish_caller() {
+BodyEmitter::DpiCallerSave BodyEmitter::dpi_publish_caller() {
     DpiCallerSave saved;
     auto* i8 = b_.getInt8Ty();
-    saved.in_task = b_.CreateLoad(i8, dpi_in_task_gv(), "dpi.in_task.save");
-    b_.CreateStore(b_.getInt8(1), dpi_in_task_gv());
-    if (design_uses_process_) {
+    saved.in_task = b_.CreateLoad(i8, design_.dpi_in_task_gv(), "dpi.in_task.save");
+    b_.CreateStore(b_.getInt8(1), design_.dpi_in_task_gv());
+    if (design_.design_uses_process_) {
         // LRM 9.7.
-        saved.proc = b_.CreateLoad(raw_ptr_ty(), dpi_caller_proc_gv(), "dpi.proc.save");
-        b_.CreateStore(proc_arg(), dpi_caller_proc_gv());
+        saved.proc = b_.CreateLoad(raw_ptr_ty(), design_.dpi_caller_proc_gv(), "dpi.proc.save");
+        b_.CreateStore(proc_arg(), design_.dpi_caller_proc_gv());
     }
-    if (queries_->design_uses_home_arg()) {
+    if (design_.queries_->design_uses_home_arg()) {
         // LRM 24.3.1.
-        saved.home = b_.CreateLoad(i8, dpi_caller_home_gv(), "dpi.home.save");
-        b_.CreateStore(callee_home(), dpi_caller_home_gv());
+        saved.home = b_.CreateLoad(i8, design_.dpi_caller_home_gv(), "dpi.home.save");
+        b_.CreateStore(callee_home(), design_.dpi_caller_home_gv());
     }
     // LRM 18.13. Exported tasks continue the caller thread's RNG; exported functions use the fallback state.
-    saved.rng = b_.CreateLoad(raw_ptr_ty(), dpi_caller_rng_gv(), "dpi.rng.save");
-    b_.CreateStore(rng_slot_, dpi_caller_rng_gv());
+    saved.rng = b_.CreateLoad(raw_ptr_ty(), design_.dpi_caller_rng_gv(), "dpi.rng.save");
+    b_.CreateStore(rng_slot_, design_.dpi_caller_rng_gv());
     return saved;
 }
 
-void Backend::dpi_restore_caller(const DpiCallerSave& saved) {
-    b_.CreateStore(saved.in_task, dpi_in_task_gv());
+void BodyEmitter::dpi_restore_caller(const DpiCallerSave& saved) {
+    b_.CreateStore(saved.in_task, design_.dpi_in_task_gv());
     if (saved.proc != nullptr) {
-        b_.CreateStore(saved.proc, dpi_caller_proc_gv());
+        b_.CreateStore(saved.proc, design_.dpi_caller_proc_gv());
     }
     if (saved.home != nullptr) {
-        b_.CreateStore(saved.home, dpi_caller_home_gv());
+        b_.CreateStore(saved.home, design_.dpi_caller_home_gv());
     }
-    b_.CreateStore(saved.rng, dpi_caller_rng_gv());
+    b_.CreateStore(saved.rng, design_.dpi_caller_rng_gv());
 }
 
 // LRM 35.
-void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
+void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
     if (ir_->region(ci.args).size() != f.param_types.size()) {
         throw BackendError{ std::format("internal: DPI call to '{}' passes {} arguments for {} formals",
                                         f.name, ir_->region(ci.args).size(),
                                         f.param_types.size()) };
     }
-    llvm::Function*           cf = sym(fn_decls_[static_cast<uint32_t>(ci.func)]);
+    llvm::Function*           cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(ci.func)]);
     std::vector<llvm::Value*> argv;
     struct DpiOut {
         Index        temp;
@@ -476,7 +476,7 @@ void Backend::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
     // TODO: read the i32 disable acknowledgement from import tasks (LRM 35.9).
 }
 
-bool Backend::design_uses_dpi() const {
+bool Emitter::design_uses_dpi() const {
     if (!mod_.dpi_exports.empty()) {
         return true;
     }
@@ -489,7 +489,7 @@ bool Backend::design_uses_dpi() const {
 }
 
 // LRM 35.5.3.
-void Backend::build_dpi_scopes() {
+void DesignEmitter::build_dpi_scopes() {
     dpi_scope_names_.clear();
     dpi_scope_index_.clear();
     if (!design_uses_dpi()) {
@@ -522,12 +522,12 @@ void Backend::build_dpi_scopes() {
     }
 }
 
-std::string Backend::dpi_scope_name(const Function& declaring, const std::string& text) const {
+std::string DesignEmitter::dpi_scope_name(const Function& declaring, const std::string& text) const {
     const uint32_t a = subroutine_anchor(declaring);
     return a == SignalSlot::no_anchor ? text : anchors_[a].name + text;
 }
 
-uint32_t Backend::dpi_scope_of(const Function& declaring, const std::string& text) const {
+uint32_t DesignEmitter::dpi_scope_of(const Function& declaring, const std::string& text) const {
     const std::string name = dpi_scope_name(declaring, text);
     const auto        it   = dpi_scope_index_.find((subroutine_anchor(declaring) != SignalSlot::no_anchor ? "i:" : "g:") + name);
     if (it == dpi_scope_index_.end()) {
@@ -536,21 +536,21 @@ uint32_t Backend::dpi_scope_of(const Function& declaring, const std::string& tex
     return it->second;
 }
 
-llvm::Value* Backend::dpi_scope_value(FunctionId callee) {
-    const auto [owner, ordinal] = dpi_ctx_owner_.at(static_cast<uint32_t>(callee));
+llvm::Value* BodyEmitter::dpi_scope_value(FunctionId callee) {
+    const auto [owner, ordinal] = design_.dpi_ctx_owner_.at(static_cast<uint32_t>(callee));
     const Function& fn          = mod_.function(callee);
     if (owner != SignalSlot::no_anchor) {
         if (owner == own_anchor_ && own_ctx_ != nullptr) {
-            Anchor& a = anchors_[owner];
+            Anchor& a = design_.anchors_[owner];
             return ctx_field(a, a.ctx_dpi_base + ordinal, b_.getInt32Ty());
         }
-        taint("names the DPI scope of another instance");
+        design_.taint("names the DPI scope of another instance");
     }
-    return b_.getInt32(dpi_scope_of(fn, fn.dpi_scope));
+    return b_.getInt32(design_.dpi_scope_of(fn, fn.dpi_scope));
 }
 
 // LRM 35.5. Must run after emit_main creates @clotho.state.
-void Backend::emit_dpi_exports() {
+void DesignEmitter::emit_dpi_exports() {
     // LRM 35.4.
     std::vector<std::vector<const DpiExport*>>              groups;
     ankerl::unordered_dense::map<std::string_view, size_t> by_name;
@@ -562,18 +562,18 @@ void Backend::emit_dpi_exports() {
         groups[it->second].push_back(&ex);
     }
     for (const auto& targets : groups) {
-        emit_dpi_export(targets);
+        BodyEmitter(*this).emit_dpi_export(targets);
     }
 }
 
-llvm::Type* Backend::dpi_export_c_param_ty(DpiCType ct, ArgDir dir) {
+llvm::Type* Emitter::dpi_export_c_param_ty(DpiCType ct, ArgDir dir) {
     if (is_dpi_vec(ct) || ct == DpiCType::String || dir != ArgDir::In) {
         return raw_ptr_ty();
     }
     return dpi_c_llvm_ty(ct);
 }
 
-void Backend::emit_dpi_export_copyout(const std::vector<ExpOut>& outs, const std::vector<llvm::Value*>& str_temps) {
+void BodyEmitter::emit_dpi_export_copyout(const std::vector<ExpOut>& outs, const std::vector<llvm::Value*>& str_temps) {
     for (const ExpOut& o : outs) {
         Plane pl = o.four ? Plane{ b_.CreateLoad(int_ty(2 * o.w), o.mm_ptr), b_.CreateLoad(int_ty(o.w), o.z_ptr) }
                           : two_val(b_.CreateLoad(int_ty(o.w), o.mm_ptr));
@@ -592,12 +592,12 @@ void Backend::emit_dpi_export_copyout(const std::vector<ExpOut>& outs, const std
 }
 
 // LRM 35.7, 35.8.
-void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
+void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
     const DpiExport& ex = *targets.front();
     const Function&  f  = mod_.function(ex.func);
     std::vector<llvm::Function*> svfns;
     for (const DpiExport* t : targets) {
-        svfns.push_back(sym(fn_decls_[static_cast<uint32_t>(t->func)]));
+        svfns.push_back(design_.sym(design_.fn_decls_[static_cast<uint32_t>(t->func)]));
         if (t->arg_ctypes != ex.arg_ctypes || t->arg_dirs != ex.arg_dirs || t->ret_ctype != ex.ret_ctype ||
             t->is_task != ex.is_task ||
             svfns.back()->getFunctionType() != svfns.front()->getFunctionType()) {
@@ -621,7 +621,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
     if (ex.is_task) {
         auto* legal_bb = llvm::BasicBlock::Create(ctx_, "dpi.task.legal", thunk);
         auto* bad_bb   = llvm::BasicBlock::Create(ctx_, "dpi.task.no_frame", thunk);
-        b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), dpi_in_task_gv(), "dpi.in_task"),
+        b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(b_.getInt8Ty(), design_.dpi_in_task_gv(), "dpi.in_task"),
                                         b_.getInt8(0)),
                         legal_bb, bad_bb);
         b_.SetInsertPoint(bad_bb);
@@ -638,17 +638,17 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
     argv.push_back(nullptr); // the record of the instance: per target, filled at the call
     // LRM 18.13.
     argv.push_back(ex.is_task ? static_cast<llvm::Value*>(
-                                  b_.CreateLoad(ptr_ty, dpi_caller_rng_gv(), "dpi.rng"))
-                              : static_cast<llvm::Value*>(sym(rng_global_)));
+                                  b_.CreateLoad(ptr_ty, design_.dpi_caller_rng_gv(), "dpi.rng"))
+                              : static_cast<llvm::Value*>(design_.sym(design_.rng_global_)));
     if (ex.is_task) {
-        argv.push_back(sym(sched_state_.wheel_gv));
+        argv.push_back(design_.sym(design_.sched_state_.wheel_gv));
     }
-    argv.push_back(ex.is_task && design_uses_process_
-                     ? static_cast<llvm::Value*>(b_.CreateLoad(ptr_ty, dpi_caller_proc_gv(), "dpi.proc"))
+    argv.push_back(ex.is_task && design_.design_uses_process_
+                     ? static_cast<llvm::Value*>(b_.CreateLoad(ptr_ty, design_.dpi_caller_proc_gv(), "dpi.proc"))
                      : static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr_ty)));
     // LRM 24.3.1.
-    argv.push_back(ex.is_task && queries_->design_uses_home_arg()
-                     ? static_cast<llvm::Value*>(b_.CreateLoad(b_.getInt8Ty(), dpi_caller_home_gv(), "dpi.home"))
+    argv.push_back(ex.is_task && design_.queries_->design_uses_home_arg()
+                     ? static_cast<llvm::Value*>(b_.CreateLoad(b_.getInt8Ty(), design_.dpi_caller_home_gv(), "dpi.home"))
                      : static_cast<llvm::Value*>(b_.getInt8(0)));
     for (size_t k = 0; k < ex.arg_ctypes.size(); ++k) {
         const DpiCType ct     = ex.arg_ctypes[k];
@@ -706,7 +706,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
             if (!exporters.empty()) {
                 exporters += ", ";
             }
-            exporters += dpi_scope_name(tf, t->scope);
+            exporters += design_.dpi_scope_name(tf, t->scope);
             if (resolve_) {
                 if (const SourceText where = resolve_(tf.span); where.where != "<unknown>") {
                     exporters += " (" + where.where + ")";
@@ -719,7 +719,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
         std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> arms;
         ankerl::unordered_dense::set<uint32_t>                  seen;
         for (size_t k = 0; k < targets.size(); ++k) {
-            const uint32_t index = dpi_scope_of(mod_.function(targets[k]->func), targets[k]->scope);
+            const uint32_t index = design_.dpi_scope_of(mod_.function(targets[k]->func), targets[k]->scope);
             if (!seen.insert(index).second) {
                 throw BackendError{ "internal: c_identifier '" + ex.extern_name + "' is exported twice from one scope" };
             }
@@ -786,7 +786,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
 }
 
 // LRM 35.5.6.
-llvm::Value* Backend::dpi_arg_to_c(DpiCType t, Plane p, bool four) {
+llvm::Value* BodyEmitter::dpi_arg_to_c(DpiCType t, Plane p, bool four) {
     switch (t) {
         case DpiCType::Byte:
             return cast(must_of(p, four), 8, true);
@@ -819,7 +819,7 @@ llvm::Value* Backend::dpi_arg_to_c(DpiCType t, Plane p, bool four) {
     }
 }
 
-Plane Backend::dpi_c_to_plane(DpiCType t, llvm::Value* r) {
+Plane BodyEmitter::dpi_c_to_plane(DpiCType t, llvm::Value* r) {
     switch (t) {
         case DpiCType::Byte:
         case DpiCType::Shortint:

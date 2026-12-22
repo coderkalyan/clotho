@@ -1,8 +1,8 @@
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
-llvm::Function* Backend::run_once_fn() {
+llvm::Function* BodyEmitter::run_once_fn() {
     if (decls_.run_once_fn != nullptr) {
         return decls_.run_once_fn;
     }
@@ -31,7 +31,7 @@ llvm::Function* Backend::run_once_fn() {
     auto* const       body  = llvm::BasicBlock::Create(ctx_, "once.body", decls_.run_once_fn);
     auto* const       done  = llvm::BasicBlock::Create(ctx_, "once.done", decls_.run_once_fn);
     auto* const       live =
-      queries_->design_has_finish() ? llvm::BasicBlock::Create(ctx_, "once.live", decls_.run_once_fn) : body;
+      design_.queries_->design_has_finish() ? llvm::BasicBlock::Create(ctx_, "once.live", decls_.run_once_fn) : body;
     tb.SetInsertPoint(entry);
     tb.CreateBr(head);
     tb.SetInsertPoint(head);
@@ -60,25 +60,25 @@ llvm::Function* Backend::run_once_fn() {
     return decls_.run_once_fn;
 }
 
-void Backend::emit_run_once(Activation which, llvm::Value* wheel, const std::vector<llvm::Function*>& procs) {
-    auto it = sched_state_.run_tables.find(which);
-    if (it == sched_state_.run_tables.end()) {
+void BodyEmitter::emit_run_once(Activation which, llvm::Value* wheel, const std::vector<llvm::Function*>& procs) {
+    auto it = design_.sched_state_.run_tables.find(which);
+    if (it == design_.sched_state_.run_tables.end()) {
         const auto                   all = mod_.processes();
         std::vector<llvm::Constant*> rows;
         for (uint32_t g = 0; g < procs.size(); ++g) {
-            if (all[sched_state_.sched[g].front].activation != which) {
+            if (all[design_.sched_state_.sched[g].front].activation != which) {
                 continue;
             }
-            rows.push_back(llvm::ConstantStruct::get(wait_elem_ty(), { sym(procs[g]), ramp_arg(g) }));
+            rows.push_back(llvm::ConstantStruct::get(wait_elem_ty(), { design_.sym(procs[g]), design_.ramp_arg(g) }));
         }
         llvm::GlobalVariable* table = nullptr;
         if (!rows.empty()) {
             auto* const arr = llvm::ArrayType::get(wait_elem_ty(), rows.size());
-            table           = new llvm::GlobalVariable(root_env_->llmod, arr, /*isConstant=*/true,
+            table           = new llvm::GlobalVariable(root_env_.llmod, arr, /*isConstant=*/true,
                                                        llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(arr, rows),
                                                        "clotho.run." + std::to_string(static_cast<unsigned>(which)));
         }
-        it = sched_state_.run_tables.emplace(which, std::make_pair(table, static_cast<uint32_t>(rows.size()))).first;
+        it = design_.sched_state_.run_tables.emplace(which, std::make_pair(table, static_cast<uint32_t>(rows.size()))).first;
     }
     const auto& [table, count] = it->second;
     if (table == nullptr) {

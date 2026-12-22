@@ -1,11 +1,11 @@
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
 // The event object (LRM 15.5): { ptr vptr, i64 trig, ptr waiters, ptr next_pend, i32 vcd,
 // i32 trig_id, i8 pending }. An event owns a waiter list rather than fixed-capacity buckets
 // because a trigger has no value transition and a handle-reached event's waiter set is dynamic.
-llvm::StructType* Backend::event_obj_ty() {
+llvm::StructType* Emitter::event_obj_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(
       ctx_, { ptr, b_.getInt64Ty(), ptr, ptr, b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt8Ty() });
@@ -14,64 +14,58 @@ llvm::StructType* Backend::event_obj_ty() {
 // One waiter on an event: { ptr next, ptr prev, ptr handle, ptr flag, ptr owner }. The `flag`
 // pointer is an address; never interpret its value. The two links give an unbounded waiter set
 // in O(1) link/unlink without capacity.
-llvm::StructType* Backend::event_node_ty() {
+llvm::StructType* Emitter::event_node_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr });
 }
 
 // The object an event handle names, or the null object for a null handle. A null handle names
 // nothing: LRM 15.5.5's `@(null)` parks forever and `null.triggered` reads 0.
-llvm::Value* Backend::event_obj_of(llvm::Value* handle) {
-    return b_.CreateSelect(b_.CreateICmpEQ(handle, b_.getInt64(0)), sym(sched_state_.event_null_gv),
+llvm::Value* BodyEmitter::event_obj_of(llvm::Value* handle) {
+    return b_.CreateSelect(b_.CreateICmpEQ(handle, b_.getInt64(0)), design_.sym(design_.sched_state_.event_null_gv),
                            event_obj_live(handle));
 }
 
-llvm::Value* Backend::event_obj_live(llvm::Value* handle) {
+llvm::Value* BodyEmitter::event_obj_live(llvm::Value* handle) {
     return b_.CreateIntToPtr(handle, llvm::PointerType::getUnqual(ctx_));
 }
 
-llvm::Value* Backend::load_event_handle(Signal sig) {
-    return b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(slot_of(sig).slot_ty,
-                                                             storage_ptr(slot_of(sig)), 0));
+llvm::Value* BodyEmitter::load_event_handle(Signal sig) {
+    return b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(design_.slot_of(sig).slot_ty,
+                                                             storage_ptr(design_.slot_of(sig)), 0));
 }
 
-llvm::Value* Backend::event_field(llvm::Value* obj, uint32_t field) {
+llvm::Value* BodyEmitter::event_field(llvm::Value* obj, uint32_t field) {
     return b_.CreateStructGEP(event_obj_ty(), obj, field);
 }
 
-llvm::Value* Backend::event_obj_for(Signal sig) {
+llvm::Value* BodyEmitter::event_obj_for(Signal sig) {
     return event_obj_of(load_event_handle(sig));
 }
 
 // The design's one thunk for `->> #d e`. On timer expiry, pends the event for the NBA region
 // (LRM 15.5.1). Defined in root and reached through sym() to avoid cross-module global references.
-llvm::Function* Backend::event_delay_thunk() {
+llvm::Function* DesignEmitter::event_delay_thunk() {
     if (decls_.event_delay_thunk == nullptr) {
         InRoot in_root(*this);
-        build_event_delay_thunk();
+        BodyEmitter(*this).build_event_delay_thunk();
     }
     return sym(decls_.event_delay_thunk);
 }
 
-void Backend::build_event_delay_thunk() {
-    auto*             ptr  = raw_ptr_ty();
-    auto*             fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr }, false);
-    llvm::IRBuilder<> save(ctx_);
-    auto*             saved_bb = b_.GetInsertBlock();
-    auto              saved_pt = b_.GetInsertPoint();
+void BodyEmitter::build_event_delay_thunk() {
+    auto* ptr  = raw_ptr_ty();
+    auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr }, false);
     decls_.event_delay_thunk =
       llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.ev_delay", env_->llmod);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", decls_.event_delay_thunk));
     emit_event_pend_guarded(b_.CreateCall(RUNTIME_FN(rt_event_timer_take), { decls_.event_delay_thunk->getArg(0) }));
     b_.CreateRetVoid();
-    if (saved_bb != nullptr) {
-        b_.SetInsertPoint(saved_bb, saved_pt);
-    }
 }
 
 // Link an event object onto the NBA pending chain (LRM 15.5.1) unless already on it.
 // `next_pend` doubles as the on-chain marker: linked stores the next pointer, unlinked stores null.
-void Backend::emit_event_pend_guarded(llvm::Value* handle) {
+void BodyEmitter::emit_event_pend_guarded(llvm::Value* handle) {
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* pend = llvm::BasicBlock::Create(ctx_, "evpend.live", fn);
     auto* skip = llvm::BasicBlock::Create(ctx_, "evpend.null", fn);
@@ -82,7 +76,7 @@ void Backend::emit_event_pend_guarded(llvm::Value* handle) {
     b_.SetInsertPoint(skip);
 }
 
-void Backend::emit_event_pend(llvm::Value* obj) {
+void BodyEmitter::emit_event_pend(llvm::Value* obj) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -94,7 +88,7 @@ void Backend::emit_event_pend(llvm::Value* obj) {
 
     b_.SetInsertPoint(link);
     b_.CreateStore(b_.getInt8(1), pendp);
-    llvm::Value* headp = sym(sched_state_.event_pend_head_gv);
+    llvm::Value* headp = design_.sym(design_.sched_state_.event_pend_head_gv);
     b_.CreateStore(b_.CreateLoad(ptr, headp), event_field(obj, kEventNextPend));
     b_.CreateStore(obj, headp);
     emit_trace_pend(obj);
@@ -108,7 +102,7 @@ void Backend::emit_event_pend(llvm::Value* obj) {
 // before the walk. Reads `next` before firing, because a waiter woken by the fire may
 // itself `->>` another event -- that link goes onto the (now empty) head and is drained
 // by the NBA region's next pass, which is the deferral LRM 15.5.1 asks for.
-void Backend::emit_event_pend_drain(llvm::Value* wheel) {
+void BodyEmitter::emit_event_pend_drain(llvm::Value* wheel) {
     auto* ptr   = llvm::PointerType::getUnqual(ctx_);
     auto* null  = llvm::ConstantPointerNull::get(ptr);
     auto* fn    = b_.GetInsertBlock()->getParent();
@@ -118,7 +112,7 @@ void Backend::emit_event_pend_drain(llvm::Value* wheel) {
     auto* body  = llvm::BasicBlock::Create(ctx_, "evpend.fire", fn);
     auto* done  = llvm::BasicBlock::Create(ctx_, "evpend.drained", fn);
 
-    llvm::Value* headp  = sym(sched_state_.event_pend_head_gv);
+    llvm::Value* headp  = design_.sym(design_.sched_state_.event_pend_head_gv);
     llvm::Value* newest = b_.CreateLoad(ptr, headp);
     b_.CreateStore(null, headp);
     auto* entry = b_.GetInsertBlock();
@@ -155,7 +149,7 @@ void Backend::emit_event_pend_drain(llvm::Value* wheel) {
 }
 
 // Stamp the event object's trigger time and wake every waiter on its list.
-void Backend::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t trigger) {
+void BodyEmitter::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t trigger) {
     emit_trace_trigger(obj, trigger);
     b_.CreateStore(b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel }), event_field(obj, kEventTrig));
     vcd_touch_event_obj(obj);
@@ -163,11 +157,11 @@ void Backend::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t tri
     // A `@`/`wait` on an event property (LRM 9.4.2) re-evaluates on every trigger.
     if (const ChangeNotify* cn = mod_.change_notify(mod_.pool.event_type, 0);
         cn != nullptr && cn->shared != kNoNotify) {
-        llvm::Value* any = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), chg_shared_slot(cn->shared)));
+        llvm::Value* any = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), design_.chg_shared_slot(cn->shared)));
         emit_event_wake_list(any, { .kind = RT_TRACE_EVENT, .obj = any });
     }
     // Fire the trigger id for `<= @e` / `->> @(e)` controls registered on this object.
-    if (!design_uses_event_triggers_) {
+    if (!design_.design_uses_event_triggers_) {
         return;
     }
     auto*        fn   = b_.GetInsertBlock()->getParent();
@@ -177,7 +171,7 @@ void Backend::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t tri
     b_.CreateCondBr(b_.CreateICmpNE(id, b_.getInt32(0)), ctrl, done);
     b_.SetInsertPoint(ctrl);
     // One occurrence of the event is one release moment for the records it matures.
-    if (design_uses_intra_event_objs_) {
+    if (design_.design_uses_intra_event_objs_) {
         b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
     }
     emit_trigger_fire(b_.CreateOr(id, b_.getInt32(RT_TRIG_EVENT)));
@@ -186,7 +180,7 @@ void Backend::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t tri
 }
 
 // Skip the fire for a null handle (LRM 15.5.5): `null.triggered` must stay 0.
-void Backend::emit_event_fire_guarded(llvm::Value* handle, llvm::Value* wheel, uint32_t trigger) {
+void BodyEmitter::emit_event_fire_guarded(llvm::Value* handle, llvm::Value* wheel, uint32_t trigger) {
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* fire = llvm::BasicBlock::Create(ctx_, "ev.fire", fn);
     auto* skip = llvm::BasicBlock::Create(ctx_, "ev.null", fn);
@@ -200,7 +194,7 @@ void Backend::emit_event_fire_guarded(llvm::Value* handle, llvm::Value* wheel, u
 // Wake every waiter on an event object's list. A trigger has no edge facts so every waiter is
 // woken unconditionally. `next` is read before the wake because a woken activation unlinks its
 // own node. The scheduled flag is the one-wake-per-process token; one-shot nodes unlink on resume.
-void Backend::emit_event_wake_list(llvm::Value* obj, const TraceCause& why, llvm::Value* skip_flag) {
+void BodyEmitter::emit_event_wake_list(llvm::Value* obj, const TraceCause& why, llvm::Value* skip_flag) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = event_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -245,7 +239,7 @@ void Backend::emit_event_wake_list(llvm::Value* obj, const TraceCause& why, llvm
 
 // Link `node` at the front of `obj`'s waiter list. Wake order is unspecified (LRM 4.7). For a
 // parked waiter, the recorded owner keeps the object alive when no variable names it.
-void Backend::emit_event_link(llvm::Value* obj,
+void BodyEmitter::emit_event_link(llvm::Value* obj,
                               llvm::Value* node,
                               llvm::Value* handle,
                               llvm::Value* flag,
@@ -277,7 +271,7 @@ void Backend::emit_event_link(llvm::Value* obj,
 
 // Unlink `node` from the waiter list it is on, and null its links. The object is read back from
 // the node: the variable may name another object by now.
-void Backend::emit_event_unlink(llvm::Value* node) {
+void BodyEmitter::emit_event_unlink(llvm::Value* node) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = event_node_ty();
     llvm::Value* obj = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, node, kNodeOwner));
@@ -317,7 +311,7 @@ void Backend::emit_event_unlink(llvm::Value* node) {
 // Frame-resident waiter node for the k-th event of an intra-body wait, allocated next to
 // coro.begin so it spills into the coroutine frame. Shared by index across wait sites:
 // at most one site's nodes are live per activation.
-llvm::Value* Backend::event_wait_node(uint32_t k) {
+llvm::Value* BodyEmitter::event_wait_node(uint32_t k) {
     auto [it, fresh] = coro().event_wait_nodes.try_emplace(k, nullptr);
     if (fresh) {
         llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));

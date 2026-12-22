@@ -89,7 +89,7 @@ access a constant index would.
 An invalid index (out of range, or with x or z bits) must never reach memory:
 reading such an element gives its default value and writing it does nothing (LRM
 7.4.5). The code generator enforces this with a type. A select that may be
-invalid produces a `Guarded` place (`src/ir/llvm/Backend.h`), whose address can
+invalid produces a `Guarded` place (`src/ir/llvm/LValue.h`), whose address can
 only be used through helpers that check the index first, so code that forgets
 the check does not compile.
 

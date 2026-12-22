@@ -1,6 +1,6 @@
 #pragma once
 
-// Compiles an ir::Module to machine code: the backend (ir/llvm/Backend.h) lowers the
+// Compiles an ir::Module to machine code: the backend (ir/llvm/DesignEmitter.h) lowers the
 // design to LLVM modules, and the functions here optimize them, generate code for them
 // and write them as object files or text. The JIT, `clotho build` and a recompile
 // within the run all go through them.

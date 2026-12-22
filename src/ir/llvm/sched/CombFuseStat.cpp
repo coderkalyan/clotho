@@ -1,8 +1,8 @@
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
-void Backend::report_comb_fuse_stat() const {
+void DesignEmitter::report_comb_fuse_stat() const {
     const auto all = mod_.processes();
     uint64_t   counts[static_cast<size_t>(CombFuse::Count)] = {};
     uint64_t   always = 0, singleton_eligible = 0;

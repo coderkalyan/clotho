@@ -1,10 +1,10 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
 // Wildcard and string keys hold no handle; empty when the key cannot contain one.
-std::vector<uint32_t> Backend::assoc_key_shape(Ref assoc_type) {
+std::vector<uint32_t> Emitter::assoc_key_shape(Ref assoc_type) {
     assert(std::get<Type>(mod_.pool.get(assoc_type)).kind == Type::Kind::Assoc &&
            "only an associative array has a key");
     std::vector<uint32_t> out;
@@ -20,13 +20,13 @@ std::vector<uint32_t> Backend::assoc_key_shape(Ref assoc_type) {
 }
 
 // `nkeyshape != 0` is the single source of truth for whether a key can hold a handle.
-bool Backend::assoc_key_is_class_handle(Ref assoc_type) {
+bool Emitter::assoc_key_is_class_handle(Ref assoc_type) {
     assert(std::get<Type>(mod_.pool.get(assoc_type)).kind == Type::Kind::Assoc &&
            "only an associative array has a key");
     return !assoc_key_shape(assoc_type).empty();
 }
 
-Backend::AssocKeyInfo Backend::assoc_key_info(Ref assoc_type) {
+Emitter::AssocKeyInfo Emitter::assoc_key_info(Ref assoc_type) {
     const Type&  at = std::get<Type>(mod_.pool.get(assoc_type));
     AssocKeyInfo info;
     info.wildcard = at.right != 0;
@@ -53,7 +53,7 @@ Backend::AssocKeyInfo Backend::assoc_key_info(Ref assoc_type) {
     return info;
 }
 
-uint32_t Backend::agg_key_bytes(Ref type) {
+uint32_t Emitter::agg_key_bytes(Ref type) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
         uint32_t n = 0;
@@ -70,14 +70,14 @@ uint32_t Backend::agg_key_bytes(Ref type) {
 }
 
 // Handles serialize as their gc identity number, never their address.
-llvm::Value* Backend::key_leaf_word(llvm::Value* mustval, Ref type) {
+llvm::Value* BodyEmitter::key_leaf_word(llvm::Value* mustval, Ref type) {
     if (!types::is_object_handle(mod_.pool, type)) {
         return mustval;
     }
     return b_.CreateCall(RUNTIME_FN(rt_gc_identity), { b_.CreateIntToPtr(cast(mustval, 64, false), raw_ptr_ty()) });
 }
 
-llvm::Value* Backend::key_leaf_value(llvm::Value* word, Ref type) {
+llvm::Value* BodyEmitter::key_leaf_value(llvm::Value* word, Ref type) {
     if (!types::is_object_handle(mod_.pool, type)) {
         return word;
     }
@@ -86,7 +86,7 @@ llvm::Value* Backend::key_leaf_value(llvm::Value* word, Ref type) {
 
 // The bytes of `v` in reverse order. A byte swap takes whole byte pairs, so an odd number of
 // bytes is swapped with a zero byte on top, which the shift drops.
-llvm::Value* Backend::reverse_bytes(llvm::Value* v) {
+llvm::Value* BodyEmitter::reverse_bytes(llvm::Value* v) {
     const uint32_t bits  = v->getType()->getIntegerBitWidth();
     const uint32_t pairs = (bits + 15) / 16 * 16;
     assert(bits % 8 == 0 && "only whole bytes have an order");
@@ -98,7 +98,7 @@ llvm::Value* Backend::reverse_bytes(llvm::Value* v) {
 }
 
 // Big-endian with the sign bit flipped for signed keys so byte order matches numeric order.
-std::pair<llvm::Value*, llvm::Value*> Backend::normalize_integral_key(llvm::Value* mustval, const AssocKeyInfo& info) {
+std::pair<llvm::Value*, llvm::Value*> BodyEmitter::normalize_integral_key(llvm::Value* mustval, const AssocKeyInfo& info) {
     const uint32_t nbytes  = (info.W + 7) / 8;
     auto*          scratch = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), nbytes), "assoc.key");
     llvm::Value*   val     = cast(info.wildcard ? mustval : key_leaf_word(mustval, info.key_ty), info.W, false);
@@ -109,32 +109,32 @@ std::pair<llvm::Value*, llvm::Value*> Backend::normalize_integral_key(llvm::Valu
     return { scratch, b_.getInt32(nbytes) };
 }
 
-Backend::AssocKey Backend::raw_key(const Guarded& key_lv, Ref key_type) {
+BodyEmitter::AssocKey BodyEmitter::raw_key(const Guarded& key_lv, Ref key_type) {
     const Guarded lv       = key_lv.is_assoc ? assoc_elem_lvalue(key_lv, /*for_write=*/false) : key_lv;
     const bool    fallible = types::has_four_state_leaf(mod_.pool, key_type);
     if (is_handle_type(key_type)) {
         return {
-            .ptr = lv_handle_ptr(lv, HandleUse::Read), .desc = key_table(key_type), .raw = true, .fallible = fallible
+            .ptr = lv_handle_ptr(lv, HandleUse::Read), .desc = design_.key_table(key_type), .raw = true, .fallible = fallible
         };
     }
     // A plain array variable is stored flat, its slots without a z word if no element can be z.
     llvm::StructType* slot = nullptr;
     if (!lv.is_agg && !needs_agg_storage(key_type) && !is_string_type(key_type)) {
-        slot = image_elem_slot(lv, key_type);
+        slot = design_.image_elem_slot(lv, key_type);
     }
     return { .ptr      = agg_read_ptr(lv, key_type),
-             .desc     = key_table(key_type, /*is_signed=*/false, slot),
+             .desc     = design_.key_table(key_type, /*is_signed=*/false, slot),
              .raw      = true,
              .fallible = fallible };
 }
 
-llvm::Value* Backend::raw_key_valid(const AssocKey& key) {
+llvm::Value* BodyEmitter::raw_key_valid(const AssocKey& key) {
     assert(key.raw && "the validity of key bytes is known where they are made");
     return b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_assoc_key_valid), { key.ptr, key.desc }), zero(32));
 }
 
 // LRM 7.8.4. Null when 2-state.
-llvm::Value* Backend::integral_key_valid(Plane pl, bool four) {
+llvm::Value* BodyEmitter::integral_key_valid(Plane pl, bool four) {
     if (!four) {
         return nullptr;
     }
@@ -142,7 +142,7 @@ llvm::Value* Backend::integral_key_valid(Plane pl, bool four) {
     return b_.CreateNot(ux);
 }
 
-Backend::AssocKey Backend::normalize_assoc_key_value(Index key, Ref assoc_type) {
+BodyEmitter::AssocKey BodyEmitter::normalize_assoc_key_value(Index key, Ref assoc_type) {
     const AssocKeyInfo info = assoc_key_info(assoc_type);
     if (info.is_string) {
         llvm::Value* sh = str_of(key);
@@ -159,7 +159,7 @@ Backend::AssocKey Backend::normalize_assoc_key_value(Index key, Ref assoc_type) 
     return { kptr, klen, integral_key_valid(pl, four) };
 }
 
-Backend::AssocKey Backend::normalize_assoc_key_lvalue(const Guarded& key_lv, Ref assoc_type) {
+BodyEmitter::AssocKey BodyEmitter::normalize_assoc_key_lvalue(const Guarded& key_lv, Ref assoc_type) {
     const AssocKeyInfo info = assoc_key_info(assoc_type);
     if (info.is_string) {
         llvm::Value* sh = lv_string_ptr(key_lv, StringUse::Read);
@@ -173,7 +173,7 @@ Backend::AssocKey Backend::normalize_assoc_key_lvalue(const Guarded& key_lv, Ref
     return { kptr, klen, integral_key_valid(pl, key_lv.four_state) };
 }
 
-void Backend::denormalize_assoc_key(llvm::Value*  kptr,
+void BodyEmitter::denormalize_assoc_key(llvm::Value*  kptr,
                                     llvm::Value*  klen,
                                     Ref           assoc_type,
                                     const Guarded& key_lv,
@@ -198,7 +198,7 @@ void Backend::denormalize_assoc_key(llvm::Value*  kptr,
     lower_store(v, known_plane(info.wildcard ? word : key_leaf_value(word, info.key_ty), v.four_state));
 }
 
-Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
+Guarded BodyEmitter::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     const SourceText at{ .where = "<unknown>" };
     const bool create = for_write && !lv.assoc_erase;
     const bool erase  = for_write && lv.assoc_erase;
@@ -344,14 +344,14 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     return resolved(el);
 }
 
-void Backend::lower_assoc_num(Index i) {
+void BodyEmitter::lower_assoc_num(Index i) {
     const auto&  p   = ir_->payload(i).op_type;
     llvm::Value* n   = b_.CreateCall(RUNTIME_FN(rt_assoc_num), { lv_handle_ptr(lvalue_of(p.op), HandleUse::Read) });
     set_value(i, two_val(cast(n, 32, false)));
 }
 
 // LRM 7.9.1.
-void Backend::lower_assoc_exists(Index i) {
+void BodyEmitter::lower_assoc_exists(Index i) {
     const auto&  p      = ir_->payload(i).op_extra;
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
     llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
@@ -365,7 +365,7 @@ void Backend::lower_assoc_exists(Index i) {
 }
 
 // LRM 7.9.2.
-void Backend::lower_assoc_delete_key(Index i) {
+void BodyEmitter::lower_assoc_delete_key(Index i) {
     const auto&    p    = ir_->payload(i).op_extra;
     const auto     aa   = ir_->extra_data<AssocArg>(p.extra);
     const Guarded& recv = lvalue_of(p.op);
@@ -377,7 +377,7 @@ void Backend::lower_assoc_delete_key(Index i) {
     const auto    call     = [&] {
         b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_delete_raw) : RUNTIME_FN(rt_assoc_delete_key),
                       { lv_handle_ptr(map, deferred ? HandleUse::Place : HandleUse::Mutate),
-                        elem_ops_global(aa.assoc_type),
+                        design_.elem_ops_global(aa.assoc_type),
                         key.ptr,
                         key.desc });
     };
@@ -396,30 +396,30 @@ void Backend::lower_assoc_delete_key(Index i) {
 }
 
 // LRM 7.9.2, 7.9.11. Keeps the pattern default.
-void Backend::lower_assoc_delete_all(Index i) {
+void BodyEmitter::lower_assoc_delete_all(Index i) {
     const auto& p = ir_->payload(i).op_type;
     b_.CreateCall(RUNTIME_FN(rt_assoc_delete_all),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), elem_ops_global(p.type) });
+                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), design_.elem_ops_global(p.type) });
 }
 
-void Backend::lower_assoc_reset(Index i) {
+void BodyEmitter::lower_assoc_reset(Index i) {
     const auto& p = ir_->payload(i).op_type;
     emit_handle_delete(lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), p.type);
 }
 
-void Backend::lower_assoc_copy(Index i) {
+void BodyEmitter::lower_assoc_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  aa = ir_->extra_data<AssocArg>(p.extra);
     emit_gc_container_barrier(lvalue_of(p.op));
     b_.CreateCall(RUNTIME_FN(rt_assoc_assign),
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
                     lv_handle_ptr(lvalue_of(aa.arg), HandleUse::Read),
-                    elem_ops_global(aa.assoc_type),
+                    design_.elem_ops_global(aa.assoc_type),
                     alloc_site_global(loc_text(i), "associative array") });
 }
 
 // LRM 7.9.3, 7.9.4.
-void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
+void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
     const auto&  p      = ir_->payload(i).op_extra;
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
     llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
@@ -452,9 +452,9 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
         // The call writes the key it finds, whose handles the collector has to learn of. A
         // barrier for a key that is then not found costs the collector a look, no more.
         uint64_t key_bytes = sizeof(void*);
-        if (queries_->reaches_class_handle(info.key_ty)) {
+        if (design_.queries_->reaches_class_handle(info.key_ty)) {
             key_bytes = std::max<uint64_t>(2 * sizeof(void*),
-                                           env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(info.key_ty)));
+                                           env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(info.key_ty)));
         }
         emit_gc_barrier_for(key_lv, key_bytes);
         const uint32_t step   = tag == Inst::Tag::AssocFirst  ? rt_assoc_step_first
@@ -497,7 +497,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
     set_value(i, two_val(cast(status, 32, false)));
 }
 
-Plane Backend::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
+Plane BodyEmitter::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
     const Type&    t  = std::get<Type>(mod_.pool.get(type));
     const Ref      et = t.element;
     llvm::Value*   ha = lv_handle_ptr(lhs, HandleUse::Read);
@@ -546,7 +546,7 @@ Plane Backend::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref ty
     b_.CreateBr(done);
 
     b_.SetInsertPoint(vals);
-    const DynElem ve = dynarr_elem(type);
+    const DynElem ve = design_.dynarr_elem(type);
     const auto elem_lv = [&](llvm::Value* h, llvm::Value* kp, llvm::Value* kl) {
         llvm::Value* slot = b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { h, kp, kl });
         LValue       lv   = tmp_elem_lvalue(slot, ve, b_.getInt64(0));

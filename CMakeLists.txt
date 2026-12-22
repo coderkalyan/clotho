@@ -643,7 +643,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Aggregates.cpp
   src/ir/llvm/Analyses.cpp
   src/ir/llvm/AssocArrays.cpp
-  src/ir/llvm/Backend.cpp
+  src/ir/llvm/DesignEmitter.cpp
   src/ir/llvm/CodeText.cpp
   src/ir/llvm/Containers.cpp
   src/ir/llvm/Dedup.cpp
@@ -684,9 +684,9 @@ add_library(clotho_ir STATIC
   src/ir/CoffArm64.cpp
 )
 target_include_directories(clotho_ir PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${LLVM_INCLUDE_DIRS})
-# Every src/ir/llvm/ file opens with the internal Backend.h, which pulls in most of
+# Every src/ir/llvm/ file opens with the internal BodyEmitter.h, which pulls in most of
 # LLVM; precompiling it once spares each file parsing LLVM again.
-target_precompile_headers(clotho_ir PRIVATE src/ir/llvm/Backend.h)
+target_precompile_headers(clotho_ir PRIVATE src/ir/llvm/BodyEmitter.h)
 set_source_files_properties(src/ir/Jit.cpp src/ir/TierUp.cpp src/ir/CoffArm64.cpp TARGET_DIRECTORY clotho_ir PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 # A machine with ROCm installed has a second LLVM under /opt/rocm, and
 # find_package picks it over the system one. That copy is built without RTTI, so

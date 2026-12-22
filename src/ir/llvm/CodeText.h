@@ -1,5 +1,5 @@
 // The code of a lowered group in the form two lowerings of it are compared by
-// (Backend::verify_shared_group).
+// (DesignEmitter::verify_shared_group).
 
 #pragma once
 

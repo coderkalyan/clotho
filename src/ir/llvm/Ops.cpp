@@ -1,9 +1,9 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
-llvm::Value* Backend::merge_bits(llvm::Value* old,
+llvm::Value* BodyEmitter::merge_bits(llvm::Value* old,
                                  llvm::Value* ins,
                                  llvm::Value* off,
                                  llvm::Value* mask,
@@ -13,7 +13,7 @@ llvm::Value* Backend::merge_bits(llvm::Value* old,
 }
 
 // Poison-free (n >= W yields all ones).
-llvm::Value* Backend::low_ones(uint32_t W, llvm::Value* n) {
+llvm::Value* BodyEmitter::low_ones(uint32_t W, llvm::Value* n) {
     llvm::Value* ge   = b_.CreateICmpUGE(n, b_.getInt32(W));
     llvm::Value* safe = cast(b_.CreateSelect(ge, b_.getInt32(0), n), W, false);
     llvm::Value* one  = llvm::ConstantInt::get(int_ty(W), 1);
@@ -21,12 +21,12 @@ llvm::Value* Backend::low_ones(uint32_t W, llvm::Value* n) {
     return b_.CreateSelect(ge, ones(W), m);
 }
 
-llvm::Value* Backend::range_bits(uint32_t W, llvm::Value* lo, llvm::Value* hi) {
+llvm::Value* BodyEmitter::range_bits(uint32_t W, llvm::Value* lo, llvm::Value* hi) {
     return b_.CreateAnd(low_ones(W, hi), b_.CreateNot(low_ones(W, lo)));
 }
 
 // Poison-free and saturating: |s| >= W yields 0.
-llvm::Value* Backend::align_shl(llvm::Value* v, llvm::Value* s, uint32_t W) {
+llvm::Value* BodyEmitter::align_shl(llvm::Value* v, llvm::Value* s, uint32_t W) {
     auto*        st   = s->getType();
     llvm::Value* neg  = b_.CreateICmpSLT(s, llvm::ConstantInt::get(st, 0));
     llvm::Value* amt  = b_.CreateSelect(neg, b_.CreateNeg(s), s);
@@ -36,16 +36,16 @@ llvm::Value* Backend::align_shl(llvm::Value* v, llvm::Value* s, uint32_t W) {
     return b_.CreateSelect(ovf, zero(W), pick);
 }
 
-llvm::Value* Backend::smin(llvm::Value* a, llvm::Value* b) {
+llvm::Value* BodyEmitter::smin(llvm::Value* a, llvm::Value* b) {
     return b_.CreateSelect(b_.CreateICmpSLT(a, b), a, b);
 }
 
-llvm::Value* Backend::smax(llvm::Value* a, llvm::Value* b) {
+llvm::Value* BodyEmitter::smax(llvm::Value* a, llvm::Value* b) {
     return b_.CreateSelect(b_.CreateICmpSGT(a, b), a, b);
 }
 
 // LRM 11.5.1. `lv.nest_valid` propagates an enclosing select's invalidity.
-Backend::SelectVerdict Backend::set_select_bounds(LValueInfo&  lv,
+BodyEmitter::SelectVerdict BodyEmitter::set_select_bounds(LValueInfo&  lv,
                                                   llvm::Value* cbase,
                                                   uint32_t     cwidth,
                                                   uint32_t     selw,
@@ -98,7 +98,7 @@ Backend::SelectVerdict Backend::set_select_bounds(LValueInfo&  lv,
 }
 
 // LRM 11.5.1. Returns nullopt for dynamic selects.
-std::optional<Backend::SelectVerdict> Backend::resolve_constant_select(Guarded&     lv,
+std::optional<BodyEmitter::SelectVerdict> BodyEmitter::resolve_constant_select(Guarded&     lv,
                                                                        llvm::Value* cbase,
                                                                        uint32_t     cwidth,
                                                                        llvm::Value* idx_unknown) {
@@ -134,7 +134,7 @@ std::optional<Backend::SelectVerdict> Backend::resolve_constant_select(Guarded& 
 }
 
 // Operands wider than 64 bits are clamped to +-2^40 instead of truncating.
-llvm::Value* Backend::select_index(Plane idx, ValueType t) {
+llvm::Value* BodyEmitter::select_index(Plane idx, ValueType t) {
     llvm::Value* m = must_of(idx, t.four_state);
     if (t.width <= 64) {
         return cast(m, 64, true);
@@ -146,7 +146,7 @@ llvm::Value* Backend::select_index(Plane idx, ValueType t) {
 }
 
 // LRM 7.4.5. Normalize in a type wide enough to avoid wrapping on extension or subtraction.
-Backend::ElemPos Backend::fixed_elem_pos(Plane idx, ValueType t, int32_t left, int32_t right) {
+BodyEmitter::ElemPos BodyEmitter::fixed_elem_pos(Plane idx, ValueType t, int32_t left, int32_t right) {
     const bool     ascending = left <= right;
     const int64_t  span      = int64_t{ right } - left;
     const uint32_t count     = static_cast<uint32_t>((ascending ? span : -span) + 1);
@@ -158,7 +158,7 @@ Backend::ElemPos Backend::fixed_elem_pos(Plane idx, ValueType t, int32_t left, i
 }
 
 // LRM 7.4.5.
-Backend::ElemBelow Backend::elem_index_below(Plane idx, ValueType t, llvm::Value* len) {
+BodyEmitter::ElemBelow BodyEmitter::elem_index_below(Plane idx, ValueType t, llvm::Value* len) {
     llvm::Value* m = must_of(idx, t.four_state);
     if (t.width <= 64) {
         llvm::Value* idx64 = cast(m, 64, true);
@@ -168,11 +168,11 @@ Backend::ElemBelow Backend::elem_index_below(Plane idx, ValueType t, llvm::Value
 }
 
 // Uses the runtime helper above 256 bits to avoid quadratic LLVM shift legalization.
-bool Backend::wide_dyn_storage(uint32_t sw) {
+bool Emitter::wide_dyn_storage(uint32_t sw) {
     return sw > wide_dyn_select_bits;
 }
 
-llvm::Value* Backend::store_mask(const LValueInfo& lv, uint32_t sw) {
+llvm::Value* BodyEmitter::store_mask(const LValueInfo& lv, uint32_t sw) {
     if (lv.masked()) {
         llvm::Value* mask = window_mask(lv, sw);
         if (lv.range_mask_outer) {
@@ -184,7 +184,7 @@ llvm::Value* Backend::store_mask(const LValueInfo& lv, uint32_t sw) {
     return b_.CreateShl(cast(ones(lv.width), sw, false), cast(lv.bit_off, sw, false));
 }
 
-llvm::Value* Backend::place_val(const LValueInfo& lv, llvm::Value* v_iw, uint32_t sw) {
+llvm::Value* BodyEmitter::place_val(const LValueInfo& lv, llvm::Value* v_iw, uint32_t sw) {
     llvm::Value* vW = cast(v_iw, sw, false);
     if (lv.masked()) {
         return align_shl(vW, lv.bit_off, sw);
@@ -192,7 +192,7 @@ llvm::Value* Backend::place_val(const LValueInfo& lv, llvm::Value* v_iw, uint32_
     return b_.CreateShl(vW, cast(lv.bit_off, sw, false));
 }
 
-llvm::Value* Backend::window_mask(const LValueInfo& lv, uint32_t sw) {
+llvm::Value* BodyEmitter::window_mask(const LValueInfo& lv, uint32_t sw) {
     if (lv.range_mask != nullptr) {
         return lv.range_mask;
     }
@@ -211,7 +211,7 @@ llvm::Value* Backend::window_mask(const LValueInfo& lv, uint32_t sw) {
     return b_.CreateSelect(lv.sel_unknown, zero(sw), mask);
 }
 
-llvm::Value* Backend::merge_sel(llvm::Value*      old,
+llvm::Value* BodyEmitter::merge_sel(llvm::Value*      old,
                                 llvm::Value*      ins_iw,
                                 const LValueInfo& lv,
                                 uint32_t          sw,
@@ -220,7 +220,7 @@ llvm::Value* Backend::merge_sel(llvm::Value*      old,
     return b_.CreateOr(b_.CreateAnd(old, b_.CreateNot(mask)), placed);
 }
 
-std::optional<Backend::StaticWindow> Backend::static_window(const LValueInfo& lv) {
+std::optional<Emitter::StaticWindow> Emitter::static_window(const LValueInfo& lv) {
     const auto*    off   = llvm::dyn_cast_or_null<llvm::ConstantInt>(lv.bit_off);
     const uint32_t field = lv.four_state ? 2 * lv.store_width : lv.store_width;
     if (off == nullptr || field <= 64 || lv.wide_dyn || lv.dyn_sel || lv.nest_valid != nullptr || lv.range_mask_outer ||
@@ -260,7 +260,7 @@ static llvm::Value* bit_words(llvm::IRBuilder<>& b,
     return b.CreateConstInBoundsGEP1_64(b.getInt64Ty(), ptr, w0);
 }
 
-llvm::Value* Backend::load_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, uint32_t n) {
+llvm::Value* BodyEmitter::load_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, uint32_t n) {
     llvm::Type*  ty;
     uint32_t     shift;
     llvm::Value* p = bit_words(b_, ptr, field_bits, lo, n, ty, shift);
@@ -268,7 +268,7 @@ llvm::Value* Backend::load_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t 
     return cast(shift == 0 ? v : b_.CreateLShr(v, shift), n, false);
 }
 
-void Backend::store_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, llvm::Value* v) {
+void BodyEmitter::store_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, llvm::Value* v) {
     const uint32_t n = bits_of(v);
     llvm::Type*    ty;
     uint32_t       shift;
@@ -281,7 +281,7 @@ void Backend::store_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, llv
     b_.CreateAlignedStore(b_.CreateOr(b_.CreateAnd(old, b_.CreateNot(mask)), put), p, align);
 }
 
-void Backend::set_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, uint32_t n) {
+void BodyEmitter::set_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, uint32_t n) {
     llvm::Type*  ty;
     uint32_t     shift;
     llvm::Value* p     = bit_words(b_, ptr, field_bits, lo, n, ty, shift);
@@ -291,7 +291,7 @@ void Backend::set_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, uint3
     b_.CreateAlignedStore(b_.CreateOr(b_.CreateAlignedLoad(ty, p, align), mask), p, align);
 }
 
-Plane Backend::load_window(const LValue& lv, const StaticWindow& w) {
+Plane BodyEmitter::load_window(const LValue& lv, const StaticWindow& w) {
     const uint32_t W     = lv.store_width;
     const uint32_t n     = lv.width;
     llvm::Value*   mm    = lv_mm_ptr(lv);
@@ -309,7 +309,7 @@ Plane Backend::load_window(const LValue& lv, const StaticWindow& w) {
     return packed(must, may, z);
 }
 
-void Backend::store_window(const LValueInfo& lv, const StaticWindow& w, llvm::Value* mm, llvm::Value* z, Plane rhs) {
+void BodyEmitter::store_window(const LValueInfo& lv, const StaticWindow& w, llvm::Value* mm, llvm::Value* z, Plane rhs) {
     const uint32_t W    = lv.store_width;
     const auto     part = [&](llvm::Value* v) { return cast(b_.CreateLShr(v, w.pad), w.len, false); };
     if (!lv.four_state) {
@@ -324,7 +324,7 @@ void Backend::store_window(const LValueInfo& lv, const StaticWindow& w, llvm::Va
 }
 
 // LRM 11.5.1.
-bool Backend::selects_whole(const LValueInfo& lv) {
+bool Emitter::selects_whole(const LValueInfo& lv) {
     if (lv.width != lv.store_width || !is_zero_const(lv.bit_off)) {
         return false;
     }
@@ -341,13 +341,13 @@ bool Backend::selects_whole(const LValueInfo& lv) {
     return m != nullptr && m->isMinusOne();
 }
 
-bool Backend::is_zero_const(llvm::Value* v) {
+bool Emitter::is_zero_const(llvm::Value* v) {
     const auto* c = llvm::dyn_cast<llvm::ConstantInt>(v);
     return c != nullptr && c->isZero();
 }
 
 // LRM 6.6, Tables 6-2 to 6-4.
-Plane Backend::lower_net_res(Index i) {
+Plane BodyEmitter::lower_net_res(Index i) {
     const Inst::Tag tag     = ir_->tag(i);
     const auto      drivers = ir_->region(ir_->extra_data<ExtraSlice>(ir_->payload(i).extra));
     const uint32_t  w       = type_of(drivers[0]).width;
@@ -394,7 +394,7 @@ Plane Backend::lower_net_res(Index i) {
 
 // LRM 6.6.1, 28.11, 28.12, 28.12.2, 28.12.3.
 // Equal strengths of opposite value resolve to x (including x's strength components).
-Plane Backend::lower_strength_res(Index i) {
+Plane BodyEmitter::lower_strength_res(Index i) {
     const Inst::Payload& p    = ir_->payload(i);
     const auto           info = ir_->extra_data<StrengthResInfo>(p.extra);
     const auto           vals = ir_->region(info.values);
@@ -445,7 +445,7 @@ Plane Backend::lower_strength_res(Index i) {
 }
 
 // LRM 6.6.4.
-Plane Backend::lower_net_pull(Plane a, bool four, uint32_t pull) {
+Plane BodyEmitter::lower_net_pull(Plane a, bool four, uint32_t pull) {
     llvm::Value* must = must_of(a, four);
     llvm::Value* may  = may_of(a, four);
     llvm::Value* z    = z_of(a, four);
@@ -455,31 +455,31 @@ Plane Backend::lower_net_pull(Plane a, bool four, uint32_t pull) {
     return packed(b_.CreateOr(must, z), may, zero(width_of(a, four)));
 }
 
-llvm::Type* Backend::fp_ty(uint32_t width) {
+llvm::Type* Emitter::fp_ty(uint32_t width) {
     return width == 64 ? static_cast<llvm::Type*>(b_.getDoubleTy()) : b_.getFloatTy();
 }
 
-Plane Backend::real_plane(llvm::Value* fp) {
+Plane Emitter::real_plane(llvm::Value* fp) {
     return Plane{ .fp = fp };
 }
 
-llvm::Value* Backend::fp_of(Plane a) {
+llvm::Value* Emitter::fp_of(Plane a) {
     if (a.fp == nullptr) {
         throw BackendError{ "internal: real op on a non-real value" };
     }
     return a.fp;
 }
 
-Plane Backend::real_to_planes(llvm::Value* fp) {
+Plane BodyEmitter::real_to_planes(llvm::Value* fp) {
     const uint32_t w = fp->getType()->isDoubleTy() ? 64 : 32;
     return two_val(b_.CreateBitCast(fp, int_ty(w)));
 }
 
-llvm::Value* Backend::planes_to_real(Plane a, uint32_t width) {
+llvm::Value* BodyEmitter::planes_to_real(Plane a, uint32_t width) {
     return b_.CreateBitCast(must_of(a, false), fp_ty(width));
 }
 
-Plane Backend::lower_real_arith(Inst::Tag tag, Plane a, Plane b) {
+Plane BodyEmitter::lower_real_arith(Inst::Tag tag, Plane a, Plane b) {
     llvm::Value* x = fp_of(a);
     llvm::Value* y = fp_of(b);
     switch (tag) {
@@ -498,7 +498,7 @@ Plane Backend::lower_real_arith(Inst::Tag tag, Plane a, Plane b) {
 }
 
 // FNe is unordered so NaN != NaN yields 1.
-Plane Backend::lower_real_compare(Inst::Tag tag, Plane a, Plane b) {
+Plane BodyEmitter::lower_real_compare(Inst::Tag tag, Plane a, Plane b) {
     llvm::Value* x = fp_of(a);
     llvm::Value* y = fp_of(b);
     llvm::Value* c = nullptr;
@@ -527,7 +527,7 @@ Plane Backend::lower_real_compare(Inst::Tag tag, Plane a, Plane b) {
 
 // LRM 6.12.1, 20.5, 10.7. Use fptosi.sat for |r| < 2^63, NaN, and infinity;
 // the cold block shifts the mantissa for larger finite values.
-Plane Backend::lower_ftoi(Inst::Tag tag, Plane v, ValueType to) {
+Plane BodyEmitter::lower_ftoi(Inst::Tag tag, Plane v, ValueType to) {
     llvm::Value* f = fp_of(v);
     if (tag == Inst::Tag::FtoI) {
         f = b_.CreateUnaryIntrinsic(llvm::Intrinsic::round, f);
@@ -570,7 +570,7 @@ Plane Backend::lower_ftoi(Inst::Tag tag, Plane v, ValueType to) {
 }
 
 // LRM 11.4.11. NaN arms compare unequal and fall to 0.0.
-Plane Backend::lower_real_mux(Plane cond, bool cond_four, Plane a, Plane b) {
+Plane BodyEmitter::lower_real_mux(Plane cond, bool cond_four, Plane a, Plane b) {
     llvm::Value* known = b_.CreateICmpEQ(must_of(cond, cond_four), may_of(cond, cond_four));
     llvm::Value* ctrue = b_.CreateICmpNE(must_of(cond, cond_four), zero(1));
     llvm::Value* x     = fp_of(a);
@@ -583,7 +583,7 @@ Plane Backend::lower_real_mux(Plane cond, bool cond_four, Plane a, Plane b) {
 
 // LRM 11.4.11, Table 7-1. Deliberate interpretation: on an x/z condition, unequal
 // strings yield "" (matches real's 0.0 and slang's constant evaluator).
-llvm::Value* Backend::lower_string_mux(Plane cond, bool cond_four, Index a, Index b) {
+llvm::Value* BodyEmitter::lower_string_mux(Plane cond, bool cond_four, Index a, Index b) {
     llvm::Value* x   = str_of(a);
     llvm::Value* y   = str_of(b);
     llvm::Value* sel = b_.CreateSelect(b_.CreateICmpNE(must_of(cond, cond_four), zero(1)), x, y);
@@ -596,7 +596,7 @@ llvm::Value* Backend::lower_string_mux(Plane cond, bool cond_four, Index a, Inde
     return b_.CreateSelect(known, sel, amb);
 }
 
-llvm::Value* Backend::libm_call(const char* name, llvm::Value* x, llvm::Value* y) {
+llvm::Value* BodyEmitter::libm_call(const char* name, llvm::Value* x, llvm::Value* y) {
     auto* dbl = b_.getDoubleTy();
     if (y != nullptr) {
         return b_.CreateCall(env_->llmod.getOrInsertFunction(name, dbl, dbl, dbl), { x, y });
@@ -604,11 +604,11 @@ llvm::Value* Backend::libm_call(const char* name, llvm::Value* x, llvm::Value* y
     return b_.CreateCall(env_->llmod.getOrInsertFunction(name, dbl, dbl), { x });
 }
 
-llvm::Value* Backend::rotl64(llvm::Value* x, unsigned k) {
+llvm::Value* BodyEmitter::rotl64(llvm::Value* x, unsigned k) {
     return b_.CreateOr(b_.CreateShl(x, k), b_.CreateLShr(x, 64 - k));
 }
 
-llvm::Value* Backend::emit_xoshiro_next(llvm::Value* rng) {
+llvm::Value* BodyEmitter::emit_xoshiro_next(llvm::Value* rng) {
     auto* i64ty = b_.getInt64Ty();
     auto* arrty = llvm::ArrayType::get(i64ty, 4);
     llvm::Value* s[4];
@@ -635,13 +635,13 @@ llvm::Value* Backend::emit_xoshiro_next(llvm::Value* rng) {
 }
 
 // LRM 18.13.1, 18.14.2. Null default because a non-static member cannot be a default argument.
-Plane Backend::lower_urandom(llvm::Value* rng) {
+Plane BodyEmitter::lower_urandom(llvm::Value* rng) {
     llvm::Value* draw = emit_xoshiro_next(rng != nullptr ? rng : rng_slot_);
     llvm::Value* hi   = b_.CreateTrunc(b_.CreateLShr(draw, 32), b_.getInt32Ty());
     return two_val(hi);
 }
 
-Plane Backend::lower_real_math_unary(Index i) {
+Plane BodyEmitter::lower_real_math_unary(Index i) {
     const auto&  p = ir_->payload(i).op_imm;
     llvm::Value* x = fp_of(value_of(p.op));
     using O = RealMathOp;
@@ -692,7 +692,7 @@ Plane Backend::lower_real_math_unary(Index i) {
     throw BackendError{ "internal: two-operand routine on RealMathUnary" };
 }
 
-Plane Backend::lower_real_math_binary(Index i) {
+Plane BodyEmitter::lower_real_math_binary(Index i) {
     const auto&  p    = ir_->payload(i).op_extra;
     const auto   info = ir_->extra_data<RealMathBinaryInfo>(p.extra);
     llvm::Value* x    = fp_of(value_of(p.op));
@@ -711,7 +711,7 @@ Plane Backend::lower_real_math_binary(Index i) {
 }
 
 // Operands spilled zero-extended to whole words; no suspend between the three accesses.
-llvm::Value* Backend::wide_arith(llvm::FunctionCallee callee, llvm::Value* a, llvm::Value* b) {
+llvm::Value* BodyEmitter::wide_arith(llvm::FunctionCallee callee, llvm::Value* a, llvm::Value* b) {
     const uint32_t w    = bits_of(a);
     const uint32_t bits = sel_buf_bits(w);
     assert(w > wide_arith_bits);
@@ -726,11 +726,11 @@ llvm::Value* Backend::wide_arith(llvm::FunctionCallee callee, llvm::Value* a, ll
     return cast(b_.CreateLoad(buf_ty, out), w, false);
 }
 
-llvm::Value* Backend::lower_mul(llvm::Value* a, llvm::Value* b) {
+llvm::Value* BodyEmitter::lower_mul(llvm::Value* a, llvm::Value* b) {
     return bits_of(a) > wide_arith_bits ? wide_arith(RUNTIME_FN(rt_wide_mul), a, b) : b_.CreateMul(a, b);
 }
 
-Plane Backend::lower_arith(Inst::Tag tag, Plane a, Plane b, bool four) {
+Plane BodyEmitter::lower_arith(Inst::Tag tag, Plane a, Plane b, bool four) {
     const uint32_t w = width_of(a, four);
 
     // LRM 5.7.
@@ -794,7 +794,7 @@ Plane Backend::lower_arith(Inst::Tag tag, Plane a, Plane b, bool four) {
 }
 
 // LRM 11.4.3.
-Plane Backend::lower_divmod(Inst::Tag tag, Plane a, Plane b, bool four) {
+Plane BodyEmitter::lower_divmod(Inst::Tag tag, Plane a, Plane b, bool four) {
     const uint32_t w      = width_of(a, four);
     const bool     is_div = tag == Inst::Tag::UDiv || tag == Inst::Tag::SDiv;
     const bool     sign   = tag == Inst::Tag::SDiv || tag == Inst::Tag::SMod;
@@ -884,7 +884,7 @@ Plane Backend::lower_divmod(Inst::Tag tag, Plane a, Plane b, bool four) {
 }
 
 // LRM 11.4.3, Table 11-4, 6.3.1.
-Plane Backend::lower_pow(Plane a, bool a_four, Plane b, bool b_four, bool base_signed, bool exp_signed) {
+Plane BodyEmitter::lower_pow(Plane a, bool a_four, Plane b, bool b_four, bool base_signed, bool exp_signed) {
     const uint32_t w  = width_of(a, a_four);
     const uint32_t ew = width_of(b, b_four);
 
@@ -936,7 +936,7 @@ Plane Backend::lower_pow(Plane a, bool a_four, Plane b, bool b_four, bool base_s
 }
 
 // idx = (a << 2) | b indexes the packed 2-bit-per-entry truth table.
-Plane Backend::single_bit_lut(uint32_t lut, Plane a, Plane b) {
+Plane BodyEmitter::single_bit_lut(uint32_t lut, Plane a, Plane b) {
     llvm::Value* aw = b_.CreateZExt(a.mm, int_ty(32));
     llvm::Value* bw = b_.CreateZExt(b.mm, int_ty(32));
     llvm::Value* sh = b_.CreateOr(b_.CreateShl(aw, 3), b_.CreateShl(bw, 1));
@@ -944,7 +944,7 @@ Plane Backend::single_bit_lut(uint32_t lut, Plane a, Plane b) {
     return { b_.CreateTrunc(t, int_ty(2)), zero(1) };
 }
 
-Plane Backend::lower_bitwise(Inst::Tag tag, Plane a, Plane b, bool four) {
+Plane BodyEmitter::lower_bitwise(Inst::Tag tag, Plane a, Plane b, bool four) {
     const uint32_t w = width_of(a, four);
 
     // LRM 5.7.
@@ -999,7 +999,7 @@ Plane Backend::lower_bitwise(Inst::Tag tag, Plane a, Plane b, bool four) {
     return { mm, zero(w) };
 }
 
-Plane Backend::lower_bnot(Plane a, bool four) {
+Plane BodyEmitter::lower_bnot(Plane a, bool four) {
     if (!four) {
         return two_val(b_.CreateNot(a.mm));
     }
@@ -1012,7 +1012,7 @@ Plane Backend::lower_bnot(Plane a, bool four) {
     return { swapped, zero(w) };
 }
 
-Plane Backend::lower_reduce(Inst::Tag tag, Plane a, bool four) {
+Plane BodyEmitter::lower_reduce(Inst::Tag tag, Plane a, bool four) {
     const uint32_t w = width_of(a, four);
     if (!four) {
         switch (tag) {
@@ -1039,7 +1039,7 @@ Plane Backend::lower_reduce(Inst::Tag tag, Plane a, bool four) {
 }
 
 // LRM 20.8.1. Any x/z operand yields X for $clog2 (LRM leaves it unspecified).
-Plane Backend::lower_bit_index(Inst::Tag tag, Plane a, bool four) {
+Plane BodyEmitter::lower_bit_index(Inst::Tag tag, Plane a, bool four) {
     const uint32_t w   = width_of(a, four);
     llvm::Value*   val = must_of(a, four);  // definite-1 bits
     llvm::Value*   idx = nullptr;
@@ -1055,7 +1055,7 @@ Plane Backend::lower_bit_index(Inst::Tag tag, Plane a, bool four) {
 }
 
 // LRM 20.9.
-llvm::Value* Backend::count_bits_pop(Plane a, bool four, uint32_t mask) {
+llvm::Value* BodyEmitter::count_bits_pop(Plane a, bool four, uint32_t mask) {
     a = to_four(a, four);
     const uint32_t w       = width_of(a, true);
     llvm::Value*   m       = must_of(a, true);
@@ -1079,12 +1079,12 @@ llvm::Value* Backend::count_bits_pop(Plane a, bool four, uint32_t mask) {
     return cast(pop, 32, false);
 }
 
-Plane Backend::lower_count_bits(Plane a, bool four, uint32_t mask) {
+Plane BodyEmitter::lower_count_bits(Plane a, bool four, uint32_t mask) {
     return two_val(count_bits_pop(a, four, mask));
 }
 
 // LRM 20.9.
-Plane Backend::lower_onehot(Plane a, bool four, bool allow_zero) {
+Plane BodyEmitter::lower_onehot(Plane a, bool four, bool allow_zero) {
     llvm::Value* pop = count_bits_pop(a, four, CountOne);
     llvm::Value* r   = allow_zero ? b_.CreateICmpULE(pop, b_.getInt32(1))
                                   : b_.CreateICmpEQ(pop, b_.getInt32(1));
@@ -1092,13 +1092,13 @@ Plane Backend::lower_onehot(Plane a, bool four, bool allow_zero) {
 }
 
 // LRM 20.9.
-Plane Backend::lower_isunknown(Plane a, bool four) {
+Plane BodyEmitter::lower_isunknown(Plane a, bool four) {
     a = to_four(a, four);
     llvm::Value* unknown = b_.CreateAnd(may_of(a, true), b_.CreateNot(must_of(a, true)));
     return two_val(b_.CreateICmpNE(unknown, zero(width_of(a, true))));
 }
 
-Plane Backend::lower_clog2(Plane a, bool four) {
+Plane BodyEmitter::lower_clog2(Plane a, bool four) {
     const uint32_t w   = width_of(a, four);
     llvm::Value*   val = must_of(a, four); // operand treated as unsigned
 
@@ -1117,7 +1117,7 @@ Plane Backend::lower_clog2(Plane a, bool four) {
     return packed(must, may, zero(32));
 }
 
-Plane Backend::lower_shift(Inst::Tag tag, Plane a, bool a_four, Plane amt, bool amt_four) {
+Plane BodyEmitter::lower_shift(Inst::Tag tag, Plane a, bool a_four, Plane amt, bool amt_four) {
     const uint32_t w  = width_of(a, a_four);
     const uint32_t aw = width_of(amt, amt_four);
 
@@ -1186,7 +1186,7 @@ Plane Backend::lower_shift(Inst::Tag tag, Plane a, bool a_four, Plane amt, bool 
                   b_.CreateSelect(unknown, zero(w), z));
 }
 
-bool Backend::agg_eq_four(Ref type, AggEqMode mode) {
+bool Emitter::agg_eq_four(Ref type, AggEqMode mode) {
     if (mode == AggEqMode::Case) {
         return false;
     }
@@ -1213,7 +1213,7 @@ bool Backend::agg_eq_four(Ref type, AggEqMode mode) {
 }
 
 // LRM 11.2.2, 11.4.5.
-Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
+Plane BodyEmitter::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
     const bool  cased = mode == AggEqMode::Case;
     const auto known = [&](Plane p, bool four) { return cased ? two_val(four ? must_of(p, true) : p.mm) : p; };
     const Type& t = std::get<Type>(mod_.pool.get(type));
@@ -1222,7 +1222,7 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
         Plane      acc{};
         bool       acc_four = false;
         for (uint32_t k = 0; k < fields.size(); ++k) {
-            const Plane e = lower_agg_eq(agg_member(lhs, type, k), agg_member(rhs, type, k),
+            const Plane e = lower_agg_eq(design_.agg_member(lhs, type, k), design_.agg_member(rhs, type, k),
                                          fields[k].type, mode);
             const bool  e_four = agg_eq_four(fields[k].type, mode);
             acc      = k == 0 ? e : lower_logical(Inst::Tag::Land, acc, acc_four, e, e_four);
@@ -1249,7 +1249,7 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
         return known(bit_plane(bit, bit), true);
     }
     if (t.kind == Type::Kind::Queue || t.kind == Type::Kind::DynArray) {
-        return known(emit_container_eq_loop(lhs, rhs, type, dynarr_elem(type), mode), true);
+        return known(emit_container_eq_loop(lhs, rhs, type, design_.dynarr_elem(type), mode), true);
     }
     if (t.kind == Type::Kind::Assoc) {
         return known(emit_assoc_eq_loop(lhs, rhs, type, mode), true);
@@ -1270,7 +1270,7 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
     return lower_compare(Inst::Tag::Eq, pa, pb, vt.four_state);
 }
 
-Plane Backend::lower_compare(Inst::Tag tag, Plane a, Plane b, bool four) {
+Plane BodyEmitter::lower_compare(Inst::Tag tag, Plane a, Plane b, bool four) {
     const auto predicate = [&] {
         switch (tag) {
             case Inst::Tag::Eq:
@@ -1326,7 +1326,7 @@ Plane Backend::lower_compare(Inst::Tag tag, Plane a, Plane b, bool four) {
 }
 
 // -- Case-equality (case/casez/casex) -> definite 1-bit --
-Plane Backend::lower_case_compare(Inst::Tag tag, Plane a, Plane b, bool four) {
+Plane BodyEmitter::lower_case_compare(Inst::Tag tag, Plane a, Plane b, bool four) {
     assert(width_of(a, four) == width_of(b, four) && "case-compare operands share a width (ir::verify: operand-width)");
     if (!four) {
         return two_val(b_.CreateICmpEQ(a.mm, b.mm));
@@ -1352,7 +1352,7 @@ Plane Backend::lower_case_compare(Inst::Tag tag, Plane a, Plane b, bool four) {
 }
 
 // LRM 11.4.6, 11.4.5, 11.4.13.
-Plane Backend::lower_inside_set(Index i) {
+Plane BodyEmitter::lower_inside_set(Index i) {
     const auto& p    = ir_->payload(i).op_extra;
     const auto  info = ir_->extra_data<InsideSetInfo>(p.extra);
     const Plane sel  = value_of(p.op);
@@ -1375,7 +1375,7 @@ Plane Backend::lower_inside_set(Index i) {
     return *acc;
 }
 
-Plane Backend::lower_wildeq(Plane a, Plane b, bool four) {
+Plane BodyEmitter::lower_wildeq(Plane a, Plane b, bool four) {
     assert(width_of(a, four) == width_of(b, four) && "wildcard-equality operands share a width (ir::verify: operand-width)");
     const uint32_t w = width_of(a, four);
     if (!four) {
@@ -1391,18 +1391,18 @@ Plane Backend::lower_wildeq(Plane a, Plane b, bool four) {
     return lower_compare(Inst::Tag::Eq, ma, mb, true);
 }
 
-Backend::Truth Backend::truth_of(Plane a) {
+BodyEmitter::Truth BodyEmitter::truth_of(Plane a) {
     const uint32_t w = width_of(a, true);
     llvm::Value*   t = b_.CreateICmpNE(must_of(a, true), zero(w));
     llvm::Value*   f = b_.CreateICmpEQ(may_of(a, true), zero(w));
     return { t, f };
 }
 
-llvm::Value* Backend::nonzero(Plane a) {
+llvm::Value* BodyEmitter::nonzero(Plane a) {
     return b_.CreateICmpNE(a.mm, zero(width_of(a, false)));
 }
 
-Plane Backend::lower_logical(Inst::Tag tag, Plane a, bool a_four, Plane b, bool b_four) {
+Plane BodyEmitter::lower_logical(Inst::Tag tag, Plane a, bool a_four, Plane b, bool b_four) {
     if (!a_four && !b_four) {
         llvm::Value* at = nonzero(a);
         llvm::Value* bt = nonzero(b);
@@ -1436,7 +1436,7 @@ Plane Backend::lower_logical(Inst::Tag tag, Plane a, bool a_four, Plane b, bool 
       });
 }
 
-Plane Backend::lower_lnot(Plane a, bool four) {
+Plane BodyEmitter::lower_lnot(Plane a, bool four) {
     if (!four) {
         return two_val(b_.CreateNot(nonzero(a)));
     }
@@ -1448,7 +1448,7 @@ Plane Backend::lower_lnot(Plane a, bool four) {
 }
 
 // LRM 11.4.7, 11.3.5. Reached only on the non-short-circuited path.
-Plane Backend::lower_limplies(Plane a, bool a_four, Plane b, bool b_four) {
+Plane BodyEmitter::lower_limplies(Plane a, bool a_four, Plane b, bool b_four) {
     if (!a_four && !b_four) {
         return two_val(b_.CreateOr(b_.CreateNot(nonzero(a)), nonzero(b)));
     }
@@ -1462,7 +1462,7 @@ Plane Backend::lower_limplies(Plane a, bool a_four, Plane b, bool b_four) {
 }
 
 // LRM 11.4.7, 11.3.5. Not short-circuiting.
-Plane Backend::lower_lequiv(Plane a, bool a_four, Plane b, bool b_four) {
+Plane BodyEmitter::lower_lequiv(Plane a, bool a_four, Plane b, bool b_four) {
     if (!a_four && !b_four) {
         return two_val(b_.CreateICmpEQ(nonzero(a), nonzero(b)));
     }
@@ -1475,7 +1475,7 @@ Plane Backend::lower_lequiv(Plane a, bool a_four, Plane b, bool b_four) {
     return bit_plane(t, b_.CreateNot(f));
 }
 
-Plane Backend::lower_select(Plane cond, bool cond_four, Plane a, Plane b, bool four) {
+Plane BodyEmitter::lower_select(Plane cond, bool cond_four, Plane a, Plane b, bool four) {
     // LRM 11.4.11.
     if (!four) {
         llvm::Value* ct  = b_.CreateICmpNE(must_of(cond, cond_four), zero(1));
@@ -1585,7 +1585,7 @@ private:
 
 } // namespace
 
-Plane Backend::lower_concat(Index i) {
+Plane BodyEmitter::lower_concat(Index i) {
     const uint32_t       w    = type_of(i).width;
     const bool           four = type_of(i).four_state;
     std::array<Index, 4> scratch;
@@ -1668,16 +1668,16 @@ Plane Backend::lower_concat(Index i) {
 // -- Replication and block reversal: independent terms --
 
 // Pad odd byte counts with a top zero byte because llvm.bswap requires even bytes.
-llvm::Value* Backend::byte_reverse(llvm::Value* v, uint32_t w) {
+llvm::Value* BodyEmitter::byte_reverse(llvm::Value* v, uint32_t w) {
     return peepholes::byte_reverse(b_, v, w);
 }
 
 // LRM 11.4.14.2.
-llvm::Value* Backend::reverse_blocks(llvm::Value* v, uint32_t w, uint32_t slice) {
+llvm::Value* BodyEmitter::reverse_blocks(llvm::Value* v, uint32_t w, uint32_t slice) {
     return peepholes::reverse_blocks(b_, v, w, slice);
 }
 
-Plane Backend::lower_stream_reverse(Plane v, bool four, uint32_t slice) {
+Plane BodyEmitter::lower_stream_reverse(Plane v, bool four, uint32_t slice) {
     const uint32_t w = width_of(v, four);
     if (!four) {
         return two_val(reverse_blocks(v.mm, w, slice));
@@ -1687,11 +1687,11 @@ Plane Backend::lower_stream_reverse(Plane v, bool four, uint32_t slice) {
 }
 
 // LRM 11.4.12.1. Multiply for <=1 word parts; doubling chain for wider parts.
-llvm::Value* Backend::replicate(llvm::Value* v, uint32_t pw, uint32_t count) {
+llvm::Value* BodyEmitter::replicate(llvm::Value* v, uint32_t pw, uint32_t count) {
     return peepholes::replicate(b_, v, pw, count);
 }
 
-Plane Backend::lower_repl(Plane v, bool four, uint32_t part_width, uint32_t count) {
+Plane BodyEmitter::lower_repl(Plane v, bool four, uint32_t part_width, uint32_t count) {
     // TODO: `{0{x}}` returns a 1-bit zero instead of a 0-width value.
     if (part_width * count == 0) {
         return four ? packed(zero(0), zero(0), zero(0)) : two_val(zero(0));

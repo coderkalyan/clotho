@@ -121,8 +121,8 @@ equal to the shadow and emit nothing.
 
 ## 3. Value encoding → VCD character
 
-A signal's state slot is `{ i(2W) must|may, iW z }` (`ir/llvm/Backend.h` header
-comment): low `W` bits = must (definitely 1), high `W` = may (could be 1),
+A signal's state slot is `{ i(2W) must|may, iW z }` (`ir/llvm/Plane.h`):
+low `W` bits = must (definitely 1), high `W` = may (could be 1),
 invariant must⇒may; Z is must=0/may=1 with the z-plane bit set. A z-elided
 (never-z) signal stores no z word — treat its z plane as constant zero.
 

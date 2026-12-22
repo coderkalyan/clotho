@@ -1,5 +1,5 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
@@ -15,7 +15,7 @@ enum SeedRing : uint32_t { RingNone, RingActive, RingReactive, RingCont };
 
 } // namespace
 
-void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
+void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& procs) {
     auto* const ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto* const null   = llvm::ConstantPointerNull::get(ptr_ty);
     for (const SchedGroup& sg : sched_state_.sched) {
@@ -218,7 +218,7 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
     sched_state_.wake_gv->setInitializer(llvm::ConstantArray::get(llvm::cast<llvm::ArrayType>(sched_state_.wake_gv->getValueType()), slots));
     if (config_.tier_up_after.has_value()) {
         auto* const ty  = llvm::StructType::get(ctx_, { llvm::PointerType::getUnqual(ctx_), b_.getInt64Ty() });
-        auto* const tab = new llvm::GlobalVariable(root_env_->llmod,
+        auto* const tab = new llvm::GlobalVariable(root_env_.llmod,
                                                    ty,
                                                    true,
                                                    llvm::GlobalValue::ExternalLinkage,
@@ -256,7 +256,7 @@ void Backend::fill_instance_records(const std::vector<llvm::Function*>& procs) {
 }
 
 // LRM 9.2.2.2. `waits_at_head` groups lead `clotho.seed.rows`.
-void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& procs) {
+void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& procs) {
     const auto all      = mod_.processes();
     auto* const ptr_ty  = llvm::PointerType::getUnqual(ctx_);
     auto* const i32     = b_.getInt32Ty();
@@ -286,8 +286,8 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
 
     // LRM 4.9.1, 4.7. One late row defers the entire schedule group.
     const auto starts_late = [&](uint32_t g) {
-        return std::any_of(sched_state_.sched[g].rows.begin(), sched_state_.sched[g].rows.end(), [&](uint32_t row) {
-            return std::any_of(sched_state_.groups[row].begin(), sched_state_.groups[row].end(),
+        return std::any_of(design_.sched_state_.sched[g].rows.begin(), design_.sched_state_.sched[g].rows.end(), [&](uint32_t row) {
+            return std::any_of(design_.sched_state_.groups[row].begin(), design_.sched_state_.groups[row].end(),
                                [&](uint32_t m) { return all[m].starts_after_procedures; });
         });
     };
@@ -296,13 +296,13 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
     order.reserve(procs.size());
     for (const bool head : { true, false }) {
         for (uint32_t g = 0; g < procs.size(); ++g) {
-            if (waits_at_head(sched_state_.sched[g].front) == head) {
+            if (design_.waits_at_head(design_.sched_state_.sched[g].front) == head) {
                 order.push_back(g);
             }
         }
     }
     for (const uint32_t g : order) {
-        const uint32_t k = sched_state_.sched[g].front;
+        const uint32_t k = design_.sched_state_.sched[g].front;
         const Process& p = all[k];
         switch (p.activation) {
             case Activation::PreInit:   // run once, before the seed
@@ -315,13 +315,13 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
                 break;
         }
         Row row;
-        row.wake = sched_flag_ptr(k);
-        if (!sched_state_.sched[g].thunk) {
-            row.ramp = sym(procs[g]);
-            row.arg  = ramp_arg(g);
+        row.wake = design_.sched_flag_ptr(k);
+        if (!design_.sched_state_.sched[g].thunk) {
+            row.ramp = design_.sym(procs[g]);
+            row.arg  = design_.ramp_arg(g);
         }
         uint32_t ring = RingNone;
-        if (subscribed_statically(k)) {
+        if (design_.subscribed_statically(k)) {
             // Mark scheduled when enqueued so an early seed-time store cannot double-queue it.
             if (p.self_start) {
                 row.kind |= kSeedFlag;
@@ -348,7 +348,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
         }
         row.kind |= ring << kSeedRingShift;
         rings[ring] = true;
-        if (p.reactive_home && design_uses_reactive_) {
+        if (p.reactive_home && design_.design_uses_reactive_) {
             row.kind |= kSeedTag;
         }
         if ((row.kind & kSeedLate) != 0) {
@@ -362,8 +362,8 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
                 at.where = procs[g]->getName().str();
             }
             const auto any_member = [&](auto&& pred) {
-                return std::any_of(sched_state_.sched[g].rows.begin(), sched_state_.sched[g].rows.end(), [&](uint32_t row) {
-                    return std::any_of(sched_state_.groups[row].begin(), sched_state_.groups[row].end(), [&](uint32_t m) { return pred(all[m]); });
+                return std::any_of(design_.sched_state_.sched[g].rows.begin(), design_.sched_state_.sched[g].rows.end(), [&](uint32_t row) {
+                    return std::any_of(design_.sched_state_.groups[row].begin(), design_.sched_state_.groups[row].end(), [&](uint32_t m) { return pred(all[m]); });
                 });
             };
             uint32_t org = RT_TRACE_ORG_PROCESS;
@@ -381,9 +381,9 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
             if (p.reactive_home) {
                 org |= RT_TRACE_ORG_REACTIVE_CONT;
             }
-            llvm::Module& root = root_env_->llmod;
+            llvm::Module& root = root_env_.llmod;
             TraceRow      trow{ trace_control(root, org, at.where),
-                                subscribed_statically(k) ? trace_control(root, RT_TRACE_CTL_STATIC, at.where) : null_ptr };
+                                design_.subscribed_statically(k) ? trace_control(root, RT_TRACE_CTL_STATIC, at.where) : null_ptr };
             trace_rows.push_back(trow);
         }
     }
@@ -400,20 +400,20 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
     };
     std::vector<EventSub> event_subs;
     bool                  any_listed = false;
-    for (const uint32_t k : sched_state_.sub_order) {
-        const uint32_t g = sched_state_.sched_of[sched_state_.group_of[k]];
-        const uint32_t f = sched_state_.sched[g].front;
-        if (subscribed[g] || !subscribed_statically(f)) {
+    for (const uint32_t k : design_.sched_state_.sub_order) {
+        const uint32_t g = design_.sched_state_.sched_of[design_.sched_state_.group_of[k]];
+        const uint32_t f = design_.sched_state_.sched[g].front;
+        if (subscribed[g] || !design_.subscribed_statically(f)) {
             continue;
         }
         subscribed[g] = true;
         assert(row_of[g] != ~0u && "a group that subscribes is seeded");
-        assert((!all[f].reactive_home || !design_uses_reactive_ || design_uses_reactive_cont_) &&
+        assert((!all[f].reactive_home || !design_.design_uses_reactive_ || design_.design_uses_reactive_cont_) &&
                "a continuous tag needs the continuous ring's strip");
-        for (const WaitEvent& w : sched_state_.sched[g].events) {
-            const uint32_t  trig = trigger_mask(sched_state_.sched[g].rows.front(), w.signal);
-            StaticSub       s    = plan_static_subscribe(w.signal, static_cast<uint32_t>(w.edge), sched_state_.wake_slot[f], trig);
-            llvm::Constant* name = trace_on() ? trace_string(root_env_->llmod, mod_.signal(w.signal).name) : nullptr;
+        for (const WaitEvent& w : design_.sched_state_.sched[g].events) {
+            const uint32_t  trig = design_.trigger_mask(design_.sched_state_.sched[g].rows.front(), w.signal);
+            StaticSub       s    = design_.plan_static_subscribe(w.signal, static_cast<uint32_t>(w.edge), design_.sched_state_.wake_slot[f], trig);
+            llvm::Constant* name = trace_on() ? trace_string(root_env_.llmod, mod_.signal(w.signal).name) : nullptr;
             if (s.is_event) {
                 event_subs.push_back({ row_of[g], s, name });
             } else {
@@ -422,8 +422,8 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
                 if (trace_on()) {
                     trace_entries[g].push_back(llvm::ConstantStruct::get(
                       trace_entry_ty,
-                      { storage_address(slot_of(w.signal)), name, b_.getInt64(static_cast<uint32_t>(w.edge)),
-                        trace_shape(root_env_->llmod, w.signal) }));
+                      { design_.storage_address(design_.slot_of(w.signal)), name, b_.getInt64(static_cast<uint32_t>(w.edge)),
+                        design_.trace_shape(root_env_.llmod, w.signal) }));
                 }
             }
         }
@@ -439,7 +439,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
             }
             auto* const arr = llvm::ArrayType::get(trace_entry_ty, trace_entries[g].size());
             trace_rows[row_of[g]].list =
-              new llvm::GlobalVariable(root_env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
+              new llvm::GlobalVariable(root_env_.llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
                                        llvm::ConstantArray::get(arr, trace_entries[g]), "clotho.trace.list");
             trace_rows[row_of[g]].n = static_cast<uint32_t>(trace_entries[g].size());
         }
@@ -449,7 +449,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
               trace_row_ty, { r.origin, r.ctl, r.list != nullptr ? r.list : null_ptr, b_.getInt32(r.n) }));
         }
         auto* const arr = llvm::ArrayType::get(trace_row_ty, v.size());
-        trace_rows_gv   = new llvm::GlobalVariable(root_env_->llmod, arr, /*isConstant=*/true,
+        trace_rows_gv   = new llvm::GlobalVariable(root_env_.llmod, arr, /*isConstant=*/true,
                                                    llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(arr, v),
                                                    "clotho.trace.rows");
         if (!event_subs.empty()) {
@@ -458,7 +458,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
                 names.push_back(e.name != nullptr ? e.name : null_ptr);
             }
             auto* const narr = llvm::ArrayType::get(ptr_ty, names.size());
-            trace_names_gv   = new llvm::GlobalVariable(root_env_->llmod, narr, /*isConstant=*/true,
+            trace_names_gv   = new llvm::GlobalVariable(root_env_.llmod, narr, /*isConstant=*/true,
                                                         llvm::GlobalValue::PrivateLinkage,
                                                         llvm::ConstantArray::get(narr, names), "clotho.trace.names");
         }
@@ -473,16 +473,16 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
                         r.wake, b_.getInt32(r.kind), b_.getInt32(r.subs) }));
         }
         auto* const arr = llvm::ArrayType::get(row_ty, v.size());
-        return new llvm::GlobalVariable(root_env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
+        return new llvm::GlobalVariable(root_env_.llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
                                         llvm::ConstantArray::get(arr, v), "clotho.seed.rows");
     }();
     auto* const handles_ty = llvm::ArrayType::get(ptr_ty, rows.size());
-    auto* const handles_gv = new llvm::GlobalVariable(root_env_->llmod, handles_ty, /*isConstant=*/false,
+    auto* const handles_gv = new llvm::GlobalVariable(root_env_.llmod, handles_ty, /*isConstant=*/false,
                                                       llvm::GlobalValue::PrivateLinkage,
                                                       llvm::ConstantAggregateZero::get(handles_ty), "clotho.seed.handles");
     const auto table = [&](llvm::Type* elem, const std::vector<llvm::Constant*>& v, const char* name) {
         auto* const arr = llvm::ArrayType::get(elem, v.size());
-        return new llvm::GlobalVariable(root_env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
+        return new llvm::GlobalVariable(root_env_.llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
                                         llvm::ConstantArray::get(arr, v), name);
     };
     llvm::GlobalVariable* late_gv  = nullptr;
@@ -508,7 +508,7 @@ void Backend::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& 
     InRoot in_root(*this);
     const auto ip = b_.saveIP();
     auto* const seed = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty }, false),
-                                              llvm::Function::InternalLinkage, "clotho.seed", root_env_->llmod);
+                                              llvm::Function::InternalLinkage, "clotho.seed", root_env_.llmod);
     seed->addFnAttr(llvm::Attribute::NoInline);
     llvm::Value* const w = seed->getArg(0);
     w->setName("wheel");

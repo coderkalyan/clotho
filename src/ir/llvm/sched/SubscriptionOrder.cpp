@@ -1,9 +1,9 @@
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
 // LRM 24.3.2. NBA writes are excluded from wake edges so clocked feedback does not form SCCs.
-void Backend::compute_subscription_order() {
+void DesignEmitter::compute_subscription_order() {
     const auto     all    = mod_.processes();
     const auto     nprocs = static_cast<uint32_t>(all.size());
     const uint32_t nsigs  = static_cast<uint32_t>(mod_.signals().size());

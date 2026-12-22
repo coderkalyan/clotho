@@ -1029,7 +1029,7 @@ void rt_vcd_alias(const char* name, uint32_t name_len, uint32_t width, uint32_t 
 // commit); the next rt_vcd_flush visits only the marked variables. A no-op when
 // dumping is not active.
 // Non-zero while VCD dumping is active. The JIT loads this to skip the
-// rt_vcd_touch call when nothing is being dumped (see Backend::emit_guarded_vcd_touch).
+// rt_vcd_touch call when nothing is being dumped (see BodyEmitter::emit_guarded_vcd_touch).
 extern unsigned char rt_vcd_active;
 void rt_vcd_touch(uint32_t idx);
 
@@ -1441,7 +1441,7 @@ typedef struct rt_queue {
 // has: i < len <= cap for a live element, and one past the tail only after the
 // ring has been made big enough for it. A conditional subtract, as in Rust's
 // VecDeque, instead of a remainder, which is a 64-bit division on every element
-// access. The backend emits the same sequence (Backend::queue_ring_slot).
+// access. The backend emits the same sequence (BodyEmitter::queue_ring_slot).
 static inline uint64_t rt_queue_slot(const rt_queue* h, uint64_t i) {
     const uint64_t s = h->head + i;
     return s >= h->cap ? s - h->cap : s;
@@ -2262,7 +2262,7 @@ uint64_t rt_wheel_now(const rt_wheel* wheel);
 // Prints a FATAL diagnostic naming the buffer and ends the simulation (never
 // returns). `ring` selects the buffer -- 0 Active ring, 1 Reactive ring (LRM
 // 4.4.2), 2 inactive `#0` batch, 3 reactive inactive batch, 4 event wait queue --
-// and must stay in step with the kRing* constants in src/ir/llvm/Backend.h;
+// and must stay in step with the kRing* constants in src/ir/llvm/BodyEmitter.h;
 // `capacity` is that buffer's slot count. Only a miscomputed capacity can reach
 // this -- see the sizing arguments in ensure_active_queue and wait_counts.
 [[noreturn]] void rt_ring_overflow(uint32_t ring, uint32_t capacity);

@@ -1,8 +1,8 @@
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
-void Backend::emit_entry(llvm::Value* q, llvm::Value* slot_idx, llvm::Value* handle, llvm::Value* flag_ptr) {
+void BodyEmitter::emit_entry(llvm::Value* q, llvm::Value* slot_idx, llvm::Value* handle, llvm::Value* flag_ptr) {
     llvm::StructType* elem = wait_elem_ty();
     llvm::Value*      slot = b_.CreateInBoundsGEP(elem, q, slot_idx);
     b_.CreateStore(handle, b_.CreateStructGEP(elem, slot, 0));
@@ -12,7 +12,7 @@ void Backend::emit_entry(llvm::Value* q, llvm::Value* slot_idx, llvm::Value* han
 // Persistent subscription, planned: writes a wake slot and trigger bits into the constant table.
 // For events, links onto the event object's waiter list; the current handle is used so an
 // initializer (event e2 = e1) is reflected.
-Backend::StaticSub Backend::plan_static_subscribe(Signal sig, uint32_t edge, uint32_t wake_slot, uint32_t trigger) {
+Emitter::StaticSub DesignEmitter::plan_static_subscribe(Signal sig, uint32_t edge, uint32_t wake_slot, uint32_t trigger) {
     const auto i = static_cast<uint32_t>(sig);
     StaticSub  sub;
     if (mod_.signal(sig).is_event) {
@@ -41,23 +41,23 @@ Backend::StaticSub Backend::plan_static_subscribe(Signal sig, uint32_t edge, uin
 // (signal, edge) hold N slots at once, which no static count bounds. That one
 // still needs a growable bucket, and in a design without a fork it is
 // unguarded. Sizing it to a constant would only move the cliff.
-void Backend::emit_dynamic_register(Signal sig, uint32_t edge) {
+void BodyEmitter::emit_dynamic_register(Signal sig, uint32_t edge) {
     const auto        i       = static_cast<uint32_t>(sig);
-    const SignalSlot& s       = slots_[i];
+    const SignalSlot& s       = design_.slots_[i];
     llvm::Value*      len_ptr = wait_base(WaitPart::DynamicLen, sig, edge);
     llvm::Value*      q       = wait_base(WaitPart::Dynamic, sig, edge);
     auto*             i32     = b_.getInt32Ty();
     llvm::Value*      len     = b_.CreateLoad(i32, len_ptr);
     llvm::Value* cap =
       port_reachable(s) && binding_of(s) != no_bind
-        ? static_cast<llvm::Value*>(b_.CreateLoad(i32, port_elem_ptr(s, port_of(s)->dyn[edge].cap)))
-        : b_.getInt32(static_cast<uint32_t>(sched_state_.wait_dyn_ty[i][edge]->getNumElements()));
+        ? static_cast<llvm::Value*>(b_.CreateLoad(i32, port_elem_ptr(s, design_.port_of(s)->dyn[edge].cap)))
+        : b_.getInt32(static_cast<uint32_t>(design_.sched_state_.wait_dyn_ty[i][edge]->getNumElements()));
     emit_len_full_check(b_, len, cap, kRingWaitDynamic);
     emit_entry(q, len, parked_handle(b_, coro().handle), sched_ptr_);
     b_.CreateStore(b_.CreateAdd(len, b_.getInt32(1)), len_ptr);
 }
 
-Backend::WaitCounts Backend::wait_counts() const {
+DesignEmitter::WaitCounts DesignEmitter::wait_counts() const {
     const auto n = mod_.signals().size();
     WaitCounts c{ std::vector<std::array<uint32_t, 3>>(n, { 0, 0, 0 }),
                   std::vector<std::array<uint32_t, 3>>(n, { 0, 0, 0 }) };
@@ -176,12 +176,12 @@ Backend::WaitCounts Backend::wait_counts() const {
 
 // One dynamic wait-queue entry: { ptr handle, ptr flag_ptr }. The edge is encoded by which
 // per-edge sub-queue the entry lives in, not by a per-entry field.
-llvm::StructType* Backend::wait_elem_ty() {
+llvm::StructType* Emitter::wait_elem_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(ctx_, { ptr, ptr });
 }
 
-const char* Backend::edge_suffix(uint32_t edge) {
+const char* Emitter::edge_suffix(uint32_t edge) {
     switch (static_cast<Edge>(edge)) {
         case Edge::Positive: return "pos";
         case Edge::Negative: return "neg";
@@ -191,7 +191,7 @@ const char* Backend::edge_suffix(uint32_t edge) {
 }
 
 // Builds per-signal wait queues split by edge, each only when it has a subscriber.
-void Backend::build_wait_queues() {
+void DesignEmitter::build_wait_queues() {
     const auto sigs = mod_.signals();
     WaitCounts c    = wait_counts();
 
@@ -332,11 +332,11 @@ void Backend::build_wait_queues() {
     }
 }
 
-int32_t Backend::trigger_id(Signal sig, uint32_t edge) const {
+int32_t DesignEmitter::trigger_id(Signal sig, uint32_t edge) const {
     return trigger_id_.empty() ? -1 : trigger_id_[static_cast<uint32_t>(sig)][edge];
 }
 
-bool Backend::signal_has_waiters(Signal sig) const {
+bool DesignEmitter::signal_has_waiters(Signal sig) const {
     const auto i = static_cast<uint32_t>(sig);
     if (uniform(sig)) {
         return true;
@@ -352,36 +352,36 @@ bool Backend::signal_has_waiters(Signal sig) const {
     return false;
 }
 
-bool Backend::signal_has_level_waiters(Signal sig) const {
+bool DesignEmitter::signal_has_level_waiters(Signal sig) const {
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
     return uniform(sig) || sched_state_.sta_has[i][e] || sched_state_.wait_dyn_gv[i][e] != nullptr;
 }
 
-bool Backend::signal_has_bucket(Signal sig, Edge e) const {
+bool DesignEmitter::signal_has_bucket(Signal sig, Edge e) const {
     const auto i = static_cast<uint32_t>(sig);
     const auto k = static_cast<uint32_t>(e);
     return uniform(sig) || sched_state_.sta_has[i][k] || sched_state_.wait_dyn_gv[i][k] != nullptr ||
            facts_.vif_wait[i][k] || trigger_id(sig, k) >= 0;
 }
 
-llvm::Value* Backend::load_mm(Signal sig) {
-    const SignalSlot& s      = slot_of(sig);
+llvm::Value* BodyEmitter::load_mm(Signal sig) {
+    const SignalSlot& s      = design_.slot_of(sig);
     llvm::Value*      mm_ptr = b_.CreateStructGEP(s.slot_ty, storage_ptr(s), 0);
     return b_.CreateAlignedLoad(
       int_ty(2 * s.width), mm_ptr,
       env_->llmod.getDataLayout().getABITypeAlign(int_ty(2 * s.width)));
 }
 
-uint32_t Backend::slot_mm_bits(const LValueInfo& lv) const {
+uint32_t Emitter::slot_mm_bits(const LValueInfo& lv) const {
     return lv.four_state ? 2 * lv.store_width : lv.store_width;
 }
 
-llvm::Value* Backend::load_lv_mm(const LValue& lv) {
+llvm::Value* BodyEmitter::load_lv_mm(const LValue& lv) {
     return b_.CreateLoad(int_ty(slot_mm_bits(lv)), lv_mm_ptr(lv));
 }
 
-llvm::Value* Backend::load_lv_z(const LValue& lv) {
+llvm::Value* BodyEmitter::load_lv_z(const LValue& lv) {
     return b_.CreateLoad(int_ty(lv.store_width), lv_z_ptr(lv));
 }
 
@@ -389,7 +389,7 @@ llvm::Value* Backend::load_lv_z(const LValue& lv) {
 // a target that never wakes anyone. For an invalid element select, reads through the stand-in
 // so the old value is defined.
 // changes nothing and wakes nobody.
-Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
+BodyEmitter::ServiceSnapshot BodyEmitter::service_snapshot(const Guarded& g) {
     if (silent_stores_) {
         return {};
     }
@@ -419,11 +419,11 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
     }
     llvm::Value* track = nullptr;
     if (g.is_signal) {
-        if (const auto it = sched_state_.chg_track.find(static_cast<uint32_t>(g.sig)); it != sched_state_.chg_track.end()) {
+        if (const auto it = design_.sched_state_.chg_track.find(static_cast<uint32_t>(g.sig)); it != design_.sched_state_.chg_track.end()) {
             track = it->second;
         }
     }
-    if (!g.is_signal || (track == nullptr && !signal_has_waiters(g.sig))) {
+    if (!g.is_signal || (track == nullptr && !design_.signal_has_waiters(g.sig))) {
         return {};
     }
     const LValue lv = safe_lvalue(g);
@@ -438,15 +438,15 @@ Backend::ServiceSnapshot Backend::service_snapshot(const Guarded& g) {
     old.mm    = load_lv_mm(lv);
     old.track = track;
     // A tracked signal's reader is a level waiter, for which x <-> z is a change.
-    if (lv.has_z && (track != nullptr || signal_has_level_waiters(lv.sig))) {
+    if (lv.has_z && (track != nullptr || design_.signal_has_level_waiters(lv.sig))) {
         old.z = load_lv_z(lv);
     }
     return old;
 }
 
-void Backend::service_after_write(const Guarded& g, ServiceSnapshot old) {
+void BodyEmitter::service_after_write(const Guarded& g, ServiceSnapshot old) {
     g.when_valid(b_, [&](const LValue& lv) {
-        CtxOverride ov(*this, lv.vif_ctx, lvalue_ctx_anchor(lv));
+        CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
         if (old.ref_fn != nullptr) {
             llvm::Value* new_mm = load_lv_mm(lv);
             llvm::Value* new_z  = old.z != nullptr ? load_lv_z(lv) : nullptr;
@@ -477,13 +477,13 @@ void Backend::service_after_write(const Guarded& g, ServiceSnapshot old) {
                 const EdgeFacts f =
                   emit_edge_facts(old.mm, new_mm, lv.store_width, lv.four_state, old.z, new_z, false, false, true);
                 b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt1Ty(), old.track), f.changed), old.track);
-                if (!signal_has_waiters(lv.sig)) {
+                if (!design_.signal_has_waiters(lv.sig)) {
                     vcd_touch_lvalue(lv);
                     return;
                 }
             }
-            const int32_t fold = design_uses_vcd_ && !silent_stores_ && lv.is_signal && !slot_of(lv.sig).is_array
-                                   ? vcd_index_[static_cast<uint32_t>(lv.sig)]
+            const int32_t fold = design_.design_uses_vcd_ && !silent_stores_ && lv.is_signal && !design_.slot_of(lv.sig).is_array
+                                   ? design_.vcd_index_[static_cast<uint32_t>(lv.sig)]
                                    : -1;
             if (service_wait_queue(lv.sig, old.mm, new_mm, old.z, new_z, RT_TRACE_CHG_STORE, fold)) {
                 return;
@@ -496,7 +496,7 @@ void Backend::service_after_write(const Guarded& g, ServiceSnapshot old) {
 // Classify a store's old -> new transition per LRM 9.4.2 / Table 9-2. The edge lattice is
 // 0 < x/z < 1 (x and z encode identically in the planes); posedge is any move up, negedge any
 // move down. Edge is detected only on the LSB (LRM 9.4.2).
-Backend::EdgeFacts Backend::emit_edge_facts(llvm::Value* old_mm,
+BodyEmitter::EdgeFacts BodyEmitter::emit_edge_facts(llvm::Value* old_mm,
                                             llvm::Value* new_mm,
                                             uint32_t     width,
                                             bool         four_state,
@@ -529,7 +529,7 @@ Backend::EdgeFacts Backend::emit_edge_facts(llvm::Value* old_mm,
 }
 
 // Table 9-2 posedge / negedge from the LSBs. `old_may`/`new_may` are null for a 2-state slot.
-Backend::EdgeFacts Backend::emit_edge_bits(llvm::Value* old_m,
+BodyEmitter::EdgeFacts BodyEmitter::emit_edge_bits(llvm::Value* old_m,
                                            llvm::Value* new_m,
                                            llvm::Value* old_may,
                                            llvm::Value* new_may,
@@ -559,7 +559,7 @@ Backend::EdgeFacts Backend::emit_edge_bits(llvm::Value* old_m,
 // The portion of a wide-select store's target the store can change: K consecutive 64-bit words
 // of each plane starting at the offset word. Edge bits 0 are snapshotted at their fixed place
 // (not from the window), so pos/neg imply changed even when the window misses bit 0.
-std::optional<Backend::WideWindow> Backend::wide_window_snapshot(const LValue& lv) {
+std::optional<BodyEmitter::WideWindow> BodyEmitter::wide_window_snapshot(const LValue& lv) {
     const uint32_t W     = lv.store_width;
     const uint32_t K     = ((lv.width + 62) >> 6) + 1;
     const uint32_t nw    = (W + 63) / 64; // words of one W-bit plane
@@ -571,8 +571,8 @@ std::optional<Backend::WideWindow> Backend::wide_window_snapshot(const LValue& l
     w.words     = K;
     w.width     = W;
     w.four      = lv.four_state;
-    w.need_any  = signal_has_bucket(lv.sig, Edge::Any);
-    w.need_edge = signal_has_bucket(lv.sig, Edge::Positive) || signal_has_bucket(lv.sig, Edge::Negative);
+    w.need_any  = design_.signal_has_bucket(lv.sig, Edge::Any);
+    w.need_edge = design_.signal_has_bucket(lv.sig, Edge::Positive) || design_.signal_has_bucket(lv.sig, Edge::Negative);
 
     auto*        i64 = b_.getInt64Ty();
     llvm::Value* mm  = lv_mm_ptr(lv);
@@ -591,7 +591,7 @@ std::optional<Backend::WideWindow> Backend::wide_window_snapshot(const LValue& l
         if (w.four) {
             w.may_ptr = at(mm, clamp(b_.CreateLShr(b_.CreateAdd(o, llvm::ConstantInt::get(i64, W)), 6), total - K));
         }
-        if (lv.has_z && signal_has_level_waiters(lv.sig)) {
+        if (lv.has_z && design_.signal_has_level_waiters(lv.sig)) {
             w.z_ptr = at(lv_z_ptr(lv), wm);
         }
     }
@@ -605,7 +605,7 @@ std::optional<Backend::WideWindow> Backend::wide_window_snapshot(const LValue& l
     return w;
 }
 
-void Backend::load_wide_window(WideWindow& w) {
+void BodyEmitter::load_wide_window(WideWindow& w) {
     const auto load = [&](llvm::Value* p, uint32_t words) {
         return b_.CreateAlignedLoad(int_ty(64 * words), p, llvm::Align(8));
     };
@@ -616,7 +616,7 @@ void Backend::load_wide_window(WideWindow& w) {
     w.lsb_may = w.lsb_may_ptr != nullptr ? load(w.lsb_may_ptr, 1) : nullptr;
 }
 
-void Backend::service_wide_window(const LValue& lv, const WideWindow& old) {
+void BodyEmitter::service_wide_window(const LValue& lv, const WideWindow& old) {
     WideWindow now = old;
     load_wide_window(now);
 
@@ -642,8 +642,8 @@ void Backend::service_wide_window(const LValue& lv, const WideWindow& old) {
             new_may  = b_.CreateTrunc(b_.CreateLShr(now.lsb_may, sh), i1);
         }
         const EdgeFacts e = emit_edge_bits(old_m, new_m, old_may, new_may,
-                                           signal_has_bucket(lv.sig, Edge::Positive),
-                                           signal_has_bucket(lv.sig, Edge::Negative));
+                                           design_.signal_has_bucket(lv.sig, Edge::Positive),
+                                           design_.signal_has_bucket(lv.sig, Edge::Negative));
         f.pos = e.pos;
         f.neg = e.neg;
     }
@@ -673,27 +673,27 @@ void Backend::service_wide_window(const LValue& lv, const WideWindow& old) {
         t.pos = f.pos;
         t.neg = f.neg;
         t.any = f.changed;
-        emit_trace_change(RT_TRACE_CHG_WINDOW, lv.sig, storage_ptr(slot_of(lv.sig)), t);
+        emit_trace_change(RT_TRACE_CHG_WINDOW, lv.sig, storage_ptr(design_.slot_of(lv.sig)), t);
     }
     service_wake_buckets(lv.sig, f);
 }
 
 // Service a signal's wait queues after a blocking assignment (LRM 9.4.2). The three buckets are
 // independent (not else-if): a 0->1 LSB transition satisfies both Any and Positive.
-bool Backend::service_wait_queue(Signal       sig,
+bool BodyEmitter::service_wait_queue(Signal       sig,
                                  llvm::Value* old_mm,
                                  llvm::Value* new_mm,
                                  llvm::Value* old_z,
                                  llvm::Value* new_z,
                                  uint32_t     path,
                                  int32_t      fold_vcd) {
-    if (!signal_has_waiters(sig)) {
+    if (!design_.signal_has_waiters(sig)) {
         return false;
     }
-    const SignalSlot& slot = slot_of(sig);
-    if (uniform(sig) && port_reachable(slot)) {
+    const SignalSlot& slot = design_.slot_of(sig);
+    if (design_.uniform(sig) && port_reachable(slot)) {
         // Bound storage: hand the shared bound_store_fn the LSB planes to classify.
-        const PortLayout&  pl = *port_of(slot);
+        const PortLayout&  pl = *design_.port_of(slot);
         llvm::Value* const x  = trace_on() ? storage_ptr(slot) : nullptr;
         if (pl.need == 0 && x == nullptr) {
             return true;
@@ -743,8 +743,8 @@ bool Backend::service_wait_queue(Signal       sig,
     }
     const EdgeFacts   f =
       emit_edge_facts(old_mm, new_mm, slot.width, slot.four_state, old_z, new_z,
-                      signal_has_bucket(sig, Edge::Positive), signal_has_bucket(sig, Edge::Negative),
-                      signal_has_bucket(sig, Edge::Any));
+                      design_.signal_has_bucket(sig, Edge::Positive), design_.signal_has_bucket(sig, Edge::Negative),
+                      design_.signal_has_bucket(sig, Edge::Any));
     if (trace_on()) {
         TraceSeen t = trace_seen_words(old_mm, new_mm, old_z, new_z, slot.width, slot.four_state, slot.has_z);
         t.pos       = f.pos;
@@ -754,7 +754,7 @@ bool Backend::service_wait_queue(Signal       sig,
     }
     // Saved, not asserted empty: a wake this one emits may service another signal's queues.
     const std::optional<VcdFold> outer = std::exchange(vcd_fold_, std::nullopt);
-    if (fold_vcd >= 0 && !uniform(sig)) {
+    if (fold_vcd >= 0 && !design_.uniform(sig)) {
         vcd_fold_ = VcdFold{ .sig = sig, .base = fold_vcd };
     }
     service_wake_buckets(sig, f);
@@ -763,9 +763,9 @@ bool Backend::service_wait_queue(Signal       sig,
     return taken;
 }
 
-void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
+void BodyEmitter::service_wake_buckets(Signal sig, const EdgeFacts& f) {
     const auto i     = static_cast<uint32_t>(sig);
-    const bool canon = uniform(sig) && port_reachable(slot_of(sig));
+    const bool canon = design_.uniform(sig) && port_reachable(design_.slot_of(sig));
     if (canon) {
         emit_bound_notify(sig, f, nullptr);
         return;
@@ -798,13 +798,13 @@ void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
             b_.SetInsertPoint(cont);
             continue;
         }
-        if (sched_state_.sta_has[i][e]) {
+        if (design_.sched_state_.sta_has[i][e]) {
             service_static_queue(sig, e);
         }
-        if (sched_state_.wait_dyn_gv[i][e] != nullptr) {
+        if (design_.sched_state_.wait_dyn_gv[i][e] != nullptr) {
             service_dynamic_queue(sig, e);
         }
-        if (facts_.vif_wait[i][e]) {
+        if (design_.facts_.vif_wait[i][e]) {
             emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
         }
         fire_event_trigger(sig, e);
@@ -813,10 +813,10 @@ void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
     }
 }
 
-void Backend::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mask) {
+void BodyEmitter::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mask) {
     assert(f.changed != nullptr && f.pos != nullptr && f.neg != nullptr && "bound storage classifies every edge");
-    const SignalSlot& s  = slot_of(sig);
-    const PortLayout& pl = *port_of(s);
+    const SignalSlot& s  = design_.slot_of(sig);
+    const PortLayout& pl = *design_.port_of(s);
     if ((pl.need & ~(1u << PortLayout::mask_vcd)) == 0) {
         return;
     }
@@ -845,13 +845,13 @@ void Backend::emit_bound_notify(Signal sig, const EdgeFacts& f, llvm::Value* mas
     b_.SetInsertPoint(cont);
 }
 
-llvm::Value* Backend::port_trigger_id(Signal sig, uint32_t edge) {
+llvm::Value* BodyEmitter::port_trigger_id(Signal sig, uint32_t edge) {
     const auto family = static_cast<IdFamily>(static_cast<uint32_t>(IdFamily::TrigPos) + edge);
     return id_value(sig, family, no_id);
 }
 
-void Backend::fire_port_trigger(Signal sig, uint32_t edge) {
-    if (trigger_id_.empty()) {
+void BodyEmitter::fire_port_trigger(Signal sig, uint32_t edge) {
+    if (design_.trigger_id_.empty()) {
         return;
     }
     llvm::Value* const id   = port_trigger_id(sig, edge);
@@ -865,7 +865,7 @@ void Backend::fire_port_trigger(Signal sig, uint32_t edge) {
     b_.SetInsertPoint(cont);
 }
 
-llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
+llvm::Function* BodyEmitter::bound_notify_fn(const PortLayout& pl) {
     llvm::Module* const m   = &env_->llmod;
     const auto          key = std::make_tuple(m, pl.ty, pl.need, pl.all);
     if (const auto it = decls_.bound_notify_fns.find(key); it != decls_.bound_notify_fns.end()) {
@@ -884,7 +884,7 @@ llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
     f->addFnAttr(llvm::Attribute::NoInline);
     f->addFnAttr(llvm::Attribute::NoUnwind);
     decls_.bound_notify_fns.emplace(key, f);
-    module_helpers_.insert(f);
+    design_.module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
@@ -893,7 +893,7 @@ llvm::Function* Backend::bound_notify_fn(const PortLayout& pl) {
     return f;
 }
 
-void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want, llvm::Value* x) {
+void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Value* want, llvm::Value* x) {
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* const i32  = b_.getInt32Ty();
     auto* const i64  = b_.getInt64Ty();
@@ -919,7 +919,7 @@ void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Val
         }
         when(has(bit), label, emit);
     };
-    if (!intra_trigger_edge_.empty()) {
+    if (!design_.intra_trigger_edge_.empty()) {
         wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(RUNTIME_FN(rt_intra_moment), {}); });
     }
     for (const uint32_t e : { static_cast<uint32_t>(Edge::Any), static_cast<uint32_t>(Edge::Positive),
@@ -932,7 +932,7 @@ void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Val
             emit_dynamic_scan_rt(
               elem(ptr, pl.dyn[e].base), elem(ptr, pl.dyn[e].len), { .kind = RT_TRACE_DYNAMIC, .fact = e, .obj = x });
         });
-        if (!trigger_id_.empty()) {
+        if (!design_.trigger_id_.empty()) {
             wake(1u << (PortLayout::mask_trig + e), any, "trig", [&] {
                 emit_trigger_fire(elem(i32, pl.id[static_cast<uint32_t>(IdFamily::TrigPos) + e]));
             });
@@ -940,7 +940,7 @@ void Backend::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm::Val
     }
 }
 
-llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
+llvm::Function* BodyEmitter::bound_store_fn(const PortLayout& pl, bool four) {
     llvm::Module* const m   = &env_->llmod;
     const auto          key = std::make_tuple(m, pl.ty, four, pl.need, pl.all);
     if (const auto it = decls_.bound_store_fns.find(key); it != decls_.bound_store_fns.end()) {
@@ -959,7 +959,7 @@ llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
     f->addFnAttr(llvm::Attribute::NoInline);
     f->addFnAttr(llvm::Attribute::NoUnwind);
     decls_.bound_store_fns.emplace(key, f);
-    module_helpers_.insert(f);
+    design_.module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
@@ -1015,7 +1015,7 @@ llvm::Function* Backend::bound_store_fn(const PortLayout& pl, bool four) {
 // Service a waited-on class property's change notifiers after a write (LRM 9.4.2). Classifying
 // at the write makes the waiter side trivial: `p = p` wakes nothing. The three notifiers are
 // independent, not else-if.
-void Backend::service_change_notify(const LValue& lv,
+void BodyEmitter::service_change_notify(const LValue& lv,
                                     llvm::Value*  old_mm,
                                     llvm::Value*  new_mm,
                                     llvm::Value*  old_z,
@@ -1063,11 +1063,11 @@ void Backend::service_change_notify(const LValue& lv,
 
 // Start a release moment when a change satisfies an edge that some `<= @(...)` control lists.
 // Records commit in statement execution order, not in the order Any/Pos/Neg buckets are scanned.
-void Backend::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
-    if (intra_trigger_edge_.empty()) {
+void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
+    if (design_.intra_trigger_edge_.empty()) {
         return;
     }
-    const auto&  listed = intra_trigger_edge_[static_cast<uint32_t>(sig)];
+    const auto&  listed = design_.intra_trigger_edge_[static_cast<uint32_t>(sig)];
     llvm::Value* hit    = nullptr;
     const auto   add    = [&](Edge e, llvm::Value* fact) {
         if (fact == nullptr) {
@@ -1097,17 +1097,17 @@ void Backend::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
     b_.SetInsertPoint(cont);
 }
 
-void Backend::fire_event_trigger(Signal sig, uint32_t edge) {
-    if (trigger_id(sig, edge) < 0) {
+void BodyEmitter::fire_event_trigger(Signal sig, uint32_t edge) {
+    if (design_.trigger_id(sig, edge) < 0) {
         return;
     }
     emit_trigger_fire(trigger_id_value(sig, edge));
 }
 
-void Backend::emit_trigger_fire(llvm::Value* trig_id) {
+void BodyEmitter::emit_trigger_fire(llvm::Value* trig_id) {
     b_.CreateCall(RUNTIME_FN(rt_intra_event_fire), { trig_id });
     // Detached `->> @(x) e` subscriptions are pended, not fired (LRM 15.5.1).
-    if (!design_uses_detached_events_) {
+    if (!design_.design_uses_detached_events_) {
         return;
     }
     auto* i32  = b_.getInt32Ty();
@@ -1129,38 +1129,38 @@ void Backend::emit_trigger_fire(llvm::Value* trig_id) {
     b_.SetInsertPoint(done);
 }
 
-llvm::Value* Backend::wait_base(WaitPart part, Signal sig, uint32_t edge) {
+llvm::Value* BodyEmitter::wait_base(WaitPart part, Signal sig, uint32_t edge) {
     const auto        i = static_cast<uint32_t>(sig);
-    const SignalSlot& s = slots_[i];
+    const SignalSlot& s = design_.slots_[i];
     if (port_reachable(s)) {
-        const PortLayout& pl   = *port_of(s);
+        const PortLayout& pl   = *design_.port_of(s);
         const uint32_t    elem = part == WaitPart::Dynamic ? pl.dyn[edge].base : pl.dyn[edge].len;
         return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), port_elem_ptr(s, elem));
     }
     if (s.anchor != SignalSlot::no_anchor) {
-        taint("names a wait bucket of one instance");
+        design_.taint("names a wait bucket of one instance");
     }
-    return sym(part == WaitPart::Dynamic ? sched_state_.wait_dyn_gv[i][edge] : sched_state_.wait_dyn_len_gv[i][edge]);
+    return design_.sym(part == WaitPart::Dynamic ? design_.sched_state_.wait_dyn_gv[i][edge] : design_.sched_state_.wait_dyn_len_gv[i][edge]);
 }
 
-llvm::Value* Backend::static_list_ptr(Signal sig, uint32_t edge) {
+llvm::Value* BodyEmitter::static_list_ptr(Signal sig, uint32_t edge) {
     const auto        i = static_cast<uint32_t>(sig);
-    const SignalSlot& s = slots_[i];
+    const SignalSlot& s = design_.slots_[i];
     if (port_reachable(s)) {
-        return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), port_elem_ptr(s, port_of(s)->sta[edge]));
+        return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), port_elem_ptr(s, design_.port_of(s)->sta[edge]));
     }
     if (s.anchor != SignalSlot::no_anchor) {
-        taint("names a static waiter list of one instance");
+        design_.taint("names a static waiter list of one instance");
     }
-    return llvm::ConstantExpr::getInBoundsGetElementPtr(sched_state_.sta_table_gv->getValueType(), sym(sched_state_.sta_table_gv),
+    return llvm::ConstantExpr::getInBoundsGetElementPtr(design_.sched_state_.sta_table_gv->getValueType(), design_.sym(design_.sched_state_.sta_table_gv),
                                                         llvm::ArrayRef<llvm::Constant*>{
-                                                          b_.getInt32(0), b_.getInt32(sched_state_.sta_list[i][edge]) });
+                                                          b_.getInt32(0), b_.getInt32(design_.sched_state_.sta_list[i][edge]) });
 }
 
 // Static list scan: each store site holds one call to the shared scan function, which reads
 // the count and trigger bits from the list's header.
-void Backend::service_static_queue(Signal sig, uint32_t edge) {
-    const SignalSlot&                  s    = slots_[static_cast<uint32_t>(sig)];
+void BodyEmitter::service_static_queue(Signal sig, uint32_t edge) {
+    const SignalSlot&                  s    = design_.slots_[static_cast<uint32_t>(sig)];
     llvm::Value* const                 list = static_list_ptr(sig, edge);
     llvm::SmallVector<llvm::Value*, 4> args{ list };
     bool                               vcd = false;
@@ -1173,10 +1173,10 @@ void Backend::service_static_queue(Signal sig, uint32_t edge) {
     }
     if (trace_on()) {
         // The storage the writer reaches, as the waiter's list names it.
-        args.push_back(storage_ptr(slot_of(sig)));
+        args.push_back(storage_ptr(design_.slot_of(sig)));
     }
     llvm::Function* const scan = static_scan_fn(vcd, edge);
-    if (!uniform(sig) || !port_reachable(s)) {
+    if (!design_.uniform(sig) || !port_reachable(s)) {
         b_.CreateCall(scan, args);
         return;
     }
@@ -1186,21 +1186,21 @@ void Backend::service_static_queue(Signal sig, uint32_t edge) {
     auto* const fn   = b_.GetInsertBlock()->getParent();
     auto* const body = llvm::BasicBlock::Create(ctx_, "nsta.call", fn);
     auto* const cont = llvm::BasicBlock::Create(ctx_, "nsta.skip", fn);
-    b_.CreateCondBr(b_.CreateICmpNE(list, sym(sched_state_.sta_table_gv)), body, cont);
+    b_.CreateCondBr(b_.CreateICmpNE(list, design_.sym(design_.sched_state_.sta_table_gv)), body, cont);
     b_.SetInsertPoint(body);
     b_.CreateCall(scan, args);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
 
-void Backend::service_dynamic_queue(Signal sig, uint32_t edge) {
+void BodyEmitter::service_dynamic_queue(Signal sig, uint32_t edge) {
     emit_dynamic_scan_rt(wait_base(WaitPart::Dynamic, sig, edge), wait_base(WaitPart::DynamicLen, sig, edge),
                          { .kind = RT_TRACE_DYNAMIC, .sig = sig, .fact = edge });
 }
 
 // Compact this coroutine's entry out of one dynamic bucket on resume. Comparison uses the
 // PARKED form of the handle, matching what emit_dynamic_register wrote.
-void Backend::emit_dynamic_remove(Signal sig, uint32_t edge) {
+void BodyEmitter::emit_dynamic_remove(Signal sig, uint32_t edge) {
     llvm::Value*      q      = wait_base(WaitPart::Dynamic, sig, edge);
     llvm::Value*      len_gv = wait_base(WaitPart::DynamicLen, sig, edge);
     llvm::StructType* elem   = wait_elem_ty();
@@ -1256,10 +1256,10 @@ void Backend::emit_dynamic_remove(Signal sig, uint32_t edge) {
 // Static list scan: each entry wakes its group only if the slot word is 0 (one-wake-per-group
 // token), then sets it and pushes the handle. With trigger bits: set them whether queued already,
 // so a gated member learns which inputs changed.
-void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
+void BodyEmitter::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     auto*              ptr     = llvm::PointerType::getUnqual(ctx_);
     auto*              i32     = b_.getInt32Ty();
-    auto*              ety     = sta_word_ty();
+    auto*              ety     = design_.sta_word_ty();
     auto*              word    = sched_word_ty();
     auto* slot_ty = wake_ty();
     auto*              fn      = b_.GetInsertBlock()->getParent();
@@ -1269,7 +1269,7 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     auto*              done    = llvm::BasicBlock::Create(ctx_, "nsta.done", fn);
     llvm::Value* const count   = b_.CreateZExtOrTrunc(b_.CreateLoad(ety, list), i32);
     llvm::Value* const first   = b_.CreateConstInBoundsGEP1_32(ety, list, kListHeader);
-    llvm::Value* const slots = sym(sched_state_.wake_gv);
+    llvm::Value* const slots = design_.sym(design_.sched_state_.wake_gv);
     auto*              entry = b_.GetInsertBlock();
     b_.CreateCondBr(b_.CreateICmpNE(count, b_.getInt32(0)), body, done);
 
@@ -1280,22 +1280,22 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     left->addIncoming(count, entry);
     llvm::Value* const sub = b_.CreateLoad(ety, cur);
     llvm::Value* const index =
-      sched_state_.triggers ? b_.CreateAnd(sub, b_.getInt64(0xffffffffu)) : b_.CreateZExt(sub, b_.getInt64Ty());
-    llvm::Value* const trigger = sched_state_.triggers ? b_.CreateLShr(sub, b_.getInt64(32)) : nullptr;
+      design_.sched_state_.triggers ? b_.CreateAnd(sub, b_.getInt64(0xffffffffu)) : b_.CreateZExt(sub, b_.getInt64Ty());
+    llvm::Value* const trigger = design_.sched_state_.triggers ? b_.CreateLShr(sub, b_.getInt64(32)) : nullptr;
     llvm::Value* const slot    = b_.CreateInBoundsGEP(slot_ty, slots, index);
     llvm::Value* const fptr    = b_.CreateStructGEP(slot_ty, slot, 0);
     llvm::Value* const old     = b_.CreateLoad(word, fptr);
     auto* const        queued  = b_.CreateICmpNE(old, b_.getInt64(0));
     llvm::BasicBlock*  bits    = cont;
-    if (sched_state_.triggers) {
+    if (design_.sched_state_.triggers) {
         bits = llvm::BasicBlock::Create(ctx_, "nsta.bits", fn);
     }
     b_.CreateCondBr(queued, bits, wake);
     b_.SetInsertPoint(wake);
-    b_.CreateStore(sched_state_.triggers ? b_.CreateOr(trigger, b_.getInt64(1)) : b_.getInt64(1), fptr);
+    b_.CreateStore(design_.sched_state_.triggers ? b_.CreateOr(trigger, b_.getInt64(1)) : b_.getInt64(1), fptr);
     emit_wake_push(b_, b_.CreateLoad(ptr, b_.CreateStructGEP(slot_ty, slot, 1)), why);
     b_.CreateBr(cont);
-    if (sched_state_.triggers) {
+    if (design_.sched_state_.triggers) {
         b_.SetInsertPoint(bits);
         auto* const set = llvm::BasicBlock::Create(ctx_, "nsta.set", fn);
         b_.CreateCondBr(b_.CreateICmpEQ(trigger, b_.getInt64(0)), cont, set);
@@ -1313,7 +1313,7 @@ void Backend::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) {
     b_.SetInsertPoint(done);
 }
 
-llvm::IntegerType* Backend::sta_word_ty() {
+llvm::IntegerType* DesignEmitter::sta_word_ty() {
     return sched_state_.triggers ? b_.getInt64Ty() : b_.getInt32Ty();
 }
 
@@ -1328,7 +1328,7 @@ llvm::Function* shared_fn(llvm::Module& m, llvm::FunctionType* ty, const std::st
 
 } // namespace
 
-llvm::Function* Backend::static_scan_fn(bool vcd, uint32_t edge) {
+llvm::Function* BodyEmitter::static_scan_fn(bool vcd, uint32_t edge) {
     const bool          traced = trace_on();
     llvm::Module* const m      = &env_->llmod;
     const auto          key    = std::make_tuple(m, vcd, traced ? edge : 0u);
@@ -1349,7 +1349,7 @@ llvm::Function* Backend::static_scan_fn(bool vcd, uint32_t edge) {
     }
     llvm::Function* const f = shared_fn(*m, llvm::FunctionType::get(b_.getVoidTy(), params, false), name);
     decls_.static_scan_fns.emplace(key, f);
-    module_helpers_.insert(f);
+    design_.module_helpers_.insert(f);
 
     const llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", f));
@@ -1366,7 +1366,7 @@ llvm::Function* Backend::static_scan_fn(bool vcd, uint32_t edge) {
     return f;
 }
 
-void Backend::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, const TraceCause& why) {
+void BodyEmitter::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, const TraceCause& why) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
     auto* elem = wait_elem_ty();
@@ -1414,37 +1414,37 @@ void Backend::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, const
     b_.SetInsertPoint(done);
 }
 
-void Backend::service_any_waiters(Signal sig) {
+void BodyEmitter::service_any_waiters(Signal sig) {
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
     if (trace_on()) {
         TraceSeen t;
         t.level = true;
-        emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(slot_of(sig)), t);
+        emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(design_.slot_of(sig)), t);
     }
-    if (sched_state_.sta_has[i][e]) {
+    if (design_.sched_state_.sta_has[i][e]) {
         service_static_queue(sig, e);
     }
-    if (sched_state_.wait_dyn_gv[i][e] != nullptr) {
+    if (design_.sched_state_.wait_dyn_gv[i][e] != nullptr) {
         service_dynamic_queue(sig, e);
     }
 }
 
-void Backend::service_signal_container_mutation(Signal sig) {
+void BodyEmitter::service_signal_container_mutation(Signal sig) {
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
     if (trace_on()) {
         TraceSeen t;
         t.level = true;
-        emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(slot_of(sig)), t);
+        emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(design_.slot_of(sig)), t);
     }
-    if (sched_state_.sta_has[i][e]) {
+    if (design_.sched_state_.sta_has[i][e]) {
         service_static_queue(sig, e);
     }
-    if (sched_state_.wait_dyn_gv[i][e] != nullptr) {
+    if (design_.sched_state_.wait_dyn_gv[i][e] != nullptr) {
         service_dynamic_queue(sig, e);
     }
-    if (facts_.vif_wait[i][e]) {
+    if (design_.facts_.vif_wait[i][e]) {
         emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
     }
     fire_event_trigger(sig, e);

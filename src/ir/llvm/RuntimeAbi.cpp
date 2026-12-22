@@ -1,26 +1,26 @@
 // Runtime ABI: helpers and LLVM mirrors of the runtime's C structs.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
-llvm::FunctionCallee Backend::rt_fn(const char* name, llvm::Type* ret, llvm::ArrayRef<llvm::Type*> params) {
+llvm::FunctionCallee Emitter::rt_fn(const char* name, llvm::Type* ret, llvm::ArrayRef<llvm::Type*> params) {
     return env_->llmod.getOrInsertFunction(name, llvm::FunctionType::get(ret, params, false));
 }
 
-llvm::Type* Backend::raw_ptr_ty() {
+llvm::Type* Emitter::raw_ptr_ty() {
     return llvm::PointerType::getUnqual(ctx_);
 }
 
 // -- $display / $write --
 
-llvm::StructType* Backend::arg_struct_ty() {
+llvm::StructType* Emitter::arg_struct_ty() {
     return rt_mirror_literal<rt_arg, &rt_arg::width, &rt_arg::flags, &rt_arg::val, &rt_arg::xz, &rt_arg::z>();
 }
 
 // -- Simulation control --
 
-llvm::StructType* Backend::bounds_site_ty() {
+llvm::StructType* Emitter::bounds_site_ty() {
     return rt_mirror_literal<rt_bounds_site, &rt_bounds_site::where, &rt_bounds_site::line, &rt_bounds_site::name,
                              &rt_bounds_site::line_no, &rt_bounds_site::column, &rt_bounds_site::end_column,
                              &rt_bounds_site::acc_line_no, &rt_bounds_site::acc_column,
@@ -30,29 +30,29 @@ llvm::StructType* Backend::bounds_site_ty() {
 
 // -- Null class-handle dereference (LRM 8.4) --
 
-llvm::StructType* Backend::null_site_ty() {
+llvm::StructType* Emitter::null_site_ty() {
     return rt_mirror_literal<rt_null_site, &rt_null_site::where, &rt_null_site::line, &rt_null_site::line_no,
                              &rt_null_site::column, &rt_null_site::end_column, &rt_null_site::kind>();
 }
 
 // -- A `ref` whose actual's container was restructured under it (LRM 13.5.2) --
 
-llvm::StructType* Backend::ref_site_ty() {
+llvm::StructType* Emitter::ref_site_ty() {
     return rt_mirror_literal<rt_ref_site, &rt_ref_site::where, &rt_ref_site::line, &rt_ref_site::line_no,
                              &rt_ref_site::column, &rt_ref_site::end_column, &rt_ref_site::formal>();
 }
 
-llvm::StructType* Backend::ref_witness_ty() {
+llvm::StructType* Emitter::ref_witness_ty() {
     return rt_mirror_literal<rt_ref_witness, &rt_ref_witness::epoch, &rt_ref_witness::expect>();
 }
 
-llvm::StructType* Backend::ref_name_ty() {
+llvm::StructType* Emitter::ref_name_ty() {
     return rt_mirror_literal<rt_container_name, &rt_container_name::epoch, &rt_container_name::name>();
 }
 
 // -- Tagged-union member access inconsistent with the current tag (LRM 11.9) --
 
-llvm::StructType* Backend::tagged_site_ty() {
+llvm::StructType* Emitter::tagged_site_ty() {
     return rt_mirror_literal<rt_tagged_site, &rt_tagged_site::where, &rt_tagged_site::line, &rt_tagged_site::line_no,
                              &rt_tagged_site::column, &rt_tagged_site::end_column, &rt_tagged_site::member,
                              &rt_tagged_site::names, &rt_tagged_site::name_lens, &rt_tagged_site::count,
@@ -61,7 +61,7 @@ llvm::StructType* Backend::tagged_site_ty() {
 
 // -- Checked heap allocation --
 
-llvm::StructType* Backend::alloc_site_ty() {
+llvm::StructType* Emitter::alloc_site_ty() {
     return rt_mirror_literal<rt_alloc_site, &rt_alloc_site::where, &rt_alloc_site::line, &rt_alloc_site::what,
                              &rt_alloc_site::line_no, &rt_alloc_site::column, &rt_alloc_site::end_column,
                              &rt_alloc_site::name>();
@@ -69,18 +69,18 @@ llvm::StructType* Backend::alloc_site_ty() {
 
 // -- File I/O (LRM 1800-2023 §21.3) --
 
-llvm::StructType* Backend::fmt_dyn_struct_ty() {
+llvm::StructType* Emitter::fmt_dyn_struct_ty() {
     return rt_mirror_literal<rt_fmt_dyn, &rt_fmt_dyn::time_mul, &rt_fmt_dyn::site>();
 }
 
-llvm::StructType* Backend::scan_arg_struct_ty() {
+llvm::StructType* Emitter::scan_arg_struct_ty() {
     return rt_mirror_literal<rt_scan_arg, &rt_scan_arg::mm, &rt_scan_arg::z, &rt_scan_arg::width, &rt_scan_arg::flags,
                              &rt_scan_arg::str, &rt_scan_arg::site>();
 }
 
 // -- Container element lifecycle descriptors --
 
-llvm::StructType* Backend::elem_ops_ty() {
+llvm::StructType* Emitter::elem_ops_ty() {
     if (decls_.elem_ops_ty == nullptr) {
         decls_.elem_ops_ty = rt_mirror<rt_elem_ops, &rt_elem_ops::kind, &rt_elem_ops::nleaves, &rt_elem_ops::stride,
                                        &rt_elem_ops::proto, &rt_elem_ops::inner, &rt_elem_ops::leaves,
@@ -91,7 +91,7 @@ llvm::StructType* Backend::elem_ops_ty() {
     return decls_.elem_ops_ty;
 }
 
-llvm::StructType* Backend::elem_leaf_ty() {
+llvm::StructType* Emitter::elem_leaf_ty() {
     if (decls_.elem_leaf_ty == nullptr) {
         decls_.elem_leaf_ty =
           rt_mirror<rt_elem_leaf, &rt_elem_leaf::offset, &rt_elem_leaf::ops>("clotho.elemleaf");
@@ -101,7 +101,7 @@ llvm::StructType* Backend::elem_leaf_ty() {
 
 // -- Associative-array key tables --
 
-llvm::StructType* Backend::key_field_ty() {
+llvm::StructType* Emitter::key_field_ty() {
     if (decls_.key_field_ty == nullptr) {
         decls_.key_field_ty = rt_mirror<rt_key_field,
                                         &rt_key_field::kind,
@@ -120,7 +120,7 @@ llvm::StructType* Backend::key_field_ty() {
     return decls_.key_field_ty;
 }
 
-llvm::StructType* Backend::key_table_ty() {
+llvm::StructType* Emitter::key_table_ty() {
     if (decls_.key_table_ty == nullptr) {
         decls_.key_table_ty = rt_mirror<rt_key_table,
                                         &rt_key_table::encode,
@@ -133,7 +133,7 @@ llvm::StructType* Backend::key_table_ty() {
 
 // -- SystemVerilog dynamic arrays --
 
-llvm::StructType* Backend::dynarr_slot_ty() {
+llvm::StructType* Emitter::dynarr_slot_ty() {
     if (decls_.dynarr_slot_ty == nullptr) {
         decls_.dynarr_slot_ty =
           rt_mirror<rt_dynarr, &rt_dynarr::data, &rt_dynarr::len, &rt_dynarr::epoch>("clotho.dynarr");
@@ -143,7 +143,7 @@ llvm::StructType* Backend::dynarr_slot_ty() {
 
 // -- SystemVerilog queues --
 
-llvm::StructType* Backend::queue_slot_ty() {
+llvm::StructType* Emitter::queue_slot_ty() {
     if (decls_.queue_slot_ty == nullptr) {
         decls_.queue_slot_ty = rt_mirror<rt_queue, &rt_queue::base, &rt_queue::head, &rt_queue::len, &rt_queue::cap,
                                          &rt_queue::epoch>("clotho.queue");
@@ -152,7 +152,7 @@ llvm::StructType* Backend::queue_slot_ty() {
 }
 
 // A site that runs at most once is marked cold.
-llvm::CallInst* Backend::queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
+llvm::CallInst* BodyEmitter::queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
     llvm::CallInst* call = b_.CreateCall(callee, args);
     if (runs_once_ && loop_targets_.empty()) {
         call->addFnAttr(llvm::Attribute::Cold);
@@ -162,7 +162,7 @@ llvm::CallInst* Backend::queue_engine_call(llvm::FunctionCallee callee, llvm::Ar
 
 // -- SystemVerilog associative arrays --
 
-llvm::StructType* Backend::assoc_slot_ty() {
+llvm::StructType* Emitter::assoc_slot_ty() {
     if (decls_.assoc_slot_ty == nullptr) {
         decls_.assoc_slot_ty = rt_mirror<rt_assoc, &rt_assoc::impl, &rt_assoc::epoch>("clotho.assoc");
     }
@@ -172,13 +172,13 @@ llvm::StructType* Backend::assoc_slot_ty() {
 // -- Deferred nonblocking intra-assignment stores (LRM 9.4.5) --
 
 // The runtime rt_intra_total word: records waiting on any ready list.
-llvm::Constant* Backend::intra_total_gv() {
+llvm::Constant* Emitter::intra_total_gv() {
     return env_->llmod.getOrInsertGlobal("rt_intra_total", b_.getInt32Ty());
 }
 
 // -- DPI open arrays (LRM 35.5.6.2) --
 
-llvm::StructType* Backend::rt_svopen_ty() {
+llvm::StructType* Emitter::rt_svopen_ty() {
     if (decls_.rt_svopen_ty == nullptr) {
         decls_.rt_svopen_ty =
           rt_mirror<rt_svopen, &rt_svopen::data, &rt_svopen::left, &rt_svopen::right, &rt_svopen::nelem,
@@ -189,7 +189,7 @@ llvm::StructType* Backend::rt_svopen_ty() {
 
 // -- Garbage collector struct mirrors (src/runtime/Gc.h) --
 
-llvm::StructType* Backend::gc_map_ty() {
+llvm::StructType* Emitter::gc_map_ty() {
     if (decls_.gc_map_ty == nullptr) {
         decls_.gc_map_ty = rt_mirror<rt_gc_map, &rt_gc_map::size, &rt_gc_map::nhandles, &rt_gc_map::nleaves,
                                      &rt_gc_map::handles, &rt_gc_map::leaves, &rt_gc_map::finalize,
@@ -199,7 +199,7 @@ llvm::StructType* Backend::gc_map_ty() {
     return decls_.gc_map_ty;
 }
 
-llvm::StructType* Backend::gc_roots_ty() {
+llvm::StructType* Emitter::gc_roots_ty() {
     if (decls_.gc_roots_ty == nullptr) {
         decls_.gc_roots_ty = rt_mirror<rt_gc_roots, &rt_gc_roots::base, &rt_gc_roots::nhandles, &rt_gc_roots::bytes,
                                        &rt_gc_roots::offsets, &rt_gc_roots::cards, &rt_gc_roots::flags,
@@ -209,7 +209,7 @@ llvm::StructType* Backend::gc_roots_ty() {
     return decls_.gc_roots_ty;
 }
 
-llvm::StructType* Backend::gc_container_ty() {
+llvm::StructType* Emitter::gc_container_ty() {
     if (decls_.gc_container_ty == nullptr) {
         decls_.gc_container_ty = rt_mirror<rt_gc_container, &rt_gc_container::offset, &rt_gc_container::kind,
                                            &rt_gc_container::flag, &rt_gc_container::ops>("clotho.gccontainer");
@@ -217,7 +217,7 @@ llvm::StructType* Backend::gc_container_ty() {
     return decls_.gc_container_ty;
 }
 
-llvm::StructType* Backend::gc_frame_ty() {
+llvm::StructType* Emitter::gc_frame_ty() {
     if (decls_.gc_frame_ty == nullptr) {
         decls_.gc_frame_ty = rt_mirror<rt_gc_frame, &rt_gc_frame::prev, &rt_gc_frame::next, &rt_gc_frame::base,
                                        &rt_gc_frame::bytes, &rt_gc_frame::ran, &rt_gc_frame::open>("clotho.gcframe");
@@ -225,7 +225,7 @@ llvm::StructType* Backend::gc_frame_ty() {
     return decls_.gc_frame_ty;
 }
 
-llvm::StructType* Backend::gc_mutator_ty() {
+llvm::StructType* Emitter::gc_mutator_ty() {
     if (decls_.gc_mutator_ty == nullptr) {
         decls_.gc_mutator_ty = rt_mirror<rt_gc_mutator, &rt_gc_mutator::cursor, &rt_gc_mutator::limit,
                                          &rt_gc_mutator::budget_left, &rt_gc_mutator::reserved,
@@ -234,7 +234,7 @@ llvm::StructType* Backend::gc_mutator_ty() {
     return decls_.gc_mutator_ty;
 }
 
-llvm::StructType* Backend::gc_config_ty() {
+llvm::StructType* Emitter::gc_config_ty() {
     if (decls_.gc_config_ty == nullptr) {
         decls_.gc_config_ty = rt_mirror<rt_gc_config, &rt_gc_config::nursery_bytes, &rt_gc_config::heap_bytes_max,
                                         &rt_gc_config::stress, &rt_gc_config::stats, &rt_gc_config::map_vptr_offset,
@@ -246,7 +246,7 @@ llvm::StructType* Backend::gc_config_ty() {
 
 // -- Functional coverage (Coverage.h) --
 
-llvm::StructType* Backend::cover_range_ty() {
+llvm::StructType* Emitter::cover_range_ty() {
     if (decls_.cover_range_ty == nullptr) {
         decls_.cover_range_ty =
           rt_mirror<rt_cover_range, &rt_cover_range::lo, &rt_cover_range::hi>("clotho.coverrange");
@@ -254,7 +254,7 @@ llvm::StructType* Backend::cover_range_ty() {
     return decls_.cover_range_ty;
 }
 
-llvm::StructType* Backend::cover_bin_ty() {
+llvm::StructType* Emitter::cover_bin_ty() {
     if (decls_.cover_bin_ty == nullptr) {
         decls_.cover_bin_ty = rt_mirror<rt_cover_bin, &rt_cover_bin::name, &rt_cover_bin::kind, &rt_cover_bin::nranges,
                                         &rt_cover_bin::ranges>("clotho.coverbin");
@@ -262,7 +262,7 @@ llvm::StructType* Backend::cover_bin_ty() {
     return decls_.cover_bin_ty;
 }
 
-llvm::StructType* Backend::cover_point_ty() {
+llvm::StructType* Emitter::cover_point_ty() {
     if (decls_.cover_point_ty == nullptr) {
         decls_.cover_point_ty =
           rt_mirror<rt_cover_point, &rt_cover_point::name, &rt_cover_point::banner, &rt_cover_point::nbins,
@@ -274,7 +274,7 @@ llvm::StructType* Backend::cover_point_ty() {
     return decls_.cover_point_ty;
 }
 
-llvm::StructType* Backend::cover_type_ty() {
+llvm::StructType* Emitter::cover_type_ty() {
     if (decls_.cover_type_ty == nullptr) {
         decls_.cover_type_ty =
           rt_mirror<rt_cover_type, &rt_cover_type::name, &rt_cover_type::banner, &rt_cover_type::npoints,
@@ -286,7 +286,7 @@ llvm::StructType* Backend::cover_type_ty() {
     return decls_.cover_type_ty;
 }
 
-llvm::StructType* Backend::cover_config_ty() {
+llvm::StructType* Emitter::cover_config_ty() {
     if (decls_.cover_config_ty == nullptr) {
         decls_.cover_config_ty =
           rt_mirror<rt_cover_config, &rt_cover_config::types, &rt_cover_config::ntypes, &rt_cover_config::sizeof_type,

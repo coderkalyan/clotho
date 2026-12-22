@@ -1,4 +1,4 @@
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 #include "ir/llvm/Peepholes.h"
 
 #include <algorithm>
@@ -91,7 +91,7 @@ namespace clotho::ir::backend {
 // makes dst == src so rt_string_concat appends in place with amortized growth
 // (str_append: 896 ms O(n^2) -> 1.2 ms O(n)). Skip waited-on strings because the
 // before-value is needed to detect changes.
-bool Backend::forwarded_string_store(Index j) {
+bool BodyEmitter::forwarded_string_store(Index j) {
     if (ir_->tag(j) != Inst::Tag::Store) {
         return false;
     }
@@ -106,8 +106,8 @@ bool Backend::forwarded_string_store(Index j) {
     switch (ir_->tag(p.binary.l)) {
         case Inst::Tag::Signal: {
             const Signal      sig = ir_->payload(p.binary.l).signal;
-            const SignalSlot& s   = slot_of(sig);
-            return s.is_string && !s.is_array && !signal_has_waiters(sig);
+            const SignalSlot& s   = design_.slot_of(sig);
+            return s.is_string && !s.is_array && !design_.signal_has_waiters(sig);
         }
         case Inst::Tag::Local: {
             const uint32_t idx = ir_->payload(p.binary.l).local.index;
@@ -116,7 +116,7 @@ bool Backend::forwarded_string_store(Index j) {
             }
             // A `ref` formal's actual may be one (the call passes the thunk that wakes it
             // or touches its dump, in a design where some ref actual has waiters or is dumped).
-            return !(frame_slots_[idx].is_ref && design_ref_wake_);
+            return !(frame_slots_[idx].is_ref && design_.design_ref_wake_);
         }
         default:
             return false;

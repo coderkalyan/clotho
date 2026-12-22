@@ -1,7 +1,7 @@
 // The constant tables by which the runtime encodes and decodes struct, unpacked-array and
 // container keys of associative arrays (rt_key_table in runtime/Runtime.h).
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
@@ -46,7 +46,7 @@ uint64_t key_field_fixed_bytes(const KeyField& f) {
 // take in the key. `is_signed` is the signedness the containing struct, array or container
 // gives a leaf. `flat_slot` is the element slot of an array in flat storage, null where the
 // storage is the canonical mirror (agg_storage_ty).
-void Backend::collect_key_fields(Ref                    type,
+void DesignEmitter::collect_key_fields(Ref                    type,
                                  bool                   is_signed,
                                  uint64_t               offset,
                                  llvm::StructType*      flat_slot,
@@ -105,7 +105,7 @@ void Backend::collect_key_fields(Ref                    type,
     add_key_field(out, f);
 }
 
-llvm::Constant* Backend::key_table(Ref type, bool is_signed, llvm::StructType* flat_slot) {
+llvm::Constant* DesignEmitter::key_table(Ref type, bool is_signed, llvm::StructType* flat_slot) {
     const std::tuple cache_key{ type, is_signed, flat_slot };
     if (const auto it = env_->key_tables.find(cache_key); it != env_->key_tables.end()) {
         return it->second;

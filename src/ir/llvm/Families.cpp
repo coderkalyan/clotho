@@ -1,6 +1,6 @@
 // Functions and tasks once per family.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
@@ -8,7 +8,7 @@ namespace clotho::ir::backend {
 // hands to the Postponed, Reactive and monitor machinery.
 static constexpr EdgeKind kNamedEdges = EdgeKind::StaticCalls | EdgeKind::Pend | EdgeKind::Monitor;
 
-void Backend::plan_subroutines() {
+void DesignEmitter::plan_subroutines() {
     const auto nf = static_cast<uint32_t>(mod_.function_count());
     subroutine_home_.assign(nf, SubroutineHome{});
     unit_instances_.clear();
@@ -97,20 +97,20 @@ void Backend::plan_subroutines() {
     assert(subroutine_order_.size() == nf && "every function is in one component");
 }
 
-ModuleEnv* Backend::subroutine_env(FunctionId id) {
+ModuleEnv* DesignEmitter::subroutine_env(FunctionId id) {
     const Function& f = mod_.function(id);
     const uint32_t  a = subroutine_anchor(f);
-    return f.is_dpi ? root_env_.get() : home_env(a);
+    return f.is_dpi ? &root_env_ : home_env(a);
 }
 
-std::string Backend::subroutine_base(const Function& f) {
+std::string DesignEmitter::subroutine_base(const Function& f) {
     if (const uint32_t a = subroutine_anchor(f); a != SignalSlot::no_anchor) {
         return unit_symbol(anchors_[a]);
     }
     return f.unit_key.empty() ? std::string(kRootSymbol) : f.unit_key;
 }
 
-std::string Backend::subroutine_symbol(const Function& f, std::string_view kind) {
+std::string DesignEmitter::subroutine_symbol(const Function& f, std::string_view kind) {
     std::string base = subroutine_base(f);
     base += kind;
     base += f.name;
@@ -125,7 +125,7 @@ std::string Backend::subroutine_symbol(const Function& f, std::string_view kind)
 // What decides the code of subroutine `f`. A callee is named by the function it is declared
 // as, so instances whose callee is one lowered function call it alike, and instances whose
 // callees were lowered apart do not match.
-std::vector<uint64_t> Backend::subroutine_key(uint32_t f, const std::vector<uint32_t>& scc) const {
+std::vector<uint64_t> DesignEmitter::subroutine_key(uint32_t f, const std::vector<uint32_t>& scc) const {
     const auto           id   = static_cast<FunctionId>(f);
     const SubroutineHome home = subroutine_home_[f];
     const auto           code = code_key(home.anchor);
@@ -150,7 +150,7 @@ std::vector<uint64_t> Backend::subroutine_key(uint32_t f, const std::vector<uint
     return key;
 }
 
-std::vector<uint64_t> Backend::group_key(uint32_t g, uint32_t anchor) const {
+std::vector<uint64_t> DesignEmitter::group_key(uint32_t g, uint32_t anchor) const {
     std::vector<uint64_t> key = code_key(anchor);
     std::vector<FunctionId> callees;
     for (const uint32_t p : sched_state_.groups[g]) {
@@ -163,17 +163,17 @@ std::vector<uint64_t> Backend::group_key(uint32_t g, uint32_t anchor) const {
     return key;
 }
 
-void Backend::lower_subroutine(FunctionId id) {
+void DesignEmitter::lower_subroutine(FunctionId id) {
     const auto first_block = static_cast<uint32_t>(block_commits_.size());
     if (mod_.function(id).is_task) {
-        lower_task(id);
+        BodyEmitter(*this, BodyKind::Task).lower_task(id);
     } else {
-        lower_function(id);
+        BodyEmitter(*this, BodyKind::Function).lower_function(id);
     }
     emit_block_commits(first_block, fn_decls_[static_cast<uint32_t>(id)]);
 }
 
-void Backend::lower_subroutines() {
+void DesignEmitter::lower_subroutines() {
     for (size_t oi = 0; oi < subroutine_order_.size(); ++oi) {
         const uint32_t f = subroutine_order_[oi];
         if (subroutine_cycle_[f] > 1) {
@@ -232,13 +232,13 @@ void Backend::lower_subroutines() {
         note_blocks(first, block_lo, fill_lo);
         subroutine_families_.emplace(std::move(key), std::move(first));
     }
-    env_ = root_env_.get();
+    env_ = &root_env_;
 }
 
 // Lower a cycle of subroutines. The members of one instance of a unit that has several are a
 // family when they all belong to that instance: the cycle's key is its members' keys in unit
 // order. Any other cycle is lowered member by member.
-void Backend::lower_cycle(std::vector<uint32_t> members) {
+void DesignEmitter::lower_cycle(std::vector<uint32_t> members) {
     const auto anchor_of = [&](uint32_t m) { return subroutine_home_[m].anchor; };
     const uint32_t anch  = anchor_of(members.front());
     bool           share = config_.dedup && anch != SignalSlot::no_anchor && unit_instances_.at(anchors_[anch].unit) >= 2;
@@ -258,7 +258,7 @@ void Backend::lower_cycle(std::vector<uint32_t> members) {
                 ++unshared_subroutines_["calls itself through subroutines of another instance"];
             }
         }
-        env_ = root_env_.get();
+        env_ = &root_env_;
         return;
     }
     std::ranges::sort(members, {}, [&](uint32_t m) { return subroutine_home_[m].ordinal; });
@@ -286,7 +286,7 @@ void Backend::lower_cycle(std::vector<uint32_t> members) {
         for (size_t k = 0; k < members.size(); ++k) {
             adopt_shared_blocks(rep[k], anch);
         }
-        env_ = root_env_.get();
+        env_ = &root_env_;
         return;
     }
     const bool fresh = it == cycle_families_.end();
@@ -317,7 +317,7 @@ void Backend::lower_cycle(std::vector<uint32_t> members) {
         }
         cycle_families_.emplace(std::move(key), std::move(rep));
     }
-    env_ = root_env_.get();
+    env_ = &root_env_;
 }
 
 } // namespace clotho::ir::backend
