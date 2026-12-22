@@ -9,8 +9,8 @@
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Subprocess.h"
+#include "ir/Codegen.h"
 #include "ir/Jit.h"
-#include "ir/LlvmBackend.h"
 #include "runtime/svdpi.h"
 
 using namespace clotho;

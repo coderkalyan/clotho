@@ -3515,7 +3515,7 @@ TEST_CASE("an inherited scalar property's notifier keeps the base's field index"
 // lowers a wide equality compare of such loads to an ALIGNED vector move
 // (vmovdqa, #GP on a misaligned address). A claim the pointer cannot back up is
 // then a silent SIGSEGV, first hit by UVM's waited-on wide properties through a
-// handle that was 8 mod 16. clamp_unproven_align (ir/llvm/LlvmBackend.cpp) clamps
+// handle that was 8 mod 16. clamp_unproven_align (ir/Codegen.cpp) clamps
 // every claim the pointer cannot prove. Both cases assert the VALUE, not just
 // survival.
 

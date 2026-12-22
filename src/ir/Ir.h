@@ -114,7 +114,7 @@ enum class FunctionId : uint32_t {};
 // 20-4). Each takes real operands and returns a real; the LRM requires each to
 // match the equivalent C standard math library function. Pow / Atan2 / Hypot
 // take two operands, all others one. Kept in lockstep with the backend
-// dispatch in LlvmBackend.
+// dispatch in Backend::lower_real_math_unary and lower_real_math_binary.
 enum class RealMathOp : uint32_t {
     // $ln(x) -> C log(x).
     Ln,
@@ -477,9 +477,9 @@ struct QueueSliceInfo {
 // Extra payload for the one-operand associative-array tags (AssocSelect,
 // AssocExists, AssocDeleteKey, AssocCopy, AssocFirst/Last/Next/Prev). `arg` is
 // the key value (select/exists/delete-key), the source handle lvalue (copy), or
-// the key-variable lvalue (first/last/next/prev). The handle lvalue is the op.
+// the key cell's lvalue (first/last/next/prev). The handle lvalue is the op.
 struct AssocArg {
-    // Key value / source handle / key-variable lvalue, per the tag.
+    // Key value / source handle / key cell lvalue, per the tag.
     Index arg;
     // The interned Assoc type of the target (element = value, fields_id = key,
     // right = wildcard flag).
@@ -1789,9 +1789,10 @@ struct Inst {
         AssocCopy,
         // a.first(k)/last(k)/next(k)/prev(k): ordered traversal (LRM 7.9.3).
         // Return 32-bit int 1 if a key was written, 0 at the end. `arg` is the
-        // key-variable LVALUE: first/last write the min/max key into it; next/
-        // prev read its current value and write the successor/predecessor. The
-        // backend normalizes the current key and denormalizes the result key.
+        // LVALUE of a compiler cell of the index type: first/last write the
+        // min/max key into it; next/prev read its current value and write the
+        // successor/predecessor. A cell is always there and nothing waits on it,
+        // so the source variable is assigned from it by an ordinary store.
         AssocFirst,
         AssocLast,
         AssocNext,

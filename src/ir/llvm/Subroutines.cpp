@@ -1006,6 +1006,7 @@ void Backend::lower_function(FunctionId id) {
     body_home_is_runtime_ = queries_->is_shared_home_fn(id) || queries_->ir_has_expect_wait(f.ir);
     home_ptr_         = nullptr;
     cur_is_task_      = false;
+    hdl_              = nullptr; // not a coroutine; the last task lowered leaves its handle here
     gen_slot_         = nullptr;
     runs_once_        = false; // a function runs as often as it is called
     param_llvm_index_ = param_indices(f);
