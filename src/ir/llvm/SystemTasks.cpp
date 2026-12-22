@@ -711,7 +711,7 @@ void Backend::lower_fseek(Index i) {
 void Backend::lower_fgets(Index i) {
     const Index  dst = ir_->payload(i).binary.l;
     llvm::Value* fd  = cast(must_of(ir_->payload(i).binary.r), 32, true);
-    const Guarded lv = write_dest(dst);
+    const Guarded lv  = place(dst, Access::Create);
     if (lv.is_string) {
         llvm::Value* snap = str_chg_snapshot(lv);
         llvm::Value* r    = b_.CreateCall(
@@ -757,11 +757,6 @@ std::tuple<llvm::Value*, llvm::Value*, uint32_t, uint32_t> Backend::string_dest(
     llvm::Value* z =
       lv.has_z ? lv_z_ptr(lv) : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     return { mm, z, lv.store_width, !lv.four_state ? 1u : 0u };
-}
-
-Guarded Backend::write_dest(Index i) {
-    const Guarded& g = lvalue_of(i);
-    return g.is_assoc ? assoc_elem_lvalue(g, /*for_write=*/true) : g;
 }
 
 // The scratch vector a runtime routine writes in place of a selected place, holding
@@ -825,7 +820,7 @@ void Backend::lower_sformat(Index i) {
     llvm::Value*                 arr  = build_rt_args(args, ir_->words(info.signs));
     llvm::Value*                 argc = b_.getInt32(static_cast<uint32_t>(args.size()));
     const FormatArg f = format_arg(i, info.fmt_value, info.fmt, info.fmt_len, info.tick_scale);
-    const Guarded   lv = write_dest(info.dst);
+    const Guarded                lv   = place(info.dst, Access::Create);
     if (lv.is_string) {
         llvm::Value* snap = str_chg_snapshot(lv);
         b_.CreateCall(RUNTIME_FN(rt_sformat_str), { lv_string_ptr(lv, StringUse::Write), f.fmt, argc, arr,
@@ -862,7 +857,7 @@ void Backend::lower_sformatf(Index i) {
 void Backend::lower_ferror(Index i) {
     const Index   dst = ir_->payload(i).binary.l;
     llvm::Value*  fd  = cast(must_of(ir_->payload(i).binary.r), 32, true);
-    const Guarded lv   = write_dest(dst);
+    const Guarded lv  = place(dst, Access::Create);
     if (lv.is_string) {
         llvm::Value* snap = str_chg_snapshot(lv);
         llvm::Value* r    = b_.CreateCall(
@@ -909,7 +904,7 @@ void Backend::lower_scanf(Index i) {
     if (n > 0) {
         arr = b_.CreateAlloca(sty, b_.getInt32(n), "scan_args");
         for (uint32_t k = 0; k < n; ++k) {
-            const Guarded lv   = dests.emplace_back(write_dest(outs[k]));
+            const Guarded lv  = dests.emplace_back(place(outs[k], Access::Create));
             llvm::Value*  elt = b_.CreateConstInBoundsGEP1_32(sty, arr, k);
             llvm::Value*  nul = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
             if (lv.is_string) {
@@ -1006,7 +1001,7 @@ void Backend::lower_value_plusargs(Index i) {
     llvm::Value*      prefix_ptr = b_.CreateGlobalString(prefix);
     llvm::Value*      prefix_len = b_.getInt32(static_cast<uint32_t>(prefix.size()));
 
-    const Guarded lv = write_dest(dst);
+    const Guarded lv = place(dst, Access::Create);
     if (lv.is_string) {
         llvm::Value* snap = str_chg_snapshot(lv);
         llvm::Value* r    = b_.CreateCall(
@@ -1108,11 +1103,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
                                                Index       slice_base,
                                                Index       slice_end,
                                                const char* task) {
-    Guarded g = lvalue_of(target);
-    // LRM 7.8.7.
-    if (g.is_assoc) {
-        g = assoc_elem_lvalue(g, /*for_write=*/true);
-    }
+    const Guarded g = place(target, Access::Create);
     if (g.is_string) {
         throw BackendError{ std::string(task) + " target is an array of strings, which is not supported" };
     }
@@ -1322,7 +1313,7 @@ void Backend::finish_mem_load(const MemTarget& t, llvm::Value* changed, const ch
 void Backend::lower_fread_word(Index i) {
     const Index dst = ir_->payload(i).binary.l;
 
-    const Guarded lv = write_dest(dst);
+    const Guarded lv = place(dst, Access::Create);
     if (lv.is_string) {
         throw BackendError{ "$fread into a string object is not supported" };
     }

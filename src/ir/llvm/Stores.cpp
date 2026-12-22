@@ -1202,7 +1202,7 @@ void Backend::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type) {
 void Backend::emit_handle_whole_nba(Index i) {
     const auto&       p    = ir_->payload(i).op_extra;
     const auto        qa   = ir_->extra_data<QueueArg>(p.extra);
-    const Guarded&    dlv  = lvalue_of(p.op);
+    const Guarded     dlv  = place(p.op, Access::Create);
     assert(dlv.gc_owner == nullptr && "a whole-container NBA targets a signal");
     emit_gc_container_barrier(dlv);
     auto*             rt   = handle_rec_ty(dlv.sig);
@@ -1214,7 +1214,10 @@ void Backend::emit_handle_whole_nba(Index i) {
     const auto   hsz    = env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(qa.queue_type));
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(hsz), llvm::MaybeAlign{ 1 });
     const auto qbound = is_queue_type(qa.queue_type) ? std::get<Type>(mod_.pool.get(qa.queue_type)).left : 0;
-    emit_handle_assign(staged, lv_handle_ptr(lvalue_of(qa.arg), HandleUse::Read), qa.queue_type, loc_text(i),
+    emit_handle_assign(staged,
+                       lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
+                       qa.queue_type,
+                       loc_text(i),
                        queue_site_name(dlv, qbound));
     if (slot_of(dlv.sig).vif_rec) {
         b_.CreateAlignedStore(
@@ -1394,11 +1397,9 @@ llvm::StructType* Backend::agg_rec_ty(const SignalSlot& s) {
 }
 
 // LRM 7.4.5: an invalid input returns the type's default; an invalid output writes nowhere.
-// LRM 7.8.6: a read of an associative-array input must not create an entry.
 llvm::Value* Backend::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
-    const Guarded r = g.is_assoc ? assoc_elem_lvalue(g, /*for_write=*/false) : g;
-    emit_bounds_reports(r, /*is_write=*/dir != ArgDir::In);
-    return dir == ArgDir::In ? agg_read_ptr(r, type) : agg_place_ptr(r, type);
+    emit_bounds_reports(g, /*is_write=*/dir != ArgDir::In);
+    return dir == ArgDir::In ? agg_read_ptr(g, type) : agg_place_ptr(g, type);
 }
 
 void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {

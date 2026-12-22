@@ -44,10 +44,8 @@ The descriptor lists the managed leaves of an aggregate element in offset order,
 and the runtime copies the plain bytes between them directly, so that order is
 part of the runtime's contract.
 
-Because a queue or dynamic-array element's address is known as soon as it is
-selected, `q[i].f.g` is an ordinary aggregate path starting at a heap pointer.
-An associative-array element is the exception: its address depends on whether
-the access is a read or a write (`data-model.md`, "Places").
+An element of any container is a step of a place's path: the operation that uses
+`q[i].f.g` or `a[k].f` finds the element when it runs (`data-model.md`, "Places").
 
 Popping an element *moves* it into the caller's storage, which then owns any heap
 memory the element holds. The pop site releases what it held before, and every

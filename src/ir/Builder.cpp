@@ -295,8 +295,8 @@ Index Builder::dyn_part_select(Index base, Index offset, uint32_t width, SourceL
     return emit({ Inst::Tag::DynPartSelect, Inst::Payload{ .op_extra = { base, extra } } }, loc);
 }
 
-Index Builder::elem_select(Index base, Index index, Ref array_type, SourceLoc loc, bool for_write) {
-    const ExtraIndex extra = add_extra(ElemSelect{ index, array_type, for_write ? 1u : 0u });
+Index Builder::elem_select(Index base, Index index, Ref array_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(ElemSelect{ index, array_type });
 
     return emit({ Inst::Tag::ElemSelect, Inst::Payload{ .op_extra = { base, extra } } }, loc);
 }
@@ -466,27 +466,8 @@ Index Builder::queue_shuffle(Index q, Ref queue_type, SourceLoc loc) {
     return emit({ Inst::Tag::QueueShuffle, Inst::Payload{ .op_type = { q, queue_type } } }, loc);
 }
 
-void Builder::delete_receiver(Index recv) {
-    for (Index at = recv;;) {
-        const auto k = static_cast<uint32_t>(at);
-        switch (tags_[k]) {
-            case Inst::Tag::AssocSelect:
-                extra_[static_cast<uint32_t>(payloads_[k].op_extra.extra) +
-                       offsetof(AssocArg, for_write) / sizeof(uint32_t)] = kDeleteReceiver;
-                break;
-            case Inst::Tag::ElemSelect:
-            case Inst::Tag::MemberSelect:
-            case Inst::Tag::ArrSlice:
-                break;
-            default:
-                return;
-        }
-        at = payloads_[k].op_extra.op;
-    }
-}
-
-Index Builder::assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc, bool for_write) {
-    const ExtraIndex extra = add_extra(AssocArg{ key, assoc_type, for_write ? 1u : 0u });
+Index Builder::assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(AssocArg{ key, assoc_type });
 
     return emit({ Inst::Tag::AssocSelect, Inst::Payload{ .op_extra = { a, extra } } }, loc);
 }
@@ -514,8 +495,8 @@ Index Builder::assoc_default(Index a, Ref assoc_type, SourceLoc loc) {
     return emit({ Inst::Tag::AssocDefault, Inst::Payload{ .op_type = { a, assoc_type } } }, loc);
 }
 
-Index Builder::assoc_reset(Index a, Ref assoc_type, SourceLoc loc) {
-    return emit({ Inst::Tag::AssocReset, Inst::Payload{ .op_type = { a, assoc_type } } }, loc);
+Index Builder::container_reset(Index box, Ref type, SourceLoc loc) {
+    return emit({ Inst::Tag::ContainerReset, Inst::Payload{ .op_type = { box, type } } }, loc);
 }
 
 Index Builder::assoc_copy(Index dst, Index src, Ref assoc_type, SourceLoc loc) {

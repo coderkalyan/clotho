@@ -1255,9 +1255,8 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
         return known(emit_assoc_eq_loop(lhs, rhs, type, mode), true);
     }
     const ValueType vt = value_type_of(mod_.pool, type);
-    // Absent key reads the leaf default via load_guarded.
-    Plane pa = load_guarded(lhs.is_assoc ? assoc_elem_lvalue(lhs, /*for_write=*/false) : lhs);
-    Plane pb = load_guarded(rhs.is_assoc ? assoc_elem_lvalue(rhs, /*for_write=*/false) : rhs);
+    Plane           pa = load_guarded(lhs);
+    Plane           pb = load_guarded(rhs);
     if (vt.is_real) {
         // Real leaves must use float compare (FEq), not integer lower_compare.
         return known(lower_real_compare(Inst::Tag::FEq, real_plane(planes_to_real(pa, vt.width)),

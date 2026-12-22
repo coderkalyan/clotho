@@ -758,7 +758,7 @@ void Backend::emit_trace_override(Index store, const OverrideMark& mark, const G
         return RUNTIME_FN(rt_trace_override_apply);
     };
     if (apply) {
-        const LValue state = lvalue_of(mark.state).unguarded();
+        const LValue state = place(mark.state, Access::Read).unguarded();
         if (!plain) {
             b_.CreateCall(apply_fn(), { site, slot_ptr(state), none, none, none, b_.getInt32(0), b_.getInt32(0), none, none });
             return;
@@ -774,11 +774,11 @@ void Backend::emit_trace_override(Index store, const OverrideMark& mark, const G
         case OverrideKind::ForceApply:
         case OverrideKind::AssignApply:
         case OverrideKind::SiteApply: {
-            const LValue    state  = lvalue_of(mark.state).unguarded();
+            const LValue    state  = place(mark.state, Access::Read).unguarded();
             llvm::Value*    val    = none;
             llvm::Constant* vshape = none;
             if (mark.kind == OverrideKind::SiteApply) {
-                const LValue forced = lvalue_of(mark.shadow).unguarded();
+                const LValue forced = place(mark.shadow, Access::Read).unguarded();
                 val                 = slot_ptr(forced);
                 vshape              = trace_shape(m, forced.sig);
             }

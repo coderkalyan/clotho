@@ -157,7 +157,7 @@ Guarded Backend::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
     // LRM 9.4.2: change notifiers resolved here, the one member-GEP chokepoint.
     // Descending into an aggregate property keeps the notifier: a store to any
     // member is a change of the property (LRM 9.4.2.2).
-    if (off_body) {
+    if (off_body && !lv.in_entry) {
         lv.chg = mod_.change_notify(struct_type, field_index);
         if (lv.chg != nullptr) {
             // Only a property off the body, where no select has been applied yet, so the

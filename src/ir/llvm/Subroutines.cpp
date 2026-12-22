@@ -1511,15 +1511,17 @@ void Backend::lower_ret(Index value) {
         return;
     }
     if (is_agg_abi(cur_fn_->return_type)) {
-        emit_agg_ret_copy(fn_->getArg(fn_->arg_size() - 1), lvalue_of(value),
-                          cur_fn_->return_type);
+        emit_agg_ret_copy(fn_->getArg(fn_->arg_size() - 1), place(value, Access::Read), cur_fn_->return_type);
         b_.CreateBr(fn_exit_->copyout_bb);
         return;
     }
     if (is_handle_type(cur_fn_->return_type)) {
         // Deep-copy before the epilogue frees body handles.
-        emit_handle_assign(fn_->getArg(fn_->arg_size() - 1), lv_handle_ptr(lvalue_of(value), HandleUse::Read),
-                           cur_fn_->return_type, loc_text(value), cur_fn_->name + " result");
+        emit_handle_assign(fn_->getArg(fn_->arg_size() - 1),
+                           lv_handle_ptr(place(value, Access::Read), HandleUse::Read),
+                           cur_fn_->return_type,
+                           loc_text(value),
+                           cur_fn_->name + " result");
         b_.CreateBr(fn_exit_->copyout_bb);
         return;
     }
@@ -1602,7 +1604,7 @@ void Backend::lower_call_common(Index               i,
     for (Index a : ir_->region(arg_slice)) {
         const ArgDir dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
         if (dir == ArgDir::Ref) {
-            const Guarded&   lv = lvalue_of(a);
+            const Guarded lv = place(a, Access::Create);
             // The callee's own barrier logs stores through ref formals via emit_gc_note_ref_store.
             const RefActual rb = ref_actual_arg(lv, f.param_types[k]);
             argv.push_back(rb.slot);
@@ -1619,7 +1621,7 @@ void Backend::lower_call_common(Index               i,
                 ref_svc.emplace_back(lv, ServiceSnapshot{ .container = true });
             }
         } else if (is_handle_type(f.param_types[k])) {
-            const Guarded& alv = lvalue_of(a);
+            const Guarded alv = place(a, arg_access(dir));
             argv.push_back(lv_handle_ptr(alv, HandleUse::Place));
             // Out/inout container actuals cannot live inside another container's payload.
             if (dir == ArgDir::Out || dir == ArgDir::Inout) {
@@ -1629,12 +1631,13 @@ void Backend::lower_call_common(Index               i,
                 }
             }
         } else if (is_string_type(f.param_types[k]) && !is_agg_abi(f.param_types[k])) {
-            argv.push_back(dir == ArgDir::In ? str_of(a) : lv_string_ptr(lvalue_of(a), StringUse::Place));
+            argv.push_back(dir == ArgDir::In ? str_of(a) : lv_string_ptr(place(a, Access::Create), StringUse::Place));
         } else if ((dir == ArgDir::Out || dir == ArgDir::Inout) && !is_agg_abi(f.param_types[k])) {
-            push_scalar_out_arg(argv, lvalue_of(a).unguarded(), abi_four_state(f.param_types[k]));
+            push_scalar_out_arg(argv, place(a, Access::Create).unguarded(), abi_four_state(f.param_types[k]));
         } else if (is_agg_abi(f.param_types[k])) {
-            argv.push_back(agg_arg_ptr(lvalue_of(a), f.param_types[k], dir));
-            assert((dir == ArgDir::In || lvalue_of(a).epoch_chain.empty()) &&
+            const Guarded alv = place(a, arg_access(dir));
+            argv.push_back(agg_arg_ptr(alv, f.param_types[k], dir));
+            assert((dir == ArgDir::In || alv.epoch_chain.empty()) &&
                    "an aggregate output actual is a caller temp, not a place in a container's payload");
         } else {
             push_scalar_arg(argv, value_of(a), abi_four_state(f.param_types[k]));
@@ -1704,7 +1707,8 @@ bool Backend::task_call_opens_frame(const Function& tf, std::span<const Index> a
         if (!queries_->reaches_class_handle(type) || is_handle_type(type)) {
             continue;
         }
-        const Guarded& lv = lvalue_of(args[k]);
+        // The object or signal a place lies in is its root's, whatever is selected of it.
+        const Guarded& lv = path_root(args[k]);
         if (lv.gc_owner != nullptr || lv.gc_state_base != nullptr) {
             continue;
         }
@@ -1748,7 +1752,7 @@ void Backend::lower_task_call_inst(Index i) {
     std::vector<std::pair<Guarded, ServiceSnapshot>> ref_svc;
     for (uint32_t k = 0; k < args.size(); ++k) {
         if (tf.arg_dirs[k] == ArgDir::Ref) {
-            const Guarded&   lv = lvalue_of(args[k]);
+            const Guarded lv = place(args[k], Access::Create);
             // The callee's own barrier logs stores through ref formals via emit_gc_note_ref_store.
             const RefActual rb = ref_actual_arg(lv, tf.param_types[k]);
             argv.push_back(rb.slot);
@@ -1765,7 +1769,7 @@ void Backend::lower_task_call_inst(Index i) {
                 ref_svc.emplace_back(lv, ServiceSnapshot{ .container = true });
             }
         } else if (is_handle_type(tf.param_types[k])) {
-            const Guarded& alv = lvalue_of(args[k]);
+            const Guarded alv = place(args[k], arg_access(tf.arg_dirs[k]));
             argv.push_back(lv_handle_ptr(alv, HandleUse::Place));
             if (tf.arg_dirs[k] == ArgDir::Out || tf.arg_dirs[k] == ArgDir::Inout) {
                 assert(alv.epoch_chain.empty() && "a container output actual is not inside a container's payload");
@@ -1774,17 +1778,19 @@ void Backend::lower_task_call_inst(Index i) {
                 }
             }
         } else if (is_agg_abi(tf.param_types[k])) {
-            argv.push_back(agg_arg_ptr(lvalue_of(args[k]), tf.param_types[k], tf.arg_dirs[k]));
-            assert((tf.arg_dirs[k] == ArgDir::In || lvalue_of(args[k]).epoch_chain.empty()) &&
+            const Guarded alv = place(args[k], arg_access(tf.arg_dirs[k]));
+            argv.push_back(agg_arg_ptr(alv, tf.param_types[k], tf.arg_dirs[k]));
+            assert((tf.arg_dirs[k] == ArgDir::In || alv.epoch_chain.empty()) &&
                    "an aggregate output actual is a caller temp, not a place in a container's payload");
         } else if (is_string_type(tf.param_types[k])) {
             // Out/inout string temps must be frame locals or signals so pointers survive suspends.
-            argv.push_back(tf.arg_dirs[k] == ArgDir::In ? str_of(args[k])
-                                                        : lv_string_ptr(lvalue_of(args[k]), StringUse::Place));
+            argv.push_back(tf.arg_dirs[k] == ArgDir::In
+                             ? str_of(args[k])
+                             : lv_string_ptr(place(args[k], Access::Create), StringUse::Place));
         } else if (tf.arg_dirs[k] == ArgDir::In) {
             push_scalar_arg(argv, value_of(args[k]), abi_four_state(tf.param_types[k]));
         } else {
-            push_scalar_out_arg(argv, lvalue_of(args[k]).unguarded(), abi_four_state(tf.param_types[k]));
+            push_scalar_out_arg(argv, place(args[k], Access::Create).unguarded(), abi_four_state(tf.param_types[k]));
         }
     }
     argv.push_back(record);

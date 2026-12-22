@@ -69,16 +69,24 @@ associative-array key, a bit or part select, a fixed-array slice. Any step can
 follow any base, so `q[i].f.g` is an ordinary aggregate path that starts at a
 heap pointer.
 
-Addressing is resolved in one place for every base and path; the type-specific
-accessors are thin wrappers over it, so each kind of base and each path step is handled
-once.
+A select evaluates its index and nothing else: the select instructions are the path.
+The operation that uses the place walks the path to an address when it runs
+(`Backend::place`, `src/ir/llvm/Places.cpp`), and does not keep the address. So
+`q[0] += f()` stores to element 0 wherever `f` moved the elements. An index is
+evaluated once (LRM 11.4.1), so a key held in a variable's own storage (a string, an
+aggregate or a container) is copied to a temporary at the select.
 
-Every base resolves to an address as soon as it is selected, with one exception:
-an associative-array select. Reading `a[k]` must not create an entry (LRM 7.8.6),
-writing it must, so the address depends on whether the access is a read or a
-write. The select records the key and the direction travels down the select
-chain, so `a[k][i]` where the value is a queue looks the entry up without
-creating it when read and creates it when written, at any nesting depth.
+The operation says what the walk may do to an associative-array entry that does not
+exist, for every entry on the path:
+
+| Access | Absent entry | Used by |
+|---|---|---|
+| `Read` | the array's default, nothing allocated (LRM 7.8.6) | loads, queries |
+| `Create` | allocated (LRM 7.8.7) | stores, `ref` actuals, methods that grow a container |
+| `Existing` | nothing happens, nothing allocated | `delete` |
+
+A `ref` argument is the one holder of an address past an operation. It checks that
+the container has not changed shape since it was bound.
 
 ### Selects
 

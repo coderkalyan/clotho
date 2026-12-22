@@ -1096,7 +1096,7 @@ void Lowerer::store_every_element(ir::Index lv, ir::Ref ty, ir::Index val, ir::B
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    const ir::Index el = b.elem_select(lv, b.unary(ir::Inst::Tag::Load, iter.lv(b, l), l), ty, l, /*for_write=*/true);
+    const ir::Index el = b.elem_select(lv, b.unary(ir::Inst::Tag::Load, iter.lv(b, l), l), ty, l);
     store_every_element(el, t.element, val, b, l);
     const ir::ExtraSlice body = b.close_region();
 

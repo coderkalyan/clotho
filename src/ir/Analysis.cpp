@@ -299,7 +299,7 @@ TagInfo tag_info(Inst::Tag tag) {
         case Inst::Tag::AssocDeleteKey:
         case Inst::Tag::AssocDeleteAll:
         case Inst::Tag::AssocDefault:
-        case Inst::Tag::AssocReset:
+        case Inst::Tag::ContainerReset:
         case Inst::Tag::AssocCopy:
         case Inst::Tag::AssocFirst:
         case Inst::Tag::AssocLast:
@@ -1424,7 +1424,7 @@ struct ValueSweep {
                     val_x[raw]       = four ? 1 : 0;
                     break;
                 }
-                case Inst::Tag::AssocReset:
+                case Inst::Tag::ContainerReset:
                 case Inst::Tag::AssocNum:
                 case Inst::Tag::AssocExists:
                 case Inst::Tag::AssocDeleteKey:
