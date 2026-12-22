@@ -408,9 +408,19 @@ void Backend::lower_severity(Index i) {
     if (gen != nullptr && cur_fn_ == nullptr) {
         gen_val = b_.CreateLoad(i64, gen);
     } else if (gen != nullptr) {
-        auto* zero = new llvm::GlobalVariable(env_->llmod, i64, true, llvm::GlobalValue::PrivateLinkage,
-                                              b_.getInt64(0), "clotho.gen.zero");
-        gen_val = b_.CreateLoad(i64, b_.CreateSelect(b_.CreateIsNull(gen), zero, gen));
+        auto* fn   = b_.GetInsertBlock()->getParent();
+        auto* load = llvm::BasicBlock::Create(ctx_, "gen.load", fn);
+        auto* cont = llvm::BasicBlock::Create(ctx_, "gen.cont", fn);
+        auto* pre  = b_.GetInsertBlock();
+        b_.CreateCondBr(b_.CreateIsNull(gen), cont, load);
+        b_.SetInsertPoint(load);
+        llvm::Value* loaded = b_.CreateLoad(i64, gen);
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+        llvm::PHINode* phi = b_.CreatePHI(i64, 2, "gen.val");
+        phi->addIncoming(b_.getInt64(0), pre);
+        phi->addIncoming(loaded, load);
+        gen_val = phi;
     }
     llvm::Value* gen_arg =
       gen != nullptr ? gen

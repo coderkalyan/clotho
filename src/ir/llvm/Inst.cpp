@@ -629,10 +629,7 @@ void Backend::lower_inst(Index i) {
         }
         case Inst::Tag::HandleDeref: {
             llvm::Value* handle = must_of(p.op_type.op);
-            const bool fresh = ir_->tag(p.op_type.op) == Inst::Tag::ClassNew;
-            if (!fresh) {
-                emit_null_handle_check(handle, i);
-            }
+            emit_null_handle_check(handle, i);
             LValue       lv{};
             lv.base      = b_.CreateIntToPtr(handle, raw_ptr_ty());
             lv.root_ty   = class_body_ty(p.op_type.type);
