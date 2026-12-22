@@ -114,7 +114,7 @@ void Backend::emit_key_bytes(llvm::Value*     mustval,
     llvm::Value*   wide   = cast(val, nbytes * 8, false);
     for (uint32_t k = 0; k < nbytes; ++k) {
         const uint32_t shift = 8 * (nbytes - 1 - k);
-        llvm::Value*   src   = peepholes::lshr_const(b_, wide, nbytes * 8, shift);
+        llvm::Value*   src   = b_.CreateLShr(wide, llvm::ConstantInt::get(int_ty(nbytes * 8), shift));
         b_.CreateStore(b_.CreateTrunc(src, b_.getInt8Ty()),
                        b_.CreateConstInBoundsGEP2_32(arr_ty, scratch, 0, off + k));
     }

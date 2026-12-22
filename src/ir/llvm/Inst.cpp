@@ -450,7 +450,7 @@ void Backend::lower_inst(Index i) {
                 return;
             }
             const uint32_t stride = array_leaf_count(at.element);
-            llvm::Value*   off    = peepholes::mul_by_stride(b_, norm, stride);
+            llvm::Value*   off    = b_.CreateMul(norm, b_.getInt32(stride));
             lv.elem_idx           = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
             lv.bit_off            = b_.getInt64(0);
             set_lvalue(i, lv);
@@ -575,7 +575,10 @@ void Backend::lower_inst(Index i) {
                 throw BackendError{ "aggregate-element unpacked-array slice not supported" };
             }
             const uint32_t stride = array_leaf_count(st.element);
-            lv.elem_idx           = peepholes::add_const_offset(b_, lv.elem_idx, as.first_pos * stride);
+            if (as.first_pos != 0) {
+                llvm::Value* off = b_.getInt32(as.first_pos * stride);
+                lv.elem_idx      = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
+            }
             lv.bit_off = b_.getInt64(0);
             set_lvalue(i, lv);
             return;
@@ -1851,7 +1854,7 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::SimTime: {
             // LRM 20.3.1. `scale` is a power of ten, so `(now + scale/2) / scale` rounds half up.
             llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-            now              = peepholes::scale_time_ticks(b_, now, p.scale);
+            now              = b_.CreateUDiv(b_.CreateAdd(now, b_.getInt64(p.scale / 2)), b_.getInt64(p.scale));
             set_value(i, two_val(now));
             return;
         }

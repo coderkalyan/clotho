@@ -46,12 +46,12 @@ llvm::Value* align_shl_const(llvm::IRBuilder<>& b, llvm::Value* v, const llvm::V
     return k == 0 ? v : k > 0 ? b.CreateShl(v, k) : b.CreateLShr(v, -k);
 }
 
-bool guard_is_const_zero(const llvm::Value* ok) {
-    return is_const_zero(ok);
-}
-
 bool check_is_statically_false(const llvm::Value* bad) {
     return is_const_zero(bad);
+}
+
+bool guard_is_const_zero(const llvm::Value* ok) {
+    return is_const_zero(ok);
 }
 
 ConstZeroBranch classify_assoc_key_unknown(const llvm::Value* ux) {
@@ -62,61 +62,8 @@ bool agg_key_is_statically_valid(const llvm::Value* valid) {
     return valid != nullptr && llvm::isa<llvm::Constant>(valid);
 }
 
-llvm::Value* mul_by_stride(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t stride) {
-    return stride == 1 ? v : b.CreateMul(v, b.getInt32(stride));
-}
-
-llvm::Value* add_const_offset(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t off) {
-    if (off == 0) {
-        return v;
-    }
-    llvm::Value* c = b.getInt32(off);
-    return v != nullptr ? b.CreateAdd(v, c) : c;
-}
-
-llvm::Value* scale_time_ticks(llvm::IRBuilder<>& b, llvm::Value* now, uint64_t scale) {
-    if (scale <= 1) {
-        return now;
-    }
-    return b.CreateUDiv(b.CreateAdd(now, b.getInt64(scale / 2)), b.getInt64(scale));
-}
-
-llvm::Value* lshr_const(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width, uint32_t shift) {
-    if (shift == 0) {
-        return v;
-    }
-    return b.CreateLShr(v, llvm::ConstantInt::get(b.getIntNTy(width), shift));
-}
-
-llvm::Value* nonzero_i1(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width) {
-    return width == 1 ? v : b.CreateICmpNE(v, llvm::ConstantInt::get(b.getIntNTy(width), 0));
-}
-
-llvm::Value* gep_i8_off32(llvm::IRBuilder<>& b, llvm::Value* base, uint32_t off, const char* name) {
-    if (off == 0) {
-        return base;
-    }
-    return b.CreateConstInBoundsGEP1_32(b.getInt8Ty(), base, off, name);
-}
-
-llvm::Value* gep_i8_off64(llvm::IRBuilder<>& b, llvm::Value* base, uint64_t off) {
-    return off == 0 ? base : b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), base, off);
-}
-
-llvm::Value* bit_words_gep(llvm::IRBuilder<>& b, llvm::Value* ptr, uint32_t word_idx) {
-    return word_idx == 0 ? ptr : b.CreateConstInBoundsGEP1_64(b.getInt64Ty(), ptr, word_idx);
-}
-
 bool store_bits_is_full(uint32_t shift, uint32_t n, uint32_t width) {
     return shift == 0 && n == width;
-}
-
-llvm::Value* window_place_bits(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t len, uint32_t pad, uint32_t n) {
-    return len == n ? v : b.CreateShl(zext_or_trunc(b, v, n), pad);
-}
-
-llvm::Value* window_extract_bits(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t pad) {
-    return pad == 0 ? v : b.CreateLShr(v, pad);
 }
 
 bool block_commit_is_whole(bool dynamic, const llvm::APInt& mask) {

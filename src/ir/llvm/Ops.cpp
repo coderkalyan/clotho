@@ -260,7 +260,7 @@ static llvm::Value* bit_words(llvm::IRBuilder<>& b,
     const uint32_t w1 = (lo + n - 1) / 64;
     ty                = b.getIntNTy(64 * (w1 - w0 + 1));
     shift             = lo % 64;
-    return peepholes::bit_words_gep(b, ptr, w0);
+    return b.CreateConstInBoundsGEP1_64(b.getInt64Ty(), ptr, w0);
 }
 
 llvm::Value* Backend::load_bits(llvm::Value* ptr, uint32_t field_bits, uint32_t lo, uint32_t n) {
@@ -302,7 +302,7 @@ Plane Backend::load_window(const LValue& lv, const StaticWindow& w) {
     const uint32_t W     = lv.store_width;
     const uint32_t n     = lv.width;
     llvm::Value*   mm    = lv_mm_ptr(lv);
-    const auto     place = [&](llvm::Value* v) { return peepholes::window_place_bits(b_, v, w.len, w.pad, n); };
+    const auto     place = [&](llvm::Value* v) { return b_.CreateShl(cast(v, n, false), w.pad); };
     if (!lv.four_state) {
         return two_val(place(load_bits(mm, W, w.at, w.len)));
     }
@@ -318,7 +318,7 @@ Plane Backend::load_window(const LValue& lv, const StaticWindow& w) {
 
 void Backend::store_window(const LValueInfo& lv, const StaticWindow& w, llvm::Value* mm, llvm::Value* z, Plane rhs) {
     const uint32_t W    = lv.store_width;
-    const auto part = [&](llvm::Value* v) { return cast(peepholes::window_extract_bits(b_, v, w.pad), w.len, false); };
+    const auto     part = [&](llvm::Value* v) { return cast(b_.CreateLShr(v, w.pad), w.len, false); };
     if (!lv.four_state) {
         store_bits(mm, W, w.at, part(must_of(rhs, false)));
         return;
@@ -1399,7 +1399,7 @@ Backend::Truth Backend::truth_of(Plane a) {
 }
 
 llvm::Value* Backend::nonzero(Plane a) {
-    return peepholes::nonzero_i1(b_, a.mm, width_of(a, false));
+    return b_.CreateICmpNE(a.mm, zero(width_of(a, false)));
 }
 
 Plane Backend::lower_logical(Inst::Tag tag, Plane a, bool a_four, Plane b, bool b_four) {
