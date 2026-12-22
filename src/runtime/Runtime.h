@@ -1604,6 +1604,78 @@ void rt_keybuf_end(uint32_t mark);
 // byte identity here is exactly map-content equality.
 uint32_t rt_key_span_eq(const uint8_t* a, uint32_t alen, const uint8_t* b, uint32_t blen);
 
+// -- Associative-array key tables --
+//
+// How a struct, unpacked-array or container key becomes its key bytes
+// (docs/design/containers.md, "Associative-array keys"). The backend emits one constant
+// rt_key_table per key type, and rt_key_encode and rt_key_decode (runtime/AssocKey.cpp) are
+// its two readers. A table lists the leaves of the key in declaration order, which is the
+// order of their bytes; every number below is big-endian.
+typedef struct rt_key_table rt_key_table;
+
+enum {
+    rt_key_field_bits   = 0, // an integral value in whole bytes, the sign bit flipped if signed
+    rt_key_field_object = 1, // a class or event handle: its 64-bit identity number (Gc.h)
+    rt_key_field_string = 2, // a u32 length, then the characters
+    rt_key_field_dynarr = 3, // a u32 element count, then each element as `inner` says
+    rt_key_field_queue  = 4, // the same, in the queue's logical order
+    rt_key_field_assoc  = 5, // a u32 entry count, then per entry in key order a u32 key length,
+                             // the map's own key bytes, and the value as `inner` says
+    rt_key_field_group = 6,  // the several leaves of one array element, as `inner` says
+};
+
+typedef struct rt_key_field {
+    uint32_t kind;
+    // rt_key_field_bits only. A slot's first word is `word` bytes; it holds the `width` bits
+    // of the value and, in a 4-state slot, `width` more above them that differ from the value
+    // exactly in its x and z bits. `z_off` is the offset of the slot's z word, 0 for none.
+    uint32_t width;
+    uint32_t word;
+    uint32_t z_off;
+    uint32_t four_state;
+    uint32_t is_signed;
+    // The field repeats at `count` places in the key's storage, `stride` bytes apart.
+    uint64_t            offset;
+    uint64_t            count;
+    uint64_t            stride;
+    const rt_key_table* inner; // the containers and rt_key_field_group
+    const rt_elem_ops*  ops;   // the containers: the descriptor of their element
+    uint64_t            bound; // rt_key_field_queue: the `[$:N]` max index N, 0 for unbounded
+} rt_key_field;
+
+// Where keys are encoded. `data` is null until the first key.
+typedef struct rt_key_buf {
+    uint8_t* data;
+    uint8_t* end;
+} rt_key_buf;
+
+struct rt_key_table {
+    // Writes the bytes of the key stored at `key` to `buf`, from its start, and returns how
+    // many there are, or -1 if the key has an x or z bit (LRM 7.8.4).
+    int64_t (*encode)(const rt_key_table* t, const void* key, rt_key_buf* buf);
+    const rt_key_field* fields;
+    uint64_t            nfields;
+    // The bytes the fields make, less what no table can say: a string's characters, a
+    // container's entries and the places of a group.
+    uint64_t fixed_bytes;
+};
+
+int64_t rt_key_encode(const rt_key_table* t, const void* key, rt_key_buf* buf);
+
+// The two parts of an encoder that are always the runtime's. `grow` makes room for `bytes`
+// more at `at` and returns where `at` moved to. `nested` encodes one place of a container or
+// group field, returns the end of what it wrote, and sets `*unknown` if that has an x or z bit.
+uint8_t* rt_key_buf_grow(rt_key_buf* buf, uint8_t* at, uint64_t bytes);
+uint8_t* rt_key_encode_nested(const rt_key_field* f,
+                              const void*         place,
+                              rt_key_buf*         buf,
+                              uint8_t*            at,
+                              uint64_t*           unknown);
+
+// Writes the key whose bytes are `bytes` to the storage at `key`, which holds a value of the
+// key type already. `site` locates a failed allocation.
+void rt_key_decode(const rt_key_table* t, const uint8_t* bytes, uint32_t len, void* key, const rt_alloc_site* site);
+
 // -- SystemVerilog associative arrays --
 //
 // The associative-array type (LRM §7.8/7.9): a runtime-sized key->value map. The
@@ -1685,6 +1757,33 @@ void rt_assoc_assign(rt_assoc* dst, const rt_assoc* src, const rt_elem_ops* ops,
 // pattern default, take `src`'s map, leave `src` empty. Both epochs advance. The
 // nonblocking-assignment commit path. A no-op when dst == src.
 void rt_assoc_move(rt_assoc* dst, rt_assoc* src, const rt_elem_ops* ops);
+
+// The operations above for a struct, unpacked-array or container key: `key` is the address
+// of the key's value and `t` its table. The key is encoded and looked up in one call, so its
+// bytes are never the caller's to keep. A key with an x or z bit names no entry (LRM 7.8.6):
+// get and put return null, exists returns 0, delete does nothing, next and prev return 0.
+void* rt_assoc_get_raw(rt_assoc* h, const void* key, const rt_key_table* t);
+void* rt_assoc_put_raw(rt_assoc*            h,
+                       const rt_elem_ops*   ops,
+                       const void*          key,
+                       const rt_key_table*  t,
+                       const rt_alloc_site* site);
+int   rt_assoc_exists_raw(rt_assoc* h, const void* key, const rt_key_table* t);
+void  rt_assoc_delete_raw(rt_assoc* h, const rt_elem_ops* ops, const void* key, const rt_key_table* t);
+
+// Whether a key has no x or z bit.
+int rt_assoc_key_valid(const void* key, const rt_key_table* t);
+
+enum {
+    rt_assoc_step_first = 0,
+    rt_assoc_step_last  = 1,
+    rt_assoc_step_next  = 2,
+    rt_assoc_step_prev  = 3,
+};
+
+// a.first(k) / last / next / prev (LRM 7.9.4-7.9.7): returns 1 and writes the key found to
+// `key`, or returns 0 and leaves `key` alone. `site` locates a failed allocation.
+int rt_assoc_step_raw(rt_assoc* h, void* key, const rt_key_table* t, uint32_t step, const rt_alloc_site* site);
 
 // $readmemh / $readmemb and $fread into an associative array of integral index (LRM 21.4.1,
 // docs/LRM_NOTES.md 70): the elements the file's addresses name are created, and a number is

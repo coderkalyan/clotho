@@ -568,6 +568,13 @@ int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
     expose("rt_assoc_prev", &rt_assoc_prev);
     expose("rt_assoc_assign", &rt_assoc_assign);
     expose("rt_assoc_move", &rt_assoc_move);
+    expose("rt_assoc_get_raw", &rt_assoc_get_raw);
+    expose("rt_assoc_put_raw", &rt_assoc_put_raw);
+    expose("rt_assoc_exists_raw", &rt_assoc_exists_raw);
+    expose("rt_assoc_delete_raw", &rt_assoc_delete_raw);
+    expose("rt_assoc_key_valid", &rt_assoc_key_valid);
+    expose("rt_assoc_step_raw", &rt_assoc_step_raw);
+    expose("rt_key_encode", &rt_key_encode);
     expose("rt_intra_alloc", &rt_intra_alloc);
     expose("rt_intra_alloc_rooted", &rt_intra_alloc_rooted);
     expose("rt_intra_cb", &rt_intra_cb);

@@ -1393,3 +1393,87 @@ extern "C" void rt_assoc_move(rt_assoc* dst, rt_assoc* src, const rt_elem_ops* o
     src->impl = nullptr;
     ++src->epoch;
 }
+
+namespace rt_internal {
+
+AssocEntry assoc_entry(const rt_assoc* h, uint64_t i) {
+    AssocMap* m = assoc_impl(const_cast<rt_assoc*>(h));
+    assert(m != nullptr && i < m->entries.size() && "an entry is within the array");
+    const Key& key = *m->sorted_keys()[static_cast<size_t>(i)];
+    return { key, m->entries.find(key)->second.data() };
+}
+
+} // namespace rt_internal
+
+// -- Associative arrays whose key is a struct, an unpacked array or a container --
+namespace {
+
+struct EncodedKey {
+    const uint8_t* ptr;
+    uint32_t       len;
+    bool           valid; // false for a key with an x or z bit (LRM 7.8.6)
+};
+
+// The bytes stay until the next encode, and no operation needs two keys at once: what one
+// runs between encoding a key and its last use of it (creating or destroying an element, a
+// collection) never encodes another.
+EncodedKey encode_key(const rt_key_table* t, const void* key) {
+    static rt_key_buf buf;
+    const int64_t     len = t->encode(t, key, &buf);
+    assert(len <= buf.end - buf.data && "an encoder stays within its buffer");
+    return { buf.data, static_cast<uint32_t>(len), len >= 0 };
+}
+
+} // namespace
+
+extern "C" int rt_assoc_key_valid(const void* key, const rt_key_table* t) {
+    return encode_key(t, key).valid ? 1 : 0;
+}
+
+extern "C" void* rt_assoc_get_raw(rt_assoc* h, const void* key, const rt_key_table* t) {
+    const EncodedKey k = encode_key(t, key);
+    return k.valid ? rt_assoc_get_ptr(h, k.ptr, k.len) : nullptr;
+}
+
+extern "C" void* rt_assoc_put_raw(rt_assoc*            h,
+                                  const rt_elem_ops*   ops,
+                                  const void*          key,
+                                  const rt_key_table*  t,
+                                  const rt_alloc_site* site) {
+    const EncodedKey k = encode_key(t, key);
+    return k.valid ? rt_assoc_put_ptr(h, ops, k.ptr, k.len, site) : nullptr;
+}
+
+extern "C" int rt_assoc_exists_raw(rt_assoc* h, const void* key, const rt_key_table* t) {
+    const EncodedKey k = encode_key(t, key);
+    return k.valid ? rt_assoc_exists(h, k.ptr, k.len) : 0;
+}
+
+extern "C" void rt_assoc_delete_raw(rt_assoc* h, const rt_elem_ops* ops, const void* key, const rt_key_table* t) {
+    const EncodedKey k = encode_key(t, key);
+    if (k.valid) {
+        rt_assoc_delete_key(h, ops, k.ptr, k.len);
+    }
+}
+
+extern "C" int rt_assoc_step_raw(rt_assoc*            h,
+                                 void*                key,
+                                 const rt_key_table*  t,
+                                 uint32_t             step,
+                                 const rt_alloc_site* site) {
+    const uint8_t* found = nullptr;
+    uint32_t       len   = 0;
+    int            got   = 0;
+    if (step == rt_assoc_step_first) {
+        got = rt_assoc_first(h, &found, &len);
+    } else if (step == rt_assoc_step_last) {
+        got = rt_assoc_last(h, &found, &len);
+    } else if (const EncodedKey k = encode_key(t, key); k.valid) {
+        got = step == rt_assoc_step_next ? rt_assoc_next(h, k.ptr, k.len, &found, &len)
+                                         : rt_assoc_prev(h, k.ptr, k.len, &found, &len);
+    }
+    if (got != 0) {
+        rt_key_decode(t, found, len, key, site);
+    }
+    return got;
+}

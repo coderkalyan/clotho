@@ -495,6 +495,14 @@ inline const rt_wheel* g_diag_wheel = nullptr;
 
 [[noreturn]] void alloc_fatal(const rt_alloc_site* site, uint64_t now, const std::string& headline);
 
+// The `i`-th entry of an associative array in key order, for i < rt_assoc_num(h): its key
+// bytes and its element slot. Valid until the next mutation of `h`.
+struct AssocEntry {
+    std::string_view key;
+    uint8_t*         slot;
+};
+AssocEntry assoc_entry(const rt_assoc* h, uint64_t i);
+
 void dynfmt_fatal(const rt_fmt_dyn* dyn, const std::string& what);
 
 // The `$random` generator, implementing the algorithm IEEE Std 1800-2023 Annex N
