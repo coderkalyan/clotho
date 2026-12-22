@@ -97,10 +97,17 @@ llvm::Constant* Backend::agg_proto_const(Ref type, llvm::Type* storage) {
 
 // LRM 7.8.6, Table 7-1.
 llvm::GlobalVariable* Backend::agg_proto_global(Ref type) {
-    llvm::Type* st = agg_storage_ty(type);
-    return new llvm::GlobalVariable(env_->llmod, st, /*isConstant=*/true,
-                                    llvm::GlobalValue::InternalLinkage,
-                                    agg_proto_const(type, st), "clotho.agg.proto");
+    llvm::Type*            st = agg_storage_ty(type);
+    llvm::GlobalVariable*& gv = env_->agg_protos[st];
+    if (gv == nullptr) {
+        gv = new llvm::GlobalVariable(env_->llmod,
+                                      st,
+                                      /*isConstant=*/true,
+                                      llvm::GlobalValue::InternalLinkage,
+                                      agg_proto_const(type, st),
+                                      "clotho.agg.proto");
+    }
+    return gv;
 }
 
 llvm::Constant* Backend::elem_proto_const(const DynElem& e) {

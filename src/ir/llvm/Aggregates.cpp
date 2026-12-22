@@ -550,14 +550,16 @@ llvm::Constant* Backend::agg_copy_proto(Ref type, const LValueInfo& slv) {
     if (slv.is_agg) {
         return agg_proto_global(type);
     }
-    const SignalSlot& ss   = slot_of(slv.sig);
-    auto*             arr  = llvm::ArrayType::get(ss.slot_ty, array_leaf_count(type));
-    llvm::Constant*   leaf = slot_default_const(ss.slot_ty, ss.width, ss.four_state, ss.has_z);
-    auto*             init = llvm::ConstantArray::get(
-      arr, std::vector<llvm::Constant*>(arr->getNumElements(), leaf));
-    return new llvm::GlobalVariable(env_->llmod, arr, /*isConstant=*/true,
-                                    llvm::GlobalValue::InternalLinkage, init,
-                                    "clotho.arr.proto");
+    const SignalSlot&      ss  = slot_of(slv.sig);
+    auto*                  arr = llvm::ArrayType::get(ss.slot_ty, array_leaf_count(type));
+    llvm::GlobalVariable*& gv  = env_->arr_protos[arr];
+    if (gv == nullptr) {
+        llvm::Constant* leaf = slot_default_const(ss.slot_ty, ss.width, ss.four_state, ss.has_z);
+        auto*           init = llvm::ConstantArray::get(arr, std::vector<llvm::Constant*>(arr->getNumElements(), leaf));
+        gv                   = new llvm::GlobalVariable(
+          env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::InternalLinkage, init, "clotho.arr.proto");
+    }
+    return gv;
 }
 
 // Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).
