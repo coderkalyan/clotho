@@ -855,38 +855,43 @@ llvm::GlobalVariable* Backend::shadow_base_gv() {
     return sym(shadow_base_gv_);
 }
 
+// The GEP indices from `lv.base` to the place.
+std::vector<llvm::Value*> Backend::path_indices(const LValue& lv) {
+    std::vector<llvm::Value*> idx;
+    idx.reserve(lv.path.size() + 2);
+    idx.push_back(b_.getInt32(0));
+    for (const PathStep& step : lv.path) {
+        idx.push_back(step.index);
+    }
+    return idx;
+}
+
 llvm::Value* Backend::lv_field_ptr(const LValue& lv, uint32_t field) {
-    if (lv.is_agg) {
-        // Struct fields and array indices are both GEP index operands.
-        std::vector<llvm::Value*> idx;
-        idx.reserve(lv.agg_path.size() + 2);
-        idx.push_back(b_.getInt32(0));
-        for (llvm::Value* step : lv.agg_path) {
-            idx.push_back(step);
-        }
-        idx.push_back(b_.getInt32(field));
-        return b_.CreateInBoundsGEP(lv.root_ty, lv.base, idx);
+    if (lv.path.empty()) {
+        return b_.CreateStructGEP(lv.slot_ty, lv.base, field);
     }
-    if (lv.elem_idx != nullptr) {
-        return b_.CreateInBoundsGEP(lv.slot_ty, lv.base, { lv.elem_idx, b_.getInt32(field) });
-    }
-    return b_.CreateStructGEP(lv.slot_ty, lv.base, field);
+    std::vector<llvm::Value*> idx = path_indices(lv);
+    idx.push_back(b_.getInt32(field));
+    return b_.CreateInBoundsGEP(lv.root_ty, lv.base, idx);
 }
 
 llvm::Value* Backend::slot_ptr(const LValue& lv) {
-    return lv.is_agg ? agg_slot_ptr(lv) : flat_elem_ptr(lv);
+    if (lv.is_assoc) {
+        throw BackendError{ "whole unpacked struct / array value of an associative "
+                            "array in this context is not supported" };
+    }
+    return lv.path.empty() ? lv.base : b_.CreateInBoundsGEP(lv.root_ty, lv.base, path_indices(lv));
 }
 
-// `sel` rooted at the slot `slot` itself: the path and the element index it carried
-// were spent forming `slot`, so none is left to apply to it.
+// `sel` rooted at the slot `slot` itself: the path it carried was spent forming
+// `slot`, so none is left to apply to it.
 LValue Backend::slot_lvalue(const LValueInfo& sel, llvm::Value* slot) {
     LValue lv;
     static_cast<LValueInfo&>(lv) = sel;
     lv.base                      = slot;
-    lv.elem_idx                  = nullptr;
     lv.is_agg                    = false;
-    lv.root_ty                   = nullptr;
-    lv.agg_path.clear();
+    lv.root_ty                   = lv.slot_ty;
+    lv.path.clear();
     return lv;
 }
 
