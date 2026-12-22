@@ -528,12 +528,12 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
             emit(b_, h);
             b_.CreateBr(done);
         };
-        const auto seeded = [&](llvm::IRBuilder<>& b, llvm::Value* v, uint32_t queue) {
+        const auto seeded = [&](LlvmBuilder& b, llvm::Value* v, uint32_t queue) {
             emit_trace_wake(b, v, { .kind = RT_TRACE_SEED, .ring = b.getInt32(queue) });
         };
-        arm(RingActive, "seed.active", [&](llvm::IRBuilder<>& b, llvm::Value* v) { seeded(b, v, RT_TRACE_QUEUE_ACTIVE); emit_active_push(b, v); });
-        arm(RingReactive, "seed.reactive", [&](llvm::IRBuilder<>& b, llvm::Value* v) { seeded(b, v, RT_TRACE_QUEUE_REACTIVE); emit_reactive_push(b, v); });
-        arm(RingCont, "seed.cont", [&](llvm::IRBuilder<>& b, llvm::Value* v) { seeded(b, v, RT_TRACE_QUEUE_CONT); emit_reactive_cont_push(b, v); });
+        arm(RingActive, "seed.active", [&](LlvmBuilder& b, llvm::Value* v) { seeded(b, v, RT_TRACE_QUEUE_ACTIVE); emit_active_push(b, v); });
+        arm(RingReactive, "seed.reactive", [&](LlvmBuilder& b, llvm::Value* v) { seeded(b, v, RT_TRACE_QUEUE_REACTIVE); emit_reactive_push(b, v); });
+        arm(RingCont, "seed.cont", [&](LlvmBuilder& b, llvm::Value* v) { seeded(b, v, RT_TRACE_QUEUE_CONT); emit_reactive_cont_push(b, v); });
         b_.SetInsertPoint(done);
     };
     const auto ring_of = [&](llvm::Value* kind) {

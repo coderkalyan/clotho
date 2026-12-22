@@ -1,6 +1,7 @@
 
 #include "ir/llvm/RuntimeBitcode.h"
 
+#include "ir/llvm/LlvmBuilder.h"
 #include "runtime/Runtime.h"
 
 #include <algorithm>
@@ -16,7 +17,6 @@
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalVariable.h>
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/Passes/PassBuilder.h>
@@ -247,7 +247,7 @@ void specialize_on_descriptor(llvm::Function& generic, unsigned descriptor_param
                 args.push_back(call->getArgOperand(i));
             }
         }
-        llvm::IRBuilder<> at(call);
+        backend::LlvmBuilder at(call);
         at.CreateCall(clone->getFunctionType(), clone, args);
         call->eraseFromParent();
     }

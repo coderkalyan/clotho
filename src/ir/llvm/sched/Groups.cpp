@@ -8,7 +8,6 @@
 #include <tuple>
 
 #include <llvm/Analysis/CaptureTracking.h>
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/MDBuilder.h>
@@ -292,7 +291,7 @@ void absorb_sole_callee(llvm::CallInst* call) {
                 inst.setMetadata(kind, llvm::MDNode::concatenate(inst.getMetadata(kind), s.scopes));
             }
         }
-        llvm::IRBuilder<> decl(body, body->getFirstInsertionPt());
+        LlvmBuilder decl(body, body->getFirstInsertionPt());
         decl.CreateCall(
           llvm::Intrinsic::getOrInsertDeclaration(caller->getParent(), llvm::Intrinsic::experimental_noalias_scope_decl),
           { llvm::MetadataAsValue::get(ctx, s.scopes) });

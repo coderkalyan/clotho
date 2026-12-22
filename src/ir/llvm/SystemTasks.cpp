@@ -852,7 +852,7 @@ BodyEmitter::FormatArg BodyEmitter::format_arg(Index i, Index fmt_value, ExtraIn
                  llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)) };
     }
     llvm::StructType* sty = fmt_dyn_struct_ty();
-    llvm::Value*      ctx = b_.CreateAlloca(sty, nullptr, "fmt_dyn");
+    llvm::Value*      ctx = entry_alloca(sty, "fmt_dyn");
     b_.CreateStore(b_.getInt64(scale.value()), b_.CreateStructGEP(sty, ctx, 0));
     b_.CreateStore(alloc_site_global(loc_text(i), "format string"), b_.CreateStructGEP(sty, ctx, 1));
     return { b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(fmt_value) }), ctx };
@@ -946,7 +946,7 @@ void BodyEmitter::lower_scanf(Index i) {
     std::vector<OutputArg>       dests;
     dests.reserve(n);
     if (n > 0) {
-        arr = b_.CreateAlloca(sty, b_.getInt32(n), "scan_args");
+        arr = entry_alloca(llvm::ArrayType::get(sty, n), "scan_args");
         for (uint32_t k = 0; k < n; ++k) {
             const OutputArg& out = dests.emplace_back(output_arg(outs[k]));
             const Guarded&   lv  = out.lv;
@@ -1085,7 +1085,7 @@ void BodyEmitter::lower_value_plusargs(Index i) {
         two_state = !dest.four_state;
     }
     llvm::StructType* sty = scan_arg_struct_ty();
-    llvm::Value*      arg = b_.CreateAlloca(sty, nullptr, "plusarg_val");
+    llvm::Value*      arg = entry_alloca(sty, "plusarg_val");
     b_.CreateStore(mm, b_.CreateStructGEP(sty, arg, 0));
     b_.CreateStore(z, b_.CreateStructGEP(sty, arg, 1));
     b_.CreateStore(b_.getInt32(width), b_.CreateStructGEP(sty, arg, 2));
@@ -1104,7 +1104,7 @@ void BodyEmitter::lower_value_plusargs(Index i) {
 
 std::pair<llvm::Value*, uint32_t> BodyEmitter::spill_ascii(Index v, const char* name) {
     const uint32_t bytes = std::max<uint32_t>((type_of(v).width + 7) / 8, 1);
-    llvm::Value*   buf   = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(bytes), name);
+    llvm::Value*   buf   = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), bytes), name);
     b_.CreateAlignedStore(must_of(v), buf, llvm::Align(1));
     return { buf, bytes };
 }
@@ -1478,7 +1478,7 @@ void BodyEmitter::lower_readmem(Index i) {
         path_len            = b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { handle }), b_.getInt32Ty());
     } else {
         const uint32_t fbytes = std::max<uint32_t>((fty.width + 7) / 8, 1);
-        path                  = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(fbytes), "readmem.path");
+        path                  = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), fbytes), "readmem.path");
         path_len              = b_.getInt32(fbytes);
         b_.CreateAlignedStore(must_of(fname), path, llvm::Align(1));
     }

@@ -8,8 +8,7 @@ namespace clotho::ir::backend {
 // the caller stores its handle here before suspending; the task reads it to resume the caller.
 llvm::Value* BodyEmitter::record_slot() {
     if (coro().record == nullptr) {
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        coro().record = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "task_record");
+        coro().record = entry_alloca(llvm::PointerType::getUnqual(ctx_), "task_record");
     }
     return coro().record;
 }
@@ -35,9 +34,9 @@ llvm::StructType* DesignEmitter::fork_record_ty(bool detached) {
 // heap join record an aborted parent can find to detach from still-live children.
 llvm::Value* BodyEmitter::fork_live_slot() {
     if (coro().fork_live == nullptr) {
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        LlvmBuilder ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         auto*             ptr = llvm::PointerType::getUnqual(ctx_);
-        coro().fork_live      = ab.CreateAlloca(ptr, nullptr, "fork_live");
+        coro().fork_live      = entry_alloca(ptr, "fork_live");
         ab.CreateStore(llvm::ConstantPointerNull::get(ptr), coro().fork_live);
     }
     return coro().fork_live;
@@ -67,15 +66,14 @@ void BodyEmitter::emit_fork_record_abandon() {
 
 llvm::Value* BodyEmitter::fork_record_slot() {
     if (coro().fork_record == nullptr) {
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        coro().fork_record = ab.CreateAlloca(design_.fork_record_ty(false), nullptr, "fork_record");
+        coro().fork_record = entry_alloca(design_.fork_record_ty(false), "fork_record");
     }
     return coro().fork_record;
 }
 
 // Drop one reference to a heap fork record, freeing it at zero. Never emitted for `join`.
 // Nothing may touch the record after this call.
-void BodyEmitter::emit_fork_record_release(llvm::IRBuilder<>& b, llvm::Value* rec) {
+void BodyEmitter::emit_fork_record_release(LlvmBuilder& b, llvm::Value* rec) {
     auto*           rty  = design_.fork_record_ty(true);
     auto*           i32  = b.getInt32Ty();
     llvm::Value*    rp   = b.CreateStructGEP(rty, rec, 3);
@@ -781,8 +779,7 @@ void BodyEmitter::emit_proc_complete() {
         return;
     }
     // FINISHED or KILLED is decided by the runtime from the abort mark; one hook for both.
-    llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-    llvm::Value*      forkw = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "fork_waiters");
+    llvm::Value*      forkw = entry_alloca(llvm::PointerType::getUnqual(ctx_), "fork_waiters");
     // Notify before the state is written: a woken thread cannot run until this one has left.
     emit_proc_status_notify(pcb_);
     llvm::Value* waiters    = b_.CreateCall(RUNTIME_FN(rt_proc_complete), { pcb_, forkw });
@@ -802,8 +799,7 @@ void BodyEmitter::emit_pcb_acts_link() {
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
 
-    llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-    coro().acts_node = ab.CreateAlloca(nty, nullptr, "acts_node");
+    coro().acts_node = entry_alloca(nty, "acts_node");
 
     b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, coro().acts_node, 2));
     b_.CreateStore(awaiter(), b_.CreateStructGEP(nty, coro().acts_node, 3));
@@ -993,8 +989,7 @@ void BodyEmitter::lower_proc_kill(llvm::Value* target, bool with_self, bool bran
 }
 
 llvm::Value* BodyEmitter::proc_wait_node() {
-    llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-    return ab.CreateAlloca(event_node_ty(), nullptr, "await_node");
+    return entry_alloca(event_node_ty(), "await_node");
 }
 
 // `process::self()`, `p.status()`, `p.get_randstate()` (LRM 9.7).
@@ -1375,8 +1370,8 @@ llvm::StructType* Emitter::sync_node_ty() {
 llvm::Value* BodyEmitter::sync_wait_node(uint32_t site) {
     auto [it, fresh] = coro().sync_nodes.try_emplace(site, nullptr);
     if (fresh) {
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        auto*             node = ab.CreateAlloca(sync_node_ty(), nullptr, "sync_node");
+        LlvmBuilder ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        llvm::Value*      node = entry_alloca(sync_node_ty(), "sync_node");
         ab.CreateStore(llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)),
                        ab.CreateStructGEP(sync_node_ty(), node, kSyncQHead));
         it->second = node;
@@ -1622,7 +1617,7 @@ llvm::Value* BodyEmitter::disable_target_value(uint32_t t) {
     return b_.getInt32(t);
 }
 
-llvm::Value* BodyEmitter::disable_slot(llvm::IRBuilder<>&     b,
+llvm::Value* BodyEmitter::disable_slot(LlvmBuilder&     b,
                                    llvm::GlobalVariable*& gv,
                                    const char*            name,
                                    llvm::Type*            elem,
@@ -1644,7 +1639,7 @@ llvm::StructType* DesignEmitter::disable_node_ty() {
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, b_.getInt32Ty() });
 }
 
-llvm::Value* BodyEmitter::disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t) {
+llvm::Value* BodyEmitter::disable_head_ptr(LlvmBuilder& b, uint32_t t) {
     auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
     return disable_slot(b, decls_.disable_head_gv, "head", ptr_ty, llvm::ConstantPointerNull::get(ptr_ty), t);
 }

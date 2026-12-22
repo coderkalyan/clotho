@@ -15,6 +15,7 @@
 #include <llvm/CodeGen/MachineModuleInfo.h>
 #include <llvm/CodeGen/Passes.h>
 #include <llvm/CodeGen/TargetPassConfig.h>
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/Support/CommandLine.h>
@@ -277,8 +278,24 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
         if (llvm::verifyModule(*mod, &llvm::errs())) {
             return {};
         }
+        assert_static_allocas(*mod);
     }
     return built;
+}
+
+void assert_static_allocas(const llvm::Module& m) {
+    bool static_only = true;
+    for (const llvm::Function& fn : m) {
+        for (const llvm::Instruction& inst : llvm::instructions(fn)) {
+            const auto* slot = llvm::dyn_cast<llvm::AllocaInst>(&inst);
+            if (slot != nullptr && !slot->isStaticAlloca()) {
+                llvm::errs() << "llvm backend: function '" << fn.getName()
+                             << "' allocates stack outside its entry block or of run-time size:" << inst << '\n';
+                static_only = false;
+            }
+        }
+    }
+    assert(static_only && "every alloca of generated code is static (Backend::entry_alloca)");
 }
 
 BuiltDesign build_modules(Module&                    m,

@@ -348,7 +348,7 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     b_.SetInsertPoint(start_bb);
     // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
     if (design_.queries_->proc_draws_rng(proc_index)) {
-        rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
+        rng_slot_ = entry_alloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, b_.CreateZExt(proc_index_value(proc_index), b_.getInt64Ty()) });
     } else {
         rng_slot_ = design_.sym(design_.rng_global_);
@@ -726,7 +726,7 @@ void BodyEmitter::make_vtable_entries() {
         llvm::Function* callee = design_.fn_decls_[static_cast<uint32_t>(fid)];
         auto*           thunk  = llvm::Function::Create(callee->getFunctionType(), llvm::Function::InternalLinkage,
                                                         callee->getName() + ".vt", env_->llmod);
-        llvm::IRBuilder<> tb(llvm::BasicBlock::Create(ctx_, "entry", thunk));
+        LlvmBuilder tb(llvm::BasicBlock::Create(ctx_, "entry", thunk));
         std::vector<llvm::Value*> args;
         for (llvm::Argument& arg : thunk->args()) {
             args.push_back(&arg);
@@ -1001,9 +1001,8 @@ void BodyEmitter::lower_function(FunctionId id) {
     }
     wheel_ = design_.sched_state_.wheel_gv != nullptr ? design_.sym(design_.sched_state_.wheel_gv) : nullptr;
 
-    frame_ = b_.CreateAlloca(frame_ty_, nullptr, "frame");
-    fn_exit_->result =
-      fn_->getReturnType()->isVoidTy() ? nullptr : b_.CreateAlloca(fn_->getReturnType(), nullptr, "result");
+    frame_           = entry_alloca(frame_ty_, "frame");
+    fn_exit_->result = fn_->getReturnType()->isVoidTy() ? nullptr : entry_alloca(fn_->getReturnType(), "result");
     fn_exit_->copyout_bb  = llvm::BasicBlock::Create(ctx_, "fn.copyout");
     fn_exit_->teardown_bb = llvm::BasicBlock::Create(ctx_, "fn.teardown");
     // Bind ref formals before build_str_temps so concat forwarding uses the passed pointer.
@@ -1146,13 +1145,12 @@ void BodyEmitter::lower_task(FunctionId id) {
         emit_gc_frame_link(size);
     }
 
-    // Placed after coro.begin so CoroSplit spills both into the coroutine frame.
-    frame_     = b_.CreateAlloca(frame_ty_, nullptr, "frame");
-    sched_ptr_ = b_.CreateAlloca(sched_word_ty(), nullptr, "task_sched");
+    frame_     = entry_alloca(frame_ty_, "frame");
+    sched_ptr_ = entry_alloca(sched_word_ty(), "task_sched");
     // LRM 16.4.2. Read in the ramp while the caller is running; republish after each park.
     llvm::Value* gen_cell = nullptr;
     if (decls_.gen_gv != nullptr && design_.fn_needs_gen(id)) {
-        gen_slot_ = b_.CreateAlloca(raw_ptr_ty(), nullptr, "gen");
+        gen_slot_ = entry_alloca(raw_ptr_ty(), "gen");
         llvm::Value* init;
         if (f.is_fork_child && design_.facts_.fn_report[static_cast<uint32_t>(id)] != 0) {
             gen_cell = init = b_.CreateCall(RUNTIME_FN(rt_gen_cell_alloc), {});
@@ -1163,17 +1161,16 @@ void BodyEmitter::lower_task(FunctionId id) {
         }
         b_.CreateStore(init, gen_slot_);
     }
-    // And, for a task some `disable` names, this activation's list node — same
-    // placement and for the same reason: a `disable` reads it while we are parked.
+    // And, for a task some `disable` names, this activation's list node.
     coro().disable_node =
-      f.disable_target != kNoDisableTarget ? b_.CreateAlloca(design_.disable_node_ty(), nullptr, "disable_node") : nullptr;
+      f.disable_target != kNoDisableTarget ? entry_alloca(design_.disable_node_ty(), "disable_node") : nullptr;
     // The RNG (LRM 18.13). A fork child or runtime-ramped body seeds its own state
     // from one draw (LRM 18.14.1), since it can outlive the ramp.
     rng_slot_ = fn_->getArg(1);
     rng_slot_->setName("rng");
     if (design_.queries_->fn_owns_rng(id)) {
         llvm::Value* seed = emit_xoshiro_next(rng_slot_);
-        rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
+        rng_slot_ = entry_alloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });
     }
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
@@ -1195,11 +1192,11 @@ void BodyEmitter::lower_task(FunctionId id) {
     // LRM 9.6.2. Join enclosing block target lists in the ramp so a disable hits queued children.
     // Publish a 1 scheduled flag while queued so force-wake only marks without double-pushing.
     if (f.is_fork_child && design_.design_uses_disable_ && !f.fork_targets.empty()) {
-        llvm::IRBuilder<>  ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        llvm::Value* const spawn_sched = ab.CreateAlloca(sched_word_ty(), nullptr, "spawn_sched");
+        LlvmBuilder  ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        llvm::Value* const spawn_sched = entry_alloca(sched_word_ty(), "spawn_sched");
         b_.CreateStore(b_.getInt64(1), spawn_sched);
         for (const uint32_t target : f.fork_targets) {
-            llvm::Value* node = ab.CreateAlloca(design_.disable_node_ty(), nullptr, "fork_node");
+            llvm::Value* node = entry_alloca(design_.disable_node_ty(), "fork_node");
             emit_disable_link(target, node, spawn_sched, /*ends_thread=*/true);
             coro().fork_disable_nodes.emplace_back(target, node);
         }
@@ -1650,7 +1647,7 @@ void BodyEmitter::lower_call_common(Index               i,
         auto*        st  = design_.agg_storage_ty(f.return_type);
         llvm::Value* tmp = member_.agg_elem_rets[static_cast<uint32_t>(i)];
         if (tmp == nullptr) {
-            tmp = b_.CreateAlloca(st, nullptr, "call.agg.ret");
+            tmp = entry_alloca(st, "call.agg.ret");
         }
         argv.push_back(tmp);
         b_.CreateCall(fnty, callee, argv);
@@ -1865,9 +1862,9 @@ llvm::Value* BodyEmitter::build_rt_args(std::span<const Index> args, std::span<c
     }
 
     llvm::StructType* sty    = arg_struct_ty();
-    llvm::Value*      arr    = b_.CreateAlloca(sty, b_.getInt32(n), "fmt_args");
+    llvm::Value*      arr    = entry_alloca(llvm::ArrayType::get(sty, n), "fmt_args");
     auto*             i64    = b_.getInt64Ty();
-    llvm::Value*      planes = total != 0 ? b_.CreateAlloca(i64, b_.getInt32(total), "fmt_planes") : nullptr;
+    llvm::Value*      planes = total != 0 ? entry_alloca(llvm::ArrayType::get(i64, total), "fmt_planes") : nullptr;
     auto*             null   = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
 
     uint32_t off = 0;

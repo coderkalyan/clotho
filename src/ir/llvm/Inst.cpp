@@ -171,7 +171,7 @@ void BodyEmitter::build_str_temps() {
             set_str(i, lv_string_ptr(lv, StringUse::Place));
             continue;
         }
-        auto* temp = b_.CreateAlloca(str_slot_ty(), nullptr, "str.tmp");
+        auto* temp = entry_alloca(str_slot_ty(), "str.tmp");
         temp->setAlignment(llvm::Align(alignof(rt_string)));
         emit_str_init(temp);
         set_str(i, temp);
@@ -1048,7 +1048,7 @@ void BodyEmitter::lower_inst(Index i) {
             llvm::Value* ng = make_gv(ptr_arr, llvm::ConstantArray::get(ptr_arr, names), "clotho.enum.names");
             llvm::Value* lg = make_gv(len_arr, llvm::ConstantArray::get(len_arr, lens), "clotho.enum.lens");
             const uint32_t spill  = plane_bytes(type_of(p.op_extra.op).width);
-            llvm::Value*   valbuf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(spill), "enum.val");
+            llvm::Value*   valbuf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), spill), "enum.val");
             b_.CreateAlignedStore(must_of(p.op_extra.op), valbuf, llvm::Align(1));
             b_.CreateCall(RUNTIME_FN(rt_enum_name),
                           { str_of(i),
@@ -1131,7 +1131,7 @@ void BodyEmitter::lower_inst(Index i) {
             // X bits read as 0 because the runtime reads must-bits only.
             const ValueType t   = type_of(p.unary);
             const uint32_t pb  = plane_bytes(t.width);
-            llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.pack");
+            llvm::Value*   buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.pack");
             b_.CreateAlignedStore(must_of(p.unary), buf, llvm::Align(1));
             b_.CreateCall(RUNTIME_FN(rt_string_from_packed), { str_of(i), buf, b_.getInt32(t.width),
                                                   alloc_site_global(loc_text(i), "string") });
@@ -1140,7 +1140,7 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::StrToPacked: {
             const ValueType to  = value_type_of(mod_.pool, p.op_type.type);
             const uint32_t pb  = plane_bytes(to.width);
-            llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.unpack");
+            llvm::Value*   buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.unpack");
             b_.CreateCall(RUNTIME_FN(rt_string_to_packed), { str_of(p.op_type.op), buf, b_.getInt32(to.width) });
             llvm::Value* v = b_.CreateAlignedLoad(int_ty(to.width), buf, llvm::Align(1));
             set_value(i, known_plane(v, to.four_state));
@@ -1150,7 +1150,7 @@ void BodyEmitter::lower_inst(Index i) {
             // The runtime keeps 0x00 bytes because a stream has a known bit count.
             const ValueType t   = type_of(p.binary.r);
             const uint32_t pb  = plane_bytes(t.width);
-            llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.append");
+            llvm::Value*   buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.append");
             b_.CreateAlignedStore(must_of(p.binary.r), buf, llvm::Align(1));
             const Guarded alv  = place(p.binary.l, Access::Create);
             llvm::Value*  snap = str_chg_snapshot(alv);
@@ -1695,7 +1695,7 @@ void BodyEmitter::lower_string_concat(Index i) {
     const auto           parts  = ir_->operands(i, scratch);
     const auto           n      = static_cast<uint32_t>(parts.size());
     auto*                arr_ty = llvm::ArrayType::get(llvm::PointerType::getUnqual(ctx_), n);
-    llvm::Value*         arr    = b_.CreateAlloca(arr_ty, nullptr, "str.parts");
+    llvm::Value*         arr    = entry_alloca(arr_ty, "str.parts");
     for (uint32_t k = 0; k < n; ++k) {
         b_.CreateStore(str_of(parts[k]),
                        b_.CreateInBoundsGEP(arr_ty, arr, { b_.getInt32(0), b_.getInt32(k) }));
@@ -2186,8 +2186,7 @@ void BodyEmitter::lower_named_block(Index i) {
 llvm::Value* BodyEmitter::block_node(uint32_t label) {
     auto [it, fresh] = coro().block_nodes.try_emplace(label, nullptr);
     if (fresh) {
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        it->second = ab.CreateAlloca(design_.disable_node_ty(), nullptr, "block_node");
+        it->second = entry_alloca(design_.disable_node_ty(), "block_node");
     }
     return it->second;
 }

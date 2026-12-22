@@ -944,15 +944,8 @@ llvm::Value* BodyEmitter::ref_witness_chain(const RefActual& ra) {
     }
     auto* const pair  = ref_witness_ty();
     auto* const arr   = llvm::ArrayType::get(pair, ra.epochs.size() + 1);
-    llvm::Value* chain = nullptr;
-    if (in_coroutine_body()) {
-        // Frame-resident, like the task-call record: a task's frame is what the
-        // callee reads through while the caller is suspended inside the call.
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        chain = ab.CreateAlloca(arr, nullptr, "ref.chain");
-    } else {
-        chain = entry_alloca(arr, "ref.chain");
-    }
+    // In a coroutine the callee reads this through the caller's frame while suspended.
+    llvm::Value* chain = entry_alloca(arr, "ref.chain");
     for (size_t lvl = 0; lvl < ra.epochs.size(); ++lvl) {
         b_.CreateStore(ra.epochs[lvl], b_.CreateInBoundsGEP(arr, chain, { b_.getInt32(0), b_.getInt32(static_cast<uint32_t>(lvl)), b_.getInt32(0) }));
         b_.CreateStore(ra.expects[lvl], b_.CreateInBoundsGEP(arr, chain, { b_.getInt32(0), b_.getInt32(static_cast<uint32_t>(lvl)), b_.getInt32(1) }));

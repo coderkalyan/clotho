@@ -320,14 +320,14 @@ private:
 
     void emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::Value* x, const TraceSeen& seen);
 
-    void emit_trace_spawn(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t origin, const std::string& where,
+    void emit_trace_spawn(LlvmBuilder& b, llvm::Value* a, uint32_t origin, const std::string& where,
                           llvm::Value* parent);
 
     llvm::Constant* emit_trace_park(const TracePark& park);
 
-    void emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceCause& why);
+    void emit_trace_wake(LlvmBuilder& b, llvm::Value* a, const TraceCause& why);
 
-    llvm::Value* emit_trace_dispatch(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t how);
+    llvm::Value* emit_trace_dispatch(LlvmBuilder& b, llvm::Value* a, uint32_t how);
 
     void emit_trace_resume(llvm::Value* a, llvm::Constant* control);
 
@@ -652,22 +652,22 @@ private:
     static constexpr uint32_t kRingReInactive  = 3;
     static constexpr uint32_t kRingWaitDynamic = 4;
 
-    void emit_ring_full_check(llvm::IRBuilder<>& b, llvm::Value* head_ptr, llvm::Value* tail,
+    void emit_ring_full_check(LlvmBuilder& b, llvm::Value* head_ptr, llvm::Value* tail,
                               llvm::Value* ring);
 
-    void emit_len_full_check(llvm::IRBuilder<>& b, llvm::Value* len, llvm::Value* cap, uint32_t which);
+    void emit_len_full_check(LlvmBuilder& b, llvm::Value* len, llvm::Value* cap, uint32_t which);
 
-    llvm::Value* ring_mask(llvm::IRBuilder<>& b);
+    llvm::Value* ring_mask(LlvmBuilder& b);
 
-    void emit_active_push(llvm::IRBuilder<>& b, llvm::Value* handle);
+    void emit_active_push(LlvmBuilder& b, llvm::Value* handle);
 
-    void emit_inactive_push(llvm::IRBuilder<>& b, llvm::Value* handle);
+    void emit_inactive_push(LlvmBuilder& b, llvm::Value* handle);
 
-    void emit_reactive_push(llvm::IRBuilder<>& b, llvm::Value* handle);
+    void emit_reactive_push(LlvmBuilder& b, llvm::Value* handle);
 
-    void emit_re_inactive_push(llvm::IRBuilder<>& b, llvm::Value* handle);
+    void emit_re_inactive_push(LlvmBuilder& b, llvm::Value* handle);
 
-    void emit_reactive_cont_push(llvm::IRBuilder<>& b, llvm::Value* handle);
+    void emit_reactive_cont_push(LlvmBuilder& b, llvm::Value* handle);
 
     // -- Where a parked coroutine comes back --
 
@@ -680,27 +680,27 @@ private:
 
     bool reactive_home() const;
 
-    llvm::Value* tag_reactive_home(llvm::IRBuilder<>& b, llvm::Value* handle, bool reactive, bool continuous = false);
+    llvm::Value* tag_reactive_home(LlvmBuilder& b, llvm::Value* handle, bool reactive, bool continuous = false);
 
     llvm::Value* home_ptr();
 
-    llvm::Value* current_home(llvm::IRBuilder<>& b);
+    llvm::Value* current_home(LlvmBuilder& b);
 
     bool in_coroutine_body() const;
 
     llvm::Value* callee_home();
 
-    llvm::Value* parked_handle(llvm::IRBuilder<>& b, llvm::Value* handle);
+    llvm::Value* parked_handle(LlvmBuilder& b, llvm::Value* handle);
 
-    void emit_wake_push(llvm::IRBuilder<>& b, llvm::Value* parked, const TraceCause& why);
+    void emit_wake_push(LlvmBuilder& b, llvm::Value* parked, const TraceCause& why);
 
-    void emit_zero_delay_push(llvm::IRBuilder<>& b, llvm::Value* handle);
+    void emit_zero_delay_push(LlvmBuilder& b, llvm::Value* handle);
 
-    void emit_region_push(llvm::IRBuilder<>& b, llvm::Value* handle);
+    void emit_region_push(LlvmBuilder& b, llvm::Value* handle);
 
     // LRM 24.3.1, 16.17. Branch (not select) because active and reactive use different data structures.
     template<typename Reactive, typename Active>
-    void emit_by_home(llvm::IRBuilder<>& b, Reactive&& reactive, Active&& active) {
+    void emit_by_home(LlvmBuilder& b, Reactive&& reactive, Active&& active) {
         // No reactive region set in this design at all: nothing was ever tagged,
         // neither reactive queue exists, and there is no choice to make.
         if (!body_home_is_runtime_ || !design_.design_uses_reactive_) {
@@ -1591,7 +1591,7 @@ private:
 
     llvm::Value* fork_record_slot();
 
-    void emit_fork_record_release(llvm::IRBuilder<>& b, llvm::Value* rec);
+    void emit_fork_record_release(LlvmBuilder& b, llvm::Value* rec);
 
     void lower_fork_inst(Index i);
 
@@ -1936,10 +1936,10 @@ private:
 
     void lower_sync_ctl(Index i);
 
-    llvm::Value* disable_slot(llvm::IRBuilder<>& b, llvm::GlobalVariable*& gv, const char* name,
+    llvm::Value* disable_slot(LlvmBuilder& b, llvm::GlobalVariable*& gv, const char* name,
                               llvm::Type* elem, llvm::Constant* init, uint32_t target);
 
-    llvm::Value* disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t);
+    llvm::Value* disable_head_ptr(LlvmBuilder& b, uint32_t t);
 
     void emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag = nullptr, bool ends_thread = false);
 
