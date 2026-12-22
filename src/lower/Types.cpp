@@ -13,9 +13,7 @@ namespace clotho::lower {
 // elements, and an associative-array leaf (P3) gets a count-prefixed
 // `(key, value)` list in the nested map's own sorted-key order -- all nested
 // through structs and fixed arrays to any depth, completing LRM 7.8.5's own
-// example (`struct { byte B; int I[*]; }`). The backend classifies the whole
-// key type as fixed or variable and picks the matching encoder
-// (ir/llvm/Backend.h AssocKeyInfo::is_variable). A `real` leaf makes the index
+// example (`struct { byte B; int I[*]; }`). A `real` leaf makes the index
 // type illegal outright ("real or shortreal data types, or a type containing
 // a real or shortreal, shall be an illegal index type").
 void Lowerer::guard_agg_key_leaves(const slang::ast::Type& kt, ir::Ref kr) {
@@ -217,9 +215,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
                 // union (one flat is_packed integral value), a queue / dynamic array (P2)
                 // count-prefixes its normalized elements the same way a string
                 // length-prefixes its bytes (P1), and an associative array (P3)
-                // count-prefixes its (key, value) pairs in sorted-key order -- all fall
-                // into assoc_key_info's integral-width branch or its variable-length
-                // walk below.
+                // count-prefixes its (key, value) pairs in sorted-key order.
                 fail("associative array key type is not supported (integral, enum, "
                      "packed, string, class handle, chandle, event, virtual interface, "
                      "unpacked union, unpacked struct / array, queue, dynamic array, "

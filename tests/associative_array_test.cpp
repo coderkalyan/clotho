@@ -2492,6 +2492,50 @@ TEST_CASE("assoc traversal into an element that does not exist writes nothing") 
     CHECK(run_capture(src) == "1 1 1\n1 0 0\n");
 }
 
+// A module variable of an unpacked array type is stored without what its elements cannot
+// need, and is a key like any other: an element with an x or z bit makes the index invalid
+// (LRM 7.8.4), and a key that is itself an entry is read first.
+TEST_CASE("assoc keys that are array variables and entries of other arrays") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef logic [7:0] bytes_t[4];
+            typedef string names_t[2];
+            typedef struct { string s; int i; } pair_t;
+            logic [7:0] known[4], unknown[4], grid[2][4];
+            string      names[2];
+            pair_t      pairs[int], p;
+            int         a[bytes_t], n[names_t], by_pair[pair_t];
+            initial begin
+                foreach (known[i]) known[i] = 8'(i + 1);
+                unknown = known;
+                grid[1] = known;
+                a[known] = 7;
+                $display("%0d %0d %0d", a[unknown], a[grid[1]], a.exists(grid[0]));
+                unknown[2] = 8'b1x;
+                a[unknown] = 8;
+                $display("%0d %0d %0d", a.num(), a[unknown], a.exists(unknown));
+                known[0] = 9;
+                void'(a.last(known));
+                $display("%0d %0d", known[0], known[3]);
+                names[1] = "b"; n[names] = 3;
+                names[0] = "a"; n[names] = 4;
+                foreach (n[k]) $display("'%s' '%s' %0d", k[0], k[1], n[k]);
+                p = '{"x", 1}; pairs[5] = p; by_pair[p] = 6;
+                $display("%0d %0d", by_pair[pairs[5]], by_pair[pairs[6]]);
+                by_pair[pairs[6]] = 2;
+                p = '{"", 0};
+                $display("%0d %0d", by_pair[p], pairs.num());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "7 7 0\n"
+                              "1 0 0\n"
+                              "1 4\n"
+                              "'' 'b' 3\n'a' 'b' 4\n"
+                              "6 0\n"
+                              "2 1\n");
+}
+
 // -- The key format of docs/design/containers.md, "Associative-array keys" --
 //
 // The order of a traversal, the collector's walk over a key and an address of $readmem all
@@ -2652,4 +2696,58 @@ TEST_CASE("assoc key bytes: strings, containers and repeated leaves") {
         const uint8_t three[3] = { 9, 8, 7 };
         CHECK(key_bytes(table_of({ &run, 1 }, 3), three) == "090807");
     }
+}
+
+// The order the format gives, over what a design can declare: signed before unsigned bias,
+// members in declaration order, a string and a queue by length first, a nested array by its
+// entry count first.
+TEST_CASE("assoc key order: struct and container keys traverse in the order of their bytes") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef struct { logic signed [39:0] s; bit [64:0] u; } wide_t;
+            typedef struct { string s; shortint a[2]; } text_t;
+            typedef shortint list_t[$];
+            typedef struct { byte b; bit [3:0] n; } cell_t;
+            typedef cell_t grid_t[2];
+            typedef int map_t[int];
+            int    w[wide_t], t[text_t], l[list_t], g[grid_t], h[map_t];
+            wide_t wk; text_t tk; list_t lk; grid_t gk; map_t hk;
+            initial begin
+                wk = '{1, 65'h1_0000_0000_0000_0000}; w[wk] = 4;
+                wk = '{1, 65'h0_ffff_ffff_ffff_ffff}; w[wk] = 3;
+                wk = '{-1, 65'd0};                    w[wk] = 2;
+                wk = '{40'sh80_0000_0000, 65'd9};     w[wk] = 1;
+                foreach (w[k]) $write("%0d ", w[k]);
+                $display;
+                tk = '{"b", '{0, 0}};    t[tk] = 4;
+                tk = '{"a", '{5, -2}};   t[tk] = 2;
+                tk = '{"a", '{5, 3}};    t[tk] = 3;
+                tk = '{"", '{9, 9}};     t[tk] = 1;
+                tk = '{"aa", '{-9, 0}};  t[tk] = 5;
+                foreach (t[k]) $write("%0d ", t[k]);
+                $display;
+                lk = '{-5, 1};  l[lk] = 3;
+                lk = '{7};      l[lk] = 2;
+                lk = '{-7};     l[lk] = 1;
+                lk = '{4, -9};  l[lk] = 4;
+                foreach (l[k]) $write("%0d ", l[k]);
+                $display;
+                gk = '{'{-1, 4'd2}, '{0, 4'd0}};  g[gk] = 2;
+                gk = '{'{-1, 4'd1}, '{9, 4'd9}};  g[gk] = 1;
+                gk = '{'{3, 4'd0}, '{-8, 4'd1}};  g[gk] = 3;
+                foreach (g[k]) $write("%0d ", g[k]);
+                $display;
+                hk.delete(); hk[5] = 1;              h[hk] = 2;
+                hk.delete(); hk[-5] = 1;             h[hk] = 1;
+                hk.delete(); hk[-9] = 0; hk[-8] = 0; h[hk] = 3;
+                foreach (h[k]) $write("%0d ", h[k]);
+                $display;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 2 3 4 \n"
+                              "1 2 3 4 5 \n"
+                              "1 2 3 4 \n"
+                              "1 2 3 \n"
+                              "1 2 3 \n");
 }

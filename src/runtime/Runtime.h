@@ -1242,8 +1242,7 @@ enum {
 // a table of offsets, because a key that holds a string or a container has no
 // fixed layout (containers.md): the collector walks the bytes the way the
 // serializer wrote them. A bare handle key is the one-word program { handle }.
-// A handle is 8 big-endian bytes and unsigned, so there is no sign flip to undo
-// (emit_key_bytes).
+// A handle is 8 big-endian bytes and unsigned, so there is no sign flip to undo.
 struct rt_elem_ops {
     uint32_t            kind;
     uint32_t            nleaves; // rt_elem_aggregate only
@@ -1571,37 +1570,7 @@ void rt_queue_sort(rt_queue* h, const rt_elem_ops* ops, uint32_t kind, uint32_t 
                    uint32_t rev);
 void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* rng);
 
-// -- Associative-array key scratch buffer --
-//
-// A FIXED key (every leaf integral / handle-shaped) normalizes into a
-// compile-time-sized entry-block alloca with no runtime call, unchanged from
-// before this existed. A VARIABLE key -- one containing a string / queue /
-// dynamic-array / associative-array leaf -- has no such bound, so the backend
-// builds it here instead: a growable buffer with mark/pop scoping, since key
-// construction nests (an assoc-bearing key iterates a map whose own entries
-// are themselves normalized spans). Process-global, like every other piece of
-// clotho's single-threaded simulation state.
-
-// Returns a mark: the buffer's current length, to `end` back to later.
-uint32_t rt_keybuf_begin(void);
-
-// Appends `len` bytes to the buffer's tail.
-void rt_keybuf_append(const void* bytes, uint32_t len);
-
-// The bytes appended since `mark`: a span into the buffer's storage, valid
-// until the next rt_keybuf_append (which may reallocate) or a `rt_keybuf_end`
-// that pops back over it.
-void rt_keybuf_span(uint32_t mark, const uint8_t** out_ptr, uint32_t* out_len);
-
-// Pops the buffer back to `mark`, discarding everything appended since. Does
-// not free the underlying storage, so a span already read via rt_keybuf_span
-// stays valid in memory (though logically popped) until the next append.
-void rt_keybuf_end(uint32_t mark);
-
-// Whole-associative-array equality (LRM 11.4.5 / 7.9, P4a): 1 if two spans are
-// byte-identical, else 0. The backend builds each side's span with the P3
-// assoc-key canonical serializer (count || sorted (key, value) pairs), so
-// byte identity here is exactly map-content equality.
+// 1 if two associative-array keys have the same bytes, else 0.
 uint32_t rt_key_span_eq(const uint8_t* a, uint32_t alen, const uint8_t* b, uint32_t blen);
 
 // -- Associative-array key tables --
@@ -1683,10 +1652,11 @@ void rt_key_decode(const rt_key_table* t, const uint8_t* bytes, uint32_t len, vo
 // ownership model as the other containers): `impl` is null for the empty map,
 // else points at a heap AssocMap (an ankerl map of normalized-key-bytes ->
 // element slot bytes, plus a lazily-rebuilt sorted key index for ordered
-// traversal). Keys reach the runtime as normalized order-preserving byte spans
-// built by the backend (docs/design/containers.md) — the runtime is
-// key-kind-agnostic: it hashes the span, compares with memcmp, and sorts
-// lexicographically. Copies are eager deep copies; handles never share storage.
+// traversal). A key is an order-preserving byte string (docs/design/containers.md):
+// the map hashes it, compares with memcmp and sorts lexicographically, whatever
+// the key's type. Generated code makes the bytes of an integral or string key; the
+// rt_assoc_*_raw functions make those of any other. Copies are eager deep copies;
+// handles never share storage.
 typedef struct rt_assoc {
     void* impl;
     // Relocation epoch: bumped by an entry-creating put / default_ptr and by

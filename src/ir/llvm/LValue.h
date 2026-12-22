@@ -99,10 +99,8 @@ struct LValueInfo {
     std::vector<llvm::Value*> epoch_chain;
     // An associative-array element target (LRM 7.8/7.9). The element pointer is
     // not yet resolved: get_ptr (read) vs put_ptr (write) depends on Load/Store
-    // context. The key is normalized inside assoc_elem_lvalue rather than here
-    // because a variable key normalizes into shared scratch that a second resolution
-    // of the same AssocSelect could overwrite. A Load resolves via rt_assoc_get_ptr
-    // (absent -> element default); a Store via rt_assoc_put_ptr.
+    // context, and assoc_elem_lvalue reads the key at that point too. A Load resolves
+    // via rt_assoc_get_ptr (absent -> element default); a Store via rt_assoc_put_ptr.
     bool            is_assoc       = false;
     llvm::Value*    assoc_handle   = nullptr;
     Index           assoc_key_arg  = Index{ 0 };

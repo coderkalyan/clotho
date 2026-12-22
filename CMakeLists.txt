@@ -652,6 +652,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Feedback.cpp
   src/ir/llvm/GcEmit.cpp
   src/ir/llvm/Inst.cpp
+  src/ir/llvm/KeyTables.cpp
   src/ir/llvm/LlvmBackend.cpp
   src/ir/llvm/Ops.cpp
   src/ir/llvm/Processes.cpp
