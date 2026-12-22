@@ -7,11 +7,11 @@ namespace clotho::ir::backend {
 // The caller's task-call record: a frame-resident alloca reused per call. On a blocking call
 // the caller stores its handle here before suspending; the task reads it to resume the caller.
 llvm::Value* Backend::record_slot() {
-    if (record_ == nullptr) {
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
-        record_ = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "task_record");
+    if (coro().record == nullptr) {
+        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        coro().record = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "task_record");
     }
-    return record_;
+    return coro().record;
 }
 
 // Fork join-record type: { i32 count, ptr parent, i32 wake_at, i32 refs }. `wake_at` is the
@@ -34,18 +34,18 @@ llvm::StructType* Backend::fork_record_ty(bool detached) {
 // a `join` completes before the next fork at the same level). For process control: also the
 // heap join record an aborted parent can find to detach from still-live children.
 llvm::Value* Backend::fork_live_slot() {
-    if (fork_live_ == nullptr) {
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+    if (coro().fork_live == nullptr) {
+        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         auto*             ptr = llvm::PointerType::getUnqual(ctx_);
-        fork_live_            = ab.CreateAlloca(ptr, nullptr, "fork_live");
-        ab.CreateStore(llvm::ConstantPointerNull::get(ptr), fork_live_);
+        coro().fork_live      = ab.CreateAlloca(ptr, nullptr, "fork_live");
+        ab.CreateStore(llvm::ConstantPointerNull::get(ptr), coro().fork_live);
     }
-    return fork_live_;
+    return coro().fork_live;
 }
 
 // Null the record's `parent` so a surviving child wakes nobody, then drop the reference.
 void Backend::emit_fork_record_abandon() {
-    if (!design_uses_process_ || fork_live_ == nullptr) {
+    if (!design_uses_process_ || coro().fork_live == nullptr) {
         return;
     }
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -53,24 +53,24 @@ void Backend::emit_fork_record_abandon() {
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
 
-    llvm::Value* rec  = b_.CreateLoad(ptr, fork_live_);
+    llvm::Value* rec  = b_.CreateLoad(ptr, coro().fork_live);
     auto*        drop = llvm::BasicBlock::Create(ctx_, "fork.abandon", fn);
     auto*        cont = llvm::BasicBlock::Create(ctx_, "fork.abandon.done", fn);
     b_.CreateCondBr(b_.CreateICmpNE(rec, null), drop, cont);
     b_.SetInsertPoint(drop);
     b_.CreateStore(null, b_.CreateStructGEP(rty, rec, 1));
-    b_.CreateStore(null, fork_live_);
+    b_.CreateStore(null, coro().fork_live);
     emit_fork_record_release(b_, rec);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
 
 llvm::Value* Backend::fork_record_slot() {
-    if (fork_record_ == nullptr) {
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
-        fork_record_ = ab.CreateAlloca(fork_record_ty(false), nullptr, "fork_record");
+    if (coro().fork_record == nullptr) {
+        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        coro().fork_record = ab.CreateAlloca(fork_record_ty(false), nullptr, "fork_record");
     }
-    return fork_record_;
+    return coro().fork_record;
 }
 
 // Drop one reference to a heap fork record, freeing it at zero. Never emitted for `join`.
@@ -151,7 +151,7 @@ void Backend::lower_fork_inst(Index i) {
         std::vector<llvm::Value*> args = argv;
         args[0] = callee_record(static_cast<FunctionId>(static_cast<uint32_t>(kid)));
         llvm::Value* child = b_.CreateCall(cf->getFunctionType(), cf, args);
-        emit_trace_spawn(b_, child, RT_TRACE_ORG_FORK, fork_where, in_coroutine_body() ? hdl_ : nullptr);
+        emit_trace_spawn(b_, child, RT_TRACE_ORG_FORK, fork_where, in_coroutine_body() ? coro().handle : nullptr);
         if (trace_on() && design_uses_disable_) {
             for (const uint32_t t : mod_.function(static_cast<FunctionId>(static_cast<uint32_t>(kid))).fork_targets) {
                 emit_trace_block(child, disable_head_ptr(b_, t), RT_TRACE_BLOCK_INHERIT);
@@ -223,7 +223,7 @@ void Backend::lower_fork_inst(Index i) {
         b_.CreateCondBr(got, cont, susp);
 
         b_.SetInsertPoint(susp);
-        b_.CreateStore(parked_handle(b_, hdl_), b_.CreateStructGEP(rty, rec, 1));
+        b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(rty, rec, 1));
         // Hold the flag set: the child's wake is unconditional, but a force-wake (kill,
         // disable) must stand down rather than push a second copy.
         if (park_claim_wanted() && sched_ptr_ != nullptr) {
@@ -319,7 +319,7 @@ void Backend::lower_disable_list(uint32_t target) {
     b_.CreateStore(b_.getInt32(1), b_.CreateStructGEP(nty, n, 5));
     llvm::Value* hdl = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, n, 2));
     emit_trace_abort(hdl, list, RT_TRACE_ABORT_DISABLE);
-    llvm::Value* mine = hdl_ != nullptr ? b_.CreateICmpEQ(hdl, parked_handle(b_, hdl_)) : b_.getFalse();
+    llvm::Value* mine = coro_.has_value() ? b_.CreateICmpEQ(hdl, parked_handle(b_, coro().handle)) : b_.getFalse();
     b_.CreateCondBr(mine, step, self);
 
     b_.SetInsertPoint(self);
@@ -357,20 +357,20 @@ void Backend::lower_disable_list(uint32_t target) {
 
 // If a `disable` marked this activation while parked, leave through the epilogue.
 void Backend::emit_task_abort_poll() {
-    if (disable_node_ == nullptr && fork_disable_nodes_.empty()) {
+    if (coro().disable_node == nullptr && coro().fork_disable_nodes.empty()) {
         return;
     }
     auto*      fn   = b_.GetInsertBlock()->getParent();
     const auto poll = [&](llvm::Value* node) {
         llvm::Value* abort = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5));
         auto*        cont  = llvm::BasicBlock::Create(ctx_, "disable.task.resume", fn);
-        b_.CreateCondBr(b_.CreateICmpNE(abort, b_.getInt32(0)), leave_blocks(0, task_epilogue_bb_), cont);
+        b_.CreateCondBr(b_.CreateICmpNE(abort, b_.getInt32(0)), leave_blocks(0, coro().epilogue_bb), cont);
         b_.SetInsertPoint(cont);
     };
-    if (disable_node_ != nullptr) {
-        poll(disable_node_);
+    if (coro().disable_node != nullptr) {
+        poll(coro().disable_node);
     }
-    for (const auto& [target, node] : fork_disable_nodes_) {
+    for (const auto& [target, node] : coro().fork_disable_nodes) {
         poll(node);
     }
 }
@@ -397,10 +397,10 @@ void Backend::emit_disable_poll() {
 // Whether a `disable` of `blk` ends this thread (LRM 9.7, 9.6.3). True when the block is the
 // entire thread body. A self-disable counts equally.
 bool Backend::thread_ends_with_block(Index blk) const {
-    if (!design_uses_status_ || pcb_ == nullptr || hdl_ == nullptr || !block_targets_.empty()) {
+    if (!design_uses_status_ || pcb_ == nullptr || !coro_.has_value() || !block_targets_.empty()) {
         return false;
     }
-    if (!(cur_fn_ == nullptr ? runs_once_ : cur_fn_->is_fork_child)) {
+    if (!(in_subroutine() ? cur_fn_->is_fork_child : runs_once_)) {
         return false;
     }
     bool found = false;
@@ -452,10 +452,10 @@ void Backend::emit_proc_disable_kill() {
           b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5)), b_.getInt32(0));
         hit = hit == nullptr ? mark : b_.CreateOr(hit, mark);
     };
-    if (disable_node_ != nullptr) {
-        fold(disable_node_);
+    if (coro().disable_node != nullptr) {
+        fold(coro().disable_node);
     }
-    for (const auto& [target, node] : fork_disable_nodes_) {
+    for (const auto& [target, node] : coro().fork_disable_nodes) {
         fold(node);
     }
     llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
@@ -477,6 +477,9 @@ void Backend::emit_proc_disable_kill() {
 
 // Polls after a park: check for a remote `disable` (LRM 9.6.2) or `kill` (LRM 9.7).
 void Backend::emit_resume_polls() {
+    if (!coro_.has_value()) {
+        return; // a function's fork is a join_none (LRM 13.4.4), which does not park
+    }
     if (design_uses_suspend_ && design_uses_process_ && pcb_ != nullptr && proc_abort_exit() != nullptr) {
         emit_polls_with_suspend();
         return;
@@ -507,10 +510,10 @@ llvm::Value* Backend::emit_abort_pending() {
               b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5));
             fold(b_.CreateICmpNE(mark, b_.getInt32(0)));
         };
-        if (disable_node_ != nullptr) {
-            node_abort(disable_node_);
+        if (coro().disable_node != nullptr) {
+            node_abort(coro().disable_node);
         }
-        for (const auto& [target, node] : fork_disable_nodes_) {
+        for (const auto& [target, node] : coro().fork_disable_nodes) {
             node_abort(node);
         }
         for (const OpenNamedBlock& blk : block_targets_) {
@@ -778,7 +781,7 @@ void Backend::emit_proc_complete() {
         return;
     }
     // FINISHED or KILLED is decided by the runtime from the abort mark; one hook for both.
-    llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+    llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
     llvm::Value*      forkw = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "fork_waiters");
     // Notify before the state is written: a woken thread cannot run until this one has left.
     emit_proc_status_notify(pcb_);
@@ -791,7 +794,7 @@ void Backend::emit_proc_complete() {
 // Publish this activation on its thread's activation stack (LRM 9.7). Uses disable_node_ty so
 // the same force-wake protocol serves both activation lists and block targets.
 void Backend::emit_pcb_acts_link() {
-    if (pcb_ == nullptr || hdl_ == nullptr) {
+    if (pcb_ == nullptr || !coro_.has_value()) {
         return;
     }
     auto* nty  = disable_node_ty();
@@ -799,30 +802,30 @@ void Backend::emit_pcb_acts_link() {
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
 
-    llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
-    acts_node_ = ab.CreateAlloca(nty, nullptr, "acts_node");
+    llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+    coro().acts_node = ab.CreateAlloca(nty, nullptr, "acts_node");
 
-    b_.CreateStore(parked_handle(b_, hdl_), b_.CreateStructGEP(nty, acts_node_, 2));
-    b_.CreateStore(awaiter(), b_.CreateStructGEP(nty, acts_node_, 3));
-    b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, acts_node_, 4));
-    b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(nty, acts_node_, 5));
+    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, coro().acts_node, 2));
+    b_.CreateStore(awaiter(), b_.CreateStructGEP(nty, coro().acts_node, 3));
+    b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, coro().acts_node, 4));
+    b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(nty, coro().acts_node, 5));
 
     llvm::Value* headp = pcb_field(pcb_, kPcbActs);
     llvm::Value* old   = b_.CreateLoad(ptr, headp);
-    b_.CreateStore(null, b_.CreateStructGEP(nty, acts_node_, 1));
-    b_.CreateStore(old, b_.CreateStructGEP(nty, acts_node_, 0));
+    b_.CreateStore(null, b_.CreateStructGEP(nty, coro().acts_node, 1));
+    b_.CreateStore(old, b_.CreateStructGEP(nty, coro().acts_node, 0));
     auto* fix  = llvm::BasicBlock::Create(ctx_, "acts.link.fix", fn);
     auto* tail = llvm::BasicBlock::Create(ctx_, "acts.link.done", fn);
     b_.CreateCondBr(b_.CreateICmpNE(old, null), fix, tail);
     b_.SetInsertPoint(fix);
-    b_.CreateStore(acts_node_, b_.CreateStructGEP(nty, old, 1));
+    b_.CreateStore(coro().acts_node, b_.CreateStructGEP(nty, old, 1));
     b_.CreateBr(tail);
     b_.SetInsertPoint(tail);
-    b_.CreateStore(acts_node_, headp);
+    b_.CreateStore(coro().acts_node, headp);
 }
 
 void Backend::emit_pcb_acts_unlink() {
-    if (pcb_ == nullptr || acts_node_ == nullptr) {
+    if (pcb_ == nullptr || coro().acts_node == nullptr) {
         return;
     }
     auto* nty  = disable_node_ty();
@@ -830,8 +833,8 @@ void Backend::emit_pcb_acts_unlink() {
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
 
-    llvm::Value* prev = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts_node_, 1));
-    llvm::Value* next = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts_node_, 0));
+    llvm::Value* prev     = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, coro().acts_node, 1));
+    llvm::Value* next     = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, coro().acts_node, 0));
     auto* has_prev = llvm::BasicBlock::Create(ctx_, "acts.unlink.prev", fn);
     auto* no_prev  = llvm::BasicBlock::Create(ctx_, "acts.unlink.head", fn);
     auto* mid      = llvm::BasicBlock::Create(ctx_, "acts.unlink.mid", fn);
@@ -855,14 +858,14 @@ void Backend::emit_pcb_acts_unlink() {
 // The exit block when this thread is killed. A process body takes the final-suspend path; a
 // task or fork child takes the ordinary epilogue. Null in a function (no park point).
 llvm::BasicBlock* Backend::proc_abort_exit() const {
-    if (cur_is_task_) {
-        return task_epilogue_bb_;
+    if (kind_ == BodyKind::Task) {
+        return coro().epilogue_bb;
     }
-    if (hdl_ == nullptr) {
+    if (!coro_.has_value()) {
         return nullptr;
     }
     // An aborted program `initial` has reached its end for LRM 24.3 purposes.
-    return program_end_bb_ != nullptr ? program_end_bb_ : coro_final_bb_;
+    return coro().program_end_bb != nullptr ? coro().program_end_bb : coro().final_bb;
 }
 
 void Backend::emit_proc_abort_poll() {
@@ -990,7 +993,7 @@ void Backend::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_o
 }
 
 llvm::Value* Backend::proc_wait_node() {
-    llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+    llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
     return ab.CreateAlloca(event_node_ty(), nullptr, "await_node");
 }
 
@@ -1033,7 +1036,7 @@ void Backend::lower_proc_query(Index i) {
 // Park while SUSPENDED (LRM 9.7). The source stays armed; `resume` pushes the thread when the
 // condition fires or the delay expires. This loop is dead in a design that never suspends.
 void Backend::emit_proc_park_while_suspended() {
-    if (pcb_ == nullptr || hdl_ == nullptr) {
+    if (pcb_ == nullptr || !coro_.has_value()) {
         return;
     }
     auto* i32  = b_.getInt32Ty();
@@ -1084,7 +1087,7 @@ void Backend::emit_proc_suspend(llvm::Value* pcb) {
                                                      b_.getInt32(0))),
                    ctlp);
     emit_proc_status_notify(pcb);
-    if (pcb_ != nullptr && hdl_ != nullptr) {
+    if (pcb_ != nullptr && coro_.has_value()) {
         auto* mine = llvm::BasicBlock::Create(ctx_, "susp.self", fn);
         b_.CreateCondBr(self, mine, skip);
         b_.SetInsertPoint(mine);
@@ -1141,7 +1144,7 @@ void Backend::emit_proc_resume(llvm::Value* pcb) {
 
 // `wait fork` (LRM 9.6.1): park until every descendant of this thread has completed.
 void Backend::lower_wait_fork() {
-    if (pcb_ == nullptr || hdl_ == nullptr) {
+    if (pcb_ == nullptr || !coro_.has_value()) {
         throw BackendError{ "internal: `wait fork` with no calling thread" };
     }
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -1165,7 +1168,7 @@ void Backend::lower_wait_fork() {
     b_.CreateStore(b_.CreateOr(b_.CreateLoad(i32, ctlp), b_.getInt32(kProcWaitFork)), ctlp);
     llvm::Value* headp = pcb_field(pcb_, kPcbWaiters);
     llvm::Value* old   = b_.CreateLoad(ptr, headp);
-    b_.CreateStore(parked_handle(b_, hdl_), b_.CreateStructGEP(nty, node, kNodeHandle));
+    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kNodeHandle));
     b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, node, kNodeFlag));
     b_.CreateStore(null, b_.CreateStructGEP(nty, node, kNodePrev));
     b_.CreateStore(old, b_.CreateStructGEP(nty, node, kNodeNext));
@@ -1300,7 +1303,7 @@ void Backend::lower_proc_wait(Index i) {
     b_.SetInsertPoint(park);
     llvm::Value* headp = pcb_field(pcb, kPcbWaiters);
     llvm::Value* old   = b_.CreateLoad(ptr, headp);
-    b_.CreateStore(parked_handle(b_, hdl_), b_.CreateStructGEP(nty, node, kNodeHandle));
+    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kNodeHandle));
     b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, node, kNodeFlag));
     b_.CreateStore(null, b_.CreateStructGEP(nty, node, kNodePrev));
     b_.CreateStore(old, b_.CreateStructGEP(nty, node, kNodeNext));
@@ -1370,10 +1373,9 @@ llvm::StructType* Backend::sync_node_ty() {
 // Frame-resident sync wait node, hoisted to the ramp so CoroSplit spills it. Zeroed at
 // allocation because the enqueue guard reads `q_head` before anything has written it.
 llvm::Value* Backend::sync_wait_node(uint32_t site) {
-    auto [it, fresh] = sync_nodes_.try_emplace(site, nullptr);
-    if (fresh || it->second == nullptr ||
-        llvm::cast<llvm::Instruction>(it->second)->getFunction() != b_.GetInsertBlock()->getParent()) {
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+    auto [it, fresh] = coro().sync_nodes.try_emplace(site, nullptr);
+    if (fresh) {
+        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         auto*             node = ab.CreateAlloca(sync_node_ty(), nullptr, "sync_node");
         ab.CreateStore(llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)),
                        ab.CreateStructGEP(sync_node_ty(), node, kSyncQHead));
@@ -1408,7 +1410,7 @@ void Backend::emit_sync_enqueue(llvm::Value* node, llvm::Value* qhead, llvm::Val
     b_.CreateCondBr(b_.CreateICmpEQ(onq, null), link, done);
 
     b_.SetInsertPoint(link);
-    b_.CreateStore(parked_handle(b_, hdl_), b_.CreateStructGEP(nty, node, kSyncHandle));
+    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kSyncHandle));
     b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, node, kSyncFlag));
     b_.CreateStore(qhead, b_.CreateStructGEP(nty, node, kSyncQHead));
     b_.CreateStore(qtail, b_.CreateStructGEP(nty, node, kSyncQTail));
@@ -1536,7 +1538,7 @@ void Backend::emit_sync_wake(llvm::Value* qhead, bool all) {
 // Park on a sync queue. The abort test is here rather than lower_region's poll because the
 // retest loop re-parks without reaching the instruction end.
 void Backend::lower_sync_wait(Index i) {
-    if (hdl_ == nullptr || sched_ptr_ == nullptr) {
+    if (!coro_.has_value() || sched_ptr_ == nullptr) {
         throw BackendError{ "internal: a blocking synchronization method with no thread" };
     }
     const auto info = ir_->extra_data<SyncInfo>(ir_->payload(i).extra);
@@ -1655,7 +1657,7 @@ void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value*
 
     llvm::Value* head = disable_head_ptr(b_, target);
     llvm::Value* old  = b_.CreateLoad(ptr, head);
-    b_.CreateStore(parked_handle(b_, hdl_), b_.CreateStructGEP(nty, node, 2));
+    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, 2));
     b_.CreateStore(awaiter(), b_.CreateStructGEP(nty, node, 3));
     b_.CreateStore(flag != nullptr ? flag : sched_ptr_, b_.CreateStructGEP(nty, node, 4));
     b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(nty, node, 5));
@@ -1674,7 +1676,7 @@ void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value*
     b_.CreateBr(done);
     b_.SetInsertPoint(done);
     b_.CreateStore(node, head);
-    emit_trace_block(hdl_, head, flag != nullptr ? RT_TRACE_BLOCK_RAMP : RT_TRACE_BLOCK_ENTER);
+    emit_trace_block(coro().handle, head, flag != nullptr ? RT_TRACE_BLOCK_RAMP : RT_TRACE_BLOCK_ENTER);
 }
 
 void Backend::emit_disable_unlink(uint32_t target, llvm::Value* node) {
@@ -1707,7 +1709,7 @@ void Backend::emit_disable_unlink(uint32_t target, llvm::Value* node) {
     b_.CreateStore(prev, b_.CreateStructGEP(nty, next, 1));
     b_.CreateBr(done);
     b_.SetInsertPoint(done);
-    emit_trace_block(hdl_, disable_head_ptr(b_, target), RT_TRACE_BLOCK_EXIT);
+    emit_trace_block(coro().handle, disable_head_ptr(b_, target), RT_TRACE_BLOCK_EXIT);
 }
 
 } // namespace clotho::ir::backend

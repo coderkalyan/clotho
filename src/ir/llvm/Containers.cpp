@@ -444,8 +444,6 @@ void Backend::str_chg_after(const Guarded& lv, llvm::Value* snap) {
 }
 
 void Backend::build_dynarr_temps() {
-    dynarr_temp_list_.clear();
-    dynarr_ret_.assign(ir_->inst_count(), nullptr);
     for (size_t k = 0; k < ir_->inst_count(); ++k) {
         const auto i = static_cast<Index>(k);
         if (ir_->tag(i) != Inst::Tag::Call && ir_->tag(i) != Inst::Tag::CallVirtual) {
@@ -461,15 +459,13 @@ void Backend::build_dynarr_temps() {
         b_.CreateStore(llvm::Constant::getNullValue(slot), temp); // empty handle
         // Registered while empty at a fixed address; paired with Remove in deinit_body_strings.
         emit_gc_container_roots(GcRootOp::Add, rty, temp, slot);
-        dynarr_ret_[k] = temp;
-        dynarr_temp_list_.push_back({ temp, rty });
+        member_.dynarr_rets[k] = temp;
+        member_.dynarr_temps.push_back({ temp, rty });
     }
 }
 
 // Body-lifetime buffer because rt_queue_pop_* relocates the element and transfers ownership.
 void Backend::build_agg_elem_temps() {
-    agg_elem_temp_list_.clear();
-    agg_elem_ret_.assign(ir_->inst_count(), nullptr);
     for (size_t k = 0; k < ir_->inst_count(); ++k) {
         const auto i = static_cast<Index>(k);
         if (ir_->tag(i) != Inst::Tag::QueuePopBack && ir_->tag(i) != Inst::Tag::QueuePopFront) {
@@ -481,16 +477,16 @@ void Backend::build_agg_elem_temps() {
             emit_agg_proto_fill(temp, e);
             // Registered once at a fixed address; not re-registered at pop sites.
             emit_gc_container_roots(GcRootOp::Add, e.elem_type, temp, e.agg_ty);
-            agg_elem_ret_[k] = temp;
-            agg_elem_temp_list_.push_back({ temp, e.elem_type });
+            member_.agg_elem_rets[k] = temp;
+            member_.agg_elem_temps.push_back({ temp, e.elem_type });
             continue;
         }
         if (e.is_handle) {
             auto* temp = b_.CreateAlloca(e.slot_ty, nullptr, "q.pop.handle");
             b_.CreateStore(llvm::Constant::getNullValue(e.slot_ty), temp);
             emit_gc_container_roots(GcRootOp::Add, e.elem_type, temp, e.slot_ty);
-            agg_elem_ret_[k] = temp;
-            agg_elem_temp_list_.push_back({ temp, e.elem_type });
+            member_.agg_elem_rets[k] = temp;
+            member_.agg_elem_temps.push_back({ temp, e.elem_type });
         }
     }
     // Needs constructed leaves for emit_agg_deep_copy and exit-time release.
@@ -508,8 +504,8 @@ void Backend::build_agg_elem_temps() {
         const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(st);
         b_.CreateMemCpy(temp, llvm::MaybeAlign(), agg_proto_global(ret), llvm::MaybeAlign(), b_.getInt64(size));
         emit_gc_container_roots(GcRootOp::Add, ret, temp, st);
-        agg_elem_ret_[k] = temp;
-        agg_elem_temp_list_.push_back({ temp, ret });
+        member_.agg_elem_rets[k] = temp;
+        member_.agg_elem_temps.push_back({ temp, ret });
     }
 }
 
@@ -720,7 +716,7 @@ void Backend::lower_queue_pop(Index i, bool front) {
     }
     if (e.is_agg) {
         // LRM Table 7-1. Release previous contents before reusing the buffer; restore default for empty pops.
-        llvm::Value* out = agg_elem_ret_[static_cast<uint32_t>(i)];
+        llvm::Value* out = member_.agg_elem_rets[static_cast<uint32_t>(i)];
         if (has_heap_leaf(e.elem_type)) {
             std::vector<llvm::Value*> path;
             emit_agg_deinit(e.elem_type, out, path, e.agg_ty);
@@ -736,7 +732,7 @@ void Backend::lower_queue_pop(Index i, bool front) {
     }
     if (e.is_handle) {
         // LRM Table 7-1.
-        llvm::Value* out = agg_elem_ret_[static_cast<uint32_t>(i)];
+        llvm::Value* out = member_.agg_elem_rets[static_cast<uint32_t>(i)];
         emit_handle_delete(out, e.elem_type);
         queue_engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
         LValue lv{};

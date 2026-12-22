@@ -18,20 +18,6 @@ llvm::Function* Backend::emit_thunk_group(const std::vector<uint32_t>&         m
     if (own_anchor_ != SignalSlot::no_anchor) {
         fn_->addParamAttr(0, llvm::Attribute::NoAlias);
     }
-    // Reset coroutine-only state before emitting the thunk so nothing stale leaks in.
-    awaiter_       = nullptr;
-    record_        = nullptr;
-    fork_record_   = nullptr;
-    fork_live_     = nullptr;
-    disable_node_  = nullptr;
-    fork_disable_nodes_.clear();
-    spawn_sched_   = nullptr;
-    block_nodes_.clear();
-    event_wait_nodes_.clear();
-    sync_nodes_.clear();
-    cur_is_task_   = false;
-    silent_stores_ = false;
-    hdl_           = nullptr;
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
     // The state callees take is root's. A thunk cannot draw, so the RNG pointer
     // is never dereferenced.
@@ -41,7 +27,6 @@ llvm::Function* Backend::emit_thunk_group(const std::vector<uint32_t>&         m
     sched_ptr_ = nullptr;
     begin_activation();
     emit_group_count(g);
-    local_alloca_.clear();
     if (sched_state_.group_comb[g]) {
         for (const uint32_t m : members) {
             for (const Signal s : facts_.processes[m].body.writes) {
@@ -62,10 +47,7 @@ llvm::Function* Backend::emit_thunk_group(const std::vector<uint32_t>&         m
         emit_member(m);
     }
     close_group_triggers();
-    local_alloca_.clear();
     b_.CreateRetVoid();
-    own_ctx_   = nullptr;
-    sched_ptr_ = nullptr;
     return fn_;
 }
 

@@ -156,8 +156,9 @@ VCD, not only what a test prints.
 - Expected values come first, from an independent author: an agent that reads
   only the LRM, with no knowledge of Clotho or the implementation plan. It
   writes the cases and their expected output before implementation starts,
-  working out edge cases and covering the whole clause. The implementer does
-  not edit them; a disagreement goes to a human and is decided by the LRM.
+  working out the clause's rules and their edge cases, not every combination of
+  types and positions it allows. The implementer does not edit them; a
+  disagreement goes to a human and is decided by the LRM.
 - Composition is tested by construction. Where components must compose, test
   the property that makes them compose, such as one type-classification
   predicate, one width and signedness contract per operator, or one storage
@@ -188,7 +189,8 @@ Agent review also checks that:
 - lookups into lazily built tables go through an accessor that builds the
   entry or asserts it exists;
 - error paths leave no partial state;
-- interactions with neighboring features are tested;
+- interactions with neighboring features are probed, and a failure is treated as
+  a design problem, not patched for that one combination;
 - type classifications are not duplicated;
 - each new test names its oracle, and its expected values were not written by
   the implementer.

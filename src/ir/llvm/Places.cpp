@@ -66,7 +66,7 @@ const Guarded& Backend::path_root(Index i) const {
         }
         break;
     }
-    const std::optional<Guarded>& root = lvals_[static_cast<uint32_t>(i)];
+    const std::optional<Guarded>& root = member_.lvals[static_cast<uint32_t>(i)];
     if (!root.has_value()) {
         throw BackendError{ "internal: operand used as a place was lowered as a value" };
     }
