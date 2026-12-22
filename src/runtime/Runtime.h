@@ -1612,7 +1612,10 @@ typedef struct rt_key_field {
     uint64_t            bound; // rt_key_field_queue: the `[$:N]` max index N, 0 for unbounded
 } rt_key_field;
 
-// Where keys are encoded. `data` is null until the first key.
+// Where keys are encoded. `data` is null until the first key. An encoder may write up to
+// rt_key_buf_slack bytes beyond the last byte of the key.
+constexpr uint64_t rt_key_buf_slack = 8;
+
 typedef struct rt_key_buf {
     uint8_t* data;
     uint8_t* end;
@@ -1620,7 +1623,8 @@ typedef struct rt_key_buf {
 
 struct rt_key_table {
     // Writes the bytes of the key stored at `key` to `buf`, from its start, and returns how
-    // many there are, or -1 if the key has an x or z bit (LRM 7.8.4).
+    // many there are, or -1 if the key has an x or z bit (LRM 7.8.4). `buf` has room for
+    // `fixed_bytes` and rt_key_buf_slack more; the encoder makes any other room itself.
     int64_t (*encode)(const rt_key_table* t, const void* key, rt_key_buf* buf);
     const rt_key_field* fields;
     uint64_t            nfields;

@@ -1390,7 +1390,11 @@ struct EncodedKey {
 // collection) never encodes another.
 EncodedKey encode_key(const rt_key_table* t, const void* key) {
     static rt_key_buf buf;
-    const int64_t     len = t->encode(t, key, &buf);
+    const uint64_t    room = t->fixed_bytes + rt_key_buf_slack;
+    if (static_cast<uint64_t>(buf.end - buf.data) < room) {
+        rt_key_buf_grow(&buf, buf.data, room);
+    }
+    const int64_t len = t->encode(t, key, &buf);
     assert(len <= buf.end - buf.data && "an encoder stays within its buffer");
     return { buf.data, static_cast<uint32_t>(len), len >= 0 };
 }

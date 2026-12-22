@@ -18,7 +18,7 @@ using namespace rt_internal;
 namespace {
 
 // put_be always stores 8 bytes, so this many beyond the last byte of a key are writable.
-constexpr uint64_t kSlack = 8;
+constexpr uint64_t kSlack = rt_key_buf_slack;
 
 struct Writer {
     rt_key_buf* buf;
@@ -51,13 +51,15 @@ template<class Word>
 void encode_words(Writer& w, const rt_key_field& f, const uint8_t* place) {
     const uint64_t mask = ~uint64_t{ 0 } >> (64 - f.width);
     const uint64_t flip = f.is_signed != 0 ? uint64_t{ 1 } << (f.width - 1) : 0;
+    uint64_t       xz   = 0;
     for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
         const uint64_t v = load<Word>(place);
         if (f.four_state != 0) {
-            w.unknown |= (v ^ v >> f.width) & mask;
+            xz |= v ^ v >> f.width;
         }
         put_be(w, (v & mask) ^ flip, (f.width + 7) / 8);
     }
+    w.unknown |= xz & mask;
 }
 
 // Bits [at, at + bits) of the little-endian integer at `slot`, which is a whole number of
@@ -120,11 +122,10 @@ void encode_nested(Writer& w, const rt_key_field& f, const uint8_t* place, uint6
     reserve(w, room);
 }
 
+// Needs room for the table's `fixed_bytes` and the slack, at the start and so at every place
+// from then on: what makes other bytes reserves them on top.
 void encode_fields(Writer& w, const rt_key_table* t, const uint8_t* key) {
-    // Holds at the start of every place: what makes bytes beyond `fixed_bytes` reserves them
-    // on top.
     const uint64_t room = t->fixed_bytes + kSlack;
-    reserve(w, room);
     for (uint64_t i = 0; i < t->nfields; ++i) {
         const rt_key_field& f     = t->fields[i];
         const uint8_t*      place = key + f.offset;
@@ -147,7 +148,9 @@ void encode_fields(Writer& w, const rt_key_table* t, const uint8_t* key) {
 
 } // namespace
 
-extern "C" int64_t rt_key_encode(const rt_key_table* t, const void* key, rt_key_buf* buf) {
+// `key` is a value of the design and never the buffer, which lets loads of the one and stores
+// to the other be combined.
+extern "C" int64_t rt_key_encode(const rt_key_table* t, const void* __restrict key, rt_key_buf* buf) {
     Writer w{ buf, buf->data, 0 };
     encode_fields(w, t, static_cast<const uint8_t*>(key));
     return w.unknown != 0 ? -1 : w.at - buf->data;
@@ -163,15 +166,19 @@ extern "C" uint8_t* rt_key_encode_nested(const rt_key_field* f,
         reserve(w, 4 + kSlack);
         put_be(w, n, 4);
     };
+    const auto element = [&](const void* p) {
+        reserve(w, f->inner->fixed_bytes + kSlack);
+        encode_fields(w, f->inner, static_cast<const uint8_t*>(p));
+    };
     switch (f->kind) {
         case rt_key_field_group:
-            encode_fields(w, f->inner, static_cast<const uint8_t*>(place));
+            element(place);
             break;
         case rt_key_field_dynarr: {
             const auto* h = static_cast<const rt_dynarr*>(place);
             count(h->len);
             for (uint64_t i = 0; i < h->len; ++i) {
-                encode_fields(w, f->inner, static_cast<const uint8_t*>(h->data) + i * f->ops->stride);
+                element(static_cast<const uint8_t*>(h->data) + i * f->ops->stride);
             }
             break;
         }
@@ -179,7 +186,7 @@ extern "C" uint8_t* rt_key_encode_nested(const rt_key_field* f,
             const auto* h = static_cast<const rt_queue*>(place);
             count(h->len);
             for (uint64_t i = 0; i < h->len; ++i) {
-                encode_fields(w, f->inner, static_cast<const uint8_t*>(h->base) + rt_queue_slot(h, i) * f->ops->stride);
+                element(static_cast<const uint8_t*>(h->base) + rt_queue_slot(h, i) * f->ops->stride);
             }
             break;
         }
@@ -193,7 +200,7 @@ extern "C" uint8_t* rt_key_encode_nested(const rt_key_field* f,
                 reserve(w, e.key.size());
                 std::memcpy(w.at, e.key.data(), e.key.size());
                 w.at += e.key.size();
-                encode_fields(w, f->inner, e.slot);
+                element(e.slot);
             }
             break;
         }
@@ -236,37 +243,89 @@ const uint8_t* take(Reader& r, uint64_t bytes) {
 
 uint64_t get_be(Reader& r, uint32_t bytes) {
     const uint8_t* const p = take(r, bytes);
-    uint64_t             v = 0;
-    for (uint32_t k = 0; k < bytes; ++k) {
-        v = v << 8 | p[k];
+    switch (bytes) {
+        case 1:
+            return *p;
+        case 2:
+            return __builtin_bswap16(load<uint16_t>(p));
+        case 4:
+            return __builtin_bswap32(load<uint32_t>(p));
+        case 8:
+            return __builtin_bswap64(load<uint64_t>(p));
+        default: {
+            uint64_t v = 0;
+            for (uint32_t k = 0; k < bytes; ++k) {
+                v = v << 8 | p[k];
+            }
+            return v;
+        }
     }
-    return v;
 }
 
-// ORs `v` into the little-endian integer at `slot` from bit `at` up.
+template<class T>
+void store(uint8_t* p, T v) {
+    std::memcpy(p, &v, sizeof v);
+}
+
+// The inverses of encode_words, encode_wide and encode_bits. The value has no x or z bit, so
+// a 4-state slot gets it twice, and a zero z word.
+template<class Word>
+void decode_words(Reader& r, const rt_key_field& f, uint8_t* place) {
+    const uint64_t flip = f.is_signed != 0 ? uint64_t{ 1 } << (f.width - 1) : 0;
+    assert((f.z_off == 0 || f.z_off + sizeof(Word) <= f.stride) && "a z word has its word's room in the slot");
+    for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
+        const uint64_t v = get_be(r, (f.width + 7) / 8) ^ flip;
+        store(place, static_cast<Word>(f.four_state != 0 ? v | v << f.width : v));
+        if (f.z_off != 0) {
+            store(place + f.z_off, Word{ 0 });
+        }
+    }
+}
+
+// ORs `v` into the little-endian integer at `slot`, a whole number of 8-byte words, from bit
+// `at` up.
 void or_bits(uint8_t* slot, uint32_t at, uint64_t v) {
-    slot += at / 8;
-    for (auto rest = static_cast<unsigned __int128>(v) << (at % 8); rest != 0; rest >>= 8) {
-        *slot++ |= static_cast<uint8_t>(rest);
+    uint8_t* const p     = slot + at / 64 * 8;
+    const uint32_t shift = at % 64;
+    store(p, load<uint64_t>(p) | v << shift);
+    if (shift != 0 && v >> (64 - shift) != 0) {
+        store(p + 8, load<uint64_t>(p + 8) | v >> (64 - shift));
     }
 }
 
-void decode_bits(Reader& r, const rt_key_field& f, uint8_t* slot) {
-    std::memset(slot, 0, f.word);
-    if (f.z_off != 0) {
-        std::memset(slot + f.z_off, 0, (f.width + 7) / 8);
-    }
+void decode_wide(Reader& r, const rt_key_field& f, uint8_t* place) {
     const uint32_t top = (f.width - 1) / 64;
-    for (uint32_t k = top + 1; k-- > 0;) {
-        const uint32_t bits = k == top ? f.width - 64 * top : 64;
-        uint64_t       v    = get_be(r, (bits + 7) / 8);
-        if (k == top && f.is_signed != 0) {
-            v ^= uint64_t{ 1 } << (bits - 1);
+    for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
+        std::memset(place, 0, f.word);
+        if (f.z_off != 0) {
+            std::memset(place + f.z_off, 0, (f.width + 7) / 8);
         }
-        or_bits(slot, 64 * k, v);
-        if (f.four_state != 0) {
-            or_bits(slot, f.width + 64 * k, v);
+        for (uint32_t k = top + 1; k-- > 0;) {
+            const uint32_t bits = k == top ? f.width - 64 * top : 64;
+            uint64_t       v    = get_be(r, (bits + 7) / 8);
+            if (k == top && f.is_signed != 0) {
+                v ^= uint64_t{ 1 } << (bits - 1);
+            }
+            or_bits(place, 64 * k, v);
+            if (f.four_state != 0) {
+                or_bits(place, f.width + 64 * k, v);
+            }
         }
+    }
+}
+
+void decode_bits(Reader& r, const rt_key_field& f, uint8_t* place) {
+    switch (f.word) {
+        case 1:
+            return decode_words<uint8_t>(r, f, place);
+        case 2:
+            return decode_words<uint16_t>(r, f, place);
+        case 4:
+            return decode_words<uint32_t>(r, f, place);
+        case 8:
+            return decode_words<uint64_t>(r, f, place);
+        default:
+            return decode_wide(r, f, place);
     }
 }
 
@@ -274,9 +333,6 @@ void decode_fields(Reader& r, const rt_key_table* t, uint8_t* key);
 
 void decode_place(Reader& r, const rt_key_field& f, uint8_t* place) {
     switch (f.kind) {
-        case rt_key_field_bits:
-            decode_bits(r, f, place);
-            return;
         case rt_key_field_object: {
             void* const object = rt_gc_identity_object(get_be(r, 8));
             std::memcpy(place, &object, sizeof object);
@@ -324,8 +380,13 @@ void decode_place(Reader& r, const rt_key_field& f, uint8_t* place) {
 void decode_fields(Reader& r, const rt_key_table* t, uint8_t* key) {
     for (uint64_t i = 0; i < t->nfields; ++i) {
         const rt_key_field& f = t->fields[i];
-        for (uint64_t n = 0; n < f.count; ++n) {
-            decode_place(r, f, key + f.offset + n * f.stride);
+        uint8_t*            place = key + f.offset;
+        if (f.kind == rt_key_field_bits) {
+            decode_bits(r, f, place);
+            continue;
+        }
+        for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
+            decode_place(r, f, place);
         }
     }
 }
