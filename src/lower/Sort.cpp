@@ -234,8 +234,7 @@ void Lowerer::emit_merge_step(const SortIter& s, ir::Builder& b, ir::SourceLoc l
     b.cond(b.binary(T::SGe, li, mid, l), left_done, left_live, l);
 
     const auto emit_take = [&](const TempCell& cursor) {
-        const ir::Index slot =
-          b.elem_select(s.buf, b.convert(load(s.out), s.i32, true, l), s.oty, l, /*for_write=*/true);
+        const ir::Index slot = b.elem_select(s.buf, b.convert(load(s.out), s.i32, true, l), s.oty, l);
         const ir::Index val  = ord_at(load(cursor));
         b.binary(T::Store, slot, val, l);
         const ir::Index cursor_lv = cursor.lv(b, l);
@@ -359,7 +358,7 @@ void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, i
     b.open_region();
     const ir::Index k    = b.convert(load(s.out), s.i32, true, l);
     const ir::Index from = b.unary(T::Load, b.elem_select(s.ord, k, s.oty, l), l);
-    const ir::Index dst  = b.elem_select(s.arr, k, s.aty, l, /*for_write=*/true);
+    const ir::Index dst  = b.elem_select(s.arr, k, s.aty, l);
     const ir::Index elem = b.elem_select(src, from, s.aty, l);
     if (!s.agg_elem) {
         b.binary(T::Store, dst, b.unary(T::Load, elem, l), l);
@@ -495,7 +494,7 @@ void Lowerer::emit_sort_body(const SortIter& s, bool queue, ir::Builder& b, ir::
     const ir::ExtraSlice icond   = b.close_region();
     b.open_region();
     const ir::Index k = b.convert(load(s.out), s.i32, true, l);
-    b.binary(T::Store, b.elem_select(s.ord, k, s.oty, l, /*for_write=*/true), k, l);
+    b.binary(T::Store, b.elem_select(s.ord, k, s.oty, l), k, l);
     const ir::ExtraSlice ibody = b.close_region();
     b.open_region();
     const ir::Index inc_lv   = s.out.lv(b, l);

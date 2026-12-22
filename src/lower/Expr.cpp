@@ -201,9 +201,9 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
                 return *c;
             }
             const ir::Index base = select_base_lvalue(es.value(), b, l);
-            const ir::Index sel  = is_assoc(es.value()) ? var_assoc_select(es, base, b, l, Access::Read)
+            const ir::Index sel  = is_assoc(es.value()) ? var_assoc_select(es, base, b, l)
                                    : is_unpacked_array(es.value()) || is_dyn_array(es.value()) || is_queue(es.value())
-                                     ? var_elem_select(es, base, b, l, Access::Read)
+                                     ? var_elem_select(es, base, b, l)
                                      : lower_packed_element_lvalue(es, base, b, l);
             const ir::Index v = b.unary(ir::Inst::Tag::Load, sel, l);
             // See narrow_to_declared / the MemberAccess case below: a
@@ -1498,11 +1498,7 @@ ir::Index Lowerer::elem_coord_const(const ir::Type& t, uint32_t pos, ir::Builder
 // rule applies per position: a read past the bound yields the element default
 // (x for 4-state, 0 for 2-state, Table 7-1) and a write there is dropped,
 // leaving a partially out-of-range slice positionally correct rather than
-// shifted. `for_write` on the element selects threads only for a dynamic
-// array: `d[i] = v` (LRM 7.5) notifies a waited-on dynamic array's mutation on
-// a for-write element select (ElemSelect::for_write, src/ir/llvm/); a fixed
-// array has no handle to notify through, so the flag stays off there exactly
-// as it always has.
+// shifted.
 void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                       ir::Index                    other,
                                       bool                         into_slice,
@@ -1566,7 +1562,7 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                        b.constant(module_.pool.put_int(idx_ty, step), il), il);
         }
         b.set_end(idx, to_source_loc(rs.left().sourceRange.end()));
-        const ir::Index sel = b.elem_select(arr_lv, idx, arr_ty, l, /*for_write=*/dynarr && into_slice);
+        const ir::Index sel = b.elem_select(arr_lv, idx, arr_ty, l);
         b.set_end(sel, to_source_loc(rs.value().sourceRange.end()));
         const ir::Index oth = b.elem_select(other, elem_coord_const(st, pos, b, l), slice_ty, l);
         if (into_slice) {
@@ -2130,16 +2126,13 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
             // ordinary signal path (selects below recurse to this base).
             return value_lvalue(expr.as<ValueExpressionBase>().symbol, b, l);
         case ExpressionKind::ElementSelect: {
-            const ElementSelectExpression& es = expr.as<ElementSelectExpression>();
-            // The direction travels down the chain: `a[k][i] = v` writes the outer
-            // entry too, since the entry must exist for its element to be
-            // written (LRM 7.8), while a read must leave the map alone (7.8.6).
+            const ElementSelectExpression& es   = expr.as<ElementSelectExpression>();
             const ir::Index base = lower_lvalue(es.value(), b, access);
             if (is_assoc(es.value())) {
-                return var_assoc_select(es, base, b, l, access);
+                return var_assoc_select(es, base, b, l);
             }
             if (is_unpacked_array(es.value()) || is_dyn_array(es.value()) || is_queue(es.value())) {
-                return var_elem_select(es, base, b, l, access);
+                return var_elem_select(es, base, b, l);
             }
             return lower_packed_element_lvalue(es, base, b, l);
         }

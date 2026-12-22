@@ -241,7 +241,7 @@ ValueType compute_type(const Module& m, const IrView& ir, Index i, std::span<con
         case Inst::Tag::AssocPrev:
         case Inst::Tag::AssocDeleteKey:
         case Inst::Tag::AssocDeleteAll:
-        case Inst::Tag::AssocReset:
+        case Inst::Tag::ContainerReset:
         case Inst::Tag::AssocCopy:
             // num()/exists() and the traversal status are definite 2-state
             // ints; delete/copy are statements whose type is never queried.

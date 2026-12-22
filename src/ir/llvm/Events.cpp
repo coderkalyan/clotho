@@ -247,7 +247,7 @@ bool Backend::push_ref_wake(std::vector<llvm::Value*>& argv, const Guarded& lv, 
     }
     const auto wakes     = [&](Signal s) { return signal_has_waiters(s) || signal_dumped(s); };
     const bool by_signal = (lv.is_signal && wakes(lv.sig)) || (!lv.is_signal && lv.mut_sig_valid && wakes(lv.mut_sig));
-    if (silent_stores_ || lv.is_assoc || (lv.chg == nullptr && !by_signal)) {
+    if (silent_stores_ || lv.in_entry || (lv.chg == nullptr && !by_signal)) {
         argv.push_back(null);
         argv.push_back(null);
         return false;

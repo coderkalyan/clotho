@@ -824,8 +824,8 @@ void Lowerer::emit_table7_1_default(ir::Index               lv,
         case ir::Type::Kind::Queue:
         case ir::Type::Kind::DynArray:
         case ir::Type::Kind::Assoc:
-            // "Array of size zero (no elements)". None of the three clear ops
-            // has a deferred form, so a nonblocking merge cannot use them.
+            // "Array of size zero (no elements)". The reset
+            // has no deferred form, so a nonblocking merge cannot use them.
             if (tag != ir::Inst::Tag::Store) {
                 // TODO: nonblocking ambiguous merge whose Table 7-1 fill has to
                 // empty a container (needs the same handle-aware NBA staging
@@ -834,15 +834,7 @@ void Lowerer::emit_table7_1_default(ir::Index               lv,
                      "over a queue, dynamic array or associative array is not "
                      "supported");
             }
-            if (t.kind == ir::Type::Kind::Queue) {
-                b.queue_delete(lv, lv, /*has_idx=*/false, ty, l);
-            } else if (t.kind == ir::Type::Kind::DynArray) {
-                b.dyn_array_delete(lv, ty, l);
-            } else {
-                // Whole-value replacement, so the old pattern default goes with
-                // the entries -- a.delete() would keep it.
-                b.assoc_reset(lv, ty, l);
-            }
+            b.container_reset(lv, ty, l);
             return;
         case ir::Type::Kind::Event:
             // Divergence 1 above: `null`, not a fresh event.
@@ -1025,7 +1017,7 @@ void Lowerer::emit_assoc_literal_init(ir::Index         lhs,
         // path for each entry, not one scalar Store.
         fail("associative array literal with an aggregate value element is not supported");
     }
-    b.assoc_reset(lhs, type, l);
+    b.container_reset(lhs, type, l);
     if (sap.defaultSetter != nullptr) {
         const ir::Index dv = lower_assoc_value(*sap.defaultSetter, elem, b, l);
         b.binary(ir::Inst::Tag::Store, b.assoc_default(lhs, type, l), dv, l);

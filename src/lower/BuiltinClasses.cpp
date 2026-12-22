@@ -889,7 +889,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         const ir::Index state    = make_canonical_agg_temp(state_ty, b, l);
         const ir::Ref   idx_ty   = make_int_type(32, false);
         const auto      word_lv  = [&](uint32_t k) {
-            return b.elem_select(state, b.constant(module_.pool.put_int(idx_ty, k), l), state_ty, l, /*for_write=*/true);
+            return b.elem_select(state, b.constant(module_.pool.put_int(idx_ty, k), l), state_ty, l);
         };
         if (is_get) {
             for (uint32_t k = 0; k < 4; ++k) {

@@ -162,19 +162,19 @@ void Backend::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const L
 }
 
 // LRM 7.8.6. Warning is emitted only under --sanitize=bounds; null `kvalid` means statically valid.
-void Backend::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& lv, bool for_write) {
+void Backend::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& map, Index key, bool is_write) {
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds) || kvalid == nullptr) {
         return;
     }
-    emit_bounds_report(BoundsCheck{
-                         .inrange = kvalid,
-                         .index   = b_.getInt64(0),
-                         .unknown = b_.getInt1(true),
-                         .extent  = b_.getInt64(0),
-                         .site    = bounds_site_global(loc_text(lv.assoc_key_arg), loc_text(lv.assoc_key_arg),
-                                                       bounds_name(lv), BoundsWhat::AssocKey, 0, 0),
-                       },
-                       for_write);
+    emit_bounds_report(
+      BoundsCheck{
+        .inrange = kvalid,
+        .index   = b_.getInt64(0),
+        .unknown = b_.getInt1(true),
+        .extent  = b_.getInt64(0),
+        .site    = bounds_site_global(loc_text(key), loc_text(key), bounds_name(map), BoundsWhat::AssocKey, 0, 0),
+      },
+      is_write);
 }
 
 // Emitted before the access so the report fires regardless of whether the access proceeds.

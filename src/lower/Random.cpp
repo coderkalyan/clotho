@@ -1493,11 +1493,8 @@ ir::Index Lowerer::result_slot(const RsProdItem&      item,
     }
     // The array is `[1:N]`, and ElemSelect indexes in declared-range coordinates.
     const ir::Ref idx_ty = make_int_type(32, false);
-    return b.elem_select(base,
-                         b.constant(module_.pool.put_int(idx_ty, oit->second), l),
-                         lower_type(vit->second->getType()),
-                         l,
-                         /*for_write=*/true);
+    return b.elem_select(
+      base, b.constant(module_.pool.put_int(idx_ty, oit->second), l), lower_type(vit->second->getType()), l);
 }
 
 // Reserve the FunctionId of one of class `clt`'s two synthesized randomization

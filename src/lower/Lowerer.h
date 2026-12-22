@@ -153,9 +153,8 @@ bool is_notified_container(const slang::ast::Type& ty);
 
 bool is_notified_aggregate(const slang::ast::Type& ty);
 
-// What the operation an lvalue is lowered for does to the place it names. A write
-// allocates the nonexistent associative-array entries on the way to the place and a read
-// leaves the array alone (LRM 7.8.6, 7.8.7).
+// What the operation an lvalue is lowered for does to the place it names, which the LRM 11.9
+// diagnostic of a tagged-union member on the way there says.
 enum class Access : uint8_t {
     Read,
     Write,
@@ -4790,19 +4789,13 @@ private:
                                       ir::Builder&          b,
                                       ir::SourceLoc         l);
 
-    ir::Index var_elem_select(const ElementSelectExpression& es,
-                              ir::Index                      base,
-                              ir::Builder&                   b,
-                              ir::SourceLoc                  l,
-                              Access                         access);
+    ir::Index var_elem_select(const ElementSelectExpression& es, ir::Index base, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index var_assoc_select(const ElementSelectExpression& es,
-                               ir::Index                      base,
-                               ir::Builder&                   b,
-                               ir::SourceLoc                  l,
-                               Access                         access);
+    ir::Index capture_assoc_key(ir::Index key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l);
+
+    ir::Index var_assoc_select(const ElementSelectExpression& es, ir::Index base, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index materialize_queue_rvalue(const Expression& expr, ir::Builder& b);
 

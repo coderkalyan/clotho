@@ -96,35 +96,14 @@ struct LValueInfo {
     // pointer) because level n's witness lives in level n-1's buffer, so it is
     // only safe to read after the outer check passes.
     std::vector<llvm::Value*> epoch_chain;
-    // An associative-array element target (LRM 7.8/7.9). The element pointer is
-    // not yet resolved: get_ptr (read) vs put_ptr (write) depends on Load/Store
-    // context. The key is normalized inside assoc_elem_lvalue rather than here
-    // because a variable key normalizes into shared scratch that a second resolution
-    // of the same AssocSelect could overwrite. A Load resolves via rt_assoc_get_ptr
-    // (absent -> element default); a Store via rt_assoc_put_ptr.
-    bool            is_assoc       = false;
-    llvm::Value*    assoc_handle   = nullptr;
-    Index           assoc_key_arg  = Index{ 0 };
-    Ref             assoc_key_type = Ref::Invalid;
-    llvm::Constant* assoc_ops      = nullptr;
-    // Value element type; event's Table 7-1 default is not a constant image.
-    Ref             assoc_elem_type = Ref::Invalid;
-    // Both false for integral/real values.
-    bool assoc_val_string = false;
-    bool assoc_val_handle = false;
-    // The array's `'{default: v}` slot rather than a keyed entry (LRM 7.9.11):
-    // resolved through rt_assoc_default_ptr, which always yields a live slot, so
-    // there is no key span and no found-check.
-    bool assoc_default = false;
-    // The place is the receiver of a delete method: resolving it for write changes the
-    // entry that is there and allocates none (LRM 7.8.7).
-    bool assoc_erase = false;
+    // Inside an entry of an associative array, whose waiters were told when the entry was
+    // found: the operation does not tell them again.
+    bool in_entry = false;
     // -- Generational write barrier -------
     //
     // Owner object body pointer; non-null means a store may need rt_gc_remember.
     // Set at exactly one place (HandleDeref); cleared by agg_member for non-handle-reaching members.
     llvm::Value* gc_owner = nullptr;
-    bool assoc_put_handle = false;
     // `ref` formal aliasing unknown storage. Never set together with gc_owner.
     llvm::Value* gc_ref_slot  = nullptr;
     llvm::Value* gc_ref_chain = nullptr;
@@ -138,8 +117,8 @@ struct LValueInfo {
     const ChangeNotify* chg         = nullptr;
     llvm::Value*        chg_body    = nullptr;
     llvm::Type*         chg_body_ty = nullptr;
-    // Signal whose Any bucket a mutation must wake when deferring into signal storage.
-    // Cannot use is_signal: a deferred assoc element is not plane-addressable signal storage.
+    // Signal whose Any bucket a change of the associative array this place is inside must wake.
+    // Cannot use is_signal: an entry is not plane-addressable signal storage.
     bool   mut_sig_valid = false;
     Signal mut_sig{ 0 };
     // Wake thunk a `ref` write calls. Null when the actual has no waiters or VCD (design_ref_wake_).
@@ -192,14 +171,6 @@ public:
     bool never_valid() const {
         const auto* c = llvm::dyn_cast_or_null<llvm::ConstantInt>(valid_);
         return c != nullptr && c->isZero();
-    }
-
-    // The same selection rooted at another pointer, verdict carried: an
-    // associative-array place is rooted at its entry only once the entry resolves.
-    Guarded rooted_at(llvm::Value* base) const {
-        Guarded g = *this;
-        g.base_   = base;
-        return g;
     }
 
     // The place as an LValue, for one the frontend never selects with an index that
@@ -292,6 +263,17 @@ private:
 
     llvm::Value* base_  = nullptr;
     llvm::Value* valid_ = nullptr;
+};
+
+// What an operation does to the place it names, which decides what an absent entry of an
+// associative array on the way there becomes (LRM 7.8.6, 7.8.7).
+enum class Access : uint8_t {
+    // Reads, and allocates nothing.
+    Read,
+    // Writes the place or passes it by reference, and allocates the entry.
+    Create,
+    // Changes the place if it is there, and allocates nothing.
+    Existing,
 };
 
 // Not defaulted: `Mutate` fires a class-property change notifier (LRM 9.4.3);

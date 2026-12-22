@@ -1644,7 +1644,6 @@ private:
     Plane value_of(Index i) const;
     void set_value(Index i, Plane p);
 
-    const Guarded& lvalue_of(Index i) const;
     void set_lvalue(Index i, Guarded lv);
 
     llvm::Value* str_of(Index i) const;
@@ -1859,12 +1858,6 @@ private:
                                       Index          at,
                                       bool           is_signed);
 
-    Guarded assoc_elem_lvalue(const Guarded& lv, bool for_write);
-
-    // The place a runtime routine writes through: a deferred associative element
-    // resolves for write first (the write creates the entry, LRM 7.8).
-    Guarded write_dest(Index i);
-
     void lower_assoc_num(Index i);
 
     void lower_assoc_exists(Index i);
@@ -1873,7 +1866,7 @@ private:
 
     void lower_assoc_delete_all(Index i);
 
-    void lower_assoc_reset(Index i);
+    void lower_container_reset(Index i);
 
     void lower_assoc_copy(Index i);
 
@@ -1928,6 +1921,10 @@ private:
     uint32_t agg_rec_payload(const SignalSlot& s);
 
     uint32_t agg_rec_ctx(const SignalSlot& s);
+
+    static Access arg_access(ArgDir dir) {
+        return dir == ArgDir::In ? Access::Read : Access::Create;
+    }
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
 
@@ -2177,6 +2174,24 @@ private:
         AssocKey  = 6,
     };
 
+    // -- Places --
+
+    Guarded place(Index i, Access access);
+
+    const Guarded& path_root(Index i) const;
+
+    Guarded packed_place(Guarded lv, Index at, Index offset, uint32_t width, BoundsWhat what);
+
+    Guarded const_part_place(Guarded lv, const PartSelect& ps);
+
+    Guarded fixed_elem_place(Guarded lv, Index at, const ElemSelect& es);
+
+    Guarded slice_place(Guarded lv, const ArrSlice& as);
+
+    Guarded container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access);
+
+    Guarded entry_place(const Guarded& map, Ref assoc_type, std::optional<Index> key, Access access);
+
     llvm::Constant* bounds_site_global(const SourceText& idx, const SourceText& acc,
                                        const std::string& name, BoundsWhat what, int32_t left,
                                        int32_t right, int32_t width = 1);
@@ -2200,7 +2215,7 @@ private:
 
     void emit_empty_pop_bounds_check(Index at, llvm::Value* handle, const LValueInfo& named);
 
-    void emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& lv, bool for_write);
+    void emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& map, Index key, bool is_write);
 
     void emit_bounds_report(const BoundsCheck& bc, bool is_write);
 

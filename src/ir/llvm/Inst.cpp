@@ -62,15 +62,6 @@ void Backend::set_value(Index i, Plane p) {
     values_[static_cast<uint32_t>(i)] = p;
 }
 
-// Backstops every place consumer so a value operand becomes a located refusal instead of a null dereference.
-const Guarded& Backend::lvalue_of(Index i) const {
-    const std::optional<Guarded>& lv = lvals_[static_cast<uint32_t>(i)];
-    if (!lv.has_value()) {
-        throw BackendError{ "internal: operand used as a place was lowered as a value" };
-    }
-    return *lv;
-}
-
 void Backend::set_lvalue(Index i, Guarded lv) {
     lvals_[static_cast<uint32_t>(i)] = std::move(lv);
 }
@@ -85,7 +76,7 @@ void Backend::set_str(Index i, llvm::Value* handle) {
 
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
 llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
-    if (use == StringUse::Write && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_ == 0) {
+    if (use == StringUse::Write && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_ == 0) {
         throw BackendError{ "internal: write to a waited-on string outside a change-notify "
                             "bracket (LRM 9.4.2)" };
     }
@@ -225,357 +216,16 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::Local:
             set_lvalue(i, local_lvalue(p.local.index));
             return;
-        case Inst::Tag::BitSelect: {
-            Guarded lv = lvalue_of(p.binary.l);
-            if (lv.is_string) {
-                // String indexing lowers to StrGetc / StrPutc in the frontend.
-                throw BackendError{ "internal: string value in bit_select" };
-            }
-            // LRM 11.5.1.
-            const Plane        idxp         = value_of(p.binary.r);
-            llvm::Value* const cbase        = lv.bit_off != nullptr ? lv.bit_off : b_.getInt64(0);
-            const uint32_t     cwidth       = lv.width;
-            llvm::Value*       idx          = select_index(idxp, type_of(p.binary.r));
-            llvm::Value* const unknown      = any_unknown(p.binary.r);
-            lv.bit_off = lv.bit_off != nullptr ? b_.CreateAdd(lv.bit_off, idx) : idx;
-            lv.width   = 1;
-            std::optional<SelectVerdict> sv = resolve_constant_select(lv, cbase, cwidth, unknown);
-            if (!sv) {
-                sv = set_select_bounds(lv, cbase, cwidth, 1, unknown);
-            }
-            add_select_bounds_check(lv, i, p.binary.r, *sv, BoundsWhat::Bit, cwidth, 1);
-            set_lvalue(i, lv);
+        // The path of a place, which the operation that uses it walks (Backend::place).
+        case Inst::Tag::BitSelect:
+        case Inst::Tag::PartSelect:
+        case Inst::Tag::DynPartSelect:
+        case Inst::Tag::ElemSelect:
+        case Inst::Tag::ArrSlice:
+        case Inst::Tag::MemberSelect:
+        case Inst::Tag::AssocSelect:
+        case Inst::Tag::AssocDefault:
             return;
-        }
-        case Inst::Tag::PartSelect: {
-            Guarded            lv          = lvalue_of(p.op_extra.op);
-            const auto         ps          = ir_->extra_data<PartSelect>(p.op_extra.extra);
-            llvm::Value* const cbase       = lv.bit_off;
-            const uint32_t     outer_width = lv.width;
-            lv.bit_off                     = b_.CreateAdd(lv.bit_off, b_.getInt64(static_cast<int32_t>(ps.lsb)));
-            lv.width                       = ps.msb - ps.lsb + 1;
-            // LRM 11.5.1.
-            if (!resolve_constant_select(lv, cbase, outer_width, b_.getFalse())) {
-                const auto first = static_cast<int64_t>(static_cast<int32_t>(ps.lsb));
-                if (first < 0 || first + lv.width > outer_width) {
-                    set_select_bounds(lv, cbase, outer_width, lv.width, b_.getFalse());
-                } else if (lv.masked() && lv.width != outer_width) {
-                    // Stacked on a bounds-checked dynamic select, a write must narrow the inherited mask.
-                    lv.range_mask_outer = true;
-                }
-            }
-            set_lvalue(i, lv);
-            return;
-        }
-        case Inst::Tag::DynPartSelect: {
-            // LRM 11.5.1.
-            Guarded            lv           = lvalue_of(p.op_extra.op);
-            const auto         dps          = ir_->extra_data<DynPartSelect>(p.op_extra.extra);
-            const Plane        offp         = value_of(dps.offset);
-            llvm::Value* const cbase        = lv.bit_off != nullptr ? lv.bit_off : b_.getInt64(0);
-            const uint32_t     cwidth       = lv.width;
-            llvm::Value*       off          = select_index(offp, type_of(dps.offset));
-            llvm::Value* const unknown      = any_unknown(dps.offset);
-            lv.bit_off = lv.bit_off != nullptr ? b_.CreateAdd(lv.bit_off, off) : off;
-            lv.width   = dps.width;
-            std::optional<SelectVerdict> sv = resolve_constant_select(lv, cbase, cwidth, unknown);
-            if (!sv) {
-                sv = set_select_bounds(lv, cbase, cwidth, dps.width, unknown);
-            }
-            add_select_bounds_check(lv, i, dps.offset, *sv, BoundsWhat::Part, cwidth, dps.width);
-            set_lvalue(i, lv);
-            return;
-        }
-        case Inst::Tag::ElemSelect: {
-            Guarded        lv     = lvalue_of(p.op_extra.op);
-            const auto     es     = ir_->extra_data<ElemSelect>(p.op_extra.extra);
-            const Type&    at     = std::get<Type>(mod_.pool.get(es.array_type));
-            const bool     inner_container = at.kind == Type::Kind::DynArray || at.kind == Type::Kind::Queue;
-            if (lv.is_assoc && inner_container) {
-                // Resolve deferred dyn/queue assoc entries here (LRM 7.8.6, 7.8, 7.10).
-                // Aggregate values stay deferred until the consumer picks read or write.
-                lv = assoc_elem_lvalue(lv, es.for_write != 0);
-            }
-            if (at.kind == Type::Kind::DynArray) {
-                // LRM 7.5. The heap is never touched past `len`.
-                const DynElem e       = dynarr_elem(es.array_type);
-                // Notify a waited-on container here since the paired store follows without a suspend.
-                llvm::Value*  handle  = lv_handle_ptr(lv, es.for_write != 0 ? HandleUse::Mutate : HandleUse::Read);
-                llvm::Value*  dataptr = b_.CreateLoad(
-                  raw_ptr_ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 0));
-                llvm::Value* len = b_.CreateLoad(
-                  b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
-                // Record the handle's relocation epoch for `ref` checks.
-                llvm::Value* epoch = b_.CreateStructGEP(
-                  dynarr_slot_ty(), handle, handle_epoch_field(es.array_type));
-                // LRM 7.4.5. An x/z index is invalid like an out-of-range one.
-                const Plane     idxp    = value_of(es.index);
-                const ElemBelow ei      = elem_index_below(idxp, type_of(es.index), len);
-                llvm::Value*    idx64   = ei.idx64;
-                llvm::Value*    unknown = any_unknown(es.index);
-                llvm::Value*    inrange = b_.CreateAnd(ei.below, b_.CreateNot(unknown));
-                if (e.is_string) {
-                    // String element: an rt_string handle slot in the heap
-                    // buffer. Bounds ride lv_string_ptr's sink redirect.
-                    LValue sel;
-                    sel.base          = dataptr;
-                    sel.is_string     = true;
-                    sel.slot_ty       = e.slot_ty;
-                    sel.elem_idx      = cast(idx64, 32, false);
-                    sel.is_signal     = lv.is_signal;
-                    sel.sig           = lv.sig;
-                    sel.bounds_checks = lv.bounds_checks;
-                    sel.epoch_chain   = lv.epoch_chain;
-                    sel.epoch_chain.push_back(epoch);
-                    set_lvalue(i, element_select(sel, lv, i, es.index, inrange, unknown, len));
-                    return;
-                }
-                if (e.is_agg || e.is_handle) {
-                    LValue sel      = dyn_agg_elem_lvalue(lv, e, dataptr, idx64);
-                    sel.epoch_chain = lv.epoch_chain;
-                    sel.epoch_chain.push_back(epoch);
-                    set_lvalue(i, element_select(sel, lv, i, es.index, inrange, unknown, len));
-                    return;
-                }
-                LValue       el;
-                el.epoch_chain   = lv.epoch_chain;
-                el.epoch_chain.push_back(epoch);
-                carry_gc_place(el, lv);
-                el.base          = dataptr;
-                el.slot_ty       = e.slot_ty;
-                el.has_z         = e.has_z;
-                el.four_state    = e.four_state;
-                el.elem_idx      = cast(idx64, 32, false);
-                el.store_width   = e.width;
-                el.bit_off       = b_.getInt64(0);
-                el.width         = e.width;
-                el.is_signal     = lv.is_signal;
-                el.sig           = lv.sig;
-                el.bounds_checks = lv.bounds_checks;
-                set_lvalue(i, element_select(el, lv, i, es.index, inrange, unknown, len));
-                return;
-            }
-            if (at.kind == Type::Kind::Queue) {
-                // LRM 7.10. Only address the ring slot when `i < len`.
-                const DynElem e       = dynarr_elem(es.array_type);
-                llvm::Value*  handle  = lv_handle_ptr(lv, es.for_write != 0 ? HandleUse::Mutate : HandleUse::Read);
-                llvm::Value*  baseptr = b_.CreateLoad(
-                  raw_ptr_ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 0));
-                llvm::Value* head = b_.CreateLoad(
-                  b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 1));
-                llvm::Value* len = b_.CreateLoad(
-                  b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 2));
-                llvm::Value* cap = b_.CreateLoad(
-                  b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 3));
-                // Record the handle's relocation epoch for `ref` checks.
-                llvm::Value* epoch = b_.CreateStructGEP(
-                  queue_slot_ty(), handle, handle_epoch_field(es.array_type));
-                // An x/z index is invalid for an unpacked array of any kind
-                // (LRM 7.4.5), so it is part of the verdict, not just the report.
-                const Plane     idxp    = value_of(es.index);
-                const ElemBelow ei      = elem_index_below(idxp, type_of(es.index), len);
-                llvm::Value*    idx64   = ei.idx64;
-                llvm::Value*    unknown = any_unknown(es.index);
-                llvm::Value*    inrange = b_.CreateAnd(ei.below, b_.CreateNot(unknown));
-                llvm::Value* phys = queue_ring_slot(head, idx64, cap);
-                if (e.is_string) {
-                    LValue sel;
-                    sel.base          = baseptr;
-                    sel.is_string     = true;
-                    sel.slot_ty       = e.slot_ty;
-                    sel.elem_idx      = cast(phys, 32, false);
-                    sel.is_signal     = lv.is_signal;
-                    sel.sig           = lv.sig;
-                    sel.bounds_checks = lv.bounds_checks;
-                    sel.epoch_chain   = lv.epoch_chain;
-                    sel.epoch_chain.push_back(epoch);
-                    set_lvalue(i, element_select(sel, lv, i, es.index, inrange, unknown, len));
-                    return;
-                }
-                if (e.is_agg || e.is_handle) {
-                    LValue sel      = dyn_agg_elem_lvalue(lv, e, baseptr, phys);
-                    sel.epoch_chain = lv.epoch_chain;
-                    sel.epoch_chain.push_back(epoch);
-                    set_lvalue(i, element_select(sel, lv, i, es.index, inrange, unknown, len));
-                    return;
-                }
-                LValue       el;
-                el.base          = baseptr;
-                el.slot_ty       = e.slot_ty;
-                el.has_z         = e.has_z;
-                el.four_state    = e.four_state;
-                el.elem_idx      = cast(phys, 32, false);
-                el.store_width   = e.width;
-                el.bit_off       = b_.getInt64(0);
-                el.width         = e.width;
-                el.is_signal     = lv.is_signal;
-                el.sig           = lv.sig;
-                el.bounds_checks = lv.bounds_checks;
-                el.epoch_chain   = lv.epoch_chain;
-                el.epoch_chain.push_back(epoch);
-                carry_gc_place(el, lv);
-                set_lvalue(i, element_select(el, lv, i, es.index, inrange, unknown, len));
-                return;
-            }
-            // LRM 7.4.5, 11.5.1, Table 7-1. Compare at the index's own width and signedness.
-            const Plane   idxp    = value_of(es.index);
-            const ElemPos pos     = fixed_elem_pos(idxp, type_of(es.index), at.left, at.right);
-            llvm::Value*  norm    = pos.pos;
-            llvm::Value*  inrange = b_.CreateAnd(pos.in_range, b_.CreateNot(any_unknown(es.index)));
-            lv.require(b_, inrange);
-            add_elem_bounds_check(lv, i, lv, es.index, inrange, any_unknown(es.index), nullptr,
-                                  static_cast<int32_t>(at.left), static_cast<int32_t>(at.right));
-            if (lv.is_agg) {
-                // Recursive storage is one ArrayType per dimension (not
-                // flattened): push a nested-GEP index step. A runtime element
-                // index makes the path non-static (deferred nonblocking path).
-                // The GEP step itself still uses the raw (unclamped) norm --
-                // an out-of-range dimension is caught by the verdict above,
-                // which guards the eventual leaf load/store, not the GEP path.
-                lv.agg_path.push_back(norm);
-                lv.agg_static = false;
-                lv.agg_leaf   = is_leaf_type(at.element);
-                if (lv.agg_leaf) {
-                    fill_agg_leaf(lv, at.element);
-                }
-                set_lvalue(i, lv);
-                return;
-            }
-            const uint32_t stride = array_leaf_count(at.element);
-            llvm::Value*   off    = b_.CreateMul(norm, b_.getInt32(stride));
-            lv.elem_idx           = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
-            lv.bit_off            = b_.getInt64(0);
-            set_lvalue(i, lv);
-            return;
-        }
-        case Inst::Tag::AssocSelect: {
-            // a[key] (LRM 7.8/7.9): build a deferred assoc element lvalue.
-            const auto    aa = ir_->extra_data<AssocArg>(p.op_extra.extra);
-            const DynElem e  = dynarr_elem(aa.assoc_type);
-            // Resolve outer deferred assoc entries with get_ptr for reads so no entry is created (LRM 7.8.6).
-            const Guarded raw_hlv = lvalue_of(p.op_extra.op);
-            const Guarded hlv =
-              raw_hlv.is_assoc ? assoc_elem_lvalue(raw_hlv, aa.for_write != 0) : raw_hlv;
-            LValue el;
-            el.is_assoc          = true;
-            el.assoc_erase       = aa.for_write == kDeleteReceiver;
-            el.assoc_handle      = lv_handle_ptr(hlv, HandleUse::Place);
-            // LRM 9.4.3. Creating or replacing an entry notifies even if the value is unchanged.
-            el.chg         = hlv.chg;
-            el.chg_body    = hlv.chg_body;
-            el.chg_body_ty = hlv.chg_body_ty;
-            // The signal-map analog of `chg`: `a[k] = v` on a module-level /
-            // static-property map must wake the map SIGNAL's Any waiters.
-            el.mut_sig_valid = hlv.is_signal || hlv.mut_sig_valid;
-            el.mut_sig       = hlv.is_signal ? hlv.sig : hlv.mut_sig;
-            el.vif_ctx       = hlv.vif_ctx;
-            el.ref_wake_fn   = hlv.ref_wake_fn;
-            el.ref_wake_ctx  = hlv.ref_wake_ctx;
-            // Record the map's relocation epoch after any enclosing container's epoch.
-            el.epoch_chain       = hlv.epoch_chain;
-            el.epoch_chain.push_back(b_.CreateStructGEP(assoc_slot_ty(), el.assoc_handle,
-                                                        handle_epoch_field(aa.assoc_type)));
-            el.assoc_key_arg     = aa.arg;
-            el.assoc_key_type    = aa.assoc_type;
-            // x/z-key validity (LRM 7.8.4 / 7.8.5) is computed alongside the
-            // normalized span -- not here.
-            el.assoc_ops         = elem_ops_global(aa.assoc_type);
-            el.assoc_elem_type   = std::get<Type>(mod_.pool.get(aa.assoc_type)).element;
-            el.assoc_val_string  = e.is_string;
-            el.assoc_val_handle  = e.is_handle;
-            carry_gc_place(el, hlv);
-            // A class-handle key creates an owner reference even when the value type is not a handle.
-            el.assoc_put_handle =
-              (el.gc_owner != nullptr || el.gc_ref_slot != nullptr || el.gc_state_base != nullptr) &&
-              (assoc_key_is_class_handle(aa.assoc_type) ||
-               queries_.reaches_class_handle(std::get<Type>(mod_.pool.get(aa.assoc_type)).element));
-            if (e.is_agg) {
-                // Aggregate value: a deferred is_agg lvalue. A following MemberSelect / ElemSelect
-                // extends the GEP path; the base resolves at Load / Store time.
-                el.is_agg  = true;
-                el.root_ty = e.agg_ty;
-                set_lvalue(i, el);
-                return;
-            }
-            // Managed value elements carry only the slot type; plane facts are meaningless for them.
-            el.slot_ty     = e.slot_ty;
-            el.handle_type = e.elem_type;
-            el.has_z       = e.has_z;
-            el.four_state  = e.four_state;
-            el.store_width = e.width;
-            // Use a zero offset rather than null because stacked PartSelect calls CreateAdd on bit_off.
-            el.bit_off     = b_.getInt64(0);
-            el.width       = e.width;
-            set_lvalue(i, el);
-            return;
-        }
-        case Inst::Tag::AssocDefault: {
-            // The `'{default: v}` slot (LRM 7.9.11): the same deferred assoc lvalue as a[key], minus the key.
-            const auto&   pt = p.op_type;
-            const DynElem e  = dynarr_elem(pt.type);
-            LValue        el;
-            el.is_assoc         = true;
-            el.assoc_default    = true;
-            const Guarded& dlv  = lvalue_of(pt.op);
-            el.assoc_handle     = lv_handle_ptr(dlv, HandleUse::Place);
-            // Same as a[k]: writing the pattern-default slot changes what an
-            // absent key reads back, so it is a mutation of the property.
-            el.chg              = dlv.chg;
-            el.chg_body         = dlv.chg_body;
-            el.chg_body_ty      = dlv.chg_body_ty;
-            el.mut_sig_valid    = dlv.is_signal || dlv.mut_sig_valid;
-            el.mut_sig          = dlv.is_signal ? dlv.sig : dlv.mut_sig;
-            el.vif_ctx          = dlv.vif_ctx;
-            el.ref_wake_fn      = dlv.ref_wake_fn;
-            el.ref_wake_ctx     = dlv.ref_wake_ctx;
-            el.epoch_chain      = dlv.epoch_chain;
-            el.epoch_chain.push_back(b_.CreateStructGEP(assoc_slot_ty(), el.assoc_handle,
-                                                        handle_epoch_field(pt.type)));
-            el.assoc_ops        = elem_ops_global(pt.type);
-            el.assoc_elem_type  = std::get<Type>(mod_.pool.get(pt.type)).element;
-            el.assoc_val_string = e.is_string;
-            el.assoc_val_handle = e.is_handle;
-            // No key span, so no key handle can be stored: the `'{default: v}`
-            // slot is reached through rt_assoc_default_ptr (LRM 7.9.11).
-            carry_gc_place(el, dlv);
-            if (e.is_agg) {
-                el.is_agg  = true;
-                el.root_ty = e.agg_ty;
-                set_lvalue(i, el);
-                return;
-            }
-            el.slot_ty     = e.slot_ty;
-            el.handle_type = e.elem_type;
-            el.has_z       = e.has_z;
-            el.four_state  = e.four_state;
-            el.store_width = e.width;
-            // Use a zero offset rather than null because stacked PartSelect calls CreateAdd on bit_off.
-            el.bit_off     = b_.getInt64(0);
-            el.width       = e.width;
-            set_lvalue(i, el);
-            return;
-        }
-        case Inst::Tag::MemberSelect: {
-            const auto ms = ir_->extra_data<MemberSelect>(p.op_extra.extra);
-            set_lvalue(i, agg_member(lvalue_of(p.op_extra.op), ms.struct_type, ms.field_index));
-            return;
-        }
-        case Inst::Tag::ArrSlice: {
-            Guarded    lv = lvalue_of(p.op_extra.op);
-            const auto as = ir_->extra_data<ArrSlice>(p.op_extra.extra);
-            const Type& st = std::get<Type>(mod_.pool.get(as.slice_type));
-            if (lv.is_agg) {
-                throw BackendError{ "aggregate-element unpacked-array slice not supported" };
-            }
-            const uint32_t stride = array_leaf_count(st.element);
-            if (as.first_pos != 0) {
-                llvm::Value* off = b_.getInt32(as.first_pos * stride);
-                lv.elem_idx      = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
-            }
-            lv.bit_off = b_.getInt64(0);
-            set_lvalue(i, lv);
-            return;
-        }
         case Inst::Tag::IfaceRef: {
             // The handle a `vif = bus;` stores: the address of that instance's
             // context record, as an i64 (LRM 25.9). A link-time constant.
@@ -675,13 +325,11 @@ void Backend::lower_inst(Index i) {
         }
 
         case Inst::Tag::Load: {
-            const Guarded& raw = lvalue_of(p.unary);
+            const Guarded lv = place(p.unary, Access::Read);
             // A place reached through a virtual interface resolves every
             // def-relative base against the instance the handle named.
-            CtxOverride ov(*this, raw.vif_ctx, lvalue_ctx_anchor(raw));
-            emit_bounds_reports(raw, /*is_write=*/false);
-            // Resolve assoc entries before dispatching on leaf storage class (LRM 7.8.6).
-            const Guarded lv = raw.is_assoc ? assoc_elem_lvalue(raw, /*for_write=*/false) : raw;
+            CtxOverride ov(*this, lv.vif_ctx, lvalue_ctx_anchor(lv));
+            emit_bounds_reports(lv, /*is_write=*/false);
             if (lv.is_handle) {
                 // A container handle has no plane value; every legal consumer uses the dedicated ops.
                 throw BackendError{ "plane load of a container handle" };
@@ -702,19 +350,16 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::Store: {
-            const Guarded& raw = lvalue_of(p.binary.l);
-            CtxOverride    ov(*this, raw.vif_ctx, lvalue_ctx_anchor(raw));
-            emit_bounds_reports(raw, /*is_write=*/true);
-            // Resolve assoc entries with put_ptr before dispatching on leaf storage class (LRM 7.8).
-            const bool    deferred = raw.is_assoc;
-            const Guarded lv       = deferred ? assoc_elem_lvalue(raw, /*for_write=*/true) : raw;
+            const Guarded lv = place(p.binary.l, Access::Create);
+            CtxOverride   ov(*this, lv.vif_ctx, lvalue_ctx_anchor(lv));
+            emit_bounds_reports(lv, /*is_write=*/true);
             if (lv.is_handle) {
                 throw BackendError{ "plane store to a container handle" };
             }
             if (lv.is_string) {
                 // A forwarded concat already built its result in the target.
                 // Only a Signal or Local target can be forwarded, so an assoc element never is.
-                if (!deferred && forwarded_string_store(i)) {
+                if (!lv.in_entry && forwarded_string_store(i)) {
                     return;
                 }
                 // LRM 9.4.2, 6.16. A waited-on string notifies only when characters differ.
@@ -727,8 +372,8 @@ void Backend::lower_inst(Index i) {
             // Placed before the store because a guarded store may branch away.
             // Nothing between the barrier and the store allocates.
             emit_gc_barrier_for(lv);
-            if (deferred) {
-                // Assoc elements have no wait servicing. Invalid writes are no-ops (LRM 7.4.5, 7.8.6).
+            if (lv.in_entry) {
+                // The array's waiters were told when the entry was found. Invalid writes are no-ops (LRM 7.4.5, 7.8.6).
                 lv.when_valid(b_, [&](const LValue& v) { lower_store(v, value_of(p.binary.r)); });
                 return;
             }
@@ -749,7 +394,7 @@ void Backend::lower_inst(Index i) {
             const bool gated = ir_->tag(i) == Inst::Tag::StoreNbGated;
             Index      lv_i  = gated ? p.op_extra.op : p.binary.l;
             Index      rhs_i = gated ? ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).value : p.binary.r;
-            const Guarded&             lv = lvalue_of(lv_i);
+            const Guarded              lv = place(lv_i, Access::Create);
             std::optional<CtxOverride> ov;
             ov.emplace(*this, lv.vif_ctx, lvalue_ctx_anchor(lv));
             emit_bounds_reports(lv, /*is_write=*/true);
@@ -812,17 +457,11 @@ void Backend::lower_inst(Index i) {
         }
         case Inst::Tag::AggCopy: {
             const auto info = ir_->extra_data<AggCopyInfo>(p.op_extra.extra);
-            Guarded    dlv  = lvalue_of(p.op_extra.op);
-            Guarded    slv  = lvalue_of(info.src);
+            const Guarded dlv  = place(p.op_extra.op, Access::Create);
+            const Guarded slv  = place(info.src, Access::Read);
             emit_bounds_reports(dlv, /*is_write=*/true);
             emit_bounds_reports(slv, /*is_write=*/false);
-            if (dlv.is_assoc) {
-                dlv = assoc_elem_lvalue(dlv, /*for_write=*/true);
-            }
-            if (slv.is_assoc) {
-                slv = assoc_elem_lvalue(slv, /*for_write=*/false);
-            }
-            // Emit after assoc resolution and before the guard so whole-record copies of handles are logged.
+            // Emit before the guard so whole-record copies of handles are logged.
             emit_gc_barrier_for(
               dlv,
               std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(info.type)),
@@ -836,7 +475,7 @@ void Backend::lower_inst(Index i) {
         // into a deferred record, arm it on the wheel for `now + d`, and continue without suspending.
         case Inst::Tag::StoreNbDelay: {
             const auto    info  = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
-            const Guarded& lv   = lvalue_of(p.op_extra.op);
+            const Guarded lv    = place(p.op_extra.op, Access::Create);
             emit_bounds_reports(lv, /*is_write=*/true);
             // Log the design-state card at arm time so a collection between arm and commit cannot miss it.
             assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
@@ -852,7 +491,7 @@ void Backend::lower_inst(Index i) {
         // LRM 10.3.3.
         case Inst::Tag::StoreInertialDelay: {
             const auto    info  = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
-            const Guarded& lv   = lvalue_of(p.op_extra.op);
+            const Guarded lv    = place(p.op_extra.op, Access::Create);
             assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
             const Plane   rhs   = value_of(info.value);
             emit_encoding_check(rhs, type_of(info.value).four_state, i);
@@ -864,7 +503,7 @@ void Backend::lower_inst(Index i) {
         // LRM 9.4.5.
         case Inst::Tag::StoreNbEvent: {
             const auto    info  = ir_->extra_data<StoreNbEventInfo>(p.op_extra.extra);
-            const Guarded& lv   = lvalue_of(p.op_extra.op);
+            const Guarded lv    = place(p.op_extra.op, Access::Create);
             emit_bounds_reports(lv, /*is_write=*/true);
             assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
             emit_gc_barrier_for(lv, gc_store_bytes(lv));
@@ -899,7 +538,7 @@ void Backend::lower_inst(Index i) {
             return;
         case Inst::Tag::DynArrayDelete: {
             const auto& pd = ir_->payload(i).op_type;
-            emit_handle_delete(lv_handle_ptr(lvalue_of(pd.op), HandleUse::Mutate), pd.type);
+            emit_handle_delete(lv_handle_ptr(place(pd.op, Access::Existing), HandleUse::Mutate), pd.type);
             return;
         }
         case Inst::Tag::DynArrayCopy:
@@ -983,8 +622,8 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::AssocDeleteAll:
             lower_assoc_delete_all(i);
             return;
-        case Inst::Tag::AssocReset:
-            lower_assoc_reset(i);
+        case Inst::Tag::ContainerReset:
+            lower_container_reset(i);
             return;
         case Inst::Tag::AssocCopy:
             lower_assoc_copy(i);
@@ -1117,7 +756,9 @@ void Backend::lower_inst(Index i) {
 
         case Inst::Tag::AggEq: {
             const auto  info = ir_->extra_data<AggEqInfo>(p.op_extra.extra);
-            const Plane eq   = lower_agg_eq(lvalue_of(p.op_extra.op), lvalue_of(info.rhs), info.type, info.mode);
+            const Guarded lhs  = place(p.op_extra.op, Access::Read);
+            const Guarded rhs  = place(info.rhs, Access::Read);
+            const Plane   eq   = lower_agg_eq(lhs, rhs, info.type, info.mode);
             // A leaf the runtime compares answers in a 4-state bit even where no leaf
             // can be x or z, so the instruction's own type decides what is kept.
             set_value(i, agg_eq_four(info.type, info.mode) && !type_of(i).four_state ? two_val(must_of(eq, true)) : eq);
@@ -1305,7 +946,7 @@ void Backend::lower_inst(Index i) {
         }
         case Inst::Tag::StrPutc: {
             const auto    sp = ir_->extra_data<StrPutcInfo>(p.op_extra.extra);
-            const Guarded& lv = lvalue_of(p.op_extra.op);
+            const Guarded lv = place(p.op_extra.op, Access::Create);
             emit_bounds_reports(lv, /*is_write=*/true);
             llvm::Value*  snap = str_chg_snapshot(lv);
             llvm::Value*  str  = lv_string_ptr(lv, StringUse::Write);
@@ -1346,7 +987,7 @@ void Backend::lower_inst(Index i) {
                               : tag == T::StrHextoa   ? RUNTIME_FN(rt_string_hextoa)
                               : tag == T::StrOctoa    ? RUNTIME_FN(rt_string_octtoa)
                                                       : RUNTIME_FN(rt_string_bintoa);
-            const Guarded& lv = lvalue_of(p.binary.l);
+            const Guarded lv       = place(p.binary.l, Access::Create);
             llvm::Value*  v        = cast(must_of(p.binary.r), 32, true);
             llvm::Value* snap = str_chg_snapshot(lv);
             b_.CreateCall(
@@ -1355,7 +996,7 @@ void Backend::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::StrRealtoa: {
-            const Guarded& lv = lvalue_of(p.binary.l);
+            const Guarded lv   = place(p.binary.l, Access::Create);
             llvm::Value*  v  = fp_of(value_of(p.binary.r));
             llvm::Value* snap = str_chg_snapshot(lv);
             b_.CreateCall(RUNTIME_FN(rt_string_realtoa), { lv_string_ptr(lv, StringUse::Write), v,
@@ -1434,7 +1075,7 @@ void Backend::lower_inst(Index i) {
             const ContainerFmt cf = container_fmt(pt.type);
             b_.CreateCall(RUNTIME_FN(rt_container_format_p),
                           { str_of(i),
-                            lv_handle_ptr(lvalue_of(pt.op), HandleUse::Read),
+                            lv_handle_ptr(place(pt.op, Access::Read), HandleUse::Read),
                             b_.getInt32(cf.is_queue),
                             b_.getInt32(cf.kind),
                             b_.getInt32(cf.width),
@@ -1517,7 +1158,7 @@ void Backend::lower_inst(Index i) {
             const uint32_t pb  = plane_bytes(t.width);
             llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.append");
             b_.CreateAlignedStore(must_of(p.binary.r), buf, llvm::Align(1));
-            const Guarded& alv = lvalue_of(p.binary.l);
+            const Guarded alv  = place(p.binary.l, Access::Create);
             llvm::Value*  snap = str_chg_snapshot(alv);
             b_.CreateCall(RUNTIME_FN(rt_string_append_packed),
                           { lv_string_ptr(alv, StringUse::Write), buf, b_.getInt32(t.width),
@@ -1908,7 +1549,7 @@ void Backend::lower_inst(Index i) {
 
         case Inst::Tag::ObjRandom: {
             // LRM 18.14.2. The object's RNG lives in its heap properties, not the coroutine frame.
-            llvm::Value* rng = agg_slot_ptr(lvalue_of(ir_->payload(i).unary).unguarded());
+            llvm::Value* rng = agg_slot_ptr(place(ir_->payload(i).unary, Access::Create).unguarded());
             set_value(i, lower_urandom(rng));
             return;
         }
@@ -1916,7 +1557,7 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::ObjRandSeed: {
             // LRM 18.14.2.
             const auto&  p    = ir_->payload(i).binary;
-            llvm::Value* rng  = agg_slot_ptr(lvalue_of(p.l).unguarded());
+            llvm::Value* rng  = agg_slot_ptr(place(p.l, Access::Create).unguarded());
             llvm::Value* seed = cast(must_of(p.r), 64, false);
             b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng, seed });
             return;
@@ -1926,8 +1567,8 @@ void Backend::lower_inst(Index i) {
             // LRM 18.6.
             const auto&  p    = ir_->payload(i).op_extra;
             const auto   info = ir_->extra_data<RandcInfo>(p.extra);
-            llvm::Value* seen = agg_slot_ptr(lvalue_of(p.op).unguarded());
-            llvm::Value* rng  = agg_slot_ptr(lvalue_of(info.rng).unguarded());
+            llvm::Value* seen = agg_slot_ptr(place(p.op, Access::Create).unguarded());
+            llvm::Value* rng  = agg_slot_ptr(place(info.rng, Access::Create).unguarded());
             set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_randc_next),
                                                { seen, b_.getInt32(info.nvals), rng })));
             return;

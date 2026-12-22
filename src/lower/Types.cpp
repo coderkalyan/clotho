@@ -173,15 +173,6 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // admits the same set (guard_container_element); keys reach the runtime
         // as normalized order-preserving byte spans built in the backend
         // (docs/design/containers.md).
-        //
-        // What is special about an assoc value is only that `a[k]` is a DEFERRED
-        // place: the entry's slot address depends on whether the access reads
-        // (get_ptr, which must not create the entry — LRM 7.8.6) or writes
-        // (put_ptr, which must). Load / Store and the container-method surface
-        // each know their own direction, so every whole-value form works; the one
-        // shape that does not is a further ELEMENT SELECT through a
-        // container-valued entry (`a[k][i]`), which would have to defer twice.
-        // The backend names that case precisely.
         const slang::ast::Type& et = aa->elementType.getCanonicalType();
         const ir::Ref           er = lower_type(aa->elementType);
         guard_container_element(et, er, "associative array value");
@@ -833,7 +824,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
         if (!is_scalar_element(t.element)) {
             fail("a constant associative array of aggregate or container elements is not supported");
         }
-        b.assoc_reset(lhs, ty, l);
+        b.container_reset(lhs, ty, l);
         const slang::ConstantValue& dflt = cv.map()->defaultValue;
         if (!dflt.bad()) {
             const ir::Index slot = b.assoc_default(lhs, ty, l);

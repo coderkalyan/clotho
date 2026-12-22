@@ -166,9 +166,7 @@ public:
     Index dyn_part_select(Index base, Index offset, uint32_t width, SourceLoc loc);
     // Unpacked-array element select base[index]. `array_type` is the interned
     // UnpackedArray type being indexed (gives element stride + declared bounds).
-    // `for_write` marks the access this select serves as a write; it matters only
-    // when the base is a deferred assoc element (see ir::ElemSelect).
-    Index elem_select(Index base, Index index, Ref array_type, SourceLoc loc, bool for_write = false);
+    Index elem_select(Index base, Index index, Ref array_type, SourceLoc loc);
     // Constant-bounds slice of a fixed unpacked array. `slice_type` is the
     // slice's own UnpackedArray type; `first_pos` the 0-based storage position
     // of its first element in the base array. Yields a position-0-anchored
@@ -263,12 +261,9 @@ public:
     // Associative-array operations on the handle lvalue `a` (LRM 7.8/7.9).
     // `assoc_type` is the interned Assoc type (value element + key type). See
     // docs/design/containers.md.
-    // a[key] element select producing an lvalue: a Load calls rt_assoc_get_ptr
-    // (absent -> element default, no create); a Store calls rt_assoc_put_ptr.
-    Index assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc, bool for_write = false);
-    // Marks the associative-array selects under `recv`, the receiver of a delete method,
-    // kDeleteReceiver.
-    void delete_receiver(Index recv);
+    // The place `a[key]`. The operation that uses it decides whether an absent entry is
+    // allocated.
+    Index assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc);
     // a.num() / a.size(): entry count (32-bit int).
     Index assoc_num(Index a, Ref assoc_type, SourceLoc loc);
     // a.exists(key): 32-bit int 0/1.
@@ -279,7 +274,7 @@ public:
     // value a read of an absent key yields.
     Index assoc_default(Index a, Ref assoc_type, SourceLoc loc);
     // Whole-array replacement: drop every entry and the pattern default.
-    Index assoc_reset(Index a, Ref assoc_type, SourceLoc loc);
+    Index container_reset(Index box, Ref type, SourceLoc loc);
     // dst = src: deep copy of another associative array (value semantics).
     Index assoc_copy(Index dst, Index src, Ref assoc_type, SourceLoc loc);
     // a.first(k)/last(k)/next(k)/prev(k) (LRM 7.9.3): ordered traversal. `key`

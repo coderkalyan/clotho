@@ -2617,3 +2617,65 @@ TEST_CASE("assoc nested: deleting from an existing entry wakes waiters") {
     )";
     CHECK(run_capture(src) == "delete(key) 1\ndelete() 2\nthree 3\nproperty 4\nref 5\n");
 }
+
+// `a[i] += x` is `a[i] = a[i] + x` with the index evaluated once (LRM 11.4.1): the write goes to
+// the element the index named, wherever the call on the right has moved it.
+TEST_CASE("compound assignment to an element its right-hand side moves") {
+    CHECK(run_capture(R"(
+module top;
+  typedef struct { int x; } e_t;
+  int q[$]; int d[]; int aq[int][$]; e_t qe[$]; int fixed[2];
+  function automatic int fq(); for (int i = 0; i < 1000; i++) q.push_back(i); return 10; endfunction
+  function automatic int fd(); d = new[1000](d); return 10; endfunction
+  function automatic int fa(); for (int i = 0; i < 1000; i++) aq[1].push_back(i); return 10; endfunction
+  function automatic int fe(); e_t t; for (int i = 0; i < 1000; i++) qe.push_back(t); return 10; endfunction
+  function automatic int ff(); fixed[1] = 3; return 10; endfunction
+  initial begin
+    q.push_back(1); d = new[1]; d[0] = 1; aq[1].push_back(1); qe.push_back('{1}); fixed[0] = 1;
+    q[0] += fq(); d[0] += fd(); aq[1][0] += fa(); qe[0].x += fe(); fixed[0] += ff();
+    $display("%0d %0d %0d %0d %0d", q[0], d[0], aq[1][0], qe[0].x, fixed[0]);
+  end
+endmodule
+)") == "11 11 11 11 11\n");
+}
+
+// The same rule for an index the call on the right changes, for every kind of key.
+TEST_CASE("assoc compound assignment evaluates its key once") {
+    CHECK(run_capture(R"(
+module top;
+  typedef int iq_t[$];
+  typedef struct { int i; } k_t;
+  typedef struct { string s; int n; } ks_t;
+  int as[string]; int ak[k_t]; int av[ks_t]; int aq[iq_t]; int ai[int];
+  string ks; k_t kk; ks_t kv; iq_t kq; int ki;
+  function automatic int bs(); ks = "b"; return 10; endfunction
+  function automatic int bk(); kk.i = 2; return 10; endfunction
+  function automatic int bv(); kv.s = "zz"; return 10; endfunction
+  function automatic int bq(); kq.push_back(3); return 10; endfunction
+  function automatic int bi(); ki = 2; return 10; endfunction
+  initial begin
+    ks = "a"; kk.i = 1; kv = '{"y", 1}; kq = {1, 2}; ki = 1;
+    as[ks] = 1; ak[kk] = 1; av[kv] = 1; aq[kq] = 1; ai[ki] = 1;
+    as[ks] += bs(); ak[kk] += bk(); av[kv] += bv(); aq[kq] += bq(); ai[ki] += bi();
+    $display("%0d %0d %0d %0d %0d", as.num(), ak.num(), av.num(), aq.num(), ai.num());
+    ks = "a"; kk.i = 1; kv = '{"y", 1}; kq = {1, 2};
+    $display("%0d %0d %0d %0d %0d", as[ks], ak[kk], av[kv], aq[kq], ai[1]);
+  end
+endmodule
+)") == "1 1 1 1 1\n11 11 11 11 11\n");
+}
+
+// LRM 6.16.2, 6.16.11 to 6.16.15.
+TEST_CASE("assoc string entry: the methods and the assignment that write it") {
+    CHECK(run_capture(R"(
+module top;
+  string s[int]; string m[int][int];
+  initial begin
+    s[1].itoa(42); s[2].hextoa(255); s[3].octtoa(8); s[4].bintoa(5); s[5].realtoa(1.5);
+    s[6] = "ab"; s[6].putc(0, "x"); s[6][1] = "y"; m[1][2].itoa(7);
+    $display("%s %s %s %s %s %0d", s[1], s[2], s[3], s[4], s[6], s.num());
+    $display("%0d %0d %s", m.num(), m[1].num(), m[1][2]);
+  end
+endmodule
+)") == "42 ff 10 101 xy 6\n1 1 7\n");
+}
