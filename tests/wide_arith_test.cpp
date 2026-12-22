@@ -33,8 +33,8 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "ir/Codegen.h"
 #include "ir/Jit.h"
-#include "ir/LlvmBackend.h"
 #include "runtime/Runtime.h"
 
 using namespace clotho;

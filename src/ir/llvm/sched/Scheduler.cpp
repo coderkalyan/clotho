@@ -16,17 +16,17 @@ llvm::StructType* Backend::awaiter_ty() {
 
 // Placed after coro.begin so CoroSplit spills it into the frame.
 llvm::Value* Backend::awaiter() {
-    if (awaiter_ == nullptr) {
+    if (coro().awaiter == nullptr) {
         // Use the block+iterator form so this works when coro.begin is the last instruction.
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         if (park_claim_wanted()) {
-            awaiter_ = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "park_rec");
-            ab.CreateStore(llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)), awaiter_);
+            coro().awaiter = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "park_rec");
+            ab.CreateStore(llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)), coro().awaiter);
         } else {
-            awaiter_ = ab.CreateAlloca(awaiter_ty(), nullptr, "awaiter");
+            coro().awaiter = ab.CreateAlloca(awaiter_ty(), nullptr, "awaiter");
         }
     }
-    return awaiter_;
+    return coro().awaiter;
 }
 
 // JIT-local forwarder for a native wheel-expiry callback: JITLink mis-relocates a
@@ -106,12 +106,12 @@ void Backend::emit_suspend(const char* label, const TracePark& park) {
     emit_proc_state(kProcRunning, kProcWaiting);
     llvm::Constant* control = emit_trace_park(park);
     emit_proc_park_notify();
-    auto* save   = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_save), { hdl_ });
+    auto* save   = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_save), { coro().handle });
     auto* susp   = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { save, b_.getFalse() });
     auto* resume = llvm::BasicBlock::Create(ctx_, label, fn_);
-    auto* sw     = b_.CreateSwitch(susp, coro_ret_bb_, 2);
+    auto* sw     = b_.CreateSwitch(susp, coro().ret_bb, 2);
     sw->addCase(b_.getInt8(0), resume);
-    sw->addCase(b_.getInt8(1), coro_cleanup_bb_);
+    sw->addCase(b_.getInt8(1), coro().cleanup_bb);
     b_.SetInsertPoint(resume);
     emit_proc_state(kProcWaiting, kProcRunning);
     // Re-link the frame for young collection if a collection retired it while parked.
@@ -121,7 +121,7 @@ void Backend::emit_suspend(const char* label, const TracePark& park) {
             store_gen(gen);
         }
     }
-    emit_trace_resume(hdl_, control);
+    emit_trace_resume(coro().handle, control);
 }
 
 llvm::Constant* Backend::ramp_arg(uint32_t s) {
@@ -767,15 +767,15 @@ llvm::Value* Backend::tag_reactive_home(llvm::IRBuilder<>& b, llvm::Value* handl
 
 // LRM 24.3.1, 16.17. Spilled into the coroutine frame so it survives suspends.
 llvm::Value* Backend::home_ptr() {
-    if (home_ptr_ == nullptr) {
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
-        home_ptr_ = ab.CreateAlloca(ab.getInt8Ty(), nullptr, "home_region");
+    if (coro().home_ptr == nullptr) {
+        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        coro().home_ptr = ab.CreateAlloca(ab.getInt8Ty(), nullptr, "home_region");
         ab.CreateStore(home_arg_ != nullptr
                          ? home_arg_
                          : static_cast<llvm::Value*>(ab.getInt8(reactive_home() ? kReactiveHomeTag : 0)),
-                       home_ptr_);
+                       coro().home_ptr);
     }
-    return home_ptr_;
+    return coro().home_ptr;
 }
 
 llvm::Value* Backend::current_home(llvm::IRBuilder<>& b) {
@@ -785,9 +785,9 @@ llvm::Value* Backend::current_home(llvm::IRBuilder<>& b) {
     return in_coroutine_body() ? b.CreateLoad(b.getInt8Ty(), home_ptr()) : home_arg_;
 }
 
-// Check coro_begin_'s parent function because coro_begin_ is not cleared between bodies.
+// False in a function emitted from within a coroutine's body (emit_ref_wake_thunk).
 bool Backend::in_coroutine_body() const {
-    return coro_begin_ != nullptr && coro_begin_->getFunction() == fn_;
+    return coro_.has_value() && coro_->handle->getFunction() == fn_;
 }
 
 // LRM 24.3.1.

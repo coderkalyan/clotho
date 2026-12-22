@@ -315,13 +315,12 @@ void Backend::emit_event_unlink(llvm::Value* node) {
 // Lower `e.triggered` (LRM 15.5.3): 1 iff the last trigger tick equals the current tick.
 
 // Frame-resident waiter node for the k-th event of an intra-body wait, allocated next to
-// coro_begin_ so it spills into the coroutine frame. Shared by index across wait sites:
+// coro.begin so it spills into the coroutine frame. Shared by index across wait sites:
 // at most one site's nodes are live per activation.
 llvm::Value* Backend::event_wait_node(uint32_t k) {
-    auto* owner      = coro_begin_->getFunction();
-    auto [it, fresh] = event_wait_nodes_.try_emplace(k, nullptr);
-    if (fresh || llvm::cast<llvm::Instruction>(it->second)->getFunction() != owner) {
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+    auto [it, fresh] = coro().event_wait_nodes.try_emplace(k, nullptr);
+    if (fresh) {
+        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         it->second = ab.CreateAlloca(event_node_ty(), nullptr, "event_wait_node");
     }
     return it->second;

@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-// Configuration knobs shared by the compile (LlvmBackend.h) and run (Jit.h)
+// Configuration knobs shared by the compile (Codegen.h) and run (Jit.h)
 // entry points. Grows as new optimizations and simulation modes land.
 
 namespace clotho::ir {
