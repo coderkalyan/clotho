@@ -11,38 +11,46 @@
 
 namespace clotho::ir {
 
-using EdgeMask = uint8_t;
+// A set of edge kinds is the bitwise or of its members.
+enum class EdgeKind : uint8_t {
+    Direct      = 1 << 0, // Call, TaskCall
+    VirtualHead = 1 << 1, // CallVirtual, TaskCallVirtual: VirtualCallInfo::func only
+    VirtualAll  = 1 << 2, // every body the virtual slot or interface slot can hold (LRM 8.20, 8.26)
+    ForkChild   = 1 << 3, // Fork
+    Pend        = 1 << 4, // StrobePend, ReactivePend
+    Monitor     = 1 << 5, // MonitorSet
+    DpiExport   = 1 << 6, // from a DPI import to every export, which its C code can call
 
-enum EdgeKind : EdgeMask {
-    kDirect      = 1 << 0, // Call, TaskCall
-    kVirtualHead = 1 << 1, // CallVirtual, TaskCallVirtual: VirtualCallInfo::func only
-    kVirtualAll  = 1 << 2, // every body the virtual slot or interface slot can hold (LRM 8.20, 8.26)
-    kForkChild   = 1 << 3, // Fork
-    kPend        = 1 << 4, // StrobePend, ReactivePend
-    kMonitor     = 1 << 5, // MonitorSet
-    kDpiExport   = 1 << 6, // from a DPI import to every export, which its C code can call
+    // The edges a body states outright. A virtual call contributes its static target, which
+    // need not be the body that runs.
+    StaticCalls = Direct | VirtualHead | ForkChild,
 };
 
-// The edges a body states outright. A virtual call contributes its static target, which need not
-// be the body that runs.
-inline constexpr EdgeMask kStaticCalls = kDirect | kVirtualHead | kForkChild;
+constexpr EdgeKind operator|(EdgeKind a, EdgeKind b) {
+    return static_cast<EdgeKind>(static_cast<uint8_t>(a) | static_cast<uint8_t>(b));
+}
+
+// Whether the two sets share a kind.
+constexpr bool intersects(EdgeKind a, EdgeKind b) {
+    return (static_cast<uint8_t>(a) & static_cast<uint8_t>(b)) != 0;
+}
 
 class CallGraph {
 public:
     explicit CallGraph(const Module& mod);
 
     // Appends the targets of the body's edges in `mask`: instruction order, duplicates kept.
-    void callees(FunctionId from, EdgeMask mask, std::vector<FunctionId>& out) const;
-    void callees(const Process& from, EdgeMask mask, std::vector<FunctionId>& out) const;
+    void callees(FunctionId from, EdgeKind mask, std::vector<FunctionId>& out) const;
+    void callees(const Process& from, EdgeKind mask, std::vector<FunctionId>& out) const;
 
-    bool has_edge(FunctionId from, EdgeMask mask) const;
-    bool has_edge(const Process& from, EdgeMask mask) const;
+    bool has_edge(FunctionId from, EdgeKind mask) const;
+    bool has_edge(const Process& from, EdgeKind mask) const;
 
     // Functions reachable from `seeds` over edges in `mask`, seeds included.
-    std::vector<bool> reach(std::vector<FunctionId> seeds, EdgeMask mask) const;
+    std::vector<bool> reach(std::vector<FunctionId> seeds, EdgeKind mask) const;
 
     // Functions from which a seed is reachable over edges in `mask`, seeds included.
-    std::vector<bool> reached_by(std::span<const FunctionId> seeds, EdgeMask mask) const;
+    std::vector<bool> reached_by(std::span<const FunctionId> seeds, EdgeKind mask) const;
 
 private:
     struct Edge {
@@ -53,7 +61,7 @@ private:
     // Bodies are numbered functions first, then processes.
     size_t                body_of(const Process& p) const;
     std::span<const Edge> edges(size_t body) const;
-    void                  append(size_t body, EdgeMask mask, std::vector<FunctionId>& out) const;
+    void                  append(size_t body, EdgeKind mask, std::vector<FunctionId>& out) const;
 
     const Module&         mod_;
     std::vector<Edge>     edges_;

@@ -163,7 +163,7 @@ struct BodyFacts {
     // chain. Also undeduplicated -- every consumer does membership tests.
     std::vector<Signal> reads;
     // Every function this body calls, enables or forks, in encounter order: its
-    // CallGraph edges in kStaticCalls. The edge set for closing `writes` transitively.
+    // CallGraph edges in EdgeKind::StaticCalls. The edge set for closing `writes` transitively.
     //
     // Conservative rather than exact, in two directions, deliberately. A
     // `join_any` / `join_none` child outlives the fork, so a write of its may land

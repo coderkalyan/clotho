@@ -566,13 +566,13 @@ void Backend::report_finish_stat() const {
     const CallGraph& calls = queries_.call_graph();
     for (const Process& p : mod_.processes()) {
         proc_direct += DesignQueries::ir_finishes(p.ir) ? 1 : 0;
-        calls.callees(p, kStaticCalls, cs);
+        calls.callees(p, EdgeKind::StaticCalls, cs);
         count_sites();
     }
     for (uint32_t f = 0; f < nf; ++f) {
         fn_direct += direct[f];
         fn_may += may[f];
-        calls.callees(static_cast<FunctionId>(f), kStaticCalls, cs);
+        calls.callees(static_cast<FunctionId>(f), EdgeKind::StaticCalls, cs);
         count_sites();
     }
 

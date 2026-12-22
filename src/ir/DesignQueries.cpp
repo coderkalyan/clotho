@@ -73,13 +73,13 @@ void DesignQueries::build_program_fns() {
         if (p.activation == Activation::Reactive) {
             // Counted for the LRM 24.3 implicit $finish.
             ++program_proc_count_;
-            calls_.callees(p, kStaticCalls, seeds);
+            calls_.callees(p, EdgeKind::StaticCalls, seeds);
         } else if (p.reactive_home) {
             // Continuous program code is reachable but never ends, so it is not counted (LRM 24.3).
-            calls_.callees(p, kStaticCalls, seeds);
+            calls_.callees(p, EdgeKind::StaticCalls, seeds);
         }
     }
-    program_fns_ = calls_.reach(std::move(seeds), kStaticCalls);
+    program_fns_ = calls_.reach(std::move(seeds), EdgeKind::StaticCalls);
 }
 
 bool DesignQueries::is_program_fn(FunctionId id) const {
@@ -97,7 +97,7 @@ void DesignQueries::build_shared_home_fns() {
 
     // Every override counts: the static target alone would miss one reached through a handle,
     // which would then run in the wrong region (LRM 24.3.1).
-    constexpr EdgeMask edges = kStaticCalls | kVirtualAll;
+    constexpr EdgeKind edges = EdgeKind::StaticCalls | EdgeKind::VirtualAll;
 
     std::vector<FunctionId> work;
     for (size_t k = 0; k < nfn; ++k) {
@@ -167,7 +167,7 @@ void DesignQueries::build_reactive_fns() {
     for (size_t k = 0; k < nfn; ++k) {
         seed(mod_.function(static_cast<FunctionId>(k)).ir);
     }
-    reactive_fns_ = calls_.reach(std::move(work), kStaticCalls);
+    reactive_fns_ = calls_.reach(std::move(work), EdgeKind::StaticCalls);
 
     // A #0 in reactive code needs the re-inactive batch, which must exist before any body lowers.
     for (size_t k = 0; k < nfn; ++k) {
@@ -203,8 +203,8 @@ bool DesignQueries::reaches_fork(const Process& p) const {
         return true;
     }
     std::vector<FunctionId> seeds;
-    calls_.callees(p, kStaticCalls, seeds);
-    const std::vector<bool> reached = calls_.reach(std::move(seeds), kStaticCalls);
+    calls_.callees(p, EdgeKind::StaticCalls, seeds);
+    const std::vector<bool> reached = calls_.reach(std::move(seeds), EdgeKind::StaticCalls);
     for (size_t f = 0; f < reached.size(); ++f) {
         if (reached[f] && holds_fork(mod_.function(static_cast<FunctionId>(f)).ir)) {
             return true;
@@ -248,7 +248,7 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
 
     // LRM 8.26: a virtual call reaches every override, not the static target. MonitorSet is
     // excluded (ramped from main with the fallback state).
-    constexpr EdgeMask edges = kDirect | kVirtualAll | kForkChild | kPend;
+    constexpr EdgeKind edges = EdgeKind::Direct | EdgeKind::VirtualAll | EdgeKind::ForkChild | EdgeKind::Pend;
 
     const auto note_detached = [&](const Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
@@ -342,13 +342,13 @@ std::vector<uint8_t> DesignQueries::compute_may_finish(std::vector<uint8_t>* dir
     // Once anything finishes, any virtual call may reach it.
     if (!seeds.empty()) {
         for (uint32_t f = 0; f < nf; ++f) {
-            if (direct[f] == 0 && calls_.has_edge(static_cast<FunctionId>(f), kVirtualHead)) {
+            if (direct[f] == 0 && calls_.has_edge(static_cast<FunctionId>(f), EdgeKind::VirtualHead)) {
                 seeds.push_back(static_cast<FunctionId>(f));
             }
         }
     }
-    // A DPI import's C code can call any export, hence kDpiExport.
-    const std::vector<bool> reached = calls_.reached_by(seeds, kStaticCalls | kDpiExport);
+    // A DPI import's C code can call any export, hence EdgeKind::DpiExport.
+    const std::vector<bool> reached = calls_.reached_by(seeds, EdgeKind::StaticCalls | EdgeKind::DpiExport);
     if (direct_out != nullptr) {
         *direct_out = std::move(direct);
     }
@@ -429,7 +429,7 @@ DesignQueries::BodyActivations DesignQueries::body_activations() const {
             children.push_back(static_cast<FunctionId>(f));
         }
     }
-    const std::vector<bool> reached = calls_.reach(std::move(children), kStaticCalls);
+    const std::vector<bool> reached = calls_.reach(std::move(children), EdgeKind::StaticCalls);
     std::vector<uint8_t>    from_fork(reached.begin(), reached.end());
 
     std::vector<size_t> mult(nfn, 0);
