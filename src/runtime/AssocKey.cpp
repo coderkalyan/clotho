@@ -46,82 +46,103 @@ T load(const uint8_t* p) {
     return v;
 }
 
-// Bits [at, at + bits) of the `word`-byte little-endian integer at `slot`, for `bits` in 1
-// to 64. An integer of up to 8 bytes takes 1, 2, 4 or 8 of them, a wider one a multiple of 8.
-uint64_t load_bits(const uint8_t* slot, uint32_t word, uint32_t at, uint32_t bits) {
-    uint64_t v = 0;
-    switch (word) {
-        case 1:
-            v = *slot >> at;
-            break;
-        case 2:
-            v = load<uint16_t>(slot) >> at;
-            break;
-        case 4:
-            v = load<uint32_t>(slot) >> at;
-            break;
-        default: {
-            const uint8_t* const p     = slot + at / 64 * 8;
-            const uint32_t       shift = at % 64;
-            v                          = load<uint64_t>(p) >> shift;
-            if (shift + bits > 64) {
-                v |= load<uint64_t>(p + 8) << (64 - shift);
-            }
+// The places of an integral field whose slot's word is a `Word` of up to 8 bytes.
+template<class Word>
+void encode_words(Writer& w, const rt_key_field& f, const uint8_t* place) {
+    const uint64_t mask = ~uint64_t{ 0 } >> (64 - f.width);
+    const uint64_t flip = f.is_signed != 0 ? uint64_t{ 1 } << (f.width - 1) : 0;
+    for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
+        const uint64_t v = load<Word>(place);
+        if (f.four_state != 0) {
+            w.unknown |= (v ^ v >> f.width) & mask;
         }
+        put_be(w, (v & mask) ^ flip, (f.width + 7) / 8);
+    }
+}
+
+// Bits [at, at + bits) of the little-endian integer at `slot`, which is a whole number of
+// 8-byte words, for `bits` in 1 to 64.
+uint64_t load_bits(const uint8_t* slot, uint32_t at, uint32_t bits) {
+    const uint8_t* const p     = slot + at / 64 * 8;
+    const uint32_t       shift = at % 64;
+    uint64_t             v     = load<uint64_t>(p) >> shift;
+    if (shift + bits > 64) {
+        v |= load<uint64_t>(p + 8) << (64 - shift);
     }
     return v & (~uint64_t{ 0 } >> (64 - bits));
 }
 
-void encode_bits(Writer& w, const rt_key_field& f, const uint8_t* slot) {
+// The places of an integral field of any other width, 64 bits at a time from the top.
+void encode_wide(Writer& w, const rt_key_field& f, const uint8_t* place) {
     const uint32_t top = (f.width - 1) / 64;
-    for (uint32_t k = top + 1; k-- > 0;) {
-        const uint32_t bits = k == top ? f.width - 64 * top : 64;
-        uint64_t       v    = load_bits(slot, f.word, 64 * k, bits);
-        if (f.four_state != 0) {
-            w.unknown |= v ^ load_bits(slot, f.word, f.width + 64 * k, bits);
+    for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
+        for (uint32_t k = top + 1; k-- > 0;) {
+            const uint32_t bits = k == top ? f.width - 64 * top : 64;
+            uint64_t       v    = load_bits(place, 64 * k, bits);
+            if (f.four_state != 0) {
+                w.unknown |= v ^ load_bits(place, f.width + 64 * k, bits);
+            }
+            if (k == top && f.is_signed != 0) {
+                v ^= uint64_t{ 1 } << (bits - 1);
+            }
+            put_be(w, v, (bits + 7) / 8);
         }
-        if (k == top && f.is_signed != 0) {
-            v ^= uint64_t{ 1 } << (bits - 1);
-        }
-        put_be(w, v, (bits + 7) / 8);
     }
 }
 
+void encode_bits(Writer& w, const rt_key_field& f, const uint8_t* place) {
+    switch (f.word) {
+        case 1:
+            return encode_words<uint8_t>(w, f, place);
+        case 2:
+            return encode_words<uint16_t>(w, f, place);
+        case 4:
+            return encode_words<uint32_t>(w, f, place);
+        case 8:
+            return encode_words<uint64_t>(w, f, place);
+        default:
+            return encode_wide(w, f, place);
+    }
+}
+
+void encode_string(Writer& w, const rt_string* s, uint64_t room) {
+    const uint64_t len = rt_string_len(s);
+    reserve(w, len + room);
+    put_be(w, len, 4);
+    std::memcpy(w.at, rt_string_data(s), len);
+    w.at += len;
+}
+
+void encode_nested(Writer& w, const rt_key_field& f, const uint8_t* place, uint64_t room) {
+    uint64_t unknown = 0;
+    w.at             = rt_key_encode_nested(&f, place, w.buf, w.at, &unknown);
+    w.unknown |= unknown;
+    reserve(w, room);
+}
+
 void encode_fields(Writer& w, const rt_key_table* t, const uint8_t* key) {
-    // Holds at the start of every field: what makes bytes beyond `fixed_bytes` reserves them
+    // Holds at the start of every place: what makes bytes beyond `fixed_bytes` reserves them
     // on top.
     const uint64_t room = t->fixed_bytes + kSlack;
     reserve(w, room);
     for (uint64_t i = 0; i < t->nfields; ++i) {
         const rt_key_field& f     = t->fields[i];
         const uint8_t*      place = key + f.offset;
+        if (f.kind == rt_key_field_bits) {
+            encode_bits(w, f, place);
+            continue;
+        }
         for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
-            assert(static_cast<uint64_t>(w.buf->end - w.at) >= f.width / 8 + kSlack && "a key field fits the buffer");
-            switch (f.kind) {
-                case rt_key_field_bits:
-                    encode_bits(w, f, place);
-                    break;
-                case rt_key_field_object:
-                    put_be(w, rt_gc_identity(load<void*>(place)), 8);
-                    break;
-                case rt_key_field_string: {
-                    const auto*    s   = reinterpret_cast<const rt_string*>(place);
-                    const uint64_t len = rt_string_len(s);
-                    reserve(w, len + room);
-                    put_be(w, len, 4);
-                    std::memcpy(w.at, rt_string_data(s), len);
-                    w.at += len;
-                    break;
-                }
-                default: {
-                    uint64_t unknown = 0;
-                    w.at             = rt_key_encode_nested(&f, place, w.buf, w.at, &unknown);
-                    w.unknown |= unknown;
-                    reserve(w, room);
-                }
+            if (f.kind == rt_key_field_object) {
+                put_be(w, rt_gc_identity(load<void*>(place)), 8);
+            } else if (f.kind == rt_key_field_string) {
+                encode_string(w, reinterpret_cast<const rt_string*>(place), room);
+            } else {
+                encode_nested(w, f, place, room);
             }
         }
     }
+    assert(w.at + kSlack <= w.buf->end && "a key fits its buffer");
 }
 
 } // namespace
