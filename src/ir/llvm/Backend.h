@@ -121,15 +121,22 @@ struct KeyField {
 
 class Backend : private BodyState {
 public:
-    Backend(const Module& mod, llvm::LLVMContext& ctx, llvm::Module& llmod, const SimulationConfig& config,
-            const LocResolver& resolve)
+    // `facts` are what analyze() found of `mod`, whose types say which storage has a z word
+    // (mark_never_z).
+    Backend(const Module&           mod,
+            DesignFacts             facts,
+            llvm::LLVMContext&      ctx,
+            llvm::Module&           llmod,
+            const SimulationConfig& config,
+            const LocResolver&      resolve)
       : mod_(mod)
       , ctx_(ctx)
       , root_env_(std::make_unique<ModuleEnv>(llmod))
       , env_(root_env_.get())
       , b_(ctx)
       , config_(config)
-      , resolve_(resolve) {
+      , resolve_(resolve)
+      , facts_(std::move(facts)) {
         root_env_->is_root = true;
     }
 
@@ -390,8 +397,6 @@ private:
 
     llvm::Type* agg_storage_ty(Ref type);
 
-    llvm::Type* array_storage_ty(Ref type, llvm::Type* leaf);
-
     uint32_t class_header_words(Ref class_ref) const;
 
     llvm::StructType* class_body_ty(Ref class_ref);
@@ -469,8 +474,6 @@ private:
     void build_scope_struct(const InstanceScope& scope, uint32_t aid);
     void relayout_local_nets();
     bool slot_dropped(const SignalSlot& s) const;
-
-    void join_twin_slots();
 
     void build_state_types();
 

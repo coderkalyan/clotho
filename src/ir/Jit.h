@@ -29,8 +29,11 @@ namespace clotho::ir {
 // available to $test$plusargs / $value$plusargs. `resolve` decodes the source
 // locations a sanitizer bakes into its reports and the one a backend refusal
 // points at (see build_modules); without it they read "<unknown>".
-int run_jit(const Module& m, Timings* timings = nullptr, const SimulationConfig& config = {},
-           std::span<const std::string_view> plusargs = {}, const LocResolver& resolve = {});
+int run_jit(Module&                           m,
+            Timings*                          timings  = nullptr,
+            const SimulationConfig&           config   = {},
+            std::span<const std::string_view> plusargs = {},
+            const LocResolver&                resolve  = {});
 
 #ifdef CLOTHO_EXTRA_ASSERTS
 // What the scheduler trace's checker found in the run that just ended (docs/design/

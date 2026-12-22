@@ -160,7 +160,9 @@ Layout InternPool::compute_layout(Ref type) const {
         case Type::Kind::Void:
             return { Domain::Two, 0, 0 };
         case Type::Kind::Logic:
-            return { Domain::Four, 1, plane_bytes(1) * 2 };
+            return { Domain::Four, 1, plane_bytes(1) * 2, true };
+        case Type::Kind::LogicNeverZ:
+            return { Domain::Four, 1, plane_bytes(1) * 2, false };
         case Type::Kind::Bit:
             return { Domain::Two, 1, plane_bytes(1) };
         case Type::Kind::Real:
@@ -172,7 +174,7 @@ Layout InternPool::compute_layout(Ref type) const {
             const uint32_t count = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
             const uint32_t width = count * el.width;
             const auto     bytes = static_cast<uint32_t>(static_cast<uint8_t>(el.domain)) * plane_bytes(width);
-            return { el.domain, width, bytes };
+            return { el.domain, width, bytes, el.may_z };
         }
         case Type::Kind::String:
             // Not plane-sized: a string is an opaque runtime handle, and an
@@ -218,7 +220,7 @@ Layout InternPool::compute_layout(Ref type) const {
             // differs from this packed-value layout.
             const Layout   el    = layout(t.element);
             const uint32_t count = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-            return { el.domain, el.width, count * el.byte_count };
+            return { el.domain, el.width, count * el.byte_count, el.may_z };
         }
         case Type::Kind::Struct: {
             if (!t.is_packed) {
@@ -229,11 +231,32 @@ Layout InternPool::compute_layout(Ref type) const {
             const Layout   el    = layout(t.element);
             const uint32_t width = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
             const auto     bytes = static_cast<uint32_t>(static_cast<uint8_t>(el.domain)) * plane_bytes(width);
-            return { el.domain, width, bytes };
+            return { el.domain, width, bytes, el.may_z };
         }
     }
 
     return { Domain::Two, 0, 0 };
+}
+
+Ref InternPool::with_z(Ref type, bool may_z) {
+    Type t = std::get<Type>(get(type)); // a copy: put() moves the items
+    switch (t.kind) {
+        case Type::Kind::Logic:
+        case Type::Kind::LogicNeverZ:
+            return may_z ? logic_type : put(Type{ .kind = Type::Kind::LogicNeverZ });
+        case Type::Kind::Struct:
+            if (!t.is_packed) {
+                return type;
+            }
+            break;
+        case Type::Kind::PackedArray:
+        case Type::Kind::UnpackedArray:
+            break;
+        default:
+            return type;
+    }
+    t.element = with_z(t.element, may_z);
+    return put(t);
 }
 
 uint32_t InternPool::intern_struct_fields(std::vector<FieldRow> rows) {

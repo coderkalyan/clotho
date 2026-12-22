@@ -59,6 +59,9 @@ void render_type(const InternPool& pool, Ref type, std::ostream& os) {
         case Type::Kind::Logic:
             os << "logic";
             break;
+        case Type::Kind::LogicNeverZ:
+            os << "logic(no z)";
+            break;
         case Type::Kind::Bit:
             os << "bit";
             break;
