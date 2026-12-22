@@ -363,6 +363,8 @@ private:
 
     llvm::Type* agg_storage_ty(Ref type);
 
+    llvm::Type* array_storage_ty(Ref type, llvm::Type* leaf);
+
     uint32_t class_header_words(Ref class_ref) const;
 
     llvm::StructType* class_body_ty(Ref class_ref);
@@ -1579,8 +1581,6 @@ private:
 
     llvm::Constant* const_leaf(llvm::StructType* slot_ty, uint32_t width, bool four_state,
                                bool has_z, std::span<const uint8_t> planes);
-
-    llvm::Constant* const_slot(const SignalSlot& s, std::span<const uint8_t> planes);
 
     llvm::Constant* const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor);
 

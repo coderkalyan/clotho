@@ -248,7 +248,7 @@ llvm::Value* Backend::build_dpi_open_array_desc(Index                       a,
         throw BackendError{ "DPI open-array actual must be a fixed-size unpacked "
                             "array or dynamic array (queue deferred)" };
     }
-    if (lv.array_ty == nullptr || lv.slot_ty == nullptr) {
+    if (lv.is_agg || lv.slot_ty == nullptr) {
         throw BackendError{ "internal: DPI open-array actual is not a whole memory" };
     }
     const uint32_t n     = array_dim(at);
