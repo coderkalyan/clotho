@@ -696,7 +696,6 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     el.slot_ty     = lv.slot_ty;
     el.has_z       = lv.has_z;
     el.four_state  = lv.four_state;
-    el.array_ty    = llvm::ArrayType::get(lv.slot_ty, 0);
     el.elem_idx    = b_.getInt32(0);
     el.store_width = lv.store_width;
     // Preserve accumulated bit_off/width/mask when resolving a deferred place.

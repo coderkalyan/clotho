@@ -625,7 +625,6 @@ LValue Backend::elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e) {
     lv.slot_ty     = e.slot_ty;
     lv.has_z       = e.has_z;
     lv.four_state  = e.four_state;
-    lv.array_ty    = llvm::ArrayType::get(e.slot_ty, 0);
     lv.elem_idx    = b_.getInt32(0);
     lv.store_width = e.width;
     lv.bit_off     = b_.getInt64(0);
@@ -899,7 +898,6 @@ LValue Backend::container_elem_lvalue(llvm::Value*   handle,
     el.slot_ty     = e.slot_ty;
     el.has_z       = e.has_z;
     el.four_state  = e.four_state;
-    el.array_ty    = llvm::ArrayType::get(e.slot_ty, 0);
     el.elem_idx    = cast(phys, 32, false);
     el.store_width = e.width;
     el.bit_off     = b_.getInt64(0);
@@ -917,7 +915,6 @@ LValue Backend::tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value
     el.slot_ty     = e.slot_ty;
     el.has_z       = e.has_z;
     el.four_state  = e.four_state;
-    el.array_ty    = llvm::ArrayType::get(e.slot_ty, 0);
     el.elem_idx    = cast(idx, 32, false);
     el.store_width = e.width;
     el.bit_off     = b_.getInt64(0);

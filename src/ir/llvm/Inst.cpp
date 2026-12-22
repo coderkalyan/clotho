@@ -90,13 +90,9 @@ llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
                             "bracket (LRM 9.4.2)" };
     }
     const auto form = [&](const LValue& lv) -> llvm::Value* {
-        if (lv.array_ty != nullptr) {
-            llvm::Value* idx = lv.elem_idx != nullptr ? lv.elem_idx : b_.getInt32(0);
-            return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), idx });
-        }
         // A string leaf inside an aggregate (struct member / class property) is
         // reached through the aggregate GEP path, not the bare base.
-        return lv.is_agg ? agg_slot_ptr(lv) : lv.base;
+        return lv.is_agg ? agg_slot_ptr(lv) : flat_elem_ptr(lv);
     };
     // Invalid elements redirect to the sink handle (LRM 7.4.5, 7.5.1, Table 7-1).
     const auto sink = [&]() -> llvm::Value* {
@@ -325,7 +321,6 @@ void Backend::lower_inst(Index i) {
                     sel.base          = dataptr;
                     sel.is_string     = true;
                     sel.slot_ty       = e.slot_ty;
-                    sel.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                     sel.elem_idx      = cast(idx64, 32, false);
                     sel.is_signal     = lv.is_signal;
                     sel.sig           = lv.sig;
@@ -350,7 +345,6 @@ void Backend::lower_inst(Index i) {
                 el.slot_ty       = e.slot_ty;
                 el.has_z         = e.has_z;
                 el.four_state    = e.four_state;
-                el.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                 el.elem_idx      = cast(idx64, 32, false);
                 el.store_width   = e.width;
                 el.bit_off       = b_.getInt64(0);
@@ -389,7 +383,6 @@ void Backend::lower_inst(Index i) {
                     sel.base          = baseptr;
                     sel.is_string     = true;
                     sel.slot_ty       = e.slot_ty;
-                    sel.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                     sel.elem_idx      = cast(phys, 32, false);
                     sel.is_signal     = lv.is_signal;
                     sel.sig           = lv.sig;
@@ -411,7 +404,6 @@ void Backend::lower_inst(Index i) {
                 el.slot_ty       = e.slot_ty;
                 el.has_z         = e.has_z;
                 el.four_state    = e.four_state;
-                el.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                 el.elem_idx      = cast(phys, 32, false);
                 el.store_width   = e.width;
                 el.bit_off       = b_.getInt64(0);
@@ -2122,7 +2114,6 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.slot_ty     = s.slot_ty;
         lv.four_state  = s.four_state;
         lv.has_z       = s.has_z;
-        lv.array_ty    = s.is_array ? llvm::cast<llvm::ArrayType>(s.storage_ty) : nullptr;
         lv.store_width = s.width;
         lv.bit_off     = b_.getInt64(0);
         lv.width       = s.width;

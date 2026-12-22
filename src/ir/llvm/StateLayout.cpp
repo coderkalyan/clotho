@@ -234,8 +234,7 @@ void Backend::join_twin_slots() {
             }
             s.has_z      = s.four_state && has_z;
             s.slot_ty    = slot_type(s.width, s.four_state, s.has_z);
-            s.storage_ty = s.is_array ? static_cast<llvm::Type*>(llvm::ArrayType::get(s.slot_ty, s.elem_count))
-                                      : s.slot_ty;
+            s.storage_ty = array_storage_ty(s.ir_type, s.slot_ty);
         }
     }
 }
@@ -279,15 +278,13 @@ void Backend::build_state_types() {
             if (ty.kind == Type::Kind::UnpackedArray) {
                 slot.is_array   = true;
                 slot.elem_count = array_leaf_count(sigs[i].type);
-                slot.storage_ty = llvm::ArrayType::get(slot.slot_ty, slot.elem_count);
-            } else {
-                slot.storage_ty = slot.slot_ty;
             }
+            slot.storage_ty = array_storage_ty(sigs[i].type, slot.slot_ty);
             continue;
         }
         // A `ref` actual of plain array type does NOT switch to aggregate storage: it
-        // keeps flat storage because a flat `[N x slot]` over canonical element slots
-        // is byte-identical to the canonical mirror, so both sides compute the same address.
+        // keeps its own storage because over canonical element slots that is the
+        // canonical mirror, so both sides compute the same address.
         if (needs_agg_storage(sigs[i].type) ||
             (sigs[i].force_agg && is_agg_abi(sigs[i].type))) {
             slot.is_agg     = true;
@@ -339,10 +336,8 @@ void Backend::build_state_types() {
         if (ty.kind == Type::Kind::UnpackedArray) {
             slot.is_array   = true;
             slot.elem_count = array_leaf_count(sigs[i].type);
-            slot.storage_ty = llvm::ArrayType::get(slot.slot_ty, slot.elem_count);
-        } else {
-            slot.storage_ty = slot.slot_ty;
         }
+        slot.storage_ty = array_storage_ty(sigs[i].type, slot.slot_ty);
     }
     join_twin_slots();
 
@@ -872,22 +867,14 @@ llvm::Value* Backend::lv_field_ptr(const LValue& lv, uint32_t field) {
         idx.push_back(b_.getInt32(field));
         return b_.CreateInBoundsGEP(lv.root_ty, lv.base, idx);
     }
-    if (lv.array_ty != nullptr) {
-        llvm::Value* idx = lv.elem_idx != nullptr ? lv.elem_idx : b_.getInt32(0);
-        return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), idx, b_.getInt32(field) });
+    if (lv.elem_idx != nullptr) {
+        return b_.CreateInBoundsGEP(lv.slot_ty, lv.base, { lv.elem_idx, b_.getInt32(field) });
     }
     return b_.CreateStructGEP(lv.slot_ty, lv.base, field);
 }
 
 llvm::Value* Backend::slot_ptr(const LValue& lv) {
-    if (lv.is_agg) {
-        return agg_slot_ptr(lv);
-    }
-    if (lv.array_ty != nullptr) {
-        llvm::Value* idx = lv.elem_idx != nullptr ? lv.elem_idx : b_.getInt32(0);
-        return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), idx });
-    }
-    return lv.base;
+    return lv.is_agg ? agg_slot_ptr(lv) : flat_elem_ptr(lv);
 }
 
 // `sel` rooted at the slot `slot` itself: the path and the element index it carried
@@ -896,7 +883,6 @@ LValue Backend::slot_lvalue(const LValueInfo& sel, llvm::Value* slot) {
     LValue lv;
     static_cast<LValueInfo&>(lv) = sel;
     lv.base                      = slot;
-    lv.array_ty                  = nullptr;
     lv.elem_idx                  = nullptr;
     lv.is_agg                    = false;
     lv.root_ty                   = nullptr;
