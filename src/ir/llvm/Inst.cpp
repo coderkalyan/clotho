@@ -458,6 +458,7 @@ void Backend::lower_inst(Index i) {
               raw_hlv.is_assoc ? assoc_elem_lvalue(raw_hlv, aa.for_write != 0) : raw_hlv;
             LValue el;
             el.is_assoc          = true;
+            el.assoc_erase       = aa.for_write == kDeleteReceiver;
             el.assoc_handle      = lv_handle_ptr(hlv, HandleUse::Place);
             // LRM 9.4.3. Creating or replacing an entry notifies even if the value is unchanged.
             el.chg         = hlv.chg;

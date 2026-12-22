@@ -266,6 +266,9 @@ public:
     // a[key] element select producing an lvalue: a Load calls rt_assoc_get_ptr
     // (absent -> element default, no create); a Store calls rt_assoc_put_ptr.
     Index assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc, bool for_write = false);
+    // Marks the associative-array selects under `recv`, the receiver of a delete method,
+    // kDeleteReceiver.
+    void delete_receiver(Index recv);
     // a.num() / a.size(): entry count (32-bit int).
     Index assoc_num(Index a, Ref assoc_type, SourceLoc loc);
     // a.exists(key): 32-bit int 0/1.
