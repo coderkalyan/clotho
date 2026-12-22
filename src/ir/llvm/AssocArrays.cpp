@@ -95,10 +95,6 @@ uint32_t Backend::agg_key_bytes(Ref type) {
     return ((w == 0 ? 1 : w) + 7) / 8;
 }
 
-uint32_t Backend::assoc_key_bytes(const AssocKeyInfo& info) {
-    return info.is_agg ? agg_key_bytes(info.key_ty) : (info.W + 7) / 8;
-}
-
 // Big-endian with the sign bit flipped for signed keys so byte order matches numeric order.
 void Backend::emit_key_bytes(llvm::Value*     mustval,
                              uint32_t         W,

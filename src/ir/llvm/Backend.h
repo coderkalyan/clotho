@@ -87,6 +87,10 @@ struct ModuleEnv {
     llvm::GlobalVariable* str_empty = nullptr;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> agg_sinks;
+    // The constant images that out-of-range aggregate reads and resets copy from, by storage
+    // type: agg_storage_ty, or a flat `[N x slot]`, whose slot is a property of the signal.
+    ankerl::unordered_dense::map<llvm::Type*, llvm::GlobalVariable*>      agg_protos;
+    ankerl::unordered_dense::map<llvm::ArrayType*, llvm::GlobalVariable*> arr_protos;
 };
 
 // The runtime function `f`, an rt_* function a runtime header declares, declared in the module
@@ -1585,6 +1589,10 @@ private:
 
     llvm::Constant* slot_const(const SignalSlot& s);
 
+    // `body(index)` for each i32 index below `count`, in blocks `name`.head, .body and .done. The
+    // body may add blocks. The builder is left after the loop.
+    void emit_counted_loop(uint32_t count, llvm::StringRef name, llvm::function_ref<void(llvm::Value* index)> body);
+
     void emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee);
 
     void emit_array_init(const SignalSlot& s);
@@ -1610,17 +1618,14 @@ private:
 
     void emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type);
 
-    void emit_array_convert_copy(llvm::Value* d_base, llvm::Value* s_base,
-                                 llvm::StructType* d_slot, llvm::StructType* s_slot,
-                                 uint32_t leaf_width,
-                                 uint32_t count, Signal dsig, bool service);
-
-    void emit_array_zdiff_copy(llvm::Value* d_base, llvm::Value* s_base,
-                               llvm::StructType* d_slot, llvm::StructType* s_slot,
-                               uint32_t leaf_width, bool four_state, uint32_t count, Signal dsig,
-                               bool service);
-
-    llvm::Value* field_ptr_var(llvm::Value* base, llvm::Value* off);
+    void emit_array_zdiff_copy(llvm::Value*      d_base,
+                               llvm::Value*      s_base,
+                               llvm::StructType* d_slot,
+                               llvm::StructType* s_slot,
+                               uint32_t          leaf_width,
+                               uint32_t          count,
+                               Signal            dsig,
+                               bool              service);
 
     void lower_region(std::span<const Index> region);
 
@@ -1795,8 +1800,6 @@ private:
     AssocKeyInfo assoc_key_info(Ref assoc_type);
 
     uint32_t agg_key_bytes(Ref type);
-
-    uint32_t assoc_key_bytes(const AssocKeyInfo& info);
 
     // Null `valid` means statically valid; false when an x/z bit is present (LRM 7.8.4, 7.8.5, 7.8.6).
     struct AssocKeySpan {
