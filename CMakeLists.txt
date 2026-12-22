@@ -1337,7 +1337,9 @@ endif()
 # entry per case (doctest_discover_tests) starts the test binary ~2700 times, and
 # that startup outweighed the cases themselves. The data-model matrix is a third
 # of the suite, so each of its columns is an entry of its own; its summary case
-# re-walks every column and runs only in a plain `clotho_test` invocation.
+# re-walks every column and runs only in a plain `clotho_test` invocation. gc_test
+# outlasts the rest of the suite, so it is split into ranges of cases that take
+# about as long as each other.
 #
 # The file filter is anchored on the directory separator, in both spellings,
 # because doctest wildcards cannot otherwise tell case_test.cpp from
@@ -1353,6 +1355,20 @@ foreach(source IN LISTS CLOTHO_TEST_SOURCES)
   if(stem STREQUAL "data_model_test")
     add_test(NAME ${stem} COMMAND clotho_test --duration=true ${file_filter}
                                   "-tce=data model matrix*")
+  elseif(stem STREQUAL "gc_test")
+    # The first case of each part, counted from 1 in file order.
+    set(part_starts 1 46 71 105)
+    foreach(part RANGE 1 4)
+      math(EXPR at "${part} - 1")
+      list(GET part_starts ${at} first)
+      set(range "--first=${first}")
+      if(part LESS 4)
+        list(GET part_starts ${part} next)
+        math(EXPR last "${next} - 1")
+        list(APPEND range "--last=${last}")
+      endif()
+      add_test(NAME ${stem}_${part} COMMAND clotho_test --duration=true ${file_filter} ${range})
+    endforeach()
   else()
     add_test(NAME ${stem} COMMAND clotho_test --duration=true ${file_filter})
   endif()

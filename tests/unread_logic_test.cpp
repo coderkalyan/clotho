@@ -238,7 +238,7 @@ namespace {
 constexpr std::string_view oscillation_diagnostic = "zero-delay oscillation: delta-cycle activation limit exceeded";
 
 void check_oscillates(std::string_view src) {
-    const clotho::test::DesignRun run = clotho::test::run_design_captured(src);
+    const clotho::test::DesignRun run = clotho::test::run_design_captured(src, "CLOTHO_TEST_ACTIVATION_LIMIT=10000 ");
     CHECK(clotho::test::design_exit_code(run) == 1);
     CHECK(run.out.empty());
     CHECK_MESSAGE(run.err.find(oscillation_diagnostic) != std::string::npos, run.err);

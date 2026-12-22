@@ -44,7 +44,8 @@ void binary_std_streams() {
 // through lower_files so the buffer is named "source", matching what the same
 // design produces in-process. CLOTHO_TEST_DPI_LIB, when set, names a relocatable
 // object to link into the JIT (`--dpi-lib`): the C side of a design whose C calls
-// an export (dpi_test.cpp).
+// an export (dpi_test.cpp). CLOTHO_TEST_ACTIVATION_LIMIT, when set, is the run's
+// SimulationConfig::activation_limit.
 int run_design(const char* path) {
     binary_std_streams();
     const std::string         text = clotho::test::detail::read_file(path);
@@ -60,6 +61,9 @@ int run_design(const char* path) {
     clotho::ir::SimulationConfig config;
     if (const char* const dpi_lib = std::getenv("CLOTHO_TEST_DPI_LIB"); dpi_lib != nullptr) {
         config.dpi_libs.emplace_back(dpi_lib);
+    }
+    if (const char* const limit = std::getenv("CLOTHO_TEST_ACTIVATION_LIMIT"); limit != nullptr) {
+        config.activation_limit = std::stoull(limit);
     }
     return clotho::ir::run_jit(*r.module, /*timings=*/nullptr, config, /*plusargs=*/{}, clotho::loc_resolver(r));
 }

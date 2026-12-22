@@ -736,9 +736,6 @@ private:
 
     void emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, const TraceCause& why);
 
-    // Max process activations at one instant before aborting for zero-delay oscillation.
-    static constexpr uint64_t kOscillationLimit = 10'000'000;
-
     llvm::Value* emit_nba_any_staged();
 
     // `region` is RT_TRACE_REG_NBA or RT_TRACE_REG_RE_NBA, the pass the commit is.

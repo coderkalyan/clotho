@@ -239,6 +239,10 @@ struct SimulationConfig {
 #else
     bool xz_audit = false;
 #endif
+    // Process activations at one instant after which the run ends as a zero-delay
+    // oscillation (rt_oscillation_abort). Not on the CLI: the tests of designs that
+    // never settle lower it.
+    uint64_t activation_limit = 10'000'000;
     // Emit one llvm::Module per elaborated definition (unit = the definition
     // state-struct identity) holding its instances' process groups and the entry
     // of a schedule group that runs just one of them, plus a root module with
