@@ -782,6 +782,9 @@ void Backend::lower_inst(Index i) {
                         throw BackendError{ "internal: a gated nonblocking assignment does not commit through "
                                             "its block" };
                     }
+                    // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
+                    // segment: never inside a conditional when_valid arm.
+                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
                     nba_hold_ = nba_hold_of(*ir_, i);
                     lower_store_nb(v, rhs);
                     nba_hold_ = NbaHold{};
@@ -794,6 +797,8 @@ void Backend::lower_inst(Index i) {
                 } else if (v.is_agg && (!v.agg_static || agg_partial || slot_of(v.sig).vif_rec)) {
                     emit_agg_nba(v, rhs);
                 } else {
+                    // As above: block_register must not run in a conditional arm.
+                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
                     lower_store_nb(v, rhs);
                 }
                 // Timed-NBA signals use the member's record list; the record carries the instance.
