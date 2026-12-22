@@ -137,8 +137,8 @@ Backend::WaitCounts Backend::wait_counts() const {
 
     // Fork children are not process chains, so the chain term misses them. Count by activations
     // over the call/spawn graph (additive, so a design without fork keeps its previous capacities).
-    if (queries_.fork_child_count() != 0) {
-        const DesignQueries::BodyActivations            act = queries_.body_activations();
+    if (queries_->fork_child_count() != 0) {
+        const DesignQueries::BodyActivations            act = queries_->body_activations();
         std::vector<std::array<size_t, 3>> fork_dyn(n, { 0, 0, 0 });
         for (size_t fi = 0; fi < mod_.function_count(); ++fi) {
             const Function& f = mod_.function(static_cast<FunctionId>(fi));

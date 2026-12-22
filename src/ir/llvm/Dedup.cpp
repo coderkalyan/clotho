@@ -553,7 +553,7 @@ void Backend::report_finish_stat() const {
     const auto nf = static_cast<uint32_t>(mod_.function_count());
 
     std::vector<uint8_t>       direct;
-    const std::vector<uint8_t> may = queries_.compute_may_finish(&direct);
+    const std::vector<uint8_t> may = queries_->compute_may_finish(&direct);
 
     uint64_t                sites = 0, proc_direct = 0, fn_direct = 0, fn_may = 0;
     std::vector<FunctionId> cs;
@@ -563,7 +563,7 @@ void Backend::report_finish_stat() const {
         }
         cs.clear();
     };
-    const CallGraph& calls = queries_.call_graph();
+    const CallGraph& calls = queries_->call_graph();
     for (const Process& p : mod_.processes()) {
         proc_direct += DesignQueries::ir_finishes(p.ir) ? 1 : 0;
         calls.callees(p, kStaticCalls, cs);

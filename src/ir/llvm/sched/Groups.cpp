@@ -339,7 +339,7 @@ void Backend::compute_fusion_groups() {
     // Reactive-home processes cannot be thunks (bit 0 and bit 1 tags are mutually exclusive).
     const auto thunkable = [&](uint32_t k) {
         return config_.thunk && facts_.processes[k].simple_always && !all[k].reactive_home &&
-               !queries_.proc_draws_rng(k);
+               !queries_->proc_draws_rng(k);
     };
 
     // Group size is capped; schedule group row counts are not.

@@ -2948,7 +2948,8 @@ private:
     const Module&           mod_;
     RuntimeDecls decls_;
     SchedState sched_state_;
-    DesignQueries queries_{ mod_ };
+    // Built in run(), from the analysis results.
+    std::optional<DesignQueries> queries_;
     llvm::LLVMContext&      ctx_;
     std::unique_ptr<ModuleEnv> root_env_;
     ModuleEnv*                 env_;

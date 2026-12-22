@@ -362,7 +362,7 @@ Backend::DpiCallerSave Backend::dpi_publish_caller() {
         saved.proc = b_.CreateLoad(raw_ptr_ty(), dpi_caller_proc_gv(), "dpi.proc.save");
         b_.CreateStore(proc_arg(), dpi_caller_proc_gv());
     }
-    if (queries_.design_uses_home_arg()) {
+    if (queries_->design_uses_home_arg()) {
         // LRM 24.3.1.
         saved.home = b_.CreateLoad(i8, dpi_caller_home_gv(), "dpi.home.save");
         b_.CreateStore(callee_home(), dpi_caller_home_gv());
@@ -647,7 +647,7 @@ void Backend::emit_dpi_export(const std::vector<const DpiExport*>& targets) {
                      ? static_cast<llvm::Value*>(b_.CreateLoad(ptr_ty, dpi_caller_proc_gv(), "dpi.proc"))
                      : static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr_ty)));
     // LRM 24.3.1.
-    argv.push_back(ex.is_task && queries_.design_uses_home_arg()
+    argv.push_back(ex.is_task && queries_->design_uses_home_arg()
                      ? static_cast<llvm::Value*>(b_.CreateLoad(b_.getInt8Ty(), dpi_caller_home_gv(), "dpi.home"))
                      : static_cast<llvm::Value*>(b_.getInt8(0)));
     for (size_t k = 0; k < ex.arg_ctypes.size(); ++k) {
