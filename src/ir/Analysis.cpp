@@ -2652,7 +2652,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         st.body_verdict = CombFuse::Eligible;
         st.saw_defer    = false;
         st.walk(m.processes()[k].ir, facts.processes[k].body, /*for_process=*/true);
-        calls.callees(m.processes()[k], kStaticCalls, facts.processes[k].body.calls);
+        calls.callees(m.processes()[k], EdgeKind::StaticCalls, facts.processes[k].body.calls);
         body_verdict[k]                      = st.body_verdict;
         facts.processes[k].deferred_severity = st.saw_defer;
     }
@@ -2660,7 +2660,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         st.walk(m.function(static_cast<FunctionId>(f)).ir,
                 facts.functions[f],
                 /*for_process=*/false);
-        calls.callees(static_cast<FunctionId>(f), kStaticCalls, facts.functions[f].calls);
+        calls.callees(static_cast<FunctionId>(f), EdgeKind::StaticCalls, facts.functions[f].calls);
     }
 
     facts.undriven = st.driven;
@@ -2730,7 +2730,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         // A virtual call can run any override, so once any virtual method reaches a seed, every
         // body that makes a virtual call does too.
         const auto close = [&](std::vector<FunctionId>& seeds, bool& virt) {
-            std::vector<bool> reaching = calls.reached_by(seeds, kStaticCalls);
+            std::vector<bool> reaching = calls.reached_by(seeds, EdgeKind::StaticCalls);
             const auto        any      = [&](const std::vector<FunctionId>& slots) {
                 return std::ranges::any_of(slots, [&](FunctionId s) { return reaching[static_cast<uint32_t>(s)]; });
             };
@@ -2738,7 +2738,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
                                        [&](const ClassDesc& cd) { return any(cd.slots) || any(cd.iface_slots); });
             if (virt) {
                 seeds.insert(seeds.end(), virt_callers.begin(), virt_callers.end());
-                reaching = calls.reached_by(seeds, kStaticCalls);
+                reaching = calls.reached_by(seeds, EdgeKind::StaticCalls);
             }
             return reaching;
         };
@@ -2880,10 +2880,10 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         for (size_t k = 0; k < nproc; ++k) {
             if (m.processes()[k].activation == Activation::PreInit) {
                 virt = virt || facts.processes[k].body.virt_call;
-                calls.callees(m.processes()[k], kStaticCalls, seeds);
+                calls.callees(m.processes()[k], EdgeKind::StaticCalls, seeds);
             }
         }
-        preinit_fn = calls.reach(seeds, kStaticCalls);
+        preinit_fn = calls.reach(seeds, EdgeKind::StaticCalls);
         for (uint32_t f = 0; f < nfn; ++f) {
             virt = virt || (preinit_fn[f] && facts.functions[f].virt_call);
         }
@@ -2894,7 +2894,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
                     seeds.push_back(static_cast<FunctionId>(f));
                 }
             }
-            preinit_fn = calls.reach(std::move(seeds), kStaticCalls);
+            preinit_fn = calls.reach(std::move(seeds), EdgeKind::StaticCalls);
         }
     }
     const auto sweep_all = [&]() {

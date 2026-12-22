@@ -93,13 +93,13 @@ void DesignQueries::build_program_fns() {
         if (p.activation == Activation::Reactive) {
             // Counted for the LRM 24.3 implicit $finish.
             ++program_proc_count_;
-            calls_.callees(p, kStaticCalls, seeds);
+            calls_.callees(p, EdgeKind::StaticCalls, seeds);
         } else if (p.reactive_home) {
             // Continuous program code is reachable but never ends, so it is not counted (LRM 24.3).
-            calls_.callees(p, kStaticCalls, seeds);
+            calls_.callees(p, EdgeKind::StaticCalls, seeds);
         }
     }
-    program_fns_ = calls_.reach(std::move(seeds), kStaticCalls);
+    program_fns_ = calls_.reach(std::move(seeds), EdgeKind::StaticCalls);
 }
 
 bool DesignQueries::is_program_fn(FunctionId id) const {
@@ -116,7 +116,7 @@ void DesignQueries::build_shared_home_fns() {
 
     // Every override counts: the static target alone would miss one reached through a handle,
     // which would then run in the wrong region (LRM 24.3.1).
-    constexpr EdgeMask edges = kStaticCalls | kVirtualAll;
+    constexpr EdgeKind edges = EdgeKind::StaticCalls | EdgeKind::VirtualAll;
 
     std::vector<FunctionId> work;
     for (size_t k = 0; k < nfn; ++k) {
@@ -179,17 +179,17 @@ std::vector<bool> DesignQueries::find_reactive_fns(const Module& mod, const Call
         }
     };
     for (const Process& p : mod.processes()) {
-        if (calls.has_edge(p, kPend)) {
+        if (calls.has_edge(p, EdgeKind::Pend)) {
             seed(p.ir);
         }
     }
     for (size_t k = 0; k < mod.function_count(); ++k) {
         const auto id = static_cast<FunctionId>(k);
-        if (calls.has_edge(id, kPend)) {
+        if (calls.has_edge(id, EdgeKind::Pend)) {
             seed(mod.function(id).ir);
         }
     }
-    return calls.reach(std::move(work), kStaticCalls);
+    return calls.reach(std::move(work), EdgeKind::StaticCalls);
 }
 
 void DesignQueries::build_reactive_fns() {
@@ -250,7 +250,7 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
 
     // LRM 8.26: a virtual call reaches every override, not the static target. MonitorSet is
     // excluded (ramped from main with the fallback state).
-    constexpr EdgeMask edges = kDirect | kVirtualAll | kForkChild | kPend;
+    constexpr EdgeKind edges = EdgeKind::Direct | EdgeKind::VirtualAll | EdgeKind::ForkChild | EdgeKind::Pend;
 
     const auto note_detached = [&](const Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
@@ -340,14 +340,14 @@ void DesignQueries::build_may_finish() {
     if (!seeds.empty()) {
         for (size_t f = 0; f < nf; ++f) {
             const auto id = static_cast<FunctionId>(f);
-            if (calls_.has_edge(id, kVirtualHead)) {
+            if (calls_.has_edge(id, EdgeKind::VirtualHead)) {
                 seeds.push_back(id);
             }
         }
     }
     any_fn_may_finish_ = !seeds.empty();
-    // A DPI import's C code can call any export, hence kDpiExport.
-    may_finish_ = calls_.reached_by(seeds, kStaticCalls | kDpiExport);
+    // A DPI import's C code can call any export, hence EdgeKind::DpiExport.
+    may_finish_ = calls_.reached_by(seeds, EdgeKind::StaticCalls | EdgeKind::DpiExport);
 }
 
 size_t DesignQueries::fork_child_count() const {
@@ -417,7 +417,7 @@ DesignQueries::BodyActivations DesignQueries::body_activations() const {
             children.push_back(static_cast<FunctionId>(f));
         }
     }
-    const std::vector<bool> reached = calls_.reach(std::move(children), kStaticCalls);
+    const std::vector<bool> reached = calls_.reach(std::move(children), EdgeKind::StaticCalls);
     std::vector<uint8_t>    from_fork(reached.begin(), reached.end());
 
     std::vector<size_t> mult(nfn, 0);
