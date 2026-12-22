@@ -51,6 +51,10 @@ struct PathStep {
 // A resolved assignment target without the pointer it is rooted at. Nothing here
 // can be dereferenced: an LValue adds the root pointer and a Guarded keeps it private.
 struct LValueInfo {
+    // The type of the storage selected so far, bit and part selects aside; for a slice, of
+    // the array it is cut from. A select takes the type of what it selects from here, never
+    // from the type its instruction names.
+    Ref               type       = Ref::Invalid;
     llvm::StructType* slot_ty = nullptr;
     bool four_state = true;
     // 4-state slot not proven never-z. Stores drop the z plane when false.
@@ -92,8 +96,6 @@ struct LValueInfo {
     bool is_string = false;
     // Handle leaf in an aggregate or class body; plane Load/Store traps.
     bool is_handle = false;
-    // Element type. Only set for a container element, not a handle leaf inside an aggregate.
-    Ref handle_type{};
     // Queue bound from a `ref` formal's actual (i64, 0 = unbounded). Null for other queues.
     llvm::Value* queue_bound = nullptr;
     // Inside storage laid out by agg_storage_ty rather than by a signal's own slot type.

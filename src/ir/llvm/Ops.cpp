@@ -1222,8 +1222,7 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
         Plane      acc{};
         bool       acc_four = false;
         for (uint32_t k = 0; k < fields.size(); ++k) {
-            const Plane e = lower_agg_eq(agg_member(lhs, type, k), agg_member(rhs, type, k),
-                                         fields[k].type, mode);
+            const Plane e      = lower_agg_eq(agg_member(lhs, k), agg_member(rhs, k), fields[k].type, mode);
             const bool  e_four = agg_eq_four(fields[k].type, mode);
             acc      = k == 0 ? e : lower_logical(Inst::Tag::Land, acc, acc_four, e, e_four);
             acc_four = acc_four || e_four;
@@ -1236,8 +1235,7 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
         const bool     four  = agg_eq_four(t.element, mode);
         Plane          acc{};
         for (uint32_t k = 0; k < count; ++k) {
-            const Plane e =
-              lower_agg_eq(agg_elem(lhs, type, b_.getInt32(k)), agg_elem(rhs, type, b_.getInt32(k)), t.element, mode);
+            const Plane e = lower_agg_eq(agg_elem(lhs, b_.getInt32(k)), agg_elem(rhs, b_.getInt32(k)), t.element, mode);
             acc = k == 0 ? e : lower_logical(Inst::Tag::Land, acc, four, e, four);
         }
         return acc;

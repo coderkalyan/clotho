@@ -455,15 +455,15 @@ private:
     void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr);
 
     void emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type);
-    void fill_agg_leaf(LValueInfo& lv, Ref leaf_type);
+    void fill_agg_leaf(LValueInfo& lv);
 
     void collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out);
 
     bool is_leaf_type(Ref type) const;
 
-    Guarded agg_member(Guarded lv, Ref struct_type, uint32_t field_index);
+    Guarded agg_member(Guarded lv, uint32_t field_index);
 
-    Guarded agg_elem(Guarded lv, Ref array_type, llvm::Value* pos);
+    Guarded agg_elem(Guarded lv, llvm::Value* pos);
 
     void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
     void build_scope_struct(const InstanceScope& scope, uint32_t aid);
@@ -2199,7 +2199,7 @@ private:
 
     Guarded container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access);
 
-    Guarded entry_place(const Guarded& map, Ref assoc_type, std::optional<Index> key, Access access);
+    Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
 
     llvm::Constant* bounds_site_global(const SourceText& idx, const SourceText& acc,
                                        const std::string& name, BoundsWhat what, int32_t left,

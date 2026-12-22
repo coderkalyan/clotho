@@ -267,6 +267,7 @@ void Backend::lower_inst(Index i) {
             llvm::Value* handle = must_of(p.op_type.op);
             emit_null_handle_check(handle, i);
             LValue       lv{};
+            lv.type      = p.op_type.type;
             lv.base      = b_.CreateIntToPtr(handle, raw_ptr_ty());
             lv.root_ty   = class_body_ty(p.op_type.type);
             lv.is_agg    = true;
@@ -1743,6 +1744,7 @@ llvm::ConstantInt* Backend::const_from_bytes(std::span<const uint8_t> bytes, uin
 LValue Backend::signal_lvalue(Signal sig) {
     const SignalSlot& s = slot_of(sig);
     LValue            lv{};
+    lv.type = s.ir_type;
     if (s.is_agg) {
         lv.base      = storage_ptr(s);
         lv.root_ty   = s.storage_ty;
@@ -1779,6 +1781,7 @@ LValue Backend::local_lvalue(uint32_t index) {
     }
     if (s.is_agg) {
         LValue lv{};
+        lv.type      = s.ir_type;
         lv.base      = base != nullptr ? base : b_.CreateStructGEP(frame_ty_, frame_, index);
         lv.root_ty   = s.storage_ty;
         lv.is_agg    = true;
@@ -1794,6 +1797,7 @@ LValue Backend::local_lvalue(uint32_t index) {
         base = b_.CreateStructGEP(frame_ty_, frame_, index);
     }
     LValue lv;
+    lv.type        = s.ir_type;
     lv.base        = base;
     lv.queue_bound = s.is_ref ? ref_ptr_[index].bound : nullptr;
     lv.slot_ty     = s.slot_ty;
