@@ -25,8 +25,9 @@ the C heap. A handle powers on as all zeros, which is the empty container.
 - **Associative array**: `{impl}`, with every operation a runtime call. Entries
   live in a hash map keyed by the key's byte encoding (below), which makes `a[k]`
   constant time. Ordered traversal (`first`, `next`, `foreach`) uses a sorted
-  index of the keys that is rebuilt lazily on the first traversal after a change,
-  so filling an array and then walking it sorts once. A tree map (`std::map`) was
+  index of entry positions that is built lazily on the first traversal and then
+  patched in place by each insert and delete, so filling an array and then walking
+  it sorts once and draining it does not re-sort. A tree map (`std::map`) was
   rejected for its one heap node per entry, and a sorted flat map for its
   linear-time insert, which makes filling a scoreboard entry by entry quadratic.
 
@@ -192,7 +193,7 @@ operation.
 ## Things that are easy to get wrong
 
 - **Never keep a pointer into an associative array across a change to it.** The
-  hash map can rehash and the sorted index can be rebuilt.
+  hash map can rehash, and an erase moves the last entry into the hole.
 - **Key-encoder state that crosses a runtime loop must live in memory**, not in an
   SSA value: a struct key containing a queue encodes the queue in a loop, and a
   value defined inside that loop does not dominate the code after it.
