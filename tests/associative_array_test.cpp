@@ -1682,25 +1682,65 @@ TEST_CASE("assoc literal without a default") {
 }
 
 // The default is per-array state, not an entry: a.delete() keeps it (LRM 7.9.11
-// makes it independent of the array's contents), and a created entry starts from
-// the ELEMENT default rather than the pattern default, so a partial write into an
-// absent key yields x-bits, not the default.
-TEST_CASE("assoc literal default survives delete and does not seed entries") {
+// makes it independent of the array's contents).
+TEST_CASE("assoc literal default survives delete") {
     constexpr std::string_view src = R"(
         module m;
-            int         a[int] = '{default: 7};
-            logic [7:0] d[int] = '{default: 8'hAA};
+            int a[int] = '{default: 7};
             initial begin
                 a[1] = 1;
                 a.delete();
                 $display("miss=%0d num=%0d", a[9], a.num());
-                d[5][0] = 1'b0;
-                $display("d5=%h num=%0d", d[5], d.num());
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "miss=7 num=0\n"
-                              "d5=xX num=1\n");
+    CHECK(run_capture(src) == "miss=7 num=0\n");
+}
+
+// "The nonexistent element shall be allocated with its default or user-specified initial value
+// before any reference to that element" (LRM 7.8.7), whose example is the first line.
+TEST_CASE("assoc literal default is the initial value of a new entry") {
+    CHECK(run_capture(R"(
+module top;
+  typedef struct { int i; string s; } k_t;
+  int a[int] = '{default: 1}; logic [7:0] d[int] = '{default: 8'hAA}, e[int];
+  string w[int] = '{default: "hello"}; int m[k_t]; k_t k = '{1, "k"};
+  mailbox #(int) mb = new; int n;
+  function automatic void add(ref int x); x += 10; endfunction
+  function automatic logic [7:0] loc(); logic [7:0] t[int] = '{default: 8'hF0}; t[1][0] = 1; return t[1]; endfunction
+  initial begin
+    a[1]++;                              $display("incr %0d %0d", a[1], a.num());
+    d[5][0] = 1;                         $display("bit %h %h %0d", d[5], d[6], d.num());
+    add(a[2]);                           $display("ref %0d %0d", a[2], a.num());
+    w[1].putc(0, "j"); w[2][0] = "b";    $display("string %s %s %s", w[1], w[2], w[3]);
+    m = '{default: -1}; m[k][0] = 0;     $display("struct key %0d %0d", m[k], m.num());
+    n = mb.try_get(a[3]);                $display("mailbox %0d %0d %0d", n, a[3], a.num());
+    d.delete(); d[7][0] = 1;             $display("delete %h", d[7]);
+    e = d; e[8][2] = 1;                  $display("copy %h", e[8]);
+    d = '{1: 8'h01}; d[2][0] = 1;        $display("cleared %h", d[2]);
+    $display("local %h", loc());
+  end
+endmodule
+)") == "incr 2 1\nbit ab aa 1\nref 11 2\nstring jello bello hello\nstruct key -2 1\n"
+       "mailbox 0 1 3\ndelete ab\ncopy ae\ncleared xX\nlocal f1\n");
+}
+
+// Each new entry has a new event (LRM Table 6-7), also after a read of an absent key has made
+// the one that such reads share.
+TEST_CASE("assoc entry: a read of an absent event does not give later entries the same event") {
+    CHECK(run_capture(R"(
+module top;
+  typedef struct { int n; event ev; } st_t;
+  st_t s[int], t[int];
+  event x;
+  initial begin
+    x = s[9].ev; s[1].n = 1; s[2].n = 1;
+    $display("%0d %0d", s[1].ev == s[2].ev, s[1].ev == x);
+    t = s; t[3].n = 1; t[4].n = 1;
+    $display("%0d %0d %0d", t[3].ev == t[4].ev, t[3].ev == x, t.num());
+  end
+endmodule
+)") == "0 0\n0 0 4\n");
 }
 
 // The default is part of the value, so a whole-array copy carries it and a copy
@@ -1770,11 +1810,7 @@ TEST_CASE("assoc literal over a wildcard index and a real element") {
 
 // -- Selects THROUGH an associative entry (LRM 7.8 x 7.10 / 7.5) --
 //
-// `a[k][i]` has to resolve the entry before it can do the inner container's ring
-// arithmetic, so the get_ptr / put_ptr choice cannot wait for the consumer the way a
-// bare `a[k]` can: the access direction is threaded down the select chain instead
-// (ir::ElemSelect::for_write). The LRM constraint both halves must respect is 7.8.6 —
-// a READ creates nothing — and 7.8: a WRITE creates the entry, after which the fresh
+// LRM 7.8.6: a READ creates nothing. 7.8.7: a WRITE creates the entry, after which the fresh
 // empty container drops the element write (7.10).
 //
 // No oracle: iverilog compiles neither a nested associative array nor a `foreach`

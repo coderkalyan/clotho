@@ -1189,11 +1189,9 @@ TEST_CASE("dynamic array indexed part-select slice") {
 // A dynamic-array slice as an equality operand, a by-value function argument,
 // and an output-argument write-back target -- the contexts a slice with no
 // anchored lvalue must reach through materialize_indexed_slice /
-// emit_indexed_slice_copy rather than a live view. The output case is the one
-// that needs `for_write` threaded to the container-side element select (a
-// dynamic array is a heap handle, unlike a fixed array): without it a write
-// through the slice would resolve the wrong HandleUse and, for a waited-on
-// container, never notify a mutation waiter (LRM 9.4.3).
+// emit_indexed_slice_copy rather than a live view. The output case writes the
+// container through the slice, which also has to notify whoever waits on it
+// (LRM 9.4.3).
 TEST_CASE("dynamic array slice as an equality operand and a subroutine argument") {
     constexpr std::string_view src = R"(
         module m;

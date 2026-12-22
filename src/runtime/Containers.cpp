@@ -1011,9 +1011,12 @@ struct AssocMap {
 #endif
     // The `'{default: v}` value (LRM 7.9.11), returned by a read of an absent
     // key. Per-array state rather than an entry, so it is invisible to
-    // num/exists/first/next and survives a.delete().
+    // num/exists/first/next and survives a.delete(). A new entry starts from it (LRM 7.8.7),
+    // but only if a literal gave it: the slot also holds the event that reads of absent keys
+    // share, and each entry has an event of its own (Table 6-7).
     SlotVec default_slot;
-    bool    has_default = false;
+    bool    has_default   = false;
+    bool    default_given = false;
 
     const Key& key_at(uint32_t pos) const {
         return entries.values()[pos].first;
@@ -1134,6 +1137,15 @@ AssocMap* assoc_new(const rt_alloc_site* site) {
     return new (raw) AssocMap();
 }
 
+// Makes the empty `slot` an element that holds a copy of the one at `from`.
+void slot_copy_construct(SlotVec& slot, const rt_elem_ops* ops, const uint8_t* from, const rt_alloc_site* site) {
+    slot.resize(static_cast<size_t>(ops->stride));
+    if (ops->kind != rt_elem_pod) {
+        rt_elem_init(ops, slot.data());
+    }
+    rt_elem_copy(ops, slot.data(), from, site);
+}
+
 // Deinit every element value through the descriptor, then drop the map.
 void assoc_free(AssocMap* m, const rt_elem_ops* ops) {
     if (m == nullptr) {
@@ -1205,8 +1217,12 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
         return it->second.data();
     }
     auto& slot = m->entries[Key(key)];
-    slot.resize(static_cast<size_t>(ops->stride));
-    rt_elem_init(ops, slot.data());
+    if (m->default_given) {
+        slot_copy_construct(slot, ops, m->default_slot.data(), site);
+    } else {
+        slot.resize(static_cast<size_t>(ops->stride));
+        rt_elem_init(ops, slot.data());
+    }
     m->order_insert(static_cast<uint32_t>(m->entries.size() - 1));
     // Creating an entry changes num(), the first/next traversal order and which
     // keys resolve. Slot buffers are separately owned and do not move, so the
@@ -1216,8 +1232,7 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
     return slot.data();
 }
 
-extern "C" void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops,
-                                      const rt_alloc_site* site) {
+extern "C" void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops, int given, const rt_alloc_site* site) {
     const AssocSiteScope scope(site);
     AssocMap*            m = assoc_impl(h);
     if (m == nullptr) {
@@ -1233,6 +1248,7 @@ extern "C" void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops,
         // call that creates the slot bumps.
         ++h->epoch;
     }
+    m->default_given |= given != 0;
     return m->default_slot.data();
 }
 
@@ -1442,22 +1458,13 @@ extern "C" void rt_assoc_assign(rt_assoc* dst, const rt_assoc* src, const rt_ele
     auto* dm  = assoc_new(site);
     dst->impl = dm;
     dm->entries.reserve(sm->entries.size());
-    const bool managed = ops->kind != rt_elem_pod;
-    const auto copy_in = [&](SlotVec& slot, const uint8_t* from) {
-        slot.resize(static_cast<size_t>(ops->stride));
-        if (managed) {
-            rt_elem_init(ops, slot.data());
-            rt_elem_copy(ops, slot.data(), from, site);
-        } else {
-            std::memcpy(slot.data(), from, static_cast<size_t>(ops->stride));
-        }
-    };
     for (const auto& kv : sm->entries) {
-        copy_in(dm->entries[kv.first], kv.second.data());
+        slot_copy_construct(dm->entries[kv.first], ops, kv.second.data(), site);
     }
     if (sm->has_default) {
-        copy_in(dm->default_slot, sm->default_slot.data());
-        dm->has_default = true;
+        slot_copy_construct(dm->default_slot, ops, sm->default_slot.data(), site);
+        dm->has_default   = true;
+        dm->default_given = sm->default_given;
     }
 }
 
