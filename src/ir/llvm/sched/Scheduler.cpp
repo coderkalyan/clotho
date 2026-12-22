@@ -535,7 +535,7 @@ llvm::Function* BodyEmitter::active_next_fn() {
 
     tb.SetInsertPoint(count);
     llvm::Value* const n = tb.CreateAdd(tb.CreateLoad(i64, design_.sched_state_.osc_count_gv), tb.getInt64(1));
-    tb.CreateCondBr(tb.CreateICmpUGT(n, tb.getInt64(kOscillationLimit)),
+    tb.CreateCondBr(tb.CreateICmpUGT(n, tb.getInt64(config_.activation_limit)),
                     none,
                     pop,
                     llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
@@ -983,7 +983,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         auto* i64       = b_.getInt64Ty();
         llvm::Value* n  = b_.CreateAdd(b_.CreateLoad(i64, design_.sym(design_.sched_state_.osc_count_gv)), b_.getInt64(1));
         b_.CreateStore(n, design_.sym(design_.sched_state_.osc_count_gv));
-        b_.CreateCondBr(b_.CreateICmpUGT(n, b_.getInt64(kOscillationLimit)), osc_abort, osc_ok);
+        b_.CreateCondBr(b_.CreateICmpUGT(n, b_.getInt64(config_.activation_limit)), osc_abort, osc_ok);
         b_.SetInsertPoint(osc_abort);
         b_.CreateCall(RUNTIME_FN(rt_oscillation_abort), { wheel });
         b_.CreateUnreachable();
@@ -1144,7 +1144,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
             auto*        i64       = b_.getInt64Ty();
             llvm::Value* n         = b_.CreateAdd(b_.CreateLoad(i64, design_.sym(design_.sched_state_.osc_count_gv)), b_.getInt64(1));
             b_.CreateStore(n, design_.sym(design_.sched_state_.osc_count_gv));
-            b_.CreateCondBr(b_.CreateICmpUGT(n, b_.getInt64(kOscillationLimit)), osc_abort, osc_ok);
+            b_.CreateCondBr(b_.CreateICmpUGT(n, b_.getInt64(config_.activation_limit)), osc_abort, osc_ok);
             b_.SetInsertPoint(osc_abort);
             b_.CreateCall(RUNTIME_FN(rt_oscillation_abort), { wheel });
             b_.CreateUnreachable();
