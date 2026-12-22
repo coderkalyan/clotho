@@ -597,6 +597,8 @@ void Backend::denormalize_variable_agg_key(Ref            type,
 
 Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     const SourceText at{ .where = "<unknown>" };
+    const bool       create = for_write && !lv.assoc_erase;
+    const bool       erase  = for_write && lv.assoc_erase;
     // Re-normalize the key on every resolution because intervening expressions can overwrite rt_keybuf_*.
     llvm::Value* kptr   = nullptr;
     llvm::Value* klen   = nullptr;
@@ -609,11 +611,11 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
         emit_assoc_key_bounds_check(kvalid, lv, for_write);
     }
     // LRM 7.9.11. Write barrier for handle keys fires on write resolution (put_ptr).
-    if (for_write && lv.assoc_put_handle) {
+    if (create && lv.assoc_put_handle) {
         emit_gc_container_barrier(lv);
     }
     // LRM 9.4.3. Notify before the store (no suspend between notify and store).
-    if (for_write) {
+    if (create) {
         notify_container_mutation(lv);
     }
     const auto slot_ptr = [&]() -> llvm::Value* {
@@ -622,7 +624,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
                                  { lv.assoc_handle, lv.assoc_ops,
                                    alloc_site_global(at, "associative array") });
         }
-        if (for_write) {
+        if (create) {
             if (kvalid == nullptr) {
                 return b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr),
                                      { lv.assoc_handle, lv.assoc_ops, kptr, klen,
@@ -646,8 +648,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
             phi->addIncoming(p, putend);
             return phi;
         }
-        if (lv.assoc_elem_type != Ref::Invalid &&
-            types::has_ctor_leaf(mod_.pool, lv.assoc_elem_type)) {
+        if (!erase && lv.assoc_elem_type != Ref::Invalid && types::has_ctor_leaf(mod_.pool, lv.assoc_elem_type)) {
             // LRM 15.5.5.3, 7.9.11. Absent-key event reads share one lazily created event per array.
             auto* fn    = b_.GetInsertBlock()->getParent();
             auto* miss  = llvm::BasicBlock::Create(ctx_, "assoc.absent", fn);
@@ -670,12 +671,24 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
         }
         return b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { lv.assoc_handle, kptr, klen });
     };
-    const bool checked = !lv.assoc_default && !for_write;
+    const bool checked = !lv.assoc_default && !create;
     // LRM Table 7-1.
     llvm::Value* slot    = slot_ptr();
     llvm::Value* nonnull = checked
                              ? b_.CreateICmpNE(slot, llvm::Constant::getNullValue(raw_ptr_ty()))
                              : nullptr;
+    // LRM 9.4.3. Only an entry that is there can change. An element a delete can apply to
+    // takes no array default, so its slot is null exactly when the entry is absent.
+    if (erase) {
+        auto* fn    = b_.GetInsertBlock()->getParent();
+        auto* found = llvm::BasicBlock::Create(ctx_, "assoc.erase.found", fn);
+        auto* cont  = llvm::BasicBlock::Create(ctx_, "assoc.erase.cont", fn);
+        b_.CreateCondBr(kvalid != nullptr ? b_.CreateAnd(kvalid, nonnull) : nonnull, found, cont);
+        b_.SetInsertPoint(found);
+        notify_container_mutation(lv);
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
     if (lv.is_agg) {
         Guarded el   = lv.rooted_at(slot);
         el.is_assoc  = false;
@@ -803,7 +816,7 @@ void Backend::lower_assoc_copy(Index i) {
 void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
     const auto&  p      = ir_->payload(i).op_extra;
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
-    llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Place);
+    llvm::Value*   handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
     const Guarded& key_lv = lvalue_of(aa.arg);
     auto*        outptr = entry_alloca(raw_ptr_ty(), "assoc.kp");
     auto*        outlen = entry_alloca(b_.getInt32Ty(), "assoc.kl");
