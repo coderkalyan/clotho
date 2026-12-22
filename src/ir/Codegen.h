@@ -1,10 +1,11 @@
 #pragma once
 
-// LLVM backend: lowers each process of an ir::Module to a single LLVM function
-// and emits textual LLVM IR. This is the first consumer of clotho_ir that turns
-// the IR into something compilable; the library is no longer "just IR".
+// Compiles an ir::Module to machine code: the backend (ir/llvm/Backend.h) lowers the
+// design to LLVM modules, and the functions here optimize them, generate code for them
+// and write them as object files or text. The JIT, `clotho build` and a recompile
+// within the run all go through them.
 //
-// Model (see ir/llvm/Backend.h for the full rationale):
+// How the backend models a design:
 //   * One shared state struct holds a slot per module signal: a 2-state signal is
 //     one native word, a 4-state one a packed must|may word plus a z word -- the z
 //     word elided when the may-z analysis (Analysis.h) proves the signal never

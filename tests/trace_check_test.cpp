@@ -29,8 +29,8 @@
 #include "Lower.h"
 #include "Subprocess.h"
 #include "TraceCheck.h"
+#include "ir/Codegen.h"
 #include "ir/Jit.h"
-#include "ir/LlvmBackend.h"
 #include "runtime/Trace.h"
 
 using namespace clotho;

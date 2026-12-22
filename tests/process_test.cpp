@@ -542,6 +542,25 @@ TEST_CASE("process: a thread can suspend itself and be resumed by another") {
     CHECK(out == "before t=0\nafter t=10 status=1\n");
 }
 
+// LRM 9.7: suspending a process that waits on a delay desensitizes it, so `w` does not run
+// at 10 and continues at the resume. The function calls suspend() on another process. The
+// fork branch is lowered before the function, whose body must not see its coroutine.
+TEST_CASE("process: a function suspends another thread in a design that forks") {
+    const std::string out = run_capture(R"(
+        module t;
+          process w;
+          function void stop(); w.suspend(); endfunction
+          initial begin w = process::self(); #10 $display("w at %0t", $time); end
+          initial begin
+            fork #1; join
+            #4 stop();
+            #20 w.resume();
+          end
+        endmodule
+    )");
+    CHECK(out == "w at 25\n");
+}
+
 // Suspending a completed thread has nothing to suspend, and resuming a thread that
 // is not suspended is a no-op (LRM 9.7 says nothing about either, so the conservative
 // reading is that neither changes a terminal or running state).
@@ -666,6 +685,26 @@ TEST_CASE("process: a thread ended by a disable reads KILLED") {
         endmodule
     )");
     CHECK(out == "after B at 1\nc=KILLED g=KILLED i1=KILLED k=WAITING\n");
+}
+
+// LRM 9.6.2: a function may disable a block that did not call it. The task is lowered before
+// the function, whose body must not see its coroutine.
+TEST_CASE("process: a function disables a block in a design with a task") {
+    const std::string out = run_capture(R"(
+        module t;
+          task tick(); #1; endtask
+          function void stop(); disable blk; endfunction
+          initial begin : blk
+            #10 $display("never");
+          end
+          initial begin
+            tick();
+            #4 stop();
+            #20 $display("done at %0t", $time);
+          end
+        endmodule
+    )");
+    CHECK(out == "done at 25\n");
 }
 
 // LRM 9.6.3 and 9.7 name no exception for the thread that runs the disable: a thread that

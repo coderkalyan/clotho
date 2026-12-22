@@ -11,7 +11,7 @@
 #include <string>
 
 #include "Lower.h"
-#include "ir/LlvmBackend.h"
+#include "ir/Codegen.h"
 
 namespace clotho::test {
 

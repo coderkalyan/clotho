@@ -1380,9 +1380,7 @@ ir::Index Lowerer::lower_queue_method(std::string_view      name,
 
 // An associative-array built-in method used as an rvalue or statement (LRM
 // 7.9). The receiver arrives as arguments()[0]. Keys are lowered as ordinary
-// value expressions (normalized in the backend); first/last/next/prev take
-// their key argument by ref (an lvalue output), which slang may wrap in an
-// AssignmentExpression.
+// value expressions (normalized in the backend).
 ir::Index Lowerer::lower_assoc_method(std::string_view      name,
                                       const CallExpression& call,
                                       ir::Builder&          b,
@@ -1410,22 +1408,62 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
         return b.assoc_delete(a, a, /*has_key*/ false, aty, l);
     }
     if (name == "first" || name == "last" || name == "next" || name == "prev") {
-        const slang::ast::Expression* karg = args[1];
-        if (karg->kind == slang::ast::ExpressionKind::Assignment) {
-            karg = &karg->as<AssignmentExpression>().left();
-        }
-        const ir::Index key_lv = lower_lvalue(*karg, b, Access::Write);
-        using Step             = ir::Builder::AssocStep;
-        const Step step        = name == "first"  ? Step::First
-                                 : name == "last" ? Step::Last
-                                 : name == "next" ? Step::Next
-                                                  : Step::Prev;
-        return b.convert(b.assoc_traverse(a, key_lv, step, aty, l), lower_type(*call.type), call.type->isSigned(), l);
+        using Step            = ir::Builder::AssocStep;
+        const Step      step  = name == "first"  ? Step::First
+                                : name == "last" ? Step::Last
+                                : name == "next" ? Step::Next
+                                                 : Step::Prev;
+        const ir::Index found = lower_assoc_traverse(a, unwrap_lvalue_elem(*args[1]), step, aty, b, l);
+        return b.convert(found, lower_type(*call.type), call.type->isSigned(), l);
     }
     // TODO: find/find_index/min/max/unique/sum reduction & locator methods
     // (need iterator-clause lowering, shared with the queue/dynarr gap above),
     // and `map` (LRM 7.12.5).
     fail("associative array method '" + std::string(name) + "' is not supported");
+}
+
+// One first / last / next / prev call. The key travels in a cell of the index type, and
+// the argument is read and assigned around the call like any variable, once its selects
+// have been evaluated once. The argument is a `ref` (LRM 7.9.4-7.9.7), so an entry it
+// names is allocated before the call, found key or not (LRM 7.8.7).
+ir::Index Lowerer::lower_assoc_traverse(ir::Index              a,
+                                        const Expression&      arg,
+                                        ir::Builder::AssocStep step,
+                                        ir::Ref                aty,
+                                        ir::Builder&           b,
+                                        ir::SourceLoc          l) {
+    using T           = ir::Inst::Tag;
+    using Step        = ir::Builder::AssocStep;
+    const ir::Type at = std::get<ir::Type>(module_.pool.get(aty));
+    assert(at.right == 0 && "slang rejects a traversal of a wildcard index");
+    const auto       kr        = static_cast<ir::Ref>(at.fields_id);
+    const ForceInfo* force     = pca_info_of_lvalue(arg);
+    const ir::Index  dst       = lower_lvalue(arg, b, Access::Write);
+    const TempCell   key       = make_temp_cell(kr, "assoc_key");
+    const bool       allocates = names_assoc_entry(arg);
+    const auto       assign    = [&] {
+        const ir::Index from = key.lv(b, l);
+        if (is_agg_abi_ref(kr) || is_handle_ref(kr)) {
+            emit_agg_copy(dst, from, kr, T::Store, b, l);
+        } else {
+            store_or_gate(force, T::Store, dst, b.unary(T::Load, from, l), b, l);
+        }
+    };
+
+    if (allocates || step == Step::Next || step == Step::Prev) {
+        emit_agg_copy(key.lv(b, l), dst, kr, T::Store, b, l);
+    }
+    if (allocates) {
+        assign();
+    }
+    const ir::Index found = b.assoc_traverse(a, key.lv(b, l), step, aty, l);
+    b.open_region();
+    assign();
+    const ir::ExtraSlice hit = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice miss = b.close_region();
+    b.cond(b.convert(found, make_int_type(1, false), false, l), hit, miss, l);
+    return found;
 }
 
 // Lower a fixed-width RHS streaming concatenation (LRM §11.4.14).
