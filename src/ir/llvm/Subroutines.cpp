@@ -1862,9 +1862,9 @@ llvm::Value* BodyEmitter::build_rt_args(std::span<const Index> args, std::span<c
     }
 
     llvm::StructType* sty    = arg_struct_ty();
-    llvm::Value*      arr    = entry_alloca(llvm::ArrayType::get(sty, n), "fmt_args");
+    llvm::Value*      arr    = shared_alloca(llvm::ArrayType::get(sty, n), "fmt_args");
     auto*             i64    = b_.getInt64Ty();
-    llvm::Value*      planes = total != 0 ? entry_alloca(llvm::ArrayType::get(i64, total), "fmt_planes") : nullptr;
+    llvm::Value*      planes = total != 0 ? shared_alloca(llvm::ArrayType::get(i64, total), "fmt_planes") : nullptr;
     auto*             null   = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
 
     uint32_t off = 0;

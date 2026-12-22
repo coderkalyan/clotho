@@ -295,7 +295,7 @@ void assert_static_allocas(const llvm::Module& m) {
             }
         }
     }
-    assert(static_only && "every alloca of generated code is static (Backend::entry_alloca)");
+    assert(static_only && "every alloca of generated code is static (BodyEmitter::entry_alloca)");
 }
 
 BuiltDesign build_modules(Module&                    m,

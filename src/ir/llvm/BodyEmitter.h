@@ -955,6 +955,12 @@ private:
 
     llvm::AllocaInst* entry_alloca(llvm::Type* ty, const llvm::Twine& name);
 
+    // The one slot `name` of the current function, grown to the largest `ty` asked for. Only
+    // for a temporary dead once the next runtime call returns. Code generation at -O0 never
+    // overlaps two slots, so a slot per site would give a function with many formatting
+    // calls a frame holding all of their arguments.
+    llvm::AllocaInst* shared_alloca(llvm::ArrayType* ty, llvm::StringRef name);
+
     LValue dyn_agg_elem_lvalue(const LValueInfo& container,
                                const DynElem&    e,
                                llvm::Value*      data,
