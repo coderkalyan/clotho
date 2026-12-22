@@ -1614,15 +1614,14 @@ private:
 
     void emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type);
 
-    void emit_array_convert_copy(llvm::Value* d_base, llvm::Value* s_base,
-                                 llvm::StructType* d_slot, llvm::StructType* s_slot,
-                                 uint32_t leaf_width,
-                                 uint32_t count, Signal dsig, bool service);
-
-    void emit_array_zdiff_copy(llvm::Value* d_base, llvm::Value* s_base,
-                               llvm::StructType* d_slot, llvm::StructType* s_slot,
-                               uint32_t leaf_width, bool four_state, uint32_t count, Signal dsig,
-                               bool service);
+    void emit_array_zdiff_copy(llvm::Value*      d_base,
+                               llvm::Value*      s_base,
+                               llvm::StructType* d_slot,
+                               llvm::StructType* s_slot,
+                               uint32_t          leaf_width,
+                               uint32_t          count,
+                               Signal            dsig,
+                               bool              service);
 
     void lower_region(std::span<const Index> region);
 

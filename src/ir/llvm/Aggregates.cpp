@@ -679,11 +679,15 @@ void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Gu
         llvm::StructType* const s_slot = image_elem_slot(slv, info.type);
         if (d_slot != s_slot) {
             const Layout lay = mod_.pool.layout(leaf_type(info.type));
-            emit_array_zdiff_copy(dst, src, d_slot, s_slot, lay.width == 0 ? 1 : lay.width,
-                                  lay.domain == Domain::Four, array_leaf_count(info.type),
+            assert(lay.domain == Domain::Four && "2-state slots of one leaf type are one type");
+            emit_array_zdiff_copy(dst,
+                                  src,
+                                  d_slot,
+                                  s_slot,
+                                  lay.width == 0 ? 1 : lay.width,
+                                  array_leaf_count(info.type),
                                   dlv.sig,
-                                  !silent_stores_ && dlv.is_signal &&
-                                    signal_has_waiters(dlv.sig));
+                                  !silent_stores_ && dlv.is_signal && signal_has_waiters(dlv.sig));
             return;
         }
         // Equal slots make both images byte-identical, so the copy stays one memcpy.
@@ -773,61 +777,15 @@ void Backend::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) 
     }
     // No wait service: the destination is the caller's private buffer, not state.
     const Layout lay = mod_.pool.layout(leaf_type(type));
-    emit_array_zdiff_copy(dst, src, canon, ss.slot_ty, lay.width == 0 ? 1 : lay.width,
-                          lay.domain == Domain::Four, count, Signal{ 0 },
+    assert(lay.domain == Domain::Four && "2-state slots of one leaf type are one type");
+    emit_array_zdiff_copy(dst,
+                          src,
+                          canon,
+                          ss.slot_ty,
+                          lay.width == 0 ? 1 : lay.width,
+                          count,
+                          Signal{ 0 },
                           /*service=*/false);
-}
-
-// 2-state elements are `{iW}` slots that the word-move loop in emit_array_zdiff_copy
-// does not address. Wakes unconditionally since change detection is not cheap.
-void Backend::emit_array_convert_copy(llvm::Value*      d_base,
-                                      llvm::Value*      s_base,
-                                      llvm::StructType* d_slot,
-                                      llvm::StructType* s_slot,
-                                      uint32_t          leaf_width,
-                                      uint32_t          count,
-                                      Signal            dsig,
-                                      bool              service) {
-    auto* dst_arr = llvm::ArrayType::get(d_slot, count);
-    auto* src_arr = llvm::ArrayType::get(s_slot, count);
-
-    const auto elem_lv = [&](llvm::Value* base, llvm::ArrayType* arr, llvm::StructType* slot,
-                             llvm::Value* idx) {
-        LValue lv;
-        lv.base        = base;
-        lv.slot_ty     = slot;
-        lv.four_state  = false;
-        lv.has_z       = false;
-        lv.array_ty    = arr;
-        lv.elem_idx    = idx;
-        lv.store_width = leaf_width;
-        lv.bit_off     = b_.getInt64(0);
-        lv.width       = leaf_width;
-        return lv;
-    };
-
-    auto* fn    = b_.GetInsertBlock()->getParent();
-    auto* head  = llvm::BasicBlock::Create(ctx_, "cvcopy.head", fn);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "cvcopy.body", fn);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "cvcopy.done", fn);
-    auto* entry = b_.GetInsertBlock();
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(head);
-    auto* idx = b_.CreatePHI(b_.getInt32Ty(), 2);
-    idx->addIncoming(b_.getInt32(0), entry);
-    b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(count)), body, done);
-
-    b_.SetInsertPoint(body);
-    lower_store(elem_lv(d_base, dst_arr, d_slot, idx), lower_load(elem_lv(s_base, src_arr, s_slot, idx)));
-    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(done);
-    // No cheap proof that nothing changed: wake the waiters unconditionally.
-    if (service) {
-        service_any_waiters(dsig);
-    }
 }
 
 // Copies two 4-state arrays of the same element width whose z-elided slots differ
@@ -837,14 +795,9 @@ void Backend::emit_array_zdiff_copy(llvm::Value*      d_base,
                                     llvm::StructType* d_slot,
                                     llvm::StructType* s_slot,
                                     uint32_t          leaf_width,
-                                    bool              four_state,
                                     uint32_t          count,
                                     Signal            dsig,
                                     bool              service) {
-    if (!four_state) {
-        emit_array_convert_copy(d_base, s_base, d_slot, s_slot, leaf_width, count, dsig, service);
-        return;
-    }
     auto* dst_arr = llvm::ArrayType::get(d_slot, count);
     auto* src_arr = llvm::ArrayType::get(s_slot, count);
     auto* mm_ty   = int_ty(2 * leaf_width);
