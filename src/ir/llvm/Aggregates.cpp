@@ -492,40 +492,12 @@ void BodyEmitter::emit_array_init(const SignalSlot& s) {
     }
 }
 
-// Two places byte-agree only when their element slots agree. Answered from the place,
-// not the type: may-z elision is per-signal and invisible in the type.
-llvm::StructType* DesignEmitter::image_elem_slot(const LValueInfo& lv, Ref type) {
-    if (lv.is_agg) {
-        return agg_leaf_slot_ty(leaf_type(type));
-    }
-    if (!lv.is_signal) {
-        throw BackendError{ "internal: flat aggregate place is not a signal" };
-    }
-    return slot_of(lv.sig).slot_ty;
-}
-
-// LRM 7.4.5: out-of-range read returns the type's power-on image. A flat array's
-// image uses the signal's own slot type (z-elision is per signal).
-llvm::Constant* DesignEmitter::agg_copy_proto(Ref type, const LValueInfo& slv) {
-    if (slv.is_agg) {
-        return agg_proto_global(type);
-    }
-    const SignalSlot&      ss  = slot_of(slv.sig);
-    auto*                  arr = llvm::ArrayType::get(ss.slot_ty, array_leaf_count(type));
-    llvm::GlobalVariable*& gv  = env_->arr_protos[arr];
-    if (gv == nullptr) {
-        llvm::Constant* leaf = slot_default_const(ss.slot_ty, ss.width, ss.four_state, ss.has_z);
-        auto*           init = llvm::ConstantArray::get(arr, std::vector<llvm::Constant*>(arr->getNumElements(), leaf));
-        gv                   = new llvm::GlobalVariable(
-          env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::InternalLinkage, init, "clotho.arr.proto");
-    }
-    return gv;
-}
-
 // Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).
-llvm::Value* BodyEmitter::agg_read_ptr(const Guarded& g, Ref type) {
+llvm::Value* BodyEmitter::agg_read_ptr(const Guarded& g) {
     return g.pointer_or(
-      b_, [&](const LValue& lv) { return slot_ptr(lv); }, [&]() -> llvm::Value* { return design_.agg_copy_proto(type, g); });
+      b_,
+      [&](const LValue& lv) { return slot_ptr(lv); },
+      [&]() -> llvm::Value* { return design_.agg_proto_global(g.type); });
 }
 
 // Every use resets the sink to the type's power-on image before handing it out,
@@ -574,31 +546,15 @@ llvm::Value* BodyEmitter::agg_place_ptr(const Guarded& g, Ref type) {
 
 void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv) {
     llvm::Value* const dst = slot_ptr(dlv);
-    llvm::Value* const src = agg_read_ptr(slv, info.type);
+    llvm::Value* const src = agg_read_ptr(slv);
     llvm::Type* st = nullptr;
     if (needs_agg_storage(info.type) || !is_agg_abi(info.type)) {
         st = design_.agg_storage_ty(info.type);
     } else {
-        // Each side's slot comes from its own place. Using d_slot for the source
-        // would stride the source with the destination's element size, silently
-        // reading wrong bytes when z-elisions disagree.
-        llvm::StructType* const d_slot = design_.image_elem_slot(dlv, info.type);
-        llvm::StructType* const s_slot = design_.image_elem_slot(slv, info.type);
-        if (d_slot != s_slot) {
-            const Layout lay = mod_.pool.layout(leaf_type(info.type));
-            assert(lay.domain == Domain::Four && "2-state slots of one leaf type are one type");
-            emit_array_zdiff_copy(dst,
-                                  src,
-                                  d_slot,
-                                  s_slot,
-                                  lay.width == 0 ? 1 : lay.width,
-                                  array_leaf_count(info.type),
-                                  dlv.sig,
-                                  !silent_stores_ && dlv.is_signal && design_.signal_has_waiters(dlv.sig));
-            return;
-        }
-        // Equal slots make both images byte-identical, so the copy stays one memcpy.
-        st = llvm::ArrayType::get(d_slot, array_leaf_count(info.type));
+        llvm::StructType* const slot = design_.agg_leaf_slot_ty(leaf_type(dlv.type));
+        assert(slot == design_.agg_leaf_slot_ty(leaf_type(slv.type)) &&
+               "arrays copied whole share a layout (mark_never_z)");
+        st = llvm::ArrayType::get(slot, array_leaf_count(info.type));
     }
     const auto sz = env_->llmod.getDataLayout().getTypeAllocSize(st);
     const auto al = env_->llmod.getDataLayout().getABITypeAlign(st);
@@ -644,110 +600,6 @@ void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, cons
         b_.CreateCondBr(changed, svc, cont);
         b_.SetInsertPoint(svc);
         fire_prop_notifier(dlv, Edge::Any);
-        b_.CreateBr(cont);
-        b_.SetInsertPoint(cont);
-    }
-}
-
-// A static-lifetime local is a module signal in flat `[N x slot]` storage. Its element
-// slot may be narrower than the canonical mirror; a memcpy of agg_storage_ty bytes would
-// read past the signal.
-void BodyEmitter::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) {
-    llvm::Value* const src = agg_read_ptr(slv, type);
-    if (slv.is_agg) {
-        emit_agg_storage_copy(dst, src, type);
-        return;
-    }
-    // A flat aggregate place is always a module signal (build_frame_layout gives every
-    // agg_abi local the canonical mirror). The loud failure prevents silent corruption.
-    if (!slv.is_signal) {
-        throw BackendError{ "internal: flat aggregate return value is not a signal" };
-    }
-    assert(!needs_agg_storage(type) &&
-           "a struct- or container-bearing type is in the mirror on both sides");
-    const SignalSlot& ss = design_.slot_of(slv.sig);
-    if (is_string_type(type)) {
-        assert(ss.slot_ty == str_slot_ty() && "a string leaf has one slot shape");
-        emit_agg_storage_copy(dst, src, type);
-        return;
-    }
-    assert(!has_heap_leaf(type) && "a plane-leaf array's byte image is its value");
-    llvm::StructType* const canon = design_.agg_leaf_slot_ty(leaf_type(type));
-    const uint32_t          count = array_leaf_count(type);
-    if (ss.slot_ty == canon) {
-        assert(env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(type)) ==
-                 env_->llmod.getDataLayout().getTypeAllocSize(
-                   llvm::ArrayType::get(canon, count)) &&
-               "the nested mirror and the flat run are the same bytes");
-        emit_agg_storage_copy(dst, src, type);
-        return;
-    }
-    // No wait service: the destination is the caller's private buffer, not state.
-    const Layout lay = mod_.pool.layout(leaf_type(type));
-    assert(lay.domain == Domain::Four && "2-state slots of one leaf type are one type");
-    emit_array_zdiff_copy(dst,
-                          src,
-                          canon,
-                          ss.slot_ty,
-                          lay.width == 0 ? 1 : lay.width,
-                          count,
-                          Signal{ 0 },
-                          /*service=*/false);
-}
-
-// Copies two 4-state arrays of the same element width whose z-elided slots differ
-// only in the z word's presence. A memcpy is invalid because element strides differ.
-void BodyEmitter::emit_array_zdiff_copy(llvm::Value*      d_base,
-                                    llvm::Value*      s_base,
-                                    llvm::StructType* d_slot,
-                                    llvm::StructType* s_slot,
-                                    uint32_t          leaf_width,
-                                    uint32_t          count,
-                                    Signal            dsig,
-                                    bool              service) {
-    auto* dst_arr = llvm::ArrayType::get(d_slot, count);
-    auto* src_arr = llvm::ArrayType::get(s_slot, count);
-    auto* mm_ty   = int_ty(2 * leaf_width);
-    auto* z_ty    = int_ty(leaf_width);
-
-    llvm::AllocaInst* changed = nullptr;
-    if (service) {
-        changed = entry_alloca(b_.getInt1Ty(), "acopy.changed");
-        b_.CreateStore(b_.getFalse(), changed);
-    }
-    emit_counted_loop(count, "acopy", [&](llvm::Value* idx) {
-        auto* d_mm_ptr = b_.CreateInBoundsGEP(dst_arr, d_base, { b_.getInt32(0), idx, b_.getInt32(0) });
-        auto* s_mm =
-          b_.CreateLoad(mm_ty, b_.CreateInBoundsGEP(src_arr, s_base, { b_.getInt32(0), idx, b_.getInt32(0) }));
-        llvm::Value* s_z = s_slot->getNumElements() > 1
-                             ? static_cast<llvm::Value*>(b_.CreateLoad(
-                                 z_ty, b_.CreateInBoundsGEP(src_arr, s_base, { b_.getInt32(0), idx, b_.getInt32(1) })))
-                             : zero(leaf_width);
-        llvm::Value* d_z_ptr = d_slot->getNumElements() > 1
-                                 ? b_.CreateInBoundsGEP(dst_arr, d_base, { b_.getInt32(0), idx, b_.getInt32(1) })
-                                 : nullptr;
-        if (service) {
-            llvm::Value* diff = b_.CreateICmpNE(b_.CreateLoad(mm_ty, d_mm_ptr), s_mm);
-            if (d_z_ptr != nullptr) {
-                diff = b_.CreateOr(diff, b_.CreateICmpNE(b_.CreateLoad(z_ty, d_z_ptr), s_z));
-            }
-            b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt1Ty(), changed), diff), changed);
-        }
-        b_.CreateStore(s_mm, d_mm_ptr);
-        if (d_z_ptr != nullptr) {
-            b_.CreateStore(s_z, d_z_ptr);
-        } else if (config_.xz_audit) {
-            // A z in the source would be dropped without any value passing the audit.
-            emit_xz_audit_trap(b_.getFalse(), b_.CreateICmpNE(s_z, zero(leaf_width)), cur_inst_);
-        }
-    });
-    if (service) {
-        auto* fn   = b_.GetInsertBlock()->getParent();
-        auto* svc  = llvm::BasicBlock::Create(ctx_, "acopy.svc", fn);
-        auto* cont = llvm::BasicBlock::Create(ctx_, "acopy.cont", fn);
-        b_.CreateCondBr(b_.CreateLoad(b_.getInt1Ty(), changed), svc, cont);
-        b_.SetInsertPoint(svc);
-        service_any_waiters(dsig);
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
     }
