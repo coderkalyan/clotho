@@ -172,7 +172,7 @@ void append_layout(const llvm::Constant* ops, const llvm::DataLayout& dl, std::v
 } // namespace
 
 llvm::Value* Backend::elem_byte_ptr(llvm::Value* base, uint64_t offset) {
-    return offset == 0 ? base : b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, offset);
+    return b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, offset);
 }
 
 // The header dominates the exit, so the value carried at the header is also the value after the last leaf.

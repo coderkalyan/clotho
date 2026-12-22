@@ -615,6 +615,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Analysis.cpp
   src/ir/DesignQueries.cpp
   src/ir/ReactiveCheck.cpp
+  src/ir/CallGraph.cpp
   src/ir/Eval.cpp
   src/ir/Feedback.cpp
   src/ir/Stability.cpp
@@ -654,6 +655,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Inst.cpp
   src/ir/llvm/LlvmBackend.cpp
   src/ir/llvm/Ops.cpp
+  src/ir/llvm/Peepholes.cpp
   src/ir/llvm/Processes.cpp
   src/ir/llvm/RootTables.cpp
   src/ir/llvm/RuntimeAbi.cpp

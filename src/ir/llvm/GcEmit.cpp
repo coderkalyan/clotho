@@ -36,9 +36,6 @@ llvm::Value* Backend::gc_mut_ptr(GcMutField f, const char* nm) {
     assert(mut != nullptr && "the mutator pointer is hoisted before any field access");
     assert((f != GcMutField::Cursor || off == 0) &&
            "the cursor heads the mutator, so its address is the mutator pointer");
-    if (off == 0) {
-        return mut;
-    }
     return b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), mut, off, nm);
 }
 
@@ -491,7 +488,7 @@ void Backend::collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage
         work.pop_back();
         const Type& t = std::get<Type>(mod_.pool.get(n.type));
         if (types::is_container(mod_.pool, n.type)) {
-            if (queries_.reaches_class_handle(n.type)) {
+            if (queries_->reaches_class_handle(n.type)) {
                 out.push_back({ n.base, n.type });
             }
             continue; // a boundary either way: never descend into its elements
@@ -538,9 +535,7 @@ void Backend::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, 
     std::vector<GcContainer> found;
     collect_gc_containers(type, 0, storage, found);
     for (const GcContainer& c : found) {
-        llvm::Value* ptr = c.offset == 0
-                             ? base
-                             : b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, c.offset);
+        llvm::Value* ptr = b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, c.offset);
         if (op == GcRootOp::Remove) {
             b_.CreateCall(RUNTIME_FN(rt_gc_container_remove), { ptr });
             continue;
@@ -634,7 +629,7 @@ void Backend::emit_gc_root_tables() {
     });
     std::vector<bool> shadow_roots(anchors_.size() + 1, false);
     for (const SignalSlot& s : slots_) {
-        if (s.nba && queries_.reaches_class_handle(s.ir_type)) {
+        if (s.nba && queries_->reaches_class_handle(s.ir_type)) {
             shadow_roots[s.anchor == SignalSlot::no_anchor ? root_region : s.anchor] = true;
         }
     }
@@ -664,7 +659,7 @@ void Backend::emit_gc_nba_queues() {
     };
     for (const Signal sig : array_nba_sigs_) {
         const SignalSlot& s = slot_of(sig);
-        if (queries_.reaches_class_handle(s.ir_type)) {
+        if (queries_->reaches_class_handle(s.ir_type)) {
             b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(arr_idx(sig)), stride_of(arr_rec_ty(s)) });
         }
     }
@@ -676,7 +671,7 @@ void Backend::emit_gc_nba_queues() {
     }
     for (const Signal sig : handle_nba_sigs_) {
         const Ref type = handle_nba_types_[handle_nba_slot(sig)];
-        if (!queries_.reaches_class_handle(type)) {
+        if (!queries_->reaches_class_handle(type)) {
             continue;
         }
         llvm::StructType* rt     = handle_rec_ty(sig);
@@ -723,7 +718,7 @@ void Backend::signal_gc_containers(const SignalSlot& s, uint64_t base, std::vect
     }
     assert((s.is_dynarr || s.is_queue || s.is_assoc) &&
            "a container-typed slot is classified as one");
-    if (queries_.reaches_class_handle(s.ir_type)) {
+    if (queries_->reaches_class_handle(s.ir_type)) {
         out.push_back({ base, s.ir_type });
     }
 }

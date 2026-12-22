@@ -323,13 +323,12 @@ void Backend::emit_finish_check(bool callee_may_finish) {
 }
 
 bool Backend::callee_may_finish(FunctionId id) const {
-    const auto k = static_cast<uint32_t>(id);
-    return k < may_finish_.size() && may_finish_[k] != 0;
+    return queries_->may_finish(id);
 }
 
 // Any virtual call is treated as may-finish when any may-finish subroutine exists.
 bool Backend::virtual_call_may_finish() const {
-    return std::any_of(may_finish_.begin(), may_finish_.end(), [](uint8_t v) { return v != 0; });
+    return queries_->any_fn_may_finish();
 }
 
 void Backend::lower_finish(Index i) {
@@ -408,9 +407,19 @@ void Backend::lower_severity(Index i) {
     if (gen != nullptr && cur_fn_ == nullptr) {
         gen_val = b_.CreateLoad(i64, gen);
     } else if (gen != nullptr) {
-        auto* zero = new llvm::GlobalVariable(env_->llmod, i64, true, llvm::GlobalValue::PrivateLinkage,
-                                              b_.getInt64(0), "clotho.gen.zero");
-        gen_val = b_.CreateLoad(i64, b_.CreateSelect(b_.CreateIsNull(gen), zero, gen));
+        auto* fn   = b_.GetInsertBlock()->getParent();
+        auto* load = llvm::BasicBlock::Create(ctx_, "gen.load", fn);
+        auto* cont = llvm::BasicBlock::Create(ctx_, "gen.cont", fn);
+        auto* pre  = b_.GetInsertBlock();
+        b_.CreateCondBr(b_.CreateIsNull(gen), cont, load);
+        b_.SetInsertPoint(load);
+        llvm::Value* loaded = b_.CreateLoad(i64, gen);
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+        llvm::PHINode* phi = b_.CreatePHI(i64, 2, "gen.val");
+        phi->addIncoming(b_.getInt64(0), pre);
+        phi->addIncoming(loaded, load);
+        gen_val = phi;
     }
     llvm::Value* gen_arg =
       gen != nullptr ? gen

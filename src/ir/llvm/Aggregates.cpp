@@ -168,7 +168,7 @@ Guarded Backend::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
     }
     // Drops the GC owner when the member cannot reach a class handle.
     if ((lv.gc_owner != nullptr || lv.gc_ref_slot != nullptr || lv.gc_state_base != nullptr) &&
-        !queries_.reaches_class_handle(mt)) {
+        !queries_->reaches_class_handle(mt)) {
         lv.gc_owner      = nullptr;
         lv.gc_ref_slot   = nullptr;
         lv.gc_ref_chain  = nullptr;

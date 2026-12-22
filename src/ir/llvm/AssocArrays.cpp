@@ -114,8 +114,7 @@ void Backend::emit_key_bytes(llvm::Value*     mustval,
     llvm::Value*   wide   = cast(val, nbytes * 8, false);
     for (uint32_t k = 0; k < nbytes; ++k) {
         const uint32_t shift = 8 * (nbytes - 1 - k);
-        llvm::Value*   src =
-          shift == 0 ? wide : b_.CreateLShr(wide, llvm::ConstantInt::get(int_ty(nbytes * 8), shift));
+        llvm::Value*   src   = b_.CreateLShr(wide, llvm::ConstantInt::get(int_ty(nbytes * 8), shift));
         b_.CreateStore(b_.CreateTrunc(src, b_.getInt8Ty()),
                        b_.CreateConstInBoundsGEP2_32(arr_ty, scratch, 0, off + k));
     }
@@ -191,9 +190,6 @@ Backend::AssocKeySpan Backend::normalize_agg_key(const Guarded& key_lv, const As
     llvm::Value*   any_x   = nullptr;
     emit_agg_key_bytes(info.key_ty, key_lv, scratch, arr_ty, 0, any_x, info.is_signed);
     llvm::Value* valid = any_x == nullptr ? nullptr : b_.CreateNot(any_x);
-    if (valid != nullptr && llvm::isa<llvm::Constant>(valid)) {
-        valid = nullptr; // every leaf 2-state: statically valid
-    }
     return { scratch, b_.getInt32(nbytes), valid };
 }
 
@@ -335,10 +331,6 @@ llvm::Value* Backend::integral_key_valid(Plane pl, bool four) {
         return nullptr;
     }
     llvm::Value* ux = any_unknown(pl, four);
-    // A literal x/z key folds `any_unknown()` to constant true.
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ux)) {
-        return c->isZero() ? nullptr : b_.getInt1(false); // statically good / statically invalid
-    }
     return b_.CreateNot(ux);
 }
 
@@ -836,7 +828,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
         const Type& at = std::get<Type>(mod_.pool.get(aa.assoc_type));
         if (at.right == 0) {
             const Ref key_type = static_cast<Ref>(at.fields_id);
-            if ((is_handle_type(key_type) || is_agg_abi(key_type)) && queries_.reaches_class_handle(key_type)) {
+            if ((is_handle_type(key_type) || is_agg_abi(key_type)) && queries_->reaches_class_handle(key_type)) {
                 key_bytes =
                   std::max<uint64_t>(2 * sizeof(void*),
                                      env_->llmod.getDataLayout().getTypeAllocSize(
