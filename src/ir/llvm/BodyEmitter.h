@@ -754,8 +754,7 @@ private:
     void emit_encoding_check(Plane v, bool four, Index at);
 
     void emit_xz_audit(Index i);
-    // The failing half of an x/z audit check at instruction `at` (emit_xz_audit,
-    // and a z an element-wise array copy would drop into a slot with no z word).
+    // The failing half of an x/z audit check at instruction `at` (emit_xz_audit).
     void emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index at);
     llvm::CallInst*      engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
 
@@ -836,20 +835,9 @@ private:
 
     // The image of an aggregate place, for a consumer that only reads it: the place
     // where it is valid and the type's power-on image (Table 7-1) where not.
-    llvm::Value* agg_read_ptr(const Guarded& g, Ref type);
+    llvm::Value* agg_read_ptr(const Guarded& g);
 
     llvm::Value* agg_place_ptr(const Guarded& g, Ref type);
-
-    void emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type);
-
-    void emit_array_zdiff_copy(llvm::Value*      d_base,
-                               llvm::Value*      s_base,
-                               llvm::StructType* d_slot,
-                               llvm::StructType* s_slot,
-                               uint32_t          leaf_width,
-                               uint32_t          count,
-                               Signal            dsig,
-                               bool              service);
 
     void lower_region(std::span<const Index> region);
 

@@ -126,9 +126,9 @@ BodyEmitter::AssocKey BodyEmitter::raw_key(const Guarded& key_lv, Ref key_type) 
     // A plain array variable is stored flat, its slots without a z word if no element can be z.
     llvm::StructType* slot = nullptr;
     if (!key_lv.is_agg && !needs_agg_storage(key_type) && !is_string_type(key_type)) {
-        slot = design_.image_elem_slot(key_lv, key_type);
+        slot = design_.agg_leaf_slot_ty(leaf_type(key_lv.type));
     }
-    return { .ptr      = agg_read_ptr(key_lv, key_type),
+    return { .ptr      = agg_read_ptr(key_lv),
              .desc     = design_.key_table(key_type, /*is_signed=*/false, slot),
              .raw      = true,
              .fallible = fallible };

@@ -396,10 +396,6 @@ private:
 
     llvm::Constant* slot_const(const SignalSlot& s);
 
-    llvm::StructType* image_elem_slot(const LValueInfo& lv, Ref type);
-
-    llvm::Constant* agg_copy_proto(Ref type, const LValueInfo& slv);
-
     llvm::GlobalVariable* agg_sink_global(Ref type);
 
     // -- Leaves --
