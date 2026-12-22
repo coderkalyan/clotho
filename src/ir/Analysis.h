@@ -12,10 +12,9 @@
 // a general-purpose question. And -- worst -- classifying a NEW IR opcode meant
 // finding every scattered switch and whitelist that had an opinion about it.
 //
-// So: one `analyze()`, one `DesignFacts`, and one `tag_info()` carrying the
-// static per-opcode classifications. Adding an opcode now fails to compile in
-// exactly two exhaustive switches (tag_info here, and the value sweep in
-// Analysis.cpp) until it has been classified.
+// So: one `analyze()`, one `DesignFacts`, and one row per opcode in Opcodes.def
+// carrying the static classifications (TagInfo). A new opcode is classified by its
+// row, and fails to compile in the value sweep (Analysis.cpp) until handled there.
 //
 // What this is NOT. Nothing here mutates the IR; `Ir` is frozen by construction
 // and Clotho deliberately has no IR-rewriting pass. Every result is a side table a
@@ -41,79 +40,6 @@
 namespace clotho::ir {
 
 class Module;
-
-// Static, unconditional per-opcode classification. Consolidates classifications
-// that were previously separate lists which could -- and did -- drift.
-//
-// Only UNCONDITIONAL properties belong here. Several real classifications are
-// operand- or payload-dependent (a `Severity` disqualifies a thunk only when its
-// `defer` flag is set; a `Store` only when its target is in the process's own
-// sensitivity list), and those stay as explicit code in the analysis rather than
-// being flattened into a lie here.
-struct TagInfo {
-    // Pure: no effect beyond producing a value, and deterministic. This is the
-    // comb-fusion purity WHITELIST: a spurious re-execution of a pure body is
-    // unobservable, which is what makes combinational fusion legal
-    // (docs/design/comb-logic.md). Defaults to false, so a newly added opcode is
-    // ineligible for fusion until someone classifies it -- fail safe.
-    bool pure = false;
-
-    // Unconditionally disqualifies a process from coroutine elision (thunk
-    // lowering). This is a BLACKLIST and is NOT the inverse of `pure`: it defaults
-    // to false, so an unclassified opcode stays eligible. Keeping the two
-    // polarities apart is deliberate -- `pure` fails closed because mis-fusing is
-    // a correctness bug, while thunk elision is a shape restriction whose
-    // violations are enumerable. Do not merge them.
-    bool blocks_thunk = false;
-
-    // The park stores 0 into the process's wake word before it suspends, so that the word
-    // reads "not queued" and a waker of the park's own queue pushes the process
-    // (BodyEmitter::emit_arm_wake_word). Implies `blocks_thunk`.
-    //
-    // A process whose body holds one cannot be subscribed statically
-    // (docs/design/scheduler-rules.md S1, B51): its static entry tests the same word, finds
-    // it armed at this park and resumes the process there, for an event the park does not
-    // name. Such a process waits for its leading list at its head instead, like any
-    // `forever begin @(list) ... end` (DesignEmitter::waits_at_head). A park that leaves the word
-    // set -- a `#delay`, a join, a task call -- does not arm it.
-    //
-    // Defaults to false, like `blocks_thunk`. What fails closed is the assert in
-    // BodyEmitter::emit_arm_wake_word, which fires when a statically subscribed body reaches an
-    // arming park that this table does not name.
-    bool arms_wake = false;
-
-    // Can park the process mid-body: execution may stop here and resume later, or never
-    // (the run ends, a `kill` or a remote `disable` lands while parked). Implies
-    // `blocks_thunk`. The backend polls for an abort after one (BodyEmitter::emit_resume_polls),
-    // and branch feedback counts the activations that continue past one
-    // (docs/design/feedback.md).
-    bool suspends = false;
-
-    // Maps to hardware. This is the process-legalization WHITELIST and it defaults
-    // to false, so an unclassified opcode makes its process unsynthesizable rather
-    // than silently legalizing into the wrong thing -- the same fail-safe polarity
-    // as `pure`, and for the same reason.
-    //
-    // Deliberately NOT the inverse of anything else here. A float op is `pure` and
-    // not synthesizable; `Store` is neither pure nor thunk-blocking and IS
-    // synthesizable. Three independent questions, three fields.
-    //
-    // "Synthesizable" here is per-opcode and structural only. Shape restrictions
-    // that depend on operands rather than the opcode -- a loop whose bound is not
-    // static, a call that cannot be inlined -- are the legalizer's job, not this
-    // table's.
-    bool synthesizable = false;
-};
-
-// Exhaustive over Inst::Tag: a new opcode fails to compile here (-Werror=switch)
-// until classified.
-//
-// Note what is NOT here: z-absorption. It looks like it belongs, but the value
-// sweep in Analysis.cpp already needs an exhaustive per-tag switch to know how
-// each op PROPAGATES z, and "absorbs" is just one of its arms. Lifting that one
-// arm out would mean two places enumerating tags for the same question -- the
-// exact duplication this module exists to remove.
-[[nodiscard]] TagInfo tag_info(Inst::Tag tag);
 
 // Why a process is or is not eligible for combinational fusion. Ordered, and the
 // order is load bearing: `report_comb_fuse_stat` indexes a histogram by the
