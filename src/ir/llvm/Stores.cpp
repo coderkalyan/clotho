@@ -428,7 +428,8 @@ void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) 
         llvm::Value* id  = b_.getInt32(cur_block_id_);
         if (in_group) {
             Anchor&        a     = anchors_[own_anchor_];
-            const uint32_t field = cur_fn_ != nullptr ? a.ctx_subblk_base + cur_sub_ordinal_ : a.ctx_blk_base + own_ordinal_;
+            const uint32_t field =
+              in_subroutine() ? a.ctx_subblk_base + cur_sub_ordinal_ : a.ctx_blk_base + own_ordinal_;
             if (group_first_block_ < 0) {
                 group_first_block_ = static_cast<int64_t>(cur_block_id_);
                 ctx_blk_fills_.emplace_back(own_anchor_, field, cur_block_id_);

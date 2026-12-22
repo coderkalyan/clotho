@@ -539,7 +539,8 @@ llvm::AllocaInst* Backend::entry_alloca(llvm::Type* ty, const llvm::Twine& name)
 }
 
 SourceText Backend::loc_text(Index i) const {
-    if (!resolve_) {
+    // Code of no body (a DPI export's arguments) comes from no instruction.
+    if (!resolve_ || kind_ == BodyKind::None) {
         return SourceText{ .where = "<unknown>" };
     }
     return resolve_(SourceSpan{ ir_->loc(i), ir_->end(i) });

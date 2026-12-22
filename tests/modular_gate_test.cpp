@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "Lower.h"
-#include "ir/LlvmBackend.h"
+#include "ir/Codegen.h"
 
 using namespace clotho;
 

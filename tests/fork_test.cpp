@@ -836,6 +836,28 @@ TEST_CASE("fork: a loop of calls accumulates one live child per call") {
     CHECK(out == "mid n=0\nend n=8\n");
 }
 
+// LRM 13.4.4: the child is scheduled as if a task had spawned it. LRM 9.6.2: a `disable` of
+// a block that is not executing has no effect. The child is on B's disable list, and the
+// function, lowered after it, must not poll the child's node.
+TEST_CASE("fork: a function forks in a block that a disable names") {
+    const std::string out = run_capture(R"(
+        module t;
+          int n;
+          function void f();
+            begin : B
+              fork #10 n = 7; join_none
+            end
+          endfunction
+          initial begin
+            f();
+            #20 disable f.B;
+            $display("n=%0d at %0t", n, $time);
+          end
+        endmodule
+    )");
+    CHECK(out == "n=7 at 20\n");
+}
+
 // A child spawned inside a function belongs to the CALLING thread (its control
 // block is the caller's, LRM 9.6.3's descendant relation), so the caller's
 // `wait fork` and `disable fork` reach it with no extra plumbing.
