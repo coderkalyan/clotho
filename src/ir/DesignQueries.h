@@ -1,26 +1,34 @@
 // Questions the LLVM backend asks about a frozen Module: which subroutines
 // program and reactive code reach, whether and how far the design forks, which
-// bodies can reach a $finish, and which types can reach a collected object.
+// bodies can reach a $finish, which bodies draw from the RNG, and which types
+// can reach a collected object.
 
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
 
+#include "ir/CallGraph.h"
 #include "ir/Ir.h"
 #include "ir/Module.h"
 
 namespace clotho::ir {
 
+// Every whole-design answer is computed by the constructor and does not change afterwards. The
+// one lookup filled on demand is the per-type reaches_class_handle().
 class DesignQueries {
 public:
-    explicit DesignQueries(const Module& mod)
-      : mod_(mod) {}
+    // `process_randstate` is DesignUses::process_randstate: it gives every thread its own
+    // generator state (LRM 9.7, 18.14).
+    DesignQueries(const Module& mod, bool process_randstate);
+
+    const CallGraph& call_graph() const {
+        return calls_;
+    }
 
     // Ceiling for fork-child ring slots. The two unbounded shapes (recursion and virtual dispatch)
     // saturate to this value.
@@ -74,38 +82,38 @@ public:
 
     bool has_renba() const;
 
-    bool is_reactive_fn(FunctionId id) const;
-
-    void build_program_fns();
-
-    bool is_program_fn(FunctionId id) const;
-
-    void collect_home_callees(const Ir&                                   ir,
-                              const std::vector<std::vector<FunctionId>>& slot_fns,
-                              const std::vector<std::vector<FunctionId>>& iface_fns,
-                              std::vector<FunctionId>&                    out) const;
-
-    void build_shared_home_fns();
-
     bool is_reactive_home_fn(FunctionId id) const;
 
     bool is_shared_home_fn(FunctionId id) const;
 
-    void build_reactive_fns();
+    // Functions reachable from an action block (ReactivePend).
+    static std::vector<bool> find_reactive_fns(const Module& mod, const CallGraph& calls);
 
-    bool reaches_fork(const Ir& ir);
+    // Whether the function draws from a generator state of its own (LRM 18.14).
+    bool fn_owns_rng(FunctionId id) const;
 
-    static bool is_shuffle(const Ir& ir, Index i);
+    // Whether the process (an index into Module::processes()) reaches a draw.
+    bool proc_draws_rng(size_t proc) const;
 
-    static bool ir_draws_rng(const Ir& ir);
+    bool any_proc_draws_rng() const;
 
-    static bool scan_finish(const Ir& ir, std::vector<FunctionId>* out);
+    // Whether `ir` itself contains a Finish ($finish, $stop, or a fatal $fatal).
+    static bool ir_finishes(const Ir& ir);
 
-    std::vector<uint8_t> compute_may_finish(std::vector<uint8_t>* direct_out = nullptr) const;
+    // Whether the subroutine can reach a $finish.
+    bool may_finish(FunctionId id) const {
+        return may_finish_[static_cast<uint32_t>(id)];
+    }
+
+    bool any_fn_may_finish() const {
+        return any_fn_may_finish_;
+    }
 
     size_t fork_child_count() const;
 
-    bool design_forks();
+    bool design_forks() const {
+        return design_forks_;
+    }
 
     BodyActivations body_activations() const;
 
@@ -121,20 +129,31 @@ public:
 
     bool ir_may_hold_gc_ref(const Ir& ir);
 
-    bool design_has_finish();
+    // Whether the design can finish: some body contains a Finish, or the design has a program
+    // `initial`, which ends the simulation implicitly (LRM 24.3).
+    bool design_has_finish() const {
+        return design_has_finish_;
+    }
 
 private:
-    const Module& mod_;
+    // The constructor's steps.
+    void build_shared_home_fns();
+    void build_rng_fns(bool process_randstate);
+    void build_may_finish();
 
-    // Functions reachable as reactive code (build_reactive_fns).
-    std::vector<bool> reactive_fns_;
+    static bool is_shuffle(const Ir& ir, Index i);
+
+    static bool ir_draws_rng(const Ir& ir);
+
+    const Module&   mod_;
+    const CallGraph calls_;
+
+    std::vector<bool> rng_own_fns_;
+    std::vector<bool> rng_procs_;
 
     // Whether any reactive body contains a #delay; lower_finish must empty the re-inactive batch
     // if true, whatever order the bodies lower in.
     bool reactive_has_delay_ = false;
-
-    // Functions reachable from program code (build_program_fns).
-    std::vector<bool> program_fns_;
 
     // Whether reactive-home code reaches the body (reactive_home_fns_) and whether ordinary code
     // reaches it too (shared_home_fns_). A body both reach reads the calling thread's home (LRM 24.3.1).
@@ -149,9 +168,10 @@ private:
     // Zero elides the mechanism.
     uint32_t program_proc_count_ = 0;
 
-    std::optional<bool> design_has_finish_;
-
-    std::optional<bool>                 design_forks_;
+    std::vector<bool> may_finish_;
+    bool              any_fn_may_finish_ = false;
+    bool              design_has_finish_ = false;
+    bool              design_forks_      = false;
 
     // Memoized reaches_class_handle() per type Ref; design-wide because the answer depends only
     // on the intern pool.

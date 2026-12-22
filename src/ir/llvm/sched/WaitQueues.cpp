@@ -137,8 +137,8 @@ Backend::WaitCounts Backend::wait_counts() const {
 
     // Fork children are not process chains, so the chain term misses them. Count by activations
     // over the call/spawn graph (additive, so a design without fork keeps its previous capacities).
-    if (queries_.fork_child_count() != 0) {
-        const DesignQueries::BodyActivations            act = queries_.body_activations();
+    if (queries_->fork_child_count() != 0) {
+        const DesignQueries::BodyActivations act = queries_->body_activations();
         std::vector<std::array<size_t, 3>> fork_dyn(n, { 0, 0, 0 });
         for (size_t fi = 0; fi < mod_.function_count(); ++fi) {
             const Function& f = mod_.function(static_cast<FunctionId>(fi));
@@ -344,8 +344,8 @@ bool Backend::signal_has_waiters(Signal sig) const {
     for (uint32_t e = 0; e < 3; ++e) {
         // A `<= @e` trigger has no coroutine waiter but its edge must still be
         // watched so a store/commit fires its deferred records.
-        if (sched_state_.sta_has[i][e] || sched_state_.wait_dyn_gv[i][e] != nullptr ||
-            vif_wait_[i][e] || trigger_id(sig, e) >= 0) {
+        if (sched_state_.sta_has[i][e] || sched_state_.wait_dyn_gv[i][e] != nullptr || facts_.vif_wait[i][e] ||
+            trigger_id(sig, e) >= 0) {
             return true;
         }
     }
@@ -361,8 +361,8 @@ bool Backend::signal_has_level_waiters(Signal sig) const {
 bool Backend::signal_has_bucket(Signal sig, Edge e) const {
     const auto i = static_cast<uint32_t>(sig);
     const auto k = static_cast<uint32_t>(e);
-    return uniform(sig) || sched_state_.sta_has[i][k] || sched_state_.wait_dyn_gv[i][k] != nullptr || vif_wait_[i][k] ||
-           trigger_id(sig, k) >= 0;
+    return uniform(sig) || sched_state_.sta_has[i][k] || sched_state_.wait_dyn_gv[i][k] != nullptr ||
+           facts_.vif_wait[i][k] || trigger_id(sig, k) >= 0;
 }
 
 llvm::Value* Backend::load_mm(Signal sig) {
@@ -804,7 +804,7 @@ void Backend::service_wake_buckets(Signal sig, const EdgeFacts& f) {
         if (sched_state_.wait_dyn_gv[i][e] != nullptr) {
             service_dynamic_queue(sig, e);
         }
-        if (vif_wait_[i][e]) {
+        if (facts_.vif_wait[i][e]) {
             emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
         }
         fire_event_trigger(sig, e);
@@ -1444,7 +1444,7 @@ void Backend::service_signal_container_mutation(Signal sig) {
     if (sched_state_.wait_dyn_gv[i][e] != nullptr) {
         service_dynamic_queue(sig, e);
     }
-    if (vif_wait_[i][e]) {
+    if (facts_.vif_wait[i][e]) {
         emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
     }
     fire_event_trigger(sig, e);

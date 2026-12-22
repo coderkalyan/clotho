@@ -266,6 +266,9 @@ public:
     // a[key] element select producing an lvalue: a Load calls rt_assoc_get_ptr
     // (absent -> element default, no create); a Store calls rt_assoc_put_ptr.
     Index assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc, bool for_write = false);
+    // Marks the associative-array selects under `recv`, the receiver of a delete method,
+    // kDeleteReceiver.
+    void delete_receiver(Index recv);
     // a.num() / a.size(): entry count (32-bit int).
     Index assoc_num(Index a, Ref assoc_type, SourceLoc loc);
     // a.exists(key): 32-bit int 0/1.
@@ -586,8 +589,13 @@ public:
     Index ferror(Index dst, Index fd, SourceLoc loc);
     // $fscanf / $sscanf: parse `source` (an FD value, or a packed string value when
     // `is_string`) per `fmt` into the output lvalues `args`. Yields the conversion
-    // count. `is_string` selects the Sscanf tag.
-    Index scanf(Index source, bool is_string, std::string_view fmt, std::span<const Index> args, SourceLoc loc);
+    // count. `is_string` selects the Sscanf tag. `convs` is the conversion character of each output.
+    Index scanf(Index                  source,
+                bool                   is_string,
+                std::string_view       fmt,
+                std::span<const Index> args,
+                std::string_view       convs,
+                SourceLoc              loc);
     // $fread(reg, fd): read raw bytes from `fd` into the packed-vector lvalue `dst`.
     // Yields the byte count.
     Index fread_word(Index dst, Index fd, SourceLoc loc);

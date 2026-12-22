@@ -2372,3 +2372,117 @@ TEST_CASE("assoc traversal does not write through a force") {
     CHECK(run_capture(src) == "1 55\n1 10\n");
 }
 
+// LRM 7.9.1, 7.9.2: the index names an entry of the inner array, whatever the outer index is.
+TEST_CASE("assoc nested variable-length keys: exists() and delete() name the inner entry") {
+    // `k_t`, then two keys of different encoded lengths.
+    constexpr std::pair<const char*, const char*> keys[] = {
+        { "typedef struct { string s; int i; } k_t;", "a = '{\"a\", 1}; b = '{\"bee\", 2};" },
+        { "typedef int k_t[$];", "a = '{1}; b = '{2, 3};" },
+    };
+    for (const auto& [type, init] : keys) {
+        CAPTURE(type);
+        const std::string src = std::string("module m;\n") + type + "\nk_t a, b; int vv[k_t][k_t];\ninitial begin\n" +
+                                init + R"(
+                vv[a][a] = 5; vv[a][b] = 1; vv[b][a] = 7;
+                $display("exists %0d %0d %0d", vv[a].exists(b), vv[b].exists(a), vv[b].exists(b));
+                vv[a].delete(b);
+                $display("delete %0d %0d %0d num %0d", vv[a][a], vv[a].exists(b), vv[b][a], vv[a].num());
+            end
+        endmodule
+        )";
+        CHECK(run_capture(src) == "exists 1 1 0\ndelete 5 0 7 num 1\n");
+    }
+}
+
+// LRM 7.8.7 allocates a nonexistent element only for an assignment target or a ref
+// actual. The receiver of a traversal or delete method is neither.
+TEST_CASE("assoc nested: traversal and delete on an absent entry create nothing") {
+    constexpr std::string_view src = R"(
+        module m;
+            int m[int][int];
+            int t[int][int][int];
+            int k, r;
+            initial begin
+                k = 42;
+                r = m[1].first(k); $display("first r=%0d k=%0d num=%0d %0d", r, k, m.num(), m.exists(1));
+                r = m[2].last(k);  $display("last r=%0d k=%0d num=%0d %0d", r, k, m.num(), m.exists(2));
+                r = m[3].next(k);  $display("next r=%0d k=%0d num=%0d %0d", r, k, m.num(), m.exists(3));
+                r = m[4].prev(k);  $display("prev r=%0d k=%0d num=%0d %0d", r, k, m.num(), m.exists(4));
+                m[5].delete(1);    $display("delete(key) num=%0d %0d", m.num(), m.exists(5));
+                m[6].delete();     $display("delete() num=%0d %0d", m.num(), m.exists(6));
+                m[32'hx].delete(1); $display("delete x num=%0d", m.num());
+
+                // Three levels: the outermost entry absent, then the middle one.
+                r = t[1][2].first(k); t[1][2].delete(3); t[1][2].delete();
+                $display("outer r=%0d num=%0d", r, t.num());
+                t[4][5][6] = 1;
+                r = t[4][7].first(k); t[4][7].delete(1); t[4][7].delete();
+                $display("middle r=%0d num=%0d %0d v=%0d", r, t.num(), t[4].num(), t[4][5][6]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "first r=0 k=42 num=0 0\n"
+                              "last r=0 k=42 num=0 0\n"
+                              "next r=0 k=42 num=0 0\n"
+                              "prev r=0 k=42 num=0 0\n"
+                              "delete(key) num=0 0\n"
+                              "delete() num=0 0\n"
+                              "delete x num=0\n"
+                              "outer r=0 num=0\n"
+                              "middle r=0 num=1 1 v=1\n");
+}
+
+// The same for an absent entry that is a queue or dynamic array, or a struct holding
+// containers. An assignment through an absent key still creates the entry (LRM 7.8.7).
+TEST_CASE("assoc nested: delete() on an absent queue, dynamic array or struct entry creates nothing") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef struct { int q[$]; int aa[int]; } S;
+            int aq[int][$];
+            int ad[int][];
+            S   as[int];
+            int aqa[int][$][int];
+            initial begin
+                aq[1].delete(); aq[2].delete(0); ad[3].delete();
+                as[4].q.delete(0); as[5].aa.delete(1);
+                aqa[6][0].delete(1);
+                $display("absent %0d %0d %0d %0d", aq.num(), ad.num(), as.num(), aqa.num());
+                aq[2].push_back(7); aq[2].push_back(8); as[4].q.push_back(1);
+                aq[2].delete(0); as[4].q.delete();
+                $display("present %0d %0d, %0d %0d", aq.num(), aq[2][0], as.num(), as[4].q.size());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "absent 0 0 0 0\npresent 1 8, 1 0\n");
+}
+
+// LRM 9.4.3: a delete that changes an existing entry wakes what waits on the array.
+TEST_CASE("assoc nested: deleting from an existing entry wakes waiters") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C; int m[int][int]; endclass
+            C   c = new;
+            int m[int][int];
+            int t[int][int][int];
+            int r[int][int];
+            task automatic drop(ref int x[int][int]);
+                x[1].delete(2);
+            endtask
+            initial begin
+                m[1][2] = 1; m[1][3] = 1; t[1][2][3] = 1; c.m[1][2] = 1; r[1][2] = 1;
+                #1 m[1].delete(2);
+                #1 m[1].delete();
+                #1 t[1][2].delete(3);
+                #1 c.m[1].delete(2);
+                #1 drop(r);
+                #1 $finish;
+            end
+            initial begin wait (m[1].num() == 1); $display("delete(key) %0t", $time); end
+            initial begin wait (m[1].num() == 0); $display("delete() %0t", $time); end
+            initial begin wait (t[1][2].num() == 0); $display("three %0t", $time); end
+            initial begin wait (c.m[1].num() == 0); $display("property %0t", $time); end
+            initial begin wait (r[1].num() == 0); $display("ref %0t", $time); end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "delete(key) 1\ndelete() 2\nthree 3\nproperty 4\nref 5\n");
+}

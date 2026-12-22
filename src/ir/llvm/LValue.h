@@ -42,9 +42,8 @@ struct LValueInfo {
     bool four_state = true;
     // 4-state slot not proven never-z. Stores drop the z plane when false.
     bool has_z = true;
-    // The `[N x slot]` storage type when `base` addresses a whole memory; null
-    // for plain scalar storage.
-    llvm::ArrayType* array_ty = nullptr;
+    // The element of an array, in slots from `base` whatever the dimensions; null for
+    // the storage at `base` itself.
     llvm::Value* elem_idx = nullptr;
     uint32_t store_width = 0;
     llvm::Value* bit_off = nullptr;
@@ -117,6 +116,9 @@ struct LValueInfo {
     // resolved through rt_assoc_default_ptr, which always yields a live slot, so
     // there is no key span and no found-check.
     bool assoc_default = false;
+    // The place is the receiver of a delete method: resolving it for write changes the
+    // entry that is there and allocates none (LRM 7.8.7).
+    bool assoc_erase = false;
     // -- Generational write barrier -------
     //
     // Owner object body pointer; non-null means a store may need rt_gc_remember.
@@ -151,7 +153,7 @@ struct LValueInfo {
 
 struct LValue : LValueInfo {
     // Pointer to the slot struct -- or, for an unpacked-array signal, to the whole
-    // `[N x slot]` storage (`elem_idx` then selects the leaf).
+    // storage (`elem_idx` then selects the leaf).
     llvm::Value* base = nullptr;
 };
 
@@ -212,8 +214,10 @@ public:
     // `emit(lv)` on the path where the place is valid, nothing on the other: a
     // write, and everything that must not happen for a dropped one (waking
     // waiters, staging a deferred record).
-    template <class Emit>
+    template<class Emit>
     void when_valid(llvm::IRBuilder<>& b, Emit&& emit) const {
+        // Must skip statically-invalid bodies: block_register coalesces NBA enqueues
+        // per source segment, so emitting in a dead arm drops later live NBAs.
         if (never_valid()) {
             return;
         }
@@ -234,11 +238,8 @@ public:
         b.SetInsertPoint(cont);
     }
 
-    template <class Read>
+    template<class Read>
     Plane read_or(llvm::IRBuilder<>& b, Read&& read, const Plane& otherwise) const {
-        if (never_valid()) {
-            return otherwise;
-        }
         const LValue lv = open();
         if (valid_ == nullptr) {
             return read(lv);
@@ -275,11 +276,8 @@ public:
     // address on both paths (a `ref` bound for a whole call, a string element).
     // `fallback` runs only for a place that can be invalid, so one that cannot emits
     // no sink.
-    template <class Form, class Fallback>
+    template<class Form, class Fallback>
     llvm::Value* pointer_or(llvm::IRBuilder<>& b, Form&& form, Fallback&& fallback) const {
-        if (never_valid()) {
-            return fallback();
-        }
         llvm::Value* ptr = form(open());
         return valid_ == nullptr ? ptr : b.CreateSelect(valid_, ptr, fallback());
     }

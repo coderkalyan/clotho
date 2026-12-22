@@ -1740,7 +1740,7 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs) {
                 // `vif.sig <= x` (LRM 25.9 with 10.4.2): the target is the SIGNAL in
                 // whichever instance the handle names. That signal has ordinary
                 // module storage and stages through the deferred-record path like
-                // every other nonblocking write through a handle (collect_vif_nba
+                // every other nonblocking write through a handle (DesignFacts::vif_nba
                 // marks the member, emit_array_nba stages it with the instance
                 // resolved now). The handle is only READ here, to choose the
                 // instance, so ITS storage class is not the assignment's target --

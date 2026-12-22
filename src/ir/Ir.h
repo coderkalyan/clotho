@@ -295,6 +295,10 @@ struct DynPartSelect {
     uint32_t width;
 };
 
+// `AssocArg::for_write` of a select on a delete method's receiver chain: the access
+// writes, but allocates no entry (LRM 7.8.7).
+inline constexpr uint32_t kDeleteReceiver = 2;
+
 // Extra payload for `elem_select`: a runtime element index into an unpacked
 // array (the base is the op). `index` is the selector value (declared-range
 // coordinate, normalized against the array's bounds in the backend);
@@ -499,6 +503,7 @@ struct AssocArg {
     // Whether the access this select serves writes the place it designates; read
     // only when the BASE is itself a deferred assoc element (`a[k1][k2]`), for the
     // same reason ElemSelect::for_write exists. A word, not a bool: see ElemSelect.
+    // 0, 1 or kDeleteReceiver.
     uint32_t for_write = 0;
 };
 
@@ -1237,6 +1242,9 @@ struct ScanfInfo {
     Index source;
     // Output lvalue operands, one per conversion, in order.
     ExtraSlice args;
+    // First extra word of the packed conversion characters, one byte per output in
+    // `args`: the conversion each is scanned by (`d`, `s`, ...).
+    ExtraIndex convs;
 };
 
 // Extra payload for `fread_mem`: $fread(mem, fd[, start[, count]]) reads raw bytes

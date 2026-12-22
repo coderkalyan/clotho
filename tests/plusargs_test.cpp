@@ -570,12 +570,27 @@ TEST_CASE("a backend refusal carries a source location and a diagnostic code") {
         const std::string err = backend_error("module m;\n"
                                               "    logic [31:0] v;\n"
                                               "    initial begin\n"
-                                              "        void'($value$plusargs(\"X=%d\", v[7:0]));\n"
+                                              "        void'($value$plusargs(\"X=%s\", v[7:0]));\n"
                                               "    end\n"
                                               "endmodule\n");
-        CHECK(err == "source:4:15: error: $value$plusargs into a part-select target is not supported "
+        CHECK(err == "source:4:15: error: $value$plusargs %s into a bit-select or part-select target is not "
+                     "supported (the LRM does not say which end of the text is kept) "
                      "[unsupported-construct]\n"
-                     "        void'($value$plusargs(\"X=%d\", v[7:0]));\n"
+                     "        void'($value$plusargs(\"X=%s\", v[7:0]));\n"
                      "              ^\n");
     }
+}
+
+TEST_CASE("$value$plusargs: a select target takes x digits and keeps its value when absent") {
+    constexpr std::string_view src = R"(
+module t;
+  logic [15:0] v;
+  integer rc;
+  initial begin
+    v = 16'hA5A5; rc = $value$plusargs("E=%d", v[7:0]) != 0;    $display("%0d %b", rc, v);
+    v = 16'hA5zz; rc = $value$plusargs("NOPE=%d", v[7:0]) != 0; $display("%0d %b", rc, v);
+  end
+endmodule
+)";
+    CHECK(run_capture(src, { "E=zz" }) == "1 10100101xxxxxxxx\n0 10100101zzzzzzzz\n");
 }
