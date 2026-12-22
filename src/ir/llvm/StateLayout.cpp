@@ -173,7 +173,7 @@ void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     for (const Signal sig : defined) {
         const auto si = static_cast<uint32_t>(sig);
         for (uint32_t e = 0; e < 3; ++e) {
-            if (vif_wait_[si][e]) {
+            if (facts_.vif_wait[si][e]) {
                 vif_head_ord_[si][e] = static_cast<uint32_t>(fields.size()) -
                                        anchors_[aid].vif_head_base;
                 fields.push_back(event_obj_ty());
@@ -249,9 +249,8 @@ void Backend::build_state_types() {
     slots_.resize(sigs.size());
     // Before classification: which members a handle nonblocking-writes decides
     // their staging path, and every writer of such a member must agree on it.
-    collect_vif_nba();
     for (uint32_t i = 0; i < sigs.size(); ++i) {
-        slots_[i].vif_rec = vif_nba_[i];
+        slots_[i].vif_rec = facts_.vif_nba[i];
     }
     nba_classify();
 
@@ -262,7 +261,7 @@ void Backend::build_state_types() {
     const std::vector<bool>& ptr_arg = facts_.ptr_arg;
     // An undriven 4-state net powers up z (LRM 6.6); a partially-driven net uses this mask.
     const std::vector<bool>& undriven = facts_.undriven;
-    collect_vif_waits();
+    vif_head_ord_.assign(sigs.size(), { ~0u, ~0u, ~0u }); // before any build_scope_struct
     uniform_.assign(sigs.size(), 0);
 
     for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -1189,7 +1188,7 @@ void Backend::build_ports() {
             for (uint32_t e = 0; e < 3; ++e) {
                 f.sta[e] = f.sta[e] || sched_state_.sta_has[si][e];
                 f.dyn[e] = f.dyn[e] || sched_state_.wait_dyn_gv[si][e] != nullptr;
-                f.vif[e] = f.vif[e] || vif_wait_[si][e];
+                f.vif[e] = f.vif[e] || facts_.vif_wait[si][e];
             }
             for (uint32_t k = 0; k < kIdFamilies; ++k) {
                 f.id[k] = f.id[k] || id_has_[si][k];
@@ -1410,7 +1409,7 @@ void Backend::build_instance_ctx_layout() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     any_defer_ = std::any_of(facts_.processes.begin(), facts_.processes.end(),
                              [](const auto& p) { return p.gen_counter; });
-    const bool any_rng = std::any_of(rng_procs_.begin(), rng_procs_.end(), [](bool b) { return b; });
+    const bool any_rng = queries_.any_proc_draws_rng();
     auto* i32 = b_.getInt32Ty();
     // Per unit, not per state type: two units can lay their own signals out
     // alike (the same definition at different parameters) yet import different

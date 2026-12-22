@@ -355,7 +355,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
 
     b_.SetInsertPoint(start_bb);
     // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
-    if (rng_procs_[proc_index]) {
+    if (queries_.proc_draws_rng(proc_index)) {
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, b_.CreateZExt(proc_index_value(proc_index), b_.getInt64Ty()) });
     } else {
@@ -1249,7 +1249,7 @@ void Backend::lower_task(FunctionId id) {
     // from one draw (LRM 18.14.1), since it can outlive the ramp.
     rng_slot_ = fn_->getArg(1);
     rng_slot_->setName("rng");
-    if (rng_own_[static_cast<uint32_t>(id)] && rng_fns_[static_cast<uint32_t>(id)]) {
+    if (queries_.fn_owns_rng(id)) {
         llvm::Value* seed = emit_xoshiro_next(rng_slot_);
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });

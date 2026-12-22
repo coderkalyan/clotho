@@ -24,7 +24,7 @@ void Backend::run() {
     build_state_types();
     build_rng_global();  // before any body: every call site passes an RNG pointer
     build_wheel_global(); // before any body: a function reads the clock from it
-    build_rng_fns();         // before compute_fusion_groups: gates thunk eligibility
+    queries_.build_rng_fns(facts_.uses.process_randstate); // before compute_fusion_groups: gates thunk eligibility
     build_sched_flags();     // before compute_fusion_groups: a group is a list of def-local process ordinals
     compute_subscription_order();
     compute_fusion_groups(); // before build_wait_queues: bucket capacities count schedule-group subscriptions
@@ -80,7 +80,6 @@ void Backend::run() {
     if (design_uses_reactive_) {
         // Must precede declare_function because build_shared_home_fns affects task signatures.
         queries_.build_reactive_fns();
-        reject_unsupported_reactive_code(); // after build_reactive_fns: walks its classification
         queries_.build_program_fns();
         queries_.build_shared_home_fns(); // after both: intersects their two closures
         build_program_instances();
