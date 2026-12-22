@@ -214,6 +214,11 @@ public:
     // waiters, staging a deferred record).
     template<class Emit>
     void when_valid(llvm::IRBuilder<>& b, Emit&& emit) const {
+        // Must skip statically-invalid bodies: block_register coalesces NBA enqueues
+        // per source segment, so emitting in a dead arm drops later live NBAs.
+        if (never_valid()) {
+            return;
+        }
         const LValue lv = open();
         if (valid_ == nullptr) {
             emit(lv);

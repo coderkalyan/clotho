@@ -248,8 +248,8 @@ void DesignQueries::build_reactive_fns() {
         if (p.activation == Activation::Observed || p.activation == Activation::ReNba) {
             continue;
         }
-        if (p.activation == Activation::Reactive || p.reactive_home) {
-            // Program code (LRM 24.3) parks its #0 in the re-inactive batch too.
+        if (p.activation == Activation::Reactive || p.reactive_home || ir_has_expect_wait(p.ir)) {
+            // Program code (LRM 24.3) and expect bodies park #0 in the re-inactive batch too.
             if (ir_has_delay(p.ir)) {
                 reactive_has_delay_ = true;
             }
