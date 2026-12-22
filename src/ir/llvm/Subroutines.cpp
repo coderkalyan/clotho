@@ -1512,7 +1512,12 @@ void BodyEmitter::lower_ret(Index value) {
         return;
     }
     if (is_agg_abi(cur_fn_->return_type)) {
-        emit_agg_ret_copy(fn_->getArg(fn_->arg_size() - 1), place(value, Access::Read), cur_fn_->return_type);
+        const Guarded src = place(value, Access::Read);
+        assert((src.is_agg || src.is_string ||
+                design_.agg_leaf_slot_ty(leaf_type(src.type)) ==
+                  design_.agg_leaf_slot_ty(leaf_type(cur_fn_->return_type))) &&
+               "a returned array has the layout of the caller's temporary (mark_never_z)");
+        emit_agg_storage_copy(fn_->getArg(fn_->arg_size() - 1), agg_read_ptr(src), cur_fn_->return_type);
         b_.CreateBr(fn_exit_->copyout_bb);
         return;
     }

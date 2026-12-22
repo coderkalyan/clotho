@@ -8,6 +8,7 @@
 #include "PosixIo.h"
 #include "ir/Analysis.h"
 #include "ir/Jit.h"
+#include "ir/NeverZ.h"
 
 using namespace clotho;
 
@@ -62,6 +63,18 @@ Analyzed analyze(std::string_view source) {
     a.may_z = ir::analyze(*a.lowered.module).may_z;
 
     return a;
+}
+
+// Whether the signal's storage has room for z, once the module's types say so.
+bool stored_with_z(ir::Module& m, std::string_view name) {
+    ir::mark_never_z(m, ir::analyze(m), /*elide=*/true);
+    for (const ir::SignalInfo& s : m.signals()) {
+        if (s.name == name) {
+            return m.pool.layout(s.type).may_z;
+        }
+    }
+    FAIL("no signal named ", name);
+    return true;
 }
 
 // JIT-run a module and return what it wrote to stdout.
@@ -195,6 +208,49 @@ TEST_CASE("a z literal marks its target and transitive copies") {
     CHECK(a.z("w"));
     CHECK(a.z("y"));
     CHECK(!a.z("clean"));
+}
+
+// A whole-array copy is a copy of bytes, so both arrays need one layout.
+TEST_CASE("arrays copied whole into each other agree on whether they are stored with z") {
+    constexpr std::string_view source = R"(
+module t;
+  logic [7:0] from[2], mid[2], to[2];
+  logic [7:0] alone[2], twin[2];
+  logic [7:0] grid[2][2];
+  logic [7:0] row[2];
+  logic [7:0] kept[2];
+  function automatic void keep(); logic [7:0] l[2]; l = kept; $display("%h", l[1]); endfunction
+  initial begin
+    from = '{8'h11, 8'h22};
+    mid  = from;
+    to   = mid;
+    to[0] = 8'bz;
+    alone = '{8'h33, 8'h44};
+    twin  = alone;
+    row   = '{8'h55, 8'h66};
+    grid[1] = row;
+    grid[0][0] = 8'hzz;
+    kept = '{8'h77, 8'h88};
+    keep();
+    $display("%h %h %h %h %h %h", from[1], to[0], to[1], twin[1], grid[1][0], grid[0][0]);
+  end
+endmodule
+)";
+    const LowerResult          r      = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    ir::Module& m = *r.module;
+    // `to` is assigned a z, and `from` reaches it through `mid`.
+    CHECK(stored_with_z(m, "from"));
+    CHECK(stored_with_z(m, "mid"));
+    CHECK(stored_with_z(m, "to"));
+    CHECK_FALSE(stored_with_z(m, "alone"));
+    CHECK_FALSE(stored_with_z(m, "twin"));
+    // A copy into one row decides for the whole array, and the other way around.
+    CHECK(stored_with_z(m, "row"));
+    CHECK(stored_with_z(m, "grid"));
+    // A subroutine's local always has room for z.
+    CHECK(stored_with_z(m, "kept"));
+    CHECK(run_capture(source) == "88\n22 zz 22 44 55 zz\n");
 }
 
 TEST_CASE("z rides through transparent ops") {

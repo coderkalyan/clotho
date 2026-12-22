@@ -90,10 +90,9 @@ struct ModuleEnv {
     llvm::GlobalVariable* str_empty = nullptr;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> agg_sinks;
-    // The constant images that out-of-range aggregate reads and resets copy from, by storage
-    // type: agg_storage_ty, or a flat `[N x slot]`, whose slot is a property of the signal.
-    ankerl::unordered_dense::map<llvm::Type*, llvm::GlobalVariable*>      agg_protos;
-    ankerl::unordered_dense::map<llvm::ArrayType*, llvm::GlobalVariable*> arr_protos;
+    // The constant images that out-of-range aggregate reads and resets copy from, by
+    // agg_storage_ty.
+    ankerl::unordered_dense::map<llvm::Type*, llvm::GlobalVariable*> agg_protos;
 };
 
 // One rt_key_field of a table under construction (KeyTables.cpp).
