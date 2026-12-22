@@ -54,6 +54,7 @@
 #include "ir/Typing.h"
 #include "ir/llvm/Frame.h"
 #include "ir/llvm/LValue.h"
+#include "ir/llvm/Peepholes.h"
 #include "ir/llvm/Plane.h"
 #include "ir/llvm/RuntimeDecls.h"
 #include "ir/llvm/RuntimeTypes.h"
@@ -362,6 +363,8 @@ private:
     llvm::StructType* agg_leaf_slot_ty(Ref type);
 
     llvm::Type* agg_storage_ty(Ref type);
+
+    llvm::Type* array_storage_ty(Ref type, llvm::Type* leaf);
 
     uint32_t class_header_words(Ref class_ref) const;
 
@@ -1575,8 +1578,6 @@ private:
 
     llvm::Constant* const_leaf(llvm::StructType* slot_ty, uint32_t width, bool four_state,
                                bool has_z, std::span<const uint8_t> planes);
-
-    llvm::Constant* const_slot(const SignalSlot& s, std::span<const uint8_t> planes);
 
     llvm::Constant* const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor);
 

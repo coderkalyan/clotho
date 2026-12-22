@@ -90,13 +90,9 @@ llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
                             "bracket (LRM 9.4.2)" };
     }
     const auto form = [&](const LValue& lv) -> llvm::Value* {
-        if (lv.array_ty != nullptr) {
-            llvm::Value* idx = lv.elem_idx != nullptr ? lv.elem_idx : b_.getInt32(0);
-            return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), idx });
-        }
         // A string leaf inside an aggregate (struct member / class property) is
         // reached through the aggregate GEP path, not the bare base.
-        return lv.is_agg ? agg_slot_ptr(lv) : lv.base;
+        return lv.is_agg ? agg_slot_ptr(lv) : flat_elem_ptr(lv);
     };
     // Invalid elements redirect to the sink handle (LRM 7.4.5, 7.5.1, Table 7-1).
     const auto sink = [&]() -> llvm::Value* {
@@ -158,39 +154,7 @@ bool Backend::produces_string_temp(Index i) {
     }
 }
 
-// Match `[Concat, lvalue leaf, Store]` to build directly into the target (alias-safe).
-// Skip waited-on strings because the before-value is needed to detect changes.
-bool Backend::forwarded_string_store(Index j) {
-    if (ir_->tag(j) != Inst::Tag::Store) {
-        return false;
-    }
-    const Inst::Payload& p  = ir_->payload(j);
-    const auto           ji = static_cast<uint32_t>(j);
-    if (static_cast<uint32_t>(p.binary.r) + 2 != ji || static_cast<uint32_t>(p.binary.l) + 1 != ji) {
-        return false;
-    }
-    if (ir_->tag(p.binary.r) != Inst::Tag::Concat || !type_of(p.binary.r).is_string) {
-        return false;
-    }
-    switch (ir_->tag(p.binary.l)) {
-        case Inst::Tag::Signal: {
-            const Signal      sig = ir_->payload(p.binary.l).signal;
-            const SignalSlot& s   = slot_of(sig);
-            return s.is_string && !s.is_array && !signal_has_waiters(sig);
-        }
-        case Inst::Tag::Local: {
-            const uint32_t idx = ir_->payload(p.binary.l).local.index;
-            if (idx >= frame_slots_.size() || !frame_slots_[idx].is_string) {
-                return false;
-            }
-            // A `ref` formal's actual may be one (the call passes the thunk that wakes it
-            // or touches its dump, in a design where some ref actual has waiters or is dumped).
-            return !(frame_slots_[idx].is_ref && design_ref_wake_);
-        }
-        default:
-            return false;
-    }
-}
+// `Backend::forwarded_string_store` lives in Peepholes.cpp.
 
 FunctionId Backend::call_func_id(Index i) const {
     return ir_->tag(i) == Inst::Tag::CallVirtual
@@ -357,7 +321,6 @@ void Backend::lower_inst(Index i) {
                     sel.base          = dataptr;
                     sel.is_string     = true;
                     sel.slot_ty       = e.slot_ty;
-                    sel.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                     sel.elem_idx      = cast(idx64, 32, false);
                     sel.is_signal     = lv.is_signal;
                     sel.sig           = lv.sig;
@@ -382,7 +345,6 @@ void Backend::lower_inst(Index i) {
                 el.slot_ty       = e.slot_ty;
                 el.has_z         = e.has_z;
                 el.four_state    = e.four_state;
-                el.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                 el.elem_idx      = cast(idx64, 32, false);
                 el.store_width   = e.width;
                 el.bit_off       = b_.getInt64(0);
@@ -421,7 +383,6 @@ void Backend::lower_inst(Index i) {
                     sel.base          = baseptr;
                     sel.is_string     = true;
                     sel.slot_ty       = e.slot_ty;
-                    sel.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                     sel.elem_idx      = cast(phys, 32, false);
                     sel.is_signal     = lv.is_signal;
                     sel.sig           = lv.sig;
@@ -443,7 +404,6 @@ void Backend::lower_inst(Index i) {
                 el.slot_ty       = e.slot_ty;
                 el.has_z         = e.has_z;
                 el.four_state    = e.four_state;
-                el.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                 el.elem_idx      = cast(phys, 32, false);
                 el.store_width   = e.width;
                 el.bit_off       = b_.getInt64(0);
@@ -482,7 +442,7 @@ void Backend::lower_inst(Index i) {
                 return;
             }
             const uint32_t stride = array_leaf_count(at.element);
-            llvm::Value*   off    = stride == 1 ? norm : b_.CreateMul(norm, b_.getInt32(stride));
+            llvm::Value*   off    = b_.CreateMul(norm, b_.getInt32(stride));
             lv.elem_idx           = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
             lv.bit_off            = b_.getInt64(0);
             set_lvalue(i, lv);
@@ -661,10 +621,7 @@ void Backend::lower_inst(Index i) {
         }
         case Inst::Tag::HandleDeref: {
             llvm::Value* handle = must_of(p.op_type.op);
-            const bool fresh = ir_->tag(p.op_type.op) == Inst::Tag::ClassNew;
-            if (!fresh) {
-                emit_null_handle_check(handle, i);
-            }
+            emit_null_handle_check(handle, i);
             LValue       lv{};
             lv.base      = b_.CreateIntToPtr(handle, raw_ptr_ty());
             lv.root_ty   = class_body_ty(p.op_type.type);
@@ -825,6 +782,9 @@ void Backend::lower_inst(Index i) {
                         throw BackendError{ "internal: a gated nonblocking assignment does not commit through "
                                             "its block" };
                     }
+                    // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
+                    // segment: never inside a conditional when_valid arm.
+                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
                     nba_hold_ = nba_hold_of(*ir_, i);
                     lower_store_nb(v, rhs);
                     nba_hold_ = NbaHold{};
@@ -837,6 +797,8 @@ void Backend::lower_inst(Index i) {
                 } else if (v.is_agg && (!v.agg_static || agg_partial || slot_of(v.sig).vif_rec)) {
                     emit_agg_nba(v, rhs);
                 } else {
+                    // As above: block_register must not run in a conditional arm.
+                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
                     lower_store_nb(v, rhs);
                 }
                 // Timed-NBA signals use the member's record list; the record carries the instance.
@@ -1675,14 +1637,6 @@ void Backend::lower_inst(Index i) {
                 llvm::Value* node = b_.CreateCall(RUNTIME_FN(rt_event_timer_new), { handle });
                 b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, node, ticks, event_delay_thunk() });
             };
-            if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-                if (c->isZero()) {
-                    emit_event_pend_guarded(handle);
-                } else {
-                    schedule();
-                }
-                return;
-            }
             auto* fn    = b_.GetInsertBlock()->getParent();
             auto* zbb   = llvm::BasicBlock::Create(ctx_, "evdelay.zero", fn);
             auto* nzbb  = llvm::BasicBlock::Create(ctx_, "evdelay.sched", fn);
@@ -1886,10 +1840,7 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::SimTime: {
             // LRM 20.3.1. `scale` is a power of ten, so `(now + scale/2) / scale` rounds half up.
             llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-            if (p.scale > 1) {
-                now = b_.CreateUDiv(b_.CreateAdd(now, b_.getInt64(p.scale / 2)),
-                                    b_.getInt64(p.scale));
-            }
+            now              = b_.CreateUDiv(b_.CreateAdd(now, b_.getInt64(p.scale / 2)), b_.getInt64(p.scale));
             set_value(i, two_val(now));
             return;
         }
@@ -2168,7 +2119,6 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.slot_ty     = s.slot_ty;
         lv.four_state  = s.four_state;
         lv.has_z       = s.has_z;
-        lv.array_ty    = s.is_array ? llvm::cast<llvm::ArrayType>(s.storage_ty) : nullptr;
         lv.store_width = s.width;
         lv.bit_off     = b_.getInt64(0);
         lv.width       = s.width;
@@ -2257,9 +2207,6 @@ Plane Backend::lower_load(const LValue& lv) {
 
     if (!lv.four_state) {
         llvm::Value* v = b_.CreateLoad(int_ty(w), lv_mm_ptr(lv));
-        if (selects_whole(lv)) {
-            return two_val(v);
-        }
         // LRM 11.5.1.
         if (lv.masked()) {
             llvm::Value* shifted = align_shl(v, b_.CreateNeg(lv.bit_off), w);
@@ -2270,11 +2217,8 @@ Plane Backend::lower_load(const LValue& lv) {
         return two_val(cast(b_.CreateLShr(v, off), lv.width, false));
     }
 
-    llvm::Value*   mm = b_.CreateLoad(int_ty(2 * w), lv_mm_ptr(lv));
-    llvm::Value* z = lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(w), lv_z_ptr(lv))) : zero(w);
-    if (selects_whole(lv)) {
-        return { mm, z };
-    }
+    llvm::Value* mm   = b_.CreateLoad(int_ty(2 * w), lv_mm_ptr(lv));
+    llvm::Value* z    = lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(w), lv_z_ptr(lv))) : zero(w);
     const Plane full = { mm, z };
     // LRM 11.5.1.
     if (lv.masked()) {

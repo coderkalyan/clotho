@@ -100,12 +100,15 @@ void DesignQueries::build_shared_home_fns() {
         pend_targets(p);
         // Only an `initial` ends, so only those count for the implicit $finish (LRM 24.3).
         program_proc_count_ += p.activation == Activation::Reactive ? 1 : 0;
-        if (p.activation == Activation::Reactive || p.reactive_home) {
+        const bool program_code = p.activation == Activation::Reactive || p.reactive_home;
+        if (program_code) {
             calls_.callees(p, EdgeKind::Calls, work);
-            // A #0 there parks in the re-inactive batch, which must exist before any body lowers.
-            if (p.activation != Activation::ReNba && p.activation != Activation::Observed && ir_has_delay(p.ir)) {
-                reactive_has_delay_ = true;
-            }
+        }
+        // Program code (LRM 24.3) and expect bodies park #0 in the re-inactive batch, which must
+        // exist before any body lowers.
+        if (p.activation != Activation::ReNba && p.activation != Activation::Observed &&
+            (program_code || ir_has_expect_wait(p.ir)) && ir_has_delay(p.ir)) {
+            reactive_has_delay_ = true;
         }
     }
     reactive_home_fns_ = calls_.reach(std::move(work), EdgeKind::Calls);

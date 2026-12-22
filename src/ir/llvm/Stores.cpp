@@ -571,39 +571,27 @@ void Backend::emit_block_commit_body(uint32_t id) {
         llvm::Value*      old_z    = nullptr;
         llvm::Value*      new_z    = nullptr;
 
-        if (!bs.dynamic && bs.mask.isAllOnes()) {
-            // Whole-signal (or full-width) target: copy the planes directly.
-            new_mm = b_.CreateLoad(mmty, sh_mm);
-            b_.CreateStore(new_mm, live_mm);
-            if (s.has_z) {
-                old_z = b_.CreateLoad(zty, live_z);
-                new_z = b_.CreateLoad(zty, sh_z);
-                b_.CreateStore(new_z, live_z);
-            }
-        } else {
-            // Masked RMW: mask is a compile-time immediate for a static-select
-            // target, or the runtime dirty field for a dynamic-select one.
-            llvm::Value* maskw = bs.dynamic
-                                   ? static_cast<llvm::Value*>(b_.CreateLoad(zty, shadow_ptr(s, s.sh_mask_field)))
-                                   : static_cast<llvm::Value*>(llvm::ConstantInt::get(zty, bs.mask));
-            // A 2-state (iW) word masks directly; a packed (i2W) word replicates
-            // the W-bit mask into both must|may halves.
-            llvm::Value* mm_mask = !s.four_state ? maskw
-                                                 : b_.CreateOr(b_.CreateZExt(maskw, mmty),
-                                                               b_.CreateShl(b_.CreateZExt(maskw, mmty),
-                                                                            llvm::ConstantInt::get(mmty, W)));
-            llvm::Value* sh_mm_v = b_.CreateLoad(mmty, sh_mm);
-            new_mm = b_.CreateOr(b_.CreateAnd(old_mm, b_.CreateNot(mm_mask)), b_.CreateAnd(sh_mm_v, mm_mask));
-            b_.CreateStore(new_mm, live_mm);
-            if (s.has_z) {
-                old_z                = b_.CreateLoad(zty, live_z);
-                llvm::Value* sh_z_v  = b_.CreateLoad(zty, sh_z);
-                new_z = b_.CreateOr(b_.CreateAnd(old_z, b_.CreateNot(maskw)), b_.CreateAnd(sh_z_v, maskw));
-                b_.CreateStore(new_z, live_z);
-            }
-            if (bs.dynamic) {
-                b_.CreateStore(zero(W), shadow_ptr(s, s.sh_mask_field)); // clear for next instant
-            }
+        // Masked RMW: mask is a compile-time immediate for a static-select
+        // target, or the runtime dirty field for a dynamic-select one.
+        llvm::Value* maskw = bs.dynamic ? static_cast<llvm::Value*>(b_.CreateLoad(zty, shadow_ptr(s, s.sh_mask_field)))
+                                        : static_cast<llvm::Value*>(llvm::ConstantInt::get(zty, bs.mask));
+        // A 2-state (iW) word masks directly; a packed (i2W) word replicates
+        // the W-bit mask into both must|may halves.
+        llvm::Value* mm_mask =
+          !s.four_state ? maskw
+                        : b_.CreateOr(b_.CreateZExt(maskw, mmty),
+                                      b_.CreateShl(b_.CreateZExt(maskw, mmty), llvm::ConstantInt::get(mmty, W)));
+        llvm::Value* sh_mm_v = b_.CreateLoad(mmty, sh_mm);
+        new_mm               = b_.CreateOr(b_.CreateAnd(old_mm, b_.CreateNot(mm_mask)), b_.CreateAnd(sh_mm_v, mm_mask));
+        b_.CreateStore(new_mm, live_mm);
+        if (s.has_z) {
+            old_z               = b_.CreateLoad(zty, live_z);
+            llvm::Value* sh_z_v = b_.CreateLoad(zty, sh_z);
+            new_z               = b_.CreateOr(b_.CreateAnd(old_z, b_.CreateNot(maskw)), b_.CreateAnd(sh_z_v, maskw));
+            b_.CreateStore(new_z, live_z);
+        }
+        if (bs.dynamic) {
+            b_.CreateStore(zero(W), shadow_ptr(s, s.sh_mask_field)); // clear for next instant
         }
         // The wake a blocking store to this signal makes (edge facts, the buckets of
         // its instance's record, `<= @e` triggers), then its dump-var touch, which
@@ -1004,27 +992,14 @@ void Backend::lower_store(const LValue& lv, Plane rhs) {
     llvm::Value*   mp      = lv_mm_ptr(lv);
 
     if (!lv.four_state) {
-        llvm::Value* v = must_of(rhs, false);
-        if (selects_whole(lv)) {
-            b_.CreateStore(v, mp);
-            return;
-        }
+        llvm::Value* v    = must_of(rhs, false);
         llvm::Value* old  = b_.CreateLoad(int_ty(s_width), mp);
         llvm::Value* mask = store_mask(lv, s_width);
         b_.CreateStore(merge_sel(old, v, lv, s_width, mask), mp);
         return;
     }
 
-
     // A never-z slot drops the RHS z plane (may-z analysis proved it zero).
-    if (selects_whole(lv)) {
-        b_.CreateStore(rhs.mm, mp);
-        if (lv.has_z) {
-            b_.CreateStore(rhs.z, lv_z_ptr(lv));
-        }
-        return;
-    }
-
     llvm::Value* zp  = lv.has_z ? lv_z_ptr(lv) : nullptr;
     const Plane  old = { b_.CreateLoad(int_ty(2 * s_width), mp),
                          lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(s_width), zp))
@@ -1153,9 +1128,6 @@ void Backend::wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s) {
 // LRM 11.5.1: a select that hangs over its container writes only the bits inside.
 // Precondition: site is static (constant bit_off).
 llvm::APInt Backend::site_const_mask(const LValueInfo& lv, const SignalSlot& s) const {
-    if (lv.width == s.width && is_zero_const(lv.bit_off)) {
-        return llvm::APInt::getAllOnes(s.width);
-    }
     if (const auto* m = llvm::dyn_cast_or_null<llvm::ConstantInt>(lv.range_mask)) {
         return m->getValue();
     }
@@ -1724,14 +1696,6 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
         b_.CreateCall(RUNTIME_FN(rt_intra_now), { rec });
     };
 
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-        if (c->isZero()) {
-            immediate();
-        } else {
-            schedule();
-        }
-        return;
-    }
     auto* zbb   = llvm::BasicBlock::Create(ctx_, "intra.zero", fn_);
     auto* nzbb  = llvm::BasicBlock::Create(ctx_, "intra.sched", fn_);
     auto* contb = llvm::BasicBlock::Create(ctx_, "intra.armed", fn_);
@@ -1842,24 +1806,15 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     };
     auto immediate = [&] { b_.CreateCall(RUNTIME_FN(rt_inertial_cb), { rec, nullp }); };
 
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-        if (c->isZero()) {
-            immediate();
-        } else {
-            schedule();
-        }
-        b_.CreateBr(contb);
-    } else {
-        auto* zbb  = llvm::BasicBlock::Create(ctx_, "inertial.zero", fn_);
-        auto* nzbb = llvm::BasicBlock::Create(ctx_, "inertial.sched", fn_);
-        b_.CreateCondBr(b_.CreateICmpEQ(ticks, b_.getInt64(0)), zbb, nzbb);
-        b_.SetInsertPoint(zbb);
-        immediate();
-        b_.CreateBr(contb);
-        b_.SetInsertPoint(nzbb);
-        schedule();
-        b_.CreateBr(contb);
-    }
+    auto* zbb  = llvm::BasicBlock::Create(ctx_, "inertial.zero", fn_);
+    auto* nzbb = llvm::BasicBlock::Create(ctx_, "inertial.sched", fn_);
+    b_.CreateCondBr(b_.CreateICmpEQ(ticks, b_.getInt64(0)), zbb, nzbb);
+    b_.SetInsertPoint(zbb);
+    immediate();
+    b_.CreateBr(contb);
+    b_.SetInsertPoint(nzbb);
+    schedule();
+    b_.CreateBr(contb);
     b_.SetInsertPoint(contb);
 }
 

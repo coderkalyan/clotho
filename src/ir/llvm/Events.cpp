@@ -8,16 +8,6 @@ namespace clotho::ir::backend {
 void Backend::lower_delay(Index amount) {
     llvm::Value* ticks = cast(must_of(amount), 64, false);
 
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-        if (c->isZero()) {
-            emit_zero_delay_push(b_, hdl_);
-        } else {
-            emit_delay_timer(ticks);
-        }
-        emit_suspend("coro.resume", { .kind = RT_TRACE_CTL_DELAY, .delay = ticks });
-        return;
-    }
-
     auto* zero  = llvm::BasicBlock::Create(ctx_, "delay.zero", fn_);
     auto* timer = llvm::BasicBlock::Create(ctx_, "delay.timer", fn_);
     auto* susp  = llvm::BasicBlock::Create(ctx_, "delay.susp", fn_);

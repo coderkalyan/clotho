@@ -114,8 +114,7 @@ void Backend::emit_key_bytes(llvm::Value*     mustval,
     llvm::Value*   wide   = cast(val, nbytes * 8, false);
     for (uint32_t k = 0; k < nbytes; ++k) {
         const uint32_t shift = 8 * (nbytes - 1 - k);
-        llvm::Value*   src =
-          shift == 0 ? wide : b_.CreateLShr(wide, llvm::ConstantInt::get(int_ty(nbytes * 8), shift));
+        llvm::Value*   src   = b_.CreateLShr(wide, llvm::ConstantInt::get(int_ty(nbytes * 8), shift));
         b_.CreateStore(b_.CreateTrunc(src, b_.getInt8Ty()),
                        b_.CreateConstInBoundsGEP2_32(arr_ty, scratch, 0, off + k));
     }
@@ -190,9 +189,6 @@ Backend::AssocKeySpan Backend::normalize_agg_key(const Guarded& key_lv, const As
     llvm::Value*   any_x   = nullptr;
     emit_agg_key_bytes(info.key_ty, key_lv, scratch, arr_ty, 0, any_x, info.is_signed);
     llvm::Value* valid = any_x == nullptr ? nullptr : b_.CreateNot(any_x);
-    if (valid != nullptr && llvm::isa<llvm::Constant>(valid)) {
-        valid = nullptr; // every leaf 2-state: statically valid
-    }
     return { scratch, b_.getInt32(nbytes), valid };
 }
 
@@ -334,10 +330,6 @@ llvm::Value* Backend::integral_key_valid(Plane pl, bool four) {
         return nullptr;
     }
     llvm::Value* ux = any_unknown(pl, four);
-    // A literal x/z key folds `any_unknown()` to constant true.
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ux)) {
-        return c->isZero() ? nullptr : b_.getInt1(false); // statically good / statically invalid
-    }
     return b_.CreateNot(ux);
 }
 
@@ -704,7 +696,6 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     el.slot_ty     = lv.slot_ty;
     el.has_z       = lv.has_z;
     el.four_state  = lv.four_state;
-    el.array_ty    = llvm::ArrayType::get(lv.slot_ty, 0);
     el.elem_idx    = b_.getInt32(0);
     el.store_width = lv.store_width;
     // Preserve accumulated bit_off/width/mask when resolving a deferred place.

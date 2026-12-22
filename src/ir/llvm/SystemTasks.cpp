@@ -407,9 +407,19 @@ void Backend::lower_severity(Index i) {
     if (gen != nullptr && cur_fn_ == nullptr) {
         gen_val = b_.CreateLoad(i64, gen);
     } else if (gen != nullptr) {
-        auto* zero = new llvm::GlobalVariable(env_->llmod, i64, true, llvm::GlobalValue::PrivateLinkage,
-                                              b_.getInt64(0), "clotho.gen.zero");
-        gen_val = b_.CreateLoad(i64, b_.CreateSelect(b_.CreateIsNull(gen), zero, gen));
+        auto* fn   = b_.GetInsertBlock()->getParent();
+        auto* load = llvm::BasicBlock::Create(ctx_, "gen.load", fn);
+        auto* cont = llvm::BasicBlock::Create(ctx_, "gen.cont", fn);
+        auto* pre  = b_.GetInsertBlock();
+        b_.CreateCondBr(b_.CreateIsNull(gen), cont, load);
+        b_.SetInsertPoint(load);
+        llvm::Value* loaded = b_.CreateLoad(i64, gen);
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+        llvm::PHINode* phi = b_.CreatePHI(i64, 2, "gen.val");
+        phi->addIncoming(b_.getInt64(0), pre);
+        phi->addIncoming(loaded, load);
+        gen_val = phi;
     }
     llvm::Value* gen_arg =
       gen != nullptr ? gen
@@ -995,7 +1005,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     bool              has_z;
     uint32_t          width;
     if (flat) {
-        if (!g.is_signal || g.array_ty == nullptr) {
+        if (!g.is_signal || !slot_of(g.sig).is_array) {
             throw BackendError{ std::string(task) + " target is not a memory held in a module signal" };
         }
         slot_ty    = g.slot_ty;
@@ -1121,9 +1131,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     if (flat) {
         llvm::Value* slot = g.pointer_or(
           b_,
-          [&](const LValue& lv) -> llvm::Value* {
-              return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), first });
-          },
+          [&](const LValue& lv) -> llvm::Value* { return b_.CreateInBoundsGEP(lv.slot_ty, lv.base, first); },
           scratch);
         const LValue leaf = slot_lvalue(g, slot);
         t.mm_base         = lv_mm_ptr(leaf);
