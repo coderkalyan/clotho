@@ -46,18 +46,28 @@ T load(const uint8_t* p) {
     return v;
 }
 
-// The places of an integral field whose slot's word is a `Word` of up to 8 bytes.
+// The places of an integral field whose slot's word is a `Word` of up to 8 bytes. As many
+// places as fit in 8 bytes are stored together: the hash reads 4 or 8 bytes at a time, and a
+// load that spans several smaller stores has to wait for them.
 template<class Word>
 void encode_words(Writer& w, const rt_key_field& f, const uint8_t* place) {
-    const uint64_t mask = ~uint64_t{ 0 } >> (64 - f.width);
-    const uint64_t flip = f.is_signed != 0 ? uint64_t{ 1 } << (f.width - 1) : 0;
-    uint64_t       xz   = 0;
-    for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
-        const uint64_t v = load<Word>(place);
-        if (f.four_state != 0) {
-            xz |= v ^ v >> f.width;
+    const uint64_t mask     = ~uint64_t{ 0 } >> (64 - f.width);
+    const uint64_t flip     = f.is_signed != 0 ? uint64_t{ 1 } << (f.width - 1) : 0;
+    const uint32_t bytes    = (f.width + 7) / 8;
+    const uint64_t together = 8 / bytes;
+    uint64_t       xz       = 0;
+    for (uint64_t n = 0; n < f.count;) {
+        const uint64_t places = f.count - n < together ? 1 : together;
+        uint64_t       group  = 0;
+        for (uint64_t k = 0; k < places; ++k, place += f.stride) {
+            const uint64_t v = load<Word>(place);
+            if (f.four_state != 0) {
+                xz |= v ^ v >> f.width;
+            }
+            group |= ((v & mask) ^ flip) << (8 * bytes * (places - 1 - k));
         }
-        put_be(w, (v & mask) ^ flip, (f.width + 7) / 8);
+        put_be(w, group, static_cast<uint32_t>(places) * bytes);
+        n += places;
     }
     w.unknown |= xz & mask;
 }
