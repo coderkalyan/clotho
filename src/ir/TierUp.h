@@ -12,7 +12,7 @@
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 
-#include "ir/LlvmBackend.h"
+#include "ir/Codegen.h"
 
 namespace clotho::ir {
 

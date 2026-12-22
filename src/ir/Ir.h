@@ -114,7 +114,7 @@ enum class FunctionId : uint32_t {};
 // 20-4). Each takes real operands and returns a real; the LRM requires each to
 // match the equivalent C standard math library function. Pow / Atan2 / Hypot
 // take two operands, all others one. Kept in lockstep with the backend
-// dispatch in LlvmBackend.
+// dispatch in Backend::lower_real_math_unary and lower_real_math_binary.
 enum class RealMathOp : uint32_t {
     // $ln(x) -> C log(x).
     Ln,

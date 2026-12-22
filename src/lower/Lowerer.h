@@ -3572,7 +3572,7 @@ private:
     // machinery:
     //
     //  * An Observed body's stores are ordinary design writes, and the time-slot
-    //    loop re-settles the active set after the Observed run (LlvmBackend's
+    //    loop re-settles the active set after the Observed run (Backend's
     //    emit_active_run), so a process waiting on the block or on one of its
     //    clockvars runs in the first Active region after the Observed region --
     //    exactly what LRM 14.10 specifies for a clocking block event. `@(cb)`,

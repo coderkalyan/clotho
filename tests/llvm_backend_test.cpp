@@ -31,8 +31,8 @@
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Builder.h"
+#include "ir/Codegen.h"
 #include "ir/Jit.h"
-#include "ir/LlvmBackend.h"
 #include "ir/Module.h"
 
 using namespace clotho;

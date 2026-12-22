@@ -862,7 +862,7 @@ struct ClassDesc {
 //
 // The static half of the coverage model: what the frontend could evaluate at
 // lowering time. Everything below is emitted verbatim as read-only constants
-// beside the design (LlvmBackend's cover model emission) and read by
+// beside the design (Backend's cover model emission) and read by
 // src/runtime/Coverage.h's identically-shaped structs; the run-time half (hit
 // counts, instances, percentages, the report) lives entirely in the runtime.
 //
