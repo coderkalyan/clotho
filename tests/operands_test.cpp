@@ -390,7 +390,7 @@ TEST_CASE("the operand sweep reaches the tags it is meant to cover") {
 TEST_CASE("extra_operand_shape classifies exactly the Extra-payload tags") {
     CHECK(ir::extra_operand_shapes_total());
 
-    for (unsigned v = 0; v <= 0xFF; ++v) {
+    for (unsigned v = 0; v < std::size(ir::opcode_table); ++v) {
         const auto tag        = static_cast<ir::Inst::Tag>(v);
         const bool is_extra   = ir::payload_kind(tag) == ir::Inst::PayloadKind::Extra;
         const bool classified = ir::extra_operand_shape(tag) != ir::ExtraOperandShape::NotExtra;
@@ -460,7 +460,7 @@ TEST_CASE("extra_operand_tail classifies exactly the tags whose operands overflo
 
     using K = ir::Inst::PayloadKind;
     using E = ir::ExtraOperandTail;
-    for (unsigned v = 0; v <= 0xFF; ++v) {
+    for (unsigned v = 0; v < std::size(ir::opcode_table); ++v) {
         const auto tag  = static_cast<ir::Inst::Tag>(v);
         const auto tail = ir::extra_operand_tail(tag);
         CHECK((ir::payload_kind(tag) == K::FDisplay) == (tail == E::Descriptor));
@@ -478,7 +478,7 @@ TEST_CASE("extra_operand_tail classifies exactly the tags whose operands overflo
 // the walk, and one disappearing means the walk got a capability nobody noticed.
 TEST_CASE("exactly eleven tags hold operands back from the span") {
     std::set<ir::Inst::Tag> tailed;
-    for (unsigned v = 0; v <= 0xFF; ++v) {
+    for (unsigned v = 0; v < std::size(ir::opcode_table); ++v) {
         const auto tag = static_cast<ir::Inst::Tag>(v);
         if (ir::extra_operand_tail(tag) != ir::ExtraOperandTail::None) {
             tailed.insert(tag);
