@@ -331,12 +331,12 @@ llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
     }
     const auto form = [&](const LValue& lv) { return slot_ptr(lv); };
     const auto sink = [&]() -> llvm::Value* {
-        llvm::Value* s = handle_sink_global(g.handle_type);
-        emit_handle_delete(s, g.handle_type);
+        llvm::Value* s = handle_sink_global(g.type);
+        emit_handle_delete(s, g.type);
         return s;
     };
-    if (g.valid() != nullptr && (!g.is_handle || g.handle_type == Ref::Invalid)) {
-        throw BackendError{ "internal: bounds-checked handle lvalue with no element type" };
+    if (g.valid() != nullptr && !g.is_handle) {
+        throw BackendError{ "internal: bounds-checked place is not a container" };
     }
     return g.pointer_or(b_, form, sink);
 }
@@ -604,11 +604,11 @@ LValue BodyEmitter::dyn_agg_elem_lvalue(const LValueInfo& container,
                                     llvm::Value*      data,
                                     llvm::Value*      slot_index) {
     LValue sel;
+    sel.type = e.elem_type;
     sel.base = b_.CreateInBoundsGEP(b_.getInt8Ty(), data, b_.CreateMul(slot_index, b_.getInt64(dynarr_stride(e))));
     if (e.is_handle) {
-        sel.is_handle   = true;
-        sel.handle_type = e.elem_type;
-        sel.slot_ty     = e.slot_ty;
+        sel.is_handle = true;
+        sel.slot_ty   = e.slot_ty;
     } else {
         sel.is_agg  = true;
         sel.root_ty = e.agg_ty;
@@ -630,6 +630,7 @@ Guarded BodyEmitter::element_select(const LValue& el, const LValueInfo& named, I
 
 LValue Emitter::elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e) {
     LValue lv;
+    lv.type        = e.elem_type;
     lv.base        = ptr;
     lv.slot_ty     = e.slot_ty;
     lv.has_z       = e.has_z;
@@ -724,6 +725,7 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
         emit_agg_proto_fill(out, e);
         engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
         LValue lv{};
+        lv.type    = e.elem_type;
         lv.base    = out;
         lv.root_ty = e.agg_ty;
         lv.is_agg  = true;
@@ -736,10 +738,10 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
         emit_handle_delete(out, e.elem_type);
         engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, out });
         LValue lv{};
-        lv.base        = out;
-        lv.slot_ty     = e.slot_ty;
-        lv.is_handle   = true;
-        lv.handle_type = e.elem_type;
+        lv.type      = e.elem_type;
+        lv.base      = out;
+        lv.slot_ty   = e.slot_ty;
+        lv.is_handle = true;
         set_lvalue(i, lv);
         return;
     }
@@ -914,6 +916,7 @@ LValue BodyEmitter::container_elem_lvalue(llvm::Value*   handle,
         return dyn_agg_elem_lvalue(LValueInfo{}, e, data, phys);
     }
     LValue el;
+    el.type        = e.elem_type;
     el.base        = b_.CreateInBoundsGEP(e.slot_ty, data, cast(phys, 32, false));
     el.slot_ty     = e.slot_ty;
     el.has_z       = e.has_z;
@@ -930,6 +933,7 @@ LValue BodyEmitter::tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::V
         return dyn_agg_elem_lvalue(LValueInfo{}, e, data, idx);
     }
     LValue el;
+    el.type        = e.elem_type;
     el.base        = b_.CreateInBoundsGEP(e.slot_ty, data, cast(idx, 32, false));
     el.slot_ty     = e.slot_ty;
     el.has_z       = e.has_z;

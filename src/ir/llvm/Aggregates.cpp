@@ -79,8 +79,8 @@ void BodyEmitter::emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref 
     b_.CreateMemCpy(dst, al, src, al, sz);
 }
 
-void DesignEmitter::fill_agg_leaf(LValueInfo& lv, Ref leaf_type) {
-    const Type& t = std::get<Type>(mod_.pool.get(leaf_type));
+void DesignEmitter::fill_agg_leaf(LValueInfo& lv) {
+    const Type& t = std::get<Type>(mod_.pool.get(lv.type));
     if (t.kind == Type::Kind::String) {
         lv.is_string = true;
         lv.slot_ty   = str_slot_ty();
@@ -92,12 +92,11 @@ void DesignEmitter::fill_agg_leaf(LValueInfo& lv, Ref leaf_type) {
         // associative-array ops (which address it via lv_handle_ptr) and by
         // ElemSelect / AssocSelect descent; a plane Load/Store on it is a
         // lowering bug and traps.
-        lv.is_handle   = true;
-        lv.handle_type = leaf_type;
-        lv.slot_ty     = handle_slot_ty(leaf_type);
+        lv.is_handle = true;
+        lv.slot_ty   = handle_slot_ty(lv.type);
         return;
     }
-    const Layout   lay  = mod_.pool.layout(leaf_type);
+    const Layout   lay  = mod_.pool.layout(lv.type);
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
     const bool     four = lay.domain == Domain::Four;
     lv.store_width = w;
@@ -148,9 +147,10 @@ bool Emitter::is_leaf_type(Ref type) const {
     return !types::is_aggregate(mod_.pool, type);
 }
 
-Guarded DesignEmitter::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
-    const Type& st = std::get<Type>(mod_.pool.get(struct_type));
-    const Ref   mt = mod_.pool.struct_fields(st.fields_id)[field_index].type;
+Guarded DesignEmitter::agg_member(Guarded lv, uint32_t field_index) {
+    const Ref   struct_type = lv.type;
+    const Type& st          = std::get<Type>(mod_.pool.get(struct_type));
+    lv.type                 = mod_.pool.struct_fields(st.fields_id)[field_index].type;
     // Skip the vtable header (LLVM field 0); logical field paths stay 0-based.
     const bool off_body = lv.path.empty();
     lv.path.push_back({ PathStep::Kind::Field, b_.getInt32(field_index + class_header_words(struct_type)) });
@@ -168,27 +168,27 @@ Guarded DesignEmitter::agg_member(Guarded lv, Ref struct_type, uint32_t field_in
     }
     // Drops the GC owner when the member cannot reach a class handle.
     if ((lv.gc_owner != nullptr || lv.gc_ref_slot != nullptr || lv.gc_state_base != nullptr) &&
-        !queries_->reaches_class_handle(mt)) {
+        !queries_->reaches_class_handle(lv.type)) {
         lv.gc_owner      = nullptr;
         lv.gc_ref_slot   = nullptr;
         lv.gc_ref_chain  = nullptr;
         lv.gc_state_base = nullptr;
     }
-    lv.agg_leaf = is_leaf_type(mt);
+    lv.agg_leaf = is_leaf_type(lv.type);
     if (lv.agg_leaf) {
-        fill_agg_leaf(lv, mt);
+        fill_agg_leaf(lv);
     }
     return lv;
 }
 
-Guarded BodyEmitter::agg_elem(Guarded lv, Ref array_type, llvm::Value* pos) {
-    const Type& at = std::get<Type>(mod_.pool.get(array_type));
+Guarded BodyEmitter::agg_elem(Guarded lv, llvm::Value* pos) {
+    lv.type = std::get<Type>(mod_.pool.get(lv.type)).element;
     lv.select_position(b_, PathStep::Kind::Element, pos);
     // A plain array's place already carries its signal's slot facts.
     if (lv.is_agg) {
-        lv.agg_leaf = is_leaf_type(at.element);
+        lv.agg_leaf = is_leaf_type(lv.type);
         if (lv.agg_leaf) {
-            design_.fill_agg_leaf(lv, at.element);
+            design_.fill_agg_leaf(lv);
         }
     }
     return lv;

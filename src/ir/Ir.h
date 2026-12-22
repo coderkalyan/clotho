@@ -297,13 +297,13 @@ struct DynPartSelect {
 
 // Extra payload for `elem_select`: a runtime element index into an unpacked
 // array (the base is the op). `index` is the selector value (declared-range
-// coordinate, normalized against the array's bounds in the backend);
-// `array_type` is the interned UnpackedArray type being indexed, giving the
-// element stride and the declared [left:right] bounds.
+// coordinate, normalized against the bounds of `array_type` in the backend).
 struct ElemSelect {
-    // Element index value, in declared-range coordinates.
+    // Element index value, in the declared-range coordinates of `array_type`.
     Index index;
-    // The UnpackedArray type being indexed.
+    // The array type whose [left:right] range `index` counts in. It has the shape of the
+    // base's own type but not always its range: an element-wise copy between arrays of
+    // different ranges indexes both in the range of one.
     Ref array_type;
 };
 

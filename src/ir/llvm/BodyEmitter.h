@@ -145,7 +145,7 @@ private:
 
     void emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type);
 
-    Guarded agg_elem(Guarded lv, Ref array_type, llvm::Value* pos);
+    Guarded agg_elem(Guarded lv, llvm::Value* pos);
 
     llvm::Value* storage_ptr(const SignalSlot& s);
 
@@ -1286,7 +1286,7 @@ private:
 
     Guarded container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access);
 
-    Guarded entry_place(const Guarded& map, Ref assoc_type, std::optional<Index> key, Access access);
+    Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
 
     llvm::Constant* bounds_site_global(const SourceText& idx, const SourceText& acc,
                                        const std::string& name, BoundsWhat what, int32_t left,

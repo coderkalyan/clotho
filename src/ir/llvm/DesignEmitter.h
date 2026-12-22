@@ -106,11 +106,11 @@ private:
 
     void collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage,
                                std::vector<GcContainer>& out);
-    void fill_agg_leaf(LValueInfo& lv, Ref leaf_type);
+    void fill_agg_leaf(LValueInfo& lv);
 
     void collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out);
 
-    Guarded agg_member(Guarded lv, Ref struct_type, uint32_t field_index);
+    Guarded agg_member(Guarded lv, uint32_t field_index);
 
     void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
     void build_scope_struct(const InstanceScope& scope, uint32_t aid);

@@ -1651,6 +1651,7 @@ void BodyEmitter::lower_call_common(Index               i,
         argv.push_back(tmp);
         b_.CreateCall(fnty, callee, argv);
         LValue lv{};
+        lv.type    = f.return_type;
         lv.base    = tmp;
         lv.root_ty = st;
         lv.is_agg  = true;
@@ -1668,6 +1669,7 @@ void BodyEmitter::lower_call_common(Index               i,
     if (is_handle_type(f.return_type)) {
         llvm::Value* temp = member_.dynarr_rets[static_cast<uint32_t>(i)];
         LValue       lv;
+        lv.type    = f.return_type;
         lv.base    = temp;
         lv.slot_ty = handle_slot_ty(f.return_type);
         set_lvalue(i, lv);
