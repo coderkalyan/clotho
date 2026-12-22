@@ -3245,7 +3245,7 @@ private:
     // Fallback xoshiro256++ state for DPI exports and $monitor bodies.
     llvm::GlobalVariable* rng_global_      = nullptr;
     llvm::BasicBlock*   coro_cleanup_bb_ = nullptr;
-    llvm::BasicBlock*   coro_final_bb_   = nullptr;
+    llvm::BasicBlock*     coro_final_bb_   = nullptr;
     llvm::BasicBlock*   coro_ret_bb_     = nullptr;
     // The current body's scheduled flag: the wake word of its slot in clotho.wake
     // for a process, or a frame-resident alloca for a task.

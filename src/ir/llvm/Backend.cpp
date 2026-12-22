@@ -24,7 +24,7 @@ void Backend::run() {
     }
     build_state_types();
     build_rng_global();  // before any body: every call site passes an RNG pointer
-    build_wheel_global(); // before any body: a function reads the clock from it
+    build_wheel_global();    // before any body: a function reads the clock from it
     build_sched_flags();     // before compute_fusion_groups: a group is a list of def-local process ordinals
     compute_subscription_order();
     compute_fusion_groups(); // before build_wait_queues: bucket capacities count schedule-group subscriptions
@@ -73,7 +73,8 @@ void Backend::run() {
     design_uses_suspend_ = facts_.uses.process_suspend;
     design_uses_status_  = facts_.uses.process_status;
     // LRM 4.4.2.5, 4.4.2.7, 24.3.
-    design_uses_reactive_ = facts_.uses.reactive || queries_->has_observed() || queries_->has_program() || queries_->has_renba();
+    design_uses_reactive_ =
+      facts_.uses.reactive || queries_->has_observed() || queries_->has_program() || queries_->has_renba();
     // LRM 24.3.1.
     design_uses_reactive_cont_ = queries_->has_reactive_continuous();
     if (design_uses_reactive_) {

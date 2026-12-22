@@ -272,9 +272,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         size  = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_size, { b_.getInt64Ty() }), {});
         align = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_align, { b_.getInt64Ty() }), {});
     };
-    const bool gc_frame = std::ranges::any_of(members, [&](uint32_t m) {
-                              return queries_->frame_may_hold_gc_ref(all[m]);
-                          });
+    const bool gc_frame =
+      std::ranges::any_of(members, [&](uint32_t m) { return queries_->frame_may_hold_gc_ref(all[m]); });
     if (gc_frame) {
         frame_bytes();
     }

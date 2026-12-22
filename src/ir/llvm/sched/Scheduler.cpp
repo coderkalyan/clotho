@@ -136,10 +136,12 @@ llvm::Constant* Backend::ramp_arg(uint32_t s) {
 llvm::Constant* Backend::program_live_ptr() {
     if (decls_.program_live_gv == nullptr) {
         auto* i32        = llvm::Type::getInt32Ty(ctx_);
-        decls_.program_live_gv = new llvm::GlobalVariable(root_env_->llmod, i32, false,
-                                                    llvm::GlobalValue::InternalLinkage,
-                                                    llvm::ConstantInt::get(i32, queries_->program_proc_count()),
-                                                    "clotho.program_live");
+        decls_.program_live_gv = new llvm::GlobalVariable(root_env_->llmod,
+                                                          i32,
+                                                          false,
+                                                          llvm::GlobalValue::InternalLinkage,
+                                                          llvm::ConstantInt::get(i32, queries_->program_proc_count()),
+                                                          "clotho.program_live");
     }
     return sym(decls_.program_live_gv);
 }
@@ -474,8 +476,7 @@ void Backend::ensure_active_queue() {
     auto*      ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto*      i32    = llvm::Type::getInt32Ty(ctx_);
     // LRM 9.3.2. Capacity is rounded up to a power of two so monotone indices wrap with a mask.
-    const auto cap =
-      std::bit_ceil(std::max<size_t>(mod_.processes().size() + queries_->fork_ring_slots(), 1));
+    const auto cap = std::bit_ceil(std::max<size_t>(mod_.processes().size() + queries_->fork_ring_slots(), 1));
     sched_state_.active_mask   = static_cast<uint32_t>(cap - 1);
     sched_state_.ring_mask_gv  = new llvm::GlobalVariable(root_env_->llmod, i32, true, llvm::GlobalValue::InternalLinkage,
                                               llvm::ConstantInt::get(i32, sched_state_.active_mask), "clotho.ring_mask");
@@ -1099,7 +1100,7 @@ void Backend::emit_active_run(llvm::Value* state, llvm::Value* wheel, const std:
         auto* rdone     = llvm::BasicBlock::Create(ctx_, "reactive.done", fn);
         const bool has_re_inactive = sched_state_.re_inactive_gv != nullptr; // some #0 in reactive code
         // LRM 4.4.2.8.
-        auto* rncheck   = (has_nba || queries_->has_renba()) ? llvm::BasicBlock::Create(ctx_, "re_nba.check", fn) : rdone;
+        auto* rncheck = (has_nba || queries_->has_renba()) ? llvm::BasicBlock::Create(ctx_, "re_nba.check", fn) : rdone;
         auto* rncommit  = has_nba ? llvm::BasicBlock::Create(ctx_, "re_nba.commit", fn) : nullptr;
         auto* ripromote = has_re_inactive
           ? llvm::BasicBlock::Create(ctx_, "re_inactive.promote", fn) : nullptr;

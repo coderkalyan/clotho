@@ -585,8 +585,11 @@ void Backend::report_finish_stat() const {
         const auto id = static_cast<FunctionId>(f);
         if (queries_->may_finish(id)) {
             const Function& fn = mod_.function(id);
-            fprintf(stderr, "FINISH_STAT   may-finish %s %s%s\n", fn.is_task ? "task" : "function",
-                    fn.name.c_str(), DesignQueries::ir_finishes(fn.ir) ? " (direct)" : " (via a callee)");
+            fprintf(stderr,
+                    "FINISH_STAT   may-finish %s %s%s\n",
+                    fn.is_task ? "task" : "function",
+                    fn.name.c_str(),
+                    DesignQueries::ir_finishes(fn.ir) ? " (direct)" : " (via a callee)");
         }
     }
 }

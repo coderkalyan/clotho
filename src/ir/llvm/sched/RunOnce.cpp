@@ -30,7 +30,8 @@ llvm::Function* Backend::run_once_fn() {
     auto* const       head  = llvm::BasicBlock::Create(ctx_, "once.head", decls_.run_once_fn);
     auto* const       body  = llvm::BasicBlock::Create(ctx_, "once.body", decls_.run_once_fn);
     auto* const       done  = llvm::BasicBlock::Create(ctx_, "once.done", decls_.run_once_fn);
-    auto* const       live  = queries_->design_has_finish() ? llvm::BasicBlock::Create(ctx_, "once.live", decls_.run_once_fn) : body;
+    auto* const       live =
+      queries_->design_has_finish() ? llvm::BasicBlock::Create(ctx_, "once.live", decls_.run_once_fn) : body;
     tb.SetInsertPoint(entry);
     tb.CreateBr(head);
     tb.SetInsertPoint(head);
