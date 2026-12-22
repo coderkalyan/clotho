@@ -2251,6 +2251,21 @@ private:
 
     std::tuple<llvm::Value*, llvm::Value*, uint32_t, uint32_t> string_dest(const Guarded& g, const char* who);
 
+    // A write-back target the runtime cannot address as a whole vector (a bit / part
+    // select, or a member of a packed aggregate), as a scratch vector it fills; the
+    // value is then stored through the place like an assignment (scratch_commit).
+    struct ScratchDest {
+        llvm::Value* mm;        // i(2*width) must|may, or iW when `two_state`
+        llvm::Value* z;         // iW z plane, a null pointer when the place stores none
+        uint32_t     width;     // the selection's width rounded up to whole bytes
+        bool         two_state; // the place is 2-state
+    };
+    static bool is_select(const Guarded& g) {
+        return g.width != g.store_width;
+    }
+    ScratchDest scratch_dest(const Guarded& g);
+    void        scratch_commit(const Guarded& g, const ScratchDest& s);
+
     // LRM 21.3.3. A runtime format passes rt_string_data directly (NUL-terminated, borrowed for the call).
     struct FormatArg {
         llvm::Value* fmt;
