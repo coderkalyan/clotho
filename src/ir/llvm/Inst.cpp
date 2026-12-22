@@ -54,24 +54,24 @@ Ref Backend::queue_elem_type(Index queue_lv) {
 }
 
 Plane Backend::value_of(Index i) const {
-    return values_[static_cast<uint32_t>(i)];
+    return member_.values[static_cast<uint32_t>(i)];
 }
 
 // No storage or ABI boundary holds a 2-state value packed. Pack/unpack happens at the boundary.
 void Backend::set_value(Index i, Plane p) {
-    values_[static_cast<uint32_t>(i)] = p;
+    member_.values[static_cast<uint32_t>(i)] = p;
 }
 
 void Backend::set_lvalue(Index i, Guarded lv) {
-    lvals_[static_cast<uint32_t>(i)] = std::move(lv);
+    member_.lvals[static_cast<uint32_t>(i)] = std::move(lv);
 }
 
 llvm::Value* Backend::str_of(Index i) const {
-    return str_vals_[static_cast<uint32_t>(i)];
+    return member_.strs[static_cast<uint32_t>(i)];
 }
 
 void Backend::set_str(Index i, llvm::Value* handle) {
-    str_vals_[static_cast<uint32_t>(i)] = handle;
+    member_.strs[static_cast<uint32_t>(i)] = handle;
 }
 
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
@@ -151,9 +151,6 @@ FunctionId Backend::call_func_id(Index i) const {
 
 // Allocated in the prologue so loops reuse capacity. Forwarded concats use the target handle directly.
 void Backend::build_str_temps() {
-    str_temp_list_.clear();
-    // A new body: a thunk's shared $finish exit released the previous one's temps.
-    thunk_finish_bb_ = nullptr;
     for (size_t k = 0; k < ir_->inst_count(); ++k) {
         const auto i = static_cast<Index>(k);
         if (ir_->tag(i) == Inst::Tag::InstPath) {
@@ -178,7 +175,7 @@ void Backend::build_str_temps() {
         temp->setAlignment(llvm::Align(alignof(rt_string)));
         emit_str_init(temp);
         set_str(i, temp);
-        str_temp_list_.push_back(temp);
+        member_.str_temps.push_back(temp);
     }
 }
 
@@ -1206,7 +1203,7 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::DeferFlush:
             // LRM 16.4.4. Bump the counter's high half so pending deferred reports never mature.
             // Unique and priority checks compare only the low half (LRM 12.4.2.1).
-            if (p.label == kNoDisableTarget && cur_fn_ != nullptr) {
+            if (p.label == kNoDisableTarget && in_subroutine()) {
                 // A task resume is a flush point of the calling thread (LRM 16.4.2).
                 if (gen_slot_ != nullptr) {
                     llvm::Value* gen  = b_.CreateLoad(raw_ptr_ty(), gen_slot_);
@@ -1230,7 +1227,7 @@ void Backend::lower_inst(Index i) {
             return;
         case Inst::Tag::DisableAbort:
             // LRM 9.6.2 example 4. Self-disable exits via the epilogue, skipping copy-out.
-            b_.CreateBr(leave_blocks(0, task_epilogue_bb_));
+            b_.CreateBr(leave_blocks(0, coro().epilogue_bb));
             return;
 
         case Inst::Tag::Delay:
@@ -1644,7 +1641,7 @@ void Backend::lower_string_constant(Index i, Ref ref) {
 }
 
 uint32_t Backend::body_scope() const {
-    return cur_fn_ != nullptr ? cur_fn_->scope : cur_proc_scope_;
+    return in_subroutine() ? cur_fn_->scope : cur_proc_scope_;
 }
 
 // Borrowed read-only rt_string pointing at constant bytes. Do not write through it.
@@ -2158,7 +2155,7 @@ void Backend::lower_named_block(Index i) {
     auto* end_bb = llvm::BasicBlock::Create(ctx_, "block.end", fn_);
 
     // A thunk-elided group links nothing because it cannot suspend (LRM 9.6.2).
-    const uint32_t remote = bi.remote != 0 && hdl_ != nullptr ? bi.label : kNoDisableTarget;
+    const uint32_t remote      = bi.remote != 0 && coro_.has_value() ? bi.label : kNoDisableTarget;
     llvm::Value*   node   = nullptr;
     const bool ends_thread = thread_ends_with_block(i);
     if (remote != kNoDisableTarget) {
@@ -2183,9 +2180,9 @@ void Backend::lower_named_block(Index i) {
 
 // One node per block per activation because a block cannot be inside itself.
 llvm::Value* Backend::block_node(uint32_t label) {
-    auto [it, fresh] = block_nodes_.try_emplace(label, nullptr);
+    auto [it, fresh] = coro().block_nodes.try_emplace(label, nullptr);
     if (fresh) {
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         it->second = ab.CreateAlloca(disable_node_ty(), nullptr, "block_node");
     }
     return it->second;

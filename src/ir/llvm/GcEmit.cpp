@@ -800,7 +800,7 @@ llvm::Constant* Backend::gc_config_global() {
 }
 
 // Alloca must be placed after coro.begin so CoroSplit hoists it into the frame.
-// Region is `hdl_` for coro.size bytes (not size+align). Branchless using `prev` at field 0.
+// Region is the coroutine's handle for coro.size bytes (not size+align). Branchless using `prev` at field 0.
 void Backend::emit_gc_frame_link(llvm::Value* frame_bytes) {
     assert(frame_bytes != nullptr && "the frame byte count must reach coro.begin");
     // Asserted because the branchless redirect requires `prev` at field 0.
@@ -810,13 +810,13 @@ void Backend::emit_gc_frame_link(llvm::Value* frame_bytes) {
            "rt_gc_frame::ran and ::open are the two bytes after `bytes`, as Gc.h lays them out");
     llvm::StructType* nty  = gc_frame_ty();
     llvm::Constant*   null = llvm::Constant::getNullValue(raw_ptr_ty());
-    gc_frame_node_         = b_.CreateAlloca(nty, nullptr, "gc_frame");
-    llvm::Value* node      = gc_frame_node_;
+    llvm::Value*      node = b_.CreateAlloca(nty, nullptr, "gc_frame");
+    coro().gc_frame_node   = node;
     llvm::Value* headp     = gc_mut_ptr(GcMutField::FramesHead, "gc.headp");
     llvm::Value* head      = b_.CreateLoad(raw_ptr_ty(), headp, "gc.head");
     b_.CreateStore(null, b_.CreateStructGEP(nty, node, kGcFramePrev));
     b_.CreateStore(head, b_.CreateStructGEP(nty, node, kGcFrameNext));
-    b_.CreateStore(hdl_, b_.CreateStructGEP(nty, node, kGcFrameBase));
+    b_.CreateStore(coro().handle, b_.CreateStructGEP(nty, node, kGcFrameBase));
     b_.CreateStore(frame_bytes, b_.CreateStructGEP(nty, node, kGcFrameBytes));
     b_.CreateStore(b_.getInt8(1), b_.CreateStructGEP(nty, node, kGcFrameRan));
     b_.CreateStore(b_.getInt8(0), b_.CreateStructGEP(nty, node, kGcFrameOpen));
@@ -829,12 +829,12 @@ void Backend::emit_gc_frame_link(llvm::Value* frame_bytes) {
 // Emitted in coro.cleanup (not coro.free) to cover coro-elided frames.
 // Branchless; node's own prev/next are left stale because the frame dies immediately.
 void Backend::emit_gc_frame_unlink() {
-    assert(gc_frame_node_ != nullptr && "every linked frame must unlink exactly once");
+    assert(coro().gc_frame_node != nullptr && "every linked frame must unlink exactly once");
     assert(gc_frame_off(kGcFramePrev) == 0 &&
            "rt_gc_frame::prev is field 0, so a node's address is its prev slot");
     llvm::StructType* nty  = gc_frame_ty();
     llvm::Constant*   null = llvm::Constant::getNullValue(raw_ptr_ty());
-    llvm::Value*      node = gc_frame_node_;
+    llvm::Value*      node  = coro().gc_frame_node;
     llvm::Value* prev  = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(nty, node, kGcFramePrev),
                                       "gc.prev");
     llvm::Value* next  = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(nty, node, kGcFrameNext),
@@ -851,28 +851,29 @@ void Backend::emit_gc_frame_unlink() {
 
 // Re-links a parked frame if a safepoint collection retired it.
 void Backend::emit_gc_frame_resumed() {
-    if (gc_frame_node_ == nullptr) {
+    if (coro().gc_frame_node == nullptr) {
         return;
     }
     llvm::Function* fn = b_.GetInsertBlock()->getParent();
-    assert(llvm::cast<llvm::Instruction>(gc_frame_node_)->getFunction() == fn &&
+    assert(llvm::cast<llvm::Instruction>(coro().gc_frame_node)->getFunction() == fn &&
            "the frame node is the one of the coroutine being emitted");
     llvm::StructType* nty = gc_frame_ty();
-    llvm::Value* ran = b_.CreateLoad(b_.getInt8Ty(), b_.CreateStructGEP(nty, gc_frame_node_, kGcFrameRan), "gc.ran");
+    llvm::Value*      ran =
+      b_.CreateLoad(b_.getInt8Ty(), b_.CreateStructGEP(nty, coro().gc_frame_node, kGcFrameRan), "gc.ran");
     auto*        retired = llvm::BasicBlock::Create(ctx_, "gc.frame.retired", fn);
     auto*        done    = llvm::BasicBlock::Create(ctx_, "gc.frame.resumed", fn);
     llvm::CondBrInst* br = b_.CreateCondBr(b_.CreateICmpEQ(ran, b_.getInt8(0), "gc.retired"), retired, done);
     br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
     b_.SetInsertPoint(retired);
-    auto* call = b_.CreateCall(RUNTIME_FN(rt_gc_frame_ran), { gc_frame_node_ });
+    auto* call = b_.CreateCall(RUNTIME_FN(rt_gc_frame_ran), { coro().gc_frame_node });
     call->addFnAttr(llvm::Attribute::Cold);
     b_.CreateBr(done);
     b_.SetInsertPoint(done);
 }
 
 void Backend::emit_gc_frame_open(bool open) {
-    assert(gc_frame_node_ != nullptr && "only a registered frame is opened");
-    b_.CreateStore(b_.getInt8(open ? 1 : 0), b_.CreateStructGEP(gc_frame_ty(), gc_frame_node_, kGcFrameOpen));
+    assert(coro().gc_frame_node != nullptr && "only a registered frame is opened");
+    b_.CreateStore(b_.getInt8(open ? 1 : 0), b_.CreateStructGEP(gc_frame_ty(), coro().gc_frame_node, kGcFrameOpen));
 }
 
 // Matches rt_gc_alloc's `size <= kLargeObjectBytes` exactly.
@@ -980,9 +981,8 @@ llvm::Value* Backend::gc_mutator_cur() {
     llvm::BasicBlock* saved_bb = b_.GetInsertBlock();
     auto              saved_pt = b_.GetInsertPoint();
     if (fn->isPresplitCoroutine()) {
-        assert(coro_begin_ != nullptr && coro_begin_->getFunction() == fn &&
-               "a coroutine anchors its mutator pointer on its own coro.begin");
-        b_.SetInsertPoint(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+        assert(coro().handle->getFunction() == fn && "a coroutine anchors its mutator pointer on its own coro.begin");
+        b_.SetInsertPoint(coro().handle->getParent(), std::next(coro().handle->getIterator()));
     } else {
         llvm::BasicBlock& entry = fn->getEntryBlock();
         b_.SetInsertPoint(&entry, entry.getFirstInsertionPt());

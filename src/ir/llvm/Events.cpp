@@ -14,7 +14,7 @@ void Backend::lower_delay(Index amount) {
     b_.CreateCondBr(b_.CreateICmpEQ(ticks, b_.getInt64(0)), zero, timer);
 
     b_.SetInsertPoint(zero);
-    emit_zero_delay_push(b_, hdl_);
+    emit_zero_delay_push(b_, coro().handle);
     b_.CreateBr(susp);
 
     b_.SetInsertPoint(timer);
@@ -45,7 +45,7 @@ void Backend::emit_delay_timer(llvm::Value* ticks) {
             b_.CreateStore(b_.getInt64(1), sched_ptr_);
         }
     }
-    b_.CreateStore(parked_handle(b_, hdl_), b_.CreateStructGEP(aw_ty, aw, 2));
+    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(aw_ty, aw, 2));
     b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, aw, ticks, enqueue_trampoline() });
 }
 
@@ -71,16 +71,16 @@ void Backend::lower_wait_edges(std::span<const WaitEdge> events, const SourceTex
         if (e.inst != kNoWaitHandle) {
             llvm::Value* ctx = b_.CreateIntToPtr(must_of(e.inst), raw_ptr_ty());
             CtxOverride  ov(*this, ctx, slot_of(e.signal).anchor);
-            emit_event_link(vif_head_ptr(e.signal, e.edge), event_wait_node(ev_k++),
-                            parked_handle(b_, hdl_), sched_ptr_);
+            emit_event_link(
+              vif_head_ptr(e.signal, e.edge), event_wait_node(ev_k++), parked_handle(b_, coro().handle), sched_ptr_);
         } else if (e.handle != kNoWaitHandle) {
-            emit_event_link(event_obj_of(must_of(e.handle)), event_wait_node(ev_k++),
-                            parked_handle(b_, hdl_), sched_ptr_);
+            emit_event_link(
+              event_obj_of(must_of(e.handle)), event_wait_node(ev_k++), parked_handle(b_, coro().handle), sched_ptr_);
         } else if (mod_.signal(e.signal).is_event) {
             // Resolve the variable's CURRENT handle: after `a = b`, `@(a)` must
             // park on b's object (LRM 15.5.5).
-            emit_event_link(event_obj_for(e.signal), event_wait_node(ev_k++),
-                            parked_handle(b_, hdl_), sched_ptr_);
+            emit_event_link(
+              event_obj_for(e.signal), event_wait_node(ev_k++), parked_handle(b_, coro().handle), sched_ptr_);
         } else {
             emit_dynamic_register(e.signal, e.edge);
         }
