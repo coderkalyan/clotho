@@ -906,6 +906,7 @@ extern "C" void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* 
     }
     ++h->epoch;
 }
+
 namespace {
 
 // -- Associative arrays (LRM 7.8/7.9) --
