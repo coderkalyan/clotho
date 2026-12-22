@@ -89,10 +89,6 @@ void DesignQueries::build_shared_home_fns() {
     shared_home_fns_.assign(nfn, false);
     design_uses_home_arg_ = false;
 
-    // Every override counts: the static target alone would miss one reached through a handle,
-    // which would then run in the wrong region (LRM 24.3.1).
-    constexpr EdgeMask edges = kStaticCalls | kVirtualAll;
-
     // Reactive-home code is program code (LRM 24.3) and action blocks, with all they call.
     std::vector<FunctionId> work;
     const auto pend_targets = [&](auto&& body) {
@@ -107,14 +103,14 @@ void DesignQueries::build_shared_home_fns() {
         // Only an `initial` ends, so only those count for the implicit $finish (LRM 24.3).
         program_proc_count_ += p.activation == Activation::Reactive ? 1 : 0;
         if (p.activation == Activation::Reactive || p.reactive_home) {
-            calls_.callees(p, edges, work);
+            calls_.callees(p, kCalls, work);
             // A #0 there parks in the re-inactive batch, which must exist before any body lowers.
             if (p.activation != Activation::ReNba && p.activation != Activation::Observed && ir_has_delay(p.ir)) {
                 reactive_has_delay_ = true;
             }
         }
     }
-    reactive_home_fns_ = calls_.reach(std::move(work), edges);
+    reactive_home_fns_ = calls_.reach(std::move(work), kCalls);
     for (size_t k = 0; k < nfn; ++k) {
         if (reactive_home_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
             reactive_has_delay_ = true;
@@ -128,15 +124,15 @@ void DesignQueries::build_shared_home_fns() {
     std::vector<FunctionId> ordinary;
     for (const Process& p : mod_.processes()) {
         if (p.activation != Activation::Reactive && !p.reactive_home) {
-            calls_.callees(p, edges, ordinary);
+            calls_.callees(p, kCalls, ordinary);
         }
     }
     for (size_t k = 0; k < nfn; ++k) {
         if (!reactive_home_fns_[k]) {
-            calls_.callees(static_cast<FunctionId>(k), edges, ordinary);
+            calls_.callees(static_cast<FunctionId>(k), kCalls, ordinary);
         }
     }
-    const std::vector<bool> active = calls_.reach(std::move(ordinary), edges);
+    const std::vector<bool> active = calls_.reach(std::move(ordinary), kCalls);
 
     for (size_t k = 0; k < nfn; ++k) {
         shared_home_fns_[k]   = reactive_home_fns_[k] && active[k];
@@ -160,7 +156,7 @@ std::vector<bool> DesignQueries::find_reactive_fns(const Module& mod, const Call
     for (size_t k = 0; k < mod.function_count(); ++k) {
         calls.callees(static_cast<FunctionId>(k), kReactive, work);
     }
-    return calls.reach(std::move(work), kStaticCalls);
+    return calls.reach(std::move(work), kCalls);
 }
 
 bool DesignQueries::is_shuffle(const Ir& ir, Index i) {

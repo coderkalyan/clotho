@@ -31,6 +31,9 @@ inline constexpr EdgeMask kPend = kStrobe | kReactive;
 // be the body that runs.
 inline constexpr EdgeMask kStaticCalls = kDirect | kVirtualHead | kForkChild;
 
+// Every body a call or fork can run.
+inline constexpr EdgeMask kCalls = kDirect | kVirtualAll | kForkChild;
+
 class CallGraph {
 public:
     explicit CallGraph(const Module& mod);
