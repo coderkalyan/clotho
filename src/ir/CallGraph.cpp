@@ -114,8 +114,10 @@ CallGraph::CallGraph(const Module& mod)
                     }
                     break;
                 case Inst::Tag::StrobePend:
+                    add(ir.extra_data<StrobePendInfo>(p.extra).func, kStrobe);
+                    break;
                 case Inst::Tag::ReactivePend:
-                    add(ir.extra_data<StrobePendInfo>(p.extra).func, kPend);
+                    add(ir.extra_data<StrobePendInfo>(p.extra).func, kReactive);
                     break;
                 case Inst::Tag::MonitorSet:
                     add(ir.extra_data<StrobePendInfo>(p.extra).func, kMonitor);

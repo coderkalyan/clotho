@@ -11,8 +11,6 @@ namespace clotho::ir {
 DesignQueries::DesignQueries(const Module& mod, bool process_randstate)
   : mod_(mod)
   , calls_(mod) {
-    build_program_fns();
-    build_reactive_fns();
     build_shared_home_fns();
     build_rng_fns(process_randstate);
     build_may_finish();
@@ -83,29 +81,6 @@ bool DesignQueries::reaches_class_handle(Ref type) {
     return found;
 }
 
-// Finds the subroutines reachable from program code (LRM 24.3), and counts the program `initial`
-// procedures.
-void DesignQueries::build_program_fns() {
-    program_proc_count_ = 0;
-
-    std::vector<FunctionId> seeds;
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Reactive) {
-            // Counted for the LRM 24.3 implicit $finish.
-            ++program_proc_count_;
-            calls_.callees(p, kStaticCalls, seeds);
-        } else if (p.reactive_home) {
-            // Continuous program code is reachable but never ends, so it is not counted (LRM 24.3).
-            calls_.callees(p, kStaticCalls, seeds);
-        }
-    }
-    program_fns_ = calls_.reach(std::move(seeds), kStaticCalls);
-}
-
-bool DesignQueries::is_program_fn(FunctionId id) const {
-    return program_fns_[static_cast<uint32_t>(id)];
-}
-
 // Finds the subroutines that take their scheduling region from the calling thread (LRM 24.3.1,
 // 24.5). These are the ones reached both from reactive-home code (program code and action
 // blocks) and from ordinary code. A subroutine reached from only one kind has a fixed region.
@@ -118,19 +93,33 @@ void DesignQueries::build_shared_home_fns() {
     // which would then run in the wrong region (LRM 24.3.1).
     constexpr EdgeMask edges = kStaticCalls | kVirtualAll;
 
+    // Reactive-home code is program code (LRM 24.3) and action blocks, with all they call.
     std::vector<FunctionId> work;
+    const auto pend_targets = [&](auto&& body) {
+        calls_.callees(body, kReactive, work);
+    };
     for (size_t k = 0; k < nfn; ++k) {
-        const auto id = static_cast<FunctionId>(k);
-        if (is_program_fn(id) || is_reactive_fn(id)) {
-            work.push_back(id);
-        }
+        pend_targets(static_cast<FunctionId>(k));
     }
+    program_proc_count_ = 0;
     for (const Process& p : mod_.processes()) {
+        pend_targets(p);
+        // Only an `initial` ends, so only those count for the implicit $finish (LRM 24.3).
+        program_proc_count_ += p.activation == Activation::Reactive ? 1 : 0;
         if (p.activation == Activation::Reactive || p.reactive_home) {
             calls_.callees(p, edges, work);
+            // A #0 there parks in the re-inactive batch, which must exist before any body lowers.
+            if (p.activation != Activation::ReNba && p.activation != Activation::Observed && ir_has_delay(p.ir)) {
+                reactive_has_delay_ = true;
+            }
         }
     }
     reactive_home_fns_ = calls_.reach(std::move(work), edges);
+    for (size_t k = 0; k < nfn; ++k) {
+        if (reactive_home_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
+            reactive_has_delay_ = true;
+        }
+    }
     // With no reactive-home body nothing can be shared.
     if (std::ranges::find(reactive_home_fns_, true) == reactive_home_fns_.end()) {
         return;
@@ -152,11 +141,6 @@ void DesignQueries::build_shared_home_fns() {
     for (size_t k = 0; k < nfn; ++k) {
         shared_home_fns_[k]   = reactive_home_fns_[k] && active[k];
         design_uses_home_arg_ = design_uses_home_arg_ || shared_home_fns_[k];
-        // A reactive-home body's #0 needs the re-inactive batch, which must exist before any body
-        // lowers.
-        if (reactive_home_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
-            reactive_has_delay_ = true;
-        }
     }
 }
 
@@ -170,49 +154,13 @@ bool DesignQueries::is_shared_home_fn(FunctionId id) const {
 
 std::vector<bool> DesignQueries::find_reactive_fns(const Module& mod, const CallGraph& calls) {
     std::vector<FunctionId> work;
-    const auto seed = [&work](const Ir& ir) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto i = static_cast<Index>(k);
-            if (ir.tag(i) == Inst::Tag::ReactivePend) {
-                work.push_back(ir.extra_data<StrobePendInfo>(ir.payload(i).extra).func);
-            }
-        }
-    };
     for (const Process& p : mod.processes()) {
-        if (calls.has_edge(p, kPend)) {
-            seed(p.ir);
-        }
+        calls.callees(p, kReactive, work);
     }
     for (size_t k = 0; k < mod.function_count(); ++k) {
-        const auto id = static_cast<FunctionId>(k);
-        if (calls.has_edge(id, kPend)) {
-            seed(mod.function(id).ir);
-        }
+        calls.callees(static_cast<FunctionId>(k), kReactive, work);
     }
     return calls.reach(std::move(work), kStaticCalls);
-}
-
-void DesignQueries::build_reactive_fns() {
-    const size_t nfn = mod_.function_count();
-    reactive_fns_    = find_reactive_fns(mod_, calls_);
-
-    // A #0 in reactive code needs the re-inactive batch, which must exist before any body lowers.
-    for (size_t k = 0; k < nfn; ++k) {
-        if (reactive_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
-            reactive_has_delay_ = true;
-        }
-    }
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Observed || p.activation == Activation::ReNba) {
-            continue;
-        }
-        if (p.activation == Activation::Reactive || p.reactive_home) {
-            // Program code (LRM 24.3) parks its #0 in the re-inactive batch too.
-            if (ir_has_delay(p.ir)) {
-                reactive_has_delay_ = true;
-            }
-        }
-    }
 }
 
 bool DesignQueries::is_shuffle(const Ir& ir, Index i) {
@@ -617,10 +565,6 @@ bool DesignQueries::has_renba() const {
         }
     }
     return false;
-}
-
-bool DesignQueries::is_reactive_fn(FunctionId id) const {
-    return reactive_fns_[static_cast<uint32_t>(id)];
 }
 
 // Whether `ir` itself executes an `expect`. Calls are not followed, because an `expect` reached

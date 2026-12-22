@@ -18,10 +18,14 @@ enum EdgeKind : EdgeMask {
     kVirtualHead = 1 << 1, // CallVirtual, TaskCallVirtual: VirtualCallInfo::func only
     kVirtualAll  = 1 << 2, // every override the receiver's static class can dispatch to (LRM 8.20, 8.26)
     kForkChild   = 1 << 3, // Fork
-    kPend        = 1 << 4, // StrobePend, ReactivePend
-    kMonitor     = 1 << 5, // MonitorSet
-    kDpiExport   = 1 << 6, // from a DPI import to every export, which its C code can call
+    kStrobe      = 1 << 4, // StrobePend
+    kReactive    = 1 << 5, // ReactivePend
+    kMonitor     = 1 << 6, // MonitorSet
+    kDpiExport   = 1 << 7, // from a DPI import to every export, which its C code can call
 };
+
+// The bodies handed to the Postponed or Reactive region.
+inline constexpr EdgeMask kPend = kStrobe | kReactive;
 
 // The edges a body states outright. A virtual call contributes its static target, which need not
 // be the body that runs.
