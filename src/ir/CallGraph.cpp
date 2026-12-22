@@ -68,7 +68,7 @@ private:
         return it->second;
     }
 
-    const Module&                                                        mod_;
+    const Module&                                                         mod_;
     ankerl::unordered_dense::map<uint32_t, uint32_t>                      type_ids_;
     ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> subclasses_;
     ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> implementers_;

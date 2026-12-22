@@ -91,9 +91,7 @@ void DesignQueries::build_shared_home_fns() {
 
     // Reactive-home code is program code (LRM 24.3) and action blocks, with all they call.
     std::vector<FunctionId> work;
-    const auto pend_targets = [&](auto&& body) {
-        calls_.callees(body, kReactive, work);
-    };
+    const auto              pend_targets = [&](auto&& body) { calls_.callees(body, kReactive, work); };
     for (size_t k = 0; k < nfn; ++k) {
         pend_targets(static_cast<FunctionId>(k));
     }
