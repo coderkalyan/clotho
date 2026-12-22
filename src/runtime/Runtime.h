@@ -1029,7 +1029,7 @@ void rt_vcd_alias(const char* name, uint32_t name_len, uint32_t width, uint32_t 
 // commit); the next rt_vcd_flush visits only the marked variables. A no-op when
 // dumping is not active.
 // Non-zero while VCD dumping is active. The JIT loads this to skip the
-// rt_vcd_touch call when nothing is being dumped (see LlvmBackend touch gate).
+// rt_vcd_touch call when nothing is being dumped (see Backend::emit_guarded_vcd_touch).
 extern unsigned char rt_vcd_active;
 void rt_vcd_touch(uint32_t idx);
 

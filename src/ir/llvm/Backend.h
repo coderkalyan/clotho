@@ -1,7 +1,7 @@
 #pragma once
 
+#include "ir/Codegen.h"
 #include "ir/DesignQueries.h"
-#include "ir/LlvmBackend.h"
 
 #include <algorithm>
 #include <array>
@@ -52,6 +52,7 @@
 #include "ir/Ir.h"
 #include "ir/TypeModel.h"
 #include "ir/Typing.h"
+#include "ir/llvm/BodyState.h"
 #include "ir/llvm/Frame.h"
 #include "ir/llvm/LValue.h"
 #include "ir/llvm/Peepholes.h"
@@ -118,7 +119,7 @@ struct KeyField {
 // being emitted with the type of its C declaration. For use in Backend members.
 #define RUNTIME_FN(f) this->template rt<&f>(#f)
 
-class Backend {
+class Backend : private BodyState {
 public:
     Backend(const Module& mod, llvm::LLVMContext& ctx, llvm::Module& llmod, const SimulationConfig& config,
             const LocResolver& resolve)
@@ -603,6 +604,7 @@ private:
     // -- Per-process lowering --
 
     llvm::Function* lower_group(const std::vector<uint32_t>& members);
+    llvm::Function* lower_group_body(const std::vector<uint32_t>& members);
     llvm::Function* emit_thunk_group(const std::vector<uint32_t>&        members,
                                      uint32_t                            g,
                                      const std::string&                  name,
@@ -664,26 +666,31 @@ private:
 
     void emit_agg_copyin(const Function& f);
 
-    // -- Tasks --
-    class BodyCtx {
+    // -- Bodies --
+
+    // Lowers one body: its state is new when the scope opens and gone when it closes.
+    class BodyScope {
     public:
-        BodyCtx(Backend& be, const Function& f)
-          : be_(be)
-          , saved_(be.body_ctx_fn_) {
-            be_.body_ctx_fn_ = f.takes_iface_ctx ? &f : nullptr;
+        BodyScope(Backend& be, BodyKind kind)
+          : state_(be) {
+            assert(state_.kind_ == BodyKind::None && "bodies do not nest");
+            state_       = BodyState{};
+            state_.kind_ = kind;
         }
-        ~BodyCtx() {
-            be_.body_ctx_fn_ = saved_;
-            be_.ctx_override_        = nullptr;
-            be_.ctx_override_anchor_ = SignalSlot::no_anchor;
+        ~BodyScope() {
+            state_ = BodyState{};
         }
-        BodyCtx(const BodyCtx&)            = delete;
-        BodyCtx& operator=(const BodyCtx&) = delete;
+        BodyScope(const BodyScope&)            = delete;
+        BodyScope& operator=(const BodyScope&) = delete;
 
     private:
-        Backend&        be_;
-        const Function* saved_;
+        BodyState& state_;
     };
+
+    // Starts lowering the instructions of `ir`, one member of the body.
+    void begin_member(const Ir& ir);
+
+    // -- Tasks --
 
     void arm_body_ctx();
 
@@ -1655,7 +1662,7 @@ private:
 
     // The type of the value instruction `i` of the current body produces.
     ValueType type_of(Index i) const {
-        return types_[static_cast<uint32_t>(i)];
+        return member_.types[static_cast<uint32_t>(i)];
     }
 
     Ref queue_elem_type(Index queue_lv);
@@ -3047,16 +3054,12 @@ private:
     // Def-local signal table per anchor (slot.path's last element), kept from
     // build_wait_queues for the ctx layout and block-signal translation.
     std::vector<std::vector<Signal>> anchor_signals_;
-    // The ctx-parameterized subroutine currently being lowered, or null (BodyCtx).
-    const Function* body_ctx_fn_ = nullptr;
     // Port-bound scalar signals use a uniform shape and port layout across all units.
     std::vector<uint8_t> uniform_;
     bool                 uniform(Signal sig) const;
     // Per signal and Edge with DesignFacts::vif_wait: the waiter-list head's field, counted from
     // its Anchor::vif_head_base.
     std::vector<std::array<uint32_t, 3>> vif_head_ord_;
-    llvm::Value* ctx_override_        = nullptr;
-    uint32_t     ctx_override_anchor_ = SignalSlot::no_anchor;
 
     // -1 when the signal is not a touched scalar.
     bool                  design_uses_vcd_ = false;
@@ -3088,11 +3091,6 @@ private:
         int64_t  slot  = -1;
     };
     std::vector<FeedbackCounter> group_fb_;
-    // The instruction lower_region is lowering and how many GenSites it has added
-    // so far; gen_inst_ is kNoGenInst outside one (a commit function, a dispatcher).
-    static constexpr uint32_t kNoGenInst = UINT32_MAX;
-    uint32_t                  gen_inst_  = kNoGenInst;
-    uint32_t                  gen_seq_   = 0;
     // Each owner's GenSites by (body, inst, ordinal) -> index in its Body::gen.
     std::vector<std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t>> gen_of_;
     bool design_uses_strobe_   = false;
@@ -3109,28 +3107,11 @@ private:
     bool design_uses_status_   = false;
     bool design_uses_reactive_ = false;
     bool design_uses_reactive_cont_ = false;
-    // LRM 24.3.
-    bool in_program_body_ = false;
-    // LRM 24.3.1. Kept separate from in_program_body_ (only `initial` counts toward implicit finish).
-    bool in_reactive_home_body_ = false;
-    bool in_reactive_home_fn_ = false;
-    // LRM 24.3.
-    static constexpr uint32_t kNoProgramInst = ~0u;
     // LRM 24.7. Refused when reached by multiple program instances or design code.
     static constexpr uint32_t kAmbiguousProgramInst = ~1u;
     // In a subroutine's key (program_exit_relation): the program instance of the
     // subroutine's own instance, which its code reads from the record.
-    static constexpr uint32_t kOwnProgramInst = ~2u;
-    uint32_t cur_program_inst_ = kNoProgramInst;
-    // Where the body currently lowering runs LRM 24.3's end-of-`initial` rules
-    // (emit_program_end). Non-null only while a program `initial` body lowers.
-    llvm::BasicBlock* program_end_bb_ = nullptr;
-    // Current group's deferred-assertion generation-counter group id (-1 = none);
-    // set per group in lower_group. Per-group generation globals, created lazily.
-    int32_t                            cur_defer_group_ = -1;
-    // While lowering a task or function that needs the generation: the frame slot
-    // holding the pointer read at entry (a fork child's own cell), else null.
-    llvm::Value* gen_slot_ = nullptr;
+    static constexpr uint32_t                 kOwnProgramInst  = ~2u;
     bool design_ref_wake_ = false;
     std::map<const llvm::Function*, uint32_t> ref_wake_seq_;
     // Per function: a body the runtime ramps on its own, which publishes no generation.
@@ -3156,28 +3137,8 @@ private:
     // Every function the three caches above hold, in whichever module: the helpers the
     // shared-code check compares by their code (CodeText::Helpers).
     ankerl::unordered_dense::set<const llvm::Function*> module_helpers_;
-    // The dump-var touch of the store being serviced, while service_wait_queue
-    // offers it to the Any bucket's scan; `taken` once a scan carries it.
-    struct VcdFold {
-        Signal  sig;
-        int32_t base  = -1;
-        bool    taken = false;
-    };
-    std::optional<VcdFold> vcd_fold_;
 
-    // cur_inst_ is set by lower_group/lower_inst and read by emit_ref_epoch_check.
-    Index cur_inst_ = Index{ 0 };
     std::vector<llvm::Function*> fn_decls_;
-    const Function*         cur_fn_      = nullptr;
-    bool                    cur_is_task_ = false;
-    uint32_t cur_proc_scope_ = Process::no_scope;
-    // LLVM arg index of each of the current function/task's formals (see
-    // param_indices) — string formals make the stride non-uniform.
-    std::vector<uint32_t> param_llvm_index_;
-    // Set while lowering a PreInit process: its stores apply variable declaration
-    // initializers and must generate no events, so wait-queue servicing is skipped.
-    bool                    silent_stores_ = false;
-    bool                    runs_once_ = false;
     // Compile/simulation knobs (z elision, ...); see SimConfig.h.
     SimulationConfig        config_;
     // Renders a SourceLoc for a sanitizer report baked into the emitted code.
@@ -3185,111 +3146,15 @@ private:
     const LocResolver&      resolve_;
 #ifdef CLOTHO_EXTRA_ASSERTS
 #endif
-    llvm::Value*           frame_ = nullptr;
-    std::vector<FrameSlot> frame_slots_;
-    std::vector<RefBinding> ref_ptr_;
-    // The current function's frame struct (one field per Local, in order).
-    llvm::StructType*       frame_ty_    = nullptr;
-    llvm::BasicBlock*       task_epilogue_bb_ = nullptr;
-    llvm::BasicBlock*       fn_copyout_bb_  = nullptr;
-    llvm::BasicBlock*       fn_teardown_bb_ = nullptr;
-    llvm::AllocaInst*       fn_result_      = nullptr;
-    // While lowering a thunk-elided process body: the block its $finish exits
-    // share, built by the first of them (emit_finish_exit). Null between bodies.
-    llvm::BasicBlock*       thunk_finish_bb_ = nullptr;
-    // Innermost-first stack of the enclosing loops' (step, exit) blocks; a
-    // `continue` branches to `.first`, a `break` to `.second`.
-    std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> loop_targets_;
-    // block_targets_.size() when each loop of loop_targets_ was entered: a `break` or
-    // `continue` leaves every targeted block opened inside the loop (leave_blocks).
-    std::vector<size_t> loop_block_depth_;
-    // `remote` is kNoDisableTarget for purely lexical targets.
-    struct OpenNamedBlock {
-        uint32_t          label;
-        uint32_t          remote;
-        llvm::Value*      node;
-        llvm::BasicBlock* end;
-        struct Landing {
-            llvm::BasicBlock* to;
-            size_t            floor;
-            llvm::BasicBlock* landing;
-        };
-        std::vector<Landing> leave = {};
-        // LRM 9.7.
-        bool              ends_thread = false;
-        llvm::BasicBlock* kill        = nullptr;
-    };
-    std::vector<OpenNamedBlock> block_targets_;
-    llvm::AllocaInst*       record_           = nullptr;
-    // This activation's node on its task's `disable` list, or null when the task
-    // being lowered is not a target. Frame-resident (hoisted after coro.begin).
-    llvm::Value*            disable_node_     = nullptr;
-    // Uses `spawn_sched_` (held at 1) until the body starts so a disable only marks without double-pushing.
-    std::vector<std::pair<uint32_t, llvm::Value*>> fork_disable_nodes_;
-    llvm::Value*                                   spawn_sched_ = nullptr;
-    // Per targeted named block in the body being lowered: its frame-resident list
-    // node. Reset per function alongside disable_node_.
-    ankerl::unordered_dense::map<uint32_t, llvm::Value*> block_nodes_;
-    // Frame-resident event waiter nodes for the body being lowered, by event index
-    // within a wait (event_wait_node). Cleared with block_nodes_ per body.
-    ankerl::unordered_dense::map<uint32_t, llvm::Value*> event_wait_nodes_;
-    ankerl::unordered_dense::map<uint32_t, llvm::Value*> sync_nodes_;
-    // Reused across `join` sites; join_any and join_none heap-allocate per site.
-    llvm::AllocaInst*       fork_record_      = nullptr;
     // The record TYPES are module-lived. `join` uses the short { count, parent };
     // join_any / join_none use { count, parent, wake_at, refs }.
     llvm::StructType*       fork_record_ty_          = nullptr;
     llvm::StructType*       fork_record_ty_detached_ = nullptr;
 
-    // Per-process scratch, reset in lower_process.
-    const Ir*           ir_         = nullptr;
-    llvm::Function*     fn_         = nullptr;
-    llvm::Value*        state_      = nullptr;
-    llvm::Value*        wheel_      = nullptr;
-    llvm::Value*        hdl_        = nullptr;
-    llvm::Instruction*  coro_begin_ = nullptr;
-    llvm::AllocaInst*   awaiter_    = nullptr;
-    // Placed after coro.begin so CoroSplit hoists it into the heap frame. Null if unregistered.
-    llvm::Value*        gc_frame_node_ = nullptr;
-    // Keyed on owning llvm::Function so a missed reset cannot leak an SSA value across functions.
-    llvm::Value*        gc_mutator_cur_ = nullptr;
-    // LRM 18.13. Never null while a body lowers.
-    llvm::Value*        rng_slot_   = nullptr;
-    // LRM 9.7. Null in functions and designs without `process`.
-    llvm::Value*        pcb_        = nullptr;
-    // This activation's node on its thread's activation stack (LRM 9.7), or null in a
-    // body that is not part of a thread.
-    llvm::Value*        acts_node_  = nullptr;
-    // The heap join record this body is parked on (fork_live_slot), or null.
-    llvm::Value*        fork_live_  = nullptr;
     // Fallback xoshiro256++ state for DPI exports and $monitor bodies.
-    llvm::GlobalVariable* rng_global_      = nullptr;
-    llvm::BasicBlock*   coro_cleanup_bb_ = nullptr;
-    llvm::BasicBlock*     coro_final_bb_   = nullptr;
-    llvm::BasicBlock*   coro_ret_bb_     = nullptr;
-    // The current body's scheduled flag: the wake word of its slot in clotho.wake
-    // for a process, or a frame-resident alloca for a task.
-    llvm::Value*        sched_ptr_       = nullptr;
-    // Whether the body currently lowering is subscribed statically (subscribed_statically).
-    // emit_arm_wake_word asserts it is not: its entry would wake the body at the park.
-    bool                static_sub_body_ = false;
-    llvm::Value*        home_ptr_        = nullptr;
-    // LRM 24.3.1.
-    llvm::Value* home_arg_ = nullptr;
-    // LRM 24.3.1, 24.5, 16.17.
-    bool                body_home_is_runtime_ = false;
-    uint32_t     own_anchor_  = SignalSlot::no_anchor;
-    llvm::Value* own_ctx_     = nullptr;
-    uint32_t     own_ordinal_ = 0;
-    // First NBA block id of the function currently lowering (-1 until a block
-    // opens); block_register keys its ctx-relative ids off it.
-    int64_t group_first_block_ = -1;
-    // The ordinal in its unit of the subroutine being lowered, whose first NBA block
-    // id is the record field at Anchor::ctx_subblk_base + it.
-    uint32_t cur_sub_ordinal_ = 0;
+    llvm::GlobalVariable* rng_global_ = nullptr;
     // (anchor, ctx field, first block id) triples main stores at startup.
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> ctx_blk_fills_;
-    std::unordered_map<uint32_t, llvm::Value*> local_alloca_;
 
     bool                                               design_uses_nb_events_ = false;
     // True when the design contains any `->> @(x) e`, so a signal wake also drains
@@ -3416,37 +3281,14 @@ private:
     uint64_t                                   verified_subroutines_ = 0;
     std::chrono::nanoseconds                   verify_subroutine_time_{};
 
-    // Keyed on source-IR segment epoch, not LLVM basic block (4-state ops split blocks mid-statement).
-    uint32_t                cur_seg_epoch_   = 0;
-    int64_t                 cur_block_epoch_ = -1;  // epoch cur_block_id_ was opened at (-1: none)
-    uint32_t                cur_block_id_    = 0;
     llvm::Function*         nba_block_enqueue_fn_ = nullptr;    // void(i32 id), body emitted post-lowering
     // Sentinel 1 (block_not_queued) marks an unqueued descriptor.
     llvm::GlobalVariable*   nba_blocks_gv_        = nullptr;    // [n_block x descriptor]
     llvm::ArrayType*        nba_blocks_ty_        = nullptr;
     llvm::GlobalVariable*   block_head_gv_        = nullptr;    // ptr: first pending block's descriptor
 
-    std::vector<Plane>                 values_;
-    std::vector<std::optional<Guarded>> lvals_;
-    // The type of every instruction of the current body (ir/Typing.h), computed
-    // when the body starts lowering.
-    std::vector<ValueType> types_;
-    // rt_string handle pointers of string-valued instructions, parallel to
-    // values_ (a string never flows as a Plane).
-    std::vector<llvm::Value*> str_vals_;
-    // The current body's string rvalue temporaries, deinit'd at its exits.
-    std::vector<llvm::Value*> str_temp_list_;
-    // Missing a bracket around a waited-on string write fails the build instead of hanging waiters.
-    uint32_t str_chg_open_ = 0;
     // Memoized unpacked-struct storage mirror per field-type list (see agg_storage_ty).
     std::map<std::vector<llvm::Type*>, llvm::StructType*> agg_struct_tys_;
-    std::vector<std::pair<llvm::Value*, Ref>> dynarr_temp_list_;
-    // Cannot live in lvals_ because select_member resets it per fused member.
-    std::vector<llvm::Value*> dynarr_ret_;
-    std::vector<std::pair<llvm::Value*, Ref>> agg_elem_temp_list_;
-    // Per-pop-instruction result buffer (null for a non-aggregate element), snapshot
-    // per fused member exactly like dynarr_ret_.
-    std::vector<llvm::Value*> agg_elem_ret_;
 };
 
 } // namespace clotho::ir::backend
