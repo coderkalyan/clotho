@@ -12,6 +12,17 @@ llvm::StructType* Backend::agg_leaf_slot_ty(Ref type) {
     return slot_type(w, four, /*has_z=*/four);
 }
 
+// Nested like the type, one ArrayType per dimension, over the leaf slot `leaf`. An element
+// is addressed by one offset in slots, not by the nested indices: every dimension is packed,
+// and one offset lets LLVM simplify the index arithmetic.
+llvm::Type* Backend::array_storage_ty(Ref type, llvm::Type* leaf) {
+    const Type& t = std::get<Type>(mod_.pool.get(type));
+    if (t.kind != Type::Kind::UnpackedArray) {
+        return leaf;
+    }
+    return llvm::ArrayType::get(array_storage_ty(t.element, leaf), array_dim(t));
+}
+
 // One StructType per list of field types, not per struct type or per use. If field types
 // differ between instances of a definition, their state struct splits and a virtual interface
 // handle reading the representative's layout reads the wrong instance's record.
@@ -412,10 +423,6 @@ llvm::Constant* Backend::const_leaf(llvm::StructType*        slot_ty,
     return llvm::ConstantStruct::get(slot_ty, fields);
 }
 
-llvm::Constant* Backend::const_slot(const SignalSlot& s, std::span<const uint8_t> planes) {
-    return const_leaf(s.slot_ty, s.width, s.four_state, s.has_z, planes);
-}
-
 // The storage type is passed in rather than rebuilt: agg_storage_ty mints a fresh StructType
 // per call, so only the signal's own type has the right identity.
 llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor) {
@@ -442,8 +449,8 @@ llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<cons
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
     const bool     four = lay.domain == Domain::Four;
     const uint32_t used = (four ? 2u : 1u) * plane_bytes(w);
-    llvm::Constant* leaf =
-      const_leaf(llvm::cast<llvm::StructType>(storage), w, four, four, cursor.subspan(0, used));
+    auto* const     slot = llvm::cast<llvm::StructType>(storage);
+    llvm::Constant* leaf = const_leaf(slot, w, four, /*has_z=*/slot->getNumElements() > 1, cursor.subspan(0, used));
     cursor = cursor.subspan(used);
     return leaf;
 }
@@ -451,19 +458,7 @@ llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<cons
 // The pool holds constant planes leaf-major; each leaf decodes into this signal's slot layout.
 llvm::Constant* Backend::const_data_init(const SignalSlot& s, Ref const_data) {
     std::span<const uint8_t> img = mod_.pool.bytes(const_data);
-    if (s.is_agg) {
-        return const_agg(s.ir_type, s.storage_ty, img);
-    }
-    const uint32_t el = (s.four_state ? 2u : 1u) * plane_bytes(s.width);
-    if (!s.is_array) {
-        return const_slot(s, img.subspan(0, el));
-    }
-    std::vector<llvm::Constant*> elems;
-    elems.reserve(s.elem_count);
-    for (uint32_t k = 0; k < s.elem_count; ++k) {
-        elems.push_back(const_slot(s, img.subspan(static_cast<size_t>(k) * el, el)));
-    }
-    return llvm::ConstantArray::get(llvm::cast<llvm::ArrayType>(s.storage_ty), elems);
+    return const_agg(s.ir_type, s.storage_ty, img);
 }
 
 llvm::Constant* Backend::slot_const(const SignalSlot& s) {
@@ -500,7 +495,6 @@ void Backend::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee call
         b_.CreateCall(callee, { base });
         return;
     }
-    auto* arr_ty = llvm::cast<llvm::ArrayType>(s.storage_ty);
     auto* i32    = b_.getInt32Ty();
     auto* fn     = b_.GetInsertBlock()->getParent();
     auto* head   = llvm::BasicBlock::Create(ctx_, "strop.head", fn);
@@ -515,7 +509,7 @@ void Backend::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee call
     b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(s.elem_count)), body, done);
 
     b_.SetInsertPoint(body);
-    b_.CreateCall(callee, { b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), idx }) });
+    b_.CreateCall(callee, { b_.CreateInBoundsGEP(s.slot_ty, base, idx) });
     idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), body);
     b_.CreateBr(head);
 
@@ -528,8 +522,7 @@ void Backend::emit_array_init(const SignalSlot& s) {
     // LRM Table 6-7: each event element binds its own new object.
     const bool     evt = std::get<Type>(mod_.pool.get(s.ir_type)).kind == Type::Kind::Event ||
                      types::has_ctor_leaf(mod_.pool, s.ir_type);
-    llvm::Value*   mm  = s.four_state ? x_mm(w) : zero(w);
-    auto*        arr_ty = llvm::cast<llvm::ArrayType>(s.storage_ty);
+    llvm::Value* mm     = s.four_state ? x_mm(w) : zero(w);
     llvm::Value* base   = storage_ptr(s);
 
     auto* fn    = b_.GetInsertBlock()->getParent();
@@ -546,11 +539,11 @@ void Backend::emit_array_init(const SignalSlot& s) {
 
     b_.SetInsertPoint(body);
     b_.CreateStore(evt ? b_.CreateCall(RUNTIME_FN(rt_event_new)) : mm,
-                   b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), idx, b_.getInt32(0) }));
+                   b_.CreateInBoundsGEP(s.slot_ty, base, { idx, b_.getInt32(0) }));
     if (s.has_z) {
         // Undriven net: start all-z and the stores below give each driven element its mask.
         b_.CreateStore((s.init_z || !s.undriven_mask.empty()) ? ones(w) : zero(w),
-                       b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), idx, b_.getInt32(1) }));
+                       b_.CreateInBoundsGEP(s.slot_ty, base, { idx, b_.getInt32(1) }));
     }
     idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), body);
     b_.CreateBr(head);
@@ -564,20 +557,13 @@ void Backend::emit_array_init(const SignalSlot& s) {
         const llvm::APInt zbits = mask.extractBits(w, e * w);
         if (!zbits.isAllOnes()) {
             b_.CreateStore(llvm::ConstantInt::get(ctx_, zbits),
-                           b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), b_.getInt32(e), b_.getInt32(1) }));
+                           b_.CreateInBoundsGEP(s.slot_ty, base, { b_.getInt32(e), b_.getInt32(1) }));
         }
     }
 }
 
 llvm::Value* Backend::flat_elem_ptr(const LValue& lv) {
-    if (lv.elem_idx == nullptr) {
-        return lv.base;
-    }
-    if (lv.array_ty != nullptr) {
-        return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), lv.elem_idx });
-    }
-    return b_.CreateInBoundsGEP(slot_of(lv.sig).storage_ty, lv.base,
-                                { b_.getInt32(0), lv.elem_idx });
+    return lv.elem_idx != nullptr ? b_.CreateInBoundsGEP(lv.slot_ty, lv.base, lv.elem_idx) : lv.base;
 }
 
 // Resolves a place's whole-storage pointer for either storage model (recursive aggregate
@@ -788,17 +774,12 @@ void Backend::emit_array_convert_copy(llvm::Value*      d_base,
                                       uint32_t          count,
                                       Signal            dsig,
                                       bool              service) {
-    auto* dst_arr = llvm::ArrayType::get(d_slot, count);
-    auto* src_arr = llvm::ArrayType::get(s_slot, count);
-
-    const auto elem_lv = [&](llvm::Value* base, llvm::ArrayType* arr, llvm::StructType* slot,
-                             llvm::Value* idx) {
+    const auto elem_lv = [&](llvm::Value* base, llvm::StructType* slot, llvm::Value* idx) {
         LValue lv;
         lv.base        = base;
         lv.slot_ty     = slot;
         lv.four_state  = false;
         lv.has_z       = false;
-        lv.array_ty    = arr;
         lv.elem_idx    = idx;
         lv.store_width = leaf_width;
         lv.bit_off     = b_.getInt64(0);
@@ -819,7 +800,7 @@ void Backend::emit_array_convert_copy(llvm::Value*      d_base,
     b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(count)), body, done);
 
     b_.SetInsertPoint(body);
-    lower_store(elem_lv(d_base, dst_arr, d_slot, idx), lower_load(elem_lv(s_base, src_arr, s_slot, idx)));
+    lower_store(elem_lv(d_base, d_slot, idx), lower_load(elem_lv(s_base, s_slot, idx)));
     idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
     b_.CreateBr(head);
 

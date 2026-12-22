@@ -687,7 +687,7 @@ void Backend::signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vec
         collect_class_handles(s.ir_type, base, s.storage_ty, out);
         return;
     }
-    // SignalSlot::is_array flattens dimensions, so walk leaf type and stride directly.
+    // An array's leaves are packed whatever its dimensions, so walk leaf type and stride directly.
     [[maybe_unused]] static constexpr uint32_t kArrayDepthMax = 64;
     Ref                       leaf           = s.ir_type;
     [[maybe_unused]] uint32_t depth          = 0;
