@@ -127,7 +127,6 @@ std::string Backend::subroutine_symbol(const Function& f, std::string_view kind)
 // callees were lowered apart do not match.
 std::vector<uint64_t> Backend::subroutine_key(uint32_t f, const std::vector<uint32_t>& scc) const {
     const auto           id   = static_cast<FunctionId>(f);
-    const Function&      fu   = mod_.function(id);
     const SubroutineHome home = subroutine_home_[f];
     const auto           code = code_key(home.anchor);
     std::vector<uint64_t> key{ anchors_[home.anchor].unit, home.ordinal, code.size() };

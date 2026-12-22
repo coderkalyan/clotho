@@ -22,8 +22,8 @@ namespace clotho::ir {
 class DesignQueries {
 public:
     explicit DesignQueries(const Module& mod)
-      : mod_(mod),
-        calls_(mod) {}
+      : mod_(mod)
+      , calls_(mod) {}
 
     const CallGraph& call_graph() const {
         return calls_;
