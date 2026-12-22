@@ -109,6 +109,12 @@ std::pair<llvm::Value*, llvm::Value*> Backend::normalize_integral_key(llvm::Valu
     return { scratch, b_.getInt32(nbytes) };
 }
 
+// `callee` with an index among its arguments. A call that encodes one can use a copy of the
+// encoder made for its key type.
+llvm::CallInst* Backend::key_call(const AssocKey& key, llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
+    return key.raw ? engine_call(callee, args) : b_.CreateCall(callee, args);
+}
+
 Backend::AssocKey Backend::raw_key(const Guarded& key_lv, Ref key_type) {
     const Guarded lv       = key_lv.is_assoc ? assoc_elem_lvalue(key_lv, /*for_write=*/false) : key_lv;
     const bool    fallible = types::has_four_state_leaf(mod_.pool, key_type);
@@ -232,8 +238,8 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
         if (create) {
             llvm::Constant* const site = alloc_site_global(at, "associative array");
             if (key.raw) {
-                return b_.CreateCall(RUNTIME_FN(rt_assoc_put_raw),
-                                     { lv.assoc_handle, lv.assoc_ops, key.ptr, key.desc, site });
+                return engine_call(RUNTIME_FN(rt_assoc_put_raw),
+                                   { lv.assoc_handle, lv.assoc_ops, key.ptr, key.desc, site });
             }
             if (key.valid == nullptr) {
                 return b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr),
@@ -256,8 +262,9 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
             phi->addIncoming(p, putend);
             return phi;
         }
-        llvm::Value* got = b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_get_raw) : RUNTIME_FN(rt_assoc_get_ptr),
-                                         { lv.assoc_handle, key.ptr, key.desc });
+        llvm::Value* got = key_call(key,
+                                    key.raw ? RUNTIME_FN(rt_assoc_get_raw) : RUNTIME_FN(rt_assoc_get_ptr),
+                                    { lv.assoc_handle, key.ptr, key.desc });
         if (makes_default) {
             // LRM 15.5.5.3, 7.9.11. Absent-key event reads share one lazily created event per array.
             auto* fn    = b_.GetInsertBlock()->getParent();
@@ -356,8 +363,8 @@ void Backend::lower_assoc_exists(Index i) {
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
     llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
     const auto   key    = normalize_assoc_key_value(aa.arg, aa.assoc_type);
-    llvm::Value* r      = b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists),
-                                        { handle, key.ptr, key.desc });
+    llvm::Value* r      = key_call(
+      key, key.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists), { handle, key.ptr, key.desc });
     if (key.valid != nullptr) {
         r = b_.CreateSelect(key.valid, r, zero(32));
     }
@@ -375,11 +382,12 @@ void Backend::lower_assoc_delete_key(Index i) {
     const Guarded map      = deferred ? assoc_elem_lvalue(recv, /*for_write=*/true) : recv;
     const auto    key      = normalize_assoc_key_value(aa.arg, aa.assoc_type);
     const auto    call     = [&] {
-        b_.CreateCall(key.raw ? RUNTIME_FN(rt_assoc_delete_raw) : RUNTIME_FN(rt_assoc_delete_key),
-                      { lv_handle_ptr(map, deferred ? HandleUse::Place : HandleUse::Mutate),
-                        elem_ops_global(aa.assoc_type),
-                        key.ptr,
-                        key.desc });
+        key_call(key,
+                 key.raw ? RUNTIME_FN(rt_assoc_delete_raw) : RUNTIME_FN(rt_assoc_delete_key),
+                 { lv_handle_ptr(map, deferred ? HandleUse::Place : HandleUse::Mutate),
+                   elem_ops_global(aa.assoc_type),
+                   key.ptr,
+                   key.desc });
     };
     if (key.valid == nullptr) {
         call();
@@ -461,7 +469,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
                                 : tag == Inst::Tag::AssocLast ? rt_assoc_step_last
                                 : tag == Inst::Tag::AssocNext ? rt_assoc_step_next
                                                               : rt_assoc_step_prev;
-        llvm::Value*   status = b_.CreateCall(
+        llvm::Value*   status = engine_call(
           RUNTIME_FN(rt_assoc_step_raw),
           { handle, key.ptr, key.desc, b_.getInt32(step), alloc_site_global(loc_text(i), "associative array key") });
         set_value(i, two_val(cast(status, 32, false)));

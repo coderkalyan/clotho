@@ -1198,15 +1198,16 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
         m       = assoc_new(site);
         h->impl = m;
     }
-    Key key(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen));
-    const auto it = m->entries.find(key);
+    // Looked up by its bytes, so that only a new entry pays for a copy of the key.
+    const std::string_view key(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen));
+    const auto             it = m->entries.find(key);
     if (it != m->entries.end()) {
         // The entry already exists, so nothing about the array's shape changes:
         // a plain overwrite of a present key is the one write that leaves every
         // ref valid, and it does not touch the epoch.
         return it->second.data();
     }
-    auto& slot = m->entries[std::move(key)];
+    auto& slot = m->entries[Key(key)];
     slot.resize(static_cast<size_t>(ops->stride));
     rt_elem_init(ops, slot.data());
     m->order_insert(static_cast<uint32_t>(m->entries.size() - 1));

@@ -86,6 +86,7 @@ struct ModuleEnv {
     std::map<std::vector<uint64_t>, llvm::Constant*> elem_ops_layouts;
     // By key type, the signedness of a bare integral one, and the slot of a flat array's elements.
     std::map<std::tuple<Ref, bool, llvm::StructType*>, llvm::Constant*> key_tables;
+    ankerl::unordered_dense::map<llvm::Constant*, llvm::Constant*>      key_tables_by_rows;
     llvm::GlobalVariable* str_sink  = nullptr;
     llvm::GlobalVariable* str_empty = nullptr;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
@@ -1466,7 +1467,7 @@ private:
     llvm::StructType* dynarr_slot_ty();
 
     llvm::StructType* queue_slot_ty();
-    llvm::CallInst*      queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
+    llvm::CallInst*      engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
     llvm::FunctionCallee container_eq_fn();
 
 
@@ -1848,6 +1849,8 @@ private:
     AssocKey raw_key(const Guarded& key_lv, Ref key_type);
 
     llvm::Value* raw_key_valid(const AssocKey& key);
+
+    llvm::CallInst* key_call(const AssocKey& key, llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
 
     llvm::Value* reverse_bytes(llvm::Value* v);
 
