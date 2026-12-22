@@ -87,11 +87,6 @@ public:
 
     bool is_program_fn(FunctionId id) const;
 
-    void collect_home_callees(const Ir&                                   ir,
-                              const std::vector<std::vector<FunctionId>>& slot_fns,
-                              const std::vector<std::vector<FunctionId>>& iface_fns,
-                              std::vector<FunctionId>&                    out) const;
-
     void build_shared_home_fns();
 
     bool is_reactive_home_fn(FunctionId id) const;

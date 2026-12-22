@@ -87,29 +87,6 @@ bool DesignQueries::is_program_fn(FunctionId id) const {
     return k < program_fns_.size() && program_fns_[k];
 }
 
-// Call edges of `ir`, with a virtual call expanded to every body its slot can hold. The static
-// target alone would miss an override reached through a handle, which would then run in the
-// wrong region (LRM 24.3.1).
-void DesignQueries::collect_home_callees(const Ir&                                   ir,
-                                   const std::vector<std::vector<FunctionId>>& slot_fns,
-                                   const std::vector<std::vector<FunctionId>>& iface_fns,
-                                   std::vector<FunctionId>&                    out) const {
-    collect_callees(ir, out);
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const auto i = static_cast<Index>(k);
-        if (ir.tag(i) != Inst::Tag::CallVirtual && ir.tag(i) != Inst::Tag::TaskCallVirtual) {
-            continue;
-        }
-        const auto vci = ir.extra_data<VirtualCallInfo>(ir.payload(i).extra);
-        // Interface dispatch (LRM 8.26) indexes its own table.
-        const std::vector<std::vector<FunctionId>>& table = vci.iface_index != kNoIface ? iface_fns : slot_fns;
-        const uint32_t                              idx = vci.iface_index != kNoIface ? vci.iface_index : vci.slot;
-        if (idx < table.size()) {
-            out.insert(out.end(), table[idx].begin(), table[idx].end());
-        }
-    }
-}
-
 DesignQueries::DispatchTables DesignQueries::dispatch_tables() const {
     DispatchTables tables;
     const auto collect = [](std::vector<std::vector<FunctionId>>& into, const std::vector<FunctionId>& from) {
@@ -133,21 +110,11 @@ DesignQueries::DispatchTables DesignQueries::dispatch_tables() const {
 void DesignQueries::build_shared_home_fns() {
     const size_t nfn = mod_.function_count();
     shared_home_fns_.assign(nfn, false);
-    reactive_home_fns_.assign(nfn, false);
     design_uses_home_arg_ = false;
 
-    const auto [slot_fns, iface_fns] = dispatch_tables();
-    const auto close = [&](std::vector<bool>& into, std::vector<FunctionId>& seeds) {
-        while (!seeds.empty()) {
-            const auto f = static_cast<uint32_t>(seeds.back());
-            seeds.pop_back();
-            if (into[f]) {
-                continue;
-            }
-            into[f] = true;
-            collect_home_callees(mod_.function(static_cast<FunctionId>(f)).ir, slot_fns, iface_fns, seeds);
-        }
-    };
+    // Every override counts: the static target alone would miss one reached through a handle,
+    // which would then run in the wrong region (LRM 24.3.1).
+    constexpr EdgeMask edges = kStaticCalls | kVirtualAll;
 
     std::vector<FunctionId> work;
     for (size_t k = 0; k < nfn; ++k) {
@@ -158,23 +125,23 @@ void DesignQueries::build_shared_home_fns() {
     }
     for (const Process& p : mod_.processes()) {
         if (p.activation == Activation::Reactive || p.reactive_home) {
-            collect_home_callees(p.ir, slot_fns, iface_fns, work);
+            calls_.callees(p, edges, work);
         }
     }
-    close(reactive_home_fns_, work);
+    reactive_home_fns_ = calls_.reach(std::move(work), edges);
 
-    std::vector<bool> active(nfn, false);
+    std::vector<FunctionId> ordinary;
     for (const Process& p : mod_.processes()) {
         if (p.activation != Activation::Reactive && !p.reactive_home) {
-            collect_home_callees(p.ir, slot_fns, iface_fns, work);
+            calls_.callees(p, edges, ordinary);
         }
     }
     for (size_t k = 0; k < nfn; ++k) {
         if (!reactive_home_fns_[k]) {
-            collect_home_callees(mod_.function(static_cast<FunctionId>(k)).ir, slot_fns, iface_fns, work);
+            calls_.callees(static_cast<FunctionId>(k), edges, ordinary);
         }
     }
-    close(active, work);
+    const std::vector<bool> active = calls_.reach(std::move(ordinary), edges);
 
     for (size_t k = 0; k < nfn; ++k) {
         shared_home_fns_[k]   = reactive_home_fns_[k] && active[k];
