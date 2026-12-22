@@ -2284,3 +2284,81 @@ TEST_CASE("assoc next/prev with an x or z index argument finds nothing and warns
                                                "last rc=1 ix=4\n");
     CHECK(count_substr(err, "warning: associative array key is invalid (x or z)") == 2);
 }
+
+namespace {
+
+// Two keys `a` and `b` of one variable-length type `k_t`, of different encoded lengths.
+struct VariableKey {
+    const char* name;
+    const char* type;
+    const char* init;
+};
+
+constexpr VariableKey kVariableKeys[] = {
+    { "struct with a string", "typedef struct { string s; int i; } k_t;", "a = '{\"a\", 1}; b = '{\"bee\", 2};" },
+    { "queue", "typedef int k_t[$];", "a = '{1}; b = '{2, 3};" },
+    { "dynamic array", "typedef int k_t[];", "a = '{1}; b = '{2, 3};" },
+    { "associative array", "typedef int k_t[int];", "a[1] = 1; b[2] = 2; b[3] = 3;" },
+    { "struct holding a queue",
+      "typedef struct { int q[$]; int i; } k_t;",
+      "a.q = '{1}; a.i = 1; b.q = '{2, 3}; b.i = 2;" },
+};
+
+std::string variable_key_source(const VariableKey& key, std::string_view body) {
+    std::string src = "module m;\n";
+    src += key.type;
+    src += "\n  k_t a, b;\n  int vv[k_t][k_t], fv[int][k_t], vf[k_t][int], three[k_t][k_t][k_t];\n";
+    src += "  initial begin\n    ";
+    src += key.init;
+    src += body;
+    src += "\n  end\nendmodule\n";
+    return src;
+}
+
+} // namespace
+
+// LRM 7.9.1: exists() names the index it is given, whatever the outer index is.
+TEST_CASE("assoc nested variable-length keys: exists() names the inner entry") {
+    for (const VariableKey& key : kVariableKeys) {
+        CAPTURE(key.name);
+        const std::string src = variable_key_source(key, R"(
+            vv[a][b] = 1;
+            $display("vv %0d %0d", vv[a].exists(b), vv[a].exists(a));
+            fv[3][a] = 1;
+            $display("fv %0d %0d", fv[3].exists(a), fv[3].exists(b));
+            vf[a][1] = 1;
+            $display("vf %0d %0d", vf[a].exists(1), vf[a].exists(3));
+            three[a][a][b] = 1;
+            $display("three %0d %0d", three[a][a].exists(b), three[a][a].exists(a));
+        )");
+        CHECK(run_capture(src) == "vv 1 0\nfv 1 0\nvf 1 0\nthree 1 0\n");
+    }
+}
+
+// LRM 7.9.2: delete() removes the entry at the specified index, and no other.
+TEST_CASE("assoc nested variable-length keys: delete() removes the inner entry named") {
+    for (const VariableKey& key : kVariableKeys) {
+        CAPTURE(key.name);
+        const std::string src = variable_key_source(key, R"(
+            vv[a][a] = 5; vv[a][b] = 1; vv[b][a] = 7; vv[b][b] = 9;
+            vv[a].delete(b);
+            $display("vv %0d %0d %0d %0d num %0d %0d", vv[a][a], vv[a][b], vv[b][a], vv[b][b], vv[a].num(), vv[b].num());
+            vv[b].delete(a);
+            $display("vv %0d %0d %0d %0d num %0d %0d", vv[a][a], vv[a][b], vv[b][a], vv[b][b], vv[a].num(), vv[b].num());
+            fv[3][a] = 1; fv[3][b] = 2;
+            fv[3].delete(a);
+            $display("fv %0d %0d num %0d", fv[3][a], fv[3][b], fv[3].num());
+            vf[a][1] = 1; vf[a][2] = 2; vf[b][1] = 3;
+            vf[a].delete(1);
+            $display("vf %0d %0d %0d num %0d %0d", vf[a][1], vf[a][2], vf[b][1], vf[a].num(), vf[b].num());
+            three[a][b][a] = 1; three[a][b][b] = 2;
+            three[a][b].delete(a);
+            $display("three %0d %0d num %0d", three[a][b][a], three[a][b][b], three[a][b].num());
+        )");
+        CHECK(run_capture(src) == "vv 5 0 7 9 num 1 2\n"
+                                  "vv 5 0 0 9 num 1 1\n"
+                                  "fv 0 2 num 1\n"
+                                  "vf 0 2 3 num 1 1\n"
+                                  "three 0 2 num 1\n");
+    }
+}

@@ -732,11 +732,13 @@ void Backend::lower_assoc_num(Index i) {
 
 // LRM 7.9.1.
 void Backend::lower_assoc_exists(Index i) {
-    const auto&  p    = ir_->payload(i).op_extra;
-    const auto   aa   = ir_->extra_data<AssocArg>(p.extra);
-    const auto   span = normalize_assoc_key_value(aa.arg, aa.assoc_type);
-    llvm::Value* r =
-      b_.CreateCall(RUNTIME_FN(rt_assoc_exists), { lv_handle_ptr(lvalue_of(p.op), HandleUse::Read), span.ptr, span.len });
+    const auto& p  = ir_->payload(i).op_extra;
+    const auto  aa = ir_->extra_data<AssocArg>(p.extra);
+    // The handle resolves before the key is built: resolving a nested map encodes the outer
+    // key into the rt_keybuf_* scratch a variable-length span points into.
+    llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
+    const auto   span   = normalize_assoc_key_value(aa.arg, aa.assoc_type);
+    llvm::Value* r      = b_.CreateCall(RUNTIME_FN(rt_assoc_exists), { handle, span.ptr, span.len });
     if (span.valid != nullptr) {
         r = b_.CreateSelect(span.valid, r, zero(32));
     }
@@ -745,12 +747,17 @@ void Backend::lower_assoc_exists(Index i) {
 
 // LRM 7.9.2.
 void Backend::lower_assoc_delete_key(Index i) {
-    const auto& p    = ir_->payload(i).op_extra;
-    const auto  aa   = ir_->extra_data<AssocArg>(p.extra);
-    const auto  span = normalize_assoc_key_value(aa.arg, aa.assoc_type);
-    const auto  call = [&] {
+    const auto&    p    = ir_->payload(i).op_extra;
+    const auto     aa   = ir_->extra_data<AssocArg>(p.extra);
+    const Guarded& recv = lvalue_of(p.op);
+    // A deferred receiver resolves before the key is built, as in lower_assoc_exists. A
+    // direct one notifies below, only for a key that is valid.
+    const bool    deferred = recv.is_assoc;
+    const Guarded map      = deferred ? assoc_elem_lvalue(recv, /*for_write=*/true) : recv;
+    const auto    span     = normalize_assoc_key_value(aa.arg, aa.assoc_type);
+    const auto    call     = [&] {
         b_.CreateCall(RUNTIME_FN(rt_assoc_delete_key),
-                      { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                      { lv_handle_ptr(map, deferred ? HandleUse::Place : HandleUse::Mutate),
                         elem_ops_global(aa.assoc_type),
                         span.ptr,
                         span.len });
