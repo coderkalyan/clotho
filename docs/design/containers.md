@@ -68,7 +68,7 @@ before and after the call:
 ## Associative-array keys
 
 Every key is encoded as a byte string such that equal keys give equal bytes and
-plain unsigned byte order is the traversal order the LRM requires. The runtime is
+plain unsigned byte order is the traversal order the LRM requires. The map itself is
 then the same for every key type: it hashes, compares and orders byte strings,
 and never needs to know what a key is.
 
@@ -92,14 +92,21 @@ and never needs to know what a key is.
   order between such keys is arbitrary but stable, which LRM 7.8.5 allows for any
   type without a relational operator.
 
-A key whose length is fixed by its type is built in a stack buffer with no
-runtime call. A variable-length key is built in a runtime scratch buffer, because
-building one key can require building another (a key that holds an associative
-array). Only traversal (`first`, `next` and friends writing the key back to a
-variable) ever decodes a key.
+The bytes of an integral or string key are made at the use, and the map is called
+with them. Any other key is made and looked up in one runtime call
+(`rt_assoc_get_raw` and friends), which takes the address of the key's value and a
+constant *key table* for its type: the leaves in order, each with its kind,
+offset, width, signedness, number of states and how often it repeats, and a nested
+table for what a container holds. One encoder and one decoder in
+`src/runtime/AssocKey.cpp` read the tables, so the format is written down once.
+The bytes live in one runtime buffer only between encoding and looking up, so no
+second key can overwrite them. Only traversal (`first`, `next` and friends writing
+the key back to a variable) ever decodes a key.
 
-**Keys with x or z bits.** An index with an x or z bit is invalid (7.8.6). Only
-the known bits are encoded; the x/z bits fold into a single validity flag. An
+The collector finds the handles inside a key by a description of its own
+(`key_shape` in `src/ir/llvm/GcEmit.cpp`), which has to agree with the format.
+
+**Keys with x or z bits.** An index with an x or z bit is invalid (7.8.6). An
 invalid read returns the element's default and creates nothing, an invalid write
 is dropped, `exists` returns 0 and `delete` does nothing. One subtlety: slang
 converts the index to the array's key type first, and converting a 4-state
@@ -185,16 +192,24 @@ For an element that owns heap memory, the backend generates the copy and destroy
 functions from the descriptor and stores pointers to them in it, so after
 inlining, copying a string element is a direct call.
 
-Dynamic arrays, associative arrays and strings call the runtime for every
-operation.
+The encoder of struct, unpacked-array and container keys
+(`src/runtime/AssocKey.cpp`) is in the same bitcode. Each key table whose type is
+used by a call that may run more than once gets its own copy of the encoder, with
+the table's constants folded in and the loop over its fields unrolled, and the
+table's `encode` pointer names it. All uses of a type share the copy. A nested
+container is encoded by the runtime from inside the copy, so a key of nothing else
+gets none. The lookup itself, and the decoder, are runtime calls.
+
+Dynamic arrays and strings call the runtime for every operation, and so do
+associative arrays apart from that encoder.
 
 ## Things that are easy to get wrong
 
 - **Never keep a pointer into an associative array across a change to it.** The
   hash map can rehash, and an erase moves the last entry into the hole.
-- **Key-encoder state that crosses a runtime loop must live in memory**, not in an
-  SSA value: a struct key containing a queue encodes the queue in a loop, and a
-  value defined inside that loop does not dominate the code after it.
+- **Two arrays of one type can differ in storage.** A plain unpacked-array variable
+  drops the z word of its elements when none can be z, so the key table of such a
+  variable is not the one of its type.
 - **The runtime sort's shortcuts** (an unstable algorithm, `rsort` as a reversed
   `sort`) are correct only because equal elements there are byte-identical. A
   4-state element breaks that, so 4-state bare sorts use a separate stable

@@ -1,14 +1,21 @@
 #include <doctest/doctest.h>
 
+#include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <format>
+#include <random>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
+#include "runtime/Runtime.h"
 
 using namespace clotho;
 
@@ -2645,8 +2652,8 @@ TEST_CASE("assoc nested variable-length keys: exists() and delete() name the inn
     };
     for (const auto& [type, init] : keys) {
         CAPTURE(type);
-        const std::string src = std::string("module m;\n") + type + "\nk_t a, b; int vv[k_t][k_t];\ninitial begin\n" +
-                                init + R"(
+        const std::string src =
+          std::string("module m;\n") + type + "\nk_t a, b; int vv[k_t][k_t];\ninitial begin\n" + init + R"(
                 vv[a][a] = 5; vv[a][b] = 1; vv[b][a] = 7;
                 $display("exists %0d %0d %0d", vv[a].exists(b), vv[b].exists(a), vv[b].exists(b));
                 vv[a].delete(b);
@@ -3127,4 +3134,242 @@ module top;
   end
 endmodule
 )") == "42 ff 10 101 xy 6\n1 1 7\n");
+}
+
+// A module variable of an unpacked array type is stored without what its elements cannot
+// need, and is a key like any other: an element with an x or z bit makes the index invalid
+// (LRM 7.8.4), and a key that is itself an entry is read first.
+TEST_CASE("assoc keys that are array variables and entries of other arrays") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef logic [7:0] bytes_t[4];
+            typedef string names_t[2];
+            typedef struct { string s; int i; } pair_t;
+            logic [7:0] known[4], unknown[4], grid[2][4];
+            string      names[2];
+            pair_t      pairs[int], p;
+            int         a[bytes_t], n[names_t], by_pair[pair_t];
+            initial begin
+                foreach (known[i]) known[i] = 8'(i + 1);
+                unknown = known;
+                grid[1] = known;
+                a[known] = 7;
+                $display("%0d %0d %0d", a[unknown], a[grid[1]], a.exists(grid[0]));
+                unknown[2] = 8'b1x;
+                a[unknown] = 8;
+                $display("%0d %0d %0d", a.num(), a[unknown], a.exists(unknown));
+                known[0] = 9;
+                void'(a.last(known));
+                $display("%0d %0d", known[0], known[3]);
+                names[1] = "b"; n[names] = 3;
+                names[0] = "a"; n[names] = 4;
+                foreach (n[k]) $display("'%s' '%s' %0d", k[0], k[1], n[k]);
+                p = '{"x", 1}; pairs[5] = p; by_pair[p] = 6;
+                $display("%0d %0d", by_pair[pairs[5]], by_pair[pairs[6]]);
+                by_pair[pairs[6]] = 2;
+                p = '{"", 0};
+                $display("%0d %0d", by_pair[p], pairs.num());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "7 7 0\n"
+                              "1 0 0\n"
+                              "1 4\n"
+                              "'' 'b' 3\n'a' 'b' 4\n"
+                              "6 0\n"
+                              "2 1\n");
+}
+
+// -- The key format of docs/design/containers.md, "Associative-array keys" --
+//
+// The order of a traversal, the collector's walk over a key and an address of $readmem all
+// depend on these bytes, so they are pinned here. Expected values are worked out from that
+// section, not taken from Clotho.
+namespace {
+
+// The bytes `table` gives the key stored at `key`, in hex; "invalid" for one with an x or z bit.
+std::string key_bytes(const rt_key_table& table, const void* key) {
+    rt_key_buf buf{};
+    rt_key_buf_grow(&buf, buf.data, table.fixed_bytes + rt_key_buf_slack);
+    const int64_t n   = rt_key_encode(&table, key, &buf);
+    std::string   out = n < 0 ? "invalid" : "";
+    for (int64_t i = 0; i < n; ++i) {
+        out += std::format("{:02x}", buf.data[i]);
+    }
+    std::free(buf.data);
+    return out;
+}
+
+rt_key_field one_field(uint32_t kind, uint64_t offset, uint64_t stride) {
+    rt_key_field f{};
+    f.kind   = kind;
+    f.offset = offset;
+    f.count  = 1;
+    f.stride = stride;
+    return f;
+}
+
+rt_key_table table_of(std::span<const rt_key_field> fields, uint64_t fixed_bytes) {
+    return { rt_key_encode, fields.data(), fields.size(), fixed_bytes };
+}
+
+} // namespace
+
+// "Integral keys are big-endian, with the sign bit flipped for a signed type": bit i of the
+// value is bit i % 8 of the byte i / 8 from the end. Checked bit by bit at every width.
+TEST_CASE("assoc key bytes: integral keys of every width, sign and state") {
+    std::mt19937_64 rng(1);
+    for (uint32_t width = 1; width <= 200; ++width) {
+        for (const bool four : { false, true }) {
+            for (const bool is_signed : { false, true }) {
+                // A slot's word has the smallest size of 1, 2, 4, 8 and the multiples of 16 bytes.
+                const uint32_t bits        = four ? 2 * width : width;
+                const uint32_t word        = bits <= 64 ? std::bit_ceil((bits + 7) / 8) : (bits + 127) / 128 * 16;
+                rt_key_field   f           = one_field(rt_key_field_bits, 0, word);
+                f.width                    = width;
+                f.word                     = word;
+                f.four_state               = four;
+                f.is_signed                = is_signed;
+                const uint32_t       bytes = (width + 7) / 8;
+                const rt_key_table   table = table_of({ &f, 1 }, bytes);
+                std::vector<uint8_t> slot(word), expected(bytes);
+                const auto           set = [](std::vector<uint8_t>& v, uint32_t bit, bool on) {
+                    v[bit / 8] = static_cast<uint8_t>(v[bit / 8] | on << (bit % 8));
+                };
+                for (uint32_t i = 0; i < width; ++i) {
+                    const bool on = (rng() & 1) != 0;
+                    set(slot, i, on);
+                    if (four) {
+                        set(slot, width + i, on);
+                    }
+                    set(expected, 8 * (bytes - 1 - i / 8) + i % 8, on != (is_signed && i == width - 1));
+                }
+                std::string hex;
+                for (const uint8_t b : expected) {
+                    hex += std::format("{:02x}", b);
+                }
+                CAPTURE(width);
+                CAPTURE(four);
+                CAPTURE(is_signed);
+                REQUIRE(key_bytes(table, slot.data()) == hex);
+                std::vector<uint8_t> back(word, 0xff);
+                rt_key_decode(&table, expected.data(), bytes, back.data(), nullptr);
+                REQUIRE(back == slot);
+                if (four) {
+                    const uint32_t x = static_cast<uint32_t>(rng() % width);
+                    slot[x / 8]      = static_cast<uint8_t>(slot[x / 8] ^ 1u << (x % 8));
+                    REQUIRE(key_bytes(table, slot.data()) == "invalid");
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("assoc key bytes: strings, containers and repeated leaves") {
+    rt_key_field byte_field       = one_field(rt_key_field_bits, 0, 1);
+    byte_field.width              = 8;
+    byte_field.word               = 1;
+    const rt_key_table byte_table = table_of({ &byte_field, 1 }, 1);
+    const uint8_t      zero[1]    = {};
+    rt_elem_ops        byte_ops{};
+    byte_ops.kind   = rt_elem_pod;
+    byte_ops.stride = 1;
+    byte_ops.proto  = zero;
+
+    SUBCASE("a string is its length and its characters") {
+        const rt_key_field f     = one_field(rt_key_field_string, 0, sizeof(rt_string));
+        const rt_key_table table = table_of({ &f, 1 }, 4);
+        rt_string          s{};
+        CHECK(key_bytes(table, &s) == "00000000");
+        rt_string_assign_bytes(&s, "a\0b", 3, nullptr);
+        CHECK(key_bytes(table, &s) == "00000003610062");
+        const std::string longer(1000, 'z');
+        rt_string_assign_bytes(&s, longer.data(), longer.size(), nullptr);
+        const std::string bytes = key_bytes(table, &s);
+        CHECK(bytes.size() == 2 * 1004);
+        CHECK(bytes.starts_with("000003e87a7a"));
+        CHECK(bytes.ends_with("7a7a"));
+        rt_string_deinit(&s);
+    }
+    SUBCASE("a queue is its count and its elements from the front, wherever its ring starts") {
+        rt_key_field f             = one_field(rt_key_field_queue, 0, sizeof(rt_queue));
+        f.inner                    = &byte_table;
+        f.ops                      = &byte_ops;
+        const rt_key_table table   = table_of({ &f, 1 }, 4);
+        uint8_t            ring[4] = { 0x33, 0x44, 0x11, 0x22 };
+        const rt_queue     wrapped{ ring, 2, 4, 4, 0 };
+        CHECK(key_bytes(table, &wrapped) == "0000000411223344");
+        const rt_queue empty{};
+        CHECK(key_bytes(table, &empty) == "00000000");
+    }
+    SUBCASE("an associative array is its count and, in key order, each key's length, key and value") {
+        rt_key_field f           = one_field(rt_key_field_assoc, 0, sizeof(rt_assoc));
+        f.inner                  = &byte_table;
+        f.ops                    = &byte_ops;
+        const rt_key_table table = table_of({ &f, 1 }, 4);
+        rt_assoc           a{};
+        const auto         put = [&](std::string_view key, uint8_t value) {
+            *static_cast<uint8_t*>(rt_assoc_put_ptr(&a,
+                                                    &byte_ops,
+                                                    reinterpret_cast<const uint8_t*>(key.data()),
+                                                    static_cast<uint32_t>(key.size()),
+                                                    nullptr)) = value;
+        };
+        put("zz", 7);
+        put("b", 9);
+        CHECK(key_bytes(table, &a) == "00000002"
+                                      "000000016209"
+                                      "000000027a7a07");
+        rt_assoc_reset(&a, &byte_ops);
+    }
+    SUBCASE("the elements of an array follow each other, and those of a struct array stay together") {
+        struct Pair {
+            uint8_t  hi;
+            uint16_t lo;
+        };
+        const Pair   pairs[2]         = { { 0x01, 0x0203 }, { 0x04, 0x0506 } };
+        rt_key_field fields[2]        = { byte_field, one_field(rt_key_field_bits, offsetof(Pair, lo), 2) };
+        fields[1].width               = 16;
+        fields[1].word                = 2;
+        const rt_key_table pair_table = table_of(fields, 3);
+        rt_key_field       group      = one_field(rt_key_field_group, 0, sizeof(Pair));
+        group.count                   = 2;
+        group.inner                   = &pair_table;
+        CHECK(key_bytes(table_of({ &group, 1 }, 0), pairs) == "010203040506");
+        rt_key_field run       = byte_field;
+        run.count              = 3;
+        const uint8_t three[3] = { 9, 8, 7 };
+        CHECK(key_bytes(table_of({ &run, 1 }, 3), three) == "090807");
+    }
+}
+
+// The order those bytes give what a design declares: a signed member from its most negative
+// value, a queue and a nested array by their count first, a struct array element by element.
+TEST_CASE("assoc key order: struct and container keys traverse in the order of their bytes") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef struct { logic signed [39:0] s; bit [64:0] u; } wide_t;
+            typedef struct { byte b; bit [3:0] n; } cell_t;
+            typedef struct { cell_t g[2]; shortint q[$]; int m[int]; } mixed_t;
+            int     w[wide_t], x[mixed_t];
+            mixed_t k;
+            initial begin
+                w['{1, 65'h1_0000_0000_0000_0000}] = 4;
+                w['{1, 65'h0_ffff_ffff_ffff_ffff}] = 3;
+                w['{-1, 65'd0}]                    = 2;
+                w['{40'sh80_0000_0000, 65'd9}]     = 1;
+                foreach (w[i]) $write("%0d ", w[i]);
+                k.g = '{'{-1, 4'd2}, '{0, 4'd0}};
+                k.q = '{-5, 1}; x[k] = 5;
+                k.q = '{7};     x[k] = 4;
+                k.q = '{-7};    x[k] = 3;
+                k.m[-9] = 0;    x[k] = 3 + 100;
+                k.g[0].n = 1;   x[k] = 2;
+                k.g[0].b = -2;  x[k] = 1;
+                foreach (x[i]) $write("%0d ", x[i]);
+                $display;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 2 3 4 1 2 3 103 4 5 \n");
 }

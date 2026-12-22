@@ -99,6 +99,38 @@ llvm::StructType* Backend::elem_leaf_ty() {
     return decls_.elem_leaf_ty;
 }
 
+// -- Associative-array key tables --
+
+llvm::StructType* Backend::key_field_ty() {
+    if (decls_.key_field_ty == nullptr) {
+        decls_.key_field_ty = rt_mirror<rt_key_field,
+                                        &rt_key_field::kind,
+                                        &rt_key_field::width,
+                                        &rt_key_field::word,
+                                        &rt_key_field::z_off,
+                                        &rt_key_field::four_state,
+                                        &rt_key_field::is_signed,
+                                        &rt_key_field::offset,
+                                        &rt_key_field::count,
+                                        &rt_key_field::stride,
+                                        &rt_key_field::inner,
+                                        &rt_key_field::ops,
+                                        &rt_key_field::bound>("clotho.keyfield");
+    }
+    return decls_.key_field_ty;
+}
+
+llvm::StructType* Backend::key_table_ty() {
+    if (decls_.key_table_ty == nullptr) {
+        decls_.key_table_ty = rt_mirror<rt_key_table,
+                                        &rt_key_table::encode,
+                                        &rt_key_table::fields,
+                                        &rt_key_table::nfields,
+                                        &rt_key_table::fixed_bytes>("clotho.keytable");
+    }
+    return decls_.key_table_ty;
+}
+
 // -- SystemVerilog dynamic arrays --
 
 llvm::StructType* Backend::dynarr_slot_ty() {
@@ -120,7 +152,7 @@ llvm::StructType* Backend::queue_slot_ty() {
 }
 
 // A site that runs at most once is marked cold.
-llvm::CallInst* Backend::queue_engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
+llvm::CallInst* Backend::engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
     llvm::CallInst* call = b_.CreateCall(callee, args);
     if (runs_once_ && loop_targets_.empty()) {
         call->addFnAttr(llvm::Attribute::Cold);

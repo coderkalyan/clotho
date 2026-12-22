@@ -215,12 +215,18 @@ Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<I
     llvm::Constant* const ops    = elem_ops_global(assoc_type);
     llvm::Value* const    handle = lv_handle_ptr(map, HandleUse::Place);
 
-    // Built after `map` is resolved: a key of variable length lives in a scratch buffer that
-    // resolving an enclosing entry reuses.
-    AssocKeySpan span{ nullptr, nullptr, nullptr };
+    // LRM 15.5.5.3, 7.9.11. Reads of absent keys share one lazily created event per array: the
+    // value of an absent entry is an event, which no constant stands for (Table 6-7).
+    const bool makes_default = key && access == Access::Read && types::has_ctor_leaf(mod_.pool, elem);
+    AssocKey   k;
     if (key) {
-        span = normalize_assoc_key_value(*key, assoc_type);
-        emit_assoc_key_bounds_check(span.valid, map, *key, access != Access::Read);
+        k = normalize_assoc_key_value(*key, assoc_type);
+        // The runtime finds out itself whether a raw key is valid, and the null slot it returns
+        // for an invalid one says so, except where a null slot is replaced below.
+        if (k.raw && k.fallible && (makes_default || sanitizer_on(config_.sanitizers, Sanitizer::Bounds))) {
+            k.valid = raw_key_valid(k);
+        }
+        emit_assoc_key_bounds_check(k.valid, map, *key, access != Access::Read);
     }
 
     // An enclosing entry has told the array's waiters already.
@@ -234,7 +240,8 @@ Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<I
         return b_.CreateCall(RUNTIME_FN(rt_assoc_default_ptr), { handle, ops, site() });
     };
     const auto find = [&]() -> llvm::Value* {
-        return b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { handle, span.ptr, span.len });
+        return key_call(
+          k, k.raw ? RUNTIME_FN(rt_assoc_get_raw) : RUNTIME_FN(rt_assoc_get_ptr), { handle, k.ptr, k.desc });
     };
     auto* const null = llvm::ConstantPointerNull::get(raw_ptr_ty());
     // `make()` where `ok` holds and `otherwise` where not; a null `ok` always holds.
@@ -270,17 +277,21 @@ Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<I
     }
     if (!key) {
         slot = dflt();
+    } else if (access == Access::Create && k.raw) {
+        slot = engine_call(RUNTIME_FN(rt_assoc_put_raw), { handle, ops, k.ptr, k.desc, site() });
+        if (k.fallible) {
+            found = b_.CreateIsNotNull(slot);
+        }
     } else if (access == Access::Create) {
         slot = pointer_if(
-          span.valid,
+          k.valid,
           [&]() -> llvm::Value* {
-              return b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr), { handle, ops, span.ptr, span.len, site() });
+              return b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr), { handle, ops, k.ptr, k.desc, site() });
           },
           null);
     } else {
         slot = find();
-        if (access == Access::Read && types::has_ctor_leaf(mod_.pool, elem)) {
-            // LRM 15.5.5.3, 7.9.11. Reads of absent keys share one lazily created event per array.
+        if (makes_default) {
             slot = pointer_if(b_.CreateIsNull(slot), dflt, slot);
         }
         found = b_.CreateIsNotNull(slot);
@@ -290,7 +301,7 @@ Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<I
             auto* const fn   = b_.GetInsertBlock()->getParent();
             auto* const then = llvm::BasicBlock::Create(ctx_, "entry.found", fn);
             auto* const cont = llvm::BasicBlock::Create(ctx_, "entry.found.cont", fn);
-            b_.CreateCondBr(span.valid != nullptr ? b_.CreateAnd(span.valid, found) : found, then, cont);
+            b_.CreateCondBr(k.valid != nullptr ? b_.CreateAnd(k.valid, found) : found, then, cont);
             b_.SetInsertPoint(then);
             notify();
             b_.CreateBr(cont);
@@ -328,7 +339,7 @@ Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<I
         el.width       = e.width;
     }
     Guarded g(el);
-    g.require(b_, span.valid);
+    g.require(b_, k.valid);
     g.require(b_, found);
     return g;
 }

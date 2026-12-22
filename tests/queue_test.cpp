@@ -2807,12 +2807,41 @@ TEST_CASE("a design with no queue links no runtime bitcode") {
     CHECK(count_of(emit_ir(src), "rt_queue_") == 0);
 }
 
+// The image also holds the encoder of struct and container keys. Uses that may repeat share
+// one copy of it per key layout. A use that runs once is not worth a copy, and neither is a
+// key that is only a nested container.
+TEST_CASE("a repeated use of a struct key has one encoder for its layout") {
+    const std::string ir = emit_ir(R"(
+        module m;
+            typedef struct { int a; logic [3:0] b; } k1_t;
+            typedef struct { int c; logic [3:0] d; } k2_t;
+            typedef struct { byte e; } once_t;
+            typedef int q_t[$];
+            int    m1[k1_t], m2[k2_t], once[once_t], nested[q_t];
+            k1_t   k1;
+            k2_t   k2;
+            once_t o;
+            q_t    q;
+            initial begin
+                once[o] = 1;
+                for (int i = 0; i < 3; i++) begin
+                    k1.a = i; k2.c = i;
+                    m1[k1] = m2[k2]; m2[k2] = m1[k1];
+                    nested[q] = i;
+                end
+                $display("%0d %0d %0d", m1.num(), once.num(), nested.num());
+            end
+        endmodule
+    )");
+    CHECK(count_of(ir, "define internal i64 @rt_key_encode") == (ir::runtime_bitcode_available() ? 1 : 0));
+}
+
 // What the image leaves undefined is what a design that links it has to resolve, in
-// a JIT against the runtime and in an executable against its libc: two functions the
+// a JIT against the runtime and in an executable against its libc: functions the
 // runtime defines, and nothing else. A toolchain that adds a call of its own (a
 // fortified memcpy, a stack-protector failure handler) is found here, on that
 // platform, and not by a design that fails to link.
-TEST_CASE("the runtime bitcode calls nothing but the runtime's growth and drop functions") {
+TEST_CASE("the runtime bitcode calls nothing but runtime functions left out of it") {
     if (!ir::runtime_bitcode_available()) {
         MESSAGE("this build has no runtime bitcode; designs call the runtime's queue functions");
         return;
@@ -2830,7 +2859,13 @@ TEST_CASE("the runtime bitcode calls nothing but the runtime's growth and drop f
             undefined.insert(f.getName().str());
         }
     }
-    CHECK(undefined == std::set<std::string>{ "rt_queue_drop_tail", "rt_queue_grow" });
+    CHECK(undefined == std::set<std::string>{ "rt_gc_identity",
+                                              "rt_key_buf_grow",
+                                              "rt_key_encode_nested",
+                                              "rt_queue_drop_tail",
+                                              "rt_queue_grow",
+                                              "rt_string_data",
+                                              "rt_string_len" });
     // No data of its own, so there is nothing for two copies of the engine to disagree about.
     CHECK(module.global_empty());
 }
