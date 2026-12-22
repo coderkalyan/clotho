@@ -179,25 +179,6 @@ void CallGraph::callees(const Process& from, EdgeMask mask, std::vector<Function
     append(body_of(from), mask, out);
 }
 
-bool CallGraph::has_edge(FunctionId from, EdgeMask mask) const {
-    assert(static_cast<size_t>(from) < mod_.function_count() && "a function of this module");
-    for (const Edge& e : edges(static_cast<size_t>(from))) {
-        if ((e.kind & mask) != 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool CallGraph::has_edge(const Process& from, EdgeMask mask) const {
-    for (const Edge& e : edges(body_of(from))) {
-        if ((e.kind & mask) != 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
 std::vector<bool> CallGraph::reach(std::vector<FunctionId> seeds, EdgeMask mask) const {
     std::vector<bool> seen(mod_.function_count(), false);
     while (!seeds.empty()) {

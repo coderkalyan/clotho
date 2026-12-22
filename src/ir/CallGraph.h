@@ -42,9 +42,6 @@ public:
     void callees(FunctionId from, EdgeMask mask, std::vector<FunctionId>& out) const;
     void callees(const Process& from, EdgeMask mask, std::vector<FunctionId>& out) const;
 
-    bool has_edge(FunctionId from, EdgeMask mask) const;
-    bool has_edge(const Process& from, EdgeMask mask) const;
-
     // Functions reachable from `seeds` over edges in `mask`, seeds included.
     std::vector<bool> reach(std::vector<FunctionId> seeds, EdgeMask mask) const;
 

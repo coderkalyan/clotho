@@ -280,18 +280,9 @@ void DesignQueries::build_may_finish() {
             seeds.push_back(id);
         }
     }
-    // Once anything finishes, any virtual call may reach it.
-    if (!seeds.empty()) {
-        for (size_t f = 0; f < nf; ++f) {
-            const auto id = static_cast<FunctionId>(f);
-            if (calls_.has_edge(id, kVirtualHead)) {
-                seeds.push_back(id);
-            }
-        }
-    }
     any_fn_may_finish_ = !seeds.empty();
     // A DPI import's C code can call any export, hence kDpiExport.
-    may_finish_ = calls_.reached_by(seeds, kStaticCalls | kDpiExport);
+    may_finish_ = calls_.reached_by(seeds, kCalls | kDpiExport);
 }
 
 size_t DesignQueries::fork_child_count() const {
