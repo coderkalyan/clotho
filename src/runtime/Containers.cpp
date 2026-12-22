@@ -906,36 +906,7 @@ extern "C" void rt_queue_shuffle(rt_queue* h, const rt_elem_ops* ops, uint64_t* 
     }
     ++h->epoch;
 }
-namespace {
 
-// -- Associative-array key scratch buffer --
-// See the rationale at the declaration (Runtime.h).
-std::vector<uint8_t> g_keybuf;
-
-} // namespace
-
-extern "C" uint32_t rt_keybuf_begin(void) {
-    return static_cast<uint32_t>(g_keybuf.size());
-}
-
-extern "C" void rt_keybuf_append(const void* bytes, uint32_t len) {
-    const auto* p = static_cast<const uint8_t*>(bytes);
-    g_keybuf.insert(g_keybuf.end(), p, p + len);
-}
-
-extern "C" void rt_keybuf_span(uint32_t mark, const uint8_t** out_ptr, uint32_t* out_len) {
-    *out_ptr = g_keybuf.data() + mark;
-    *out_len = static_cast<uint32_t>(g_keybuf.size() - mark);
-}
-
-extern "C" void rt_keybuf_end(uint32_t mark) {
-    g_keybuf.resize(mark);
-}
-
-// Whole-associative-array equality (LRM 11.4.5 / 7.9, P4a): 1 if two spans are
-// byte-identical, else 0. The backend builds each side's span with the P3
-// assoc-key canonical serializer (count || sorted (key, value) pairs), so
-// byte identity here is exactly map-content equality.
 extern "C" uint32_t rt_key_span_eq(const uint8_t* a, uint32_t alen, const uint8_t* b, uint32_t blen) {
     return (alen == blen && std::memcmp(a, b, alen) == 0) ? 1 : 0;
 }
@@ -943,10 +914,10 @@ namespace {
 
 // -- Associative arrays (LRM 7.8/7.9) --
 //
-// The map is keyed by the backend's normalized order-preserving key bytes
-// (docs/design/containers.md), so hashing / equality / ordering are all
-// key-kind-agnostic byte operations. The value is the element slot bytes (which
-// may carry managed sub-handles, serviced through the rt_elem_ops descriptor).
+// The map is keyed by order-preserving key bytes (docs/design/containers.md), so
+// hashing / equality / ordering are the same for every key type. The value is the
+// element slot bytes (which may carry managed sub-handles, serviced through the
+// rt_elem_ops descriptor).
 
 // Unsigned lexicographic order (shorter-is-less on a prefix) — the order the
 // backend's normalization is built to make equal to each key kind's LRM order.
@@ -1227,15 +1198,16 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
         m       = assoc_new(site);
         h->impl = m;
     }
-    Key key(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen));
-    const auto it = m->entries.find(key);
+    // Looked up by its bytes, so that only a new entry pays for a copy of the key.
+    const std::string_view key(reinterpret_cast<const char*>(kptr), static_cast<size_t>(klen));
+    const auto             it = m->entries.find(key);
     if (it != m->entries.end()) {
         // The entry already exists, so nothing about the array's shape changes:
         // a plain overwrite of a present key is the one write that leaves every
         // ref valid, and it does not touch the epoch.
         return it->second.data();
     }
-    auto& slot = m->entries[std::move(key)];
+    auto& slot = m->entries[Key(key)];
     slot.resize(static_cast<size_t>(ops->stride));
     rt_elem_init(ops, slot.data());
     m->order_insert(static_cast<uint32_t>(m->entries.size() - 1));
@@ -1480,4 +1452,93 @@ extern "C" void rt_assoc_move(rt_assoc* dst, rt_assoc* src, const rt_elem_ops* o
     dst->impl = src->impl;
     src->impl = nullptr;
     ++src->epoch;
+}
+
+namespace rt_internal {
+
+AssocEntry assoc_entry(const rt_assoc* h, uint64_t i) {
+    AssocMap* m = assoc_impl(const_cast<rt_assoc*>(h));
+    assert(m != nullptr && i < m->entries.size() && "an entry is within the array");
+    m->ensure_order();
+    const auto& [key, slot] = m->entries.values()[m->order[m->head + static_cast<size_t>(i)]];
+    return { key, const_cast<uint8_t*>(slot.data()) };
+}
+
+} // namespace rt_internal
+
+// -- Associative arrays whose key is a struct, an unpacked array or a container --
+namespace {
+
+struct EncodedKey {
+    const uint8_t* ptr;
+    uint32_t       len;
+    bool           valid; // false for a key with an x or z bit (LRM 7.8.6)
+};
+
+// The bytes stay until the next encode, and no operation needs two keys at once: what one
+// runs between encoding a key and its last use of it (creating or destroying an element, a
+// collection) never encodes another.
+EncodedKey encode_key(const rt_key_table* t, const void* key) {
+    static rt_key_buf buf;
+    const uint64_t    room = t->fixed_bytes + rt_key_buf_slack;
+    if (static_cast<uint64_t>(buf.end - buf.data) < room) {
+        rt_key_buf_grow(&buf, buf.data, room);
+    }
+    const int64_t len = t->encode(t, key, &buf);
+    assert(len <= buf.end - buf.data && "an encoder stays within its buffer");
+    return { buf.data, static_cast<uint32_t>(len), len >= 0 };
+}
+
+} // namespace
+
+extern "C" int rt_assoc_key_valid(const void* key, const rt_key_table* t) {
+    return encode_key(t, key).valid ? 1 : 0;
+}
+
+extern "C" void* rt_assoc_get_raw(rt_assoc* h, const void* key, const rt_key_table* t) {
+    const EncodedKey k = encode_key(t, key);
+    return k.valid ? rt_assoc_get_ptr(h, k.ptr, k.len) : nullptr;
+}
+
+extern "C" void* rt_assoc_put_raw(rt_assoc*            h,
+                                  const rt_elem_ops*   ops,
+                                  const void*          key,
+                                  const rt_key_table*  t,
+                                  const rt_alloc_site* site) {
+    const EncodedKey k = encode_key(t, key);
+    return k.valid ? rt_assoc_put_ptr(h, ops, k.ptr, k.len, site) : nullptr;
+}
+
+extern "C" int rt_assoc_exists_raw(rt_assoc* h, const void* key, const rt_key_table* t) {
+    const EncodedKey k = encode_key(t, key);
+    return k.valid ? rt_assoc_exists(h, k.ptr, k.len) : 0;
+}
+
+extern "C" void rt_assoc_delete_raw(rt_assoc* h, const rt_elem_ops* ops, const void* key, const rt_key_table* t) {
+    const EncodedKey k = encode_key(t, key);
+    if (k.valid) {
+        rt_assoc_delete_key(h, ops, k.ptr, k.len);
+    }
+}
+
+extern "C" int rt_assoc_step_raw(rt_assoc*            h,
+                                 void*                key,
+                                 const rt_key_table*  t,
+                                 uint32_t             step,
+                                 const rt_alloc_site* site) {
+    const uint8_t* found = nullptr;
+    uint32_t       len   = 0;
+    int            got   = 0;
+    if (step == rt_assoc_step_first) {
+        got = rt_assoc_first(h, &found, &len);
+    } else if (step == rt_assoc_step_last) {
+        got = rt_assoc_last(h, &found, &len);
+    } else if (const EncodedKey k = encode_key(t, key); k.valid) {
+        got = step == rt_assoc_step_next ? rt_assoc_next(h, k.ptr, k.len, &found, &len)
+                                         : rt_assoc_prev(h, k.ptr, k.len, &found, &len);
+    }
+    if (got != 0) {
+        rt_key_decode(t, found, len, key, site);
+    }
+    return got;
 }

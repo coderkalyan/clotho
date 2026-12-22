@@ -1779,7 +1779,7 @@ void key_need(const KeyCursor& c, uint64_t bytes) {
     }
 }
 
-// A big-endian count or length, as emit_key_bytes wrote it.
+// A big-endian count or length, as rt_key_encode wrote it.
 uint32_t key_u32(KeyCursor& c) {
     key_need(c, sizeof(uint32_t));
     uint32_t v = 0;
@@ -1792,10 +1792,9 @@ uint32_t key_u32(KeyCursor& c) {
 
 // The handle in the next 8 key bytes.
 //
-// The ONE place the key byte order is undone. emit_key_bytes writes byte 0 as the most
-// significant and applies no sign flip, a handle being unsigned
-// (ir/llvm/AssocArrays.cpp, docs/design/containers.md), so the word is reassembled
-// MSB-first. Byte-wise also because nothing about a key handle is aligned: the span is
+// Byte 0 is the most significant and there is no sign flip, a handle being unsigned
+// (docs/design/containers.md), so the word is reassembled MSB-first. Byte-wise also
+// because nothing about a key handle is aligned: the span is
 // serialized leaf by leaf with no padding. The word is the object's identity number,
 // not its address (rt_gc_identity): a key holds its object, so the number of a key in a
 // live container names a live object, and one that names none is a fatal there.

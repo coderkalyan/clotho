@@ -1222,9 +1222,18 @@ private:
 // 64-bit limits.
 class AssocWords {
 public:
-    AssocWords(rt_assoc* h, const rt_elem_ops* ops, const rt_alloc_site* alloc, uint32_t key_width, bool key_signed,
-               uint32_t stride, uint32_t width, uint32_t z_off, bool four_state, bool narrow, int64_t leaves,
-               bool track)
+    AssocWords(rt_assoc*            h,
+               const rt_elem_ops*   ops,
+               const rt_alloc_site* alloc,
+               uint32_t             key_width,
+               bool                 key_signed,
+               uint32_t             stride,
+               uint32_t             width,
+               uint32_t             z_off,
+               bool                 four_state,
+               bool                 narrow,
+               int64_t              leaves,
+               bool                 track)
       : h_(h)
       , ops_(ops)
       , alloc_(alloc)
@@ -1232,7 +1241,7 @@ public:
       , key_signed_(key_signed)
       , z_off_(z_off)
       , dest_{ nullptr, nullptr, stride, leaves, width, four_state, narrow, static_cast<uint64_t>(leaves), 0, 0 }
-      , key_((key_width + 7) / 8)
+      , index_((key_width + 63) / 64)
       , before_(track ? stride : 0)
       , num_before_(rt_assoc_num(h)) {}
 
@@ -1273,9 +1282,17 @@ public:
         if (addr < lo() || addr > hi()) {
             return false;
         }
-        make_key(addr);
-        auto* entry = static_cast<uint8_t*>(
-          rt_assoc_put_ptr(h_, ops_, key_.data(), static_cast<uint32_t>(key_.size()), alloc_));
+        // The index as a 2-state variable of its type holds it, sign-extended to whole words.
+        std::fill(index_.begin(), index_.end(), addr < 0 ? ~uint64_t{ 0 } : 0);
+        index_[0] = static_cast<uint64_t>(addr);
+        rt_key_field field{};
+        field.kind      = rt_key_field_bits;
+        field.width     = key_width_;
+        field.word      = static_cast<uint32_t>(index_.size() * sizeof(uint64_t));
+        field.is_signed = key_signed_ ? 1 : 0;
+        field.count     = 1;
+        const rt_key_table table{ rt_key_encode, &field, 1, (uint64_t{ key_width_ } + 7) / 8 };
+        auto*              entry = static_cast<uint8_t*>(rt_assoc_put_raw(h_, ops_, index_.data(), &table, alloc_));
         dest_.mm_base = entry;
         dest_.z_base  = dest_.four_state ? entry + z_off_ : nullptr;
         return true;
@@ -1300,29 +1317,6 @@ public:
     }
 
 private:
-    // The key bytes of an index of value `addr`, as the backend normalizes one
-    // (emit_key_bytes): its width in bits, big-endian, with the sign bit flipped for a signed
-    // index so that the byte order is the numeric order.
-    void make_key(int64_t addr) {
-        const size_t n = key_.size();
-        std::fill(key_.begin(), key_.end(), uint8_t{ 0 });
-        const auto bits = static_cast<uint64_t>(addr);
-        for (size_t k = 0; k < n && k < 8; ++k) {
-            key_[n - 1 - k] = static_cast<uint8_t>(bits >> (8 * k));
-        }
-        if (key_signed_ && addr < 0) {
-            for (size_t k = 8; k < n; ++k) {
-                key_[n - 1 - k] = 0xff;
-            }
-        }
-        if (key_width_ % 8 != 0) {
-            key_[0] &= static_cast<uint8_t>((1u << (key_width_ % 8)) - 1);
-        }
-        if (key_signed_) {
-            key_[0] ^= static_cast<uint8_t>(1u << ((key_width_ - 1) % 8));
-        }
-    }
-
     rt_assoc*            h_;
     const rt_elem_ops*   ops_;
     const rt_alloc_site* alloc_;
@@ -1330,7 +1324,7 @@ private:
     bool                 key_signed_;
     uint32_t             z_off_;
     MemDest              dest_;
-    std::vector<uint8_t> key_;
+    std::vector<uint64_t> index_;
     std::vector<uint8_t> before_;
     uint64_t             num_before_;
     uint32_t             changed_ = 0;

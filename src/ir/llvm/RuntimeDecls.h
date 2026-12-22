@@ -128,6 +128,9 @@ struct RuntimeDecls {
 
     llvm::StructType* elem_ops_ty = nullptr;
 
+    llvm::StructType* key_field_ty = nullptr;
+    llvm::StructType* key_table_ty = nullptr;
+
     llvm::StructType* gc_map_ty     = nullptr;
 
     llvm::StructType* gc_roots_ty   = nullptr;
