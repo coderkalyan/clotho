@@ -1,7 +1,7 @@
 // Scheduler trace emission: calls into runtime/Trace.h for each activation event.
 // Planted only when CLOTHO_EXTRA_ASSERTS and SimulationConfig::trace_check; otherwise no-ops.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 #include "runtime/Trace.h"
 
@@ -20,7 +20,7 @@ static_assert(RT_TRACE_OVR_ASSIGN_APPLY == RT_TRACE_OVR_FORCE_STATE + static_cas
 static_assert(RT_TRACE_OVR_SITE_APPLY == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::SiteApply));
 static_assert(RT_TRACE_OVR_RESOLVE == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::Resolve));
 
-bool Backend::trace_on() const {
+bool Emitter::trace_on() const {
 #ifdef CLOTHO_EXTRA_ASSERTS
     return config_.trace_check;
 #else
@@ -31,14 +31,14 @@ bool Backend::trace_on() const {
 // Where the instruction being lowered is. Without a resolver (the tests) a location is
 // "<unknown>", which would make every control of one kind the same one, so the body and the
 // instruction stand in for it.
-std::string Backend::trace_here() {
+std::string BodyEmitter::trace_here() {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return {};
     }
     // A commit function, a dispatcher or main is lowered from no instruction.
-    const bool in_body = kind_ != BodyKind::None;
-    if (!resolve_ || !in_body) {
+    const bool from_inst = ir_ != nullptr;
+    if (!resolve_ || !from_inst) {
         // Twin instances lower a function under names that differ by LLVM's ".N" suffix.
         std::string  name = b_.GetInsertBlock()->getParent()->getName().str();
         const size_t dot = name.rfind('.');
@@ -46,7 +46,7 @@ std::string Backend::trace_here() {
             name.find_first_not_of("0123456789", dot + 1) == std::string::npos) {
             name.erase(dot);
         }
-        return in_body ? name + "#" + std::to_string(static_cast<uint32_t>(cur_inst_)) : name;
+        return from_inst ? name + "#" + std::to_string(static_cast<uint32_t>(cur_inst_)) : name;
     }
     return loc_text(cur_inst_).where;
 #else
@@ -54,11 +54,11 @@ std::string Backend::trace_here() {
 #endif
 }
 
-std::string Backend::trace_where(const TracePark& park) {
+std::string BodyEmitter::trace_where(const TracePark& park) {
     return park.where != nullptr ? park.where->where : trace_here();
 }
 
-SourceText Backend::trace_process_text(const Process& proc) {
+SourceText Emitter::trace_process_text(const Process& proc) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (trace_on() && resolve_ && proc.span.valid()) {
         return resolve_(proc.span);
@@ -68,7 +68,7 @@ SourceText Backend::trace_process_text(const Process& proc) {
     return SourceText{ .where = "<unknown>" };
 }
 
-llvm::Constant* Backend::trace_string(llvm::Module& m, const std::string& text) {
+llvm::Constant* Emitter::trace_string(llvm::Module& m, const std::string& text) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     const auto key = std::make_pair(static_cast<const llvm::Module*>(&m), text);
     if (const auto it = decls_.trace_strings.find(key); it != decls_.trace_strings.end()) {
@@ -87,7 +87,7 @@ llvm::Constant* Backend::trace_string(llvm::Module& m, const std::string& text) 
 #endif
 }
 
-llvm::Constant* Backend::trace_control(llvm::Module& m, uint32_t kind, const std::string& where) {
+llvm::Constant* Emitter::trace_control(llvm::Module& m, uint32_t kind, const std::string& where) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     const auto key = std::make_tuple(static_cast<const llvm::Module*>(&m), kind, where);
     if (const auto it = decls_.trace_controls.find(key); it != decls_.trace_controls.end()) {
@@ -112,9 +112,9 @@ llvm::Constant* Backend::trace_control(llvm::Module& m, uint32_t kind, const std
 
 // A signal's name carries its instance path, which shared code must not bake, so the name is the
 // part after the last dot; a signal the body reaches through a binding has none.
-llvm::Constant* Backend::trace_signal_name(Signal sig) {
+llvm::Constant* BodyEmitter::trace_signal_name(Signal sig) {
 #ifdef CLOTHO_EXTRA_ASSERTS
-    if (binding_of(slot_of(sig)) != no_bind) {
+    if (binding_of(design_.slot_of(sig)) != no_bind) {
         return llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     }
     const std::string& full = mod_.signal(sig).name;
@@ -126,14 +126,14 @@ llvm::Constant* Backend::trace_signal_name(Signal sig) {
 #endif
 }
 
-Backend::TraceEntry Backend::trace_entry(const WaitEdge& e) {
+BodyEmitter::TraceEntry BodyEmitter::trace_entry(const WaitEdge& e) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     auto* const    none = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     llvm::Module&  m    = *b_.GetInsertBlock()->getModule();
     if (e.inst != kNoWaitHandle) {
         llvm::Value* ctx = b_.CreateIntToPtr(must_of(e.inst), raw_ptr_ty());
-        CtxOverride  ov(*this, ctx, slot_of(e.signal).anchor);
-        return { storage_ptr(slot_of(e.signal)), trace_signal_name(e.signal), e.edge, trace_shape(m, e.signal) };
+        CtxOverride  ov(*this, ctx, design_.slot_of(e.signal).anchor);
+        return { storage_ptr(design_.slot_of(e.signal)), trace_signal_name(e.signal), e.edge, design_.trace_shape(m, e.signal) };
     }
     if (e.handle != kNoWaitHandle) {
         return { event_obj_of(must_of(e.handle)), none, RT_TRACE_OBJ, none };
@@ -141,14 +141,14 @@ Backend::TraceEntry Backend::trace_entry(const WaitEdge& e) {
     if (mod_.signal(e.signal).is_event) {
         return { event_obj_for(e.signal), trace_signal_name(e.signal), RT_TRACE_OBJ, none };
     }
-    return { storage_ptr(slot_of(e.signal)), trace_signal_name(e.signal), e.edge, trace_shape(m, e.signal) };
+    return { storage_ptr(design_.slot_of(e.signal)), trace_signal_name(e.signal), e.edge, design_.trace_shape(m, e.signal) };
 #else
     (void)e;
     return {};
 #endif
 }
 
-llvm::Constant* Backend::trace_shape(llvm::Module& m, Signal sig) {
+llvm::Constant* DesignEmitter::trace_shape(llvm::Module& m, Signal sig) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     auto* const none = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     if (!trace_on() || mod_.signal(sig).is_event) {
@@ -193,7 +193,7 @@ llvm::Constant* Backend::trace_shape(llvm::Module& m, Signal sig) {
 #endif
 }
 
-Backend::TraceSeen Backend::trace_seen_words(llvm::Value* old_mm, llvm::Value* new_mm, llvm::Value* old_z,
+BodyEmitter::TraceSeen BodyEmitter::trace_seen_words(llvm::Value* old_mm, llvm::Value* new_mm, llvm::Value* old_z,
                                              llvm::Value* new_z, uint32_t width, bool four, bool has_z) {
     TraceSeen t;
 #ifdef CLOTHO_EXTRA_ASSERTS
@@ -223,7 +223,7 @@ Backend::TraceSeen Backend::trace_seen_words(llvm::Value* old_mm, llvm::Value* n
     return t;
 }
 
-void Backend::emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::Value* x, const TraceSeen& t) {
+void BodyEmitter::emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::Value* x, const TraceSeen& t) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -305,7 +305,7 @@ void Backend::emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::
 #endif
 }
 
-void Backend::emit_trace_spawn(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t origin, const std::string& where,
+void BodyEmitter::emit_trace_spawn(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t origin, const std::string& where,
                                llvm::Value* parent) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
@@ -324,7 +324,7 @@ void Backend::emit_trace_spawn(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t or
 #endif
 }
 
-llvm::Constant* Backend::emit_trace_park(const TracePark& park) {
+llvm::Constant* BodyEmitter::emit_trace_park(const TracePark& park) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return nullptr;
@@ -346,7 +346,7 @@ llvm::Constant* Backend::emit_trace_park(const TracePark& park) {
 #endif
 }
 
-void Backend::emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceCause& why) {
+void BodyEmitter::emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceCause& why) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -355,7 +355,7 @@ void Backend::emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceC
     llvm::Value* x   = llvm::ConstantPointerNull::get(ptr);
     if (why.sig.has_value()) {
         assert(&b == &b_ && "a signal cause is emitted by the body's own builder");
-        x = storage_ptr(slot_of(*why.sig));
+        x = storage_ptr(design_.slot_of(*why.sig));
     } else if (why.obj != nullptr) {
         x = why.obj;
     }
@@ -371,7 +371,7 @@ void Backend::emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceC
 #endif
 }
 
-llvm::Value* Backend::emit_trace_dispatch(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t how) {
+llvm::Value* BodyEmitter::emit_trace_dispatch(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t how) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return nullptr;
@@ -386,7 +386,7 @@ llvm::Value* Backend::emit_trace_dispatch(llvm::IRBuilder<>& b, llvm::Value* a, 
 #endif
 }
 
-void Backend::emit_trace_resume(llvm::Value* a, llvm::Constant* control) {
+void BodyEmitter::emit_trace_resume(llvm::Value* a, llvm::Constant* control) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (control == nullptr) {
         return;
@@ -398,7 +398,7 @@ void Backend::emit_trace_resume(llvm::Value* a, llvm::Constant* control) {
 #endif
 }
 
-void Backend::emit_trace_end(llvm::Value* a) {
+void BodyEmitter::emit_trace_end(llvm::Value* a) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -409,7 +409,7 @@ void Backend::emit_trace_end(llvm::Value* a) {
 #endif
 }
 
-void Backend::emit_trace_block(llvm::Value* a, llvm::Value* list, uint32_t how) {
+void BodyEmitter::emit_trace_block(llvm::Value* a, llvm::Value* list, uint32_t how) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on() || a == nullptr) {
         return;
@@ -422,7 +422,7 @@ void Backend::emit_trace_block(llvm::Value* a, llvm::Value* list, uint32_t how) 
 #endif
 }
 
-void Backend::emit_trace_disable(llvm::Value* list) {
+void BodyEmitter::emit_trace_disable(llvm::Value* list) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -436,7 +436,7 @@ void Backend::emit_trace_disable(llvm::Value* list) {
 #endif
 }
 
-void Backend::emit_trace_abort(llvm::Value* a, llvm::Value* list, uint32_t kind) {
+void BodyEmitter::emit_trace_abort(llvm::Value* a, llvm::Value* list, uint32_t kind) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -451,7 +451,7 @@ void Backend::emit_trace_abort(llvm::Value* a, llvm::Value* list, uint32_t kind)
 #endif
 }
 
-void Backend::emit_trace_fork(llvm::Value* rec, uint32_t kind, uint32_t width) {
+void BodyEmitter::emit_trace_fork(llvm::Value* rec, uint32_t kind, uint32_t width) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -469,7 +469,7 @@ void Backend::emit_trace_fork(llvm::Value* rec, uint32_t kind, uint32_t width) {
 #endif
 }
 
-void Backend::emit_trace_child_done(llvm::Value* a, llvm::Value* rec) {
+void BodyEmitter::emit_trace_child_done(llvm::Value* a, llvm::Value* rec) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -481,7 +481,7 @@ void Backend::emit_trace_child_done(llvm::Value* a, llvm::Value* rec) {
 #endif
 }
 
-void Backend::emit_trace_join(llvm::Value* rec) {
+void BodyEmitter::emit_trace_join(llvm::Value* rec) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -492,7 +492,7 @@ void Backend::emit_trace_join(llvm::Value* rec) {
 #endif
 }
 
-void Backend::emit_trace_once(uint32_t kind) {
+void BodyEmitter::emit_trace_once(uint32_t kind) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -505,7 +505,7 @@ void Backend::emit_trace_once(uint32_t kind) {
 
 // A thunk group is an activation named by the address of its wake slot with bit 0 set, which
 // is also what the seed hands out; its entry returns to its leading control.
-void Backend::emit_trace_thunk_park(llvm::Value* wake, const std::string& where) {
+void BodyEmitter::emit_trace_thunk_park(llvm::Value* wake, const std::string& where) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -521,7 +521,7 @@ void Backend::emit_trace_thunk_park(llvm::Value* wake, const std::string& where)
 #endif
 }
 
-void Backend::emit_trace_seed_row(llvm::Value* h, llvm::Value* origin, llvm::Value* ctl, llvm::Value* list,
+void BodyEmitter::emit_trace_seed_row(llvm::Value* h, llvm::Value* origin, llvm::Value* ctl, llvm::Value* list,
                                   llvm::Value* n, llvm::Value* parked_now) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -546,7 +546,7 @@ void Backend::emit_trace_seed_row(llvm::Value* h, llvm::Value* origin, llvm::Val
 #endif
 }
 
-void Backend::emit_trace_inertial_arm(llvm::Value* idx, llvm::Value* rec, llvm::Value* ticks, llvm::Value* epoch) {
+void BodyEmitter::emit_trace_inertial_arm(llvm::Value* idx, llvm::Value* rec, llvm::Value* ticks, llvm::Value* epoch) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -561,7 +561,7 @@ void Backend::emit_trace_inertial_arm(llvm::Value* idx, llvm::Value* rec, llvm::
 #endif
 }
 
-void Backend::emit_trace_subscribe_event(llvm::Value* h, llvm::Value* obj, llvm::Value* name) {
+void BodyEmitter::emit_trace_subscribe_event(llvm::Value* h, llvm::Value* obj, llvm::Value* name) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     b_.CreateCall(RUNTIME_FN(rt_trace_subscribe_event), { h, obj, name });
 #else
@@ -571,7 +571,7 @@ void Backend::emit_trace_subscribe_event(llvm::Value* h, llvm::Value* obj, llvm:
 #endif
 }
 
-llvm::Constant* Backend::trace_nba_site(llvm::Module& m, const TraceNba& t, uint32_t path) {
+llvm::Constant* BodyEmitter::trace_nba_site(llvm::Module& m, const TraceNba& t, uint32_t path) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     const std::string where = trace_here();
     const uint32_t    flags = path | t.flags;
@@ -599,7 +599,7 @@ llvm::Constant* Backend::trace_nba_site(llvm::Module& m, const TraceNba& t, uint
 #endif
 }
 
-Backend::TraceNba Backend::trace_nba_of(const LValue& lv, Plane rhs, bool gated) {
+BodyEmitter::TraceNba BodyEmitter::trace_nba_of(const LValue& lv, Plane rhs, bool gated) {
     TraceNba t;
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
@@ -651,7 +651,7 @@ Backend::TraceNba Backend::trace_nba_of(const LValue& lv, Plane rhs, bool gated)
     return t;
 }
 
-void Backend::emit_trace_nba(llvm::Value* rec, const TraceNba& t, uint32_t path, llvm::Value* ticks) {
+void BodyEmitter::emit_trace_nba(llvm::Value* rec, const TraceNba& t, uint32_t path, llvm::Value* ticks) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!t.on) {
         return;
@@ -676,7 +676,7 @@ void Backend::emit_trace_nba(llvm::Value* rec, const TraceNba& t, uint32_t path,
 #endif
 }
 
-void Backend::emit_trace_nba_events(llvm::Value* rec, llvm::Value* count, llvm::ArrayRef<TraceTrigger> trigs) {
+void BodyEmitter::emit_trace_nba_events(llvm::Value* rec, llvm::Value* count, llvm::ArrayRef<TraceTrigger> trigs) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -692,7 +692,7 @@ void Backend::emit_trace_nba_events(llvm::Value* rec, llvm::Value* count, llvm::
 #endif
 }
 
-void Backend::emit_trace_region(uint32_t region) {
+void BodyEmitter::emit_trace_region(uint32_t region) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -703,7 +703,7 @@ void Backend::emit_trace_region(uint32_t region) {
 #endif
 }
 
-void Backend::emit_trace_nba_pass(bool begin, uint32_t region) {
+void BodyEmitter::emit_trace_nba_pass(bool begin, uint32_t region) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -715,7 +715,7 @@ void Backend::emit_trace_nba_pass(bool begin, uint32_t region) {
 #endif
 }
 
-void Backend::emit_trace_pend(llvm::Value* obj) {
+void BodyEmitter::emit_trace_pend(llvm::Value* obj) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -726,7 +726,7 @@ void Backend::emit_trace_pend(llvm::Value* obj) {
 #endif
 }
 
-void Backend::emit_trace_trigger(llvm::Value* obj, uint32_t kind) {
+void BodyEmitter::emit_trace_trigger(llvm::Value* obj, uint32_t kind) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -739,13 +739,13 @@ void Backend::emit_trace_trigger(llvm::Value* obj, uint32_t kind) {
 #endif
 }
 
-void Backend::emit_trace_override(Index store, const OverrideMark& mark, const Guarded& g) {
+void BodyEmitter::emit_trace_override(Index store, const OverrideMark& mark, const Guarded& g) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     (void)store;
     const bool apply = mark.kind == OverrideKind::ForceApply || mark.kind == OverrideKind::AssignApply ||
                        mark.kind == OverrideKind::SiteApply;
     const bool plain = g.valid() == nullptr && !g.never_valid() && g.is_signal && !g.is_agg && !g.is_string &&
-                       g.path.empty() && !slot_of(g.sig).is_array;
+                       g.path.empty() && !design_.slot_of(g.sig).is_array;
     if (!trace_on() || (!plain && !apply)) {
         return;
     }
@@ -780,16 +780,16 @@ void Backend::emit_trace_override(Index store, const OverrideMark& mark, const G
             if (mark.kind == OverrideKind::SiteApply) {
                 const LValue forced = place(mark.shadow, Access::Read).unguarded();
                 val                 = slot_ptr(forced);
-                vshape              = trace_shape(m, forced.sig);
+                vshape              = design_.trace_shape(m, forced.sig);
             }
             b_.CreateCall(apply_fn(), { site, slot_ptr(state), slot_ptr(lv), trace_signal_name(lv.sig),
-                                        trace_shape(m, lv.sig), b_.CreateTrunc(lv.bit_off, i32), b_.getInt32(lv.width),
+                                        design_.trace_shape(m, lv.sig), b_.CreateTrunc(lv.bit_off, i32), b_.getInt32(lv.width),
                                         val, vshape });
             return;
         }
         case OverrideKind::Resolve:
             b_.CreateCall(RUNTIME_FN(rt_trace_override_resolve),
-                          { site, slot_ptr(lv), trace_signal_name(lv.sig), trace_shape(m, lv.sig) });
+                          { site, slot_ptr(lv), trace_signal_name(lv.sig), design_.trace_shape(m, lv.sig) });
             return;
     }
 #else

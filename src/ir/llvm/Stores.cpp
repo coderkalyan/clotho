@@ -1,6 +1,6 @@
 // Stores: blocking and nonblocking stores, NBA classification, staging and commit, intra-assignment timing.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
@@ -12,7 +12,7 @@ Index plain_nba_lvalue(const Ir& ir, Index store) {
 
 } // namespace
 
-Backend::NbaTarget Backend::nba_target(const Ir& ir, Index lv) const {
+Emitter::NbaTarget Emitter::nba_target(const Ir& ir, Index lv) const {
     const LvalueRoot r = lvalue_root(ir, lv);
     // A member through a virtual interface uses the representative's shadow fields;
     // the instance is resolved at runtime from the handle.
@@ -26,7 +26,7 @@ Backend::NbaTarget Backend::nba_target(const Ir& ir, Index lv) const {
 }
 
 // A constant-index BitSelect is treated as dynamic too (conservative).
-bool Backend::lvalue_has_dynamic_select(const Ir& ir, Index lv) {
+bool Emitter::lvalue_has_dynamic_select(const Ir& ir, Index lv) {
     for (;;) {
         switch (ir.tag(lv)) {
             case Inst::Tag::BitSelect:
@@ -46,7 +46,7 @@ bool Backend::lvalue_has_dynamic_select(const Ir& ir, Index lv) {
 }
 
 // Whether an lvalue chain contains a bit/part-select (determines whether an array target needs a write mask).
-bool Backend::lvalue_has_subselect(const Ir& ir, Index lv) {
+bool Emitter::lvalue_has_subselect(const Ir& ir, Index lv) {
     for (;;) {
         switch (ir.tag(lv)) {
             case Inst::Tag::BitSelect:
@@ -66,7 +66,7 @@ bool Backend::lvalue_has_subselect(const Ir& ir, Index lv) {
     }
 }
 
-bool Backend::lvalue_has_elem_select(const Ir& ir, Index lv) {
+bool Emitter::lvalue_has_elem_select(const Ir& ir, Index lv) {
     for (;;) {
         switch (ir.tag(lv)) {
             case Inst::Tag::ElemSelect:
@@ -86,13 +86,13 @@ bool Backend::lvalue_has_elem_select(const Ir& ir, Index lv) {
     }
 }
 
-bool Backend::lvalue_is_string_place(const Ir& ir, Index lv) const {
+bool Emitter::lvalue_is_string_place(const Ir& ir, Index lv) const {
     const Ref leaf = lvalue_place_type(ir, lv);
     return leaf != Ref::Invalid && std::get<Type>(mod_.pool.get(leaf)).kind == Type::Kind::String;
 }
 
 // Returns Ref::Invalid for shapes that cannot be walked statically (bit/part select, container element).
-Ref Backend::lvalue_place_type(const Ir& ir, Index lv) const {
+Ref Emitter::lvalue_place_type(const Ir& ir, Index lv) const {
     switch (ir.tag(lv)) {
         case Inst::Tag::Signal:
             return mod_.signal(ir.payload(lv).signal).type;
@@ -121,7 +121,7 @@ Ref Backend::lvalue_place_type(const Ir& ir, Index lv) const {
 }
 
 // An array target must NOT be marked `nba`: array signals are never block-commit targets.
-void Backend::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t) {
+void DesignEmitter::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t) {
     SignalSlot& s  = slots_[static_cast<uint32_t>(t.sig)];
     const Ref   ty = mod_.signals()[static_cast<uint32_t>(t.sig)].type;
     if (contains_struct(ty)) {
@@ -146,7 +146,7 @@ void Backend::classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget&
     }
 }
 
-void Backend::classify_ordered_plain(const Ir& ir) {
+void DesignEmitter::classify_ordered_plain(const Ir& ir) {
     if (intra_nba_sigs_.empty()) {
         return;
     }
@@ -163,7 +163,7 @@ void Backend::classify_ordered_plain(const Ir& ir) {
     }
 }
 
-void Backend::nba_classify_ir(const Ir& ir) {
+void DesignEmitter::nba_classify_ir(const Ir& ir) {
     const auto sigs = mod_.signals();
     for (size_t k = 0; k < ir.inst_count(); ++k) {
         const auto idx = static_cast<Index>(k);
@@ -300,7 +300,7 @@ void Backend::nba_classify_ir(const Ir& ir) {
 }
 
 // Must run before build_nba_state (nba flags).
-void Backend::nba_classify() {
+void DesignEmitter::nba_classify() {
     trigger_id_.assign(mod_.signals().size(), { -1, -1, -1 });
     intra_trigger_edge_.assign(mod_.signals().size(), { false, false, false });
     for (const Process& p : mod_.processes()) {
@@ -396,7 +396,7 @@ void Backend::nba_classify() {
 }
 
 // Must run after build_state_layout (nba flags).
-void Backend::build_nba_state() {
+void DesignEmitter::build_nba_state() {
     auto* i32       = llvm::Type::getInt32Ty(ctx_);
     const auto sigs = mod_.signals();
 
@@ -417,36 +417,36 @@ void Backend::build_nba_state() {
 }
 
 // Keyed on the current insert block, so fused members sharing one block coalesce into a single enqueue.
-void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) {
+void BodyEmitter::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) {
     const bool in_group = own_anchor_ != SignalSlot::no_anchor;
     // Enqueue call emitted once at the first store; runs unconditionally because same-epoch stores are co-executed.
     if (cur_block_epoch_ != static_cast<int64_t>(cur_seg_epoch_)) {
-        cur_block_id_    = static_cast<uint32_t>(block_commits_.size());
-        block_commits_.push_back({});
-        block_commits_.back().anchor = own_anchor_;
+        cur_block_id_    = static_cast<uint32_t>(design_.block_commits_.size());
+        design_.block_commits_.push_back({});
+        design_.block_commits_.back().anchor = own_anchor_;
         cur_block_epoch_ = static_cast<int64_t>(cur_seg_epoch_);
         llvm::Value* id  = b_.getInt32(cur_block_id_);
         if (in_group) {
-            Anchor&        a     = anchors_[own_anchor_];
+            Anchor&        a     = design_.anchors_[own_anchor_];
             const uint32_t field =
               in_subroutine() ? a.ctx_subblk_base + cur_sub_ordinal_ : a.ctx_blk_base + own_ordinal_;
             if (group_first_block_ < 0) {
                 group_first_block_ = static_cast<int64_t>(cur_block_id_);
-                ctx_blk_fills_.emplace_back(own_anchor_, field, cur_block_id_);
+                design_.ctx_blk_fills_.emplace_back(own_anchor_, field, cur_block_id_);
             }
             id = b_.CreateAdd(
               ctx_field(a, field, b_.getInt32Ty()),
               b_.getInt32(cur_block_id_ - static_cast<uint32_t>(group_first_block_)));
         }
-        b_.CreateCall(sym(nba_block_enqueue_fn_), { id });
+        b_.CreateCall(design_.sym(design_.nba_block_enqueue_fn_), { id });
     }
-    std::vector<BlockSig>& sigs = block_commits_[cur_block_id_].sigs;
+    std::vector<BlockSig>& sigs = design_.block_commits_[cur_block_id_].sigs;
     auto it = std::find_if(sigs.begin(), sigs.end(), [&](const BlockSig& b) { return b.sig == sig; });
     if (it == sigs.end()) {
-        sigs.push_back({ sig, mask, dynamic, nba_hold_ });
+        sigs.push_back({ sig, mask, dynamic, design_.nba_hold_ });
     } else {
         // Writes to one signal in a block agree on the hold (store_or_gate gates them in the frontend).
-        if (it->hold != nba_hold_) {
+        if (it->hold != design_.nba_hold_) {
             throw BackendError{ "internal: gated and ungated nonblocking writes to one signal in one block" };
         }
         it->dynamic = it->dynamic || dynamic;
@@ -456,17 +456,17 @@ void Backend::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) 
     }
 }
 
-llvm::Constant* Backend::block_not_queued() {
+llvm::Constant* Emitter::block_not_queued() {
     return llvm::ConstantExpr::getIntToPtr(llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx_), 1),
                                            llvm::PointerType::getUnqual(ctx_));
 }
 
-llvm::StructType* Backend::nba_desc_ty() {
+llvm::StructType* Emitter::nba_desc_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr });
 }
 
-void Backend::emit_block_commit_tail(llvm::Value* desc) {
+void BodyEmitter::emit_block_commit_tail(llvm::Value* desc) {
     auto*        ptr   = llvm::PointerType::getUnqual(ctx_);
     auto*        nullp = llvm::ConstantPointerNull::get(ptr);
     llvm::Value* nextp = b_.CreateStructGEP(nba_desc_ty(), desc, 2);
@@ -488,16 +488,16 @@ void Backend::emit_block_commit_tail(llvm::Value* desc) {
     b_.CreateRetVoid();
 }
 
-void Backend::emit_block_commits(uint32_t first, llvm::Function* owner) {
+void DesignEmitter::emit_block_commits(uint32_t first, llvm::Function* owner) {
     const auto n = static_cast<uint32_t>(block_commits_.size());
     for (uint32_t id = first; id < n; ++id) {
-        emit_block_commit_fn(id, owner->getName().str() + ".nba" + std::to_string(id - first));
+        BodyEmitter(*this).emit_block_commit_fn(id, owner->getName().str() + ".nba" + std::to_string(id - first));
     }
 }
 
 // Code of the writer's unit: each instance of a unit shares this function with its own descriptor.
-void Backend::emit_block_commit_fn(uint32_t id, const std::string& name) {
-    BlockCommit& bc    = block_commits_[id];
+void BodyEmitter::emit_block_commit_fn(uint32_t id, const std::string& name) {
+    BlockCommit& bc    = design_.block_commits_[id];
     auto*        voidty = llvm::Type::getVoidTy(ctx_);
     auto*        ptr   = llvm::PointerType::getUnqual(ctx_);
     auto*        fnty  = llvm::FunctionType::get(voidty, { ptr }, false);
@@ -505,40 +505,21 @@ void Backend::emit_block_commit_fn(uint32_t id, const std::string& name) {
     fn->getArg(0)->setName("desc");
     bc.fn = fn;
 
-    llvm::IRBuilderBase::InsertPoint saved_ip     = b_.saveIP();
-    llvm::Function* const            saved_fn     = fn_;
-    llvm::Value* const               saved_state  = state_;
-    const uint32_t                   saved_anchor = own_anchor_;
-    llvm::Value* const               saved_ctx    = own_ctx_;
-    llvm::Value* const               saved_ovr    = ctx_override_;
-    const uint32_t                   saved_ovr_a  = ctx_override_anchor_;
-    fn_                  = fn;
-    state_               = sym(state_global_);
-    own_anchor_          = bc.anchor;
-    own_ctx_             = nullptr;
-    ctx_override_        = nullptr;
-    ctx_override_anchor_ = SignalSlot::no_anchor;
-
+    fn_         = fn;
+    state_      = design_.sym(design_.state_global_);
+    own_anchor_ = bc.anchor;
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
     if (bc.anchor != SignalSlot::no_anchor) {
         own_ctx_ = b_.CreateLoad(ptr, b_.CreateStructGEP(nba_desc_ty(), fn->getArg(0), 1), "rec");
     }
     emit_block_commit_body(id);
     emit_block_commit_tail(fn->getArg(0));
-
-    ctx_override_anchor_ = saved_ovr_a;
-    ctx_override_        = saved_ovr;
-    own_ctx_             = saved_ctx;
-    own_anchor_          = saved_anchor;
-    state_               = saved_state;
-    fn_                  = saved_fn;
-    b_.restoreIP(saved_ip);
 }
 
 // No loop per signal; uses compile-time slot/shadow offsets.
-void Backend::emit_block_commit_body(uint32_t id) {
-    for (const BlockSig& bs : block_commits_[id].sigs) {
-        const SignalSlot& s = slot_of(bs.sig);
+void BodyEmitter::emit_block_commit_body(uint32_t id) {
+    for (const BlockSig& bs : design_.block_commits_[id].sigs) {
+        const SignalSlot& s = design_.slot_of(bs.sig);
         if (s.nba_agg) {
             assert(bs.hold.force == NbaHold::no_hold && "a force target is never an unpacked aggregate");
             emit_agg_commit(bs.sig, bs.mask);
@@ -597,7 +578,7 @@ void Backend::emit_block_commit_body(uint32_t id) {
         // The wake a blocking store to this signal makes (edge facts, the buckets of
         // its instance's record, `<= @e` triggers), then its dump-var touch, which
         // the Any bucket's scan may carry (service_wait_queue).
-        const int32_t fold = design_uses_vcd_ && !slot_of(bs.sig).is_array ? vcd_index_[static_cast<uint32_t>(bs.sig)]
+        const int32_t fold = design_.design_uses_vcd_ && !design_.slot_of(bs.sig).is_array ? design_.vcd_index_[static_cast<uint32_t>(bs.sig)]
                                                                             : -1;
         // Mark a dumped scalar target dirty in the VCD set. Commit is
         // unconditional, so a no-change commit over-touches; the flush diff
@@ -613,9 +594,9 @@ void Backend::emit_block_commit_body(uint32_t id) {
 }
 
 // Read through the writer's binding when the state lives in another instance.
-llvm::Value* Backend::nba_hold_active(const NbaHold& hold) {
+llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
     const auto nonzero = [&](Signal sig) {
-        const SignalSlot& g = slot_of(sig);
+        const SignalSlot& g = design_.slot_of(sig);
         if (g.four_state) {
             throw BackendError{ "internal: a force or assign state signal is 4-state" };
         }
@@ -629,7 +610,7 @@ llvm::Value* Backend::nba_hold_active(const NbaHold& hold) {
     return active;
 }
 
-NbaHold Backend::nba_hold_of(const Ir& ir, Index store) {
+NbaHold Emitter::nba_hold_of(const Ir& ir, Index store) {
     const auto info  = ir.extra_data<StoreNbGatedInfo>(ir.payload(store).op_extra.extra);
     const auto state = [&](Index lv) {
         return ir.tag(lv) == Inst::Tag::IfaceSignal ? ir.extra_data<IfaceMember>(ir.payload(lv).op_extra.extra).signal
@@ -643,7 +624,7 @@ NbaHold Backend::nba_hold_of(const Ir& ir, Index store) {
     return hold;
 }
 
-llvm::Value* Backend::agg_leaf_ptr(llvm::Value*                 base,
+llvm::Value* BodyEmitter::agg_leaf_ptr(llvm::Value*                 base,
                                    llvm::Type*                  root_ty,
                                    const std::vector<uint32_t>& path,
                                    uint32_t                     field) {
@@ -658,8 +639,8 @@ llvm::Value* Backend::agg_leaf_ptr(llvm::Value*                 base,
 }
 
 // A leaf is a whole slot (no masked words); only Any-edge readers are woken.
-void Backend::emit_agg_commit(Signal sig, const llvm::APInt& mask) {
-    const SignalSlot& s       = slot_of(sig);
+void BodyEmitter::emit_agg_commit(Signal sig, const llvm::APInt& mask) {
+    const SignalSlot& s       = design_.slot_of(sig);
     llvm::Value*      live    = storage_ptr(s);
     llvm::Value*      changed = b_.getFalse();
     for (uint32_t k = 0; k < s.static_leaves.size(); ++k) {
@@ -682,7 +663,7 @@ void Backend::emit_agg_commit(Signal sig, const llvm::APInt& mask) {
             changed = b_.CreateOr(changed, b_.CreateICmpNE(old_z, new_z));
         }
     }
-    if (signal_has_waiters(sig)) {
+    if (design_.signal_has_waiters(sig)) {
         auto* fn   = b_.GetInsertBlock()->getParent();
         auto* svc  = llvm::BasicBlock::Create(ctx_, "uagg.svc", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "uagg.cont", fn);
@@ -694,42 +675,42 @@ void Backend::emit_agg_commit(Signal sig, const llvm::APInt& mask) {
     }
 }
 
-void Backend::finalize_block_nba() {
+void BodyEmitter::finalize_block_nba() {
     own_anchor_ = SignalSlot::no_anchor;
-    if (nba_block_enqueue_fn_ == nullptr) {
+    if (design_.nba_block_enqueue_fn_ == nullptr) {
         return;
     }
     auto*       ptr     = llvm::PointerType::getUnqual(ctx_);
     auto*       nullp   = llvm::ConstantPointerNull::get(ptr);
     auto*       desc_ty = nba_desc_ty();
     std::vector<llvm::Constant*> descs;
-    for (const BlockCommit& bc : block_commits_) {
+    for (const BlockCommit& bc : design_.block_commits_) {
         assert(bc.fn != nullptr && "every block's commit function is emitted with the lowering that registered it");
         llvm::Constant* rec = bc.anchor != SignalSlot::no_anchor
-                                ? static_cast<llvm::Constant*>(ensure_ctx(anchors_[bc.anchor]))
+                                ? static_cast<llvm::Constant*>(design_.ensure_ctx(design_.anchors_[bc.anchor]))
                                 : static_cast<llvm::Constant*>(nullp);
-        descs.push_back(llvm::ConstantStruct::get(desc_ty, { sym(bc.fn), rec, block_not_queued() }));
+        descs.push_back(llvm::ConstantStruct::get(desc_ty, { design_.sym(bc.fn), rec, block_not_queued() }));
     }
     if (descs.empty()) {
         descs.push_back(llvm::ConstantAggregateZero::get(desc_ty));
     }
-    nba_blocks_ty_ = llvm::ArrayType::get(desc_ty, descs.size());
-    nba_blocks_gv_ = new llvm::GlobalVariable(env_->llmod, nba_blocks_ty_, false, llvm::GlobalValue::InternalLinkage,
-                                              llvm::ConstantArray::get(nba_blocks_ty_, descs), "clotho.nba_blocks");
-    block_head_gv_ = new llvm::GlobalVariable(env_->llmod, ptr, false, llvm::GlobalValue::InternalLinkage,
+    design_.nba_blocks_ty_ = llvm::ArrayType::get(desc_ty, descs.size());
+    design_.nba_blocks_gv_ = new llvm::GlobalVariable(env_->llmod, design_.nba_blocks_ty_, false, llvm::GlobalValue::InternalLinkage,
+                                              llvm::ConstantArray::get(design_.nba_blocks_ty_, descs), "clotho.nba_blocks");
+    design_.block_head_gv_ = new llvm::GlobalVariable(env_->llmod, ptr, false, llvm::GlobalValue::InternalLinkage,
                                               llvm::ConstantPointerNull::get(ptr), "clotho.nba_block_head");
 
-    auto* entry = llvm::BasicBlock::Create(ctx_, "entry", nba_block_enqueue_fn_);
-    auto* push  = llvm::BasicBlock::Create(ctx_, "push", nba_block_enqueue_fn_);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "done", nba_block_enqueue_fn_);
+    auto* entry = llvm::BasicBlock::Create(ctx_, "entry", design_.nba_block_enqueue_fn_);
+    auto* push  = llvm::BasicBlock::Create(ctx_, "push", design_.nba_block_enqueue_fn_);
+    auto* done  = llvm::BasicBlock::Create(ctx_, "done", design_.nba_block_enqueue_fn_);
     llvm::IRBuilder<> tb(entry);
-    llvm::Value*      id    = nba_block_enqueue_fn_->getArg(0);
-    llvm::Value*      desc  = tb.CreateInBoundsGEP(nba_blocks_ty_, sym(nba_blocks_gv_), { tb.getInt32(0), id });
+    llvm::Value*      id    = design_.nba_block_enqueue_fn_->getArg(0);
+    llvm::Value*      desc  = tb.CreateInBoundsGEP(design_.nba_blocks_ty_, design_.sym(design_.nba_blocks_gv_), { tb.getInt32(0), id });
     llvm::Value*      nextp = tb.CreateStructGEP(desc_ty, desc, 2);
     tb.CreateCondBr(tb.CreateICmpEQ(tb.CreateLoad(ptr, nextp), block_not_queued()), push, done);
     tb.SetInsertPoint(push);
-    tb.CreateStore(tb.CreateLoad(ptr, sym(block_head_gv_)), nextp);
-    tb.CreateStore(desc, sym(block_head_gv_));
+    tb.CreateStore(tb.CreateLoad(ptr, design_.sym(design_.block_head_gv_)), nextp);
+    tb.CreateStore(desc, design_.sym(design_.block_head_gv_));
     tb.CreateBr(done);
     tb.SetInsertPoint(done);
     tb.CreateRetVoid();
@@ -738,65 +719,65 @@ void Backend::finalize_block_nba() {
 
 // Each check is consumed by emit_nba_commit, so calling again reports only what staged since
 // the last commit. This lets the Re-NBA region reuse both paths.
-llvm::Value* Backend::emit_nba_any_staged() {
+llvm::Value* BodyEmitter::emit_nba_any_staged() {
     auto*        ptr_ty = llvm::PointerType::getUnqual(ctx_);
     llvm::Value* any    = b_.getFalse();
-    if (!array_nba_sigs_.empty() || !agg_nba_sigs_.empty() || !handle_nba_sigs_.empty() ||
-        !string_nba_sigs_.empty()) {
+    if (!design_.array_nba_sigs_.empty() || !design_.agg_nba_sigs_.empty() || !design_.handle_nba_sigs_.empty() ||
+        !design_.string_nba_sigs_.empty()) {
         any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_nba_arr_any), {}), b_.getInt32(0)));
     }
-    if (!block_commits_.empty()) {
-        any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateLoad(ptr_ty, sym(block_head_gv_)),
+    if (!design_.block_commits_.empty()) {
+        any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateLoad(ptr_ty, design_.sym(design_.block_head_gv_)),
                                                llvm::ConstantPointerNull::get(ptr_ty)));
     }
-    if (!intra_nba_sigs_.empty()) {
+    if (!design_.intra_nba_sigs_.empty()) {
         any = b_.CreateOr(any, b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_intra_any), {}), b_.getInt32(0)));
     }
-    if (design_uses_nb_events_) {
-        llvm::Value* head = b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), sym(sched_state_.event_pend_head_gv));
+    if (design_.design_uses_nb_events_) {
+        llvm::Value* head = b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), design_.sym(design_.sched_state_.event_pend_head_gv));
         any = b_.CreateOr(
           any, b_.CreateICmpNE(head, llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_))));
     }
     return any;
 }
 
-void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t region) {
-    assert(!share_active_ && "the whole-design NBA commit is code of root, never of a shared unit");
+void BodyEmitter::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t region) {
+    assert(!design_.share_active_ && "the whole-design NBA commit is code of root, never of a shared unit");
     emit_trace_nba_pass(true, region);
     auto*      ptr_ty   = llvm::PointerType::getUnqual(ctx_);
     const bool uses_vcd = design_uses_vcd();
-    if (!block_commits_.empty()) {
+    if (!design_.block_commits_.empty()) {
         auto*        cfn    = b_.GetInsertBlock()->getParent();
         auto*        run    = llvm::BasicBlock::Create(ctx_, "nblk.run", cfn);
         auto*        after  = llvm::BasicBlock::Create(ctx_, "nblk.after", cfn);
-        llvm::Value* h      = b_.CreateLoad(ptr_ty, sym(block_head_gv_));
+        llvm::Value* h      = b_.CreateLoad(ptr_ty, design_.sym(design_.block_head_gv_));
         b_.CreateCondBr(b_.CreateICmpNE(h, llvm::ConstantPointerNull::get(ptr_ty)), run, after);
         b_.SetInsertPoint(run);
-        b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), sym(block_head_gv_)); // empty chain for next instant
+        b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), design_.sym(design_.block_head_gv_)); // empty chain for next instant
         auto*        cty    = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty }, false);
         llvm::Value* commit = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nba_desc_ty(), h, 0));
         b_.CreateCall(cty, commit, { h });
         b_.CreateBr(after);
         b_.SetInsertPoint(after);
     }
-    if (!array_nba_sigs_.empty() || !agg_nba_sigs_.empty() || !handle_nba_sigs_.empty() ||
-        !string_nba_sigs_.empty()) {
-        for (const Signal sig : array_nba_sigs_) {
+    if (!design_.array_nba_sigs_.empty() || !design_.agg_nba_sigs_.empty() || !design_.handle_nba_sigs_.empty() ||
+        !design_.string_nba_sigs_.empty()) {
+        for (const Signal sig : design_.array_nba_sigs_) {
             emit_array_commit(sig, state);
         }
-        for (const Signal sig : agg_nba_sigs_) {
+        for (const Signal sig : design_.agg_nba_sigs_) {
             emit_agg_array_commit(sig, state);
         }
-        for (const Signal sig : handle_nba_sigs_) {
+        for (const Signal sig : design_.handle_nba_sigs_) {
             emit_handle_whole_commit(sig);
         }
-        for (const Signal sig : string_nba_sigs_) {
+        for (const Signal sig : design_.string_nba_sigs_) {
             emit_string_whole_commit(sig);
         }
         // No per-element index in the runtime queue: touch the whole range; the flush diff suppresses unchanged.
         if (uses_vcd) {
-            for (const Signal sig : array_nba_sigs_) {
-                if (vcd_index_[static_cast<uint32_t>(sig)] < 0 || slot_of(sig).vif_rec) {
+            for (const Signal sig : design_.array_nba_sigs_) {
+                if (design_.vcd_index_[static_cast<uint32_t>(sig)] < 0 || design_.slot_of(sig).vif_rec) {
                     continue; // a vif member touched its own index per record
                 }
                 auto* fn     = b_.GetInsertBlock()->getParent();
@@ -804,7 +785,7 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
                 auto* nextbb = llvm::BasicBlock::Create(ctx_, "vcd.arr.next", fn);
                 // Nonzero record count == the array took writes this instant
                 // (records are not reset until nba_arr_reset below).
-                auto* dirty  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(arr_idx(sig)) });
+                auto* dirty  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(design_.arr_idx(sig)) });
                 b_.CreateCondBr(b_.CreateICmpNE(dirty, b_.getInt32(0)), svc, nextbb);
                 b_.SetInsertPoint(svc);
                 vcd_touch_array(sig);
@@ -817,8 +798,8 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
     // Deferred nonblocking intra-assignment stores that fired this instant:
     // each site commits its ready records (last fire wins), wakes readers,
     // and returns the records to its pool.
-    if (!intra_nba_sigs_.empty()) {
-        for (const Signal sig : intra_nba_sigs_) {
+    if (!design_.intra_nba_sigs_.empty()) {
+        for (const Signal sig : design_.intra_nba_sigs_) {
             emit_intra_commit(sig);
         }
     }
@@ -827,7 +808,7 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
     // clear the flag. Done in the NBA region so the wake lands after this
     // instant's nonblocking updates; the caller's loop-back then drains the
     // woken waiters.
-    if (design_uses_nb_events_) {
+    if (design_.design_uses_nb_events_) {
         emit_event_pend_drain(wheel);
     }
     emit_trace_nba_pass(false, region);
@@ -837,26 +818,26 @@ void Backend::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t r
 // Tail layout: scalar { iMM, [iW z], [iW mask] }; array { same, ptr mm_ptr, [ptr z_ptr] };
 // aggregate { ptr dst, i32 nbytes, [i32 pad], [maxb x i8] payload, [maxb x i8] mask }.
 // An array element or aggregate leaf carries the destination pointer resolved at execution time (LRM 9.4.5).
-uint32_t Backend::intra_idx(Signal sig) const {
+uint32_t DesignEmitter::intra_idx(Signal sig) const {
     const auto it = std::find(intra_nba_sigs_.begin(), intra_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(it - intra_nba_sigs_.begin());
 }
 
-bool Backend::is_intra_target(Signal sig) const {
+bool DesignEmitter::is_intra_target(Signal sig) const {
     return std::find(intra_nba_sigs_.begin(), intra_nba_sigs_.end(), sig) != intra_nba_sigs_.end();
 }
 
 // Until the delay elapses, the record may hold the only reference to the object it carries (LRM 9.4.5).
-bool Backend::intra_rec_rooted(const SignalSlot& s) {
+bool DesignEmitter::intra_rec_rooted(const SignalSlot& s) {
     return (s.is_agg || s.is_array) && queries_->reaches_class_handle(s.ir_type);
 }
 
 // A pad aligns the payload so the collector can scan the handle at a word boundary (intra_agg_payload).
-uint32_t Backend::intra_agg_payload(const SignalSlot& s) {
+uint32_t DesignEmitter::intra_agg_payload(const SignalSlot& s) {
     return intra_rec_rooted(s) ? 9 : 8;
 }
 
-llvm::StructType* Backend::intra_rec_ty(const SignalSlot& s) {
+llvm::StructType* DesignEmitter::intra_rec_ty(const SignalSlot& s) {
     auto*                    ptr = raw_ptr_ty();
     auto*                    i32 = b_.getInt32Ty();
     auto*                    i64 = b_.getInt64Ty();
@@ -900,23 +881,23 @@ llvm::StructType* Backend::intra_rec_ty(const SignalSlot& s) {
     return llvm::StructType::get(ctx_, f);
 }
 
-uint32_t Backend::intra_rec_mask(const SignalSlot& s) const {
+uint32_t Emitter::intra_rec_mask(const SignalSlot& s) const {
     return s.has_z ? 8 : 7;
 }
 
-uint32_t Backend::intra_rec_mm_ptr(const SignalSlot& s) const {
+uint32_t Emitter::intra_rec_mm_ptr(const SignalSlot& s) const {
     return intra_rec_mask(s) + (s.intra_masked ? 1 : 0);
 }
 
-uint32_t Backend::intra_rec_z_ptr(const SignalSlot& s) const {
+uint32_t Emitter::intra_rec_z_ptr(const SignalSlot& s) const {
     return intra_rec_mm_ptr(s) + 1;
 }
 
-uint32_t Backend::intra_rec_ctx(const SignalSlot& s) const {
+uint32_t Emitter::intra_rec_ctx(const SignalSlot& s) const {
     return intra_rec_mm_ptr(s) + (s.has_z ? 2 : 1);
 }
 
-uint32_t Backend::intra_rec_trigs(const SignalSlot& s) {
+uint32_t DesignEmitter::intra_rec_trigs(const SignalSlot& s) {
     if (s.is_agg) {
         return intra_agg_payload(s) + (s.intra_masked ? 2 : 1);
     }
@@ -930,12 +911,12 @@ uint32_t Backend::intra_rec_trigs(const SignalSlot& s) {
     return i;
 }
 
-uint32_t Backend::arr_idx(Signal sig) const {
+uint32_t DesignEmitter::arr_idx(Signal sig) const {
     const auto it = std::find(array_nba_sigs_.begin(), array_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(it - array_nba_sigs_.begin());
 }
 
-llvm::StructType* Backend::arr_rec_ty(const SignalSlot& s) {
+llvm::StructType* Emitter::arr_rec_ty(const SignalSlot& s) {
     auto*                    ptr  = raw_ptr_ty();
     std::vector<llvm::Type*> f    = { ptr, int_ty(s.four_state ? 2 * s.width : s.width) };
     if (s.has_z) {
@@ -951,23 +932,23 @@ llvm::StructType* Backend::arr_rec_ty(const SignalSlot& s) {
     return llvm::StructType::get(ctx_, f);
 }
 
-uint32_t Backend::arr_rec_z_ptr(const SignalSlot&) const {
+uint32_t Emitter::arr_rec_z_ptr(const SignalSlot&) const {
     return 2;
 }
 
-uint32_t Backend::arr_rec_z_val(const SignalSlot&) const {
+uint32_t Emitter::arr_rec_z_val(const SignalSlot&) const {
     return 3;
 }
 
-uint32_t Backend::arr_rec_mask(const SignalSlot& s) const {
+uint32_t Emitter::arr_rec_mask(const SignalSlot& s) const {
     return s.has_z ? 4 : 2;
 }
 
-uint32_t Backend::arr_rec_ctx(const SignalSlot& s) const {
+uint32_t Emitter::arr_rec_ctx(const SignalSlot& s) const {
     return (s.has_z ? 4u : 2u) + (s.arr_masked ? 1u : 0u);
 }
 
-void Backend::lower_store(const LValue& lv, Plane rhs) {
+void BodyEmitter::lower_store(const LValue& lv, Plane rhs) {
     if (rhs.fp != nullptr) {
         rhs = real_to_planes(fp_of(rhs));
     }
@@ -1015,9 +996,9 @@ void Backend::lower_store(const LValue& lv, Plane rhs) {
     }
 }
 
-void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
-    emit_trace_nba(nullptr, trace_nba_of(lv, rhs, nba_hold_.force != NbaHold::no_hold), RT_TRACE_NBA_BLOCK);
-    const SignalSlot& s  = slot_of(lv.sig);
+void BodyEmitter::lower_store_nb(const LValue& lv, Plane rhs) {
+    emit_trace_nba(nullptr, trace_nba_of(lv, rhs, design_.nba_hold_.force != NbaHold::no_hold), RT_TRACE_NBA_BLOCK);
+    const SignalSlot& s  = design_.slot_of(lv.sig);
 
     // Runtime-path aggregate NBA is rejected in nba_classify; this path is always static.
     if (lv.is_agg) {
@@ -1088,7 +1069,7 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
     register_block_store(lv, s);
 }
 
-void Backend::stage_partial(const LValue& lv, const SignalSlot& s, Plane rhs) {
+void BodyEmitter::stage_partial(const LValue& lv, const SignalSlot& s, Plane rhs) {
     llvm::Value* mp    = shadow_ptr(s, s.sh_mm_field);
     llvm::Value* bmask = store_mask(lv, s.width);
     if (!s.four_state) {
@@ -1110,7 +1091,7 @@ void Backend::stage_partial(const LValue& lv, const SignalSlot& s, Plane rhs) {
     stage_dyn_mask(s, bmask);
 }
 
-void Backend::stage_dyn_mask(const SignalSlot& s, llvm::Value* bmask) {
+void BodyEmitter::stage_dyn_mask(const SignalSlot& s, llvm::Value* bmask) {
     if (!s.nba_dyn) {
         return;
     }
@@ -1118,7 +1099,7 @@ void Backend::stage_dyn_mask(const SignalSlot& s, llvm::Value* bmask) {
     b_.CreateStore(b_.CreateOr(b_.CreateLoad(int_ty(s.width), maskp), bmask), maskp);
 }
 
-void Backend::wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s) {
+void BodyEmitter::wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s) {
     if (!s.nba_dyn) {
         return; // A dynamic site always makes the signal nba_dyn; belt and braces.
     }
@@ -1128,7 +1109,7 @@ void Backend::wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s) {
 
 // LRM 11.5.1: a select that hangs over its container writes only the bits inside.
 // Precondition: site is static (constant bit_off).
-llvm::APInt Backend::site_const_mask(const LValueInfo& lv, const SignalSlot& s) const {
+llvm::APInt Emitter::site_const_mask(const LValueInfo& lv, const SignalSlot& s) const {
     if (const auto* m = llvm::dyn_cast_or_null<llvm::ConstantInt>(lv.range_mask)) {
         return m->getValue();
     }
@@ -1139,7 +1120,7 @@ llvm::APInt Backend::site_const_mask(const LValueInfo& lv, const SignalSlot& s) 
                    : llvm::APInt(s.width, 0);
 }
 
-int Backend::agg_static_leaf_index(const SignalSlot& s, const std::vector<PathStep>& path) const {
+int Emitter::agg_static_leaf_index(const SignalSlot& s, const std::vector<PathStep>& path) const {
     const auto same_field = [](const PathStep& step, uint32_t field) {
         return step.kind == PathStep::Kind::Field && llvm::cast<llvm::ConstantInt>(step.index)->getZExtValue() == field;
     };
@@ -1151,13 +1132,13 @@ int Backend::agg_static_leaf_index(const SignalSlot& s, const std::vector<PathSt
     return -1;
 }
 
-llvm::APInt Backend::leaf_set_mask(const SignalSlot& s, uint32_t leaf) const {
+llvm::APInt Emitter::leaf_set_mask(const SignalSlot& s, uint32_t leaf) const {
     llvm::APInt m(static_cast<uint32_t>(s.static_leaves.size()), 0);
     m.setBit(leaf);
     return m;
 }
 
-void Backend::register_block_store(const LValueInfo& lv, const SignalSlot& s) {
+void BodyEmitter::register_block_store(const LValueInfo& lv, const SignalSlot& s) {
     if (s.nba_dyn) {
         block_register(lv.sig, llvm::APInt(s.width, 0), /*dynamic=*/true);
     } else {
@@ -1165,24 +1146,24 @@ void Backend::register_block_store(const LValueInfo& lv, const SignalSlot& s) {
     }
 }
 
-uint32_t Backend::agg_buf_idx(Signal sig) const {
+uint32_t DesignEmitter::agg_buf_idx(Signal sig) const {
     const auto it = std::find(agg_nba_sigs_.begin(), agg_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(array_nba_sigs_.size()) +
            static_cast<uint32_t>(it - agg_nba_sigs_.begin());
 }
 
-uint32_t Backend::handle_nba_slot(Signal sig) const {
+uint32_t DesignEmitter::handle_nba_slot(Signal sig) const {
     const auto it = std::find(handle_nba_sigs_.begin(), handle_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(it - handle_nba_sigs_.begin());
 }
 
-uint32_t Backend::handle_buf_idx(Signal sig) const {
+uint32_t DesignEmitter::handle_buf_idx(Signal sig) const {
     return static_cast<uint32_t>(array_nba_sigs_.size() + agg_nba_sigs_.size()) +
            handle_nba_slot(sig);
 }
 
 // Deferred whole-container NBA record: { ptr dest_handle, <handle slot> staged [, ptr ctx] }.
-llvm::StructType* Backend::handle_rec_ty(Signal sig) {
+llvm::StructType* DesignEmitter::handle_rec_ty(Signal sig) {
     llvm::Type* staged = handle_slot_ty(handle_nba_types_[handle_nba_slot(sig)]);
     if (slot_of(sig).vif_rec) {
         return llvm::StructType::get(ctx_, { raw_ptr_ty(), staged, raw_ptr_ty() });
@@ -1190,22 +1171,22 @@ llvm::StructType* Backend::handle_rec_ty(Signal sig) {
     return llvm::StructType::get(ctx_, { raw_ptr_ty(), staged });
 }
 
-void Backend::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type) {
+void BodyEmitter::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type) {
     if (is_assoc_type(type)) {
-        b_.CreateCall(RUNTIME_FN(rt_assoc_move), { dst, src, elem_ops_global(type) });
+        b_.CreateCall(RUNTIME_FN(rt_assoc_move), { dst, src, design_.elem_ops_global(type) });
         return;
     }
     b_.CreateCall(is_queue_type(type) ? RUNTIME_FN(rt_queue_move) : RUNTIME_FN(rt_dynarr_move),
-                  { dst, src, elem_ops_global(type) });
+                  { dst, src, design_.elem_ops_global(type) });
 }
 
-void Backend::emit_handle_whole_nba(Index i) {
+void BodyEmitter::emit_handle_whole_nba(Index i) {
     const auto&       p    = ir_->payload(i).op_extra;
     const auto        qa   = ir_->extra_data<QueueArg>(p.extra);
     const Guarded     dlv  = place(p.op, Access::Create);
     assert(dlv.gc_owner == nullptr && "a whole-container NBA targets a signal");
     emit_gc_container_barrier(dlv);
-    auto*             rt   = handle_rec_ty(dlv.sig);
+    auto*             rt   = design_.handle_rec_ty(dlv.sig);
     const auto        strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value*      rec  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot),
                                            { handle_id_value(dlv.sig), b_.getInt32(strd) });
@@ -1219,19 +1200,19 @@ void Backend::emit_handle_whole_nba(Index i) {
                        qa.queue_type,
                        loc_text(i),
                        queue_site_name(dlv, qbound));
-    if (slot_of(dlv.sig).vif_rec) {
+    if (design_.slot_of(dlv.sig).vif_rec) {
         b_.CreateAlignedStore(
-          record_ptr(slot_of(dlv.sig), dlv.vif_ctx), b_.CreateStructGEP(rt, rec, 2), llvm::Align{ 1 });
+          record_ptr(design_.slot_of(dlv.sig), dlv.vif_ctx), b_.CreateStructGEP(rt, rec, 2), llvm::Align{ 1 });
     }
 }
 
-void Backend::emit_handle_whole_commit(Signal sig) {
+void BodyEmitter::emit_handle_whole_commit(Signal sig) {
     // Container type comes from the registration, not the signal: the signal may be an array of containers.
-    const Ref      type = handle_nba_types_[handle_nba_slot(sig)];
-    auto*          rt   = handle_rec_ty(sig);
+    const Ref      type = design_.handle_nba_types_[design_.handle_nba_slot(sig)];
+    auto*          rt   = design_.handle_rec_ty(sig);
     const auto     strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     auto*          i8   = b_.getInt8Ty();
-    const uint32_t idx  = handle_buf_idx(sig);
+    const uint32_t idx  = design_.handle_buf_idx(sig);
     llvm::Value*   base  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(idx) });
     llvm::Value*   count = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(idx) });
 
@@ -1250,8 +1231,8 @@ void Backend::emit_handle_whole_commit(Signal sig) {
     llvm::Value* dest   = b_.CreateAlignedLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
     emit_handle_move(dest, staged, type);
-    const SignalSlot& s = slot_of(sig);
-    if (s.vif_rec && signal_has_waiters(sig)) {
+    const SignalSlot& s = design_.slot_of(sig);
+    if (s.vif_rec && design_.signal_has_waiters(sig)) {
         CtxOverride ov(
           *this, b_.CreateAlignedLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, 2), llvm::Align{ 1 }), s.anchor);
         service_signal_container_mutation(sig);
@@ -1260,7 +1241,7 @@ void Backend::emit_handle_whole_commit(Signal sig) {
     b_.CreateBr(head);
     b_.SetInsertPoint(done);
 
-    if (!s.vif_rec && signal_has_waiters(sig)) {
+    if (!s.vif_rec && design_.signal_has_waiters(sig)) {
         auto* svc  = llvm::BasicBlock::Create(ctx_, "hnba.svc", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "hnba.cont", fn);
         b_.CreateCondBr(b_.CreateICmpNE(count, b_.getInt32(0)), svc, cont);
@@ -1271,23 +1252,23 @@ void Backend::emit_handle_whole_commit(Signal sig) {
     }
 }
 
-uint32_t Backend::str_nba_slot(Signal sig) const {
+uint32_t DesignEmitter::str_nba_slot(Signal sig) const {
     const auto it = std::find(string_nba_sigs_.begin(), string_nba_sigs_.end(), sig);
     return static_cast<uint32_t>(it - string_nba_sigs_.begin());
 }
 
-uint32_t Backend::str_buf_idx(Signal sig) const {
+uint32_t DesignEmitter::str_buf_idx(Signal sig) const {
     return static_cast<uint32_t>(array_nba_sigs_.size() + agg_nba_sigs_.size() + handle_nba_sigs_.size()) +
            str_nba_slot(sig);
 }
 
 // Staged handle owns its value until the NBA commit (LRM 4.9.4 sample-now / commit-later).
-llvm::StructType* Backend::str_rec_ty() {
+llvm::StructType* Emitter::str_rec_ty() {
     return llvm::StructType::get(ctx_, { raw_ptr_ty(), str_slot_ty() });
 }
 
 // Reserved record is not zeroed; the staged handle is constructed before the deep copy.
-void Backend::emit_string_whole_nba(const LValue& lv, Index rhs) {
+void BodyEmitter::emit_string_whole_nba(const LValue& lv, Index rhs) {
     auto*        rt   = str_rec_ty();
     const auto   strd = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value* rec  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot), { str_id_value(lv.sig), b_.getInt32(strd) });
@@ -1299,12 +1280,12 @@ void Backend::emit_string_whole_nba(const LValue& lv, Index rhs) {
 }
 
 // rt_string_move re-inits the staged handle. Wakes on content change (LRM 4.9.4).
-void Backend::emit_string_whole_commit(Signal sig) {
+void BodyEmitter::emit_string_whole_commit(Signal sig) {
     auto*          rt     = str_rec_ty();
     const auto     strd   = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     auto*          i8     = b_.getInt8Ty();
-    const uint32_t idx    = str_buf_idx(sig);
-    const bool     waited = signal_has_waiters(sig);
+    const uint32_t idx    = design_.str_buf_idx(sig);
+    const bool     waited = design_.signal_has_waiters(sig);
     llvm::Value*   base   = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(idx) });
     llvm::Value*   count  = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(idx) });
 
@@ -1343,7 +1324,7 @@ void Backend::emit_string_whole_commit(Signal sig) {
     }
 }
 
-uint32_t Backend::agg_max_leaf_bytes(Ref type) {
+uint32_t DesignEmitter::agg_max_leaf_bytes(Ref type) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         return agg_max_leaf_bytes(t.element);
@@ -1367,19 +1348,19 @@ uint32_t Backend::agg_max_leaf_bytes(Ref type) {
 
 // Deferred aggregate-NBA record: { ptr dest_slot, i32 nbytes, [i32 pad,] [max x i8] payload [, mask] }.
 // Pad aligns payload so a handle leaf is at a word boundary for the collector (same reason as intra_agg_payload).
-bool Backend::agg_rec_rooted(const SignalSlot& s) {
+bool DesignEmitter::agg_rec_rooted(const SignalSlot& s) {
     return queries_->reaches_class_handle(s.ir_type);
 }
 
-uint32_t Backend::agg_rec_payload(const SignalSlot& s) {
+uint32_t DesignEmitter::agg_rec_payload(const SignalSlot& s) {
     return agg_rec_rooted(s) ? 3 : 2;
 }
 
-uint32_t Backend::agg_rec_ctx(const SignalSlot& s) {
+uint32_t DesignEmitter::agg_rec_ctx(const SignalSlot& s) {
     return agg_rec_payload(s) + 1 + (s.agg_masked ? 1 : 0);
 }
 
-llvm::StructType* Backend::agg_rec_ty(const SignalSlot& s) {
+llvm::StructType* DesignEmitter::agg_rec_ty(const SignalSlot& s) {
     const uint32_t maxb   = agg_max_leaf_bytes(s.ir_type);
     auto*          bytes  = llvm::ArrayType::get(b_.getInt8Ty(), maxb);
     std::vector<llvm::Type*> f{ raw_ptr_ty(), b_.getInt32Ty() };
@@ -1397,18 +1378,18 @@ llvm::StructType* Backend::agg_rec_ty(const SignalSlot& s) {
 }
 
 // LRM 7.4.5: an invalid input returns the type's default; an invalid output writes nowhere.
-llvm::Value* Backend::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
+llvm::Value* BodyEmitter::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     emit_bounds_reports(g, /*is_write=*/dir != ArgDir::In);
     return dir == ArgDir::In ? agg_read_ptr(g, type) : agg_place_ptr(g, type);
 }
 
-void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
+void BodyEmitter::emit_agg_nba(const LValue& lv, Plane rhs) {
     emit_trace_nba(nullptr, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_AGG);
-    const SignalSlot& s      = slot_of(lv.sig);
+    const SignalSlot& s      = design_.slot_of(lv.sig);
     const uint32_t    W      = lv.store_width;
     const llvm::Align a1{ 1 };
     auto*             i8     = b_.getInt8Ty();
-    auto*             rt     = agg_rec_ty(s);
+    auto*             rt     = design_.agg_rec_ty(s);
     const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value* rec = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot), { agg_id_value(lv.sig), b_.getInt32(stride) });
     b_.CreateAlignedStore(slot_ptr(lv), b_.CreateStructGEP(rt, rec, 0), a1);
@@ -1423,7 +1404,7 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
         b_.CreateAlignedStore(v, p, a1);
     };
 
-    llvm::Value* payload = b_.CreateStructGEP(rt, rec, agg_rec_payload(s));
+    llvm::Value* payload = b_.CreateStructGEP(rt, rec, design_.agg_rec_payload(s));
     if (!lv.four_state) {
         put(payload, place_val(lv, must_of(rhs, false), W), 0);
     } else {
@@ -1437,7 +1418,7 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
     }
     if (s.agg_masked) {
         llvm::Value* mask   = store_mask(lv, W);
-        llvm::Value* mask_p = b_.CreateStructGEP(rt, rec, agg_rec_payload(s) + 1);
+        llvm::Value* mask_p = b_.CreateStructGEP(rt, rec, design_.agg_rec_payload(s) + 1);
         if (!lv.four_state) {
             put(mask_p, mask, 0);
         } else {
@@ -1454,16 +1435,16 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
             ctx = ctx_override_;
         }
         if (ctx == nullptr) {
-            ctx = ensure_ctx(anchors_[s.anchor]);
+            ctx = design_.ensure_ctx(design_.anchors_[s.anchor]);
         }
-        b_.CreateAlignedStore(ctx, b_.CreateStructGEP(rt, rec, agg_rec_ctx(s)), a1);
+        b_.CreateAlignedStore(ctx, b_.CreateStructGEP(rt, rec, design_.agg_rec_ctx(s)), a1);
     }
 }
 
-void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
-    const SignalSlot& s      = slot_of(sig);
-    const uint32_t    idx    = agg_buf_idx(sig);
-    auto*             rt     = agg_rec_ty(s);
+void BodyEmitter::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
+    const SignalSlot& s      = design_.slot_of(sig);
+    const uint32_t    idx    = design_.agg_buf_idx(sig);
+    auto*             rt     = design_.agg_rec_ty(s);
     const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     auto*             i8     = b_.getInt8Ty();
     llvm::Value*      base   = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(idx) });
@@ -1483,11 +1464,11 @@ void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
     llvm::Value* rec     = b_.CreateInBoundsGEP(i8, base, { b_.CreateMul(k, b_.getInt32(stride)) });
     llvm::Value* dest    = b_.CreateAlignedLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* nbytes  = b_.CreateAlignedLoad(b_.getInt32Ty(), b_.CreateStructGEP(rt, rec, 1), llvm::Align{ 1 });
-    llvm::Value* payload = b_.CreateStructGEP(rt, rec, agg_rec_payload(s));
+    llvm::Value* payload = b_.CreateStructGEP(rt, rec, design_.agg_rec_payload(s));
     if (!s.agg_masked) {
         b_.CreateMemCpy(dest, llvm::MaybeAlign{ 1 }, payload, llvm::MaybeAlign{ 1 }, nbytes);
     } else {
-        llvm::Value* mask_r = b_.CreateStructGEP(rt, rec, agg_rec_payload(s) + 1);
+        llvm::Value* mask_r = b_.CreateStructGEP(rt, rec, design_.agg_rec_payload(s) + 1);
         auto*        bh     = llvm::BasicBlock::Create(ctx_, "aggnba.bh", fn);
         auto*        bb     = llvm::BasicBlock::Create(ctx_, "aggnba.bb", fn);
         auto*        bd     = llvm::BasicBlock::Create(ctx_, "aggnba.bd", fn);
@@ -1508,8 +1489,8 @@ void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
         b_.SetInsertPoint(bd);
     }
     // vif member: wake per record (records may name different instances).
-    if (s.vif_rec && signal_has_waiters(sig)) {
-        llvm::Value* rec_ctx = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, agg_rec_ctx(s)));
+    if (s.vif_rec && design_.signal_has_waiters(sig)) {
+        llvm::Value* rec_ctx = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(rt, rec, design_.agg_rec_ctx(s)));
         CtxOverride  ov(*this, rec_ctx, s.anchor);
         service_any_waiters(sig);
     }
@@ -1517,7 +1498,7 @@ void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
     b_.CreateBr(head);
     b_.SetInsertPoint(done);
 
-    if (!s.vif_rec && signal_has_waiters(sig)) {
+    if (!s.vif_rec && design_.signal_has_waiters(sig)) {
         auto* svc  = llvm::BasicBlock::Create(ctx_, "aggnba.svc", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "aggnba.cont", fn);
         b_.CreateCondBr(b_.CreateICmpNE(count, b_.getInt32(0)), svc, cont);
@@ -1529,10 +1510,10 @@ void Backend::emit_agg_array_commit(Signal sig, llvm::Value* /*state*/) {
 }
 
 // LRM 7.4.5 / 11.5.1: caller opens the guard; no record for an out-of-bounds index.
-void Backend::emit_array_nba(const LValue& lv, Plane rhs) {
-    emit_trace_nba(nullptr, trace_nba_of(lv, rhs, arr_hold_.count(static_cast<uint32_t>(lv.sig)) != 0), RT_TRACE_NBA_ARRAY);
+void BodyEmitter::emit_array_nba(const LValue& lv, Plane rhs) {
+    emit_trace_nba(nullptr, trace_nba_of(lv, rhs, design_.arr_hold_.count(static_cast<uint32_t>(lv.sig)) != 0), RT_TRACE_NBA_ARRAY);
     const uint32_t    W = lv.store_width;
-    const SignalSlot& s = slot_of(lv.sig);
+    const SignalSlot& s = design_.slot_of(lv.sig);
     const llvm::Align a1{ 1 };
 
     // LRM 11.5.1: bounds-checked select restricts mask to in-range bits.
@@ -1565,7 +1546,7 @@ void Backend::emit_array_nba(const LValue& lv, Plane rhs) {
 }
 
 // Pack a freshly-sampled intra-assignment RHS into the record's mm form for a whole-scalar target.
-llvm::Value* Backend::intra_pack_mm(const SignalSlot& s, Plane& rhs) {
+llvm::Value* BodyEmitter::intra_pack_mm(const SignalSlot& s, Plane& rhs) {
     if (rhs.fp != nullptr) {
         rhs = real_to_planes(fp_of(rhs));
     }
@@ -1575,8 +1556,8 @@ llvm::Value* Backend::intra_pack_mm(const SignalSlot& s, Plane& rhs) {
     return rhs.mm;
 }
 
-void Backend::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec) {
-    const SignalSlot& s = slot_of(lv.sig);
+void BodyEmitter::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec) {
+    const SignalSlot& s = design_.slot_of(lv.sig);
     if (rhs.fp != nullptr) {
         rhs = real_to_planes(fp_of(rhs));
     }
@@ -1619,8 +1600,8 @@ void Backend::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* 
     }
 }
 
-void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec) {
-    const SignalSlot& s  = slot_of(lv.sig);
+void BodyEmitter::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec) {
+    const SignalSlot& s  = design_.slot_of(lv.sig);
     const uint32_t    W  = lv.store_width;
     const llvm::Align a1{ 1 };
     auto*             i8 = b_.getInt8Ty();
@@ -1637,7 +1618,7 @@ void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructTy
         llvm::Value* p = off == 0 ? region : b_.CreateInBoundsGEP(i8, region, { b_.getInt32(off) });
         b_.CreateAlignedStore(v, p, a1);
     };
-    llvm::Value* payload = b_.CreateStructGEP(rt, rec, intra_agg_payload(s));
+    llvm::Value* payload = b_.CreateStructGEP(rt, rec, design_.intra_agg_payload(s));
     if (!lv.four_state) {
         put(payload, place_val(lv, must_of(rhs, false), W), 0);
     } else {
@@ -1652,7 +1633,7 @@ void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructTy
     }
     if (s.intra_masked) {
         llvm::Value* mask   = store_mask(lv, W);
-        llvm::Value* mask_p = b_.CreateStructGEP(rt, rec, intra_agg_payload(s) + 1);
+        llvm::Value* mask_p = b_.CreateStructGEP(rt, rec, design_.intra_agg_payload(s) + 1);
         if (!lv.four_state) {
             put(mask_p, mask, 0);
         } else {
@@ -1665,14 +1646,14 @@ void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructTy
 }
 
 // LRM 7.4.5 / 11.5.1: caller opens the guard; no record for an out-of-bounds index.
-void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks, bool restates) {
-    const SignalSlot& s      = slot_of(lv.sig);
-    llvm::StructType* rt     = intra_rec_ty(s);
+void BodyEmitter::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks, bool restates) {
+    const SignalSlot& s      = design_.slot_of(lv.sig);
+    llvm::StructType* rt     = design_.intra_rec_ty(s);
     const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value*      idxv   = intra_id_value(lv.sig);
 
     llvm::Value* rec =
-      b_.CreateCall(intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
+      b_.CreateCall(design_.intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
     b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2)); // idx routes the fire
     fill_intra_payload(lv, rhs, rt, rec);
     const TraceNba traced = restates ? TraceNba{} : trace_nba_of(lv, rhs, false);
@@ -1703,7 +1684,7 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
 // A plain NBA to a signal that also takes timed writes: stages into the block shadow but the ready
 // list commits after it, so this write would lose to waiting records. Copies onto the list behind them
 // to preserve creation order (LRM 10.4.2, 15.5.1).
-void Backend::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
+void BodyEmitter::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
     if (lv.wide_dyn) {
         // TODO: runtime-offset select of a very wide vector cannot be encoded in the deferred record.
         throw BackendError{ "nonblocking assignment to a runtime-offset select of a very wide "
@@ -1729,10 +1710,10 @@ void Backend::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
 }
 
 // LRM 10.3.3: deschedule and re-arm on each change; stale records are dropped when they fire.
-void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks) {
-    const SignalSlot& s      = slot_of(lv.sig);
+void BodyEmitter::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks) {
+    const SignalSlot& s      = design_.slot_of(lv.sig);
     const llvm::Align a1{ 1 };
-    llvm::StructType* rt     = intra_rec_ty(s);
+    llvm::StructType* rt     = design_.intra_rec_ty(s);
     const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value*      idxv   = intra_id_value(lv.sig);
     const uint32_t    W      = s.width;
@@ -1810,18 +1791,18 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
 }
 
 // When the trigger edge fires, rt_intra_event_fire counts the record down and moves it to the ready list.
-void Backend::emit_intra_event_arm(const LValue&                lv,
+void BodyEmitter::emit_intra_event_arm(const LValue&                lv,
                                    Plane                        rhs,
                                    llvm::Value*                 count,
                                    llvm::ArrayRef<llvm::Value*> trig_ids,
                                    llvm::ArrayRef<TraceTrigger> traced) {
-    const SignalSlot& s      = slot_of(lv.sig);
-    llvm::StructType* rt     = intra_rec_ty(s);
+    const SignalSlot& s      = design_.slot_of(lv.sig);
+    llvm::StructType* rt     = design_.intra_rec_ty(s);
     const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value*      idxv   = intra_id_value(lv.sig);
 
     llvm::Value* rec =
-      b_.CreateCall(intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
+      b_.CreateCall(design_.intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
     b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2));
     b_.CreateStore(cast(count, 32, false), b_.CreateStructGEP(rt, rec, 4)); // event countdown
     fill_intra_payload(lv, rhs, rt, rec);
@@ -1836,7 +1817,7 @@ void Backend::emit_intra_event_arm(const LValue&                lv,
     // mature a different record early.
     auto* i32     = b_.getInt32Ty();
     auto* arr_ty  = llvm::ArrayType::get(i32, s.intra_trigs);
-    auto* ids     = b_.CreateStructGEP(rt, rec, intra_rec_trigs(s));
+    auto* ids     = b_.CreateStructGEP(rt, rec, design_.intra_rec_trigs(s));
     for (uint32_t k = 0; k < trig_ids.size(); ++k) {
         b_.CreateAlignedStore(trig_ids[k], b_.CreateConstInBoundsGEP2_32(arr_ty, ids, 0, k),
                               llvm::Align{ 1 });
@@ -1846,9 +1827,9 @@ void Backend::emit_intra_event_arm(const LValue&                lv,
 }
 
 // Last-armed write to a bit wins (LRM 10.4.2). Array element's destination pointer travels in the record.
-void Backend::emit_intra_commit(Signal sig) {
-    assert(!share_active_ && "a whole-signal intra-assignment commit is code of root, never of a shared unit");
-    const SignalSlot& s = slot_of(sig);
+void BodyEmitter::emit_intra_commit(Signal sig) {
+    assert(!design_.share_active_ && "a whole-signal intra-assignment commit is code of root, never of a shared unit");
+    const SignalSlot& s = design_.slot_of(sig);
     if (s.is_agg) {
         emit_intra_agg_commit(sig);
         return;
@@ -1858,9 +1839,9 @@ void Backend::emit_intra_commit(Signal sig) {
     auto*             ptr  = raw_ptr_ty();
     auto*             mmty = int_ty(s.four_state ? 2 * W : W);
     auto*             zty  = int_ty(W);
-    auto*             rt   = intra_rec_ty(s);
+    auto*             rt   = design_.intra_rec_ty(s);
     const llvm::Align a1{ 1 };
-    const uint32_t    idx  = intra_idx(sig);
+    const uint32_t    idx  = design_.intra_idx(sig);
     const llvm::Align mm_al = env_->llmod.getDataLayout().getABITypeAlign(mmty);
     const llvm::Align z_al  = env_->llmod.getDataLayout().getABITypeAlign(zty);
 
@@ -1953,12 +1934,12 @@ void Backend::emit_intra_commit(Signal sig) {
     if (s.intra_ptr) {
     } else if (s.is_array) {
         // Edge semantics rejected for array elements; wake level-only.
-        if (signal_has_waiters(sig)) {
+        if (design_.signal_has_waiters(sig)) {
             service_any_waiters(sig);
         }
         vcd_touch_array(sig);
     } else {
-        if (signal_has_waiters(sig)) {
+        if (design_.signal_has_waiters(sig)) {
             llvm::Value* new_mm = b_.CreateAlignedLoad(mmty, live_mm, mm_al);
             llvm::Value* new_z  = s.has_z ? b_.CreateAlignedLoad(zty, live_z, z_al) : nullptr;
             service_wait_queue(sig, old_mm, new_mm, old_z, new_z, RT_TRACE_CHG_COMMIT);
@@ -1966,20 +1947,20 @@ void Backend::emit_intra_commit(Signal sig) {
         vcd_touch_signal(sig);
     }
     // Only the n records this commit applied are released; the wake above can release its own records.
-    b_.CreateCall(intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_release_rooted) : RUNTIME_FN(rt_intra_release), { b_.getInt32(idx), n });
+    b_.CreateCall(design_.intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_release_rooted) : RUNTIME_FN(rt_intra_release), { b_.getInt32(idx), n });
     b_.CreateBr(skip);
 
     b_.SetInsertPoint(skip);
 }
 
-void Backend::emit_intra_agg_commit(Signal sig) {
-    const SignalSlot& s   = slot_of(sig);
+void BodyEmitter::emit_intra_agg_commit(Signal sig) {
+    const SignalSlot& s   = design_.slot_of(sig);
     auto*             i32 = b_.getInt32Ty();
     auto*             i8  = b_.getInt8Ty();
     auto*             ptr = raw_ptr_ty();
-    auto*             rt  = intra_rec_ty(s);
+    auto*             rt  = design_.intra_rec_ty(s);
     const llvm::Align a1{ 1 };
-    const uint32_t    idx = intra_idx(sig);
+    const uint32_t    idx = design_.intra_idx(sig);
 
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* run   = llvm::BasicBlock::Create(ctx_, "intraagg.run", fn);
@@ -2005,7 +1986,7 @@ void Backend::emit_intra_agg_commit(Signal sig) {
     llvm::Value* recp    = b_.CreateLoad(ptr, b_.CreateInBoundsGEP(ptr, base, k));
     llvm::Value* dest    = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, 6), a1);
     llvm::Value* nbytes  = b_.CreateAlignedLoad(i32, b_.CreateStructGEP(rt, recp, 7), a1);
-    llvm::Value* payload = b_.CreateStructGEP(rt, recp, intra_agg_payload(s));
+    llvm::Value* payload = b_.CreateStructGEP(rt, recp, design_.intra_agg_payload(s));
     if (!s.intra_masked) {
         b_.CreateMemCpy(dest, llvm::MaybeAlign{ 1 }, payload, llvm::MaybeAlign{ 1 }, nbytes);
     } else {
@@ -2013,7 +1994,7 @@ void Backend::emit_intra_agg_commit(Signal sig) {
         // Width-agnostic -- a mask byte of 0 leaves dest[j] unchanged, so an
         // unselected bit (or a garbage padding byte gating dest padding) is a
         // no-op.
-        llvm::Value* mask_r = b_.CreateStructGEP(rt, recp, intra_agg_payload(s) + 1);
+        llvm::Value* mask_r = b_.CreateStructGEP(rt, recp, design_.intra_agg_payload(s) + 1);
         auto*        bh     = llvm::BasicBlock::Create(ctx_, "intraagg.bh", fn);
         auto*        bb     = llvm::BasicBlock::Create(ctx_, "intraagg.bb", fn);
         auto*        bd     = llvm::BasicBlock::Create(ctx_, "intraagg.bd", fn);
@@ -2037,18 +2018,18 @@ void Backend::emit_intra_agg_commit(Signal sig) {
     b_.CreateBr(head);
 
     b_.SetInsertPoint(after);
-    if (signal_has_waiters(sig)) {
+    if (design_.signal_has_waiters(sig)) {
         service_any_waiters(sig);
     }
-    b_.CreateCall(intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_release_rooted) : RUNTIME_FN(rt_intra_release), { b_.getInt32(idx), n });
+    b_.CreateCall(design_.intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_release_rooted) : RUNTIME_FN(rt_intra_release), { b_.getInt32(idx), n });
     b_.CreateBr(skip);
 
     b_.SetInsertPoint(skip);
 }
 
-void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
+void BodyEmitter::emit_array_commit(Signal sig, llvm::Value* state) {
     (void)state;
-    const SignalSlot& s      = slot_of(sig);
+    const SignalSlot& s      = design_.slot_of(sig);
     const uint32_t    W      = s.width;
     auto*             i32    = b_.getInt32Ty();
     auto*             ptr    = raw_ptr_ty();
@@ -2062,8 +2043,8 @@ void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
     const llvm::Align mm_al  = env_->llmod.getDataLayout().getABITypeAlign(mmty);
     const llvm::Align z_al   = env_->llmod.getDataLayout().getABITypeAlign(zty);
 
-    llvm::Value* n    = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(arr_idx(sig)) });
-    llvm::Value* base = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(arr_idx(sig)) });
+    llvm::Value* n    = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(design_.arr_idx(sig)) });
+    llvm::Value* base = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(design_.arr_idx(sig)) });
     auto*        fn    = b_.GetInsertBlock()->getParent();
     auto*        head  = llvm::BasicBlock::Create(ctx_, "arr.head", fn);
     auto*        body  = llvm::BasicBlock::Create(ctx_, "arr.body", fn);
@@ -2080,9 +2061,9 @@ void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
     llvm::Value* recp   = b_.CreateInBoundsGEP(i8, base, b_.CreateMul(idx, b_.getInt32(stride)));
     // LRM 10.6.2: a force or assign active now drops this record, as the block commit does.
     llvm::BasicBlock* next = nullptr;
-    if (const auto h = arr_hold_.find(static_cast<uint32_t>(sig)); h != arr_hold_.end()) {
+    if (const auto h = design_.arr_hold_.find(static_cast<uint32_t>(sig)); h != design_.arr_hold_.end()) {
         const auto same_instance = [&](Signal state) {
-            return state == NbaHold::no_hold || slot_of(state).anchor == s.anchor;
+            return state == NbaHold::no_hold || design_.slot_of(state).anchor == s.anchor;
         };
         if (!same_instance(h->second.force) || !same_instance(h->second.assign)) {
             throw BackendError{ "internal: a member's force state is not in the member's instance" };
@@ -2151,7 +2132,7 @@ void Backend::emit_array_commit(Signal sig, llvm::Value* state) {
 
     b_.SetInsertPoint(done);
     // vif member already woke per record.
-    if (!s.vif_rec && signal_has_waiters(sig)) {
+    if (!s.vif_rec && design_.signal_has_waiters(sig)) {
         auto* svc  = llvm::BasicBlock::Create(ctx_, "arr.svc", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "arr.svc.cont", fn);
         b_.CreateCondBr(b_.CreateICmpNE(n, b_.getInt32(0)), svc, cont);

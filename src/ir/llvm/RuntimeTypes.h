@@ -82,7 +82,7 @@ struct Signature<R (*)(A...) noexcept(NoExcept)> {
 };
 
 // Declares the runtime function `name` in `mod`, typed from `Fn`, its C declaration. `name` must
-// be the C name of `Fn` (RUNTIME_FN in Backend.h passes both from one identifier).
+// be the C name of `Fn` (RUNTIME_FN in Emitter.h passes both from one identifier).
 template <auto Fn>
 llvm::FunctionCallee declare(llvm::Module& mod, llvm::StringRef name) {
     llvm::FunctionType* ty = Signature<decltype(Fn)>::get(mod.getContext());

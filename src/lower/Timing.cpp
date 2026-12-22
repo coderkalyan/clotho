@@ -474,7 +474,7 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
         fail("an event control on an expression through a virtual interface is not supported");
     }
     // A string variable is a signal whose stores wake its any-change bucket when
-    // the characters change (Backend::str_chg_after), so it takes the path of any
+    // the characters change (BodyEmitter::str_chg_after), so it takes the path of any
     // named signal below. Any other string expression has no net to be put on (the
     // one synthesized at the end of this function carries a vector) and is sampled
     // by the process that waits, like one over heap state.

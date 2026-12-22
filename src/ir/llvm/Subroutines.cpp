@@ -1,6 +1,6 @@
 // Process groups, functions and tasks: frames, arguments and calls.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/MDBuilder.h>
@@ -112,14 +112,14 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
 
 // Lower one fusion group. A coroutine group lowers to one coroutine whose members
 // share a frame and run back-to-back per wake. A thunk group lowers to one plain function.
-llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
+llvm::Function* DesignEmitter::lower_group(const std::vector<uint32_t>& members) {
     const auto            first_block = static_cast<uint32_t>(block_commits_.size());
-    llvm::Function* const fn          = lower_group_body(members);
+    llvm::Function* const fn          = BodyEmitter(*this, BodyKind::Process).lower_group_body(members);
     emit_block_commits(first_block, fn);
     return fn;
 }
 
-void Backend::begin_member(const Ir& ir) {
+void BodyEmitter::begin_member(const Ir& ir) {
     const size_t n = ir.inst_count();
     ir_            = &ir;
     cur_inst_      = Index{ 0 };
@@ -132,23 +132,22 @@ void Backend::begin_member(const Ir& ir) {
     member_.agg_elem_rets.resize(n);
 }
 
-llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) {
-    const BodyScope body(*this, BodyKind::Process);
-    const auto      all        = mod_.processes();
-    const uint32_t  proc_index = members.front();
-    const Process&  proc       = all[proc_index];
-    ir_                        = &proc.ir;
+llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& members) {
+    const auto     all        = mod_.processes();
+    const uint32_t proc_index = members.front();
+    const Process& proc       = all[proc_index];
+    ir_                       = &proc.ir;
 
-    const uint32_t g_ = sched_state_.group_of[proc_index];
-    own_anchor_       = sched_state_.group_unit_anchor[g_];
+    const uint32_t g_ = design_.sched_state_.group_of[proc_index];
+    own_anchor_       = design_.sched_state_.group_unit_anchor[g_];
     if (own_anchor_ != SignalSlot::no_anchor) {
-        own_ordinal_ = sched_state_.proc_sched_ord[proc_index];
+        own_ordinal_ = design_.sched_state_.proc_sched_ord[proc_index];
     }
-    sched_ptr_ = own_anchor_ != SignalSlot::no_anchor ? nullptr : sched_flag_ptr(proc_index);
+    sched_ptr_ = own_anchor_ != SignalSlot::no_anchor ? nullptr : design_.sched_flag_ptr(proc_index);
 
     // LRM 16.4, 16.4.2. Per-process generation counter drops reports from superseded activations.
     if (std::any_of(members.begin(), members.end(),
-                    [&](uint32_t m) { return facts_.processes[m].gen_counter; })) {
+                    [&](uint32_t m) { return design_.facts_.processes[m].gen_counter; })) {
         cur_defer_group_ = static_cast<int32_t>(g_);
     }
     // An activation start is a flush point of the group's reports (LRM 16.4.2), and the
@@ -160,9 +159,9 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
         }
     };
 
-    const uint32_t ua   = sched_state_.group_unit_anchor[g_];
+    const uint32_t ua   = design_.sched_state_.group_unit_anchor[g_];
     std::string    name = ua != SignalSlot::no_anchor
-                            ? unit_symbol(anchors_[ua]) + ".p" + std::to_string(sched_state_.proc_sched_ord[proc_index])
+                            ? unit_symbol(design_.anchors_[ua]) + ".p" + std::to_string(design_.sched_state_.proc_sched_ord[proc_index])
                             : std::string(kRootSymbol) + ".p" + std::to_string(proc_index);
     if (members.size() > 1) {
         name += ".f" + std::to_string(members.size());
@@ -203,7 +202,7 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
         b_.SetInsertPoint(next);
     };
 
-    if (sched_state_.thunk_group[g_]) {
+    if (design_.sched_state_.thunk_group[g_]) {
         const auto emit_member = [&](uint32_t m) {
             run_member(m, [&] {
                 build_member(m);
@@ -225,7 +224,7 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
     if (own_anchor_ != SignalSlot::no_anchor) {
         own_ctx_ = fn_->getArg(0);
         own_ctx_->setName("ctx");
-        state_ = sym(state_global_);
+        state_ = design_.sym(design_.state_global_);
     } else {
         state_ = fn_->getArg(0);
         state_->setName("state");
@@ -247,7 +246,7 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
     // but NOT counted for the implicit-finish countdown.
     in_reactive_home_body_ = proc.reactive_home;
     // An `expect` (LRM 16.17) permanently moves the thread to Reactive, so home_ptr must be read at each park.
-    body_home_is_runtime_ = queries_->ir_has_expect_wait(proc.ir);
+    body_home_is_runtime_ = design_.queries_->ir_has_expect_wait(proc.ir);
 
     auto* none     = llvm::ConstantTokenNone::get(ctx_);
     auto* null     = llvm::ConstantPointerNull::get(ptr_ty);
@@ -267,7 +266,7 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
         align = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_align, { b_.getInt64Ty() }), {});
     };
     const bool gc_frame =
-      std::ranges::any_of(members, [&](uint32_t m) { return queries_->frame_may_hold_gc_ref(all[m]); });
+      std::ranges::any_of(members, [&](uint32_t m) { return design_.queries_->frame_may_hold_gc_ref(all[m]); });
     if (gc_frame) {
         frame_bytes();
     }
@@ -318,7 +317,7 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
     // LRM 24.3. Program `initial` aborts count as reaching their end and branch here.
     // $finish branches straight to coro.final and is not counted.
     coro().program_end_bb = in_program_body_ ? llvm::BasicBlock::Create(ctx_, "program.end", fn_) : nullptr;
-    cur_program_inst_ = in_program_body_ ? program_inst_of(proc_index) : kNoProgramInst;
+    cur_program_inst_ = in_program_body_ ? design_.program_inst_of(proc_index) : kNoProgramInst;
 
     b_.SetInsertPoint(coro().cleanup_bb);
     if (gc_frame) {
@@ -346,14 +345,14 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
 
     b_.SetInsertPoint(start_bb);
     // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
-    if (queries_->proc_draws_rng(proc_index)) {
+    if (design_.queries_->proc_draws_rng(proc_index)) {
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, b_.CreateZExt(proc_index_value(proc_index), b_.getInt64Ty()) });
     } else {
-        rng_slot_ = sym(rng_global_);
+        rng_slot_ = design_.sym(design_.rng_global_);
     }
     // LRM 9.7.
-    pcb_ = design_uses_process_ ? proc_pcb_slot(proc_index) : nullptr;
+    pcb_ = design_.design_uses_process_ ? proc_pcb_slot(proc_index) : nullptr;
     emit_proc_publish_rng();
     emit_pcb_acts_link();
     // LRM 24.7. pcb->acts is linked after the initial suspend, so a queued program initial has no activation.
@@ -364,8 +363,8 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
           b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)), coro().program_end_bb, live);
         b_.SetInsertPoint(live);
     }
-    if (subscribed_statically(proc_index)) {
-        assert(std::ranges::all_of(members, [&](uint32_t m) { return subscribed_statically(m); }) &&
+    if (design_.subscribed_statically(proc_index)) {
+        assert(std::ranges::all_of(members, [&](uint32_t m) { return design_.subscribed_statically(m); }) &&
                "the members of a fused group are all simple_always, so none arms its wake word");
         // An always block with a sensitivity list runs body-first: resumes on a
         // trigger, runs all members, re-arms the flag, then parks again.
@@ -381,7 +380,7 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
                 lower_region(ir_->root()); // member body (per trigger)
             });
         }
-        close_group_triggers();
+        design_.close_group_triggers();
         static_sub_body_ = false;
         b_.CreateStore(b_.getInt64(0), sched_ptr_); // re-arm: ready to be woken
         emit_wait_suspend({ .kind = RT_TRACE_CTL_STATIC, .where = &trace_at }); // park until next trigger
@@ -391,7 +390,7 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
         // The forever back-edge means the shared final-suspend tail below is
         // unreachable; build it in a dead block so the IR stays well-formed.
         b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "always.exit", fn_));
-    } else if (waits_at_head(proc_index)) {
+    } else if (design_.waits_at_head(proc_index)) {
         // LRM 9.2.2, 9.4.2. Never fused, continuously active, or reactive-home.
         if (members.size() != 1 || proc.self_start || proc.starts_after_procedures || proc.reactive_home) {
             throw BackendError{ "internal: a fused, continuously active or reactive-home process parks at an "
@@ -443,15 +442,15 @@ llvm::Function* Backend::lower_group_body(const std::vector<uint32_t>& members) 
     return fn_;
 }
 
-bool Backend::is_void(Ref type) const {
+bool Emitter::is_void(Ref type) const {
     return type == mod_.pool.void_type;
 }
 
-bool Backend::abi_four_state(Ref type) const {
+bool Emitter::abi_four_state(Ref type) const {
     return mod_.pool.layout(type).domain == Domain::Four;
 }
 
-void Backend::push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, bool four) {
+void BodyEmitter::push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, bool four) {
     if (pl.fp != nullptr) {
         pl = real_to_planes(fp_of(pl));
     }
@@ -462,7 +461,7 @@ void Backend::push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, bool fo
     }
 }
 
-void Backend::push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, bool four) {
+void BodyEmitter::push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, bool four) {
     assert(lv.four_state == four && "an out / inout temp is the native slot of its domain");
     argv.push_back(lv_mm_ptr(lv));
     if (four) {
@@ -470,7 +469,7 @@ void Backend::push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue&
     }
 }
 
-llvm::Type* Backend::fn_return_ty(Ref return_type) {
+llvm::Type* Emitter::fn_return_ty(Ref return_type) {
     if (is_void(return_type)) {
         return b_.getVoidTy();
     }
@@ -483,7 +482,7 @@ llvm::Type* Backend::fn_return_ty(Ref return_type) {
 
 // The native LLVM type of a DPI-C scalar (LRM 35.5.6): the by-value C type
 // each SV scalar maps to. Wider SV types never reach here (frontend-guarded).
-llvm::Type* Backend::dpi_c_llvm_ty(DpiCType t) {
+llvm::Type* Emitter::dpi_c_llvm_ty(DpiCType t) {
     switch (t) {
         case DpiCType::Void:
             return b_.getVoidTy();
@@ -513,13 +512,13 @@ llvm::Type* Backend::dpi_c_llvm_ty(DpiCType t) {
     throw BackendError{ "internal: unknown DPI C type" };
 }
 
-bool Backend::is_dpi_vec(DpiCType ct) {
+bool Emitter::is_dpi_vec(DpiCType ct) {
     return ct == DpiCType::BitVec || ct == DpiCType::LogicVec;
 }
 
 // Declare a DPI-C import (LRM 35) as an external C function. A `pure` import
 // is marked readnone + willreturn + nounwind.
-llvm::Function* Backend::declare_dpi_import(FunctionId id) {
+llvm::Function* Emitter::declare_dpi_import(FunctionId id) {
     const Function&          f   = mod_.function(id);
     auto*                    ptr = llvm::PointerType::getUnqual(ctx_);
     std::vector<llvm::Type*> params;
@@ -548,7 +547,7 @@ llvm::Function* Backend::declare_dpi_import(FunctionId id) {
     return fn;
 }
 
-llvm::Function* Backend::declare_function(FunctionId id) {
+llvm::Function* DesignEmitter::declare_function(FunctionId id) {
     const Function& f = mod_.function(id);
     if (f.is_dpi) {
         return declare_dpi_import(id);
@@ -620,7 +619,7 @@ llvm::Function* Backend::declare_function(FunctionId id) {
     return fn;
 }
 
-llvm::Function* Backend::declare_task(FunctionId id) {
+llvm::Function* DesignEmitter::declare_task(FunctionId id) {
     const Function&          f   = mod_.function(id);
     auto*                    ptr = llvm::PointerType::getUnqual(ctx_);
     std::vector<llvm::Type*> params;
@@ -673,21 +672,21 @@ llvm::Function* Backend::declare_task(FunctionId id) {
     return fn;
 }
 
-uint32_t Backend::subroutine_anchor(const Function& f) const {
+uint32_t DesignEmitter::subroutine_anchor(const Function& f) const {
     return f.scope != Process::no_scope && f.scope < anchor_of_scope_.size() ? anchor_of_scope_[f.scope]
                                                                               : SignalSlot::no_anchor;
 }
 
-llvm::Value* Backend::callee_record(FunctionId fid) {
-    const uint32_t callee = subroutine_anchor(mod_.function(fid));
+llvm::Value* BodyEmitter::callee_record(FunctionId fid) {
+    const uint32_t callee = design_.subroutine_anchor(mod_.function(fid));
     if (callee == SignalSlot::no_anchor) {
-        return sym(state_global_);
+        return design_.sym(design_.state_global_);
     }
     if (callee == own_anchor_ && own_ctx_ != nullptr) {
         return own_ctx_;
     }
     if (own_anchor_ != SignalSlot::no_anchor && own_ctx_ != nullptr) {
-        Anchor&    a  = anchors_[own_anchor_];
+        Anchor&    a  = design_.anchors_[own_anchor_];
         const auto it = a.fn_bind_of.find(static_cast<uint32_t>(fid));
         if (it != a.fn_bind_of.end()) {
             a.fbind_used.resize(a.fn_externs.size(), 0);
@@ -695,14 +694,14 @@ llvm::Value* Backend::callee_record(FunctionId fid) {
             return own_field(a.ctx_fbind_base + it->second, llvm::PointerType::getUnqual(ctx_));
         }
     }
-    return ensure_ctx(anchors_[callee]);
+    return design_.ensure_ctx(design_.anchors_[callee]);
 }
 
-llvm::Value* Backend::dispatch_record() {
+llvm::Value* DesignEmitter::dispatch_record() {
     return sym(state_global_);
 }
 
-llvm::Function* Backend::vtable_entry(FunctionId fid) {
+llvm::Function* DesignEmitter::vtable_entry(FunctionId fid) {
     if (subroutine_anchor(mod_.function(fid)) == SignalSlot::no_anchor) {
         return sym(fn_decls_[static_cast<uint32_t>(fid)]);
     }
@@ -711,16 +710,16 @@ llvm::Function* Backend::vtable_entry(FunctionId fid) {
 
 // A virtual call cannot name the record of the instance its callee belongs to, so
 // a method of an instance is entered through a thunk that supplies the record.
-void Backend::make_vtable_entries() {
+void BodyEmitter::make_vtable_entries() {
     ModuleEnv* const real_env = env_;
-    env_                      = root_env_.get();
+    env_                      = &root_env_;
     const auto make           = [&](FunctionId fid) {
         const Function& f      = mod_.function(fid);
-        const uint32_t  anchor = subroutine_anchor(f);
-        if (anchor == SignalSlot::no_anchor || f.is_dpi || vtable_thunks_.contains(static_cast<uint32_t>(fid))) {
+        const uint32_t  anchor = design_.subroutine_anchor(f);
+        if (anchor == SignalSlot::no_anchor || f.is_dpi || design_.vtable_thunks_.contains(static_cast<uint32_t>(fid))) {
             return;
         }
-        llvm::Function* callee = fn_decls_[static_cast<uint32_t>(fid)];
+        llvm::Function* callee = design_.fn_decls_[static_cast<uint32_t>(fid)];
         auto*           thunk  = llvm::Function::Create(callee->getFunctionType(), llvm::Function::InternalLinkage,
                                                         callee->getName() + ".vt", env_->llmod);
         llvm::IRBuilder<> tb(llvm::BasicBlock::Create(ctx_, "entry", thunk));
@@ -728,14 +727,14 @@ void Backend::make_vtable_entries() {
         for (llvm::Argument& arg : thunk->args()) {
             args.push_back(&arg);
         }
-        args[0]    = ensure_ctx(anchors_[anchor]);
-        auto* call = tb.CreateCall(callee->getFunctionType(), sym(callee), args);
+        args[0]    = design_.ensure_ctx(design_.anchors_[anchor]);
+        auto* call = tb.CreateCall(callee->getFunctionType(), design_.sym(callee), args);
         if (callee->getReturnType()->isVoidTy()) {
             tb.CreateRetVoid();
         } else {
             tb.CreateRet(call);
         }
-        vtable_thunks_.emplace(static_cast<uint32_t>(fid), thunk);
+        design_.vtable_thunks_.emplace(static_cast<uint32_t>(fid), thunk);
     };
     for (const ClassDesc& cd : mod_.class_descs()) {
         for (const FunctionId fid : cd.slots) {
@@ -748,7 +747,7 @@ void Backend::make_vtable_entries() {
     env_ = real_env;
 }
 
-void Backend::reserve_export_records() {
+void DesignEmitter::reserve_export_records() {
     for (const DpiExport& e : mod_.dpi_exports) {
         if (const uint32_t anchor = subroutine_anchor(mod_.function(e.func)); anchor != SignalSlot::no_anchor) {
             ensure_ctx(anchors_[anchor]);
@@ -756,7 +755,7 @@ void Backend::reserve_export_records() {
     }
 }
 
-uint32_t Backend::formal_param_count(const Function& f, size_t k) const {
+uint32_t DesignEmitter::formal_param_count(const Function& f, size_t k) const {
     if (!f.arg_dirs.empty() && f.arg_dirs[k] == ArgDir::Ref) {
         return 2 + (is_queue_type(f.param_types[k]) ? 1 : 0) + (design_ref_wake_ ? 2 : 0);
     }
@@ -774,11 +773,11 @@ uint32_t Backend::formal_param_count(const Function& f, size_t k) const {
 
 // LLVM arg index of the `home` parameter. Both `proc` and `home` are always present
 // so no body's formal position depends on what the rest of the design does.
-uint32_t Backend::home_param_index(bool is_task) const {
+uint32_t Emitter::home_param_index(bool is_task) const {
     return is_task ? 4u : 3u;
 }
 
-std::vector<uint32_t> Backend::param_indices(const Function& f) const {
+std::vector<uint32_t> DesignEmitter::param_indices(const Function& f) const {
     std::vector<uint32_t> idx(f.param_types.size());
     uint32_t              cur = home_param_index(f.is_task) + 1;
     for (size_t k = 0; k < f.param_types.size(); ++k) {
@@ -788,7 +787,7 @@ std::vector<uint32_t> Backend::param_indices(const Function& f) const {
     return idx;
 }
 
-uint32_t Backend::task_record_param(const Function& f) const {
+uint32_t DesignEmitter::task_record_param(const Function& f) const {
     const auto idx = param_indices(f);
     if (idx.empty()) {
         return home_param_index(/*is_task=*/true) + 1;
@@ -796,7 +795,7 @@ uint32_t Backend::task_record_param(const Function& f) const {
     return idx.back() + formal_param_count(f, f.param_types.size() - 1);
 }
 
-void Backend::build_frame_layout(const Function& f) {
+void BodyEmitter::build_frame_layout(const Function& f) {
     const size_t n = f.local_types.size();
     frame_slots_.assign(n, FrameSlot{});
     ref_ptr_.assign(n, RefBinding{});
@@ -812,7 +811,7 @@ void Backend::build_frame_layout(const Function& f) {
         // For a ref formal the frame field is unused and local_lvalue rebases onto the passed pointer.
         if (needs_agg_storage(f.local_types[i]) || is_agg_abi(f.local_types[i])) {
             frame_slots_[i].is_agg     = true;
-            frame_slots_[i].storage_ty = agg_storage_ty(f.local_types[i]);
+            frame_slots_[i].storage_ty = design_.agg_storage_ty(f.local_types[i]);
             fields[i]                  = frame_slots_[i].storage_ty;
             continue;
         }
@@ -833,15 +832,15 @@ void Backend::build_frame_layout(const Function& f) {
             fields[i]                   = frame_slots_[i].slot_ty;
             continue;
         }
-        frame_slots_[i].slot_ty = slot_type(frame_slots_[i].width, frame_slots_[i].four_state,
+        frame_slots_[i].slot_ty = design_.slot_type(frame_slots_[i].width, frame_slots_[i].four_state,
                                             frame_slots_[i].four_state);
         fields[i]               = frame_slots_[i].slot_ty;
     }
-    frame_ty_ = llvm::StructType::create(ctx_, fields, subroutine_base(f) + ".fn." + f.name + ".frame");
+    frame_ty_ = llvm::StructType::create(ctx_, fields, design_.subroutine_base(f) + ".fn." + f.name + ".frame");
 }
 
 // 4-state locals power up X, 2-state 0.
-void Backend::init_frame() {
+void BodyEmitter::init_frame() {
     for (uint32_t i = 0; i < frame_slots_.size(); ++i) {
         const FrameSlot& s    = frame_slots_[i];
         // A ref formal's field is dead (accesses redirect to the actual); no init.
@@ -883,7 +882,7 @@ void Backend::init_frame() {
 
 // Release every string and container local owned by the current body. Strings are
 // tested together: their flag bytes are OR-ed to skip releases when none owns a buffer.
-void Backend::deinit_body_strings() {
+void BodyEmitter::deinit_body_strings() {
     const auto each_string = [&](const auto& visit) {
         for (uint32_t i = 0; i < frame_slots_.size(); ++i) {
             // Ref formals borrow the caller's storage and must not be freed here.
@@ -947,34 +946,33 @@ void Backend::deinit_body_strings() {
         }
         // The aggregate case: agg_storage_ty is the same mirror build_agg_elem_temps
         // allocated the buffer as, so the container-leaf offsets match the Add's.
-        emit_gc_container_roots(GcRootOp::Remove, type, temp, agg_storage_ty(type));
+        emit_gc_container_roots(GcRootOp::Remove, type, temp, design_.agg_storage_ty(type));
         std::vector<llvm::Value*> path;
-        emit_agg_deinit(type, temp, path, agg_storage_ty(type));
+        emit_agg_deinit(type, temp, path, design_.agg_storage_ty(type));
     }
 }
 
 // Lower a function body. Every exit goes through one epilogue: `fn.copyout` copies
 // output / inout formals back (LRM 13.5) and falls into `fn.teardown`.
-void Backend::lower_function(FunctionId id) {
+void BodyEmitter::lower_function(FunctionId id) {
     const Function& f = mod_.function(id);
     if (f.is_dpi) {
         return;
     }
-    const BodyScope body(*this, BodyKind::Function);
     fn_exit_.emplace();
-    own_anchor_      = subroutine_anchor(f);
+    own_anchor_      = design_.subroutine_anchor(f);
     cur_fn_          = &f;
-    cur_sub_ordinal_ = subroutine_home_[static_cast<uint32_t>(id)].ordinal;
+    cur_sub_ordinal_ = design_.subroutine_home_[static_cast<uint32_t>(id)].ordinal;
     // LRM 24.3.1.
-    in_reactive_home_fn_ = queries_->is_reactive_home_fn(id);
-    cur_program_inst_    = program_exit_owner_of(id);
+    in_reactive_home_fn_ = design_.queries_->is_reactive_home_fn(id);
+    cur_program_inst_    = design_.program_exit_owner_of(id);
     // Take the home from the calling thread when reached from both reactive and ordinary
     // code (LRM 24.3.1), or when an `expect` can move it mid-body (LRM 16.17).
-    body_home_is_runtime_ = queries_->is_shared_home_fn(id) || queries_->ir_has_expect_wait(f.ir);
-    param_llvm_index_     = param_indices(f);
+    body_home_is_runtime_ = design_.queries_->is_shared_home_fn(id) || design_.queries_->ir_has_expect_wait(f.ir);
+    param_llvm_index_     = design_.param_indices(f);
     build_frame_layout(f);
 
-    fn_ = fn_decls_[static_cast<uint32_t>(id)];
+    fn_ = design_.fn_decls_[static_cast<uint32_t>(id)];
     begin_member(f.ir);
 
     auto* entry = llvm::BasicBlock::Create(ctx_, "entry", fn_);
@@ -982,7 +980,7 @@ void Backend::lower_function(FunctionId id) {
     if (own_anchor_ != SignalSlot::no_anchor) {
         own_ctx_ = fn_->getArg(0);
         own_ctx_->setName("ctx");
-        state_ = sym(state_global_);
+        state_ = design_.sym(design_.state_global_);
     } else {
         state_ = fn_->getArg(0);
         state_->setName("state");
@@ -990,14 +988,14 @@ void Backend::lower_function(FunctionId id) {
     rng_slot_ = fn_->getArg(1);
     rng_slot_->setName("rng");
     fn_->getArg(2)->setName("proc");
-    if (design_uses_process_) {
+    if (design_.design_uses_process_) {
         pcb_ = fn_->getArg(2);
     }
     fn_->getArg(home_param_index(/*is_task=*/false))->setName("home");
-    if (queries_->design_uses_home_arg()) {
+    if (design_.queries_->design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/false));
     }
-    wheel_ = sched_state_.wheel_gv != nullptr ? sym(sched_state_.wheel_gv) : nullptr;
+    wheel_ = design_.sched_state_.wheel_gv != nullptr ? design_.sym(design_.sched_state_.wheel_gv) : nullptr;
 
     frame_ = b_.CreateAlloca(frame_ty_, nullptr, "frame");
     fn_exit_->result =
@@ -1045,7 +1043,7 @@ void Backend::lower_function(FunctionId id) {
 }
 
 // LRM 13.5.
-void Backend::emit_agg_copyin(const Function& f) {
+void BodyEmitter::emit_agg_copyin(const Function& f) {
     for (uint32_t k = 0; k < f.param_types.size(); ++k) {
         if (!is_agg_abi(f.param_types[k])) {
             continue;
@@ -1065,11 +1063,11 @@ void Backend::emit_agg_copyin(const Function& f) {
 }
 
 // LRM 25.9. A subroutine called through a virtual interface runs against the record it is passed.
-void Backend::arm_body_ctx() {
+void BodyEmitter::arm_body_ctx() {
     if (!cur_fn_->takes_iface_ctx) {
         return;
     }
-    const SignalSlot& s = slot_of(cur_fn_->ctx_member);
+    const SignalSlot& s = design_.slot_of(cur_fn_->ctx_member);
     // Read the handle from its frame Local, not the raw packed ABI parameter.
     llvm::Value* handle =
       b_.CreateLoad(int_ty(64), b_.CreateStructGEP(frame_ty_, frame_, 0), "vif.ctx");
@@ -1078,27 +1076,26 @@ void Backend::arm_body_ctx() {
     ctx_override_anchor_ = s.anchor;
 }
 
-void Backend::lower_task(FunctionId id) {
+void BodyEmitter::lower_task(FunctionId id) {
     const Function& f = mod_.function(id);
-    const BodyScope body(*this, BodyKind::Task);
     coro_.emplace();
     cur_fn_           = &f;
-    cur_sub_ordinal_  = subroutine_home_[static_cast<uint32_t>(id)].ordinal;
-    in_reactive_home_fn_  = queries_->is_reactive_home_fn(id);
-    cur_program_inst_     = program_exit_owner_of(id);
-    body_home_is_runtime_ = queries_->is_shared_home_fn(id) || queries_->ir_has_expect_wait(f.ir);
-    param_llvm_index_     = param_indices(f);
+    cur_sub_ordinal_  = design_.subroutine_home_[static_cast<uint32_t>(id)].ordinal;
+    in_reactive_home_fn_  = design_.queries_->is_reactive_home_fn(id);
+    cur_program_inst_     = design_.program_exit_owner_of(id);
+    body_home_is_runtime_ = design_.queries_->is_shared_home_fn(id) || design_.queries_->ir_has_expect_wait(f.ir);
+    param_llvm_index_     = design_.param_indices(f);
     build_frame_layout(f);
 
-    fn_ = fn_decls_[static_cast<uint32_t>(id)];
+    fn_ = design_.fn_decls_[static_cast<uint32_t>(id)];
     begin_member(f.ir);
 
     auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
-    own_anchor_  = subroutine_anchor(f);
+    own_anchor_  = design_.subroutine_anchor(f);
     if (own_anchor_ != SignalSlot::no_anchor) {
         own_ctx_ = fn_->getArg(0);
         own_ctx_->setName("ctx");
-        state_ = sym(state_global_);
+        state_ = design_.sym(design_.state_global_);
     } else {
         state_ = fn_->getArg(0);
         state_->setName("state");
@@ -1123,7 +1120,7 @@ void Backend::lower_task(FunctionId id) {
         size  = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_size, { b_.getInt64Ty() }), {});
         align = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_align, { b_.getInt64Ty() }), {});
     };
-    const bool gc_frame = queries_->frame_may_hold_gc_ref(f);
+    const bool gc_frame = design_.queries_->frame_may_hold_gc_ref(f);
     if (gc_frame) {
         frame_bytes();
     }
@@ -1150,12 +1147,12 @@ void Backend::lower_task(FunctionId id) {
     sched_ptr_ = b_.CreateAlloca(sched_word_ty(), nullptr, "task_sched");
     // LRM 16.4.2. Read in the ramp while the caller is running; republish after each park.
     llvm::Value* gen_cell = nullptr;
-    if (decls_.gen_gv != nullptr && fn_needs_gen(id)) {
+    if (decls_.gen_gv != nullptr && design_.fn_needs_gen(id)) {
         gen_slot_ = b_.CreateAlloca(raw_ptr_ty(), nullptr, "gen");
         llvm::Value* init;
-        if (f.is_fork_child && facts_.fn_report[static_cast<uint32_t>(id)] != 0) {
+        if (f.is_fork_child && design_.facts_.fn_report[static_cast<uint32_t>(id)] != 0) {
             gen_cell = init = b_.CreateCall(RUNTIME_FN(rt_gen_cell_alloc), {});
-        } else if (f.is_fork_child || gen_root_[static_cast<uint32_t>(id)] != 0) {
+        } else if (f.is_fork_child || design_.gen_root_[static_cast<uint32_t>(id)] != 0) {
             init = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
         } else {
             init = load_gen();
@@ -1165,12 +1162,12 @@ void Backend::lower_task(FunctionId id) {
     // And, for a task some `disable` names, this activation's list node — same
     // placement and for the same reason: a `disable` reads it while we are parked.
     coro().disable_node =
-      f.disable_target != kNoDisableTarget ? b_.CreateAlloca(disable_node_ty(), nullptr, "disable_node") : nullptr;
+      f.disable_target != kNoDisableTarget ? b_.CreateAlloca(design_.disable_node_ty(), nullptr, "disable_node") : nullptr;
     // The RNG (LRM 18.13). A fork child or runtime-ramped body seeds its own state
     // from one draw (LRM 18.14.1), since it can outlive the ramp.
     rng_slot_ = fn_->getArg(1);
     rng_slot_->setName("rng");
-    if (queries_->fn_owns_rng(id)) {
+    if (design_.queries_->fn_owns_rng(id)) {
         llvm::Value* seed = emit_xoshiro_next(rng_slot_);
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });
@@ -1178,7 +1175,7 @@ void Backend::lower_task(FunctionId id) {
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
     // as a child of the spawning thread. A plain task carries the caller's block (LRM 13.3).
     fn_->getArg(3)->setName("proc");
-    if (design_uses_process_) {
+    if (design_.design_uses_process_) {
         llvm::Value* caller = fn_->getArg(3);
         pcb_ = f.is_fork_child ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
         if (f.is_fork_child) {
@@ -1188,17 +1185,17 @@ void Backend::lower_task(FunctionId id) {
     // The calling thread's home region (LRM 24.3.1). Read in the ramp; spilled to
     // the frame by home_ptr so it survives every suspend.
     fn_->getArg(home_param_index(/*is_task=*/true))->setName("home");
-    if (queries_->design_uses_home_arg()) {
+    if (design_.queries_->design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/true));
     }
     // LRM 9.6.2. Join enclosing block target lists in the ramp so a disable hits queued children.
     // Publish a 1 scheduled flag while queued so force-wake only marks without double-pushing.
-    if (f.is_fork_child && design_uses_disable_ && !f.fork_targets.empty()) {
+    if (f.is_fork_child && design_.design_uses_disable_ && !f.fork_targets.empty()) {
         llvm::IRBuilder<>  ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         llvm::Value* const spawn_sched = ab.CreateAlloca(sched_word_ty(), nullptr, "spawn_sched");
         b_.CreateStore(b_.getInt64(1), spawn_sched);
         for (const uint32_t target : f.fork_targets) {
-            llvm::Value* node = ab.CreateAlloca(disable_node_ty(), nullptr, "fork_node");
+            llvm::Value* node = ab.CreateAlloca(design_.disable_node_ty(), nullptr, "fork_node");
             emit_disable_link(target, node, spawn_sched, /*ends_thread=*/true);
             coro().fork_disable_nodes.emplace_back(target, node);
         }
@@ -1257,19 +1254,19 @@ void Backend::lower_task(FunctionId id) {
     }
     emit_pcb_acts_link();
     // A fork child or a runtime-ramped body is its own thread: publish its generation.
-    if (gen_slot_ != nullptr && (f.is_fork_child || gen_root_[static_cast<uint32_t>(id)] != 0)) {
+    if (gen_slot_ != nullptr && (f.is_fork_child || design_.gen_root_[static_cast<uint32_t>(id)] != 0)) {
         store_gen(b_.CreateLoad(raw_ptr_ty(), gen_slot_));
     }
     if (!coro().fork_disable_nodes.empty()) {
         // The body is starting: publish the real scheduled flag in place of the one the
         // ramp held at 1 ...
         for (const auto& [target, node] : coro().fork_disable_nodes) {
-            b_.CreateStore(sched_ptr_, b_.CreateStructGEP(disable_node_ty(), node, 4));
+            b_.CreateStore(sched_ptr_, b_.CreateStructGEP(design_.disable_node_ty(), node, 4));
         }
         // Exit immediately if disabled while queued, before any other poll runs.
         for (const auto& [target, node] : coro().fork_disable_nodes) {
             auto*        alive = llvm::BasicBlock::Create(ctx_, "fork.child.enabled", fn_);
-            llvm::Value* mark  = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5));
+            llvm::Value* mark  = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), node, 5));
             b_.CreateCondBr(b_.CreateICmpNE(mark, b_.getInt32(0)), epilogue_bb, alive);
             b_.SetInsertPoint(alive);
         }
@@ -1297,8 +1294,8 @@ void Backend::lower_task(FunctionId id) {
         auto* skip = llvm::BasicBlock::Create(ctx_, "task.copyout.skip", fn_);
         auto* copy = llvm::BasicBlock::Create(ctx_, "task.copyout", fn_);
         llvm::Value* aborted =
-          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), coro().disable_node, 5));
-        if (design_uses_status_ && pcb_ != nullptr && !f.is_fork_child) {
+          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), coro().disable_node, 5));
+        if (design_.design_uses_status_ && pcb_ != nullptr && !f.is_fork_child) {
             // Tell a fork branch that is directly this task (emit_proc_disable_kill) whether a
             // `disable` ended the activation: its thread was then terminated, not finished.
             llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
@@ -1328,13 +1325,13 @@ void Backend::lower_task(FunctionId id) {
         emit_proc_disable_kill();
         emit_proc_complete();
     }
-    llvm::Value* rec    = fn_->getArg(task_record_param(f));
+    llvm::Value* rec    = fn_->getArg(design_.task_record_param(f));
     auto*        has_bb = llvm::BasicBlock::Create(ctx_, "task.wake", fn_);
     if (f.is_fork_child) {
         // Fork-child epilogue (LRM 9.3.2). Decrement the shared live count and
         // resume the parent iff this is the due completion.
-        const bool   heap   = f.fork_kind != ForkKind::Join || design_uses_process_;
-        auto*        rty    = fork_record_ty(heap);
+        const bool   heap   = f.fork_kind != ForkKind::Join || design_.design_uses_process_;
+        auto*        rty    = design_.fork_record_ty(heap);
         auto*        cntp   = b_.CreateStructGEP(rty, rec, 0);
         llvm::Value* cnt    = b_.CreateSub(b_.CreateLoad(b_.getInt32Ty(), cntp), b_.getInt32(1));
         // The completion is reported to the record before it is counted, so before the wake it may
@@ -1378,7 +1375,7 @@ void Backend::lower_task(FunctionId id) {
 
 // Record each ref formal's pointer and witness chain into ref_ptr_ so local_lvalue
 // aliases the actual's storage live. A ref formal takes no copy-in / copy-out.
-void Backend::bind_ref_formals(const Function& f) {
+void BodyEmitter::bind_ref_formals(const Function& f) {
     for (uint32_t k = 0; k < f.param_types.size(); ++k) {
         if (f.arg_dirs.empty() || f.arg_dirs[k] != ArgDir::Ref) {
             continue;
@@ -1390,7 +1387,7 @@ void Backend::bind_ref_formals(const Function& f) {
         if (is_queue_type(f.param_types[k])) {
             ref_ptr_[k].bound = fn_->getArg(next++);
         }
-        if (design_ref_wake_) {
+        if (design_.design_ref_wake_) {
             ref_ptr_[k].wake_fn  = fn_->getArg(next);
             ref_ptr_[k].wake_ctx = fn_->getArg(next + 1);
         }
@@ -1400,7 +1397,7 @@ void Backend::bind_ref_formals(const Function& f) {
     }
 }
 
-void Backend::emit_copyin(const Function& f) {
+void BodyEmitter::emit_copyin(const Function& f) {
     for (uint32_t k = 0; k < f.param_types.size(); ++k) {
         if (is_agg_abi(f.param_types[k])) {
             continue;
@@ -1446,7 +1443,7 @@ void Backend::emit_copyin(const Function& f) {
 }
 
 // LRM 13.5.
-void Backend::emit_copyout(const Function& f) {
+void BodyEmitter::emit_copyout(const Function& f) {
     for (uint32_t k = 0; k < f.param_types.size(); ++k) {
         // In needs no copy-out; a ref formal is live (aliased), never copied back.
         if (f.arg_dirs[k] == ArgDir::In || f.arg_dirs[k] == ArgDir::Ref) {
@@ -1456,17 +1453,17 @@ void Backend::emit_copyout(const Function& f) {
         if (is_agg_abi(f.param_types[k])) {
             // The actual may be a class property or design state, which the caller
             // cannot have remembered for a store that happens now.
-            if (queries_->reaches_class_handle(f.param_types[k])) {
+            if (design_.queries_->reaches_class_handle(f.param_types[k])) {
                 emit_gc_note_ref_store(fn_->getArg(base),
                                        nullptr,
-                                       env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(f.param_types[k])));
+                                       env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(f.param_types[k])));
             }
             emit_agg_storage_copy(fn_->getArg(base),
                                   b_.CreateStructGEP(frame_ty_, frame_, k), f.param_types[k]);
             continue;
         }
         if (is_handle_type(f.param_types[k])) {
-            if (queries_->reaches_class_handle(f.param_types[k])) {
+            if (design_.queries_->reaches_class_handle(f.param_types[k])) {
                 emit_gc_note_ref_store(fn_->getArg(base),
                                        nullptr,
                                        env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(f.param_types[k])));
@@ -1483,7 +1480,7 @@ void Backend::emit_copyout(const Function& f) {
         const Plane v = lower_load(local_lvalue(k));
         // A class or event handle is one word stored through the caller's pointer, which in a
         // process is a state signal, so the store is logged here (rt_gc_note_ref_store).
-        if (queries_->reaches_class_handle(f.param_types[k])) {
+        if (design_.queries_->reaches_class_handle(f.param_types[k])) {
             emit_gc_note_ref_store(fn_->getArg(base), nullptr, sizeof(void*));
         }
         b_.CreateStore(v.mm, fn_->getArg(base));
@@ -1493,7 +1490,7 @@ void Backend::emit_copyout(const Function& f) {
     }
 }
 
-void Backend::lower_ret_void() {
+void BodyEmitter::lower_ret_void() {
     if (kind_ == BodyKind::Task) {
         b_.CreateBr(leave_blocks(0, coro().epilogue_bb));
         return;
@@ -1502,7 +1499,7 @@ void Backend::lower_ret_void() {
 }
 
 // LRM 13.5.1. Deliver the result before copying out output and inout formals.
-void Backend::lower_ret(Index value) {
+void BodyEmitter::lower_ret(Index value) {
     if (is_string_type(cur_fn_->return_type) && !is_agg_abi(cur_fn_->return_type)) {
         // The value may be one of the body's strings, which the epilogue releases.
         b_.CreateCall(RUNTIME_FN(rt_string_assign), { fn_->getArg(fn_->arg_size() - 1), str_of(value),
@@ -1540,28 +1537,28 @@ void Backend::lower_ret(Index value) {
     b_.CreateBr(fn_exit_->copyout_bb);
 }
 
-void Backend::lower_call_inst(Index i) {
+void BodyEmitter::lower_call_inst(Index i) {
     const auto      ci = ir_->extra_data<CallInfo>(ir_->payload(i).extra);
     const Function& f  = mod_.function(ci.func);
     if (f.is_dpi) {
         lower_dpi_call(i, ci, f);
         // A DPI import can call back into an export that calls $finish, so test rt_finishing after it.
-        emit_finish_check(callee_may_finish(ci.func));
+        emit_finish_check(design_.callee_may_finish(ci.func));
         return;
     }
-    llvm::Function* cf = sym(fn_decls_[static_cast<uint32_t>(ci.func)]);
+    llvm::Function* cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(ci.func)]);
     lower_call_common(i, f, cf->getFunctionType(), cf, callee_record(ci.func), ci.args);
-    emit_finish_check(callee_may_finish(ci.func));
+    emit_finish_check(design_.callee_may_finish(ci.func));
 }
 
 // Lower a virtual method call (LRM 8.20). The null guard matches LRM 8.4.
-llvm::Value* Backend::load_vtable_callee(const VirtualCallInfo& vci, Index at) {
+llvm::Value* BodyEmitter::load_vtable_callee(const VirtualCallInfo& vci, Index at) {
     const std::span<const Index> args   = ir_->region(vci.args);
     llvm::Value*                 handle = must_of(args[0]);
     emit_null_handle_check(handle, at);
     llvm::Value* body = b_.CreateIntToPtr(handle, raw_ptr_ty());
     llvm::Value* vptr = b_.CreateLoad(
-        raw_ptr_ty(), b_.CreateStructGEP(class_body_ty(vci.class_ref), body, 0));
+        raw_ptr_ty(), b_.CreateStructGEP(design_.class_body_ty(vci.class_ref), body, 0));
     if (vci.iface_index != kNoIface) {
         // LRM 8.26. The interface method table sits at a constant negative offset from the vptr.
         const int64_t off = desc_field_vptr_offset(/*field=*/0) +
@@ -1573,16 +1570,16 @@ llvm::Value* Backend::load_vtable_callee(const VirtualCallInfo& vci, Index at) {
     return b_.CreateLoad(raw_ptr_ty(), slot);
 }
 
-void Backend::lower_virtual_call_inst(Index i) {
+void BodyEmitter::lower_virtual_call_inst(Index i) {
     const auto      vci  = ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra);
     const Function& f    = mod_.function(vci.func); // signature shared by all overrides
     llvm::FunctionType* fnty =
-        fn_decls_[static_cast<uint32_t>(vci.func)]->getFunctionType();
-    lower_call_common(i, f, fnty, load_vtable_callee(vci, i), dispatch_record(), vci.args);
-    emit_finish_check(virtual_call_may_finish());
+        design_.fn_decls_[static_cast<uint32_t>(vci.func)]->getFunctionType();
+    lower_call_common(i, f, fnty, load_vtable_callee(vci, i), design_.dispatch_record(), vci.args);
+    emit_finish_check(design_.virtual_call_may_finish());
 }
 
-void Backend::lower_call_common(Index               i,
+void BodyEmitter::lower_call_common(Index               i,
                                 const Function&     f,
                                 llvm::FunctionType* fnty,
                                 llvm::Value*        callee,
@@ -1646,7 +1643,7 @@ void Backend::lower_call_common(Index               i,
     }
     if (is_agg_abi(f.return_type)) {
         // Managed-leaf results use a body-lifetime buffer so leaves are constructed and released at exit.
-        auto*        st  = agg_storage_ty(f.return_type);
+        auto*        st  = design_.agg_storage_ty(f.return_type);
         llvm::Value* tmp = member_.agg_elem_rets[static_cast<uint32_t>(i)];
         if (tmp == nullptr) {
             tmp = b_.CreateAlloca(st, nullptr, "call.agg.ret");
@@ -1700,13 +1697,13 @@ void Backend::lower_call_common(Index               i,
 
 // Whether a task enable passes the callee a pointer into this frame that the callee
 // can store a class handle through while this coroutine is parked.
-bool Backend::task_call_opens_frame(const Function& tf, std::span<const Index> args) {
+bool BodyEmitter::task_call_opens_frame(const Function& tf, std::span<const Index> args) {
     for (uint32_t k = 0; k < args.size(); ++k) {
         if (tf.arg_dirs[k] == ArgDir::In) {
             continue;
         }
         const Ref type = tf.param_types[k];
-        if (!queries_->reaches_class_handle(type) || is_handle_type(type)) {
+        if (!design_.queries_->reaches_class_handle(type) || is_handle_type(type)) {
             continue;
         }
         // The object or signal a place lies in is its root's, whatever is selected of it.
@@ -1720,17 +1717,17 @@ bool Backend::task_call_opens_frame(const Function& tf, std::span<const Index> a
 }
 
 // LRM 13.3.
-void Backend::lower_task_call_inst(Index i) {
+void BodyEmitter::lower_task_call_inst(Index i) {
     const bool          virt = ir_->tag(i) == Inst::Tag::TaskCallVirtual;
     const FunctionId    fid  = virt ? ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra).func
                                     : ir_->extra_data<TaskCallInfo>(ir_->payload(i).extra).func;
     const ExtraSlice    argslice = virt ? ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra).args
                                         : ir_->extra_data<TaskCallInfo>(ir_->payload(i).extra).args;
     const Function&     tf   = mod_.function(fid);
-    llvm::FunctionType* fnty = fn_decls_[static_cast<uint32_t>(fid)]->getFunctionType();
+    llvm::FunctionType* fnty = design_.fn_decls_[static_cast<uint32_t>(fid)]->getFunctionType();
     llvm::Value*        cf =
         virt ? load_vtable_callee(ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra), i)
-             : static_cast<llvm::Value*>(sym(fn_decls_[static_cast<uint32_t>(fid)]));
+             : static_cast<llvm::Value*>(design_.sym(design_.fn_decls_[static_cast<uint32_t>(fid)]));
     auto*           ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto*           null   = llvm::ConstantPointerNull::get(ptr_ty);
 
@@ -1744,7 +1741,7 @@ void Backend::lower_task_call_inst(Index i) {
                                         tf.name, args.size(), tf.param_types.size()) };
     }
     std::vector<llvm::Value*>    argv;
-    argv.push_back(virt ? dispatch_record() : callee_record(fid));
+    argv.push_back(virt ? design_.dispatch_record() : callee_record(fid));
     argv.push_back(rng_slot_);
     argv.push_back(wheel_);
     argv.push_back(proc_arg());
@@ -1804,7 +1801,7 @@ void Backend::lower_task_call_inst(Index i) {
     emit_trace_spawn(b_, task_hdl, RT_TRACE_ORG_TASK, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     // Hold the scheduled flag set during the inline run so a disable or kill only marks
     // without double-pushing this frame onto the drain.
-    if (park_claim_wanted() && sched_ptr_ != nullptr) {
+    if (design_.park_claim_wanted() && sched_ptr_ != nullptr) {
         b_.CreateStore(b_.getInt64(1), sched_ptr_);
     }
     emit_trace_dispatch(b_, task_hdl, RT_TRACE_INLINE);
@@ -1835,12 +1832,12 @@ void Backend::lower_task_call_inst(Index i) {
     for (auto& [lv, snap] : ref_svc) {
         service_after_write(lv, snap);
     }
-    emit_finish_check(virt ? virtual_call_may_finish() : callee_may_finish(fid));
+    emit_finish_check(virt ? design_.virtual_call_may_finish() : design_.callee_may_finish(fid));
 }
 
 // Build the runtime rt_arg[] descriptor array for every $display-family call.
 // Returns the descriptor array pointer (null when there are no operands).
-llvm::Value* Backend::build_rt_args(std::span<const Index> args, std::span<const uint32_t> signs) {
+llvm::Value* BodyEmitter::build_rt_args(std::span<const Index> args, std::span<const uint32_t> signs) {
     const auto n = static_cast<uint32_t>(args.size());
     assert(signs.size() == args.size());
     if (n == 0) {

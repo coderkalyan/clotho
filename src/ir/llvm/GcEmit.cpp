@@ -1,23 +1,23 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
-uint32_t Backend::gc_frame_off(unsigned field) {
+uint32_t Emitter::gc_frame_off(unsigned field) {
     assert(field < gc_frame_ty()->getNumElements() && "a frame field index is in range");
     const auto* sl = env_->llmod.getDataLayout().getStructLayout(gc_frame_ty());
     return static_cast<uint32_t>(sl->getElementOffset(field));
 }
 
 // Validated against rt_gc_mutator_bytes() at startup.
-int32_t Backend::gc_mutator_bytes() {
+int32_t Emitter::gc_mutator_bytes() {
     const uint64_t sz = env_->llmod.getDataLayout().getTypeAllocSize(gc_mutator_ty());
     assert(sz >= sizeof(void*) && "the mutator holds at least one field");
     assert(sz % sizeof(void*) == 0 && "a pointer-bearing LP64 struct is word-sized");
     return static_cast<int32_t>(sz);
 }
 
-uint32_t Backend::gc_mut_off(GcMutField f) {
+uint32_t Emitter::gc_mut_off(GcMutField f) {
     const auto     idx = static_cast<unsigned>(f);
     const auto&    dl  = env_->llmod.getDataLayout();
     const uint64_t off = dl.getStructLayout(gc_mutator_ty())->getElementOffset(idx);
@@ -30,7 +30,7 @@ uint32_t Backend::gc_mut_off(GcMutField f) {
 }
 
 // `cursor` is field 0, so its address is the mutator pointer itself.
-llvm::Value* Backend::gc_mut_ptr(GcMutField f, const char* nm) {
+llvm::Value* BodyEmitter::gc_mut_ptr(GcMutField f, const char* nm) {
     llvm::Value*   mut = gc_mutator_cur();
     const uint32_t off = gc_mut_off(f);
     assert(mut != nullptr && "the mutator pointer is hoisted before any field access");
@@ -40,14 +40,14 @@ llvm::Value* Backend::gc_mut_ptr(GcMutField f, const char* nm) {
 }
 
 // Validated by rt_gc_init.
-int32_t Backend::gc_mutator_request_offset() {
+int32_t Emitter::gc_mutator_request_offset() {
     const uint32_t off = gc_mut_off(GcMutField::Request);
     assert(off % sizeof(uint32_t) == 0 && "the request flag is a naturally aligned i32");
     return static_cast<int32_t>(off);
 }
 
 // Empty list yields null (paired with a zero count).
-llvm::Constant* Backend::gc_offsets_global(const std::vector<uint32_t>& offsets, const std::string& nm) {
+llvm::Constant* Emitter::gc_offsets_global(const std::vector<uint32_t>& offsets, const std::string& nm) {
     if (offsets.empty()) {
         return llvm::Constant::getNullValue(raw_ptr_ty());
     }
@@ -66,7 +66,7 @@ llvm::Constant* Backend::gc_offsets_global(const std::vector<uint32_t>& offsets,
 
 // LRM 7.8.3. Serialized layout (not storage layout): the bytes rt_key_encode makes of the
 // table collect_key_fields builds for the same type, arm for arm.
-bool Backend::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip) {
+bool Emitter::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip) {
     static constexpr size_t npos = ~size_t{ 0 };
     const auto skip = [&](uint32_t bytes) {
         if (last_skip != npos) {
@@ -138,12 +138,12 @@ bool Backend::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip)
 
 // LRM 8.3, 8.16, 8.20. Field 0 is always the descriptor pointer so prefix layout
 // and upcasts stay uniform across every hierarchy.
-uint32_t Backend::class_header_words(Ref class_ref) const {
+uint32_t Emitter::class_header_words(Ref class_ref) const {
     const Type& t = std::get<Type>(mod_.pool.get(class_ref));
     return t.kind == Type::Kind::Class ? 1u : 0u;
 }
 
-llvm::StructType* Backend::class_body_ty(Ref class_ref) {
+llvm::StructType* DesignEmitter::class_body_ty(Ref class_ref) {
     const auto key = static_cast<uint32_t>(class_ref);
     if (const auto it = decls_.class_body_ty.find(key); it != decls_.class_body_ty.end()) {
         return it->second;
@@ -161,7 +161,7 @@ llvm::StructType* Backend::class_body_ty(Ref class_ref) {
 
 // LRM 8.26. The object header points at vtable slot 0; display, trace map, interface
 // bitmap, and interface method table sit at constant negative offsets from the vptr.
-llvm::StructType* Backend::class_desc_ty(size_t slots) {
+llvm::StructType* Emitter::class_desc_ty(size_t slots) {
     auto* display = llvm::ArrayType::get(b_.getInt32Ty(), kMaxClassDepth);
     auto* vtable  = llvm::ArrayType::get(raw_ptr_ty(), slots);
     if (mod_.iface_count == 0) {
@@ -172,19 +172,19 @@ llvm::StructType* Backend::class_desc_ty(size_t slots) {
     return llvm::StructType::get(ctx_, { islots, impl, raw_ptr_ty(), display, vtable });
 }
 
-uint32_t Backend::iface_bitmap_words() const {
+uint32_t Emitter::iface_bitmap_words() const {
     return (mod_.iface_count + 63) / 64;
 }
 
-unsigned Backend::desc_map_field() const {
+unsigned Emitter::desc_map_field() const {
     return mod_.iface_count == 0 ? 0 : 2;
 }
 
-unsigned Backend::desc_vtable_field() const {
+unsigned Emitter::desc_vtable_field() const {
     return mod_.iface_count == 0 ? 2 : 4;
 }
 
-int64_t Backend::desc_field_vptr_offset(unsigned field) {
+int64_t Emitter::desc_field_vptr_offset(unsigned field) {
     auto*       ty = class_desc_ty(/*slots=*/1);
     const auto* sl = env_->llmod.getDataLayout().getStructLayout(ty);
     return static_cast<int64_t>(sl->getElementOffset(field)) -
@@ -192,13 +192,13 @@ int64_t Backend::desc_field_vptr_offset(unsigned field) {
 }
 
 // Validated by rt_gc_init.
-int32_t Backend::gc_map_vptr_offset() {
+int32_t Emitter::gc_map_vptr_offset() {
     const int64_t off = desc_field_vptr_offset(desc_map_field());
     assert(off < 0 && "the map pointer sits below the vptr");
     return static_cast<int32_t>(off);
 }
 
-llvm::GlobalVariable* Backend::class_desc_global(Ref class_ref) {
+llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
     const std::string nm = "clotho.classdesc." + std::to_string(static_cast<uint32_t>(class_ref));
     if (auto* g = env_->llmod.getNamedGlobal(nm)) {
         return g;
@@ -261,7 +261,7 @@ llvm::GlobalVariable* Backend::class_desc_global(Ref class_ref) {
       env_->llmod, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, nm);
 }
 
-uint32_t Backend::class_depth(Ref class_ref) const {
+uint32_t Emitter::class_depth(Ref class_ref) const {
     uint32_t d = 0;
     for (Ref k = std::get<Type>(mod_.pool.get(class_ref)).element; k != Ref::Invalid;
          k     = std::get<Type>(mod_.pool.get(k)).element) {
@@ -270,7 +270,7 @@ uint32_t Backend::class_depth(Ref class_ref) const {
     return d;
 }
 
-llvm::Constant* Backend::class_vptr(Ref class_ref) {
+llvm::Constant* DesignEmitter::class_vptr(Ref class_ref) {
     llvm::GlobalVariable* g = class_desc_global(class_ref);
     return llvm::ConstantExpr::getGetElementPtr(
       g->getValueType(), g,
@@ -278,7 +278,7 @@ llvm::Constant* Backend::class_vptr(Ref class_ref) {
 }
 
 // Zeroed sentinel descriptor so `$cast` on a null handle stays branch-free.
-llvm::Constant* Backend::null_object_global() {
+llvm::Constant* Emitter::null_object_global() {
     if (auto* g = env_->llmod.getNamedGlobal("clotho.nullobj")) {
         return g;
     }
@@ -311,7 +311,7 @@ llvm::Constant* Backend::null_object_global() {
 }
 
 // Offsets are from the handle (object body base).
-std::vector<uint32_t> Backend::class_handle_offsets(Ref class_ref) {
+std::vector<uint32_t> DesignEmitter::class_handle_offsets(Ref class_ref) {
     const Type& t = std::get<Type>(mod_.pool.get(class_ref));
     assert(t.kind == Type::Kind::Class && "a trace map describes a class body");
     auto*                 body = class_body_ty(class_ref);
@@ -338,7 +338,7 @@ std::vector<uint32_t> Backend::class_handle_offsets(Ref class_ref) {
 
 // Class-property containers are not roots; they are traced only through this table.
 // Gated per property on has_heap_leaf so `nleaves > 0` implies a non-null `finalize`.
-std::vector<llvm::Constant*> Backend::class_elem_leaves(Ref class_ref) {
+std::vector<llvm::Constant*> DesignEmitter::class_elem_leaves(Ref class_ref) {
     const Type& t = std::get<Type>(mod_.pool.get(class_ref));
     assert(t.kind == Type::Kind::Class && "a trace map describes a class body");
     const auto                   flds = mod_.pool.struct_fields(t.fields_id);
@@ -363,7 +363,7 @@ std::vector<llvm::Constant*> Backend::class_elem_leaves(Ref class_ref) {
 }
 
 // Runs during collection: must not allocate and must not store a class handle.
-llvm::Constant* Backend::class_finalizer_fn(Ref class_ref) {
+llvm::Constant* BodyEmitter::class_finalizer_fn(Ref class_ref) {
     const Type& t = std::get<Type>(mod_.pool.get(class_ref));
     const std::string nm = "clotho.classfini." + std::to_string(static_cast<uint32_t>(class_ref));
     if (auto* g = env_->llmod.getFunction(nm)) {
@@ -376,14 +376,11 @@ llvm::Constant* Backend::class_finalizer_fn(Ref class_ref) {
     if (!managed && !process) {
         return llvm::Constant::getNullValue(raw_ptr_ty());
     }
-    // Emitted lazily mid-body, so save and restore the insert point.
-    auto* saved_bb = b_.GetInsertBlock();
-    auto  saved_pt = b_.GetInsertPoint();
     auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), { raw_ptr_ty() }, false);
     auto* fn   = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, nm, env_->llmod);
     fn->addParamAttr(0, llvm::Attribute::NoAlias);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
-    llvm::Type*    root_ty = class_body_ty(class_ref);
+    llvm::Type*    root_ty = design_.class_body_ty(class_ref);
     llvm::Value*   body    = fn->getArg(0);
     const uint32_t hdr     = class_header_words(class_ref);
     uint32_t       f       = 0;
@@ -402,13 +399,10 @@ llvm::Constant* Backend::class_finalizer_fn(Ref class_ref) {
     }
     b_.CreateRetVoid();
     assert(f == flds.size() && "every property was visited exactly once");
-    if (saved_bb != nullptr) {
-        b_.SetInsertPoint(saved_bb, saved_pt);
-    }
     return fn;
 }
 
-llvm::Constant* Backend::class_gc_map_global(Ref class_ref) {
+llvm::Constant* DesignEmitter::class_gc_map_global(Ref class_ref) {
     const std::string nm = "clotho.classgc." + std::to_string(static_cast<uint32_t>(class_ref));
     if (auto* g = env_->llmod.getNamedGlobal(nm)) {
         return g;
@@ -450,7 +444,7 @@ llvm::Constant* Backend::class_gc_map_global(Ref class_ref) {
                                              b_.getInt32(static_cast<uint32_t>(leaves.size())),
                                              gc_offsets_global(offsets, nm + ".handles"),
                                              leaf_arr,
-                                             class_finalizer_fn(class_ref),
+                                             BodyEmitter(*this).class_finalizer_fn(class_ref),
                                              b_.getInt32(weak_referent),
                                              b_.getInt32(weak_notify),
                                              weak_shared });
@@ -459,7 +453,7 @@ llvm::Constant* Backend::class_gc_map_global(Ref class_ref) {
 }
 
 // Rounded up to the heap granule; shared by ClassNew and rt_gc_map::size.
-uint64_t Backend::gc_object_bytes(Ref class_ref) {
+uint64_t DesignEmitter::gc_object_bytes(Ref class_ref) {
     const uint64_t body_bytes =
       env_->llmod.getDataLayout().getTypeAllocSize(class_body_ty(class_ref));
     const uint64_t size = (body_bytes + RT_GC_ALIGN - 1) & ~(uint64_t{ RT_GC_ALIGN } - 1);
@@ -470,7 +464,7 @@ uint64_t Backend::gc_object_bytes(Ref class_ref) {
 
 // Container handles are boundaries (do not descend into elements).
 // Shared by state roots and frame add/remove so they cannot disagree.
-void Backend::collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage, std::vector<GcContainer>& out) {
+void DesignEmitter::collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage, std::vector<GcContainer>& out) {
     assert(storage != nullptr && "a storage mirror is required to read offsets");
     [[maybe_unused]] static constexpr uint32_t kWalkStepsMax = 1u << 24;
     struct Node {
@@ -516,7 +510,7 @@ void Backend::collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage
 }
 
 // Shared by rt_gc_container::kind and rt_elem_ops::kind so they match.
-uint32_t Backend::gc_container_kind(Ref container_type) {
+uint32_t Emitter::gc_container_kind(Ref container_type) {
     const Type& t = std::get<Type>(mod_.pool.get(container_type));
     assert(types::is_container(mod_.pool, container_type) &&
            "only a container has an rt_elem container kind");
@@ -530,10 +524,10 @@ uint32_t Backend::gc_container_kind(Ref container_type) {
     return 5;
 }
 
-void Backend::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, llvm::Type* storage) {
+void BodyEmitter::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, llvm::Type* storage) {
     assert(base != nullptr && "a container root needs its storage address");
     std::vector<GcContainer> found;
-    collect_gc_containers(type, 0, storage, found);
+    design_.collect_gc_containers(type, 0, storage, found);
     for (const GcContainer& c : found) {
         llvm::Value* ptr = b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, c.offset);
         if (op == GcRootOp::Remove) {
@@ -541,13 +535,13 @@ void Backend::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, 
             continue;
         }
         b_.CreateCall(RUNTIME_FN(rt_gc_container_add),
-                      { ptr, b_.getInt32(gc_container_kind(c.type)), elem_ops_for(c.type) });
+                      { ptr, b_.getInt32(gc_container_kind(c.type)), design_.elem_ops_for(c.type) });
     }
 }
 
 // Static class properties are ordinary SignalSlots and covered here.
 // NBA shadows are registered as conservatively scanned ranges.
-void Backend::emit_rows(const std::vector<llvm::Constant*>& rows, llvm::Type* row_ty, const char* name,
+void BodyEmitter::emit_rows(const std::vector<llvm::Constant*>& rows, llvm::Type* row_ty, const char* name,
                         llvm::function_ref<void(llvm::Value* row)> body) {
     if (rows.empty()) {
         return;
@@ -574,18 +568,18 @@ void Backend::emit_rows(const std::vector<llvm::Constant*>& rows, llvm::Type* ro
     b_.SetInsertPoint(done);
 }
 
-void Backend::emit_gc_root_tables() {
+void BodyEmitter::emit_gc_root_tables() {
     const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-    std::vector<std::vector<uint32_t>>    by_region(anchors_.size() + 1);
-    std::vector<std::vector<GcContainer>> cont_by_region(anchors_.size() + 1);
-    const size_t root_region = anchors_.size();
-    for (const SignalSlot& s : slots_) {
-        if (slot_dropped(s)) {
+    std::vector<std::vector<uint32_t>>    by_region(design_.anchors_.size() + 1);
+    std::vector<std::vector<GcContainer>> cont_by_region(design_.anchors_.size() + 1);
+    const size_t root_region = design_.anchors_.size();
+    for (const SignalSlot& s : design_.slots_) {
+        if (design_.slot_dropped(s)) {
             continue;
         }
         const size_t region = s.anchor == SignalSlot::no_anchor ? root_region : s.anchor;
         assert(region < by_region.size() && "a slot named a region that does not exist");
-        llvm::Type* owner = region == root_region ? state_ty_ : anchors_[s.anchor].ty;
+        llvm::Type* owner = region == root_region ? design_.state_ty_ : design_.anchors_[s.anchor].ty;
         std::vector<llvm::Value*> idx{ b_.getInt32(0) };
         for (const uint32_t f : s.path) {
             idx.push_back(b_.getInt32(f));
@@ -594,7 +588,7 @@ void Backend::emit_gc_root_tables() {
         assert(off >= 0 && "a signal cannot sit before its own state buffer");
         signal_handle_offsets(s, static_cast<uint64_t>(off), by_region[region]);
         const size_t first_container = cont_by_region[region].size();
-        signal_gc_containers(s, static_cast<uint64_t>(off), cont_by_region[region]);
+        design_.signal_gc_containers(s, static_cast<uint64_t>(off), cont_by_region[region]);
         for (size_t k = first_container; k < cont_by_region[region].size(); ++k) {
             GcContainer& c = cont_by_region[region][k];
             assert(s.cflag_base != SignalSlot::no_flags && "a signal that holds a container has flag bytes");
@@ -605,8 +599,8 @@ void Backend::emit_gc_root_tables() {
     uint32_t                     emitted = 0;
     std::vector<llvm::Constant*> root_rows;
     for (size_t r = 0; r < by_region.size(); ++r) {
-        const uint32_t cards = r == root_region ? root_cards_field_ : anchors_[r].cards_field;
-        const uint32_t flags = r == root_region ? root_flags_field_ : anchors_[r].flags_field;
+        const uint32_t cards = r == root_region ? design_.root_cards_field_ : design_.anchors_[r].cards_field;
+        const uint32_t flags = r == root_region ? design_.root_flags_field_ : design_.anchors_[r].flags_field;
         if (cards == Anchor::no_cards) {
             assert(by_region[r].empty() && cont_by_region[r].empty() &&
                    "a region with a handle slot or container has card bytes");
@@ -615,33 +609,33 @@ void Backend::emit_gc_root_tables() {
         assert((flags != Anchor::no_flags) == !cont_by_region[r].empty() &&
                "a region has flag bytes exactly when it holds a container of handles");
         llvm::Constant* base =
-          r == root_region ? sym(state_global_) : sym(anchors_[r].state_gv);
-        llvm::StructType* owner = r == root_region ? state_ty_ : anchors_[r].ty;
+          r == root_region ? design_.sym(design_.state_global_) : design_.sym(design_.anchors_[r].state_gv);
+        llvm::StructType* owner = r == root_region ? design_.state_ty_ : design_.anchors_[r].ty;
         std::sort(by_region[r].begin(), by_region[r].end());
         std::sort(cont_by_region[r].begin(), cont_by_region[r].end(), [](const GcContainer& a, const GcContainer& b) {
             return a.offset < b.offset;
         });
-        root_rows.push_back(gc_roots_global(base, by_region[r], cont_by_region[r], emitted++, owner, cards, flags));
+        root_rows.push_back(design_.gc_roots_global(base, by_region[r], cont_by_region[r], emitted++, owner, cards, flags));
     }
     assert(emitted <= by_region.size() && "one table per region at most");
     emit_rows(root_rows, ptr, "clotho.gcroots.regions", [&](llvm::Value* row) {
         b_.CreateCall(RUNTIME_FN(rt_gc_roots_add), { b_.CreateLoad(ptr, row) });
     });
-    std::vector<bool> shadow_roots(anchors_.size() + 1, false);
-    for (const SignalSlot& s : slots_) {
-        if (s.nba && queries_->reaches_class_handle(s.ir_type)) {
+    std::vector<bool> shadow_roots(design_.anchors_.size() + 1, false);
+    for (const SignalSlot& s : design_.slots_) {
+        if (s.nba && design_.queries_->reaches_class_handle(s.ir_type)) {
             shadow_roots[s.anchor == SignalSlot::no_anchor ? root_region : s.anchor] = true;
         }
     }
     auto* const                  range_ty = llvm::StructType::get(ctx_, { ptr, b_.getInt64Ty() });
     std::vector<llvm::Constant*> shadow_rows;
     for (size_t r = 0; r < shadow_roots.size(); ++r) {
-        llvm::GlobalVariable* shadow = r == root_region ? shadow_global_ : anchors_[r].shadow_gv;
+        llvm::GlobalVariable* shadow = r == root_region ? design_.shadow_global_ : design_.anchors_[r].shadow_gv;
         if (!shadow_roots[r] || shadow == nullptr) {
             continue; // no handle staged here, or only through deferred records, which are roots
         }
         shadow_rows.push_back(llvm::ConstantStruct::get(
-          range_ty, { sym(shadow), b_.getInt64(dl.getTypeAllocSize(shadow->getValueType())) }));
+          range_ty, { design_.sym(shadow), b_.getInt64(dl.getTypeAllocSize(shadow->getValueType())) }));
     }
     emit_rows(shadow_rows, range_ty, "clotho.gcshadows.regions", [&](llvm::Value* row) {
         b_.CreateCall(RUNTIME_FN(rt_gc_range_add),
@@ -652,37 +646,37 @@ void Backend::emit_gc_root_tables() {
 }
 
 // NBA staging queues indexed as arrays, then aggregates, then whole containers.
-void Backend::emit_gc_nba_queues() {
+void BodyEmitter::emit_gc_nba_queues() {
     const llvm::DataLayout& dl = env_->llmod.getDataLayout();
     const auto stride_of = [&](llvm::StructType* rt) {
         return b_.getInt32(static_cast<uint32_t>(dl.getTypeAllocSize(rt)));
     };
-    for (const Signal sig : array_nba_sigs_) {
-        const SignalSlot& s = slot_of(sig);
-        if (queries_->reaches_class_handle(s.ir_type)) {
-            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(arr_idx(sig)), stride_of(arr_rec_ty(s)) });
+    for (const Signal sig : design_.array_nba_sigs_) {
+        const SignalSlot& s = design_.slot_of(sig);
+        if (design_.queries_->reaches_class_handle(s.ir_type)) {
+            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(design_.arr_idx(sig)), stride_of(arr_rec_ty(s)) });
         }
     }
-    for (const Signal sig : agg_nba_sigs_) {
-        const SignalSlot& s = slot_of(sig);
-        if (agg_rec_rooted(s)) {
-            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(agg_buf_idx(sig)), stride_of(agg_rec_ty(s)) });
+    for (const Signal sig : design_.agg_nba_sigs_) {
+        const SignalSlot& s = design_.slot_of(sig);
+        if (design_.agg_rec_rooted(s)) {
+            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(design_.agg_buf_idx(sig)), stride_of(design_.agg_rec_ty(s)) });
         }
     }
-    for (const Signal sig : handle_nba_sigs_) {
-        const Ref type = handle_nba_types_[handle_nba_slot(sig)];
-        if (!queries_->reaches_class_handle(type)) {
+    for (const Signal sig : design_.handle_nba_sigs_) {
+        const Ref type = design_.handle_nba_types_[design_.handle_nba_slot(sig)];
+        if (!design_.queries_->reaches_class_handle(type)) {
             continue;
         }
-        llvm::StructType* rt     = handle_rec_ty(sig);
+        llvm::StructType* rt     = design_.handle_rec_ty(sig);
         const uint32_t    offset = static_cast<uint32_t>(dl.getStructLayout(rt)->getElementOffset(1));
         b_.CreateCall(RUNTIME_FN(rt_gc_nba_container_add),
-                      { b_.getInt32(handle_buf_idx(sig)), stride_of(rt), b_.getInt32(offset),
-                        b_.getInt32(gc_container_kind(type)), elem_ops_for(type) });
+                      { b_.getInt32(design_.handle_buf_idx(sig)), stride_of(rt), b_.getInt32(offset),
+                        b_.getInt32(gc_container_kind(type)), design_.elem_ops_for(type) });
     }
 }
 
-void Backend::signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vector<uint32_t>& out) {
+void Emitter::signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vector<uint32_t>& out) {
     if (s.is_agg) {
         collect_class_handles(s.ir_type, base, s.storage_ty, out);
         return;
@@ -707,7 +701,7 @@ void Backend::signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vec
     }
 }
 
-void Backend::signal_gc_containers(const SignalSlot& s, uint64_t base, std::vector<GcContainer>& out) {
+void DesignEmitter::signal_gc_containers(const SignalSlot& s, uint64_t base, std::vector<GcContainer>& out) {
     assert(s.ir_type != Ref::Invalid && "every slot carries its interned IR type");
     if (s.is_agg) {
         collect_gc_containers(s.ir_type, base, s.storage_ty, out);
@@ -723,7 +717,7 @@ void Backend::signal_gc_containers(const SignalSlot& s, uint64_t base, std::vect
     }
 }
 
-llvm::Constant* Backend::gc_roots_global(llvm::Constant*                 base,
+llvm::Constant* DesignEmitter::gc_roots_global(llvm::Constant*                 base,
                                          const std::vector<uint32_t>&    offsets,
                                          const std::vector<GcContainer>& containers,
                                          uint32_t                        index,
@@ -776,7 +770,7 @@ llvm::Constant* Backend::gc_roots_global(llvm::Constant*                 base,
       env_->llmod, gc_roots_ty(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, nm);
 }
 
-llvm::Constant* Backend::gc_config_global() {
+llvm::Constant* Emitter::gc_config_global() {
     if (auto* g = env_->llmod.getNamedGlobal("clotho.gc.config")) {
         return g;
     }
@@ -801,7 +795,7 @@ llvm::Constant* Backend::gc_config_global() {
 
 // Alloca must be placed after coro.begin so CoroSplit hoists it into the frame.
 // Region is the coroutine's handle for coro.size bytes (not size+align). Branchless using `prev` at field 0.
-void Backend::emit_gc_frame_link(llvm::Value* frame_bytes) {
+void BodyEmitter::emit_gc_frame_link(llvm::Value* frame_bytes) {
     assert(frame_bytes != nullptr && "the frame byte count must reach coro.begin");
     // Asserted because the branchless redirect requires `prev` at field 0.
     assert(gc_frame_off(kGcFramePrev) == 0 &&
@@ -828,7 +822,7 @@ void Backend::emit_gc_frame_link(llvm::Value* frame_bytes) {
 
 // Emitted in coro.cleanup (not coro.free) to cover coro-elided frames.
 // Branchless; node's own prev/next are left stale because the frame dies immediately.
-void Backend::emit_gc_frame_unlink() {
+void BodyEmitter::emit_gc_frame_unlink() {
     assert(coro().gc_frame_node != nullptr && "every linked frame must unlink exactly once");
     assert(gc_frame_off(kGcFramePrev) == 0 &&
            "rt_gc_frame::prev is field 0, so a node's address is its prev slot");
@@ -850,7 +844,7 @@ void Backend::emit_gc_frame_unlink() {
 }
 
 // Re-links a parked frame if a safepoint collection retired it.
-void Backend::emit_gc_frame_resumed() {
+void BodyEmitter::emit_gc_frame_resumed() {
     if (coro().gc_frame_node == nullptr) {
         return;
     }
@@ -871,20 +865,20 @@ void Backend::emit_gc_frame_resumed() {
     b_.SetInsertPoint(done);
 }
 
-void Backend::emit_gc_frame_open(bool open) {
+void BodyEmitter::emit_gc_frame_open(bool open) {
     assert(coro().gc_frame_node != nullptr && "only a registered frame is opened");
     b_.CreateStore(b_.getInt8(open ? 1 : 0), b_.CreateStructGEP(gc_frame_ty(), coro().gc_frame_node, kGcFrameOpen));
 }
 
 // Matches rt_gc_alloc's `size <= kLargeObjectBytes` exactly.
-bool Backend::gc_alloc_is_inline(Ref class_ref) {
+bool DesignEmitter::gc_alloc_is_inline(Ref class_ref) {
     const uint64_t size = gc_object_bytes(class_ref);
     assert(size >= sizeof(void*) && "an object holds at least its vptr");
     assert(size % RT_GC_ALIGN == 0 && "an object size is granule-aligned");
     return size <= RT_GC_LARGE_OBJECT_BYTES;
 }
 
-llvm::Value* Backend::emit_gc_meta_ptr(llvm::Value* obj, const char* nm) {
+llvm::Value* BodyEmitter::emit_gc_meta_ptr(llvm::Value* obj, const char* nm) {
     assert(obj != nullptr && obj->getType()->isPointerTy() && "a metadata byte is found from a pointer");
     constexpr unsigned kGranuleShift = 4;
     static_assert((1u << kGranuleShift) == RT_GC_ALIGN, "the granule shift is log2(RT_GC_ALIGN)");
@@ -900,7 +894,7 @@ llvm::Value* Backend::emit_gc_meta_ptr(llvm::Value* obj, const char* nm) {
 }
 
 // Must be emitted before the handle can escape; rt_gc_verify checks both halves.
-llvm::Constant* Backend::gc_meta_pattern(uint64_t granules, bool fin) {
+llvm::Constant* Emitter::gc_meta_pattern(uint64_t granules, bool fin) {
     assert(granules >= 1 && granules <= RT_GC_BLOCK_BYTES / RT_GC_ALIGN && "an inlined object fits a block");
     const std::string nm = "clotho.gc.meta." + std::to_string(granules) + (fin ? ".fin" : "");
     if (auto* g = env_->llmod.getNamedGlobal(nm)) {
@@ -919,10 +913,10 @@ llvm::Constant* Backend::gc_meta_pattern(uint64_t granules, bool fin) {
 }
 
 // Only the slow path can collect, so fast-path objects are never seen half-built.
-llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
-    assert(gc_alloc_is_inline(class_ref) && "a large object keeps the out-of-line call");
-    const uint64_t  size = gc_object_bytes(class_ref);
-    llvm::Constant* map  = class_gc_map_global(class_ref);
+llvm::Value* BodyEmitter::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
+    assert(design_.gc_alloc_is_inline(class_ref) && "a large object keeps the out-of-line call");
+    const uint64_t  size = design_.gc_object_bytes(class_ref);
+    llvm::Constant* map  = design_.class_gc_map_global(class_ref);
     // FINALIZE must agree with `map->finalize != nullptr` (checked by rt_gc_verify).
     const bool fin = !class_finalizer_fn(class_ref)->isNullValue();
 
@@ -949,7 +943,7 @@ llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
     b_.CreateMemCpy(emit_gc_meta_ptr(cur, "gc.meta"), llvm::MaybeAlign(1), gc_meta_pattern(granules, fin),
                     llvm::MaybeAlign(1), b_.getInt64(granules));
     // LRM Table 7-1. Body must be zeroed because heap bytes are recycled.
-    const uint64_t body = env_->llmod.getDataLayout().getTypeAllocSize(class_body_ty(class_ref));
+    const uint64_t body = env_->llmod.getDataLayout().getTypeAllocSize(design_.class_body_ty(class_ref));
     assert(body <= size && size - body < RT_GC_ALIGN && "an object is its body rounded up to a granule");
     b_.CreateMemSet(cur, b_.getInt8(0), b_.getInt64(body), llvm::MaybeAlign(RT_GC_ALIGN));
     b_.CreateBr(cont);
@@ -971,7 +965,7 @@ llvm::Value* Backend::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site) {
 
 // Plain functions anchor at entry; coroutines anchor after coro.begin.
 // Keyed on llvm::Function so an SSA value cannot leak across functions.
-llvm::Value* Backend::gc_mutator_cur() {
+llvm::Value* BodyEmitter::gc_mutator_cur() {
     llvm::Function* fn = b_.GetInsertBlock()->getParent();
     assert(fn != nullptr && "a mutator access is emitted into some function");
     if (gc_mutator_cur_ != nullptr &&
@@ -993,7 +987,7 @@ llvm::Value* Backend::gc_mutator_cur() {
 }
 
 // LRM 8.30.3. Weak-reference notifiers queued by the collection fire immediately on return.
-void Backend::emit_gc_safepoint(llvm::Value* wheel) {
+void BodyEmitter::emit_gc_safepoint(llvm::Value* wheel) {
     llvm::Function* fn = b_.GetInsertBlock()->getParent();
     // Every poll site is scheduler-level, never inside a body.
     assert(fn != nullptr && !fn->isPresplitCoroutine() &&
@@ -1018,7 +1012,7 @@ void Backend::emit_gc_safepoint(llvm::Value* wheel) {
         auto*        walk  = llvm::BasicBlock::Create(ctx_, "gc.weak.walk", fn);
         auto*        fire  = llvm::BasicBlock::Create(ctx_, "gc.weak.fire", fn);
         auto*        fired = llvm::BasicBlock::Create(ctx_, "gc.weak.fired", fn);
-        llvm::Value* headp = sym(sched_state_.event_pend_head_gv);
+        llvm::Value* headp = design_.sym(design_.sched_state_.event_pend_head_gv);
         llvm::Value* first = b_.CreateLoad(ptr, headp);
         b_.CreateStore(null, headp);
         auto* entry = b_.GetInsertBlock();
@@ -1044,7 +1038,7 @@ void Backend::emit_gc_safepoint(llvm::Value* wheel) {
 }
 
 // Write barrier for old objects: triggers when `(flags & (MARK | LOGGED)) == MARK`.
-void Backend::emit_gc_barrier(llvm::Value* owner) {
+void BodyEmitter::emit_gc_barrier(llvm::Value* owner) {
     assert(owner != nullptr && "a barrier needs the object acquiring the reference");
     llvm::Function* fn = b_.GetInsertBlock()->getParent();
     assert(fn != nullptr && "a barrier is emitted into some function");
@@ -1066,7 +1060,7 @@ void Backend::emit_gc_barrier(llvm::Value* owner) {
 }
 
 // Emit state and ref barriers only where the place is valid.
-void Backend::emit_gc_barrier_for(const Guarded& lv, uint64_t bytes, GcWrite what) {
+void BodyEmitter::emit_gc_barrier_for(const Guarded& lv, uint64_t bytes, GcWrite what) {
     assert((lv.gc_owner == nullptr || lv.gc_ref_slot == nullptr) &&
            "a place is rooted at an object or at a ref formal, not both");
     assert((lv.gc_state_base == nullptr || (lv.gc_owner == nullptr && lv.gc_ref_slot == nullptr)) &&
@@ -1092,11 +1086,11 @@ void Backend::emit_gc_barrier_for(const Guarded& lv, uint64_t bytes, GcWrite wha
     emit_gc_barrier(lv.gc_owner);
 }
 
-void Backend::emit_gc_container_barrier(const Guarded& lv) {
+void BodyEmitter::emit_gc_container_barrier(const Guarded& lv) {
     emit_gc_barrier_for(lv, sizeof(void*), GcWrite::Container);
 }
 
-uint64_t Backend::gc_store_bytes(const LValueInfo& lv) const {
+uint64_t DesignEmitter::gc_store_bytes(const LValueInfo& lv) const {
     if (lv.gc_state_base == nullptr || !lv.is_signal || !lv.path.empty()) {
         return sizeof(void*);
     }
@@ -1104,7 +1098,7 @@ uint64_t Backend::gc_store_bytes(const LValueInfo& lv) const {
                               sizeof(void*));
 }
 
-void Backend::carry_gc_place(LValueInfo& to, const LValueInfo& from) {
+void Emitter::carry_gc_place(LValueInfo& to, const LValueInfo& from) {
     to.gc_owner      = from.gc_owner;
     to.gc_ref_slot   = from.gc_ref_slot;
     to.gc_ref_chain  = from.gc_ref_chain;
@@ -1113,7 +1107,7 @@ void Backend::carry_gc_place(LValueInfo& to, const LValueInfo& from) {
 }
 
 // Emitted per store (not once per call) because a task can collect between stores.
-void Backend::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, uint64_t bytes) {
+void BodyEmitter::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, uint64_t bytes) {
     assert(slot != nullptr && "a ref store names the place it aliases");
     auto* null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     auto* call = b_.CreateCall(RUNTIME_FN(rt_gc_note_ref_store), { slot, chain != nullptr ? chain : null, b_.getInt64(bytes) });
@@ -1121,11 +1115,11 @@ void Backend::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, uint
 }
 
 // State slots use card bytes; containers use their own flag byte.
-void Backend::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite what) {
+void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite what) {
     assert(v.gc_state_base != nullptr && "a state barrier needs the signal's storage");
-    const SignalSlot&         s     = slot_of(v.gc_state_sig);
+    const SignalSlot&         s     = design_.slot_of(v.gc_state_sig);
     const llvm::DataLayout&   dl    = env_->llmod.getDataLayout();
-    llvm::StructType* const   owner = s.anchor == SignalSlot::no_anchor ? state_ty_ : anchors_[s.anchor].ty;
+    llvm::StructType* const   owner = s.anchor == SignalSlot::no_anchor ? design_.state_ty_ : design_.anchors_[s.anchor].ty;
     std::vector<llvm::Value*> path{ b_.getInt32(0) };
     for (const uint32_t f : s.path) {
         path.push_back(b_.getInt32(f));
@@ -1147,14 +1141,14 @@ void Backend::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite wha
         clean = b_.getTrue(); // more than a word (an aggregate copy): the runtime logs each card and container
     } else if (container) {
         const int64_t flags_off =
-          static_cast<int64_t>(dl.getStructLayout(owner)->getElementOffset(gc_flags_field(s))) + s.cflag_base;
+          static_cast<int64_t>(dl.getStructLayout(owner)->getElementOffset(design_.gc_flags_field(s))) + s.cflag_base;
         llvm::Value* rel = b_.CreateSub(addr_int, base_int);
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CFLAG_SHIFT));
         llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(flags_off - sig_off)));
         llvm::Value* ptr = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
         clean            = b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), ptr, "gc.flag"), b_.getInt8(0));
     } else {
-        const int64_t cards_off = static_cast<int64_t>(dl.getStructLayout(owner)->getElementOffset(gc_cards_field(s)));
+        const int64_t cards_off = static_cast<int64_t>(dl.getStructLayout(owner)->getElementOffset(design_.gc_cards_field(s)));
         llvm::Value* rel = b_.CreateAdd(b_.CreateSub(addr_int, base_int), b_.getInt64(static_cast<uint64_t>(sig_off)));
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CARD_SHIFT));
         llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(cards_off - sig_off)));

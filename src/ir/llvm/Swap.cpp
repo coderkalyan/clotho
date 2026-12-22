@@ -1,6 +1,6 @@
 // The code a recompile within the run replaces a unit's entries with.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Operator.h>
@@ -78,7 +78,7 @@ void make_swap_copy(llvm::Module& m, std::span<const std::string> entries, std::
             }
         } else if (auto* const gv = llvm::dyn_cast<llvm::GlobalVariable>(g); gv != nullptr && gv->hasLocalLinkage()) {
             // The copy holds a copy of it: sound only for a constant whose address
-            // does not matter, which is all Backend::run leaves local to a unit.
+            // does not matter, which is all DesignEmitter::run leaves local to a unit.
             assert(gv->isConstant() && gv->hasGlobalUnnamedAddr() &&
                    "a swap copy duplicates only constants whose address does not matter");
             reach(gv->getInitializer(), seen, work);

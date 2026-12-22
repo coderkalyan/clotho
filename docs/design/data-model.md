@@ -71,7 +71,7 @@ heap pointer.
 
 A select evaluates its index and nothing else: the select instructions are the path.
 The operation that uses the place walks the path to an address when it runs
-(`Backend::place`, `src/ir/llvm/Places.cpp`), and does not keep the address. So
+(`BodyEmitter::place`, `src/ir/llvm/Places.cpp`), and does not keep the address. So
 `q[0] += f()` stores to element 0 wherever `f` moved the elements. An index is
 evaluated once (LRM 11.4.1), so a key held in a variable's own storage (a string, an
 aggregate or a container) is copied to a temporary at the select.
@@ -101,7 +101,7 @@ access a constant index would.
 An invalid index (out of range, or with x or z bits) must never reach memory:
 reading such an element gives its default value and writing it does nothing (LRM
 7.4.5). The code generator enforces this with a type. A select that may be
-invalid produces a `Guarded` place (`src/ir/llvm/Backend.h`), whose address can
+invalid produces a `Guarded` place (`src/ir/llvm/LValue.h`), whose address can
 only be used through helpers that check the index first, so code that forgets
 the check does not compile.
 

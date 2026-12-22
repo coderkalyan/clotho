@@ -1,5 +1,5 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
@@ -7,7 +7,7 @@ namespace clotho::ir::backend {
 // rt_cover_init validates these struct sizes against Coverage.h.
 
 // Empty list yields null (paired with a zero count).
-llvm::Constant* Backend::cover_array(llvm::StructType*                   row_ty,
+llvm::Constant* Emitter::cover_array(llvm::StructType*                   row_ty,
                                      const std::vector<llvm::Constant*>& rows,
                                      const std::string&                  nm) {
     if (rows.empty()) {
@@ -23,14 +23,14 @@ llvm::Constant* Backend::cover_array(llvm::StructType*                   row_ty,
 }
 
 // Null comment means none; null name means unset (use generated name).
-llvm::Constant* Backend::cover_string(const std::string& s) {
+llvm::Constant* BodyEmitter::cover_string(const std::string& s) {
     if (s.empty()) {
         return llvm::Constant::getNullValue(raw_ptr_ty());
     }
     return b_.CreateGlobalString(s);
 }
 
-llvm::Constant* Backend::cover_config_global() {
+llvm::Constant* BodyEmitter::cover_config_global() {
     if (auto* g = env_->llmod.getNamedGlobal("clotho.cover.config")) {
         return g;
     }
@@ -113,7 +113,7 @@ llvm::Constant* Backend::cover_config_global() {
                                     "clotho.cover.config");
 }
 
-void Backend::lower_timeformat(Index i) {
+void BodyEmitter::lower_timeformat(Index i) {
     const auto   info  = ir_->extra_data<TimeFormatInfo>(ir_->payload(i).extra);
     llvm::Value* units = cast(must_of(info.units), 32, true);
     llvm::Value* prec  = cast(must_of(info.precision), 32, true);
@@ -134,29 +134,29 @@ void Backend::lower_timeformat(Index i) {
 }
 
 // LRM 21.2.2. Ramp only; resumed in Postponed. Uses the shared null record.
-void Backend::lower_strobe_pend(Index i) {
+void BodyEmitter::lower_strobe_pend(Index i) {
     const auto      info = ir_->extra_data<StrobePendInfo>(ir_->payload(i).extra);
-    llvm::Function* cf   = sym(fn_decls_[static_cast<uint32_t>(info.func)]);
+    llvm::Function* cf   = design_.sym(design_.fn_decls_[static_cast<uint32_t>(info.func)]);
 
     std::vector<llvm::Value*> argv{ callee_record(info.func), rng_slot_, wheel_ };
     argv.push_back(proc_arg());
     argv.push_back(callee_home());
-    argv.push_back(pend_record_slot());
+    argv.push_back(design_.pend_record_slot());
     llvm::Value* hdl = b_.CreateCall(cf->getFunctionType(), cf, argv);
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_STROBE, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     b_.CreateCall(RUNTIME_FN(rt_strobe_pend), { hdl });
 }
 
 // LRM 4.4.2.5. Ramp only; pushed to the reactive ring. Uses the shared null record.
-void Backend::lower_reactive_pend(Index i) {
+void BodyEmitter::lower_reactive_pend(Index i) {
     const auto      info = ir_->extra_data<StrobePendInfo>(ir_->payload(i).extra);
-    llvm::Function* cf   = sym(fn_decls_[static_cast<uint32_t>(info.func)]);
+    llvm::Function* cf   = design_.sym(design_.fn_decls_[static_cast<uint32_t>(info.func)]);
 
     std::vector<llvm::Value*> argv{ callee_record(info.func), rng_slot_, wheel_ };
     argv.push_back(proc_arg());
     // LRM 4.4.2.5. Action blocks are always reactive-home, not inherited from Observed.
     argv.push_back(b_.getInt8(kReactiveHomeTag));
-    argv.push_back(pend_record_slot());
+    argv.push_back(design_.pend_record_slot());
     llvm::Value* hdl = b_.CreateCall(cf->getFunctionType(), cf, argv);
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_PEND, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
     emit_trace_wake(b_, hdl, { .kind = RT_TRACE_PEND, .ring = b_.getInt32(RT_TRACE_QUEUE_REACTIVE) });
@@ -164,54 +164,54 @@ void Backend::lower_reactive_pend(Index i) {
 }
 
 // LRM 16.17. Drained whole and reset to zero (not a ring).
-llvm::GlobalVariable* Backend::expect_queue(uint32_t monitor) {
+llvm::GlobalVariable* DesignEmitter::expect_queue(uint32_t monitor) {
     if (const auto it = decls_.expect_queue.find(monitor); it != decls_.expect_queue.end()) {
         return it->second;
     }
     ensure_reactive_queue();
     auto* ty = expect_queue_ty();
-    auto* gv = new llvm::GlobalVariable(root_env_->llmod, ty, false, llvm::GlobalValue::InternalLinkage,
+    auto* gv = new llvm::GlobalVariable(root_env_.llmod, ty, false, llvm::GlobalValue::InternalLinkage,
                                         llvm::ConstantAggregateZero::get(ty),
                                         "clotho.expect" + std::to_string(monitor));
     decls_.expect_queue.emplace(monitor, gv);
     return gv;
 }
 
-llvm::Value* Backend::expect_queue_ptr(uint32_t monitor) {
-    const auto [owner, ordinal] = expect_owner_.at(monitor);
+llvm::Value* BodyEmitter::expect_queue_ptr(uint32_t monitor) {
+    const auto [owner, ordinal] = design_.expect_owner_.at(monitor);
     if (owner == SignalSlot::no_anchor) {
-        return sym(expect_queue(monitor));
+        return design_.sym(design_.expect_queue(monitor));
     }
     if (owner != own_anchor_) {
-        taint("names the `expect` queue of another instance");
-        return sym(expect_queue(monitor));
+        design_.taint("names the `expect` queue of another instance");
+        return design_.sym(design_.expect_queue(monitor));
     }
-    ensure_reactive_queue();
-    return own_field(anchors_[owner].ctx_expect_base + ordinal, llvm::PointerType::getUnqual(ctx_));
+    design_.ensure_reactive_queue();
+    return own_field(design_.anchors_[owner].ctx_expect_base + ordinal, llvm::PointerType::getUnqual(ctx_));
 }
 
-llvm::Value* Backend::expect_trace_id(uint32_t monitor) {
-    const auto [owner, ordinal] = expect_owner_.at(monitor);
+llvm::Value* BodyEmitter::expect_trace_id(uint32_t monitor) {
+    const auto [owner, ordinal] = design_.expect_owner_.at(monitor);
     (void)ordinal;
     if (owner != SignalSlot::no_anchor && owner == own_anchor_) {
-        return own_ctx_ != nullptr ? static_cast<llvm::Value*>(own_ctx_) : static_cast<llvm::Value*>(ensure_ctx(anchors_[owner]));
+        return own_ctx_ != nullptr ? static_cast<llvm::Value*>(own_ctx_) : static_cast<llvm::Value*>(design_.ensure_ctx(design_.anchors_[owner]));
     }
     return expect_queue_ptr(monitor);
 }
 
-llvm::StructType* Backend::expect_queue_ty() {
+llvm::StructType* DesignEmitter::expect_queue_ty() {
     return llvm::StructType::get(ctx_, { llvm::Type::getInt32Ty(ctx_), sched_state_.queue_arr_ty });
 }
 
-llvm::Value* Backend::expect_handle_slot(llvm::Value* queue, llvm::Value* idx) {
-    assert(root_env_->llmod.getDataLayout().getStructLayout(expect_queue_ty())->getElementOffset(1) ==
+llvm::Value* BodyEmitter::expect_handle_slot(llvm::Value* queue, llvm::Value* idx) {
+    assert(root_env_.llmod.getDataLayout().getStructLayout(design_.expect_queue_ty())->getElementOffset(1) ==
            kExpectHandlesOffset);
     auto* handles = b_.CreateInBoundsGEP(b_.getInt8Ty(), queue, b_.getInt64(kExpectHandlesOffset));
     return b_.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), handles, idx);
 }
 
 // LRM 16.17. Stored untagged because lower_expect_wake always pushes to the reactive ring.
-void Backend::lower_expect_wait(Index i) {
+void BodyEmitter::lower_expect_wait(Index i) {
     if (in_subroutine()) {
         // TODO: `expect` inside a task (LRM 16.17).
         throw BackendError{ "an `expect` inside a task or function is not supported: the process it "
@@ -234,7 +234,7 @@ void Backend::lower_expect_wait(Index i) {
 }
 
 // Pushed after the step's action blocks so `expect` actions run before waiters resume.
-void Backend::lower_expect_wake(Index i) {
+void BodyEmitter::lower_expect_wake(Index i) {
     const auto&  p      = ir_->payload(i).op_imm;
     auto*        i32    = b_.getInt32Ty();
     auto*        ptr_ty = llvm::PointerType::getUnqual(ctx_);
@@ -272,10 +272,10 @@ void Backend::lower_expect_wake(Index i) {
 }
 
 // Pended bodies have no caller; the shared null slot avoids reading a freed parent frame.
-llvm::Value* Backend::pend_record_slot() {
+llvm::Value* DesignEmitter::pend_record_slot() {
     if (decls_.pend_record_gv == nullptr) {
         auto* ptr_ty    = llvm::PointerType::getUnqual(ctx_);
-        decls_.pend_record_gv = new llvm::GlobalVariable(root_env_->llmod,
+        decls_.pend_record_gv = new llvm::GlobalVariable(root_env_.llmod,
                                                    ptr_ty,
                                                    false,
                                                    llvm::GlobalValue::InternalLinkage,
@@ -285,7 +285,7 @@ llvm::Value* Backend::pend_record_slot() {
     return sym(decls_.pend_record_gv);
 }
 
-void Backend::emit_finish_exit() {
+void BodyEmitter::emit_finish_exit() {
     if (!in_subroutine()) {
         if (coro_.has_value()) {
             b_.CreateBr(leave_blocks(0, coro().final_bb));
@@ -309,7 +309,7 @@ void Backend::emit_finish_exit() {
     b_.CreateBr(fn_exit_->teardown_bb);
 }
 
-void Backend::emit_finish_check(bool callee_may_finish) {
+void BodyEmitter::emit_finish_check(bool callee_may_finish) {
     if (!callee_may_finish) {
         return;
     }
@@ -322,16 +322,16 @@ void Backend::emit_finish_check(bool callee_may_finish) {
     b_.SetInsertPoint(go);
 }
 
-bool Backend::callee_may_finish(FunctionId id) const {
+bool DesignEmitter::callee_may_finish(FunctionId id) const {
     return queries_->may_finish(id);
 }
 
 // Any virtual call is treated as may-finish when any may-finish subroutine exists.
-bool Backend::virtual_call_may_finish() const {
+bool DesignEmitter::virtual_call_may_finish() const {
     return queries_->any_fn_may_finish();
 }
 
-void Backend::lower_finish(Index i) {
+void BodyEmitter::lower_finish(Index i) {
     const auto        info   = ir_->extra_data<FinishInfo>(ir_->payload(i).extra);
     const std::string banner = ir_->extra_bytes(info.banner, info.banner_len);
     llvm::Value*      now    = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
@@ -339,17 +339,17 @@ void Backend::lower_finish(Index i) {
 
     b_.CreateCall(RUNTIME_FN(rt_finish_coop), args);
     // Emptying the active ring stops the settle wave at the drain's queue-empty edge.
-    ensure_active_queue();
-    b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(sched_state_.active_tail_gv)), sym(sched_state_.active_head_gv));
-    if (sched_state_.reactive_head_gv != nullptr) {
-        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(sched_state_.reactive_tail_gv)),
-                       sym(sched_state_.reactive_head_gv));
+    design_.ensure_active_queue();
+    b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), design_.sym(design_.sched_state_.active_tail_gv)), design_.sym(design_.sched_state_.active_head_gv));
+    if (design_.sched_state_.reactive_head_gv != nullptr) {
+        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), design_.sym(design_.sched_state_.reactive_tail_gv)),
+                       design_.sym(design_.sched_state_.reactive_head_gv));
     }
-    if (sched_state_.reactive_cont_head_gv != nullptr) {
-        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), sym(sched_state_.reactive_cont_tail_gv)), sym(sched_state_.reactive_cont_head_gv));
+    if (design_.sched_state_.reactive_cont_head_gv != nullptr) {
+        b_.CreateStore(b_.CreateLoad(b_.getInt32Ty(), design_.sym(design_.sched_state_.reactive_cont_tail_gv)), design_.sym(design_.sched_state_.reactive_cont_head_gv));
     }
-    if (sched_state_.re_inactive_top_gv != nullptr) {
-        b_.CreateStore(b_.getInt32(0), sym(sched_state_.re_inactive_top_gv));
+    if (design_.sched_state_.re_inactive_top_gv != nullptr) {
+        b_.CreateStore(b_.getInt32(0), design_.sym(design_.sched_state_.re_inactive_top_gv));
     }
     emit_finish_exit();
     // LRM 20.2.
@@ -358,7 +358,7 @@ void Backend::lower_finish(Index i) {
 }
 
 // LRM 12.4.2, 12.5.3, 16.4.2.
-void Backend::lower_case_viol(Index i) {
+void BodyEmitter::lower_case_viol(Index i) {
     const auto        info   = ir_->extra_data<CaseViolInfo>(ir_->payload(i).extra);
     const std::string banner = ir_->extra_bytes(info.banner, info.banner_len);
     llvm::Value*      now    = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
@@ -369,7 +369,7 @@ void Backend::lower_case_viol(Index i) {
 }
 
 // Banner pieces are joined by the runtime only when the report fires.
-void Backend::lower_severity(Index i) {
+void BodyEmitter::lower_severity(Index i) {
     const auto        info   = ir_->extra_data<SeverityInfo>(ir_->payload(i).extra);
     const std::string banner = ir_->extra_bytes(info.banner, info.banner_len);
     const std::string tail   = ir_->extra_bytes(info.tail, info.tail_len);
@@ -437,12 +437,12 @@ void Backend::lower_severity(Index i) {
                               arr }));
 }
 
-void Backend::lower_fflush(Index i) {
+void BodyEmitter::lower_fflush(Index i) {
     llvm::Value* desc = cast(must_of(ir_->payload(i).unary), 32, true);
     b_.CreateCall(RUNTIME_FN(rt_fflush), { desc });
 }
 
-void Backend::lower_fopen_fd(Index i) {
+void BodyEmitter::lower_fopen_fd(Index i) {
     const auto&    p    = ir_->payload(i).binary;
     const AsciiArg n    = spill_ascii_arg(p.l, "fopen.name");
     const AsciiArg m    = spill_ascii_arg(p.r, "fopen.mode");
@@ -450,14 +450,14 @@ void Backend::lower_fopen_fd(Index i) {
     set_value(i, two_val(desc));
 }
 
-void Backend::lower_fopen_mcd(Index i) {
+void BodyEmitter::lower_fopen_mcd(Index i) {
     const AsciiArg n    = spill_ascii_arg(ir_->payload(i).unary, "fopen.name");
     llvm::Value*   desc = b_.CreateCall(RUNTIME_FN(rt_fopen_mcd), { n.ptr, n.len, n.fwd });
     set_value(i, two_val(desc));
 }
 
 // imm==0 is no-arg $system() (passes has_arg=0).
-void Backend::lower_system(Index i) {
+void BodyEmitter::lower_system(Index i) {
     const auto&    p       = ir_->payload(i).op_imm;
     const AsciiArg c       = spill_ascii_arg(p.op, "system.cmd");
     llvm::Value*   has_arg = b_.getInt32(p.imm != 0 ? 1 : 0);
@@ -468,20 +468,20 @@ void Backend::lower_system(Index i) {
 // -- Functional coverage (LRM 19, 19.11.3) --
 // Handles are opaque 2-state words and never traced roots.
 
-llvm::Value* Backend::cover_type_value(uint32_t t) {
-    const auto [owner, ordinal] = cover_owner_.at(t);
+llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
+    const auto [owner, ordinal] = design_.cover_owner_.at(t);
     if (owner == SignalSlot::no_anchor) {
         return b_.getInt32(t);
     }
     if (owner == own_anchor_ && own_ctx_ != nullptr) {
-        Anchor& a = anchors_[owner];
+        Anchor& a = design_.anchors_[owner];
         return ctx_field(a, a.ctx_cov_base + ordinal, b_.getInt32Ty());
     }
-    taint("names a covergroup type of another instance");
+    design_.taint("names a covergroup type of another instance");
     return b_.getInt32(t);
 }
 
-void Backend::lower_cover_query(Index i) {
+void BodyEmitter::lower_cover_query(Index i) {
     const auto info = ir_->extra_data<CoverInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
     const auto handle = [&]() -> llvm::Value* {
@@ -598,7 +598,7 @@ void Backend::lower_cover_query(Index i) {
     }
 }
 
-void Backend::lower_cover_ctl(Index i) {
+void BodyEmitter::lower_cover_ctl(Index i) {
     const auto info = ir_->extra_data<CoverInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
     if (args.empty()) {
@@ -679,18 +679,18 @@ void Backend::lower_cover_ctl(Index i) {
     }
 }
 
-void Backend::lower_fclose(Index i) {
+void BodyEmitter::lower_fclose(Index i) {
     llvm::Value* desc = cast(must_of(ir_->payload(i).unary), 32, true);
     b_.CreateCall(RUNTIME_FN(rt_fclose), { desc });
 }
 
-void Backend::lower_file_unary(Index i, llvm::FunctionCallee callee) {
+void BodyEmitter::lower_file_unary(Index i, llvm::FunctionCallee callee) {
     llvm::Value* fd = cast(must_of(ir_->payload(i).unary), 32, true);
     llvm::Value* r  = b_.CreateCall(callee, { fd });
     set_value(i, two_val(r));
 }
 
-void Backend::lower_ungetc(Index i) {
+void BodyEmitter::lower_ungetc(Index i) {
     const auto&  p  = ir_->payload(i).binary;
     llvm::Value* c  = cast(must_of(p.l), 32, true);
     llvm::Value* fd = cast(must_of(p.r), 32, true);
@@ -698,7 +698,7 @@ void Backend::lower_ungetc(Index i) {
     set_value(i, two_val(r));
 }
 
-void Backend::lower_fseek(Index i) {
+void BodyEmitter::lower_fseek(Index i) {
     const auto&  p    = ir_->payload(i).op_extra;
     const auto   info = ir_->extra_data<FseekInfo>(p.extra);
     llvm::Value* fd   = cast(must_of(p.op), 32, true);
@@ -708,7 +708,7 @@ void Backend::lower_fseek(Index i) {
     set_value(i, two_val(r));
 }
 
-void Backend::lower_fgets(Index i) {
+void BodyEmitter::lower_fgets(Index i) {
     const Index  dst = ir_->payload(i).binary.l;
     llvm::Value* fd  = cast(must_of(ir_->payload(i).binary.r), 32, true);
     const OutputArg out = output_arg(dst);
@@ -743,7 +743,7 @@ void Backend::lower_fgets(Index i) {
 }
 
 // LRM 7.4.5. Flags bit 0 marks a 2-state slot. Invalid targets use a scratch slot.
-std::tuple<llvm::Value*, llvm::Value*, uint32_t, uint32_t> Backend::string_dest(const Guarded& g, const char* who) {
+std::tuple<llvm::Value*, llvm::Value*, uint32_t, uint32_t> BodyEmitter::string_dest(const Guarded& g, const char* who) {
     if (g.is_string) {
         throw BackendError{ std::string(who) + " into a string object is not supported" };
     }
@@ -771,7 +771,7 @@ std::tuple<llvm::Value*, llvm::Value*, uint32_t, uint32_t> Backend::string_dest(
 // A runtime routine writes a whole vector through a pointer; a bit / part select has
 // no such pointer. Its width is rounded up to whole bytes for the routines that write
 // bytes, and scratch_commit cuts it back to the selection.
-Backend::ScratchDest Backend::scratch_dest(const Guarded& g) {
+BodyEmitter::ScratchDest BodyEmitter::scratch_dest(const Guarded& g) {
     const uint32_t wb   = (g.width + 7) / 8 * 8;
     const bool     four = g.four_state;
     const Plane    cur  = load_guarded(g);
@@ -794,7 +794,7 @@ Backend::ScratchDest Backend::scratch_dest(const Guarded& g) {
 
 // Store what the runtime wrote into a scratch vector through the place, as an
 // assignment of that value would: the selection's low bits, in the place's domain.
-void Backend::scratch_commit(const Guarded& g, const ScratchDest& s) {
+void BodyEmitter::scratch_commit(const Guarded& g, const ScratchDest& s) {
     const uint32_t w = g.width;
     if (s.two_state) {
         store_guarded(g, two_val(cast(b_.CreateLoad(int_ty(s.width), s.mm), w, false)));
@@ -811,7 +811,7 @@ void Backend::scratch_commit(const Guarded& g, const ScratchDest& s) {
 // The runtime writes a target through a pointer. A select has none, and an entry of an
 // associative array has none until it is allocated, which a call that writes nothing must
 // not do (LRM 7.8.7). For those the call writes a stand-in, and commit_output assigns it.
-Backend::OutputArg Backend::output_arg(Index i) {
+BodyEmitter::OutputArg BodyEmitter::output_arg(Index i) {
     const bool entry = in_assoc_entry(i);
     OutputArg  out{ .arg = i, .entry = entry, .lv = place(i, entry ? Access::Read : Access::Create) };
     if (out.lv.is_string) {
@@ -826,7 +826,7 @@ Backend::OutputArg Backend::output_arg(Index i) {
 }
 
 // Assigns the stand-in to its target where `written` holds.
-void Backend::commit_output(const OutputArg& out, llvm::Value* written) {
+void BodyEmitter::commit_output(const OutputArg& out, llvm::Value* written) {
     auto* const store = llvm::BasicBlock::Create(ctx_, "output.store", fn_);
     auto* const cont  = llvm::BasicBlock::Create(ctx_, "output.cont", fn_);
     b_.CreateCondBr(written, store, cont);
@@ -846,7 +846,7 @@ void Backend::commit_output(const OutputArg& out, llvm::Value* written) {
     }
 }
 
-Backend::FormatArg Backend::format_arg(Index i, Index fmt_value, ExtraIndex fmt, uint32_t fmt_len, TickScale scale) {
+BodyEmitter::FormatArg BodyEmitter::format_arg(Index i, Index fmt_value, ExtraIndex fmt, uint32_t fmt_len, TickScale scale) {
     if (fmt_value == kNoFormatValue) {
         return { b_.CreateGlobalString(ir_->extra_bytes(fmt, fmt_len)),
                  llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)) };
@@ -858,7 +858,7 @@ Backend::FormatArg Backend::format_arg(Index i, Index fmt_value, ExtraIndex fmt,
     return { b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(fmt_value) }), ctx };
 }
 
-void Backend::lower_sformat(Index i) {
+void BodyEmitter::lower_sformat(Index i) {
     const auto info = ir_->extra_data<SformatInfo>(ir_->payload(i).extra);
 
     const std::span<const Index> args = ir_->region(info.args);
@@ -888,7 +888,7 @@ void Backend::lower_sformat(Index i) {
     service_after_write(lv, old);
 }
 
-void Backend::lower_sformatf(Index i) {
+void BodyEmitter::lower_sformatf(Index i) {
     const auto info = ir_->extra_data<SformatfInfo>(ir_->payload(i).extra);
 
     const std::span<const Index> args = ir_->region(info.args);
@@ -899,7 +899,7 @@ void Backend::lower_sformatf(Index i) {
                     alloc_site_global(loc_text(i), "string"), f.dyn });
 }
 
-void Backend::lower_ferror(Index i) {
+void BodyEmitter::lower_ferror(Index i) {
     const Index   dst = ir_->payload(i).binary.l;
     llvm::Value*  fd  = cast(must_of(ir_->payload(i).binary.r), 32, true);
     const Guarded lv  = place(dst, Access::Create);
@@ -931,7 +931,7 @@ void Backend::lower_ferror(Index i) {
 // spilled string for $sscanf). A packed target that is not the whole storage goes
 // through a scratch vector (scratch_dest); a
 // `string` object target rides the descriptor's flags-bit1 variant.
-void Backend::lower_scanf(Index i) {
+void BodyEmitter::lower_scanf(Index i) {
     const auto        info = ir_->extra_data<ScanfInfo>(ir_->payload(i).extra);
     const std::string fmt  = ir_->extra_bytes(info.fmt, info.fmt_len);
 
@@ -1024,7 +1024,7 @@ void Backend::lower_scanf(Index i) {
     set_value(i, two_val(r));
 }
 
-void Backend::lower_test_plusargs(Index i) {
+void BodyEmitter::lower_test_plusargs(Index i) {
     const auto        info = ir_->extra_data<TestPlusArgsInfo>(ir_->payload(i).extra);
     const std::string str  = ir_->extra_bytes(info.str, info.str_len);
     llvm::Value*       str_ptr = b_.CreateGlobalString(str);
@@ -1034,7 +1034,7 @@ void Backend::lower_test_plusargs(Index i) {
 }
 
 // LRM 21.6.
-void Backend::lower_value_plusargs(Index i) {
+void BodyEmitter::lower_value_plusargs(Index i) {
     const Index dst  = ir_->payload(i).op_extra.op;
     const auto  info = ir_->extra_data<ValuePlusArgsInfo>(ir_->payload(i).op_extra.extra);
     const std::string prefix = ir_->extra_bytes(info.prefix, info.prefix_len);
@@ -1102,14 +1102,14 @@ void Backend::lower_value_plusargs(Index i) {
     set_value(i, two_val(r));
 }
 
-std::pair<llvm::Value*, uint32_t> Backend::spill_ascii(Index v, const char* name) {
+std::pair<llvm::Value*, uint32_t> BodyEmitter::spill_ascii(Index v, const char* name) {
     const uint32_t bytes = std::max<uint32_t>((type_of(v).width + 7) / 8, 1);
     llvm::Value*   buf   = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(bytes), name);
     b_.CreateAlignedStore(must_of(v), buf, llvm::Align(1));
     return { buf, bytes };
 }
 
-Backend::AsciiArg Backend::spill_ascii_arg(Index v, const char* name) {
+BodyEmitter::AsciiArg BodyEmitter::spill_ascii_arg(Index v, const char* name) {
     if (type_of(v).is_string) {
         llvm::Value* h = str_of(v);
         return { b_.CreateCall(RUNTIME_FN(rt_string_data), { h }),
@@ -1121,7 +1121,7 @@ Backend::AsciiArg Backend::spill_ascii_arg(Index v, const char* name) {
 }
 
 // LRM 21.4.3.
-std::pair<llvm::Value*, uint32_t> Backend::mem_inner_dims(Ref array_type) {
+std::pair<llvm::Value*, uint32_t> Emitter::mem_inner_dims(Ref array_type) {
     std::vector<llvm::Constant*> bounds;
     for (Ref e = std::get<Type>(mod_.pool.get(array_type)).element;;) {
         const Type t = std::get<Type>(mod_.pool.get(e));
@@ -1143,7 +1143,7 @@ std::pair<llvm::Value*, uint32_t> Backend::mem_inner_dims(Ref array_type) {
 }
 
 // LRM 21.4, 21.3.4.4, 7.4.5, 7.10.1, 21.4.1.
-Backend::MemTarget Backend::resolve_mem_target(Index       target,
+BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
                                                Ref         type,
                                                Ref         base_type,
                                                uint32_t    slice,
@@ -1172,7 +1172,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     bool              has_z;
     uint32_t          width;
     if (flat) {
-        if (!g.is_signal || !slot_of(g.sig).is_array) {
+        if (!g.is_signal || !design_.slot_of(g.sig).is_array) {
             throw BackendError{ std::string(task) + " target is not a memory held in a module signal" };
         }
         slot_ty    = g.slot_ty;
@@ -1197,7 +1197,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
         width            = lay.width == 0 ? 1 : lay.width;
         four_state       = lay.domain == Domain::Four;
         has_z            = lay.may_z;
-        slot_ty          = agg_leaf_slot_ty(leaf);
+        slot_ty          = design_.agg_leaf_slot_ty(leaf);
     }
 
     if (assoc) {
@@ -1209,7 +1209,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
         MemTarget               t;
         t.assoc        = true;
         t.assoc_handle = lv_handle_ptr(g, HandleUse::Place);
-        t.assoc_ops    = elem_ops_global(named);
+        t.assoc_ops    = design_.elem_ops_global(named);
         t.key_width    = key.W;
         t.key_signed   = key.is_signed;
         t.stride       = static_cast<uint32_t>(dl.getTypeAllocSize(slot_ty));
@@ -1331,13 +1331,13 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     return t;
 }
 
-void Backend::finish_mem_load(const MemTarget& t, llvm::Value* changed, const char* prefix) {
+void BodyEmitter::finish_mem_load(const MemTarget& t, llvm::Value* changed, const char* prefix) {
     if (silent_stores_) {
         return;
     }
     const LValueInfo& p = t.place;
-    CtxOverride ov(*this, p.vif_ctx, lvalue_ctx_anchor(p));
-    const bool waited_signal = p.is_signal && signal_has_waiters(p.sig);
+    CtxOverride ov(*this, p.vif_ctx, design_.lvalue_ctx_anchor(p));
+    const bool waited_signal = p.is_signal && design_.signal_has_waiters(p.sig);
     const bool wakes = p.ref_wake_fn != nullptr ||
                        ((t.container && p.chg != nullptr) ? p.chg->container : waited_signal);
     if (wakes) {
@@ -1359,7 +1359,7 @@ void Backend::finish_mem_load(const MemTarget& t, llvm::Value* changed, const ch
     }
 }
 
-void Backend::lower_fread_word(Index i) {
+void BodyEmitter::lower_fread_word(Index i) {
     const Index dst = ir_->payload(i).binary.l;
 
     const OutputArg out = output_arg(dst);
@@ -1423,7 +1423,7 @@ void Backend::lower_fread_word(Index i) {
     set_value(i, two_val(r));
 }
 
-void Backend::lower_fread_mem(Index i) {
+void BodyEmitter::lower_fread_mem(Index i) {
     const Index fdi  = ir_->payload(i).op_extra.op;
     const auto  info = ir_->extra_data<FreadMemInfo>(ir_->payload(i).op_extra.extra);
     const MemTarget t = resolve_mem_target(
@@ -1461,7 +1461,7 @@ void Backend::lower_fread_mem(Index i) {
     set_value(i, two_val(r));
 }
 
-void Backend::lower_readmem(Index i) {
+void BodyEmitter::lower_readmem(Index i) {
     const auto      info  = ir_->extra_data<ReadMemInfo>(ir_->payload(i).op_extra.extra);
     const Index     fname = ir_->payload(i).op_extra.op;
     const MemTarget t = resolve_mem_target(
@@ -1516,46 +1516,46 @@ void Backend::lower_readmem(Index i) {
     finish_mem_load(t, changed, "readmem");
 }
 
-llvm::Constant* Backend::finishing_gv() {
+llvm::Constant* Emitter::finishing_gv() {
     return env_->llmod.getOrInsertGlobal("rt_finishing", b_.getInt8Ty());
 }
 
-llvm::Value* Backend::defer_gen_ptr() {
+llvm::Value* BodyEmitter::defer_gen_ptr() {
     return cur_defer_group_ < 0 ? nullptr : defer_gen_ptr_for(static_cast<uint32_t>(cur_defer_group_));
 }
 
 // LRM 16.4.4.
-llvm::Value* Backend::defer_gen_ptr_for(uint32_t g) {
-    const uint32_t ga = sched_state_.group_unit_anchor[g];
+llvm::Value* BodyEmitter::defer_gen_ptr_for(uint32_t g) {
+    const uint32_t ga = design_.sched_state_.group_unit_anchor[g];
     if (ga != SignalSlot::no_anchor) {
-        Anchor&      a   = anchors_[ga];
+        Anchor&      a   = design_.anchors_[ga];
         llvm::Value* rec = nullptr;
         if (ga == own_anchor_ && own_ctx_ != nullptr) {
             rec = own_ctx_;
         } else {
-            taint("names the deferred-assertion counter of another instance");
-            rec = ensure_ctx(a);
+            design_.taint("names the deferred-assertion counter of another instance");
+            rec = design_.ensure_ctx(a);
         }
         return b_.CreateInBoundsGEP(
-          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.ctx_defer_base + sched_state_.proc_sched_ord[sched_state_.groups[g].front()]) });
+          a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(a.ctx_defer_base + design_.sched_state_.proc_sched_ord[design_.sched_state_.groups[g].front()]) });
     }
     if (decls_.defer_gen_gv.size() <= g) {
         decls_.defer_gen_gv.resize(g + 1, nullptr);
     }
     if (decls_.defer_gen_gv[g] == nullptr) {
         decls_.defer_gen_gv[g] = new llvm::GlobalVariable(
-          root_env_->llmod, b_.getInt64Ty(), false, llvm::GlobalValue::InternalLinkage,
+          root_env_.llmod, b_.getInt64Ty(), false, llvm::GlobalValue::InternalLinkage,
           b_.getInt64(0), "clotho.defer.gen." + std::to_string(g));
     }
-    return sym(decls_.defer_gen_gv[g]);
+    return design_.sym(decls_.defer_gen_gv[g]);
 }
 
 // LRM 16.4.2.
-void Backend::emit_defer_gen_bump() {
+void BodyEmitter::emit_defer_gen_bump() {
     emit_defer_gen_bump_at(defer_gen_ptr());
 }
 
-void Backend::emit_defer_gen_bump_at(llvm::Value* gen, uint64_t delta) {
+void BodyEmitter::emit_defer_gen_bump_at(llvm::Value* gen, uint64_t delta) {
     if (gen == nullptr) {
         return;
     }
@@ -1563,24 +1563,24 @@ void Backend::emit_defer_gen_bump_at(llvm::Value* gen, uint64_t delta) {
     b_.CreateStore(b_.CreateAdd(b_.CreateLoad(i64, gen), b_.getInt64(delta)), gen);
 }
 
-llvm::Value* Backend::gen_global() {
+llvm::Value* DesignEmitter::gen_global() {
     if (decls_.gen_gv == nullptr) {
         auto* null = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
-        decls_.gen_gv    = new llvm::GlobalVariable(root_env_->llmod, raw_ptr_ty(), false,
+        decls_.gen_gv    = new llvm::GlobalVariable(root_env_.llmod, raw_ptr_ty(), false,
                                               llvm::GlobalValue::InternalLinkage, null, "clotho.gen");
     }
     return sym(decls_.gen_gv);
 }
 
-llvm::Value* Backend::load_gen() {
-    return b_.CreateLoad(raw_ptr_ty(), gen_global());
+llvm::Value* BodyEmitter::load_gen() {
+    return b_.CreateLoad(raw_ptr_ty(), design_.gen_global());
 }
 
-void Backend::store_gen(llvm::Value* gen) {
-    b_.CreateStore(gen, gen_global());
+void BodyEmitter::store_gen(llvm::Value* gen) {
+    b_.CreateStore(gen, design_.gen_global());
 }
 
-llvm::Value* Backend::body_gen() {
+llvm::Value* BodyEmitter::body_gen() {
     if (gen_slot_ != nullptr) {
         return b_.CreateLoad(raw_ptr_ty(), gen_slot_);
     }
@@ -1590,25 +1590,25 @@ llvm::Value* Backend::body_gen() {
     return nullptr;
 }
 
-bool Backend::fn_needs_gen(FunctionId id) const {
+bool DesignEmitter::fn_needs_gen(FunctionId id) const {
     const auto k = static_cast<uint32_t>(id);
     return k < facts_.fn_gen.size() && facts_.fn_gen[k] != 0;
 }
 
-void Backend::lower_display(Index i) {
+void BodyEmitter::lower_display(Index i) {
     emit_display(ir_->extra_data<DisplayInfo>(ir_->payload(i).extra), b_.getInt32(1));
 }
 
-void Backend::lower_fdisplay(Index i) {
+void BodyEmitter::lower_fdisplay(Index i) {
     const auto& p = ir_->payload(i).op_extra;
     emit_display(ir_->extra_data<DisplayInfo>(p.extra), cast(must_of(p.op), 32, true));
 }
 
-void Backend::emit_display(const DisplayInfo& info, llvm::Value* desc) {
+void BodyEmitter::emit_display(const DisplayInfo& info, llvm::Value* desc) {
     emit_display_to(info, desc, RUNTIME_FN(rt_fwrite));
 }
 
-void Backend::emit_display_to(const DisplayInfo& info, llvm::Value* desc, llvm::FunctionCallee sink) {
+void BodyEmitter::emit_display_to(const DisplayInfo& info, llvm::Value* desc, llvm::FunctionCallee sink) {
     std::string fmt = ir_->extra_bytes(info.fmt, info.fmt_len);
     if (info.newline) {
         fmt += '\n';
@@ -1620,7 +1620,7 @@ void Backend::emit_display_to(const DisplayInfo& info, llvm::Value* desc, llvm::
 }
 
 // LRM 20.15.2.
-llvm::FunctionCallee Backend::dist_callee(uint32_t fn) {
+llvm::FunctionCallee Emitter::dist_callee(uint32_t fn) {
     switch (static_cast<DistOp>(fn)) {
         case DistOp::Uniform:
             return RUNTIME_FN(rt_dist_uniform);

@@ -88,7 +88,7 @@ NBA region where a procedural `<= #d` commits. Clotho commits the delayed value
 when the timing wheel reaches that time step, before any Active-region process
 runs, so every process in that time step reads the new value.
 
-Code: `src/ir/llvm/Backend.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`). Tests: `tests/continuous_assign_delay_test.cpp` ("inertial CA delay: pulse rejection and no-restart on same-value change").
+Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`). Tests: `tests/continuous_assign_delay_test.cpp` ("inertial CA delay: pulse rejection and no-restart on same-value change").
 
 ## 10. Re-forcing a forced variable (10.6.2)
 
@@ -618,7 +618,7 @@ Code: `src/lower/Nets.cpp` (`emit_wire_resolvers`, `release_net`). Tests: `tests
 
 Clotho keeps the copy and the `assign` in the Reactive region, where 24.3.1 and 24.3.2 put them, and picks the order 4.7 leaves open: every queued reactive continuous process (a program's port copy, its `assign`, and the resolver of a net it drives) runs before any program procedural code, at the start of the region and again each time program code wakes one. A program thread therefore never reads a port or continuous assign that has an update pending: `initial $display(a)` on an input port prints the design's value at time zero, not `x`, and a `#5` read in the slot where the design writes the port's source reads the new value. Settling the copy in the Active region would give the same reads but contradicts 24.3.1. The first-in-first-out order used before made both reads depend on seed order and wake order.
 
-Code: `src/ir/llvm/Scheduler.cpp` (`emit_active_run`, `emit_wake_push`, `ensure_reactive_cont_queue`), `src/ir/llvm/Backend.h` (`kReactiveContTag`). Tests: `tests/program_test.cpp` ("a program initial reads an input port settled at time zero", "a program thread resuming in the slot of a design write reads the port settled", "a program waiter on an input port wakes on the design change, not the settle", "a program initial reads its own assign of an input port settled", "a port copy woken behind a queued program thread still settles before it reads"). Oracle: Verilator 5.050 agrees on every case; iverilog 13 agrees except where the program resumes in the slot of the design write, where it prints the old value because it runs program code in the Active region (`docs/design/program-blocks.md`). Design: `docs/design/program-blocks.md`.
+Code: `src/ir/llvm/Scheduler.cpp` (`emit_active_run`, `emit_wake_push`, `ensure_reactive_cont_queue`), `src/ir/llvm/BodyEmitter.h` (`kReactiveContTag`). Tests: `tests/program_test.cpp` ("a program initial reads an input port settled at time zero", "a program thread resuming in the slot of a design write reads the port settled", "a program waiter on an input port wakes on the design change, not the settle", "a program initial reads its own assign of an input port settled", "a port copy woken behind a queued program thread still settles before it reads"). Oracle: Verilator 5.050 agrees on every case; iverilog 13 agrees except where the program resumes in the slot of the design write, where it prints the old value because it runs program code in the Active region (`docs/design/program-blocks.md`). Design: `docs/design/program-blocks.md`.
 
 ## 51. Order of a timed nonblocking update against other nonblocking updates (4.6, 10.4.2, 15.5.1)
 
@@ -1160,7 +1160,7 @@ NaN a change at every comparison.
 Provisional: the project owner chose the bit-pattern reading for now and may revisit
 it.
 
-Code: `src/ir/llvm/Backend.h` (real storage as its bit pattern), `src/lower/Timing.cpp` (`sampled_event_hit`). Tests: `tests/heap_wait_test.cpp` ("a real changes when its bit pattern does, for @(r) and a sampled wait"). Oracle: iverilog 13 differs on `0.0` to `-0.0` (no event).
+Code: `src/ir/llvm/Plane.h` (real storage as its bit pattern), `src/lower/Timing.cpp` (`sampled_event_hit`). Tests: `tests/heap_wait_test.cpp` ("a real changes when its bit pattern does, for @(r) and a sampled wait"). Oracle: iverilog 13 differs on `0.0` to `-0.0` (no event).
 
 ## 76. `$cast` into a packed tagged union (6.24.2, 6.22.2, 7.3.2)
 

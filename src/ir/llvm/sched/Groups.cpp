@@ -1,5 +1,5 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 #include <functional>
 #include <map>
@@ -302,13 +302,13 @@ void absorb_sole_callee(llvm::CallInst* call) {
 } // namespace
 
 // LRM 9.2.2, 9.4.2. Bodies that arm their own wake word wait dynamically at the loop head.
-bool Backend::subscribed_statically(uint32_t k) const {
+bool DesignEmitter::subscribed_statically(uint32_t k) const {
     const Process& p = mod_.processes()[k];
 
     return p.activation == Activation::Always && !p.wait_events.empty() && !facts_.processes[k].arms_wake;
 }
 
-bool Backend::waits_at_head(uint32_t k) const {
+bool DesignEmitter::waits_at_head(uint32_t k) const {
     const Process& p = mod_.processes()[k];
 
     return p.activation == Activation::Always && !p.wait_events.empty() && facts_.processes[k].arms_wake;
@@ -316,7 +316,7 @@ bool Backend::waits_at_head(uint32_t k) const {
 
 // Fusion is decided per unit across all instances so every instance gets identical groups.
 // Processes fuse only when eligible in every instance; nontrivial SCCs stay on re-wake iteration.
-void Backend::compute_fusion_groups() {
+void DesignEmitter::compute_fusion_groups() {
     const auto all    = mod_.processes();
     const auto nprocs = static_cast<uint32_t>(all.size());
     sched_state_.groups.clear();
@@ -683,7 +683,7 @@ void Backend::compute_fusion_groups() {
 }
 
 // Only non-comb thunk groups share a schedule group.
-void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
+void DesignEmitter::build_sched_groups(const std::vector<uint32_t>& pos) {
     const auto all = mod_.processes();
     sched_state_.sched.clear();
     sched_state_.sched_of.assign(sched_state_.groups.size(), 0);
@@ -723,19 +723,19 @@ void Backend::build_sched_groups(const std::vector<uint32_t>& pos) {
     }
 }
 // No entry is noalias on its wake slot; a row's `ctx` is noalias because the word is separate.
-std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm::Function*>& group_fns) {
+std::vector<llvm::Function*> BodyEmitter::emit_sched_entries(const std::vector<llvm::Function*>& group_fns) {
     auto*                        ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto*                        fnty   = llvm::FunctionType::get(b_.getVoidTy(), { ptr_ty, ptr_ty, ptr_ty }, false);
-    std::vector<llvm::Function*> fns(sched_state_.sched.size(), nullptr);
+    std::vector<llvm::Function*> fns(design_.sched_state_.sched.size(), nullptr);
     std::map<llvm::Function*, llvm::Function*> unit_entry;
-    for (uint32_t s = 0; s < sched_state_.sched.size(); ++s) {
-        const SchedGroup& sg = sched_state_.sched[s];
+    for (uint32_t s = 0; s < design_.sched_state_.sched.size(); ++s) {
+        const SchedGroup& sg = design_.sched_state_.sched[s];
         if (!sg.thunk) {
             fns[s] = group_fns[sg.rows.front()];
             continue;
         }
         const uint32_t g0  = sg.rows.front();
-        const uint32_t ua  = sched_state_.group_unit_anchor[g0];
+        const uint32_t ua  = design_.sched_state_.group_unit_anchor[g0];
         const bool     one = sg.rows.size() == 1;
         if (one && ua != SignalSlot::no_anchor) {
             llvm::Function*& entry = unit_entry[group_fns[g0]];
@@ -747,15 +747,15 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         }
         size_t procs = 0;
         for (const uint32_t r : sg.rows) {
-            procs += sched_state_.groups[r].size();
+            procs += design_.sched_state_.groups[r].size();
         }
         std::string name = std::string(kRootSymbol) + ".p" + std::to_string(sg.front);
         if (procs > 1) {
             name += ".f" + std::to_string(procs);
         }
-        env_   = root_env_.get();
+        env_   = &root_env_;
         fn_    = llvm::Function::Create(fnty, llvm::Function::ExternalLinkage, name + ".thunk", env_->llmod);
-        state_ = sym(state_global_);
+        state_ = design_.sym(design_.state_global_);
         fn_->getArg(0)->setName("wake");
         fn_->getArg(1)->setName("ctx");
         wheel_ = fn_->getArg(2);
@@ -763,18 +763,18 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
         own_anchor_ = SignalSlot::no_anchor;
         own_ctx_    = nullptr;
-        llvm::Value* const flag = sched_flag_ptr(sg.front);
+        llvm::Value* const flag = design_.sched_flag_ptr(sg.front);
         sched_ptr_              = flag;
 
         for (const uint32_t r : sg.rows) {
-            const uint32_t aid = sched_state_.group_unit_anchor[r];
-            llvm::Value*   rec = aid != SignalSlot::no_anchor ? static_cast<llvm::Value*>(ensure_ctx(anchors_[aid]))
+            const uint32_t aid = design_.sched_state_.group_unit_anchor[r];
+            llvm::Value*   rec = aid != SignalSlot::no_anchor ? static_cast<llvm::Value*>(design_.ensure_ctx(design_.anchors_[aid]))
                                                               : llvm::ConstantPointerNull::get(ptr_ty);
             std::vector<llvm::Value*> args{ rec, wheel_ };
             if (!one) {
                 group_fns[r]->addFnAttr(llvm::Attribute::NoInline);
             }
-            b_.CreateCall(group_fns[r]->getFunctionType(), sym(group_fns[r]), args);
+            b_.CreateCall(group_fns[r]->getFunctionType(), design_.sym(group_fns[r]), args);
         }
         if (trace_on()) {
             const SourceText at = trace_process_text(mod_.processes()[sg.front]);
@@ -783,11 +783,11 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         b_.CreateStore(b_.getInt64(0), flag); // re-arm: ready to be woken
         emit_thunk_return();
         fns[s] = fn_;
-        swap_entries_.push_back(
+        design_.swap_entries_.push_back(
           SwapEntry{ .module = fn_->getParent()->getModuleIdentifier(), .symbol = fn_->getName().str() });
         for (const uint32_t r : sg.rows) {
             if (!group_fns[r]->hasLocalLinkage()) {
-                swap_entries_.push_back(SwapEntry{ .module = group_fns[r]->getParent()->getModuleIdentifier(),
+                design_.swap_entries_.push_back(SwapEntry{ .module = group_fns[r]->getParent()->getModuleIdentifier(),
                                                    .symbol = group_fns[r]->getName().str() });
             }
         }
@@ -796,22 +796,22 @@ std::vector<llvm::Function*> Backend::emit_sched_entries(const std::vector<llvm:
         if (row->hasOneUse() && row->hasLocalLinkage()) {
             absorb_sole_callee(llvm::cast<llvm::CallInst>(row->user_back()));
         }
-        swap_entries_.push_back(
+        design_.swap_entries_.push_back(
           SwapEntry{ .module = entry->getParent()->getModuleIdentifier(), .symbol = entry->getName().str() });
     }
     const auto key = [](const SwapEntry& e) { return std::tie(e.module, e.symbol); };
-    std::ranges::sort(swap_entries_, {}, key);
-    const auto dup = std::ranges::unique(swap_entries_, {}, key);
-    swap_entries_.erase(dup.begin(), dup.end());
-    env_ = root_env_.get();
+    std::ranges::sort(design_.swap_entries_, {}, key);
+    const auto dup = std::ranges::unique(design_.swap_entries_, {}, key);
+    design_.swap_entries_.erase(dup.begin(), dup.end());
+    env_ = &root_env_;
     return fns;
 }
 
-llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
-    const uint32_t ua   = sched_state_.group_unit_anchor[g0];
+llvm::Function* BodyEmitter::emit_unit_entry(llvm::Function* row, uint32_t g0) {
+    const uint32_t ua   = design_.sched_state_.group_unit_anchor[g0];
     auto*          ptr  = llvm::PointerType::getUnqual(ctx_);
     auto*          fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr, ptr }, false);
-    env_   = home_env(ua);
+    env_   = design_.home_env(ua);
     fn_    = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, row->getName() + ".entry", env_->llmod);
     wheel_ = fn_->getArg(2);
     wheel_->setName("wheel");
@@ -820,13 +820,13 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     fn_->getArg(1)->setName("ctx");
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
     own_anchor_  = ua;
-    own_ordinal_ = sched_state_.proc_sched_ord[sched_state_.groups[g0].front()];
+    own_ordinal_ = design_.sched_state_.proc_sched_ord[design_.sched_state_.groups[g0].front()];
     own_ctx_     = fn_->getArg(1);
     sched_ptr_   = flag;
     std::vector<llvm::Value*> args{ own_ctx_, wheel_ };
     b_.CreateCall(row->getFunctionType(), row, args);
     if (trace_on()) {
-        const SourceText at = trace_process_text(mod_.processes()[sched_state_.groups[g0].front()]);
+        const SourceText at = trace_process_text(mod_.processes()[design_.sched_state_.groups[g0].front()]);
         emit_trace_thunk_park(flag, resolve_ ? at.where : fn_->getName().str());
     }
     b_.CreateStore(b_.getInt64(0), flag); // re-arm: ready to be woken
@@ -835,12 +835,12 @@ llvm::Function* Backend::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     own_anchor_ = SignalSlot::no_anchor;
     own_ctx_    = nullptr;
     sched_ptr_  = nullptr;
-    env_        = root_env_.get();
+    env_        = &root_env_;
     return entry;
 }
 
 // Local nets must hold in every instance of the unit; PreInit stores do not count.
-void Backend::classify_local_nets() {
+void DesignEmitter::classify_local_nets() {
     const auto all  = mod_.processes();
     const auto sigs = mod_.signals();
     sched_state_.local_net.assign(sigs.size(), 0);
@@ -962,7 +962,7 @@ void Backend::classify_local_nets() {
     }
 }
 
-uint32_t Backend::trigger_mask(uint32_t g, Signal sig) const {
+uint32_t DesignEmitter::trigger_mask(uint32_t g, Signal sig) const {
     uint32_t mask = 0;
     for (const uint32_t m : sched_state_.groups[g]) {
         if (sched_state_.trig_bit[m] == 0) {
@@ -979,10 +979,10 @@ uint32_t Backend::trigger_mask(uint32_t g, Signal sig) const {
 }
 
 // LRM 9.4.2, 4.3.
-void Backend::open_group_triggers(const std::vector<uint32_t>& members) {
-    sched_state_.group_trig = nullptr;
-    sched_state_.chg_track.clear();
-    if (std::none_of(members.begin(), members.end(), [&](uint32_t m) { return sched_state_.trig_bit[m] != 0; })) {
+void BodyEmitter::open_group_triggers(const std::vector<uint32_t>& members) {
+    design_.sched_state_.group_trig = nullptr;
+    design_.sched_state_.chg_track.clear();
+    if (std::none_of(members.begin(), members.end(), [&](uint32_t m) { return design_.sched_state_.trig_bit[m] != 0; })) {
         return;
     }
     llvm::Value* word = sched_ptr_;
@@ -991,41 +991,41 @@ void Backend::open_group_triggers(const std::vector<uint32_t>& members) {
         word       = sched_ptr_;
         sched_ptr_ = nullptr;
     } else if (word == nullptr) {
-        word = sched_flag_ptr(members.front());
+        word = design_.sched_flag_ptr(members.front());
     }
-    sched_state_.group_trig = b_.CreateLoad(sched_word_ty(), word, "trig");
+    design_.sched_state_.group_trig = b_.CreateLoad(sched_word_ty(), word, "trig");
     std::set<uint32_t> written;
     for (const uint32_t m : members) {
-        if (sched_state_.trig_bit[m] != 0) {
+        if (design_.sched_state_.trig_bit[m] != 0) {
             for (const WaitEvent& w : mod_.processes()[m].wait_events) {
                 const auto s = static_cast<uint32_t>(w.signal);
-                if (written.contains(s) && !sched_state_.chg_track.contains(s)) {
-                    sched_state_.chg_track[s] = entry_alloca(b_.getInt1Ty(), "chg");
+                if (written.contains(s) && !design_.sched_state_.chg_track.contains(s)) {
+                    design_.sched_state_.chg_track[s] = entry_alloca(b_.getInt1Ty(), "chg");
                 }
             }
         }
-        for (const Signal s : facts_.processes[m].body.writes) {
+        for (const Signal s : design_.facts_.processes[m].body.writes) {
             written.insert(static_cast<uint32_t>(s));
         }
     }
-    for (const auto& [s, slot] : sched_state_.chg_track) {
+    for (const auto& [s, slot] : design_.sched_state_.chg_track) {
         b_.CreateStore(b_.getFalse(), slot);
     }
 }
 
-void Backend::close_group_triggers() {
+void DesignEmitter::close_group_triggers() {
     sched_state_.group_trig = nullptr;
     sched_state_.chg_track.clear();
 }
 
-llvm::Value* Backend::member_runs(uint32_t m) {
-    if (sched_state_.trig_bit[m] == 0) {
+llvm::Value* BodyEmitter::member_runs(uint32_t m) {
+    if (design_.sched_state_.trig_bit[m] == 0) {
         return nullptr;
     }
-    assert(sched_state_.group_trig != nullptr && "a gated member's group opened its triggers");
-    llvm::Value* run = b_.CreateICmpNE(b_.CreateAnd(sched_state_.group_trig, b_.getInt64(sched_state_.trig_bit[m])), b_.getInt64(0));
+    assert(design_.sched_state_.group_trig != nullptr && "a gated member's group opened its triggers");
+    llvm::Value* run = b_.CreateICmpNE(b_.CreateAnd(design_.sched_state_.group_trig, b_.getInt64(design_.sched_state_.trig_bit[m])), b_.getInt64(0));
     for (const WaitEvent& w : mod_.processes()[m].wait_events) {
-        if (const auto it = sched_state_.chg_track.find(static_cast<uint32_t>(w.signal)); it != sched_state_.chg_track.end()) {
+        if (const auto it = design_.sched_state_.chg_track.find(static_cast<uint32_t>(w.signal)); it != design_.sched_state_.chg_track.end()) {
             run = b_.CreateOr(run, b_.CreateLoad(b_.getInt1Ty(), it->second));
         }
     }

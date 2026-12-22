@@ -1,4 +1,4 @@
-// What Backend::verify_shared_group compares: the printed code of two lowerings
+// What DesignEmitter::verify_shared_group compares: the printed code of two lowerings
 // of one group, equal up to what legitimately differs between them (the
 // function's name, the names and numbering of private constants, types,
 // attribute groups and the backend's per-module helpers) and different in

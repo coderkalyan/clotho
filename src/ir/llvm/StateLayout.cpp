@@ -1,20 +1,20 @@
 // Design state layout: scheduling flags, signal slots, scope and instance structs, context access.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 #include <numeric>
 #include <set>
 
 namespace clotho::ir::backend {
 
-uint32_t Backend::process_anchor(const Process& p) const {
+uint32_t DesignEmitter::process_anchor(const Process& p) const {
     return p.scope != Process::no_scope && p.scope < anchor_of_scope_.size() ? anchor_of_scope_[p.scope]
                                                                               : SignalSlot::no_anchor;
 }
 
 // Memoized slot struct per (width, domain, has_z). The single-field form keeps
 // the struct wrapper so GEP paths and array-of-slot addressing stay uniform.
-llvm::StructType* Backend::slot_type(uint32_t width, bool four_state, bool has_z) {
+llvm::StructType* DesignEmitter::slot_type(uint32_t width, bool four_state, bool has_z) {
     assert((four_state || !has_z) && "a 2-state slot has no z word");
     for (const auto& [w, four, z, ty] : slot_types_) {
         if (w == width && four == four_state && z == has_z) {
@@ -44,7 +44,7 @@ llvm::StructType* Backend::slot_type(uint32_t width, bool four_state, bool has_z
 // UBSan reports on a struct-with-string signal and on a container element alike.
 // The trailing bytes stay a byte array, which holds the inline characters and the
 // length byte.
-llvm::StructType* Backend::str_slot_ty() {
+llvm::StructType* Emitter::str_slot_ty() {
     if (decls_.str_slot_ty == nullptr) {
         static_assert(sizeof(rt_string) > 8 && sizeof(rt_string) % 8 == 0);
         decls_.str_slot_ty = llvm::StructType::create(
@@ -53,13 +53,13 @@ llvm::StructType* Backend::str_slot_ty() {
     return decls_.str_slot_ty;
 }
 
-llvm::Constant* Backend::str_empty_const() {
+llvm::Constant* Emitter::str_empty_const() {
     return llvm::ConstantAggregateZero::get(str_slot_ty());
 }
 
 // Zeros `slot` word by word. No alignment is claimed: a staged nonblocking record
 // holds its handle unaligned.
-void Backend::emit_str_init(llvm::Value* slot) {
+void BodyEmitter::emit_str_init(llvm::Value* slot) {
     static_assert(sizeof(rt_string) % sizeof(uint64_t) == 0);
     auto* const i64 = b_.getInt64Ty();
     for (uint64_t word = 0; word < sizeof(rt_string) / sizeof(uint64_t); ++word) {
@@ -67,7 +67,7 @@ void Backend::emit_str_init(llvm::Value* slot) {
     }
 }
 
-uint32_t Backend::handle_epoch_field(Ref type) const {
+uint32_t Emitter::handle_epoch_field(Ref type) const {
     if (is_assoc_type(type)) {
         return 1; // { impl, epoch }
     }
@@ -75,18 +75,18 @@ uint32_t Backend::handle_epoch_field(Ref type) const {
                                : 2u; // { data, len, epoch }
 }
 
-bool Backend::is_dynarr_type(Ref type) const {
+bool Emitter::is_dynarr_type(Ref type) const {
     return types::is_dynarr(mod_.pool, type);
 }
 
-bool Backend::is_assoc_type(Ref type) const {
+bool Emitter::is_assoc_type(Ref type) const {
     return types::is_assoc(mod_.pool, type);
 }
 
 // Children are NOT nested as fields; each scope owns its own state global and
 // recurses into its own anchor and struct. Struct types are deduplicated per
 // module definition: instances of one unit share one identified type.
-void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier) {
+void DesignEmitter::scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier) {
     const auto aid = static_cast<uint32_t>(anchors_.size());
     anchors_.push_back(Anchor{ .name = hier, .unit = scope.unit, .unit_key = scope.unit_key });
     if (scope.id >= anchor_of_scope_.size()) {
@@ -144,7 +144,7 @@ void Backend::scope_type(const InstanceScope& scope, std::vector<bool>& claimed,
 
 // State struct for one instance scope. Local nets (sched_state_.local_net) are excluded:
 // their path is a def-local index past the struct's last field.
-void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
+void DesignEmitter::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     const std::vector<Signal>& defined = scope.unit == InstanceScope::no_unit ? scope.signals : scope.locals;
     const auto dropped = [&](uint32_t si) { return si < sched_state_.local_net.size() && sched_state_.local_net[si] != 0; };
     std::vector<llvm::Type*>   fields;
@@ -212,7 +212,7 @@ void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     }
 }
 
-bool Backend::slot_dropped(const SignalSlot& s) const {
+bool DesignEmitter::slot_dropped(const SignalSlot& s) const {
     return s.anchor != SignalSlot::no_anchor && !s.path.empty() &&
            s.path.front() >= anchors_[s.anchor].ty->getNumElements();
 }
@@ -221,7 +221,7 @@ bool Backend::slot_dropped(const SignalSlot& s) const {
 // module definition (own signals only), and the root `%clotho.state`. The NBA shadow
 // is a separate global, not part of any definition struct: staging is a backend
 // artifact, not part of a module's declared state.
-void Backend::build_state_types() {
+void DesignEmitter::build_state_types() {
     const auto sigs = mod_.signals();
     slots_.resize(sigs.size());
     // Before classification: which members a handle nonblocking-writes decides
@@ -420,12 +420,12 @@ void Backend::build_state_types() {
 // A region that holds a class handle gets one byte of dirty flag for each
 // RT_GC_CARD_BYTES of what precedes them, so the card of any place is at a
 // constant offset from the region's base.
-uint32_t Backend::add_gc_cards(std::vector<llvm::Type*>& fields, bool any_handle) {
+uint32_t Emitter::add_gc_cards(std::vector<llvm::Type*>& fields, bool any_handle) {
     if (!any_handle) {
         return Anchor::no_cards;
     }
     assert(!fields.empty() && "a region that holds a handle has a field");
-    const llvm::DataLayout& dl = root_env_->llmod.getDataLayout();
+    const llvm::DataLayout& dl = root_env_.llmod.getDataLayout();
     const auto*             sl = dl.getStructLayout(llvm::StructType::get(ctx_, fields));
     const uint64_t          end =
       sl->getElementOffset(static_cast<unsigned>(fields.size() - 1)) + dl.getTypeAllocSize(fields.back());
@@ -435,13 +435,13 @@ uint32_t Backend::add_gc_cards(std::vector<llvm::Type*>& fields, bool any_handle
     return static_cast<uint32_t>(fields.size() - 1);
 }
 
-uint32_t Backend::gc_cards_field(const SignalSlot& s) const {
+uint32_t DesignEmitter::gc_cards_field(const SignalSlot& s) const {
     const uint32_t field = s.anchor == SignalSlot::no_anchor ? root_cards_field_ : anchors_[s.anchor].cards_field;
     assert(field != Anchor::no_cards && "a signal that holds a handle is in a region with card bytes");
     return field;
 }
 
-uint32_t Backend::gc_flags_field(const SignalSlot& s) const {
+uint32_t DesignEmitter::gc_flags_field(const SignalSlot& s) const {
     const uint32_t field = s.anchor == SignalSlot::no_anchor ? root_flags_field_ : anchors_[s.anchor].flags_field;
     assert(field != Anchor::no_flags && s.cflag_base != SignalSlot::no_flags &&
            "a signal that holds a container of handles is in a region with flag bytes");
@@ -450,7 +450,7 @@ uint32_t Backend::gc_flags_field(const SignalSlot& s) const {
 
 // The container flag bytes follow the card bytes, so the two arrays are one run: the table
 // says where the flags start by the cards' end (gc_roots_global asserts it).
-uint32_t Backend::add_gc_flags(std::vector<llvm::Type*>& fields, uint32_t nflags) {
+uint32_t Emitter::add_gc_flags(std::vector<llvm::Type*>& fields, uint32_t nflags) {
     if (nflags == 0) {
         return Anchor::no_flags;
     }
@@ -459,16 +459,16 @@ uint32_t Backend::add_gc_flags(std::vector<llvm::Type*>& fields, uint32_t nflags
     return static_cast<uint32_t>(fields.size() - 1);
 }
 
-uint32_t Backend::assign_gc_flags(SignalSlot& s, uint32_t first) {
+uint32_t DesignEmitter::assign_gc_flags(SignalSlot& s, uint32_t first) {
     if (!holds_gc_container(s.ir_type)) {
         return 0;
     }
-    const uint64_t bytes = root_env_->llmod.getDataLayout().getTypeAllocSize(s.storage_ty);
+    const uint64_t bytes = root_env_.llmod.getDataLayout().getTypeAllocSize(s.storage_ty);
     s.cflag_base         = first;
     return static_cast<uint32_t>((bytes + RT_GC_CFLAG_BYTES - 1) >> RT_GC_CFLAG_SHIFT);
 }
 
-bool Backend::holds_gc_container(Ref type) {
+bool DesignEmitter::holds_gc_container(Ref type) {
     assert(type != Ref::Invalid && "a container search needs a real type");
     [[maybe_unused]] static constexpr uint32_t kWalkStepsMax = 1u << 20;
     std::vector<Ref>                           work{ type };
@@ -496,19 +496,19 @@ bool Backend::holds_gc_container(Ref type) {
     return false;
 }
 
-const SignalSlot& Backend::slot_of(Signal s) const {
+const SignalSlot& DesignEmitter::slot_of(Signal s) const {
     return slots_[static_cast<uint32_t>(s)];
 }
 
-uint32_t Backend::binding_of(const SignalSlot& s) {
+uint32_t BodyEmitter::binding_of(const SignalSlot& s) {
     if (own_anchor_ == SignalSlot::no_anchor || s.anchor == own_anchor_ || ctx_override_for(s)) {
         return no_bind;
     }
-    if (&s < slots_.data() || &s >= slots_.data() + slots_.size()) {
+    if (&s < design_.slots_.data() || &s >= design_.slots_.data() + design_.slots_.size()) {
         return no_bind;
     }
-    Anchor&    a  = anchors_[own_anchor_];
-    const auto it = a.bind_of.find(static_cast<uint32_t>(&s - slots_.data()));
+    Anchor&    a  = design_.anchors_[own_anchor_];
+    const auto it = a.bind_of.find(static_cast<uint32_t>(&s - design_.slots_.data()));
     if (it == a.bind_of.end()) {
         return no_bind;
     }
@@ -517,17 +517,17 @@ uint32_t Backend::binding_of(const SignalSlot& s) {
     return it->second;
 }
 
-llvm::Value* Backend::own_field(uint32_t field, llvm::Type* ty) {
-    Anchor& a = anchors_[own_anchor_];
+llvm::Value* BodyEmitter::own_field(uint32_t field, llvm::Type* ty) {
+    Anchor& a = design_.anchors_[own_anchor_];
     if (own_ctx_ != nullptr) {
         return b_.CreateLoad(ty, b_.CreateInBoundsGEP(a.ctx_ty, own_ctx_, { b_.getInt32(0), b_.getInt32(field) }));
     }
     auto* gep = llvm::ConstantExpr::getInBoundsGetElementPtr(
-      a.ctx_ty, ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
+      a.ctx_ty, design_.ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
     return b_.CreateLoad(ty, gep);
 }
 
-llvm::Constant* Backend::storage_address(const SignalSlot& s) {
+llvm::Constant* DesignEmitter::storage_address(const SignalSlot& s) {
     if (slot_dropped(s)) {
         throw BackendError{ "internal: address of a local net outside its comb group" };
     }
@@ -542,7 +542,7 @@ llvm::Constant* Backend::storage_address(const SignalSlot& s) {
     return llvm::ConstantExpr::getInBoundsGetElementPtr(a.ty, sym(a.state_gv), idx);
 }
 
-llvm::Constant* Backend::port_address(const SignalSlot& s) {
+llvm::Constant* DesignEmitter::port_address(const SignalSlot& s) {
     assert(s.anchor != SignalSlot::no_anchor && port_of(s) != nullptr);
     const auto si = static_cast<size_t>(&s - slots_.data());
     Anchor&    a  = anchors_[s.anchor];
@@ -551,26 +551,26 @@ llvm::Constant* Backend::port_address(const SignalSlot& s) {
       llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(a.ctx_port_base + port_field_[si]) });
 }
 
-llvm::Value* Backend::bound_record(const SignalSlot& s) {
+llvm::Value* BodyEmitter::bound_record(const SignalSlot& s) {
     const uint32_t k = binding_of(s);
     if (k == no_bind || s.anchor == SignalSlot::no_anchor) {
         return nullptr;
     }
-    return own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k + 1, llvm::PointerType::getUnqual(ctx_));
+    return own_field(design_.anchors_[own_anchor_].ctx_bind_base + 3 * k + 1, llvm::PointerType::getUnqual(ctx_));
 }
 
-llvm::Value* Backend::bound_port(const SignalSlot& s) {
-    if (s.anchor == SignalSlot::no_anchor || port_of(s) == nullptr) {
+llvm::Value* BodyEmitter::bound_port(const SignalSlot& s) {
+    if (s.anchor == SignalSlot::no_anchor || design_.port_of(s) == nullptr) {
         return nullptr;
     }
     const uint32_t k = binding_of(s);
     if (k == no_bind) {
         return nullptr;
     }
-    return own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k + 2, llvm::PointerType::getUnqual(ctx_));
+    return own_field(design_.anchors_[own_anchor_].ctx_bind_base + 3 * k + 2, llvm::PointerType::getUnqual(ctx_));
 }
 
-const PortLayout* Backend::port_of(const SignalSlot& s) const {
+const PortLayout* DesignEmitter::port_of(const SignalSlot& s) const {
     const auto si = static_cast<size_t>(&s - slots_.data());
     if (si >= port_idx_.size() || port_idx_[si] == no_port) {
         return nullptr;
@@ -578,36 +578,36 @@ const PortLayout* Backend::port_of(const SignalSlot& s) const {
     return &port_layouts_[port_idx_[si]];
 }
 
-bool Backend::uniform(Signal sig) const {
+bool DesignEmitter::uniform(Signal sig) const {
     const auto si = static_cast<uint32_t>(sig);
     return si < uniform_.size() && uniform_[si] != 0 && slots_[si].anchor != SignalSlot::no_anchor;
 }
 
-bool Backend::port_reachable(const SignalSlot& s) {
-    return s.anchor != SignalSlot::no_anchor && port_of(s) != nullptr &&
+bool BodyEmitter::port_reachable(const SignalSlot& s) {
+    return s.anchor != SignalSlot::no_anchor && design_.port_of(s) != nullptr &&
            (def_relative_for(s) || binding_of(s) != no_bind);
 }
 
-llvm::Value* Backend::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
-    const PortLayout* pl = port_of(s);
+llvm::Value* BodyEmitter::port_elem_ptr(const SignalSlot& s, uint32_t elem) {
+    const PortLayout* pl = design_.port_of(s);
     assert(pl != nullptr && elem != no_port_elem);
     llvm::Value* port = bound_port(s);
     if (port == nullptr) {
-        const auto si = static_cast<size_t>(&s - slots_.data());
-        Anchor&    a  = anchors_[s.anchor];
-        port          = ctx_field_ptr(a, a.ctx_port_base + port_field_[si]);
+        const auto si = static_cast<size_t>(&s - design_.slots_.data());
+        Anchor&    a  = design_.anchors_[s.anchor];
+        port          = ctx_field_ptr(a, a.ctx_port_base + design_.port_field_[si]);
     }
     return b_.CreateStructGEP(pl->ty, port, elem);
 }
 
-llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
+llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
     // A local net of the group being lowered lives in the group's alloca.
     if (!local_alloca_.empty()) {
-        if (const auto it = local_alloca_.find(static_cast<uint32_t>(&s - slots_.data())); it != local_alloca_.end()) {
+        if (const auto it = local_alloca_.find(static_cast<uint32_t>(&s - design_.slots_.data())); it != local_alloca_.end()) {
             return it->second;
         }
     }
-    if (slot_dropped(s)) {
+    if (design_.slot_dropped(s)) {
         throw BackendError{ "internal: storage of a local net outside its comb group" };
     }
     // A record's state pointer and its bindings are filled at start-up and never
@@ -624,7 +624,7 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
         return v;
     };
     if (const uint32_t k = binding_of(s); k != no_bind) {
-        return mark(own_field(anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_)), false);
+        return mark(own_field(design_.anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_)), false);
     }
     std::vector<llvm::Value*> idx;
     idx.push_back(b_.getInt32(0));
@@ -632,32 +632,32 @@ llvm::Value* Backend::storage_ptr(const SignalSlot& s) {
         for (const uint32_t f : s.path) {
             idx.push_back(b_.getInt32(f));
         }
-        return b_.CreateInBoundsGEP(state_ty_, sym(state_global_), idx);
+        return b_.CreateInBoundsGEP(design_.state_ty_, design_.sym(design_.state_global_), idx);
     }
-    Anchor&      a    = anchors_[s.anchor];
-    const bool   own  = own_anchor_ != SignalSlot::no_anchor && &a == &anchors_[own_anchor_] && ctx_override_ == nullptr;
+    Anchor&      a    = design_.anchors_[s.anchor];
+    const bool   own  = own_anchor_ != SignalSlot::no_anchor && &a == &design_.anchors_[own_anchor_] && ctx_override_ == nullptr;
     llvm::Value* base = def_relative_for(s) ? mark(ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_)), own)
-                                            : static_cast<llvm::Value*>(sym(a.state_gv));
+                                            : static_cast<llvm::Value*>(design_.sym(a.state_gv));
     for (const uint32_t f : s.path) {
         idx.push_back(b_.getInt32(f));
     }
     return b_.CreateInBoundsGEP(a.ty, base, idx);
 }
 
-llvm::Value* Backend::vif_head_ptr(Signal sig, uint32_t edge) {
-    const SignalSlot& s   = slot_of(sig);
+llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
+    const SignalSlot& s   = design_.slot_of(sig);
     const auto        si  = static_cast<uint32_t>(sig);
-    const uint32_t    ord = vif_head_ord_[si][edge];
+    const uint32_t    ord = design_.vif_head_ord_[si][edge];
     if (s.anchor == SignalSlot::no_anchor || ord == ~0u) {
         throw BackendError{ "internal: no virtual-interface waiter head for this member" };
     }
-    Anchor&      a    = anchors_[s.anchor];
-    if (llvm::Value* port = bound_port(s); port != nullptr && port_of(s)->vif[edge] != no_port_elem) {
-        const PortLayout& pl = *port_of(s);
+    Anchor&      a    = design_.anchors_[s.anchor];
+    if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
+        const PortLayout& pl = *design_.port_of(s);
         return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), b_.CreateStructGEP(pl.ty, port, pl.vif[edge]));
     }
     llvm::Value* base = def_relative_for(s) ? ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_))
-                                            : static_cast<llvm::Value*>(sym(a.state_gv));
+                                            : static_cast<llvm::Value*>(design_.sym(a.state_gv));
     return b_.CreateInBoundsGEP(a.ty, base,
                                 { b_.getInt32(0), b_.getInt32(a.vif_head_base + ord) });
 }
@@ -667,7 +667,7 @@ llvm::Value* Backend::vif_head_ptr(Signal sig, uint32_t edge) {
 // so state-relative addressing would produce a colliding (base, displacement) form.
 // Whether the code being emitted addresses `owner`'s structures def-relatively,
 // through the instance record (own-instance groups and virtual-interface accesses).
-bool Backend::def_relative_for(const SignalSlot& owner) const {
+bool BodyEmitter::def_relative_for(const SignalSlot& owner) const {
     // A virtual interface access is def-relative by construction: the instance
     // is not known until run time, so there is no absolute form to fold to.
     return ctx_override_for(owner) ||
@@ -680,29 +680,29 @@ bool Backend::def_relative_for(const SignalSlot& owner) const {
 // folds the sub-struct index through the root base; unscoped signals keep
 // the flat root field. Every path loads a base pointer, preserving the
 // opacity requirement above.
-llvm::Value* Backend::shadow_ptr(const SignalSlot& owner, uint32_t field) {
+llvm::Value* BodyEmitter::shadow_ptr(const SignalSlot& owner, uint32_t field) {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     if (owner.anchor != SignalSlot::no_anchor) {
         if (llvm::Value* port = bound_port(owner); port != nullptr) {
-            const PortLayout& pl = *port_of(owner);
+            const PortLayout& pl = *design_.port_of(owner);
             assert(field >= owner.sh_first && field - owner.sh_first < pl.n_shadow);
             return b_.CreateLoad(ptr, b_.CreateStructGEP(pl.ty, port, pl.shadow + (field - owner.sh_first)));
         }
         // An NBA target's anchor always carries a shadow struct (the
         // fields were assigned per anchor in build_state_types).
-        Anchor&      a    = anchors_[owner.anchor];
-        llvm::Value* base = def_relative_for(owner) ? ctx_field(a, kCtxShadow, ptr) : b_.CreateLoad(ptr, anchor_shadow_base(a));
+        Anchor&      a    = design_.anchors_[owner.anchor];
+        llvm::Value* base = def_relative_for(owner) ? ctx_field(a, kCtxShadow, ptr) : b_.CreateLoad(ptr, design_.anchor_shadow_base(a));
         return b_.CreateInBoundsGEP(a.shadow_ty, base, { b_.getInt32(0), b_.getInt32(field) });
     }
-    llvm::Value* base = b_.CreateLoad(ptr, shadow_base_gv());
-    return b_.CreateInBoundsGEP(shadow_ty_, base, { b_.getInt32(0), b_.getInt32(field) });
+    llvm::Value* base = b_.CreateLoad(ptr, design_.shadow_base_gv());
+    return b_.CreateInBoundsGEP(design_.shadow_ty_, base, { b_.getInt32(0), b_.getInt32(field) });
 }
 
 // Per-instance shadow base global. Same one-load opacity as shadow_base_gv.
-llvm::GlobalVariable* Backend::anchor_shadow_base(Anchor& a) {
+llvm::GlobalVariable* DesignEmitter::anchor_shadow_base(Anchor& a) {
     if (a.shadow_base_gv == nullptr) {
         auto* ptr        = llvm::PointerType::getUnqual(ctx_);
-        a.shadow_base_gv = new llvm::GlobalVariable(root_env_->llmod, ptr, false,
+        a.shadow_base_gv = new llvm::GlobalVariable(root_env_.llmod, ptr, false,
                                                     llvm::GlobalValue::InternalLinkage,
                                                     llvm::ConstantPointerNull::get(ptr),
                                                     "clotho.inst." + a.name + ".shadow_base");
@@ -710,7 +710,7 @@ llvm::GlobalVariable* Backend::anchor_shadow_base(Anchor& a) {
     return sym(a.shadow_base_gv);
 }
 
-void Backend::emit_state_global() {
+void DesignEmitter::emit_state_global() {
     auto* state_gv = new llvm::GlobalVariable(env_->llmod, state_ty_, false,
                                               llvm::GlobalValue::InternalLinkage,
                                               root_state_initializer(), "clotho.state");
@@ -751,9 +751,9 @@ void Backend::emit_state_global() {
     }
 }
 
-llvm::GlobalVariable* Backend::ensure_ctx(Anchor& a) {
+llvm::GlobalVariable* DesignEmitter::ensure_ctx(Anchor& a) {
     if (a.ctx_gv == nullptr) {
-        a.ctx_gv = new llvm::GlobalVariable(root_env_->llmod, a.ctx_ty, false,
+        a.ctx_gv = new llvm::GlobalVariable(root_env_.llmod, a.ctx_ty, false,
                                             llvm::GlobalValue::InternalLinkage,
                                             llvm::ConstantAggregateZero::get(a.ctx_ty),
                                             "clotho.inst." + a.name + ".ctx");
@@ -763,26 +763,26 @@ llvm::GlobalVariable* Backend::ensure_ctx(Anchor& a) {
 
 // Address of one instance-record field. `ctx_override_` redirects to an instance
 // chosen at run time — a virtual interface access (LRM 25.9).
-llvm::Value* Backend::ctx_field_ptr(Anchor& a, uint32_t field) {
+llvm::Value* BodyEmitter::ctx_field_ptr(Anchor& a, uint32_t field) {
     llvm::Value* rec = nullptr;
     if (ctx_override_ != nullptr && ctx_override_anchor_ != SignalSlot::no_anchor &&
-        &a == &anchors_[ctx_override_anchor_]) {
+        &a == &design_.anchors_[ctx_override_anchor_]) {
         rec = ctx_override_;
-    } else if (own_ctx_ != nullptr && &a == &anchors_[own_anchor_]) {
+    } else if (own_ctx_ != nullptr && &a == &design_.anchors_[own_anchor_]) {
         rec = own_ctx_;
     }
     if (rec != nullptr) {
         return b_.CreateInBoundsGEP(a.ctx_ty, rec, { b_.getInt32(0), b_.getInt32(field) });
     }
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
-      a.ctx_ty, ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
+      a.ctx_ty, design_.ensure_ctx(a), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(field) });
 }
 
-llvm::Value* Backend::ctx_field(Anchor& a, uint32_t field, llvm::Type* ty) {
+llvm::Value* BodyEmitter::ctx_field(Anchor& a, uint32_t field, llvm::Type* ty) {
     return b_.CreateLoad(ty, ctx_field_ptr(a, field));
 }
 
-llvm::Value* Backend::record_ptr(const SignalSlot& s, llvm::Value* vif_ctx) {
+llvm::Value* BodyEmitter::record_ptr(const SignalSlot& s, llvm::Value* vif_ctx) {
     if (vif_ctx != nullptr) {
         return vif_ctx;
     }
@@ -795,37 +795,37 @@ llvm::Value* Backend::record_ptr(const SignalSlot& s, llvm::Value* vif_ctx) {
     if (llvm::Value* rec = bound_record(s); rec != nullptr) {
         return rec;
     }
-    return ensure_ctx(anchors_[s.anchor]);
+    return design_.ensure_ctx(design_.anchors_[s.anchor]);
 }
 
-uint32_t Backend::lvalue_ctx_anchor(const LValueInfo& lv) const {
+uint32_t DesignEmitter::lvalue_ctx_anchor(const LValueInfo& lv) const {
     return lv.vif_ctx != nullptr && lv.is_signal ? slot_of(lv.sig).anchor : SignalSlot::no_anchor;
 }
 
-bool Backend::ctx_override_for(const SignalSlot& owner) const {
+bool BodyEmitter::ctx_override_for(const SignalSlot& owner) const {
     return ctx_override_ != nullptr && owner.anchor == ctx_override_anchor_;
 }
 
-void Backend::materialize_group_ctx() {
+void BodyEmitter::materialize_group_ctx() {
     if (sched_ptr_ != nullptr) {
         return;
     }
-    Anchor&            a    = anchors_[own_anchor_];
+    Anchor&            a    = design_.anchors_[own_anchor_];
     llvm::Value* const slot = b_.CreateAdd(ctx_field(a, a.ctx_wake_base, b_.getInt32Ty()), b_.getInt32(own_ordinal_));
-    sched_ptr_ = b_.CreateInBoundsGEP(wake_ty(), sym(sched_state_.wake_gv), { slot, b_.getInt32(0) });
+    sched_ptr_ = b_.CreateInBoundsGEP(wake_ty(), design_.sym(design_.sched_state_.wake_gv), { slot, b_.getInt32(0) });
 }
 
-llvm::GlobalVariable* Backend::shadow_base_gv() {
+llvm::GlobalVariable* DesignEmitter::shadow_base_gv() {
     if (shadow_base_gv_ == nullptr) {
         auto* ptr       = llvm::PointerType::getUnqual(ctx_);
-        shadow_base_gv_ = new llvm::GlobalVariable(root_env_->llmod, ptr, false, llvm::GlobalValue::InternalLinkage,
+        shadow_base_gv_ = new llvm::GlobalVariable(root_env_.llmod, ptr, false, llvm::GlobalValue::InternalLinkage,
                                                    llvm::ConstantPointerNull::get(ptr), "clotho.nba.shadow_base");
     }
     return sym(shadow_base_gv_);
 }
 
 // The GEP indices from `lv.base` to the place.
-std::vector<llvm::Value*> Backend::path_indices(const LValue& lv) {
+std::vector<llvm::Value*> Emitter::path_indices(const LValue& lv) {
     std::vector<llvm::Value*> idx;
     idx.reserve(lv.path.size() + 2);
     idx.push_back(b_.getInt32(0));
@@ -835,7 +835,7 @@ std::vector<llvm::Value*> Backend::path_indices(const LValue& lv) {
     return idx;
 }
 
-llvm::Value* Backend::lv_field_ptr(const LValue& lv, uint32_t field) {
+llvm::Value* BodyEmitter::lv_field_ptr(const LValue& lv, uint32_t field) {
     if (lv.path.empty()) {
         return b_.CreateStructGEP(lv.slot_ty, lv.base, field);
     }
@@ -844,13 +844,13 @@ llvm::Value* Backend::lv_field_ptr(const LValue& lv, uint32_t field) {
     return b_.CreateInBoundsGEP(lv.root_ty, lv.base, idx);
 }
 
-llvm::Value* Backend::slot_ptr(const LValue& lv) {
+llvm::Value* BodyEmitter::slot_ptr(const LValue& lv) {
     return lv.path.empty() ? lv.base : b_.CreateInBoundsGEP(lv.root_ty, lv.base, path_indices(lv));
 }
 
 // `sel` rooted at the slot `slot` itself: the path it carried was spent forming
 // `slot`, so none is left to apply to it.
-LValue Backend::slot_lvalue(const LValueInfo& sel, llvm::Value* slot) {
+LValue Emitter::slot_lvalue(const LValueInfo& sel, llvm::Value* slot) {
     LValue lv;
     static_cast<LValueInfo&>(lv) = sel;
     lv.base                      = slot;
@@ -862,7 +862,7 @@ LValue Backend::slot_lvalue(const LValueInfo& sel, llvm::Value* slot) {
 
 // An invalid place stands in for a scratch slot at the element default (LRM 7.4.5),
 // so writes go nowhere and reads return the defined default.
-LValue Backend::safe_lvalue(const Guarded& g) {
+LValue BodyEmitter::safe_lvalue(const Guarded& g) {
     if (g.valid() == nullptr) {
         return g.unguarded();
     }
@@ -878,7 +878,7 @@ LValue Backend::safe_lvalue(const Guarded& g) {
 
 // The power-on image of one leaf slot: what an out-of-range read of it must
 // yield (LRM 7.4.5 / Table 7-1 -- x for a 4-state element, 0 for 2-state).
-llvm::Constant* Backend::slot_default_const(llvm::StructType* slot_ty, uint32_t width, bool four_state,
+llvm::Constant* Emitter::slot_default_const(llvm::StructType* slot_ty, uint32_t width, bool four_state,
                                             bool has_z) {
     std::vector<llvm::Constant*> fields{ four_state ? x_mm(width) : zero(width) };
     if (has_z) {
@@ -889,7 +889,7 @@ llvm::Constant* Backend::slot_default_const(llvm::StructType* slot_ty, uint32_t 
 
 // The aliased storage pointer, with relocation epochs for a heap-rooted place.
 // A bit or part selection is rejected: not a valid `ref` actual.
-RefActual Backend::ref_actual_arg(const Guarded& g, Ref type) {
+RefActual BodyEmitter::ref_actual_arg(const Guarded& g, Ref type) {
     RefActual ra;
     for (llvm::Value* ep : g.epoch_chain) {
         ra.epochs.push_back(ep);
@@ -899,7 +899,7 @@ RefActual Backend::ref_actual_arg(const Guarded& g, Ref type) {
     return ra;
 }
 
-llvm::Value* Backend::ref_queue_bound(const Guarded& actual, Index actual_ix) {
+llvm::Value* BodyEmitter::ref_queue_bound(const Guarded& actual, Index actual_ix) {
     if (actual.queue_bound != nullptr) {
         return actual.queue_bound;
     }
@@ -931,11 +931,11 @@ llvm::Value* Backend::ref_queue_bound(const Guarded& actual, Index actual_ix) {
     return b_.getInt64(bound);
 }
 
-llvm::Value* Backend::queue_bound_of(const LValueInfo& lv, uint64_t type_bound) {
+llvm::Value* Emitter::queue_bound_of(const LValueInfo& lv, uint64_t type_bound) {
     return lv.queue_bound != nullptr ? lv.queue_bound : b_.getInt64(type_bound);
 }
 
-llvm::Value* Backend::ref_witness_chain(const RefActual& ra) {
+llvm::Value* BodyEmitter::ref_witness_chain(const RefActual& ra) {
     auto* const ptr = llvm::PointerType::getUnqual(ctx_);
     if (ra.epochs.empty()) {
         return llvm::ConstantPointerNull::get(ptr);
@@ -963,7 +963,7 @@ llvm::Value* Backend::ref_witness_chain(const RefActual& ra) {
 // Storage pointer the `ref` formal aliases. An invalid element binds to a fresh
 // scratch slot at the element default (LRM 7.4.5): the clause does not specify this
 // case, and the alternative (aliasing real storage) is memory corruption.
-llvm::Value* Backend::ref_actual_ptr(const Guarded& g, Ref type) {
+llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     emit_bounds_reports(g, /*is_write=*/true);
     if (g.is_string || g.is_handle) {
         return g.is_string ? lv_string_ptr(g, StringUse::Place) : lv_handle_ptr(g, HandleUse::Place);
@@ -986,18 +986,18 @@ llvm::Value* Backend::ref_actual_ptr(const Guarded& g, Ref type) {
     return g.pointer_or(b_, [&](const LValue& lv) { return slot_ptr(lv); }, sink);
 }
 
-llvm::Value* Backend::lv_mm_ptr(const LValue& lv) {
+llvm::Value* BodyEmitter::lv_mm_ptr(const LValue& lv) {
     return lv_field_ptr(lv, 0);
 }
 
-llvm::Value* Backend::lv_z_ptr(const LValue& lv) {
+llvm::Value* BodyEmitter::lv_z_ptr(const LValue& lv) {
     // A never-z slot has no field 1; any consumer must branch on has_z
     // before asking for the pointer.
     assert(lv.has_z);
     return lv_field_ptr(lv, 1);
 }
 
-void Backend::assign_id_fields() {
+void DesignEmitter::assign_id_fields() {
     const size_t n = mod_.signals().size();
     id_val_.assign(n, [] {
         std::array<uint32_t, kIdFamilies> a;
@@ -1106,7 +1106,7 @@ void Backend::assign_id_fields() {
     }
 }
 
-void Backend::build_ports() {
+void DesignEmitter::build_ports() {
     const size_t n = mod_.signals().size();
     port_layouts_.clear();
     ty_ports_.clear();
@@ -1311,7 +1311,7 @@ void Backend::build_ports() {
     }
 }
 
-uint32_t Backend::wake_mask(uint32_t si, const PortLayout& pl) const {
+uint32_t DesignEmitter::wake_mask(uint32_t si, const PortLayout& pl) const {
     uint32_t mask = 0;
     for (uint32_t e = 0; e < 3; ++e) {
         const uint32_t trig = static_cast<uint32_t>(IdFamily::TrigPos) + e;
@@ -1326,7 +1326,7 @@ uint32_t Backend::wake_mask(uint32_t si, const PortLayout& pl) const {
 // Runs after fusion grouping, trigger colouring, wait-queue sizing and
 // build_sched_flags, before lowering. The block-id field of a group function
 // is indexed by the def-local ordinal of its front process.
-void Backend::build_instance_ctx_layout() {
+void DesignEmitter::build_instance_ctx_layout() {
     assign_id_fields();
     build_ports();
     disable_owner_.assign(mod_.disable_targets, { SignalSlot::no_anchor, 0 });
@@ -1421,17 +1421,17 @@ void Backend::build_instance_ctx_layout() {
 // Power-up: undriven 4-state nets come up Z (LRM 6.6), other 4-state signals X,
 // 2-state 0. Arrays are filled at runtime: a large memory X-fill as a constant
 // would bloat the JIT object's `.data`. Events are allocated here (LRM Table 6-7).
-void Backend::init_state() {
+void BodyEmitter::init_state() {
     std::vector<llvm::Constant*> events;
-    for (const SignalSlot& s : slots_) {
-        if (mod_.signals()[static_cast<size_t>(&s - slots_.data())].const_data != Ref::Invalid) {
+    for (const SignalSlot& s : design_.slots_) {
+        if (mod_.signals()[static_cast<size_t>(&s - design_.slots_.data())].const_data != Ref::Invalid) {
             // A materialized constant table is already its own state
             // initializer (slot_const); an X-fill would erase it.
             continue;
         }
-        if (mod_.signals()[static_cast<size_t>(&s - slots_.data())].is_event) {
+        if (mod_.signals()[static_cast<size_t>(&s - design_.slots_.data())].is_event) {
             events.push_back(llvm::ConstantExpr::getInBoundsGetElementPtr(
-              s.slot_ty, storage_address(s), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(0) }));
+              s.slot_ty, design_.storage_address(s), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(0) }));
             continue;
         }
         if (s.is_agg) {
@@ -1452,20 +1452,20 @@ void Backend::init_state() {
     // A design-wide change notifier is the object one of those events just got
     // (SignalInfo::shared_notify). Its handle is copied to clotho.chg_shared, where
     // the store of any unit finds it; the signal keeps the object alive.
-    for (const SignalSlot& s : slots_) {
-        const SignalInfo& info = mod_.signals()[static_cast<size_t>(&s - slots_.data())];
+    for (const SignalSlot& s : design_.slots_) {
+        const SignalInfo& info = mod_.signals()[static_cast<size_t>(&s - design_.slots_.data())];
         if (info.shared_notify == kNoNotify) {
             continue;
         }
         assert(info.is_event && "a design-wide change notifier is an event");
         llvm::Value* handle = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(s.slot_ty, storage_ptr(s), 0));
-        b_.CreateStore(handle, chg_shared_slot(info.shared_notify));
+        b_.CreateStore(handle, design_.chg_shared_slot(info.shared_notify));
     }
 }
 
 // Power-on initializer for one state global. Each field holds signal k's power-on
 // constant; array leaves get zeroinitializer (filled at runtime by init_state).
-llvm::Constant* Backend::state_init_fields(llvm::StructType* ty, const std::vector<const SignalSlot*>& by_field) {
+llvm::Constant* DesignEmitter::state_init_fields(llvm::StructType* ty, const std::vector<const SignalSlot*>& by_field) {
     std::vector<llvm::Constant*> elems;
     elems.reserve(ty->getNumElements());
     for (uint32_t f = 0; f < ty->getNumElements(); ++f) {
@@ -1476,7 +1476,7 @@ llvm::Constant* Backend::state_init_fields(llvm::StructType* ty, const std::vect
     return llvm::ConstantStruct::get(ty, elems);
 }
 
-llvm::Constant* Backend::root_state_initializer() {
+llvm::Constant* DesignEmitter::root_state_initializer() {
     std::vector<const SignalSlot*> by_field(state_ty_->getNumElements(), nullptr);
     for (const SignalSlot& s : slots_) {
         if (s.anchor == SignalSlot::no_anchor && !s.path.empty()) {
@@ -1486,7 +1486,7 @@ llvm::Constant* Backend::root_state_initializer() {
     return state_init_fields(state_ty_, by_field);
 }
 
-llvm::Constant* Backend::scope_state_initializer(const Anchor& a) {
+llvm::Constant* DesignEmitter::scope_state_initializer(const Anchor& a) {
     const auto aid = static_cast<uint32_t>(&a - anchors_.data());
     std::vector<const SignalSlot*> by_field(a.ty->getNumElements(), nullptr);
     for (const SignalSlot& s : slots_) {
@@ -1500,11 +1500,11 @@ llvm::Constant* Backend::scope_state_initializer(const Anchor& a) {
 // Samples every scalar slot of instance state. Unpacked arrays, strings, aggregates,
 // and local nets are excluded. State globals stay local to root; one exported array
 // holds their addresses for the host.
-void Backend::plan_stability() {
+void DesignEmitter::plan_stability() {
     if (config_.stability_report.empty()) {
         return;
     }
-    const llvm::DataLayout&                                    dl = root_env_->llmod.getDataLayout();
+    const llvm::DataLayout&                                    dl = root_env_.llmod.getDataLayout();
     std::map<std::pair<std::string, uint32_t>, uint32_t>       key_of;
     std::map<llvm::GlobalVariable*, uint32_t>                  state_of;
     std::vector<llvm::Constant*>                               addresses;
@@ -1531,7 +1531,7 @@ void Backend::plan_stability() {
         }
         const auto [sit, fresh_state] = state_of.try_emplace(gv, static_cast<uint32_t>(addresses.size()));
         if (fresh_state) {
-            assert(gv->getParent() == &root_env_->llmod && "instance state is root's");
+            assert(gv->getParent() == &root_env_.llmod && "instance state is root's");
             addresses.push_back(gv);
             stability_.states.push_back(gv->getName().str());
         }
@@ -1549,7 +1549,7 @@ void Backend::plan_stability() {
           .state = sit->second, .offset = static_cast<uint32_t>(offset), .bytes = bytes, .key = it->second });
     }
     auto* const ty = llvm::ArrayType::get(llvm::PointerType::getUnqual(ctx_), addresses.size());
-    new llvm::GlobalVariable(root_env_->llmod,
+    new llvm::GlobalVariable(root_env_.llmod,
                              ty,
                              true,
                              llvm::GlobalValue::ExternalLinkage,

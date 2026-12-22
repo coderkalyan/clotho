@@ -1,179 +1,71 @@
+// Emits one function of the design: a body of the source (a group of processes, a function, a
+// task), or one the scheduler needs. Its state is the function's, so it lives as long as it.
+
 #pragma once
 
-#include "ir/Codegen.h"
-#include "ir/DesignQueries.h"
-
-#include <algorithm>
-#include <array>
-#include <bit>
-#include <cassert>
-#include <chrono>
-#include <cstring>
-#include <format>
-#include <functional>
-#include <map>
-#include <mutex>
-#include <optional>
-#include <span>
-#include <sstream>
-#include <string>
-#include <tuple>
-#include <utility>
-#include <vector>
-
-#include <ankerl/unordered_dense.h>
-
-#include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
-
-#include <llvm/IR/BasicBlock.h>
-#include <llvm/IR/Constants.h>
-#include <llvm/IR/DerivedTypes.h>
-#include <llvm/IR/Function.h>
-#include <llvm/IR/IRBuilder.h>
-#include <llvm/IR/IntrinsicInst.h>
-#include <llvm/IR/Intrinsics.h>
-#include <llvm/IR/LLVMContext.h>
-#include <llvm/IR/LegacyPassManager.h>
-#include <llvm/IR/MDBuilder.h>
-#include <llvm/IR/Module.h>
-#include <llvm/IR/ModuleSlotTracker.h>
-#include <llvm/IR/Type.h>
-#include <llvm/IR/Verifier.h>
-#include <llvm/Linker/Linker.h>
-#include <llvm/MC/TargetRegistry.h>
-#include <llvm/Passes/PassBuilder.h>
-#include <llvm/Support/TargetSelect.h>
-#include <llvm/Target/TargetOptions.h>
-#include <llvm/Transforms/Utils/Cloning.h>
-#include <llvm/Transforms/Utils/Local.h>
-
-#include "ir/Analysis.h"
-#include "ir/InternPool.h"
-#include "ir/Ir.h"
-#include "ir/TypeModel.h"
-#include "ir/Typing.h"
 #include "ir/llvm/BodyState.h"
-#include "ir/llvm/Frame.h"
-#include "ir/llvm/LValue.h"
-#include "ir/llvm/Peepholes.h"
-#include "ir/llvm/Plane.h"
-#include "ir/llvm/RuntimeDecls.h"
-#include "ir/llvm/RuntimeTypes.h"
-#include "ir/llvm/StateLayout.h"
-#include "ir/llvm/sched/SchedState.h"
-#include "runtime/Coverage.h"
-#include "runtime/Gc.h"
-#include "runtime/Runtime.h"
-#include "runtime/Trace.h"
+#include "ir/llvm/DesignEmitter.h"
 
 namespace clotho::ir::backend {
 
-struct BackendError {
-    std::string message;
-    // Invalid for a whole-design guard, which has no construct to point at.
-    SourceSpan span{};
-};
-
-struct ModuleEnv {
-    llvm::Module& llmod;
-    // True for the module that defines every design-wide global.
-    bool is_root = false;
-    // Identity mappings are not stored (sym returns the definition directly).
-    ankerl::unordered_dense::map<llvm::GlobalValue*, llvm::GlobalValue*> decls;
-    ankerl::unordered_dense::map<uint32_t, llvm::Constant*> elem_ops;
-    ankerl::unordered_dense::map<uint32_t, llvm::ConstantStruct*> elem_ops_inits;
-    ankerl::unordered_dense::map<uint32_t, llvm::Constant*> elem_ops_kernels;
-    std::map<std::vector<uint64_t>, llvm::Constant*> elem_ops_layouts;
-    // By key type, the signedness of a bare integral one, and the slot of a flat array's elements.
-    std::map<std::tuple<Ref, bool, llvm::StructType*>, llvm::Constant*> key_tables;
-    ankerl::unordered_dense::map<llvm::Constant*, llvm::Constant*>      key_tables_by_rows;
-    llvm::GlobalVariable* str_sink  = nullptr;
-    llvm::GlobalVariable* str_empty = nullptr;
-    ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
-    ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> agg_sinks;
-    // The constant images that out-of-range aggregate reads and resets copy from, by storage
-    // type: agg_storage_ty, or a flat `[N x slot]`, whose slot is a property of the signal.
-    ankerl::unordered_dense::map<llvm::Type*, llvm::GlobalVariable*>      agg_protos;
-    ankerl::unordered_dense::map<llvm::ArrayType*, llvm::GlobalVariable*> arr_protos;
-};
-
-// One rt_key_field of a table under construction (KeyTables.cpp).
-struct KeyField {
-    uint32_t        kind       = 0;
-    uint32_t        width      = 0;
-    uint32_t        word       = 0;
-    uint32_t        z_off      = 0;
-    bool            four_state = false;
-    bool            is_signed  = false;
-    uint64_t        offset     = 0;
-    uint64_t        count      = 1;
-    uint64_t        stride     = 0;
-    llvm::Constant* inner      = nullptr;
-    llvm::Constant* ops        = nullptr;
-    uint64_t        bound      = 0;
-
-    bool operator==(const KeyField&) const = default;
-};
-
-// The runtime function `f`, an rt_* function a runtime header declares, declared in the module
-// being emitted with the type of its C declaration. For use in Backend members.
-#define RUNTIME_FN(f) this->template rt<&f>(#f)
-
-class Backend : private BodyState {
+class BodyEmitter : private Emitter {
 public:
-    // `facts` are what analyze() found of `mod`, whose types say which storage has a z word
-    // (mark_never_z).
-    Backend(const Module&           mod,
-            DesignFacts             facts,
-            llvm::LLVMContext&      ctx,
-            llvm::Module&           llmod,
-            const SimulationConfig& config,
-            const LocResolver&      resolve)
-      : mod_(mod)
-      , ctx_(ctx)
-      , root_env_(std::make_unique<ModuleEnv>(llmod))
-      , env_(root_env_.get())
-      , b_(ctx)
-      , config_(config)
-      , resolve_(resolve)
-      , facts_(std::move(facts)) {
-        root_env_->is_root = true;
+    explicit BodyEmitter(DesignEmitter& design, BodyKind kind = BodyKind::None)
+      : Emitter(static_cast<EmitShared&>(design))
+      , design_(design)
+      , kind_(kind) {}
+
+    // -- What it emits --
+
+    llvm::Function* lower_group_body(const std::vector<uint32_t>& members);
+
+    void lower_function(FunctionId id);
+
+    void lower_task(FunctionId id);
+
+    void make_vtable_entries();
+
+    void emit_block_commit_fn(uint32_t id, const std::string& name);
+
+    // One C-callable thunk for a c_identifier, over the exports of it (one per scope that
+    // exports it, in the order the design declares them).
+    void emit_dpi_export(const std::vector<const DpiExport*>& targets);
+
+    std::vector<llvm::Function*> emit_sched_entries(const std::vector<llvm::Function*>& group_fns);
+
+    void emit_main(const std::vector<llvm::Function*>& procs);
+
+    void finalize_block_nba();
+
+    void build_event_delay_thunk();
+
+    void build_enqueue_trampoline();
+
+    llvm::Function* elem_copy_kernel(const llvm::Constant* ops);
+
+    llvm::Function* elem_destroy_kernel(const llvm::Constant* ops);
+
+    llvm::Constant* class_finalizer_fn(Ref class_ref);
+
+private:
+    DesignEmitter& design_;
+
+    bool in_subroutine() const {
+        return kind_ == BodyKind::Function || kind_ == BodyKind::Task;
     }
 
-    std::vector<std::unique_ptr<llvm::Module>> take_unit_modules();
-    feedback::Map take_feedback() {
-        return std::move(feedback_);
+    Coroutine& coro() {
+        assert(coro_.has_value() && "only a coroutine parks or has a frame");
+        return *coro_;
     }
-
-    std::vector<SwapEntry> take_swap_entries() {
-        return std::move(swap_entries_);
+    const Coroutine& coro() const {
+        assert(coro_.has_value() && "only a coroutine parks or has a frame");
+        return *coro_;
     }
-
-    stability::Layout take_stability() {
-        return std::move(stability_);
-    }
-
-    void run();
-
-    void build_sched_flags();
-
-    llvm::IntegerType* sched_word_ty();
-
-    // `member`: 0 = wake word, 1 = static-subscription handle.
-    llvm::Constant* sched_wake_ptr(uint32_t k, uint32_t member);
-
-    llvm::Constant* sched_flag_ptr(uint32_t k);
-
-    // `{ i64 wake word, ptr handle, ptr entry, ptr record }`, the element of clotho.wake.
-    llvm::StructType* wake_ty();
 
     llvm::Value* wake_slot_value(uint32_t m);
 
-private:
     // -- Cross-unit symbol references --
-
-    llvm::Function* sym(llvm::Function* f);
-    llvm::GlobalVariable* sym(llvm::GlobalVariable* g);
 
     // The id as an IR value: from the record of the owning instance, or an immediate when
     // no record describes the signal (code outside a group, signal of no instance).
@@ -191,92 +83,16 @@ private:
 
     llvm::Value* trigger_id_value(Signal sig, uint32_t edge);
 
-    void assign_id_fields();
-
-    ModuleEnv& unit_env(const Anchor& a);
-
-    // Every site that decides where an instance's group, subroutine or entry goes asks here,
-    // so callers and callees agree on the module.
-    ModuleEnv* home_env(uint32_t a);
-
-    ModuleEnv& scratch_env(llvm::Module& scratch, const ModuleEnv& real);
-
-    class InRoot {
-    public:
-        explicit InRoot(Backend& b)
-          : b_(b)
-          , saved_(b.env_) {
-            b.env_ = b.root_env_.get();
-        }
-        ~InRoot() {
-            b_.env_ = saved_;
-        }
-        InRoot(const InRoot&)            = delete;
-        InRoot& operator=(const InRoot&) = delete;
-
-    private:
-        Backend&   b_;
-        ModuleEnv* saved_;
-    };
-
-    std::string unit_symbol(const Anchor& a) const;
-
     // -- LLVM type helpers --
-
-    llvm::IntegerType* int_ty(uint32_t width) const;
-    llvm::ConstantInt* zero(uint32_t width) const;
-    llvm::ConstantInt* ones(uint32_t width) const;
-    llvm::ConstantInt* x_mm(uint32_t width) const;
-
-    llvm::ConstantInt* init_z_plane(const SignalSlot& s) const;
 
     llvm::Value* cast(llvm::Value* v, uint32_t to, bool sign);
 
     // -- State types --
 
-    llvm::StructType* slot_type(uint32_t width, bool four_state, bool has_z);
-
-    llvm::StructType* str_slot_ty();
-
-    llvm::Constant* str_empty_const();
-
     void emit_str_init(llvm::Value* slot);
 
-    uint32_t handle_epoch_field(Ref type) const;
-
-    bool is_dynarr_type(Ref type) const;
-
-    bool is_assoc_type(Ref type) const;
-
-    struct DynElem {
-        llvm::StructType* slot_ty    = nullptr;
-        uint32_t          width      = 0;
-        bool              four_state = false;
-        bool              has_z      = false;
-        bool is_string = false;
-        bool is_handle = false;
-        bool        is_agg = false;
-        llvm::Type* agg_ty = nullptr;
-        Ref         elem_type{};
-    };
-    DynElem elem_desc(Ref elem_type);
-    DynElem dynarr_elem(Ref array_type);
-
-    uint64_t dynarr_stride(const DynElem& e);
-
-    struct ContainerFmt {
-        int32_t  is_queue  = 0;
-        int32_t  kind      = 0;
-        uint32_t width     = 0;
-        uint32_t is_signed = 0;
-        uint32_t four      = 0;
-        uint32_t has_z     = 0;
-        uint32_t z_off     = 0;
-        uint64_t stride    = 0;
-    };
-    ContainerFmt container_fmt(Ref container_type);
-
     // -- Garbage collection: rt_gc_* ABI mirrors (field order must match C) --
+
     // `prev` is field 0; emit_gc_frame_link stores through the node pointer directly.
     static constexpr unsigned kGcFramePrev  = 0;
     static constexpr unsigned kGcFrameNext  = 1;
@@ -285,51 +101,7 @@ private:
     static constexpr unsigned kGcFrameRan   = 4;
     static constexpr unsigned kGcFrameOpen  = 5;
 
-    uint32_t gc_frame_off(unsigned field);
-
-    enum class GcMutField : unsigned {
-        Cursor     = 0,
-        Limit      = 1,
-        BudgetLeft = 2,
-        Reserved   = 3,
-        Request    = 4,
-        FramesHead = 5,
-    };
-
-    int32_t gc_mutator_bytes();
-
-    uint32_t gc_mut_off(GcMutField f);
-
     llvm::Value* gc_mut_ptr(GcMutField f, const char* nm);
-
-    int32_t gc_mutator_request_offset();
-
-    llvm::Constant* agg_proto_const(Ref type, llvm::Type* storage);
-
-    llvm::GlobalVariable* agg_proto_global(Ref type);
-
-    llvm::Constant* elem_proto_const(const DynElem& e);
-
-    void collect_elem_leaves(Ref type, uint64_t base, llvm::Type* storage, std::vector<llvm::Constant*>& out);
-
-    llvm::Constant* gc_offsets_global(const std::vector<uint32_t>& offsets,
-                                      const std::string&           nm);
-
-    bool key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip);
-
-    std::vector<uint32_t> assoc_key_shape(Ref assoc_type);
-
-    bool assoc_key_is_class_handle(Ref assoc_type);
-
-    std::vector<uint32_t> elem_handle_offsets(Ref elem_type, const DynElem& e);
-
-    llvm::ConstantStruct* elem_ops_init(Ref elem_type);
-    llvm::Constant*       elem_ops_for(Ref elem_type);
-    llvm::Constant*       elem_ops_global(Ref container_type);
-
-    llvm::Constant* queue_elem_ops(Ref elem_type);
-    llvm::Function* elem_copy_kernel(const llvm::Constant* ops);
-    llvm::Function* elem_destroy_kernel(const llvm::Constant* ops);
     void emit_elem_init(const llvm::Constant* ops, llvm::Value* p);
     void emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
     void emit_elem_copy_aggregate(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
@@ -343,23 +115,9 @@ private:
     void emit_leaf_dispatch(const std::vector<const llvm::GlobalVariable*>&         types,
                             llvm::Value*                                            leaf_ops,
                             const std::function<void(const llvm::GlobalVariable*)>& arm);
-
-    // `kind` values (LRM 7.12.2): 0 unsigned integral, 1 signed, 2 real, 3 unsigned 4-state,
-    // 4 signed 4-state. 4-state kinds are separate so a 2-state element avoids a plane test.
-    struct SortDesc {
-        uint32_t kind;
-        uint32_t width;
-    };
-    SortDesc dynarr_sort_desc(Ref array_type) const;
-
-    bool is_queue_type(Ref type) const;
-
-    bool is_handle_type(Ref type) const;
-    llvm::StructType* handle_slot_ty(Ref type);
     void emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type,
                             const SourceText& at = SourceText{ .where = "<unknown>" }, std::string_view name = {});
     void emit_handle_delete(llvm::Value* handle, Ref type);
-    llvm::Value* handle_sink_global(Ref elem_type);
 
     llvm::Value* lv_handle_ptr(const Guarded& lv, HandleUse use);
 
@@ -369,87 +127,13 @@ private:
 
     void fire_prop_notifier(const LValueInfo& lv, Edge edge);
 
-    llvm::Constant* chg_shared_slot(uint32_t k);
-
     bool str_signal_waited(const LValueInfo& lv) const;
 
     llvm::Value* str_chg_snapshot(const Guarded& lv);
 
     void str_chg_after(const Guarded& lv, llvm::Value* snap);
 
-    bool is_string_type(Ref type) const;
-
-    Ref leaf_type(Ref type) const;
-
-    uint32_t array_leaf_count(Ref type) const;
-
-    bool contains_struct(Ref type) const;
-
-    bool is_agg_abi(Ref type) const;
-
-    bool needs_agg_storage(Ref type) const;
-
-    bool has_heap_leaf(Ref type) const;
-
-    uint32_t array_dim(const Type& t) const;
-
-    llvm::StructType* agg_leaf_slot_ty(Ref type);
-
-    llvm::Type* agg_storage_ty(Ref type);
-
-    uint32_t class_header_words(Ref class_ref) const;
-
-    llvm::StructType* class_body_ty(Ref class_ref);
-
-    llvm::StructType* class_desc_ty(size_t slots);
-
-    uint32_t iface_bitmap_words() const;
-
-    unsigned desc_map_field() const;
-    unsigned desc_vtable_field() const;
-
-    int64_t desc_field_vptr_offset(unsigned field);
-
-    int32_t gc_map_vptr_offset();
-
-    llvm::GlobalVariable* class_desc_global(Ref class_ref);
-
-    uint32_t class_depth(Ref class_ref) const;
-
-    llvm::Constant* class_vptr(Ref class_ref);
-
-    llvm::Constant* null_object_global();
-
-    // -- Per-class trace map -------------------------------------------------
-
-    void collect_class_handles(Ref type, uint64_t base, llvm::Type* storage,
-                               std::vector<uint32_t>& out);
-
-    bool holds_gc_container(Ref type);
-
-    std::vector<uint32_t> class_handle_offsets(Ref class_ref);
-
-    std::vector<llvm::Constant*> class_elem_leaves(Ref class_ref);
-
-    llvm::Constant* class_finalizer_fn(Ref class_ref);
-
-    llvm::Constant* class_gc_map_global(Ref class_ref);
-
-    uint64_t gc_object_bytes(Ref class_ref);
-
     // -- Container roots --
-    // Class-property containers are not roots; they are reached via the owning object's rt_gc_map.
-
-    struct GcContainer {
-        uint64_t offset;
-        Ref      type;
-        uint32_t flag = 0;
-    };
-
-    void collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage,
-                               std::vector<GcContainer>& out);
-
-    uint32_t gc_container_kind(Ref container_type);
 
     void emit_gc_nba_queues();
 
@@ -460,48 +144,8 @@ private:
     void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr);
 
     void emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type);
-    void fill_agg_leaf(LValueInfo& lv);
-
-    void collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out);
-
-    bool is_leaf_type(Ref type) const;
-
-    Guarded agg_member(Guarded lv, uint32_t field_index);
 
     Guarded agg_elem(Guarded lv, llvm::Value* pos);
-
-    void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
-    void build_scope_struct(const InstanceScope& scope, uint32_t aid);
-    void relayout_local_nets();
-    bool slot_dropped(const SignalSlot& s) const;
-
-    void build_state_types();
-
-    struct NbaTarget {
-        Signal sig;
-        bool   whole;
-    };
-    NbaTarget nba_target(const Ir& ir, Index lv) const;
-
-    static bool lvalue_has_dynamic_select(const Ir& ir, Index lv);
-
-    static bool lvalue_has_subselect(const Ir& ir, Index lv);
-
-    static bool lvalue_has_elem_select(const Ir& ir, Index lv);
-
-    bool lvalue_is_string_place(const Ir& ir, Index lv) const;
-
-    Ref lvalue_place_type(const Ir& ir, Index lv) const;
-
-    void classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t);
-
-    void classify_ordered_plain(const Ir& ir);
-
-    void nba_classify_ir(const Ir& ir);
-
-    void nba_classify();
-
-    const SignalSlot& slot_of(Signal s) const;
 
     llvm::Value* storage_ptr(const SignalSlot& s);
 
@@ -511,23 +155,13 @@ private:
 
     llvm::Value* own_field(uint32_t field, llvm::Type* ty);
 
-    llvm::Constant* storage_address(const SignalSlot& s);
-
-    llvm::Constant* port_address(const SignalSlot& s);
-
     llvm::Value* bound_record(const SignalSlot& s);
 
     llvm::Value* bound_port(const SignalSlot& s);
 
-    const PortLayout* port_of(const SignalSlot& s) const;
-
-    uint32_t wake_mask(uint32_t si, const PortLayout& pl) const;
-
     bool port_reachable(const SignalSlot& s);
 
     llvm::Value* port_elem_ptr(const SignalSlot& s, uint32_t elem);
-
-    void build_ports();
 
     llvm::Value* vif_head_ptr(Signal sig, uint32_t edge);
 
@@ -535,25 +169,17 @@ private:
 
     llvm::Value* shadow_ptr(const SignalSlot& owner, uint32_t field);
 
-    llvm::GlobalVariable* anchor_shadow_base(Anchor& a);
-
-    void emit_state_global();
-
-    llvm::GlobalVariable* ensure_ctx(Anchor& a);
-
     llvm::Value* ctx_field(Anchor& a, uint32_t field, llvm::Type* ty);
 
     llvm::Value* ctx_field_ptr(Anchor& a, uint32_t field);
 
     llvm::Value* record_ptr(const SignalSlot& s, llvm::Value* vif_ctx);
 
-    uint32_t process_anchor(const Process& p) const;
-
     // The record may serve only signals of that anchor: a different anchor's ctx_ty is a
     // different layout, and GEP off the wrong record gives a plausible but wrong offset.
     class CtxOverride {
     public:
-        CtxOverride(Backend& be, llvm::Value* ctx, uint32_t anchor)
+        CtxOverride(BodyEmitter& be, llvm::Value* ctx, uint32_t anchor)
           : be_(be)
           , saved_(be.ctx_override_)
           , saved_anchor_(be.ctx_override_anchor_) {
@@ -570,34 +196,23 @@ private:
         CtxOverride& operator=(const CtxOverride&) = delete;
 
     private:
-        Backend&     be_;
+        BodyEmitter& be_;
         llvm::Value* saved_;
         uint32_t     saved_anchor_;
     };
 
-    uint32_t lvalue_ctx_anchor(const LValueInfo& lv) const;
-
     bool ctx_override_for(const SignalSlot& owner) const;
 
     void materialize_group_ctx();
-
-    llvm::GlobalVariable* shadow_base_gv();
-
-    std::vector<llvm::Value*> path_indices(const LValue& lv);
     llvm::Value* lv_field_ptr(const LValue& lv, uint32_t field);
     llvm::Value* slot_ptr(const LValue& lv);
-    LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
     LValue safe_lvalue(const Guarded& g);
-    llvm::Constant* slot_default_const(llvm::StructType* slot_ty, uint32_t width, bool four_state,
-                                       bool has_z);
 
     RefActual ref_actual_arg(const Guarded& raw, Ref type);
 
     llvm::Value* ref_witness_chain(const RefActual& ra);
 
     llvm::Value* ref_queue_bound(const Guarded& actual, Index actual_ix);
-
-    llvm::Value* queue_bound_of(const LValueInfo& lv, uint64_t type_bound);
 
     llvm::Value* ref_actual_ptr(const Guarded& lv, Ref type);
 
@@ -606,8 +221,6 @@ private:
 
     // -- Per-process lowering --
 
-    llvm::Function* lower_group(const std::vector<uint32_t>& members);
-    llvm::Function* lower_group_body(const std::vector<uint32_t>& members);
     llvm::Function* emit_thunk_group(const std::vector<uint32_t>&        members,
                                      uint32_t                            g,
                                      const std::string&                  name,
@@ -616,48 +229,12 @@ private:
 
     // -- Functions --
 
-    uint32_t width_of(Ref type) const;
-
-    bool is_void(Ref type) const;
-
-    llvm::Type* fn_return_ty(Ref return_type);
-
-    bool abi_four_state(Ref type) const;
-
     void push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, bool four);
 
     void push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, bool four);
 
-    llvm::Type* dpi_c_llvm_ty(DpiCType t);
-
-    static bool is_dpi_vec(DpiCType ct);
-
-    llvm::Function* declare_dpi_import(FunctionId id);
-
-    llvm::Function* declare_function(FunctionId id);
-
-    llvm::Function* declare_task(FunctionId id);
-
-    uint32_t subroutine_anchor(const Function& f) const;
-
     // A caller that names the record of another instance by its symbol cannot be shared (taint).
     llvm::Value* callee_record(FunctionId fid);
-
-    llvm::Value* dispatch_record();
-
-    llvm::Function* vtable_entry(FunctionId fid);
-
-    void make_vtable_entries();
-
-    void reserve_export_records();
-
-    uint32_t formal_param_count(const Function& f, size_t k) const;
-
-    uint32_t home_param_index(bool is_task) const;
-
-    std::vector<uint32_t> param_indices(const Function& f) const;
-
-    uint32_t task_record_param(const Function& f) const;
 
     void build_frame_layout(const Function& f);
 
@@ -665,30 +242,9 @@ private:
 
     void deinit_body_strings();
 
-    void lower_function(FunctionId id);
-
     void emit_agg_copyin(const Function& f);
 
     // -- Bodies --
-
-    // Lowers one body: its state is new when the scope opens and gone when it closes.
-    class BodyScope {
-    public:
-        BodyScope(Backend& be, BodyKind kind)
-          : state_(be) {
-            assert(state_.kind_ == BodyKind::None && "bodies do not nest");
-            state_       = BodyState{};
-            state_.kind_ = kind;
-        }
-        ~BodyScope() {
-            state_ = BodyState{};
-        }
-        BodyScope(const BodyScope&)            = delete;
-        BodyScope& operator=(const BodyScope&) = delete;
-
-    private:
-        BodyState& state_;
-    };
 
     // Starts lowering the instructions of `ir`, one member of the body.
     void begin_member(const Ir& ir);
@@ -697,15 +253,11 @@ private:
 
     void arm_body_ctx();
 
-    void lower_task(FunctionId id);
-
     void bind_ref_formals(const Function& f);
 
     void emit_copyin(const Function& f);
 
     void emit_copyout(const Function& f);
-
-    llvm::StructType* awaiter_ty();
 
     llvm::Value* awaiter();
 
@@ -715,9 +267,6 @@ private:
     llvm::Function* intra_cb_trampoline();
 
     llvm::Function* inertial_cb_trampoline();
-
-    llvm::Function* enqueue_trampoline();
-    void build_enqueue_trampoline();
 
     // -- The scheduler trace --
 
@@ -737,17 +286,9 @@ private:
         llvm::Value*          ring = nullptr;
     };
 
-    bool trace_on() const;
-
     std::string trace_here();
 
     std::string trace_where(const TracePark& park);
-
-    SourceText trace_process_text(const Process& proc);
-
-    llvm::Constant* trace_string(llvm::Module& m, const std::string& text);
-
-    llvm::Constant* trace_control(llvm::Module& m, uint32_t kind, const std::string& where);
 
     llvm::Constant* trace_signal_name(Signal sig);
 
@@ -758,8 +299,6 @@ private:
         llvm::Value* shape;
     };
     TraceEntry trace_entry(const WaitEdge& e);
-
-    llvm::Constant* trace_shape(llvm::Module& m, Signal sig);
 
     struct TraceSeen {
         llvm::Value* old_must = nullptr;
@@ -859,18 +398,6 @@ private:
 
     void emit_entry(llvm::Value* q, llvm::Value* slot_idx, llvm::Value* handle, llvm::Value* flag_ptr);
 
-    struct StaticSub {
-        llvm::Constant* slot   = nullptr;
-        llvm::Constant* handle = nullptr;
-        bool            is_event = false;
-    };
-
-    StaticSub plan_static_subscribe(Signal sig, uint32_t edge, uint32_t wake_slot, uint32_t trigger);
-
-    uint32_t trigger_mask(uint32_t g, Signal sig) const;
-
-    llvm::IntegerType* sta_word_ty();
-
     void emit_dynamic_register(Signal sig, uint32_t edge);
 
     void emit_wait_suspend(const TracePark& park);
@@ -881,28 +408,11 @@ private:
 
     void emit_arm_wake_word();
 
-    bool subscribed_statically(uint32_t k) const;
-    bool waits_at_head(uint32_t k) const;
-
-    void fill_instance_records(const std::vector<llvm::Function*>& procs);
-
     void emit_run_once(Activation which, llvm::Value* wheel, const std::vector<llvm::Function*>& procs);
 
     llvm::Function* run_once_fn();
 
     void emit_seed(llvm::Value* wheel, const std::vector<llvm::Function*>& procs);
-
-    llvm::Constant* program_live_ptr();
-
-    void build_program_instances();
-
-    void build_program_exit_owners();
-
-    uint32_t program_exit_owner_of(FunctionId id) const;
-
-    uint32_t program_exit_relation(FunctionId id, uint32_t anchor) const;
-
-    uint32_t program_inst_anchor(uint32_t inst) const;
 
     llvm::Value* program_inst_value(uint32_t inst);
 
@@ -913,56 +423,20 @@ private:
 
     void lower_program_exit(Index i);
 
-    uint32_t program_inst_of(uint32_t proc_index) const;
-
     llvm::Value* program_inst_live_ptr(llvm::Value* inst);
 
     void emit_program_end(uint32_t proc_index);
 
-    void emit_main(const std::vector<llvm::Function*>& procs);
-
-    // -- Precise global roots ------------------------------------------------
+    // -- Precise global roots --
 
     void emit_gc_root_tables();
 
     void emit_rows(const std::vector<llvm::Constant*>& rows, llvm::Type* row_ty, const char* name,
                    llvm::function_ref<void(llvm::Value* row)> body);
 
-    void signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vector<uint32_t>& out);
-
-    void signal_gc_containers(const SignalSlot& s, uint64_t base, std::vector<GcContainer>& out);
-
-    llvm::Constant* gc_roots_global(llvm::Constant*                 base,
-                                    const std::vector<uint32_t>&    offsets,
-                                    const std::vector<GcContainer>& containers,
-                                    uint32_t                        index,
-                                    llvm::StructType*               owner,
-                                    uint32_t                        cards_field,
-                                    uint32_t                        flags_field);
-
-    llvm::Constant* gc_config_global();
-
-    llvm::Constant* cover_array(llvm::StructType*                   row_ty,
-                                const std::vector<llvm::Constant*>& rows,
-                                const std::string&                  nm);
-
     llvm::Constant* cover_string(const std::string& s);
 
     llvm::Constant* cover_config_global();
-
-    struct WaitCounts {
-        std::vector<std::array<uint32_t, 3>> sta;
-        std::vector<std::array<uint32_t, 3>> dyn;
-    };
-    static bool edge_is_handle(const WaitEdge& e);
-
-    WaitCounts wait_counts() const;
-
-    llvm::StructType* wait_elem_ty();
-
-    llvm::StructType* event_obj_ty();
-
-    llvm::StructType* event_node_ty();
 
     static constexpr uint32_t kEventTrig    = 1;
     static constexpr uint32_t kEventWaiters = 2;
@@ -986,49 +460,9 @@ private:
 
     llvm::Value* event_field(llvm::Value* obj, uint32_t field);
 
-    static const char* edge_suffix(uint32_t edge);
-
     llvm::Value* event_obj_for(Signal sig);
 
-    void build_wait_queues();
-
-    void build_instance_ctx_layout();
-
-    void compute_subscription_order();
-
-    void build_rng_global();
-
-    void report_dedup_stat();
-
-    static std::string normalize_shape(llvm::Function* fn, llvm::ModuleSlotTracker* mst = nullptr,
-                                       bool number_inst_symbols = true);
-
-    void report_dedup_shapes(const std::vector<llvm::Function*>& group_fns);
-
-    void report_unit_code(const std::vector<llvm::Function*>& group_fns);
-
-    // -- Code once --
-    // `taint` is a no-op when no shared lowering is active.
-    void taint(const char* why);
-
-    std::vector<uint64_t> code_key(uint32_t anchor) const;
-
-    std::vector<uint64_t> group_key(uint32_t g, uint32_t anchor) const;
-
-    // -- Subroutines once --
-    // Lowered callees first (SCC order) so callers' keys reflect settled callees; cycles are never shared.
-
-    // Where each function belongs (subroutine_home_), how many instances each
-    // unit has, and the order the functions are lowered in.
-    void plan_subroutines();
-
-    // The module a function is emitted into: its unit's, else root.
-    ModuleEnv* subroutine_env(FunctionId id);
-
     // -- Branch feedback --
-
-    // Run before any body lowers.
-    void plan_feedback();
 
     void tag_site(llvm::Instruction* br, Index inst, std::span<const uint32_t> case_arms = {});
 
@@ -1045,13 +479,6 @@ private:
     // Entry probes read (feedback::Body::entry_from), when it has one.
     void emit_group_count(uint32_t g);
 
-    // Grow each owner's counter array to hold the GenSites lowering added.
-    void finalize_feedback();
-
-    // The state slots value stability samples, once every state global exists
-    // nothing unless asked for.
-    void plan_stability();
-
     // Whether the body being lowered has the probe (`inst`, `kind`, `edge`).
     bool has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
 
@@ -1059,94 +486,26 @@ private:
     // point; nothing when the body has no such probe.
     void emit_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0);
 
-    // The symbol of a function or task (`kind` is ".fn." or ".task."): its
-    // instance's name and its own, made unique across every module.
-    std::string subroutine_symbol(const Function& f, std::string_view kind);
-
-    // The prefix of the symbols of root's own code (what belongs to no unit, and
-    // the link glue): a unit named like the design cannot collide with it.
-    static constexpr std::string_view kRootSymbol = "clotho.root";
-
-    // What leads the symbol (and frame type name) of subroutine `f`: its unit's
-    // key, or root's prefix for one built without a unit.
-    std::string subroutine_base(const Function& f);
-
-    std::vector<uint64_t> subroutine_key(uint32_t f, const std::vector<uint32_t>& scc = {}) const;
-
-    // Lower the members of one cycle of the call graph.
-    void lower_cycle(std::vector<uint32_t> members);
-
-    // Lower every function and task, callees first, once per family.
-    void lower_subroutines();
-
-    void lower_subroutine(FunctionId id);
-
-    void report_finish_stat() const;
-    void report_never_x_stat() const;
-
-    void report_comb_fuse_stat() const;
-
-    void compute_fusion_groups();
-
-    void build_sched_groups(const std::vector<uint32_t>& pos);
-
-    std::vector<llvm::Function*> emit_sched_entries(const std::vector<llvm::Function*>& group_fns);
-
     llvm::Function* emit_unit_entry(llvm::Function* row, uint32_t g0);
 
-    // Decide which signals live only within one comb group's activation
-    // (sched_state_.local_net), before the state layout is final.
-    void classify_local_nets();
-
     void open_group_triggers(const std::vector<uint32_t>& members);
-    void close_group_triggers();
 
     llvm::Value* member_runs(uint32_t m);
 
-    void build_nba_state();
-
     void block_register(Signal sig, const llvm::APInt& mask, bool dynamic);
 
-    llvm::Constant* block_not_queued();
-
-    // Fixed link ABI: { commit_fn, instance_record, next_pending }.
-    llvm::StructType* nba_desc_ty();
-
     void emit_block_commit_tail(llvm::Value* desc);
-
-    void emit_block_commits(uint32_t first, llvm::Function* owner);
-
-    void emit_block_commit_fn(uint32_t id, const std::string& name);
 
     void emit_block_commit_body(uint32_t id);
 
     llvm::Value* nba_hold_active(const NbaHold& hold);
-
-    static NbaHold nba_hold_of(const Ir& ir, Index store);
 
     llvm::Value* agg_leaf_ptr(llvm::Value* base, llvm::Type* root_ty,
                               const std::vector<uint32_t>& path, uint32_t field);
 
     void emit_agg_commit(Signal sig, const llvm::APInt& mask);
 
-    void finalize_block_nba();
-
-    int32_t trigger_id(Signal sig, uint32_t edge) const;
-
-    bool signal_has_waiters(Signal sig) const;
-
-    // Whether a write to `sig` is touched for the VCD dump: it has a dump-var index.
-    bool signal_dumped(Signal sig) const;
-
-    bool signal_has_level_waiters(Signal sig) const;
-
-    // Whether some waiter of `sig` (a static or dynamic queue entry, a virtual
-    // interface waiter, or a `<= @e` trigger) is subscribed to `edge`.
-    bool signal_has_bucket(Signal sig, Edge e) const;
-
     llvm::Value* load_mm(Signal sig);
-
-    uint32_t slot_mm_bits(const LValueInfo& lv) const;
 
     llvm::Value* load_lv_mm(const LValue& lv);
 
@@ -1193,6 +552,7 @@ private:
     bool push_ref_wake(std::vector<llvm::Value*>& argv, const Guarded& lv, Ref formal_type);
 
     llvm::Function* emit_ref_wake_thunk(const LValueInfo& lv);
+    void emit_ref_wake_body(llvm::Function* th, const LValueInfo& lv, uint32_t anchor);
 
     void emit_ref_wake_call(llvm::Value* fn, llvm::Value* ctx, llvm::Value* changed, llvm::Value* pos,
                             llvm::Value* neg);
@@ -1259,9 +619,6 @@ private:
 
     void service_dynamic_queue(Signal sig, uint32_t edge);
 
-    llvm::Function* event_delay_thunk();
-    void build_event_delay_thunk();
-
     void emit_event_pend_guarded(llvm::Value* handle);
 
     void emit_event_pend(llvm::Value* obj);
@@ -1285,12 +642,8 @@ private:
 
     void emit_dynamic_remove(Signal sig, uint32_t edge);
 
-    void ensure_active_queue();
-
     llvm::Function* active_next_fn();
     void            emit_thunk_return();
-
-    void ensure_inactive_queue();
 
     // Buffer selectors for rt_ring_overflow's diagnostic, in the order the runtime prints.
     static constexpr uint32_t kRingActive      = 0;
@@ -1306,27 +659,18 @@ private:
 
     llvm::Value* ring_mask(llvm::IRBuilder<>& b);
 
-    bool ring_guard_wanted();
-
-    bool park_claim_wanted() const;
-
     void emit_active_push(llvm::IRBuilder<>& b, llvm::Value* handle);
 
     void emit_inactive_push(llvm::IRBuilder<>& b, llvm::Value* handle);
-
-    void ensure_reactive_queue();
-
-    void ensure_re_inactive_queue();
 
     void emit_reactive_push(llvm::IRBuilder<>& b, llvm::Value* handle);
 
     void emit_re_inactive_push(llvm::IRBuilder<>& b, llvm::Value* handle);
 
-    void ensure_reactive_cont_queue();
-
     void emit_reactive_cont_push(llvm::IRBuilder<>& b, llvm::Value* handle);
 
     // -- Where a parked coroutine comes back --
+
     // Bit 0 tags a thunk pointer; bit 1 tags a reactive-home coroutine handle.
     // Mutually exclusive: test bit 1 set and bit 0 clear before masking.
     static constexpr uint64_t kReactiveHomeTag = 2;
@@ -1359,7 +703,7 @@ private:
     void emit_by_home(llvm::IRBuilder<>& b, Reactive&& reactive, Active&& active) {
         // No reactive region set in this design at all: nothing was ever tagged,
         // neither reactive queue exists, and there is no choice to make.
-        if (!body_home_is_runtime_ || !design_uses_reactive_) {
+        if (!body_home_is_runtime_ || !design_.design_uses_reactive_) {
             if (reactive_home()) {
                 reactive();
             } else {
@@ -1402,43 +746,11 @@ private:
 
     void emit_active_run(llvm::Value* state, llvm::Value* wheel, const std::vector<llvm::Function*>& procs);
 
-    // The first argument of the ramp of schedule group `sched`: the record of the
-    // instance its code belongs to, or the root state for a group of no instance.
-    llvm::Constant* ramp_arg(uint32_t sched);
-
     // -- Coroutine intrinsics / frame allocator --
 
     llvm::Function* coro_intr(llvm::Intrinsic::ID id, llvm::ArrayRef<llvm::Type*> tys = {});
 
     // -- Runtime ABI --
-
-    llvm::FunctionCallee rt_fn(const char* name, llvm::Type* ret, llvm::ArrayRef<llvm::Type*> params);
-
-    // Called through RUNTIME_FN.
-    template <auto Fn>
-    llvm::FunctionCallee rt(llvm::StringRef name) {
-        return rt_types::declare<Fn>(env_->llmod, name);
-    }
-
-    // The mirror of C struct `S` (rt_types::mirror), laid out by the module being emitted.
-    template <class S, auto... Members>
-    llvm::StructType* rt_mirror(llvm::StringRef name) {
-        return rt_types::mirror<S, Members...>(ctx_, env_->llmod.getDataLayout(), name);
-    }
-
-    template <class S, auto... Members>
-    llvm::StructType* rt_mirror_literal() {
-        return rt_types::mirror_literal<S, Members...>(ctx_, env_->llmod.getDataLayout());
-    }
-
-    llvm::Type* raw_ptr_ty();
-
-    llvm::StructType* arg_struct_ty();
-
-    llvm::StructType* bounds_site_ty();
-
-
-    llvm::StructType* null_site_ty();
 
     // Under CLOTHO_EXTRA_ASSERTS, check a 4-state value's invariants where it is
     // stored, passed or returned; emits nothing otherwise. `at` locates the report.
@@ -1448,50 +760,7 @@ private:
     // The failing half of an x/z audit check at instruction `at` (emit_xz_audit,
     // and a z an element-wise array copy would drop into a slot with no z word).
     void emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Index at);
-
-    llvm::StructType* ref_site_ty();
-    llvm::StructType* ref_witness_ty();
-    llvm::StructType* ref_name_ty();
-
-    llvm::StructType* tagged_site_ty();
-
-    llvm::StructType* alloc_site_ty();
-
-    llvm::StructType* fmt_dyn_struct_ty();
-    llvm::StructType* scan_arg_struct_ty();
-
-
-
-    llvm::StructType* elem_ops_ty();
-    llvm::StructType* elem_leaf_ty();
-    llvm::StructType* key_field_ty();
-    llvm::StructType* key_table_ty();
-
-    llvm::StructType* dynarr_slot_ty();
-
-    llvm::StructType* queue_slot_ty();
     llvm::CallInst*      engine_call(llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args);
-    llvm::FunctionCallee container_eq_fn();
-
-
-    llvm::StructType* assoc_slot_ty();
-
-    llvm::Constant*      intra_total_gv();
-
-    llvm::StructType* rt_svopen_ty();
-
-    llvm::StructType* gc_map_ty();
-    llvm::StructType* gc_roots_ty();
-    llvm::StructType*    gc_container_ty();
-    llvm::StructType* gc_frame_ty();
-    llvm::StructType* gc_mutator_ty();
-    llvm::StructType* gc_config_ty();
-
-    llvm::StructType* cover_range_ty();
-    llvm::StructType* cover_bin_ty();
-    llvm::StructType* cover_point_ty();
-    llvm::StructType* cover_type_ty();
-    llvm::StructType* cover_config_ty();
 
     // -- Coroutine frame registry --
 
@@ -1511,11 +780,7 @@ private:
 
     // -- Allocation --
 
-    bool gc_alloc_is_inline(Ref class_ref);
-
     llvm::Value* emit_gc_meta_ptr(llvm::Value* obj, const char* nm);
-
-    llvm::Constant* gc_meta_pattern(uint64_t granules, bool fin);
 
     // `site` is the allocation's rt_alloc_site global for the runtime's located fatal, or
     // null for an allocation that has no statement to name.
@@ -1538,57 +803,11 @@ private:
     // The barrier of a mutation that adds a handle to the container `lv` designates.
     void emit_gc_container_barrier(const Guarded& lv);
 
-    // How much design state a store through `lv` writes: the whole signal for a whole-signal
-    // place (a whole-aggregate nonblocking store), else one word.
-    uint64_t gc_store_bytes(const LValueInfo& lv) const;
-
     void emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, uint64_t bytes);
 
     void emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite what);
 
-    // The field of the state struct that holds the container flag bytes of a signal's region.
-    uint32_t gc_flags_field(const SignalSlot& s) const;
-
-    // Append the container flag bytes after the card bytes; returns the field index or
-    // Anchor::no_flags when `nflags` is zero.
-    uint32_t add_gc_flags(std::vector<llvm::Type*>& fields, uint32_t nflags);
-
-    // The flag bytes a signal's storage needs (0 unless it holds a container of handles), and
-    // sets its cflag_base to `first`.
-    uint32_t assign_gc_flags(SignalSlot& s, uint32_t first);
-
-    // The field of the state struct that holds the card bytes of a signal's region.
-    uint32_t gc_cards_field(const SignalSlot& s) const;
-
-    // Append the card bytes to the fields of a state struct whose signals include one that can
-    // reach a class handle; returns the field index or Anchor::no_cards.
-    uint32_t add_gc_cards(std::vector<llvm::Type*>& fields, bool any_handle);
-
-    void carry_gc_place(LValueInfo& to, const LValueInfo& from);
-
     void set_gc_ref_place(LValueInfo& lv, uint32_t index);
-
-    uint32_t intra_idx(Signal sig) const;
-    bool              is_intra_target(Signal sig) const;
-    llvm::StructType* intra_rec_ty(const SignalSlot& s);
-    uint32_t intra_rec_mask(const SignalSlot& s) const;
-    uint32_t intra_rec_mm_ptr(const SignalSlot& s) const;
-    uint32_t intra_rec_z_ptr(const SignalSlot& s) const;
-    uint32_t intra_rec_ctx(const SignalSlot& s) const;
-    uint32_t intra_rec_trigs(const SignalSlot& s);
-    bool intra_rec_rooted(const SignalSlot& s);
-    uint32_t intra_agg_payload(const SignalSlot& s);
-
-    uint32_t arr_idx(Signal sig) const;
-    llvm::StructType* arr_rec_ty(const SignalSlot& s);
-    uint32_t arr_rec_z_ptr(const SignalSlot&) const;
-    uint32_t arr_rec_z_val(const SignalSlot&) const;
-    uint32_t arr_rec_mask(const SignalSlot& s) const;
-    uint32_t arr_rec_ctx(const SignalSlot& s) const;
-
-    void build_wheel_global();
-
-    llvm::FunctionCallee dist_callee(uint32_t fn);
 
     void init_state();
 
@@ -1607,22 +826,6 @@ private:
                             std::vector<llvm::Value*>& path,
                             llvm::Type*                root_ty);
 
-    llvm::Constant* state_init_fields(llvm::StructType* ty,
-                                      const std::vector<const SignalSlot*>& by_field);
-
-    llvm::Constant* root_state_initializer();
-
-    llvm::Constant* scope_state_initializer(const Anchor& a);
-
-    llvm::Constant* const_leaf(llvm::StructType* slot_ty, uint32_t width, bool four_state,
-                               bool has_z, std::span<const uint8_t> planes);
-
-    llvm::Constant* const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor);
-
-    llvm::Constant* const_data_init(const SignalSlot& s, Ref const_data);
-
-    llvm::Constant* slot_const(const SignalSlot& s);
-
     // `body(index)` for each i32 index below `count`, in blocks `name`.head, .body and .done. The
     // body may add blocks. The builder is left after the loop.
     void emit_counted_loop(uint32_t count, llvm::StringRef name, llvm::function_ref<void(llvm::Value* index)> body);
@@ -1630,10 +833,6 @@ private:
     void emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee);
 
     void emit_array_init(const SignalSlot& s);
-
-    llvm::StructType* image_elem_slot(const LValueInfo& lv, Ref type);
-
-    llvm::Constant* agg_copy_proto(Ref type, const LValueInfo& slv);
 
     // The source resolves through its own guard (agg_read_ptr) as the copy forms it.
     void emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv);
@@ -1643,8 +842,6 @@ private:
     llvm::Value* agg_read_ptr(const Guarded& g, Ref type);
 
     llvm::Value* agg_place_ptr(const Guarded& g, Ref type);
-
-    llvm::GlobalVariable* agg_sink_global(Ref type);
 
     void emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type);
 
@@ -1682,10 +879,6 @@ private:
 
     llvm::Value* lv_string_ptr(const Guarded& lv, StringUse use);
 
-    llvm::Value* str_sink_global();
-
-    llvm::Value* str_empty_global();
-
     bool produces_string_temp(Index i);
 
     bool forwarded_string_store(Index j);
@@ -1713,19 +906,12 @@ private:
     void lower_string_constant(Index i, Ref ref);
 
     llvm::Value* inst_path_handle(uint32_t scope);
-    // The global of root holding the borrowed string handle of the path of the
-    // instance anchored at `anchor`, created on first use.
-    llvm::GlobalVariable* inst_path_global(uint32_t anchor);
 
     uint32_t body_scope() const;
 
     void lower_string_concat(Index i);
 
     Plane lower_string_relation(Inst::Tag tag, Index l, Index r);
-
-    llvm::APInt apint_from_bytes(std::span<const uint8_t> bytes, uint32_t width);
-
-    llvm::ConstantInt* const_from_bytes(std::span<const uint8_t> bytes, uint32_t width);
 
     // -- State access --
 
@@ -1736,8 +922,6 @@ private:
     Plane lower_load(const LValue& lv);
 
     std::vector<llvm::Value*> wide_dyn_args(const LValue& lv, llvm::Value* mmp, llvm::Value* zp, uint32_t width);
-
-    static uint32_t sel_buf_bits(uint32_t n);
 
     llvm::AllocaInst* sel_plane_buf(uint32_t n, const char* name);
 
@@ -1782,10 +966,6 @@ private:
     Guarded element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
                            llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent);
 
-    LValue elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e);
-
-    llvm::Constant* elem_default_const(const DynElem& e);
-
     void lower_queue_size(Index i);
 
     void lower_queue_push(Index i, bool front);
@@ -1811,29 +991,6 @@ private:
     void lower_queue_shuffle(Index i);
 
     // -- Associative arrays (LRM 7.8, 7.9) --
-
-    // LRM 7.8.3, 7.8.5. Class handle keys normalize as their 64-bit identity.
-    struct AssocKeyInfo {
-        bool     wildcard    = false;
-        bool     is_string   = false;
-        // A struct, unpacked-array or container key.
-        bool     is_agg      = false;
-        Ref      key_ty      = Ref::Invalid;
-        uint32_t W           = 0;
-        bool     is_signed   = false;
-    };
-
-    AssocKeyInfo assoc_key_info(Ref assoc_type);
-
-    uint32_t agg_key_bytes(Ref type);
-
-    void collect_key_fields(Ref                    type,
-                            bool                   is_signed,
-                            uint64_t               offset,
-                            llvm::StructType*      flat_slot,
-                            std::vector<KeyField>& out);
-
-    llvm::Constant* key_table(Ref type, bool is_signed = false, llvm::StructType* flat_slot = nullptr);
 
     // An index as the runtime takes it. An integral or string one is its key bytes: `desc` is their
     // number, and `valid` is false if it has an x or z bit, null if it cannot (LRM 7.8.4, 7.8.6).
@@ -1892,21 +1049,7 @@ private:
 
     void wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s);
 
-    llvm::APInt site_const_mask(const LValueInfo& lv, const SignalSlot& s) const;
-
-    int agg_static_leaf_index(const SignalSlot& s, const std::vector<PathStep>& path) const;
-
-    llvm::APInt leaf_set_mask(const SignalSlot& s, uint32_t leaf) const;
-
     void register_block_store(const LValueInfo& lv, const SignalSlot& s);
-
-    uint32_t agg_buf_idx(Signal sig) const;
-
-    uint32_t handle_nba_slot(Signal sig) const;
-
-    uint32_t handle_buf_idx(Signal sig) const;
-
-    llvm::StructType* handle_rec_ty(Signal sig);
 
     void emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type);
 
@@ -1914,25 +1057,9 @@ private:
 
     void emit_handle_whole_commit(Signal sig);
 
-    uint32_t str_nba_slot(Signal sig) const;
-
-    uint32_t str_buf_idx(Signal sig) const;
-
-    llvm::StructType* str_rec_ty();
-
     void emit_string_whole_nba(const LValue& lv, Index rhs);
 
     void emit_string_whole_commit(Signal sig);
-
-    uint32_t agg_max_leaf_bytes(Ref type);
-
-    llvm::StructType* agg_rec_ty(const SignalSlot& s);
-
-    bool agg_rec_rooted(const SignalSlot& s);
-
-    uint32_t agg_rec_payload(const SignalSlot& s);
-
-    uint32_t agg_rec_ctx(const SignalSlot& s);
 
     static Access arg_access(ArgDir dir) {
         return dir == ArgDir::In ? Access::Read : Access::Create;
@@ -1974,6 +1101,7 @@ private:
                             llvm::Value* nmask);
 
     // -- Dynamic bit/part-select bounds (LRM 11.5.1) --
+
     // Shift amounts are clamped below width so masking is poison-free.
 
     llvm::Value* low_ones(uint32_t W, llvm::Value* n);
@@ -2002,8 +1130,6 @@ private:
                                                          llvm::Value* cbase,
                                                          uint32_t     cwidth,
                                                          llvm::Value* idx_unknown);
-
-    static bool wide_dyn_storage(uint32_t sw);
 
     // -- Select indexes at their own width and signedness (LRM 7.4.5, 11.5.1) --
 
@@ -2036,28 +1162,7 @@ private:
     llvm::Value* merge_sel(llvm::Value* old, llvm::Value* ins_iw, const LValueInfo& lv, uint32_t sw,
                            llvm::Value* mask);
 
-    static bool is_zero_const(llvm::Value* v);
-
-    static bool selects_whole(const LValueInfo& lv);
-
     llvm::Value* window_mask(const LValueInfo& lv, uint32_t sw);
-
-    // `slow_of` must not branch again.
-    static bool has_fast_path(const LValueInfo& lv) {
-        return lv.dyn_sel && lv.dyn_fast && lv.nest_valid != nullptr && !lv.wide_dyn;
-    }
-
-    static LValue plain_of(LValue lv) {
-        lv.dyn_sel          = false;
-        lv.range_mask_outer = false;
-        lv.nest_valid       = nullptr;
-        return lv;
-    }
-
-    static LValue slow_of(LValue lv) {
-        lv.dyn_fast = false;
-        return lv;
-    }
 
     template<class Fast, class Slow>
     void select_paths(llvm::Value* cond, Fast&& fast, Slow&& slow) {
@@ -2108,13 +1213,6 @@ private:
     void stage_partial(const LValue& lv, const SignalSlot& s, Plane rhs);
 
     // -- Constant selects touch only the words they cover (LRM 11.5.1) --
-    struct StaticWindow {
-        uint32_t at  = 0;
-        uint32_t pad = 0;
-        uint32_t len = 0;
-    };
-
-    static std::optional<StaticWindow> static_window(const LValueInfo& lv);
 
     // Bits [lo, lo + n) of a plane of `field_bits` bits at `ptr`, as an i(n); and the
     // same bits overwritten with `v` or set.
@@ -2138,32 +1236,18 @@ private:
 
     void lower_reactive_pend(Index i);
 
-    // The waiter queue of one `expect`, by flat monitor: a root global
-    // `{ i32 count, parked handles }` (expect_queue_ty).
-    llvm::GlobalVariable* expect_queue(uint32_t monitor);
-
     llvm::Value* expect_queue_ptr(uint32_t monitor);
 
     llvm::Value* expect_trace_id(uint32_t monitor);
-
-    // The type of an `expect` queue, `{ i32, [cap x ptr] }`, and the slot of the
-    // parked handle `idx` of the queue at `queue`.
-    llvm::StructType* expect_queue_ty();
     llvm::Value*      expect_handle_slot(llvm::Value* queue, llvm::Value* idx);
 
     void lower_expect_wait(Index i);
 
     void lower_expect_wake(Index i);
 
-    llvm::Value* pend_record_slot();
-
     void emit_finish_exit();
 
     void emit_finish_check(bool callee_may_finish);
-
-    bool callee_may_finish(FunctionId id) const;
-
-    bool virtual_call_may_finish() const;
 
     void lower_finish(Index i);
 
@@ -2207,10 +1291,6 @@ private:
     llvm::Constant* bounds_site_global(const SourceText& idx, const SourceText& acc,
                                        const std::string& name, BoundsWhat what, int32_t left,
                                        int32_t right, int32_t width = 1);
-
-    std::string bounds_name(const LValueInfo& lv) const;
-
-    std::string queue_site_name(const LValueInfo& lv, uint64_t bound) const;
 
     void add_elem_bounds_check(LValueInfo& target, Index at, const LValueInfo& named, Index idx_expr,
                                llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent,
@@ -2291,9 +1371,6 @@ private:
         uint32_t     width;     // the selection's width rounded up to whole bytes
         bool         two_state; // the place is 2-state
     };
-    static bool is_select(const Guarded& g) {
-        return g.width != g.store_width;
-    }
     ScratchDest scratch_dest(const Guarded& g);
     void        scratch_commit(const Guarded& g, const ScratchDest& s);
 
@@ -2336,8 +1413,6 @@ private:
         llvm::Value* fwd;
     };
     AsciiArg spill_ascii_arg(Index v, const char* name);
-
-    std::pair<llvm::Value*, uint32_t> mem_inner_dims(Ref array_type);
 
     struct MemTarget {
         llvm::Value*                      mm_base = nullptr;
@@ -2384,14 +1459,9 @@ private:
 
     // -- Value-change dump (VCD, LRM §21.7) --
 
-    llvm::Constant* finishing_gv();
-
-    llvm::Constant* vcd_active_gv();
     void emit_guarded_vcd_touch(llvm::FunctionCallee                                  fn,
                                 llvm::function_ref<llvm::SmallVector<llvm::Value*, 2>()> make_args,
                                 llvm::Value* extra = nullptr);
-
-    bool design_uses_vcd() const;
 
     llvm::Value* defer_gen_ptr();
 
@@ -2402,23 +1472,12 @@ private:
     // `delta` is 1 at a resume or activation start, kGenDisableBump at a `disable`.
     void emit_defer_gen_bump_at(llvm::Value* gen, uint64_t delta = 1);
 
-    // LRM 16.4.2. Null where nothing can flush.
-    llvm::Value* gen_global();
-
     llvm::Value* load_gen();
 
     void store_gen(llvm::Value* gen);
 
     // The generation this body republishes after a resume, or null when it has none.
     llvm::Value* body_gen();
-
-    bool fn_needs_gen(FunctionId id) const;
-
-    void build_vcd_index();
-
-    void vcd_index_scope(const InstanceScope& sc, uint32_t& next);
-
-    void vcd_index_signal(Signal sig, uint32_t& next);
 
     llvm::Value* vcd_index_value(Signal sig, int32_t base);
 
@@ -2439,19 +1498,6 @@ private:
 
     void lower_dump_vars();
 
-    // The dump registration is a table that one loop of root walks:
-    // a scope, an upscope, a scalar $var or an unpacked array's $vars per row.
-    struct VcdRows;
-
-    void vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind);
-
-    void vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc);
-    void vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a);
-
-    const char* vcd_unrepresentable(Ref type) const;
-
-    void vcd_plan_var(VcdRows& rows, Signal sig, bool hidden = false);
-
     // The function of root that registers every dumped signal (lower_dump_vars).
     llvm::Function* vcd_register_fn();
 
@@ -2469,8 +1515,6 @@ private:
 
     void lower_call_common(Index i, const Function& f, llvm::FunctionType* fnty,
                            llvm::Value* callee, llvm::Value* record, ExtraSlice arg_slice);
-
-    static uint32_t dpi_nchunks(uint32_t w);
 
     llvm::Value* dpi_spill_words(llvm::Value* plane, uint32_t nchunks);
     llvm::Value* dpi_load_words(llvm::Value* buf, uint32_t nchunks, uint32_t w);
@@ -2511,12 +1555,6 @@ private:
     llvm::Value* build_dpi_open_array_desc(Index a, DpiCType elem_ct, ArgDir dir,
                                            std::vector<OaMarshalBack>& backs);
 
-    llvm::GlobalVariable* dpi_caller_gv(llvm::GlobalVariable*& slot, llvm::Type* ty, const char* name);
-    llvm::GlobalVariable* dpi_in_task_gv();
-    llvm::GlobalVariable* dpi_caller_proc_gv();
-    llvm::GlobalVariable* dpi_caller_home_gv();
-    llvm::GlobalVariable* dpi_caller_rng_gv();
-
     // Save/restore (not set/clear) because import tasks can nest.
     struct DpiCallerSave {
         llvm::Value* in_task = nullptr;
@@ -2530,18 +1568,7 @@ private:
     void dpi_restore_caller(const DpiCallerSave& saved);
 
     void lower_dpi_call(Index i, const CallInfo& ci, const Function& f);
-
-    bool design_uses_dpi() const;
-
-    // LRM 35.5.3.
-    void         build_dpi_scopes();
-    std::string  dpi_scope_name(const Function& declaring, const std::string& text) const;
-    uint32_t     dpi_scope_of(const Function& declaring, const std::string& text) const;
     llvm::Value* dpi_scope_value(FunctionId callee);
-
-    void emit_dpi_exports();
-
-    llvm::Type* dpi_export_c_param_ty(DpiCType ct, ArgDir dir);
 
     struct ExpOut {
         llvm::Value* c_ptr;  // the C output pointer (scalar*) or svVecVal*
@@ -2555,17 +1582,11 @@ private:
     void emit_dpi_export_copyout(const std::vector<ExpOut>&       outs,
                                  const std::vector<llvm::Value*>& str_temps);
 
-    // One C-callable thunk for a c_identifier, over the exports of it (one per scope that
-    // exports it, in the order the design declares them).
-    void emit_dpi_export(const std::vector<const DpiExport*>& targets);
-
     llvm::Value* dpi_arg_to_c(DpiCType t, Plane p, bool four);
 
     Plane dpi_c_to_plane(DpiCType t, llvm::Value* r);
 
     llvm::Value* record_slot();
-
-    llvm::StructType* fork_record_ty(bool detached);
 
     llvm::Value* fork_live_slot();
 
@@ -2593,16 +1614,9 @@ private:
 
     // -- Plane helpers --
 
-    static uint32_t bits_of(llvm::Value* v);
-    static uint32_t width_of(Plane a, bool four);
-
     llvm::Value* must_of(Plane a, bool four);
     llvm::Value* must_of(Index i);
     llvm::Value* may_of(Plane a, bool four);
-
-    llvm::Value* z_of(Plane a, bool four);
-
-    Plane two_val(llvm::Value* v);
     Plane known_plane(llvm::Value* v, bool four_state);
 
     // The 4-state encoding of `a`: `a` itself when `four`, else must == may == a, z = 0.
@@ -2628,13 +1642,6 @@ private:
     Plane lower_net_pull(Plane a, bool four, uint32_t pull);
 
     // -- Real (floating point) helpers --
-    // Stored and passed as IEEE-754 bit patterns in 2-state iW slots.
-
-    llvm::Type* fp_ty(uint32_t width);
-
-    Plane real_plane(llvm::Value* fp);
-
-    llvm::Value* fp_of(Plane a);
 
     Plane real_to_planes(llvm::Value* fp);
 
@@ -2745,8 +1752,6 @@ private:
 
     Plane emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode);
 
-    bool agg_eq_four(Ref type, AggEqMode mode);
-
     Plane lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode);
 
     Plane lower_compare(Inst::Tag tag, Plane a, Plane b, bool four);
@@ -2851,58 +1856,15 @@ private:
 
     void emit_wait_abort_exit(llvm::BasicBlock* leave);
 
-    llvm::StructType* pcb_ty();
-
-    // The full rt_proc field table (Runtime.h). Fields only the runtime touches are
-    // listed too, so the indices stay a complete map of the layout.
-    static constexpr uint32_t                  kPcbCtl        = 0;
-    [[maybe_unused]] static constexpr uint32_t kPcbRefs       = 1;
-    static constexpr uint32_t                  kPcbActs       = 2;
-    static constexpr uint32_t                  kPcbWaiters    = 3;
-    static constexpr uint32_t                  kPcbRng        = 4;
-    [[maybe_unused]] static constexpr uint32_t kPcbJoinRec    = 5;
-    static constexpr uint32_t                  kPcbObj        = 6;
-    [[maybe_unused]] static constexpr uint32_t kPcbParent     = 7;
-    static constexpr uint32_t                  kPcbFirstChild = 8;
-    [[maybe_unused]] static constexpr uint32_t kPcbNextSib    = 9;
-    [[maybe_unused]] static constexpr uint32_t kPcbPrevSib    = 10;
-    static constexpr uint32_t                  kPcbNextMarked = 11;
-
-    // LRM 9.7 `process::state`, the values slang's synthesized enum assigns, plus
-    // the flags that share the word (RT_PROC_* in Runtime.h).
-    static constexpr uint32_t kProcFinished  = 0;
-    static constexpr uint32_t kProcRunning   = 1;
-    static constexpr uint32_t kProcWaiting   = 2;
-    static constexpr uint32_t kProcSuspended = 3;
-    static constexpr uint32_t kProcKilled    = 4;
-    static constexpr uint32_t kProcStateMask = 7;
-    static constexpr uint32_t kProcStatic    = 1u << 8;
-    // `kill` requested: the thread aborts at its next poll point.
-    static constexpr uint32_t kProcAbort     = 1u << 9;
-    // Woken while SUSPENDED, so `resume` owes it a push rather than a re-park.
-    static constexpr uint32_t kProcWakePend  = 1u << 10;
-    // Suspended itself: no source can wake it, only `resume`.
-    static constexpr uint32_t kProcSelfPark  = 1u << 11;
-    // Parked in `wait fork`, woken when the last live descendant completes.
-    static constexpr uint32_t kProcWaitFork  = 1u << 12;
-    // Announced as WAITING to whatever waits on `status()`: the next park is no news.
-    static constexpr uint32_t kProcSeenWait = 1u << 13;
-    // The task activation that last returned in this thread was ended by a `disable`.
-    static constexpr uint32_t kProcDisabledTask = 1u << 14;
-
     llvm::Value* proc_arg();
 
     llvm::Value* pcb_field(llvm::Value* pcb, uint32_t field);
-
-    llvm::GlobalVariable* proc_pcb_table();
 
     llvm::Value* proc_pcb_slot(uint32_t proc_index);
 
     llvm::Value* program_root_pcb(llvm::Value* inst);
 
     void emit_proc_state(uint32_t from, uint32_t to);
-
-    uint32_t proc_status_notify() const;
 
     void emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_flag = nullptr);
 
@@ -2911,8 +1873,6 @@ private:
     llvm::Value* emit_proc_object(llvm::Value* pcb, Ref class_ref);
 
     llvm::Value* proc_pcb_of(llvm::Value* handle, Index at);
-
-    llvm::StructType* proc_obj_body_ty();
 
     // Wake every thread parked on the waiter list at `head`. `who` names the thread whose
     // completion does it, for the trace (null: not known).
@@ -2953,8 +1913,6 @@ private:
     void lower_proc_wait(Index i);
 
     void emit_proc_unlink_node(llvm::Value* node);
-
-    llvm::StructType* sync_node_ty();
     static constexpr unsigned kSyncNext   = 0;
     static constexpr unsigned kSyncPrev   = 1;
     static constexpr unsigned kSyncHandle = 2;
@@ -2981,13 +1939,8 @@ private:
 
     void lower_sync_ctl(Index i);
 
-    llvm::GlobalVariable* disable_table(llvm::GlobalVariable*& gv, const char* name, llvm::Type* elem,
-                                        llvm::Constant* init);
-
     llvm::Value* disable_slot(llvm::IRBuilder<>& b, llvm::GlobalVariable*& gv, const char* name,
                               llvm::Type* elem, llvm::Constant* init, uint32_t target);
-
-    llvm::StructType* disable_node_ty();
 
     llvm::Value* disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t);
 
@@ -3001,325 +1954,105 @@ private:
 
     llvm::BasicBlock* leave_from(size_t top, size_t floor, llvm::BasicBlock* to);
 
-    // -- State --
+    // -- What is being lowered --
 
-    const Module&           mod_;
-    RuntimeDecls decls_;
-    SchedState sched_state_;
-    // Built in run(), from the analysis results.
-    std::optional<DesignQueries> queries_;
-    llvm::LLVMContext&      ctx_;
-    std::unique_ptr<ModuleEnv> root_env_;
-    ModuleEnv*                 env_;
-    // Definition-unit envs and their modules, keyed by definition state-struct
-    // identity (one unit per elaborated definition content).
-    std::vector<std::unique_ptr<ModuleEnv>>                       unit_envs_;
-    std::vector<std::unique_ptr<llvm::Module>>                    unit_modules_;
-    std::map<std::pair<uint32_t, llvm::StructType*>, ModuleEnv*> unit_env_of_;
-    std::vector<std::array<bool, kIdFamilies>>     id_has_;
-    std::vector<std::array<uint32_t, kIdFamilies>> id_val_;
-    static constexpr uint32_t no_port = ~0u;
-    std::vector<PortLayout>   port_layouts_;
-    std::vector<uint32_t>     port_idx_;
-    std::vector<uint32_t>     port_field_;
-    // Each state type's port field types, in the order of its record's port fields.
-    ankerl::unordered_dense::map<llvm::StructType*, std::vector<llvm::Type*>> ty_ports_;
-    llvm::IRBuilder<>       b_;
-    // Set while a group or a subroutine is lowered for sharing (taint); why it
-    // cannot be.
-    bool                                                 share_active_ = false;
-    const char*                                          taint_why_    = nullptr;
-    // Thunk groups lowered per instance after all, by what stopped sharing them.
-    std::map<std::string, uint64_t>                      unshared_;
-    // Subroutines of multi-instance units lowered per instance after all, by what
-    // stopped sharing them.
-    std::map<std::string, uint64_t>                      unshared_subroutines_;
-    ankerl::unordered_dense::set<const llvm::Function*> instance_fns_;
+    const BodyKind              kind_;
+    std::optional<Coroutine>    coro_;    // a task, and a process that is not a thunk
+    std::optional<FunctionExit> fn_exit_; // a function
+    MemberState                 member_;
 
-    // Where a function belongs: the instance whose function it is, and its
-    // ordinal among its unit's functions. no_anchor for one of no unit.
-    struct SubroutineHome {
-        uint32_t anchor  = SignalSlot::no_anchor;
-        uint32_t ordinal = 0;
-    };
-    // By FunctionId (plan_subroutines).
-    std::vector<SubroutineHome> subroutine_home_;
-    // How many instances each Design unit has (by InstanceScope::unit).
-    ankerl::unordered_dense::map<uint32_t, uint32_t> unit_instances_;
-    // The functions, callees before callers, and the size of the call cycle each
-    // is in (1 when none).
-    std::vector<uint32_t> subroutine_order_;
-    std::vector<uint32_t> subroutine_cycle_;
-    // The symbols given to functions so far, with how many of each (a symbol is
-    // unique across every module: they all link into one).
-    ankerl::unordered_dense::map<std::string, uint32_t> subroutine_symbols_;
-    std::vector<std::pair<uint32_t, uint32_t>> shared_instances_;
-    // The root thunk of each vtable entry that belongs to an instance, by FunctionId
-    // (vtable_entry).
-    ankerl::unordered_dense::map<uint32_t, llvm::Function*> vtable_thunks_;
-    // The root `%clotho.state` struct: unscoped signals only (instance scopes
-    // own their own state globals, see Anchor::state_gv).
-    llvm::StructType*       state_ty_ = nullptr;
-    uint32_t                root_cards_field_ = Anchor::no_cards;
-    uint32_t                root_flags_field_ = Anchor::no_flags;
-    // The NBA shadow struct (valid iff non-null) and its standalone global.
-    llvm::StructType*       shadow_ty_     = nullptr;
-    llvm::GlobalVariable*   shadow_global_ = nullptr;
-    // Global holding &shadow, the opaque base every shadow access goes
-    // through (see shadow_ptr for the mis-speculation hazard it defuses).
-    llvm::GlobalVariable*   shadow_base_gv_ = nullptr;
-    llvm::GlobalVariable*   state_global_ = nullptr;
-    // Slot-type memo, one `{ iW }` / `{ i(2W)[, iW] }` per (width, domain, has_z).
-    std::vector<std::tuple<uint32_t, bool, bool, llvm::StructType*>> slot_types_;
-    std::vector<std::tuple<std::string, std::vector<llvm::Type*>, llvm::StructType*>> def_types_;
-    std::vector<SignalSlot> slots_;
-    // Instance-scope anchors, one per scope occurrence (see Anchor); filled by
-    // scope_type, symbols created by emit_state_global.
-    std::vector<Anchor> anchors_;
-    // InstanceScope::id -> anchor index (no_anchor when the id is unknown).
-    std::vector<uint32_t> anchor_of_scope_;
-    // Twin sets (process indices) recorded by report_dedup_stat under
-    // `--stat=dedup-sets`, compared post-lowering by report_dedup_shapes.
-    std::vector<std::vector<uint32_t>> shape_sets_;
-    std::vector<uint32_t> group_unit_;
-    // Def-local signal table per anchor (slot.path's last element), kept from
-    // build_wait_queues for the ctx layout and block-signal translation.
-    std::vector<std::vector<Signal>> anchor_signals_;
-    // Port-bound scalar signals use a uniform shape and port layout across all units.
-    std::vector<uint8_t> uniform_;
-    bool                 uniform(Signal sig) const;
-    // Per signal and Edge with DesignFacts::vif_wait: the waiter-list head's field, counted from
-    // its Anchor::vif_head_base.
-    std::vector<std::array<uint32_t, 3>> vif_head_ord_;
+    // Null in code that comes from no instruction (a commit function, a dispatcher, main).
+    const Ir* ir_ = nullptr;
+    // The instruction being lowered, for reports that name it.
+    Index cur_inst_ = Index{ 0 };
+    // The function or task (in_subroutine).
+    const Function* cur_fn_         = nullptr;
+    uint32_t        cur_proc_scope_ = Process::no_scope;
+    // Set while lowering a PreInit process: its stores apply variable declaration
+    // initializers and must generate no events, so wait-queue servicing is skipped.
+    bool silent_stores_ = false;
+    bool runs_once_     = false;
+    // LRM 24.3.
+    bool in_program_body_ = false;
+    // LRM 24.3.1. Kept separate from in_program_body_ (only `initial` counts toward implicit finish).
+    bool in_reactive_home_body_ = false;
+    bool in_reactive_home_fn_   = false;
+    // LRM 24.3.1, 24.5, 16.17.
+    bool body_home_is_runtime_ = false;
+    // LRM 24.3.
+    uint32_t cur_program_inst_ = kNoProgramInst;
+    // The deferred-assertion generation counter's group (-1 = none).
+    int32_t cur_defer_group_ = -1;
+    // Whether the body is subscribed statically (subscribed_statically).
+    // emit_arm_wake_word asserts it is not: its entry would wake the body at the park.
+    bool static_sub_body_ = false;
 
-    // -1 when the signal is not a touched scalar.
-    bool                  design_uses_vcd_ = false;
-    // Whole-design analysis results, computed once at the top of run() and read by every stage.
-    DesignFacts facts_;
-    // The per-instruction claims of each body the x/z audit checks, keyed by the
-    // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
-    ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
-    // Branch feedback: the map plan_feedback lays out, each owner's counter array
-    // (parallel to feedback_.owners), and the owner and body of each lowered Ir.
-    struct FeedbackBody {
-        uint32_t owner = 0;
-        uint32_t body  = 0;
-    };
-    feedback::Map                                         feedback_;
-    std::vector<llvm::GlobalVariable*>                    feedback_gvs_;
-    ankerl::unordered_dense::map<const Ir*, FeedbackBody> feedback_of_;
-    // Each lowered Ir's body as its sites name it (`!{owner symbol, kind, ordinal}`),
-    // with any feedback on, and a saved profile's weights (`config_.feedback_use`).
-    ankerl::unordered_dense::map<const Ir*, llvm::MDNode*> site_body_of_;
-    feedback::Weights                                      profile_;
-    // Each unit entry of a group of one row (emit_sched_entries), sorted.
-    std::vector<SwapEntry> swap_entries_;
-    stability::Layout      stability_;
-    // Each thunk group's activation counter, by group: an owner and a slot, or
-    // slot -1 for none.
-    struct FeedbackCounter {
-        uint32_t owner = 0;
-        int64_t  slot  = -1;
-    };
-    std::vector<FeedbackCounter> group_fb_;
-    // Each owner's GenSites by (body, inst, ordinal) -> index in its Body::gen.
-    std::vector<std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t>> gen_of_;
-    bool design_uses_strobe_   = false;
-    bool design_uses_monitor_  = false;
-    bool design_uses_observed_ = false;
-    bool design_uses_defer_    = false;
-    // LRM 9.6.2.
-    bool design_uses_disable_  = false;
-    // LRM 9.7.
-    bool design_uses_process_  = false;
-    bool design_uses_suspend_  = false;
-    // Any `process::status()` (DesignUses::process_status): a thread's end by a `disable` is
-    // published as KILLED (emit_proc_disable_kill, lower_named_block).
-    bool design_uses_status_   = false;
-    bool design_uses_reactive_ = false;
-    bool design_uses_reactive_cont_ = false;
-    // LRM 24.7. Refused when reached by multiple program instances or design code.
-    static constexpr uint32_t kAmbiguousProgramInst = ~1u;
-    // In a subroutine's key (program_exit_relation): the program instance of the
-    // subroutine's own instance, which its code reads from the record.
-    static constexpr uint32_t                 kOwnProgramInst  = ~2u;
-    bool design_ref_wake_ = false;
-    std::map<const llvm::Function*, uint32_t> ref_wake_seq_;
-    // Per function: a body the runtime ramps on its own, which publishes no generation.
-    std::vector<uint8_t> gen_root_;
-    // Whether any process of the design holds a deferred assertion (sizes the records).
-    bool any_defer_ = false;
-    // Who declares each flat `disable` target and covergroup type: the anchor and
-    // the ordinal among its unit's own (no_anchor for none).
-    std::vector<std::pair<uint32_t, uint32_t>> disable_owner_;
-    std::vector<std::pair<uint32_t, uint32_t>> cover_owner_;
-    // Who declares each flat `expect` monitor, and its ordinal among its unit's
-    // own `expect`s (no_anchor for a monitor no instance declares).
-    std::vector<std::pair<uint32_t, uint32_t>> expect_owner_;
-    // Who declares each flat context DPI import, and its ordinal among its unit's own
-    // (Anchor::dpi_ctx_locals); no_anchor for an import no instance declares.
-    std::vector<std::pair<uint32_t, uint32_t>> dpi_ctx_owner_;
-    // Prefixed with "i:" (instance) or "g:" (package/$unit) to avoid name collisions.
-    std::vector<std::string>                            dpi_scope_names_;
-    ankerl::unordered_dense::map<std::string, uint32_t> dpi_scope_index_;
-    std::vector<int32_t>  vcd_index_;
-    // 1 = named by a scope alias; 2 = registered hidden (dumped under the alias name only).
-    std::vector<uint8_t> vcd_hidden_;
-    // Every function the three caches above hold, in whichever module: the helpers the
-    // shared-code check compares by their code (CodeText::Helpers).
-    ankerl::unordered_dense::set<const llvm::Function*> module_helpers_;
+    // -- The LLVM function and what it is passed --
 
-    std::vector<llvm::Function*> fn_decls_;
-    // Compile/simulation knobs (z elision, ...); see SimConfig.h.
-    SimulationConfig        config_;
-    // Renders a SourceLoc for a sanitizer report baked into the emitted code.
-    // Empty for a caller with no SourceContext (the tests); see loc_text.
-    const LocResolver&      resolve_;
-#ifdef CLOTHO_EXTRA_ASSERTS
-#endif
-    // The record TYPES are module-lived. `join` uses the short { count, parent };
-    // join_any / join_none use { count, parent, wake_at, refs }.
-    llvm::StructType*       fork_record_ty_          = nullptr;
-    llvm::StructType*       fork_record_ty_detached_ = nullptr;
+    llvm::Function* fn_    = nullptr;
+    llvm::Value*    state_ = nullptr;
+    llvm::Value*    wheel_ = nullptr;
+    // The instance whose code it is, its record, and the process's ordinal in the unit.
+    uint32_t     own_anchor_  = SignalSlot::no_anchor;
+    llvm::Value* own_ctx_     = nullptr;
+    uint32_t     own_ordinal_ = 0;
+    // LRM 18.13. Never null while a body lowers.
+    llvm::Value* rng_slot_ = nullptr;
+    // LRM 9.7. Null in designs without `process`.
+    llvm::Value* pcb_ = nullptr;
+    // LRM 24.3.1.
+    llvm::Value* home_arg_ = nullptr;
+    // The scheduled flag: the wake word of its slot in clotho.wake
+    // for a process, or a frame-resident alloca for a task.
+    llvm::Value* sched_ptr_ = nullptr;
+    // In a task or function that needs the generation: the frame slot
+    // holding the pointer read at entry (a fork child's own cell), else null.
+    llvm::Value* gen_slot_ = nullptr;
+    // LLVM arg index of each formal (see param_indices) -- string formals make
+    // the stride non-uniform.
+    std::vector<uint32_t> param_llvm_index_;
+    // The subroutine's locals: one field of frame_ty_ each, in order.
+    llvm::StructType*       frame_ty_ = nullptr;
+    llvm::Value*            frame_    = nullptr;
+    std::vector<FrameSlot>  frame_slots_;
+    std::vector<RefBinding> ref_ptr_;
+    // In a thunk: the nets no other group reads, which have no state slot.
+    std::unordered_map<uint32_t, llvm::Value*> local_alloca_;
+    // Keyed on its llvm::Function: one emitted from within a body (bound_store_fn) makes its own.
+    llvm::Value* gc_mutator_cur_ = nullptr;
 
-    // Fallback xoshiro256++ state for DPI exports and $monitor bodies.
-    llvm::GlobalVariable* rng_global_ = nullptr;
-    // (anchor, ctx field, first block id) triples main stores at startup.
-    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> ctx_blk_fills_;
+    // -- Where in the body lowering is --
 
-    bool                                               design_uses_nb_events_ = false;
-    // True when the design contains any `->> @(x) e`, so a signal wake also drains
-    // the detached-subscription list for its (signal, edge).
-    bool                                               design_uses_detached_events_ = false;
-    bool design_uses_event_triggers_ = false;
-    bool design_uses_intra_event_objs_ = false;
+    // Innermost-first stack of the enclosing loops' (step, exit) blocks; a
+    // `continue` branches to `.first`, a `break` to `.second`.
+    std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> loop_targets_;
+    // block_targets_.size() when each loop of loop_targets_ was entered: a `break` or
+    // `continue` leaves every targeted block opened inside the loop (leave_blocks).
+    std::vector<size_t>         loop_block_depth_;
+    std::vector<OpenNamedBlock> block_targets_;
+    // Another instance's record that place accesses go through (CtxOverride).
+    llvm::Value*           ctx_override_        = nullptr;
+    uint32_t               ctx_override_anchor_ = SignalSlot::no_anchor;
+    std::optional<VcdFold> vcd_fold_;
+    // Missing a bracket around a waited-on string write fails the build instead of hanging waiters.
+    uint32_t str_chg_open_ = 0;
+    // The instruction lower_region is lowering and how many GenSites it has added
+    // so far; gen_inst_ is kNoGenInst outside one (a commit function, a dispatcher).
+    static constexpr uint32_t kNoGenInst = UINT32_MAX;
+    uint32_t                  gen_inst_  = kNoGenInst;
+    uint32_t                  gen_seq_   = 0;
 
-    uint32_t                n_nba_  = 0; // distinct NBA-target signals
-    std::vector<Signal>     array_nba_sigs_;
-    std::vector<Signal>     agg_nba_sigs_;
-    std::vector<Signal>     handle_nba_sigs_;
-    // Container type of each handle_nba_sigs_ entry, parallel to it. Recorded from
-    // the op rather than re-derived from the signal; see the registration comment.
-    std::vector<Ref>        handle_nba_types_;
-    std::vector<Signal> string_nba_sigs_;
+    // -- The NBA blocks it opens --
 
-    std::vector<Signal>     intra_nba_sigs_;
-
-    // LRM 10.3.3. Commits pre-active, unlike procedural `<= #d`.
-    std::vector<Signal>     inertial_sigs_;
-
-    // Signal edges with trigger_id_ >= 0 must be watched even with no coroutine waiter.
-    std::vector<std::array<int32_t, 3>> trigger_id_;
-    uint32_t                            n_triggers_ = 0;
-    // Not set by detached `->> @(x) e`.
-    std::vector<std::array<bool, 3>> intra_trigger_edge_;
-
-    // LRM 10.6.2. Keyed on cur_seg_epoch_. `dynamic` means a runtime dirty mask field.
-    struct BlockSig {
-        Signal      sig;
-        llvm::APInt mask;
-        bool        dynamic = false;
-        NbaHold     hold;
-    };
-    struct BlockCommit {
-        std::vector<BlockSig> sigs;                           // targets, in first-store order
-        llvm::Function*       fn     = nullptr;               // commit, void(descriptor)
-        uint32_t              anchor = SignalSlot::no_anchor; // the writer's instance
-    };
-    std::vector<BlockCommit>                    block_commits_;
-    // The hold of the StoreNbGated being staged (lower_store_nb -> block_register);
-    // none for a plain StoreNb.
-    NbaHold nba_hold_;
-    ankerl::unordered_dense::map<uint32_t, NbaHold> arr_hold_;
-
-    struct SharedGroup {
-        uint32_t        g;                  // the group, of the instance that lowered it
-        llvm::Function* fn;
-        uint32_t        block_lo, block_hi; // the NBA blocks it registered
-        size_t          fill_lo, fill_hi;   // its record fills of their first ids
-        std::string     text;               // canonical_text(fn), set by the first check
-    };
-
-    // The NBA blocks an instance registers when it runs the code `rep` lowered:
-    // the same blocks, of its own signals.
-    std::vector<BlockCommit> shared_blocks(const SharedGroup& rep, uint32_t anchor) const;
-
-    // The record fills of the first ids of those blocks, for an instance whose
-    // blocks start at id `base`.
-    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> shared_fills(const SharedGroup& rep, uint32_t anchor,
-                                                                       uint32_t base) const;
-
-    void verify_shared_group(uint32_t g, SharedGroup& rep);
-
-    struct RootMark {
-        const llvm::GlobalVariable* last_global;
-        const llvm::Function*       last_function;
-    };
-    RootMark    root_mark() const;
-    std::string root_added_since(const RootMark& mark) const;
-
-    struct OwnLowering {
-        llvm::Function*                                       fn    = nullptr;
-        const char*                                           taint = nullptr;
-        std::string                                           root_added;
-        std::vector<BlockCommit>                              blocks;
-        std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> fills;
-    };
-    OwnLowering lower_for_own_instance(uint32_t g);
-
-    // How `own`, the lowering of group `g`, differs from what the instance runs
-    // when it shares `rep`; empty when it does not.
-    std::string shared_code_differs(uint32_t g, SharedGroup& rep, const OwnLowering& own);
-
-    // A subroutine lowered for sharing (lower_subroutines): the first of its
-    // family, whose function the rest of the family are.
-    struct SharedSubroutine {
-        uint32_t        f;     // the function, of the instance that lowered it
-        llvm::Function* fn;
-        const char*     taint; // why it cannot be shared, or null when it can
-        std::string     text;  // CodeText of fn, set by the first check
-        // The NBA blocks it registered and the record fills of their first ids (the
-        // function of every other instance repeats them for its own signals).
-        uint32_t block_lo = 0, block_hi = 0;
-        size_t   fill_lo = 0, fill_hi = 0;
-    };
-
-    // shared_blocks / shared_fills for the blocks lowered in anchor `rep_anchor`, ids
-    // `block_lo`..`block_hi` and fills `fill_lo`..`fill_hi`.
-    std::vector<BlockCommit> shared_blocks_of(uint32_t rep_anchor, uint32_t block_lo, uint32_t block_hi,
-                                              uint32_t anchor) const;
-    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> shared_fills_of(uint32_t block_lo, size_t fill_lo,
-                                                                          size_t fill_hi, uint32_t anchor,
-                                                                          uint32_t base) const;
-    // What an instance that runs the function `rep` lowered registers for its own
-    // signals: its blocks and the record fills of their first ids.
-    void adopt_shared_blocks(const SharedSubroutine& rep, uint32_t anchor);
-    // The block/fill range a lowering from `block_lo` / `fill_lo` on registered.
-    void note_blocks(SharedSubroutine& s, uint32_t block_lo, size_t fill_lo) const;
-    std::map<std::vector<uint64_t>, SharedSubroutine> subroutine_families_;
-    // Cycles of subroutines shared as one family: the key of the cycle (its members'
-    // keys in the unit's order) to its members, in that order.
-    std::map<std::vector<uint64_t>, std::vector<SharedSubroutine>> cycle_families_;
-
-    void verify_shared_subroutine(uint32_t f, SharedSubroutine& rep);
-
-    // Kept until run() ends because lowering caches instructions of built functions.
-    std::vector<std::unique_ptr<llvm::Module>> verify_modules_;
-    std::vector<std::unique_ptr<ModuleEnv>>    verify_envs_;
-    bool                                       verifying_       = false;
-    uint64_t                                   verified_groups_ = 0;
-    std::chrono::nanoseconds                   verify_time_{};
-    uint64_t                                   verified_subroutines_ = 0;
-    std::chrono::nanoseconds                   verify_subroutine_time_{};
-
-    llvm::Function*         nba_block_enqueue_fn_ = nullptr;    // void(i32 id), body emitted post-lowering
-    // Sentinel 1 (block_not_queued) marks an unqueued descriptor.
-    llvm::GlobalVariable*   nba_blocks_gv_        = nullptr;    // [n_block x descriptor]
-    llvm::ArrayType*        nba_blocks_ty_        = nullptr;
-    llvm::GlobalVariable*   block_head_gv_        = nullptr;    // ptr: first pending block's descriptor
-
-    // Memoized unpacked-struct storage mirror per field-type list (see agg_storage_ty).
-    std::map<std::vector<llvm::Type*>, llvm::StructType*> agg_struct_tys_;
+    // Keyed on source-IR segment epoch, not LLVM basic block (4-state ops split blocks mid-statement).
+    uint32_t cur_seg_epoch_   = 0;
+    int64_t  cur_block_epoch_ = -1; // epoch cur_block_id_ was opened at (-1: none)
+    uint32_t cur_block_id_    = 0;
+    // The first of them (-1 until one opens); block_register keys its ctx-relative ids off it.
+    int64_t group_first_block_ = -1;
+    // The subroutine's ordinal in its unit, whose first NBA block
+    // id is the record field at Anchor::ctx_subblk_base + it.
+    uint32_t cur_sub_ordinal_ = 0;
 };
 
 } // namespace clotho::ir::backend

@@ -1,11 +1,11 @@
 // Aggregate storage: leaf layout, initialization, copy and constant images.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
 // 4-state leaf carries z conservatively (no per-leaf may-z analysis under an aggregate).
-llvm::StructType* Backend::agg_leaf_slot_ty(Ref type) {
+llvm::StructType* DesignEmitter::agg_leaf_slot_ty(Ref type) {
     const Layout   lay  = mod_.pool.layout(type);
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
     const bool     four = lay.domain == Domain::Four;
@@ -15,7 +15,7 @@ llvm::StructType* Backend::agg_leaf_slot_ty(Ref type) {
 // One StructType per list of field types, not per struct type or per use. If field types
 // differ between instances of a definition, their state struct splits and a virtual interface
 // handle reading the representative's layout reads the wrong instance's record.
-llvm::Type* Backend::agg_storage_ty(Ref type) {
+llvm::Type* DesignEmitter::agg_storage_ty(Ref type) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         return llvm::ArrayType::get(agg_storage_ty(t.element), array_dim(t));
@@ -43,9 +43,9 @@ llvm::Type* Backend::agg_storage_ty(Ref type) {
 
 // LRM 8.8: power-on initialization. Caller has already zeroed the block; this writes X
 // into 4-state leaves only.
-void Backend::emit_class_body_init(Ref class_ref, llvm::Value* body_ptr) {
+void BodyEmitter::emit_class_body_init(Ref class_ref, llvm::Value* body_ptr) {
     const Type&               t       = std::get<Type>(mod_.pool.get(class_ref));
-    llvm::Type*               root_ty = class_body_ty(class_ref);
+    llvm::Type*               root_ty = design_.class_body_ty(class_ref);
     std::vector<llvm::Value*> path;
     const uint32_t            hdr = class_header_words(class_ref);
     uint32_t                  f   = 0;
@@ -58,19 +58,19 @@ void Backend::emit_class_body_init(Ref class_ref, llvm::Value* body_ptr) {
 
 // One memcpy when no leaf owns heap; otherwise a per-leaf deep copy to avoid
 // duplicating ownership of a string or container leaf's allocation.
-void Backend::emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type) {
+void BodyEmitter::emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type) {
     if (has_heap_leaf(type)) {
         std::vector<llvm::Value*> path;
-        emit_agg_deep_copy(type, dst, src, path, agg_storage_ty(type));
+        emit_agg_deep_copy(type, dst, src, path, design_.agg_storage_ty(type));
         return;
     }
-    llvm::Type* st = agg_storage_ty(type);
+    llvm::Type* st = design_.agg_storage_ty(type);
     const auto  sz = env_->llmod.getDataLayout().getTypeAllocSize(st);
     const auto  al = env_->llmod.getDataLayout().getABITypeAlign(st);
     b_.CreateMemCpy(dst, al, src, al, sz);
 }
 
-void Backend::fill_agg_leaf(LValueInfo& lv) {
+void DesignEmitter::fill_agg_leaf(LValueInfo& lv) {
     const Type& t = std::get<Type>(mod_.pool.get(lv.type));
     if (t.kind == Type::Kind::String) {
         lv.is_string = true;
@@ -100,7 +100,7 @@ void Backend::fill_agg_leaf(LValueInfo& lv) {
 
 // Stops at an unpacked-array dimension: a leaf under an array has a runtime index
 // and takes the deferred nonblocking path, not the block-commit shadow.
-void Backend::collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out) {
+void DesignEmitter::collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         return;
@@ -134,11 +134,11 @@ void Backend::collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::
     out.push_back(leaf);
 }
 
-bool Backend::is_leaf_type(Ref type) const {
+bool Emitter::is_leaf_type(Ref type) const {
     return !types::is_aggregate(mod_.pool, type);
 }
 
-Guarded Backend::agg_member(Guarded lv, uint32_t field_index) {
+Guarded DesignEmitter::agg_member(Guarded lv, uint32_t field_index) {
     const Ref   struct_type = lv.type;
     const Type& st          = std::get<Type>(mod_.pool.get(struct_type));
     lv.type                 = mod_.pool.struct_fields(st.fields_id)[field_index].type;
@@ -172,20 +172,20 @@ Guarded Backend::agg_member(Guarded lv, uint32_t field_index) {
     return lv;
 }
 
-Guarded Backend::agg_elem(Guarded lv, llvm::Value* pos) {
+Guarded BodyEmitter::agg_elem(Guarded lv, llvm::Value* pos) {
     lv.type = std::get<Type>(mod_.pool.get(lv.type)).element;
     lv.select_position(b_, PathStep::Kind::Element, pos);
     // A plain array's place already carries its signal's slot facts.
     if (lv.is_agg) {
         lv.agg_leaf = is_leaf_type(lv.type);
         if (lv.agg_leaf) {
-            fill_agg_leaf(lv);
+            design_.fill_agg_leaf(lv);
         }
     }
     return lv;
 }
 
-void Backend::emit_counted_loop(uint32_t                                     count,
+void BodyEmitter::emit_counted_loop(uint32_t                                     count,
                                 llvm::StringRef                              name,
                                 llvm::function_ref<void(llvm::Value* index)> body) {
     auto* fn      = b_.GetInsertBlock()->getParent();
@@ -206,7 +206,7 @@ void Backend::emit_counted_loop(uint32_t                                     cou
 }
 
 // Precondition: storage is already zeroed. Writes X into 4-state leaves only.
-void Backend::emit_agg_init(Ref                        type,
+void BodyEmitter::emit_agg_init(Ref                        type,
                             llvm::Value*               base,
                             std::vector<llvm::Value*>& path,
                             llvm::Type*                root_ty,
@@ -267,7 +267,7 @@ void Backend::emit_agg_init(Ref                        type,
     b_.CreateStore(x_mm(w), b_.CreateInBoundsGEP(root_ty, base, idx));
 }
 
-void Backend::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty) {
+void BodyEmitter::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         if (!has_heap_leaf(t.element)) {
@@ -311,7 +311,7 @@ void Backend::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Val
 
 // Precondition: the destination's managed leaves are already constructed.
 // rt_string_assign and handle assigns release what the destination held.
-void Backend::emit_agg_deep_copy(Ref                        type,
+void BodyEmitter::emit_agg_deep_copy(Ref                        type,
                                  llvm::Value*               dst,
                                  llvm::Value*               src,
                                  std::vector<llvm::Value*>& path,
@@ -326,7 +326,7 @@ void Backend::emit_agg_deep_copy(Ref                        type,
         return b_.CreateInBoundsGEP(root_ty, base, idx);
     };
     if (!has_heap_leaf(type)) {
-        llvm::Type* st = agg_storage_ty(type);
+        llvm::Type* st = design_.agg_storage_ty(type);
         const auto  sz = env_->llmod.getDataLayout().getTypeAllocSize(st);
         const auto  al = env_->llmod.getDataLayout().getABITypeAlign(st);
         b_.CreateMemCpy(sub_ptr(dst), al, sub_ptr(src), al, sz);
@@ -360,7 +360,7 @@ void Backend::emit_agg_deep_copy(Ref                        type,
 }
 
 // One leaf's slot constant: `mm` packs must | may << W for 4-state, or the bare value for 2-state.
-llvm::Constant* Backend::const_leaf(llvm::StructType*        slot_ty,
+llvm::Constant* Emitter::const_leaf(llvm::StructType*        slot_ty,
                                     uint32_t                 width,
                                     bool                     four_state,
                                     bool                     has_z,
@@ -387,7 +387,7 @@ llvm::Constant* Backend::const_leaf(llvm::StructType*        slot_ty,
 
 // Decodes the planes at `cursor` into a constant of `storage`, the layout of `type` in the
 // signal being initialized.
-llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor) {
+llvm::Constant* Emitter::const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         auto*                        at = llvm::cast<llvm::ArrayType>(storage);
@@ -418,12 +418,12 @@ llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<cons
 }
 
 // The pool holds constant planes leaf-major; each leaf decodes into this signal's slot layout.
-llvm::Constant* Backend::const_data_init(const SignalSlot& s, Ref const_data) {
+llvm::Constant* Emitter::const_data_init(const SignalSlot& s, Ref const_data) {
     std::span<const uint8_t> img = mod_.pool.bytes(const_data);
     return const_agg(s.ir_type, s.storage_ty, img);
 }
 
-llvm::Constant* Backend::slot_const(const SignalSlot& s) {
+llvm::Constant* DesignEmitter::slot_const(const SignalSlot& s) {
     const Ref const_data = mod_.signals()[static_cast<size_t>(&s - slots_.data())].const_data;
     if (const_data != Ref::Invalid) {
         return const_data_init(s, const_data);
@@ -451,7 +451,7 @@ llvm::Constant* Backend::slot_const(const SignalSlot& s) {
     return llvm::ConstantStruct::get(s.slot_ty, fields);
 }
 
-void Backend::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee) {
+void BodyEmitter::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee) {
     llvm::Value* base = storage_ptr(s);
     if (!s.is_array) {
         b_.CreateCall(callee, { base });
@@ -462,7 +462,7 @@ void Backend::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee call
     });
 }
 
-void Backend::emit_array_init(const SignalSlot& s) {
+void BodyEmitter::emit_array_init(const SignalSlot& s) {
     const uint32_t w = s.width;
     // LRM Table 6-7: each event element binds its own new object.
     const bool     evt = std::get<Type>(mod_.pool.get(s.ir_type)).kind == Type::Kind::Event ||
@@ -494,7 +494,7 @@ void Backend::emit_array_init(const SignalSlot& s) {
 
 // Two places byte-agree only when their element slots agree. Answered from the place,
 // not the type: may-z elision is per-signal and invisible in the type.
-llvm::StructType* Backend::image_elem_slot(const LValueInfo& lv, Ref type) {
+llvm::StructType* DesignEmitter::image_elem_slot(const LValueInfo& lv, Ref type) {
     if (lv.is_agg) {
         return agg_leaf_slot_ty(leaf_type(type));
     }
@@ -506,7 +506,7 @@ llvm::StructType* Backend::image_elem_slot(const LValueInfo& lv, Ref type) {
 
 // LRM 7.4.5: out-of-range read returns the type's power-on image. A flat array's
 // image uses the signal's own slot type (z-elision is per signal).
-llvm::Constant* Backend::agg_copy_proto(Ref type, const LValueInfo& slv) {
+llvm::Constant* DesignEmitter::agg_copy_proto(Ref type, const LValueInfo& slv) {
     if (slv.is_agg) {
         return agg_proto_global(type);
     }
@@ -523,14 +523,14 @@ llvm::Constant* Backend::agg_copy_proto(Ref type, const LValueInfo& slv) {
 }
 
 // Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).
-llvm::Value* Backend::agg_read_ptr(const Guarded& g, Ref type) {
+llvm::Value* BodyEmitter::agg_read_ptr(const Guarded& g, Ref type) {
     return g.pointer_or(
-      b_, [&](const LValue& lv) { return slot_ptr(lv); }, [&]() -> llvm::Value* { return agg_copy_proto(type, g); });
+      b_, [&](const LValue& lv) { return slot_ptr(lv); }, [&]() -> llvm::Value* { return design_.agg_copy_proto(type, g); });
 }
 
 // Every use resets the sink to the type's power-on image before handing it out,
 // releasing any heap leaf left by the previous caller.
-llvm::GlobalVariable* Backend::agg_sink_global(Ref type) {
+llvm::GlobalVariable* DesignEmitter::agg_sink_global(Ref type) {
     const auto key = static_cast<uint32_t>(type);
     if (const auto it = env_->agg_sinks.find(key); it != env_->agg_sinks.end()) {
         return it->second;
@@ -545,10 +545,10 @@ llvm::GlobalVariable* Backend::agg_sink_global(Ref type) {
 
 // LRM 7.4.5: on the invalid path, reads return the default and writes go nowhere.
 // The sink is reset only on the invalid path; an aggregate is too large to rewrite on every call.
-llvm::Value* Backend::agg_place_ptr(const Guarded& g, Ref type) {
+llvm::Value* BodyEmitter::agg_place_ptr(const Guarded& g, Ref type) {
     llvm::GlobalVariable* sink = nullptr;
     if (g.valid() != nullptr) {
-        sink = agg_sink_global(type);
+        sink = design_.agg_sink_global(type);
     }
     llvm::Value* ptr =
       g.pointer_or(b_, [&](const LValue& lv) { return slot_ptr(lv); }, [&]() -> llvm::Value* { return sink; });
@@ -562,28 +562,28 @@ llvm::Value* Backend::agg_place_ptr(const Guarded& g, Ref type) {
     b_.SetInsertPoint(reset);
     if (has_heap_leaf(type)) {
         std::vector<llvm::Value*> path;
-        emit_agg_deinit(type, sink, path, agg_storage_ty(type));
+        emit_agg_deinit(type, sink, path, design_.agg_storage_ty(type));
     }
-    const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(type));
-    b_.CreateMemCpy(sink, llvm::MaybeAlign(), agg_proto_global(type), llvm::MaybeAlign(),
+    const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(type));
+    b_.CreateMemCpy(sink, llvm::MaybeAlign(), design_.agg_proto_global(type), llvm::MaybeAlign(),
                     b_.getInt64(size));
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
     return ptr;
 }
 
-void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv) {
+void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv) {
     llvm::Value* const dst = slot_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv, info.type);
     llvm::Type* st = nullptr;
     if (needs_agg_storage(info.type) || !is_agg_abi(info.type)) {
-        st = agg_storage_ty(info.type);
+        st = design_.agg_storage_ty(info.type);
     } else {
         // Each side's slot comes from its own place. Using d_slot for the source
         // would stride the source with the destination's element size, silently
         // reading wrong bytes when z-elisions disagree.
-        llvm::StructType* const d_slot = image_elem_slot(dlv, info.type);
-        llvm::StructType* const s_slot = image_elem_slot(slv, info.type);
+        llvm::StructType* const d_slot = design_.image_elem_slot(dlv, info.type);
+        llvm::StructType* const s_slot = design_.image_elem_slot(slv, info.type);
         if (d_slot != s_slot) {
             const Layout lay = mod_.pool.layout(leaf_type(info.type));
             assert(lay.domain == Domain::Four && "2-state slots of one leaf type are one type");
@@ -594,7 +594,7 @@ void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Gu
                                   lay.width == 0 ? 1 : lay.width,
                                   array_leaf_count(info.type),
                                   dlv.sig,
-                                  !silent_stores_ && dlv.is_signal && signal_has_waiters(dlv.sig));
+                                  !silent_stores_ && dlv.is_signal && design_.signal_has_waiters(dlv.sig));
             return;
         }
         // Equal slots make both images byte-identical, so the copy stays one memcpy.
@@ -604,7 +604,7 @@ void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Gu
     const auto al = env_->llmod.getDataLayout().getABITypeAlign(st);
     // Wake only on change to avoid an unsettled feedback delta wave.
     const bool service = !silent_stores_ && dlv.is_signal &&
-                         signal_has_waiters(dlv.sig);
+                         design_.signal_has_waiters(dlv.sig);
     const bool ref_service = !silent_stores_ && dlv.ref_wake_fn != nullptr;
     // LRM 9.4.2.2: a store to any member of the property is a change.
     const bool chg_service = !silent_stores_ && dlv.chg != nullptr;
@@ -652,7 +652,7 @@ void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Gu
 // A static-lifetime local is a module signal in flat `[N x slot]` storage. Its element
 // slot may be narrower than the canonical mirror; a memcpy of agg_storage_ty bytes would
 // read past the signal.
-void Backend::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) {
+void BodyEmitter::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) {
     llvm::Value* const src = agg_read_ptr(slv, type);
     if (slv.is_agg) {
         emit_agg_storage_copy(dst, src, type);
@@ -665,17 +665,17 @@ void Backend::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) 
     }
     assert(!needs_agg_storage(type) &&
            "a struct- or container-bearing type is in the mirror on both sides");
-    const SignalSlot& ss = slot_of(slv.sig);
+    const SignalSlot& ss = design_.slot_of(slv.sig);
     if (is_string_type(type)) {
         assert(ss.slot_ty == str_slot_ty() && "a string leaf has one slot shape");
         emit_agg_storage_copy(dst, src, type);
         return;
     }
     assert(!has_heap_leaf(type) && "a plane-leaf array's byte image is its value");
-    llvm::StructType* const canon = agg_leaf_slot_ty(leaf_type(type));
+    llvm::StructType* const canon = design_.agg_leaf_slot_ty(leaf_type(type));
     const uint32_t          count = array_leaf_count(type);
     if (ss.slot_ty == canon) {
-        assert(env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(type)) ==
+        assert(env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(type)) ==
                  env_->llmod.getDataLayout().getTypeAllocSize(
                    llvm::ArrayType::get(canon, count)) &&
                "the nested mirror and the flat run are the same bytes");
@@ -697,7 +697,7 @@ void Backend::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) 
 
 // Copies two 4-state arrays of the same element width whose z-elided slots differ
 // only in the z word's presence. A memcpy is invalid because element strides differ.
-void Backend::emit_array_zdiff_copy(llvm::Value*      d_base,
+void BodyEmitter::emit_array_zdiff_copy(llvm::Value*      d_base,
                                     llvm::Value*      s_base,
                                     llvm::StructType* d_slot,
                                     llvm::StructType* s_slot,

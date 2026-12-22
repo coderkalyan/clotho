@@ -1,6 +1,6 @@
 // Element kernels: the copy and destroy functions a queue element's descriptor points at.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
@@ -171,12 +171,12 @@ void append_layout(const llvm::Constant* ops, const llvm::DataLayout& dl, std::v
 
 } // namespace
 
-llvm::Value* Backend::elem_byte_ptr(llvm::Value* base, uint64_t offset) {
+llvm::Value* BodyEmitter::elem_byte_ptr(llvm::Value* base, uint64_t offset) {
     return b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, offset);
 }
 
 // The header dominates the exit, so the value carried at the header is also the value after the last leaf.
-llvm::Value* Backend::emit_leaf_loop(
+llvm::Value* BodyEmitter::emit_leaf_loop(
   const llvm::GlobalVariable*                                                                          table,
   uint32_t                                                                                             nleaves,
   llvm::Value*                                                                                         carried_init,
@@ -215,7 +215,7 @@ llvm::Value* Backend::emit_leaf_loop(
     return carried;
 }
 
-void Backend::emit_leaf_dispatch(const std::vector<const llvm::GlobalVariable*>&         types,
+void BodyEmitter::emit_leaf_dispatch(const std::vector<const llvm::GlobalVariable*>&         types,
                                  llvm::Value*                                            leaf_ops,
                                  const std::function<void(const llvm::GlobalVariable*)>& arm) {
     assert(!types.empty() && "a dispatch over no descriptors is the caller's to skip");
@@ -236,7 +236,7 @@ void Backend::emit_leaf_dispatch(const std::vector<const llvm::GlobalVariable*>&
 
 // An aggregate's proto image covers every leaf with a constant power-on value, so
 // per-leaf re-initialization of string and container leaves is left out.
-void Backend::emit_elem_init(const llvm::Constant* ops, llvm::Value* p) {
+void BodyEmitter::emit_elem_init(const llvm::Constant* ops, llvm::Value* p) {
     const ElemOpsView v = view_of(ops);
     if (v.kind == rt_elem_event) {
         // The element form, which never collects: `p` is a slot of a container
@@ -267,7 +267,7 @@ void Backend::emit_elem_init(const llvm::Constant* ops, llvm::Value* p) {
       });
 }
 
-void Backend::emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site) {
+void BodyEmitter::emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site) {
     const ElemOpsView v = view_of(ops);
     switch (v.kind) {
         case rt_elem_pod:
@@ -297,7 +297,7 @@ void Backend::emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::
 }
 
 // Relies on the table being sorted by offset.
-void Backend::emit_elem_copy_aggregate(const llvm::Constant* ops,
+void BodyEmitter::emit_elem_copy_aggregate(const llvm::Constant* ops,
                                        llvm::Value*          dst,
                                        llvm::Value*          src,
                                        llvm::Value*          site) {
@@ -360,7 +360,7 @@ void Backend::emit_elem_copy_aggregate(const llvm::Constant* ops,
     copy_gap(end, b_.getInt64(v.stride));
 }
 
-void Backend::emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p) {
+void BodyEmitter::emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p) {
     const ElemOpsView v = view_of(ops);
     switch (v.kind) {
         case rt_elem_pod:
@@ -409,15 +409,13 @@ void Backend::emit_elem_deinit(const llvm::Constant* ops, llvm::Value* p) {
 }
 
 // Constructs a copy of the element at `src` into the uninitialized slot `dst`.
-llvm::Function* Backend::elem_copy_kernel(const llvm::Constant* ops) {
+llvm::Function* BodyEmitter::elem_copy_kernel(const llvm::Constant* ops) {
     auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), { raw_ptr_ty(), raw_ptr_ty(), raw_ptr_ty() }, false);
     auto* fn   = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.elem.ops.copy", env_->llmod);
     fn->addFnAttr(llvm::Attribute::NoUnwind);
     fn->getArg(0)->setName("dst");
     fn->getArg(1)->setName("src");
     fn->getArg(2)->setName("site");
-    // Kernels are made on demand from the middle of another function's body.
-    const llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
     emit_elem_init(ops, fn->getArg(0));
     emit_elem_copy(ops, fn->getArg(0), fn->getArg(1), fn->getArg(2));
@@ -425,12 +423,11 @@ llvm::Function* Backend::elem_copy_kernel(const llvm::Constant* ops) {
     return fn;
 }
 
-llvm::Function* Backend::elem_destroy_kernel(const llvm::Constant* ops) {
+llvm::Function* BodyEmitter::elem_destroy_kernel(const llvm::Constant* ops) {
     auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), { raw_ptr_ty() }, false);
     auto* fn   = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.elem.ops.destroy", env_->llmod);
     fn->addFnAttr(llvm::Attribute::NoUnwind);
     fn->getArg(0)->setName("slot");
-    const llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
     emit_elem_deinit(ops, fn->getArg(0));
     b_.CreateRetVoid();
@@ -438,7 +435,7 @@ llvm::Function* Backend::elem_destroy_kernel(const llvm::Constant* ops) {
 }
 
 // A plain-bytes element has no kernels (the engine copies it with memcpy).
-llvm::Constant* Backend::queue_elem_ops(Ref elem_type) {
+llvm::Constant* DesignEmitter::queue_elem_ops(Ref elem_type) {
     llvm::ConstantStruct* init = elem_ops_init(elem_type);
     if (view_of(init).kind == rt_elem_pod) {
         return elem_ops_for(elem_type);
@@ -465,8 +462,8 @@ llvm::Constant* Backend::queue_elem_ops(Ref elem_type) {
     assert(layout->getSizeInBytes() == sizeof(rt_elem_ops) && "the mirror is as big as rt_elem_ops");
     assert(layout->getElementOffset(kFieldCopy) == offsetof(rt_elem_ops, copy) && "copy is where the engine reads it");
     assert(layout->getElementOffset(kFieldDestroy) == offsetof(rt_elem_ops, destroy) && "destroy likewise");
-    fields[kFieldCopy]    = elem_copy_kernel(init);
-    fields[kFieldDestroy] = elem_destroy_kernel(init);
+    fields[kFieldCopy]    = BodyEmitter(*this).elem_copy_kernel(init);
+    fields[kFieldDestroy] = BodyEmitter(*this).elem_destroy_kernel(init);
     auto* kernels         = new llvm::GlobalVariable(env_->llmod,
                                                      elem_ops_ty(),
                                                      /*isConstant=*/true,

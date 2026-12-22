@@ -1,12 +1,12 @@
 // Branch feedback in the LLVM backend: where each owner's counters live and the increment a probe runs.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 #include <llvm/IR/MDBuilder.h>
 
 namespace clotho::ir::backend {
 
-void Backend::plan_feedback() {
+void DesignEmitter::plan_feedback() {
     const bool collect =
       !config_.feedback_report.empty() || !config_.feedback_save.empty() || config_.tier_up_after.has_value();
     const bool use     = !config_.feedback_use.empty();
@@ -248,13 +248,13 @@ void Backend::plan_feedback() {
     }
 }
 
-void Backend::emit_group_count(uint32_t g) {
-    if (g >= group_fb_.size() || group_fb_[g].slot < 0) {
+void BodyEmitter::emit_group_count(uint32_t g) {
+    if (g >= design_.group_fb_.size() || design_.group_fb_[g].slot < 0) {
         return;
     }
-    const FeedbackCounter& c    = group_fb_[g];
+    const FeedbackCounter& c    = design_.group_fb_[g];
     llvm::Value* const     slot = b_.CreateConstInBoundsGEP1_32(
-      b_.getInt64Ty(), sym(feedback_gvs_[c.owner]), static_cast<uint32_t>(c.slot), "fb.group");
+      b_.getInt64Ty(), design_.sym(design_.feedback_gvs_[c.owner]), static_cast<uint32_t>(c.slot), "fb.group");
     b_.CreateStore(b_.CreateAdd(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getInt64(1)), slot);
 }
 
@@ -266,9 +266,9 @@ constexpr llvm::StringLiteral kSiteKind = "clotho.site";
 
 } // namespace
 
-void Backend::tag_site(llvm::Instruction* br, Index inst, std::span<const uint32_t> case_arms) {
-    const auto it = site_body_of_.find(ir_);
-    if (it == site_body_of_.end()) {
+void BodyEmitter::tag_site(llvm::Instruction* br, Index inst, std::span<const uint32_t> case_arms) {
+    const auto it = design_.site_body_of_.find(ir_);
+    if (it == design_.site_body_of_.end()) {
         return;
     }
     llvm::SmallVector<llvm::Metadata*, 4> ops{ it->second,
@@ -284,7 +284,7 @@ void Backend::tag_site(llvm::Instruction* br, Index inst, std::span<const uint32
     br->setMetadata(kSiteKind, llvm::MDNode::get(ctx_, ops));
 }
 
-Backend::GenBranch Backend::gen_cond_br(llvm::Value*      cond,
+BodyEmitter::GenBranch BodyEmitter::gen_cond_br(llvm::Value*      cond,
                                         llvm::BasicBlock* taken,
                                         llvm::BasicBlock* other,
                                         llvm::MDNode*     fallback) {
@@ -294,18 +294,18 @@ Backend::GenBranch Backend::gen_cond_br(llvm::Value*      cond,
         return g;
     }
     const uint32_t ordinal = gen_seq_++;
-    if (const auto sit = site_body_of_.find(ir_); sit != site_body_of_.end()) {
+    if (const auto sit = design_.site_body_of_.find(ir_); sit != design_.site_body_of_.end()) {
         br->setMetadata(kSiteKind,
                         llvm::MDNode::get(ctx_,
                                           { sit->second,
                                             llvm::ConstantAsMetadata::get(b_.getInt32(gen_inst_)),
                                             llvm::ConstantAsMetadata::get(b_.getInt32(ordinal)) }));
     }
-    if (const auto fit = feedback_of_.find(ir_); fit != feedback_of_.end()) {
+    if (const auto fit = design_.feedback_of_.find(ir_); fit != design_.feedback_of_.end()) {
         const uint32_t   o     = fit->second.owner;
-        feedback::Owner& owner = feedback_.owners[o];
+        feedback::Owner& owner = design_.feedback_.owners[o];
         feedback::Body&  body  = owner.bodies[fit->second.body];
-        const auto [it, fresh] = gen_of_[o].try_emplace(std::tuple(fit->second.body, gen_inst_, ordinal),
+        const auto [it, fresh] = design_.gen_of_[o].try_emplace(std::tuple(fit->second.body, gen_inst_, ordinal),
                                                         static_cast<uint32_t>(body.gen.size()));
         if (fresh) {
             const auto inst = static_cast<Index>(gen_inst_);
@@ -318,16 +318,16 @@ Backend::GenBranch Backend::gen_cond_br(llvm::Value*      cond,
     return g;
 }
 
-void Backend::emit_gen_taken(const GenBranch& g) {
+void BodyEmitter::emit_gen_taken(const GenBranch& g) {
     if (g.slot < 0) {
         return;
     }
     llvm::Value* const slot = b_.CreateConstInBoundsGEP1_32(
-      b_.getInt64Ty(), sym(feedback_gvs_[g.owner]), static_cast<uint32_t>(g.slot), "fb.gen");
+      b_.getInt64Ty(), design_.sym(design_.feedback_gvs_[g.owner]), static_cast<uint32_t>(g.slot), "fb.gen");
     b_.CreateStore(b_.CreateAdd(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getInt64(1)), slot);
 }
 
-void Backend::finalize_feedback() {
+void DesignEmitter::finalize_feedback() {
     for (size_t o = 0; o < feedback_gvs_.size(); ++o) {
         llvm::GlobalVariable* const old   = feedback_gvs_[o];
         const uint32_t              total = feedback_.owners[o].counters;
@@ -348,26 +348,26 @@ void Backend::finalize_feedback() {
     }
 }
 
-bool Backend::has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge) const {
-    const auto it = feedback_of_.find(ir_);
-    return it != feedback_of_.end() &&
+bool BodyEmitter::has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge) const {
+    const auto it = design_.feedback_of_.find(ir_);
+    return it != design_.feedback_of_.end() &&
            feedback::find_probe(
-             feedback_.owners[it->second.owner].bodies[it->second.body].layout.probes, inst, kind, edge) != nullptr;
+             design_.feedback_.owners[it->second.owner].bodies[it->second.body].layout.probes, inst, kind, edge) != nullptr;
 }
 
-void Backend::emit_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge) {
-    const auto it = feedback_of_.find(ir_);
-    if (it == feedback_of_.end()) {
+void BodyEmitter::emit_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge) {
+    const auto it = design_.feedback_of_.find(ir_);
+    if (it == design_.feedback_of_.end()) {
         return;
     }
-    const feedback::Body&  body  = feedback_.owners[it->second.owner].bodies[it->second.body];
+    const feedback::Body&  body  = design_.feedback_.owners[it->second.owner].bodies[it->second.body];
     const feedback::Probe* probe = feedback::find_probe(body.layout.probes, inst, kind, edge);
     if (probe == nullptr) {
         return;
     }
     // One thread runs every process, so a plain increment counts exactly.
     llvm::Value* const slot = b_.CreateConstInBoundsGEP1_32(
-      b_.getInt64Ty(), sym(feedback_gvs_[it->second.owner]), body.base + probe->slot, "fb");
+      b_.getInt64Ty(), design_.sym(design_.feedback_gvs_[it->second.owner]), body.base + probe->slot, "fb");
     b_.CreateStore(b_.CreateAdd(b_.CreateLoad(b_.getInt64Ty(), slot), b_.getInt64(1)), slot);
 }
 

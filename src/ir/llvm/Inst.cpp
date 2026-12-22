@@ -1,10 +1,10 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
 // Stop emitting once a `ret` terminates the block.
-void Backend::lower_region(std::span<const Index> region) {
+void BodyEmitter::lower_region(std::span<const Index> region) {
     // Bump the NBA segment epoch so a nested region's NBAs do not share a block commit.
     ++cur_seg_epoch_;
     for (Index i : region) {
@@ -40,7 +40,7 @@ void Backend::lower_region(std::span<const Index> region) {
 }
 
 // Keeps merge edges from being appended after a `ret`.
-void Backend::branch_to(llvm::BasicBlock* bb) {
+void BodyEmitter::branch_to(llvm::BasicBlock* bb) {
     if (!b_.GetInsertBlock()->hasTerminator()) {
         b_.CreateBr(bb);
     }
@@ -48,34 +48,34 @@ void Backend::branch_to(llvm::BasicBlock* bb) {
 
 // lvalue is a plain Signal (queue-of-queue is rejected at the frontend), so
 // the queue type comes straight from the signal table.
-Ref Backend::queue_elem_type(Index queue_lv) {
+Ref BodyEmitter::queue_elem_type(Index queue_lv) {
     const Signal sig = ir_->payload(queue_lv).signal;
     return std::get<Type>(mod_.pool.get(mod_.signal(sig).type)).element;
 }
 
-Plane Backend::value_of(Index i) const {
+Plane BodyEmitter::value_of(Index i) const {
     return member_.values[static_cast<uint32_t>(i)];
 }
 
 // No storage or ABI boundary holds a 2-state value packed. Pack/unpack happens at the boundary.
-void Backend::set_value(Index i, Plane p) {
+void BodyEmitter::set_value(Index i, Plane p) {
     member_.values[static_cast<uint32_t>(i)] = p;
 }
 
-void Backend::set_lvalue(Index i, Guarded lv) {
+void BodyEmitter::set_lvalue(Index i, Guarded lv) {
     member_.lvals[static_cast<uint32_t>(i)] = std::move(lv);
 }
 
-llvm::Value* Backend::str_of(Index i) const {
+llvm::Value* BodyEmitter::str_of(Index i) const {
     return member_.strs[static_cast<uint32_t>(i)];
 }
 
-void Backend::set_str(Index i, llvm::Value* handle) {
+void BodyEmitter::set_str(Index i, llvm::Value* handle) {
     member_.strs[static_cast<uint32_t>(i)] = handle;
 }
 
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
-llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
+llvm::Value* BodyEmitter::lv_string_ptr(const Guarded& g, StringUse use) {
     if (use == StringUse::Write && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_ == 0) {
         throw BackendError{ "internal: write to a waited-on string outside a change-notify "
                             "bracket (LRM 9.4.2)" };
@@ -91,7 +91,7 @@ llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
     return g.pointer_or(b_, form, sink);
 }
 
-llvm::Value* Backend::str_sink_global() {
+llvm::Value* Emitter::str_sink_global() {
     if (env_->str_sink == nullptr) {
         llvm::Constant* init = str_empty_const();
         env_->str_sink = new llvm::GlobalVariable(env_->llmod, str_slot_ty(), /*isConstant=*/false,
@@ -102,7 +102,7 @@ llvm::Value* Backend::str_sink_global() {
 }
 
 // Shared read-only empty handle. Consumers borrow and deep-copy what they keep.
-llvm::Value* Backend::str_empty_global() {
+llvm::Value* Emitter::str_empty_global() {
     if (env_->str_empty == nullptr) {
         env_->str_empty = new llvm::GlobalVariable(env_->llmod, str_slot_ty(), /*isConstant=*/true,
                                                    llvm::GlobalValue::InternalLinkage, str_empty_const(),
@@ -111,7 +111,7 @@ llvm::Value* Backend::str_empty_global() {
     return env_->str_empty;
 }
 
-bool Backend::produces_string_temp(Index i) {
+bool BodyEmitter::produces_string_temp(Index i) {
     switch (ir_->tag(i)) {
         case Inst::Tag::StrUpper:
         case Inst::Tag::StrLower:
@@ -141,16 +141,16 @@ bool Backend::produces_string_temp(Index i) {
     }
 }
 
-// `Backend::forwarded_string_store` lives in Peepholes.cpp.
+// `BodyEmitter::forwarded_string_store` lives in Peepholes.cpp.
 
-FunctionId Backend::call_func_id(Index i) const {
+FunctionId BodyEmitter::call_func_id(Index i) const {
     return ir_->tag(i) == Inst::Tag::CallVirtual
                ? ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra).func
                : ir_->extra_data<CallInfo>(ir_->payload(i).extra).func;
 }
 
 // Allocated in the prologue so loops reuse capacity. Forwarded concats use the target handle directly.
-void Backend::build_str_temps() {
+void BodyEmitter::build_str_temps() {
     for (size_t k = 0; k < ir_->inst_count(); ++k) {
         const auto i = static_cast<Index>(k);
         if (ir_->tag(i) == Inst::Tag::InstPath) {
@@ -179,7 +179,7 @@ void Backend::build_str_temps() {
     }
 }
 
-Ref Backend::call_return_type(Index i) const {
+Ref BodyEmitter::call_return_type(Index i) const {
     if (ir_->tag(i) == Inst::Tag::Call) {
         return mod_.function(ir_->extra_data<CallInfo>(ir_->payload(i).extra).func).return_type;
     }
@@ -191,12 +191,12 @@ Ref Backend::call_return_type(Index i) const {
     return Ref::Invalid;
 }
 
-void Backend::emit_agg_proto_fill(llvm::Value* dst, const DynElem& e) {
+void BodyEmitter::emit_agg_proto_fill(llvm::Value* dst, const DynElem& e) {
     const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(e.agg_ty);
-    b_.CreateMemCpy(dst, llvm::MaybeAlign(), agg_proto_global(e.elem_type), llvm::MaybeAlign(), b_.getInt64(size));
+    b_.CreateMemCpy(dst, llvm::MaybeAlign(), design_.agg_proto_global(e.elem_type), llvm::MaybeAlign(), b_.getInt64(size));
 }
 
-void Backend::lower_inst(Index i) {
+void BodyEmitter::lower_inst(Index i) {
     // The dereference guard below (emit_ref_epoch_check) reports against the
     // access that faulted, which is this instruction; nothing else reads it.
     cur_inst_              = i;
@@ -209,7 +209,7 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::Local:
             set_lvalue(i, local_lvalue(p.local.index));
             return;
-        // The path of a place, which the operation that uses it walks (Backend::place).
+        // The path of a place, which the operation that uses it walks (BodyEmitter::place).
         case Inst::Tag::BitSelect:
         case Inst::Tag::PartSelect:
         case Inst::Tag::DynPartSelect:
@@ -223,12 +223,12 @@ void Backend::lower_inst(Index i) {
             // The handle a `vif = bus;` stores: the address of that instance's
             // context record, as an i64 (LRM 25.9). A link-time constant.
             const auto info = ir_->extra_data<IfaceInst>(p.extra);
-            if (info.scope >= anchor_of_scope_.size() ||
-                anchor_of_scope_[info.scope] == SignalSlot::no_anchor) {
+            if (info.scope >= design_.anchor_of_scope_.size() ||
+                design_.anchor_of_scope_[info.scope] == SignalSlot::no_anchor) {
                 throw BackendError{ "internal: virtual interface names an unanchored scope" };
             }
-            Anchor& a = anchors_[anchor_of_scope_[info.scope]];
-            set_value(i, two_val(b_.CreatePtrToInt(ensure_ctx(a), b_.getInt64Ty())));
+            Anchor& a = design_.anchors_[design_.anchor_of_scope_[info.scope]];
+            set_value(i, two_val(b_.CreatePtrToInt(design_.ensure_ctx(a), b_.getInt64Ty())));
             return;
         }
         case Inst::Tag::IfaceSignal: {
@@ -236,7 +236,7 @@ void Backend::lower_inst(Index i) {
             llvm::Value* handle = must_of(p.op_extra.op);
             emit_null_handle_check(handle, i, NullKind::Iface);
             llvm::Value* ctx = b_.CreateIntToPtr(handle, raw_ptr_ty());
-            CtxOverride  ov(*this, ctx, slot_of(rep).anchor);
+            CtxOverride  ov(*this, ctx, design_.slot_of(rep).anchor);
             LValue       lv = signal_lvalue(rep);
             lv.vif_ctx      = ctx;
             set_lvalue(i, lv);
@@ -249,16 +249,16 @@ void Backend::lower_inst(Index i) {
             // The statement, for the allocator's located fatal (--gc-heap-max, or the
             // system refusing memory). Only the cold slow path reads it.
             llvm::Constant* site = alloc_site_global(loc_text(i), "class object");
-            if (gc_alloc_is_inline(class_ref)) {
+            if (design_.gc_alloc_is_inline(class_ref)) {
                 body = emit_gc_alloc_fast(class_ref, site);
             } else {
                 body = b_.CreateCall(RUNTIME_FN(rt_gc_alloc),
-                                     { gc_mutator_cur(), b_.getInt64(gc_object_bytes(class_ref)),
-                                       class_gc_map_global(class_ref), site });
+                                     { gc_mutator_cur(), b_.getInt64(design_.gc_object_bytes(class_ref)),
+                                       design_.class_gc_map_global(class_ref), site });
             }
             // LRM 8.20, 8.16. Store the descriptor before initializing the body because event
             // initialization can collect, and rt_gc_find_object recognizes objects by this word.
-            b_.CreateStore(class_vptr(class_ref), b_.CreateStructGEP(class_body_ty(class_ref), body, 0));
+            b_.CreateStore(design_.class_vptr(class_ref), b_.CreateStructGEP(design_.class_body_ty(class_ref), body, 0));
             emit_class_body_init(class_ref, body);
             set_value(i, two_val(b_.CreatePtrToInt(body, b_.getInt64Ty())));
             return;
@@ -269,7 +269,7 @@ void Backend::lower_inst(Index i) {
             LValue       lv{};
             lv.type      = p.op_type.type;
             lv.base      = b_.CreateIntToPtr(handle, raw_ptr_ty());
-            lv.root_ty   = class_body_ty(p.op_type.type);
+            lv.root_ty   = design_.class_body_ty(p.op_type.type);
             lv.is_agg    = true;
             lv.is_signal = false;
             // Set the owner even for a fresh ClassNew object because a later property initializer
@@ -322,7 +322,7 @@ void Backend::lower_inst(Index i) {
             const Guarded lv = place(p.unary, Access::Read);
             // A place reached through a virtual interface resolves every
             // def-relative base against the instance the handle named.
-            CtxOverride ov(*this, lv.vif_ctx, lvalue_ctx_anchor(lv));
+            CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
             emit_bounds_reports(lv, /*is_write=*/false);
             if (lv.is_handle) {
                 // A container handle has no plane value; every legal consumer uses the dedicated ops.
@@ -345,7 +345,7 @@ void Backend::lower_inst(Index i) {
         }
         case Inst::Tag::Store: {
             const Guarded lv = place(p.binary.l, Access::Create);
-            CtxOverride   ov(*this, lv.vif_ctx, lvalue_ctx_anchor(lv));
+            CtxOverride   ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
             emit_bounds_reports(lv, /*is_write=*/true);
             if (lv.is_handle) {
                 throw BackendError{ "plane store to a container handle" };
@@ -390,7 +390,7 @@ void Backend::lower_inst(Index i) {
             Index      rhs_i = gated ? ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).value : p.binary.r;
             const Guarded              lv = place(lv_i, Access::Create);
             std::optional<CtxOverride> ov;
-            ov.emplace(*this, lv.vif_ctx, lvalue_ctx_anchor(lv));
+            ov.emplace(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
             emit_bounds_reports(lv, /*is_write=*/true);
             if (gated && lv.is_string) {
                 throw BackendError{ "internal: a force or assign target is a string" };
@@ -409,15 +409,15 @@ void Backend::lower_inst(Index i) {
             emit_encoding_check(rhs, type_of(rhs_i).four_state, i);
             // Emit at staging because commit is a runtime memcpy without owner identity.
             // Staged handles stay rooted across any collection before commit.
-            emit_gc_barrier_for(lv, gc_store_bytes(lv));
+            emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
             lv.when_valid(b_, [&](const LValue& v) {
                 if (gated) {
-                    if (v.is_signal && !v.is_agg && slot_of(v.sig).vif_rec) {
+                    if (v.is_signal && !v.is_agg && design_.slot_of(v.sig).vif_rec) {
                         emit_array_nba(v, rhs);
                         return;
                     }
                     const auto info = ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra);
-                    if (!v.is_signal || v.is_agg || slot_of(v.sig).is_array || is_intra_target(v.sig) ||
+                    if (!v.is_signal || v.is_agg || design_.slot_of(v.sig).is_array || design_.is_intra_target(v.sig) ||
                         ir_->tag(info.force_site) != Inst::Tag::Signal) {
                         throw BackendError{ "internal: a gated nonblocking assignment does not commit through "
                                             "its block" };
@@ -425,16 +425,16 @@ void Backend::lower_inst(Index i) {
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
                     // segment: never inside a conditional when_valid arm.
                     assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
-                    nba_hold_ = nba_hold_of(*ir_, i);
+                    design_.nba_hold_ = nba_hold_of(*ir_, i);
                     lower_store_nb(v, rhs);
-                    nba_hold_ = NbaHold{};
+                    design_.nba_hold_ = NbaHold{};
                     return;
                 }
                 const bool agg_partial = v.is_agg && v.agg_leaf && !selects_whole(v);
                 // Aggregate leaves are classified before vif members so they take the right record queue.
-                if (v.is_signal && !v.is_agg && (slot_of(v.sig).is_array || slot_of(v.sig).vif_rec)) {
+                if (v.is_signal && !v.is_agg && (design_.slot_of(v.sig).is_array || design_.slot_of(v.sig).vif_rec)) {
                     emit_array_nba(v, rhs);
-                } else if (v.is_agg && (!v.only_fields() || agg_partial || slot_of(v.sig).vif_rec)) {
+                } else if (v.is_agg && (!v.only_fields() || agg_partial || design_.slot_of(v.sig).vif_rec)) {
                     emit_agg_nba(v, rhs);
                 } else {
                     // As above: block_register must not run in a conditional arm.
@@ -442,7 +442,7 @@ void Backend::lower_inst(Index i) {
                     lower_store_nb(v, rhs);
                 }
                 // Timed-NBA signals use the member's record list; the record carries the instance.
-                if (v.is_signal && is_intra_target(v.sig)) {
+                if (v.is_signal && design_.is_intra_target(v.sig)) {
                     ov.reset();
                     emit_intra_nba_ordered(v, rhs);
                 }
@@ -458,7 +458,7 @@ void Backend::lower_inst(Index i) {
             // Emit before the guard so whole-record copies of handles are logged.
             emit_gc_barrier_for(
               dlv,
-              std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(info.type)),
+              std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(info.type)),
                                  2 * sizeof(void*)));
             // LRM 7.4.5.
             dlv.when_valid(b_, [&](const LValue& d) { emit_agg_copy(info, d, slv); });
@@ -473,7 +473,7 @@ void Backend::lower_inst(Index i) {
             emit_bounds_reports(lv, /*is_write=*/true);
             // Log the design-state card at arm time so a collection between arm and commit cannot miss it.
             assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
-            emit_gc_barrier_for(lv, gc_store_bytes(lv));
+            emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
             const Plane   rhs   = value_of(info.value);
             emit_encoding_check(rhs, type_of(info.value).four_state, i);
             llvm::Value*  ticks = cast(must_of(info.delay), 64, false);
@@ -500,7 +500,7 @@ void Backend::lower_inst(Index i) {
             const Guarded lv    = place(p.op_extra.op, Access::Create);
             emit_bounds_reports(lv, /*is_write=*/true);
             assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
-            emit_gc_barrier_for(lv, gc_store_bytes(lv));
+            emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
             const Plane  rhs   = value_of(info.value);
             emit_encoding_check(rhs, type_of(info.value).four_state, i);
             llvm::Value* count = must_of(info.count);
@@ -512,7 +512,7 @@ void Backend::lower_inst(Index i) {
             if (trace_on()) {
                 for (const IntraTrigger& tr : ir_->intra_trigs(p.op_extra.extra)) {
                     const bool is_event = mod_.signal(tr.signal).is_event;
-                    traced.push_back({ is_event ? event_obj_for(tr.signal) : storage_ptr(slot_of(tr.signal)),
+                    traced.push_back({ is_event ? event_obj_for(tr.signal) : storage_ptr(design_.slot_of(tr.signal)),
                                        is_event ? static_cast<uint32_t>(RT_TRACE_OBJ) : static_cast<uint32_t>(tr.edge) });
                 }
             }
@@ -1066,7 +1066,7 @@ void Backend::lower_inst(Index i) {
         }
         case Inst::Tag::ContainerFmtP: {
             const auto&        pt = p.op_type;
-            const ContainerFmt cf = container_fmt(pt.type);
+            const ContainerFmt cf = design_.container_fmt(pt.type);
             b_.CreateCall(RUNTIME_FN(rt_container_format_p),
                           { str_of(i),
                             lv_handle_ptr(place(pt.op, Access::Read), HandleUse::Read),
@@ -1222,7 +1222,7 @@ void Backend::lower_inst(Index i) {
             } else if (p.label == kDisableOwnTarget) {
                 emit_defer_gen_bump_at(defer_gen_ptr(), kGenDisableBump);
             } else {
-                emit_defer_gen_bump_at(defer_gen_ptr_for(sched_state_.group_of[mod_.disable_flush_proc[p.label]]),
+                emit_defer_gen_bump_at(defer_gen_ptr_for(design_.sched_state_.group_of[mod_.disable_flush_proc[p.label]]),
                                        kGenDisableBump);
             }
             return;
@@ -1271,7 +1271,7 @@ void Backend::lower_inst(Index i) {
             llvm::Value* ticks    = cast(must_of(p.binary.l), 64, false);
             auto         schedule = [&] {
                 llvm::Value* node = b_.CreateCall(RUNTIME_FN(rt_event_timer_new), { handle });
-                b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, node, ticks, event_delay_thunk() });
+                b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, node, ticks, design_.event_delay_thunk() });
             };
             auto* fn    = b_.GetInsertBlock()->getParent();
             auto* zbb   = llvm::BasicBlock::Create(ctx_, "evdelay.zero", fn);
@@ -1331,7 +1331,7 @@ void Backend::lower_inst(Index i) {
             return;
         case Inst::Tag::MonitorSet: {
             const FunctionId body = ir_->extra_data<StrobePendInfo>(ir_->payload(i).extra).func;
-            b_.CreateCall(RUNTIME_FN(rt_monitor_set), { sym(fn_decls_[static_cast<uint32_t>(body)]), callee_record(body) });
+            b_.CreateCall(RUNTIME_FN(rt_monitor_set), { design_.sym(design_.fn_decls_[static_cast<uint32_t>(body)]), callee_record(body) });
             return;
         }
         case Inst::Tag::MonitorEmit: {
@@ -1611,7 +1611,7 @@ void Backend::lower_inst(Index i) {
     }
 }
 
-Plane Backend::lower_constant(Ref ref) {
+Plane BodyEmitter::lower_constant(Ref ref) {
     const Value&                   v     = std::get<Value>(mod_.pool.get(ref));
     const Layout                   lay   = mod_.pool.layout(v.type);
     const uint32_t                 w     = lay.width == 0 ? 1 : lay.width;
@@ -1633,7 +1633,7 @@ Plane Backend::lower_constant(Ref ref) {
 }
 
 // Pass length explicitly rather than relying on CreateGlobalString's NUL byte.
-void Backend::lower_string_constant(Index i, Ref ref) {
+void BodyEmitter::lower_string_constant(Index i, Ref ref) {
     const std::span<const uint8_t> bytes = mod_.pool.bytes(ref);
     llvm::Value*                   glob  = b_.CreateGlobalString(
       llvm::StringRef(reinterpret_cast<const char*>(bytes.data()), bytes.size()), "str.lit");
@@ -1641,12 +1641,12 @@ void Backend::lower_string_constant(Index i, Ref ref) {
                                            alloc_site_global(loc_text(i), "string") });
 }
 
-uint32_t Backend::body_scope() const {
+uint32_t BodyEmitter::body_scope() const {
     return in_subroutine() ? cur_fn_->scope : cur_proc_scope_;
 }
 
 // Borrowed read-only rt_string pointing at constant bytes. Do not write through it.
-llvm::GlobalVariable* Backend::inst_path_global(uint32_t anchor) {
+llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
     llvm::GlobalVariable*& slot = decls_.inst_path_gvs[anchor];
     if (slot != nullptr) {
         return slot;
@@ -1659,7 +1659,7 @@ llvm::GlobalVariable* Backend::inst_path_global(uint32_t anchor) {
     auto*              pad_ty = llvm::ArrayType::get(i8, sizeof(rt_string) - sizeof(rt_string_heap) - 1);
     auto*              ty     = llvm::StructType::get(ctx_, { raw_ptr_ty(), i64, i64, pad_ty, i8 }, /*isPacked=*/true);
     const std::string& path   = anchors_[anchor].name;
-    llvm::Module&      root   = root_env_->llmod;
+    llvm::Module&      root   = root_env_.llmod;
 
     llvm::Constant* text  = llvm::ConstantDataArray::getString(ctx_, path, /*AddNull=*/true);
     auto*           bytes = new llvm::GlobalVariable(root, text->getType(), /*isConstant=*/true,
@@ -1674,23 +1674,23 @@ llvm::GlobalVariable* Backend::inst_path_global(uint32_t anchor) {
     return slot;
 }
 
-llvm::Value* Backend::inst_path_handle(uint32_t scope) {
-    if (scope == Process::no_scope || scope >= anchor_of_scope_.size() ||
-        anchor_of_scope_[scope] == SignalSlot::no_anchor) {
+llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
+    if (scope == Process::no_scope || scope >= design_.anchor_of_scope_.size() ||
+        design_.anchor_of_scope_[scope] == SignalSlot::no_anchor) {
         throw BackendError{ "internal: inst_path in a body that belongs to no instance" };
     }
-    const uint32_t anchor = anchor_of_scope_[scope];
+    const uint32_t anchor = design_.anchor_of_scope_[scope];
     if (own_ctx_ != nullptr && anchor == own_anchor_) {
-        Anchor& a = anchors_[anchor];
+        Anchor& a = design_.anchors_[anchor];
         return ctx_field(a, a.ctx_name_base, llvm::PointerType::getUnqual(ctx_));
     }
     if (own_anchor_ != SignalSlot::no_anchor) {
-        taint("reads the name of an instance it has no record of");
+        design_.taint("reads the name of an instance it has no record of");
     }
-    return sym(inst_path_global(anchor));
+    return design_.sym(design_.inst_path_global(anchor));
 }
 
-void Backend::lower_string_concat(Index i) {
+void BodyEmitter::lower_string_concat(Index i) {
     std::array<Index, 4> scratch;
     const auto           parts  = ir_->operands(i, scratch);
     const auto           n      = static_cast<uint32_t>(parts.size());
@@ -1704,7 +1704,7 @@ void Backend::lower_string_concat(Index i) {
                                      alloc_site_global(loc_text(i), "string") });
 }
 
-Plane Backend::lower_string_relation(Inst::Tag tag, Index l, Index r) {
+Plane BodyEmitter::lower_string_relation(Inst::Tag tag, Index l, Index r) {
     llvm::Value*             c = b_.CreateCall(RUNTIME_FN(rt_string_cmp), { str_of(l), str_of(r) });
     llvm::CmpInst::Predicate pred;
     switch (tag) {
@@ -1730,19 +1730,19 @@ Plane Backend::lower_string_relation(Inst::Tag tag, Index l, Index r) {
     return two_val(bit);
 }
 
-llvm::APInt Backend::apint_from_bytes(std::span<const uint8_t> bytes, uint32_t width) {
+llvm::APInt Emitter::apint_from_bytes(std::span<const uint8_t> bytes, uint32_t width) {
     const unsigned        words = (width + 63) / 64;
     std::vector<uint64_t> buf(words, 0);
     std::memcpy(buf.data(), bytes.data(), std::min<size_t>(bytes.size(), static_cast<size_t>(words) * 8));
     return llvm::APInt(width, llvm::ArrayRef<uint64_t>(buf.data(), words));
 }
 
-llvm::ConstantInt* Backend::const_from_bytes(std::span<const uint8_t> bytes, uint32_t width) {
+llvm::ConstantInt* Emitter::const_from_bytes(std::span<const uint8_t> bytes, uint32_t width) {
     return llvm::ConstantInt::get(ctx_, apint_from_bytes(bytes, width));
 }
 
-LValue Backend::signal_lvalue(Signal sig) {
-    const SignalSlot& s = slot_of(sig);
+LValue BodyEmitter::signal_lvalue(Signal sig) {
+    const SignalSlot& s = design_.slot_of(sig);
     LValue            lv{};
     lv.type = s.ir_type;
     if (s.is_agg) {
@@ -1764,7 +1764,7 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.sig         = sig;
         lv.is_string   = s.is_string;
     }
-    if (queries_->reaches_class_handle(s.ir_type)) {
+    if (design_.queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_state_base = lv.base;
         lv.gc_state_sig  = sig;
     }
@@ -1772,7 +1772,7 @@ LValue Backend::signal_lvalue(Signal sig) {
 }
 
 // Ref formals emit the relocation-epoch check before resolving.
-LValue Backend::local_lvalue(uint32_t index) {
+LValue BodyEmitter::local_lvalue(uint32_t index) {
     const FrameSlot& s    = frame_slots_[index];
     llvm::Value*     base = nullptr;
     if (s.is_ref) {
@@ -1786,7 +1786,7 @@ LValue Backend::local_lvalue(uint32_t index) {
         lv.root_ty   = s.storage_ty;
         lv.is_agg    = true;
         lv.is_signal = false;
-        if (s.is_ref && design_ref_wake_) {
+        if (s.is_ref && design_.design_ref_wake_) {
             lv.ref_wake_fn  = ref_ptr_[index].wake_fn;
             lv.ref_wake_ctx = ref_ptr_[index].wake_ctx;
         }
@@ -1809,7 +1809,7 @@ LValue Backend::local_lvalue(uint32_t index) {
     lv.is_signal   = false;
     lv.sig         = Signal{ 0 };
     lv.is_string   = s.is_string;
-    if (s.is_ref && design_ref_wake_) {
+    if (s.is_ref && design_.design_ref_wake_) {
         lv.ref_wake_fn  = ref_ptr_[index].wake_fn;
         lv.ref_wake_ctx = ref_ptr_[index].wake_ctx;
     }
@@ -1817,15 +1817,15 @@ LValue Backend::local_lvalue(uint32_t index) {
     return lv;
 }
 
-void Backend::set_gc_ref_place(LValueInfo& lv, uint32_t index) {
+void BodyEmitter::set_gc_ref_place(LValueInfo& lv, uint32_t index) {
     const FrameSlot& s = frame_slots_[index];
-    if (s.is_ref && queries_->reaches_class_handle(s.ir_type)) {
+    if (s.is_ref && design_.queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_ref_slot  = ref_ptr_[index].slot;
         lv.gc_ref_chain = ref_ptr_[index].chain;
     }
 }
 
-Plane Backend::lower_load(const LValue& lv) {
+Plane BodyEmitter::lower_load(const LValue& lv) {
     const uint32_t w  = lv.store_width;
 
     // LRM 11.5.1.
@@ -1879,7 +1879,7 @@ Plane Backend::lower_load(const LValue& lv) {
 }
 
 // A null `zp` means the slot has no z plane.
-std::vector<llvm::Value*> Backend::wide_dyn_args(const LValue& lv, llvm::Value* mmp, llvm::Value* zp, uint32_t width) {
+std::vector<llvm::Value*> BodyEmitter::wide_dyn_args(const LValue& lv, llvm::Value* mmp, llvm::Value* zp, uint32_t width) {
     auto* null = llvm::Constant::getNullValue(raw_ptr_ty());
     return { mmp,
              zp != nullptr ? zp : null,
@@ -1892,15 +1892,15 @@ std::vector<llvm::Value*> Backend::wide_dyn_args(const LValue& lv, llvm::Value* 
 }
 
 // Rounding up to 64-bit words keeps every byte of the buffer defined.
-uint32_t Backend::sel_buf_bits(uint32_t n) {
+uint32_t Emitter::sel_buf_bits(uint32_t n) {
     return ((n + 63) / 64) * 64;
 }
 
-llvm::AllocaInst* Backend::sel_plane_buf(uint32_t n, const char* name) {
+llvm::AllocaInst* BodyEmitter::sel_plane_buf(uint32_t n, const char* name) {
     return entry_alloca(int_ty(sel_buf_bits(n)), name);
 }
 
-Plane Backend::wide_dyn_load(const LValue& lv) {
+Plane BodyEmitter::wide_dyn_load(const LValue& lv) {
     const uint32_t n    = lv.width;
     auto*          bt   = int_ty(sel_buf_bits(n));
     llvm::Value*   null = llvm::Constant::getNullValue(raw_ptr_ty());
@@ -1925,7 +1925,7 @@ Plane Backend::wide_dyn_load(const LValue& lv) {
     return got;
 }
 
-void Backend::wide_dyn_store_planes(const LValue& lv,
+void BodyEmitter::wide_dyn_store_planes(const LValue& lv,
                                     llvm::Value*  mmp,
                                     llvm::Value*  zp,
                                     uint32_t      width,
@@ -1947,19 +1947,19 @@ void Backend::wide_dyn_store_planes(const LValue& lv,
     b_.CreateCall(RUNTIME_FN(rt_wide_ins), args);
 }
 
-void Backend::wide_dyn_store(const LValue& lv, Plane rhs) {
+void BodyEmitter::wide_dyn_store(const LValue& lv, Plane rhs) {
     wide_dyn_store_planes(lv, lv_mm_ptr(lv), lv.has_z ? lv_z_ptr(lv) : nullptr, lv.store_width,
                           lv.four_state, rhs);
 }
 
 // LRM 7.4.5, 7.5.1, 7.8.6, 7.10.1. Only dereference storage on the valid path.
-Plane Backend::load_guarded(const Guarded& g) {
+Plane BodyEmitter::load_guarded(const Guarded& g) {
     const Plane otherwise = g.four_state ? Plane{ x_mm(g.width), zero(g.width) }
                                          : two_val(zero(g.width));
     return g.read_or(b_, [&](const LValue& lv) { return lower_load(lv); }, otherwise);
 }
 
-void Backend::store_guarded(const Guarded& g, Plane rhs) {
+void BodyEmitter::store_guarded(const Guarded& g, Plane rhs) {
     g.when_valid(b_, [&](const LValue& lv) {
         const ServiceSnapshot old = service_snapshot(lv);
         lower_store(lv, rhs);
@@ -1967,7 +1967,7 @@ void Backend::store_guarded(const Guarded& g, Plane rhs) {
     });
 }
 
-void Backend::lower_cond(Index i) {
+void BodyEmitter::lower_cond(Index i) {
     const Inst::Payload& p    = ir_->payload(i);
     const auto           regs = ir_->extra_data<Regions>(p.op_extra.extra);
     const Plane          cond = value_of(p.op_extra.op);
@@ -1994,7 +1994,7 @@ void Backend::lower_cond(Index i) {
 }
 
 // Key is {may^must, must} so clean cases sit densely in [0, 2^W) and any x/z hits default.
-void Backend::lower_switch(Index i) {
+void BodyEmitter::lower_switch(Index i) {
     const Inst::Payload& p    = ir_->payload(i);
     const auto           info = ir_->extra_data<SwitchInfo>(p.op_extra.extra);
     const Plane          sel  = value_of(p.op_extra.op);
@@ -2048,7 +2048,7 @@ void Backend::lower_switch(Index i) {
     b_.SetInsertPoint(cont_bb);
 }
 
-void Backend::lower_select_lazy(Index i) {
+void BodyEmitter::lower_select_lazy(Index i) {
     const Inst::Payload& p    = ir_->payload(i);
     const auto           sel  = ir_->extra_data<SelectLazy>(p.op_extra.extra);
     const Plane          pred = value_of(p.op_extra.op);
@@ -2112,7 +2112,7 @@ void Backend::lower_select_lazy(Index i) {
     set_value(i, { mm, z });
 }
 
-void Backend::lower_loop(Index i) {
+void BodyEmitter::lower_loop(Index i) {
     const Inst::Payload& p  = ir_->payload(i);
     const auto           lp = ir_->extra_data<LoopInfo>(p.extra);
 
@@ -2153,7 +2153,7 @@ void Backend::lower_loop(Index i) {
     b_.SetInsertPoint(exit_bb);
 }
 
-void Backend::lower_named_block(Index i) {
+void BodyEmitter::lower_named_block(Index i) {
     const auto bi = ir_->extra_data<BlockInfo>(ir_->payload(i).extra);
 
     auto* end_bb = llvm::BasicBlock::Create(ctx_, "block.end", fn_);
@@ -2178,21 +2178,21 @@ void Backend::lower_named_block(Index i) {
     emit_feedback_probe(i, feedback::ProbeKind::BlockEnd);
     if (remote != kNoDisableTarget) {
         emit_disable_unlink(remote, node);
-        b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(disable_node_ty(), node, 5));
+        b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(design_.disable_node_ty(), node, 5));
     }
 }
 
 // One node per block per activation because a block cannot be inside itself.
-llvm::Value* Backend::block_node(uint32_t label) {
+llvm::Value* BodyEmitter::block_node(uint32_t label) {
     auto [it, fresh] = coro().block_nodes.try_emplace(label, nullptr);
     if (fresh) {
         llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        it->second = ab.CreateAlloca(disable_node_ty(), nullptr, "block_node");
+        it->second = ab.CreateAlloca(design_.disable_node_ty(), nullptr, "block_node");
     }
     return it->second;
 }
 
-size_t Backend::block_index(uint32_t label) const {
+size_t BodyEmitter::block_index(uint32_t label) const {
     for (size_t n = block_targets_.size(); n > 0; --n) {
         if (block_targets_[n - 1].label == label) {
             return n - 1;
@@ -2204,11 +2204,11 @@ size_t Backend::block_index(uint32_t label) const {
 
 // Unlink open remote-block nodes innermost first on exits that skip the block's end block.
 // Otherwise the reused or freed frame leaves a dangling pointer or cycle.
-llvm::BasicBlock* Backend::leave_blocks(size_t floor, llvm::BasicBlock* to) {
+llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to) {
     return leave_from(block_targets_.size(), floor, to);
 }
 
-llvm::BasicBlock* Backend::leave_from(size_t top, size_t floor, llvm::BasicBlock* to) {
+llvm::BasicBlock* BodyEmitter::leave_from(size_t top, size_t floor, llvm::BasicBlock* to) {
     while (top > floor && block_targets_[top - 1].remote == kNoDisableTarget) {
         --top;
     }
@@ -2227,7 +2227,7 @@ llvm::BasicBlock* Backend::leave_from(size_t top, size_t floor, llvm::BasicBlock
     llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(landing);
     emit_disable_unlink(blk.remote, blk.node);
-    b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(disable_node_ty(), blk.node, 5));
+    b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(design_.disable_node_ty(), blk.node, 5));
     b_.CreateBr(next);
     return landing;
 }

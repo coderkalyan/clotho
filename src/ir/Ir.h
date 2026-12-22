@@ -114,7 +114,7 @@ enum class FunctionId : uint32_t {};
 // 20-4). Each takes real operands and returns a real; the LRM requires each to
 // match the equivalent C standard math library function. Pow / Atan2 / Hypot
 // take two operands, all others one. Kept in lockstep with the backend
-// dispatch in Backend::lower_real_math_unary and lower_real_math_binary.
+// dispatch in BodyEmitter::lower_real_math_unary and lower_real_math_binary.
 enum class RealMathOp : uint32_t {
     // $ln(x) -> C log(x).
     Ln,
@@ -2272,7 +2272,7 @@ struct Inst {
         // end of the time step, not merely the print, so nothing here is
         // re-evaluated later. A process containing this tag is forced to a
         // coroutine (see is_simple_always). The body is ramped with the shared null
-        // record (Backend::pend_record_slot), not a record of the caller, so the
+        // record (DesignEmitter::pend_record_slot), not a record of the caller, so the
         // tag is as legal in a plain function as in a task.
         StrobePend,
         // Schedule the compiler-synthesized zero-formal task `func` (payload:

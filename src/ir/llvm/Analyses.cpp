@@ -1,10 +1,10 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
 // Container handles are boundaries (traced via rt_elem_ops). `chandle` is excluded.
-void Backend::collect_class_handles(Ref type, uint64_t base, llvm::Type* storage, std::vector<uint32_t>& out) {
+void Emitter::collect_class_handles(Ref type, uint64_t base, llvm::Type* storage, std::vector<uint32_t>& out) {
     [[maybe_unused]] static constexpr uint32_t kWalkStepsMax = 1u << 24;
     struct Node {
         Ref         type;
@@ -47,7 +47,7 @@ void Backend::collect_class_handles(Ref type, uint64_t base, llvm::Type* storage
     }
 }
 
-void Backend::build_rng_global() {
+void DesignEmitter::build_rng_global() {
     auto* arrty = llvm::ArrayType::get(llvm::Type::getInt64Ty(ctx_), 4);
     rng_global_ = new llvm::GlobalVariable(env_->llmod, arrty, false,
                                            llvm::GlobalValue::InternalLinkage,

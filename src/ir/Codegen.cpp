@@ -1,5 +1,5 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/DesignEmitter.h"
 
 #include <atomic>
 #include <cstdio>
@@ -257,7 +257,7 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
 
     BuiltDesign built;
     try {
-        Backend be(m, storage_facts(m, config), ctx, *root, config, resolve);
+        DesignEmitter be(m, storage_facts(m, config), ctx, *root, config, resolve);
         be.run();
         built.modules  = be.take_unit_modules();
         built.feedback     = be.take_feedback();
@@ -454,7 +454,7 @@ SharedCodeCheck check_shared_code(Module& m, const LocResolver& resolve) {
         return { SharedCodeCheck::Outcome::Refused, std::move(*refusal) };
     }
     try {
-        Backend be(m, storage_facts(m, config), ctx, root, config, resolve);
+        DesignEmitter be(m, storage_facts(m, config), ctx, root, config, resolve);
         be.run();
     } catch (const BackendError& e) {
         if (!e.message.starts_with("internal: the code shared by")) {

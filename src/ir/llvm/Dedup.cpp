@@ -1,11 +1,11 @@
 // Module deduplication: twin-group sharing, the check of shared code, and the dedup and fusion statistics.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 #include "ir/llvm/CodeText.h"
 
 namespace clotho::ir::backend {
 
-void Backend::report_dedup_stat() {
+void DesignEmitter::report_dedup_stat() {
     struct Key {
         llvm::StructType* ty;
         uint64_t          hash;
@@ -140,7 +140,7 @@ void Backend::report_dedup_stat() {
 // Normalize the LLVM IR of `fn` for shape comparison. With `number_inst_symbols` on,
 // @clotho.inst.* symbols are replaced by per-function occurrence numbers; with it off, only
 // the function's own name is replaced.
-std::string Backend::normalize_shape(llvm::Function* fn, llvm::ModuleSlotTracker* mst, bool number_inst_symbols) {
+std::string Emitter::normalize_shape(llvm::Function* fn, llvm::ModuleSlotTracker* mst, bool number_inst_symbols) {
     std::string raw;
     {
         llvm::raw_string_ostream os(raw);
@@ -183,7 +183,7 @@ std::string Backend::normalize_shape(llvm::Function* fn, llvm::ModuleSlotTracker
     return out;
 }
 
-void Backend::report_dedup_shapes(const std::vector<llvm::Function*>& group_fns) {
+void DesignEmitter::report_dedup_shapes(const std::vector<llvm::Function*>& group_fns) {
     uint64_t ok = 0, differ = 0, skipped = 0;
     for (size_t k = 0; k < shape_sets_.size(); ++k) {
         const std::vector<uint32_t>& procs = shape_sets_[k];
@@ -221,7 +221,7 @@ void Backend::report_dedup_shapes(const std::vector<llvm::Function*>& group_fns)
                  (unsigned long long)skipped);
 }
 
-void Backend::report_unit_code(const std::vector<llvm::Function*>& group_fns) {
+void DesignEmitter::report_unit_code(const std::vector<llvm::Function*>& group_fns) {
     ankerl::unordered_dense::set<uint64_t>            unit_groups;
     ankerl::unordered_dense::set<llvm::Function*>     emitted;
     uint64_t                                          instance_groups = 0, coroutines = 0, unanchored = 0;
@@ -298,15 +298,15 @@ void Backend::report_unit_code(const std::vector<llvm::Function*>& group_fns) {
 
 // -- Verifying shared code --
 
-Backend::RootMark Backend::root_mark() const {
-    const llvm::Module& mod = root_env_->llmod;
+Emitter::RootMark Emitter::root_mark() const {
+    const llvm::Module& mod = root_env_.llmod;
     return RootMark{ mod.global_empty() ? nullptr : &*std::prev(mod.global_end()),
                      mod.empty() ? nullptr : &*std::prev(mod.end()) };
 }
 
-std::string Backend::root_added_since(const RootMark& mark) const {
+std::string Emitter::root_added_since(const RootMark& mark) const {
     std::string         out;
-    const llvm::Module& mod = root_env_->llmod;
+    const llvm::Module& mod = root_env_.llmod;
     const auto add = [&](const llvm::GlobalValue& gv) { out = "@" + gv.getName().str() + (out.empty() ? "" : ", ") + out; };
     for (auto it = mod.global_end(); it != mod.global_begin() && &*std::prev(it) != mark.last_global;) {
         add(*--it);
@@ -317,17 +317,17 @@ std::string Backend::root_added_since(const RootMark& mark) const {
     return out;
 }
 
-ModuleEnv& Backend::scratch_env(llvm::Module& scratch, const ModuleEnv& real) {
+ModuleEnv& DesignEmitter::scratch_env(llvm::Module& scratch, const ModuleEnv& real) {
     ModuleEnv& env = *verify_envs_.emplace_back(std::make_unique<ModuleEnv>(scratch));
     env.is_root    = real.is_root;
     return env;
 }
 
-Backend::OwnLowering Backend::lower_for_own_instance(uint32_t g) {
+DesignEmitter::OwnLowering DesignEmitter::lower_for_own_instance(uint32_t g) {
     Anchor&        a = anchors_[sched_state_.group_unit_anchor[g]];
     llvm::Module&  scratch = *verify_modules_.emplace_back(std::make_unique<llvm::Module>("clotho.verify", ctx_));
-    scratch.setTargetTriple(root_env_->llmod.getTargetTriple());
-    scratch.setDataLayout(root_env_->llmod.getDataLayout());
+    scratch.setTargetTriple(root_env_.llmod.getTargetTriple());
+    scratch.setDataLayout(root_env_.llmod.getDataLayout());
     ModuleEnv* const           real_env = env_;
     env_                                = &scratch_env(scratch, *real_env);
     const auto                 block_lo = static_cast<std::ptrdiff_t>(block_commits_.size());
@@ -355,7 +355,7 @@ Backend::OwnLowering Backend::lower_for_own_instance(uint32_t g) {
     return own;
 }
 
-std::string Backend::shared_code_differs(uint32_t g, SharedGroup& rep, const OwnLowering& own) {
+std::string DesignEmitter::shared_code_differs(uint32_t g, SharedGroup& rep, const OwnLowering& own) {
     const uint32_t ua = sched_state_.group_unit_anchor[g];
     std::string    differs;
     if (own.taint != nullptr) {
@@ -414,7 +414,7 @@ std::string Backend::shared_code_differs(uint32_t g, SharedGroup& rep, const Own
     return differs;
 }
 
-void Backend::verify_shared_group(uint32_t g, SharedGroup& rep) {
+void DesignEmitter::verify_shared_group(uint32_t g, SharedGroup& rep) {
     const auto         started = std::chrono::steady_clock::now();
     const OwnLowering  own     = lower_for_own_instance(g);
     const std::string  differs = shared_code_differs(g, rep, own);
@@ -436,20 +436,20 @@ void Backend::verify_shared_group(uint32_t g, SharedGroup& rep) {
     throw BackendError{ std::format("internal: the code shared by the instances of unit '{}' is not what instance '{}' "
                                     "lowers for itself\n  group {}{}, lowered once for '{}' and run by '{}' too\n{}"
                                     "  a fact of one instance is baked into code the others run: move it into the "
-                                    "instance record, or taint the lowering (Backend::taint)",
+                                    "instance record, or taint the lowering (DesignEmitter::taint)",
                                     unit, a.name, sched_state_.group_unit_ordinal[g], at, anchors_[sched_state_.group_unit_anchor[rep.g]].name,
                                     a.name, differs),
                         first.span };
 }
 
-void Backend::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
+void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
     const auto           started = std::chrono::steady_clock::now();
     const auto           id      = static_cast<FunctionId>(f);
     const SubroutineHome home    = subroutine_home_[f];
     Anchor&              a       = anchors_[home.anchor];
     llvm::Module& scratch = *verify_modules_.emplace_back(std::make_unique<llvm::Module>("clotho.verify", ctx_));
-    scratch.setTargetTriple(root_env_->llmod.getTargetTriple());
-    scratch.setDataLayout(root_env_->llmod.getDataLayout());
+    scratch.setTargetTriple(root_env_.llmod.getTargetTriple());
+    scratch.setDataLayout(root_env_.llmod.getDataLayout());
     ModuleEnv* const           real_env  = env_;
     llvm::Function* const      real_decl = fn_decls_[f];
     const std::vector<uint8_t> bound     = a.bind_used;
@@ -542,14 +542,14 @@ void Backend::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
     throw BackendError{ std::format("internal: the code shared by the instances of unit '{}' is not what instance '{}' "
                                     "lowers for itself\n  {} '{}'{}, lowered once for '{}' and run by '{}' too\n{}"
                                     "  a fact of one instance is baked into code the others run: move it into the "
-                                    "instance record, add it to the family key (Backend::subroutine_key), or taint "
-                                    "the lowering (Backend::taint)",
+                                    "instance record, add it to the family key (DesignEmitter::subroutine_key), or taint "
+                                    "the lowering (DesignEmitter::taint)",
                                     unit, a.name, fu.is_task ? "task" : "function", fu.name, at,
                                     anchors_[subroutine_home_[rep.f].anchor].name, a.name, differs),
                         fu.span };
 }
 
-void Backend::report_finish_stat() const {
+void DesignEmitter::report_finish_stat() const {
     const auto nf = static_cast<uint32_t>(mod_.function_count());
 
     uint64_t                sites = 0, proc_direct = 0, fn_direct = 0, fn_may = 0;
@@ -594,7 +594,7 @@ void Backend::report_finish_stat() const {
     }
 }
 
-void Backend::report_never_x_stat() const {
+void DesignEmitter::report_never_x_stat() const {
     struct Count {
         uint64_t all = 0, no_x = 0, no_z = 0, neither = 0;
     };

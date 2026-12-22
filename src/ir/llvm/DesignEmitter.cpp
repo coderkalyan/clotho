@@ -1,13 +1,13 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
-std::vector<std::unique_ptr<llvm::Module>> Backend::take_unit_modules() {
+std::vector<std::unique_ptr<llvm::Module>> DesignEmitter::take_unit_modules() {
     return std::move(unit_modules_);
 }
 
-void Backend::run() {
+void DesignEmitter::run() {
     queries_.emplace(mod_, facts_.uses.process_randstate);
     if (config_.xz_audit) {
         for (size_t k = 0; k < facts_.process_values.size(); ++k) {
@@ -105,8 +105,8 @@ void Backend::run() {
         fn_decls_[i] = declare_function(static_cast<FunctionId>(i));
     }
     plan_feedback();
-    env_ = root_env_.get();
-    make_vtable_entries();
+    env_ = &root_env_;
+    BodyEmitter(*this).make_vtable_entries();
     reserve_export_records();
     lower_subroutines();
 
@@ -164,14 +164,14 @@ void Backend::run() {
             a.fbind_used[k] |= anchors_[ra].fbind_used[k];
         }
     }
-    env_ = root_env_.get();
+    env_ = &root_env_;
     if (!shape_sets_.empty()) {
         report_dedup_shapes(group_fns);
     }
     if (stat_on(config_.stats, Stat::UnitCode)) {
         report_unit_code(group_fns);
     }
-    const std::vector<llvm::Function*> sched_fns = emit_sched_entries(group_fns);
+    const std::vector<llvm::Function*> sched_fns = BodyEmitter(*this).emit_sched_entries(group_fns);
     // LRM 25.9. The virtual interface handle is the instance's context record address.
     for (const uint32_t sc : mod_.vif_scopes) {
         if (sc < anchor_of_scope_.size() && anchor_of_scope_[sc] != SignalSlot::no_anchor) {
@@ -179,12 +179,12 @@ void Backend::run() {
         }
     }
     // Must precede emit_main.
-    finalize_block_nba();
-    emit_main(sched_fns);
+    BodyEmitter(*this).finalize_block_nba();
+    BodyEmitter(*this).emit_main(sched_fns);
     // Must run after emit_main.
     emit_dpi_exports();
     finalize_feedback();
-    apply_profile(root_env_->llmod, profile_);
+    apply_profile(root_env_.llmod, profile_);
     for (const std::unique_ptr<ModuleEnv>& env : unit_envs_) {
         apply_profile(env->llmod, profile_);
     }
@@ -194,7 +194,7 @@ void Backend::run() {
         exported.push_back(&env->llmod);
     }
     if (config_.tier_up_after.has_value()) {
-        exported.push_back(&root_env_->llmod);
+        exported.push_back(&root_env_.llmod);
     }
     for (llvm::Module* const m : exported) {
         const std::string suffix = "." + m->getModuleIdentifier();
@@ -214,7 +214,7 @@ void Backend::run() {
 }
 
 // Every use of a cached GlobalVariable* or Function* operand must route through here.
-llvm::Function* Backend::sym(llvm::Function* f) {
+llvm::Function* DesignEmitter::sym(llvm::Function* f) {
     if (share_active_ && instance_fns_.contains(f)) {
         taint("calls a function copy of its instance");
     }
@@ -236,7 +236,7 @@ llvm::Function* Backend::sym(llvm::Function* f) {
     return llvm::cast<llvm::Function>(it->second);
 }
 
-llvm::GlobalVariable* Backend::sym(llvm::GlobalVariable* g) {
+llvm::GlobalVariable* DesignEmitter::sym(llvm::GlobalVariable* g) {
     if (share_active_ && g->getName().starts_with("clotho.inst.")) {
         taint("names a symbol of one instance");
     }
@@ -266,57 +266,57 @@ llvm::GlobalVariable* Backend::sym(llvm::GlobalVariable* g) {
     return llvm::cast<llvm::GlobalVariable>(it->second);
 }
 
-llvm::Value* Backend::id_value(Signal sig, IdFamily family, uint32_t id) {
-    const SignalSlot& s = slot_of(sig);
+llvm::Value* BodyEmitter::id_value(Signal sig, IdFamily family, uint32_t id) {
+    const SignalSlot& s = design_.slot_of(sig);
     if (port_reachable(s)) {
-        const uint32_t elem = port_of(s)->id[static_cast<uint32_t>(family)];
+        const uint32_t elem = design_.port_of(s)->id[static_cast<uint32_t>(family)];
         if (elem != no_port_elem) {
             return b_.CreateLoad(b_.getInt32Ty(), port_elem_ptr(s, elem));
         }
     }
     if (s.anchor != SignalSlot::no_anchor) {
-        taint("names a design-wide id of a signal of one instance");
+        design_.taint("names a design-wide id of a signal of one instance");
     }
     return b_.getInt32(id);
 }
 
-llvm::Value* Backend::arr_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Arr, arr_idx(sig));
+llvm::Value* BodyEmitter::arr_id_value(Signal sig) {
+    return id_value(sig, IdFamily::Arr, design_.arr_idx(sig));
 }
 
-llvm::Value* Backend::agg_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Agg, agg_buf_idx(sig));
+llvm::Value* BodyEmitter::agg_id_value(Signal sig) {
+    return id_value(sig, IdFamily::Agg, design_.agg_buf_idx(sig));
 }
 
-llvm::Value* Backend::handle_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Handle, handle_buf_idx(sig));
+llvm::Value* BodyEmitter::handle_id_value(Signal sig) {
+    return id_value(sig, IdFamily::Handle, design_.handle_buf_idx(sig));
 }
 
-llvm::Value* Backend::str_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Str, str_buf_idx(sig));
+llvm::Value* BodyEmitter::str_id_value(Signal sig) {
+    return id_value(sig, IdFamily::Str, design_.str_buf_idx(sig));
 }
 
-llvm::Value* Backend::intra_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Intra, intra_idx(sig));
+llvm::Value* BodyEmitter::intra_id_value(Signal sig) {
+    return id_value(sig, IdFamily::Intra, design_.intra_idx(sig));
 }
 
 // LRM 15.5.5.1. Assigned on first use for declared events.
-llvm::Value* Backend::trigger_id_value(Signal sig, uint32_t edge) {
+llvm::Value* BodyEmitter::trigger_id_value(Signal sig, uint32_t edge) {
     if (mod_.signal(sig).is_event) {
         return b_.CreateCall(RUNTIME_FN(rt_event_trig_id), { event_obj_for(sig) });
     }
     return id_value(sig, static_cast<IdFamily>(static_cast<uint32_t>(IdFamily::TrigPos) + edge),
-                    static_cast<uint32_t>(trigger_id(sig, edge)));
+                    static_cast<uint32_t>(design_.trigger_id(sig, edge)));
 }
 
-void Backend::taint(const char* why) {
+void DesignEmitter::taint(const char* why) {
     if (share_active_ && taint_why_ == nullptr) {
         taint_why_ = why;
     }
 }
 
 // Event and uniform bound ports are keyed by declaration alone so instances share code.
-std::vector<uint64_t> Backend::code_key(uint32_t anchor) const {
+std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
     const Anchor&         a = anchors_[anchor];
     std::vector<uint64_t> key;
     key.reserve(2 * a.externs.size() + a.fn_externs.size());
@@ -341,11 +341,11 @@ std::vector<uint64_t> Backend::code_key(uint32_t anchor) const {
     return key;
 }
 
-std::vector<Backend::BlockCommit> Backend::shared_blocks(const SharedGroup& rep, uint32_t anchor) const {
+std::vector<Emitter::BlockCommit> DesignEmitter::shared_blocks(const SharedGroup& rep, uint32_t anchor) const {
     return shared_blocks_of(sched_state_.group_unit_anchor[rep.g], rep.block_lo, rep.block_hi, anchor);
 }
 
-std::vector<Backend::BlockCommit> Backend::shared_blocks_of(uint32_t rep_anchor, uint32_t block_lo, uint32_t block_hi,
+std::vector<Emitter::BlockCommit> DesignEmitter::shared_blocks_of(uint32_t rep_anchor, uint32_t block_lo, uint32_t block_hi,
                                                             uint32_t anchor) const {
     const auto map = [&](Signal sig) {
         const SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
@@ -380,12 +380,12 @@ std::vector<Backend::BlockCommit> Backend::shared_blocks_of(uint32_t rep_anchor,
     return blocks;
 }
 
-std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> Backend::shared_fills(const SharedGroup& rep, uint32_t anchor,
+std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> DesignEmitter::shared_fills(const SharedGroup& rep, uint32_t anchor,
                                                                             uint32_t base) const {
     return shared_fills_of(rep.block_lo, rep.fill_lo, rep.fill_hi, anchor, base);
 }
 
-std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> Backend::shared_fills_of(uint32_t block_lo, size_t fill_lo,
+std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> DesignEmitter::shared_fills_of(uint32_t block_lo, size_t fill_lo,
                                                                                size_t fill_hi, uint32_t anchor,
                                                                                uint32_t base) const {
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> fills;
@@ -397,7 +397,7 @@ std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> Backend::shared_fills_of(u
     return fills;
 }
 
-void Backend::adopt_shared_blocks(const SharedSubroutine& rep, uint32_t anchor) {
+void DesignEmitter::adopt_shared_blocks(const SharedSubroutine& rep, uint32_t anchor) {
     const auto base = static_cast<uint32_t>(block_commits_.size());
     for (BlockCommit& bc : shared_blocks_of(subroutine_home_[rep.f].anchor, rep.block_lo, rep.block_hi, anchor)) {
         block_commits_.push_back(std::move(bc));
@@ -407,18 +407,18 @@ void Backend::adopt_shared_blocks(const SharedSubroutine& rep, uint32_t anchor) 
     }
 }
 
-void Backend::note_blocks(SharedSubroutine& s, uint32_t block_lo, size_t fill_lo) const {
+void DesignEmitter::note_blocks(SharedSubroutine& s, uint32_t block_lo, size_t fill_lo) const {
     s.block_lo = block_lo;
     s.block_hi = static_cast<uint32_t>(block_commits_.size());
     s.fill_lo  = fill_lo;
     s.fill_hi  = ctx_blk_fills_.size();
 }
 
-ModuleEnv* Backend::home_env(uint32_t a) {
-    return config_.split && a != SignalSlot::no_anchor ? &unit_env(anchors_[a]) : root_env_.get();
+ModuleEnv* DesignEmitter::home_env(uint32_t a) {
+    return config_.split && a != SignalSlot::no_anchor ? &unit_env(anchors_[a]) : &root_env_;
 }
 
-ModuleEnv& Backend::unit_env(const Anchor& a) {
+ModuleEnv& DesignEmitter::unit_env(const Anchor& a) {
     auto [it, inserted] = unit_env_of_.try_emplace(
       a.unit != InstanceScope::no_unit ? std::pair{ a.unit, static_cast<llvm::StructType*>(nullptr) }
                                        : std::pair{ InstanceScope::no_unit, a.ty },
@@ -432,8 +432,8 @@ ModuleEnv& Backend::unit_env(const Anchor& a) {
             }
         }
         auto m = std::make_unique<llvm::Module>(name, ctx_);
-        m->setTargetTriple(root_env_->llmod.getTargetTriple());
-        m->setDataLayout(root_env_->llmod.getDataLayout());
+        m->setTargetTriple(root_env_.llmod.getTargetTriple());
+        m->setDataLayout(root_env_.llmod.getDataLayout());
         unit_envs_.push_back(std::make_unique<ModuleEnv>(*m));
         unit_modules_.push_back(std::move(m));
         it->second = unit_envs_.back().get();
@@ -441,30 +441,30 @@ ModuleEnv& Backend::unit_env(const Anchor& a) {
     return *it->second;
 }
 
-std::string Backend::unit_symbol(const Anchor& a) const {
+std::string Emitter::unit_symbol(const Anchor& a) const {
     return a.unit_key.empty() ? "clotho.inst." + a.name : a.unit_key;
 }
 
 static_assert(max_integer_bits == static_cast<uint32_t>(llvm::IntegerType::MAX_INT_BITS),
               "ir::max_integer_bits is LLVM's IntegerType::MAX_INT_BITS");
 
-llvm::IntegerType* Backend::int_ty(uint32_t width) const {
+llvm::IntegerType* Emitter::int_ty(uint32_t width) const {
     return llvm::IntegerType::get(ctx_, width == 0 ? 1 : width);
 }
 
-llvm::ConstantInt* Backend::zero(uint32_t width) const {
+llvm::ConstantInt* Emitter::zero(uint32_t width) const {
     return llvm::ConstantInt::get(int_ty(width), 0);
 }
 
-llvm::ConstantInt* Backend::ones(uint32_t width) const {
+llvm::ConstantInt* Emitter::ones(uint32_t width) const {
     return llvm::ConstantInt::get(ctx_, llvm::APInt::getAllOnes(width == 0 ? 1 : width));
 }
 
-llvm::ConstantInt* Backend::x_mm(uint32_t width) const {
+llvm::ConstantInt* Emitter::x_mm(uint32_t width) const {
     return llvm::ConstantInt::get(ctx_, llvm::APInt::getHighBitsSet(2 * width, width));
 }
 
-llvm::ConstantInt* Backend::init_z_plane(const SignalSlot& s) const {
+llvm::ConstantInt* Emitter::init_z_plane(const SignalSlot& s) const {
     if (s.init_z) {
         return ones(s.width);
     }
@@ -474,7 +474,7 @@ llvm::ConstantInt* Backend::init_z_plane(const SignalSlot& s) const {
     return zero(s.width);
 }
 
-llvm::Value* Backend::cast(llvm::Value* v, uint32_t to, bool sign) {
+llvm::Value* BodyEmitter::cast(llvm::Value* v, uint32_t to, bool sign) {
     const auto from = llvm::cast<llvm::IntegerType>(v->getType())->getBitWidth();
     if (from == to) {
         return v;
@@ -485,89 +485,89 @@ llvm::Value* Backend::cast(llvm::Value* v, uint32_t to, bool sign) {
     return sign ? b_.CreateSExt(v, int_ty(to)) : b_.CreateZExt(v, int_ty(to));
 }
 
-bool Backend::is_string_type(Ref type) const {
+bool Emitter::is_string_type(Ref type) const {
     return types::is_string_leaf_array(mod_.pool, type);
 }
 
-Ref Backend::leaf_type(Ref type) const {
+Ref Emitter::leaf_type(Ref type) const {
     return types::leaf_type(mod_.pool, type);
 }
 
-uint32_t Backend::array_leaf_count(Ref type) const {
+uint32_t Emitter::array_leaf_count(Ref type) const {
     return types::array_leaf_count(mod_.pool, type);
 }
 
-bool Backend::contains_struct(Ref type) const {
+bool Emitter::contains_struct(Ref type) const {
     return types::contains_struct(mod_.pool, type);
 }
 
 // Canonical storage is never may-z-narrowed.
-bool Backend::is_agg_abi(Ref type) const {
+bool Emitter::is_agg_abi(Ref type) const {
     return types::is_agg_abi(mod_.pool, type);
 }
 
 // Flat string arrays keep the dedicated string-array path.
-bool Backend::needs_agg_storage(Ref type) const {
+bool Emitter::needs_agg_storage(Ref type) const {
     return types::needs_agg_storage(mod_.pool, type);
 }
 
-bool Backend::has_heap_leaf(Ref type) const {
+bool Emitter::has_heap_leaf(Ref type) const {
     return types::has_heap_leaf(mod_.pool, type);
 }
 
-uint32_t Backend::array_dim(const Type& t) const {
+uint32_t Emitter::array_dim(const Type& t) const {
     return types::array_dim(t);
 }
 
-uint32_t Backend::width_of(Ref type) const {
+uint32_t Emitter::width_of(Ref type) const {
     const uint32_t w = mod_.pool.layout(type).width;
     return w == 0 ? 1 : w;
 }
 
-llvm::Function* Backend::coro_intr(llvm::Intrinsic::ID id, llvm::ArrayRef<llvm::Type*> tys) {
+llvm::Function* BodyEmitter::coro_intr(llvm::Intrinsic::ID id, llvm::ArrayRef<llvm::Type*> tys) {
     return llvm::Intrinsic::getOrInsertDeclaration(&env_->llmod, id, tys);
 }
 
 // Hoist to the entry block so loop scratch allocas do not grow the stack.
-llvm::AllocaInst* Backend::entry_alloca(llvm::Type* ty, const llvm::Twine& name) {
+llvm::AllocaInst* BodyEmitter::entry_alloca(llvm::Type* ty, const llvm::Twine& name) {
     auto*             fn = b_.GetInsertBlock()->getParent();
     auto&             eb = fn->getEntryBlock();
     llvm::IRBuilder<> ab(&eb, eb.getFirstInsertionPt());
     return ab.CreateAlloca(ty, nullptr, name);
 }
 
-SourceText Backend::loc_text(Index i) const {
+SourceText BodyEmitter::loc_text(Index i) const {
     // Code of no body (a DPI export's arguments) comes from no instruction.
-    if (!resolve_ || kind_ == BodyKind::None) {
+    if (!resolve_ || ir_ == nullptr) {
         return SourceText{ .where = "<unknown>" };
     }
     return resolve_(SourceSpan{ ir_->loc(i), ir_->end(i) });
 }
 
-void Backend::store_field(llvm::StructType* sty, llvm::Value* elt, unsigned idx, llvm::Value* v) {
+void BodyEmitter::store_field(llvm::StructType* sty, llvm::Value* elt, unsigned idx, llvm::Value* v) {
     b_.CreateStore(v, b_.CreateStructGEP(sty, elt, idx));
 }
 
-uint32_t Backend::bits_of(llvm::Value* v) {
+uint32_t Emitter::bits_of(llvm::Value* v) {
     return llvm::cast<llvm::IntegerType>(v->getType())->getBitWidth();
 }
 
-uint32_t Backend::width_of(Plane a, bool four) {
+uint32_t Emitter::width_of(Plane a, bool four) {
     return four ? bits_of(a.mm) / 2 : bits_of(a.mm);
 }
 
-llvm::Value* Backend::must_of(Plane a, bool four) {
+llvm::Value* BodyEmitter::must_of(Plane a, bool four) {
     if (a.mm == nullptr) {
         throw BackendError{ "internal: integer plane of a real value" };
     }
     return four ? b_.CreateTrunc(a.mm, int_ty(width_of(a, four))) : a.mm;
 }
 
-llvm::Value* Backend::must_of(Index i) {
+llvm::Value* BodyEmitter::must_of(Index i) {
     return must_of(value_of(i), type_of(i).four_state);
 }
 
-llvm::Value* Backend::may_of(Plane a, bool four) {
+llvm::Value* BodyEmitter::may_of(Plane a, bool four) {
     if (!four) {
         return a.mm;
     }
@@ -575,19 +575,19 @@ llvm::Value* Backend::may_of(Plane a, bool four) {
     return b_.CreateTrunc(b_.CreateLShr(a.mm, w), int_ty(w));
 }
 
-llvm::Value* Backend::z_of(Plane a, bool four) {
+llvm::Value* Emitter::z_of(Plane a, bool four) {
     return four ? a.z : zero(width_of(a, four));
 }
 
-Plane Backend::known_plane(llvm::Value* v, bool four_state) {
+Plane BodyEmitter::known_plane(llvm::Value* v, bool four_state) {
     return four_state ? packed(v, v, zero(v->getType()->getIntegerBitWidth())) : two_val(v);
 }
 
-Plane Backend::two_val(llvm::Value* v) {
+Plane Emitter::two_val(llvm::Value* v) {
     return Plane{ .mm = v };
 }
 
-Plane Backend::to_four(Plane a, bool four) {
+Plane BodyEmitter::to_four(Plane a, bool four) {
     if (four) {
         return a;
     }
@@ -595,14 +595,14 @@ Plane Backend::to_four(Plane a, bool four) {
     return packed(a.mm, a.mm, zero(w));
 }
 
-Plane Backend::packed(llvm::Value* must, llvm::Value* may, llvm::Value* z) {
+Plane BodyEmitter::packed(llvm::Value* must, llvm::Value* may, llvm::Value* z) {
     const uint32_t w    = bits_of(must);
     auto*          wide = int_ty(2 * w);
     llvm::Value*   mm   = b_.CreateOr(b_.CreateZExt(must, wide), b_.CreateShl(b_.CreateZExt(may, wide), w));
     return { mm, z };
 }
 
-llvm::Value* Backend::any_unknown(Plane a, bool four) {
+llvm::Value* BodyEmitter::any_unknown(Plane a, bool four) {
     if (!four) {
         return b_.getFalse();
     }
@@ -610,15 +610,15 @@ llvm::Value* Backend::any_unknown(Plane a, bool four) {
     return b_.CreateICmpNE(u, llvm::ConstantInt::get(u->getType(), 0));
 }
 
-llvm::Value* Backend::any_unknown(Index i) {
+llvm::Value* BodyEmitter::any_unknown(Index i) {
     return any_unknown(value_of(i), type_of(i).four_state);
 }
 
-Plane Backend::bit_plane(llvm::Value* must_i1, llvm::Value* may_i1) {
+Plane BodyEmitter::bit_plane(llvm::Value* must_i1, llvm::Value* may_i1) {
     return packed(must_i1, may_i1, zero(1));
 }
 
-Plane Backend::cast_plane(Plane a, bool four, uint32_t to, bool sign) {
+Plane BodyEmitter::cast_plane(Plane a, bool four, uint32_t to, bool sign) {
     if (width_of(a, four) == to) {
         return a;
     }
@@ -629,7 +629,7 @@ Plane Backend::cast_plane(Plane a, bool four, uint32_t to, bool sign) {
 }
 
 // LRM 6.3.1. ToTwo drops x/z to 0 (the must plane).
-Plane Backend::lower_conversion(Inst::Tag tag, Plane a, ValueType from, ValueType to) {
+Plane BodyEmitter::lower_conversion(Inst::Tag tag, Plane a, ValueType from, ValueType to) {
     switch (tag) {
         case Inst::Tag::ZExt:
         case Inst::Tag::Trunc:
@@ -644,7 +644,7 @@ Plane Backend::lower_conversion(Inst::Tag tag, Plane a, ValueType from, ValueTyp
 }
 
 // Compute each operand's X mask separately before OR-ing.
-llvm::Value* Backend::xz_mask(Plane a, Plane b, uint32_t w) {
+llvm::Value* BodyEmitter::xz_mask(Plane a, Plane b, uint32_t w) {
     llvm::Value* xa = b_.CreateXor(a.mm, b_.CreateLShr(a.mm, w));
     llvm::Value* xb = b_.CreateXor(b.mm, b_.CreateLShr(b.mm, w));
     return b_.CreateTrunc(b_.CreateOr(xa, xb), int_ty(w));

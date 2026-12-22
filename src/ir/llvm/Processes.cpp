@@ -1,12 +1,12 @@
 // Fork, disable, the process class, and semaphore and mailbox synchronization.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
 // The caller's task-call record: a frame-resident alloca reused per call. On a blocking call
 // the caller stores its handle here before suspending; the task reads it to resume the caller.
-llvm::Value* Backend::record_slot() {
+llvm::Value* BodyEmitter::record_slot() {
     if (coro().record == nullptr) {
         llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         coro().record = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "task_record");
@@ -18,7 +18,7 @@ llvm::Value* Backend::record_slot() {
 // only run-time distinction: 0 for `join`, W-1 for `join_any`. `join` gets the short two-field
 // record (frame slot, no refcount); `join_any`/`join_none` get the heap, refcounted form because
 // their parent may return before children finish.
-llvm::StructType* Backend::fork_record_ty(bool detached) {
+llvm::StructType* DesignEmitter::fork_record_ty(bool detached) {
     auto*& cached = detached ? fork_record_ty_detached_ : fork_record_ty_;
     if (cached == nullptr) {
         auto* i32 = b_.getInt32Ty();
@@ -33,7 +33,7 @@ llvm::StructType* Backend::fork_record_ty(bool detached) {
 // Frame-resident `join` record slot, reused across this coroutine's join sites (sound because
 // a `join` completes before the next fork at the same level). For process control: also the
 // heap join record an aborted parent can find to detach from still-live children.
-llvm::Value* Backend::fork_live_slot() {
+llvm::Value* BodyEmitter::fork_live_slot() {
     if (coro().fork_live == nullptr) {
         llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         auto*             ptr = llvm::PointerType::getUnqual(ctx_);
@@ -44,12 +44,12 @@ llvm::Value* Backend::fork_live_slot() {
 }
 
 // Null the record's `parent` so a surviving child wakes nobody, then drop the reference.
-void Backend::emit_fork_record_abandon() {
-    if (!design_uses_process_ || coro().fork_live == nullptr) {
+void BodyEmitter::emit_fork_record_abandon() {
+    if (!design_.design_uses_process_ || coro().fork_live == nullptr) {
         return;
     }
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
-    auto* rty  = fork_record_ty(true);
+    auto* rty  = design_.fork_record_ty(true);
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
 
@@ -65,18 +65,18 @@ void Backend::emit_fork_record_abandon() {
     b_.SetInsertPoint(cont);
 }
 
-llvm::Value* Backend::fork_record_slot() {
+llvm::Value* BodyEmitter::fork_record_slot() {
     if (coro().fork_record == nullptr) {
         llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        coro().fork_record = ab.CreateAlloca(fork_record_ty(false), nullptr, "fork_record");
+        coro().fork_record = ab.CreateAlloca(design_.fork_record_ty(false), nullptr, "fork_record");
     }
     return coro().fork_record;
 }
 
 // Drop one reference to a heap fork record, freeing it at zero. Never emitted for `join`.
 // Nothing may touch the record after this call.
-void Backend::emit_fork_record_release(llvm::IRBuilder<>& b, llvm::Value* rec) {
-    auto*           rty  = fork_record_ty(true);
+void BodyEmitter::emit_fork_record_release(llvm::IRBuilder<>& b, llvm::Value* rec) {
+    auto*           rty  = design_.fork_record_ty(true);
     auto*           i32  = b.getInt32Ty();
     llvm::Value*    rp   = b.CreateStructGEP(rty, rec, 3);
     llvm::Value*    left = b.CreateSub(b.CreateLoad(i32, rp), b.getInt32(1));
@@ -93,7 +93,7 @@ void Backend::emit_fork_record_release(llvm::IRBuilder<>& b, llvm::Value* rec) {
 
 // Lower a `Fork` (LRM 9.3.2). `join` runs children inline and parks until all finish;
 // `join_any` runs children until one finishes; `join_none` queues all and continues.
-void Backend::lower_fork_inst(Index i) {
+void BodyEmitter::lower_fork_inst(Index i) {
     const auto fi     = ir_->extra_data<ForkInfo>(ir_->payload(i).extra);
     const auto kids   = ir_->region(fi.children); // FunctionId u32s
     auto*      ptr_ty = llvm::PointerType::getUnqual(ctx_);
@@ -104,8 +104,8 @@ void Backend::lower_fork_inst(Index i) {
     const bool any    = fi.kind == ForkKind::JoinAny;
     // `kill` can abort the parent with children still live, so with process control every kind
     // uses a heap refcounted record to avoid a use-after-free.
-    const bool heap   = fi.kind != ForkKind::Join || design_uses_process_;
-    auto*      rty    = fork_record_ty(heap);
+    const bool heap   = fi.kind != ForkKind::Join || design_.design_uses_process_;
+    auto*      rty    = design_.fork_record_ty(heap);
 
     llvm::Value* rec = nullptr;
     if (heap) {
@@ -115,7 +115,7 @@ void Backend::lower_fork_inst(Index i) {
         b_.CreateStore(b_.getInt32(width + 1), b_.CreateStructGEP(rty, rec, 3));
         // Published in a frame slot so an abort can find the record (emit_fork_record_abandon).
         // Only for a parking kind: join_none has no suspend for an abort to land in (LRM 13.4.4).
-        if (design_uses_process_ && !none) {
+        if (design_.design_uses_process_ && !none) {
             b_.CreateStore(rec, fork_live_slot());
         }
     } else {
@@ -147,12 +147,12 @@ void Backend::lower_fork_inst(Index i) {
       !kids.empty() && !mod_.function(static_cast<FunctionId>(static_cast<uint32_t>(kids[0]))).fork_targets.empty();
     const std::string fork_where = trace_here();
     const auto        ramp       = [&](Index kid) {
-        llvm::Function*           cf = sym(fn_decls_[static_cast<uint32_t>(kid)]);
+        llvm::Function*           cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(kid)]);
         std::vector<llvm::Value*> args = argv;
         args[0] = callee_record(static_cast<FunctionId>(static_cast<uint32_t>(kid)));
         llvm::Value* child = b_.CreateCall(cf->getFunctionType(), cf, args);
         emit_trace_spawn(b_, child, RT_TRACE_ORG_FORK, fork_where, in_coroutine_body() ? coro().handle : nullptr);
-        if (trace_on() && design_uses_disable_) {
+        if (trace_on() && design_.design_uses_disable_) {
             for (const uint32_t t : mod_.function(static_cast<FunctionId>(static_cast<uint32_t>(kid))).fork_targets) {
                 emit_trace_block(child, disable_head_ptr(b_, t), RT_TRACE_BLOCK_INHERIT);
             }
@@ -167,7 +167,7 @@ void Backend::lower_fork_inst(Index i) {
     }
     // Children running inline execute with the flag clear. Hold it set to prevent a force-wake
     // from pushing a second copy while this body is on the stack.
-    if (!none && park_claim_wanted() && sched_ptr_ != nullptr) {
+    if (!none && design_.park_claim_wanted() && sched_ptr_ != nullptr) {
         b_.CreateStore(b_.getInt64(1), sched_ptr_);
     }
     uint32_t next_child = 0;
@@ -226,7 +226,7 @@ void Backend::lower_fork_inst(Index i) {
         b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(rty, rec, 1));
         // Hold the flag set: the child's wake is unconditional, but a force-wake (kill,
         // disable) must stand down rather than push a second copy.
-        if (park_claim_wanted() && sched_ptr_ != nullptr) {
+        if (design_.park_claim_wanted() && sched_ptr_ != nullptr) {
             b_.CreateStore(b_.getInt64(1), sched_ptr_);
         }
         emit_suspend("fork.join.resume", { .kind = RT_TRACE_CTL_JOIN, .rec = rec });
@@ -239,7 +239,7 @@ void Backend::lower_fork_inst(Index i) {
     }
     // Drop our reference to the heap record. `join` has no refcount.
     if (heap) {
-        if (design_uses_process_ && !none) {
+        if (design_.design_uses_process_ && !none) {
             b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), fork_live_slot());
         }
         emit_fork_record_release(b_, rec);
@@ -248,16 +248,16 @@ void Backend::lower_fork_inst(Index i) {
 
 // Remote `disable` (LRM 9.6.2): wake the target activation exactly once. On a #delay, claim the
 // park record so the timer does not push a second copy. Otherwise use the scheduled flag.
-void Backend::lower_disable_remote(Index i) {
+void BodyEmitter::lower_disable_remote(Index i) {
     lower_disable_list(ir_->payload(i).label);
 }
 
 // Force-wake the activation `node` exactly once, then branch to `after`. On a #delay, claim the
 // per-arm heap park record (field 4): the trampoline skips if claimed. Otherwise use the
 // scheduled flag. Shared by remote `disable` (LRM 9.6.2), `kill`, and `disable fork` (LRM 9.7, 9.6.3).
-void Backend::emit_node_force_wake(llvm::Value* node, llvm::Value* hdl, llvm::BasicBlock* after) {
-    auto* nty    = disable_node_ty();
-    auto* aw     = awaiter_ty();
+void BodyEmitter::emit_node_force_wake(llvm::Value* node, llvm::Value* hdl, llvm::BasicBlock* after) {
+    auto* nty    = design_.disable_node_ty();
+    auto* aw     = design_.awaiter_ty();
     auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto* null   = llvm::ConstantPointerNull::get(ptr_ty);
     auto* fn     = b_.GetInsertBlock()->getParent();
@@ -290,8 +290,8 @@ void Backend::emit_node_force_wake(llvm::Value* node, llvm::Value* hdl, llvm::Ba
     b_.CreateBr(after);
 }
 
-void Backend::lower_disable_list(uint32_t target) {
-    auto* nty    = disable_node_ty();
+void BodyEmitter::lower_disable_list(uint32_t target) {
+    auto* nty    = design_.disable_node_ty();
     auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
     auto* null   = llvm::ConstantPointerNull::get(ptr_ty);
     auto* fn     = b_.GetInsertBlock()->getParent();
@@ -323,7 +323,7 @@ void Backend::lower_disable_list(uint32_t target) {
     b_.CreateCondBr(mine, step, self);
 
     b_.SetInsertPoint(self);
-    if (design_uses_status_ && design_uses_suspend_) {
+    if (design_.design_uses_status_ && design_.design_uses_suspend_) {
         // A suspended thread is terminated here directly (not via force-wake) and pushed to abort.
         auto*        kill  = llvm::BasicBlock::Create(ctx_, "disable.kill.suspended", fn);
         auto*        force = llvm::BasicBlock::Create(ctx_, "disable.force", fn);
@@ -356,13 +356,13 @@ void Backend::lower_disable_list(uint32_t target) {
 }
 
 // If a `disable` marked this activation while parked, leave through the epilogue.
-void Backend::emit_task_abort_poll() {
+void BodyEmitter::emit_task_abort_poll() {
     if (coro().disable_node == nullptr && coro().fork_disable_nodes.empty()) {
         return;
     }
     auto*      fn   = b_.GetInsertBlock()->getParent();
     const auto poll = [&](llvm::Value* node) {
-        llvm::Value* abort = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5));
+        llvm::Value* abort = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), node, 5));
         auto*        cont  = llvm::BasicBlock::Create(ctx_, "disable.task.resume", fn);
         b_.CreateCondBr(b_.CreateICmpNE(abort, b_.getInt32(0)), leave_blocks(0, coro().epilogue_bb), cont);
         b_.SetInsertPoint(cont);
@@ -377,14 +377,14 @@ void Backend::emit_task_abort_poll() {
 
 // After a suspend in a remotely-named block: take the structured exit if a `disable` marked us.
 // Runs after the suspending op's own resume bookkeeping (after bucket compaction).
-void Backend::emit_disable_poll() {
+void BodyEmitter::emit_disable_poll() {
     auto* fn = b_.GetInsertBlock()->getParent();
     for (size_t j = 0; j < block_targets_.size(); ++j) {
         if (block_targets_[j].remote == kNoDisableTarget) {
             continue;
         }
         llvm::Value* pend =
-          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), block_targets_[j].node, 5));
+          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), block_targets_[j].node, 5));
         auto* cont = llvm::BasicBlock::Create(ctx_, "disable.resume", fn);
         // Leaving block j leaves every inner block too; a thread's outermost block exits as KILLED.
         llvm::BasicBlock* to = block_targets_[j].ends_thread ? disable_kill_landing(j) : block_targets_[j].end;
@@ -396,8 +396,8 @@ void Backend::emit_disable_poll() {
 
 // Whether a `disable` of `blk` ends this thread (LRM 9.7, 9.6.3). True when the block is the
 // entire thread body. A self-disable counts equally.
-bool Backend::thread_ends_with_block(Index blk) const {
-    if (!design_uses_status_ || pcb_ == nullptr || !coro_.has_value() || !block_targets_.empty()) {
+bool BodyEmitter::thread_ends_with_block(Index blk) const {
+    if (!design_.design_uses_status_ || pcb_ == nullptr || !coro_.has_value() || !block_targets_.empty()) {
         return false;
     }
     if (!(in_subroutine() ? cur_fn_->is_fork_child : runs_once_)) {
@@ -414,7 +414,7 @@ bool Backend::thread_ends_with_block(Index blk) const {
     return found;
 }
 
-llvm::BasicBlock* Backend::disable_kill_landing(size_t j) {
+llvm::BasicBlock* BodyEmitter::disable_kill_landing(size_t j) {
     OpenNamedBlock& blk = block_targets_[j];
     if (blk.kill == nullptr) {
         blk.kill = llvm::BasicBlock::Create(ctx_, "disable.kill", b_.GetInsertBlock()->getParent());
@@ -427,7 +427,7 @@ llvm::BasicBlock* Backend::disable_kill_landing(size_t j) {
     return blk.kill;
 }
 
-const Function* Backend::direct_task_callee() const {
+const Function* BodyEmitter::direct_task_callee() const {
     const Function* callee = nullptr;
     for (const Index k : ir_->root()) {
         if (ir_->tag(k) == Inst::Tag::TaskCall && callee == nullptr) {
@@ -442,14 +442,14 @@ const Function* Backend::direct_task_callee() const {
 
 // Set ABORT on the control block when a `disable` ended this fork child (LRM 9.6.2), so the
 // following completion publishes KILLED.
-void Backend::emit_proc_disable_kill() {
-    if (!design_uses_status_ || pcb_ == nullptr) {
+void BodyEmitter::emit_proc_disable_kill() {
+    if (!design_.design_uses_status_ || pcb_ == nullptr) {
         return;
     }
     llvm::Value* hit  = nullptr;
     const auto   fold = [&](llvm::Value* node) {
         llvm::Value* mark = b_.CreateICmpNE(
-          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5)), b_.getInt32(0));
+          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), node, 5)), b_.getInt32(0));
         hit = hit == nullptr ? mark : b_.CreateOr(hit, mark);
     };
     if (coro().disable_node != nullptr) {
@@ -476,38 +476,38 @@ void Backend::emit_proc_disable_kill() {
 }
 
 // Polls after a park: check for a remote `disable` (LRM 9.6.2) or `kill` (LRM 9.7).
-void Backend::emit_resume_polls() {
+void BodyEmitter::emit_resume_polls() {
     if (!coro_.has_value()) {
         return; // a function's fork is a join_none (LRM 13.4.4), which does not park
     }
-    if (design_uses_suspend_ && design_uses_process_ && pcb_ != nullptr && proc_abort_exit() != nullptr) {
+    if (design_.design_uses_suspend_ && design_.design_uses_process_ && pcb_ != nullptr && proc_abort_exit() != nullptr) {
         emit_polls_with_suspend();
         return;
     }
-    if (design_uses_disable_) {
+    if (design_.design_uses_disable_) {
         emit_disable_poll();
         emit_task_abort_poll();
     }
-    if (design_uses_process_) {
+    if (design_.design_uses_process_) {
         emit_proc_abort_poll();
     }
 }
 
 // Whether an abort (kill, disable fork, remote disable) has landed while this activation was
 // parked. Used by retry-loop ops (await, wait fork) that re-park before reaching lower_region's poll.
-llvm::Value* Backend::emit_abort_pending() {
+llvm::Value* BodyEmitter::emit_abort_pending() {
     llvm::Value* any = nullptr;
     const auto   fold = [&](llvm::Value* bit) {
         any = any == nullptr ? bit : b_.CreateOr(any, bit);
     };
-    if (design_uses_process_ && pcb_ != nullptr) {
+    if (design_.design_uses_process_ && pcb_ != nullptr) {
         llvm::Value* ctl = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
         fold(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)));
     }
-    if (design_uses_disable_) {
+    if (design_.design_uses_disable_) {
         const auto node_abort = [&](llvm::Value* node) {
             llvm::Value* mark = b_.CreateLoad(
-              b_.getInt32Ty(), b_.CreateStructGEP(disable_node_ty(), node, 5));
+              b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), node, 5));
             fold(b_.CreateICmpNE(mark, b_.getInt32(0)));
         };
         if (coro().disable_node != nullptr) {
@@ -525,7 +525,7 @@ llvm::Value* Backend::emit_abort_pending() {
     return any;
 }
 
-void Backend::emit_wait_abort_exit(llvm::BasicBlock* leave) {
+void BodyEmitter::emit_wait_abort_exit(llvm::BasicBlock* leave) {
     llvm::Value* pend = emit_abort_pending();
     if (pend == nullptr) {
         return;
@@ -539,26 +539,26 @@ void Backend::emit_wait_abort_exit(llvm::BasicBlock* leave) {
 // -- Process control (the `process` class, LRM 9.7) --
 // A thread's control block: { i32 ctl, i32 refs, ptr acts, ptr waiters, ptr rng, ptr join_rec,
 // ptr obj, ptr parent, ptr first_child, ptr next_sib, ptr prev_sib }. Native storage; not traced.
-llvm::StructType* Backend::pcb_ty() {
+llvm::StructType* Emitter::pcb_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     auto* i32 = b_.getInt32Ty();
     return llvm::StructType::get(ctx_,
                                 { i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr });
 }
 
-llvm::Value* Backend::proc_arg() {
+llvm::Value* BodyEmitter::proc_arg() {
     return pcb_ != nullptr ? pcb_
                            : static_cast<llvm::Value*>(
                                llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)));
 }
 
-llvm::Value* Backend::pcb_field(llvm::Value* pcb, uint32_t field) {
+llvm::Value* BodyEmitter::pcb_field(llvm::Value* pcb, uint32_t field) {
     return b_.CreateStructGEP(pcb_ty(), pcb, field);
 }
 
 // Static control blocks: one per process, constant address. The initializer carries the starting
 // state so no startup code is needed; every block is valid from time zero.
-llvm::GlobalVariable* Backend::proc_pcb_table() {
+llvm::GlobalVariable* Emitter::proc_pcb_table() {
     if (decls_.proc_pcb_gv == nullptr) {
         const auto n  = std::max<size_t>(mod_.processes().size(), 1);
         auto*      ty = llvm::ArrayType::get(pcb_ty(), n);
@@ -573,36 +573,36 @@ llvm::GlobalVariable* Backend::proc_pcb_table() {
         auto* one = llvm::ConstantStruct::get(pcb_ty(), fields);
         decls_.proc_pcb_arr_ty = ty;
         decls_.proc_pcb_gv =
-          new llvm::GlobalVariable(root_env_->llmod, ty, false, llvm::GlobalValue::InternalLinkage,
+          new llvm::GlobalVariable(root_env_.llmod, ty, false, llvm::GlobalValue::InternalLinkage,
                                    llvm::ConstantArray::get(ty, std::vector<llvm::Constant*>(n, one)),
                                    "clotho.proc_pcb");
     }
     return decls_.proc_pcb_gv;
 }
 
-llvm::Value* Backend::proc_index_value(uint32_t k) {
-    const uint32_t pa = sched_state_.proc_sched_anchor[k];
-    if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr && anchors_[pa].n_proc != 0) {
-        Anchor& a = anchors_[pa];
-        return ctx_field(a, a.ctx_proc_base + sched_state_.proc_sched_ord[k], b_.getInt32Ty());
+llvm::Value* BodyEmitter::proc_index_value(uint32_t k) {
+    const uint32_t pa = design_.sched_state_.proc_sched_anchor[k];
+    if (pa != SignalSlot::no_anchor && pa == own_anchor_ && own_ctx_ != nullptr && design_.anchors_[pa].n_proc != 0) {
+        Anchor& a = design_.anchors_[pa];
+        return ctx_field(a, a.ctx_proc_base + design_.sched_state_.proc_sched_ord[k], b_.getInt32Ty());
     }
     if (pa != SignalSlot::no_anchor) {
-        taint("names a process of another instance");
+        design_.taint("names a process of another instance");
     }
     return b_.getInt32(k);
 }
 
-llvm::Value* Backend::proc_pcb_slot(uint32_t proc_index) {
+llvm::Value* BodyEmitter::proc_pcb_slot(uint32_t proc_index) {
     auto* gv = proc_pcb_table();
-    return b_.CreateInBoundsGEP(decls_.proc_pcb_arr_ty, sym(gv), { b_.getInt32(0), proc_index_value(proc_index) });
+    return b_.CreateInBoundsGEP(decls_.proc_pcb_arr_ty, design_.sym(gv), { b_.getInt32(0), proc_index_value(proc_index) });
 }
 
 // Termination root for each program instance (LRM 24.3). Every program `initial` hands its
 // children here on exit, so rt_proc_adopt's subtree is exactly the set LRM 24.3 names for the
 // implicit $finish. Parentless `initial`s stay off the kill walk so they end normally.
-llvm::Value* Backend::program_root_pcb(llvm::Value* inst) {
+llvm::Value* BodyEmitter::program_root_pcb(llvm::Value* inst) {
     if (decls_.program_root_gv == nullptr) {
-        const auto                   n    = std::max<size_t>(sched_state_.program_inst_procs.size(), 1);
+        const auto                   n    = std::max<size_t>(design_.sched_state_.program_inst_procs.size(), 1);
         auto*                        ty   = llvm::ArrayType::get(pcb_ty(), n);
         auto*                        i32  = b_.getInt32Ty();
         auto*                        ptr  = llvm::PointerType::getUnqual(ctx_);
@@ -615,19 +615,19 @@ llvm::Value* Backend::program_root_pcb(llvm::Value* inst) {
         auto* one            = llvm::ConstantStruct::get(pcb_ty(), fields);
         decls_.program_root_arr_ty = ty;
         decls_.program_root_gv =
-          new llvm::GlobalVariable(root_env_->llmod,
+          new llvm::GlobalVariable(root_env_.llmod,
                                    ty,
                                    false,
                                    llvm::GlobalValue::InternalLinkage,
                                    llvm::ConstantArray::get(ty, std::vector<llvm::Constant*>(n, one)),
                                    "clotho.program_root");
     }
-    return b_.CreateInBoundsGEP(decls_.program_root_arr_ty, sym(decls_.program_root_gv), { b_.getInt32(0), inst });
+    return b_.CreateInBoundsGEP(decls_.program_root_arr_ty, design_.sym(decls_.program_root_gv), { b_.getInt32(0), inst });
 }
 
 // Move this thread's state from `from` to `to` (LRM 9.7). Conditional, not unconditional: an
 // unconditional store would erase a SUSPENDED or KILLED set by another thread.
-void Backend::emit_proc_state(uint32_t from, uint32_t to) {
+void BodyEmitter::emit_proc_state(uint32_t from, uint32_t to) {
     if (pcb_ == nullptr) {
         return;
     }
@@ -641,7 +641,7 @@ void Backend::emit_proc_state(uint32_t from, uint32_t to) {
     b_.CreateStore(b_.CreateSelect(is, moved, cur), p);
 }
 
-uint32_t Backend::proc_status_notify() const {
+uint32_t Emitter::proc_status_notify() const {
     for (const Ref r : mod_.process_classes()) {
         if (const ChangeNotify* cn = mod_.change_notify(r, 0); cn != nullptr && cn->shared != kNoNotify) {
             return cn->shared;
@@ -651,7 +651,7 @@ uint32_t Backend::proc_status_notify() const {
 }
 
 // Wake waiters on `status()` (LRM 9.7, 9.4.2, 9.4.3). One notifier serves all threads.
-void Backend::emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_flag) {
+void BodyEmitter::emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_flag) {
     const uint32_t k = proc_status_notify();
     if (k == kNoNotify) {
         return;
@@ -663,7 +663,7 @@ void Backend::emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_flag) 
     llvm::Value* obj  = b_.CreateLoad(ptr, pcb_field(pcb, kPcbObj));
     b_.CreateCondBr(b_.CreateICmpNE(obj, llvm::ConstantPointerNull::get(ptr)), fire, cont);
     b_.SetInsertPoint(fire);
-    llvm::Value* ev = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), chg_shared_slot(k)));
+    llvm::Value* ev = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), design_.chg_shared_slot(k)));
     emit_event_wake_list(ev, { .kind = RT_TRACE_EVENT, .obj = ev }, skip_flag);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
@@ -671,7 +671,7 @@ void Backend::emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_flag) 
 
 // Notify status waiters only on the first park since RUNNING: notifying every park would let
 // two threads waiting on each other's status wake each other indefinitely.
-void Backend::emit_proc_park_notify() {
+void BodyEmitter::emit_proc_park_notify() {
     if (pcb_ == nullptr || proc_status_notify() == kNoNotify) {
         return;
     }
@@ -695,7 +695,7 @@ void Backend::emit_proc_park_notify() {
 // The `process` object naming `pcb`, created on first demand. One per thread keeps handle
 // identity a pointer compare. The memo is weak (PCB is native storage); a dropped handle lets
 // the object die.
-llvm::Value* Backend::emit_proc_object(llvm::Value* pcb, Ref class_ref) {
+llvm::Value* BodyEmitter::emit_proc_object(llvm::Value* pcb, Ref class_ref) {
     assert(mod_.is_process_class(class_ref) && "a process object is an instance of the process class");
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* ptr   = llvm::PointerType::getUnqual(ctx_);
@@ -708,9 +708,9 @@ llvm::Value* Backend::emit_proc_object(llvm::Value* pcb, Ref class_ref) {
     b_.CreateCondBr(b_.CreateICmpEQ(have, null), make, done);
 
     b_.SetInsertPoint(make);
-    llvm::Type*  body_ty = class_body_ty(class_ref);
+    llvm::Type*  body_ty = design_.class_body_ty(class_ref);
     llvm::Value* obj     = emit_gc_alloc_fast(class_ref, nullptr);
-    b_.CreateStore(class_vptr(class_ref), b_.CreateStructGEP(body_ty, obj, 0));
+    b_.CreateStore(design_.class_vptr(class_ref), b_.CreateStructGEP(body_ty, obj, 0));
     // The PCB pointer stored as chandle (not a class handle; collector never follows it).
     b_.CreateStore(b_.CreatePtrToInt(pcb, b_.getInt64Ty()), b_.CreateStructGEP(body_ty, obj, 1));
     b_.CreateStore(obj, slot);
@@ -725,19 +725,19 @@ llvm::Value* Backend::emit_proc_object(llvm::Value* pcb, Ref class_ref) {
     return b_.CreatePtrToInt(result, b_.getInt64Ty());
 }
 
-llvm::Value* Backend::proc_pcb_of(llvm::Value* handle, Index at) {
+llvm::Value* BodyEmitter::proc_pcb_of(llvm::Value* handle, Index at) {
     emit_null_handle_check(handle, at);
     llvm::Value* obj = b_.CreateIntToPtr(handle, raw_ptr_ty());
     llvm::Value* w = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(proc_obj_body_ty(), obj, 1));
     return b_.CreateIntToPtr(w, raw_ptr_ty());
 }
 
-llvm::StructType* Backend::proc_obj_body_ty() {
+llvm::StructType* Emitter::proc_obj_body_ty() {
     return llvm::StructType::get(ctx_, { llvm::PointerType::getUnqual(ctx_), b_.getInt64Ty() });
 }
 
 // Wake every thread parked in `p.await()`. Reads `next` before the wake; uses the scheduled flag.
-void Backend::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
+void BodyEmitter::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = event_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -776,7 +776,7 @@ void Backend::emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who) {
 }
 
 // End the calling thread: publish final state, re-parent children, wake awaiters.
-void Backend::emit_proc_complete() {
+void BodyEmitter::emit_proc_complete() {
     if (pcb_ == nullptr) {
         return;
     }
@@ -793,11 +793,11 @@ void Backend::emit_proc_complete() {
 
 // Publish this activation on its thread's activation stack (LRM 9.7). Uses disable_node_ty so
 // the same force-wake protocol serves both activation lists and block targets.
-void Backend::emit_pcb_acts_link() {
+void BodyEmitter::emit_pcb_acts_link() {
     if (pcb_ == nullptr || !coro_.has_value()) {
         return;
     }
-    auto* nty  = disable_node_ty();
+    auto* nty  = design_.disable_node_ty();
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -824,11 +824,11 @@ void Backend::emit_pcb_acts_link() {
     b_.CreateStore(coro().acts_node, headp);
 }
 
-void Backend::emit_pcb_acts_unlink() {
+void BodyEmitter::emit_pcb_acts_unlink() {
     if (pcb_ == nullptr || coro().acts_node == nullptr) {
         return;
     }
-    auto* nty  = disable_node_ty();
+    auto* nty  = design_.disable_node_ty();
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -857,7 +857,7 @@ void Backend::emit_pcb_acts_unlink() {
 
 // The exit block when this thread is killed. A process body takes the final-suspend path; a
 // task or fork child takes the ordinary epilogue. Null in a function (no park point).
-llvm::BasicBlock* Backend::proc_abort_exit() const {
+llvm::BasicBlock* BodyEmitter::proc_abort_exit() const {
     if (kind_ == BodyKind::Task) {
         return coro().epilogue_bb;
     }
@@ -868,7 +868,7 @@ llvm::BasicBlock* Backend::proc_abort_exit() const {
     return coro().program_end_bb != nullptr ? coro().program_end_bb : coro().final_bb;
 }
 
-void Backend::emit_proc_abort_poll() {
+void BodyEmitter::emit_proc_abort_poll() {
     llvm::BasicBlock* exit = proc_abort_exit();
     if (pcb_ == nullptr || exit == nullptr) {
         return;
@@ -887,7 +887,7 @@ void Backend::emit_proc_abort_poll() {
 // Polls after a park in a design that can suspend threads (LRM 9.7). Tests suspension before
 // `disable` polls (a mark is taken when the thread runs again). Holds the flag set across the
 // re-park to prevent a force-wake from pushing a second copy.
-void Backend::emit_polls_with_suspend() {
+void BodyEmitter::emit_polls_with_suspend() {
     llvm::BasicBlock* exit = proc_abort_exit();
     auto*             fn   = b_.GetInsertBlock()->getParent();
     auto*             i32  = b_.getInt32Ty();
@@ -919,7 +919,7 @@ void Backend::emit_polls_with_suspend() {
     b_.CreateBr(top);
 
     b_.SetInsertPoint(done);
-    if (design_uses_disable_) {
+    if (design_.design_uses_disable_) {
         emit_disable_poll();
         emit_task_abort_poll();
     }
@@ -927,9 +927,9 @@ void Backend::emit_polls_with_suspend() {
 
 // Mark and wake the subtree for kill/disable fork (LRM 9.7, 9.6.3). The calling thread takes
 // its own abort exit directly; a thread in the suspension loop is pushed (like `resume` does).
-void Backend::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_on_self) {
+void BodyEmitter::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_on_self) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
-    auto* nty  = disable_node_ty();
+    auto* nty  = design_.disable_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
 
@@ -960,7 +960,7 @@ void Backend::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_o
     b_.SetInsertPoint(wake);
     llvm::Value* hdl = b_.CreateLoad(ptr, b_.CreateStructGEP(nty, acts, 2));
     emit_trace_abort(hdl, nullptr, RT_TRACE_ABORT_KILL);
-    if (design_uses_suspend_) {
+    if (design_.design_uses_suspend_) {
         auto*        push  = llvm::BasicBlock::Create(ctx_, "kill.suspended", fn);
         auto*        force = llvm::BasicBlock::Create(ctx_, "kill.force", fn);
         llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field(p, kPcbCtl));
@@ -992,13 +992,13 @@ void Backend::lower_proc_kill(llvm::Value* target, bool with_self, bool branch_o
     }
 }
 
-llvm::Value* Backend::proc_wait_node() {
+llvm::Value* BodyEmitter::proc_wait_node() {
     llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
     return ab.CreateAlloca(event_node_ty(), nullptr, "await_node");
 }
 
 // `process::self()`, `p.status()`, `p.get_randstate()` (LRM 9.7).
-void Backend::lower_proc_query(Index i) {
+void BodyEmitter::lower_proc_query(Index i) {
     const auto  info = ir_->extra_data<ProcCtlInfo>(ir_->payload(i).extra);
     const auto  args = ir_->region(info.args);
     auto*       i32  = b_.getInt32Ty();
@@ -1035,7 +1035,7 @@ void Backend::lower_proc_query(Index i) {
 
 // Park while SUSPENDED (LRM 9.7). The source stays armed; `resume` pushes the thread when the
 // condition fires or the delay expires. This loop is dead in a design that never suspends.
-void Backend::emit_proc_park_while_suspended() {
+void BodyEmitter::emit_proc_park_while_suspended() {
     if (pcb_ == nullptr || !coro_.has_value()) {
         return;
     }
@@ -1063,7 +1063,7 @@ void Backend::emit_proc_park_while_suspended() {
 }
 
 // `p.suspend()` (LRM 9.7). On another thread, one store. On this thread, parks immediately.
-void Backend::emit_proc_suspend(llvm::Value* pcb) {
+void BodyEmitter::emit_proc_suspend(llvm::Value* pcb) {
     auto* i32  = b_.getInt32Ty();
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* set  = llvm::BasicBlock::Create(ctx_, "susp.set", fn);
@@ -1091,7 +1091,7 @@ void Backend::emit_proc_suspend(llvm::Value* pcb) {
         auto* mine = llvm::BasicBlock::Create(ctx_, "susp.self", fn);
         b_.CreateCondBr(self, mine, skip);
         b_.SetInsertPoint(mine);
-        assert(design_uses_suspend_ && "a suspend op sets DesignUses::process_suspend");
+        assert(design_.design_uses_suspend_ && "a suspend op sets DesignUses::process_suspend");
         emit_polls_with_suspend();
         b_.CreateBr(skip);
     } else {
@@ -1101,10 +1101,10 @@ void Backend::emit_proc_suspend(llvm::Value* pcb) {
 }
 
 // `p.resume()` (LRM 9.7). Push the thread if its wake already arrived; otherwise resensitize.
-void Backend::emit_proc_resume(llvm::Value* pcb) {
+void BodyEmitter::emit_proc_resume(llvm::Value* pcb) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
-    auto* nty  = disable_node_ty();
+    auto* nty  = design_.disable_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
 
@@ -1143,7 +1143,7 @@ void Backend::emit_proc_resume(llvm::Value* pcb) {
 }
 
 // `wait fork` (LRM 9.6.1): park until every descendant of this thread has completed.
-void Backend::lower_wait_fork() {
+void BodyEmitter::lower_wait_fork() {
     if (pcb_ == nullptr || !coro_.has_value()) {
         throw BackendError{ "internal: `wait fork` with no calling thread" };
     }
@@ -1191,18 +1191,18 @@ void Backend::lower_wait_fork() {
     b_.SetInsertPoint(done);
 }
 
-void Backend::emit_proc_publish_rng() {
+void BodyEmitter::emit_proc_publish_rng() {
     if (pcb_ == nullptr || rng_slot_ == nullptr) {
         return;
     }
     b_.CreateStore(rng_slot_, pcb_field(pcb_, kPcbRng));
 }
 
-llvm::Value* Backend::proc_rng_of(llvm::Value* pcb) {
+llvm::Value* BodyEmitter::proc_rng_of(llvm::Value* pcb) {
     return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), pcb_field(pcb, kPcbRng));
 }
 
-void Backend::lower_proc_ctl(Index i) {
+void BodyEmitter::lower_proc_ctl(Index i) {
     const auto info = ir_->extra_data<ProcCtlInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
     switch (info.op) {
@@ -1254,7 +1254,7 @@ void Backend::lower_proc_ctl(Index i) {
 
 // `p.await()` (LRM 9.7): park until the target thread completes. A loop so a spurious wake
 // re-tests.
-void Backend::lower_proc_wait(Index i) {
+void BodyEmitter::lower_proc_wait(Index i) {
     const auto info = ir_->extra_data<ProcCtlInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
     if (info.op == ProcOp::WaitFork) {
@@ -1328,7 +1328,7 @@ void Backend::lower_proc_wait(Index i) {
     b_.SetInsertPoint(done);
 }
 
-void Backend::emit_proc_unlink_node(llvm::Value* node) {
+void BodyEmitter::emit_proc_unlink_node(llvm::Value* node) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = event_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -1365,14 +1365,14 @@ void Backend::emit_proc_unlink_node(llvm::Value* node) {
 // A `semaphore` or `mailbox` is an ordinary class object; its wait queues are two-word FIFO
 // (head, tail) members the collector never sees. The node is an event waiter node plus the
 // two queue words, so `Leave` can repair the tail.
-llvm::StructType* Backend::sync_node_ty() {
+llvm::StructType* Emitter::sync_node_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, ptr });
 }
 
 // Frame-resident sync wait node, hoisted to the ramp so CoroSplit spills it. Zeroed at
 // allocation because the enqueue guard reads `q_head` before anything has written it.
-llvm::Value* Backend::sync_wait_node(uint32_t site) {
+llvm::Value* BodyEmitter::sync_wait_node(uint32_t site) {
     auto [it, fresh] = coro().sync_nodes.try_emplace(site, nullptr);
     if (fresh) {
         llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
@@ -1384,21 +1384,21 @@ llvm::Value* Backend::sync_wait_node(uint32_t site) {
     return it->second;
 }
 
-llvm::Value* Backend::sync_word_ptr(Index lv) {
+llvm::Value* BodyEmitter::sync_word_ptr(Index lv) {
     return lv_handle_ptr(place(lv, Access::Read), HandleUse::Place);
 }
 
-llvm::Value* Backend::sync_word_load(llvm::Value* word) {
+llvm::Value* BodyEmitter::sync_word_load(llvm::Value* word) {
     return b_.CreateIntToPtr(b_.CreateLoad(b_.getInt64Ty(), word), llvm::PointerType::getUnqual(ctx_));
 }
 
-void Backend::sync_word_store(llvm::Value* word, llvm::Value* node) {
+void BodyEmitter::sync_word_store(llvm::Value* word, llvm::Value* node) {
     b_.CreateStore(b_.CreatePtrToInt(node, b_.getInt64Ty()), word);
 }
 
 // Link `node` at the tail (FIFO, LRM 15.3.3 / 15.4.5). A node already on the queue is left
 // in place: a woken waiter that re-tests must not go to the back of the line.
-void Backend::emit_sync_enqueue(llvm::Value* node, llvm::Value* qhead, llvm::Value* qtail) {
+void BodyEmitter::emit_sync_enqueue(llvm::Value* node, llvm::Value* qhead, llvm::Value* qtail) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = sync_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -1433,7 +1433,7 @@ void Backend::emit_sync_enqueue(llvm::Value* node, llvm::Value* qhead, llvm::Val
     b_.SetInsertPoint(done);
 }
 
-void Backend::emit_sync_unlink(llvm::Value* node) {
+void BodyEmitter::emit_sync_unlink(llvm::Value* node) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = sync_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -1482,7 +1482,7 @@ void Backend::emit_sync_unlink(llvm::Value* node) {
 
 // Wake the queue's head, or every waiter. Each woken thread re-tests; a spurious wake costs
 // one activation.
-void Backend::emit_sync_wake(llvm::Value* qhead, bool all) {
+void BodyEmitter::emit_sync_wake(llvm::Value* qhead, bool all) {
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* nty  = sync_node_ty();
     auto* null = llvm::ConstantPointerNull::get(ptr);
@@ -1537,7 +1537,7 @@ void Backend::emit_sync_wake(llvm::Value* qhead, bool all) {
 
 // Park on a sync queue. The abort test is here rather than lower_region's poll because the
 // retest loop re-parks without reaching the instruction end.
-void Backend::lower_sync_wait(Index i) {
+void BodyEmitter::lower_sync_wait(Index i) {
     if (!coro_.has_value() || sched_ptr_ == nullptr) {
         throw BackendError{ "internal: a blocking synchronization method with no thread" };
     }
@@ -1570,7 +1570,7 @@ void Backend::lower_sync_wait(Index i) {
     set_value(i, two_val(head));
 }
 
-void Backend::lower_sync_ctl(Index i) {
+void BodyEmitter::lower_sync_ctl(Index i) {
     const auto info = ir_->extra_data<SyncInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
     if (args.size() != 2) {
@@ -1594,7 +1594,7 @@ void Backend::lower_sync_ctl(Index i) {
     }
 }
 
-llvm::GlobalVariable* Backend::disable_table(llvm::GlobalVariable*& gv,
+llvm::GlobalVariable* Emitter::disable_table(llvm::GlobalVariable*& gv,
                                              const char*            name,
                                              llvm::Type*            elem,
                                              llvm::Constant*        init) {
@@ -1602,40 +1602,40 @@ llvm::GlobalVariable* Backend::disable_table(llvm::GlobalVariable*& gv,
         const auto n  = static_cast<size_t>(mod_.disable_targets);
         auto*      ty = llvm::ArrayType::get(elem, n);
         // Defined in the root unit and referenced through sym() to avoid cross-module references.
-        gv = new llvm::GlobalVariable(root_env_->llmod, ty, false, llvm::GlobalValue::InternalLinkage,
+        gv = new llvm::GlobalVariable(root_env_.llmod, ty, false, llvm::GlobalValue::InternalLinkage,
                                       llvm::ConstantArray::get(ty, std::vector<llvm::Constant*>(n, init)),
                                       std::string("clotho.disable.") + name);
     }
     return gv;
 }
 
-llvm::Value* Backend::disable_target_value(uint32_t t) {
-    const auto [owner, ordinal] = disable_owner_.at(t);
+llvm::Value* BodyEmitter::disable_target_value(uint32_t t) {
+    const auto [owner, ordinal] = design_.disable_owner_.at(t);
     if (owner == SignalSlot::no_anchor) {
         return b_.getInt32(t);
     }
     if (owner == own_anchor_ && own_ctx_ != nullptr) {
-        Anchor& a = anchors_[owner];
+        Anchor& a = design_.anchors_[owner];
         return ctx_field(a, a.ctx_dis_base + ordinal, b_.getInt32Ty());
     }
-    taint("names a disable target of another instance");
+    design_.taint("names a disable target of another instance");
     return b_.getInt32(t);
 }
 
-llvm::Value* Backend::disable_slot(llvm::IRBuilder<>&     b,
+llvm::Value* BodyEmitter::disable_slot(llvm::IRBuilder<>&     b,
                                    llvm::GlobalVariable*& gv,
                                    const char*            name,
                                    llvm::Type*            elem,
                                    llvm::Constant*        init,
                                    uint32_t               target) {
     auto* ty = llvm::ArrayType::get(elem, static_cast<size_t>(mod_.disable_targets));
-    return b.CreateInBoundsGEP(ty, sym(disable_table(gv, name, elem, init)),
+    return b.CreateInBoundsGEP(ty, design_.sym(disable_table(gv, name, elem, init)),
                                { b.getInt32(0), disable_target_value(target) });
 }
 
 // One live activation of a disable-targeted task (LRM 9.6.2): { next, prev, handle, park_slot,
 // sched_flag, abort }. A list (not a single slot) is what 'all activations' requires.
-llvm::StructType* Backend::disable_node_ty() {
+llvm::StructType* DesignEmitter::disable_node_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     // With process suspend and status: add the PCB for disable-of-suspended-thread handling.
     if (design_uses_status_ && design_uses_suspend_) {
@@ -1644,13 +1644,13 @@ llvm::StructType* Backend::disable_node_ty() {
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, b_.getInt32Ty() });
 }
 
-llvm::Value* Backend::disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t) {
+llvm::Value* BodyEmitter::disable_head_ptr(llvm::IRBuilder<>& b, uint32_t t) {
     auto* ptr_ty = llvm::PointerType::getUnqual(ctx_);
     return disable_slot(b, decls_.disable_head_gv, "head", ptr_ty, llvm::ConstantPointerNull::get(ptr_ty), t);
 }
 
-void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag, bool ends_thread) {
-    auto* nty  = disable_node_ty();
+void BodyEmitter::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value* flag, bool ends_thread) {
+    auto* nty  = design_.disable_node_ty();
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -1661,7 +1661,7 @@ void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value*
     b_.CreateStore(awaiter(), b_.CreateStructGEP(nty, node, 3));
     b_.CreateStore(flag != nullptr ? flag : sched_ptr_, b_.CreateStructGEP(nty, node, 4));
     b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(nty, node, 5));
-    if (design_uses_status_ && design_uses_suspend_) {
+    if (design_.design_uses_status_ && design_.design_uses_suspend_) {
         b_.CreateStore(ends_thread && pcb_ != nullptr ? static_cast<llvm::Value*>(pcb_) : null,
                        b_.CreateStructGEP(nty, node, 6));
     }
@@ -1679,8 +1679,8 @@ void Backend::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Value*
     emit_trace_block(coro().handle, head, flag != nullptr ? RT_TRACE_BLOCK_RAMP : RT_TRACE_BLOCK_ENTER);
 }
 
-void Backend::emit_disable_unlink(uint32_t target, llvm::Value* node) {
-    auto* nty  = disable_node_ty();
+void BodyEmitter::emit_disable_unlink(uint32_t target, llvm::Value* node) {
+    auto* nty  = design_.disable_node_ty();
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* null = llvm::ConstantPointerNull::get(ptr);
     auto* fn   = b_.GetInsertBlock()->getParent();

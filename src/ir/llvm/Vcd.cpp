@@ -1,5 +1,5 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
@@ -83,12 +83,12 @@ uint32_t vcd_scope_kind(DumpScope::Kind kind) {
 
 } // namespace
 
-llvm::Constant* Backend::vcd_active_gv() {
+llvm::Constant* Emitter::vcd_active_gv() {
     return env_->llmod.getOrInsertGlobal("rt_vcd_active", b_.getInt8Ty());
 }
 
 // `make_args` runs inside the taken branch to keep index loads off the inactive path.
-void Backend::emit_guarded_vcd_touch(llvm::FunctionCallee                                     fn,
+void BodyEmitter::emit_guarded_vcd_touch(llvm::FunctionCallee                                     fn,
                                      llvm::function_ref<llvm::SmallVector<llvm::Value*, 2>()> make_args,
                                      llvm::Value*                                             extra) {
     llvm::Function*   f      = b_.GetInsertBlock()->getParent();
@@ -107,7 +107,7 @@ void Backend::emit_guarded_vcd_touch(llvm::FunctionCallee                       
 }
 
 // Scan function bodies too because $dumpfile/$dumpvars may live in a task.
-bool Backend::design_uses_vcd() const {
+bool Emitter::design_uses_vcd() const {
     const auto scan = [](const Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             switch (ir.tag(static_cast<Index>(k))) {
@@ -136,7 +136,7 @@ bool Backend::design_uses_vcd() const {
 }
 
 // Must stay in lockstep with vcd_plan_var and vcd_plan_scope_tree.
-void Backend::build_vcd_index() {
+void DesignEmitter::build_vcd_index() {
     design_uses_vcd_ = design_uses_vcd();
     if (!design_uses_vcd_) {
         return;
@@ -167,7 +167,7 @@ void Backend::build_vcd_index() {
     }
 }
 
-void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
+void DesignEmitter::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
     const uint32_t aid =
       sc.id < anchor_of_scope_.size() ? anchor_of_scope_[sc.id] : SignalSlot::no_anchor;
     const auto index = [&](Signal sig) {
@@ -219,7 +219,7 @@ void Backend::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
     index_node(index_node, tree, true);
 }
 
-void Backend::vcd_index_signal(Signal sig, uint32_t& next) {
+void DesignEmitter::vcd_index_signal(Signal sig, uint32_t& next) {
     const SignalInfo& info = mod_.signal(sig);
     if (info.name.empty()) {
         return;
@@ -236,39 +236,39 @@ void Backend::vcd_index_signal(Signal sig, uint32_t& next) {
     vcd_index_[static_cast<uint32_t>(sig)] = static_cast<int32_t>(next++);
 }
 
-llvm::Value* Backend::vcd_index_value(Signal sig, int32_t base) {
-    const SignalSlot& s = slot_of(sig);
-    if (s.anchor != SignalSlot::no_anchor && anchors_[s.anchor].first_vcd >= 0) {
-        Anchor& a = anchors_[s.anchor];
+llvm::Value* BodyEmitter::vcd_index_value(Signal sig, int32_t base) {
+    const SignalSlot& s = design_.slot_of(sig);
+    if (s.anchor != SignalSlot::no_anchor && design_.anchors_[s.anchor].first_vcd >= 0) {
+        Anchor& a = design_.anchors_[s.anchor];
         if (def_relative_for(s)) {
             return b_.CreateAdd(ctx_field(a, kCtxFirstVcd, b_.getInt32Ty()),
                                 b_.getInt32(static_cast<uint32_t>(base - a.first_vcd)));
         }
-        if (llvm::Value* port = bound_port(s); port != nullptr && port_of(s)->vcd != no_port_elem) {
-            llvm::Value* index = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(port_of(s)->ty, port, port_of(s)->vcd));
-            assert(base == vcd_index_[static_cast<uint32_t>(sig)]);
+        if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vcd != no_port_elem) {
+            llvm::Value* index = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.port_of(s)->ty, port, design_.port_of(s)->vcd));
+            assert(base == design_.vcd_index_[static_cast<uint32_t>(sig)]);
             return index;
         }
     }
     if (s.anchor != SignalSlot::no_anchor) {
-        taint("names the dump-var index of a signal of one instance");
+        design_.taint("names the dump-var index of a signal of one instance");
     }
     return b_.getInt32(static_cast<uint32_t>(base));
 }
 
 // No-op for non-dumped signals and PreInit stores.
-void Backend::vcd_touch_lvalue(const LValueInfo& lv) {
-    if (!design_uses_vcd_ || silent_stores_ || !lv.is_signal) {
+void BodyEmitter::vcd_touch_lvalue(const LValueInfo& lv) {
+    if (!design_.design_uses_vcd_ || silent_stores_ || !lv.is_signal) {
         return;
     }
     if (vcd_touch_bound(lv.sig)) {
         return;
     }
-    const int32_t base = vcd_index_[static_cast<uint32_t>(lv.sig)];
+    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(lv.sig)];
     if (base < 0) {
         return;
     }
-    const SignalSlot& s = slot_of(lv.sig);
+    const SignalSlot& s = design_.slot_of(lv.sig);
     if (s.is_array) {
         if (lv.path.empty()) {
             emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch_range), [&] {
@@ -295,14 +295,14 @@ void Backend::vcd_touch_lvalue(const LValueInfo& lv) {
     });
 }
 
-void Backend::vcd_touch_signal(Signal sig) {
-    if (!design_uses_vcd_) {
+void BodyEmitter::vcd_touch_signal(Signal sig) {
+    if (!design_.design_uses_vcd_) {
         return;
     }
     if (vcd_touch_bound(sig)) {
         return;
     }
-    const int32_t base = vcd_index_[static_cast<uint32_t>(sig)];
+    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(sig)];
     if (base >= 0) {
         emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
             return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base) };
@@ -310,13 +310,13 @@ void Backend::vcd_touch_signal(Signal sig) {
     }
 }
 
-bool Backend::signal_dumped(Signal sig) const {
+bool DesignEmitter::signal_dumped(Signal sig) const {
     return design_uses_vcd_ && vcd_index_[static_cast<uint32_t>(sig)] >= 0;
 }
 
-bool Backend::vcd_touch_bound(Signal sig) {
-    const SignalSlot& s = slot_of(sig);
-    if (!uniform(sig) || s.is_array || port_of(s) == nullptr || binding_of(s) == no_bind) {
+bool BodyEmitter::vcd_touch_bound(Signal sig) {
+    const SignalSlot& s = design_.slot_of(sig);
+    if (!design_.uniform(sig) || s.is_array || design_.port_of(s) == nullptr || binding_of(s) == no_bind) {
         return false;
     }
     llvm::Function* const f      = b_.GetInsertBlock()->getParent();
@@ -326,7 +326,7 @@ bool Backend::vcd_touch_bound(Signal sig) {
     auto* const           cont   = llvm::BasicBlock::Create(ctx_, "vcd.cont", f);
     b_.CreateCondBr(b_.CreateICmpNE(active, b_.getInt8(0)), chk, cont);
     b_.SetInsertPoint(chk);
-    llvm::Value* const index = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(port_of(s)->ty, bound_port(s), port_of(s)->vcd));
+    llvm::Value* const index = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.port_of(s)->ty, bound_port(s), design_.port_of(s)->vcd));
     b_.CreateCondBr(b_.CreateICmpNE(index, b_.getInt32(~0u)), touch, cont);
     b_.SetInsertPoint(touch);
     b_.CreateCall(RUNTIME_FN(rt_vcd_touch), { index });
@@ -335,21 +335,21 @@ bool Backend::vcd_touch_bound(Signal sig) {
     return true;
 }
 
-void Backend::vcd_touch_array(Signal sig) {
-    if (!design_uses_vcd_) {
+void BodyEmitter::vcd_touch_array(Signal sig) {
+    if (!design_.design_uses_vcd_) {
         return;
     }
-    const int32_t base = vcd_index_[static_cast<uint32_t>(sig)];
+    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(sig)];
     if (base >= 0) {
         emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch_range), [&] {
             return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base),
-                                                       b_.getInt32(slot_of(sig).elem_count) };
+                                                       b_.getInt32(design_.slot_of(sig).elem_count) };
         });
     }
 }
 
-void Backend::vcd_touch_event_obj(llvm::Value* obj) {
-    if (!design_uses_vcd_) {
+void BodyEmitter::vcd_touch_event_obj(llvm::Value* obj) {
+    if (!design_.design_uses_vcd_) {
         return;
     }
     llvm::Value* idx = b_.CreateLoad(b_.getInt32Ty(), event_field(obj, kEventVcd));
@@ -358,11 +358,11 @@ void Backend::vcd_touch_event_obj(llvm::Value* obj) {
     }, b_.CreateICmpSGE(idx, b_.getInt32(0)));
 }
 
-void Backend::vcd_touch_event_unused(Signal sig) {
-    if (!design_uses_vcd_) {
+void BodyEmitter::vcd_touch_event_unused(Signal sig) {
+    if (!design_.design_uses_vcd_) {
         return;
     }
-    const int32_t base = vcd_index_[static_cast<uint32_t>(sig)];
+    const int32_t base = design_.vcd_index_[static_cast<uint32_t>(sig)];
     if (base >= 0) {
         emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
             return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(sig, base) };
@@ -371,7 +371,7 @@ void Backend::vcd_touch_event_unused(Signal sig) {
 }
 
 // forward=1 for string objects; forward=0 for packed-ASCII vectors.
-void Backend::lower_dump_file(Index i) {
+void BodyEmitter::lower_dump_file(Index i) {
     const Index   fname = ir_->payload(i).unary;
     const ValueType fty   = type_of(fname);
     llvm::Value*  path  = nullptr;
@@ -391,20 +391,20 @@ void Backend::lower_dump_file(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_vcd_open), { path, len, b_.getInt32(fwd) });
 }
 
-void Backend::lower_dump_limit(Index i) {
+void BodyEmitter::lower_dump_limit(Index i) {
     const Index n = ir_->payload(i).unary;
     b_.CreateCall(RUNTIME_FN(rt_vcd_limit), { cast(must_of(n), 64, false) });
 }
 
 // Registration runs in root (vcd_register_fn) so unit code names no instance.
-void Backend::lower_dump_vars() {
+void BodyEmitter::lower_dump_vars() {
     b_.CreateCall(RUNTIME_FN(rt_vcd_begin),
                   { wheel_, b_.getInt64(mod_.tick_fs), b_.getInt32(mod_.timeformat_units) });
-    b_.CreateCall(sym(vcd_register_fn()), {});
+    b_.CreateCall(design_.sym(vcd_register_fn()), {});
     b_.CreateCall(RUNTIME_FN(rt_vcd_start), {});
 }
 
-struct Backend::VcdRows {
+struct Emitter::VcdRows {
     enum Kind : uint32_t { Scope, Upscope, Var, Array, Alias };
 
     explicit VcdRows(llvm::Module& m)
@@ -444,27 +444,27 @@ struct Backend::VcdRows {
     std::map<std::string, llvm::Constant*, std::less<>> names;
 };
 
-llvm::Function* Backend::vcd_register_fn() {
+llvm::Function* BodyEmitter::vcd_register_fn() {
     if (decls_.vcd_register_fn != nullptr) {
         return decls_.vcd_register_fn;
     }
     InRoot     in_root(*this);
-    const bool share     = share_active_;
-    const bool verifying = verifying_;
-    share_active_        = false;
-    verifying_           = false;
+    const bool share     = design_.share_active_;
+    const bool verifying = design_.verifying_;
+    design_.share_active_        = false;
+    design_.verifying_           = false;
 
     VcdRows    rows(env_->llmod);
     const auto tops = mod_.tops();
     if (tops.empty()) {
         vcd_plan_scope(rows, mod_.name, kVcdScopeModule);
         for (uint32_t s = 0; s < mod_.signals().size(); ++s) {
-            vcd_plan_var(rows, static_cast<Signal>(s));
+            design_.vcd_plan_var(rows, static_cast<Signal>(s));
         }
         rows.add(VcdRows::Upscope, {});
     } else {
         for (const InstanceScope& top : tops) {
-            vcd_plan_scope_tree(rows, top);
+            design_.vcd_plan_scope_tree(rows, top);
         }
     }
     auto* const arr   = llvm::ArrayType::get(rows.ty, rows.rows.size());
@@ -519,16 +519,16 @@ llvm::Function* Backend::vcd_register_fn() {
     tb.SetInsertPoint(done);
     tb.CreateRetVoid();
 
-    verifying_    = verifying;
-    share_active_ = share;
+    design_.verifying_    = verifying;
+    design_.share_active_ = share;
     return decls_.vcd_register_fn;
 }
 
-void Backend::vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind) {
+void Emitter::vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind) {
     rows.add(VcdRows::Scope, name, 0, kind);
 }
 
-void Backend::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {
+void DesignEmitter::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {
     vcd_plan_scope(rows, dump_leaf(sc.name), kVcdScopeModule);
     const auto plan_node = [&](auto&& self, const DumpNode& n, bool root) -> void {
         for (const DumpNode::Item& item : n.items) {
@@ -559,7 +559,7 @@ void Backend::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {
 }
 
 // LRM 21.7.2.3. Aliases share their target's identifier code and dump-var index.
-void Backend::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a) {
+void DesignEmitter::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a) {
     const int32_t index = vcd_index_[static_cast<uint32_t>(a.target)];
     if (a.info.name.empty() || index < 0) {
         return;
@@ -587,7 +587,7 @@ void Backend::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a) {
     }
 }
 
-const char* Backend::vcd_unrepresentable(Ref type) const {
+const char* Emitter::vcd_unrepresentable(Ref type) const {
     Ref leaf = type;
     while (std::get<Type>(mod_.pool.get(leaf)).kind == Type::Kind::UnpackedArray) {
         leaf = std::get<Type>(mod_.pool.get(leaf)).element;
@@ -612,7 +612,7 @@ const char* Backend::vcd_unrepresentable(Ref type) const {
 }
 
 // RT_VCD_FLAG_HIDDEN registers for aliases only with no $var line of its own.
-void Backend::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
+void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     const uint32_t hide = hidden ? 32u : 0u;
     const SignalInfo& info = mod_.signal(sig);
     if (info.name.empty()) {
@@ -670,7 +670,7 @@ void Backend::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
              at.right);
 }
 
-void Backend::lower_dump_control(DumpCtl ctl) {
+void BodyEmitter::lower_dump_control(DumpCtl ctl) {
     switch (ctl) {
         case DumpCtl::Off:
             b_.CreateCall(RUNTIME_FN(rt_vcd_off), {});

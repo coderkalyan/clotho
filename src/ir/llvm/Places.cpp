@@ -1,14 +1,14 @@
 // The place an lvalue names. A select instruction emits nothing: the instructions are the path,
 // and `place` walks it to an address for the operation that uses the lvalue, when it uses it.
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
 // The index values of the path are evaluated where the selects are, once. The address is not
 // kept past the operation that asks for it: code that runs in between can move a container's
 // elements, and only the operation knows whether an absent entry is to be allocated.
-Guarded Backend::place(Index i, Access access) {
+Guarded BodyEmitter::place(Index i, Access access) {
     const Inst::Payload& p = ir_->payload(i);
     switch (ir_->tag(i)) {
         case Inst::Tag::BitSelect:
@@ -30,7 +30,7 @@ Guarded Backend::place(Index i, Access access) {
             return slice_place(place(p.op_extra.op, access), ir_->extra_data<ArrSlice>(p.op_extra.extra));
         case Inst::Tag::MemberSelect: {
             const auto ms = ir_->extra_data<MemberSelect>(p.op_extra.extra);
-            return agg_member(place(p.op_extra.op, access), ms.field_index);
+            return design_.agg_member(place(p.op_extra.op, access), ms.field_index);
         }
         case Inst::Tag::AssocSelect: {
             const auto aa = ir_->extra_data<AssocArg>(p.op_extra.extra);
@@ -44,7 +44,7 @@ Guarded Backend::place(Index i, Access access) {
 }
 
 // Whether the path goes through an entry of an associative array, which a write allocates.
-bool Backend::in_assoc_entry(Index i) const {
+bool BodyEmitter::in_assoc_entry(Index i) const {
     while (true) {
         switch (ir_->tag(i)) {
             case Inst::Tag::AssocSelect:
@@ -66,7 +66,7 @@ bool Backend::in_assoc_entry(Index i) const {
 }
 
 // The storage a path starts from, which stays where it is.
-const Guarded& Backend::path_root(Index i) const {
+const Guarded& BodyEmitter::path_root(Index i) const {
     while (true) {
         switch (ir_->tag(i)) {
             case Inst::Tag::BitSelect:
@@ -96,7 +96,7 @@ const Guarded& Backend::path_root(Index i) const {
 }
 
 // `width` bits at the run-time position `offset` of a packed value (LRM 11.5.1).
-Guarded Backend::packed_place(Guarded lv, Index at, Index offset, uint32_t width, BoundsWhat what) {
+Guarded BodyEmitter::packed_place(Guarded lv, Index at, Index offset, uint32_t width, BoundsWhat what) {
     if (lv.is_string) {
         // String indexing lowers to StrGetc / StrPutc in the frontend.
         throw BackendError{ "internal: string value in a packed select" };
@@ -115,7 +115,7 @@ Guarded Backend::packed_place(Guarded lv, Index at, Index offset, uint32_t width
     return lv;
 }
 
-Guarded Backend::const_part_place(Guarded lv, const PartSelect& ps) {
+Guarded BodyEmitter::const_part_place(Guarded lv, const PartSelect& ps) {
     llvm::Value* const cbase       = lv.bit_off;
     const uint32_t     outer_width = lv.width;
     lv.bit_off                     = b_.CreateAdd(lv.bit_off, b_.getInt64(static_cast<int32_t>(ps.lsb)));
@@ -136,7 +136,7 @@ Guarded Backend::const_part_place(Guarded lv, const PartSelect& ps) {
 // LRM 7.4.5, 11.5.1, Table 7-1. The index compares at its own width and signedness, and
 // counts in the range the instruction names, not the place's: an element-wise copy between
 // arrays of different ranges uses one of them for both.
-Guarded Backend::fixed_elem_place(Guarded lv, Index at, const ElemSelect& es) {
+Guarded BodyEmitter::fixed_elem_place(Guarded lv, Index at, const ElemSelect& es) {
     const Type&        range   = std::get<Type>(mod_.pool.get(es.array_type));
     const ElemPos      pos     = fixed_elem_pos(value_of(es.index), type_of(es.index), range.left, range.right);
     llvm::Value* const unknown = any_unknown(es.index);
@@ -155,7 +155,7 @@ Guarded Backend::fixed_elem_place(Guarded lv, Index at, const ElemSelect& es) {
     return agg_elem(std::move(lv), pos.pos);
 }
 
-Guarded Backend::slice_place(Guarded lv, const ArrSlice& as) {
+Guarded BodyEmitter::slice_place(Guarded lv, const ArrSlice& as) {
     if (lv.is_agg) {
         throw BackendError{ "aggregate-element unpacked-array slice not supported" };
     }
@@ -165,9 +165,9 @@ Guarded Backend::slice_place(Guarded lv, const ArrSlice& as) {
 
 // An element of a dynamic array (LRM 7.5) or a queue (7.10). The buffer is addressed only
 // below its length, and an x or z index is invalid like one out of range (7.4.5).
-Guarded Backend::container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access) {
+Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access) {
     const bool    queue = is_queue_type(box.type);
-    const DynElem e     = dynarr_elem(box.type);
+    const DynElem e     = design_.dynarr_elem(box.type);
     auto* const   slot  = queue ? queue_slot_ty() : dynarr_slot_ty();
     // A write to an element is a change of the container (LRM 9.4.3).
     llvm::Value* const handle = lv_handle_ptr(box, access == Access::Read ? HandleUse::Read : HandleUse::Mutate);
@@ -212,11 +212,11 @@ Guarded Backend::container_elem_place(const Guarded& box, Index at, const ElemSe
 // The entry `key` of an associative array, or without a key the array's `'{default: v}` slot
 // (LRM 7.9.11). `Create` allocates an absent entry (7.8.7), `Read` and `Existing` do not
 // (7.8.6); an absent entry and an x or z key give a place that is not valid.
-Guarded Backend::entry_place(const Guarded& map, std::optional<Index> key, Access access) {
+Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, Access access) {
     const Ref             assoc_type = map.type;
-    const DynElem         e          = dynarr_elem(assoc_type);
+    const DynElem         e          = design_.dynarr_elem(assoc_type);
     const Ref             elem       = e.elem_type;
-    llvm::Constant* const ops    = elem_ops_global(assoc_type);
+    llvm::Constant* const ops    = design_.elem_ops_global(assoc_type);
     llvm::Value* const    handle = lv_handle_ptr(map, HandleUse::Place);
 
     // LRM 15.5.5.3, 7.9.11. Reads of absent keys share one lazily created event per array: the
@@ -272,7 +272,7 @@ Guarded Backend::entry_place(const Guarded& map, std::optional<Index> key, Acces
     llvm::Value* slot  = nullptr;
     llvm::Value* found = nullptr;
     if (access == Access::Create) {
-        if (key && (assoc_key_is_class_handle(assoc_type) || queries_->reaches_class_handle(elem))) {
+        if (key && (assoc_key_is_class_handle(assoc_type) || design_.queries_->reaches_class_handle(elem))) {
             // A new entry adds the references its key and element hold.
             emit_gc_container_barrier(map);
         }

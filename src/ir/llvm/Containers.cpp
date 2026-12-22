@@ -1,9 +1,9 @@
 
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
-Backend::DynElem Backend::elem_desc(Ref elem_type) {
+Emitter::DynElem DesignEmitter::elem_desc(Ref elem_type) {
     DynElem     e;
     e.elem_type    = elem_type;
     const Type& et = std::get<Type>(mod_.pool.get(elem_type));
@@ -31,15 +31,15 @@ Backend::DynElem Backend::elem_desc(Ref elem_type) {
     return e;
 }
 
-Backend::DynElem Backend::dynarr_elem(Ref array_type) {
+Emitter::DynElem DesignEmitter::dynarr_elem(Ref array_type) {
     return elem_desc(std::get<Type>(mod_.pool.get(array_type)).element);
 }
 
-uint64_t Backend::dynarr_stride(const DynElem& e) {
+uint64_t Emitter::dynarr_stride(const DynElem& e) {
     return env_->llmod.getDataLayout().getTypeAllocSize(e.is_agg ? e.agg_ty : e.slot_ty);
 }
 
-Backend::ContainerFmt Backend::container_fmt(Ref container_type) {
+Emitter::ContainerFmt DesignEmitter::container_fmt(Ref container_type) {
     const DynElem e = dynarr_elem(container_type);
     ContainerFmt  cf;
     cf.is_queue =
@@ -63,7 +63,7 @@ Backend::ContainerFmt Backend::container_fmt(Ref container_type) {
 }
 
 // The power-on image of `type` in the layout `storage`.
-llvm::Constant* Backend::agg_proto_const(Ref type, llvm::Type* storage) {
+llvm::Constant* DesignEmitter::agg_proto_const(Ref type, llvm::Type* storage) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         auto*                        arr = llvm::cast<llvm::ArrayType>(storage);
@@ -96,7 +96,7 @@ llvm::Constant* Backend::agg_proto_const(Ref type, llvm::Type* storage) {
 }
 
 // LRM 7.8.6, Table 7-1.
-llvm::GlobalVariable* Backend::agg_proto_global(Ref type) {
+llvm::GlobalVariable* DesignEmitter::agg_proto_global(Ref type) {
     llvm::Type*            st = agg_storage_ty(type);
     llvm::GlobalVariable*& gv = env_->agg_protos[st];
     if (gv == nullptr) {
@@ -110,7 +110,7 @@ llvm::GlobalVariable* Backend::agg_proto_global(Ref type) {
     return gv;
 }
 
-llvm::Constant* Backend::elem_proto_const(const DynElem& e) {
+llvm::Constant* DesignEmitter::elem_proto_const(const DynElem& e) {
     if (e.is_agg) {
         return agg_proto_const(e.elem_type, e.agg_ty);
     }
@@ -129,7 +129,7 @@ llvm::Constant* Backend::elem_proto_const(const DynElem& e) {
 }
 
 // Must be in ascending offset order: rt_elem_copy raw-copies the POD gaps between consecutive leaves.
-void Backend::collect_elem_leaves(Ref type, uint64_t base, llvm::Type* storage, std::vector<llvm::Constant*>& out) {
+void DesignEmitter::collect_elem_leaves(Ref type, uint64_t base, llvm::Type* storage, std::vector<llvm::Constant*>& out) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         auto*          arr    = llvm::cast<llvm::ArrayType>(storage);
@@ -157,7 +157,7 @@ void Backend::collect_elem_leaves(Ref type, uint64_t base, llvm::Type* storage, 
 }
 
 // Empty for a nested container element (its handles are reached through `inner`).
-std::vector<uint32_t> Backend::elem_handle_offsets(Ref elem_type, const DynElem& e) {
+std::vector<uint32_t> Emitter::elem_handle_offsets(Ref elem_type, const DynElem& e) {
     std::vector<uint32_t> out;
     collect_class_handles(elem_type, 0, e.is_agg ? e.agg_ty : e.slot_ty, out);
     assert((out.empty() || !e.is_handle) &&
@@ -168,7 +168,7 @@ std::vector<uint32_t> Backend::elem_handle_offsets(Ref elem_type, const DynElem&
 }
 
 // Kind 0 is POD; kind 4 has managed string or container leaves.
-llvm::ConstantStruct* Backend::elem_ops_init(Ref elem_type) {
+llvm::ConstantStruct* DesignEmitter::elem_ops_init(Ref elem_type) {
     if (const auto it = env_->elem_ops_inits.find(static_cast<uint32_t>(elem_type)); it != env_->elem_ops_inits.end()) {
         return it->second;
     }
@@ -226,7 +226,7 @@ llvm::ConstantStruct* Backend::elem_ops_init(Ref elem_type) {
     return init;
 }
 
-llvm::Constant* Backend::elem_ops_for(Ref elem_type) {
+llvm::Constant* DesignEmitter::elem_ops_for(Ref elem_type) {
     if (const auto it = env_->elem_ops.find(static_cast<uint32_t>(elem_type)); it != env_->elem_ops.end()) {
         return it->second;
     }
@@ -238,12 +238,12 @@ llvm::Constant* Backend::elem_ops_for(Ref elem_type) {
 }
 
 // Queues use queue_elem_ops (kernel-bearing); other containers use the plain descriptor.
-llvm::Constant* Backend::elem_ops_global(Ref container_type) {
+llvm::Constant* DesignEmitter::elem_ops_global(Ref container_type) {
     const Ref element = std::get<Type>(mod_.pool.get(container_type)).element;
     return is_queue_type(container_type) ? queue_elem_ops(element) : elem_ops_for(element);
 }
 
-Backend::SortDesc Backend::dynarr_sort_desc(Ref array_type) const {
+Emitter::SortDesc Emitter::dynarr_sort_desc(Ref array_type) const {
     const Ref     elem = std::get<Type>(mod_.pool.get(array_type)).element;
     const ValueType vt   = value_type_of(mod_.pool, elem);
     if (vt.is_real) {
@@ -257,15 +257,15 @@ Backend::SortDesc Backend::dynarr_sort_desc(Ref array_type) const {
 }
 
 // LRM 7.10.
-bool Backend::is_queue_type(Ref type) const {
+bool Emitter::is_queue_type(Ref type) const {
     return types::is_queue(mod_.pool, type);
 }
 
-bool Backend::is_handle_type(Ref type) const {
+bool Emitter::is_handle_type(Ref type) const {
     return types::is_container(mod_.pool, type);
 }
 
-llvm::StructType* Backend::handle_slot_ty(Ref type) {
+llvm::StructType* Emitter::handle_slot_ty(Ref type) {
     if (is_assoc_type(type)) {
         return assoc_slot_ty();
     }
@@ -273,40 +273,40 @@ llvm::StructType* Backend::handle_slot_ty(Ref type) {
 }
 
 // `type` is the destination's; a queue destination's bound truncates the copy.
-void Backend::emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type, const SourceText& at,
+void BodyEmitter::emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type, const SourceText& at,
                                  std::string_view name) {
     if (is_assoc_type(type)) {
         b_.CreateCall(
           RUNTIME_FN(rt_assoc_assign),
-          { dst, src, elem_ops_global(type), alloc_site_global(at, "associative array") });
+          { dst, src, design_.elem_ops_global(type), alloc_site_global(at, "associative array") });
         return;
     }
     if (is_queue_type(type)) {
         const uint64_t bound = std::get<Type>(mod_.pool.get(type)).left;
-        b_.CreateCall(RUNTIME_FN(rt_queue_assign), { dst, src, elem_ops_global(type), b_.getInt64(bound),
+        b_.CreateCall(RUNTIME_FN(rt_queue_assign), { dst, src, design_.elem_ops_global(type), b_.getInt64(bound),
                                            alloc_site_global(at, "queue", bound != 0 ? name : std::string_view{}) });
         return;
     }
-    b_.CreateCall(RUNTIME_FN(rt_dynarr_assign), { dst, src, elem_ops_global(type), alloc_site_global(at, "dynamic array") });
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_assign), { dst, src, design_.elem_ops_global(type), alloc_site_global(at, "dynamic array") });
 }
 
-void Backend::emit_handle_delete(llvm::Value* handle, Ref type) {
+void BodyEmitter::emit_handle_delete(llvm::Value* handle, Ref type) {
     if (is_assoc_type(type)) {
         // Destroying drops the pattern default too; `a.delete()` keeps it (rt_assoc_delete_all).
-        b_.CreateCall(RUNTIME_FN(rt_assoc_reset), { handle, elem_ops_global(type) });
+        b_.CreateCall(RUNTIME_FN(rt_assoc_reset), { handle, design_.elem_ops_global(type) });
         return;
     }
     b_.CreateCall(is_queue_type(type) ? RUNTIME_FN(rt_queue_delete_all) : RUNTIME_FN(rt_dynarr_delete),
-                  { handle, elem_ops_global(type) });
+                  { handle, design_.elem_ops_global(type) });
 }
 
-void Backend::lower_container_reset(Index i) {
+void BodyEmitter::lower_container_reset(Index i) {
     const auto& p = ir_->payload(i).op_type;
     emit_handle_delete(lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), p.type);
 }
 
 // LRM 7.4.5, Table 7-1. Invalid nested-container accesses redirect to an emptied sink.
-llvm::Value* Backend::handle_sink_global(Ref elem_type) {
+llvm::Value* Emitter::handle_sink_global(Ref elem_type) {
     const auto key = static_cast<uint32_t>(elem_type);
     if (const auto it = env_->handle_sinks.find(key); it != env_->handle_sinks.end()) {
         return it->second;
@@ -324,7 +324,7 @@ llvm::Value* Backend::handle_sink_global(Ref elem_type) {
 
 // LRM 7.10, 7.8.6, 9.4.3. `use` has no default so every mutation site is forced to
 // fire the waited-on container's change notifier.
-llvm::Value* Backend::lv_handle_ptr(const Guarded& g, HandleUse use) {
+llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
     // Finding an entry told the array's waiters.
     if (use == HandleUse::Mutate && !g.in_entry) {
         notify_container_mutation(g);
@@ -343,7 +343,7 @@ llvm::Value* Backend::lv_handle_ptr(const Guarded& g, HandleUse use) {
 
 // LRM 9.4.3, 9.4.2. Unconditional because container value is its contents, not a word.
 // Emitted before the mutation (no suspend between notify and mutate).
-void Backend::notify_container_mutation(const LValueInfo& lv) {
+void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
     if (lv.ref_wake_fn != nullptr) {
         // Ref-bound containers wake via the call's thunk on each mutation.
         if (!silent_stores_) {
@@ -355,10 +355,10 @@ void Backend::notify_container_mutation(const LValueInfo& lv) {
         // LRM 9.4.3. PreInit stores generate no events.
         if (!silent_stores_) {
             if (lv.is_signal) {
-                CtxOverride ov(*this, lv.vif_ctx, lvalue_ctx_anchor(lv));
+                CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
                 service_signal_container_mutation(lv.sig);
             } else if (lv.mut_sig_valid) {
-                CtxOverride ov(*this, lv.vif_ctx, slot_of(lv.mut_sig).anchor);
+                CtxOverride ov(*this, lv.vif_ctx, design_.slot_of(lv.mut_sig).anchor);
                 service_signal_container_mutation(lv.mut_sig);
             }
         }
@@ -371,19 +371,19 @@ void Backend::notify_container_mutation(const LValueInfo& lv) {
 }
 
 // Notifier is an `event` property initialized at `new`, so no null guard is needed.
-void Backend::fire_prop_notifier(const LValueInfo& lv, Edge edge) {
+void BodyEmitter::fire_prop_notifier(const LValueInfo& lv, Edge edge) {
     if (const uint32_t at = lv.chg->field[static_cast<uint32_t>(edge)]; at != kNoNotify) {
         llvm::Value* slot = b_.CreateStructGEP(lv.chg_body_ty, lv.chg_body, at + class_header_words(lv.chg->class_ref));
         llvm::Value* obj  = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), slot));
         emit_event_wake_list(obj, { .kind = RT_TRACE_EVENT, .obj = obj });
     }
     if (edge == Edge::Any && lv.chg->shared != kNoNotify) {
-        llvm::Value* obj = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), chg_shared_slot(lv.chg->shared)));
+        llvm::Value* obj = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), design_.chg_shared_slot(lv.chg->shared)));
         emit_event_wake_list(obj, { .kind = RT_TRACE_EVENT, .obj = obj });
     }
 }
 
-llvm::Constant* Backend::chg_shared_slot(uint32_t k) {
+llvm::Constant* DesignEmitter::chg_shared_slot(uint32_t k) {
     if (sched_state_.chg_shared_gv == nullptr || k >= sched_state_.chg_shared_ty->getNumElements()) {
         throw BackendError{ "internal: a design-wide change notifier with no event signal" };
     }
@@ -391,13 +391,13 @@ llvm::Constant* Backend::chg_shared_slot(uint32_t k) {
       sched_state_.chg_shared_ty, sym(sched_state_.chg_shared_gv), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(k) });
 }
 
-bool Backend::str_signal_waited(const LValueInfo& lv) const {
-    return !silent_stores_ && lv.is_signal && signal_has_waiters(lv.sig);
+bool BodyEmitter::str_signal_waited(const LValueInfo& lv) const {
+    return !silent_stores_ && lv.is_signal && design_.signal_has_waiters(lv.sig);
 }
 
 // LRM 9.4.2, 6.16. Copy content before the write so rt_string_cmp compares characters,
 // not handles. Entry-block alloca so loops reuse one slot.
-llvm::Value* Backend::str_chg_snapshot(const Guarded& lv) {
+llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
     if (lv.in_entry || (lv.chg == nullptr && lv.ref_wake_fn == nullptr && !str_signal_waited(lv))) {
         return nullptr;
     }
@@ -415,7 +415,7 @@ llvm::Value* Backend::str_chg_snapshot(const Guarded& lv) {
     return snap;
 }
 
-void Backend::str_chg_after(const Guarded& lv, llvm::Value* snap) {
+void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     if (snap == nullptr) {
         return;
     }
@@ -434,7 +434,7 @@ void Backend::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     } else {
         // Table 9-2.
         lv.when_valid(b_, [&](const LValue& v) {
-            CtxOverride ov(*this, v.vif_ctx, lvalue_ctx_anchor(v));
+            CtxOverride ov(*this, v.vif_ctx, design_.lvalue_ctx_anchor(v));
             service_signal_container_mutation(v.sig);
         });
     }
@@ -443,7 +443,7 @@ void Backend::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     b_.CreateCall(RUNTIME_FN(rt_string_deinit), { snap });
 }
 
-void Backend::build_dynarr_temps() {
+void BodyEmitter::build_dynarr_temps() {
     for (size_t k = 0; k < ir_->inst_count(); ++k) {
         const auto i = static_cast<Index>(k);
         if (ir_->tag(i) != Inst::Tag::Call && ir_->tag(i) != Inst::Tag::CallVirtual) {
@@ -465,13 +465,13 @@ void Backend::build_dynarr_temps() {
 }
 
 // Body-lifetime buffer because rt_queue_pop_* relocates the element and transfers ownership.
-void Backend::build_agg_elem_temps() {
+void BodyEmitter::build_agg_elem_temps() {
     for (size_t k = 0; k < ir_->inst_count(); ++k) {
         const auto i = static_cast<Index>(k);
         if (ir_->tag(i) != Inst::Tag::QueuePopBack && ir_->tag(i) != Inst::Tag::QueuePopFront) {
             continue;
         }
-        const DynElem e = dynarr_elem(ir_->payload(i).op_type.type);
+        const DynElem e = design_.dynarr_elem(ir_->payload(i).op_type.type);
         if (e.is_agg) {
             auto* temp = b_.CreateAlloca(e.agg_ty, nullptr, "q.pop.agg");
             emit_agg_proto_fill(temp, e);
@@ -499,10 +499,10 @@ void Backend::build_agg_elem_temps() {
         if (ret == Ref::Invalid || !is_agg_abi(ret) || !has_heap_leaf(ret)) {
             continue;
         }
-        llvm::Type*    st   = agg_storage_ty(ret);
+        llvm::Type*    st   = design_.agg_storage_ty(ret);
         auto*          temp = b_.CreateAlloca(st, nullptr, "call.agg.ret");
         const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(st);
-        b_.CreateMemCpy(temp, llvm::MaybeAlign(), agg_proto_global(ret), llvm::MaybeAlign(), b_.getInt64(size));
+        b_.CreateMemCpy(temp, llvm::MaybeAlign(), design_.agg_proto_global(ret), llvm::MaybeAlign(), b_.getInt64(size));
         emit_gc_container_roots(GcRootOp::Add, ret, temp, st);
         member_.agg_elem_rets[k] = temp;
         member_.agg_elem_temps.push_back({ temp, ret });
@@ -510,7 +510,7 @@ void Backend::build_agg_elem_temps() {
 }
 
 // LRM 7.5.
-void Backend::lower_dyn_array_new(Index i) {
+void BodyEmitter::lower_dyn_array_new(Index i) {
     const auto&   p  = ir_->payload(i).op_extra;
     const auto    da = ir_->extra_data<DynArrayArg>(p.extra);
     // LRM 7.5.1. Sign-extend signed counts so negative counts are rejected instead of wrapping.
@@ -519,12 +519,12 @@ void Backend::lower_dyn_array_new(Index i) {
     emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_new),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
-                    elem_ops_global(da.array_type),
+                    design_.elem_ops_global(da.array_type),
                     n,
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
 
-void Backend::lower_dyn_array_new_init(Index i) {
+void BodyEmitter::lower_dyn_array_new_init(Index i) {
     const auto&   p  = ir_->payload(i).op_extra;
     const auto    da = ir_->extra_data<DynArrayNewInitInfo>(p.extra);
     llvm::Value* n = cast(must_of(da.size), 64, true);
@@ -533,20 +533,20 @@ void Backend::lower_dyn_array_new_init(Index i) {
     emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_new_copy),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
-                    elem_ops_global(da.array_type),
+                    design_.elem_ops_global(da.array_type),
                     n,
                     lv_handle_ptr(place(da.src, Access::Read), HandleUse::Read),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
 
-void Backend::lower_dyn_array_size(Index i) {
+void BodyEmitter::lower_dyn_array_size(Index i) {
     llvm::Value* handle = lv_handle_ptr(place(ir_->payload(i).op_type.op, Access::Read), HandleUse::Read);
     llvm::Value* len =
       b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
     set_value(i, two_val(cast(len, 32, false)));
 }
 
-void Backend::lower_dyn_array_copy(Index i) {
+void BodyEmitter::lower_dyn_array_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
@@ -554,11 +554,11 @@ void Backend::lower_dyn_array_copy(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_dynarr_assign),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     lv_handle_ptr(place(da.arg, Access::Read), HandleUse::Read),
-                    elem_ops_global(da.array_type),
+                    design_.elem_ops_global(da.array_type),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
 
-void Backend::lower_dyn_array_copy_queue(Index i) {
+void BodyEmitter::lower_dyn_array_copy_queue(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
     // LRM 7.5.1.
@@ -567,39 +567,39 @@ void Backend::lower_dyn_array_copy_queue(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_dynarr_assign_queue),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     lv_handle_ptr(place(da.arg, Access::Read), HandleUse::Read),
-                    elem_ops_global(da.array_type),
+                    design_.elem_ops_global(da.array_type),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
 
 // LRM 7.12.2.
-void Backend::lower_dyn_array_reverse(Index i) {
+void BodyEmitter::lower_dyn_array_reverse(Index i) {
     const auto& p = ir_->payload(i).op_type;
     b_.CreateCall(RUNTIME_FN(rt_dynarr_reverse),
-                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), elem_ops_global(p.type) });
+                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type) });
 }
 
-void Backend::lower_dyn_array_sort(Index i, bool reversed) {
+void BodyEmitter::lower_dyn_array_sort(Index i, bool reversed) {
     const auto&    p = ir_->payload(i).op_type;
     const SortDesc d = dynarr_sort_desc(p.type);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_sort),
                   { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate),
-                    elem_ops_global(p.type),
+                    design_.elem_ops_global(p.type),
                     b_.getInt32(d.kind),
                     b_.getInt32(d.width),
                     b_.getInt32(reversed ? 1 : 0) });
 }
 
-void Backend::lower_dyn_array_shuffle(Index i) {
+void BodyEmitter::lower_dyn_array_shuffle(Index i) {
     const auto& p = ir_->payload(i).op_type;
     // rng_slot_ is non-null in every body.
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
     b_.CreateCall(
       RUNTIME_FN(rt_dynarr_shuffle),
-      { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), elem_ops_global(p.type), rng_slot_ });
+      { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type), rng_slot_ });
 }
 
 // LRM 7.4.5.
-LValue Backend::dyn_agg_elem_lvalue(const LValueInfo& container,
+LValue BodyEmitter::dyn_agg_elem_lvalue(const LValueInfo& container,
                                     const DynElem&    e,
                                     llvm::Value*      data,
                                     llvm::Value*      slot_index) {
@@ -620,7 +620,7 @@ LValue Backend::dyn_agg_elem_lvalue(const LValueInfo& container,
     return sel;
 }
 
-Guarded Backend::element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
+Guarded BodyEmitter::element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
                                 llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent) {
     Guarded g(el);
     g.require(b_, inrange);
@@ -628,7 +628,7 @@ Guarded Backend::element_select(const LValue& el, const LValueInfo& named, Index
     return g;
 }
 
-LValue Backend::elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e) {
+LValue Emitter::elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e) {
     LValue lv;
     lv.type        = e.elem_type;
     lv.base        = ptr;
@@ -642,7 +642,7 @@ LValue Backend::elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e) {
     return lv;
 }
 
-llvm::Constant* Backend::elem_default_const(const DynElem& e) {
+llvm::Constant* Emitter::elem_default_const(const DynElem& e) {
     llvm::Constant*              mm = e.four_state ? x_mm(e.width) : zero(e.width);
     std::vector<llvm::Constant*> fields{ mm };
     if (e.has_z) {
@@ -652,18 +652,18 @@ llvm::Constant* Backend::elem_default_const(const DynElem& e) {
 }
 
 // LRM 7.10.2.
-void Backend::lower_queue_size(Index i) {
+void BodyEmitter::lower_queue_size(Index i) {
     llvm::Value* handle = lv_handle_ptr(place(ir_->payload(i).op_type.op, Access::Read), HandleUse::Read);
     llvm::Value* len =
       b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 2));
     set_value(i, two_val(cast(len, 32, false)));
 }
 
-void Backend::lower_queue_push(Index i, bool front) {
+void BodyEmitter::lower_queue_push(Index i, bool front) {
     const auto&   p     = ir_->payload(i).op_extra;
     const auto    qa    = ir_->extra_data<QueueArg>(p.extra);
-    const DynElem e     = dynarr_elem(qa.queue_type);
-    llvm::Value*  ops   = elem_ops_global(qa.queue_type);
+    const DynElem e     = design_.dynarr_elem(qa.queue_type);
+    llvm::Value*  ops   = design_.elem_ops_global(qa.queue_type);
     const uint64_t bound_v = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
     const Guarded  dst     = place(p.op, Access::Create);
     llvm::Value*   bound   = queue_bound_of(dst, bound_v);
@@ -700,10 +700,10 @@ void Backend::lower_queue_push(Index i, bool front) {
                   alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound_v)) });
 }
 
-void Backend::lower_queue_pop(Index i, bool front) {
+void BodyEmitter::lower_queue_pop(Index i, bool front) {
     const auto&   p      = ir_->payload(i).op_type;
-    const DynElem e      = dynarr_elem(p.type);
-    llvm::Value*  ops    = elem_ops_global(p.type);
+    const DynElem e      = design_.dynarr_elem(p.type);
+    llvm::Value*  ops    = design_.elem_ops_global(p.type);
     const Guarded qlv    = place(p.op, Access::Create);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_empty_pop_bounds_check(i, handle, qlv);
@@ -756,11 +756,11 @@ void Backend::lower_queue_pop(Index i, bool front) {
     set_value(i, v);
 }
 
-void Backend::lower_queue_insert(Index i) {
+void BodyEmitter::lower_queue_insert(Index i) {
     const auto&   p     = ir_->payload(i).op_extra;
     const auto    qi    = ir_->extra_data<QueueInsertInfo>(p.extra);
-    const DynElem e     = dynarr_elem(qi.queue_type);
-    llvm::Value*  ops   = elem_ops_global(qi.queue_type);
+    const DynElem e     = design_.dynarr_elem(qi.queue_type);
+    llvm::Value*  ops   = design_.elem_ops_global(qi.queue_type);
     llvm::Value*  idx   = cast(must_of(qi.idx), 64, false);
     const uint64_t bound_v = std::get<Type>(mod_.pool.get(qi.queue_type)).left;
     const Guarded  qlv     = place(p.op, Access::Create);
@@ -794,22 +794,22 @@ void Backend::lower_queue_insert(Index i) {
       { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
 }
 
-void Backend::lower_queue_delete_idx(Index i) {
+void BodyEmitter::lower_queue_delete_idx(Index i) {
     const auto&   p      = ir_->payload(i).op_extra;
     const auto    qa     = ir_->extra_data<QueueArg>(p.extra);
     llvm::Value*  idx    = cast(must_of(qa.arg), 64, false);
     const Guarded qlv    = place(p.op, Access::Existing);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_queue_bounds_check(i, handle, qa.arg, qlv, /*allow_append=*/false);
-    engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, elem_ops_global(qa.queue_type), idx });
+    engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qa.queue_type), idx });
 }
 
-void Backend::lower_queue_delete_all(Index i) {
+void BodyEmitter::lower_queue_delete_all(Index i) {
     const auto& p = ir_->payload(i).op_type;
     emit_handle_delete(lv_handle_ptr(place(p.op, Access::Existing), HandleUse::Mutate), p.type);
 }
 
-void Backend::lower_queue_copy(Index i) {
+void BodyEmitter::lower_queue_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
@@ -818,12 +818,12 @@ void Backend::lower_queue_copy(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_queue_assign),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
-                    elem_ops_global(qa.queue_type),
+                    design_.elem_ops_global(qa.queue_type),
                     queue_bound_of(dst, bound),
                     alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound)) });
 }
 
-void Backend::lower_queue_copy_dynarr(Index i) {
+void BodyEmitter::lower_queue_copy_dynarr(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
@@ -832,12 +832,12 @@ void Backend::lower_queue_copy_dynarr(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_queue_assign_dynarr),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
-                    elem_ops_global(qa.queue_type),
+                    design_.elem_ops_global(qa.queue_type),
                     queue_bound_of(dst, bound),
                     alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound)) });
 }
 
-void Backend::lower_queue_append_range(Index i) {
+void BodyEmitter::lower_queue_append_range(Index i) {
     const auto& p     = ir_->payload(i).op_extra;
     const auto  qs    = ir_->extra_data<QueueSliceInfo>(p.extra);
     const uint64_t bound_v = std::get<Type>(mod_.pool.get(qs.queue_type)).left;
@@ -853,7 +853,7 @@ void Backend::lower_queue_append_range(Index i) {
     engine_call(RUNTIME_FN(rt_queue_append_range),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   lv_handle_ptr(place(qs.src, Access::Read), HandleUse::Read),
-                  elem_ops_global(qs.queue_type),
+                  design_.elem_ops_global(qs.queue_type),
                   bound,
                   lo,
                   hi,
@@ -861,32 +861,32 @@ void Backend::lower_queue_append_range(Index i) {
 }
 
 // LRM 7.12.2.
-void Backend::lower_queue_reverse(Index i) {
+void BodyEmitter::lower_queue_reverse(Index i) {
     const auto& p = ir_->payload(i).op_type;
     b_.CreateCall(RUNTIME_FN(rt_queue_reverse),
-                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), elem_ops_global(p.type) });
+                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type) });
 }
 
-void Backend::lower_queue_sort(Index i, bool reversed) {
+void BodyEmitter::lower_queue_sort(Index i, bool reversed) {
     const auto&    p = ir_->payload(i).op_type;
     const SortDesc d = dynarr_sort_desc(p.type);
     b_.CreateCall(RUNTIME_FN(rt_queue_sort),
                   { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate),
-                    elem_ops_global(p.type),
+                    design_.elem_ops_global(p.type),
                     b_.getInt32(d.kind),
                     b_.getInt32(d.width),
                     b_.getInt32(reversed ? 1 : 0) });
 }
 
-void Backend::lower_queue_shuffle(Index i) {
+void BodyEmitter::lower_queue_shuffle(Index i) {
     const auto& p = ir_->payload(i).op_type;
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
     b_.CreateCall(
       RUNTIME_FN(rt_queue_shuffle),
-      { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), elem_ops_global(p.type), rng_slot_ });
+      { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type), rng_slot_ });
 }
 
-std::pair<llvm::Value*, llvm::Value*> Backend::container_len_base(llvm::Value* handle, Ref type) {
+std::pair<llvm::Value*, llvm::Value*> BodyEmitter::container_len_base(llvm::Value* handle, Ref type) {
     if (is_queue_type(type)) {
         return { b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 2)),
                  b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 0)) };
@@ -896,12 +896,12 @@ std::pair<llvm::Value*, llvm::Value*> Backend::container_len_base(llvm::Value* h
 }
 
 // Requires `idx < len <= cap`. No nuw/nsw so out-of-range results stay defined.
-llvm::Value* Backend::queue_ring_slot(llvm::Value* head, llvm::Value* idx, llvm::Value* cap) {
+llvm::Value* BodyEmitter::queue_ring_slot(llvm::Value* head, llvm::Value* idx, llvm::Value* cap) {
     llvm::Value* sum = b_.CreateAdd(head, idx);
     return b_.CreateSelect(b_.CreateICmpUGE(sum, cap), b_.CreateSub(sum, cap), sum);
 }
 
-LValue Backend::container_elem_lvalue(llvm::Value*   handle,
+LValue BodyEmitter::container_elem_lvalue(llvm::Value*   handle,
                                       llvm::Value*   data,
                                       Ref            type,
                                       const DynElem& e,
@@ -928,7 +928,7 @@ LValue Backend::container_elem_lvalue(llvm::Value*   handle,
 }
 
 // Always linear (no ring wrap), even when the destination key leaf is a queue.
-LValue Backend::tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* idx) {
+LValue BodyEmitter::tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* idx) {
     if (e.is_agg || e.is_handle) {
         return dyn_agg_elem_lvalue(LValueInfo{}, e, data, idx);
     }
@@ -945,7 +945,7 @@ LValue Backend::tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value
 }
 
 // LRM 11.4.5, 7.10.
-Plane Backend::emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, const DynElem& e,
+Plane BodyEmitter::emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, const DynElem& e,
                                       AggEqMode mode) {
     llvm::Value* ha      = lv_handle_ptr(lhs, HandleUse::Read);
     llvm::Value* hb      = lv_handle_ptr(rhs, HandleUse::Read);

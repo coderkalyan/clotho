@@ -1,4 +1,4 @@
-#include "ir/llvm/Backend.h"
+#include "ir/llvm/BodyEmitter.h"
 
 namespace clotho::ir::backend {
 
@@ -18,7 +18,7 @@ namespace clotho::ir::backend {
 // Words live in one array, clotho.wake, of slots `{ word, handle, entry, record }`.
 // An instance's processes take a contiguous run starting at its wake_base; the
 // processes of no instance follow.
-void Backend::build_sched_flags() {
+void DesignEmitter::build_sched_flags() {
     const auto procs = mod_.processes();
     sched_state_.proc_sched_anchor.assign(std::max<size_t>(procs.size(), 1), ~0u);
     sched_state_.proc_sched_ord.assign(std::max<size_t>(procs.size(), 1), 0);
@@ -50,29 +50,29 @@ void Backend::build_sched_flags() {
                                         llvm::ConstantAggregateZero::get(wake_arr), "clotho.wake");
 }
 
-llvm::IntegerType* Backend::sched_word_ty() {
+llvm::IntegerType* Emitter::sched_word_ty() {
     return llvm::Type::getInt64Ty(ctx_);
 }
 
-llvm::StructType* Backend::wake_ty() {
+llvm::StructType* Emitter::wake_ty() {
     auto* const ptr = llvm::PointerType::getUnqual(ctx_);
     return llvm::StructType::get(ctx_, { sched_word_ty(), ptr, ptr, ptr });
 }
 
-llvm::Value* Backend::wake_slot_value(uint32_t m) {
-    const uint32_t aid = sched_state_.proc_sched_anchor[m];
+llvm::Value* BodyEmitter::wake_slot_value(uint32_t m) {
+    const uint32_t aid = design_.sched_state_.proc_sched_anchor[m];
     if (aid != SignalSlot::no_anchor && aid == own_anchor_) {
-        Anchor&            a    = anchors_[aid];
+        Anchor&            a    = design_.anchors_[aid];
         llvm::Value* const base = ctx_field(a, a.ctx_wake_base, b_.getInt32Ty());
-        return b_.CreateAdd(base, b_.getInt32(sched_state_.proc_sched_ord[m]));
+        return b_.CreateAdd(base, b_.getInt32(design_.sched_state_.proc_sched_ord[m]));
     }
     if (aid != SignalSlot::no_anchor) {
-        taint("names the wake slot of a process of one instance");
+        design_.taint("names the wake slot of a process of one instance");
     }
-    return b_.getInt32(sched_state_.wake_slot[m]);
+    return b_.getInt32(design_.sched_state_.wake_slot[m]);
 }
 
-llvm::Constant* Backend::sched_wake_ptr(uint32_t k, uint32_t member) {
+llvm::Constant* DesignEmitter::sched_wake_ptr(uint32_t k, uint32_t member) {
     if (sched_state_.proc_sched_anchor[k] != SignalSlot::no_anchor) {
         taint("names the wake slot of a process of one instance");
     }
@@ -81,11 +81,11 @@ llvm::Constant* Backend::sched_wake_ptr(uint32_t k, uint32_t member) {
       llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(sched_state_.wake_slot[k]), b_.getInt32(member) });
 }
 
-llvm::Constant* Backend::sched_flag_ptr(uint32_t k) {
+llvm::Constant* DesignEmitter::sched_flag_ptr(uint32_t k) {
     return sched_wake_ptr(k, 0);
 }
 
-void Backend::relayout_local_nets() {
+void DesignEmitter::relayout_local_nets() {
     if (std::none_of(sched_state_.local_net.begin(), sched_state_.local_net.end(), [](uint8_t l) { return l != 0; })) {
         return;
     }
