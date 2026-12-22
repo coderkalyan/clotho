@@ -674,8 +674,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     // queue element: a plane or a string stores, a nested container deep-copies
     // through its own runtime verb, and an aggregate goes leaf-wise (or one
     // memcpy when it owns no heap).
-    const auto store_dest = [&](const Expression& d, ir::Index value) {
-        const ir::Index dst = lower_lvalue(d, b, Access::Write);
+    const auto store_dest = [&](ir::Index dst, ir::Index value) {
         switch (value_cat(elem_ty)) {
             case ValueCat::scalar:
             case ValueCat::string:
@@ -731,23 +730,31 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // mailbox only -- here slang has already type-checked the actual.
         const bool        consume = sub.name == "try_get";
         const Expression& d       = dest();
+        const ir::Index   dst     = lower_lvalue(d, b, Access::Write);
         const ir::Index   res     = make_arg_temp(int_ty, b, l);
         const ir::Index   avail   = has_msg();
         b.open_region();
         {
             if (consume) {
-                store_dest(d, b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l));
+                store_dest(dst, b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l));
                 // Room freed: hand off to the head of the send queue.
                 b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
             } else {
                 const ir::Index fifo = field(kMbxFifo);
                 const ir::Index at0  = zero64();
-                store_dest(d, b.unary(ir::Inst::Tag::Load, b.elem_select(fifo, at0, fifo_ty, l), l));
+                store_dest(dst, b.unary(ir::Inst::Tag::Load, b.elem_select(fifo, at0, fifo_ty, l), l));
             }
             b.binary(ir::Inst::Tag::Store, res, one32(), l);
         }
         const ir::ExtraSlice then_r = b.close_region();
         b.open_region();
+        if (names_assoc_entry(d)) {
+            // The argument is a `ref`, and passing an entry by reference allocates it (LRM
+            // 7.8.7) whatever the call does with it.
+            const ValueCat cat    = value_cat(elem_ty);
+            const bool     scalar = cat == ValueCat::scalar || cat == ValueCat::string;
+            store_dest(dst, scalar ? b.unary(ir::Inst::Tag::Load, dst, l) : dst);
+        }
         b.binary(ir::Inst::Tag::Store, res, zero32(), l);
         const ir::ExtraSlice else_r = b.close_region();
         b.cond(avail, then_r, else_r, l);
@@ -776,7 +783,8 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         const std::array<ir::Index, 2> qw    = qwords(kMbxGetHead, kMbxGetTail);
         const ir::Index                empty = qempty(kMbxGetHead);
         emit_sync_park_loop(site, qw, empty, [&] { return has_msg(); }, /*require_head=*/true, b, l);
-        store_dest(d, b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l));
+        const ir::Index msg = b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l);
+        store_dest(lower_lvalue(d, b, Access::Write), msg);
         b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
         return std::nullopt;
     }
@@ -794,7 +802,8 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
                             /*require_head=*/false, b, l);
         const ir::Index fifo = field(kMbxFifo);
         const ir::Index at0  = zero64();
-        store_dest(d, b.unary(ir::Inst::Tag::Load, b.elem_select(fifo, at0, fifo_ty, l), l));
+        const ir::Index msg  = b.unary(ir::Inst::Tag::Load, b.elem_select(fifo, at0, fifo_ty, l), l);
+        store_dest(lower_lvalue(d, b, Access::Write), msg);
         return std::nullopt;
     }
     // Every method of LRM 15.4 is handled above; a new one would arrive with a
@@ -889,7 +898,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         const ir::Index state    = make_canonical_agg_temp(state_ty, b, l);
         const ir::Ref   idx_ty   = make_int_type(32, false);
         const auto      word_lv  = [&](uint32_t k) {
-            return b.elem_select(state, b.constant(module_.pool.put_int(idx_ty, k), l), state_ty, l, /*for_write=*/true);
+            return b.elem_select(state, b.constant(module_.pool.put_int(idx_ty, k), l), state_ty, l);
         };
         if (is_get) {
             for (uint32_t k = 0; k < 4; ++k) {

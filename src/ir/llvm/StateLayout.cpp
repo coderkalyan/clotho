@@ -876,10 +876,6 @@ llvm::Value* BodyEmitter::lv_field_ptr(const LValue& lv, uint32_t field) {
 }
 
 llvm::Value* BodyEmitter::slot_ptr(const LValue& lv) {
-    if (lv.is_assoc) {
-        throw BackendError{ "whole unpacked struct / array value of an associative "
-                            "array in this context is not supported" };
-    }
     return lv.path.empty() ? lv.base : b_.CreateInBoundsGEP(lv.root_ty, lv.base, path_indices(lv));
 }
 
@@ -924,14 +920,8 @@ llvm::Constant* Emitter::slot_default_const(llvm::StructType* slot_ty, uint32_t 
 
 // The aliased storage pointer, with relocation epochs for a heap-rooted place.
 // A bit or part selection is rejected: not a valid `ref` actual.
-RefActual BodyEmitter::ref_actual_arg(const Guarded& raw, Ref type) {
-    // An associative-array element is a DEFERRED place, and a `ref` is its third
-    // consumer alongside Load and Store: it needs the address itself. Resolve it
-    // with put_ptr, because LRM 13.5.2 binds the formal to a VARIABLE — there is
-    // no variable to alias until the entry exists, so forming the ref creates it,
-    // exactly as a mutating method on `a[k]` does.
-    const Guarded g = raw.is_assoc ? assoc_elem_lvalue(raw, /*for_write=*/true) : raw;
-    RefActual     ra;
+RefActual BodyEmitter::ref_actual_arg(const Guarded& g, Ref type) {
+    RefActual ra;
     for (llvm::Value* ep : g.epoch_chain) {
         ra.epochs.push_back(ep);
         ra.expects.push_back(b_.CreateLoad(b_.getInt64Ty(), ep, "ref.epoch.at.call"));

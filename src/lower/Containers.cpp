@@ -67,8 +67,7 @@ void Lowerer::emit_fixed_place_into_dynarr(ir::Index     dst,
     const ir::Type dt  = std::get<ir::Type>(module_.pool.get(dst_ty));
     const ir::Ref  i32 = make_int_type(32, false);
     for (uint32_t k = 0; k < n; ++k) {
-        const ir::Index dst_el =
-          b.elem_select(dst, b.constant(module_.pool.put_int(i32, k), l), dst_ty, l, /*for_write=*/true);
+        const ir::Index dst_el = b.elem_select(dst, b.constant(module_.pool.put_int(i32, k), l), dst_ty, l);
         const ir::Index src_el = b.elem_select(src_lv, elem_coord_const(st, k, b, l), src_ty, l);
         emit_agg_copy(dst_el, src_el, dt.element, ir::Inst::Tag::Store, b, l);
     }
@@ -302,14 +301,12 @@ ir::Index Lowerer::lower_dyn_array_method(std::string_view      name,
                                           const CallExpression& call,
                                           ir::Builder&          b,
                                           ir::SourceLoc         l) {
-    // See lower_queue_method for why the receiver carries a direction.
     const ir::Index arr = lower_lvalue(*call.arguments()[0], b, method_access(name));
     const ir::Ref   aty = lower_type(*call.arguments()[0]->type);
     if (name == "size") {
         return b.convert(b.dyn_array_size(arr, aty, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "delete") {
-        b.delete_receiver(arr);
         return b.dyn_array_delete(arr, aty, l);
     }
     if (name == "reverse") {
@@ -489,8 +486,8 @@ void Lowerer::emit_fixed_mirror_copy(ir::Index           arr,
 
     b.open_region();
     const ir::Index p    = b.unary(T::Load, pos.lv(b, l), l);
-    const ir::Index in_a = b.elem_select(arr, decl_index_at(map, p, i32, b, l), aty, l, /*for_write=*/!to_mirror);
-    const ir::Index in_m = b.elem_select(mirror, p, mty, l, /*for_write=*/to_mirror);
+    const ir::Index in_a = b.elem_select(arr, decl_index_at(map, p, i32, b, l), aty, l);
+    const ir::Index in_m = b.elem_select(mirror, p, mty, l);
     const ir::Index dst  = to_mirror ? in_m : in_a;
     const ir::Index src  = to_mirror ? in_a : in_m;
     if (!agg) {
@@ -851,25 +848,15 @@ ir::Index Lowerer::lower_array_iter_method(std::string_view      name,
 // over the handle lvalue `base`. Handles the queue `$` selector (q[$] is the
 // last element, index size-1; size-1 == -1 selects the OOB default on an
 // empty queue).
-//
-// `access` marks the direction of the access this select serves. It is only
-// consulted when `base` is a DEFERRED associative-array element (`a[k][i]`),
-// where the ring arithmetic below forces the entry's slot to be resolved before
-// any consumer is in sight: a read resolves with get_ptr and must not create the
-// entry (LRM 7.8.6), a write with put_ptr and must (LRM 7.8).
-ir::Index Lowerer::var_elem_select(const ElementSelectExpression& es,
-                                   ir::Index                      base,
-                                   ir::Builder&                   b,
-                                   ir::SourceLoc                  l,
-                                   Access                         access) {
+ir::Index Lowerer::var_elem_select(const ElementSelectExpression& es, ir::Index base, ir::Builder& b, ir::SourceLoc l) {
     const ir::Ref arr_ty = lower_type(*es.value().type);
     if (is_queue(es.value()) && es.selector().type->isUnbounded()) {
         const ir::Ref   i32  = make_int_type(32, false);
         const ir::Index size = b.queue_size(base, arr_ty, l);
         const ir::Index idx  = b.binary(ir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
-        return b.elem_select(base, idx, arr_ty, l, access == Access::Write);
+        return b.elem_select(base, idx, arr_ty, l);
     }
-    const ir::Index sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l, access == Access::Write);
+    const ir::Index sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l);
     // The select carries the extent of what was indexed, so a bounds report
     // can underline `grid[a]` under the `[b]` of `grid[a][b]` rather than
     // guess the width from the array's name.
@@ -974,18 +961,40 @@ ir::Index Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::
     return temp;
 }
 
-// Element address for an associative array (LRM 7.8): `a[key]` over the
-// handle lvalue `base`. The backend normalizes the key into its byte span and
-// resolves get_ptr (read) / put_ptr (write) at the consumer — except when THIS
-// select's base is itself a deferred entry (`a[k1][k2]`), where the inner select
-// must resolve the outer entry eagerly and `access` decides how.
+// Element address for an associative array (LRM 7.8): `a[key]` over the handle lvalue
+// `base`. The operation that uses the place looks the entry up, and may do so more than
+// once (`a[k] += f()`), while the index is evaluated once (LRM 11.4.1). So a key the IR has
+// no value for is copied here, and nothing can change it before the last look-up.
 ir::Index Lowerer::var_assoc_select(const ElementSelectExpression& es,
                                     ir::Index                      base,
                                     ir::Builder&                   b,
-                                    ir::SourceLoc                  l,
-                                    Access                         access) {
+                                    ir::SourceLoc                  l) {
     const ir::Ref aty = lower_type(*es.value().type);
-    return b.assoc_select(base, lower_assoc_key(es.selector(), aty, b, l), aty, l, access == Access::Write);
+    return b.assoc_select(base, capture_assoc_key(lower_assoc_key(es.selector(), aty, b, l), aty, b, l), aty, l);
+}
+
+// `key` itself where it is a value; a copy of it where it is storage a variable owns: a
+// string, whose value is a pointer to the variable's, or an aggregate or container.
+ir::Index Lowerer::capture_assoc_key(ir::Index key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l) {
+    const ir::Type at = std::get<ir::Type>(module_.pool.get(assoc_ty));
+    if (at.right != 0) {
+        return key; // a wildcard index is integral
+    }
+    const auto kr = static_cast<ir::Ref>(at.fields_id);
+    if (is_string_ref(kr)) {
+        if (b.tag(key) != ir::Inst::Tag::Load) {
+            return key; // a string the expression built
+        }
+        const ir::Index copy = make_arg_temp(kr, b, l);
+        b.binary(ir::Inst::Tag::Store, copy, key, l);
+        return b.unary(ir::Inst::Tag::Load, copy, l);
+    }
+    if (!is_agg_abi_ref(kr) && !is_handle_ref(kr)) {
+        return key;
+    }
+    const ir::Index copy = is_agg_abi_ref(kr) ? make_canonical_agg_temp(kr, b, l) : make_arg_temp(kr, b, l);
+    emit_agg_copy(copy, key, kr, ir::Inst::Tag::Store, b, l);
+    return copy;
 }
 
 // Materialize a queue-typed rvalue into a handle lvalue Index. A plain queue
@@ -1310,10 +1319,7 @@ ir::Index Lowerer::lower_container_element_value(const Expression& val,
     return temp;
 }
 
-// What a container built-in method does to its receiver (LRM 7.9 / 7.10 /
-// 7.12). Only used to pick get_ptr vs put_ptr when the receiver's select chain
-// contains an associative entry that an inner select has to resolve eagerly; the
-// ordinary one-level receiver stays deferred and the backend decides per op.
+// What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
 Access Lowerer::method_access(std::string_view name) {
     const bool writes = name == "push_back" || name == "push_front" || name == "pop_back" || name == "pop_front" ||
                         name == "insert" || name == "delete" || name == "reverse" || name == "sort" ||
@@ -1328,12 +1334,6 @@ ir::Index Lowerer::lower_queue_method(std::string_view      name,
                                       ir::Builder&          b,
                                       ir::SourceLoc         l) {
     const auto&     args = call.arguments();
-    // A MUTATING method operates on the receiver as a variable (LRM 7.10), so a
-    // deferred associative entry in its select chain resolves with put_ptr and the
-    // entry comes into existence; a query must create nothing (7.8.6). The
-    // distinction only bites a NESTED receiver (`a[k1][k2].push_back(v)`), where an
-    // inner select resolves the outer entry eagerly -- a one-level `a[k].push_back`
-    // stays deferred and the backend picks the direction per op.
     const ir::Index q    = lower_lvalue(*args[0], b, method_access(name));
     const ir::Ref   qty  = lower_type(*args[0]->type);
     if (name == "size") {
@@ -1352,7 +1352,6 @@ ir::Index Lowerer::lower_queue_method(std::string_view      name,
     }
     if (name == "delete") {
         // q.delete() clears all; q.delete(i) removes one element.
-        b.delete_receiver(q);
         if (args.size() > 1) {
             return b.queue_delete(q, lower_index(*args[1], b), /*has_idx*/ true, qty, l);
         }
@@ -1386,8 +1385,6 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
                                       ir::Builder&          b,
                                       ir::SourceLoc         l) {
     const auto&     args = call.arguments();
-    // See lower_queue_method: a mutating method's receiver resolves a deferred
-    // outer entry with put_ptr, a query's must not create one.
     const ir::Index a    = lower_lvalue(*args[0], b, method_access(name));
     const ir::Ref   aty  = lower_type(*args[0]->type);
     if (name == "num" || name == "size") {
@@ -1401,7 +1398,6 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
     }
     if (name == "delete") {
         // a.delete() clears all; a.delete(k) removes one entry.
-        b.delete_receiver(a);
         if (args.size() > 1) {
             return b.assoc_delete(a, lower_assoc_key(*args[1], aty, b, l), /*has_key*/ true, aty, l);
         }
@@ -2169,7 +2165,7 @@ void Lowerer::unpack_stream_dynamic_dest(const Expression& dest,
     const ir::Index dst = lower_lvalue(dest, b, Access::Write);
     const uint32_t  n   = bits / g;
     if (ct.kind == ir::Type::Kind::Queue) {
-        b.queue_delete(dst, dst, /*has_idx=*/false, cty, l);
+        b.container_reset(dst, cty, l);
         for (uint32_t k = 0; k < n; ++k) {
             b.queue_push(dst, take_stream_bits(u, g, ct.element, b, l), /*front=*/false, cty, l);
         }

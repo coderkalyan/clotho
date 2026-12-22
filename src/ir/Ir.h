@@ -295,10 +295,6 @@ struct DynPartSelect {
     uint32_t width;
 };
 
-// `AssocArg::for_write` of a select on a delete method's receiver chain: the access
-// writes, but allocates no entry (LRM 7.8.7).
-inline constexpr uint32_t kDeleteReceiver = 2;
-
 // Extra payload for `elem_select`: a runtime element index into an unpacked
 // array (the base is the op). `index` is the selector value (declared-range
 // coordinate, normalized against the array's bounds in the backend);
@@ -309,18 +305,6 @@ struct ElemSelect {
     Index index;
     // The UnpackedArray type being indexed.
     Ref array_type;
-    // Whether the ACCESS this select serves writes the place it designates.
-    //
-    // Only a select whose base is a DEFERRED associative-array element reads it:
-    // resolving that base needs get_ptr (a read must not create the entry, LRM
-    // 7.8.6) or put_ptr (a write must), and unlike a bare `a[k]` — where the
-    // Load / Store consumer picks — a second select must resolve the base eagerly to
-    // do its own ring / bounds arithmetic, before any consumer is in sight. Every
-    // other base resolves the same either way and ignores this.
-    //
-    // A word rather than a bool: an extra payload must have no padding
-    // (ExtraPayload's unique-object-representation requirement).
-    uint32_t for_write = 0;
 };
 
 // Extra payload for `arr_slice`: a constant-bounds slice of a fixed unpacked
@@ -500,11 +484,6 @@ struct AssocArg {
     // The interned Assoc type of the target (element = value, fields_id = key,
     // right = wildcard flag).
     Ref assoc_type;
-    // Whether the access this select serves writes the place it designates; read
-    // only when the BASE is itself a deferred assoc element (`a[k1][k2]`), for the
-    // same reason ElemSelect::for_write exists. A word, not a bool: see ElemSelect.
-    // 0, 1 or kDeleteReceiver.
-    uint32_t for_write = 0;
 };
 
 // Extra payload for `read_mem`: a $readmemh / $readmemb load of a file into an
@@ -1778,11 +1757,11 @@ struct Inst {
         // normalized order-preserving byte spans, built by a backend converter
         // keyed on the interned Assoc type (element = value, fields_id = key,
         // right = wildcard flag). See docs/design/containers.md.
-        // a[k] element select producing an lvalue (payload: op_extra ->
-        // AssocArg, whose arg is the key value/lvalue; op is the handle lvalue).
-        // A Load of it calls rt_assoc_get_ptr (absent -> element default, no
-        // create); a Store calls rt_assoc_put_ptr (create + default-fill). The
-        // get/put dispatch is deferred to lower_load/lower_store.
+        // The place a[k] (payload: op_extra -> AssocArg, whose arg is the key
+        // value/lvalue; op is the handle lvalue). The operation that uses the place
+        // looks the entry up: a read of an absent one yields the array's default and
+        // allocates nothing (LRM 7.8.6), a write allocates it (7.8.7). The key must
+        // not change before the last use.
         AssocSelect,
         // a.num() / a.size() -> 32-bit int entry count (payload: op_type).
         AssocNum,
@@ -1800,10 +1779,11 @@ struct Inst {
         // instead of the Table 7-1 element default. Invisible to
         // num/exists/first/next, and it outlives a.delete().
         AssocDefault,
-        // Whole-array replacement: drop every entry AND the pattern default
-        // (payload: op_type). What a `'{...}` literal assigns onto, as opposed to
-        // a.delete(), which keeps the default.
-        AssocReset,
+        // Empty a queue, dynamic array or associative array as the target of an
+        // assignment, which allocates the target (LRM 7.8.7) and drops an
+        // associative array's pattern default (payload: op_type). The delete
+        // methods do neither.
+        ContainerReset,
         // a = other: deep copy of another assoc's entries (value semantics;
         // payload: op_extra -> AssocArg, arg is the source handle lvalue).
         AssocCopy,
@@ -2965,7 +2945,7 @@ constexpr Inst::PayloadKind payload_kind(Inst::Tag tag) {
         case T::AssocNum:
         case T::AssocDeleteAll:
         case T::AssocDefault:
-        case T::AssocReset:
+        case T::ContainerReset:
             return K::OpType;
         case T::ClassNew:
             return K::Ref;

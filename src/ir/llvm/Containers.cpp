@@ -300,6 +300,11 @@ void BodyEmitter::emit_handle_delete(llvm::Value* handle, Ref type) {
                   { handle, design_.elem_ops_global(type) });
 }
 
+void BodyEmitter::lower_container_reset(Index i) {
+    const auto& p = ir_->payload(i).op_type;
+    emit_handle_delete(lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), p.type);
+}
+
 // LRM 7.4.5, Table 7-1. Invalid nested-container accesses redirect to an emptied sink.
 llvm::Value* Emitter::handle_sink_global(Ref elem_type) {
     const auto key = static_cast<uint32_t>(elem_type);
@@ -320,12 +325,8 @@ llvm::Value* Emitter::handle_sink_global(Ref elem_type) {
 // LRM 7.10, 7.8.6, 9.4.3. `use` has no default so every mutation site is forced to
 // fire the waited-on container's change notifier.
 llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
-    if (g.is_assoc) {
-        // Do not fire again after resolving a deferred assoc entry for write.
-        const Guarded el = assoc_elem_lvalue(g, use != HandleUse::Read);
-        return lv_handle_ptr(el, use == HandleUse::Mutate ? HandleUse::Place : use);
-    }
-    if (use == HandleUse::Mutate) {
+    // Finding an entry told the array's waiters.
+    if (use == HandleUse::Mutate && !g.in_entry) {
         notify_container_mutation(g);
     }
     const auto form = [&](const LValue& lv) { return slot_ptr(lv); };
@@ -397,7 +398,7 @@ bool BodyEmitter::str_signal_waited(const LValueInfo& lv) const {
 // LRM 9.4.2, 6.16. Copy content before the write so rt_string_cmp compares characters,
 // not handles. Entry-block alloca so loops reuse one slot.
 llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
-    if (lv.chg == nullptr && lv.ref_wake_fn == nullptr && !str_signal_waited(lv)) {
+    if (lv.in_entry || (lv.chg == nullptr && lv.ref_wake_fn == nullptr && !str_signal_waited(lv))) {
         return nullptr;
     }
     if (lv.chg != nullptr && !lv.chg->wants(Edge::Any)) {
@@ -514,9 +515,10 @@ void BodyEmitter::lower_dyn_array_new(Index i) {
     const auto    da = ir_->extra_data<DynArrayArg>(p.extra);
     // LRM 7.5.1. Sign-extend signed counts so negative counts are rejected instead of wrapping.
     llvm::Value* n = cast(must_of(da.arg), 64, true);
-    emit_gc_container_barrier(lvalue_of(p.op));
+    const Guarded dst = place(p.op, Access::Create);
+    emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_new),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                  { lv_handle_ptr(dst, HandleUse::Mutate),
                     design_.elem_ops_global(da.array_type),
                     n,
                     alloc_site_global(loc_text(i), "dynamic array") });
@@ -527,17 +529,18 @@ void BodyEmitter::lower_dyn_array_new_init(Index i) {
     const auto    da = ir_->extra_data<DynArrayNewInitInfo>(p.extra);
     llvm::Value* n = cast(must_of(da.size), 64, true);
     // Plain `new[n]` adds no reference; `new[n](src)` copies elements in and needs a barrier.
-    emit_gc_container_barrier(lvalue_of(p.op));
+    const Guarded dst = place(p.op, Access::Create);
+    emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_new_copy),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                  { lv_handle_ptr(dst, HandleUse::Mutate),
                     design_.elem_ops_global(da.array_type),
                     n,
-                    lv_handle_ptr(lvalue_of(da.src), HandleUse::Read),
+                    lv_handle_ptr(place(da.src, Access::Read), HandleUse::Read),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
 
 void BodyEmitter::lower_dyn_array_size(Index i) {
-    llvm::Value* handle = lv_handle_ptr(lvalue_of(ir_->payload(i).op_type.op), HandleUse::Read);
+    llvm::Value* handle = lv_handle_ptr(place(ir_->payload(i).op_type.op, Access::Read), HandleUse::Read);
     llvm::Value* len =
       b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
     set_value(i, two_val(cast(len, 32, false)));
@@ -546,10 +549,11 @@ void BodyEmitter::lower_dyn_array_size(Index i) {
 void BodyEmitter::lower_dyn_array_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
-    emit_gc_container_barrier(lvalue_of(p.op));
+    const Guarded dst = place(p.op, Access::Create);
+    emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_assign),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
-                    lv_handle_ptr(lvalue_of(da.arg), HandleUse::Read),
+                  { lv_handle_ptr(dst, HandleUse::Mutate),
+                    lv_handle_ptr(place(da.arg, Access::Read), HandleUse::Read),
                     design_.elem_ops_global(da.array_type),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
@@ -558,10 +562,11 @@ void BodyEmitter::lower_dyn_array_copy_queue(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  da = ir_->extra_data<DynArrayArg>(p.extra);
     // LRM 7.5.1.
-    emit_gc_container_barrier(lvalue_of(p.op));
+    const Guarded dst = place(p.op, Access::Create);
+    emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_assign_queue),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
-                    lv_handle_ptr(lvalue_of(da.arg), HandleUse::Read),
+                  { lv_handle_ptr(dst, HandleUse::Mutate),
+                    lv_handle_ptr(place(da.arg, Access::Read), HandleUse::Read),
                     design_.elem_ops_global(da.array_type),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
@@ -570,14 +575,14 @@ void BodyEmitter::lower_dyn_array_copy_queue(Index i) {
 void BodyEmitter::lower_dyn_array_reverse(Index i) {
     const auto& p = ir_->payload(i).op_type;
     b_.CreateCall(RUNTIME_FN(rt_dynarr_reverse),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), design_.elem_ops_global(p.type) });
+                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type) });
 }
 
 void BodyEmitter::lower_dyn_array_sort(Index i, bool reversed) {
     const auto&    p = ir_->payload(i).op_type;
     const SortDesc d = dynarr_sort_desc(p.type);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_sort),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate),
                     design_.elem_ops_global(p.type),
                     b_.getInt32(d.kind),
                     b_.getInt32(d.width),
@@ -588,8 +593,9 @@ void BodyEmitter::lower_dyn_array_shuffle(Index i) {
     const auto& p = ir_->payload(i).op_type;
     // rng_slot_ is non-null in every body.
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    b_.CreateCall(RUNTIME_FN(rt_dynarr_shuffle),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), design_.elem_ops_global(p.type), rng_slot_ });
+    b_.CreateCall(
+      RUNTIME_FN(rt_dynarr_shuffle),
+      { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type), rng_slot_ });
 }
 
 // LRM 7.4.5.
@@ -646,7 +652,7 @@ llvm::Constant* Emitter::elem_default_const(const DynElem& e) {
 
 // LRM 7.10.2.
 void BodyEmitter::lower_queue_size(Index i) {
-    llvm::Value* handle = lv_handle_ptr(lvalue_of(ir_->payload(i).op_type.op), HandleUse::Read);
+    llvm::Value* handle = lv_handle_ptr(place(ir_->payload(i).op_type.op, Access::Read), HandleUse::Read);
     llvm::Value* len =
       b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 2));
     set_value(i, two_val(cast(len, 32, false)));
@@ -658,45 +664,46 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
     const DynElem e     = design_.dynarr_elem(qa.queue_type);
     llvm::Value*  ops   = design_.elem_ops_global(qa.queue_type);
     const uint64_t bound_v = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
-    llvm::Value*  bound = queue_bound_of(lvalue_of(p.op), bound_v);
+    const Guarded  dst     = place(p.op, Access::Create);
+    llvm::Value*   bound   = queue_bound_of(dst, bound_v);
     // Write barrier goes on the owning object (the container ABI carries no owner identity).
     // Only ops that add a reference are instrumented; relocations change no reference.
-    emit_gc_container_barrier(lvalue_of(p.op));
+    emit_gc_container_barrier(dst);
     if (e.is_string) {
         engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
-                    { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                    { lv_handle_ptr(dst, HandleUse::Mutate),
                       ops,
                       bound,
                       str_of(qa.arg),
-                      alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
+                      alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound_v)) });
         return;
     }
     if (e.is_agg || e.is_handle) {
-        llvm::Value* src = e.is_agg ? agg_read_ptr(lvalue_of(qa.arg), e.elem_type)
-                                    : lv_handle_ptr(lvalue_of(qa.arg), HandleUse::Read);
+        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qa.arg, Access::Read), e.elem_type)
+                                    : lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read);
         engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
-                    { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                    { lv_handle_ptr(dst, HandleUse::Mutate),
                       ops,
                       bound,
                       src,
-                      alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
+                      alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound_v)) });
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     lower_store(elem_scratch_lvalue(scratch, e), value_of(qa.arg));
     engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
-                { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                { lv_handle_ptr(dst, HandleUse::Mutate),
                   ops,
                   bound,
                   scratch,
-                  alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
+                  alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound_v)) });
 }
 
 void BodyEmitter::lower_queue_pop(Index i, bool front) {
     const auto&   p      = ir_->payload(i).op_type;
     const DynElem e      = design_.dynarr_elem(p.type);
     llvm::Value*  ops    = design_.elem_ops_global(p.type);
-    const Guarded& qlv   = lvalue_of(p.op);
+    const Guarded qlv    = place(p.op, Access::Create);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_empty_pop_bounds_check(i, handle, qlv);
     if (e.is_string) {
@@ -754,7 +761,7 @@ void BodyEmitter::lower_queue_insert(Index i) {
     llvm::Value*  ops   = design_.elem_ops_global(qi.queue_type);
     llvm::Value*  idx   = cast(must_of(qi.idx), 64, false);
     const uint64_t bound_v = std::get<Type>(mod_.pool.get(qi.queue_type)).left;
-    const Guarded& qlv  = lvalue_of(p.op);
+    const Guarded  qlv     = place(p.op, Access::Create);
     llvm::Value*  bound = queue_bound_of(qlv, bound_v);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_gc_container_barrier(qlv);
@@ -771,8 +778,8 @@ void BodyEmitter::lower_queue_insert(Index i) {
         return;
     }
     if (e.is_agg || e.is_handle) {
-        llvm::Value* src = e.is_agg ? agg_read_ptr(lvalue_of(qi.val), e.elem_type)
-                                    : lv_handle_ptr(lvalue_of(qi.val), HandleUse::Read);
+        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qi.val, Access::Read), e.elem_type)
+                                    : lv_handle_ptr(place(qi.val, Access::Read), HandleUse::Read);
         engine_call(
           RUNTIME_FN(rt_queue_insert),
           { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
@@ -789,7 +796,7 @@ void BodyEmitter::lower_queue_delete_idx(Index i) {
     const auto&   p      = ir_->payload(i).op_extra;
     const auto    qa     = ir_->extra_data<QueueArg>(p.extra);
     llvm::Value*  idx    = cast(must_of(qa.arg), 64, false);
-    const Guarded& qlv   = lvalue_of(p.op);
+    const Guarded qlv    = place(p.op, Access::Existing);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_queue_bounds_check(i, handle, qa.arg, qlv, /*allow_append=*/false);
     engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qa.queue_type), idx });
@@ -797,69 +804,72 @@ void BodyEmitter::lower_queue_delete_idx(Index i) {
 
 void BodyEmitter::lower_queue_delete_all(Index i) {
     const auto& p = ir_->payload(i).op_type;
-    emit_handle_delete(lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), p.type);
+    emit_handle_delete(lv_handle_ptr(place(p.op, Access::Existing), HandleUse::Mutate), p.type);
 }
 
 void BodyEmitter::lower_queue_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
-    emit_gc_container_barrier(lvalue_of(p.op));
+    const Guarded dst = place(p.op, Access::Create);
+    emit_gc_container_barrier(dst);
     const uint64_t bound = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
     b_.CreateCall(RUNTIME_FN(rt_queue_assign),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
-                    lv_handle_ptr(lvalue_of(qa.arg), HandleUse::Read),
+                  { lv_handle_ptr(dst, HandleUse::Mutate),
+                    lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
                     design_.elem_ops_global(qa.queue_type),
-                    queue_bound_of(lvalue_of(p.op), bound),
-                    alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound)) });
+                    queue_bound_of(dst, bound),
+                    alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound)) });
 }
 
 void BodyEmitter::lower_queue_copy_dynarr(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
-    emit_gc_container_barrier(lvalue_of(p.op));
+    const Guarded dst = place(p.op, Access::Create);
+    emit_gc_container_barrier(dst);
     const uint64_t bound = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
     b_.CreateCall(RUNTIME_FN(rt_queue_assign_dynarr),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
-                    lv_handle_ptr(lvalue_of(qa.arg), HandleUse::Read),
+                  { lv_handle_ptr(dst, HandleUse::Mutate),
+                    lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
                     design_.elem_ops_global(qa.queue_type),
-                    queue_bound_of(lvalue_of(p.op), bound),
-                    alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound)) });
+                    queue_bound_of(dst, bound),
+                    alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound)) });
 }
 
 void BodyEmitter::lower_queue_append_range(Index i) {
     const auto& p     = ir_->payload(i).op_extra;
     const auto  qs    = ir_->extra_data<QueueSliceInfo>(p.extra);
     const uint64_t bound_v = std::get<Type>(mod_.pool.get(qs.queue_type)).left;
-    llvm::Value* bound = queue_bound_of(lvalue_of(p.op), bound_v);
+    const Guarded  dst     = place(p.op, Access::Create);
+    llvm::Value*   bound   = queue_bound_of(dst, bound_v);
     // LRM 7.10.1. An x or z bound makes the slice empty.
     llvm::Value* lo = select_index(value_of(qs.lo), type_of(qs.lo));
     llvm::Value* hi = select_index(value_of(qs.hi), type_of(qs.hi));
     llvm::Value* bad = b_.CreateOr(any_unknown(qs.lo), any_unknown(qs.hi));
     lo               = b_.CreateSelect(bad, b_.getInt64(1), lo);
     hi               = b_.CreateSelect(bad, b_.getInt64(0), hi);
-    emit_gc_container_barrier(lvalue_of(p.op));
+    emit_gc_container_barrier(dst);
     engine_call(RUNTIME_FN(rt_queue_append_range),
-                { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
-                  lv_handle_ptr(lvalue_of(qs.src), HandleUse::Read),
+                { lv_handle_ptr(dst, HandleUse::Mutate),
+                  lv_handle_ptr(place(qs.src, Access::Read), HandleUse::Read),
                   design_.elem_ops_global(qs.queue_type),
                   bound,
                   lo,
                   hi,
-                  alloc_site_global(loc_text(i), "queue", queue_site_name(lvalue_of(p.op), bound_v)) });
+                  alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound_v)) });
 }
 
 // LRM 7.12.2.
 void BodyEmitter::lower_queue_reverse(Index i) {
     const auto& p = ir_->payload(i).op_type;
     b_.CreateCall(RUNTIME_FN(rt_queue_reverse),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), design_.elem_ops_global(p.type) });
+                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type) });
 }
 
 void BodyEmitter::lower_queue_sort(Index i, bool reversed) {
     const auto&    p = ir_->payload(i).op_type;
     const SortDesc d = dynarr_sort_desc(p.type);
     b_.CreateCall(RUNTIME_FN(rt_queue_sort),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate),
                     design_.elem_ops_global(p.type),
                     b_.getInt32(d.kind),
                     b_.getInt32(d.width),
@@ -869,8 +879,9 @@ void BodyEmitter::lower_queue_sort(Index i, bool reversed) {
 void BodyEmitter::lower_queue_shuffle(Index i) {
     const auto& p = ir_->payload(i).op_type;
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    b_.CreateCall(RUNTIME_FN(rt_queue_shuffle),
-                  { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), design_.elem_ops_global(p.type), rng_slot_ });
+    b_.CreateCall(
+      RUNTIME_FN(rt_queue_shuffle),
+      { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type), rng_slot_ });
 }
 
 std::pair<llvm::Value*, llvm::Value*> BodyEmitter::container_len_base(llvm::Value* handle, Ref type) {

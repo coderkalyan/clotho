@@ -750,7 +750,7 @@ Ir Ir::rebased(HandleMapper& m) const {
             case T::AssocNum:
             case T::AssocDeleteAll:
             case T::AssocDefault:
-            case T::AssocReset:
+            case T::ContainerReset:
             case T::ClassNew:
             case T::Repl:
             case T::Concat:

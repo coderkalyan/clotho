@@ -236,7 +236,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                       
                                                 DpiCType                    elem_ct,
                                                 ArgDir                      dir,
                                                 std::vector<OaMarshalBack>& backs) {
-    const LValue lv = lvalue_of(a).unguarded();
+    const LValue lv      = place(a, Access::Read).unguarded();
     const Ref    arr_ref = open_array_type_ref(a);
     const Type&  at      = std::get<Type>(mod_.pool.get(arr_ref));
     if (at.kind == Type::Kind::DynArray) {
@@ -420,7 +420,7 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
                 emit_encoding_check(value_of(a), type_of(a).four_state, i);
                 dpi_vec_copyin(ct, value_of(a), type_of(a).four_state, w, scratch);
             } else if (dir == ArgDir::Inout) {
-                const LValue alv = lvalue_of(a).unguarded();
+                const LValue alv = place(a, Access::Read).unguarded();
                 const Plane in = lower_load(alv);
                 emit_encoding_check(in, alv.four_state, i);
                 dpi_vec_copyin(ct, in, alv.four_state, w, scratch);
@@ -436,7 +436,7 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
             llvm::Type*  cty     = dpi_c_llvm_ty(ct);
             llvm::Value* scratch = entry_alloca(cty, "dpi.out");
             if (dir == ArgDir::Inout) {
-                const LValue alv = lvalue_of(a).unguarded();
+                const LValue alv = place(a, Access::Read).unguarded();
                 const Plane in = lower_load(alv);
                 emit_encoding_check(in, alv.four_state, i);
                 b_.CreateStore(dpi_arg_to_c(ct, in, alv.four_state), scratch);
@@ -462,7 +462,7 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
         const Plane pl = is_dpi_vec(o.ct)
                            ? dpi_vec_copyout(o.ct, o.scratch, o.w)
                            : dpi_c_to_plane(o.ct, b_.CreateLoad(o.cty, o.scratch));
-        lower_store(lvalue_of(o.temp).unguarded(), pl);
+        lower_store(place(o.temp, Access::Create).unguarded(), pl);
     }
     for (const OaMarshalBack& o : oa_backs) {
         emit_dpi_oa_unpack_ir(o.buf, o.storage, o.slot, o.n, o.ew, o.nch, o.has_z != 0, o.is_logic);
