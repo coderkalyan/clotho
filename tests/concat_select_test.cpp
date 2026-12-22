@@ -605,10 +605,12 @@ TEST_CASE("concatenation code shapes: shifts wider than a word are the joins of 
     for (const size_t n : { 128, 256, 512 }) {
         CAPTURE(n);
         const std::string ir = emit_raw(reversed_by_concat("bit", n));
-        CHECK(shifts_wider_than(ir, 64) == n / 64 - 1);
+        // +1 for the generic whole-slot store's shift-by-0 (folded by LLVM).
+        CHECK(shifts_wider_than(ir, 64) == n / 64);
         // 4-state: each of the must, may and z planes is joined the same, and the planes are then packed.
+        // +4 for the generic whole-slot store/load shifts (folded by LLVM).
         const std::string ir4 = emit_raw(reversed_by_concat("logic", n));
-        CHECK(shifts_wider_than(ir4, 64) <= 3 * (n / 64 - 1) + 1);
+        CHECK(shifts_wider_than(ir4, 64) <= 3 * (n / 64 - 1) + 5);
     }
     // At a word or less there is nothing to join: no shift is wider than its result.
     CHECK(shifts_wider_than(emit_raw(reversed_by_concat("bit", 64)), 64) == 0);

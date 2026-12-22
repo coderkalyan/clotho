@@ -270,18 +270,24 @@ void Backend::vcd_touch_lvalue(const LValueInfo& lv) {
     }
     const SignalSlot& s = slot_of(lv.sig);
     if (s.is_array) {
-        if (lv.elem_idx != nullptr) {
-            emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
-                return llvm::SmallVector<llvm::Value*, 2>{
-                    b_.CreateAdd(vcd_index_value(lv.sig, base), lv.elem_idx)
-                };
-            });
-        } else {
+        if (lv.path.empty()) {
             emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch_range), [&] {
                 return llvm::SmallVector<llvm::Value*, 2>{ vcd_index_value(lv.sig, base),
                                                            b_.getInt32(s.elem_count) };
             });
+            return;
         }
+        emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
+            // Every element is its own dump var, numbered in storage order.
+            llvm::Value* index = vcd_index_value(lv.sig, base);
+            Ref          type  = s.ir_type;
+            for (const PathStep& step : lv.path) {
+                type  = std::get<Type>(mod_.pool.get(type)).element;
+                index = b_.CreateAdd(index, b_.CreateMul(step.index, b_.getInt32(array_leaf_count(type))));
+            }
+            assert(is_leaf_type(type) && "a store services one element");
+            return llvm::SmallVector<llvm::Value*, 2>{ index };
+        });
         return;
     }
     emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
@@ -651,10 +657,17 @@ void Backend::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     if (std::get<Type>(mod_.pool.get(at.element)).kind == Type::Kind::UnpackedArray) {
         throw BackendError{ "VCD dump of multidimensional array '" + info.name + "' is not supported" };
     }
-    auto* const arr_ty = llvm::cast<llvm::ArrayType>(s.storage_ty);
     const auto  stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(s.slot_ty));
-    rows.add(VcdRows::Array, leaf, s.width, flags, gep(arr_ty, storage, { 0, 0, 0 }),
-             s.has_z ? gep(arr_ty, storage, { 0, 0, 1 }) : nullptr, s.elem_count, stride, at.left, at.right);
+    rows.add(VcdRows::Array,
+             leaf,
+             s.width,
+             flags,
+             gep(s.slot_ty, storage, { 0, 0 }),
+             s.has_z ? gep(s.slot_ty, storage, { 0, 1 }) : nullptr,
+             s.elem_count,
+             stride,
+             at.left,
+             at.right);
 }
 
 void Backend::lower_dump_control(DumpCtl ctl) {

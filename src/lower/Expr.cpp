@@ -1352,8 +1352,8 @@ ir::Index Lowerer::lower_range_select(const RangeSelectExpression& rs,
         }
         if (is_aggregate(*rs.value().type)) {
             // TODO: slice of an array whose element is an unpacked struct /
-            // heap handle (recursive aggregate storage) — the ArrSlice
-            // pre-advance is a flat-storage elem_idx step.
+            // heap handle: the backend takes no slice inside recursive
+            // aggregate storage.
             fail("slice of an unpacked array with aggregate elements is not supported");
         }
         const std::optional<int32_t> lo = try_const_int(rs.left(), Fold::Required);
