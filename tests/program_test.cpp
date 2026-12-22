@@ -1046,6 +1046,67 @@ TEST_CASE("$exit in one program leaves another program running") {
     )") == "[5] A exits\n[20] B tick\n[50] B done\n");
 }
 
+// LRM 8.20, 24.7: the override a handle dispatches to runs in the calling thread, so its $exit
+// is the program's, whichever class the handle is declared as.
+TEST_CASE("$exit in a virtual task override ends the calling program") {
+    CHECK(run_capture(R"(
+        module t;
+          program p;
+            class B; virtual task stop(); endtask endclass
+            class M extends B; virtual task stop(); $exit; endtask endclass
+            class D extends M; endclass
+            initial begin
+              B h; D d;
+              d = new; h = d;
+              $display("before");
+              h.stop();
+              $display("never after exit");
+            end
+          endprogram
+        endmodule
+    )") == "before\n");
+}
+
+// LRM 8.26, 24.7: the same through an interface class handle.
+TEST_CASE("$exit reached through an interface class handle ends the calling program") {
+    CHECK(run_capture(R"(
+        module t;
+          interface class S; pure virtual task stop(); endclass
+          program p;
+            class D implements S; virtual task stop(); $exit; endtask endclass
+            initial begin
+              S h; D d;
+              d = new; h = d;
+              $display("before");
+              h.stop();
+              $display("never after exit");
+            end
+          endprogram
+        endmodule
+    )") == "before\n");
+}
+
+// A module's virtual call into an unrelated hierarchy cannot reach the program's override, so
+// it does not make the override's program ambiguous.
+TEST_CASE("an unrelated class's virtual call does not share a program's $exit override") {
+    CHECK(run_capture(R"(
+        module t;
+          class U; virtual task stop(); $display("module"); endtask endclass
+          initial begin U u; u = new; u.stop(); end
+          program p;
+            class B; virtual task stop(); endtask endclass
+            class D extends B; virtual task stop(); $exit; endtask endclass
+            initial begin
+              B h; D d;
+              d = new; h = d;
+              #1 h.stop();
+              $display("never after exit");
+            end
+          endprogram
+        endmodule
+    )") == "module\n");
+}
+
 // Twin instances of one program run one body (cli_test: --stat=unit-code), and each `$exit`
 // ends the program it is in: p0 exits at 6 and takes its orphan and its sibling `initial`
 // with it, while p1 runs on untouched until it exits at 21.

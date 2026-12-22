@@ -12,6 +12,17 @@ llvm::StructType* Backend::agg_leaf_slot_ty(Ref type) {
     return slot_type(w, four, /*has_z=*/four);
 }
 
+// Nested like the type, one ArrayType per dimension, over the leaf slot `leaf`. An element
+// is addressed by one offset in slots, not by the nested indices: every dimension is packed,
+// and one offset lets LLVM simplify the index arithmetic.
+llvm::Type* Backend::array_storage_ty(Ref type, llvm::Type* leaf) {
+    const Type& t = std::get<Type>(mod_.pool.get(type));
+    if (t.kind != Type::Kind::UnpackedArray) {
+        return leaf;
+    }
+    return llvm::ArrayType::get(array_storage_ty(t.element, leaf), array_dim(t));
+}
+
 // One StructType per list of field types, not per struct type or per use. If field types
 // differ between instances of a definition, their state struct splits and a virtual interface
 // handle reading the representative's layout reads the wrong instance's record.
@@ -160,7 +171,7 @@ Guarded Backend::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
     }
     // Drops the GC owner when the member cannot reach a class handle.
     if ((lv.gc_owner != nullptr || lv.gc_ref_slot != nullptr || lv.gc_state_base != nullptr) &&
-        !queries_.reaches_class_handle(mt)) {
+        !queries_->reaches_class_handle(mt)) {
         lv.gc_owner      = nullptr;
         lv.gc_ref_slot   = nullptr;
         lv.gc_ref_chain  = nullptr;
@@ -190,6 +201,26 @@ Guarded Backend::agg_elem(Guarded lv, Ref array_type, uint32_t pos) {
     return lv;
 }
 
+void Backend::emit_counted_loop(uint32_t                                     count,
+                                llvm::StringRef                              name,
+                                llvm::function_ref<void(llvm::Value* index)> body) {
+    auto* fn      = b_.GetInsertBlock()->getParent();
+    auto* head    = llvm::BasicBlock::Create(ctx_, name + ".head", fn);
+    auto* body_bb = llvm::BasicBlock::Create(ctx_, name + ".body", fn);
+    auto* done    = llvm::BasicBlock::Create(ctx_, name + ".done", fn);
+    auto* entry   = b_.GetInsertBlock();
+    b_.CreateBr(head);
+    b_.SetInsertPoint(head);
+    auto* idx = b_.CreatePHI(b_.getInt32Ty(), 2);
+    idx->addIncoming(b_.getInt32(0), entry);
+    b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(count)), body_bb, done);
+    b_.SetInsertPoint(body_bb);
+    body(idx);
+    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
+    b_.CreateBr(head);
+    b_.SetInsertPoint(done);
+}
+
 // Precondition: storage is already zeroed. Writes X into 4-state leaves only.
 void Backend::emit_agg_init(Ref                        type,
                             llvm::Value*               base,
@@ -198,25 +229,11 @@ void Backend::emit_agg_init(Ref                        type,
                             bool                       object_body) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
-        const uint32_t n     = array_dim(t);
-        auto*          i32   = b_.getInt32Ty();
-        auto*          fn    = b_.GetInsertBlock()->getParent();
-        auto*          head  = llvm::BasicBlock::Create(ctx_, "ainit.head", fn);
-        auto*          body  = llvm::BasicBlock::Create(ctx_, "ainit.body", fn);
-        auto*          done  = llvm::BasicBlock::Create(ctx_, "ainit.done", fn);
-        auto*          entry = b_.GetInsertBlock();
-        b_.CreateBr(head);
-        b_.SetInsertPoint(head);
-        auto* idx = b_.CreatePHI(i32, 2);
-        idx->addIncoming(b_.getInt32(0), entry);
-        b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(n)), body, done);
-        b_.SetInsertPoint(body);
-        path.push_back(idx);
-        emit_agg_init(t.element, base, path, root_ty, object_body);
-        path.pop_back();
-        idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
-        b_.CreateBr(head);
-        b_.SetInsertPoint(done);
+        emit_counted_loop(array_dim(t), "ainit", [&](llvm::Value* idx) {
+            path.push_back(idx);
+            emit_agg_init(t.element, base, path, root_ty, object_body);
+            path.pop_back();
+        });
         return;
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
@@ -272,25 +289,11 @@ void Backend::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Val
         if (!has_heap_leaf(t.element)) {
             return;
         }
-        const uint32_t n     = array_dim(t);
-        auto*          i32   = b_.getInt32Ty();
-        auto*          fn    = b_.GetInsertBlock()->getParent();
-        auto*          head  = llvm::BasicBlock::Create(ctx_, "adeinit.head", fn);
-        auto*          body  = llvm::BasicBlock::Create(ctx_, "adeinit.body", fn);
-        auto*          done  = llvm::BasicBlock::Create(ctx_, "adeinit.done", fn);
-        auto*          entry = b_.GetInsertBlock();
-        b_.CreateBr(head);
-        b_.SetInsertPoint(head);
-        auto* idx = b_.CreatePHI(i32, 2);
-        idx->addIncoming(b_.getInt32(0), entry);
-        b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(n)), body, done);
-        b_.SetInsertPoint(body);
-        path.push_back(idx);
-        emit_agg_deinit(t.element, base, path, root_ty);
-        path.pop_back();
-        idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
-        b_.CreateBr(head);
-        b_.SetInsertPoint(done);
+        emit_counted_loop(array_dim(t), "adeinit", [&](llvm::Value* idx) {
+            path.push_back(idx);
+            emit_agg_deinit(t.element, base, path, root_ty);
+            path.pop_back();
+        });
         return;
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
@@ -347,25 +350,11 @@ void Backend::emit_agg_deep_copy(Ref                        type,
     }
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
-        const uint32_t n     = array_dim(t);
-        auto*          i32   = b_.getInt32Ty();
-        auto*          fn    = b_.GetInsertBlock()->getParent();
-        auto*          head  = llvm::BasicBlock::Create(ctx_, "acopy.head", fn);
-        auto*          body  = llvm::BasicBlock::Create(ctx_, "acopy.body", fn);
-        auto*          done  = llvm::BasicBlock::Create(ctx_, "acopy.done", fn);
-        auto*          entry = b_.GetInsertBlock();
-        b_.CreateBr(head);
-        b_.SetInsertPoint(head);
-        auto* idx = b_.CreatePHI(i32, 2);
-        idx->addIncoming(b_.getInt32(0), entry);
-        b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(n)), body, done);
-        b_.SetInsertPoint(body);
-        path.push_back(idx);
-        emit_agg_deep_copy(t.element, dst, src, path, root_ty);
-        path.pop_back();
-        idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
-        b_.CreateBr(head);
-        b_.SetInsertPoint(done);
+        emit_counted_loop(array_dim(t), "acopy", [&](llvm::Value* idx) {
+            path.push_back(idx);
+            emit_agg_deep_copy(t.element, dst, src, path, root_ty);
+            path.pop_back();
+        });
         return;
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
@@ -412,12 +401,8 @@ llvm::Constant* Backend::const_leaf(llvm::StructType*        slot_ty,
     return llvm::ConstantStruct::get(slot_ty, fields);
 }
 
-llvm::Constant* Backend::const_slot(const SignalSlot& s, std::span<const uint8_t> planes) {
-    return const_leaf(s.slot_ty, s.width, s.four_state, s.has_z, planes);
-}
-
-// The storage type is passed in rather than rebuilt: agg_storage_ty mints a fresh StructType
-// per call, so only the signal's own type has the right identity.
+// Decodes the planes at `cursor` into a constant of `storage`, the layout of `type` in the
+// signal being initialized.
 llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
@@ -442,8 +427,8 @@ llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<cons
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
     const bool     four = lay.domain == Domain::Four;
     const uint32_t used = (four ? 2u : 1u) * plane_bytes(w);
-    llvm::Constant* leaf =
-      const_leaf(llvm::cast<llvm::StructType>(storage), w, four, four, cursor.subspan(0, used));
+    auto* const     slot = llvm::cast<llvm::StructType>(storage);
+    llvm::Constant* leaf = const_leaf(slot, w, four, /*has_z=*/slot->getNumElements() > 1, cursor.subspan(0, used));
     cursor = cursor.subspan(used);
     return leaf;
 }
@@ -451,19 +436,7 @@ llvm::Constant* Backend::const_agg(Ref type, llvm::Type* storage, std::span<cons
 // The pool holds constant planes leaf-major; each leaf decodes into this signal's slot layout.
 llvm::Constant* Backend::const_data_init(const SignalSlot& s, Ref const_data) {
     std::span<const uint8_t> img = mod_.pool.bytes(const_data);
-    if (s.is_agg) {
-        return const_agg(s.ir_type, s.storage_ty, img);
-    }
-    const uint32_t el = (s.four_state ? 2u : 1u) * plane_bytes(s.width);
-    if (!s.is_array) {
-        return const_slot(s, img.subspan(0, el));
-    }
-    std::vector<llvm::Constant*> elems;
-    elems.reserve(s.elem_count);
-    for (uint32_t k = 0; k < s.elem_count; ++k) {
-        elems.push_back(const_slot(s, img.subspan(static_cast<size_t>(k) * el, el)));
-    }
-    return llvm::ConstantArray::get(llvm::cast<llvm::ArrayType>(s.storage_ty), elems);
+    return const_agg(s.ir_type, s.storage_ty, img);
 }
 
 llvm::Constant* Backend::slot_const(const SignalSlot& s) {
@@ -500,62 +473,28 @@ void Backend::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee call
         b_.CreateCall(callee, { base });
         return;
     }
-    auto* arr_ty = llvm::cast<llvm::ArrayType>(s.storage_ty);
-    auto* i32    = b_.getInt32Ty();
-    auto* fn     = b_.GetInsertBlock()->getParent();
-    auto* head   = llvm::BasicBlock::Create(ctx_, "strop.head", fn);
-    auto* body   = llvm::BasicBlock::Create(ctx_, "strop.body", fn);
-    auto* done   = llvm::BasicBlock::Create(ctx_, "strop.done", fn);
-    auto* entry  = b_.GetInsertBlock();
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(head);
-    auto* idx = b_.CreatePHI(i32, 2);
-    idx->addIncoming(b_.getInt32(0), entry);
-    b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(s.elem_count)), body, done);
-
-    b_.SetInsertPoint(body);
-    b_.CreateCall(callee, { b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), idx }) });
-    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), body);
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(done);
+    emit_counted_loop(s.elem_count, "strop", [&](llvm::Value* idx) {
+        b_.CreateCall(callee, { b_.CreateInBoundsGEP(s.slot_ty, base, idx) });
+    });
 }
 
 void Backend::emit_array_init(const SignalSlot& s) {
-    const uint32_t w   = s.width;
-    auto*          i32 = b_.getInt32Ty();
+    const uint32_t w = s.width;
     // LRM Table 6-7: each event element binds its own new object.
     const bool     evt = std::get<Type>(mod_.pool.get(s.ir_type)).kind == Type::Kind::Event ||
                      types::has_ctor_leaf(mod_.pool, s.ir_type);
-    llvm::Value*   mm  = s.four_state ? x_mm(w) : zero(w);
-    auto*        arr_ty = llvm::cast<llvm::ArrayType>(s.storage_ty);
+    llvm::Value* mm     = s.four_state ? x_mm(w) : zero(w);
     llvm::Value* base   = storage_ptr(s);
 
-    auto* fn    = b_.GetInsertBlock()->getParent();
-    auto* head  = llvm::BasicBlock::Create(ctx_, "ainit.head", fn);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "ainit.body", fn);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "ainit.done", fn);
-    auto* entry = b_.GetInsertBlock();
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(head);
-    auto* idx = b_.CreatePHI(i32, 2);
-    idx->addIncoming(b_.getInt32(0), entry);
-    b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(s.elem_count)), body, done);
-
-    b_.SetInsertPoint(body);
-    b_.CreateStore(evt ? b_.CreateCall(RUNTIME_FN(rt_event_new)) : mm,
-                   b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), idx, b_.getInt32(0) }));
-    if (s.has_z) {
-        // Undriven net: start all-z and the stores below give each driven element its mask.
-        b_.CreateStore((s.init_z || !s.undriven_mask.empty()) ? ones(w) : zero(w),
-                       b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), idx, b_.getInt32(1) }));
-    }
-    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), body);
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(done);
+    emit_counted_loop(s.elem_count, "ainit", [&](llvm::Value* idx) {
+        b_.CreateStore(evt ? b_.CreateCall(RUNTIME_FN(rt_event_new)) : mm,
+                       b_.CreateInBoundsGEP(s.slot_ty, base, { idx, b_.getInt32(0) }));
+        if (s.has_z) {
+            // Undriven net: start all-z and the stores below give each driven element its mask.
+            b_.CreateStore((s.init_z || !s.undriven_mask.empty()) ? ones(w) : zero(w),
+                           b_.CreateInBoundsGEP(s.slot_ty, base, { idx, b_.getInt32(1) }));
+        }
+    });
     if (s.undriven_mask.empty()) {
         return;
     }
@@ -564,20 +503,13 @@ void Backend::emit_array_init(const SignalSlot& s) {
         const llvm::APInt zbits = mask.extractBits(w, e * w);
         if (!zbits.isAllOnes()) {
             b_.CreateStore(llvm::ConstantInt::get(ctx_, zbits),
-                           b_.CreateInBoundsGEP(arr_ty, base, { b_.getInt32(0), b_.getInt32(e), b_.getInt32(1) }));
+                           b_.CreateInBoundsGEP(s.slot_ty, base, { b_.getInt32(e), b_.getInt32(1) }));
         }
     }
 }
 
 llvm::Value* Backend::flat_elem_ptr(const LValue& lv) {
-    if (lv.elem_idx == nullptr) {
-        return lv.base;
-    }
-    if (lv.array_ty != nullptr) {
-        return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), lv.elem_idx });
-    }
-    return b_.CreateInBoundsGEP(slot_of(lv.sig).storage_ty, lv.base,
-                                { b_.getInt32(0), lv.elem_idx });
+    return lv.elem_idx != nullptr ? b_.CreateInBoundsGEP(lv.slot_ty, lv.base, lv.elem_idx) : lv.base;
 }
 
 // Resolves a place's whole-storage pointer for either storage model (recursive aggregate
@@ -604,14 +536,16 @@ llvm::Constant* Backend::agg_copy_proto(Ref type, const LValueInfo& slv) {
     if (slv.is_agg) {
         return agg_proto_global(type);
     }
-    const SignalSlot& ss   = slot_of(slv.sig);
-    auto*             arr  = llvm::ArrayType::get(ss.slot_ty, array_leaf_count(type));
-    llvm::Constant*   leaf = slot_default_const(ss.slot_ty, ss.width, ss.four_state, ss.has_z);
-    auto*             init = llvm::ConstantArray::get(
-      arr, std::vector<llvm::Constant*>(arr->getNumElements(), leaf));
-    return new llvm::GlobalVariable(env_->llmod, arr, /*isConstant=*/true,
-                                    llvm::GlobalValue::InternalLinkage, init,
-                                    "clotho.arr.proto");
+    const SignalSlot&      ss  = slot_of(slv.sig);
+    auto*                  arr = llvm::ArrayType::get(ss.slot_ty, array_leaf_count(type));
+    llvm::GlobalVariable*& gv  = env_->arr_protos[arr];
+    if (gv == nullptr) {
+        llvm::Constant* leaf = slot_default_const(ss.slot_ty, ss.width, ss.four_state, ss.has_z);
+        auto*           init = llvm::ConstantArray::get(arr, std::vector<llvm::Constant*>(arr->getNumElements(), leaf));
+        gv                   = new llvm::GlobalVariable(
+          env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::InternalLinkage, init, "clotho.arr.proto");
+    }
+    return gv;
 }
 
 // Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).
@@ -679,11 +613,15 @@ void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Gu
         llvm::StructType* const s_slot = image_elem_slot(slv, info.type);
         if (d_slot != s_slot) {
             const Layout lay = mod_.pool.layout(leaf_type(info.type));
-            emit_array_zdiff_copy(dst, src, d_slot, s_slot, lay.width == 0 ? 1 : lay.width,
-                                  lay.domain == Domain::Four, array_leaf_count(info.type),
+            assert(lay.domain == Domain::Four && "2-state slots of one leaf type are one type");
+            emit_array_zdiff_copy(dst,
+                                  src,
+                                  d_slot,
+                                  s_slot,
+                                  lay.width == 0 ? 1 : lay.width,
+                                  array_leaf_count(info.type),
                                   dlv.sig,
-                                  !silent_stores_ && dlv.is_signal &&
-                                    signal_has_waiters(dlv.sig));
+                                  !silent_stores_ && dlv.is_signal && signal_has_waiters(dlv.sig));
             return;
         }
         // Equal slots make both images byte-identical, so the copy stays one memcpy.
@@ -773,61 +711,15 @@ void Backend::emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type) 
     }
     // No wait service: the destination is the caller's private buffer, not state.
     const Layout lay = mod_.pool.layout(leaf_type(type));
-    emit_array_zdiff_copy(dst, src, canon, ss.slot_ty, lay.width == 0 ? 1 : lay.width,
-                          lay.domain == Domain::Four, count, Signal{ 0 },
+    assert(lay.domain == Domain::Four && "2-state slots of one leaf type are one type");
+    emit_array_zdiff_copy(dst,
+                          src,
+                          canon,
+                          ss.slot_ty,
+                          lay.width == 0 ? 1 : lay.width,
+                          count,
+                          Signal{ 0 },
                           /*service=*/false);
-}
-
-// 2-state elements are `{iW}` slots that the word-move loop in emit_array_zdiff_copy
-// does not address. Wakes unconditionally since change detection is not cheap.
-void Backend::emit_array_convert_copy(llvm::Value*      d_base,
-                                      llvm::Value*      s_base,
-                                      llvm::StructType* d_slot,
-                                      llvm::StructType* s_slot,
-                                      uint32_t          leaf_width,
-                                      uint32_t          count,
-                                      Signal            dsig,
-                                      bool              service) {
-    auto* dst_arr = llvm::ArrayType::get(d_slot, count);
-    auto* src_arr = llvm::ArrayType::get(s_slot, count);
-
-    const auto elem_lv = [&](llvm::Value* base, llvm::ArrayType* arr, llvm::StructType* slot,
-                             llvm::Value* idx) {
-        LValue lv;
-        lv.base        = base;
-        lv.slot_ty     = slot;
-        lv.four_state  = false;
-        lv.has_z       = false;
-        lv.array_ty    = arr;
-        lv.elem_idx    = idx;
-        lv.store_width = leaf_width;
-        lv.bit_off     = b_.getInt64(0);
-        lv.width       = leaf_width;
-        return lv;
-    };
-
-    auto* fn    = b_.GetInsertBlock()->getParent();
-    auto* head  = llvm::BasicBlock::Create(ctx_, "cvcopy.head", fn);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "cvcopy.body", fn);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "cvcopy.done", fn);
-    auto* entry = b_.GetInsertBlock();
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(head);
-    auto* idx = b_.CreatePHI(b_.getInt32Ty(), 2);
-    idx->addIncoming(b_.getInt32(0), entry);
-    b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(count)), body, done);
-
-    b_.SetInsertPoint(body);
-    lower_store(elem_lv(d_base, dst_arr, d_slot, idx), lower_load(elem_lv(s_base, src_arr, s_slot, idx)));
-    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(done);
-    // No cheap proof that nothing changed: wake the waiters unconditionally.
-    if (service) {
-        service_any_waiters(dsig);
-    }
 }
 
 // Copies two 4-state arrays of the same element width whose z-elided slots differ
@@ -837,66 +729,47 @@ void Backend::emit_array_zdiff_copy(llvm::Value*      d_base,
                                     llvm::StructType* d_slot,
                                     llvm::StructType* s_slot,
                                     uint32_t          leaf_width,
-                                    bool              four_state,
                                     uint32_t          count,
                                     Signal            dsig,
                                     bool              service) {
-    if (!four_state) {
-        emit_array_convert_copy(d_base, s_base, d_slot, s_slot, leaf_width, count, dsig, service);
-        return;
-    }
     auto* dst_arr = llvm::ArrayType::get(d_slot, count);
     auto* src_arr = llvm::ArrayType::get(s_slot, count);
     auto* mm_ty   = int_ty(2 * leaf_width);
     auto* z_ty    = int_ty(leaf_width);
-    auto* i32     = b_.getInt32Ty();
 
     llvm::AllocaInst* changed = nullptr;
     if (service) {
         changed = entry_alloca(b_.getInt1Ty(), "acopy.changed");
         b_.CreateStore(b_.getFalse(), changed);
     }
-    auto* fn    = b_.GetInsertBlock()->getParent();
-    auto* head  = llvm::BasicBlock::Create(ctx_, "acopy.head", fn);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "acopy.body", fn);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "acopy.done", fn);
-    auto* entry = b_.GetInsertBlock();
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(head);
-    auto* idx = b_.CreatePHI(i32, 2);
-    idx->addIncoming(b_.getInt32(0), entry);
-    b_.CreateCondBr(b_.CreateICmpULT(idx, b_.getInt32(count)), body, done);
-
-    b_.SetInsertPoint(body);
-    auto* d_mm_ptr = b_.CreateInBoundsGEP(dst_arr, d_base, { b_.getInt32(0), idx, b_.getInt32(0) });
-    auto* s_mm     = b_.CreateLoad(
-      mm_ty, b_.CreateInBoundsGEP(src_arr, s_base, { b_.getInt32(0), idx, b_.getInt32(0) }));
-    llvm::Value* s_z =
-      s_slot->getNumElements() > 1 ? static_cast<llvm::Value*>(b_.CreateLoad(
-                   z_ty, b_.CreateInBoundsGEP(src_arr, s_base, { b_.getInt32(0), idx, b_.getInt32(1) })))
-               : zero(leaf_width);
-    llvm::Value* d_z_ptr =
-      d_slot->getNumElements() > 1 ? b_.CreateInBoundsGEP(dst_arr, d_base, { b_.getInt32(0), idx, b_.getInt32(1) }) : nullptr;
-    if (service) {
-        llvm::Value* diff = b_.CreateICmpNE(b_.CreateLoad(mm_ty, d_mm_ptr), s_mm);
-        if (d_z_ptr != nullptr) {
-            diff = b_.CreateOr(diff, b_.CreateICmpNE(b_.CreateLoad(z_ty, d_z_ptr), s_z));
+    emit_counted_loop(count, "acopy", [&](llvm::Value* idx) {
+        auto* d_mm_ptr = b_.CreateInBoundsGEP(dst_arr, d_base, { b_.getInt32(0), idx, b_.getInt32(0) });
+        auto* s_mm =
+          b_.CreateLoad(mm_ty, b_.CreateInBoundsGEP(src_arr, s_base, { b_.getInt32(0), idx, b_.getInt32(0) }));
+        llvm::Value* s_z = s_slot->getNumElements() > 1
+                             ? static_cast<llvm::Value*>(b_.CreateLoad(
+                                 z_ty, b_.CreateInBoundsGEP(src_arr, s_base, { b_.getInt32(0), idx, b_.getInt32(1) })))
+                             : zero(leaf_width);
+        llvm::Value* d_z_ptr = d_slot->getNumElements() > 1
+                                 ? b_.CreateInBoundsGEP(dst_arr, d_base, { b_.getInt32(0), idx, b_.getInt32(1) })
+                                 : nullptr;
+        if (service) {
+            llvm::Value* diff = b_.CreateICmpNE(b_.CreateLoad(mm_ty, d_mm_ptr), s_mm);
+            if (d_z_ptr != nullptr) {
+                diff = b_.CreateOr(diff, b_.CreateICmpNE(b_.CreateLoad(z_ty, d_z_ptr), s_z));
+            }
+            b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt1Ty(), changed), diff), changed);
         }
-        b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt1Ty(), changed), diff), changed);
-    }
-    b_.CreateStore(s_mm, d_mm_ptr);
-    if (d_z_ptr != nullptr) {
-        b_.CreateStore(s_z, d_z_ptr);
-    } else if (config_.xz_audit) {
-        // A z in the source would be dropped without any value passing the audit.
-        emit_xz_audit_trap(b_.getFalse(), b_.CreateICmpNE(s_z, zero(leaf_width)), cur_inst_);
-    }
-    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(done);
+        b_.CreateStore(s_mm, d_mm_ptr);
+        if (d_z_ptr != nullptr) {
+            b_.CreateStore(s_z, d_z_ptr);
+        } else if (config_.xz_audit) {
+            // A z in the source would be dropped without any value passing the audit.
+            emit_xz_audit_trap(b_.getFalse(), b_.CreateICmpNE(s_z, zero(leaf_width)), cur_inst_);
+        }
+    });
     if (service) {
+        auto* fn   = b_.GetInsertBlock()->getParent();
         auto* svc  = llvm::BasicBlock::Create(ctx_, "acopy.svc", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "acopy.cont", fn);
         b_.CreateCondBr(b_.CreateLoad(b_.getInt1Ty(), changed), svc, cont);
@@ -905,11 +778,6 @@ void Backend::emit_array_zdiff_copy(llvm::Value*      d_base,
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
     }
-}
-
-// Offsets are DataLayout field offsets, so accesses stay naturally aligned.
-llvm::Value* Backend::field_ptr_var(llvm::Value* base, llvm::Value* off) {
-    return b_.CreateInBoundsGEP(b_.getInt8Ty(), base, off);
 }
 
 } // namespace clotho::ir::backend

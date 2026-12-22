@@ -90,13 +90,9 @@ llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
                             "bracket (LRM 9.4.2)" };
     }
     const auto form = [&](const LValue& lv) -> llvm::Value* {
-        if (lv.array_ty != nullptr) {
-            llvm::Value* idx = lv.elem_idx != nullptr ? lv.elem_idx : b_.getInt32(0);
-            return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), idx });
-        }
         // A string leaf inside an aggregate (struct member / class property) is
         // reached through the aggregate GEP path, not the bare base.
-        return lv.is_agg ? agg_slot_ptr(lv) : lv.base;
+        return lv.is_agg ? agg_slot_ptr(lv) : flat_elem_ptr(lv);
     };
     // Invalid elements redirect to the sink handle (LRM 7.4.5, 7.5.1, Table 7-1).
     const auto sink = [&]() -> llvm::Value* {
@@ -325,7 +321,6 @@ void Backend::lower_inst(Index i) {
                     sel.base          = dataptr;
                     sel.is_string     = true;
                     sel.slot_ty       = e.slot_ty;
-                    sel.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                     sel.elem_idx      = cast(idx64, 32, false);
                     sel.is_signal     = lv.is_signal;
                     sel.sig           = lv.sig;
@@ -350,7 +345,6 @@ void Backend::lower_inst(Index i) {
                 el.slot_ty       = e.slot_ty;
                 el.has_z         = e.has_z;
                 el.four_state    = e.four_state;
-                el.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                 el.elem_idx      = cast(idx64, 32, false);
                 el.store_width   = e.width;
                 el.bit_off       = b_.getInt64(0);
@@ -389,7 +383,6 @@ void Backend::lower_inst(Index i) {
                     sel.base          = baseptr;
                     sel.is_string     = true;
                     sel.slot_ty       = e.slot_ty;
-                    sel.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                     sel.elem_idx      = cast(phys, 32, false);
                     sel.is_signal     = lv.is_signal;
                     sel.sig           = lv.sig;
@@ -411,7 +404,6 @@ void Backend::lower_inst(Index i) {
                 el.slot_ty       = e.slot_ty;
                 el.has_z         = e.has_z;
                 el.four_state    = e.four_state;
-                el.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
                 el.elem_idx      = cast(phys, 32, false);
                 el.store_width   = e.width;
                 el.bit_off       = b_.getInt64(0);
@@ -466,6 +458,7 @@ void Backend::lower_inst(Index i) {
               raw_hlv.is_assoc ? assoc_elem_lvalue(raw_hlv, aa.for_write != 0) : raw_hlv;
             LValue el;
             el.is_assoc          = true;
+            el.assoc_erase       = aa.for_write == kDeleteReceiver;
             el.assoc_handle      = lv_handle_ptr(hlv, HandleUse::Place);
             // LRM 9.4.3. Creating or replacing an entry notifies even if the value is unchanged.
             el.chg         = hlv.chg;
@@ -495,7 +488,7 @@ void Backend::lower_inst(Index i) {
             el.assoc_put_handle =
               (el.gc_owner != nullptr || el.gc_ref_slot != nullptr || el.gc_state_base != nullptr) &&
               (assoc_key_is_class_handle(aa.assoc_type) ||
-               queries_.reaches_class_handle(std::get<Type>(mod_.pool.get(aa.assoc_type)).element));
+               queries_->reaches_class_handle(std::get<Type>(mod_.pool.get(aa.assoc_type)).element));
             if (e.is_agg) {
                 // Aggregate value: a deferred is_agg lvalue. A following MemberSelect / ElemSelect
                 // extends the GEP path; the base resolves at Load / Store time.
@@ -790,6 +783,9 @@ void Backend::lower_inst(Index i) {
                         throw BackendError{ "internal: a gated nonblocking assignment does not commit through "
                                             "its block" };
                     }
+                    // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
+                    // segment: never inside a conditional when_valid arm.
+                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
                     nba_hold_ = nba_hold_of(*ir_, i);
                     lower_store_nb(v, rhs);
                     nba_hold_ = NbaHold{};
@@ -802,6 +798,8 @@ void Backend::lower_inst(Index i) {
                 } else if (v.is_agg && (!v.agg_static || agg_partial || slot_of(v.sig).vif_rec)) {
                     emit_agg_nba(v, rhs);
                 } else {
+                    // As above: block_register must not run in a conditional arm.
+                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
                     lower_store_nb(v, rhs);
                 }
                 // Timed-NBA signals use the member's record list; the record carries the instance.
@@ -2122,7 +2120,6 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.slot_ty     = s.slot_ty;
         lv.four_state  = s.four_state;
         lv.has_z       = s.has_z;
-        lv.array_ty    = s.is_array ? llvm::cast<llvm::ArrayType>(s.storage_ty) : nullptr;
         lv.store_width = s.width;
         lv.bit_off     = b_.getInt64(0);
         lv.width       = s.width;
@@ -2130,7 +2127,7 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.sig         = sig;
         lv.is_string   = s.is_string;
     }
-    if (queries_.reaches_class_handle(s.ir_type)) {
+    if (queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_state_base = lv.base;
         lv.gc_state_sig  = sig;
     }
@@ -2183,7 +2180,7 @@ LValue Backend::local_lvalue(uint32_t index) {
 
 void Backend::set_gc_ref_place(LValueInfo& lv, uint32_t index) {
     const FrameSlot& s = frame_slots_[index];
-    if (s.is_ref && queries_.reaches_class_handle(s.ir_type)) {
+    if (s.is_ref && queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_ref_slot  = ref_ptr_[index].slot;
         lv.gc_ref_chain = ref_ptr_[index].chain;
     }

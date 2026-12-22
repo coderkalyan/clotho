@@ -488,7 +488,7 @@ void Backend::collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage
         work.pop_back();
         const Type& t = std::get<Type>(mod_.pool.get(n.type));
         if (types::is_container(mod_.pool, n.type)) {
-            if (queries_.reaches_class_handle(n.type)) {
+            if (queries_->reaches_class_handle(n.type)) {
                 out.push_back({ n.base, n.type });
             }
             continue; // a boundary either way: never descend into its elements
@@ -629,7 +629,7 @@ void Backend::emit_gc_root_tables() {
     });
     std::vector<bool> shadow_roots(anchors_.size() + 1, false);
     for (const SignalSlot& s : slots_) {
-        if (s.nba && queries_.reaches_class_handle(s.ir_type)) {
+        if (s.nba && queries_->reaches_class_handle(s.ir_type)) {
             shadow_roots[s.anchor == SignalSlot::no_anchor ? root_region : s.anchor] = true;
         }
     }
@@ -659,7 +659,7 @@ void Backend::emit_gc_nba_queues() {
     };
     for (const Signal sig : array_nba_sigs_) {
         const SignalSlot& s = slot_of(sig);
-        if (queries_.reaches_class_handle(s.ir_type)) {
+        if (queries_->reaches_class_handle(s.ir_type)) {
             b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(arr_idx(sig)), stride_of(arr_rec_ty(s)) });
         }
     }
@@ -671,7 +671,7 @@ void Backend::emit_gc_nba_queues() {
     }
     for (const Signal sig : handle_nba_sigs_) {
         const Ref type = handle_nba_types_[handle_nba_slot(sig)];
-        if (!queries_.reaches_class_handle(type)) {
+        if (!queries_->reaches_class_handle(type)) {
             continue;
         }
         llvm::StructType* rt     = handle_rec_ty(sig);
@@ -687,7 +687,7 @@ void Backend::signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vec
         collect_class_handles(s.ir_type, base, s.storage_ty, out);
         return;
     }
-    // SignalSlot::is_array flattens dimensions, so walk leaf type and stride directly.
+    // An array's leaves are packed whatever its dimensions, so walk leaf type and stride directly.
     [[maybe_unused]] static constexpr uint32_t kArrayDepthMax = 64;
     Ref                       leaf           = s.ir_type;
     [[maybe_unused]] uint32_t depth          = 0;
@@ -718,7 +718,7 @@ void Backend::signal_gc_containers(const SignalSlot& s, uint64_t base, std::vect
     }
     assert((s.is_dynarr || s.is_queue || s.is_assoc) &&
            "a container-typed slot is classified as one");
-    if (queries_.reaches_class_handle(s.ir_type)) {
+    if (queries_->reaches_class_handle(s.ir_type)) {
         out.push_back({ base, s.ir_type });
     }
 }

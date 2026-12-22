@@ -2423,3 +2423,65 @@ TEST_CASE("string methods and system tasks that write a string wake a wait on it
     CHECK(run_capture(src) == "putc at 1\nsformat at 2\nitoa at 3\nsscanf at 4\npattern at 5\n"
                               "reverse at 6\nqueue at 7\nend\n");
 }
+
+// A select, member or odd-width output argument is stored as an assignment to it would be.
+// $sformat carries the target shapes; every other task has one row per path of its own.
+TEST_CASE("system task output arguments: a select, a member or an odd-width variable") {
+    // generic_string(): a Windows path's backslashes would read as escapes in the literal.
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".dat")).generic_string();
+    const std::string src = R"(
+module t;
+  logic [15:0] v;
+  bit   [15:0] two;
+  logic [11:0] w;
+  struct packed { logic [3:0] a; logic [11:0] b; } s;
+  logic [15:0] m [0:3];
+  integer i = 2, rc, fd, c;
+  initial begin
+    v = 16'hA5A5; $sformat(v[3], "A");      $display("%b", v);
+    v = 16'hA5A5; $sformat(v[i+:8], "k");   $display("%b", v);
+    m[i] = 16'hA5A5; $sformat(m[i][7:0], "X"); $display("%h", m[i]);
+    s = 16'hA5A5; $sformat(s.b, "ABC");     $display("%b", s);
+    $sformat(w, "AB");                      $display("%b", w);
+
+    fd = $fopen(")" + path +
+                            R"(", "w"); $fwrite(fd, "AB"); $fclose(fd);
+    fd = $fopen(")" + path +
+                            R"(", "r");
+    v = 16'hA5A5; rc = $fgets(v[7:0], fd);  $display("%0d %b", rc, v);
+    $rewind(fd);
+    v = 16'hA5A5; rc = $fread(v[11:4], fd); $display("%0d %b", rc, v);
+    c = $fgetc(fd);
+    v = 16'hA5A5; rc = $ferror(fd, v[7:0]); $display("%0d %b", rc, v);
+    w = 12'hABC; rc = $ferror(fd, w);       $display("%0d %b", rc, w);
+
+    v = 16'hA5A5; rc = $sscanf("123", "%h", v[7:0]); $display("%0d %h", rc, v);
+    // Only the conversions that ran are assigned (LRM 21.3.4.3): the second target
+    // must not write back what the first just stored.
+    v = 16'hA5A5; rc = $sscanf("1 q", "%h %h", v[7:0], v[11:4]); $display("%0d %h", rc, v);
+    v = 16'hA5A5; rc = $sscanf("1 q", "%h %h", v, v[7:0]);       $display("%0d %h", rc, v);
+
+    // A z digit reaches a 4-state select; a 2-state select takes it as 0 (LRM 6.3.1).
+    v = 16'hA5A5; rc = $sscanf("1z", "%h", v[7:0]);   $display("%0d %b", rc, v);
+    two = 16'hA5A5; rc = $sscanf("1z", "%h", two[11:4]); $display("%0d %b", rc, two);
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == R"(1010010110101101
+1010010110101101
+a558
+1010001001000011
+000101000010
+1 1010010101000001
+1 1010010000010101
+0 1010010100000000
+0 000000000000
+1 a523
+1 a501
+1 0001
+1 101001010001zzzz
+1 1010000100000101
+)");
+    std::remove(path.c_str());
+}

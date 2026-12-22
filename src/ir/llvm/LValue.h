@@ -42,9 +42,8 @@ struct LValueInfo {
     bool four_state = true;
     // 4-state slot not proven never-z. Stores drop the z plane when false.
     bool has_z = true;
-    // The `[N x slot]` storage type when `base` addresses a whole memory; null
-    // for plain scalar storage.
-    llvm::ArrayType* array_ty = nullptr;
+    // The element of an array, in slots from `base` whatever the dimensions; null for
+    // the storage at `base` itself.
     llvm::Value* elem_idx = nullptr;
     uint32_t store_width = 0;
     llvm::Value* bit_off = nullptr;
@@ -117,6 +116,9 @@ struct LValueInfo {
     // resolved through rt_assoc_default_ptr, which always yields a live slot, so
     // there is no key span and no found-check.
     bool assoc_default = false;
+    // The place is the receiver of a delete method: resolving it for write changes the
+    // entry that is there and allocates none (LRM 7.8.7).
+    bool assoc_erase = false;
     // -- Generational write barrier -------
     //
     // Owner object body pointer; non-null means a store may need rt_gc_remember.
@@ -151,7 +153,7 @@ struct LValueInfo {
 
 struct LValue : LValueInfo {
     // Pointer to the slot struct -- or, for an unpacked-array signal, to the whole
-    // `[N x slot]` storage (`elem_idx` then selects the leaf).
+    // storage (`elem_idx` then selects the leaf).
     llvm::Value* base = nullptr;
 };
 

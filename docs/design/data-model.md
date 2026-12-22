@@ -180,12 +180,11 @@ are different: a net's value is resolved from all its drivers bit by bit, so a
 net is always a plane.
 
 Where one side of a copy is laid out differently from the other, the copy
-adapts by type. An unpacked array has two layouts: a flat array of element
-slots, which lets the compiler drop the z plane of a signal that can never be
-z, and the nested record used whenever structs or containers are involved. A
-whole-array copy between the two compares the element slots: identical slots
-copy with one `memcpy`, slots that differ only in the z word copy word by word,
-and a narrow slot meeting a full one converts element by element.
+adapts by type. Every unpacked array is stored nested, but a 4-state element slot
+comes in two shapes: the array of a signal that can never be z has no z plane,
+while an array inside a struct, a class object or a container always keeps one. A
+whole-array copy compares the element slots: identical slots copy with one
+`memcpy`, and slots that differ in the z word copy element by element.
 
 ## Lifetimes
 
