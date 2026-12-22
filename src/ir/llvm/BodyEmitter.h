@@ -320,8 +320,11 @@ private:
 
     void emit_trace_change(uint32_t path, std::optional<Signal> sig, llvm::Value* x, const TraceSeen& seen);
 
-    void emit_trace_spawn(LlvmBuilder& b, llvm::Value* a, uint32_t origin, const std::string& where,
-                          llvm::Value* parent);
+    void emit_trace_spawn(LlvmBuilder&       b,
+                          llvm::Value*       a,
+                          uint32_t           origin,
+                          const std::string& where,
+                          llvm::Value*       parent);
 
     llvm::Constant* emit_trace_park(const TracePark& park);
 
@@ -652,8 +655,7 @@ private:
     static constexpr uint32_t kRingReInactive  = 3;
     static constexpr uint32_t kRingWaitDynamic = 4;
 
-    void emit_ring_full_check(LlvmBuilder& b, llvm::Value* head_ptr, llvm::Value* tail,
-                              llvm::Value* ring);
+    void emit_ring_full_check(LlvmBuilder& b, llvm::Value* head_ptr, llvm::Value* tail, llvm::Value* ring);
 
     void emit_len_full_check(LlvmBuilder& b, llvm::Value* len, llvm::Value* cap, uint32_t which);
 
@@ -1942,8 +1944,12 @@ private:
 
     void lower_sync_ctl(Index i);
 
-    llvm::Value* disable_slot(LlvmBuilder& b, llvm::GlobalVariable*& gv, const char* name,
-                              llvm::Type* elem, llvm::Constant* init, uint32_t target);
+    llvm::Value* disable_slot(LlvmBuilder&           b,
+                              llvm::GlobalVariable*& gv,
+                              const char*            name,
+                              llvm::Type*            elem,
+                              llvm::Constant*        init,
+                              uint32_t               target);
 
     llvm::Value* disable_head_ptr(LlvmBuilder& b, uint32_t t);
 

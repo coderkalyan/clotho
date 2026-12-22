@@ -305,8 +305,11 @@ void BodyEmitter::emit_trace_change(uint32_t path, std::optional<Signal> sig, ll
 #endif
 }
 
-void BodyEmitter::emit_trace_spawn(LlvmBuilder& b, llvm::Value* a, uint32_t origin, const std::string& where,
-                               llvm::Value* parent) {
+void BodyEmitter::emit_trace_spawn(LlvmBuilder&       b,
+                                   llvm::Value*       a,
+                                   uint32_t           origin,
+                                   const std::string& where,
+                                   llvm::Value*       parent) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;

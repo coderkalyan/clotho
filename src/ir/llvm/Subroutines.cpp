@@ -726,7 +726,7 @@ void BodyEmitter::make_vtable_entries() {
         llvm::Function* callee = design_.fn_decls_[static_cast<uint32_t>(fid)];
         auto*           thunk  = llvm::Function::Create(callee->getFunctionType(), llvm::Function::InternalLinkage,
                                                         callee->getName() + ".vt", env_->llmod);
-        LlvmBuilder tb(llvm::BasicBlock::Create(ctx_, "entry", thunk));
+        LlvmBuilder     tb(llvm::BasicBlock::Create(ctx_, "entry", thunk));
         std::vector<llvm::Value*> args;
         for (llvm::Argument& arg : thunk->args()) {
             args.push_back(&arg);
@@ -1001,8 +1001,8 @@ void BodyEmitter::lower_function(FunctionId id) {
     }
     wheel_ = design_.sched_state_.wheel_gv != nullptr ? design_.sym(design_.sched_state_.wheel_gv) : nullptr;
 
-    frame_           = entry_alloca(frame_ty_, "frame");
-    fn_exit_->result = fn_->getReturnType()->isVoidTy() ? nullptr : entry_alloca(fn_->getReturnType(), "result");
+    frame_                = entry_alloca(frame_ty_, "frame");
+    fn_exit_->result      = fn_->getReturnType()->isVoidTy() ? nullptr : entry_alloca(fn_->getReturnType(), "result");
     fn_exit_->copyout_bb  = llvm::BasicBlock::Create(ctx_, "fn.copyout");
     fn_exit_->teardown_bb = llvm::BasicBlock::Create(ctx_, "fn.teardown");
     // Bind ref formals before build_str_temps so concat forwarding uses the passed pointer.
@@ -1170,7 +1170,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     rng_slot_->setName("rng");
     if (design_.queries_->fn_owns_rng(id)) {
         llvm::Value* seed = emit_xoshiro_next(rng_slot_);
-        rng_slot_ = entry_alloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), "urng");
+        rng_slot_         = entry_alloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });
     }
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
@@ -1192,7 +1192,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     // LRM 9.6.2. Join enclosing block target lists in the ramp so a disable hits queued children.
     // Publish a 1 scheduled flag while queued so force-wake only marks without double-pushing.
     if (f.is_fork_child && design_.design_uses_disable_ && !f.fork_targets.empty()) {
-        LlvmBuilder  ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        LlvmBuilder        ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         llvm::Value* const spawn_sched = entry_alloca(sched_word_ty(), "spawn_sched");
         b_.CreateStore(b_.getInt64(1), spawn_sched);
         for (const uint32_t target : f.fork_targets) {

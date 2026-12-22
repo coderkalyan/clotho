@@ -1131,7 +1131,7 @@ void BodyEmitter::lower_inst(Index i) {
             // X bits read as 0 because the runtime reads must-bits only.
             const ValueType t   = type_of(p.unary);
             const uint32_t pb  = plane_bytes(t.width);
-            llvm::Value*   buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.pack");
+            llvm::Value*    buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.pack");
             b_.CreateAlignedStore(must_of(p.unary), buf, llvm::Align(1));
             b_.CreateCall(RUNTIME_FN(rt_string_from_packed), { str_of(i), buf, b_.getInt32(t.width),
                                                   alloc_site_global(loc_text(i), "string") });
@@ -1140,7 +1140,7 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::StrToPacked: {
             const ValueType to  = value_type_of(mod_.pool, p.op_type.type);
             const uint32_t pb  = plane_bytes(to.width);
-            llvm::Value*   buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.unpack");
+            llvm::Value*    buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.unpack");
             b_.CreateCall(RUNTIME_FN(rt_string_to_packed), { str_of(p.op_type.op), buf, b_.getInt32(to.width) });
             llvm::Value* v = b_.CreateAlignedLoad(int_ty(to.width), buf, llvm::Align(1));
             set_value(i, known_plane(v, to.four_state));
@@ -1150,7 +1150,7 @@ void BodyEmitter::lower_inst(Index i) {
             // The runtime keeps 0x00 bytes because a stream has a known bit count.
             const ValueType t   = type_of(p.binary.r);
             const uint32_t pb  = plane_bytes(t.width);
-            llvm::Value*   buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.append");
+            llvm::Value*    buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.append");
             b_.CreateAlignedStore(must_of(p.binary.r), buf, llvm::Align(1));
             const Guarded alv  = place(p.binary.l, Access::Create);
             llvm::Value*  snap = str_chg_snapshot(alv);

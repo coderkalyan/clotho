@@ -474,7 +474,7 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     auto* const i32 = b_.getInt32Ty();
     decls_.vcd_register_fn = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), {}, false),
                                               llvm::Function::InternalLinkage, "clotho.vcd.register", env_->llmod);
-    LlvmBuilder tb(ctx_);
+    LlvmBuilder       tb(ctx_);
     const auto        block = [&](const char* name) { return llvm::BasicBlock::Create(ctx_, name, decls_.vcd_register_fn); };
     auto* const       entry = block("entry");
     auto* const       head  = block("vcd.head");

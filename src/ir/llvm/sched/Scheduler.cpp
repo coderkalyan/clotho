@@ -518,7 +518,7 @@ llvm::Function* BodyEmitter::active_next_fn() {
     auto*             count = block("next.count");
     auto*             pop   = block("next.pop");
     auto*             none  = block("next.none");
-    LlvmBuilder tb(entry);
+    LlvmBuilder       tb(entry);
     tb.CreateCondBr(tb.CreateICmpNE(tb.CreateLoad(i8, design_.sched_state_.active_chain_gv), tb.getInt8(0)), head, none);
 
     tb.SetInsertPoint(head);

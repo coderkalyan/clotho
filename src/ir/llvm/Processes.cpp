@@ -34,7 +34,7 @@ llvm::StructType* DesignEmitter::fork_record_ty(bool detached) {
 // heap join record an aborted parent can find to detach from still-live children.
 llvm::Value* BodyEmitter::fork_live_slot() {
     if (coro().fork_live == nullptr) {
-        LlvmBuilder ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        LlvmBuilder       ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         auto*             ptr = llvm::PointerType::getUnqual(ctx_);
         coro().fork_live      = entry_alloca(ptr, "fork_live");
         ab.CreateStore(llvm::ConstantPointerNull::get(ptr), coro().fork_live);
@@ -779,7 +779,7 @@ void BodyEmitter::emit_proc_complete() {
         return;
     }
     // FINISHED or KILLED is decided by the runtime from the abort mark; one hook for both.
-    llvm::Value*      forkw = entry_alloca(llvm::PointerType::getUnqual(ctx_), "fork_waiters");
+    llvm::Value* forkw = entry_alloca(llvm::PointerType::getUnqual(ctx_), "fork_waiters");
     // Notify before the state is written: a woken thread cannot run until this one has left.
     emit_proc_status_notify(pcb_);
     llvm::Value* waiters    = b_.CreateCall(RUNTIME_FN(rt_proc_complete), { pcb_, forkw });
@@ -1370,8 +1370,8 @@ llvm::StructType* Emitter::sync_node_ty() {
 llvm::Value* BodyEmitter::sync_wait_node(uint32_t site) {
     auto [it, fresh] = coro().sync_nodes.try_emplace(site, nullptr);
     if (fresh) {
-        LlvmBuilder ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        llvm::Value*      node = entry_alloca(sync_node_ty(), "sync_node");
+        LlvmBuilder  ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        llvm::Value* node = entry_alloca(sync_node_ty(), "sync_node");
         ab.CreateStore(llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)),
                        ab.CreateStructGEP(sync_node_ty(), node, kSyncQHead));
         it->second = node;
@@ -1617,12 +1617,12 @@ llvm::Value* BodyEmitter::disable_target_value(uint32_t t) {
     return b_.getInt32(t);
 }
 
-llvm::Value* BodyEmitter::disable_slot(LlvmBuilder&     b,
-                                   llvm::GlobalVariable*& gv,
-                                   const char*            name,
-                                   llvm::Type*            elem,
-                                   llvm::Constant*        init,
-                                   uint32_t               target) {
+llvm::Value* BodyEmitter::disable_slot(LlvmBuilder&           b,
+                                       llvm::GlobalVariable*& gv,
+                                       const char*            name,
+                                       llvm::Type*            elem,
+                                       llvm::Constant*        init,
+                                       uint32_t               target) {
     auto* ty = llvm::ArrayType::get(elem, static_cast<size_t>(mod_.disable_targets));
     return b.CreateInBoundsGEP(ty, design_.sym(disable_table(gv, name, elem, init)),
                                { b.getInt32(0), disable_target_value(target) });

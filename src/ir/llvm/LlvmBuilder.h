@@ -12,7 +12,7 @@ class LlvmBuilder : public llvm::IRBuilder<> {
 public:
     using llvm::IRBuilder<>::IRBuilder;
 
-    template <typename... Args>
+    template<typename... Args>
     llvm::AllocaInst* CreateAlloca(Args&&...) = delete;
 };
 

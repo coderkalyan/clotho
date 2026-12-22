@@ -242,12 +242,12 @@ std::optional<Emitter::StaticWindow> Emitter::static_window(const LValueInfo& lv
 }
 
 static llvm::Value* bit_words(LlvmBuilder& b,
-                              llvm::Value*       ptr,
-                              uint32_t           field_bits,
-                              uint32_t           lo,
-                              uint32_t           n,
-                              llvm::Type*&       ty,
-                              uint32_t&          shift) {
+                              llvm::Value* ptr,
+                              uint32_t     field_bits,
+                              uint32_t     lo,
+                              uint32_t     n,
+                              llvm::Type*& ty,
+                              uint32_t&    shift) {
     if (field_bits <= 64) {
         ty    = b.getIntNTy(field_bits);
         shift = lo;
@@ -1572,7 +1572,7 @@ public:
     }
 
 private:
-    LlvmBuilder& b_;
+    LlvmBuilder&            b_;
     llvm::Value*       run_      = nullptr;
     uint32_t           run_bits_ = 0;
     std::array<Piece, 33>   joined_{};
