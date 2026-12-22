@@ -6,7 +6,7 @@ namespace clotho::ir::backend {
 
 // Every function a body names directly: its call, task enable and fork edges, and the bodies it
 // hands to the Postponed, Reactive and monitor machinery.
-static constexpr EdgeMask kNamedEdges = kStaticCalls | kPend | kMonitor;
+static constexpr EdgeKind kNamedEdges = EdgeKind::StaticCalls | EdgeKind::Pend | EdgeKind::Monitor;
 
 void Backend::plan_subroutines() {
     const auto nf = static_cast<uint32_t>(mod_.function_count());

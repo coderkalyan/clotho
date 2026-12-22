@@ -91,36 +91,36 @@ CallGraph::CallGraph(const Module& mod)
             const Inst::Payload& p = ir.payload(i);
             switch (ir.tag(i)) {
                 case Inst::Tag::Call:
-                    add(ir.extra_data<CallInfo>(p.extra).func, kDirect);
+                    add(ir.extra_data<CallInfo>(p.extra).func, EdgeKind::Direct);
                     break;
                 case Inst::Tag::TaskCall:
-                    add(ir.extra_data<TaskCallInfo>(p.extra).func, kDirect);
+                    add(ir.extra_data<TaskCallInfo>(p.extra).func, EdgeKind::Direct);
                     break;
                 case Inst::Tag::CallVirtual:
                 case Inst::Tag::TaskCallVirtual: {
                     const auto vci = ir.extra_data<VirtualCallInfo>(p.extra);
-                    add(vci.func, kVirtualHead);
+                    add(vci.func, EdgeKind::VirtualHead);
                     overrides.clear();
                     dispatch.targets(vci, overrides);
                     for (const FunctionId to : overrides) {
-                        add(to, kVirtualAll);
+                        add(to, EdgeKind::VirtualAll);
                     }
                     break;
                 }
                 case Inst::Tag::Fork:
                     // ForkInfo::children holds FunctionIds as raw u32s, one per child body.
                     for (const Index kid : ir.region(ir.extra_data<ForkInfo>(p.extra).children)) {
-                        add(static_cast<FunctionId>(kid), kForkChild);
+                        add(static_cast<FunctionId>(kid), EdgeKind::ForkChild);
                     }
                     break;
                 case Inst::Tag::StrobePend:
-                    add(ir.extra_data<StrobePendInfo>(p.extra).func, kStrobe);
+                    add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Strobe);
                     break;
                 case Inst::Tag::ReactivePend:
-                    add(ir.extra_data<StrobePendInfo>(p.extra).func, kReactive);
+                    add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Reactive);
                     break;
                 case Inst::Tag::MonitorSet:
-                    add(ir.extra_data<StrobePendInfo>(p.extra).func, kMonitor);
+                    add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Monitor);
                     break;
                 default:
                     break;
@@ -140,7 +140,7 @@ CallGraph::CallGraph(const Module& mod)
         scan(fn.ir);
         if (fn.is_dpi) {
             for (const DpiExport& ex : mod.dpi_exports) {
-                add(ex.func, kDpiExport);
+                add(ex.func, EdgeKind::DpiExport);
             }
         }
         end_body();
@@ -162,24 +162,24 @@ std::span<const CallGraph::Edge> CallGraph::edges(size_t body) const {
     return std::span{ edges_ }.subspan(first_[body], first_[body + 1] - first_[body]);
 }
 
-void CallGraph::append(size_t body, EdgeMask mask, std::vector<FunctionId>& out) const {
+void CallGraph::append(size_t body, EdgeKind mask, std::vector<FunctionId>& out) const {
     for (const Edge& e : edges(body)) {
-        if ((e.kind & mask) != 0) {
+        if (intersects(e.kind, mask)) {
             out.push_back(e.to);
         }
     }
 }
 
-void CallGraph::callees(FunctionId from, EdgeMask mask, std::vector<FunctionId>& out) const {
+void CallGraph::callees(FunctionId from, EdgeKind mask, std::vector<FunctionId>& out) const {
     assert(static_cast<size_t>(from) < mod_.function_count() && "a function of this module");
     append(static_cast<size_t>(from), mask, out);
 }
 
-void CallGraph::callees(const Process& from, EdgeMask mask, std::vector<FunctionId>& out) const {
+void CallGraph::callees(const Process& from, EdgeKind mask, std::vector<FunctionId>& out) const {
     append(body_of(from), mask, out);
 }
 
-std::vector<bool> CallGraph::reach(std::vector<FunctionId> seeds, EdgeMask mask) const {
+std::vector<bool> CallGraph::reach(std::vector<FunctionId> seeds, EdgeKind mask) const {
     std::vector<bool> seen(mod_.function_count(), false);
     while (!seeds.empty()) {
         const auto f = static_cast<size_t>(seeds.back());
@@ -193,13 +193,13 @@ std::vector<bool> CallGraph::reach(std::vector<FunctionId> seeds, EdgeMask mask)
     return seen;
 }
 
-std::vector<bool> CallGraph::reached_by(std::span<const FunctionId> seeds, EdgeMask mask) const {
+std::vector<bool> CallGraph::reached_by(std::span<const FunctionId> seeds, EdgeKind mask) const {
     const size_t nfn = mod_.function_count();
     // Callers of each function, as offsets into one array.
     std::vector<uint32_t> first(nfn + 1, 0);
     for (size_t f = 0; f < nfn; ++f) {
         for (const Edge& e : edges(f)) {
-            if ((e.kind & mask) != 0) {
+            if (intersects(e.kind, mask)) {
                 ++first[static_cast<size_t>(e.to) + 1];
             }
         }
@@ -211,7 +211,7 @@ std::vector<bool> CallGraph::reached_by(std::span<const FunctionId> seeds, EdgeM
     std::vector<uint32_t> next(first.begin(), first.end() - 1);
     for (size_t f = 0; f < nfn; ++f) {
         for (const Edge& e : edges(f)) {
-            if ((e.kind & mask) != 0) {
+            if (intersects(e.kind, mask)) {
                 callers[next[static_cast<size_t>(e.to)]++] = static_cast<uint32_t>(f);
             }
         }

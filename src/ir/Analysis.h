@@ -162,7 +162,7 @@ struct BodyFacts {
     // Signals this body reads, resolved to the base signal of each `Load`'s select
     // chain. Also undeduplicated -- every consumer does membership tests.
     std::vector<Signal> reads;
-    // Every function this body can call, enable or fork: its CallGraph edges in kCalls.
+    // Every function this body can call, enable or fork: its CallGraph edges in EdgeKind::Calls.
     // The edge set for closing `writes` transitively.
     //
     // Conservative rather than exact, in two directions, deliberately. A

@@ -91,7 +91,7 @@ void DesignQueries::build_shared_home_fns() {
 
     // Reactive-home code is program code (LRM 24.3) and action blocks, with all they call.
     std::vector<FunctionId> work;
-    const auto              pend_targets = [&](auto&& body) { calls_.callees(body, kReactive, work); };
+    const auto              pend_targets = [&](auto&& body) { calls_.callees(body, EdgeKind::Reactive, work); };
     for (size_t k = 0; k < nfn; ++k) {
         pend_targets(static_cast<FunctionId>(k));
     }
@@ -101,14 +101,14 @@ void DesignQueries::build_shared_home_fns() {
         // Only an `initial` ends, so only those count for the implicit $finish (LRM 24.3).
         program_proc_count_ += p.activation == Activation::Reactive ? 1 : 0;
         if (p.activation == Activation::Reactive || p.reactive_home) {
-            calls_.callees(p, kCalls, work);
+            calls_.callees(p, EdgeKind::Calls, work);
             // A #0 there parks in the re-inactive batch, which must exist before any body lowers.
             if (p.activation != Activation::ReNba && p.activation != Activation::Observed && ir_has_delay(p.ir)) {
                 reactive_has_delay_ = true;
             }
         }
     }
-    reactive_home_fns_ = calls_.reach(std::move(work), kCalls);
+    reactive_home_fns_ = calls_.reach(std::move(work), EdgeKind::Calls);
     for (size_t k = 0; k < nfn; ++k) {
         if (reactive_home_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
             reactive_has_delay_ = true;
@@ -122,15 +122,15 @@ void DesignQueries::build_shared_home_fns() {
     std::vector<FunctionId> ordinary;
     for (const Process& p : mod_.processes()) {
         if (p.activation != Activation::Reactive && !p.reactive_home) {
-            calls_.callees(p, kCalls, ordinary);
+            calls_.callees(p, EdgeKind::Calls, ordinary);
         }
     }
     for (size_t k = 0; k < nfn; ++k) {
         if (!reactive_home_fns_[k]) {
-            calls_.callees(static_cast<FunctionId>(k), kCalls, ordinary);
+            calls_.callees(static_cast<FunctionId>(k), EdgeKind::Calls, ordinary);
         }
     }
-    const std::vector<bool> active = calls_.reach(std::move(ordinary), kCalls);
+    const std::vector<bool> active = calls_.reach(std::move(ordinary), EdgeKind::Calls);
 
     for (size_t k = 0; k < nfn; ++k) {
         shared_home_fns_[k]   = reactive_home_fns_[k] && active[k];
@@ -149,12 +149,12 @@ bool DesignQueries::is_shared_home_fn(FunctionId id) const {
 std::vector<bool> DesignQueries::find_reactive_fns(const Module& mod, const CallGraph& calls) {
     std::vector<FunctionId> work;
     for (const Process& p : mod.processes()) {
-        calls.callees(p, kReactive, work);
+        calls.callees(p, EdgeKind::Reactive, work);
     }
     for (size_t k = 0; k < mod.function_count(); ++k) {
-        calls.callees(static_cast<FunctionId>(k), kReactive, work);
+        calls.callees(static_cast<FunctionId>(k), EdgeKind::Reactive, work);
     }
-    return calls.reach(std::move(work), kCalls);
+    return calls.reach(std::move(work), EdgeKind::Calls);
 }
 
 bool DesignQueries::is_shuffle(const Ir& ir, Index i) {
@@ -192,7 +192,7 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
 
     // LRM 8.26: a virtual call reaches every override, not the static target. MonitorSet is
     // excluded (ramped from main with the fallback state).
-    constexpr EdgeMask edges = kDirect | kVirtualAll | kForkChild | kPend;
+    constexpr EdgeKind edges = EdgeKind::Direct | EdgeKind::VirtualAll | EdgeKind::ForkChild | EdgeKind::Pend;
 
     const auto note_detached = [&](const Ir& ir) {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
@@ -279,8 +279,8 @@ void DesignQueries::build_may_finish() {
         }
     }
     any_fn_may_finish_ = !seeds.empty();
-    // A DPI import's C code can call any export, hence kDpiExport.
-    may_finish_ = calls_.reached_by(seeds, kCalls | kDpiExport);
+    // A DPI import's C code can call any export, hence EdgeKind::DpiExport.
+    may_finish_ = calls_.reached_by(seeds, EdgeKind::Calls | EdgeKind::DpiExport);
 }
 
 size_t DesignQueries::fork_child_count() const {
@@ -350,7 +350,7 @@ DesignQueries::BodyActivations DesignQueries::body_activations() const {
             children.push_back(static_cast<FunctionId>(f));
         }
     }
-    const std::vector<bool> reached = calls_.reach(std::move(children), kCalls);
+    const std::vector<bool> reached = calls_.reach(std::move(children), EdgeKind::Calls);
     std::vector<uint8_t>    from_fork(reached.begin(), reached.end());
 
     std::vector<size_t> mult(nfn, 0);

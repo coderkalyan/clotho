@@ -563,14 +563,14 @@ void Backend::report_finish_stat() const {
     const CallGraph& calls = queries_->call_graph();
     for (const Process& p : mod_.processes()) {
         proc_direct += DesignQueries::ir_finishes(p.ir) ? 1 : 0;
-        calls.callees(p, kStaticCalls, cs);
+        calls.callees(p, EdgeKind::StaticCalls, cs);
         count_sites();
     }
     for (uint32_t f = 0; f < nf; ++f) {
         const auto id = static_cast<FunctionId>(f);
         fn_direct += DesignQueries::ir_finishes(mod_.function(id).ir) ? 1 : 0;
         fn_may += queries_->may_finish(id) ? 1 : 0;
-        calls.callees(static_cast<FunctionId>(f), kStaticCalls, cs);
+        calls.callees(static_cast<FunctionId>(f), EdgeKind::StaticCalls, cs);
         count_sites();
     }
 

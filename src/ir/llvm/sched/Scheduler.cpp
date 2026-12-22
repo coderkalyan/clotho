@@ -189,9 +189,9 @@ void Backend::build_program_exit_owners() {
     for (uint32_t inst = 0; inst < sched_state_.program_inst_procs.size(); ++inst) {
         std::vector<FunctionId> seeds;
         for (const uint32_t p : sched_state_.program_inst_procs[inst]) {
-            calls.callees(mod_.processes()[p], kCalls, seeds);
+            calls.callees(mod_.processes()[p], EdgeKind::Calls, seeds);
         }
-        const std::vector<bool> reached = calls.reach(std::move(seeds), kCalls);
+        const std::vector<bool> reached = calls.reach(std::move(seeds), EdgeKind::Calls);
         for (size_t f = 0; f < nfn; ++f) {
             if (reached[f]) {
                 uint32_t& owner = sched_state_.program_exit_owner[f];
@@ -203,10 +203,10 @@ void Backend::build_program_exit_owners() {
     std::vector<FunctionId> seeds;
     for (const Process& p : mod_.processes()) {
         if (p.activation != Activation::Reactive) {
-            calls.callees(p, kCalls, seeds);
+            calls.callees(p, EdgeKind::Calls, seeds);
         }
     }
-    const std::vector<bool> from_design = calls.reach(std::move(seeds), kCalls);
+    const std::vector<bool> from_design = calls.reach(std::move(seeds), EdgeKind::Calls);
     for (size_t f = 0; f < nfn; ++f) {
         if (from_design[f] && sched_state_.program_exit_owner[f] != kNoProgramInst) {
             sched_state_.program_exit_owner[f] = kAmbiguousProgramInst;

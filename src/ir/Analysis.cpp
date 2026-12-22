@@ -2650,7 +2650,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         st.body_verdict = CombFuse::Eligible;
         st.saw_defer    = false;
         st.walk(m.processes()[k].ir, facts.processes[k].body, /*for_process=*/true);
-        calls.callees(m.processes()[k], kCalls, facts.processes[k].body.calls);
+        calls.callees(m.processes()[k], EdgeKind::Calls, facts.processes[k].body.calls);
         body_verdict[k]                      = st.body_verdict;
         facts.processes[k].deferred_severity = st.saw_defer;
     }
@@ -2658,7 +2658,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         st.walk(m.function(static_cast<FunctionId>(f)).ir,
                 facts.functions[f],
                 /*for_process=*/false);
-        calls.callees(static_cast<FunctionId>(f), kCalls, facts.functions[f].calls);
+        calls.callees(static_cast<FunctionId>(f), EdgeKind::Calls, facts.functions[f].calls);
     }
 
     facts.undriven = st.driven;
@@ -2721,8 +2721,8 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
                 waits.push_back(id);
             }
         }
-        const std::vector<bool> reaches_report = calls.reached_by(reports, kCalls);
-        const std::vector<bool> reaches_wait   = calls.reached_by(waits, kCalls);
+        const std::vector<bool> reaches_report = calls.reached_by(reports, EdgeKind::Calls);
+        const std::vector<bool> reaches_wait   = calls.reached_by(waits, EdgeKind::Calls);
 
         facts.fn_gen.assign(nfn, 0);
         facts.fn_report.assign(nfn, 0);
@@ -2853,10 +2853,10 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         std::vector<FunctionId> seeds;
         for (size_t k = 0; k < nproc; ++k) {
             if (m.processes()[k].activation == Activation::PreInit) {
-                calls.callees(m.processes()[k], kCalls, seeds);
+                calls.callees(m.processes()[k], EdgeKind::Calls, seeds);
             }
         }
-        preinit_fn = calls.reach(std::move(seeds), kCalls);
+        preinit_fn = calls.reach(std::move(seeds), EdgeKind::Calls);
     }
     const auto sweep_all = [&]() {
         for (size_t k = 0; k < nproc; ++k) {
