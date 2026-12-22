@@ -2370,6 +2370,7 @@ TEST_CASE("assoc traversal does not write through a force") {
         endmodule
     )";
     CHECK(run_capture(src) == "1 55\n1 10\n");
+}
 
 // first/last/next/prev answer from the array's current contents (LRM 7.9.4-7.9.7) after any inserts
 // and deletes (LRM 7.9.2) made since an earlier traversal, including a delete of the entry just
