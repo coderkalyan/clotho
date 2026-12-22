@@ -1150,7 +1150,7 @@ TEST_CASE("gc frames: a frame leaves the registry from either side of the sentin
     CHECK(Heap::stats().objects_live == 0);
 }
 
-// The key index an ordered traversal builds holds one pointer per entry, and what it holds
+// The key index an ordered traversal builds holds one 32-bit entry position per entry, and what it holds
 // is charged when it is built and credited when the array goes. The keys are four bytes, so
 // they sit inside the entries and the index is the only storage a traversal adds.
 TEST_CASE("gc_model: an associative array's key index is charged when built and credited when freed") {
@@ -1171,7 +1171,7 @@ TEST_CASE("gc_model: an associative array's key index is charged when built and 
     const uint8_t*   key    = nullptr;
     uint32_t         len    = 0;
     REQUIRE(rt_assoc_first(&a, &key, &len) == 1);
-    CHECK(Heap::stats().owned_bytes - before >= kEntries * sizeof(void*));
+    CHECK(Heap::stats().owned_bytes - before >= kEntries * sizeof(uint32_t));
     rt_assoc_delete_all(&a, &ops);
     CHECK(Heap::stats().owned_bytes == start);
 }

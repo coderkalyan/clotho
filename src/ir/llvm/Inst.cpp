@@ -89,15 +89,7 @@ llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
         throw BackendError{ "internal: write to a waited-on string outside a change-notify "
                             "bracket (LRM 9.4.2)" };
     }
-    const auto form = [&](const LValue& lv) -> llvm::Value* {
-        if (lv.array_ty != nullptr) {
-            llvm::Value* idx = lv.elem_idx != nullptr ? lv.elem_idx : b_.getInt32(0);
-            return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), idx });
-        }
-        // A string leaf inside an aggregate (struct member / class property) is
-        // reached through the aggregate GEP path, not the bare base.
-        return lv.is_agg ? agg_slot_ptr(lv) : lv.base;
-    };
+    const auto form = [&](const LValue& lv) { return slot_ptr(lv); };
     // Invalid elements redirect to the sink handle (LRM 7.4.5, 7.5.1, Table 7-1).
     const auto sink = [&]() -> llvm::Value* {
         llvm::Value* s = str_sink_global();
@@ -322,11 +314,9 @@ void Backend::lower_inst(Index i) {
                     // String element: an rt_string handle slot in the heap
                     // buffer. Bounds ride lv_string_ptr's sink redirect.
                     LValue sel;
-                    sel.base          = dataptr;
+                    sel.base          = b_.CreateInBoundsGEP(e.slot_ty, dataptr, cast(idx64, 32, false));
                     sel.is_string     = true;
                     sel.slot_ty       = e.slot_ty;
-                    sel.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
-                    sel.elem_idx      = cast(idx64, 32, false);
                     sel.is_signal     = lv.is_signal;
                     sel.sig           = lv.sig;
                     sel.bounds_checks = lv.bounds_checks;
@@ -346,12 +336,10 @@ void Backend::lower_inst(Index i) {
                 el.epoch_chain   = lv.epoch_chain;
                 el.epoch_chain.push_back(epoch);
                 carry_gc_place(el, lv);
-                el.base          = dataptr;
+                el.base          = b_.CreateInBoundsGEP(e.slot_ty, dataptr, cast(idx64, 32, false));
                 el.slot_ty       = e.slot_ty;
                 el.has_z         = e.has_z;
                 el.four_state    = e.four_state;
-                el.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
-                el.elem_idx      = cast(idx64, 32, false);
                 el.store_width   = e.width;
                 el.bit_off       = b_.getInt64(0);
                 el.width         = e.width;
@@ -386,11 +374,9 @@ void Backend::lower_inst(Index i) {
                 llvm::Value* phys = queue_ring_slot(head, idx64, cap);
                 if (e.is_string) {
                     LValue sel;
-                    sel.base          = baseptr;
+                    sel.base          = b_.CreateInBoundsGEP(e.slot_ty, baseptr, cast(phys, 32, false));
                     sel.is_string     = true;
                     sel.slot_ty       = e.slot_ty;
-                    sel.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
-                    sel.elem_idx      = cast(phys, 32, false);
                     sel.is_signal     = lv.is_signal;
                     sel.sig           = lv.sig;
                     sel.bounds_checks = lv.bounds_checks;
@@ -407,12 +393,10 @@ void Backend::lower_inst(Index i) {
                     return;
                 }
                 LValue       el;
-                el.base          = baseptr;
+                el.base          = b_.CreateInBoundsGEP(e.slot_ty, baseptr, cast(phys, 32, false));
                 el.slot_ty       = e.slot_ty;
                 el.has_z         = e.has_z;
                 el.four_state    = e.four_state;
-                el.array_ty      = llvm::ArrayType::get(e.slot_ty, 0);
-                el.elem_idx      = cast(phys, 32, false);
                 el.store_width   = e.width;
                 el.bit_off       = b_.getInt64(0);
                 el.width         = e.width;
@@ -428,32 +412,12 @@ void Backend::lower_inst(Index i) {
             // LRM 7.4.5, 11.5.1, Table 7-1. Compare at the index's own width and signedness.
             const Plane   idxp    = value_of(es.index);
             const ElemPos pos     = fixed_elem_pos(idxp, type_of(es.index), at.left, at.right);
-            llvm::Value*  norm    = pos.pos;
             llvm::Value*  inrange = b_.CreateAnd(pos.in_range, b_.CreateNot(any_unknown(es.index)));
             lv.require(b_, inrange);
             add_elem_bounds_check(lv, i, lv, es.index, inrange, any_unknown(es.index), nullptr,
                                   static_cast<int32_t>(at.left), static_cast<int32_t>(at.right));
-            if (lv.is_agg) {
-                // Recursive storage is one ArrayType per dimension (not
-                // flattened): push a nested-GEP index step. A runtime element
-                // index makes the path non-static (deferred nonblocking path).
-                // The GEP step itself still uses the raw (unclamped) norm --
-                // an out-of-range dimension is caught by the verdict above,
-                // which guards the eventual leaf load/store, not the GEP path.
-                lv.agg_path.push_back(norm);
-                lv.agg_static = false;
-                lv.agg_leaf   = is_leaf_type(at.element);
-                if (lv.agg_leaf) {
-                    fill_agg_leaf(lv, at.element);
-                }
-                set_lvalue(i, lv);
-                return;
-            }
-            const uint32_t stride = array_leaf_count(at.element);
-            llvm::Value*   off    = b_.CreateMul(norm, b_.getInt32(stride));
-            lv.elem_idx           = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
-            lv.bit_off            = b_.getInt64(0);
-            set_lvalue(i, lv);
+            // The position is not clamped: the verdict above guards the load or store.
+            set_lvalue(i, agg_elem(lv, es.array_type, pos.pos));
             return;
         }
         case Inst::Tag::AssocSelect: {
@@ -466,6 +430,7 @@ void Backend::lower_inst(Index i) {
               raw_hlv.is_assoc ? assoc_elem_lvalue(raw_hlv, aa.for_write != 0) : raw_hlv;
             LValue el;
             el.is_assoc          = true;
+            el.assoc_erase       = aa.for_write == kDeleteReceiver;
             el.assoc_handle      = lv_handle_ptr(hlv, HandleUse::Place);
             // LRM 9.4.3. Creating or replacing an entry notifies even if the value is unchanged.
             el.chg         = hlv.chg;
@@ -495,7 +460,7 @@ void Backend::lower_inst(Index i) {
             el.assoc_put_handle =
               (el.gc_owner != nullptr || el.gc_ref_slot != nullptr || el.gc_state_base != nullptr) &&
               (assoc_key_is_class_handle(aa.assoc_type) ||
-               queries_.reaches_class_handle(std::get<Type>(mod_.pool.get(aa.assoc_type)).element));
+               queries_->reaches_class_handle(std::get<Type>(mod_.pool.get(aa.assoc_type)).element));
             if (e.is_agg) {
                 // Aggregate value: a deferred is_agg lvalue. A following MemberSelect / ElemSelect
                 // extends the GEP path; the base resolves at Load / Store time.
@@ -570,16 +535,10 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::ArrSlice: {
             Guarded    lv = lvalue_of(p.op_extra.op);
             const auto as = ir_->extra_data<ArrSlice>(p.op_extra.extra);
-            const Type& st = std::get<Type>(mod_.pool.get(as.slice_type));
             if (lv.is_agg) {
                 throw BackendError{ "aggregate-element unpacked-array slice not supported" };
             }
-            const uint32_t stride = array_leaf_count(st.element);
-            if (as.first_pos != 0) {
-                llvm::Value* off = b_.getInt32(as.first_pos * stride);
-                lv.elem_idx      = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
-            }
-            lv.bit_off = b_.getInt64(0);
+            lv.select_position(b_, PathStep::Kind::Slice, b_.getInt32(as.first_pos));
             set_lvalue(i, lv);
             return;
         }
@@ -790,6 +749,9 @@ void Backend::lower_inst(Index i) {
                         throw BackendError{ "internal: a gated nonblocking assignment does not commit through "
                                             "its block" };
                     }
+                    // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
+                    // segment: never inside a conditional when_valid arm.
+                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
                     nba_hold_ = nba_hold_of(*ir_, i);
                     lower_store_nb(v, rhs);
                     nba_hold_ = NbaHold{};
@@ -799,9 +761,11 @@ void Backend::lower_inst(Index i) {
                 // Aggregate leaves are classified before vif members so they take the right record queue.
                 if (v.is_signal && !v.is_agg && (slot_of(v.sig).is_array || slot_of(v.sig).vif_rec)) {
                     emit_array_nba(v, rhs);
-                } else if (v.is_agg && (!v.agg_static || agg_partial || slot_of(v.sig).vif_rec)) {
+                } else if (v.is_agg && (!v.only_fields() || agg_partial || slot_of(v.sig).vif_rec)) {
                     emit_agg_nba(v, rhs);
                 } else {
+                    // As above: block_register must not run in a conditional arm.
+                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
                     lower_store_nb(v, rhs);
                 }
                 // Timed-NBA signals use the member's record list; the record carries the instance.
@@ -1910,7 +1874,7 @@ void Backend::lower_inst(Index i) {
 
         case Inst::Tag::ObjRandom: {
             // LRM 18.14.2. The object's RNG lives in its heap properties, not the coroutine frame.
-            llvm::Value* rng = agg_slot_ptr(lvalue_of(ir_->payload(i).unary).unguarded());
+            llvm::Value* rng = slot_ptr(lvalue_of(ir_->payload(i).unary).unguarded());
             set_value(i, lower_urandom(rng));
             return;
         }
@@ -1918,7 +1882,7 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::ObjRandSeed: {
             // LRM 18.14.2.
             const auto&  p    = ir_->payload(i).binary;
-            llvm::Value* rng  = agg_slot_ptr(lvalue_of(p.l).unguarded());
+            llvm::Value* rng  = slot_ptr(lvalue_of(p.l).unguarded());
             llvm::Value* seed = cast(must_of(p.r), 64, false);
             b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng, seed });
             return;
@@ -1928,8 +1892,8 @@ void Backend::lower_inst(Index i) {
             // LRM 18.6.
             const auto&  p    = ir_->payload(i).op_extra;
             const auto   info = ir_->extra_data<RandcInfo>(p.extra);
-            llvm::Value* seen = agg_slot_ptr(lvalue_of(p.op).unguarded());
-            llvm::Value* rng  = agg_slot_ptr(lvalue_of(info.rng).unguarded());
+            llvm::Value* seen = slot_ptr(lvalue_of(p.op).unguarded());
+            llvm::Value* rng  = slot_ptr(lvalue_of(info.rng).unguarded());
             set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_randc_next),
                                                { seen, b_.getInt32(info.nvals), rng })));
             return;
@@ -2119,10 +2083,10 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.sig       = sig;
     } else {
         lv.base        = storage_ptr(s);
+        lv.root_ty     = s.storage_ty;
         lv.slot_ty     = s.slot_ty;
         lv.four_state  = s.four_state;
         lv.has_z       = s.has_z;
-        lv.array_ty    = s.is_array ? llvm::cast<llvm::ArrayType>(s.storage_ty) : nullptr;
         lv.store_width = s.width;
         lv.bit_off     = b_.getInt64(0);
         lv.width       = s.width;
@@ -2130,7 +2094,7 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.sig         = sig;
         lv.is_string   = s.is_string;
     }
-    if (queries_.reaches_class_handle(s.ir_type)) {
+    if (queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_state_base = lv.base;
         lv.gc_state_sig  = sig;
     }
@@ -2183,7 +2147,7 @@ LValue Backend::local_lvalue(uint32_t index) {
 
 void Backend::set_gc_ref_place(LValueInfo& lv, uint32_t index) {
     const FrameSlot& s = frame_slots_[index];
-    if (s.is_ref && queries_.reaches_class_handle(s.ir_type)) {
+    if (s.is_ref && queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_ref_slot  = ref_ptr_[index].slot;
         lv.gc_ref_chain = ref_ptr_[index].chain;
     }

@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -35,6 +37,17 @@ constexpr uint32_t wide_dyn_select_bits = 256;
 // Multiply/divide/modulo threshold (above: runtime helpers; at or below: LLVM native lowering).
 constexpr uint32_t wide_arith_bits = 128;
 
+// One selection between the storage a place is rooted at and the place itself.
+struct PathStep {
+    enum class Kind : uint8_t {
+        Field,   // a struct or class member; `index` is a constant
+        Element, // one element of a fixed array
+        Slice,   // the run of elements starting at `index`; an Element after it counts from there
+    };
+    Kind         kind;
+    llvm::Value* index; // never null; position 0 is a step like any other
+};
+
 // A resolved assignment target without the pointer it is rooted at. Nothing here
 // can be dereferenced: an LValue adds the root pointer and a Guarded keeps it private.
 struct LValueInfo {
@@ -42,11 +55,13 @@ struct LValueInfo {
     bool four_state = true;
     // 4-state slot not proven never-z. Stores drop the z plane when false.
     bool has_z = true;
-    // The `[N x slot]` storage type when `base` addresses a whole memory; null
-    // for plain scalar storage.
-    llvm::ArrayType* array_ty = nullptr;
-    llvm::Value* elem_idx = nullptr;
-    uint32_t store_width = 0;
+    // The selections applied to the storage at `base`, outermost first; empty when the
+    // place is that storage itself. An element of a container is not a step: `base` is
+    // the element's own address.
+    std::vector<PathStep> path;
+    // Type of the storage at `base`; set wherever a step can be added.
+    llvm::Type*  root_ty     = nullptr;
+    uint32_t     store_width = 0;
     llvm::Value* bit_off = nullptr;
     uint32_t width = 0;
     // In-range mask (LRM 11.5.1). Null when all selected bits are in range or none is.
@@ -81,15 +96,10 @@ struct LValueInfo {
     Ref handle_type{};
     // Queue bound from a `ref` formal's actual (i64, 0 = unbounded). Null for other queues.
     llvm::Value* queue_bound = nullptr;
-    // agg_path: GEP index vector from base to the current sub-object.
-    bool                      is_agg  = false;
-    llvm::Type*               root_ty = nullptr;
-    std::vector<llvm::Value*> agg_path;
-    // True once agg_path has reached a scalar/string leaf.
+    // Inside storage laid out by agg_storage_ty rather than by a signal's own slot type.
+    bool is_agg = false;
+    // An is_agg place that has reached a scalar/string leaf.
     bool agg_leaf = false;
-    // All struct-field steps (no runtime array index); a static leaf commits via block-commit shadow.
-    bool                  agg_static = true;
-    std::vector<uint32_t> agg_field_path;
     // Always empty unless --sanitize=bounds is on; byte-identical code without it.
     std::vector<BoundsCheck> bounds_checks;
     // Relocation-epoch witnesses of the containers this place is nested inside,
@@ -117,6 +127,9 @@ struct LValueInfo {
     // resolved through rt_assoc_default_ptr, which always yields a live slot, so
     // there is no key span and no found-check.
     bool assoc_default = false;
+    // The place is the receiver of a delete method: resolving it for write changes the
+    // entry that is there and allocates none (LRM 7.8.7).
+    bool assoc_erase = false;
     // -- Generational write barrier -------
     //
     // Owner object body pointer; non-null means a store may need rt_gc_remember.
@@ -147,11 +160,26 @@ struct LValueInfo {
     bool masked() const {
         return range_mask != nullptr || dyn_sel;
     }
+
+    // Selects an element or a slice of the array this place is. A slice is still an
+    // array of the same dimension, so a position in it adds to its start.
+    void select_position(llvm::IRBuilder<>& b, PathStep::Kind kind, llvm::Value* pos) {
+        assert(kind != PathStep::Kind::Field && "a member is not a position");
+        if (!path.empty() && path.back().kind == PathStep::Kind::Slice) {
+            path.back() = { kind, b.CreateAdd(path.back().index, pos) };
+            return;
+        }
+        path.push_back({ kind, pos });
+    }
+
+    // Only member selects: a static leaf commits via the block-commit shadow.
+    bool only_fields() const {
+        return std::ranges::all_of(path, [](const PathStep& s) { return s.kind == PathStep::Kind::Field; });
+    }
 };
 
 struct LValue : LValueInfo {
-    // Pointer to the slot struct -- or, for an unpacked-array signal, to the whole
-    // `[N x slot]` storage (`elem_idx` then selects the leaf).
+    // Pointer to the storage `path` selects from.
     llvm::Value* base = nullptr;
 };
 

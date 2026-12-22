@@ -6342,3 +6342,50 @@ TEST_CASE("the statement after a failing expect waits for a fail action that sus
                                          "[18] EXP fail done\n"
                                          "[18] EXP after\n");
 }
+
+// An action block's calls run in the Reactive region, through whichever override the handle
+// dispatches to (LRM 8.20, 16.14.1). A delayed nonblocking assignment there is not supported,
+// so it is refused wherever such a call can reach it.
+TEST_CASE("an action block's virtual call is checked against every override") {
+    CHECK(sva_run_capture(R"(
+        module t;
+          logic clk = 0; int q;
+          class B; virtual function void go(); endfunction endclass
+          class M extends B; virtual function void go(); q <= #1 5; endfunction endclass
+          class D extends M; endclass
+          B h;
+          assert property (@(posedge clk) 1) h.go();
+          initial begin D d; d = new; h = d; #1 clk = 1; #5 $finish; end
+        endmodule
+    )")
+            .find("a delayed or event-controlled nonblocking assignment in reactive code") != std::string::npos);
+}
+
+TEST_CASE("an action block's interface class call is checked against every implementer") {
+    CHECK(sva_run_capture(R"(
+        module t;
+          logic clk = 0; int q;
+          interface class S; pure virtual function void go(); endclass
+          class D implements S; virtual function void go(); q <= #1 5; endfunction endclass
+          S h;
+          assert property (@(posedge clk) 1) h.go();
+          initial begin D d; d = new; h = d; #1 clk = 1; #5 $finish; end
+        endmodule
+    )")
+            .find("a delayed or event-controlled nonblocking assignment in reactive code") != std::string::npos);
+}
+
+// The unrelated class occupies the same virtual slot, but no handle of B's can dispatch to it.
+TEST_CASE("an action block's virtual call does not reach an unrelated class") {
+    CHECK(sva_run_capture(R"(
+        module t;
+          logic clk = 0; int q;
+          class U; virtual function void go(); q <= #1 5; endfunction endclass
+          class B; virtual function void go(); $display("action"); endfunction endclass
+          B h;
+          assert property (@(posedge clk) 1) h.go();
+          initial begin U u; u = new; u.go(); h = new; #1 clk = 1; #5 $display("q=%0d", q); $finish; end
+        endmodule
+    )")
+            .starts_with("action\nq=5\n"));
+}

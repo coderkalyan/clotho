@@ -95,10 +95,6 @@ uint32_t Backend::agg_key_bytes(Ref type) {
     return ((w == 0 ? 1 : w) + 7) / 8;
 }
 
-uint32_t Backend::assoc_key_bytes(const AssocKeyInfo& info) {
-    return info.is_agg ? agg_key_bytes(info.key_ty) : (info.W + 7) / 8;
-}
-
 // Big-endian with the sign bit flipped for signed keys so byte order matches numeric order.
 void Backend::emit_key_bytes(llvm::Value*     mustval,
                              uint32_t         W,
@@ -164,7 +160,8 @@ uint32_t Backend::emit_agg_key_bytes(Ref              type,
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            off = emit_agg_key_bytes(t.element, agg_elem(lv, type, k), scratch, arr_ty, off, any_x, t.elem_signed);
+            off = emit_agg_key_bytes(
+              t.element, agg_elem(lv, type, b_.getInt32(k)), scratch, arr_ty, off, any_x, t.elem_signed);
         }
         return off;
     }
@@ -207,7 +204,7 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            emit_variable_agg_key_bytes(t.element, agg_elem(lv, type, k), any_x_slot, t.elem_signed);
+            emit_variable_agg_key_bytes(t.element, agg_elem(lv, type, b_.getInt32(k)), any_x_slot, t.elem_signed);
         }
         return;
     }
@@ -432,7 +429,7 @@ void Backend::denormalize_agg_key(Ref type, const Guarded& lv, llvm::Value* kptr
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            denormalize_agg_key(t.element, agg_elem(lv, type, k), kptr, off, t.elem_signed);
+            denormalize_agg_key(t.element, agg_elem(lv, type, b_.getInt32(k)), kptr, off, t.elem_signed);
         }
         return;
     }
@@ -468,7 +465,7 @@ void Backend::denormalize_variable_agg_key(Ref            type,
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            denormalize_variable_agg_key(t.element, agg_elem(lv, type, k), kbase, off, at, t.elem_signed);
+            denormalize_variable_agg_key(t.element, agg_elem(lv, type, b_.getInt32(k)), kbase, off, at, t.elem_signed);
         }
         return;
     }
@@ -589,6 +586,8 @@ void Backend::denormalize_variable_agg_key(Ref            type,
 
 Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     const SourceText at{ .where = "<unknown>" };
+    const bool       create = for_write && !lv.assoc_erase;
+    const bool       erase  = for_write && lv.assoc_erase;
     // Re-normalize the key on every resolution because intervening expressions can overwrite rt_keybuf_*.
     llvm::Value* kptr   = nullptr;
     llvm::Value* klen   = nullptr;
@@ -601,11 +600,11 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
         emit_assoc_key_bounds_check(kvalid, lv, for_write);
     }
     // LRM 7.9.11. Write barrier for handle keys fires on write resolution (put_ptr).
-    if (for_write && lv.assoc_put_handle) {
+    if (create && lv.assoc_put_handle) {
         emit_gc_container_barrier(lv);
     }
     // LRM 9.4.3. Notify before the store (no suspend between notify and store).
-    if (for_write) {
+    if (create) {
         notify_container_mutation(lv);
     }
     const auto slot_ptr = [&]() -> llvm::Value* {
@@ -614,7 +613,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
                                  { lv.assoc_handle, lv.assoc_ops,
                                    alloc_site_global(at, "associative array") });
         }
-        if (for_write) {
+        if (create) {
             if (kvalid == nullptr) {
                 return b_.CreateCall(RUNTIME_FN(rt_assoc_put_ptr),
                                      { lv.assoc_handle, lv.assoc_ops, kptr, klen,
@@ -638,8 +637,7 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
             phi->addIncoming(p, putend);
             return phi;
         }
-        if (lv.assoc_elem_type != Ref::Invalid &&
-            types::has_ctor_leaf(mod_.pool, lv.assoc_elem_type)) {
+        if (!erase && lv.assoc_elem_type != Ref::Invalid && types::has_ctor_leaf(mod_.pool, lv.assoc_elem_type)) {
             // LRM 15.5.5.3, 7.9.11. Absent-key event reads share one lazily created event per array.
             auto* fn    = b_.GetInsertBlock()->getParent();
             auto* miss  = llvm::BasicBlock::Create(ctx_, "assoc.absent", fn);
@@ -662,12 +660,24 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
         }
         return b_.CreateCall(RUNTIME_FN(rt_assoc_get_ptr), { lv.assoc_handle, kptr, klen });
     };
-    const bool checked = !lv.assoc_default && !for_write;
+    const bool checked = !lv.assoc_default && !create;
     // LRM Table 7-1.
     llvm::Value* slot    = slot_ptr();
     llvm::Value* nonnull = checked
                              ? b_.CreateICmpNE(slot, llvm::Constant::getNullValue(raw_ptr_ty()))
                              : nullptr;
+    // LRM 9.4.3. Only an entry that is there can change. An element a delete can apply to
+    // takes no array default, so its slot is null exactly when the entry is absent.
+    if (erase) {
+        auto* fn    = b_.GetInsertBlock()->getParent();
+        auto* found = llvm::BasicBlock::Create(ctx_, "assoc.erase.found", fn);
+        auto* cont  = llvm::BasicBlock::Create(ctx_, "assoc.erase.cont", fn);
+        b_.CreateCondBr(kvalid != nullptr ? b_.CreateAnd(kvalid, nonnull) : nonnull, found, cont);
+        b_.SetInsertPoint(found);
+        notify_container_mutation(lv);
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
     if (lv.is_agg) {
         Guarded el   = lv.rooted_at(slot);
         el.is_assoc  = false;
@@ -696,8 +706,6 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     el.slot_ty     = lv.slot_ty;
     el.has_z       = lv.has_z;
     el.four_state  = lv.four_state;
-    el.array_ty    = llvm::ArrayType::get(lv.slot_ty, 0);
-    el.elem_idx    = b_.getInt32(0);
     el.store_width = lv.store_width;
     // Preserve accumulated bit_off/width/mask when resolving a deferred place.
     el.bit_off          = lv.bit_off;
@@ -724,11 +732,13 @@ void Backend::lower_assoc_num(Index i) {
 
 // LRM 7.9.1.
 void Backend::lower_assoc_exists(Index i) {
-    const auto&  p    = ir_->payload(i).op_extra;
-    const auto   aa   = ir_->extra_data<AssocArg>(p.extra);
-    const auto   span = normalize_assoc_key_value(aa.arg, aa.assoc_type);
-    llvm::Value* r =
-      b_.CreateCall(RUNTIME_FN(rt_assoc_exists), { lv_handle_ptr(lvalue_of(p.op), HandleUse::Read), span.ptr, span.len });
+    const auto& p  = ir_->payload(i).op_extra;
+    const auto  aa = ir_->extra_data<AssocArg>(p.extra);
+    // The handle resolves before the key is built: resolving a nested map encodes the outer
+    // key into the rt_keybuf_* scratch a variable-length span points into.
+    llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
+    const auto   span   = normalize_assoc_key_value(aa.arg, aa.assoc_type);
+    llvm::Value* r      = b_.CreateCall(RUNTIME_FN(rt_assoc_exists), { handle, span.ptr, span.len });
     if (span.valid != nullptr) {
         r = b_.CreateSelect(span.valid, r, zero(32));
     }
@@ -737,12 +747,17 @@ void Backend::lower_assoc_exists(Index i) {
 
 // LRM 7.9.2.
 void Backend::lower_assoc_delete_key(Index i) {
-    const auto& p    = ir_->payload(i).op_extra;
-    const auto  aa   = ir_->extra_data<AssocArg>(p.extra);
-    const auto  span = normalize_assoc_key_value(aa.arg, aa.assoc_type);
-    const auto  call = [&] {
+    const auto&    p    = ir_->payload(i).op_extra;
+    const auto     aa   = ir_->extra_data<AssocArg>(p.extra);
+    const Guarded& recv = lvalue_of(p.op);
+    // A deferred receiver resolves before the key is built, as in lower_assoc_exists. A
+    // direct one notifies below, only for a key that is valid.
+    const bool    deferred = recv.is_assoc;
+    const Guarded map      = deferred ? assoc_elem_lvalue(recv, /*for_write=*/true) : recv;
+    const auto    span     = normalize_assoc_key_value(aa.arg, aa.assoc_type);
+    const auto    call     = [&] {
         b_.CreateCall(RUNTIME_FN(rt_assoc_delete_key),
-                      { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate),
+                      { lv_handle_ptr(map, deferred ? HandleUse::Place : HandleUse::Mutate),
                         elem_ops_global(aa.assoc_type),
                         span.ptr,
                         span.len });
@@ -788,7 +803,7 @@ void Backend::lower_assoc_copy(Index i) {
 void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
     const auto&  p      = ir_->payload(i).op_extra;
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
-    llvm::Value* handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Place);
+    llvm::Value*   handle = lv_handle_ptr(lvalue_of(p.op), HandleUse::Read);
     const Guarded& key_lv = lvalue_of(aa.arg);
     auto*        outptr = entry_alloca(raw_ptr_ty(), "assoc.kp");
     auto*        outlen = entry_alloca(b_.getInt32Ty(), "assoc.kl");
@@ -829,7 +844,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
         const Type& at = std::get<Type>(mod_.pool.get(aa.assoc_type));
         if (at.right == 0) {
             const Ref key_type = static_cast<Ref>(at.fields_id);
-            if ((is_handle_type(key_type) || is_agg_abi(key_type)) && queries_.reaches_class_handle(key_type)) {
+            if ((is_handle_type(key_type) || is_agg_abi(key_type)) && queries_->reaches_class_handle(key_type)) {
                 key_bytes =
                   std::max<uint64_t>(2 * sizeof(void*),
                                      env_->llmod.getDataLayout().getTypeAllocSize(
