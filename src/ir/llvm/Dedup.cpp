@@ -555,22 +555,25 @@ void Backend::report_finish_stat() const {
     std::vector<uint8_t>       direct;
     const std::vector<uint8_t> may = queries_.compute_may_finish(&direct);
 
-    uint64_t   sites = 0, proc_direct = 0, fn_direct = 0, fn_may = 0;
-    const auto count_sites = [&](const Ir& ir) {
-        std::vector<FunctionId> cs;
-        queries_.scan_finish(ir, &cs);
+    uint64_t                sites = 0, proc_direct = 0, fn_direct = 0, fn_may = 0;
+    std::vector<FunctionId> cs;
+    const auto              count_sites = [&] {
         for (const FunctionId c : cs) {
             sites += may[static_cast<uint32_t>(c)] != 0 ? 1 : 0;
         }
+        cs.clear();
     };
+    const CallGraph& calls = queries_.call_graph();
     for (const Process& p : mod_.processes()) {
-        proc_direct += queries_.scan_finish(p.ir, nullptr) ? 1 : 0;
-        count_sites(p.ir);
+        proc_direct += DesignQueries::ir_finishes(p.ir) ? 1 : 0;
+        calls.callees(p, kStaticCalls, cs);
+        count_sites();
     }
     for (uint32_t f = 0; f < nf; ++f) {
         fn_direct += direct[f];
         fn_may += may[f];
-        count_sites(mod_.function(static_cast<FunctionId>(f)).ir);
+        calls.callees(static_cast<FunctionId>(f), kStaticCalls, cs);
+        count_sites();
     }
 
     fprintf(stderr,

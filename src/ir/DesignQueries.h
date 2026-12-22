@@ -109,7 +109,8 @@ public:
 
     bool any_proc_draws_rng() const;
 
-    static bool scan_finish(const Ir& ir, std::vector<FunctionId>* out);
+    // Whether `ir` itself contains a Finish ($finish, $stop, or a fatal $fatal).
+    static bool ir_finishes(const Ir& ir);
 
     std::vector<uint8_t> compute_may_finish(std::vector<uint8_t>* direct_out = nullptr) const;
 

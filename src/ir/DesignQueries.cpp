@@ -318,82 +318,41 @@ bool DesignQueries::any_proc_draws_rng() const {
     return std::find(rng_procs_.begin(), rng_procs_.end(), true) != rng_procs_.end();
 }
 
-// Whether `ir` contains a Finish ($finish, $stop, or a fatal $fatal). Also appends its call edges
-// to `out`.
-bool DesignQueries::scan_finish(const Ir& ir, std::vector<FunctionId>* out) {
-    bool finishes = false;
+bool DesignQueries::ir_finishes(const Ir& ir) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const auto idx = static_cast<Index>(k);
-        if (ir.tag(idx) == Inst::Tag::Finish) {
-            finishes = true;
-        }
-        if (out != nullptr) {
-            inst_callees(ir, idx, *out);
+        if (ir.tag(static_cast<Index>(k)) == Inst::Tag::Finish) {
+            return true;
         }
     }
-    return finishes;
+    return false;
 }
 
 // Which subroutines can reach a $finish. If `direct_out` is given, it receives the ones that
 // finish directly.
 std::vector<uint8_t> DesignQueries::compute_may_finish(std::vector<uint8_t>* direct_out) const {
-    const auto                           nf = static_cast<uint32_t>(mod_.function_count());
-    std::vector<uint8_t>                 direct(nf, 0);
-    std::vector<std::vector<FunctionId>> callees(nf);
+    const auto              nf = static_cast<uint32_t>(mod_.function_count());
+    std::vector<uint8_t>    direct(nf, 0);
+    std::vector<FunctionId> seeds;
     for (uint32_t f = 0; f < nf; ++f) {
-        direct[f] = scan_finish(mod_.function(static_cast<FunctionId>(f)).ir, &callees[f]) ? 1 : 0;
-    }
-    // A DPI import's C code can call any export, so it gets an edge to each.
-    if (!mod_.dpi_exports.empty()) {
-        for (uint32_t f = 0; f < nf; ++f) {
-            if (!mod_.function(static_cast<FunctionId>(f)).is_dpi) {
-                continue;
-            }
-            for (const DpiExport& ex : mod_.dpi_exports) {
-                callees[f].push_back(ex.func);
-            }
+        if (ir_finishes(mod_.function(static_cast<FunctionId>(f)).ir)) {
+            direct[f] = 1;
+            seeds.push_back(static_cast<FunctionId>(f));
         }
     }
-    std::vector<uint8_t> may(direct);
     // Once anything finishes, any virtual call may reach it.
-    if (std::any_of(direct.begin(), direct.end(), [](uint8_t v) { return v != 0; })) {
+    if (!seeds.empty()) {
         for (uint32_t f = 0; f < nf; ++f) {
-            const Ir& ir = mod_.function(static_cast<FunctionId>(f)).ir;
-            for (uint32_t k = 0; k < ir.inst_count() && may[f] == 0; ++k) {
-                const Inst::Tag tag = ir.tag(static_cast<Index>(k));
-                if (tag == Inst::Tag::CallVirtual || tag == Inst::Tag::TaskCallVirtual) {
-                    may[f] = 1;
-                }
+            if (direct[f] == 0 && calls_.has_edge(static_cast<FunctionId>(f), kVirtualHead)) {
+                seeds.push_back(static_cast<FunctionId>(f));
             }
         }
     }
-    // Close backwards over callers with a worklist. A memoized DFS would be wrong on recursion.
-    std::vector<std::vector<uint32_t>> callers(nf);
-    for (uint32_t f = 0; f < nf; ++f) {
-        for (const FunctionId c : callees[f]) {
-            callers[static_cast<uint32_t>(c)].push_back(f);
-        }
-    }
-    std::vector<uint32_t> work;
-    work.reserve(nf);
-    for (uint32_t f = 0; f < nf; ++f) {
-        if (may[f] != 0) {
-            work.push_back(f);
-        }
-    }
-    for (size_t next = 0; next < work.size(); ++next) {
-        for (const uint32_t caller : callers[work[next]]) {
-            if (may[caller] == 0) {
-                may[caller] = 1;
-                work.push_back(caller);
-            }
-        }
-    }
-    assert(work.size() <= nf && "each body is queued at most once");
+    // A DPI import's C code can call any export, hence kDpiExport.
+    const std::vector<bool> reached = calls_.reached_by(seeds, kStaticCalls | kDpiExport);
     if (direct_out != nullptr) {
         *direct_out = std::move(direct);
     }
-    return may;
+    return { reached.begin(), reached.end() };
 }
 
 size_t DesignQueries::fork_child_count() const {
@@ -601,20 +560,12 @@ bool DesignQueries::ir_may_hold_gc_ref(const Ir& ir) {
 // `initial`, which ends the simulation implicitly (LRM 24.3).
 bool DesignQueries::design_has_finish() {
     if (!design_has_finish_.has_value()) {
-        const auto scan = [](const Ir& ir) {
-            for (size_t k = 0; k < ir.inst_count(); ++k) {
-                if (ir.tag(static_cast<Index>(k)) == Inst::Tag::Finish) {
-                    return true;
-                }
-            }
-            return false;
-        };
         bool found = has_program_initial();
         for (const Process& p : mod_.processes()) {
-            found = found || scan(p.ir);
+            found = found || ir_finishes(p.ir);
         }
         for (uint32_t f = 0; f < mod_.function_count() && !found; ++f) {
-            found = found || scan(mod_.function(static_cast<FunctionId>(f)).ir);
+            found = ir_finishes(mod_.function(static_cast<FunctionId>(f)).ir);
         }
         design_has_finish_ = found;
     }
