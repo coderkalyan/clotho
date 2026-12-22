@@ -162,15 +162,14 @@ struct BodyFacts {
     // Signals this body reads, resolved to the base signal of each `Load`'s select
     // chain. Also undeduplicated -- every consumer does membership tests.
     std::vector<Signal> reads;
-    // Every function this body calls, enables or forks, in encounter order: its
-    // CallGraph edges in EdgeKind::StaticCalls. The edge set for closing `writes` transitively.
+    // Every function this body can call, enable or fork: its CallGraph edges in EdgeKind::Calls.
+    // The edge set for closing `writes` transitively.
     //
     // Conservative rather than exact, in two directions, deliberately. A
     // `join_any` / `join_none` child outlives the fork, so a write of its may land
-    // in a LATER instant than the edge claims; and a virtual call contributes its
-    // static target, which need not be the body that runs. The sole consumer --
-    // the wake graph in `compute_subscription_order` -- is over-approximation
-    // tolerant BY CONSTRUCTION: a spurious edge costs a conservative SCC (fewer
+    // in a LATER instant than the edge claims; and a virtual call contributes every
+    // override, of which one runs. The wake graph in `compute_subscription_order`
+    // is over-approximation tolerant BY CONSTRUCTION: a spurious edge costs a conservative SCC (fewer
     // fusions, a longer settle), a missing one costs a dropped loop iteration. So
     // this set errs towards too many edges, never too few.
     //
@@ -180,12 +179,11 @@ struct BodyFacts {
     // absorbing a child's reads here would wake the parent on signals its own
     // body never samples.
     std::vector<FunctionId> calls;
-    // This body ITSELF holds a unique/priority violation report (`CaseViol`), an event
-    // control or `wait` (`Wait`), or a virtual call. Direct facts: the closures over
-    // `calls` are DesignFacts::fn_gen and ProcessFacts::gen_counter.
+    // This body ITSELF holds a unique/priority violation report (`CaseViol`), or an event
+    // control or `wait` (`Wait`). Direct facts: the closures over `calls` are
+    // DesignFacts::fn_gen and ProcessFacts::gen_counter.
     bool case_viol = false;
     bool waits     = false;
-    bool virt_call = false;
 };
 
 // Facts about one process, beyond its body.

@@ -11,8 +11,6 @@ namespace clotho::ir {
 DesignQueries::DesignQueries(const Module& mod, bool process_randstate)
   : mod_(mod)
   , calls_(mod) {
-    build_program_fns();
-    build_reactive_fns();
     build_shared_home_fns();
     build_rng_fns(process_randstate);
     build_may_finish();
@@ -83,29 +81,6 @@ bool DesignQueries::reaches_class_handle(Ref type) {
     return found;
 }
 
-// Finds the subroutines reachable from program code (LRM 24.3), and counts the program `initial`
-// procedures.
-void DesignQueries::build_program_fns() {
-    program_proc_count_ = 0;
-
-    std::vector<FunctionId> seeds;
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Reactive) {
-            // Counted for the LRM 24.3 implicit $finish.
-            ++program_proc_count_;
-            calls_.callees(p, EdgeKind::StaticCalls, seeds);
-        } else if (p.reactive_home) {
-            // Continuous program code is reachable but never ends, so it is not counted (LRM 24.3).
-            calls_.callees(p, EdgeKind::StaticCalls, seeds);
-        }
-    }
-    program_fns_ = calls_.reach(std::move(seeds), EdgeKind::StaticCalls);
-}
-
-bool DesignQueries::is_program_fn(FunctionId id) const {
-    return program_fns_[static_cast<uint32_t>(id)];
-}
-
 // Finds the subroutines that take their scheduling region from the calling thread (LRM 24.3.1,
 // 24.5). These are the ones reached both from reactive-home code (program code and action
 // blocks) and from ordinary code. A subroutine reached from only one kind has a fixed region.
@@ -114,23 +89,31 @@ void DesignQueries::build_shared_home_fns() {
     shared_home_fns_.assign(nfn, false);
     design_uses_home_arg_ = false;
 
-    // Every override counts: the static target alone would miss one reached through a handle,
-    // which would then run in the wrong region (LRM 24.3.1).
-    constexpr EdgeKind edges = EdgeKind::StaticCalls | EdgeKind::VirtualAll;
-
+    // Reactive-home code is program code (LRM 24.3) and action blocks, with all they call.
     std::vector<FunctionId> work;
+    const auto              pend_targets = [&](auto&& body) { calls_.callees(body, EdgeKind::Reactive, work); };
     for (size_t k = 0; k < nfn; ++k) {
-        const auto id = static_cast<FunctionId>(k);
-        if (is_program_fn(id) || is_reactive_fn(id)) {
-            work.push_back(id);
-        }
+        pend_targets(static_cast<FunctionId>(k));
     }
+    program_proc_count_ = 0;
     for (const Process& p : mod_.processes()) {
+        pend_targets(p);
+        // Only an `initial` ends, so only those count for the implicit $finish (LRM 24.3).
+        program_proc_count_ += p.activation == Activation::Reactive ? 1 : 0;
         if (p.activation == Activation::Reactive || p.reactive_home) {
-            calls_.callees(p, edges, work);
+            calls_.callees(p, EdgeKind::Calls, work);
+            // A #0 there parks in the re-inactive batch, which must exist before any body lowers.
+            if (p.activation != Activation::ReNba && p.activation != Activation::Observed && ir_has_delay(p.ir)) {
+                reactive_has_delay_ = true;
+            }
         }
     }
-    reactive_home_fns_ = calls_.reach(std::move(work), edges);
+    reactive_home_fns_ = calls_.reach(std::move(work), EdgeKind::Calls);
+    for (size_t k = 0; k < nfn; ++k) {
+        if (reactive_home_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
+            reactive_has_delay_ = true;
+        }
+    }
     // With no reactive-home body nothing can be shared.
     if (std::ranges::find(reactive_home_fns_, true) == reactive_home_fns_.end()) {
         return;
@@ -139,24 +122,19 @@ void DesignQueries::build_shared_home_fns() {
     std::vector<FunctionId> ordinary;
     for (const Process& p : mod_.processes()) {
         if (p.activation != Activation::Reactive && !p.reactive_home) {
-            calls_.callees(p, edges, ordinary);
+            calls_.callees(p, EdgeKind::Calls, ordinary);
         }
     }
     for (size_t k = 0; k < nfn; ++k) {
         if (!reactive_home_fns_[k]) {
-            calls_.callees(static_cast<FunctionId>(k), edges, ordinary);
+            calls_.callees(static_cast<FunctionId>(k), EdgeKind::Calls, ordinary);
         }
     }
-    const std::vector<bool> active = calls_.reach(std::move(ordinary), edges);
+    const std::vector<bool> active = calls_.reach(std::move(ordinary), EdgeKind::Calls);
 
     for (size_t k = 0; k < nfn; ++k) {
         shared_home_fns_[k]   = reactive_home_fns_[k] && active[k];
         design_uses_home_arg_ = design_uses_home_arg_ || shared_home_fns_[k];
-        // A reactive-home body's #0 needs the re-inactive batch, which must exist before any body
-        // lowers.
-        if (reactive_home_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
-            reactive_has_delay_ = true;
-        }
     }
 }
 
@@ -170,49 +148,13 @@ bool DesignQueries::is_shared_home_fn(FunctionId id) const {
 
 std::vector<bool> DesignQueries::find_reactive_fns(const Module& mod, const CallGraph& calls) {
     std::vector<FunctionId> work;
-    const auto seed = [&work](const Ir& ir) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto i = static_cast<Index>(k);
-            if (ir.tag(i) == Inst::Tag::ReactivePend) {
-                work.push_back(ir.extra_data<StrobePendInfo>(ir.payload(i).extra).func);
-            }
-        }
-    };
     for (const Process& p : mod.processes()) {
-        if (calls.has_edge(p, EdgeKind::Pend)) {
-            seed(p.ir);
-        }
+        calls.callees(p, EdgeKind::Reactive, work);
     }
     for (size_t k = 0; k < mod.function_count(); ++k) {
-        const auto id = static_cast<FunctionId>(k);
-        if (calls.has_edge(id, EdgeKind::Pend)) {
-            seed(mod.function(id).ir);
-        }
+        calls.callees(static_cast<FunctionId>(k), EdgeKind::Reactive, work);
     }
-    return calls.reach(std::move(work), EdgeKind::StaticCalls);
-}
-
-void DesignQueries::build_reactive_fns() {
-    const size_t nfn = mod_.function_count();
-    reactive_fns_    = find_reactive_fns(mod_, calls_);
-
-    // A #0 in reactive code needs the re-inactive batch, which must exist before any body lowers.
-    for (size_t k = 0; k < nfn; ++k) {
-        if (reactive_fns_[k] && ir_has_delay(mod_.function(static_cast<FunctionId>(k)).ir)) {
-            reactive_has_delay_ = true;
-        }
-    }
-    for (const Process& p : mod_.processes()) {
-        if (p.activation == Activation::Observed || p.activation == Activation::ReNba) {
-            continue;
-        }
-        if (p.activation == Activation::Reactive || p.reactive_home) {
-            // Program code (LRM 24.3) parks its #0 in the re-inactive batch too.
-            if (ir_has_delay(p.ir)) {
-                reactive_has_delay_ = true;
-            }
-        }
-    }
+    return calls.reach(std::move(work), EdgeKind::Calls);
 }
 
 bool DesignQueries::is_shuffle(const Ir& ir, Index i) {
@@ -336,18 +278,9 @@ void DesignQueries::build_may_finish() {
             seeds.push_back(id);
         }
     }
-    // Once anything finishes, any virtual call may reach it.
-    if (!seeds.empty()) {
-        for (size_t f = 0; f < nf; ++f) {
-            const auto id = static_cast<FunctionId>(f);
-            if (calls_.has_edge(id, EdgeKind::VirtualHead)) {
-                seeds.push_back(id);
-            }
-        }
-    }
     any_fn_may_finish_ = !seeds.empty();
     // A DPI import's C code can call any export, hence EdgeKind::DpiExport.
-    may_finish_ = calls_.reached_by(seeds, EdgeKind::StaticCalls | EdgeKind::DpiExport);
+    may_finish_ = calls_.reached_by(seeds, EdgeKind::Calls | EdgeKind::DpiExport);
 }
 
 size_t DesignQueries::fork_child_count() const {
@@ -417,7 +350,7 @@ DesignQueries::BodyActivations DesignQueries::body_activations() const {
             children.push_back(static_cast<FunctionId>(f));
         }
     }
-    const std::vector<bool> reached = calls_.reach(std::move(children), EdgeKind::StaticCalls);
+    const std::vector<bool> reached = calls_.reach(std::move(children), EdgeKind::Calls);
     std::vector<uint8_t>    from_fork(reached.begin(), reached.end());
 
     std::vector<size_t> mult(nfn, 0);
@@ -617,10 +550,6 @@ bool DesignQueries::has_renba() const {
         }
     }
     return false;
-}
-
-bool DesignQueries::is_reactive_fn(FunctionId id) const {
-    return reactive_fns_[static_cast<uint32_t>(id)];
 }
 
 // Whether `ir` itself executes an `expect`. Calls are not followed, because an `expect` reached

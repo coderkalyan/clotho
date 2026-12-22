@@ -879,7 +879,6 @@ struct Structural {
                     break;
                 }
                 case Inst::Tag::TaskCallVirtual: {
-                    facts.virt_call = true;
                     const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
                     call_actuals(ir, vci.func, vci.args, /*copy_out=*/true, &facts.writes);
                     break;
@@ -890,7 +889,6 @@ struct Structural {
                     break;
                 }
                 case Inst::Tag::CallVirtual: {
-                    facts.virt_call = true;
                     const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
                     call_actuals(ir, vci.func, vci.args, /*copy_out=*/false, nullptr);
                     break;
@@ -2652,7 +2650,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         st.body_verdict = CombFuse::Eligible;
         st.saw_defer    = false;
         st.walk(m.processes()[k].ir, facts.processes[k].body, /*for_process=*/true);
-        calls.callees(m.processes()[k], EdgeKind::StaticCalls, facts.processes[k].body.calls);
+        calls.callees(m.processes()[k], EdgeKind::Calls, facts.processes[k].body.calls);
         body_verdict[k]                      = st.body_verdict;
         facts.processes[k].deferred_severity = st.saw_defer;
     }
@@ -2660,7 +2658,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         st.walk(m.function(static_cast<FunctionId>(f)).ir,
                 facts.functions[f],
                 /*for_process=*/false);
-        calls.callees(static_cast<FunctionId>(f), EdgeKind::StaticCalls, facts.functions[f].calls);
+        calls.callees(static_cast<FunctionId>(f), EdgeKind::Calls, facts.functions[f].calls);
     }
 
     facts.undriven = st.driven;
@@ -2713,7 +2711,6 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         const bool           design = facts.uses.observed || facts.uses.defer;
         std::vector<FunctionId> reports;
         std::vector<FunctionId> waits;
-        std::vector<FunctionId> virt_callers;
         for (uint32_t f = 0; f < nfn; ++f) {
             const BodyFacts& bf = facts.functions[f];
             const auto       id = static_cast<FunctionId>(f);
@@ -2723,29 +2720,9 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
             if (bf.waits) {
                 waits.push_back(id);
             }
-            if (bf.virt_call) {
-                virt_callers.push_back(id);
-            }
         }
-        // A virtual call can run any override, so once any virtual method reaches a seed, every
-        // body that makes a virtual call does too.
-        const auto close = [&](std::vector<FunctionId>& seeds, bool& virt) {
-            std::vector<bool> reaching = calls.reached_by(seeds, EdgeKind::StaticCalls);
-            const auto        any      = [&](const std::vector<FunctionId>& slots) {
-                return std::ranges::any_of(slots, [&](FunctionId s) { return reaching[static_cast<uint32_t>(s)]; });
-            };
-            virt = std::ranges::any_of(m.class_descs(),
-                                       [&](const ClassDesc& cd) { return any(cd.slots) || any(cd.iface_slots); });
-            if (virt) {
-                seeds.insert(seeds.end(), virt_callers.begin(), virt_callers.end());
-                reaching = calls.reached_by(seeds, EdgeKind::StaticCalls);
-            }
-            return reaching;
-        };
-        bool                    virt_report    = false;
-        bool                    virt_wait      = false;
-        const std::vector<bool> reaches_report = close(reports, virt_report);
-        const std::vector<bool> reaches_wait   = close(waits, virt_wait);
+        const std::vector<bool> reaches_report = calls.reached_by(reports, EdgeKind::Calls);
+        const std::vector<bool> reaches_wait   = calls.reached_by(waits, EdgeKind::Calls);
 
         facts.fn_gen.assign(nfn, 0);
         facts.fn_report.assign(nfn, 0);
@@ -2754,11 +2731,9 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
             facts.fn_gen[f]    = (reaches_report[f] || (design && task && reaches_wait[f])) ? 1 : 0;
             facts.fn_report[f] = reaches_report[f] ? 1 : 0;
         }
-        const bool virt_gen = virt_report || (design && virt_wait);
         for (size_t k = 0; k < nproc; ++k) {
             const BodyFacts& bf = facts.processes[k].body;
-            bool             g  = facts.processes[k].deferred_severity || bf.case_viol ||
-                       (bf.virt_call && virt_gen);
+            bool             g  = facts.processes[k].deferred_severity || bf.case_viol;
             for (const FunctionId c : bf.calls) {
                 g = g || facts.fn_gen[static_cast<uint32_t>(c)] != 0;
             }
@@ -2876,26 +2851,12 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     std::vector<bool> preinit_fn;
     {
         std::vector<FunctionId> seeds;
-        bool                    virt = false;
         for (size_t k = 0; k < nproc; ++k) {
             if (m.processes()[k].activation == Activation::PreInit) {
-                virt = virt || facts.processes[k].body.virt_call;
-                calls.callees(m.processes()[k], EdgeKind::StaticCalls, seeds);
+                calls.callees(m.processes()[k], EdgeKind::Calls, seeds);
             }
         }
-        preinit_fn = calls.reach(seeds, EdgeKind::StaticCalls);
-        for (uint32_t f = 0; f < nfn; ++f) {
-            virt = virt || (preinit_fn[f] && facts.functions[f].virt_call);
-        }
-        // A virtual call reached before initialization can run any dispatch target.
-        if (virt) {
-            for (uint32_t f = 0; f < nfn; ++f) {
-                if (dispatch_target[f]) {
-                    seeds.push_back(static_cast<FunctionId>(f));
-                }
-            }
-            preinit_fn = calls.reach(std::move(seeds), EdgeKind::StaticCalls);
-        }
+        preinit_fn = calls.reach(std::move(seeds), EdgeKind::Calls);
     }
     const auto sweep_all = [&]() {
         for (size_t k = 0; k < nproc; ++k) {

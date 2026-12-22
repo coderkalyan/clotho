@@ -1,29 +1,85 @@
 #include "ir/CallGraph.h"
 
+#include <algorithm>
 #include <cassert>
 #include <limits>
+#include <optional>
+
+#include <ankerl/unordered_dense.h>
 
 #include "ir/Ir.h"
 
 namespace clotho::ir {
 
+namespace {
+
+// The bodies a virtual call can dispatch to. Slot numbers are per inheritance hierarchy and
+// interface method indices are per method name, so the receiver's static class selects the
+// descriptors that count.
+class Dispatch {
+public:
+    explicit Dispatch(const Module& mod)
+      : mod_(mod) {
+        // A class interned by several tops has several Refs and one type id.
+        for (const ClassDesc& desc : mod.class_descs()) {
+            type_ids_.emplace(static_cast<uint32_t>(desc.class_ref), desc.type_id);
+        }
+        for (const ClassDesc& desc : mod.class_descs()) {
+            // LRM 8.13. A class is dispatched to through itself and every base.
+            for (Ref k = desc.class_ref; k != Ref::Invalid; k = std::get<Type>(mod.pool.get(k)).element) {
+                subclasses_[type_id(k)].push_back(&desc);
+            }
+            for (const uint32_t id : desc.iface_ids) {
+                implementers_[id].push_back(&desc);
+            }
+        }
+    }
+
+    // Appends each body once.
+    void targets(const VirtualCallInfo& vci, std::vector<FunctionId>& out) const {
+        const size_t first = out.size();
+        if (vci.iface_index != kNoIface) {
+            // LRM 8.26.
+            const std::optional<uint32_t> id = mod_.iface_type_id(vci.class_ref);
+            assert(id.has_value() && "an interface dispatch names an interface class");
+            if (const auto it = implementers_.find(*id); it != implementers_.end()) {
+                for (const ClassDesc* desc : it->second) {
+                    if (vci.iface_index < desc->iface_slots.size()) {
+                        out.push_back(desc->iface_slots[vci.iface_index]);
+                    }
+                }
+            }
+        } else if (const auto it = subclasses_.find(type_id(vci.class_ref)); it != subclasses_.end()) {
+            for (const ClassDesc* desc : it->second) {
+                if (vci.slot < desc->slots.size()) {
+                    out.push_back(desc->slots[vci.slot]);
+                }
+            }
+        }
+        const auto begin = out.begin() + static_cast<std::ptrdiff_t>(first);
+        std::sort(begin, out.end());
+        out.erase(std::unique(begin, out.end()), out.end());
+    }
+
+private:
+    uint32_t type_id(Ref class_ref) const {
+        const auto it = type_ids_.find(static_cast<uint32_t>(class_ref));
+        assert(it != type_ids_.end() && "every class has a descriptor");
+        return it->second;
+    }
+
+    const Module&                                                         mod_;
+    ankerl::unordered_dense::map<uint32_t, uint32_t>                      type_ids_;
+    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> subclasses_;
+    ankerl::unordered_dense::map<uint32_t, std::vector<const ClassDesc*>> implementers_;
+};
+
+} // namespace
+
 CallGraph::CallGraph(const Module& mod)
   : mod_(mod) {
-    // LRM 8.20, 8.26. Per virtual slot and per interface slot, every class's implementation.
-    std::vector<std::vector<FunctionId>> slot_fns;
-    std::vector<std::vector<FunctionId>> iface_fns;
-    const auto collect = [](std::vector<std::vector<FunctionId>>& into, const std::vector<FunctionId>& from) {
-        if (into.size() < from.size()) {
-            into.resize(from.size());
-        }
-        for (size_t s = 0; s < from.size(); ++s) {
-            into[s].push_back(from[s]);
-        }
-    };
-    for (const ClassDesc& desc : mod.class_descs()) {
-        collect(slot_fns, desc.slots);
-        collect(iface_fns, desc.iface_slots);
-    }
+    const Dispatch          dispatch{ mod };
+    std::vector<FunctionId> overrides;
 
     const auto add = [this](FunctionId to, EdgeKind kind) {
         assert(static_cast<size_t>(to) < mod_.function_count() && "a call edge names a function");
@@ -44,14 +100,10 @@ CallGraph::CallGraph(const Module& mod)
                 case Inst::Tag::TaskCallVirtual: {
                     const auto vci = ir.extra_data<VirtualCallInfo>(p.extra);
                     add(vci.func, EdgeKind::VirtualHead);
-                    // Interface dispatch (LRM 8.26) indexes its own table.
-                    const bool     iface = vci.iface_index != kNoIface;
-                    const auto&    table = iface ? iface_fns : slot_fns;
-                    const uint32_t slot  = iface ? vci.iface_index : vci.slot;
-                    if (slot < table.size()) {
-                        for (const FunctionId to : table[slot]) {
-                            add(to, EdgeKind::VirtualAll);
-                        }
+                    overrides.clear();
+                    dispatch.targets(vci, overrides);
+                    for (const FunctionId to : overrides) {
+                        add(to, EdgeKind::VirtualAll);
                     }
                     break;
                 }
@@ -62,8 +114,10 @@ CallGraph::CallGraph(const Module& mod)
                     }
                     break;
                 case Inst::Tag::StrobePend:
+                    add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Strobe);
+                    break;
                 case Inst::Tag::ReactivePend:
-                    add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Pend);
+                    add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Reactive);
                     break;
                 case Inst::Tag::MonitorSet:
                     add(ir.extra_data<StrobePendInfo>(p.extra).func, EdgeKind::Monitor);
@@ -123,25 +177,6 @@ void CallGraph::callees(FunctionId from, EdgeKind mask, std::vector<FunctionId>&
 
 void CallGraph::callees(const Process& from, EdgeKind mask, std::vector<FunctionId>& out) const {
     append(body_of(from), mask, out);
-}
-
-bool CallGraph::has_edge(FunctionId from, EdgeKind mask) const {
-    assert(static_cast<size_t>(from) < mod_.function_count() && "a function of this module");
-    for (const Edge& e : edges(static_cast<size_t>(from))) {
-        if (intersects(e.kind, mask)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool CallGraph::has_edge(const Process& from, EdgeKind mask) const {
-    for (const Edge& e : edges(body_of(from))) {
-        if (intersects(e.kind, mask)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 std::vector<bool> CallGraph::reach(std::vector<FunctionId> seeds, EdgeKind mask) const {

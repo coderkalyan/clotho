@@ -82,15 +82,11 @@ public:
 
     bool has_renba() const;
 
-    bool is_reactive_fn(FunctionId id) const;
-
-    bool is_program_fn(FunctionId id) const;
-
     bool is_reactive_home_fn(FunctionId id) const;
 
     bool is_shared_home_fn(FunctionId id) const;
 
-    // Functions reachable from an action block (ReactivePend), by static call edges.
+    // Functions reachable from an action block (ReactivePend).
     static std::vector<bool> find_reactive_fns(const Module& mod, const CallGraph& calls);
 
     // Whether the function draws from a generator state of its own (LRM 18.14).
@@ -140,9 +136,7 @@ public:
     }
 
 private:
-    // The constructor's steps. build_shared_home_fns intersects the closures of the two before it.
-    void build_program_fns();
-    void build_reactive_fns();
+    // The constructor's steps.
     void build_shared_home_fns();
     void build_rng_fns(bool process_randstate);
     void build_may_finish();
@@ -157,15 +151,9 @@ private:
     std::vector<bool> rng_own_fns_;
     std::vector<bool> rng_procs_;
 
-    // Functions reachable as reactive code (build_reactive_fns).
-    std::vector<bool> reactive_fns_;
-
     // Whether any reactive body contains a #delay; lower_finish must empty the re-inactive batch
     // if true, whatever order the bodies lower in.
     bool reactive_has_delay_ = false;
-
-    // Functions reachable from program code (build_program_fns).
-    std::vector<bool> program_fns_;
 
     // Whether reactive-home code reaches the body (reactive_home_fns_) and whether ordinary code
     // reaches it too (shared_home_fns_). A body both reach reads the calling thread's home (LRM 24.3.1).
