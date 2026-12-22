@@ -9,11 +9,14 @@ namespace clotho::ir::backend {
 
 class DesignEmitter : private EmitShared, private Emitter {
 public:
-    DesignEmitter(const Module& mod, llvm::LLVMContext& ctx, llvm::Module& llmod, const SimulationConfig& config,
-                  const LocResolver& resolve)
+    // `facts` are what analyze() found of `mod`, whose types say which storage has a z word
+    // (mark_never_z).
+    DesignEmitter(const Module& mod, DesignFacts facts, llvm::LLVMContext& ctx, llvm::Module& llmod,
+                  const SimulationConfig& config, const LocResolver& resolve)
       : EmitShared{ .mod = mod, .ctx = ctx, .root_env = { .llmod = llmod, .is_root = true }, .config = config,
                     .resolve = resolve }
-      , Emitter(static_cast<EmitShared&>(*this)) {}
+      , Emitter(static_cast<EmitShared&>(*this))
+      , facts_(std::move(facts)) {}
 
     void run();
 
@@ -116,8 +119,6 @@ private:
     void build_scope_struct(const InstanceScope& scope, uint32_t aid);
     void relayout_local_nets();
     bool slot_dropped(const SignalSlot& s) const;
-
-    void join_twin_slots();
 
     void build_state_types();
 

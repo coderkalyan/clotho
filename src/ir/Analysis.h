@@ -340,8 +340,8 @@ struct DesignFacts {
 
     // The signal each instance of a multi-instance unit holds for one of the
     // unit's signals, one set per unit signal. A unit's process groups are lowered
-    // once and run by every instance (docs/design/modular-compilation.md), so the
-    // backend joins the slot shapes over each set.
+    // once and run by every instance (docs/design/modular-compilation.md), so
+    // mark_never_z gives each set one answer.
     std::vector<std::vector<Signal>> unit_twins;
 
     // Per-bit undriven mask for a PARTIALLY driven 4-state net -- the refinement

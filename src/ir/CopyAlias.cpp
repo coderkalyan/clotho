@@ -60,6 +60,7 @@ bool aliasable_type(const InternPool& pool, Ref type) {
     const Type& ty = std::get<Type>(pool.get(type));
     switch (ty.kind) {
         case Type::Kind::Logic:
+        case Type::Kind::LogicNeverZ:
         case Type::Kind::Bit:
         case Type::Kind::PackedArray:
             return true;

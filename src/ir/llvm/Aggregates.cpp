@@ -9,16 +9,7 @@ llvm::StructType* DesignEmitter::agg_leaf_slot_ty(Ref type) {
     const Layout   lay  = mod_.pool.layout(type);
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
     const bool     four = lay.domain == Domain::Four;
-    return slot_type(w, four, /*has_z=*/four);
-}
-
-// Nested like the type, one ArrayType per dimension, over the leaf slot `leaf`.
-llvm::Type* Emitter::array_storage_ty(Ref type, llvm::Type* leaf) {
-    const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind != Type::Kind::UnpackedArray) {
-        return leaf;
-    }
-    return llvm::ArrayType::get(array_storage_ty(t.element, leaf), array_dim(t));
+    return slot_type(w, four, lay.may_z);
 }
 
 // One StructType per list of field types, not per struct type or per use. If field types
@@ -102,8 +93,8 @@ void DesignEmitter::fill_agg_leaf(LValueInfo& lv) {
     lv.store_width = w;
     lv.width       = w;
     lv.four_state  = four;
-    lv.has_z       = four;
-    lv.slot_ty     = slot_type(w, four, four);
+    lv.has_z            = lay.may_z;
+    lv.slot_ty          = slot_type(w, four, lay.may_z);
     lv.bit_off          = b_.getInt64(0);
 }
 
@@ -137,8 +128,8 @@ void DesignEmitter::collect_static_leaves(Ref type, std::vector<uint32_t>& path,
         const Layout lay = mod_.pool.layout(type);
         leaf.width       = lay.width == 0 ? 1 : lay.width;
         leaf.four_state  = lay.domain == Domain::Four;
-        leaf.has_z       = leaf.four_state;
-        leaf.slot_ty     = slot_type(leaf.width, leaf.four_state, leaf.four_state);
+        leaf.has_z       = lay.may_z;
+        leaf.slot_ty     = slot_type(leaf.width, leaf.four_state, leaf.has_z);
     }
     out.push_back(leaf);
 }

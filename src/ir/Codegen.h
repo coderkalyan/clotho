@@ -83,8 +83,11 @@ llvm::Expected<llvm::orc::JITTargetMachineBuilder> host_target();
 // `file:line:col: error: <message> [<code>]` form as a frontend diagnostic.
 // Without it both read "<unknown>", which is what a caller with no
 // SourceContext gets.
-BuiltDesign build_modules(const Module& m, llvm::LLVMContext& ctx, const llvm::TargetMachine& target,
-                          const SimulationConfig& config = {}, const LocResolver& resolve = {});
+BuiltDesign build_modules(Module&                    m,
+                          llvm::LLVMContext&         ctx,
+                          const llvm::TargetMachine& target,
+                          const SimulationConfig&    config  = {},
+                          const LocResolver&         resolve = {});
 
 // Same construction + first-verification pass as build_modules, but returns
 // before running optimize_module (coro intrinsics intact regardless of
@@ -95,7 +98,8 @@ BuiltDesign build_modules(const Module& m, llvm::LLVMContext& ctx, const llvm::T
 // concurrently -- LLVMContext is not thread-safe, so this can't happen while
 // modules still share `ctx`. build_modules itself keeps the single shared
 // context and a sequential optimize_module loop, for emit_llvm and tests.
-BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
+BuiltDesign build_modules_unoptimized(Module&                    m,
+                                      llvm::LLVMContext&         ctx,
                                       const llvm::TargetMachine& target,
                                       const SimulationConfig&    config  = {},
                                       const LocResolver&         resolve = {});
@@ -184,8 +188,11 @@ void make_swap_copy(llvm::Module& m, std::span<const std::string> entries, std::
 // has already been printed to `os`. `config` is forwarded to build_modules. If
 // `timings` is non-null, the IR generation + pipeline duration is accumulated
 // into its `llvm_ms`.
-bool emit_llvm(const Module& m, llvm::raw_ostream& os, const SimulationConfig& config = {},
-               Timings* timings = nullptr, const LocResolver& resolve = {});
+bool emit_llvm(Module&                 m,
+               llvm::raw_ostream&      os,
+               const SimulationConfig& config  = {},
+               Timings*                timings = nullptr,
+               const LocResolver&      resolve = {});
 
 // One built module as text, named by its module identifier. The first entry is
 // the root module.
@@ -198,8 +205,10 @@ struct ModuleIr {
 // separately (root first), without linking them: what one unit's code is is
 // what its own text says. Returns false (reason on llvm::errs()) on a backend
 // error. Exposed for `--emit llvm-units` and the modular-compilation gate test.
-bool emit_llvm_modules(const Module& m, std::vector<ModuleIr>& out, const SimulationConfig& config = {},
-                       const LocResolver& resolve = {});
+bool emit_llvm_modules(Module&                 m,
+                       std::vector<ModuleIr>&  out,
+                       const SimulationConfig& config  = {},
+                       const LocResolver&      resolve = {});
 
 // Lower the design as build_modules does, with `verify_shared_code` on and no
 // optimization, verification or code generation, and report whether the code its
@@ -212,7 +221,7 @@ struct SharedCodeCheck {
     Outcome     outcome = Outcome::Ok;
     std::string message;
 };
-SharedCodeCheck check_shared_code(const Module& m, const LocResolver& resolve = {});
+SharedCodeCheck check_shared_code(Module& m, const LocResolver& resolve = {});
 
 // Compile the design for `target`'s triple, CPU and features and write each
 // module as a relocatable object file of its own into the existing directory
@@ -226,7 +235,7 @@ SharedCodeCheck check_shared_code(const Module& m, const LocResolver& resolve = 
 // name. A symbol one module takes from another is undefined in the one and
 // defined in the other, and runtime symbols are undefined, to be resolved by the
 // executable's link. Returns false with the reason on llvm::errs().
-bool emit_objects(const Module&                             m,
+bool emit_objects(Module&                                   m,
                   const std::string&                        dir,
                   std::vector<std::string>&                 objects,
                   const llvm::orc::JITTargetMachineBuilder& target,

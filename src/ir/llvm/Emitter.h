@@ -292,8 +292,6 @@ protected:
 
     uint32_t array_dim(const Type& t) const;
 
-    llvm::Type* array_storage_ty(Ref type, llvm::Type* leaf);
-
     uint32_t class_header_words(Ref class_ref) const;
 
     llvm::StructType* class_desc_ty(size_t slots);

@@ -26,7 +26,7 @@ Emitter::DynElem DesignEmitter::elem_desc(Ref elem_type) {
     const Layout lay = mod_.pool.layout(elem_type);
     e.width      = lay.width == 0 ? 1 : lay.width;
     e.four_state = lay.domain == Domain::Four;
-    e.has_z      = e.four_state;
+    e.has_z          = lay.may_z;
     e.slot_ty    = slot_type(e.width, e.four_state, e.has_z); // 2-state / real -> native iW
     return e;
 }
@@ -89,7 +89,7 @@ llvm::Constant* DesignEmitter::agg_proto_const(Ref type, llvm::Type* storage) {
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
     const bool     four = lay.domain == Domain::Four;
     std::vector<llvm::Constant*> fields{ four ? x_mm(w) : zero(w) };
-    if (four) {
+    if (lay.may_z) {
         fields.push_back(zero(w));
     }
     return llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(storage), fields);

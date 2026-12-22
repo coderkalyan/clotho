@@ -8,8 +8,6 @@ std::vector<std::unique_ptr<llvm::Module>> DesignEmitter::take_unit_modules() {
 }
 
 void DesignEmitter::run() {
-    // Must precede build_state_types.
-    facts_ = analyze(mod_, AnalyzeOptions{ .value_bits = config_.xz_audit });
     queries_.emplace(mod_, facts_.uses.process_randstate);
     if (config_.xz_audit) {
         for (size_t k = 0; k < facts_.process_values.size(); ++k) {

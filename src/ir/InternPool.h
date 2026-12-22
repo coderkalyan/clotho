@@ -85,6 +85,10 @@ struct Type {
         Void,
         // 4-state scalar bit (0, 1, x, z).
         Logic,
+        // The `logic` of a variable that no part of the design ever gives a z
+        // (mark_never_z): the same values and conversions as Logic, in storage without
+        // a z word. The frontend makes only Logic.
+        LogicNeverZ,
         // 2-state scalar bit (0, 1).
         Bit,
         // IEEE-754 double: SV `real` / `realtime` (LRM 6.12). 2-state — no x/z;
@@ -332,6 +336,8 @@ struct Layout {
     uint32_t width = 0;
     // Canonical bytes of a whole value: plane_count * plane_bytes(width).
     uint32_t byte_count = 0;
+    // The storage needs a word for z.
+    bool may_z = false;
 };
 
 class InternPool {
@@ -364,6 +370,11 @@ public:
     // for one bit, else the packed array of them [width-1:0]. A type carries width
     // and domain only.
     Ref int_type(uint32_t width, bool four_state);
+
+    // `type` with the 4-state bits of its values, or of the elements of a fixed array of
+    // them, made the kind that can hold z or the kind that cannot. Any other type, an
+    // unpacked struct or a container included, comes back as it is.
+    Ref with_z(Ref type, bool may_z);
 
     // Intern a value from its canonical plane bytes (length must match the
     // type's layout).
