@@ -16,7 +16,7 @@ using EdgeMask = uint8_t;
 enum EdgeKind : EdgeMask {
     kDirect      = 1 << 0, // Call, TaskCall
     kVirtualHead = 1 << 1, // CallVirtual, TaskCallVirtual: VirtualCallInfo::func only
-    kVirtualAll  = 1 << 2, // every body the virtual slot or interface slot can hold (LRM 8.20, 8.26)
+    kVirtualAll  = 1 << 2, // every override the receiver's static class can dispatch to (LRM 8.20, 8.26)
     kForkChild   = 1 << 3, // Fork
     kPend        = 1 << 4, // StrobePend, ReactivePend
     kMonitor     = 1 << 5, // MonitorSet
