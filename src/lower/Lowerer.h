@@ -3581,7 +3581,7 @@ private:
     // machinery:
     //
     //  * An Observed body's stores are ordinary design writes, and the time-slot
-    //    loop re-settles the active set after the Observed run (LlvmBackend's
+    //    loop re-settles the active set after the Observed run (Backend's
     //    emit_active_run), so a process waiting on the block or on one of its
     //    clockvars runs in the first Active region after the Observed region --
     //    exactly what LRM 14.10 specifies for a clocking block event. `@(cb)`,
@@ -3709,10 +3709,10 @@ private:
 
     void lower_foreach_assoc_dim(const ForeachLoopStatement& f,
                                  size_t                      dim,
-                                 ir::Ref /*ty*/,
-                                 ir::Index     iter_lv,
-                                 ir::Builder&  b,
-                                 ir::SourceLoc l);
+                                 ir::Ref                     ty,
+                                 ir::Index                   iter_lv,
+                                 ir::Builder&                b,
+                                 ir::SourceLoc               l);
 
     // Storage for a hidden compiler temporary: a loop counter, a once-evaluated
     // bound, an iteration flag. Nothing in the source names one and nothing
@@ -4825,6 +4825,13 @@ private:
     ir::Index lower_queue_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_assoc_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+
+    ir::Index lower_assoc_traverse(ir::Index              a,
+                                   const Expression&      arg,
+                                   ir::Builder::AssocStep step,
+                                   ir::Ref                aty,
+                                   ir::Builder&           b,
+                                   ir::SourceLoc          l);
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, ir::Index lv, ir::Builder& b);
 

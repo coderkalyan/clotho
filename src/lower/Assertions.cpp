@@ -1995,7 +1995,7 @@ void Lowerer::lower_immediate_assertion(const ImmediateAssertionStatement& a, ir
 //
 // The ordering is what makes the value right, and all of it is already fixed:
 // PreInit applies declaration initializers, and the backend takes the initial
-// Preponed sample AFTER PreInit (LlvmBackend's emit_main), so reading the LIVE
+// Preponed sample AFTER PreInit (Backend's emit_main), so reading the LIVE
 // variable here yields exactly what that first sample will capture. Appending
 // rather than prepending matters for the same reason -- a seed emitted before
 // `logic [3:0] v = 4'd7` would copy the power-up X instead of the 7.

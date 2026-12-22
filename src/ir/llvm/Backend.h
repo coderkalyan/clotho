@@ -1,7 +1,7 @@
 #pragma once
 
+#include "ir/Codegen.h"
 #include "ir/DesignQueries.h"
-#include "ir/LlvmBackend.h"
 
 #include <algorithm>
 #include <array>

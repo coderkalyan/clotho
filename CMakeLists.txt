@@ -653,7 +653,6 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Feedback.cpp
   src/ir/llvm/GcEmit.cpp
   src/ir/llvm/Inst.cpp
-  src/ir/llvm/LlvmBackend.cpp
   src/ir/llvm/Ops.cpp
   src/ir/llvm/Peepholes.cpp
   src/ir/llvm/Places.cpp
@@ -678,6 +677,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/SystemTasks.cpp
   src/ir/llvm/Trace.cpp
   src/ir/llvm/Vcd.cpp
+  src/ir/Codegen.cpp
   src/ir/Jit.cpp
   src/ir/TierUp.cpp
   src/ir/CoffArm64.cpp

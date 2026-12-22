@@ -2505,6 +2505,93 @@ concat2 o=3 i=1,1 v=3,c
     }
 }
 
+// The argument of first / last / next / prev is a `ref` (LRM 7.9.4-7.9.7), so it can be an
+// entry of another associative array.
+TEST_CASE("assoc traversal writes its key to an associative-array entry") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef struct { string s; int i; } key_t;
+            int    aa[int], by_str[string], by_key[key_t];
+            int    plain, bb[int], nn[int][int];
+            string ks[int];
+            key_t  kk[int];
+            initial begin
+                aa[10] = 0; aa[20] = 0; aa[30] = 0;
+                void'(aa.last(plain));    $display("plain %0d", plain);
+                bb[5] = 10;
+                void'(aa.next(bb[5]));    $display("next %0d num %0d", bb[5], bb.num());
+                void'(aa.prev(bb[5]));    $display("prev %0d num %0d", bb[5], bb.num());
+                void'(aa.first(bb[6]));   $display("first %0d num %0d", bb[6], bb.num());
+                void'(aa.last(nn[1][2])); $display("last %0d num %0d %0d", nn[1][2], nn.num(), nn[1].num());
+                by_str["a"] = 0;
+                void'(by_str.first(ks[1])); $display("string %s", ks[1]);
+                by_key['{"m", 4}] = 0;
+                void'(by_key.first(kk[1])); $display("struct %s %0d", kk[1].s, kk[1].i);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "plain 30\n"
+                              "next 20 num 1\n"
+                              "prev 10 num 1\n"
+                              "first 10 num 2\n"
+                              "last 30 num 1 1\n"
+                              "string a\n"
+                              "struct m 4\n");
+}
+
+// LRM 7.8.7: an entry is allocated when it is an "actual to an argument passed by
+// reference", before the call and whether or not the call finds a key. 7.9.6: with no key
+// to find "the index is unchanged".
+TEST_CASE("assoc traversal allocates the entry its key argument names") {
+    constexpr std::string_view src = R"(
+        module m;
+            int empty[int], bb[int], dd[int] = '{default: 7}, self[int];
+            int k = 3, r;
+            initial begin
+                r = empty.first(bb[5]); $display("%0d %0d %0d", r, bb.num(), bb[5]);
+                r = empty.next(dd[5]);  $display("%0d %0d %0d", r, dd.num(), dd[5]);
+                r = empty.last(k);      $display("%0d %0d", r, k);
+                self[9] = 1;
+                r = self.first(self[4]); $display("%0d %0d %0d", r, self.num(), self[4]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 1 0\n0 1 7\n0 3\n1 2 4\n");
+}
+
+// The argument is one variable, so what selects it is evaluated once.
+TEST_CASE("assoc traversal evaluates what selects its key argument once") {
+    constexpr std::string_view src = R"(
+        module m;
+            int aa[int], q[$], bb[int], i, r;
+            initial begin
+                aa[10] = 0; aa[20] = 0;
+                q = '{10, 10, 10};
+                r = aa.next(q[i++]);  $display("%0d %0d %0d %0d", r, i, q[0], q[1]);
+                r = aa.first(bb[i++]); $display("%0d %0d %0d %0d", r, i, bb.num(), bb[1]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1 20 10\n1 2 1 10\n");
+}
+
+// LRM 10.6.2: a forced variable keeps its value until it is released.
+TEST_CASE("assoc traversal does not write through a force") {
+    constexpr std::string_view src = R"(
+        module m;
+            int    aa[int], k, r;
+            initial begin
+                aa[10] = 0;
+                force k = 55;
+                r = aa.first(k); $display("%0d %0d", r, k);
+                release k;
+                r = aa.first(k); $display("%0d %0d", r, k);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 55\n1 10\n");
+}
+
 // first/last/next/prev answer from the array's current contents (LRM 7.9.4-7.9.7) after any inserts
 // and deletes (LRM 7.9.2) made since an earlier traversal, including a delete of the entry just
 // visited. iverilog 13 cannot parse an associative array.

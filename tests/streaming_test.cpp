@@ -12,8 +12,8 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "ir/Codegen.h"
 #include "ir/Jit.h"
-#include "ir/LlvmBackend.h"
 
 #include <llvm/Support/raw_ostream.h>
 
