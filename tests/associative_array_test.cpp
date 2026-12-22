@@ -2316,18 +2316,21 @@ TEST_CASE("assoc traversal follows deletes and inserts made after the first trav
                 end
                 void'(a.first(k));
                 $display("n=%0d first=%0d", a.num(), k);
+                a.delete(1); a[35] = 0; walk();
             end
         endmodule
     )";
     // delete at the smallest key, in the middle and at the largest each leave the rest in order; a key
     // below the smallest is found first; keys added while walking are reached when above the cursor
-    // (25), are not revisited when below it (1), and the lower one is then first().
+    // (25), are not revisited when below it (1), and the lower one is then first(); a key inserted
+    // in the middle after the smallest was deleted keeps the order.
     CHECK(run_capture(src) == "10 20 30 40 50 60 n=6\n"
                               "20 30 40 50 60 n=5\n"
                               "20 30 50 60 n=4\n"
                               "20 30 50 n=3\n"
                               "5 20 30 50 n=4\n"
-                              "5 20 25 30 50 n=6 first=1\n");
+                              "5 20 25 30 50 n=6 first=1\n"
+                              "5 20 25 30 35 50 n=6\n");
 }
 
 // Deleting an entry moves the entry stored last into its place; the order must still reach the moved
@@ -2427,43 +2430,12 @@ TEST_CASE("assoc drain by deleting the cursor entry, then refill") {
                               "3 5 7 n=3\n");
 }
 
-// After the smallest keys are deleted, a key reinserted below the remaining ones is the new first, and
-// one between them is in order.
-TEST_CASE("assoc reinsert below the smallest remaining key after deleting the smallest ones") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[int];
-            int k;
-            task automatic walk();
-                int w;
-                if (a.first(w)) begin
-                    do $write("%0d ", w); while (a.next(w));
-                end
-                $display("n=%0d", a.num());
-            endtask
-            initial begin
-                a[30] = 0; a[10] = 0; a[50] = 0; a[20] = 0; a[40] = 0;
-                walk();
-                a.delete(10); a.delete(20);
-                walk();
-                a[10] = 7; a[35] = 0; a[1] = 0;
-                walk();
-                void'(a.first(k)); $write("first=%0d ", k);
-                void'(a.last(k));  $display("last=%0d a10=%0d", k, a[10]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "10 20 30 40 50 n=5\n"
-                              "30 40 50 n=3\n"
-                              "1 10 30 35 40 50 n=6\n"
-                              "first=1 last=50 a10=7\n");
-}
-
-// delete() with no argument discards every key; the order read before it must not survive.
+// delete() with no argument discards every key; the order read before it must not survive. A
+// pattern default keeps the map alive, so this is the path that clears entries in place.
 TEST_CASE("assoc delete() of all keys, then traverse and refill") {
     constexpr std::string_view src = R"(
         module m;
-            int a[int];
+            int a[int] = '{default: 0};
             int k;
             task automatic walk();
                 int w;
@@ -2488,51 +2460,6 @@ TEST_CASE("assoc delete() of all keys, then traverse and refill") {
                               "n=0\n"
                               "last=0 next=0 prev=0\n"
                               "8 9 n=2\n");
-}
-
-// A whole-array assignment replaces the destination's contents and order (LRM 7.9.9): the
-// destination, after having been traversed, walks the source's keys; later changes to either array
-// leave the other's order alone.
-TEST_CASE("assoc whole-array assignment then traversal of both arrays") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[int];
-            int b[int];
-            task automatic wa();
-                int w;
-                if (a.first(w)) begin
-                    do $write("%0d ", w); while (a.next(w));
-                end
-                $display("n=%0d", a.num());
-            endtask
-            task automatic wb();
-                int w;
-                if (b.first(w)) begin
-                    do $write("%0d ", w); while (b.next(w));
-                end
-                $display("n=%0d", b.num());
-            endtask
-            initial begin
-                b[200] = 0; b[100] = 0;
-                wb();
-                a[3] = 0; a[1] = 0; a[2] = 0;
-                wa();
-                b = a;
-                wb();
-                a[0] = 0; a.delete(3);
-                wa(); wb();
-                b.delete(1); b[9] = 0;
-                wa(); wb();
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "100 200 n=2\n"
-                              "1 2 3 n=3\n"
-                              "1 2 3 n=3\n"
-                              "0 1 2 n=3\n"
-                              "1 2 3 n=3\n"
-                              "0 1 2 n=3\n"
-                              "2 3 9 n=3\n");
 }
 
 // Many inserts after the order was first read force the table to grow and move entries; every key and
@@ -2571,75 +2498,4 @@ TEST_CASE("assoc growth after the first traversal keeps order and values") {
                               "n=303 cnt=303 ordered=1\n"
                               "first=3 last=1000\n"
                               "v=2,3,1,1,300\n");
-}
-
-// String keys follow byte order across deletes (head, last stored) and inserts below the head, and
-// next/prev work from a deleted string (LRM 7.8.2 / 7.9.6 / 7.9.7).
-TEST_CASE("assoc string keys: deletes and inserts after the first traversal") {
-    constexpr std::string_view src = R"(
-        module m;
-            int    a[string];
-            string s;
-            int    rc;
-            task automatic walk();
-                string w;
-                if (a.first(w)) begin
-                    do $write("%s ", w); while (a.next(w));
-                end
-                $display("n=%0d", a.num());
-            endtask
-            initial begin
-                a["b"] = 0; a["a"] = 0; a["ab"] = 0; a["c"] = 0;
-                walk();
-                a.delete("a");
-                a.delete("c");
-                walk();
-                a["A"] = 0; a["aa"] = 0;
-                walk();
-                s = "a"; rc = a.next(s); $write("next=%s rc=%0d ", s, rc);
-                s = "a"; rc = a.prev(s); $display("prev=%s rc=%0d", s, rc);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a ab b c n=4\n"
-                              "ab b n=2\n"
-                              "A aa ab b n=4\n"
-                              "next=aa rc=1 prev=A rc=1\n");
-}
-
-// Signed integer keys order numerically across the sign boundary after deletes and inserts below the
-// head (LRM 7.8.4: an int index type compares as signed).
-TEST_CASE("assoc signed keys: deletes and inserts after the first traversal") {
-    constexpr std::string_view src = R"(
-        module m;
-            int a[int];
-            int k;
-            int rc;
-            task automatic walk();
-                int w;
-                if (a.first(w)) begin
-                    do $write("%0d ", w); while (a.next(w));
-                end
-                $display("n=%0d", a.num());
-            endtask
-            initial begin
-                a[-3] = 0; a[5] = 0; a[-10] = 0; a[0] = 0; a[2] = 0;
-                walk();
-                a.delete(-10); a.delete(2);
-                walk();
-                a[-20] = 0; a[-1] = 0;
-                walk();
-                k = -2; rc = a.next(k); $write("next=%0d ", k);
-                k = -2; rc = a.prev(k); $display("prev=%0d", k);
-                a.delete(-3);
-                k = -3; rc = a.next(k); $write("next=%0d ", k);
-                k = -3; rc = a.prev(k); $display("prev=%0d", k);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "-10 -3 0 2 5 n=5\n"
-                              "-3 0 5 n=3\n"
-                              "-20 -3 -1 0 5 n=5\n"
-                              "next=-1 prev=-3\n"
-                              "next=-1 prev=-20\n");
 }

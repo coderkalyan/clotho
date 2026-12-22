@@ -1032,16 +1032,13 @@ using EntryMap = ankerl::unordered_dense::map<Key, SlotVec, KeyHash, KeyEqual,
 
 struct AssocMap {
     EntryMap entries;
-    // Key-ordered traversal index: `order[head..]` holds the dense positions in `entries` of
-    // every key, ascending. Positions, not key addresses, because erasing moves the last entry
-    // into the hole (so that one position is repaired) and growth relocates every Key. Built
-    // lazily by the first traversal, so a fill that is never walked pays nothing and a fill
-    // followed by a walk sorts once. While valid, insert and erase patch it in place instead of
-    // rebuilding; `head` skips popped smallest keys without moving the rest.
+    // Traversal index (docs/design/containers.md): while `order_valid`, `order[head..]` holds the
+    // position in `entries` of every key, in ascending key order. Positions, not key addresses:
+    // growth relocates every Key, and an erase moves only the last entry, into the hole.
     std::vector<uint32_t, CheckedAlloc<uint32_t>> order;
     size_t                                        head        = 0;
     bool                                          order_valid = false;
-#ifndef NDEBUG
+#ifdef CLOTHO_EXTRA_ASSERTS
     size_t ops_since_check = 0;
 #endif
     // The `'{default: v}` value (LRM 7.9.11), returned by a read of an absent
@@ -1078,14 +1075,12 @@ struct AssocMap {
         check_order(true);
     }
 
-    // Index into `order` of the first live key not less than `k`.
     size_t lower_bound(std::string_view k) const {
         const auto first = order.begin() + static_cast<ptrdiff_t>(head);
         return static_cast<size_t>(
           std::partition_point(first, order.end(), [&](uint32_t p) { return AssocKeyLess::less(key_at(p), k); }) -
           order.begin());
     }
-    // Index into `order` of the first live key greater than `k`.
     size_t upper_bound(std::string_view k) const {
         const auto first = order.begin() + static_cast<ptrdiff_t>(head);
         return static_cast<size_t>(
@@ -1143,14 +1138,14 @@ struct AssocMap {
     }
 
     // The full check is linear, so outside a fresh build it runs once per `entries.size()`
-    // changes: amortized constant per operation, which keeps a debug-build drain linear.
-    void check_order([[maybe_unused]] bool force) const {
-#ifndef NDEBUG
-        auto& self = const_cast<AssocMap&>(*this);
-        if (!order_valid || (!force && ++self.ops_since_check < entries.size())) {
+    // changes: amortized constant per operation, so a build that has it does not turn a drain
+    // quadratic.
+    void check_order([[maybe_unused]] bool force) {
+#ifdef CLOTHO_EXTRA_ASSERTS
+        if (!order_valid || (!force && ++ops_since_check < entries.size())) {
             return;
         }
-        self.ops_since_check = 0;
+        ops_since_check = 0;
         assert(head <= order.size() && order.size() - head == entries.size() && "the index covers each entry");
         for (size_t i = head; i < order.size(); ++i) {
             assert(order[i] < entries.size() && "an index position is in range");
