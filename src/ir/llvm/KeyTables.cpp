@@ -133,12 +133,18 @@ llvm::Constant* Backend::key_table(Ref type, bool is_signed, llvm::StructType* f
                                                    pointer(f.ops),
                                                    b_.getInt64(f.bound) }));
     }
-    auto* rows_ty = llvm::ArrayType::get(key_field_ty(), rows.size());
+    auto*                 rows_ty = llvm::ArrayType::get(key_field_ty(), rows.size());
+    llvm::Constant* const image   = llvm::ConstantArray::get(rows_ty, rows);
+    // Key types of one layout have one table, and so one specialized encoder.
+    if (const auto it = env_->key_tables_by_rows.find(image); it != env_->key_tables_by_rows.end()) {
+        env_->key_tables.emplace(cache_key, it->second);
+        return it->second;
+    }
     auto* rows_gv = new llvm::GlobalVariable(env_->llmod,
                                              rows_ty,
                                              /*isConstant=*/true,
                                              llvm::GlobalValue::InternalLinkage,
-                                             llvm::ConstantArray::get(rows_ty, rows),
+                                             image,
                                              "clotho.key.fields");
     auto* encode  = llvm::cast<llvm::Function>(RUNTIME_FN(rt_key_encode).getCallee());
     auto* table   = new llvm::GlobalVariable(
@@ -150,6 +156,7 @@ llvm::Constant* Backend::key_table(Ref type, bool is_signed, llvm::StructType* f
                                 { encode, rows_gv, b_.getInt64(rows.size()), b_.getInt64(fixed_bytes) }),
       "clotho.key.table");
     env_->key_tables.emplace(cache_key, table);
+    env_->key_tables_by_rows.emplace(image, table);
     return table;
 }
 

@@ -985,13 +985,14 @@ if(NOT EXISTS "${clotho_builtins}")
                       "(Debian/Ubuntu: libclang-rt-${LLVM_VERSION_MAJOR}-dev)")
 endif()
 
-# The runtime's queue engine as bitcode (src/runtime/Queue.cpp, built with
-# CLOTHO_BITCODE_IMAGE): clang compiles it here, once, and the result is embedded in
-# clotho, so the backend can link the engine into each design that calls it and the
-# optimizer sees through the element descriptor it is called with
-# (ir/llvm/RuntimeBitcode.cpp). The compiler that builds the rest may be GCC, which
-# writes no bitcode, so it is the clang that matches LLVM, as for the kit above, with
-# the executable runtime's header setup: libc++'s headers, no exceptions, no RTTI.
+# The runtime's queue engine and associative-array key encoder as bitcode
+# (src/runtime/BitcodeImage.cpp, built with CLOTHO_BITCODE_IMAGE): clang compiles them
+# here, once, and the result is embedded in clotho, so the backend can link them into each
+# design that calls them and the optimizer sees through the element descriptor or key table
+# they are called with (ir/llvm/RuntimeBitcode.cpp). The compiler that builds the rest may
+# be GCC, which writes no bitcode, so it is the clang that matches LLVM, as for the kit
+# above, with the executable runtime's header setup: libc++'s headers, no exceptions, no
+# RTTI.
 #
 # The flags are only what the file needs. What a distribution's clang adds on its own
 # (stack protector, unwind tables, control-flow protection, a CPU) arrives as function
@@ -1002,17 +1003,20 @@ endif()
 # on that platform rather than by a design that fails to link.
 #
 # AUTO (the default) builds the image when the toolchain can and says so when it
-# cannot, and clotho then has no image: a design calls the runtime's own rt_queue_*
-# functions, which are the same code taking the same descriptors, so it computes the
+# cannot, and clotho then has no image: a design calls the runtime's own functions,
+# which are the same code taking the same descriptors, so it computes the
 # same thing, only slower. ON refuses to configure without the image, for a platform
 # whose CI should notice; OFF never builds it.
-set(CLOTHO_RT_BITCODE "AUTO" CACHE STRING "Build the queue engine as bitcode that designs link in: AUTO (when the toolchain can), ON (or fail), OFF")
+#
+# -Wno-pass-failed: the encoder's loop over a table is marked to be unrolled, which only a
+# copy made for one table can be.
+set(CLOTHO_RT_BITCODE "AUTO" CACHE STRING "Build the queue engine and key encoder as bitcode that designs link in: AUTO (when the toolchain can), ON (or fail), OFF")
 set_property(CACHE CLOTHO_RT_BITCODE PROPERTY STRINGS AUTO ON OFF)
 if(NOT CLOTHO_RT_BITCODE MATCHES "^(AUTO|ON|OFF)$")
   message(FATAL_ERROR "CLOTHO_RT_BITCODE is '${CLOTHO_RT_BITCODE}'; expected AUTO, ON or OFF")
 endif()
-set(clotho_rt_bitcode "${CMAKE_CURRENT_BINARY_DIR}/rt_queue.bc")
-set(clotho_rt_bitcode_flags -std=c++23 -O2 -DNDEBUG -DCLOTHO_BITCODE_IMAGE -U_FORTIFY_SOURCE -fno-exceptions -fno-rtti
+set(clotho_rt_bitcode "${CMAKE_CURRENT_BINARY_DIR}/rt_image.bc")
+set(clotho_rt_bitcode_flags -std=c++23 -O2 -Wno-pass-failed -DNDEBUG -DCLOTHO_BITCODE_IMAGE -U_FORTIFY_SOURCE -fno-exceptions -fno-rtti
     -nostdinc++ -isystem "${clotho_libcxx_config_dir}" -isystem "${CLOTHO_LIBCXX_INCLUDE_DIR}")
 if(CMAKE_OSX_SYSROOT)
   list(APPEND clotho_rt_bitcode_flags -isysroot "${CMAKE_OSX_SYSROOT}")
@@ -1020,8 +1024,8 @@ endif()
 set(clotho_rt_bitcode_built OFF)
 if(NOT CLOTHO_RT_BITCODE STREQUAL "OFF")
   execute_process(COMMAND "${CLOTHO_CLANG}" ${clotho_rt_bitcode_flags} -emit-llvm -c
-                          "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp"
-                          -o "${CMAKE_CURRENT_BINARY_DIR}/rt_queue_probe.bc"
+                          "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp"
+                          -o "${CMAKE_CURRENT_BINARY_DIR}/rt_image_probe.bc"
                   RESULT_VARIABLE clotho_rt_bitcode_status ERROR_VARIABLE clotho_rt_bitcode_error OUTPUT_QUIET)
   if(clotho_rt_bitcode_status EQUAL 0)
     set(clotho_rt_bitcode_built ON)
@@ -1039,8 +1043,10 @@ if(clotho_rt_bitcode_built)
   add_custom_command(
     OUTPUT "${clotho_rt_bitcode}"
     COMMAND "${CLOTHO_CLANG}" ${clotho_rt_bitcode_flags} -emit-llvm -c
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp" -o "${clotho_rt_bitcode}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Runtime.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" -o "${clotho_rt_bitcode}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AssocKey.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Runtime.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Gc.h"
     VERBATIM)
   set(clotho_rt_bitcode_image "alignas(16) const unsigned char kImage[] = {\n#embed \"${clotho_rt_bitcode}\"\n};\n")
   set(clotho_rt_bitcode_image_return "kImage")

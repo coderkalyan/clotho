@@ -9,16 +9,38 @@
 //
 // Both recurse into a nested field, so their depth is the nesting of the key's type, which
 // is finite, and never that of its value.
+//
+// rt_key_encode is also in the bitcode image (BitcodeImage.cpp), from which the backend
+// makes a copy per key table with the table's constants folded in (ir/llvm/RuntimeBitcode.cpp).
+// The image has nothing else of this file: a copy calls the runtime for a nested field and
+// for a larger buffer.
 
 #include "Gc.h"
+#include "Runtime.h"
+
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+
+#if !defined(CLOTHO_BITCODE_IMAGE)
 #include "RuntimeInternal.h"
 
 using namespace rt_internal;
+#endif
 
 namespace {
 
-// put_be always stores 8 bytes, so this many beyond the last byte of a key are writable.
+// put_be may store 8 bytes whatever it advances by, so this many beyond the last byte of a
+// key are writable.
 constexpr uint64_t kSlack = rt_key_buf_slack;
+
+#if defined(CLOTHO_BITCODE_IMAGE)
+// A copy for one table knows how many bytes a leaf has, and stores that do not overlap can be
+// combined.
+constexpr bool kKnownSizes = true;
+#else
+constexpr bool kKnownSizes = false;
+#endif
 
 struct Writer {
     rt_key_buf* buf;
@@ -35,7 +57,7 @@ void reserve(Writer& w, uint64_t bytes) {
 // The low `bytes` (1 to 8) bytes of `v`, most significant first.
 void put_be(Writer& w, uint64_t v, uint32_t bytes) {
     const uint64_t be = __builtin_bswap64(v << (64 - 8 * bytes));
-    std::memcpy(w.at, &be, sizeof be);
+    std::memcpy(w.at, &be, kKnownSizes ? bytes : sizeof be);
     w.at += bytes;
 }
 
@@ -132,26 +154,34 @@ void encode_nested(Writer& w, const rt_key_field& f, const uint8_t* place, uint6
     reserve(w, room);
 }
 
+#if defined(CLOTHO_BITCODE_IMAGE)
+[[gnu::noinline]] // the backend inlines it, once per field, with the field known
+#endif
+void encode_field(Writer& w, const rt_key_field& f, const uint8_t* place, uint64_t room) {
+    if (f.kind == rt_key_field_bits) {
+        encode_bits(w, f, place);
+        return;
+    }
+    for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
+        if (f.kind == rt_key_field_object) {
+            put_be(w, rt_gc_identity(load<void*>(place)), 8);
+        } else if (f.kind == rt_key_field_string) {
+            encode_string(w, reinterpret_cast<const rt_string*>(place), room);
+        } else {
+            encode_nested(w, f, place, room);
+        }
+    }
+}
+
 // Needs room for the table's `fixed_bytes` and the slack, at the start and so at every place
 // from then on: what makes other bytes reserves them on top.
 void encode_fields(Writer& w, const rt_key_table* t, const uint8_t* key) {
-    const uint64_t room = t->fixed_bytes + kSlack;
+#if defined(CLOTHO_BITCODE_IMAGE)
+    // A call of encode_field per field is what the backend needs.
+#pragma clang loop unroll(full)
+#endif
     for (uint64_t i = 0; i < t->nfields; ++i) {
-        const rt_key_field& f     = t->fields[i];
-        const uint8_t*      place = key + f.offset;
-        if (f.kind == rt_key_field_bits) {
-            encode_bits(w, f, place);
-            continue;
-        }
-        for (uint64_t n = 0; n < f.count; ++n, place += f.stride) {
-            if (f.kind == rt_key_field_object) {
-                put_be(w, rt_gc_identity(load<void*>(place)), 8);
-            } else if (f.kind == rt_key_field_string) {
-                encode_string(w, reinterpret_cast<const rt_string*>(place), room);
-            } else {
-                encode_nested(w, f, place, room);
-            }
-        }
+        encode_field(w, t->fields[i], key + t->fields[i].offset, t->fixed_bytes + kSlack);
     }
     assert(w.at + kSlack <= w.buf->end && "a key fits its buffer");
 }
@@ -165,6 +195,8 @@ extern "C" int64_t rt_key_encode(const rt_key_table* t, const void* __restrict k
     encode_fields(w, t, static_cast<const uint8_t*>(key));
     return w.unknown != 0 ? -1 : w.at - buf->data;
 }
+
+#if !defined(CLOTHO_BITCODE_IMAGE)
 
 extern "C" uint8_t* rt_key_encode_nested(const rt_key_field* f,
                                          const void*         place,
@@ -412,3 +444,5 @@ extern "C" void rt_key_decode(const rt_key_table*  t,
     decode_fields(r, t, static_cast<uint8_t*>(key));
     assert(r.at == r.end && "a key's table reads all of its bytes");
 }
+
+#endif // !CLOTHO_BITCODE_IMAGE
