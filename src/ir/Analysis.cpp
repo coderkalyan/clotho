@@ -2911,43 +2911,28 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // The bodies that run before time 0: the PreInit processes and every function
     // they can reach (a virtual call reaches every dispatch target). Their signal
     // reads may see power-on x (ValueSweep::preinit).
-    std::vector<bool> preinit_fn(nfn, false);
+    std::vector<bool> preinit_fn;
     {
-        std::vector<uint32_t> work;
-        bool                  virt = false;
-        const auto            reach = [&](const BodyFacts& bf) {
-            virt = virt || bf.virt_call;
-            for (const FunctionId c : bf.calls) {
-                if (!preinit_fn[static_cast<uint32_t>(c)]) {
-                    preinit_fn[static_cast<uint32_t>(c)] = true;
-                    work.push_back(static_cast<uint32_t>(c));
-                }
-            }
-        };
+        std::vector<FunctionId> seeds;
+        bool                    virt = false;
         for (size_t k = 0; k < nproc; ++k) {
             if (m.processes()[k].activation == Activation::PreInit) {
-                reach(facts.processes[k].body);
+                virt = virt || facts.processes[k].body.virt_call;
+                calls.callees(m.processes()[k], kStaticCalls, seeds);
             }
         }
-        for (;;) {
-            while (!work.empty()) {
-                const uint32_t f = work.back();
-                work.pop_back();
-                reach(facts.functions[f]);
-            }
-            if (!virt) {
-                break;
-            }
-            virt = false;
+        preinit_fn = calls.reach(seeds, kStaticCalls);
+        for (uint32_t f = 0; f < nfn; ++f) {
+            virt = virt || (preinit_fn[f] && facts.functions[f].virt_call);
+        }
+        // A virtual call reached before initialization can run any dispatch target.
+        if (virt) {
             for (uint32_t f = 0; f < nfn; ++f) {
-                if (dispatch_target[f] && !preinit_fn[f]) {
-                    preinit_fn[f] = true;
-                    work.push_back(f);
+                if (dispatch_target[f]) {
+                    seeds.push_back(static_cast<FunctionId>(f));
                 }
             }
-            if (work.empty()) {
-                break;
-            }
+            preinit_fn = calls.reach(std::move(seeds), kStaticCalls);
         }
     }
     const auto sweep_all = [&]() {
