@@ -987,7 +987,7 @@ llvm::Value* Backend::ref_witness_chain(const RefActual& ra) {
     if (in_coroutine_body()) {
         // Frame-resident, like the task-call record: a task's frame is what the
         // callee reads through while the caller is suspended inside the call.
-        llvm::IRBuilder<> ab(coro_begin_->getParent(), std::next(coro_begin_->getIterator()));
+        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         chain = ab.CreateAlloca(arr, nullptr, "ref.chain");
     } else {
         chain = entry_alloca(arr, "ref.chain");
