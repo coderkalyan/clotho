@@ -42,9 +42,8 @@ struct LValueInfo {
     bool four_state = true;
     // 4-state slot not proven never-z. Stores drop the z plane when false.
     bool has_z = true;
-    // The `[N x slot]` storage type when `base` addresses a whole memory; null
-    // for plain scalar storage.
-    llvm::ArrayType* array_ty = nullptr;
+    // The element of an array, in slots from `base` whatever the dimensions; null for
+    // the storage at `base` itself.
     llvm::Value* elem_idx = nullptr;
     uint32_t store_width = 0;
     llvm::Value* bit_off = nullptr;
@@ -151,7 +150,7 @@ struct LValueInfo {
 
 struct LValue : LValueInfo {
     // Pointer to the slot struct -- or, for an unpacked-array signal, to the whole
-    // `[N x slot]` storage (`elem_idx` then selects the leaf).
+    // storage (`elem_idx` then selects the leaf).
     llvm::Value* base = nullptr;
 };
 

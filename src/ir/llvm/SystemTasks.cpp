@@ -1006,7 +1006,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     bool              has_z;
     uint32_t          width;
     if (flat) {
-        if (!g.is_signal || g.array_ty == nullptr) {
+        if (!g.is_signal || !slot_of(g.sig).is_array) {
             throw BackendError{ std::string(task) + " target is not a memory held in a module signal" };
         }
         slot_ty    = g.slot_ty;
@@ -1132,9 +1132,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     if (flat) {
         llvm::Value* slot = g.pointer_or(
           b_,
-          [&](const LValue& lv) -> llvm::Value* {
-              return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), first });
-          },
+          [&](const LValue& lv) -> llvm::Value* { return b_.CreateInBoundsGEP(lv.slot_ty, lv.base, first); },
           scratch);
         const LValue leaf = slot_lvalue(g, slot);
         t.mm_base         = lv_mm_ptr(leaf);
