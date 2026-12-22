@@ -104,7 +104,14 @@ public:
     // Whether `ir` itself contains a Finish ($finish, $stop, or a fatal $fatal).
     static bool ir_finishes(const Ir& ir);
 
-    std::vector<uint8_t> compute_may_finish(std::vector<uint8_t>* direct_out = nullptr) const;
+    // Whether the subroutine can reach a $finish.
+    bool may_finish(FunctionId id) const {
+        return may_finish_[static_cast<uint32_t>(id)];
+    }
+
+    bool any_fn_may_finish() const {
+        return any_fn_may_finish_;
+    }
 
     size_t fork_child_count() const;
 
@@ -138,6 +145,7 @@ private:
     void build_reactive_fns();
     void build_shared_home_fns();
     void build_rng_fns(bool process_randstate);
+    void build_may_finish();
 
     static bool is_shuffle(const Ir& ir, Index i);
 
@@ -172,8 +180,10 @@ private:
     // Zero elides the mechanism.
     uint32_t program_proc_count_ = 0;
 
-    bool design_has_finish_ = false;
-    bool design_forks_      = false;
+    std::vector<bool> may_finish_;
+    bool              any_fn_may_finish_ = false;
+    bool              design_has_finish_ = false;
+    bool              design_forks_      = false;
 
     // Memoized reaches_class_handle() per type Ref; design-wide because the answer depends only
     // on the intern pool.

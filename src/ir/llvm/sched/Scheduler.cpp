@@ -260,7 +260,7 @@ void Backend::lower_program_exit(Index i) {
     }
     llvm::BasicBlock* exit = proc_abort_exit();
     if (exit == nullptr) {
-        // TODO: `$exit` inside a function (needs a caller poll like may_finish_).
+        // TODO: `$exit` inside a function (needs a caller poll like callee_may_finish).
         throw BackendError{ "`$exit` inside a function is not supported: the function has no "
                             "abort exit, so its caller would keep running past the point "
                             "LRM 24.7 ends the thread" };

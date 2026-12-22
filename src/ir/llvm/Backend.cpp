@@ -38,7 +38,6 @@ void Backend::run() {
     if (stat_on(config_.stats, Stat::CombFuse)) {
         report_comb_fuse_stat();
     }
-    may_finish_ = queries_->compute_may_finish(); // before any body: lower_call reads it
     // LRM 16.4.2. Standalone runtime-ramped bodies publish null so they never inherit a stale generation.
     if (std::any_of(facts_.fn_gen.begin(), facts_.fn_gen.end(), [](uint8_t v) { return v != 0; }) ||
         std::any_of(facts_.processes.begin(), facts_.processes.end(),

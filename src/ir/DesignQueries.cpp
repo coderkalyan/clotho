@@ -15,6 +15,7 @@ DesignQueries::DesignQueries(const Module& mod, bool process_randstate)
     build_reactive_fns();
     build_shared_home_fns();
     build_rng_fns(process_randstate);
+    build_may_finish();
 
     design_forks_ = fork_child_count() != 0;
 
@@ -325,32 +326,28 @@ bool DesignQueries::ir_finishes(const Ir& ir) {
     return false;
 }
 
-// Which subroutines can reach a $finish. If `direct_out` is given, it receives the ones that
-// finish directly.
-std::vector<uint8_t> DesignQueries::compute_may_finish(std::vector<uint8_t>* direct_out) const {
-    const auto              nf = static_cast<uint32_t>(mod_.function_count());
-    std::vector<uint8_t>    direct(nf, 0);
+// Which subroutines can reach a $finish.
+void DesignQueries::build_may_finish() {
+    const size_t            nf = mod_.function_count();
     std::vector<FunctionId> seeds;
-    for (uint32_t f = 0; f < nf; ++f) {
-        if (ir_finishes(mod_.function(static_cast<FunctionId>(f)).ir)) {
-            direct[f] = 1;
-            seeds.push_back(static_cast<FunctionId>(f));
+    for (size_t f = 0; f < nf; ++f) {
+        const auto id = static_cast<FunctionId>(f);
+        if (ir_finishes(mod_.function(id).ir)) {
+            seeds.push_back(id);
         }
     }
     // Once anything finishes, any virtual call may reach it.
     if (!seeds.empty()) {
-        for (uint32_t f = 0; f < nf; ++f) {
-            if (direct[f] == 0 && calls_.has_edge(static_cast<FunctionId>(f), kVirtualHead)) {
-                seeds.push_back(static_cast<FunctionId>(f));
+        for (size_t f = 0; f < nf; ++f) {
+            const auto id = static_cast<FunctionId>(f);
+            if (calls_.has_edge(id, kVirtualHead)) {
+                seeds.push_back(id);
             }
         }
     }
+    any_fn_may_finish_ = !seeds.empty();
     // A DPI import's C code can call any export, hence kDpiExport.
-    const std::vector<bool> reached = calls_.reached_by(seeds, kStaticCalls | kDpiExport);
-    if (direct_out != nullptr) {
-        *direct_out = std::move(direct);
-    }
-    return { reached.begin(), reached.end() };
+    may_finish_ = calls_.reached_by(seeds, kStaticCalls | kDpiExport);
 }
 
 size_t DesignQueries::fork_child_count() const {
