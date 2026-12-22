@@ -156,7 +156,7 @@ private:
 
     // -- Per-process lowering --
 
-    llvm::Function* lower_group(const std::vector<uint32_t>& members);
+    LoweredBody lower_group(uint32_t g);
 
     // -- Functions --
 
@@ -248,8 +248,13 @@ private:
 
     // -- Code once --
 
-    // `taint` is a no-op when no shared lowering is active.
+    // The body being lowered is only its instance's. Nothing outside one.
     void taint(const char* why);
+
+    LoweredBody& recording() {
+        assert(recording_ != nullptr && "only a body opens an NBA block or goes through an import");
+        return *recording_;
+    }
 
     std::vector<uint64_t> code_key(uint32_t anchor) const;
 
@@ -294,7 +299,7 @@ private:
     // Lower every function and task, callees first, once per family.
     void lower_subroutines();
 
-    void lower_subroutine(FunctionId id);
+    LoweredBody lower_subroutine(FunctionId id);
 
     void report_finish_stat() const;
     void report_never_x_stat() const;
@@ -312,7 +317,7 @@ private:
 
     void build_nba_state();
 
-    void emit_block_commits(uint32_t first, llvm::Function* owner);
+    void emit_block_commits(LoweredBody& body);
 
     int32_t trigger_id(Signal sig, uint32_t edge) const;
 
@@ -506,10 +511,25 @@ private:
     std::vector<uint32_t>     port_field_;
     // Each state type's port field types, in the order of its record's port fields.
     ankerl::unordered_dense::map<llvm::StructType*, std::vector<llvm::Type*>> ty_ports_;
-    // Set while a group or a subroutine is lowered for sharing (taint); why it
-    // cannot be.
-    bool                                                 share_active_ = false;
-    const char*                                          taint_why_    = nullptr;
+    // The body being lowered, else null. The functions emitted for it (its commit functions,
+    // a helper made on first use) count as it.
+    LoweredBody* recording_ = nullptr;
+    class Recording {
+    public:
+        Recording(DesignEmitter& design, LoweredBody& body)
+          : design_(design) {
+            assert(design.recording_ == nullptr && "a body is not lowered inside another");
+            design.recording_ = &body;
+        }
+        ~Recording() {
+            design_.recording_ = nullptr;
+        }
+        Recording(const Recording&)            = delete;
+        Recording& operator=(const Recording&) = delete;
+
+    private:
+        DesignEmitter& design_;
+    };
     // Thunk groups lowered per instance after all, by what stopped sharing them.
     std::map<std::string, uint64_t>                      unshared_;
     // Subroutines of multi-instance units lowered per instance after all, by what
@@ -534,7 +554,6 @@ private:
     // The symbols given to functions so far, with how many of each (a symbol is
     // unique across every module: they all link into one).
     ankerl::unordered_dense::map<std::string, uint32_t> subroutine_symbols_;
-    std::vector<std::pair<uint32_t, uint32_t>> shared_instances_;
     // The root thunk of each vtable entry that belongs to an instance, by FunctionId
     // (vtable_entry).
     ankerl::unordered_dense::map<uint32_t, llvm::Function*> vtable_thunks_;
@@ -614,7 +633,6 @@ private:
     bool design_uses_reactive_ = false;
     bool design_uses_reactive_cont_ = false;
     bool design_ref_wake_ = false;
-    std::map<const llvm::Function*, uint32_t> ref_wake_seq_;
     // Per function: a body the runtime ramps on its own, which publishes no generation.
     std::vector<uint8_t> gen_root_;
     // Whether any process of the design holds a deferred assertion (sizes the records).
@@ -677,74 +695,57 @@ private:
     // Not set by detached `->> @(x) e`.
     std::vector<std::array<bool, 3>> intra_trigger_edge_;
     std::vector<BlockCommit>                    block_commits_;
-    // The hold of the StoreNbGated being staged (lower_store_nb -> block_register);
-    // none for a plain StoreNb.
-    NbaHold nba_hold_;
     ankerl::unordered_dense::map<uint32_t, NbaHold> arr_hold_;
 
-    struct SharedGroup {
-        uint32_t        g;                  // the group, of the instance that lowered it
-        llvm::Function* fn;
-        uint32_t        block_lo, block_hi; // the NBA blocks it registered
-        size_t          fill_lo, fill_hi;   // its record fills of their first ids
-        std::string     text;               // canonical_text(fn), set by the first check
+    // A body whose code other instances of its unit may run.
+    struct SharedBody {
+        llvm::Function*      fn;
+        uint32_t             anchor;             // the instance it was lowered for
+        const char*          taint;              // as LoweredBody::taint
+        uint32_t             block_lo, block_hi; // its blocks' ids
+        uint32_t             first_block_field;
+        std::vector<uint8_t> binds, fbinds;
+        std::string          text;               // CodeText of fn, set by the first check
     };
 
-    // The NBA blocks an instance registers when it runs the code `rep` lowered:
-    // the same blocks, of its own signals.
-    std::vector<BlockCommit> shared_blocks(const SharedGroup& rep, uint32_t anchor) const;
+    // Registers what the design has to do for a body it runs: commit its NBA blocks, fill
+    // their first id and its imports into its instance's record.
+    SharedBody keep(LoweredBody body);
 
-    // The record fills of the first ids of those blocks, for an instance whose
-    // blocks start at id `base`.
-    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> shared_fills(const SharedGroup& rep, uint32_t anchor,
-                                                                       uint32_t base) const;
+    // What instance `anchor` has to register to run the code of `rep`: the same blocks and
+    // imports, of its own signals.
+    LoweredBody for_instance(const SharedBody& rep, uint32_t anchor) const;
 
-    void verify_shared_group(uint32_t g, SharedGroup& rep);
+    // Lowering into a module that is thrown away, to compare with the code an instance shares.
+    class ScratchLowering {
+    public:
+        explicit ScratchLowering(DesignEmitter& design);
+        ~ScratchLowering();
+        ScratchLowering(const ScratchLowering&)            = delete;
+        ScratchLowering& operator=(const ScratchLowering&) = delete;
 
-    struct OwnLowering {
-        llvm::Function*                                       fn    = nullptr;
-        const char*                                           taint = nullptr;
-        std::string                                           root_added;
-        std::vector<BlockCommit>                              blocks;
-        std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> fills;
-    };
-    OwnLowering lower_for_own_instance(uint32_t g);
+        // The symbols it made in root all the same.
+        std::string root_added() const;
 
-    // How `own`, the lowering of group `g`, differs from what the instance runs
-    // when it shares `rep`; empty when it does not.
-    std::string shared_code_differs(uint32_t g, SharedGroup& rep, const OwnLowering& own);
-
-    // A subroutine lowered for sharing (lower_subroutines): the first of its
-    // family, whose function the rest of the family are.
-    struct SharedSubroutine {
-        uint32_t        f;     // the function, of the instance that lowered it
-        llvm::Function* fn;
-        const char*     taint; // why it cannot be shared, or null when it can
-        std::string     text;  // CodeText of fn, set by the first check
-        // The NBA blocks it registered and the record fills of their first ids (the
-        // function of every other instance repeats them for its own signals).
-        uint32_t block_lo = 0, block_hi = 0;
-        size_t   fill_lo = 0, fill_hi = 0;
+    private:
+        DesignEmitter&   design_;
+        ModuleEnv* const real_env_;
+        const RootMark   mark_;
     };
 
-    // shared_blocks / shared_fills for the blocks lowered in anchor `rep_anchor`, ids
-    // `block_lo`..`block_hi` and fills `fill_lo`..`fill_hi`.
-    std::vector<BlockCommit> shared_blocks_of(uint32_t rep_anchor, uint32_t block_lo, uint32_t block_hi,
-                                              uint32_t anchor) const;
-    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> shared_fills_of(uint32_t block_lo, size_t fill_lo,
-                                                                          size_t fill_hi, uint32_t anchor,
-                                                                          uint32_t base) const;
-    // What an instance that runs the function `rep` lowered registers for its own
-    // signals: its blocks and the record fills of their first ids.
-    void adopt_shared_blocks(const SharedSubroutine& rep, uint32_t anchor);
-    // The block/fill range a lowering from `block_lo` / `fill_lo` on registered.
-    void note_blocks(SharedSubroutine& s, uint32_t block_lo, size_t fill_lo) const;
-    std::map<std::vector<uint64_t>, SharedSubroutine> subroutine_families_;
+    void verify_shared_group(uint32_t g, SharedBody& rep);
+
+    void verify_shared_subroutine(uint32_t f, SharedBody& rep);
+
+    // How `own`, an instance's own lowering of a `what`, differs from what it runs when it
+    // shares `rep`; empty when it does not.
+    std::string shared_code_differs(std::string_view what, SharedBody& rep, const LoweredBody& own,
+                                    const std::string& root_added);
+
+    std::map<std::vector<uint64_t>, SharedBody> subroutine_families_;
     // Cycles of subroutines shared as one family: the key of the cycle (its members'
     // keys in the unit's order) to its members, in that order.
-    std::map<std::vector<uint64_t>, std::vector<SharedSubroutine>> cycle_families_;
-
-    void verify_shared_subroutine(uint32_t f, SharedSubroutine& rep);
+    std::map<std::vector<uint64_t>, std::vector<SharedBody>> cycle_families_;
 
     // Kept until run() ends because lowering caches instructions of built functions.
     std::vector<std::unique_ptr<llvm::Module>> verify_modules_;

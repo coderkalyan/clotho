@@ -134,7 +134,7 @@ llvm::Function* BodyEmitter::emit_ref_wake_thunk(const LValueInfo& lv) {
     auto*                          ptr = llvm::PointerType::getUnqual(ctx_);
     auto*                          i1  = b_.getInt1Ty();
     const std::vector<llvm::Type*> pt{ ptr, i1, i1, i1 };
-    const std::string name = fn_->getName().str() + ".refwake" + std::to_string(design_.ref_wake_seq_[fn_]++);
+    const std::string name = fn_->getName().str() + ".refwake" + std::to_string(n_ref_wakes_++);
     auto*             th   = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), pt, false),
                                                     llvm::Function::InternalLinkage, name, env_->llmod);
 

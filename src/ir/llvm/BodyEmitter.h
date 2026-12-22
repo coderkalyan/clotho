@@ -25,7 +25,7 @@ public:
 
     void make_vtable_entries();
 
-    void emit_block_commit_fn(uint32_t id, const std::string& name);
+    void emit_block_commit_fn(BlockCommit& block, const std::string& name);
 
     // One C-callable thunk for a c_identifier, over the exports of it (one per scope that
     // exports it, in the order the design declares them).
@@ -496,7 +496,7 @@ private:
 
     void emit_block_commit_tail(llvm::Value* desc);
 
-    void emit_block_commit_body(uint32_t id);
+    void emit_block_commit_body(const BlockCommit& block);
 
     llvm::Value* nba_hold_active(const NbaHold& hold);
 
@@ -2020,6 +2020,8 @@ private:
     std::unordered_map<uint32_t, llvm::Value*> local_alloca_;
     // Keyed on its llvm::Function: one emitted from within a body (bound_store_fn) makes its own.
     llvm::Value* gc_mutator_cur_ = nullptr;
+    // How many wake thunks it has made (emit_ref_wake_thunk).
+    uint32_t n_ref_wakes_ = 0;
 
     // -- Where in the body lowering is --
 
@@ -2046,10 +2048,11 @@ private:
 
     // Keyed on source-IR segment epoch, not LLVM basic block (4-state ops split blocks mid-statement).
     uint32_t cur_seg_epoch_   = 0;
-    int64_t  cur_block_epoch_ = -1; // epoch cur_block_id_ was opened at (-1: none)
-    uint32_t cur_block_id_    = 0;
-    // The first of them (-1 until one opens); block_register keys its ctx-relative ids off it.
-    int64_t group_first_block_ = -1;
+    int64_t  cur_block_epoch_ = -1; // epoch cur_block_ was opened at (-1: none)
+    uint32_t cur_block_       = 0;  // in LoweredBody::blocks
+    // The hold of the StoreNbGated being staged (lower_store_nb -> block_register);
+    // none for a plain StoreNb.
+    NbaHold nba_hold_;
     // The subroutine's ordinal in its unit, whose first NBA block
     // id is the record field at Anchor::ctx_subblk_base + it.
     uint32_t cur_sub_ordinal_ = 0;

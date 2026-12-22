@@ -418,35 +418,32 @@ void DesignEmitter::build_nba_state() {
 
 // Keyed on the current insert block, so fused members sharing one block coalesce into a single enqueue.
 void BodyEmitter::block_register(Signal sig, const llvm::APInt& mask, bool dynamic) {
-    const bool in_group = own_anchor_ != SignalSlot::no_anchor;
+    LoweredBody& body     = design_.recording();
+    const bool   in_group = own_anchor_ != SignalSlot::no_anchor;
     // Enqueue call emitted once at the first store; runs unconditionally because same-epoch stores are co-executed.
     if (cur_block_epoch_ != static_cast<int64_t>(cur_seg_epoch_)) {
-        cur_block_id_    = static_cast<uint32_t>(design_.block_commits_.size());
-        design_.block_commits_.push_back({});
-        design_.block_commits_.back().anchor = own_anchor_;
+        cur_block_       = static_cast<uint32_t>(body.blocks.size());
         cur_block_epoch_ = static_cast<int64_t>(cur_seg_epoch_);
-        llvm::Value* id  = b_.getInt32(cur_block_id_);
+        body.blocks.push_back({});
+        body.blocks.back().anchor = own_anchor_;
+        llvm::Value* id           = nullptr;
         if (in_group) {
-            Anchor&        a     = design_.anchors_[own_anchor_];
-            const uint32_t field =
-              in_subroutine() ? a.ctx_subblk_base + cur_sub_ordinal_ : a.ctx_blk_base + own_ordinal_;
-            if (group_first_block_ < 0) {
-                group_first_block_ = static_cast<int64_t>(cur_block_id_);
-                design_.ctx_blk_fills_.emplace_back(own_anchor_, field, cur_block_id_);
-            }
-            id = b_.CreateAdd(
-              ctx_field(a, field, b_.getInt32Ty()),
-              b_.getInt32(cur_block_id_ - static_cast<uint32_t>(group_first_block_)));
+            Anchor& a              = design_.anchors_[own_anchor_];
+            body.first_block_field = in_subroutine() ? a.ctx_subblk_base + cur_sub_ordinal_ : a.ctx_blk_base + own_ordinal_;
+            id = b_.CreateAdd(ctx_field(a, body.first_block_field, b_.getInt32Ty()), b_.getInt32(cur_block_));
+        } else {
+            // Only its instance runs it: `keep` registers its blocks next.
+            id = b_.getInt32(static_cast<uint32_t>(design_.block_commits_.size()) + cur_block_);
         }
         b_.CreateCall(design_.sym(design_.nba_block_enqueue_fn_), { id });
     }
-    std::vector<BlockSig>& sigs = design_.block_commits_[cur_block_id_].sigs;
+    std::vector<BlockSig>& sigs = body.blocks[cur_block_].sigs;
     auto it = std::find_if(sigs.begin(), sigs.end(), [&](const BlockSig& b) { return b.sig == sig; });
     if (it == sigs.end()) {
-        sigs.push_back({ sig, mask, dynamic, design_.nba_hold_ });
+        sigs.push_back({ sig, mask, dynamic, nba_hold_ });
     } else {
         // Writes to one signal in a block agree on the hold (store_or_gate gates them in the frontend).
-        if (it->hold != design_.nba_hold_) {
+        if (it->hold != nba_hold_) {
             throw BackendError{ "internal: gated and ungated nonblocking writes to one signal in one block" };
         }
         it->dynamic = it->dynamic || dynamic;
@@ -488,37 +485,35 @@ void BodyEmitter::emit_block_commit_tail(llvm::Value* desc) {
     b_.CreateRetVoid();
 }
 
-void DesignEmitter::emit_block_commits(uint32_t first, llvm::Function* owner) {
-    const auto n = static_cast<uint32_t>(block_commits_.size());
-    for (uint32_t id = first; id < n; ++id) {
-        BodyEmitter(*this).emit_block_commit_fn(id, owner->getName().str() + ".nba" + std::to_string(id - first));
+void DesignEmitter::emit_block_commits(LoweredBody& body) {
+    for (size_t b = 0; b < body.blocks.size(); ++b) {
+        BodyEmitter(*this).emit_block_commit_fn(body.blocks[b], body.fn->getName().str() + ".nba" + std::to_string(b));
     }
 }
 
 // Code of the writer's unit: each instance of a unit shares this function with its own descriptor.
-void BodyEmitter::emit_block_commit_fn(uint32_t id, const std::string& name) {
-    BlockCommit& bc    = design_.block_commits_[id];
-    auto*        voidty = llvm::Type::getVoidTy(ctx_);
-    auto*        ptr   = llvm::PointerType::getUnqual(ctx_);
-    auto*        fnty  = llvm::FunctionType::get(voidty, { ptr }, false);
-    auto*        fn    = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, name, env_->llmod);
+void BodyEmitter::emit_block_commit_fn(BlockCommit& block, const std::string& name) {
+    auto* voidty = llvm::Type::getVoidTy(ctx_);
+    auto* ptr    = llvm::PointerType::getUnqual(ctx_);
+    auto* fnty   = llvm::FunctionType::get(voidty, { ptr }, false);
+    auto* fn     = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, name, env_->llmod);
     fn->getArg(0)->setName("desc");
-    bc.fn = fn;
+    block.fn = fn;
 
     fn_         = fn;
     state_      = design_.sym(design_.state_global_);
-    own_anchor_ = bc.anchor;
+    own_anchor_ = block.anchor;
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
-    if (bc.anchor != SignalSlot::no_anchor) {
+    if (block.anchor != SignalSlot::no_anchor) {
         own_ctx_ = b_.CreateLoad(ptr, b_.CreateStructGEP(nba_desc_ty(), fn->getArg(0), 1), "rec");
     }
-    emit_block_commit_body(id);
+    emit_block_commit_body(block);
     emit_block_commit_tail(fn->getArg(0));
 }
 
 // No loop per signal; uses compile-time slot/shadow offsets.
-void BodyEmitter::emit_block_commit_body(uint32_t id) {
-    for (const BlockSig& bs : design_.block_commits_[id].sigs) {
+void BodyEmitter::emit_block_commit_body(const BlockCommit& block) {
+    for (const BlockSig& bs : block.sigs) {
         const SignalSlot& s = design_.slot_of(bs.sig);
         if (s.nba_agg) {
             assert(bs.hold.force == NbaHold::no_hold && "a force target is never an unpacked aggregate");
@@ -742,7 +737,7 @@ llvm::Value* BodyEmitter::emit_nba_any_staged() {
 }
 
 void BodyEmitter::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t region) {
-    assert(!design_.share_active_ && "the whole-design NBA commit is code of root, never of a shared unit");
+    assert(design_.recording_ == nullptr && "the whole-design NBA commit is code of root, never of a shared unit");
     emit_trace_nba_pass(true, region);
     auto*      ptr_ty   = llvm::PointerType::getUnqual(ctx_);
     const bool uses_vcd = design_uses_vcd();
@@ -997,7 +992,7 @@ void BodyEmitter::lower_store(const LValue& lv, Plane rhs) {
 }
 
 void BodyEmitter::lower_store_nb(const LValue& lv, Plane rhs) {
-    emit_trace_nba(nullptr, trace_nba_of(lv, rhs, design_.nba_hold_.force != NbaHold::no_hold), RT_TRACE_NBA_BLOCK);
+    emit_trace_nba(nullptr, trace_nba_of(lv, rhs, nba_hold_.force != NbaHold::no_hold), RT_TRACE_NBA_BLOCK);
     const SignalSlot& s  = design_.slot_of(lv.sig);
 
     // Runtime-path aggregate NBA is rejected in nba_classify; this path is always static.
@@ -1828,7 +1823,7 @@ void BodyEmitter::emit_intra_event_arm(const LValue&                lv,
 
 // Last-armed write to a bit wins (LRM 10.4.2). Array element's destination pointer travels in the record.
 void BodyEmitter::emit_intra_commit(Signal sig) {
-    assert(!design_.share_active_ && "a whole-signal intra-assignment commit is code of root, never of a shared unit");
+    assert(design_.recording_ == nullptr && "a whole-signal intra-assignment commit is code of root, never of a shared unit");
     const SignalSlot& s = design_.slot_of(sig);
     if (s.is_agg) {
         emit_intra_agg_commit(sig);

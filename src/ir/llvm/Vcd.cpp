@@ -448,11 +448,10 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     if (decls_.vcd_register_fn != nullptr) {
         return decls_.vcd_register_fn;
     }
-    InRoot     in_root(*this);
-    const bool share     = design_.share_active_;
-    const bool verifying = design_.verifying_;
-    design_.share_active_        = false;
-    design_.verifying_           = false;
+    // Root's, whichever body asks for it first.
+    InRoot             in_root(*this);
+    LoweredBody* const recording = std::exchange(design_.recording_, nullptr);
+    const bool         verifying = std::exchange(design_.verifying_, false);
 
     VcdRows    rows(env_->llmod);
     const auto tops = mod_.tops();
@@ -519,8 +518,8 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     tb.SetInsertPoint(done);
     tb.CreateRetVoid();
 
-    design_.verifying_    = verifying;
-    design_.share_active_ = share;
+    design_.verifying_ = verifying;
+    design_.recording_ = recording;
     return decls_.vcd_register_fn;
 }
 

@@ -168,7 +168,7 @@ struct Anchor {
     std::vector<FunctionId>                          fn_externs;
     ankerl::unordered_dense::map<uint32_t, uint32_t> fn_bind_of;
     std::vector<FunctionId> fn_locals;
-    std::vector<uint8_t> fbind_used;
+    std::vector<uint8_t> fbind_used; // empty when none is
     uint32_t ctx_name_base = 0;
     // LRM 16.4.2.
     uint32_t ctx_defer_base = 0;
@@ -191,7 +191,7 @@ struct Anchor {
     uint32_t n_bind        = 0;
     std::vector<Signal> externs;
     ankerl::unordered_dense::map<uint32_t, uint32_t> bind_of;
-    std::vector<uint8_t> bind_used;
+    std::vector<uint8_t> bind_used; // empty when none is
     uint32_t unit = InstanceScope::no_unit;
     std::string unit_key;
 };
