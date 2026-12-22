@@ -323,48 +323,42 @@ ModuleEnv& DesignEmitter::scratch_env(llvm::Module& scratch, const ModuleEnv& re
     return env;
 }
 
-DesignEmitter::OwnLowering DesignEmitter::lower_for_own_instance(uint32_t g) {
-    Anchor&        a = anchors_[sched_state_.group_unit_anchor[g]];
-    llvm::Module&  scratch = *verify_modules_.emplace_back(std::make_unique<llvm::Module>("clotho.verify", ctx_));
-    scratch.setTargetTriple(root_env_.llmod.getTargetTriple());
-    scratch.setDataLayout(root_env_.llmod.getDataLayout());
-    ModuleEnv* const           real_env = env_;
-    env_                                = &scratch_env(scratch, *real_env);
-    const auto                 block_lo = static_cast<std::ptrdiff_t>(block_commits_.size());
-    const auto                 fill_lo  = static_cast<std::ptrdiff_t>(ctx_blk_fills_.size());
-    const std::vector<uint8_t> bound    = a.bind_used;
-    const RootMark             mark     = root_mark();
-    const std::vector<uint8_t> fbound   = a.fbind_used;
-    verifying_                          = true;
-    share_active_                       = true;
-    taint_why_                          = nullptr;
-    OwnLowering own;
-    own.fn        = lower_group(sched_state_.groups[g]);
-    own.taint     = std::exchange(taint_why_, nullptr);
-    own.root_added = root_added_since(mark);
-    verifying_    = false;
-    share_active_ = false;
-    env_          = real_env;
-    own.blocks.assign(std::make_move_iterator(block_commits_.begin() + block_lo),
-                      std::make_move_iterator(block_commits_.end()));
-    block_commits_.erase(block_commits_.begin() + block_lo, block_commits_.end());
-    own.fills.assign(ctx_blk_fills_.begin() + fill_lo, ctx_blk_fills_.end());
-    ctx_blk_fills_.erase(ctx_blk_fills_.begin() + fill_lo, ctx_blk_fills_.end());
-    a.bind_used  = bound;
-    a.fbind_used = fbound;
-    return own;
+DesignEmitter::ScratchLowering::ScratchLowering(DesignEmitter& design)
+  : design_(design)
+  , real_env_(design.env_)
+  , mark_(design.root_mark()) {
+    llvm::Module& root = design.root_env_.llmod;
+    llvm::Module& scratch =
+      *design.verify_modules_.emplace_back(std::make_unique<llvm::Module>("clotho.verify", design.ctx_));
+    scratch.setTargetTriple(root.getTargetTriple());
+    scratch.setDataLayout(root.getDataLayout());
+    design.env_       = &design.scratch_env(scratch, *real_env_);
+    design.verifying_ = true;
 }
 
-std::string DesignEmitter::shared_code_differs(uint32_t g, SharedGroup& rep, const OwnLowering& own) {
-    const uint32_t ua = sched_state_.group_unit_anchor[g];
-    std::string    differs;
+DesignEmitter::ScratchLowering::~ScratchLowering() {
+    design_.verifying_ = false;
+    design_.env_       = real_env_;
+}
+
+std::string DesignEmitter::ScratchLowering::root_added() const {
+    return design_.root_added_since(mark_);
+}
+
+std::string DesignEmitter::shared_code_differs(std::string_view what, SharedBody& rep, const LoweredBody& own,
+                                               const std::string& root_added) {
+    std::string differs;
     if (own.taint != nullptr) {
-        differs += std::format("  lowered for itself, the group bakes something of its instance: {}\n", own.taint);
+        differs += std::format("  lowered for itself, the {} bakes something of its instance: {}\n", what, own.taint);
     }
-    if (!own.root_added.empty()) {
-        differs += std::format("  lowered for itself, the group makes in root what the shared code did not: {}\n",
-                               own.root_added);
+    if (!root_added.empty()) {
+        differs += std::format("  lowered for itself, the {} makes in root what the shared code did not: {}\n", what,
+                               root_added);
     }
+    // The shared function may have been promoted to external linkage by a caller
+    // in another module since; compared at the linkage it was declared with.
+    const llvm::GlobalValue::LinkageTypes linkage = rep.fn->getLinkage();
+    rep.fn->setLinkage(own.fn->getLinkage());
     if (rep.text.empty()) {
         rep.text = CodeText(rep.fn, module_helpers_).joined();
     }
@@ -372,7 +366,8 @@ std::string DesignEmitter::shared_code_differs(uint32_t g, SharedGroup& rep, con
     if (own_text.joined() != rep.text) {
         differs += "  " + CodeText::difference(CodeText(rep.fn, module_helpers_), own_text);
     }
-    const std::vector<BlockCommit> shared = shared_blocks(rep, ua);
+    rep.fn->setLinkage(linkage);
+    const std::vector<BlockCommit> shared   = for_instance(rep, own.anchor).blocks;
     const auto                     describe = [&](const BlockCommit& bc) {
         std::string out = "{";
         for (const BlockSig& bs : bc.sigs) {
@@ -393,7 +388,7 @@ std::string DesignEmitter::shared_code_differs(uint32_t g, SharedGroup& rep, con
     }
     for (size_t b = 0; b < shared.size() && b < own.blocks.size(); ++b) {
         if (!same_block(shared[b], own.blocks[b])) {
-            differs += std::format("  NBA block {} of the group commits {} for it, and its own lowering {}\n", b,
+            differs += std::format("  NBA block {} of the {} commits {} for it, and its own lowering {}\n", b, what,
                                    describe(shared[b]), describe(own.blocks[b]));
             break;
         }
@@ -406,18 +401,21 @@ std::string DesignEmitter::shared_code_differs(uint32_t g, SharedGroup& rep, con
             break;
         }
     }
-    // Its own lowering numbered its blocks from where the backend stood.
-    if (shared_fills(rep, ua, static_cast<uint32_t>(block_commits_.size())) != own.fills) {
-        differs += "  the record fields that hold the first id of its NBA blocks differ from the ones the shared "
-                   "code's blocks are filled into\n";
+    if (rep.first_block_field != own.first_block_field) {
+        differs += "  the record field that holds the first id of its NBA blocks differs from the one the shared "
+                   "code reads\n";
     }
     return differs;
 }
 
-void DesignEmitter::verify_shared_group(uint32_t g, SharedGroup& rep) {
-    const auto         started = std::chrono::steady_clock::now();
-    const OwnLowering  own     = lower_for_own_instance(g);
-    const std::string  differs = shared_code_differs(g, rep, own);
+void DesignEmitter::verify_shared_group(uint32_t g, SharedBody& rep) {
+    const auto  started = std::chrono::steady_clock::now();
+    std::string differs;
+    {
+        const ScratchLowering scratch(*this);
+        const LoweredBody     own = lower_group(g);
+        differs                   = shared_code_differs("group", rep, own, scratch.root_added());
+    }
     ++verified_groups_;
     verify_time_ += std::chrono::steady_clock::now() - started;
     if (differs.empty()) {
@@ -437,93 +435,23 @@ void DesignEmitter::verify_shared_group(uint32_t g, SharedGroup& rep) {
                                     "lowers for itself\n  group {}{}, lowered once for '{}' and run by '{}' too\n{}"
                                     "  a fact of one instance is baked into code the others run: move it into the "
                                     "instance record, or taint the lowering (DesignEmitter::taint)",
-                                    unit, a.name, sched_state_.group_unit_ordinal[g], at, anchors_[sched_state_.group_unit_anchor[rep.g]].name,
+                                    unit, a.name, sched_state_.group_unit_ordinal[g], at, anchors_[rep.anchor].name,
                                     a.name, differs),
                         first.span };
 }
 
-void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) {
-    const auto           started = std::chrono::steady_clock::now();
-    const auto           id      = static_cast<FunctionId>(f);
-    const SubroutineHome home    = subroutine_home_[f];
-    Anchor&              a       = anchors_[home.anchor];
-    llvm::Module& scratch = *verify_modules_.emplace_back(std::make_unique<llvm::Module>("clotho.verify", ctx_));
-    scratch.setTargetTriple(root_env_.llmod.getTargetTriple());
-    scratch.setDataLayout(root_env_.llmod.getDataLayout());
-    ModuleEnv* const           real_env  = env_;
-    llvm::Function* const      real_decl = fn_decls_[f];
-    const std::vector<uint8_t> bound     = a.bind_used;
-    const RootMark             mark      = root_mark();
-    const std::vector<uint8_t> fbound    = a.fbind_used;
-    const auto                 block_lo  = static_cast<std::ptrdiff_t>(block_commits_.size());
-    const auto                 fill_lo   = static_cast<std::ptrdiff_t>(ctx_blk_fills_.size());
-    env_                                 = &scratch_env(scratch, *real_env);
-    verifying_                           = true;
-    share_active_                        = true;
-    taint_why_                           = nullptr;
-    fn_decls_[f]                         = declare_function(id);
-    lower_subroutine(id);
-    llvm::Function* const own_fn = fn_decls_[f];
-    const char* const     taint  = std::exchange(taint_why_, nullptr);
-    const std::string     root_added = root_added_since(mark);
-    fn_decls_[f]                 = real_decl;
-    verifying_                   = false;
-    share_active_                = false;
-    env_                         = real_env;
-    a.bind_used                  = bound;
-    a.fbind_used                 = fbound;
-    std::vector<BlockCommit> own_blocks(std::make_move_iterator(block_commits_.begin() + block_lo),
-                                        std::make_move_iterator(block_commits_.end()));
-    block_commits_.erase(block_commits_.begin() + block_lo, block_commits_.end());
-    const std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> own_fills(ctx_blk_fills_.begin() + fill_lo,
-                                                                          ctx_blk_fills_.end());
-    ctx_blk_fills_.erase(ctx_blk_fills_.begin() + fill_lo, ctx_blk_fills_.end());
-
-    std::string differs;
-    if (taint != nullptr) {
-        differs += std::format("  lowered for itself, the subroutine bakes something of its instance: {}\n", taint);
-    }
-    if (!root_added.empty()) {
-        differs += std::format("  lowered for itself, the subroutine makes in root what the shared code did not: {}\n",
-                               root_added);
-    }
-    // The shared function may have been promoted to external linkage by a caller
-    // in another module since; compared at the linkage it was declared with.
-    const llvm::GlobalValue::LinkageTypes linkage = rep.fn->getLinkage();
-    rep.fn->setLinkage(own_fn->getLinkage());
-    if (rep.text.empty()) {
-        rep.text = CodeText(rep.fn, module_helpers_).joined();
-    }
-    const CodeText own_text(own_fn, module_helpers_);
-    if (own_text.joined() != rep.text) {
-        differs += "  " + CodeText::difference(CodeText(rep.fn, module_helpers_), own_text);
-    }
-    rep.fn->setLinkage(linkage);
-    const auto shared_bl = shared_blocks_of(subroutine_home_[rep.f].anchor, rep.block_lo, rep.block_hi, home.anchor);
-    const auto same_block = [](const BlockCommit& x, const BlockCommit& y) {
-        return x.sigs.size() == y.sigs.size() &&
-               std::equal(x.sigs.begin(), x.sigs.end(), y.sigs.begin(), [](const BlockSig& p, const BlockSig& q) {
-                   return p.sig == q.sig && p.dynamic == q.dynamic && p.mask.getBitWidth() == q.mask.getBitWidth() &&
-                          p.mask == q.mask && p.hold == q.hold;
-               });
-    };
-    if (shared_bl.size() != own_blocks.size() ||
-        !std::equal(shared_bl.begin(), shared_bl.end(), own_blocks.begin(), same_block)) {
-        differs += std::format("  it registers {} NBA blocks, and the shared code's differ ({}) from them\n",
-                               own_blocks.size(), shared_bl.size());
-    }
-    for (size_t b = 0; b < shared_bl.size() && b < own_blocks.size(); ++b) {
-        const CodeText theirs(shared_bl[b].fn, module_helpers_);
-        const CodeText mine(own_blocks[b].fn, module_helpers_);
-        if (theirs.joined() != mine.joined()) {
-            differs += std::format("  the commit function of NBA block {}: ", b) + CodeText::difference(theirs, mine);
-            break;
-        }
-    }
-    if (shared_fills_of(rep.block_lo, rep.fill_lo, rep.fill_hi, home.anchor,
-                        static_cast<uint32_t>(block_commits_.size())) != own_fills) {
-        differs += "  the record fields that hold the first id of its NBA blocks differ from the ones the shared "
-                   "code's blocks are filled into\n";
+void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedBody& rep) {
+    const auto    started = std::chrono::steady_clock::now();
+    const auto    id      = static_cast<FunctionId>(f);
+    const Anchor& a       = anchors_[subroutine_home_[f].anchor];
+    std::string   differs;
+    {
+        const ScratchLowering scratch(*this);
+        // It names itself when it recurses.
+        llvm::Function* const real = std::exchange(fn_decls_[f], declare_function(id));
+        const LoweredBody     own  = lower_subroutine(id);
+        fn_decls_[f]               = real;
+        differs                    = shared_code_differs("subroutine", rep, own, scratch.root_added());
     }
     ++verified_subroutines_;
     verify_subroutine_time_ += std::chrono::steady_clock::now() - started;
@@ -545,7 +473,7 @@ void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedSubroutine& rep) 
                                     "instance record, add it to the family key (DesignEmitter::subroutine_key), or taint "
                                     "the lowering (DesignEmitter::taint)",
                                     unit, a.name, fu.is_task ? "task" : "function", fu.name, at,
-                                    anchors_[subroutine_home_[rep.f].anchor].name, a.name, differs),
+                                    anchors_[rep.anchor].name, a.name, differs),
                         fu.span };
 }
 

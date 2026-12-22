@@ -112,56 +112,31 @@ void DesignEmitter::run() {
 
     // TODO: continuous `assign` / sensitivity-less `always` runs only once (RHS sensitivity not yet inferred).
     std::vector<llvm::Function*> group_fns;
-    std::map<std::tuple<uint32_t, uint32_t, std::vector<uint64_t>>, SharedGroup> once;
+    std::map<std::tuple<uint32_t, uint32_t, std::vector<uint64_t>>, SharedBody> once;
     for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
         const uint32_t ua = sched_state_.group_unit_anchor[g];
         env_ = home_env(ua);
         const bool candidate = config_.dedup && ua != SignalSlot::no_anchor &&
                                anchors_[ua].unit != InstanceScope::no_unit;
         if (!candidate) {
-            group_fns.push_back(lower_group(sched_state_.groups[g]));
+            group_fns.push_back(keep(lower_group(g)).fn);
             continue;
         }
         auto key = std::make_tuple(anchors_[ua].unit, sched_state_.group_unit_ordinal[g], group_key(g, ua));
         if (const auto it = once.find(key); it != once.end()) {
-            SharedGroup& rep = it->second;
+            SharedBody& rep = it->second;
             if (config_.verify_shared_code) {
                 verify_shared_group(g, rep);
             }
-            group_fns.push_back(rep.fn);
-            shared_instances_.emplace_back(ua, sched_state_.group_unit_anchor[rep.g]);
-            const auto base = static_cast<uint32_t>(block_commits_.size());
-            for (BlockCommit& bc : shared_blocks(rep, ua)) {
-                block_commits_.push_back(std::move(bc));
-            }
-            for (auto& fill : shared_fills(rep, ua, base)) {
-                ctx_blk_fills_.push_back(std::move(fill));
-            }
+            group_fns.push_back(keep(for_instance(rep, ua)).fn);
             continue;
         }
-        const auto block_lo = static_cast<uint32_t>(block_commits_.size());
-        const auto fill_lo  = ctx_blk_fills_.size();
-        share_active_       = true;
-        taint_why_          = nullptr;
-        llvm::Function* fn  = lower_group(sched_state_.groups[g]);
-        share_active_       = false;
-        group_fns.push_back(fn);
-        if (taint_why_ == nullptr) {
-            once.emplace(std::move(key), SharedGroup{ g, fn, block_lo, static_cast<uint32_t>(block_commits_.size()),
-                                                      fill_lo, ctx_blk_fills_.size(), {} });
+        SharedBody first = keep(lower_group(g));
+        group_fns.push_back(first.fn);
+        if (first.taint == nullptr) {
+            once.emplace(std::move(key), std::move(first));
         } else if (unit_instances_.at(anchors_[ua].unit) >= 2) {
-            ++unshared_[taint_why_];
-        }
-    }
-    for (const auto& [ua, ra] : shared_instances_) {
-        Anchor& a = anchors_[ua];
-        a.bind_used.resize(a.externs.size(), 0);
-        for (size_t k = 0; k < anchors_[ra].bind_used.size(); ++k) {
-            a.bind_used[k] |= anchors_[ra].bind_used[k];
-        }
-        a.fbind_used.resize(a.fn_externs.size(), 0);
-        for (size_t k = 0; k < anchors_[ra].fbind_used.size(); ++k) {
-            a.fbind_used[k] |= anchors_[ra].fbind_used[k];
+            ++unshared_[first.taint];
         }
     }
     env_ = &root_env_;
@@ -215,7 +190,7 @@ void DesignEmitter::run() {
 
 // Every use of a cached GlobalVariable* or Function* operand must route through here.
 llvm::Function* DesignEmitter::sym(llvm::Function* f) {
-    if (share_active_ && instance_fns_.contains(f)) {
+    if (recording_ != nullptr && instance_fns_.contains(f)) {
         taint("calls a function copy of its instance");
     }
     if (f->getParent() == &env_->llmod) {
@@ -237,7 +212,7 @@ llvm::Function* DesignEmitter::sym(llvm::Function* f) {
 }
 
 llvm::GlobalVariable* DesignEmitter::sym(llvm::GlobalVariable* g) {
-    if (share_active_ && g->getName().starts_with("clotho.inst.")) {
+    if (recording_ != nullptr && g->getName().starts_with("clotho.inst.")) {
         taint("names a symbol of one instance");
     }
     if (g->getParent() == &env_->llmod) {
@@ -310,8 +285,8 @@ llvm::Value* BodyEmitter::trigger_id_value(Signal sig, uint32_t edge) {
 }
 
 void DesignEmitter::taint(const char* why) {
-    if (share_active_ && taint_why_ == nullptr) {
-        taint_why_ = why;
+    if (recording_ != nullptr && recording_->taint == nullptr) {
+        recording_->taint = why;
     }
 }
 
@@ -341,27 +316,55 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
     return key;
 }
 
-std::vector<Emitter::BlockCommit> DesignEmitter::shared_blocks(const SharedGroup& rep, uint32_t anchor) const {
-    return shared_blocks_of(sched_state_.group_unit_anchor[rep.g], rep.block_lo, rep.block_hi, anchor);
+DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
+    const auto block_lo = static_cast<uint32_t>(block_commits_.size());
+    std::ranges::move(body.blocks, std::back_inserter(block_commits_));
+    const auto block_hi = static_cast<uint32_t>(block_commits_.size());
+    if (body.anchor != SignalSlot::no_anchor) {
+        if (block_hi != block_lo) {
+            ctx_blk_fills_.emplace_back(body.anchor, body.first_block_field, block_lo);
+        }
+        const auto use = [](std::vector<uint8_t>& used, const std::vector<uint8_t>& by_body) {
+            used.resize(std::max(used.size(), by_body.size()), 0);
+            for (size_t k = 0; k < by_body.size(); ++k) {
+                used[k] |= by_body[k];
+            }
+        };
+        use(anchors_[body.anchor].bind_used, body.binds);
+        use(anchors_[body.anchor].fbind_used, body.fbinds);
+    }
+    return SharedBody{ .fn                = body.fn,
+                       .anchor            = body.anchor,
+                       .taint             = body.taint,
+                       .block_lo          = block_lo,
+                       .block_hi          = block_hi,
+                       .first_block_field = body.first_block_field,
+                       .binds             = std::move(body.binds),
+                       .fbinds            = std::move(body.fbinds),
+                       .text              = {} };
 }
 
-std::vector<Emitter::BlockCommit> DesignEmitter::shared_blocks_of(uint32_t rep_anchor, uint32_t block_lo, uint32_t block_hi,
-                                                            uint32_t anchor) const {
+Emitter::LoweredBody DesignEmitter::for_instance(const SharedBody& rep, uint32_t anchor) const {
     const auto map = [&](Signal sig) {
         const SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
-        if (s.anchor == rep_anchor) {
+        if (s.anchor == rep.anchor) {
             return anchor_signals_[anchor][s.path.back()];
         }
         if (s.anchor != SignalSlot::no_anchor) {
-            const auto at = anchors_[rep_anchor].bind_of.find(static_cast<uint32_t>(sig));
-            assert(at != anchors_[rep_anchor].bind_of.end() && "a signal of another instance is staged through a binding");
+            const auto at = anchors_[rep.anchor].bind_of.find(static_cast<uint32_t>(sig));
+            assert(at != anchors_[rep.anchor].bind_of.end() && "a signal of another instance is staged through a binding");
             return anchors_[anchor].externs[at->second];
         }
         return sig;
     };
-    std::vector<BlockCommit> blocks;
-    blocks.reserve(block_hi - block_lo);
-    for (uint32_t b = block_lo; b < block_hi; ++b) {
+    LoweredBody body;
+    body.fn                = rep.fn;
+    body.anchor            = anchor;
+    body.first_block_field = rep.first_block_field;
+    body.binds             = rep.binds;
+    body.fbinds            = rep.fbinds;
+    body.blocks.reserve(rep.block_hi - rep.block_lo);
+    for (uint32_t b = rep.block_lo; b < rep.block_hi; ++b) {
         BlockCommit bc;
         bc.fn     = block_commits_[b].fn;
         bc.anchor = anchor;
@@ -375,43 +378,9 @@ std::vector<Emitter::BlockCommit> DesignEmitter::shared_blocks_of(uint32_t rep_a
             }
             bc.sigs.push_back({ map(bs.sig), bs.mask, bs.dynamic, hold });
         }
-        blocks.push_back(std::move(bc));
+        body.blocks.push_back(std::move(bc));
     }
-    return blocks;
-}
-
-std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> DesignEmitter::shared_fills(const SharedGroup& rep, uint32_t anchor,
-                                                                            uint32_t base) const {
-    return shared_fills_of(rep.block_lo, rep.fill_lo, rep.fill_hi, anchor, base);
-}
-
-std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> DesignEmitter::shared_fills_of(uint32_t block_lo, size_t fill_lo,
-                                                                               size_t fill_hi, uint32_t anchor,
-                                                                               uint32_t base) const {
-    std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> fills;
-    fills.reserve(fill_hi - fill_lo);
-    for (size_t f = fill_lo; f < fill_hi; ++f) {
-        const auto& fill = ctx_blk_fills_[f];
-        fills.emplace_back(anchor, std::get<1>(fill), base + (std::get<2>(fill) - block_lo));
-    }
-    return fills;
-}
-
-void DesignEmitter::adopt_shared_blocks(const SharedSubroutine& rep, uint32_t anchor) {
-    const auto base = static_cast<uint32_t>(block_commits_.size());
-    for (BlockCommit& bc : shared_blocks_of(subroutine_home_[rep.f].anchor, rep.block_lo, rep.block_hi, anchor)) {
-        block_commits_.push_back(std::move(bc));
-    }
-    for (auto& fill : shared_fills_of(rep.block_lo, rep.fill_lo, rep.fill_hi, anchor, base)) {
-        ctx_blk_fills_.push_back(std::move(fill));
-    }
-}
-
-void DesignEmitter::note_blocks(SharedSubroutine& s, uint32_t block_lo, size_t fill_lo) const {
-    s.block_lo = block_lo;
-    s.block_hi = static_cast<uint32_t>(block_commits_.size());
-    s.fill_lo  = fill_lo;
-    s.fill_hi  = ctx_blk_fills_.size();
+    return body;
 }
 
 ModuleEnv* DesignEmitter::home_env(uint32_t a) {

@@ -163,14 +163,18 @@ std::vector<uint64_t> DesignEmitter::group_key(uint32_t g, uint32_t anchor) cons
     return key;
 }
 
-void DesignEmitter::lower_subroutine(FunctionId id) {
-    const auto first_block = static_cast<uint32_t>(block_commits_.size());
+Emitter::LoweredBody DesignEmitter::lower_subroutine(FunctionId id) {
+    LoweredBody body;
+    body.fn     = fn_decls_[static_cast<uint32_t>(id)];
+    body.anchor = subroutine_anchor(mod_.function(id));
+    const Recording recording(*this, body);
     if (mod_.function(id).is_task) {
         BodyEmitter(*this, BodyKind::Task).lower_task(id);
     } else {
         BodyEmitter(*this, BodyKind::Function).lower_function(id);
     }
-    emit_block_commits(first_block, fn_decls_[static_cast<uint32_t>(id)]);
+    emit_block_commits(body);
+    return body;
 }
 
 void DesignEmitter::lower_subroutines() {
@@ -193,13 +197,13 @@ void DesignEmitter::lower_subroutines() {
         env_ = subroutine_env(id);
         const bool many = anch != SignalSlot::no_anchor && unit_instances_.at(anchors_[anch].unit) >= 2;
         if (!many || !config_.dedup) {
-            lower_subroutine(id);
+            keep(lower_subroutine(id));
             continue;
         }
         auto       key = subroutine_key(f);
         const auto it  = subroutine_families_.find(key);
         if (it != subroutine_families_.end() && it->second.taint == nullptr) {
-            SharedSubroutine& rep = it->second;
+            SharedBody& rep = it->second;
             if (config_.verify_shared_code) {
                 verify_shared_subroutine(f, rep);
             }
@@ -208,28 +212,20 @@ void DesignEmitter::lower_subroutines() {
             assert(fn_decls_[f]->use_empty() && "a subroutine is settled before anything calls it");
             fn_decls_[f]->eraseFromParent();
             fn_decls_[f] = rep.fn;
-            shared_instances_.emplace_back(anch, subroutine_home_[rep.f].anchor);
-            adopt_shared_blocks(rep, anch);
+            keep(for_instance(rep, anch));
             continue;
         }
         if (it != subroutine_families_.end()) {
-            lower_subroutine(id);
+            keep(lower_subroutine(id));
             instance_fns_.insert(fn_decls_[f]);
             ++unshared_subroutines_[it->second.taint];
             continue;
         }
-        share_active_       = true;
-        taint_why_          = nullptr;
-        const auto block_lo = static_cast<uint32_t>(block_commits_.size());
-        const auto fill_lo  = ctx_blk_fills_.size();
-        lower_subroutine(id);
-        share_active_ = false;
-        if (taint_why_ != nullptr) {
+        SharedBody first = keep(lower_subroutine(id));
+        if (first.taint != nullptr) {
             instance_fns_.insert(fn_decls_[f]);
-            ++unshared_subroutines_[taint_why_];
+            ++unshared_subroutines_[first.taint];
         }
-        SharedSubroutine first{ f, fn_decls_[f], taint_why_, {} };
-        note_blocks(first, block_lo, fill_lo);
         subroutine_families_.emplace(std::move(key), std::move(first));
     }
     env_ = &root_env_;
@@ -252,7 +248,7 @@ void DesignEmitter::lower_cycle(std::vector<uint32_t> members) {
                 continue;
             }
             env_ = subroutine_env(id);
-            lower_subroutine(id);
+            keep(lower_subroutine(id));
             if (anchor_of(m) != SignalSlot::no_anchor && unit_instances_.at(anchors_[anchor_of(m)].unit) >= 2) {
                 instance_fns_.insert(fn_decls_[m]);
                 ++unshared_subroutines_["calls itself through subroutines of another instance"];
@@ -271,12 +267,11 @@ void DesignEmitter::lower_cycle(std::vector<uint32_t> members) {
     env_ = subroutine_env(static_cast<FunctionId>(members.front()));
     const auto it = cycle_families_.find(key);
     if (it != cycle_families_.end() && it->second.front().taint == nullptr) {
-        std::vector<SharedSubroutine>& rep = it->second;
+        std::vector<SharedBody>& rep = it->second;
         for (size_t k = 0; k < members.size(); ++k) {
             assert(fn_decls_[members[k]]->use_empty() && "a cycle is settled before anything outside it calls it");
             fn_decls_[members[k]]->eraseFromParent();
             fn_decls_[members[k]] = rep[k].fn;
-            shared_instances_.emplace_back(anch, subroutine_home_[rep[k].f].anchor);
         }
         if (config_.verify_shared_code) {
             for (size_t k = 0; k < members.size(); ++k) {
@@ -284,27 +279,19 @@ void DesignEmitter::lower_cycle(std::vector<uint32_t> members) {
             }
         }
         for (size_t k = 0; k < members.size(); ++k) {
-            adopt_shared_blocks(rep[k], anch);
+            keep(for_instance(rep[k], anch));
         }
         env_ = &root_env_;
         return;
     }
-    const bool fresh = it == cycle_families_.end();
-    if (fresh) {
-        share_active_ = true;
-        taint_why_    = nullptr;
-    }
-    std::vector<SharedSubroutine> rep;
+    const bool              fresh = it == cycle_families_.end();
+    const char*             why   = fresh ? nullptr : it->second.front().taint;
+    std::vector<SharedBody> rep;
     for (const uint32_t m : members) {
-        const auto block_lo = static_cast<uint32_t>(block_commits_.size());
-        const auto fill_lo  = ctx_blk_fills_.size();
-        lower_subroutine(static_cast<FunctionId>(m));
-        SharedSubroutine s{ m, fn_decls_[m], nullptr, {} };
-        note_blocks(s, block_lo, fill_lo);
-        rep.push_back(std::move(s));
+        rep.push_back(keep(lower_subroutine(static_cast<FunctionId>(m))));
+        // One that cannot be shared keeps the whole cycle from it.
+        why = why == nullptr ? rep.back().taint : why;
     }
-    const char* why = fresh ? taint_why_ : it->second.front().taint;
-    share_active_   = false;
     if (why != nullptr) {
         for (const uint32_t m : members) {
             instance_fns_.insert(fn_decls_[m]);
@@ -312,7 +299,7 @@ void DesignEmitter::lower_cycle(std::vector<uint32_t> members) {
         }
     }
     if (fresh) {
-        for (SharedSubroutine& s : rep) {
+        for (SharedBody& s : rep) {
             s.taint = why;
         }
         cycle_families_.emplace(std::move(key), std::move(rep));

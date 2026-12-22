@@ -743,6 +743,22 @@ protected:
         uint32_t              anchor = SignalSlot::no_anchor; // the writer's instance
     };
 
+    // A group of processes or a subroutine once lowered, with what the design has to do for
+    // it. Nothing of it is registered until DesignEmitter::keep.
+    struct LoweredBody {
+        llvm::Function* fn     = nullptr;
+        uint32_t        anchor = SignalSlot::no_anchor; // the instance it was lowered for
+        // The NBA blocks it opens, in order; ids are given by `keep`.
+        std::vector<BlockCommit> blocks;
+        // The field of the instance's record that holds the id of the first.
+        uint32_t first_block_field = ~0u;
+        // Of the instance's imports (Anchor::externs, fn_externs), the ones it goes through.
+        std::vector<uint8_t> binds;
+        std::vector<uint8_t> fbinds;
+        // What of the instance is baked into the code, so that no other can run it; else null.
+        const char* taint = nullptr;
+    };
+
     struct RootMark {
         const llvm::GlobalVariable* last_global;
         const llvm::Function*       last_function;

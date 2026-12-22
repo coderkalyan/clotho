@@ -425,9 +425,9 @@ void BodyEmitter::lower_inst(Index i) {
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
                     // segment: never inside a conditional when_valid arm.
                     assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
-                    design_.nba_hold_ = nba_hold_of(*ir_, i);
+                    nba_hold_ = nba_hold_of(*ir_, i);
                     lower_store_nb(v, rhs);
-                    design_.nba_hold_ = NbaHold{};
+                    nba_hold_ = NbaHold{};
                     return;
                 }
                 const bool agg_partial = v.is_agg && v.agg_leaf && !selects_whole(v);

@@ -507,13 +507,15 @@ uint32_t BodyEmitter::binding_of(const SignalSlot& s) {
     if (&s < design_.slots_.data() || &s >= design_.slots_.data() + design_.slots_.size()) {
         return no_bind;
     }
-    Anchor&    a  = design_.anchors_[own_anchor_];
-    const auto it = a.bind_of.find(static_cast<uint32_t>(&s - design_.slots_.data()));
+    const Anchor& a  = design_.anchors_[own_anchor_];
+    const auto    it = a.bind_of.find(static_cast<uint32_t>(&s - design_.slots_.data()));
     if (it == a.bind_of.end()) {
         return no_bind;
     }
-    a.bind_used.resize(a.externs.size(), 0);
-    a.bind_used[it->second] = 1;
+    LoweredBody& body = design_.recording();
+    assert(body.anchor == own_anchor_ && "the imports are the instance's of the body");
+    body.binds.resize(a.externs.size(), 0);
+    body.binds[it->second] = 1;
     return it->second;
 }
 

@@ -112,11 +112,13 @@ static void annotate_signal_scope(llvm::Function& fn, llvm::Value* ctx) {
 
 // Lower one fusion group. A coroutine group lowers to one coroutine whose members
 // share a frame and run back-to-back per wake. A thunk group lowers to one plain function.
-llvm::Function* DesignEmitter::lower_group(const std::vector<uint32_t>& members) {
-    const auto            first_block = static_cast<uint32_t>(block_commits_.size());
-    llvm::Function* const fn          = BodyEmitter(*this, BodyKind::Process).lower_group_body(members);
-    emit_block_commits(first_block, fn);
-    return fn;
+Emitter::LoweredBody DesignEmitter::lower_group(uint32_t g) {
+    LoweredBody body;
+    body.anchor = sched_state_.group_unit_anchor[g];
+    const Recording recording(*this, body);
+    body.fn = BodyEmitter(*this, BodyKind::Process).lower_group_body(sched_state_.groups[g]);
+    emit_block_commits(body);
+    return body;
 }
 
 void BodyEmitter::begin_member(const Ir& ir) {
@@ -689,8 +691,10 @@ llvm::Value* BodyEmitter::callee_record(FunctionId fid) {
         Anchor&    a  = design_.anchors_[own_anchor_];
         const auto it = a.fn_bind_of.find(static_cast<uint32_t>(fid));
         if (it != a.fn_bind_of.end()) {
-            a.fbind_used.resize(a.fn_externs.size(), 0);
-            a.fbind_used[it->second] = 1;
+            LoweredBody& body = design_.recording();
+            assert(body.anchor == own_anchor_ && "the imports are the instance's of the body");
+            body.fbinds.resize(a.fn_externs.size(), 0);
+            body.fbinds[it->second] = 1;
             return own_field(a.ctx_fbind_base + it->second, llvm::PointerType::getUnqual(ctx_));
         }
     }
