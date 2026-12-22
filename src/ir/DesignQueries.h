@@ -134,14 +134,6 @@ public:
     bool design_has_finish();
 
 private:
-    // LRM 8.26. Per virtual slot and per interface slot, every class's implementation.
-    struct DispatchTables {
-        std::vector<std::vector<FunctionId>> slot_fns;
-        std::vector<std::vector<FunctionId>> iface_fns;
-    };
-
-    DispatchTables dispatch_tables() const;
-
     static bool is_shuffle(const Ir& ir, Index i);
 
     static bool ir_draws_rng(const Ir& ir);
