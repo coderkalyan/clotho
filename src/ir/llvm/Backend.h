@@ -1589,6 +1589,10 @@ private:
 
     llvm::Constant* slot_const(const SignalSlot& s);
 
+    // `body(index)` for each i32 index below `count`, in blocks `name`.head, .body and .done. The
+    // body may add blocks. The builder is left after the loop.
+    void emit_counted_loop(uint32_t count, llvm::StringRef name, llvm::function_ref<void(llvm::Value* index)> body);
+
     void emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee);
 
     void emit_array_init(const SignalSlot& s);
