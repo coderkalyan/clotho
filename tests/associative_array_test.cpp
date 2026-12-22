@@ -2071,6 +2071,26 @@ TEST_CASE("assoc whole-array equality (P4a)") {
                                   "eq2=0 ne2=1\n"
                                   "eq3=0 ne3=1\n");
     }
+    SUBCASE("as many entries under other keys, struct keys and nested arrays") {
+        constexpr std::string_view src = R"(
+            module m;
+                typedef struct { int i; string s; } key_t;
+                int a[key_t][int], b[key_t][int];
+                initial begin
+                    a['{1, "p"}][7] = 1; a['{2, "q"}][8] = 2;
+                    b['{2, "q"}][8] = 2; b['{1, "p"}][7] = 1;
+                    $display("%0d", a == b);
+                    b['{1, "p"}][7] = 3;
+                    $display("%0d", a == b);
+                    b['{1, "p"}].delete(7); b['{1, "p"}][6] = 1;
+                    $display("%0d", a == b);
+                    b = a; b.delete('{1, "p"}); b['{1, "r"}][7] = 1;
+                    $display("%0d %0d", a == b, a !== b);
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src) == "1\n0\n0\n0 1\n");
+    }
     SUBCASE("string keys, case equality, empty maps") {
         constexpr std::string_view src = R"(
             module m;
