@@ -361,7 +361,7 @@ DesignQueries::BodyActivations DesignQueries::body_activations() const {
             children.push_back(static_cast<FunctionId>(f));
         }
     }
-    const std::vector<bool> reached = calls_.reach(std::move(children), kStaticCalls);
+    const std::vector<bool> reached = calls_.reach(std::move(children), kCalls);
     std::vector<uint8_t>    from_fork(reached.begin(), reached.end());
 
     std::vector<size_t> mult(nfn, 0);

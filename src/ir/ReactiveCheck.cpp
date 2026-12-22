@@ -48,8 +48,8 @@ bool reaches_fork(const Module& m, const CallGraph& calls, const Process& p) {
         return true;
     }
     std::vector<FunctionId> seeds;
-    calls.callees(p, kStaticCalls, seeds);
-    const std::vector<bool> reached = calls.reach(std::move(seeds), kStaticCalls);
+    calls.callees(p, kCalls, seeds);
+    const std::vector<bool> reached = calls.reach(std::move(seeds), kCalls);
     for (size_t f = 0; f < reached.size(); ++f) {
         if (reached[f] && holds_fork(m.function(static_cast<FunctionId>(f)).ir)) {
             return true;
