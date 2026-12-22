@@ -1186,16 +1186,17 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
             throw BackendError{ std::string(task) + " target is an array of dynamic arrays, queues or associative "
                                                     "arrays, which is not supported" };
         }
-        const bool plain = lt.kind == Type::Kind::Logic || lt.kind == Type::Kind::Bit ||
-                           lt.kind == Type::Kind::PackedArray || lt.kind == Type::Kind::Real ||
-                           lt.kind == Type::Kind::ShortReal || (lt.kind == Type::Kind::Struct && lt.is_packed);
+        const bool plain = lt.kind == Type::Kind::Logic || lt.kind == Type::Kind::LogicNeverZ ||
+                           lt.kind == Type::Kind::Bit || lt.kind == Type::Kind::PackedArray ||
+                           lt.kind == Type::Kind::Real || lt.kind == Type::Kind::ShortReal ||
+                           (lt.kind == Type::Kind::Struct && lt.is_packed);
         if (!plain) {
             throw BackendError{ std::string(task) + " target's elements are not integral or real values" };
         }
         const Layout lay = mod_.pool.layout(leaf);
         width            = lay.width == 0 ? 1 : lay.width;
         four_state       = lay.domain == Domain::Four;
-        has_z            = four_state;
+        has_z            = lay.may_z;
         slot_ty          = agg_leaf_slot_ty(leaf);
     }
 

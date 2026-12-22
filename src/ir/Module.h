@@ -1157,6 +1157,10 @@ public:
         return signals_[static_cast<uint32_t>(s)];
     }
 
+    void set_signal_type(Signal s, Ref type) {
+        signals_[static_cast<uint32_t>(s)].type = type;
+    }
+
     std::span<const SignalInfo> signals() const {
         return signals_;
     }

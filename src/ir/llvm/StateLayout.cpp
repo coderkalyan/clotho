@@ -217,28 +217,6 @@ bool Backend::slot_dropped(const SignalSlot& s) const {
            s.path.front() >= anchors_[s.anchor].ty->getNumElements();
 }
 
-// z storage is a may-property: the join is an OR, so an instance whose writers
-// cannot produce z pays the z word its twin needs. A canonical shape (`ref` actual,
-// virtual-interface member) is a must. Power-on values (init_z, undriven_mask)
-// stay per instance: they are initializer data, not layout.
-void Backend::join_twin_slots() {
-    for (const std::vector<Signal>& set : facts_.unit_twins) {
-        bool has_z = false;
-        for (const Signal sig : set) {
-            has_z = has_z || slots_[static_cast<uint32_t>(sig)].has_z;
-        }
-        for (const Signal sig : set) {
-            SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
-            if (s.slot_ty == nullptr || s.is_string || s.is_agg || s.is_dynarr || s.is_queue || s.is_assoc) {
-                continue;
-            }
-            s.has_z      = s.four_state && has_z;
-            s.slot_ty    = slot_type(s.width, s.four_state, s.has_z);
-            s.storage_ty = array_storage_ty(s.ir_type, s.slot_ty);
-        }
-    }
-}
-
 // Builds the design's state types: per-signal slot / storage types, one struct per
 // module definition (own signals only), and the root `%clotho.state`. The NBA shadow
 // is a separate global, not part of any definition struct: staging is a backend
@@ -253,11 +231,6 @@ void Backend::build_state_types() {
     }
     nba_classify();
 
-    // A slot keeps its z word when the may-z analysis cannot prove it z-free
-    // or a pointer ABI needs z storage behind it.
-    const std::vector<bool> may_z =
-      config_.z_elision ? facts_.may_z : std::vector<bool>(sigs.size(), true);
-    const std::vector<bool>& ptr_arg = facts_.ptr_arg;
     // An undriven 4-state net powers up z (LRM 6.6); a partially-driven net uses this mask.
     const std::vector<bool>& undriven = facts_.undriven;
     vif_head_ord_.assign(sigs.size(), { ~0u, ~0u, ~0u }); // before any build_scope_struct
@@ -279,7 +252,7 @@ void Backend::build_state_types() {
                 slot.is_array   = true;
                 slot.elem_count = array_leaf_count(sigs[i].type);
             }
-            slot.storage_ty = array_storage_ty(sigs[i].type, slot.slot_ty);
+            slot.storage_ty = agg_storage_ty(sigs[i].type);
             continue;
         }
         // A `ref` actual of plain array type does NOT switch to aggregate storage: it
@@ -325,21 +298,17 @@ void Backend::build_state_types() {
         if (!slot.init_z && slot.four_state && !pmask.empty()) {
             slot.undriven_mask.assign(pmask.begin(), pmask.end());
         }
-        // A 4-state signal keeps its z word unless the analysis proves it never-z
-        // and none of: ptr_arg, vif_reachable, uniform_. Those take the canonical
-        // type-derived shape (LRM 25.9) so both sides of an alias agree.
         uniform_[i] = i < mod_.port_bound.size() && mod_.port_bound[i] != 0 && !facts_.vif_reachable[i] &&
                       !sigs[i].is_event && ty.kind != Type::Kind::UnpackedArray;
-        slot.has_z  = slot.four_state && (may_z[i] || slot.init_z || !slot.undriven_mask.empty() ||
-                                          ptr_arg[i] || facts_.vif_reachable[i] || uniform_[i] != 0);
-        slot.slot_ty = slot_type(slot.width, slot.four_state, slot.has_z);
+        slot.has_z   = lay.may_z;
+        slot.slot_ty = agg_leaf_slot_ty(leaf_type(sigs[i].type));
+        assert((slot.has_z || (!slot.init_z && slot.undriven_mask.empty())) && "a net at rest holds z (LRM 6.6)");
         if (ty.kind == Type::Kind::UnpackedArray) {
             slot.is_array   = true;
             slot.elem_count = array_leaf_count(sigs[i].type);
         }
-        slot.storage_ty = array_storage_ty(sigs[i].type, slot.slot_ty);
+        slot.storage_ty = agg_storage_ty(sigs[i].type);
     }
-    join_twin_slots();
 
     std::vector<llvm::Type*> root_fields;
     std::vector<bool>        claimed(sigs.size(), false);

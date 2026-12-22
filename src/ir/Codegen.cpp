@@ -24,6 +24,7 @@
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/Threading.h>
 
+#include "ir/NeverZ.h"
 #include "ir/ReactiveCheck.h"
 #include "ir/Verify.h"
 #include "ir/llvm/RuntimeBitcode.h"
@@ -225,9 +226,22 @@ llvm::Expected<llvm::orc::JITTargetMachineBuilder> host_target() {
     return llvm::orc::JITTargetMachineBuilder::detectHost();
 }
 
-BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
-                                      const llvm::TargetMachine& target, const SimulationConfig& config,
-                                      const LocResolver& resolve) {
+namespace {
+
+// The facts of `m`, with the types of its variables set to what they say about z.
+DesignFacts storage_facts(Module& m, const SimulationConfig& config) {
+    DesignFacts facts = analyze(m, AnalyzeOptions{ .value_bits = config.xz_audit });
+    mark_never_z(m, facts, config.z_elision);
+    return facts;
+}
+
+} // namespace
+
+BuiltDesign build_modules_unoptimized(Module&                    m,
+                                      llvm::LLVMContext&         ctx,
+                                      const llvm::TargetMachine& target,
+                                      const SimulationConfig&    config,
+                                      const LocResolver&         resolve) {
     assert_well_typed(m, resolve);
 
     auto root = std::make_unique<llvm::Module>("clotho.root", ctx);
@@ -243,7 +257,7 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
 
     BuiltDesign built;
     try {
-        Backend be(m, ctx, *root, config, resolve);
+        Backend be(m, storage_facts(m, config), ctx, *root, config, resolve);
         be.run();
         built.modules  = be.take_unit_modules();
         built.feedback     = be.take_feedback();
@@ -267,8 +281,11 @@ BuiltDesign build_modules_unoptimized(const Module& m, llvm::LLVMContext& ctx,
     return built;
 }
 
-BuiltDesign build_modules(const Module& m, llvm::LLVMContext& ctx, const llvm::TargetMachine& target,
-                          const SimulationConfig& config, const LocResolver& resolve) {
+BuiltDesign build_modules(Module&                    m,
+                          llvm::LLVMContext&         ctx,
+                          const llvm::TargetMachine& target,
+                          const SimulationConfig&    config,
+                          const LocResolver&         resolve) {
     auto built = build_modules_unoptimized(m, ctx, target, config, resolve);
     if (built.modules.empty()) {
         return {};
@@ -416,7 +433,7 @@ llvm::Error for_each_optimized_module(BuiltDesign&                       built,
     return llvm::Error::success();
 }
 
-SharedCodeCheck check_shared_code(const Module& m, const LocResolver& resolve) {
+SharedCodeCheck check_shared_code(Module& m, const LocResolver& resolve) {
     assert_well_typed(m, resolve);
     auto host = host_target();
     if (!host) {
@@ -437,7 +454,7 @@ SharedCodeCheck check_shared_code(const Module& m, const LocResolver& resolve) {
         return { SharedCodeCheck::Outcome::Refused, std::move(*refusal) };
     }
     try {
-        Backend be(m, ctx, root, config, resolve);
+        Backend be(m, storage_facts(m, config), ctx, root, config, resolve);
         be.run();
     } catch (const BackendError& e) {
         if (!e.message.starts_with("internal: the code shared by")) {
@@ -452,8 +469,11 @@ SharedCodeCheck check_shared_code(const Module& m, const LocResolver& resolve) {
     return {};
 }
 
-bool emit_llvm(const Module& m, llvm::raw_ostream& os, const SimulationConfig& config,
-               Timings* timings, const LocResolver& resolve) {
+bool emit_llvm(Module&                 m,
+               llvm::raw_ostream&      os,
+               const SimulationConfig& config,
+               Timings*                timings,
+               const LocResolver&      resolve) {
     const auto t_llvm = std::chrono::steady_clock::now();
     auto       host   = host_target();
     if (!host) {
@@ -492,8 +512,10 @@ bool emit_llvm(const Module& m, llvm::raw_ostream& os, const SimulationConfig& c
     return true;
 }
 
-bool emit_llvm_modules(const Module& m, std::vector<ModuleIr>& out, const SimulationConfig& config,
-                       const LocResolver& resolve) {
+bool emit_llvm_modules(Module&                 m,
+                       std::vector<ModuleIr>&  out,
+                       const SimulationConfig& config,
+                       const LocResolver&      resolve) {
     auto host = host_target();
     if (!host) {
         llvm::errs() << "llvm backend: cannot detect host target: " << llvm::toString(host.takeError())
@@ -593,7 +615,7 @@ llvm::Expected<llvm::SmallVector<char, 0>> generate_object(llvm::Module& module,
     return object;
 }
 
-bool emit_objects(const Module&                             m,
+bool emit_objects(Module&                                   m,
                   const std::string&                        dir,
                   std::vector<std::string>&                 objects,
                   const llvm::orc::JITTargetMachineBuilder& target,

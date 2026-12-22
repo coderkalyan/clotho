@@ -176,8 +176,11 @@ void set_trace_hook(TraceHook hook) {
 }
 #endif
 
-int run_jit(const Module& m, Timings* timings, const SimulationConfig& config,
-           std::span<const std::string_view> plusargs, const LocResolver& resolve) {
+int run_jit(Module&                           m,
+            Timings*                          timings,
+            const SimulationConfig&           config,
+            std::span<const std::string_view> plusargs,
+            const LocResolver&                resolve) {
     // LLVM compile phase: build the module (IR gen + coroutine/opt passes), then
     // below, JIT codegen triggered by looking up clotho_main.
     const auto t_llvm = std::chrono::steady_clock::now();
