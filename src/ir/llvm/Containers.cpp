@@ -62,7 +62,7 @@ Backend::ContainerFmt Backend::container_fmt(Ref container_type) {
     return cf;
 }
 
-// Built against the caller's exact `storage` LLVM type (agg_storage_ty mints a fresh StructType per call).
+// The power-on image of `type` in the layout `storage`.
 llvm::Constant* Backend::agg_proto_const(Ref type, llvm::Type* storage) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
@@ -97,10 +97,17 @@ llvm::Constant* Backend::agg_proto_const(Ref type, llvm::Type* storage) {
 
 // LRM 7.8.6, Table 7-1.
 llvm::GlobalVariable* Backend::agg_proto_global(Ref type) {
-    llvm::Type* st = agg_storage_ty(type);
-    return new llvm::GlobalVariable(env_->llmod, st, /*isConstant=*/true,
-                                    llvm::GlobalValue::InternalLinkage,
-                                    agg_proto_const(type, st), "clotho.agg.proto");
+    llvm::Type*            st = agg_storage_ty(type);
+    llvm::GlobalVariable*& gv = env_->agg_protos[st];
+    if (gv == nullptr) {
+        gv = new llvm::GlobalVariable(env_->llmod,
+                                      st,
+                                      /*isConstant=*/true,
+                                      llvm::GlobalValue::InternalLinkage,
+                                      agg_proto_const(type, st),
+                                      "clotho.agg.proto");
+    }
+    return gv;
 }
 
 llvm::Constant* Backend::elem_proto_const(const DynElem& e) {
@@ -321,7 +328,7 @@ llvm::Value* Backend::lv_handle_ptr(const Guarded& g, HandleUse use) {
     if (use == HandleUse::Mutate) {
         notify_container_mutation(g);
     }
-    const auto form = [&](const LValue& lv) { return lv.is_agg ? agg_slot_ptr(lv) : lv.base; };
+    const auto form = [&](const LValue& lv) { return slot_ptr(lv); };
     const auto sink = [&]() -> llvm::Value* {
         llvm::Value* s = handle_sink_global(g.handle_type);
         emit_handle_delete(s, g.handle_type);
@@ -589,7 +596,7 @@ void Backend::lower_dyn_array_shuffle(Index i) {
                   { lv_handle_ptr(lvalue_of(p.op), HandleUse::Mutate), elem_ops_global(p.type), rng_slot_ });
 }
 
-// LRM 7.4.5. `base` is advanced to the element itself (agg_slot_ptr ignores `elem_idx`).
+// LRM 7.4.5.
 LValue Backend::dyn_agg_elem_lvalue(const LValueInfo& container,
                                     const DynElem&    e,
                                     llvm::Value*      data,
@@ -625,8 +632,6 @@ LValue Backend::elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e) {
     lv.slot_ty     = e.slot_ty;
     lv.has_z       = e.has_z;
     lv.four_state  = e.four_state;
-    lv.array_ty    = llvm::ArrayType::get(e.slot_ty, 0);
-    lv.elem_idx    = b_.getInt32(0);
     lv.store_width = e.width;
     lv.bit_off     = b_.getInt64(0);
     lv.width       = e.width;
@@ -902,12 +907,10 @@ LValue Backend::container_elem_lvalue(llvm::Value*   handle,
         return dyn_agg_elem_lvalue(LValueInfo{}, e, data, phys);
     }
     LValue el;
-    el.base        = data;
+    el.base        = b_.CreateInBoundsGEP(e.slot_ty, data, cast(phys, 32, false));
     el.slot_ty     = e.slot_ty;
     el.has_z       = e.has_z;
     el.four_state  = e.four_state;
-    el.array_ty    = llvm::ArrayType::get(e.slot_ty, 0);
-    el.elem_idx    = cast(phys, 32, false);
     el.store_width = e.width;
     el.bit_off     = b_.getInt64(0);
     el.width       = e.width;
@@ -920,12 +923,10 @@ LValue Backend::tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value
         return dyn_agg_elem_lvalue(LValueInfo{}, e, data, idx);
     }
     LValue el;
-    el.base        = data;
+    el.base        = b_.CreateInBoundsGEP(e.slot_ty, data, cast(idx, 32, false));
     el.slot_ty     = e.slot_ty;
     el.has_z       = e.has_z;
     el.four_state  = e.four_state;
-    el.array_ty    = llvm::ArrayType::get(e.slot_ty, 0);
-    el.elem_idx    = cast(idx, 32, false);
     el.store_width = e.width;
     el.bit_off     = b_.getInt64(0);
     el.width       = e.width;

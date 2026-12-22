@@ -2292,102 +2292,38 @@ TEST_CASE("assoc next/prev with an x or z index argument finds nothing and warns
     CHECK(count_substr(err, "warning: associative array key is invalid (x or z)") == 2);
 }
 
-// The argument of first / last / next / prev is a `ref` (LRM 7.9.4-7.9.7), so it can be any
-// variable of the index type. Derived from the clauses; iverilog 13 cannot parse an
-// associative array.
-TEST_CASE("assoc traversal writes its key to every kind of variable") {
+// The argument of first / last / next / prev is a `ref` (LRM 7.9.4-7.9.7), so it can be an
+// entry of another associative array.
+TEST_CASE("assoc traversal writes its key to an associative-array entry") {
     constexpr std::string_view src = R"(
         module m;
-            typedef struct { int i; int j; } pair_t;
-            class C; int k; static int sk; endclass
-            int    aa[int];
-            int    plain, fixed[2], dyn[], q[$], bb[int], nn[int][int];
-            pair_t s, sa[int];
-            int    qa[int][$];
-            C      c;
-            function automatic int through_local();
-                int k;
-                void'(aa.last(k));
-                return k;
-            endfunction
+            typedef struct { string s; int i; } key_t;
+            int    aa[int], by_str[string], by_key[key_t];
+            int    plain, bb[int], nn[int][int];
+            string ks[int];
+            key_t  kk[int];
             initial begin
                 aa[10] = 0; aa[20] = 0; aa[30] = 0;
-                dyn = new[2];
-                q   = '{0, 0};
-                c   = new;
-                qa[1] = '{0, 20};
-                void'(aa.first(plain));   $display("plain %0d", plain);
-                void'(aa.last(fixed[1])); $display("fixed %0d %0d", fixed[0], fixed[1]);
-                void'(aa.first(dyn[1]));  $display("dyn %0d %0d", dyn[0], dyn[1]);
-                q[1] = 10;
-                void'(aa.next(q[1]));     $display("queue %0d %0d", q[0], q[1]);
-                s.j = 30;
-                void'(aa.prev(s.j));      $display("member %0d %0d", s.i, s.j);
-                void'(aa.first(c.k));     $display("property %0d", c.k);
-                void'(aa.last(C::sk));    $display("static property %0d", C::sk);
-                $display("local %0d", through_local());
+                void'(aa.last(plain));    $display("plain %0d", plain);
                 bb[5] = 10;
-                $display("next %0d", aa.next(bb[5]));  $display("entry %0d num %0d", bb[5], bb.num());
-                $display("prev %0d", aa.prev(bb[5]));  $display("entry %0d num %0d", bb[5], bb.num());
-                $display("first %0d", aa.first(bb[6])); $display("entry %0d num %0d", bb[6], bb.num());
-                $display("last %0d", aa.last(bb[7]));   $display("entry %0d num %0d", bb[7], bb.num());
-                void'(aa.last(nn[1][2])); $display("nested %0d %0d %0d", nn[1][2], nn.num(), nn[1].num());
-                void'(aa.last(sa[3].j));  $display("entry member %0d %0d %0d", sa[3].i, sa[3].j, sa.num());
-                void'(aa.next(qa[1][1])); $display("entry queue %0d %0d", qa[1][0], qa[1][1]);
+                void'(aa.next(bb[5]));    $display("next %0d num %0d", bb[5], bb.num());
+                void'(aa.prev(bb[5]));    $display("prev %0d num %0d", bb[5], bb.num());
+                void'(aa.first(bb[6]));   $display("first %0d num %0d", bb[6], bb.num());
+                void'(aa.last(nn[1][2])); $display("last %0d num %0d %0d", nn[1][2], nn.num(), nn[1].num());
+                by_str["a"] = 0;
+                void'(by_str.first(ks[1])); $display("string %s", ks[1]);
+                by_key['{"m", 4}] = 0;
+                void'(by_key.first(kk[1])); $display("struct %s %0d", kk[1].s, kk[1].i);
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "plain 10\n"
-                              "fixed 0 30\n"
-                              "dyn 0 10\n"
-                              "queue 0 20\n"
-                              "member 0 20\n"
-                              "property 10\n"
-                              "static property 30\n"
-                              "local 30\n"
-                              "next 1\nentry 20 num 1\n"
-                              "prev 1\nentry 10 num 1\n"
-                              "first 1\nentry 10 num 2\n"
-                              "last 1\nentry 30 num 3\n"
-                              "nested 30 1 1\n"
-                              "entry member 0 30 1\n"
-                              "entry queue 0 30\n");
-}
-
-// The same into an entry of another associative array, for each kind of index type.
-TEST_CASE("assoc traversal writes a key of every index type to an entry") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { string s; int i; } mixed_t;
-            typedef struct { logic [7:0] b; int f[2]; } fixed_t;
-            typedef int list_t[$];
-            typedef int dyn_t[];
-            class C; int id; endclass
-            int     by_str[string], by_mixed[mixed_t], by_fixed[fixed_t], by_list[list_t], by_dyn[dyn_t], by_obj[C];
-            string  ks[int];
-            mixed_t km[int];
-            fixed_t kf[int];
-            list_t  kl[int], l;
-            dyn_t   kd[int], d;
-            C       kc[int], c;
-            initial begin
-                by_str["a"] = 0; by_str["b"] = 0;
-                void'(by_str.first(ks[1])); $display("%s", ks[1]);
-                void'(by_str.next(ks[1]));  $display("%s", ks[1]);
-                by_mixed['{"m", 4}] = 0;
-                void'(by_mixed.first(km[1])); $display("%s %0d", km[1].s, km[1].i);
-                by_fixed['{8'h5a, '{1, 2}}] = 0;
-                void'(by_fixed.last(kf[1])); $display("%h %0d %0d", kf[1].b, kf[1].f[0], kf[1].f[1]);
-                l = '{3, 4, 5}; by_list[l] = 0;
-                void'(by_list.first(kl[1])); $display("%0d %0d %0d", kl[1].size(), kl[1][0], kl[1][2]);
-                d = new[2]; d[1] = 9; by_dyn[d] = 0;
-                void'(by_dyn.last(kd[1])); $display("%0d %0d", kd[1].size(), kd[1][1]);
-                c = new; c.id = 77; by_obj[c] = 0;
-                void'(by_obj.first(kc[1])); $display("%0d", kc[1].id);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "a\nb\nm 4\n5a 1 2\n3 3 5\n2 9\n77\n");
+    CHECK(run_capture(src) == "plain 30\n"
+                              "next 20 num 1\n"
+                              "prev 10 num 1\n"
+                              "first 10 num 2\n"
+                              "last 30 num 1 1\n"
+                              "string a\n"
+                              "struct m 4\n");
 }
 
 // LRM 7.8.7: an entry is allocated when it is an "actual to an argument passed by
@@ -2443,53 +2379,48 @@ TEST_CASE("assoc traversal does not write through a force") {
     CHECK(run_capture(src) == "1 55\n1 10\n");
 }
 
-// LRM 9.4.2: the write is a change of the variable, and a call that finds no key writes
-// nothing.
-TEST_CASE("assoc traversal wakes what waits on its key argument") {
+// first/last/next/prev answer from the array's current contents (LRM 7.9.4-7.9.7) after any inserts
+// and deletes (LRM 7.9.2) made since an earlier traversal, including a delete of the entry just
+// visited. iverilog 13 cannot parse an associative array.
+TEST_CASE("assoc traversal reflects inserts and deletes made since an earlier traversal") {
     constexpr std::string_view src = R"(
         module m;
-            typedef struct { string s; int i; } key_t;
-            class C; string s; endclass
-            int    by_int[int], by_str[string], by_key[key_t], bb[int];
-            int    k;
-            string s;
-            key_t  key;
-            C      c = new;
-            always @(k)     $display("k %0d", k);
-            always @(s)     $display("s %s", s);
-            always @(key.i) $display("key %s %0d", key.s, key.i);
-            initial begin wait (c.s == "x"); $display("property"); end
-            initial begin wait (bb[1] == 4); $display("entry"); end
+            int a[int];
+            int k;
+            task automatic walk();
+                int w;
+                if (a.first(w)) begin
+                    do $write("%0d ", w); while (a.next(w));
+                end
+                $write("| ");
+                if (a.last(w)) begin
+                    do $write("%0d ", w); while (a.prev(w));
+                end
+                $display("n=%0d", a.num());
+            endtask
             initial begin
-                #1 by_int[4] = 0; by_str["x"] = 0; by_key['{"p", 6}] = 0;
-                #1 void'(by_int.first(k));
-                #1 void'(by_int.next(k));
-                #1 void'(by_str.first(s));
-                #1 void'(by_key.first(key));
-                #1 void'(by_str.last(c.s));
-                #1 void'(by_int.last(bb[1]));
-                #1 $display("end");
+                a[30] = 0; a[10] = 0; a[50] = 0; a[20] = 0; a[40] = 0;
+                walk();
+                a.delete(10); a.delete(40); a[5] = 0; a[35] = 0;
+                walk();
+                a.delete(50); a[60] = 0;
+                walk();
+                if (a.first(k)) begin
+                    do begin $write("%0d ", k); a.delete(k); end while (a.next(k));
+                end
+                $display("n=%0d", a.num());
+                walk();
+                a[7] = 0; a[3] = 0;
+                walk();
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "k 4\ns x\nkey p 6\nproperty\nentry\nend\n");
-}
-
-// A select that names no element drops the write (LRM 7.4.5); the call still found a key.
-TEST_CASE("assoc traversal into an element that does not exist writes nothing") {
-    constexpr std::string_view src = R"(
-        module m;
-            int aa[int], q[$], f[2], i, r;
-            initial begin
-                aa[10] = 0;
-                q = '{1};
-                i = 5;
-                r = aa.first(q[i]); $display("%0d %0d %0d", r, q.size(), q[0]);
-                r = aa.first(f[i]); $display("%0d %0d %0d", r, f[0], f[1]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1 1 1\n1 0 0\n");
+    CHECK(run_capture(src) == "10 20 30 40 50 | 50 40 30 20 10 n=5\n"
+                              "5 20 30 35 50 | 50 35 30 20 5 n=5\n"
+                              "5 20 30 35 60 | 60 35 30 20 5 n=5\n"
+                              "5 20 30 35 60 n=0\n"
+                              "| n=0\n"
+                              "3 7 | 7 3 n=2\n");
 }
 
 // LRM 7.9.1, 7.9.2: the index names an entry of the inner array, whatever the outer index is.

@@ -571,39 +571,27 @@ void Backend::emit_block_commit_body(uint32_t id) {
         llvm::Value*      old_z    = nullptr;
         llvm::Value*      new_z    = nullptr;
 
-        if (!bs.dynamic && bs.mask.isAllOnes()) {
-            // Whole-signal (or full-width) target: copy the planes directly.
-            new_mm = b_.CreateLoad(mmty, sh_mm);
-            b_.CreateStore(new_mm, live_mm);
-            if (s.has_z) {
-                old_z = b_.CreateLoad(zty, live_z);
-                new_z = b_.CreateLoad(zty, sh_z);
-                b_.CreateStore(new_z, live_z);
-            }
-        } else {
-            // Masked RMW: mask is a compile-time immediate for a static-select
-            // target, or the runtime dirty field for a dynamic-select one.
-            llvm::Value* maskw = bs.dynamic
-                                   ? static_cast<llvm::Value*>(b_.CreateLoad(zty, shadow_ptr(s, s.sh_mask_field)))
-                                   : static_cast<llvm::Value*>(llvm::ConstantInt::get(zty, bs.mask));
-            // A 2-state (iW) word masks directly; a packed (i2W) word replicates
-            // the W-bit mask into both must|may halves.
-            llvm::Value* mm_mask = !s.four_state ? maskw
-                                                 : b_.CreateOr(b_.CreateZExt(maskw, mmty),
-                                                               b_.CreateShl(b_.CreateZExt(maskw, mmty),
-                                                                            llvm::ConstantInt::get(mmty, W)));
-            llvm::Value* sh_mm_v = b_.CreateLoad(mmty, sh_mm);
-            new_mm = b_.CreateOr(b_.CreateAnd(old_mm, b_.CreateNot(mm_mask)), b_.CreateAnd(sh_mm_v, mm_mask));
-            b_.CreateStore(new_mm, live_mm);
-            if (s.has_z) {
-                old_z                = b_.CreateLoad(zty, live_z);
-                llvm::Value* sh_z_v  = b_.CreateLoad(zty, sh_z);
-                new_z = b_.CreateOr(b_.CreateAnd(old_z, b_.CreateNot(maskw)), b_.CreateAnd(sh_z_v, maskw));
-                b_.CreateStore(new_z, live_z);
-            }
-            if (bs.dynamic) {
-                b_.CreateStore(zero(W), shadow_ptr(s, s.sh_mask_field)); // clear for next instant
-            }
+        // Masked RMW: mask is a compile-time immediate for a static-select
+        // target, or the runtime dirty field for a dynamic-select one.
+        llvm::Value* maskw = bs.dynamic ? static_cast<llvm::Value*>(b_.CreateLoad(zty, shadow_ptr(s, s.sh_mask_field)))
+                                        : static_cast<llvm::Value*>(llvm::ConstantInt::get(zty, bs.mask));
+        // A 2-state (iW) word masks directly; a packed (i2W) word replicates
+        // the W-bit mask into both must|may halves.
+        llvm::Value* mm_mask =
+          !s.four_state ? maskw
+                        : b_.CreateOr(b_.CreateZExt(maskw, mmty),
+                                      b_.CreateShl(b_.CreateZExt(maskw, mmty), llvm::ConstantInt::get(mmty, W)));
+        llvm::Value* sh_mm_v = b_.CreateLoad(mmty, sh_mm);
+        new_mm               = b_.CreateOr(b_.CreateAnd(old_mm, b_.CreateNot(mm_mask)), b_.CreateAnd(sh_mm_v, mm_mask));
+        b_.CreateStore(new_mm, live_mm);
+        if (s.has_z) {
+            old_z               = b_.CreateLoad(zty, live_z);
+            llvm::Value* sh_z_v = b_.CreateLoad(zty, sh_z);
+            new_z               = b_.CreateOr(b_.CreateAnd(old_z, b_.CreateNot(maskw)), b_.CreateAnd(sh_z_v, maskw));
+            b_.CreateStore(new_z, live_z);
+        }
+        if (bs.dynamic) {
+            b_.CreateStore(zero(W), shadow_ptr(s, s.sh_mask_field)); // clear for next instant
         }
         // The wake a blocking store to this signal makes (edge facts, the buckets of
         // its instance's record, `<= @e` triggers), then its dump-var touch, which
@@ -859,7 +847,7 @@ bool Backend::is_intra_target(Signal sig) const {
 
 // Until the delay elapses, the record may hold the only reference to the object it carries (LRM 9.4.5).
 bool Backend::intra_rec_rooted(const SignalSlot& s) {
-    return (s.is_agg || s.is_array) && queries_.reaches_class_handle(s.ir_type);
+    return (s.is_agg || s.is_array) && queries_->reaches_class_handle(s.ir_type);
 }
 
 // A pad aligns the payload so the collector can scan the handle at a word boundary (intra_agg_payload).
@@ -1004,27 +992,14 @@ void Backend::lower_store(const LValue& lv, Plane rhs) {
     llvm::Value*   mp      = lv_mm_ptr(lv);
 
     if (!lv.four_state) {
-        llvm::Value* v = must_of(rhs, false);
-        if (selects_whole(lv)) {
-            b_.CreateStore(v, mp);
-            return;
-        }
+        llvm::Value* v    = must_of(rhs, false);
         llvm::Value* old  = b_.CreateLoad(int_ty(s_width), mp);
         llvm::Value* mask = store_mask(lv, s_width);
         b_.CreateStore(merge_sel(old, v, lv, s_width, mask), mp);
         return;
     }
 
-
     // A never-z slot drops the RHS z plane (may-z analysis proved it zero).
-    if (selects_whole(lv)) {
-        b_.CreateStore(rhs.mm, mp);
-        if (lv.has_z) {
-            b_.CreateStore(rhs.z, lv_z_ptr(lv));
-        }
-        return;
-    }
-
     llvm::Value* zp  = lv.has_z ? lv_z_ptr(lv) : nullptr;
     const Plane  old = { b_.CreateLoad(int_ty(2 * s_width), mp),
                          lv.has_z ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(s_width), zp))
@@ -1045,7 +1020,7 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
 
     // Runtime-path aggregate NBA is rejected in nba_classify; this path is always static.
     if (lv.is_agg) {
-        const int      k = agg_static_leaf_index(s, lv.agg_field_path);
+        const int      k = agg_static_leaf_index(s, lv.path);
         const AggLeaf& m = s.static_leaves[static_cast<uint32_t>(k)];
         if (!m.four_state) {
             b_.CreateStore(must_of(rhs, false), shadow_ptr(s, m.sh_mm_field));
@@ -1153,9 +1128,6 @@ void Backend::wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s) {
 // LRM 11.5.1: a select that hangs over its container writes only the bits inside.
 // Precondition: site is static (constant bit_off).
 llvm::APInt Backend::site_const_mask(const LValueInfo& lv, const SignalSlot& s) const {
-    if (lv.width == s.width && is_zero_const(lv.bit_off)) {
-        return llvm::APInt::getAllOnes(s.width);
-    }
     if (const auto* m = llvm::dyn_cast_or_null<llvm::ConstantInt>(lv.range_mask)) {
         return m->getValue();
     }
@@ -1166,9 +1138,12 @@ llvm::APInt Backend::site_const_mask(const LValueInfo& lv, const SignalSlot& s) 
                    : llvm::APInt(s.width, 0);
 }
 
-int Backend::agg_static_leaf_index(const SignalSlot& s, const std::vector<uint32_t>& fpath) const {
+int Backend::agg_static_leaf_index(const SignalSlot& s, const std::vector<PathStep>& path) const {
+    const auto same_field = [](const PathStep& step, uint32_t field) {
+        return step.kind == PathStep::Kind::Field && llvm::cast<llvm::ConstantInt>(step.index)->getZExtValue() == field;
+    };
     for (uint32_t k = 0; k < s.static_leaves.size(); ++k) {
-        if (s.static_leaves[k].path == fpath) {
+        if (std::ranges::equal(path, s.static_leaves[k].path, same_field)) {
             return static_cast<int>(k);
         }
     }
@@ -1389,7 +1364,7 @@ uint32_t Backend::agg_max_leaf_bytes(Ref type) {
 // Deferred aggregate-NBA record: { ptr dest_slot, i32 nbytes, [i32 pad,] [max x i8] payload [, mask] }.
 // Pad aligns payload so a handle leaf is at a word boundary for the collector (same reason as intra_agg_payload).
 bool Backend::agg_rec_rooted(const SignalSlot& s) {
-    return queries_.reaches_class_handle(s.ir_type);
+    return queries_->reaches_class_handle(s.ir_type);
 }
 
 uint32_t Backend::agg_rec_payload(const SignalSlot& s) {
@@ -1425,20 +1400,6 @@ llvm::Value* Backend::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     return dir == ArgDir::In ? agg_read_ptr(r, type) : agg_place_ptr(r, type);
 }
 
-llvm::Value* Backend::agg_slot_ptr(const LValue& lv) {
-    if (lv.is_assoc) {
-        throw BackendError{ "whole unpacked struct / array value of an associative "
-                            "array in this context is not supported" };
-    }
-    std::vector<llvm::Value*> idx;
-    idx.reserve(lv.agg_path.size() + 1);
-    idx.push_back(b_.getInt32(0));
-    for (llvm::Value* step : lv.agg_path) {
-        idx.push_back(step);
-    }
-    return b_.CreateInBoundsGEP(lv.root_ty, lv.base, idx);
-}
-
 void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
     emit_trace_nba(nullptr, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_AGG);
     const SignalSlot& s      = slot_of(lv.sig);
@@ -1448,7 +1409,7 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
     auto*             rt     = agg_rec_ty(s);
     const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value* rec = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot), { agg_id_value(lv.sig), b_.getInt32(stride) });
-    b_.CreateAlignedStore(agg_slot_ptr(lv), b_.CreateStructGEP(rt, rec, 0), a1);
+    b_.CreateAlignedStore(slot_ptr(lv), b_.CreateStructGEP(rt, rec, 0), a1);
     const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
     b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 1), a1);
 
@@ -1661,7 +1622,7 @@ void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructTy
     const uint32_t    W  = lv.store_width;
     const llvm::Align a1{ 1 };
     auto*             i8 = b_.getInt8Ty();
-    b_.CreateAlignedStore(agg_slot_ptr(lv), b_.CreateStructGEP(rt, rec, 6), a1);
+    b_.CreateAlignedStore(slot_ptr(lv), b_.CreateStructGEP(rt, rec, 6), a1);
     const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
     b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 7), a1);
 
@@ -1724,14 +1685,6 @@ void Backend::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks
         b_.CreateCall(RUNTIME_FN(rt_intra_now), { rec });
     };
 
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-        if (c->isZero()) {
-            immediate();
-        } else {
-            schedule();
-        }
-        return;
-    }
     auto* zbb   = llvm::BasicBlock::Create(ctx_, "intra.zero", fn_);
     auto* nzbb  = llvm::BasicBlock::Create(ctx_, "intra.sched", fn_);
     auto* contb = llvm::BasicBlock::Create(ctx_, "intra.armed", fn_);
@@ -1842,24 +1795,15 @@ void Backend::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks)
     };
     auto immediate = [&] { b_.CreateCall(RUNTIME_FN(rt_inertial_cb), { rec, nullp }); };
 
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ticks)) {
-        if (c->isZero()) {
-            immediate();
-        } else {
-            schedule();
-        }
-        b_.CreateBr(contb);
-    } else {
-        auto* zbb  = llvm::BasicBlock::Create(ctx_, "inertial.zero", fn_);
-        auto* nzbb = llvm::BasicBlock::Create(ctx_, "inertial.sched", fn_);
-        b_.CreateCondBr(b_.CreateICmpEQ(ticks, b_.getInt64(0)), zbb, nzbb);
-        b_.SetInsertPoint(zbb);
-        immediate();
-        b_.CreateBr(contb);
-        b_.SetInsertPoint(nzbb);
-        schedule();
-        b_.CreateBr(contb);
-    }
+    auto* zbb  = llvm::BasicBlock::Create(ctx_, "inertial.zero", fn_);
+    auto* nzbb = llvm::BasicBlock::Create(ctx_, "inertial.sched", fn_);
+    b_.CreateCondBr(b_.CreateICmpEQ(ticks, b_.getInt64(0)), zbb, nzbb);
+    b_.SetInsertPoint(zbb);
+    immediate();
+    b_.CreateBr(contb);
+    b_.SetInsertPoint(nzbb);
+    schedule();
+    b_.CreateBr(contb);
     b_.SetInsertPoint(contb);
 }
 

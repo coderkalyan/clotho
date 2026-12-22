@@ -10,6 +10,7 @@ std::vector<std::unique_ptr<llvm::Module>> Backend::take_unit_modules() {
 void Backend::run() {
     // Must precede build_state_types.
     facts_ = analyze(mod_, AnalyzeOptions{ .value_bits = config_.xz_audit });
+    queries_.emplace(mod_, facts_.uses.process_randstate);
     if (config_.xz_audit) {
         for (size_t k = 0; k < facts_.process_values.size(); ++k) {
             audit_bits_.emplace(&mod_.processes()[k].ir, &facts_.process_values[k]);
@@ -23,8 +24,7 @@ void Backend::run() {
     }
     build_state_types();
     build_rng_global();  // before any body: every call site passes an RNG pointer
-    build_wheel_global(); // before any body: a function reads the clock from it
-    build_rng_fns();         // before compute_fusion_groups: gates thunk eligibility
+    build_wheel_global();    // before any body: a function reads the clock from it
     build_sched_flags();     // before compute_fusion_groups: a group is a list of def-local process ordinals
     compute_subscription_order();
     compute_fusion_groups(); // before build_wait_queues: bucket capacities count schedule-group subscriptions
@@ -38,7 +38,6 @@ void Backend::run() {
     if (stat_on(config_.stats, Stat::CombFuse)) {
         report_comb_fuse_stat();
     }
-    may_finish_ = queries_.compute_may_finish(); // before any body: lower_call reads it
     // LRM 16.4.2. Standalone runtime-ramped bodies publish null so they never inherit a stale generation.
     if (std::any_of(facts_.fn_gen.begin(), facts_.fn_gen.end(), [](uint8_t v) { return v != 0; }) ||
         std::any_of(facts_.processes.begin(), facts_.processes.end(),
@@ -70,26 +69,22 @@ void Backend::run() {
     design_uses_defer_    = facts_.uses.defer;    // gates the deferred-assertion flushes
     design_uses_disable_  = facts_.uses.disable;
     // LRM 24.3. Enabled when a design can fork (needed for program descendant termination).
-    design_uses_process_ = facts_.uses.process || (queries_.has_program_initial() && queries_.design_forks());
+    design_uses_process_ = facts_.uses.process || (queries_->has_program_initial() && queries_->design_forks());
     design_uses_suspend_ = facts_.uses.process_suspend;
     design_uses_status_  = facts_.uses.process_status;
     // LRM 4.4.2.5, 4.4.2.7, 24.3.
-    design_uses_reactive_ = facts_.uses.reactive || queries_.has_observed() || queries_.has_program() || queries_.has_renba();
+    design_uses_reactive_ =
+      facts_.uses.reactive || queries_->has_observed() || queries_->has_program() || queries_->has_renba();
     // LRM 24.3.1.
-    design_uses_reactive_cont_ = queries_.has_reactive_continuous();
+    design_uses_reactive_cont_ = queries_->has_reactive_continuous();
     if (design_uses_reactive_) {
-        // Must precede declare_function because build_shared_home_fns affects task signatures.
-        queries_.build_reactive_fns();
-        reject_unsupported_reactive_code(); // after build_reactive_fns: walks its classification
-        queries_.build_program_fns();
-        queries_.build_shared_home_fns(); // after both: intersects their two closures
         build_program_instances();
         build_program_exit_owners(); // after build_program_instances: seeds from its partition
         ensure_reactive_queue();
         if (design_uses_reactive_cont_) {
             ensure_reactive_cont_queue();
         }
-        if (queries_.reactive_has_delay()) {
+        if (queries_->reactive_has_delay()) {
             ensure_re_inactive_queue();
         }
     }

@@ -173,7 +173,7 @@ void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     for (const Signal sig : defined) {
         const auto si = static_cast<uint32_t>(sig);
         for (uint32_t e = 0; e < 3; ++e) {
-            if (vif_wait_[si][e]) {
+            if (facts_.vif_wait[si][e]) {
                 vif_head_ord_[si][e] = static_cast<uint32_t>(fields.size()) -
                                        anchors_[aid].vif_head_base;
                 fields.push_back(event_obj_ty());
@@ -184,7 +184,7 @@ void Backend::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     uint32_t nflags     = 0;
     for (const Signal sig : defined) {
         SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
-        any_handle    = any_handle || queries_.reaches_class_handle(s.ir_type);
+        any_handle    = any_handle || queries_->reaches_class_handle(s.ir_type);
         nflags += assign_gc_flags(s, nflags);
     }
     const uint32_t cards_field = add_gc_cards(fields, any_handle);
@@ -234,8 +234,7 @@ void Backend::join_twin_slots() {
             }
             s.has_z      = s.four_state && has_z;
             s.slot_ty    = slot_type(s.width, s.four_state, s.has_z);
-            s.storage_ty = s.is_array ? static_cast<llvm::Type*>(llvm::ArrayType::get(s.slot_ty, s.elem_count))
-                                      : s.slot_ty;
+            s.storage_ty = array_storage_ty(s.ir_type, s.slot_ty);
         }
     }
 }
@@ -249,9 +248,8 @@ void Backend::build_state_types() {
     slots_.resize(sigs.size());
     // Before classification: which members a handle nonblocking-writes decides
     // their staging path, and every writer of such a member must agree on it.
-    collect_vif_nba();
     for (uint32_t i = 0; i < sigs.size(); ++i) {
-        slots_[i].vif_rec = vif_nba_[i];
+        slots_[i].vif_rec = facts_.vif_nba[i];
     }
     nba_classify();
 
@@ -262,7 +260,7 @@ void Backend::build_state_types() {
     const std::vector<bool>& ptr_arg = facts_.ptr_arg;
     // An undriven 4-state net powers up z (LRM 6.6); a partially-driven net uses this mask.
     const std::vector<bool>& undriven = facts_.undriven;
-    collect_vif_waits();
+    vif_head_ord_.assign(sigs.size(), { ~0u, ~0u, ~0u }); // before any build_scope_struct
     uniform_.assign(sigs.size(), 0);
 
     for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -280,15 +278,13 @@ void Backend::build_state_types() {
             if (ty.kind == Type::Kind::UnpackedArray) {
                 slot.is_array   = true;
                 slot.elem_count = array_leaf_count(sigs[i].type);
-                slot.storage_ty = llvm::ArrayType::get(slot.slot_ty, slot.elem_count);
-            } else {
-                slot.storage_ty = slot.slot_ty;
             }
+            slot.storage_ty = array_storage_ty(sigs[i].type, slot.slot_ty);
             continue;
         }
         // A `ref` actual of plain array type does NOT switch to aggregate storage: it
-        // keeps flat storage because a flat `[N x slot]` over canonical element slots
-        // is byte-identical to the canonical mirror, so both sides compute the same address.
+        // keeps its own storage because over canonical element slots that is the
+        // canonical mirror, so both sides compute the same address.
         if (needs_agg_storage(sigs[i].type) ||
             (sigs[i].force_agg && is_agg_abi(sigs[i].type))) {
             slot.is_agg     = true;
@@ -340,10 +336,8 @@ void Backend::build_state_types() {
         if (ty.kind == Type::Kind::UnpackedArray) {
             slot.is_array   = true;
             slot.elem_count = array_leaf_count(sigs[i].type);
-            slot.storage_ty = llvm::ArrayType::get(slot.slot_ty, slot.elem_count);
-        } else {
-            slot.storage_ty = slot.slot_ty;
         }
+        slot.storage_ty = array_storage_ty(sigs[i].type, slot.slot_ty);
     }
     join_twin_slots();
 
@@ -445,7 +439,7 @@ void Backend::build_state_types() {
             if (claimed[i]) {
                 continue;
             }
-            any_handle = any_handle || queries_.reaches_class_handle(slots_[i].ir_type);
+            any_handle = any_handle || queries_->reaches_class_handle(slots_[i].ir_type);
             nflags += assign_gc_flags(slots_[i], nflags);
         }
         root_cards_field_ = add_gc_cards(root_fields, any_handle);
@@ -516,7 +510,7 @@ bool Backend::holds_gc_container(Ref type) {
         const Ref r = work.back();
         work.pop_back();
         if (types::is_container(mod_.pool, r)) {
-            if (queries_.reaches_class_handle(r)) {
+            if (queries_->reaches_class_handle(r)) {
                 return true;
             }
             continue;
@@ -861,47 +855,43 @@ llvm::GlobalVariable* Backend::shadow_base_gv() {
     return sym(shadow_base_gv_);
 }
 
+// The GEP indices from `lv.base` to the place.
+std::vector<llvm::Value*> Backend::path_indices(const LValue& lv) {
+    std::vector<llvm::Value*> idx;
+    idx.reserve(lv.path.size() + 2);
+    idx.push_back(b_.getInt32(0));
+    for (const PathStep& step : lv.path) {
+        idx.push_back(step.index);
+    }
+    return idx;
+}
+
 llvm::Value* Backend::lv_field_ptr(const LValue& lv, uint32_t field) {
-    if (lv.is_agg) {
-        // Struct fields and array indices are both GEP index operands.
-        std::vector<llvm::Value*> idx;
-        idx.reserve(lv.agg_path.size() + 2);
-        idx.push_back(b_.getInt32(0));
-        for (llvm::Value* step : lv.agg_path) {
-            idx.push_back(step);
-        }
-        idx.push_back(b_.getInt32(field));
-        return b_.CreateInBoundsGEP(lv.root_ty, lv.base, idx);
+    if (lv.path.empty()) {
+        return b_.CreateStructGEP(lv.slot_ty, lv.base, field);
     }
-    if (lv.array_ty != nullptr) {
-        llvm::Value* idx = lv.elem_idx != nullptr ? lv.elem_idx : b_.getInt32(0);
-        return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), idx, b_.getInt32(field) });
-    }
-    return b_.CreateStructGEP(lv.slot_ty, lv.base, field);
+    std::vector<llvm::Value*> idx = path_indices(lv);
+    idx.push_back(b_.getInt32(field));
+    return b_.CreateInBoundsGEP(lv.root_ty, lv.base, idx);
 }
 
 llvm::Value* Backend::slot_ptr(const LValue& lv) {
-    if (lv.is_agg) {
-        return agg_slot_ptr(lv);
+    if (lv.is_assoc) {
+        throw BackendError{ "whole unpacked struct / array value of an associative "
+                            "array in this context is not supported" };
     }
-    if (lv.array_ty != nullptr) {
-        llvm::Value* idx = lv.elem_idx != nullptr ? lv.elem_idx : b_.getInt32(0);
-        return b_.CreateInBoundsGEP(lv.array_ty, lv.base, { b_.getInt32(0), idx });
-    }
-    return lv.base;
+    return lv.path.empty() ? lv.base : b_.CreateInBoundsGEP(lv.root_ty, lv.base, path_indices(lv));
 }
 
-// `sel` rooted at the slot `slot` itself: the path and the element index it carried
-// were spent forming `slot`, so none is left to apply to it.
+// `sel` rooted at the slot `slot` itself: the path it carried was spent forming
+// `slot`, so none is left to apply to it.
 LValue Backend::slot_lvalue(const LValueInfo& sel, llvm::Value* slot) {
     LValue lv;
     static_cast<LValueInfo&>(lv) = sel;
     lv.base                      = slot;
-    lv.array_ty                  = nullptr;
-    lv.elem_idx                  = nullptr;
     lv.is_agg                    = false;
-    lv.root_ty                   = nullptr;
-    lv.agg_path.clear();
+    lv.root_ty                   = lv.slot_ty;
+    lv.path.clear();
     return lv;
 }
 
@@ -1189,7 +1179,7 @@ void Backend::build_ports() {
             for (uint32_t e = 0; e < 3; ++e) {
                 f.sta[e] = f.sta[e] || sched_state_.sta_has[si][e];
                 f.dyn[e] = f.dyn[e] || sched_state_.wait_dyn_gv[si][e] != nullptr;
-                f.vif[e] = f.vif[e] || vif_wait_[si][e];
+                f.vif[e] = f.vif[e] || facts_.vif_wait[si][e];
             }
             for (uint32_t k = 0; k < kIdFamilies; ++k) {
                 f.id[k] = f.id[k] || id_has_[si][k];
@@ -1410,7 +1400,7 @@ void Backend::build_instance_ctx_layout() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
     any_defer_ = std::any_of(facts_.processes.begin(), facts_.processes.end(),
                              [](const auto& p) { return p.gen_counter; });
-    const bool any_rng = std::any_of(rng_procs_.begin(), rng_procs_.end(), [](bool b) { return b; });
+    const bool any_rng = queries_->any_proc_draws_rng();
     auto* i32 = b_.getInt32Ty();
     // Per unit, not per state type: two units can lay their own signals out
     // alike (the same definition at different parameters) yet import different
@@ -1422,7 +1412,7 @@ void Backend::build_instance_ctx_layout() {
         a.n_fbind        = static_cast<uint32_t>(a.fn_externs.size());
         a.n_defer        = any_defer_ ? a.n_blk : 0;
         a.n_proc         = design_uses_process_ || any_rng ? a.n_blk : 0;
-        a.n_prog         = queries_.has_program_initial() ? 1 : 0;
+        a.n_prog         = queries_->has_program_initial() ? 1 : 0;
         a.n_port         = static_cast<uint32_t>(ty_ports_[a.ty].size());
         a.ctx_blk_base   = kCtxFixed;
         a.ctx_wake_base  = a.ctx_blk_base + a.n_blk;

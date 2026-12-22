@@ -145,10 +145,6 @@ llvm::Value* Backend::integral_key_valid(Plane pl, bool four) {
         return nullptr;
     }
     llvm::Value* ux = any_unknown(pl, four);
-    // A literal x/z key folds `any_unknown()` to constant true.
-    if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(ux)) {
-        return c->isZero() ? nullptr : b_.getInt1(false); // statically good / statically invalid
-    }
     return b_.CreateNot(ux);
 }
 
@@ -337,8 +333,6 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     el.slot_ty     = lv.slot_ty;
     el.has_z       = lv.has_z;
     el.four_state  = lv.four_state;
-    el.array_ty    = llvm::ArrayType::get(lv.slot_ty, 0);
-    el.elem_idx    = b_.getInt32(0);
     el.store_width = lv.store_width;
     // Preserve accumulated bit_off/width/mask when resolving a deferred place.
     el.bit_off          = lv.bit_off;
@@ -466,7 +460,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
         // The call writes the key it finds, whose handles the collector has to learn of. A
         // barrier for a key that is then not found costs the collector a look, no more.
         uint64_t key_bytes = sizeof(void*);
-        if (queries_.reaches_class_handle(info.key_ty)) {
+        if (queries_->reaches_class_handle(info.key_ty)) {
             key_bytes = std::max<uint64_t>(2 * sizeof(void*),
                                            env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(info.key_ty)));
         }

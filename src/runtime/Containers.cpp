@@ -930,20 +930,6 @@ struct AssocKeyLess {
         }
         return a.size() < b.size();
     }
-    // The typed overloads (both pointer, plus the heterogeneous span forms for
-    // lower/upper_bound) all reduce to the same span compare.
-    template <class S>
-    bool operator()(const S* a, const S* b) const {
-        return less(*a, *b);
-    }
-    template <class S>
-    bool operator()(const S* a, std::string_view b) const {
-        return less(*a, b);
-    }
-    template <class S>
-    bool operator()(std::string_view a, const S* b) const {
-        return less(a, *b);
-    }
 };
 
 // The alloc site of the associative-array operation currently in flight. A
@@ -1016,28 +1002,127 @@ using EntryMap = ankerl::unordered_dense::map<Key, SlotVec, KeyHash, KeyEqual,
                                               CheckedAlloc<std::pair<Key, SlotVec>>>;
 
 struct AssocMap {
-    EntryMap                                          entries;
-    std::vector<const Key*, CheckedAlloc<const Key*>> sorted;
-    bool                                              sorted_valid = false;
+    EntryMap entries;
+    // Traversal index (docs/design/containers.md): while `order_valid`, `order[head..]` holds the
+    // position in `entries` of every key, in ascending key order. Positions, not key addresses:
+    // growth relocates every Key, and an erase moves only the last entry, into the hole.
+    std::vector<uint32_t, CheckedAlloc<uint32_t>> order;
+    size_t                                        head        = 0;
+    bool                                          order_valid = false;
+#ifdef CLOTHO_EXTRA_ASSERTS
+    size_t ops_since_check = 0;
+#endif
     // The `'{default: v}` value (LRM 7.9.11), returned by a read of an absent
     // key. Per-array state rather than an entry, so it is invisible to
     // num/exists/first/next and survives a.delete().
     SlotVec default_slot;
     bool    has_default = false;
 
-    void invalidate() { sorted_valid = false; }
+    const Key& key_at(uint32_t pos) const {
+        return entries.values()[pos].first;
+    }
 
-    const std::vector<const Key*, CheckedAlloc<const Key*>>& sorted_keys() {
-        if (!sorted_valid) {
-            sorted.clear();
-            sorted.reserve(entries.size());
-            for (const auto& kv : entries) {
-                sorted.push_back(&kv.first);
-            }
-            std::sort(sorted.begin(), sorted.end(), AssocKeyLess{});
-            sorted_valid = true;
+    void drop_order() {
+        order.clear();
+        head        = 0;
+        order_valid = false;
+    }
+
+    void ensure_order() {
+        if (order_valid) {
+            return;
         }
-        return sorted;
+        assert(entries.size() < UINT32_MAX && "entry positions are 32-bit");
+        const auto n = static_cast<uint32_t>(entries.size());
+        order.resize(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            order[i] = i;
+        }
+        std::sort(order.begin(), order.end(), [this](uint32_t a, uint32_t b) {
+            return AssocKeyLess::less(key_at(a), key_at(b));
+        });
+        head        = 0;
+        order_valid = true;
+        check_order(true);
+    }
+
+    size_t lower_bound(std::string_view k) const {
+        const auto first = order.begin() + static_cast<ptrdiff_t>(head);
+        return static_cast<size_t>(
+          std::partition_point(first, order.end(), [&](uint32_t p) { return AssocKeyLess::less(key_at(p), k); }) -
+          order.begin());
+    }
+    size_t upper_bound(std::string_view k) const {
+        const auto first = order.begin() + static_cast<ptrdiff_t>(head);
+        return static_cast<size_t>(
+          std::partition_point(first, order.end(), [&](uint32_t p) { return !AssocKeyLess::less(k, key_at(p)); }) -
+          order.begin());
+    }
+    size_t order_end() const {
+        return order.size();
+    }
+    const Key* key_in_order(size_t i) const {
+        return &key_at(order[i]);
+    }
+
+    // The entry at dense position `pos` was just appended.
+    void order_insert(uint32_t pos) {
+        if (!order_valid) {
+            return;
+        }
+        const size_t at = lower_bound(key_at(pos));
+        if (at == head && head > 0) {
+            order[--head] = pos;
+        } else {
+            order.insert(order.begin() + static_cast<ptrdiff_t>(at), pos);
+        }
+        check_order(false);
+    }
+
+    // Call before `entries.erase` of the entry at dense position `pos`: the erase moves the
+    // last entry into `pos`, and this repairs the index for both. The index is consistent
+    // again only after the erase, so the check is the caller's, after it.
+    void order_erase(uint32_t pos) {
+        if (!order_valid) {
+            return;
+        }
+        const size_t at = lower_bound(key_at(pos));
+        assert(at < order.size() && order[at] == pos && "the erased entry is in the index");
+        if (at == head) {
+            ++head;
+        } else {
+            order.erase(order.begin() + static_cast<ptrdiff_t>(at));
+        }
+        const auto last = static_cast<uint32_t>(entries.size() - 1);
+        if (last != pos) {
+            const size_t moved = lower_bound(key_at(last));
+            assert(moved < order.size() && order[moved] == last && "the moved entry is in the index");
+            order[moved] = pos;
+        }
+        if (head == order.size()) {
+            order.clear();
+            head = 0;
+        } else if (head > order.size() / 2) {
+            order.erase(order.begin(), order.begin() + static_cast<ptrdiff_t>(head));
+            head = 0;
+        }
+    }
+
+    // The full check is linear, so outside a fresh build it runs once per `entries.size()`
+    // changes: amortized constant per operation, so a build that has it does not turn a drain
+    // quadratic.
+    void check_order([[maybe_unused]] bool force) {
+#ifdef CLOTHO_EXTRA_ASSERTS
+        if (!order_valid || (!force && ++ops_since_check < entries.size())) {
+            return;
+        }
+        ops_since_check = 0;
+        assert(head <= order.size() && order.size() - head == entries.size() && "the index covers each entry");
+        for (size_t i = head; i < order.size(); ++i) {
+            assert(order[i] < entries.size() && "an index position is in range");
+            assert(i == head || AssocKeyLess::less(key_at(order[i - 1]), key_at(order[i])));
+        }
+#endif
     }
 };
 
@@ -1079,7 +1164,7 @@ void assoc_clear_entries(AssocMap* m, const rt_elem_ops* ops) {
         }
     }
     m->entries.clear();
-    m->invalidate();
+    m->drop_order();
 }
 
 void assoc_set_span(const Key* k, const uint8_t** out_ptr, uint32_t* out_len) {
@@ -1125,7 +1210,7 @@ extern "C" void* rt_assoc_put_ptr(rt_assoc* h, const rt_elem_ops* ops, const uin
     auto& slot = m->entries[Key(key)];
     slot.resize(static_cast<size_t>(ops->stride));
     rt_elem_init(ops, slot.data());
-    m->invalidate();
+    m->order_insert(static_cast<uint32_t>(m->entries.size() - 1));
     // Creating an entry changes num(), the first/next traversal order and which
     // keys resolve. Slot buffers are separately owned and do not move, so the
     // bump is conservative -- but a ref's guard checks the container, not one
@@ -1179,8 +1264,9 @@ extern "C" void rt_assoc_delete_key(rt_assoc* h, const rt_elem_ops* ops, const u
     if (ops->kind != rt_elem_pod) {
         rt_elem_deinit(ops, it->second.data());
     }
+    m->order_erase(static_cast<uint32_t>(it - m->entries.begin()));
     m->entries.erase(it);
-    m->invalidate();
+    m->check_order(false);
     // Reached only when an entry really was erased -- an absent key returned
     // above without touching the epoch.
     ++h->epoch;
@@ -1264,7 +1350,8 @@ extern "C" int rt_assoc_first(rt_assoc* h, const uint8_t** out_ptr, uint32_t* ou
     if (m == nullptr || m->entries.empty()) {
         return 0;
     }
-    assoc_set_span(m->sorted_keys().front(), out_ptr, out_len);
+    m->ensure_order();
+    assoc_set_span(m->key_in_order(m->head), out_ptr, out_len);
     return 1;
 }
 
@@ -1273,7 +1360,8 @@ extern "C" int rt_assoc_last(rt_assoc* h, const uint8_t** out_ptr, uint32_t* out
     if (m == nullptr || m->entries.empty()) {
         return 0;
     }
-    assoc_set_span(m->sorted_keys().back(), out_ptr, out_len);
+    m->ensure_order();
+    assoc_set_span(m->key_in_order(m->order_end() - 1), out_ptr, out_len);
     return 1;
 }
 
@@ -1285,13 +1373,13 @@ extern "C" int rt_assoc_next(rt_assoc* h, const uint8_t* cur_ptr, uint32_t cur_l
     }
     const std::string_view cur(reinterpret_cast<const char*>(cur_ptr),
                                static_cast<size_t>(cur_len));
-    const auto&            keys = m->sorted_keys();
-    // First key strictly greater than `cur` (upper_bound), robust to cur absent.
-    const auto it = std::upper_bound(keys.begin(), keys.end(), cur, AssocKeyLess{});
-    if (it == keys.end()) {
+    m->ensure_order();
+    // First key strictly greater than `cur`, robust to cur absent.
+    const size_t at = m->upper_bound(cur);
+    if (at == m->order_end()) {
         return 0;
     }
-    assoc_set_span(*it, out_ptr, out_len);
+    assoc_set_span(m->key_in_order(at), out_ptr, out_len);
     return 1;
 }
 
@@ -1303,13 +1391,13 @@ extern "C" int rt_assoc_prev(rt_assoc* h, const uint8_t* cur_ptr, uint32_t cur_l
     }
     const std::string_view cur(reinterpret_cast<const char*>(cur_ptr),
                                static_cast<size_t>(cur_len));
-    const auto&            keys = m->sorted_keys();
+    m->ensure_order();
     // Largest key strictly less than `cur`: lower_bound, then step back.
-    const auto it = std::lower_bound(keys.begin(), keys.end(), cur, AssocKeyLess{});
-    if (it == keys.begin()) {
+    const size_t at = m->lower_bound(cur);
+    if (at == m->head) {
         return 0;
     }
-    assoc_set_span(*(it - 1), out_ptr, out_len);
+    assoc_set_span(m->key_in_order(at - 1), out_ptr, out_len);
     return 1;
 }
 
@@ -1371,8 +1459,9 @@ namespace rt_internal {
 AssocEntry assoc_entry(const rt_assoc* h, uint64_t i) {
     AssocMap* m = assoc_impl(const_cast<rt_assoc*>(h));
     assert(m != nullptr && i < m->entries.size() && "an entry is within the array");
-    const Key& key = *m->sorted_keys()[static_cast<size_t>(i)];
-    return { key, m->entries.find(key)->second.data() };
+    m->ensure_order();
+    const auto& [key, slot] = m->entries.values()[m->order[m->head + static_cast<size_t>(i)]];
+    return { key, const_cast<uint8_t*>(slot.data()) };
 }
 
 } // namespace rt_internal
