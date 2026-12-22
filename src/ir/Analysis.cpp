@@ -1,4 +1,5 @@
 #include "Analysis.h"
+#include "CallGraph.h"
 
 #include <algorithm>
 #include <array>
@@ -2654,6 +2655,8 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     facts.processes.resize(nproc);
     facts.functions.resize(nfn);
 
+    const CallGraph calls{ m };
+
     // ---- One structural walk per body. ----
     Structural st{ .m = m };
     st.driven.assign(nsig, false);
@@ -2746,64 +2749,50 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // it can reach a report, or is a task that waits in a design that has one.
     {
         const bool           design = facts.uses.observed || facts.uses.defer;
-        std::vector<uint8_t> reach(nfn, 0); // bit 0: reaches a report, bit 1: reaches a wait
-        std::vector<std::vector<uint32_t>> callers(nfn);
-        std::vector<uint32_t>              virt_callers;
+        std::vector<FunctionId> reports;
+        std::vector<FunctionId> waits;
+        std::vector<FunctionId> virt_callers;
         for (uint32_t f = 0; f < nfn; ++f) {
             const BodyFacts& bf = facts.functions[f];
-            reach[f]            = (bf.case_viol ? 1 : 0) | (bf.waits ? 2 : 0);
-            for (const FunctionId c : bf.calls) {
-                callers[static_cast<uint32_t>(c)].push_back(f);
+            const auto       id = static_cast<FunctionId>(f);
+            if (bf.case_viol) {
+                reports.push_back(id);
+            }
+            if (bf.waits) {
+                waits.push_back(id);
             }
             if (bf.virt_call) {
-                virt_callers.push_back(f);
+                virt_callers.push_back(id);
             }
         }
-        const auto propagate = [&] {
-            std::vector<uint32_t> work;
-            for (uint32_t f = 0; f < nfn; ++f) {
-                if (reach[f] != 0) {
-                    work.push_back(f);
-                }
+        // A virtual call can run any override, so once any virtual method reaches a seed, every
+        // body that makes a virtual call does too.
+        const auto close = [&](std::vector<FunctionId>& seeds, bool& virt) {
+            std::vector<bool> reaching = calls.reached_by(seeds, kStaticCalls);
+            const auto        any      = [&](const std::vector<FunctionId>& slots) {
+                return std::ranges::any_of(slots, [&](FunctionId s) { return reaching[static_cast<uint32_t>(s)]; });
+            };
+            virt = std::ranges::any_of(m.class_descs(),
+                                       [&](const ClassDesc& cd) { return any(cd.slots) || any(cd.iface_slots); });
+            if (virt) {
+                seeds.insert(seeds.end(), virt_callers.begin(), virt_callers.end());
+                reaching = calls.reached_by(seeds, kStaticCalls);
             }
-            for (size_t next = 0; next < work.size(); ++next) {
-                const uint32_t f = work[next];
-                for (const uint32_t caller : callers[f]) {
-                    if ((reach[caller] | reach[f]) != reach[caller]) {
-                        reach[caller] |= reach[f];
-                        work.push_back(caller);
-                    }
-                }
-            }
+            return reaching;
         };
-        propagate();
-        // A virtual call can run any override, so it reaches whatever any virtual
-        // method reaches.
-        uint8_t virt = 0;
-        for (const ClassDesc& cd : m.class_descs()) {
-            for (const FunctionId s : cd.slots) {
-                virt |= reach[static_cast<uint32_t>(s)];
-            }
-            for (const FunctionId s : cd.iface_slots) {
-                virt |= reach[static_cast<uint32_t>(s)];
-            }
-        }
-        if (virt != 0) {
-            for (const uint32_t f : virt_callers) {
-                reach[f] |= virt;
-            }
-            propagate();
-        }
+        bool                    virt_report    = false;
+        bool                    virt_wait      = false;
+        const std::vector<bool> reaches_report = close(reports, virt_report);
+        const std::vector<bool> reaches_wait   = close(waits, virt_wait);
+
         facts.fn_gen.assign(nfn, 0);
-        for (uint32_t f = 0; f < nfn; ++f) {
-            const bool task = m.function(static_cast<FunctionId>(f)).is_task;
-            facts.fn_gen[f] = ((reach[f] & 1) != 0 || (design && task && (reach[f] & 2) != 0)) ? 1 : 0;
-        }
         facts.fn_report.assign(nfn, 0);
         for (uint32_t f = 0; f < nfn; ++f) {
-            facts.fn_report[f] = (reach[f] & 1) != 0 ? 1 : 0;
+            const bool task    = m.function(static_cast<FunctionId>(f)).is_task;
+            facts.fn_gen[f]    = (reaches_report[f] || (design && task && reaches_wait[f])) ? 1 : 0;
+            facts.fn_report[f] = reaches_report[f] ? 1 : 0;
         }
-        const bool virt_gen = (virt & 1) != 0 || (design && (virt & 2) != 0);
+        const bool virt_gen = virt_report || (design && virt_wait);
         for (size_t k = 0; k < nproc; ++k) {
             const BodyFacts& bf = facts.processes[k].body;
             bool             g  = facts.processes[k].deferred_severity || bf.case_viol ||
