@@ -31,7 +31,7 @@ void Lowerer::emit_dyn_array_new_expr(ir::Index                             dst,
         b.dyn_array_new(dst, size, dst, /*has_init*/ false, aty, l);
         emit_dyn_pattern_fill(dst, aty, *as_assignment_pattern(*init), b, l);
     } else if (init != nullptr) {
-        b.dyn_array_new(dst, size, lower_lvalue(*init, b), /*has_init*/ true, aty, l);
+        b.dyn_array_new(dst, size, lower_lvalue(*init, b, Access::Read), /*has_init*/ true, aty, l);
     } else {
         b.dyn_array_new(dst, size, dst, /*has_init*/ false, aty, l);
     }
@@ -145,7 +145,7 @@ void Lowerer::emit_fixed_array_into_queue(ir::Index         dst,
 // reach here.
 ir::Index Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const ir::Index     dst = lower_lvalue(a.left(), b);
+    const ir::Index     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
         // `d <= other` (LRM 7.5, 10.4.2): a container's value is a heap handle,
@@ -154,7 +154,7 @@ ir::Index Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Bui
         // that into the live one -- HandleCopyNb, shared with queues and
         // associative arrays.
         if (is_dyn_array(a.right()) && is_struct_lvalue_shape(unwrap_conversion(a.right()))) {
-            b.handle_copy_nb(dst, lower_lvalue(unwrap_conversion(a.right()), b), aty, l);
+            b.handle_copy_nb(dst, lower_lvalue(unwrap_conversion(a.right()), b, Access::Read), aty, l);
             return dst;
         }
         if (as_assignment_pattern(a.right()) != nullptr || a.right().kind == ExpressionKind::NewArray) {
@@ -270,7 +270,7 @@ void Lowerer::emit_dyn_array_store(ir::Index         dst,
         return;
     }
     // arr = other: deep copy the source handle (value semantics).
-    b.dyn_array_copy(dst, lower_lvalue(rhs_expr, b), aty, l);
+    b.dyn_array_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), aty, l);
 }
 
 // Store each element of an assignment-pattern literal into an already-allocated
@@ -303,7 +303,7 @@ ir::Index Lowerer::lower_dyn_array_method(std::string_view      name,
                                           ir::Builder&          b,
                                           ir::SourceLoc         l) {
     // See lower_queue_method for why the receiver carries a direction.
-    const ir::Index arr = lower_lvalue(*call.arguments()[0], b, mutates_container(name));
+    const ir::Index arr = lower_lvalue(*call.arguments()[0], b, method_access(name));
     const ir::Ref   aty = lower_type(*call.arguments()[0]->type);
     if (name == "size") {
         return b.convert(b.dyn_array_size(arr, aty, l), lower_type(*call.type), call.type->isSigned(), l);
@@ -407,7 +407,7 @@ ir::Index Lowerer::lower_fixed_array_method(std::string_view      name,
                                             ir::Builder&          b,
                                             ir::SourceLoc         l) {
     const Expression& recv = *call.arguments()[0];
-    const ir::Index   arr  = lower_lvalue(recv, b, mutates_container(name));
+    const ir::Index   arr  = lower_lvalue(recv, b, method_access(name));
     if (is_locator_method(name) || is_reduction_method(name)) {
         return lower_array_iter_method(name, call, arr, b, l);
     }
@@ -852,7 +852,7 @@ ir::Index Lowerer::lower_array_iter_method(std::string_view      name,
 // last element, index size-1; size-1 == -1 selects the OOB default on an
 // empty queue).
 //
-// `is_write` marks the direction of the access this select serves. It is only
+// `access` marks the direction of the access this select serves. It is only
 // consulted when `base` is a DEFERRED associative-array element (`a[k][i]`),
 // where the ring arithmetic below forces the entry's slot to be resolved before
 // any consumer is in sight: a read resolves with get_ptr and must not create the
@@ -861,15 +861,15 @@ ir::Index Lowerer::var_elem_select(const ElementSelectExpression& es,
                                    ir::Index                      base,
                                    ir::Builder&                   b,
                                    ir::SourceLoc                  l,
-                                   bool                           is_write) {
+                                   Access                         access) {
     const ir::Ref arr_ty = lower_type(*es.value().type);
     if (is_queue(es.value()) && es.selector().type->isUnbounded()) {
         const ir::Ref   i32  = make_int_type(32, false);
         const ir::Index size = b.queue_size(base, arr_ty, l);
         const ir::Index idx  = b.binary(ir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
-        return b.elem_select(base, idx, arr_ty, l, is_write);
+        return b.elem_select(base, idx, arr_ty, l, access == Access::Write);
     }
-    const ir::Index sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l, is_write);
+    const ir::Index sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l, access == Access::Write);
     // The select carries the extent of what was indexed, so a bounds report
     // can underline `grid[a]` under the `[b]` of `grid[a][b]` rather than
     // guess the width from the array's name.
@@ -916,7 +916,7 @@ ir::Index Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::
     if (kt.kind == ir::Type::Kind::DynArray || kt.kind == ir::Type::Kind::Assoc) {
         const Expression& src = unwrap_conversion(key);
         if (is_struct_lvalue_shape(src)) {
-            return lower_lvalue(src, b);
+            return lower_lvalue(src, b, Access::Read);
         }
         // TODO: a non-lvalue dynamic-array / associative-array key expression
         // (a literal, a slice, an in-place call result) — needs the same
@@ -967,7 +967,7 @@ ir::Index Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::
     }
     const Expression& src = unwrap_conversion(key);
     if (is_struct_lvalue_shape(src)) {
-        return lower_lvalue(src, b);
+        return lower_lvalue(src, b, Access::Read);
     }
     const ir::Index temp = make_canonical_agg_temp(kr, b, l);
     emit_agg_store(temp, kr, src, ir::Inst::Tag::Store, b, l);
@@ -978,14 +978,14 @@ ir::Index Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::
 // handle lvalue `base`. The backend normalizes the key into its byte span and
 // resolves get_ptr (read) / put_ptr (write) at the consumer — except when THIS
 // select's base is itself a deferred entry (`a[k1][k2]`), where the inner select
-// must resolve the outer entry eagerly and `is_write` decides how.
+// must resolve the outer entry eagerly and `access` decides how.
 ir::Index Lowerer::var_assoc_select(const ElementSelectExpression& es,
                                     ir::Index                      base,
                                     ir::Builder&                   b,
                                     ir::SourceLoc                  l,
-                                    bool                           is_write) {
+                                    Access                         access) {
     const ir::Ref aty = lower_type(*es.value().type);
-    return b.assoc_select(base, lower_assoc_key(es.selector(), aty, b, l), aty, l, is_write);
+    return b.assoc_select(base, lower_assoc_key(es.selector(), aty, b, l), aty, l, access == Access::Write);
 }
 
 // Materialize a queue-typed rvalue into a handle lvalue Index. A plain queue
@@ -1004,7 +1004,7 @@ ir::Index Lowerer::materialize_queue_rvalue(const Expression& expr, ir::Builder&
         // element, a struct member, a class property -- already has a handle
         // lvalue, so it needs no temp either.
         e.kind == ExpressionKind::ElementSelect || e.kind == ExpressionKind::MemberAccess) {
-        return lower_lvalue(e, b);
+        return lower_lvalue(e, b, Access::Read);
     }
     // The temp holds the expression's whole value, so its type is unbounded even where
     // slang types the expression with a bounded target's type: the consumer that stores
@@ -1121,7 +1121,7 @@ void Lowerer::append_queue_pieces(ir::Index dst, const Expression& e, ir::Ref qt
 // not reach here.
 ir::Index Lowerer::lower_queue_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const ir::Index     dst = lower_lvalue(a.left(), b);
+    const ir::Index     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       qty = lower_type(*a.left().type);
     const Expression&   rhs = unwrap_conversion(a.right());
     if (a.isNonBlocking()) {
@@ -1177,7 +1177,7 @@ void Lowerer::emit_queue_store(ir::Index         dst,
             // materialized into a temp dynarray handle first.
             fail("queue assignment from this dynamic-array expression is not supported");
         }
-        b.queue_copy_dynarr(dst, lower_lvalue(rhs, b), qty, l);
+        b.queue_copy_dynarr(dst, lower_lvalue(rhs, b, Access::Read), qty, l);
         return;
     }
     if (is_unpacked_array(rhs)) {
@@ -1196,7 +1196,7 @@ void Lowerer::emit_queue_store(ir::Index         dst,
 // are ordinary Stores over an AssocSelect and do not reach here.
 ir::Index Lowerer::lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
-    const ir::Index     dst = lower_lvalue(a.left(), b);
+    const ir::Index     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
         if (as_assignment_pattern(a.right()) != nullptr) {
@@ -1214,7 +1214,7 @@ ir::Index Lowerer::lower_assoc_assign(const AssignmentExpression& a, ir::Builder
         // `a <= other` (LRM 7.9, 10.4.2): staged deep copy in the Active region,
         // moved into the live map in the NBA region -- the same HandleCopyNb a
         // queue and a dynamic array take.
-        b.handle_copy_nb(dst, lower_lvalue(a.right(), b), aty, l);
+        b.handle_copy_nb(dst, lower_lvalue(a.right(), b, Access::Read), aty, l);
         return dst;
     }
     emit_assoc_store(dst, aty, a.right(), b, l);
@@ -1245,7 +1245,7 @@ void Lowerer::emit_assoc_store(ir::Index         dst,
         // guard rather than a known gap.
         fail("associative array assignment from a non-variable value is not supported");
     }
-    b.assoc_copy(dst, lower_lvalue(rhs_expr, b), aty, l);
+    b.assoc_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), aty, l);
 }
 
 // One element value on its way into a container, in the form the backend wants:
@@ -1284,7 +1284,7 @@ ir::Index Lowerer::lower_container_element_value(const Expression& val,
             // materialize_queue_rvalue.
             fail("this dynamic-array value as a container element is not supported");
         }
-        return lower_lvalue(src, b);
+        return lower_lvalue(src, b, Access::Read);
     }
     if (!is_agg_abi_ref(er)) {
         return lower_expr(val, b);
@@ -1299,25 +1299,26 @@ ir::Index Lowerer::lower_container_element_value(const Expression& val,
     // canonical temp, exactly as a by-value array argument does
     // (build_call_args), and let a non-lvalue actual take the same path.
     if (is_struct_lvalue_shape(src) && contains_struct_ref(er)) {
-        return lower_lvalue(src, b);
+        return lower_lvalue(src, b, Access::Read);
     }
     const ir::Index temp = make_canonical_agg_temp(er, b, l);
     if (is_struct_lvalue_shape(src)) {
-        emit_agg_copy(temp, lower_lvalue(src, b), er, ir::Inst::Tag::Store, b, l);
+        emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), er, ir::Inst::Tag::Store, b, l);
     } else {
         emit_agg_store(temp, er, src, ir::Inst::Tag::Store, b, l);
     }
     return temp;
 }
 
-// Whether a container built-in method WRITES its receiver (LRM 7.9 / 7.10 /
+// What a container built-in method does to its receiver (LRM 7.9 / 7.10 /
 // 7.12). Only used to pick get_ptr vs put_ptr when the receiver's select chain
 // contains an associative entry that an inner select has to resolve eagerly; the
 // ordinary one-level receiver stays deferred and the backend decides per op.
-bool Lowerer::mutates_container(std::string_view name) {
-    return name == "push_back" || name == "push_front" || name == "pop_back" || name == "pop_front" ||
-           name == "insert" || name == "delete" || name == "reverse" || name == "sort" || name == "rsort" ||
-           name == "shuffle" || name == "new";
+Access Lowerer::method_access(std::string_view name) {
+    const bool writes = name == "push_back" || name == "push_front" || name == "pop_back" || name == "pop_front" ||
+                        name == "insert" || name == "delete" || name == "reverse" || name == "sort" ||
+                        name == "rsort" || name == "shuffle" || name == "new";
+    return writes ? Access::Write : Access::Read;
 }
 
 // A queue built-in method used as an rvalue or statement (LRM 7.10.2). The
@@ -1333,8 +1334,7 @@ ir::Index Lowerer::lower_queue_method(std::string_view      name,
     // distinction only bites a NESTED receiver (`a[k1][k2].push_back(v)`), where an
     // inner select resolves the outer entry eagerly -- a one-level `a[k].push_back`
     // stays deferred and the backend picks the direction per op.
-    const bool      recv_write = mutates_container(name);
-    const ir::Index q          = lower_lvalue(*args[0], b, recv_write);
+    const ir::Index q    = lower_lvalue(*args[0], b, method_access(name));
     const ir::Ref   qty  = lower_type(*args[0]->type);
     if (name == "size") {
         return b.convert(b.queue_size(q, qty, l), lower_type(*call.type), call.type->isSigned(), l);
@@ -1388,7 +1388,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
     const auto&     args = call.arguments();
     // See lower_queue_method: a mutating method's receiver resolves a deferred
     // outer entry with put_ptr, a query's must not create one.
-    const ir::Index a    = lower_lvalue(*args[0], b, mutates_container(name));
+    const ir::Index a    = lower_lvalue(*args[0], b, method_access(name));
     const ir::Ref   aty  = lower_type(*args[0]->type);
     if (name == "num" || name == "size") {
         return b.convert(b.assoc_num(a, aty, l), lower_type(*call.type), call.type->isSigned(), l);
@@ -1438,7 +1438,7 @@ ir::Index Lowerer::lower_assoc_traverse(ir::Index              a,
     assert(at.right == 0 && "slang rejects a traversal of a wildcard index");
     const auto       kr        = static_cast<ir::Ref>(at.fields_id);
     const ForceInfo* force     = pca_info_of_lvalue(arg);
-    const ir::Index  dst       = lower_lvalue(arg, b, /*is_write=*/true);
+    const ir::Index  dst       = lower_lvalue(arg, b, Access::Write);
     const TempCell   key       = make_temp_cell(kr, "assoc_key");
     const bool       allocates = names_assoc_entry(arg);
     const auto       assign    = [&] {
@@ -1546,8 +1546,8 @@ ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression
         } else if (is_agg_bitstream_operand(operand)) {
             // A whole unpacked array / struct operand serializes to its leaf
             // bit-concatenation (LRM 11.4.14); it has no flat load.
-            parts.push_back(
-              serialize_agg_lvalue(lower_lvalue(unwrap_conversion(operand), b), lower_type(*operand.type), b, l));
+            parts.push_back(serialize_agg_lvalue(
+              lower_lvalue(unwrap_conversion(operand), b, Access::Read), lower_type(*operand.type), b, l));
         } else {
             parts.push_back(lower_expr(operand, b));
         }
@@ -1649,7 +1649,7 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
             const ir::Ref  cty = lower_type(*u.type);
             const ir::Type ct  = std::get<ir::Type>(module_.pool.get(cty));
             StreamChunk    c{ .kind     = StreamChunk::Kind::Elems,
-                              .value    = lower_lvalue(u, b),
+                              .value    = lower_lvalue(u, b, Access::Read),
                               .ty       = cty,
                               .is_queue = ct.kind == ir::Type::Kind::Queue };
             if (value_cat(ct.element) == ValueCat::string) {
@@ -1663,15 +1663,16 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
         if (is_agg_bitstream_operand(u)) {
             if (u.type->isFixedSize()) {
                 // A fixed unpacked aggregate still has one packed serialization.
-                out.push_back({ .kind  = StreamChunk::Kind::Fixed,
-                                .value = serialize_agg_lvalue(lower_lvalue(u, b), lower_type(*u.type), b, l),
-                                .width = static_cast<uint32_t>(u.type->getBitstreamWidth()) });
+                out.push_back(
+                  { .kind  = StreamChunk::Kind::Fixed,
+                    .value = serialize_agg_lvalue(lower_lvalue(u, b, Access::Read), lower_type(*u.type), b, l),
+                    .width = static_cast<uint32_t>(u.type->getBitstreamWidth()) });
             } else {
                 // A dynamic array / queue / string member somewhere inside:
                 // no one packed width, so flatten the aggregate's own leaves
                 // into chunks the same way the loop above flattens sc's
                 // operands (collect_agg_stream_chunks).
-                collect_agg_stream_chunks(lower_lvalue(u, b), lower_type(*u.type), out, b, l);
+                collect_agg_stream_chunks(lower_lvalue(u, b, Access::Read), lower_type(*u.type), out, b, l);
             }
             continue;
         }
@@ -2097,14 +2098,14 @@ void Lowerer::unpack_stream_dest(const Expression&    dest,
         return;
     }
     if (is_agg_bitstream_operand(d)) {
-        unpack_stream_agg(lower_lvalue(d, b, /*is_write=*/true), lower_type(*d.type), u, tag, b, l, nbt);
+        unpack_stream_agg(lower_lvalue(d, b, Access::Write), lower_type(*d.type), u, tag, b, l, nbt);
         return;
     }
     const ir::Ref   ty  = lower_type(*d.type);
     const ir::Index val = take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l);
     // Same per-operand force gating as an lvalue concatenation: a forced
     // destination keeps its value while its siblings still take their slice.
-    store_or_gate(pca_info_of_lvalue(d), tag, lower_lvalue(d, b, /*is_write=*/true), val, b, l, nbt);
+    store_or_gate(pca_info_of_lvalue(d), tag, lower_lvalue(d, b, Access::Write), val, b, l, nbt);
 }
 
 // A fixed unpacked array / struct destination: the exact inverse of
@@ -2152,7 +2153,7 @@ void Lowerer::unpack_stream_dynamic_dest(const Expression& dest,
                                          ir::SourceLoc     l) {
     using T = ir::Inst::Tag;
     if (is_string_expr(dest)) {
-        const ir::Index lv = lower_lvalue(dest, b, /*is_write=*/true);
+        const ir::Index lv = lower_lvalue(dest, b, Access::Write);
         b.binary(T::Store, lv, b.constant(string_value_ref(""), l), l);
         if (bits == 0) {
             return;
@@ -2165,7 +2166,7 @@ void Lowerer::unpack_stream_dynamic_dest(const Expression& dest,
     const ir::Ref   cty = lower_type(*dest.type);
     const ir::Type  ct  = std::get<ir::Type>(module_.pool.get(cty));
     const uint32_t  g   = stream_granule_width(ct);
-    const ir::Index dst = lower_lvalue(dest, b, /*is_write=*/true);
+    const ir::Index dst = lower_lvalue(dest, b, Access::Write);
     const uint32_t  n   = bits / g;
     if (ct.kind == ir::Type::Kind::Queue) {
         b.queue_delete(dst, dst, /*has_idx=*/false, cty, l);

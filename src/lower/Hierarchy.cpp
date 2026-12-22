@@ -1414,7 +1414,9 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
         const auto port_rvalue = [&] {
             return sel != nullptr ? lower_expr(*sel, b) : b.unary(ir::Inst::Tag::Load, b.signal(child_sig, l), l);
         };
-        const auto port_lvalue = [&] { return sel != nullptr ? lower_lvalue(*sel, b) : b.signal(child_sig, l); };
+        const auto port_lvalue = [&](Access access) {
+            return sel != nullptr ? lower_lvalue(*sel, b, access) : b.signal(child_sig, l);
+        };
         // A connected container port. The port copy is a continuous assignment,
         // so it would have to deep-copy the handle whenever the source changes
         // (value semantics, LRM 7.5 / 7.9 / 7.10) and detect that change through
@@ -1470,8 +1472,8 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // store. Port types are equivalent (LRM 23.3.3), so both sides
                 // share the recursive storage layout (a plain unpacked array is
                 // trivially copyable, so emit_port_agg_copy memcpy's it).
-                const ir::Index dst = lower_lvalue(a.left(), b);
-                const ir::Index src = port_lvalue();
+                const ir::Index dst = lower_lvalue(a.left(), b, Access::Write);
+                const ir::Index src = port_lvalue(Access::Read);
                 emit_port_agg_copy(dst, src, lower_type(*a.left().type), b, l);
             } else if (a.left().kind == ExpressionKind::Concatenation) {
                 // Output connected to a concatenation target `.o({a,b})`:
@@ -1482,7 +1484,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 store_concat(a.left().as<ConcatenationExpression>(), val, ir::Inst::Tag::Store, b, l);
             } else {
                 const ir::Index val = port_rvalue();
-                const ir::Index dst = lower_lvalue(a.left(), b);
+                const ir::Index dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Index src = lower_port_output(a, val, b);
                 // The copy is an implicit continuous assignment (LRM 4.9.6), so a `force`
                 // on the variable it drives overrides it and a `release` re-evaluates it
@@ -1558,11 +1560,11 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // so the same staging is correct here, not just reused for
                 // convenience.
                 const Expression& src = unwrap_conversion(*expr);
-                const ir::Index   av  = is_struct_lvalue_shape(src) ? lower_lvalue(src, b)
-                                                                   : agg_input_actual(src, ty, b, l);
-                emit_port_agg_copy(port_lvalue(), av, ty, b, l);
+                const ir::Index   av =
+                  is_struct_lvalue_shape(src) ? lower_lvalue(src, b, Access::Read) : agg_input_actual(src, ty, b, l);
+                emit_port_agg_copy(port_lvalue(Access::Write), av, ty, b, l);
             } else {
-                const ir::Index dst = port_lvalue();
+                const ir::Index dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
                 b.binary(ir::Inst::Tag::Store, dst, val, l);
             }

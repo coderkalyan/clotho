@@ -1107,10 +1107,10 @@ ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
     const bool has_outs =
       args.size() == 2 && args[0]->getSymbolReference() != nullptr && args[1]->getSymbolReference() != nullptr;
     if (has_outs) {
-        const ir::Index covered_lv = lower_lvalue(*args[0], b, /*is_write=*/true);
+        const ir::Index covered_lv = lower_lvalue(*args[0], b, Access::Write);
         const ir::Index covered    = b.cover_query(covered_op, qargs, make_int_type(32, false), idx, point, l);
         b.binary(ir::Inst::Tag::Store, covered_lv, covered, l);
-        const ir::Index total_lv = lower_lvalue(*args[1], b, /*is_write=*/true);
+        const ir::Index total_lv = lower_lvalue(*args[1], b, Access::Write);
         const ir::Index total    = b.cover_query(total_op, qargs, make_int_type(32, false), idx, point, l);
         b.binary(ir::Inst::Tag::Store, total_lv, total, l);
     }

@@ -164,7 +164,7 @@ Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, ir::Builder& b
         guard_indexed_array_slice(rs);
         const auto    w        = std::max(static_cast<uint32_t>(rs.left().type->getBitWidth()), 32u) + 2;
         const ir::Ref extended = make_int_type(w, rs.left().type->isFourState());
-        t.target               = lower_lvalue(rs.value(), b, /*is_write=*/true);
+        t.target               = lower_lvalue(rs.value(), b, Access::Write);
         t.base_type            = lower_type(*rs.value().type);
         if (rs.getSelectionKind() == RangeSelectionKind::Simple) {
             const ir::Type slice_type = std::get<ir::Type>(module_.pool.get(t.type));
@@ -175,7 +175,7 @@ Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, ir::Builder& b
         t.slice_base = b.convert(lower_expr(rs.left(), b), extended, rs.left().type->isSigned(), loc(rs.left()));
         return t;
     }
-    t.target = lower_lvalue(e, b, /*is_write=*/true);
+    t.target = lower_lvalue(e, b, Access::Write);
     return t;
 }
 
@@ -188,7 +188,7 @@ Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, ir::Builder& b
 // signedness, with room for the arithmetic of an indexed slice, so that an x or z bit and a
 // negative bound keep their meaning; `$` is a signed `int`.
 void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, ir::Builder& b) {
-    t.target    = lower_lvalue(rs.value(), b, /*is_write=*/true);
+    t.target    = lower_lvalue(rs.value(), b, Access::Write);
     t.base_type = lower_type(*rs.value().type);
     t.slice     = ir::kMemSliceQueue;
     const Restore<std::optional<QueueDollarCtx>> dollar_guard(queue_dollar_, QueueDollarCtx{ t.target, t.base_type });
@@ -642,7 +642,8 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
         if (ct.isUnpackedArray() || ct.isUnpackedStruct() || ct.isUnpackedUnion()) {
             fail("$fscanf / $sscanf into an unpacked aggregate destination is not supported");
         }
-        outs.push_back(lower_lvalue(*a, b));
+        // TODO(#213): a conversion that runs writes its target, one that does not leaves it alone.
+        outs.push_back(lower_lvalue(*a, b, Access::Read));
     }
     return b.scanf(source, is_sscanf, fmt, outs, std::string_view(convs.data(), convs.size()), l);
 }
@@ -991,7 +992,7 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, ir::Builder& b, ir::SourceL
     const slang::ast::Type& ct   = t.getCanonicalType();
     const Expression&       bare = unwrap_conversion(e);
     if (is_struct_lvalue_shape(bare)) {
-        return bitstream_width(lower_lvalue(bare, b), t, b, l);
+        return bitstream_width(lower_lvalue(bare, b, Access::Read), t, b, l);
     }
     if (bare.kind == ExpressionKind::Call) {
         fail("$bits of a call that returns a dynamically sized type is not legal (LRM 20.6.2)");
@@ -1207,7 +1208,8 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
     const ir::Index int1    = b.constant(svint_to_ref(slang::SVInt(32, 1, true), int_ty), l);
     const ir::Index int0    = b.constant(svint_to_ref(slang::SVInt(32, 0, true), int_ty), l);
     const ir::Ref   dest_ty = lower_type(*dest_expr.type);
-    const ir::Index dst     = lower_lvalue(dest_expr, b);
+    // TODO(#213): a valid cast writes the destination, an invalid one leaves it alone.
+    const ir::Index dst = lower_lvalue(dest_expr, b, Access::Read);
     // True for an interface class type (LRM 8.26). `isClass()` holds for one too,
     // so every place that reasons about class identity has to distinguish them.
     const auto is_iface_class = [](const slang::ast::Type& t) {
@@ -1492,7 +1494,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     const auto seed_writeback = [&](const Expression& seed_arg, ir::Index packed) -> ir::Index {
         const ir::Ref   i32s    = make_int_type(32, false);
         const ir::Index sh32    = b.constant(module_.pool.put_int(make_int_type(64, false), 32u), l);
-        const ir::Index seed_lv = lower_lvalue(seed_lvalue_expr(seed_arg), b);
+        const ir::Index seed_lv = lower_lvalue(seed_lvalue_expr(seed_arg), b, Access::Write);
         const ir::Index seed    = b.convert(b.binary(ir::Inst::Tag::Srl, packed, sh32, l), i32s, true, l);
         b.binary(ir::Inst::Tag::Store, seed_lv, in_lvalue_domain(seed_lv, seed, b, l), l);
         return b.convert(packed, i32s, true, l);
@@ -1642,19 +1644,19 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         }
         const Expression& arr = *call.arguments()[0];
         if (is_dyn_array(arr)) {
-            return b.convert(b.dyn_array_size(lower_lvalue(arr, b), lower_type(*arr.type), l),
+            return b.convert(b.dyn_array_size(lower_lvalue(arr, b, Access::Read), lower_type(*arr.type), l),
                              lower_type(*call.type),
                              call.type->isSigned(),
                              l);
         }
         if (is_queue(arr)) {
-            return b.convert(b.queue_size(lower_lvalue(arr, b), lower_type(*arr.type), l),
+            return b.convert(b.queue_size(lower_lvalue(arr, b, Access::Read), lower_type(*arr.type), l),
                              lower_type(*call.type),
                              call.type->isSigned(),
                              l);
         }
         if (is_assoc(arr)) {
-            return b.convert(b.assoc_num(lower_lvalue(arr, b), lower_type(*arr.type), l),
+            return b.convert(b.assoc_num(lower_lvalue(arr, b, Access::Read), lower_type(*arr.type), l),
                              lower_type(*call.type),
                              call.type->isSigned(),
                              l);
@@ -1730,7 +1732,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             // lands on -1 per 20.7 rather than an unsigned wraparound.
             const bool      is_da  = is_dyn_array(arr);
             const ir::Ref   arr_ty = lower_type(*arr.type);
-            const ir::Index arr_lv = lower_lvalue(arr, b);
+            const ir::Index arr_lv = lower_lvalue(arr, b, Access::Read);
             const ir::Index size = is_da ? b.dyn_array_size(arr_lv, arr_ty, l) : b.queue_size(arr_lv, arr_ty, l);
             const ir::Index one   = b.constant(svint_to_ref(slang::SVInt(32, 1, true), result_ty), l);
             return b.binary(ir::Inst::Tag::Sub, b.convert(size, result_ty, call.type->isSigned(), l), one, l);
@@ -1763,7 +1765,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             // First/Last primitive a.first(k)/a.last(k) use (LRM 7.9.4), into a
             // compiler temp, muxed against 'x when the traversal finds nothing.
             const ir::Ref    aty  = lower_type(*arr.type);
-            const ir::Index  a_lv = lower_lvalue(arr, b);
+            const ir::Index  a_lv = lower_lvalue(arr, b, Access::Read);
             const TempCell   key  = make_temp_cell(result_ty, "arrq_key");
             const ir::Ref    bit1 = make_int_type(1, false);
             using Step           = ir::Builder::AssocStep;
@@ -1890,7 +1892,8 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         if (args.size() != 2) {
             fail("$fgets expects two arguments (str, fd)");
         }
-        const ir::Index dst = lower_lvalue(*args[0], b);
+        // TODO(#213): a read that gets characters writes the target, one at end of file does not.
+        const ir::Index dst = lower_lvalue(*args[0], b, Access::Read);
         const ir::Index fd  = lower_expr(*args[1], b);
         return b.fgets(dst, fd, l);
     }
@@ -1903,7 +1906,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             fail("$ferror expects two arguments (fd, str)");
         }
         const ir::Index fd  = lower_expr(*args[0], b);
-        const ir::Index dst = lower_lvalue(*args[1], b);
+        const ir::Index dst = lower_lvalue(*args[1], b, Access::Write);
         return b.ferror(dst, fd, l);
     }
 
@@ -1989,7 +1992,8 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
                  " into a real variable is not supported");
         }
         const std::string_view prefix = us.substr(0, pct);
-        const ir::Index        dst    = lower_lvalue(*args[1], b);
+        // TODO(#213): a match writes the target, no match leaves it alone.
+        const ir::Index dst = lower_lvalue(*args[1], b, Access::Read);
         return b.value_plusargs(dst, prefix, conv, l);
     }
 
@@ -2059,7 +2063,8 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         if (args.size() != 2) {
             fail("$fread into a scalar variable takes exactly two arguments");
         }
-        const ir::Index dst = lower_lvalue(target, b);
+        // TODO(#213): a read that gets bytes writes the target, one at end of file does not.
+        const ir::Index dst = lower_lvalue(target, b, Access::Read);
         const ir::Index fd  = lower_expr(*args[1], b);
         return b.fread_word(dst, fd, l);
     }
@@ -2189,7 +2194,7 @@ ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpressi
         return b.str_substr(s, i, j, l);
     }
     if (name == "putc" && args.size() == 3) {
-        const ir::Index str = lower_lvalue(*args[0], b);
+        const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
         const ir::Index idx = lower_index(*args[1], b);
         return b.str_putc(str, idx, lower_expr(*args[2], b), l);
     }
@@ -2209,23 +2214,23 @@ ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpressi
         return b.unary(T::StrAtoreal, recv(), l);
     }
     if (name == "itoa" && args.size() == 2) {
-        const ir::Index str = lower_lvalue(*args[0], b);
+        const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
         return b.binary(T::StrItoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "hextoa" && args.size() == 2) {
-        const ir::Index str = lower_lvalue(*args[0], b);
+        const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
         return b.binary(T::StrHextoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "octtoa" && args.size() == 2) {
-        const ir::Index str = lower_lvalue(*args[0], b);
+        const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
         return b.binary(T::StrOctoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "bintoa" && args.size() == 2) {
-        const ir::Index str = lower_lvalue(*args[0], b);
+        const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
         return b.binary(T::StrBintoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "realtoa" && args.size() == 2) {
-        const ir::Index str = lower_lvalue(*args[0], b);
+        const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
         return b.binary(T::StrRealtoa, str, lower_expr(*args[1], b), l);
     }
     // LRM 6.16 defines eighteen string methods and all eighteen are handled
@@ -3566,7 +3571,7 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
     std::string            fmt;
     std::vector<ir::FmtArg> values;
     if (!is_sformat) {
-        const ir::Index dst = lower_lvalue(*args[0], b);
+        const ir::Index dst = lower_lvalue(*args[0], b, Access::Write);
         build_format(args.subspan(1), fmt, values, b, default_conv);
         b.sformat(dst, fmt, values, loc(call));
         return;
@@ -3578,7 +3583,7 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
     while (lit->kind == ExpressionKind::Conversion) {
         lit = &lit->as<ConversionExpression>().operand();
     }
-    const ir::Index dst = lower_lvalue(*args[0], b);
+    const ir::Index dst = lower_lvalue(*args[0], b, Access::Write);
     if (lit->kind == ExpressionKind::StringLiteral) {
         build_format(args.subspan(1), fmt, values, b, default_conv);
         b.sformat(dst, fmt, values, loc(call));
