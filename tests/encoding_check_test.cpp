@@ -15,7 +15,7 @@
 
 #include "Lower.h"
 #include "Subprocess.h"
-#include "ir/LlvmBackend.h"
+#include "ir/Codegen.h"
 #include "ir/llvm/EncodingCheck.h"
 
 using namespace clotho;
