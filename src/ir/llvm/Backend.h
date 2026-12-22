@@ -441,7 +441,7 @@ private:
 
     Guarded agg_member(Guarded lv, Ref struct_type, uint32_t field_index);
 
-    Guarded agg_elem(Guarded lv, Ref array_type, uint32_t pos);
+    Guarded agg_elem(Guarded lv, Ref array_type, llvm::Value* pos);
 
     void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
     void build_scope_struct(const InstanceScope& scope, uint32_t aid);
@@ -558,6 +558,7 @@ private:
 
     llvm::GlobalVariable* shadow_base_gv();
 
+    std::vector<llvm::Value*> path_indices(const LValue& lv);
     llvm::Value* lv_field_ptr(const LValue& lv, uint32_t field);
     llvm::Value* slot_ptr(const LValue& lv);
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
@@ -1597,10 +1598,6 @@ private:
 
     void emit_array_init(const SignalSlot& s);
 
-    llvm::Value* flat_elem_ptr(const LValue& lv);
-
-    llvm::Value* agg_image_ptr(const LValue& lv);
-
     llvm::StructType* image_elem_slot(const LValueInfo& lv, Ref type);
 
     llvm::Constant* agg_copy_proto(Ref type, const LValueInfo& slv);
@@ -1888,7 +1885,7 @@ private:
 
     llvm::APInt site_const_mask(const LValueInfo& lv, const SignalSlot& s) const;
 
-    int agg_static_leaf_index(const SignalSlot& s, const std::vector<uint32_t>& fpath) const;
+    int agg_static_leaf_index(const SignalSlot& s, const std::vector<PathStep>& path) const;
 
     llvm::APInt leaf_set_mask(const SignalSlot& s, uint32_t leaf) const;
 
@@ -1929,8 +1926,6 @@ private:
     uint32_t agg_rec_ctx(const SignalSlot& s);
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
-
-    llvm::Value* agg_slot_ptr(const LValue& lv);
 
     void emit_agg_nba(const LValue& lv, Plane rhs);
 

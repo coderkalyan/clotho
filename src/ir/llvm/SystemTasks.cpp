@@ -1211,7 +1211,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     llvm::Value* left_addr  = container && slice == kMemSliceNone ? zero : b_.getInt64(loaded.left);
     llvm::Value* right_addr = container && slice == kMemSliceNone ? b_.CreateSub(len, b_.getInt64(1))
                                                                    : b_.getInt64(loaded.right);
-    llvm::Value* first = g.elem_idx != nullptr ? cast(g.elem_idx, 64, false) : zero;
+    llvm::Value*  first      = zero; // leaves from the start of the target
     llvm::Value* ring_first = head;
     if (slice == kMemSliceQueue) {
         // LRM 7.10.1.
@@ -1260,7 +1260,7 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     if (flat) {
         llvm::Value* slot = g.pointer_or(
           b_,
-          [&](const LValue& lv) -> llvm::Value* { return b_.CreateInBoundsGEP(lv.slot_ty, lv.base, first); },
+          [&](const LValue& lv) -> llvm::Value* { return b_.CreateInBoundsGEP(lv.slot_ty, slot_ptr(lv), first); },
           scratch);
         const LValue leaf = slot_lvalue(g, slot);
         t.mm_base         = lv_mm_ptr(leaf);
@@ -1268,10 +1268,9 @@ Backend::MemTarget Backend::resolve_mem_target(Index       target,
     } else {
         llvm::Value* slot = data;
         if (!queue) {
-            llvm::Value* array = container ? data
-                                           : g.pointer_or(
-                                               b_, [&](const LValue& lv) -> llvm::Value* { return agg_slot_ptr(lv); },
-                                               scratch);
+            llvm::Value* array =
+              container ? data
+                        : g.pointer_or(b_, [&](const LValue& lv) -> llvm::Value* { return slot_ptr(lv); }, scratch);
             slot = b_.CreateInBoundsGEP(slot_ty, array, { first });
         }
         t.mm_base = slot;
