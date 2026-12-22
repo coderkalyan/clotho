@@ -153,6 +153,14 @@ bool is_notified_container(const slang::ast::Type& ty);
 
 bool is_notified_aggregate(const slang::ast::Type& ty);
 
+// What the operation an lvalue is lowered for does to the place it names. A write
+// allocates the nonexistent associative-array entries on the way to the place and a read
+// leaves the array alone (LRM 7.8.6, 7.8.7).
+enum class Access : uint8_t {
+    Read,
+    Write,
+};
+
 // What a store to a property of this type can classify, and therefore which change
 // notifiers the property may carry (LRM 9.4.2: "any change in the value").
 enum class PropNotify : uint8_t {
@@ -4784,13 +4792,19 @@ private:
                                       ir::Builder&          b,
                                       ir::SourceLoc         l);
 
-    ir::Index var_elem_select(const ElementSelectExpression& es, ir::Index base, ir::Builder& b,
-                              ir::SourceLoc l, bool is_write);
+    ir::Index var_elem_select(const ElementSelectExpression& es,
+                              ir::Index                      base,
+                              ir::Builder&                   b,
+                              ir::SourceLoc                  l,
+                              Access                         access);
 
     ir::Index lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index var_assoc_select(const ElementSelectExpression& es, ir::Index base, ir::Builder& b,
-                               ir::SourceLoc l, bool is_write);
+    ir::Index var_assoc_select(const ElementSelectExpression& es,
+                               ir::Index                      base,
+                               ir::Builder&                   b,
+                               ir::SourceLoc                  l,
+                               Access                         access);
 
     ir::Index materialize_queue_rvalue(const Expression& expr, ir::Builder& b);
 
@@ -4813,7 +4827,7 @@ private:
                                             ir::Builder&      b,
                                             ir::SourceLoc     l);
 
-    static bool mutates_container(std::string_view name);
+    static Access method_access(std::string_view name);
 
     ir::Index lower_queue_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
 
@@ -5263,7 +5277,7 @@ private:
     void check_union_tag(const MemberAccessExpression& ma,
                          const FieldSymbol&            field,
                          ir::Index                     base,
-                         bool                          is_write,
+                         Access                        access,
                          ir::Builder&                  b,
                          ir::SourceLoc                 l);
 
@@ -5359,10 +5373,9 @@ private:
                                 ir::SourceLoc                           rloc,
                                 ir::Builder&                            b);
 
-    ir::Index lower_member_lvalue(const MemberAccessExpression& ma, ir::Builder& b, ir::SourceLoc l,
-                                  bool is_write = false);
+    ir::Index lower_member_lvalue(const MemberAccessExpression& ma, ir::Builder& b, ir::SourceLoc l, Access access);
 
-    ir::Index lower_lvalue(const Expression& expr, ir::Builder& b, bool is_write = false);
+    ir::Index lower_lvalue(const Expression& expr, ir::Builder& b, Access access);
 
     uint64_t const_uint(const Expression& e, std::string_view what);
 

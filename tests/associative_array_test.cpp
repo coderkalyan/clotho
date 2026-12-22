@@ -2285,6 +2285,224 @@ TEST_CASE("assoc next/prev with an x or z index argument finds nothing and warns
     CHECK(count_substr(err, "warning: associative array key is invalid (x or z)") == 2);
 }
 
+// A write through an entry of an associative array allocates every entry on the way to it, however
+// the write is spelled (LRM 7.8.7), and an input actual allocates none (7.8.6). The designs and the
+// expected output are an independent author's, derived from the LRM alone.
+TEST_CASE("assoc nested entry: a write of any form allocates the outer entry") {
+    SUBCASE("whole values") {
+        constexpr std::string_view src = R"(
+module top;
+  typedef struct { int x; int y; } xy_t;
+  class C; int v; function new(int a); v = a; endfunction endclass
+  int    mi [int][int];
+  string ms [string][string];
+  C      mc [int][int];
+  xy_t   mx [int][int];
+  int    m3 [int][int][int];
+  logic [3:0] ml [int][int];
+  xy_t s;
+  C c;
+  initial begin
+    mi[1][2] = 7;
+    $display("int   o=%0d i=%0d v=%0d", mi.num(), mi[1].num(), mi[1][2]);
+    mi[1][3] = 8;
+    $display("int2  o=%0d i=%0d v=%0d", mi.num(), mi[1].num(), mi[1][3]);
+    mi[5][6] = 9;
+    $display("int3  o=%0d i1=%0d i5=%0d v=%0d", mi.num(), mi[1].num(), mi[5].num(), mi[5][6]);
+    ms["a"]["b"] = "hi";
+    ms["a"]["c"] = "yo";
+    $display("str   o=%0d i=%0d v=%s/%s", ms.num(), ms["a"].num(), ms["a"]["b"], ms["a"]["c"]);
+    c = new(5);
+    mc[1][2] = c;
+    mc[3][4] = null;
+    $display("cls   o=%0d i1=%0d i3=%0d v=%0d same=%0d null=%0d", mc.num(), mc[1].num(), mc[3].num(), mc[1][2].v, mc[1][2] == c, mc[3][4] == null);
+    s.x = 10; s.y = 20;
+    mx[1][2] = s;
+    mx[3][4] = '{x: 30, y: 40};
+    $display("strct o=%0d i=%0d v=%0d,%0d %0d,%0d", mx.num(), mx[1].num(), mx[1][2].x, mx[1][2].y, mx[3][4].x, mx[3][4].y);
+    m3[1][2][3] = 4;
+    $display("lvl3  o=%0d m=%0d i=%0d v=%0d", m3.num(), m3[1].num(), m3[1][2].num(), m3[1][2][3]);
+    ml[1][2] = 4'b10xz;
+    $display("4st   o=%0d i=%0d v=%b", ml.num(), ml[1].num(), ml[1][2]);
+    $display("exists %0d %0d %0d %0d", mi.exists(1), mi[1].exists(2), mi[1].exists(4), mi.exists(2));
+  end
+endmodule
+)";
+        CHECK(run_capture(src) ==
+              R"(int   o=1 i=1 v=7
+int2  o=1 i=2 v=8
+int3  o=2 i1=2 i5=1 v=9
+str   o=1 i=2 v=hi/yo
+cls   o=2 i1=1 i3=1 v=5 same=1 null=1
+strct o=2 i=1 v=10,20 30,40
+lvl3  o=1 m=1 i=1 v=4
+4st   o=1 i=1 v=10xz
+exists 1 1 0 0
+)");
+    }
+    SUBCASE("containers and their methods") {
+        constexpr std::string_view src = R"(
+module top;
+  typedef struct { int n; int q[$]; } sq_t;
+  int    mq [int][$];
+  int    md [int][];
+  int    ma [int][string];
+  int    mm [int][int][$];
+  sq_t   ms [int][int];
+  initial begin
+    mq[1] = {5, 6, 7};
+    $display("queue  o=%0d size=%0d last=%0d", mq.num(), mq[1].size(), mq[1][2]);
+    mq[2].push_back(9);
+    mq[3].push_front(4);
+    $display("pushq  o=%0d s2=%0d v2=%0d s3=%0d v3=%0d", mq.num(), mq[2].size(), mq[2][0], mq[3].size(), mq[3][0]);
+    md[1] = new[3];
+    md[2] = '{4, 5};
+    $display("dyn    o=%0d s1=%0d s2=%0d v=%0d", md.num(), md[1].size(), md[2].size(), md[2][1]);
+    ma[1] = '{"a": 1, "b": 2};
+    ma[2] = ma[1];
+    $display("assoc  o=%0d i1=%0d i2=%0d a=%0d", ma.num(), ma[1].num(), ma[2].num(), ma[2]["a"]);
+    mm[1][2].push_back(3);
+    $display("lvl3q  o=%0d m=%0d size=%0d v=%0d", mm.num(), mm[1].num(), mm[1][2].size(), mm[1][2][0]);
+    ms[1][2].q.push_back(8);
+    $display("stq    o=%0d i=%0d n=%0d size=%0d v=%0d", ms.num(), ms[1].num(), ms[1][2].n, ms[1][2].q.size(), ms[1][2].q[0]);
+  end
+endmodule
+)";
+        CHECK(run_capture(src) ==
+              R"(queue  o=1 size=3 last=7
+pushq  o=3 s2=1 v2=9 s3=1 v3=4
+dyn    o=2 s1=3 s2=2 v=5
+assoc  o=2 i1=2 i2=2 a=1
+lvl3q  o=1 m=1 size=1 v=3
+stq    o=1 i=1 n=0 size=1 v=8
+)");
+    }
+    SUBCASE("bits, compound assignment and increment") {
+        constexpr std::string_view src = R"(
+module top;
+  bit [7:0] mb [int][int];
+  int       mi [int][int];
+  int       k = 2;
+  initial begin
+    mb[1][2][3] = 1;
+    $display("bitsel o=%0d i=%0d v=%0d", mb.num(), mb[1].num(), mb[1][2]);
+    mb[3][4][7:4] = 4'hF;
+    $display("partsel o=%0d i=%0d v=%0d", mb.num(), mb[3].num(), mb[3][4]);
+    mb[5][6][k +: 3] = 3'b101;
+    $display("idxsel o=%0d i=%0d v=%0d", mb.num(), mb[5].num(), mb[5][6]);
+    mb[7][7][k -: 2] = 2'b11;
+    $display("idxsel2 o=%0d i=%0d v=%0d", mb.num(), mb[7].num(), mb[7][7]);
+    mi[1][2] += 5;
+    mi[1][3] -= 3;
+    mi[2][1] |= 6;
+    $display("comp   o=%0d i1=%0d i2=%0d v=%0d,%0d,%0d", mi.num(), mi[1].num(), mi[2].num(), mi[1][2], mi[1][3], mi[2][1]);
+    mi[3][1]++;
+    --mi[3][2];
+    mi[4][5]--;
+    $display("incdec o=%0d i3=%0d i4=%0d v=%0d,%0d,%0d", mi.num(), mi[3].num(), mi[4].num(), mi[3][1], mi[3][2], mi[4][5]);
+  end
+endmodule
+)";
+        CHECK(run_capture(src) ==
+              R"(bitsel o=1 i=1 v=8
+partsel o=2 i=1 v=240
+idxsel o=3 i=1 v=20
+idxsel2 o=4 i=1 v=6
+comp   o=2 i1=2 i2=1 v=5,-3,6
+incdec o=4 i3=2 i4=1 v=1,-1,-1
+)");
+    }
+    SUBCASE("a member of a struct") {
+        constexpr std::string_view src = R"(
+module top;
+  typedef struct { int x; int q[$]; } s_t;
+  s_t one[int];
+  s_t two[int][int];
+  s_t m[int][int];
+  s_t three[int][int][int];
+  function automatic void f_ref(ref int r); r = 7; endfunction
+  function automatic void f_out(output int o); o = 8; endfunction
+  initial begin
+    one[1].x = 5;
+    two[1][2].x = 5;
+    two[3][4].q.push_back(7);
+    $display("one: num=%0d x=%0d", one.num(), one[1].x);
+    $display("two: num=%0d x=%0d size=%0d", two.num(), two[1][2].x, two[3][4].q.size());
+    m[1][1].x += 6;
+    f_ref(m[2][2].x);
+    f_out(m[3][3].x);
+    m[4][4].x++;
+    three[1][2][3].x = 9;
+    $display("member: num=%0d x=%0d,%0d,%0d,%0d", m.num(), m[1][1].x, m[2][2].x, m[3][3].x, m[4][4].x);
+    $display("three: num=%0d,%0d x=%0d", three.num(), three[1].num(), three[1][2][3].x);
+  end
+endmodule
+)";
+        CHECK(run_capture(src) ==
+              R"(one: num=1 x=5
+two: num=2 x=5 size=1
+member: num=4 x=6,7,8,1
+three: num=1,1 x=9
+)");
+    }
+    SUBCASE("subroutine actuals and concatenations") {
+        constexpr std::string_view src = R"(
+module top;
+  int m [int][int];
+  bit [3:0] mc [int][int];
+  bit [3:0] x;
+  int rv;
+  task automatic t_out(output int o);
+    $display("in_out   m.num=%0d", m.num());
+    o = 11;
+  endtask
+  task automatic t_inout(inout int io);
+    $display("in_inout m.num=%0d io=%0d", m.num(), io);
+    io = io + 5;
+  endtask
+  task automatic t_ref(ref int r);
+    $display("in_ref   m.num=%0d r=%0d", m.num(), r);
+    r = 21;
+  endtask
+  task automatic t_nop(ref int r); endtask
+  function automatic int f_out(output int o); o = 31; return 1; endfunction
+  function automatic int f_in(int a); return a; endfunction
+  initial begin
+    t_out(m[1][2]);
+    $display("out    o=%0d i=%0d v=%0d", m.num(), m[1].num(), m[1][2]);
+    t_inout(m[2][3]);
+    $display("inout  o=%0d i=%0d v=%0d", m.num(), m[2].num(), m[2][3]);
+    t_ref(m[3][4]);
+    $display("ref    o=%0d i=%0d v=%0d", m.num(), m[3].num(), m[3][4]);
+    t_nop(m[4][5]);
+    $display("nop    o=%0d i=%0d v=%0d", m.num(), m[4].num(), m[4][5]);
+    rv = f_out(m[5][6]);
+    $display("fout   rv=%0d o=%0d i=%0d v=%0d", rv, m.num(), m[5].num(), m[5][6]);
+    rv = f_in(m[7][8]);
+    $display("fin    rv=%0d o=%0d e=%0d", rv, m.num(), m.exists(7));
+    {mc[1][2], x} = 8'hA5;
+    $display("concat o=%0d i=%0d v=%h x=%h", mc.num(), mc[1].num(), mc[1][2], x);
+    {mc[2][3], mc[3][4]} = 8'h3C;
+    $display("concat2 o=%0d i=%0d,%0d v=%h,%h", mc.num(), mc[2].num(), mc[3].num(), mc[2][3], mc[3][4]);
+  end
+endmodule
+)";
+        CHECK(run_capture(src) ==
+              R"(in_out   m.num=0
+out    o=1 i=1 v=11
+in_inout m.num=1 io=0
+inout  o=2 i=1 v=5
+in_ref   m.num=3 r=0
+ref    o=3 i=1 v=21
+nop    o=4 i=1 v=0
+fout   rv=1 o=5 i=1 v=31
+fin    rv=0 o=5 e=0
+concat o=1 i=1 v=a x=5
+concat2 o=3 i=1,1 v=3,c
+)");
+    }
+}
+
 // The argument of first / last / next / prev is a `ref` (LRM 7.9.4-7.9.7), so it can be an
 // entry of another associative array.
 TEST_CASE("assoc traversal writes its key to an associative-array entry") {
