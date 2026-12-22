@@ -1624,8 +1624,6 @@ private:
                                uint32_t leaf_width, bool four_state, uint32_t count, Signal dsig,
                                bool service);
 
-    llvm::Value* field_ptr_var(llvm::Value* base, llvm::Value* off);
-
     void lower_region(std::span<const Index> region);
 
     void branch_to(llvm::BasicBlock* bb);
@@ -1799,8 +1797,6 @@ private:
     AssocKeyInfo assoc_key_info(Ref assoc_type);
 
     uint32_t agg_key_bytes(Ref type);
-
-    uint32_t assoc_key_bytes(const AssocKeyInfo& info);
 
     // Null `valid` means statically valid; false when an x/z bit is present (LRM 7.8.4, 7.8.5, 7.8.6).
     struct AssocKeySpan {

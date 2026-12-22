@@ -907,9 +907,4 @@ void Backend::emit_array_zdiff_copy(llvm::Value*      d_base,
     }
 }
 
-// Offsets are DataLayout field offsets, so accesses stay naturally aligned.
-llvm::Value* Backend::field_ptr_var(llvm::Value* base, llvm::Value* off) {
-    return b_.CreateInBoundsGEP(b_.getInt8Ty(), base, off);
-}
-
 } // namespace clotho::ir::backend
