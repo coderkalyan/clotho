@@ -251,7 +251,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
     // but NOT counted for the implicit-finish countdown.
     in_reactive_home_body_ = proc.reactive_home;
     // An `expect` (LRM 16.17) permanently moves the thread to Reactive, so home_ptr must be read at each park.
-    body_home_is_runtime_ = queries_.ir_has_expect_wait(proc.ir);
+    body_home_is_runtime_ = queries_->ir_has_expect_wait(proc.ir);
     home_ptr_             = nullptr;
     home_arg_             = nullptr;
 
@@ -272,9 +272,8 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
         size  = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_size, { b_.getInt64Ty() }), {});
         align = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_align, { b_.getInt64Ty() }), {});
     };
-    const bool gc_frame = std::ranges::any_of(members, [&](uint32_t m) {
-                              return queries_.frame_may_hold_gc_ref(all[m]);
-                          });
+    const bool gc_frame =
+      std::ranges::any_of(members, [&](uint32_t m) { return queries_->frame_may_hold_gc_ref(all[m]); });
     if (gc_frame) {
         frame_bytes();
     }
@@ -355,7 +354,7 @@ llvm::Function* Backend::lower_group(const std::vector<uint32_t>& members) {
 
     b_.SetInsertPoint(start_bb);
     // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
-    if (queries_.proc_draws_rng(proc_index)) {
+    if (queries_->proc_draws_rng(proc_index)) {
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, b_.CreateZExt(proc_index_value(proc_index), b_.getInt64Ty()) });
     } else {
@@ -1000,11 +999,11 @@ void Backend::lower_function(FunctionId id) {
     cur_sub_ordinal_  = subroutine_home_[static_cast<uint32_t>(id)].ordinal;
     group_first_block_ = -1;
     // LRM 24.3.1.
-    in_reactive_home_fn_ = queries_.is_reactive_home_fn(id);
+    in_reactive_home_fn_ = queries_->is_reactive_home_fn(id);
     cur_program_inst_    = program_exit_owner_of(id);
     // Take the home from the calling thread when reached from both reactive and ordinary
     // code (LRM 24.3.1), or when an `expect` can move it mid-body (LRM 16.17).
-    body_home_is_runtime_ = queries_.is_shared_home_fn(id) || queries_.ir_has_expect_wait(f.ir);
+    body_home_is_runtime_ = queries_->is_shared_home_fn(id) || queries_->ir_has_expect_wait(f.ir);
     home_ptr_         = nullptr;
     cur_is_task_      = false;
     gen_slot_         = nullptr;
@@ -1038,7 +1037,7 @@ void Backend::lower_function(FunctionId id) {
     }
     home_arg_ = nullptr;
     fn_->getArg(home_param_index(/*is_task=*/false))->setName("home");
-    if (queries_.design_uses_home_arg()) {
+    if (queries_->design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/false));
     }
     wheel_ = sched_state_.wheel_gv != nullptr ? sym(sched_state_.wheel_gv) : nullptr;
@@ -1140,9 +1139,9 @@ void Backend::lower_task(FunctionId id) {
     cur_inst_         = Index{ 0 };
     cur_fn_           = &f;
     cur_sub_ordinal_  = subroutine_home_[static_cast<uint32_t>(id)].ordinal;
-    in_reactive_home_fn_  = queries_.is_reactive_home_fn(id);
+    in_reactive_home_fn_  = queries_->is_reactive_home_fn(id);
     cur_program_inst_     = program_exit_owner_of(id);
-    body_home_is_runtime_ = queries_.is_shared_home_fn(id) || queries_.ir_has_expect_wait(f.ir);
+    body_home_is_runtime_ = queries_->is_shared_home_fn(id) || queries_->ir_has_expect_wait(f.ir);
     home_ptr_         = nullptr;
     cur_is_task_      = true;
     runs_once_        = false; // and a task
@@ -1197,7 +1196,7 @@ void Backend::lower_task(FunctionId id) {
         size  = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_size, { b_.getInt64Ty() }), {});
         align = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_align, { b_.getInt64Ty() }), {});
     };
-    const bool gc_frame = queries_.frame_may_hold_gc_ref(f);
+    const bool gc_frame = queries_->frame_may_hold_gc_ref(f);
     if (gc_frame) {
         frame_bytes();
     }
@@ -1249,7 +1248,7 @@ void Backend::lower_task(FunctionId id) {
     // from one draw (LRM 18.14.1), since it can outlive the ramp.
     rng_slot_ = fn_->getArg(1);
     rng_slot_->setName("rng");
-    if (queries_.fn_owns_rng(id)) {
+    if (queries_->fn_owns_rng(id)) {
         llvm::Value* seed = emit_xoshiro_next(rng_slot_);
         rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });
@@ -1269,7 +1268,7 @@ void Backend::lower_task(FunctionId id) {
     // the frame by home_ptr so it survives every suspend.
     home_arg_ = nullptr;
     fn_->getArg(home_param_index(/*is_task=*/true))->setName("home");
-    if (queries_.design_uses_home_arg()) {
+    if (queries_->design_uses_home_arg()) {
         home_arg_ = fn_->getArg(home_param_index(/*is_task=*/true));
     }
     acts_node_ = nullptr;
@@ -1552,7 +1551,7 @@ void Backend::emit_copyout(const Function& f) {
         if (is_agg_abi(f.param_types[k])) {
             // The actual may be a class property or design state, which the caller
             // cannot have remembered for a store that happens now.
-            if (queries_.reaches_class_handle(f.param_types[k])) {
+            if (queries_->reaches_class_handle(f.param_types[k])) {
                 emit_gc_note_ref_store(fn_->getArg(base),
                                        nullptr,
                                        env_->llmod.getDataLayout().getTypeAllocSize(agg_storage_ty(f.param_types[k])));
@@ -1562,7 +1561,7 @@ void Backend::emit_copyout(const Function& f) {
             continue;
         }
         if (is_handle_type(f.param_types[k])) {
-            if (queries_.reaches_class_handle(f.param_types[k])) {
+            if (queries_->reaches_class_handle(f.param_types[k])) {
                 emit_gc_note_ref_store(fn_->getArg(base),
                                        nullptr,
                                        env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(f.param_types[k])));
@@ -1579,7 +1578,7 @@ void Backend::emit_copyout(const Function& f) {
         const Plane v = lower_load(local_lvalue(k));
         // A class or event handle is one word stored through the caller's pointer, which in a
         // process is a state signal, so the store is logged here (rt_gc_note_ref_store).
-        if (queries_.reaches_class_handle(f.param_types[k])) {
+        if (queries_->reaches_class_handle(f.param_types[k])) {
             emit_gc_note_ref_store(fn_->getArg(base), nullptr, sizeof(void*));
         }
         b_.CreateStore(v.mm, fn_->getArg(base));
@@ -1800,7 +1799,7 @@ bool Backend::task_call_opens_frame(const Function& tf, std::span<const Index> a
             continue;
         }
         const Ref type = tf.param_types[k];
-        if (!queries_.reaches_class_handle(type) || is_handle_type(type)) {
+        if (!queries_->reaches_class_handle(type) || is_handle_type(type)) {
             continue;
         }
         // The object or signal a place lies in is its root's, whatever is selected of it.

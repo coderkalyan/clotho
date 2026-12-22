@@ -87,6 +87,10 @@ struct ModuleEnv {
     llvm::GlobalVariable* str_empty = nullptr;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> handle_sinks;
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> agg_sinks;
+    // The constant images that out-of-range aggregate reads and resets copy from, by storage
+    // type: agg_storage_ty, or a flat `[N x slot]`, whose slot is a property of the signal.
+    ankerl::unordered_dense::map<llvm::Type*, llvm::GlobalVariable*>      agg_protos;
+    ankerl::unordered_dense::map<llvm::ArrayType*, llvm::GlobalVariable*> arr_protos;
 };
 
 // The runtime function `f`, an rt_* function a runtime header declares, declared in the module
@@ -437,7 +441,7 @@ private:
 
     Guarded agg_member(Guarded lv, Ref struct_type, uint32_t field_index);
 
-    Guarded agg_elem(Guarded lv, Ref array_type, uint32_t pos);
+    Guarded agg_elem(Guarded lv, Ref array_type, llvm::Value* pos);
 
     void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
     void build_scope_struct(const InstanceScope& scope, uint32_t aid);
@@ -554,6 +558,7 @@ private:
 
     llvm::GlobalVariable* shadow_base_gv();
 
+    std::vector<llvm::Value*> path_indices(const LValue& lv);
     llvm::Value* lv_field_ptr(const LValue& lv, uint32_t field);
     llvm::Value* slot_ptr(const LValue& lv);
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
@@ -981,10 +986,6 @@ private:
 
     // -- Subroutines once --
     // Lowered callees first (SCC order) so callers' keys reflect settled callees; cycles are never shared.
-
-    // Every function `ir` names directly: its call, task enable and fork edges,
-    // and the bodies it hands to the Postponed, Reactive and monitor machinery.
-    static void direct_callees(const Ir& ir, std::vector<FunctionId>& out);
 
     // Where each function belongs (subroutine_home_), how many instances each
     // unit has, and the order the functions are lowered in.
@@ -1589,13 +1590,13 @@ private:
 
     llvm::Constant* slot_const(const SignalSlot& s);
 
+    // `body(index)` for each i32 index below `count`, in blocks `name`.head, .body and .done. The
+    // body may add blocks. The builder is left after the loop.
+    void emit_counted_loop(uint32_t count, llvm::StringRef name, llvm::function_ref<void(llvm::Value* index)> body);
+
     void emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee);
 
     void emit_array_init(const SignalSlot& s);
-
-    llvm::Value* flat_elem_ptr(const LValue& lv);
-
-    llvm::Value* agg_image_ptr(const LValue& lv);
 
     llvm::StructType* image_elem_slot(const LValueInfo& lv, Ref type);
 
@@ -1614,17 +1615,14 @@ private:
 
     void emit_agg_ret_copy(llvm::Value* dst, const Guarded& slv, Ref type);
 
-    void emit_array_convert_copy(llvm::Value* d_base, llvm::Value* s_base,
-                                 llvm::StructType* d_slot, llvm::StructType* s_slot,
-                                 uint32_t leaf_width,
-                                 uint32_t count, Signal dsig, bool service);
-
-    void emit_array_zdiff_copy(llvm::Value* d_base, llvm::Value* s_base,
-                               llvm::StructType* d_slot, llvm::StructType* s_slot,
-                               uint32_t leaf_width, bool four_state, uint32_t count, Signal dsig,
-                               bool service);
-
-    llvm::Value* field_ptr_var(llvm::Value* base, llvm::Value* off);
+    void emit_array_zdiff_copy(llvm::Value*      d_base,
+                               llvm::Value*      s_base,
+                               llvm::StructType* d_slot,
+                               llvm::StructType* s_slot,
+                               uint32_t          leaf_width,
+                               uint32_t          count,
+                               Signal            dsig,
+                               bool              service);
 
     void lower_region(std::span<const Index> region);
 
@@ -1799,8 +1797,6 @@ private:
 
     uint32_t agg_key_bytes(Ref type);
 
-    uint32_t assoc_key_bytes(const AssocKeyInfo& info);
-
     // Null `valid` means statically valid; false when an x/z bit is present (LRM 7.8.4, 7.8.5, 7.8.6).
     struct AssocKeySpan {
         llvm::Value* ptr   = nullptr;
@@ -1882,7 +1878,7 @@ private:
 
     llvm::APInt site_const_mask(const LValueInfo& lv, const SignalSlot& s) const;
 
-    int agg_static_leaf_index(const SignalSlot& s, const std::vector<uint32_t>& fpath) const;
+    int agg_static_leaf_index(const SignalSlot& s, const std::vector<PathStep>& path) const;
 
     llvm::APInt leaf_set_mask(const SignalSlot& s, uint32_t leaf) const;
 
@@ -1927,8 +1923,6 @@ private:
     }
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
-
-    llvm::Value* agg_slot_ptr(const LValue& lv);
 
     void emit_agg_nba(const LValue& lv, Plane rhs);
 
@@ -2269,6 +2263,21 @@ private:
     void lower_fgets(Index i);
 
     std::tuple<llvm::Value*, llvm::Value*, uint32_t, uint32_t> string_dest(const Guarded& g, const char* who);
+
+    // A write-back target the runtime cannot address as a whole vector (a bit / part
+    // select, or a member of a packed aggregate), as a scratch vector it fills; the
+    // value is then stored through the place like an assignment (scratch_commit).
+    struct ScratchDest {
+        llvm::Value* mm;        // i(2*width) must|may, or iW when `two_state`
+        llvm::Value* z;         // iW z plane, a null pointer when the place stores none
+        uint32_t     width;     // the selection's width rounded up to whole bytes
+        bool         two_state; // the place is 2-state
+    };
+    static bool is_select(const Guarded& g) {
+        return g.width != g.store_width;
+    }
+    ScratchDest scratch_dest(const Guarded& g);
+    void        scratch_commit(const Guarded& g, const ScratchDest& s);
 
     // LRM 21.3.3. A runtime format passes rt_string_data directly (NUL-terminated, borrowed for the call).
     struct FormatArg {
@@ -2968,7 +2977,8 @@ private:
     const Module&           mod_;
     RuntimeDecls decls_;
     SchedState sched_state_;
-    DesignQueries queries_{ mod_ };
+    // Built in run(), from the analysis results.
+    std::optional<DesignQueries> queries_;
     llvm::LLVMContext&      ctx_;
     std::unique_ptr<ModuleEnv> root_env_;
     ModuleEnv*                 env_;
@@ -3264,9 +3274,7 @@ private:
     // Fallback xoshiro256++ state for DPI exports and $monitor bodies.
     llvm::GlobalVariable* rng_global_      = nullptr;
     llvm::BasicBlock*   coro_cleanup_bb_ = nullptr;
-    llvm::BasicBlock*   coro_final_bb_   = nullptr;
-    // Per-subroutine may-finish closure; see compute_may_finish.
-    std::vector<uint8_t> may_finish_;
+    llvm::BasicBlock*     coro_final_bb_   = nullptr;
     llvm::BasicBlock*   coro_ret_bb_     = nullptr;
     // The current body's scheduled flag: the wake word of its slot in clotho.wake
     // for a process, or a frame-resident alloca for a task.

@@ -1,4 +1,5 @@
 #include "Analysis.h"
+#include "CallGraph.h"
 
 #include <algorithm>
 #include <array>
@@ -386,40 +387,6 @@ TagInfo tag_info(Inst::Tag tag) {
     }
 
     return none;
-}
-
-void inst_callees(const Ir& ir, Index i, std::vector<FunctionId>& out) {
-    const Inst::Payload& p = ir.payload(i);
-    switch (ir.tag(i)) {
-        case Inst::Tag::TaskCall:
-            out.push_back(ir.extra_data<TaskCallInfo>(p.extra).func);
-            break;
-        case Inst::Tag::Call:
-            out.push_back(ir.extra_data<CallInfo>(p.extra).func);
-            break;
-        case Inst::Tag::TaskCallVirtual:
-        case Inst::Tag::CallVirtual:
-            // The statically bound target, not the one dispatch picks. See the
-            // bound on the declaration -- consumers needing every override union
-            // the vtable slots themselves.
-            out.push_back(ir.extra_data<VirtualCallInfo>(p.extra).func);
-            break;
-        case Inst::Tag::Fork:
-            // ForkInfo::children holds FunctionIds as raw u32s, one per parallel
-            // child body.
-            for (const Index kid : ir.region(ir.extra_data<ForkInfo>(p.extra).children)) {
-                out.push_back(static_cast<FunctionId>(kid));
-            }
-            break;
-        default:
-            break;
-    }
-}
-
-void collect_callees(const Ir& ir, std::vector<FunctionId>& out) {
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        inst_callees(ir, static_cast<Index>(k), out);
-    }
 }
 
 namespace {
@@ -831,12 +798,6 @@ struct Structural {
             const Inst::Payload& p = ir.payload(i);
             const Inst::Tag      t = ir.tag(i);
 
-            // Call edges, from the one walker that knows them all. Unconditional
-            // and ahead of every arm below, so no tag can acquire per-arm handling
-            // (or lose it) and silently drop its edge -- the failure that left
-            // `Call` and `Fork` out of `facts.calls` while `TaskCall` was in.
-            inst_callees(ir, i, facts.calls);
-
             // Comb-fusion purity: a whitelist, so anything unclassified objects.
             // Tags with their own handling below (loads, stores, calls) are
             // exempted there; everything else must be `pure`.
@@ -918,7 +879,6 @@ struct Structural {
                     break;
                 }
                 case Inst::Tag::TaskCallVirtual: {
-                    facts.virt_call = true;
                     const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
                     call_actuals(ir, vci.func, vci.args, /*copy_out=*/true, &facts.writes);
                     break;
@@ -929,7 +889,6 @@ struct Structural {
                     break;
                 }
                 case Inst::Tag::CallVirtual: {
-                    facts.virt_call = true;
                     const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
                     call_actuals(ir, vci.func, vci.args, /*copy_out=*/false, nullptr);
                     break;
@@ -2654,6 +2613,8 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     facts.processes.resize(nproc);
     facts.functions.resize(nfn);
 
+    const CallGraph calls{ m };
+
     // ---- One structural walk per body. ----
     Structural st{ .m = m };
     st.driven.assign(nsig, false);
@@ -2689,6 +2650,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         st.body_verdict = CombFuse::Eligible;
         st.saw_defer    = false;
         st.walk(m.processes()[k].ir, facts.processes[k].body, /*for_process=*/true);
+        calls.callees(m.processes()[k], EdgeKind::Calls, facts.processes[k].body.calls);
         body_verdict[k]                      = st.body_verdict;
         facts.processes[k].deferred_severity = st.saw_defer;
     }
@@ -2696,6 +2658,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         st.walk(m.function(static_cast<FunctionId>(f)).ir,
                 facts.functions[f],
                 /*for_process=*/false);
+        calls.callees(static_cast<FunctionId>(f), EdgeKind::Calls, facts.functions[f].calls);
     }
 
     facts.undriven = st.driven;
@@ -2746,68 +2709,31 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // it can reach a report, or is a task that waits in a design that has one.
     {
         const bool           design = facts.uses.observed || facts.uses.defer;
-        std::vector<uint8_t> reach(nfn, 0); // bit 0: reaches a report, bit 1: reaches a wait
-        std::vector<std::vector<uint32_t>> callers(nfn);
-        std::vector<uint32_t>              virt_callers;
+        std::vector<FunctionId> reports;
+        std::vector<FunctionId> waits;
         for (uint32_t f = 0; f < nfn; ++f) {
             const BodyFacts& bf = facts.functions[f];
-            reach[f]            = (bf.case_viol ? 1 : 0) | (bf.waits ? 2 : 0);
-            for (const FunctionId c : bf.calls) {
-                callers[static_cast<uint32_t>(c)].push_back(f);
+            const auto       id = static_cast<FunctionId>(f);
+            if (bf.case_viol) {
+                reports.push_back(id);
             }
-            if (bf.virt_call) {
-                virt_callers.push_back(f);
-            }
-        }
-        const auto propagate = [&] {
-            std::vector<uint32_t> work;
-            for (uint32_t f = 0; f < nfn; ++f) {
-                if (reach[f] != 0) {
-                    work.push_back(f);
-                }
-            }
-            for (size_t next = 0; next < work.size(); ++next) {
-                const uint32_t f = work[next];
-                for (const uint32_t caller : callers[f]) {
-                    if ((reach[caller] | reach[f]) != reach[caller]) {
-                        reach[caller] |= reach[f];
-                        work.push_back(caller);
-                    }
-                }
-            }
-        };
-        propagate();
-        // A virtual call can run any override, so it reaches whatever any virtual
-        // method reaches.
-        uint8_t virt = 0;
-        for (const ClassDesc& cd : m.class_descs()) {
-            for (const FunctionId s : cd.slots) {
-                virt |= reach[static_cast<uint32_t>(s)];
-            }
-            for (const FunctionId s : cd.iface_slots) {
-                virt |= reach[static_cast<uint32_t>(s)];
+            if (bf.waits) {
+                waits.push_back(id);
             }
         }
-        if (virt != 0) {
-            for (const uint32_t f : virt_callers) {
-                reach[f] |= virt;
-            }
-            propagate();
-        }
+        const std::vector<bool> reaches_report = calls.reached_by(reports, EdgeKind::Calls);
+        const std::vector<bool> reaches_wait   = calls.reached_by(waits, EdgeKind::Calls);
+
         facts.fn_gen.assign(nfn, 0);
-        for (uint32_t f = 0; f < nfn; ++f) {
-            const bool task = m.function(static_cast<FunctionId>(f)).is_task;
-            facts.fn_gen[f] = ((reach[f] & 1) != 0 || (design && task && (reach[f] & 2) != 0)) ? 1 : 0;
-        }
         facts.fn_report.assign(nfn, 0);
         for (uint32_t f = 0; f < nfn; ++f) {
-            facts.fn_report[f] = (reach[f] & 1) != 0 ? 1 : 0;
+            const bool task    = m.function(static_cast<FunctionId>(f)).is_task;
+            facts.fn_gen[f]    = (reaches_report[f] || (design && task && reaches_wait[f])) ? 1 : 0;
+            facts.fn_report[f] = reaches_report[f] ? 1 : 0;
         }
-        const bool virt_gen = (virt & 1) != 0 || (design && (virt & 2) != 0);
         for (size_t k = 0; k < nproc; ++k) {
             const BodyFacts& bf = facts.processes[k].body;
-            bool             g  = facts.processes[k].deferred_severity || bf.case_viol ||
-                       (bf.virt_call && virt_gen);
+            bool             g  = facts.processes[k].deferred_severity || bf.case_viol;
             for (const FunctionId c : bf.calls) {
                 g = g || facts.fn_gen[static_cast<uint32_t>(c)] != 0;
             }
@@ -2922,44 +2848,15 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // The bodies that run before time 0: the PreInit processes and every function
     // they can reach (a virtual call reaches every dispatch target). Their signal
     // reads may see power-on x (ValueSweep::preinit).
-    std::vector<bool> preinit_fn(nfn, false);
+    std::vector<bool> preinit_fn;
     {
-        std::vector<uint32_t> work;
-        bool                  virt = false;
-        const auto            reach = [&](const BodyFacts& bf) {
-            virt = virt || bf.virt_call;
-            for (const FunctionId c : bf.calls) {
-                if (!preinit_fn[static_cast<uint32_t>(c)]) {
-                    preinit_fn[static_cast<uint32_t>(c)] = true;
-                    work.push_back(static_cast<uint32_t>(c));
-                }
-            }
-        };
+        std::vector<FunctionId> seeds;
         for (size_t k = 0; k < nproc; ++k) {
             if (m.processes()[k].activation == Activation::PreInit) {
-                reach(facts.processes[k].body);
+                calls.callees(m.processes()[k], EdgeKind::Calls, seeds);
             }
         }
-        for (;;) {
-            while (!work.empty()) {
-                const uint32_t f = work.back();
-                work.pop_back();
-                reach(facts.functions[f]);
-            }
-            if (!virt) {
-                break;
-            }
-            virt = false;
-            for (uint32_t f = 0; f < nfn; ++f) {
-                if (dispatch_target[f] && !preinit_fn[f]) {
-                    preinit_fn[f] = true;
-                    work.push_back(f);
-                }
-            }
-            if (work.empty()) {
-                break;
-            }
-        }
+        preinit_fn = calls.reach(std::move(seeds), EdgeKind::Calls);
     }
     const auto sweep_all = [&]() {
         for (size_t k = 0; k < nproc; ++k) {

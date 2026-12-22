@@ -127,34 +127,15 @@ Guarded Backend::fixed_elem_place(Guarded lv, Index at, const ElemSelect& es) {
                           nullptr,
                           static_cast<int32_t>(array.left),
                           static_cast<int32_t>(array.right));
-    if (lv.is_agg) {
-        // Recursive storage is one ArrayType per dimension: push a nested-GEP index step. A
-        // run-time index makes the path non-static (the deferred nonblocking path). The step
-        // uses the raw position; the verdict above guards the leaf load or store.
-        lv.agg_path.push_back(pos.pos);
-        lv.agg_static = false;
-        lv.agg_leaf   = is_leaf_type(array.element);
-        if (lv.agg_leaf) {
-            fill_agg_leaf(lv, array.element);
-        }
-        return lv;
-    }
-    llvm::Value* const off = b_.CreateMul(pos.pos, b_.getInt32(array_leaf_count(array.element)));
-    lv.elem_idx            = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
-    lv.bit_off             = b_.getInt64(0);
-    return lv;
+    // The position is not clamped: the verdict above guards the load or store.
+    return agg_elem(std::move(lv), es.array_type, pos.pos);
 }
 
 Guarded Backend::slice_place(Guarded lv, const ArrSlice& as) {
     if (lv.is_agg) {
         throw BackendError{ "aggregate-element unpacked-array slice not supported" };
     }
-    if (as.first_pos != 0) {
-        const Type&        slice = std::get<Type>(mod_.pool.get(as.slice_type));
-        llvm::Value* const off   = b_.getInt32(as.first_pos * array_leaf_count(slice.element));
-        lv.elem_idx              = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
-    }
-    lv.bit_off = b_.getInt64(0);
+    lv.select_position(b_, PathStep::Kind::Slice, b_.getInt32(as.first_pos));
     return lv;
 }
 
@@ -183,9 +164,8 @@ Guarded Backend::container_elem_place(const Guarded& box, Index at, const ElemSe
     if (e.is_agg || e.is_handle) {
         el = dyn_agg_elem_lvalue(box, e, data, pos);
     } else {
-        el.base          = data;
+        el.base          = b_.CreateInBoundsGEP(e.slot_ty, data, cast(pos, 32, false));
         el.slot_ty       = e.slot_ty;
-        el.elem_idx      = cast(pos, 32, false);
         el.is_signal     = box.is_signal;
         el.sig           = box.sig;
         el.bounds_checks = box.bounds_checks;
@@ -259,7 +239,7 @@ Guarded Backend::entry_place(const Guarded& map, Ref assoc_type, std::optional<I
     llvm::Value* slot  = nullptr;
     llvm::Value* found = nullptr;
     if (access == Access::Create) {
-        if (key && (assoc_key_is_class_handle(assoc_type) || queries_.reaches_class_handle(elem))) {
+        if (key && (assoc_key_is_class_handle(assoc_type) || queries_->reaches_class_handle(elem))) {
             // A new entry adds the references its key and element hold.
             emit_gc_container_barrier(map);
         }

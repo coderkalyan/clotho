@@ -207,7 +207,7 @@ TEST_CASE("whole unpacked array as an input and output module port") {
 
 // A whole unpacked sub-array (a constant multi-dim element-select `arr[i][j]`)
 // passed as a module port actual, in both directions. The AggCopy addresses the
-// sub-array at its flat leaf offset (carried in elem_idx) with the copy type's
+// sub-array at its own address with the copy type's
 // element count, not the whole signal's — the rsd D$ `dataArrayByteWE[i][way]`
 // port shape. Cross-checked vs verilator.
 TEST_CASE("whole unpacked sub-array (arr[i][j]) as a module port, in and out") {

@@ -95,10 +95,6 @@ uint32_t Backend::agg_key_bytes(Ref type) {
     return ((w == 0 ? 1 : w) + 7) / 8;
 }
 
-uint32_t Backend::assoc_key_bytes(const AssocKeyInfo& info) {
-    return info.is_agg ? agg_key_bytes(info.key_ty) : (info.W + 7) / 8;
-}
-
 // Big-endian with the sign bit flipped for signed keys so byte order matches numeric order.
 void Backend::emit_key_bytes(llvm::Value*     mustval,
                              uint32_t         W,
@@ -164,7 +160,8 @@ uint32_t Backend::emit_agg_key_bytes(Ref              type,
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            off = emit_agg_key_bytes(t.element, agg_elem(lv, type, k), scratch, arr_ty, off, any_x, t.elem_signed);
+            off = emit_agg_key_bytes(
+              t.element, agg_elem(lv, type, b_.getInt32(k)), scratch, arr_ty, off, any_x, t.elem_signed);
         }
         return off;
     }
@@ -207,7 +204,7 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            emit_variable_agg_key_bytes(t.element, agg_elem(lv, type, k), any_x_slot, t.elem_signed);
+            emit_variable_agg_key_bytes(t.element, agg_elem(lv, type, b_.getInt32(k)), any_x_slot, t.elem_signed);
         }
         return;
     }
@@ -432,7 +429,7 @@ void Backend::denormalize_agg_key(Ref type, const Guarded& lv, llvm::Value* kptr
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            denormalize_agg_key(t.element, agg_elem(lv, type, k), kptr, off, t.elem_signed);
+            denormalize_agg_key(t.element, agg_elem(lv, type, b_.getInt32(k)), kptr, off, t.elem_signed);
         }
         return;
     }
@@ -468,7 +465,7 @@ void Backend::denormalize_variable_agg_key(Ref            type,
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            denormalize_variable_agg_key(t.element, agg_elem(lv, type, k), kbase, off, at, t.elem_signed);
+            denormalize_variable_agg_key(t.element, agg_elem(lv, type, b_.getInt32(k)), kbase, off, at, t.elem_signed);
         }
         return;
     }
@@ -699,7 +696,7 @@ void Backend::lower_assoc_traverse(Index i, Inst::Tag tag) {
         const Type& at = std::get<Type>(mod_.pool.get(aa.assoc_type));
         if (at.right == 0) {
             const Ref key_type = static_cast<Ref>(at.fields_id);
-            if ((is_handle_type(key_type) || is_agg_abi(key_type)) && queries_.reaches_class_handle(key_type)) {
+            if ((is_handle_type(key_type) || is_agg_abi(key_type)) && queries_->reaches_class_handle(key_type)) {
                 key_bytes =
                   std::max<uint64_t>(2 * sizeof(void*),
                                      env_->llmod.getDataLayout().getTypeAllocSize(

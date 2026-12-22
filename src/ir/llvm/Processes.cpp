@@ -1015,7 +1015,7 @@ void Backend::lower_proc_query(Index i) {
         }
         case ProcOp::StateFormat: {
             // obj.get_randstate() (LRM 18.13.4): the same 64 hex digits, from the caller-side copy of the four words.
-            llvm::Value* state = agg_slot_ptr(place(args[0], Access::Read).unguarded());
+            llvm::Value* state = slot_ptr(place(args[0], Access::Read).unguarded());
             b_.CreateCall(RUNTIME_FN(rt_proc_randstate_get), { str_of(i), state, alloc_site_global(loc_text(i), "string") });
             return;
         }
@@ -1230,7 +1230,7 @@ void Backend::lower_proc_ctl(Index i) {
         }
         case ProcOp::StateParse: {
             // obj.set_randstate(s) (LRM 18.13.5): parse into the caller-side copy.
-            llvm::Value* state = agg_slot_ptr(place(args[0], Access::Read).unguarded());
+            llvm::Value* state = slot_ptr(place(args[0], Access::Read).unguarded());
             llvm::Value* now   = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
             b_.CreateCall(RUNTIME_FN(rt_proc_randstate_set),
                           { state, str_of(args[1]), null_site_global(loc_text(i), NullKind::Class), now });

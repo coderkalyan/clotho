@@ -645,7 +645,7 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
         // TODO(#213): a conversion that runs writes its target, one that does not leaves it alone.
         outs.push_back(lower_lvalue(*a, b, Access::Read));
     }
-    return b.scanf(source, is_sscanf, fmt, outs, l);
+    return b.scanf(source, is_sscanf, fmt, outs, std::string_view(convs.data(), convs.size()), l);
 }
 
 // Collect an enum type's members in declaration order (LRM 6.19: the order

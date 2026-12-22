@@ -80,11 +80,7 @@ llvm::Value* Backend::lv_string_ptr(const Guarded& g, StringUse use) {
         throw BackendError{ "internal: write to a waited-on string outside a change-notify "
                             "bracket (LRM 9.4.2)" };
     }
-    const auto form = [&](const LValue& lv) -> llvm::Value* {
-        // A string leaf inside an aggregate (struct member / class property) is
-        // reached through the aggregate GEP path, not the bare base.
-        return lv.is_agg ? agg_slot_ptr(lv) : flat_elem_ptr(lv);
-    };
+    const auto form = [&](const LValue& lv) { return slot_ptr(lv); };
     // Invalid elements redirect to the sink handle (LRM 7.4.5, 7.5.1, Table 7-1).
     const auto sink = [&]() -> llvm::Value* {
         llvm::Value* s = str_sink_global();
@@ -440,7 +436,7 @@ void Backend::lower_inst(Index i) {
                 // Aggregate leaves are classified before vif members so they take the right record queue.
                 if (v.is_signal && !v.is_agg && (slot_of(v.sig).is_array || slot_of(v.sig).vif_rec)) {
                     emit_array_nba(v, rhs);
-                } else if (v.is_agg && (!v.agg_static || agg_partial || slot_of(v.sig).vif_rec)) {
+                } else if (v.is_agg && (!v.only_fields() || agg_partial || slot_of(v.sig).vif_rec)) {
                     emit_agg_nba(v, rhs);
                 } else {
                     // As above: block_register must not run in a conditional arm.
@@ -1549,7 +1545,7 @@ void Backend::lower_inst(Index i) {
 
         case Inst::Tag::ObjRandom: {
             // LRM 18.14.2. The object's RNG lives in its heap properties, not the coroutine frame.
-            llvm::Value* rng = agg_slot_ptr(place(ir_->payload(i).unary, Access::Create).unguarded());
+            llvm::Value* rng = slot_ptr(place(ir_->payload(i).unary, Access::Create).unguarded());
             set_value(i, lower_urandom(rng));
             return;
         }
@@ -1557,7 +1553,7 @@ void Backend::lower_inst(Index i) {
         case Inst::Tag::ObjRandSeed: {
             // LRM 18.14.2.
             const auto&  p    = ir_->payload(i).binary;
-            llvm::Value* rng  = agg_slot_ptr(place(p.l, Access::Create).unguarded());
+            llvm::Value* rng  = slot_ptr(place(p.l, Access::Create).unguarded());
             llvm::Value* seed = cast(must_of(p.r), 64, false);
             b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng, seed });
             return;
@@ -1567,8 +1563,8 @@ void Backend::lower_inst(Index i) {
             // LRM 18.6.
             const auto&  p    = ir_->payload(i).op_extra;
             const auto   info = ir_->extra_data<RandcInfo>(p.extra);
-            llvm::Value* seen = agg_slot_ptr(place(p.op, Access::Create).unguarded());
-            llvm::Value* rng  = agg_slot_ptr(place(info.rng, Access::Create).unguarded());
+            llvm::Value* seen = slot_ptr(place(p.op, Access::Create).unguarded());
+            llvm::Value* rng  = slot_ptr(place(info.rng, Access::Create).unguarded());
             set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_randc_next),
                                                { seen, b_.getInt32(info.nvals), rng })));
             return;
@@ -1758,6 +1754,7 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.sig       = sig;
     } else {
         lv.base        = storage_ptr(s);
+        lv.root_ty     = s.storage_ty;
         lv.slot_ty     = s.slot_ty;
         lv.four_state  = s.four_state;
         lv.has_z       = s.has_z;
@@ -1768,7 +1765,7 @@ LValue Backend::signal_lvalue(Signal sig) {
         lv.sig         = sig;
         lv.is_string   = s.is_string;
     }
-    if (queries_.reaches_class_handle(s.ir_type)) {
+    if (queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_state_base = lv.base;
         lv.gc_state_sig  = sig;
     }
@@ -1821,7 +1818,7 @@ LValue Backend::local_lvalue(uint32_t index) {
 
 void Backend::set_gc_ref_place(LValueInfo& lv, uint32_t index) {
     const FrameSlot& s = frame_slots_[index];
-    if (s.is_ref && queries_.reaches_class_handle(s.ir_type)) {
+    if (s.is_ref && queries_->reaches_class_handle(s.ir_type)) {
         lv.gc_ref_slot  = ref_ptr_[index].slot;
         lv.gc_ref_chain = ref_ptr_[index].chain;
     }
