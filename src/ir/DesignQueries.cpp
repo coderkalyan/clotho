@@ -205,9 +205,9 @@ void DesignQueries::build_reactive_fns() {
     }
 }
 
-// Whether `ir` forks, or calls something that does (LRM 13.4.4 allows a fork in a function).
+// Whether `p` forks, or calls something that does (LRM 13.4.4 allows a fork in a function).
 // check_spawn_roots in the frontend reports the same shapes as errors. This is a second check.
-bool DesignQueries::reaches_fork(const Ir& ir) {
+bool DesignQueries::reaches_fork(const Process& p) const {
     const auto holds_fork = [](const Ir& body) {
         for (uint32_t k = 0; k < body.inst_count(); ++k) {
             if (body.tag(static_cast<Index>(k)) == Inst::Tag::Fork) {
@@ -216,24 +216,16 @@ bool DesignQueries::reaches_fork(const Ir& ir) {
         }
         return false;
     };
-    if (holds_fork(ir)) {
+    if (holds_fork(p.ir)) {
         return true;
     }
-    std::vector<uint8_t>    seen(mod_.function_count(), 0);
-    std::vector<FunctionId> work;
-    collect_callees(ir, work);
-    while (!work.empty()) {
-        const auto f = static_cast<uint32_t>(work.back());
-        work.pop_back();
-        if (f >= seen.size() || seen[f] != 0) {
-            continue;
-        }
-        seen[f]          = 1;
-        const Ir& body   = mod_.function(static_cast<FunctionId>(f)).ir;
-        if (holds_fork(body)) {
+    std::vector<FunctionId> seeds;
+    calls_.callees(p, kStaticCalls, seeds);
+    const std::vector<bool> reached = calls_.reach(std::move(seeds), kStaticCalls);
+    for (size_t f = 0; f < reached.size(); ++f) {
+        if (reached[f] && holds_fork(mod_.function(static_cast<FunctionId>(f)).ir)) {
             return true;
         }
-        collect_callees(body, work);
     }
     return false;
 }

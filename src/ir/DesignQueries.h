@@ -95,7 +95,7 @@ public:
 
     void build_reactive_fns();
 
-    bool reaches_fork(const Ir& ir);
+    bool reaches_fork(const Process& p) const;
 
     // LRM 8.26, 18.14. `process_randstate` is DesignUses::process_randstate: it gives every
     // thread its own generator state. The three queries below require this first.

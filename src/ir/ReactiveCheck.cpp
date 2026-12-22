@@ -35,10 +35,11 @@ std::optional<std::string> reactive_body_refusal(const std::string& where, const
 
 // LRM 4.4.2.8. Resume-once processes may not suspend or stage NBAs.
 std::optional<std::string> resume_once_refusal(DesignQueries&   queries,
-                                               const Ir&        ir,
+                                               const Process&   p,
                                                std::string_view region,
                                                std::string_view what) {
-    if (queries.reaches_fork(ir)) {
+    const Ir& ir = p.ir;
+    if (queries.reaches_fork(p)) {
         // LRM 13.4.4.
         return "a fork in a " + std::string(region) + "-region process (" + std::string(what) + ") is not supported";
     }
@@ -82,9 +83,9 @@ std::optional<std::string> check_reactive_code(const Module& m) {
     for (const Process& p : m.processes()) {
         std::optional<std::string> refusal;
         if (p.activation == Activation::Observed) {
-            refusal = resume_once_refusal(queries, p.ir, "Observed", "property evaluation, LRM 4.4.2.5");
+            refusal = resume_once_refusal(queries, p, "Observed", "property evaluation, LRM 4.4.2.5");
         } else if (p.activation == Activation::ReNba) {
-            refusal = resume_once_refusal(queries, p.ir, "Re-NBA", "clocking block drives, LRM 4.4.2.8");
+            refusal = resume_once_refusal(queries, p, "Re-NBA", "clocking block drives, LRM 4.4.2.8");
         }
         if (refusal) {
             return refusal;
