@@ -1246,7 +1246,8 @@ Plane Backend::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type, Ag
         const bool     four  = agg_eq_four(t.element, mode);
         Plane          acc{};
         for (uint32_t k = 0; k < count; ++k) {
-            const Plane e = lower_agg_eq(agg_elem(lhs, type, k), agg_elem(rhs, type, k), t.element, mode);
+            const Plane e =
+              lower_agg_eq(agg_elem(lhs, type, b_.getInt32(k)), agg_elem(rhs, type, b_.getInt32(k)), t.element, mode);
             acc = k == 0 ? e : lower_logical(Inst::Tag::Land, acc, four, e, four);
         }
         return acc;

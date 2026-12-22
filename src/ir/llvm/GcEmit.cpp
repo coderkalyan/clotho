@@ -1102,7 +1102,7 @@ void Backend::emit_gc_container_barrier(const Guarded& lv) {
 }
 
 uint64_t Backend::gc_store_bytes(const LValueInfo& lv) const {
-    if (lv.gc_state_base == nullptr || !lv.is_signal || lv.elem_idx != nullptr || !lv.agg_path.empty()) {
+    if (lv.gc_state_base == nullptr || !lv.is_signal || !lv.path.empty()) {
         return sizeof(void*);
     }
     return std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(slot_of(lv.gc_state_sig).storage_ty),

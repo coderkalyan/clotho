@@ -1045,7 +1045,7 @@ void Backend::lower_store_nb(const LValue& lv, Plane rhs) {
 
     // Runtime-path aggregate NBA is rejected in nba_classify; this path is always static.
     if (lv.is_agg) {
-        const int      k = agg_static_leaf_index(s, lv.agg_field_path);
+        const int      k = agg_static_leaf_index(s, lv.path);
         const AggLeaf& m = s.static_leaves[static_cast<uint32_t>(k)];
         if (!m.four_state) {
             b_.CreateStore(must_of(rhs, false), shadow_ptr(s, m.sh_mm_field));
@@ -1166,9 +1166,12 @@ llvm::APInt Backend::site_const_mask(const LValueInfo& lv, const SignalSlot& s) 
                    : llvm::APInt(s.width, 0);
 }
 
-int Backend::agg_static_leaf_index(const SignalSlot& s, const std::vector<uint32_t>& fpath) const {
+int Backend::agg_static_leaf_index(const SignalSlot& s, const std::vector<PathStep>& path) const {
+    const auto same_field = [](const PathStep& step, uint32_t field) {
+        return step.kind == PathStep::Kind::Field && llvm::cast<llvm::ConstantInt>(step.index)->getZExtValue() == field;
+    };
     for (uint32_t k = 0; k < s.static_leaves.size(); ++k) {
-        if (s.static_leaves[k].path == fpath) {
+        if (std::ranges::equal(path, s.static_leaves[k].path, same_field)) {
             return static_cast<int>(k);
         }
     }
@@ -1425,20 +1428,6 @@ llvm::Value* Backend::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     return dir == ArgDir::In ? agg_read_ptr(r, type) : agg_place_ptr(r, type);
 }
 
-llvm::Value* Backend::agg_slot_ptr(const LValue& lv) {
-    if (lv.is_assoc) {
-        throw BackendError{ "whole unpacked struct / array value of an associative "
-                            "array in this context is not supported" };
-    }
-    std::vector<llvm::Value*> idx;
-    idx.reserve(lv.agg_path.size() + 1);
-    idx.push_back(b_.getInt32(0));
-    for (llvm::Value* step : lv.agg_path) {
-        idx.push_back(step);
-    }
-    return b_.CreateInBoundsGEP(lv.root_ty, lv.base, idx);
-}
-
 void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
     emit_trace_nba(nullptr, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_AGG);
     const SignalSlot& s      = slot_of(lv.sig);
@@ -1448,7 +1437,7 @@ void Backend::emit_agg_nba(const LValue& lv, Plane rhs) {
     auto*             rt     = agg_rec_ty(s);
     const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value* rec = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot), { agg_id_value(lv.sig), b_.getInt32(stride) });
-    b_.CreateAlignedStore(agg_slot_ptr(lv), b_.CreateStructGEP(rt, rec, 0), a1);
+    b_.CreateAlignedStore(slot_ptr(lv), b_.CreateStructGEP(rt, rec, 0), a1);
     const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
     b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 1), a1);
 
@@ -1661,7 +1650,7 @@ void Backend::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructTy
     const uint32_t    W  = lv.store_width;
     const llvm::Align a1{ 1 };
     auto*             i8 = b_.getInt8Ty();
-    b_.CreateAlignedStore(agg_slot_ptr(lv), b_.CreateStructGEP(rt, rec, 6), a1);
+    b_.CreateAlignedStore(slot_ptr(lv), b_.CreateStructGEP(rt, rec, 6), a1);
     const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
     b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 7), a1);
 

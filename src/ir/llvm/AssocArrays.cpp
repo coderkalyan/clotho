@@ -165,7 +165,8 @@ uint32_t Backend::emit_agg_key_bytes(Ref              type,
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            off = emit_agg_key_bytes(t.element, agg_elem(lv, type, k), scratch, arr_ty, off, any_x, t.elem_signed);
+            off = emit_agg_key_bytes(
+              t.element, agg_elem(lv, type, b_.getInt32(k)), scratch, arr_ty, off, any_x, t.elem_signed);
         }
         return off;
     }
@@ -211,7 +212,7 @@ void Backend::emit_variable_agg_key_bytes(Ref type, const Guarded& lv, llvm::Val
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            emit_variable_agg_key_bytes(t.element, agg_elem(lv, type, k), any_x_slot, t.elem_signed);
+            emit_variable_agg_key_bytes(t.element, agg_elem(lv, type, b_.getInt32(k)), any_x_slot, t.elem_signed);
         }
         return;
     }
@@ -440,7 +441,7 @@ void Backend::denormalize_agg_key(Ref type, const Guarded& lv, llvm::Value* kptr
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            denormalize_agg_key(t.element, agg_elem(lv, type, k), kptr, off, t.elem_signed);
+            denormalize_agg_key(t.element, agg_elem(lv, type, b_.getInt32(k)), kptr, off, t.elem_signed);
         }
         return;
     }
@@ -476,7 +477,7 @@ void Backend::denormalize_variable_agg_key(Ref            type,
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint32_t n = array_dim(t);
         for (uint32_t k = 0; k < n; ++k) {
-            denormalize_variable_agg_key(t.element, agg_elem(lv, type, k), kbase, off, at, t.elem_signed);
+            denormalize_variable_agg_key(t.element, agg_elem(lv, type, b_.getInt32(k)), kbase, off, at, t.elem_signed);
         }
         return;
     }
@@ -704,7 +705,6 @@ Guarded Backend::assoc_elem_lvalue(const Guarded& lv, bool for_write) {
     el.slot_ty     = lv.slot_ty;
     el.has_z       = lv.has_z;
     el.four_state  = lv.four_state;
-    el.elem_idx    = b_.getInt32(0);
     el.store_width = lv.store_width;
     // Preserve accumulated bit_off/width/mask when resolving a deferred place.
     el.bit_off          = lv.bit_off;

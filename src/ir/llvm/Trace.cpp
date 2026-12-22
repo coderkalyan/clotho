@@ -742,7 +742,7 @@ void Backend::emit_trace_override(Index store, const OverrideMark& mark, const G
     const bool apply = mark.kind == OverrideKind::ForceApply || mark.kind == OverrideKind::AssignApply ||
                        mark.kind == OverrideKind::SiteApply;
     const bool plain = g.valid() == nullptr && !g.never_valid() && g.is_signal && !g.is_agg && !g.is_string &&
-                       g.elem_idx == nullptr && !slot_of(g.sig).is_array;
+                       g.path.empty() && !slot_of(g.sig).is_array;
     if (!trace_on() || (!plain && !apply)) {
         return;
     }

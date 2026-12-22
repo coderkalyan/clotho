@@ -12,9 +12,7 @@ llvm::StructType* Backend::agg_leaf_slot_ty(Ref type) {
     return slot_type(w, four, /*has_z=*/four);
 }
 
-// Nested like the type, one ArrayType per dimension, over the leaf slot `leaf`. An element
-// is addressed by one offset in slots, not by the nested indices: every dimension is packed,
-// and one offset lets LLVM simplify the index arithmetic.
+// Nested like the type, one ArrayType per dimension, over the leaf slot `leaf`.
 llvm::Type* Backend::array_storage_ty(Ref type, llvm::Type* leaf) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind != Type::Kind::UnpackedArray) {
@@ -154,9 +152,8 @@ Guarded Backend::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
     const Type& st = std::get<Type>(mod_.pool.get(struct_type));
     const Ref   mt = mod_.pool.struct_fields(st.fields_id)[field_index].type;
     // Skip the vtable header (LLVM field 0); logical field paths stay 0-based.
-    const bool off_body = lv.agg_path.empty();
-    lv.agg_path.push_back(b_.getInt32(field_index + class_header_words(struct_type)));
-    lv.agg_field_path.push_back(field_index);
+    const bool off_body = lv.path.empty();
+    lv.path.push_back({ PathStep::Kind::Field, b_.getInt32(field_index + class_header_words(struct_type)) });
     // LRM 9.4.2: change notifiers resolved here, the one member-GEP chokepoint.
     // Descending into an aggregate property keeps the notifier: a store to any
     // member is a change of the property (LRM 9.4.2.2).
@@ -184,20 +181,16 @@ Guarded Backend::agg_member(Guarded lv, Ref struct_type, uint32_t field_index) {
     return lv;
 }
 
-Guarded Backend::agg_elem(Guarded lv, Ref array_type, uint32_t pos) {
+Guarded Backend::agg_elem(Guarded lv, Ref array_type, llvm::Value* pos) {
     const Type& at = std::get<Type>(mod_.pool.get(array_type));
+    lv.select_position(b_, PathStep::Kind::Element, pos);
+    // A plain array's place already carries its signal's slot facts.
     if (lv.is_agg) {
-        lv.agg_path.push_back(b_.getInt32(pos));
         lv.agg_leaf = is_leaf_type(at.element);
         if (lv.agg_leaf) {
             fill_agg_leaf(lv, at.element);
         }
-        return lv;
     }
-    const uint32_t stride = array_leaf_count(at.element);
-    llvm::Value*   off    = b_.getInt32(pos * stride);
-    lv.elem_idx           = lv.elem_idx != nullptr ? b_.CreateAdd(lv.elem_idx, off) : off;
-    lv.bit_off            = b_.getInt64(0);
     return lv;
 }
 
@@ -562,16 +555,6 @@ void Backend::emit_array_init(const SignalSlot& s) {
     }
 }
 
-llvm::Value* Backend::flat_elem_ptr(const LValue& lv) {
-    return lv.elem_idx != nullptr ? b_.CreateInBoundsGEP(lv.slot_ty, lv.base, lv.elem_idx) : lv.base;
-}
-
-// Resolves a place's whole-storage pointer for either storage model (recursive aggregate
-// mirror or flat `[N x slot]`). A whole-object copy can have one model on each side.
-llvm::Value* Backend::agg_image_ptr(const LValue& lv) {
-    return lv.is_agg ? agg_slot_ptr(lv) : flat_elem_ptr(lv);
-}
-
 // Two places byte-agree only when their element slots agree. Answered from the place,
 // not the type: may-z elision is per-signal and invisible in the type.
 llvm::StructType* Backend::image_elem_slot(const LValueInfo& lv, Ref type) {
@@ -603,8 +586,7 @@ llvm::Constant* Backend::agg_copy_proto(Ref type, const LValueInfo& slv) {
 // Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).
 llvm::Value* Backend::agg_read_ptr(const Guarded& g, Ref type) {
     return g.pointer_or(
-      b_, [&](const LValue& lv) { return agg_image_ptr(lv); },
-      [&]() -> llvm::Value* { return agg_copy_proto(type, g); });
+      b_, [&](const LValue& lv) { return slot_ptr(lv); }, [&]() -> llvm::Value* { return agg_copy_proto(type, g); });
 }
 
 // Every use resets the sink to the type's power-on image before handing it out,
@@ -629,8 +611,8 @@ llvm::Value* Backend::agg_place_ptr(const Guarded& g, Ref type) {
     if (g.valid() != nullptr) {
         sink = agg_sink_global(type);
     }
-    llvm::Value* ptr = g.pointer_or(
-      b_, [&](const LValue& lv) { return agg_image_ptr(lv); }, [&]() -> llvm::Value* { return sink; });
+    llvm::Value* ptr =
+      g.pointer_or(b_, [&](const LValue& lv) { return slot_ptr(lv); }, [&]() -> llvm::Value* { return sink; });
     if (sink == nullptr) {
         return ptr;
     }
@@ -652,7 +634,7 @@ llvm::Value* Backend::agg_place_ptr(const Guarded& g, Ref type) {
 }
 
 void Backend::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv) {
-    llvm::Value* const dst = agg_image_ptr(dlv);
+    llvm::Value* const dst = slot_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv, info.type);
     llvm::Type* st = nullptr;
     if (needs_agg_storage(info.type) || !is_agg_abi(info.type)) {
@@ -776,11 +758,10 @@ void Backend::emit_array_convert_copy(llvm::Value*      d_base,
                                       bool              service) {
     const auto elem_lv = [&](llvm::Value* base, llvm::StructType* slot, llvm::Value* idx) {
         LValue lv;
-        lv.base        = base;
+        lv.base        = b_.CreateInBoundsGEP(slot, base, idx);
         lv.slot_ty     = slot;
         lv.four_state  = false;
         lv.has_z       = false;
-        lv.elem_idx    = idx;
         lv.store_width = leaf_width;
         lv.bit_off     = b_.getInt64(0);
         lv.width       = leaf_width;
