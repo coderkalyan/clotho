@@ -78,7 +78,7 @@ std::string rejection_failure(const LowerResult& r, uint32_t line) {
         return "accepted";
     }
     const bool rejected = std::ranges::all_of(r.diagnostics, [&](const Diagnostic& d) {
-        return d.severity != Severity::Error || (d.origin != DiagnosticOrigin::Unsupported && d.span.valid() &&
+        return d.severity != Severity::Error || (d.reason != ErrorReason::Unsupported && d.span.valid() &&
                                                  r.sources->resolve(d.span.start).line == line);
     });
     return rejected ? std::string()
@@ -217,7 +217,7 @@ TEST_CASE("lrm runner: an illegal design passes only when rejected at its line a
     LowerResult r = lower_text(undeclared);
     CHECK(rejection_failure(r, 3).empty());
     for (Diagnostic& d : r.diagnostics) {
-        d.origin = DiagnosticOrigin::Unsupported;
+        d.reason = ErrorReason::Unsupported;
     }
     CHECK_FALSE(rejection_failure(r, 3).empty());
 }
