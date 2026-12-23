@@ -883,12 +883,11 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
     ir::Builder               b(module_);
     std::optional<LowerError> failure;
     try {
-        const ir::Index handle = b.local(0, word, l);
+        const ir::Place handle = b.local(0, word, l);
         if (embedded) {
-            const ir::Index dst   = b.local(fn_ctx_->this_local, fn_ctx_->this_class, l);
-            const ir::Index owner = b.cover_query(
-              ir::CoverOp::Ctx, { { b.unary(ir::Inst::Tag::Load, handle, l) } }, word, type_idx, 0, l);
-            b.binary(ir::Inst::Tag::Store, dst, owner, l);
+            const ir::Place dst   = b.local(fn_ctx_->this_local, fn_ctx_->this_class, l);
+            const ir::Index owner = b.cover_query(ir::CoverOp::Ctx, { { b.load(handle, l) } }, word, type_idx, 0, l);
+            b.store(dst, owner, l);
         }
         for (uint32_t k = 0; k < points.size(); ++k) {
             const slang::ast::CoverpointSymbol& cp = *points[k];
@@ -905,11 +904,8 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
             // the whole mask.
             const ir::Index xmask =
               sp.four ? b.convert(b.unary(ir::Inst::Tag::IsUnknown, v, l), word, false, l) : int_const(0, 64, b, l);
-            b.cover_ctl(ir::CoverOp::Hit,
-                        { { b.unary(ir::Inst::Tag::Load, handle, l), b.convert(val, word, false, l), xmask } },
-                        type_idx,
-                        k,
-                        l);
+            b.cover_ctl(
+              ir::CoverOp::Hit, { { b.load(handle, l), b.convert(val, word, false, l), xmask } }, type_idx, k, l);
         }
     } catch (const LowerError& e) {
         // The id is already reserved with no rollback, so complete it with a
@@ -993,25 +989,25 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
             fired = b.binary(ir::Inst::Tag::Ne, clk_now, clk_was, l);
             break;
     }
-    b.binary(ir::Inst::Tag::Store, b.signal(prev, l), clk_now, l);
+    b.store(b.signal(prev, l), clk_now, l);
 
     b.open_region();
     // Walk this type's instances. A registry walk rather than a captured
     // handle: the design may build any number of instances of one covergroup
     // type, and the runtime owns them all.
-    const ir::Index cur_lv = cur.lv(b, l);
+    const ir::Place cur_lv = cur.lv(b, l);
     const ir::Index first  = b.cover_query(ir::CoverOp::First, {}, word, type_idx, 0, l);
-    b.binary(ir::Inst::Tag::Store, cur_lv, first, l);
+    b.store(cur_lv, first, l);
     b.open_region();
-    const ir::Index      h    = b.unary(ir::Inst::Tag::Load, cur.lv(b, l), l);
+    const ir::Index      h    = b.load(cur.lv(b, l), l);
     const ir::Index      pred = b.binary(ir::Inst::Tag::Ne, h, int_const(0, 64, b, l), l);
     const ir::ExtraSlice cond = b.close_region();
     b.open_region();
-    const ir::Index bh = b.unary(ir::Inst::Tag::Load, cur.lv(b, l), l);
+    const ir::Index bh = b.load(cur.lv(b, l), l);
     b.call(sample, { { bh } }, l);
-    const ir::Index next_lv = cur.lv(b, l);
+    const ir::Place next_lv = cur.lv(b, l);
     const ir::Index next    = b.cover_query(ir::CoverOp::Next, { { bh } }, word, type_idx, 0, l);
-    b.binary(ir::Inst::Tag::Store, next_lv, next, l);
+    b.store(next_lv, next, l);
     const ir::ExtraSlice body = b.close_region();
     b.open_region();
     const ir::ExtraSlice no_step = b.close_region();
@@ -1202,12 +1198,12 @@ ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
     const bool has_outs =
       args.size() == 2 && args[0]->getSymbolReference() != nullptr && args[1]->getSymbolReference() != nullptr;
     if (has_outs) {
-        const ir::Index covered_lv = lower_lvalue(*args[0], b, Access::Write);
+        const ir::Place covered_lv = lower_lvalue(*args[0], b, Access::Write);
         const ir::Index covered    = b.cover_query(covered_op, qargs, make_int_type(32, false), idx, point, l);
-        b.binary(ir::Inst::Tag::Store, covered_lv, covered, l);
-        const ir::Index total_lv = lower_lvalue(*args[1], b, Access::Write);
+        b.store(covered_lv, covered, l);
+        const ir::Place total_lv = lower_lvalue(*args[1], b, Access::Write);
         const ir::Index total    = b.cover_query(total_op, qargs, make_int_type(32, false), idx, point, l);
-        b.binary(ir::Inst::Tag::Store, total_lv, total, l);
+        b.store(total_lv, total, l);
     }
     return b.cover_query(coverage_op, qargs, real, idx, point, l);
 }

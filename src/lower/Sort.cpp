@@ -87,10 +87,10 @@ void Lowerer::sort_bind(const SortIter& s, const TempCell& pos, ir::Builder& b, 
     if (s.iter_var == nullptr) {
         return;
     }
-    const ir::Index src = b.elem_select(s.arr, b.unary(T::Load, pos.lv(b, l), l), s.aty, l);
-    const ir::Index dst = value_lvalue(*s.iter_var, b, l);
+    const ir::Place src = b.elem_select(s.arr, b.load(pos.lv(b, l), l), s.aty, l);
+    const ir::Place dst = value_lvalue(*s.iter_var, b, l);
     if (!s.agg_elem) {
-        b.binary(T::Store, dst, b.unary(T::Load, src, l), l);
+        b.store(dst, b.load(src, l), l);
         return;
     }
     const ir::Ref er = std::get<ir::Type>(module_.pool.get(s.aty)).element;
@@ -102,12 +102,11 @@ void Lowerer::sort_bind(const SortIter& s, const TempCell& pos, ir::Builder& b, 
 // form is `with (item)`, which is also what lets a string or wide element
 // reuse this path with no runtime comparator.
 ir::Index Lowerer::sort_key(const SortIter& s, const TempCell& pos, ir::Builder& b, ir::SourceLoc l) {
-    using T = ir::Inst::Tag;
     sort_bind(s, pos, b, l);
     if (s.iter_expr != nullptr) {
         return lower_expr(*s.iter_expr, b);
     }
-    return b.unary(T::Load, b.elem_select(s.arr, b.unary(T::Load, pos.lv(b, l), l), s.aty, l), l);
+    return b.load(b.elem_select(s.arr, b.load(pos.lv(b, l), l), s.aty, l), l);
 }
 
 // Does the right candidate strictly precede the left one? The merge takes the
@@ -137,11 +136,11 @@ ir::Index Lowerer::sort_right_wins(const SortIter& s, ir::Builder& b, ir::Source
     // comparison would then compare the left element against itself and report
     // a tie. Storing forces the value out (a string store deep-copies), which
     // is the same reason min/max and unique hold their keys in cells.
-    const ir::Index hold_lv = s.key_hold.lv(b, l);
+    const ir::Place hold_lv = s.key_hold.lv(b, l);
     const ir::Index key     = sort_key(s, s.pos_b, b, l);
-    b.binary(T::Store, hold_lv, key, l);
+    b.store(hold_lv, key, l);
     const ir::Index left    = sort_key(s, s.pos_a, b, l);
-    const ir::Index right   = b.unary(T::Load, s.key_hold.lv(b, l), l);
+    const ir::Index right   = b.load(s.key_hold.lv(b, l), l);
     const T         ascend  = s.key_real ? T::FLt : (s.key_signed ? T::SLt : T::ULt);
     const T         descend = s.key_real ? T::FGt : (s.key_signed ? T::SGt : T::UGt);
     const ir::Index cmp     = b.binary(s.desc ? descend : ascend, right, left, l);
@@ -193,31 +192,31 @@ ir::Index Lowerer::sort_right_wins(const SortIter& s, ir::Builder& b, ir::Source
 // clause is never evaluated against a run with nothing left in it.
 void Lowerer::emit_merge_step(const SortIter& s, ir::Builder& b, ir::SourceLoc l) {
     using T                 = ir::Inst::Tag;
-    const auto      load    = [&](const TempCell& c) { return b.unary(T::Load, c.lv(b, l), l); };
-    const auto      ord_at  = [&](ir::Index i) {
-        return b.unary(T::Load, b.elem_select(s.ord, b.convert(i, s.i32, true, l), s.oty, l), l);
+    const auto load         = [&](const TempCell& c) { return b.load(c.lv(b, l), l); };
+    const auto ord_at       = [&](ir::Index i) {
+        return b.load(b.elem_select(*s.ord, b.convert(i, s.i32, true, l), s.oty, l), l);
     };
-    const ir::Index take_lv   = s.take.lv(b, l);
+    const ir::Place take_lv   = s.take.lv(b, l);
     const ir::Index take_left = iconst(s.bit1, 0, b, l);
-    b.binary(T::Store, take_lv, take_left, l);
+    b.store(take_lv, take_left, l);
 
     b.open_region();
-    const ir::Index done_lv    = s.take.lv(b, l);
+    const ir::Place done_lv    = s.take.lv(b, l);
     const ir::Index take_right = iconst(s.bit1, 1, b, l);
-    b.binary(T::Store, done_lv, take_right, l);
+    b.store(done_lv, take_right, l);
     const ir::ExtraSlice left_done = b.close_region();
 
     b.open_region();
     b.open_region();
-    const ir::Index pos_a_lv = s.pos_a.lv(b, l);
+    const ir::Place pos_a_lv = s.pos_a.lv(b, l);
     const ir::Index pos_a    = ord_at(load(s.li));
-    b.binary(T::Store, pos_a_lv, pos_a, l);
-    const ir::Index pos_b_lv = s.pos_b.lv(b, l);
+    b.store(pos_a_lv, pos_a, l);
+    const ir::Place pos_b_lv = s.pos_b.lv(b, l);
     const ir::Index pos_b    = ord_at(load(s.rj));
-    b.binary(T::Store, pos_b_lv, pos_b, l);
-    const ir::Index wins_lv = s.take.lv(b, l);
+    b.store(pos_b_lv, pos_b, l);
+    const ir::Place wins_lv = s.take.lv(b, l);
     const ir::Index wins    = sort_right_wins(s, b, l);
-    b.binary(T::Store, wins_lv, wins, l);
+    b.store(wins_lv, wins, l);
     const ir::ExtraSlice compare = b.close_region();
     b.open_region();
     const ir::ExtraSlice right_done = b.close_region();
@@ -231,14 +230,14 @@ void Lowerer::emit_merge_step(const SortIter& s, ir::Builder& b, ir::SourceLoc l
     b.cond(b.binary(T::SGe, li, mid, l), left_done, left_live, l);
 
     const auto emit_take = [&](const TempCell& cursor) {
-        const ir::Index slot = b.elem_select(s.buf, b.convert(load(s.out), s.i32, true, l), s.oty, l);
+        const ir::Place slot = b.elem_select(*s.buf, b.convert(load(s.out), s.i32, true, l), s.oty, l);
         const ir::Index val  = ord_at(load(cursor));
-        b.binary(T::Store, slot, val, l);
-        const ir::Index cursor_lv = cursor.lv(b, l);
+        b.store(slot, val, l);
+        const ir::Place cursor_lv = cursor.lv(b, l);
         const ir::Index at        = load(cursor);
         const ir::Index inc       = iconst(s.i64, 1, b, l);
         const ir::Index next      = b.binary(T::Add, at, inc, l);
-        b.binary(T::Store, cursor_lv, next, l);
+        b.store(cursor_lv, next, l);
     };
     b.open_region();
     emit_take(s.rj);
@@ -248,11 +247,11 @@ void Lowerer::emit_merge_step(const SortIter& s, ir::Builder& b, ir::SourceLoc l
     const ir::ExtraSlice took_left = b.close_region();
     b.cond(load(s.take), took_right, took_left, l);
 
-    const ir::Index out_lv   = s.out.lv(b, l);
+    const ir::Place out_lv   = s.out.lv(b, l);
     const ir::Index out_at   = load(s.out);
     const ir::Index out_inc  = iconst(s.i64, 1, b, l);
     const ir::Index out_next = b.binary(T::Add, out_at, out_inc, l);
-    b.binary(T::Store, out_lv, out_next, l);
+    b.store(out_lv, out_next, l);
 }
 
 // One bottom-up merge pass: walk the array in runs of `w`, merge each adjacent
@@ -261,7 +260,7 @@ void Lowerer::emit_merge_step(const SortIter& s, ir::Builder& b, ir::SourceLoc l
 // a special case for a length that is not a power of two.
 void Lowerer::emit_merge_pass(const SortIter& s, ir::Builder& b, ir::SourceLoc l) {
     using T            = ir::Inst::Tag;
-    const auto load    = [&](const TempCell& c) { return b.unary(T::Load, c.lv(b, l), l); };
+    const auto load    = [&](const TempCell& c) { return b.load(c.lv(b, l), l); };
     const auto clamped = [&](ir::Index v) {
         const ir::Index limit = load(s.n);
         const ir::Index below = b.binary(T::SLt, v, limit, l);
@@ -269,9 +268,9 @@ void Lowerer::emit_merge_pass(const SortIter& s, ir::Builder& b, ir::SourceLoc l
         return b.select(below, v, cap, l);
     };
 
-    const ir::Index lo_lv   = s.lo.lv(b, l);
+    const ir::Place lo_lv   = s.lo.lv(b, l);
     const ir::Index lo_init = iconst(s.i64, 0, b, l);
-    b.binary(T::Store, lo_lv, lo_init, l);
+    b.store(lo_lv, lo_init, l);
 
     b.open_region();
     const ir::Index      lo       = load(s.lo);
@@ -280,25 +279,25 @@ void Lowerer::emit_merge_pass(const SortIter& s, ir::Builder& b, ir::SourceLoc l
     const ir::ExtraSlice run_cond = b.close_region();
 
     b.open_region();
-    const ir::Index mid_lv  = s.mid.lv(b, l);
+    const ir::Place mid_lv  = s.mid.lv(b, l);
     const ir::Index lo_now  = load(s.lo);
     const ir::Index w_now   = load(s.w);
     const ir::Index mid_val = clamped(b.binary(T::Add, lo_now, w_now, l));
-    b.binary(T::Store, mid_lv, mid_val, l);
-    const ir::Index hi_lv   = s.hi.lv(b, l);
+    b.store(mid_lv, mid_val, l);
+    const ir::Place hi_lv   = s.hi.lv(b, l);
     const ir::Index mid_now = load(s.mid);
     const ir::Index w_next  = load(s.w);
     const ir::Index hi_val  = clamped(b.binary(T::Add, mid_now, w_next, l));
-    b.binary(T::Store, hi_lv, hi_val, l);
-    const ir::Index li_lv   = s.li.lv(b, l);
+    b.store(hi_lv, hi_val, l);
+    const ir::Place li_lv   = s.li.lv(b, l);
     const ir::Index li_init = load(s.lo);
-    b.binary(T::Store, li_lv, li_init, l);
-    const ir::Index rj_lv   = s.rj.lv(b, l);
+    b.store(li_lv, li_init, l);
+    const ir::Place rj_lv   = s.rj.lv(b, l);
     const ir::Index rj_init = load(s.mid);
-    b.binary(T::Store, rj_lv, rj_init, l);
-    const ir::Index out_lv   = s.out.lv(b, l);
+    b.store(rj_lv, rj_init, l);
+    const ir::Place out_lv   = s.out.lv(b, l);
     const ir::Index out_init = load(s.lo);
-    b.binary(T::Store, out_lv, out_init, l);
+    b.store(out_lv, out_init, l);
 
     b.open_region();
     const ir::Index      out_at    = load(s.out);
@@ -314,16 +313,16 @@ void Lowerer::emit_merge_pass(const SortIter& s, ir::Builder& b, ir::SourceLoc l
 
     // Advance past both runs. `hi` is already the clamped end, so this also
     // terminates on the trailing partial run.
-    const ir::Index adv_lv = s.lo.lv(b, l);
+    const ir::Place adv_lv = s.lo.lv(b, l);
     const ir::Index lo_adv = load(s.hi);
-    b.binary(T::Store, adv_lv, lo_adv, l);
+    b.store(adv_lv, lo_adv, l);
     const ir::ExtraSlice run_body = b.close_region();
 
     b.open_region();
     const ir::ExtraSlice run_inc = b.close_region();
     b.loop(run_cond, run_pred, run_body, run_inc, /*bottom_test*/ false, l);
 
-    b.dyn_array_copy(s.ord, s.buf, s.oty, l);
+    b.dyn_array_copy(*s.ord, *s.buf, s.oty, l);
 }
 
 // Apply the finished permutation to the receiver: copy it aside, then write
@@ -331,21 +330,21 @@ void Lowerer::emit_merge_pass(const SortIter& s, ir::Builder& b, ir::SourceLoc l
 // the O(n log n) work above moved 32-bit indices, not elements.
 void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, ir::SourceLoc l) {
     using T           = ir::Inst::Tag;
-    const auto   load = [&](const TempCell& c) { return b.unary(T::Load, c.lv(b, l), l); };
+    const auto    load = [&](const TempCell& c) { return b.load(c.lv(b, l), l); };
     const ir::Ref er  = std::get<ir::Type>(module_.pool.get(s.aty)).element;
 
-    const ir::Index src = make_arg_temp(s.aty, b, l);
+    const ir::Place src = make_arg_temp(s.aty, b, l);
     if (queue) {
-        b.queue_delete(src, src, /*has_idx=*/false, s.aty, l);
+        b.queue_delete(src, std::nullopt, s.aty, l);
         b.queue_copy(src, s.arr, s.aty, l);
     } else {
         b.dyn_array_delete(src, s.aty, l);
         b.dyn_array_copy(src, s.arr, s.aty, l);
     }
 
-    const ir::Index out_lv   = s.out.lv(b, l);
+    const ir::Place out_lv   = s.out.lv(b, l);
     const ir::Index out_init = iconst(s.i64, 0, b, l);
-    b.binary(T::Store, out_lv, out_init, l);
+    b.store(out_lv, out_init, l);
     b.open_region();
     const ir::Index      out_now = load(s.out);
     const ir::Index      n_now   = load(s.n);
@@ -354,27 +353,27 @@ void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, i
 
     b.open_region();
     const ir::Index k    = b.convert(load(s.out), s.i32, true, l);
-    const ir::Index from = b.unary(T::Load, b.elem_select(s.ord, k, s.oty, l), l);
-    const ir::Index dst  = b.elem_select(s.arr, k, s.aty, l);
-    const ir::Index elem = b.elem_select(src, from, s.aty, l);
+    const ir::Index from = b.load(b.elem_select(*s.ord, k, s.oty, l), l);
+    const ir::Place dst  = b.elem_select(s.arr, k, s.aty, l);
+    const ir::Place elem = b.elem_select(src, from, s.aty, l);
     if (!s.agg_elem) {
-        b.binary(T::Store, dst, b.unary(T::Load, elem, l), l);
+        b.store(dst, b.load(elem, l), l);
     } else {
         emit_agg_copy(dst, elem, er, T::Store, b, l);
     }
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
-    const ir::Index inc_lv   = s.out.lv(b, l);
+    const ir::Place inc_lv   = s.out.lv(b, l);
     const ir::Index out_cur  = load(s.out);
     const ir::Index one      = iconst(s.i64, 1, b, l);
     const ir::Index out_next = b.binary(T::Add, out_cur, one, l);
-    b.binary(T::Store, inc_lv, out_next, l);
+    b.store(inc_lv, out_next, l);
     const ir::ExtraSlice inc = b.close_region();
     b.loop(cond, pred, body, inc, /*bottom_test*/ false, l);
 
     if (queue) {
-        b.queue_delete(src, src, /*has_idx=*/false, s.aty, l);
+        b.queue_delete(src, std::nullopt, s.aty, l);
     } else {
         b.dyn_array_delete(src, s.aty, l);
     }
@@ -402,21 +401,19 @@ void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, i
 // dynamic array (lower_fixed_array_order): the container is then not the
 // receiver, while `item.index` must still report the receiver's own
 // declared indices.
-ir::Index Lowerer::lower_array_sort_iter(std::string_view      name,
+ir::Place Lowerer::lower_array_sort_iter(std::string_view      name,
                                          const CallExpression& call,
-                                         ir::Index             arr,
+                                         ir::Place             arr,
                                          ir::Ref               cty,
                                          bool                  queue,
                                          const DeclIndexMap&   map,
                                          ir::Builder&          b,
                                          ir::SourceLoc         l) {
-    using T                          = ir::Inst::Tag;
     const Expression& recv           = *call.arguments()[0];
     const auto&       sci            = std::get<CallExpression::SystemCallInfo>(call.subroutine);
     const auto [iter_expr, iter_var] = sci.getIteratorInfo();
 
-    SortIter s;
-    s.arr       = arr;
+    SortIter s{ .arr = arr };
     s.aty       = cty;
     s.i32       = make_int_type(32, false);
     s.i64       = make_int_type(64, false);
@@ -450,9 +447,9 @@ ir::Index Lowerer::lower_array_sort_iter(std::string_view      name,
     s.key_hold = make_temp_cell(lower_type(kty), "sort_key");
 
     const ir::Index size  = queue ? b.queue_size(arr, s.aty, l) : b.dyn_array_size(arr, s.aty, l);
-    const ir::Index n_lv  = s.n.lv(b, l);
+    const ir::Place n_lv  = s.n.lv(b, l);
     const ir::Index n_val = b.convert(size, s.i64, true, l);
-    b.binary(T::Store, n_lv, n_val, l);
+    b.store(n_lv, n_val, l);
     if (iter_var != nullptr) {
         declare_storage(iter_var->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
     }
@@ -470,18 +467,18 @@ ir::Index Lowerer::lower_array_sort_iter(std::string_view      name,
 // gives a clause no reason to run when nothing can be compared.
 void Lowerer::emit_sort_body(const SortIter& s, bool queue, ir::Builder& b, ir::SourceLoc l) {
     using T         = ir::Inst::Tag;
-    const auto load = [&](const TempCell& c) { return b.unary(T::Load, c.lv(b, l), l); };
+    const auto load = [&](const TempCell& c) { return b.load(c.lv(b, l), l); };
 
     b.open_region();
     const ir::Index n32 = b.convert(load(s.n), s.i32, true, l);
-    b.dyn_array_new(s.ord, n32, s.ord, /*has_init*/ false, s.oty, l);
-    b.dyn_array_new(s.buf, n32, s.buf, /*has_init*/ false, s.oty, l);
+    b.dyn_array_new(*s.ord, n32, std::nullopt, s.oty, l);
+    b.dyn_array_new(*s.buf, n32, std::nullopt, s.oty, l);
 
     // ord = identity. The sort permutes THIS, so the comparison always reads
     // the array in its original layout and `item.index` stays meaningful.
-    const ir::Index out_lv   = s.out.lv(b, l);
+    const ir::Place out_lv   = s.out.lv(b, l);
     const ir::Index out_init = iconst(s.i64, 0, b, l);
-    b.binary(T::Store, out_lv, out_init, l);
+    b.store(out_lv, out_init, l);
     b.open_region();
     const ir::Index      out_now = load(s.out);
     const ir::Index      n_now   = load(s.n);
@@ -489,21 +486,21 @@ void Lowerer::emit_sort_body(const SortIter& s, bool queue, ir::Builder& b, ir::
     const ir::ExtraSlice icond   = b.close_region();
     b.open_region();
     const ir::Index k = b.convert(load(s.out), s.i32, true, l);
-    b.binary(T::Store, b.elem_select(s.ord, k, s.oty, l), k, l);
+    b.store(b.elem_select(*s.ord, k, s.oty, l), k, l);
     const ir::ExtraSlice ibody = b.close_region();
     b.open_region();
-    const ir::Index inc_lv   = s.out.lv(b, l);
+    const ir::Place inc_lv   = s.out.lv(b, l);
     const ir::Index out_cur  = load(s.out);
     const ir::Index one      = iconst(s.i64, 1, b, l);
     const ir::Index out_next = b.binary(T::Add, out_cur, one, l);
-    b.binary(T::Store, inc_lv, out_next, l);
+    b.store(inc_lv, out_next, l);
     const ir::ExtraSlice iinc = b.close_region();
     b.loop(icond, ipred, ibody, iinc, /*bottom_test*/ false, l);
 
     // Bottom-up merge, run width doubling until it spans the array.
-    const ir::Index w_lv   = s.w.lv(b, l);
+    const ir::Place w_lv   = s.w.lv(b, l);
     const ir::Index w_init = iconst(s.i64, 1, b, l);
-    b.binary(T::Store, w_lv, w_init, l);
+    b.store(w_lv, w_init, l);
     b.open_region();
     const ir::Index      w_now = load(s.w);
     const ir::Index      limit = load(s.n);
@@ -513,17 +510,17 @@ void Lowerer::emit_sort_body(const SortIter& s, bool queue, ir::Builder& b, ir::
     emit_merge_pass(s, b, l);
     const ir::ExtraSlice wbody = b.close_region();
     b.open_region();
-    const ir::Index grow_lv = s.w.lv(b, l);
+    const ir::Place grow_lv = s.w.lv(b, l);
     const ir::Index w_lo    = load(s.w);
     const ir::Index w_hi    = load(s.w);
     const ir::Index w_dbl   = b.binary(T::Add, w_lo, w_hi, l);
-    b.binary(T::Store, grow_lv, w_dbl, l);
+    b.store(grow_lv, w_dbl, l);
     const ir::ExtraSlice winc = b.close_region();
     b.loop(wcond, wpred, wbody, winc, /*bottom_test*/ false, l);
 
     emit_sort_permute(s, queue, b, l);
-    b.dyn_array_delete(s.ord, s.oty, l);
-    b.dyn_array_delete(s.buf, s.oty, l);
+    b.dyn_array_delete(*s.ord, s.oty, l);
+    b.dyn_array_delete(*s.buf, s.oty, l);
     const ir::ExtraSlice sort_r = b.close_region();
 
     b.open_region();
