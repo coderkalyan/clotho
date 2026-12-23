@@ -150,8 +150,7 @@ void rt_gc_note_state_store(void* addr, uint64_t bytes);
 //
 // `size` is the body's alloc size rounded up to RT_GC_ALIGN: an object is its body
 // and nothing else. Offsets in `handles` and `leaves` are from the handle, which
-// is the object's first byte, so they are exactly the byte offsets
-// getStructLayout() reports for class_body_ty.
+// is the object's first byte: the offsets StorageLayout::members gives the class.
 //
 // `leaves` describes the class's managed properties (string / dynarr / queue /
 // assoc) and is walked for TWO purposes, both required since P4 lifted the guard

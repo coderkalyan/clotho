@@ -6,6 +6,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
@@ -720,4 +721,14 @@ TEST_CASE("a cycle delay with a real count is illegal") {
         endmodule
     )",
                    "is not integral");
+}
+
+// A block Clotho refuses has no state for its readers, which is the same gap and not a
+// fault of Clotho's.
+TEST_CASE("a reader of a refused clocking block is not an internal error") {
+    const LowerResult r = lower_text("module m; bit clk; int d;\n"
+                                     "  clocking cb @(posedge clk); input negedge d; endclocking\n"
+                                     "  initial @(cb) $finish;\n"
+                                     "endmodule\n");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "reference to a clocking block");
 }

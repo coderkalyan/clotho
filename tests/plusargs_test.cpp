@@ -434,7 +434,7 @@ TEST_CASE("$value$plusargs: illegal character writes 'bx") {
     CHECK(run_capture(src, { "X=12xz" }) == "x\n");
 }
 
-// LRM 21.6 with the character sets of Table 21-7 (docs/LRM_NOTES.md, note 82).
+// LRM 21.6 with the character sets of Table 21-7 (docs/LRM_NOTES.md, note 88).
 TEST_CASE("$value$plusargs: underscores and unknown digits") {
     const auto value = [](const char* conv, const char* text) {
         return run_capture(std::string("module m; logic [15:0] v = 16'hA5A5; int rc; initial begin "

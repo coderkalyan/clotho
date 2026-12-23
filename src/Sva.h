@@ -65,11 +65,13 @@ struct Request {
     ir::AssertionKind kind = ir::AssertionKind::Assert;
 };
 
-// What came back. On failure, `error` holds a message and `blame` the
-// sub-expression to point a diagnostic at.
+// What came back. On failure, `error` holds a message, `reason` why the
+// assertion was refused and `blame` the sub-expression to point a diagnostic at.
 struct Result {
     bool ok = false;
     std::string error;
+    // Meaningful only when `error` is set; every site that sets one sets both.
+    ErrorReason reason = ErrorReason::Internal;
     // The AssertionExpr (or Expression) that caused the failure, for a source
     // span. Null when the failure is not attributable to one node.
     const slang::ast::AssertionExpr* blame = nullptr;
@@ -97,8 +99,8 @@ struct Result {
 };
 
 // Build and lower one concurrent assertion. Never throws; a failure is reported
-// through `Result::error` so the caller can turn it into a diagnostic with a
-// source location.
+// through `Result::error` and `Result::reason` so the caller can turn it into a
+// diagnostic with a source location.
 Result lower(const Request& request);
 
 } // namespace clotho::sva

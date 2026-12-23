@@ -85,7 +85,7 @@ TEST_CASE("$system refusal is not tagged as an unsupported construct") {
       lower_text("module m; initial void'($system(\"true\")); endmodule", nullptr, ir::SystemAccess::Off);
     REQUIRE_FALSE(r.ok);
     REQUIRE(r.diagnostics.size() == 1);
-    CHECK(r.diagnostics[0].origin == DiagnosticOrigin::Rejected);
+    CHECK(r.diagnostics[0].reason == ErrorReason::DisabledByDefault);
     CHECK(r.diagnostics[0].code == "disabled-by-default");
     CHECK_FALSE(contains(r.diagnostic_text(), "[unsupported-construct]"));
     CHECK(contains(r.diagnostic_text(), "--allow-system"));
@@ -122,7 +122,7 @@ TEST_CASE("$system const-tier refusal of a runtime command is not tagged as an u
                  ir::SystemAccess::Const);
     REQUIRE_FALSE(r.ok);
     REQUIRE(r.diagnostics.size() == 1);
-    CHECK(r.diagnostics[0].origin == DiagnosticOrigin::Rejected);
+    CHECK(r.diagnostics[0].reason == ErrorReason::DisabledByDefault);
     CHECK(r.diagnostics[0].code == "disabled-by-default");
     CHECK(contains(r.diagnostic_text(), "--allow-system=full"));
 }

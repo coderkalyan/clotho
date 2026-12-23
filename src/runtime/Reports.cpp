@@ -45,7 +45,7 @@ extern "C" void rt_dpi_export_task_suspended(const char* name) {
     // silent deviation, not a corner.
     dpi_export_task_fatal(name,
                           "suspended on a timing control, which needs the suspendable C "
-                          "frame of DPI-task phase T2 (not implemented)");
+                          "frame of DPI-task phase T2 (not implemented) [unsupported-construct]");
 }
 
 extern "C" void rt_dpi_export_task_no_task_frame(const char* name) {

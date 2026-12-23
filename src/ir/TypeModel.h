@@ -2,6 +2,7 @@
 
 #include "InternPool.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 
@@ -94,6 +95,12 @@ inline bool is_container(const InternPool& pool, Ref ref) {
     }
 }
 
+// Whether a variable of the type is copied, passed and returned by the address of its storage,
+// which reaches 4-state leaves: an aggregate or a container. (So is a string, which has none.)
+inline bool is_by_address(const InternPool& pool, Ref ref) {
+    return is_aggregate(pool, ref) || is_container(pool, ref);
+}
+
 // A handle to a COLLECTED object: a class handle or a named-event handle. The
 // word is the object's address, null being 0, so everything that makes a
 // reference visible to the collector -- trace maps, root tables, element
@@ -176,63 +183,38 @@ inline bool needs_agg_storage(const InternPool& pool, Ref ref) {
     return t.kind == Type::Kind::Struct && !t.is_packed;
 }
 
+// Whether `pred` holds for the type of a leaf: a part of the value that is neither an unpacked
+// array nor an unpacked struct. A container is a leaf, as its elements are stored elsewhere.
+template <class Pred>
+bool any_leaf(const InternPool& pool, Ref ref, const Pred& pred) {
+    const Type& t = type_of(pool, ref);
+    if (t.kind == Type::Kind::UnpackedArray) {
+        return any_leaf(pool, t.element, pred);
+    }
+    if (t.kind == Type::Kind::Struct && !t.is_packed) {
+        return std::ranges::any_of(pool.struct_fields(t.fields_id),
+                                   [&](const Field& f) { return any_leaf(pool, f.type, pred); });
+    }
+    return pred(ref);
+}
+
 // Whether a type owns heap anywhere — a Managed leaf at any struct / array
 // nesting depth — so its storage needs a deinit walk and its copy cannot be a
 // memcpy.
 inline bool has_heap_leaf(const InternPool& pool, Ref ref) {
-    const Type& t = type_of(pool, ref);
-    switch (t.kind) {
-        case Type::Kind::String:
-        case Type::Kind::DynArray:
-        case Type::Kind::Queue:
-        case Type::Kind::Assoc:
-            return true;
-        case Type::Kind::UnpackedArray:
-            return has_heap_leaf(pool, t.element);
-        case Type::Kind::Struct: {
-            if (t.is_packed) {
-                return false;
-            }
-            for (const Field& f : pool.struct_fields(t.fields_id)) {
-                if (has_heap_leaf(pool, f.type)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        default:
-            return false;
-    }
+    return any_leaf(pool, ref, [&](Ref leaf) { return storage_class(pool, leaf) == StorageClass::Managed; });
 }
 
 // Whether a leaf under `ref` is 4-state, at any struct / array / container
 // nesting depth: a 4-state integral. A string, a real, a handle and a 2-state
 // integral carry no x or z. Decides the domain of a whole-aggregate compare.
 inline bool has_four_state_leaf(const InternPool& pool, Ref ref) {
-    const Type& t = type_of(pool, ref);
-    switch (t.kind) {
-        case Type::Kind::UnpackedArray:
-        case Type::Kind::DynArray:
-        case Type::Kind::Queue:
-        case Type::Kind::Assoc:
-            return has_four_state_leaf(pool, t.element);
-        case Type::Kind::Struct: {
-            if (!t.is_packed) {
-                for (const Field& f : pool.struct_fields(t.fields_id)) {
-                    if (has_four_state_leaf(pool, f.type)) {
-                        return true;
-                    }
-                }
-                return false;
-            }
-            return pool.layout(ref).domain == Domain::Four;
+    return any_leaf(pool, ref, [&](Ref leaf) {
+        if (is_container(pool, leaf)) {
+            return has_four_state_leaf(pool, type_of(pool, leaf).element);
         }
-        case Type::Kind::String:
-        case Type::Kind::Void:
-            return false;
-        default:
-            return pool.layout(ref).domain == Domain::Four;
-    }
+        return storage_class(pool, leaf) == StorageClass::Plane && pool.layout(leaf).domain == Domain::Four;
+    });
 }
 
 // Whether a type has a leaf that must be CONSTRUCTED per storage location rather
@@ -243,26 +225,7 @@ inline bool has_four_state_leaf(const InternPool& pool, Ref ref) {
 // deinit, and IS trivially copyable -- copying the handle merges the two locations
 // onto one object, which is exactly LRM 15.5.5's `a = b`. Only construction differs.
 inline bool has_ctor_leaf(const InternPool& pool, Ref ref) {
-    const Type& t = type_of(pool, ref);
-    switch (t.kind) {
-        case Type::Kind::Event:
-            return true;
-        case Type::Kind::UnpackedArray:
-            return has_ctor_leaf(pool, t.element);
-        case Type::Kind::Struct: {
-            if (t.is_packed) {
-                return false;
-            }
-            for (const Field& f : pool.struct_fields(t.fields_id)) {
-                if (has_ctor_leaf(pool, f.type)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        default:
-            return false;
-    }
+    return any_leaf(pool, ref, [&](Ref leaf) { return type_of(pool, leaf).kind == Type::Kind::Event; });
 }
 
 // Whether a type is `string`, or an unpacked array whose leaf element is. This
@@ -273,39 +236,13 @@ inline bool is_string_leaf_array(const InternPool& pool, Ref ref) {
 }
 
 // Whether a `string` appears anywhere in the type, through struct members,
-// array dimensions and container elements alike.
-//
-// The predicate this replaces recursed through unpacked arrays ONLY, so a
-// struct-with-string, a queue-of-string and an assoc-of-string all answered
-// "no" — which is why the string port and string sensitivity guards used to
-// miss those shapes entirely.
+// array dimensions and container elements alike. An associative array's key does
+// not count: the key encoder handles it, not storage.
 inline bool contains_string(const InternPool& pool, Ref ref) {
-    const Type& t = type_of(pool, ref);
-    switch (t.kind) {
-        case Type::Kind::String:
-            return true;
-        case Type::Kind::UnpackedArray:
-        case Type::Kind::DynArray:
-        case Type::Kind::Queue:
-            return contains_string(pool, t.element);
-        case Type::Kind::Assoc:
-            // The value element; a key with a string member is legal and is
-            // handled by the key encoder, not by storage.
-            return contains_string(pool, t.element);
-        case Type::Kind::Struct: {
-            if (t.is_packed) {
-                return false;
-            }
-            for (const Field& f : pool.struct_fields(t.fields_id)) {
-                if (contains_string(pool, f.type)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        default:
-            return false;
-    }
+    return any_leaf(pool, ref, [&](Ref leaf) {
+        return is_string(pool, leaf) ||
+               (is_container(pool, leaf) && contains_string(pool, type_of(pool, leaf).element));
+    });
 }
 
 } // namespace clotho::ir::types

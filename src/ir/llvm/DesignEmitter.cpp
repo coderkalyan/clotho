@@ -245,7 +245,7 @@ llvm::GlobalVariable* DesignEmitter::sym(llvm::GlobalVariable* g) {
         }
         auto* decl = new llvm::GlobalVariable(env_->llmod, type, g->isConstant(),
                                               llvm::GlobalValue::ExternalLinkage, nullptr, g->getName());
-        decl->setAlignment(g->getAlign());
+        decl->setAlignment(declared_align(g));
         decl->setDSOLocal(true);
         it->second = decl;
     }
@@ -513,7 +513,9 @@ llvm::AllocaInst* BodyEmitter::entry_alloca(llvm::Type* ty, const llvm::Twine& n
     auto*             fn = b_.GetInsertBlock()->getParent();
     auto&             eb = fn->getEntryBlock();
     llvm::IRBuilder<> ab(&eb, eb.getFirstInsertionPt());
-    return ab.CreateAlloca(ty, nullptr, name);
+    auto* slot = ab.CreateAlloca(ty, nullptr, name);
+    align_storage(slot);
+    return slot;
 }
 
 llvm::AllocaInst* BodyEmitter::shared_alloca(llvm::ArrayType* ty, llvm::StringRef name) {
@@ -550,7 +552,7 @@ uint32_t Emitter::width_of(Plane a, bool four) {
 
 llvm::Value* BodyEmitter::must_of(Plane a, bool four) {
     if (a.mm == nullptr) {
-        throw BackendError{ "internal: integer plane of a real value" };
+        throw BackendError{ ErrorReason::Internal, "internal: integer plane of a real value" };
     }
     return four ? b_.CreateTrunc(a.mm, int_ty(width_of(a, four))) : a.mm;
 }

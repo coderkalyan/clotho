@@ -1359,6 +1359,8 @@ TEST_CASE("cli: -W, -Werror, --error-limit, --suppress-warnings and --waiver-fil
         const Result   r  = s.run(std::format("lint -Wno-duplicate-defparam \"{}\"", dp.string()));
         CHECK(r.code == 1);
         CHECK(contains(r.err, "error: parameter already has a defparam override"));
+        CHECK(contains(r.err, "[unsupported-construct]\n"));
+        CHECK_FALSE(contains(r.err, "[-Wduplicate-defparam]"));
     }
 }
 
