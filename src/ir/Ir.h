@@ -618,7 +618,7 @@ struct AssocArg {
 // selects hex vs binary digits.
 struct ReadMemInfo {
     // The array lvalue the load names, or the one an indexed slice selects from.
-    Index target;
+    Index target = kNoIndex;
     // Optional first / last address operands, in the loaded array's own bounds.
     Index start;
     Index finish;
@@ -1439,7 +1439,7 @@ struct ScanfInfo {
 // optional address / word-count operands over its highest dimension.
 struct FreadMemInfo {
     // The array lvalue the load names, or the one an indexed slice selects from.
-    Index target;
+    Index target = kNoIndex;
     // Optional first-address and max-word-count operands.
     Index start;
     Index count;
@@ -2517,14 +2517,36 @@ struct LvalueRoot {
 
 // The lvalue operand of a select instruction (bit / part / element / member
 // select, array slice), the one lvalue_root walks; kNoIndex for any other
-// instruction.
-Index select_base(const Ir& ir, Index i);
+// instruction. `Body` is an Ir, or the Builder of one.
+template<class Body>
+Index select_base(const Body& ir, Index i) {
+    switch (ir.tag(i)) {
+        case Inst::Tag::BitSelect:
+            return ir.payload(i).binary.l;
+        case Inst::Tag::PartSelect:
+        case Inst::Tag::DynPartSelect:
+        case Inst::Tag::ElemSelect:
+        case Inst::Tag::ArrSlice:
+        case Inst::Tag::MemberSelect:
+            return ir.payload(i).op_extra.op;
+        default:
+            return kNoIndex;
+    }
+}
 
 // Walk an lvalue select chain (bit / part / element selects) to its root leaf.
 // The single walker every lvalue-classifying pass shares (NBA targeting, task
 // copy-out targets, may-z storage resolution), so they cannot drift apart when
 // a select form is added.
-LvalueRoot lvalue_root(const Ir& ir, Index lv);
+template<class Body>
+LvalueRoot lvalue_root(const Body& ir, Index lv) {
+    bool whole = true;
+    for (Index base = select_base(ir, lv); base != kNoIndex; base = select_base(ir, lv)) {
+        lv    = base;
+        whole = false;
+    }
+    return { lv, whole };
+}
 
 // The place that an assignment writes: a blocking store, a nonblocking one, or a copy of a whole
 // array or struct. kNoIndex for any other instruction.

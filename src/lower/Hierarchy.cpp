@@ -476,7 +476,7 @@ std::optional<VifClockVar> Lowerer::vif_clockvar(const slang::ast::ClockVarSymbo
 // null virtual interface a fatal run-time error, so that is what this emits;
 // the throwaway storage exists only to give the surrounding read or write a
 // well-formed target on the unreachable path after it.
-ir::Index Lowerer::vif_null_place(const slang::ast::Type& type, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::vif_null_place(const slang::ast::Type& type, ir::Builder& b, ir::SourceLoc l) {
     const std::string banner = banner_at(cur_range_.start());
     emit_report(b,
                static_cast<uint32_t>(ir::Severity::Fatal),
@@ -1413,7 +1413,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
         // The port's own storage: the child net, or the bits of it a select port
         // names.
         const auto port_rvalue = [&] {
-            return sel != nullptr ? lower_expr(*sel, b) : b.unary(ir::Inst::Tag::Load, b.signal(child_sig, l), l);
+            return sel != nullptr ? lower_expr(*sel, b) : b.load(b.signal(child_sig, l), l);
         };
         const auto port_lvalue = [&](Access access) {
             return sel != nullptr ? lower_lvalue(*sel, b, access) : b.signal(child_sig, l);
@@ -1462,7 +1462,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const ir::Index  child_val = lower_port_output(a, port_rvalue(), b);
                 const ir::Index  val  = build_driver_slot_value(*net, a.left(), child_val, b, l);
                 const ir::Signal slot = driver_slot(*net, a.left(), l, /*strength=*/0x0303, child_is_program);
-                b.binary(ir::Inst::Tag::Store, b.signal(slot, l), val, l);
+                b.store(b.signal(slot, l), val, l);
                 sens.push_back(ir::WaitEvent{ .signal = child_sig, .edge = ir::Edge::Any });
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
@@ -1471,8 +1471,8 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // A whole unpacked-struct / unpacked-array / aggregate port: the
                 // copy is a whole-object copy, not a scalar store. Port types are
                 // equivalent (LRM 23.3.3).
-                const ir::Index dst = lower_lvalue(a.left(), b, Access::Write);
-                const ir::Index src = port_lvalue(Access::Read);
+                const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
+                const ir::Place src = port_lvalue(Access::Read);
                 emit_agg_copy(dst, src, lower_type(*a.left().type), ir::Inst::Tag::Store, b, l);
             } else if (a.left().kind == ExpressionKind::Concatenation) {
                 // Output connected to a concatenation target `.o({a,b})`:
@@ -1483,7 +1483,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 store_concat(a.left().as<ConcatenationExpression>(), val, ir::Inst::Tag::Store, b, l);
             } else {
                 const ir::Index val = port_rvalue();
-                const ir::Index dst = lower_lvalue(a.left(), b, Access::Write);
+                const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Index src = lower_port_output(a, val, b);
                 // The copy is an implicit continuous assignment (LRM 4.9.6), so a `force`
                 // on the variable it drives overrides it and a `release` re-evaluates it
@@ -1492,7 +1492,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 if (ForceInfo* fi = pca_info_of_lvalue(a.left())) {
                     store_or_gate(fi, ir::Inst::Tag::Store, dst, src, b, l);
                 } else {
-                    b.binary(ir::Inst::Tag::Store, dst, src, l);
+                    b.store(dst, src, l);
                 }
             }
             sens.push_back(ir::WaitEvent{ .signal = child_sig, .edge = ir::Edge::Any });
@@ -1538,7 +1538,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // resolution identity, in the rest.
                 const ir::Index  val = sel != nullptr ? build_driver_slot_value(child_sig, *sel, driven, b, l) : driven;
                 const ir::Signal slot = alloc_driver_slot(child_sig, l, /*strength=*/0x0303, child_is_program);
-                b.binary(ir::Inst::Tag::Store, b.signal(slot, l), val, l);
+                b.store(b.signal(slot, l), val, l);
                 collect_expr_reads(*expr, sens);
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
@@ -1558,13 +1558,13 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // so the same staging is correct here, not just reused for
                 // convenience.
                 const Expression& src = unwrap_conversion(*expr);
-                const ir::Index   av =
+                const ir::Place   av =
                   is_struct_lvalue_shape(src) ? lower_lvalue(src, b, Access::Read) : agg_input_actual(src, ty, b, l);
                 emit_agg_copy(port_lvalue(Access::Write), av, ty, ir::Inst::Tag::Store, b, l);
             } else {
-                const ir::Index dst = port_lvalue(Access::Write);
+                const ir::Place dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
-                b.binary(ir::Inst::Tag::Store, dst, val, l);
+                b.store(dst, val, l);
             }
             collect_expr_reads(*expr, sens);
         }
