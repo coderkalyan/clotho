@@ -482,6 +482,26 @@ TEST_CASE("atoreal parses a real-literal prefix per LRM 6.16.10") {
     CHECK(run_capture(src) == "3.140000\n-3.140000\n3.140000\n0.000000\n");
 }
 
+// LRM 5.7.2: an underscore may follow a digit and is ignored.
+TEST_CASE("atoreal ignores underscores after a digit") {
+    CHECK(run_capture(R"(
+module m;
+  string s[7] = '{"1_000.5", "1_.5", "1e3_0", "236.123_763_e-12", "_1.5", "1._5", "1e_3"};
+  initial foreach (s[k]) $display("%g", s[k].atoreal());
+endmodule
+)") == "1000.5\n1.5\n1e+30\n2.36124e-10\n0\n1\n1\n");
+}
+
+// LRM 6.16.9: digits and underscores only, whatever else a number may hold elsewhere.
+TEST_CASE("atoi family stops at a character that is no digit") {
+    CHECK(run_capture(R"(
+module m;
+  string a = "1x", b = "1?", c = "+5", d = "_12";
+  initial $display("%0d %0d %0d %0d", a.atohex(), b.atobin(), c.atoi(), d.atoi());
+endmodule
+)") == "1 1 0 12\n");
+}
+
 // itoa/hextoa/octtoa/bintoa (LRM 6.16.11-6.16.14): sign + magnitude in the
 // given base, lowercase digits — not a two's-complement bit-pattern dump
 // (docs/LRM_NOTES.md, note 1). x/z bits of the operand read as 0 (StrFromPacked's

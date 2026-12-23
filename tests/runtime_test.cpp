@@ -544,21 +544,6 @@ TEST_CASE("rt_string_atoreal accepts leading whitespace and '+', unlike atoi") {
     CHECK(rt_string_atoreal(&none.s) == 0.0);
 }
 
-// LRM 6.16.10, 5.7.2: an underscore may follow a digit and is ignored.
-TEST_CASE("rt_string_atoreal ignores underscores after a digit") {
-    const auto value = [](const char* text) {
-        Str s{ text };
-        return rt_string_atoreal(&s.s);
-    };
-    CHECK(value("1_000.5") == 1000.5);
-    CHECK(value("1_.5") == 1.5);
-    CHECK(value("1e3_0") == 1e30);
-    CHECK(value("236.123_763_e-12") == 236.123763e-12);
-    CHECK(value("_1.5") == 0.0);
-    CHECK(value("1._5") == 1.0);
-    CHECK(value("1e_3") == 1.0);
-}
-
 TEST_CASE("rt_string itoa family formats sign + magnitude, not two's-complement") {
     Str d;
     rt_string_itoa(&d.s, 123, &kSite);

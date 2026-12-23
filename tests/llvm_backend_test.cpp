@@ -6665,7 +6665,7 @@ TEST_CASE("$sscanf numeric fields take every character of their set") {
             integer n, i, j;
             logic [15:0] h;
             logic [71:0] w;
-            bit [15:0] b;
+            bit [15:0] b = '1;
             initial begin
                 n = $sscanf("1_000", "%d", i);      $display("%0d %0d", n, i);
                 n = $sscanf("_12", "%d", i);        $display("%0d %0d", n, i);
@@ -6681,11 +6681,18 @@ TEST_CASE("$sscanf numeric fields take every character of their set") {
                 n = $sscanf("x", "%d", b);          $display("%0d %b", n, b);
                 n = $sscanf("x5", "%d%d", i, j);    $display("%0d %0d %0d", n, i, j);
                 n = $sscanf("5x", "%d%d", i, j);    $display("%0d %0d %0d", n, i, j);
+                n = $sscanf("+5", "%d", i);         $display("%0d %0d", n, i);
+                n = $sscanf("  12", "%1d", i);      $display("%0d %0d", n, i);
+                n = $sscanf("18", "%o%d", i, j);    $display("%0d %0d %0d", n, i, j);
+                n = $sscanf("12", "%b%d", i, j);    $display("%0d %0d %0d", n, i, j);
+                n = $sscanf("1x", "%o", h);         $display("%0d %b", n, h);
+                n = $sscanf("10000000000000000000000", "%o", w); $display("%0d %h", n, w);
             end
         endmodule
     )") == "1 1000\n1 12\n1 abcd\n1 0008\n1 0002\n2 12 3\n2 -1 2\n1 " + std::string(32, 'x') + "\n1 " +
              std::string(32, 'z') + "\n1 " + std::string(72, 'z') + "\n1 " + std::string(32, 'x') +
-             "\n1 0000000000000000\n2 x 5\n2 5 x\n");
+             "\n1 0000000000000000\n2 x 5\n2 5 x\n"
+             "1 5\n1 1\n2 1 8\n2 1 2\n1 0000000000001xxx\n1 040000000000000000\n");
 }
 
 TEST_CASE("$sscanf of a numeric field with no digit is a matching failure") {
@@ -6710,13 +6717,48 @@ TEST_CASE("$sscanf takes a null character as white space") {
             integer n, i, j;
             reg [31:0] s = {"1", 8'h00, "2", " "};
             reg [31:0] t = {"a", 8'h00, "b", " "};
+            reg [23:0] w = {"1", 8'h00, "A"};
+            byte c;
             string u, v;
             initial begin
                 n = $sscanf(s, "%d %d", i, j); $display("%0d %0d %0d", n, i, j);
                 n = $sscanf(t, "%s%s", u, v);  $display("%0d %s %s", n, u, v);
+                n = $sscanf(w, "%d %c", i, c); $display("%0d %0d %c", n, i, c);
             end
         endmodule
-    )") == "2 1 2\n2 a b\n");
+    )") == "2 1 2\n2 a b\n2 1 A\n");
+}
+
+// The offending character is left unread (LRM 21.3.4.3), and a null in a file is no white space.
+TEST_CASE("$fscanf leaves the character after a number and reads a null into a token") {
+    const char* path = "clotho_fscanf_rest_test.txt";
+    write_file(path, std::string("5x a\0b\n", 7));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, n, i, j;
+            reg [23:0] w;
+            initial begin
+                fd = $fopen(")") +
+                            path + R"(", "r");
+                n = $fscanf(fd, "%d", i); $display("%0d %0d", n, i);
+                n = $fscanf(fd, "%d", j); $display("%0d %0d", n, j);
+                n = $fscanf(fd, "%s", w); $display("%0d %h", n, w);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 5\n1 x\n1 610062\n");
+    std::remove(path);
+}
+
+// docs/LRM_NOTES.md note 64: as wide as its digits need, and every 0 byte is dropped.
+TEST_CASE("$sscanf of a long number into a string") {
+    const std::string zeros(160, '0');
+    const std::string xs(160, 'x');
+    CHECK(run_capture("module m; string s; int n; initial begin n = $sscanf(\"" + zeros +
+                      "41\", \"%h\", s); $display(\"%0d %0d %s\", n, s.len(), s); n = $sscanf(\"" + xs +
+                      "\", \"%h\", s); $display(\"%0d %0d\", n, s.len()); "
+                      "n = $sscanf(\"-9999999999999999999\", \"%d\", s); $display(\"%0d %0d\", n, s.len()); "
+                      "end endmodule") == "1 1 A\n1 0\n1 8\n");
 }
 
 // LRM 21.4: an address is a hexadecimal number, in which `_` is ignored (5.7.1).

@@ -113,6 +113,25 @@ void mask_top(uint64_t* a, uint32_t words, uint32_t width) {
     }
 }
 
+// Shift the `words`-word value left by `shift` bits, in place (high bits drop).
+void wide_shl(uint64_t* a, uint32_t words, uint32_t shift) {
+    if (shift == 0) {
+        return;
+    }
+    const uint32_t ws = shift / 64;
+    const uint32_t bs = shift % 64;
+    for (int32_t k = static_cast<int32_t>(words) - 1; k >= 0; --k) {
+        uint64_t v = 0;
+        if (static_cast<uint32_t>(k) >= ws) {
+            v = a[k - ws] << bs;
+            if (bs != 0 && static_cast<uint32_t>(k) > ws) {
+                v |= a[k - ws - 1] >> (64 - bs);
+            }
+        }
+        a[k] = v;
+    }
+}
+
 // OR `src` (`words` words) shifted left by `shift` bits into `dst`, which must
 // have room for the shifted result. Used to lay `may` above `must` in the packed
 // must|may vector.
@@ -614,11 +633,10 @@ void skip_ws(ScanSource& src) {
 
 // The $fscanf / $sscanf engine (LRM §21.3.4). Walks `fmt`, matching literal text
 // and whitespace against `src` and converting each %-directive into the next
-// output descriptor. Supports d/o/b/h/x (with x/z digits on the power-of-two
-// bases), c, and s, plus `*` suppression and an optional maximum field width.
-// Returns the number of stored conversions, or -1 if the input is exhausted before
-// the first conversion (matching $fscanf's EOF result). Unsupported conversions are
-// rejected by the frontend, so `fmt` only carries the above.
+// output descriptor. Supports d/o/b/h/x (with x/z digits), c, and s, plus `*` suppression and an optional maximum field
+// width. Returns the number of stored conversions, or -1 if the input is exhausted before the first conversion
+// (matching $fscanf's EOF result). Unsupported conversions are rejected by the frontend, so `fmt` only carries the
+// above.
 int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_arg* args) {
     uint32_t ai    = 0;
     int32_t  count = 0;
@@ -750,8 +768,7 @@ int32_t scan_run(ScanSource& src, const char* fmt, uint32_t argc, const rt_scan_
             uint32_t used = 0; // characters of the field, which the width limits
             int      c;
             while ((c = src.get()) != EOF && (maxw == 0 || used < maxw)) {
-                if (str_dest && (must[words - 1] >> 60) != 0) {
-                    // Keeps a free top bit above the magnitude for the sign.
+                if (str_dest && number.full()) {
                     ++words;
                     must.resize(words);
                     may.resize(words);

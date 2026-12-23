@@ -27,25 +27,6 @@ inline int digit_value(int c, int base) {
     return v < base ? v : -1;
 }
 
-// Shift the `words`-word value left by `shift` bits, in place (high bits drop).
-inline void wide_shl(uint64_t* a, uint32_t words, uint32_t shift) {
-    if (shift == 0) {
-        return;
-    }
-    const uint32_t ws = shift / 64;
-    const uint32_t bs = shift % 64;
-    for (int32_t k = static_cast<int32_t>(words) - 1; k >= 0; --k) {
-        uint64_t v = 0;
-        if (static_cast<uint32_t>(k) >= ws) {
-            v = a[k - ws] << bs;
-            if (bs != 0 && static_cast<uint32_t>(k) > ws) {
-                v |= a[k - ws - 1] >> (64 - bs);
-            }
-        }
-        a[k] = v;
-    }
-}
-
 // a = a * mul + add, in place (high bits drop). `mul`/`add` are small (base and a
 // single digit), so each partial product fits __int128. The multi-word analogue
 // of the scalar `v = v * 10 + d` decimal accumulation.
@@ -145,6 +126,13 @@ public:
     // The bits the digits of a based number stand for.
     uint32_t digit_bits() const { return digits_ * bits_; }
 
+    // Whether one more digit could need a bit the planes do not have, or the top bit, which
+    // holds the sign of a decimal number. A leading zero counts: it adds to digit_bits().
+    bool full() const {
+        const uint64_t per_digit = bits_ != 0 ? bits_ : 4;
+        return (digits_ + uint64_t{ 1 }) * per_digit >= uint64_t{ planes_.words } * 64;
+    }
+
     // Continue in larger planes, which hold the value read so far.
     void widen(NumberPlanes planes) { planes_ = planes; }
 
@@ -183,12 +171,10 @@ private:
     }
 
     void shift_in(uint64_t* plane, uint64_t digit) const {
-        if (planes_.words == 1) {
-            plane[0] = plane[0] << bits_ | digit;
-            return;
+        for (uint32_t k = planes_.words - 1; k > 0; --k) {
+            plane[k] = plane[k] << bits_ | plane[k - 1] >> (64 - bits_);
         }
-        wide_shl(plane, planes_.words, bits_);
-        plane[0] |= digit;
+        plane[0] = plane[0] << bits_ | digit;
     }
 
     NumberPlanes planes_;

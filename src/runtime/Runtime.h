@@ -1145,7 +1145,8 @@ int32_t rt_test_plusargs(const char* s, uint32_t len);
 
 // $value$plusargs(user_string, var) (LRM §21.6): `prefix`/`prefix_len` are
 // the plusarg_string portion of user_string (a compile-time literal); `conv`
-// is the format character ('d'/'o'/'b'/'h'/'s'). Searches the plusargs in
+// is the format character ('d'/'o'/'b'/'h'/'x'/'s'), whose digits are those of
+// rt_sscanf. Searches the plusargs in
 // order for one whose prefix matches `prefix`; on a match, converts its
 // remainder per `conv` into `arg` (zero-padded / truncated to `arg->width`,
 // a negative value always truncates, an illegal character writes 'bx) and

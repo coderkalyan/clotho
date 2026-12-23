@@ -1570,10 +1570,11 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::ValuePlusArgs: {
-                    // Seed 4: the digits are those of $sscanf. The status result
-                    // itself is definite.
+                    // Seed 4: the digits are those of $sscanf, and text has no z. The
+                    // status result itself is definite.
+                    const bool number = ir.extra_data<ValuePlusArgsInfo>(p.op_extra.extra).conv != 's';
                     if (storage_four_state(ir, fn, p.op_extra.op)) {
-                        store_into(ir, fn, p.op_extra.op, true, true);
+                        store_into(ir, fn, p.op_extra.op, number, true);
                     }
                     val_x[raw] = 0;
                     break;

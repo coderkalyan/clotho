@@ -437,13 +437,17 @@ TEST_CASE("$value$plusargs: illegal character writes 'bx") {
 // LRM 21.6 with the character sets of Table 21-7 (docs/LRM_NOTES.md, note 82).
 TEST_CASE("$value$plusargs: underscores and unknown digits") {
     const auto value = [](const char* conv, const char* text) {
-        return run_capture(std::string("module m; logic [15:0] v; initial begin void'($value$plusargs(\"V=%") + conv +
-                             "\", v)); $display(\"%b\", v); end endmodule",
+        return run_capture(std::string("module m; logic [15:0] v = 16'hA5A5; int rc; initial begin "
+                                       "rc = $value$plusargs(\"V=%") +
+                             conv + "\", v); if (rc != 0) $display(\"%b\", v); end endmodule",
                            { std::string("V=") + text });
     };
     CHECK(value("d", "1_000") == "0000001111101000\n");
     CHECK(value("d", "_12") == "0000000000001100\n");
+    CHECK(value("d", "+5") == "0000000000000101\n");
     CHECK(value("h", "1_0") == "0000000000010000\n");
+    CHECK(value("x", "ff") == "0000000011111111\n");
+    CHECK(value("o", "17x") == "0000000001111xxx\n");
     CHECK(value("d", "_") == "0000000000000000\n");
     CHECK(value("h", "1x") == "000000000001xxxx\n");
     CHECK(value("h", "x") == "000000000000xxxx\n");
