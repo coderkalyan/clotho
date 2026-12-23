@@ -1,7 +1,7 @@
 
 #pragma once
 
-#include <llvm/IR/IRBuilder.h>
+#include "ir/llvm/LlvmBuilder.h"
 
 namespace clotho::ir::backend {
 
@@ -10,7 +10,7 @@ namespace clotho::ir::backend {
 //   z & ~(may & ~must) == 0          z is only ever set on an unknown bit
 // Bits above the width cannot exist in an LLVM integer of exactly the width, so the
 // third invariant of the encoding holds by construction in generated code.
-inline llvm::Value* encoding_violated(llvm::IRBuilder<>& b, llvm::Value* mm, llvm::Value* z) {
+inline llvm::Value* encoding_violated(LlvmBuilder& b, llvm::Value* mm, llvm::Value* z) {
     llvm::Type*    iw      = z->getType();
     const unsigned w       = iw->getIntegerBitWidth();
     llvm::Value*   must    = b.CreateTrunc(mm, iw);

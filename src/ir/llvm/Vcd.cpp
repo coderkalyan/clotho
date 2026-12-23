@@ -384,7 +384,7 @@ void BodyEmitter::lower_dump_file(Index i) {
         fwd                 = 1;
     } else {
         const uint32_t fbytes = std::max<uint32_t>((fty.width + 7) / 8, 1);
-        path                  = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(fbytes), "dumpfile.path");
+        path                  = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), fbytes), "dumpfile.path");
         len                   = b_.getInt32(fbytes);
         b_.CreateAlignedStore(must_of(fname), path, llvm::Align(1));
     }
@@ -474,7 +474,7 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     auto* const i32 = b_.getInt32Ty();
     decls_.vcd_register_fn = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), {}, false),
                                               llvm::Function::InternalLinkage, "clotho.vcd.register", env_->llmod);
-    llvm::IRBuilder<> tb(ctx_);
+    LlvmBuilder       tb(ctx_);
     const auto        block = [&](const char* name) { return llvm::BasicBlock::Create(ctx_, name, decls_.vcd_register_fn); };
     auto* const       entry = block("entry");
     auto* const       head  = block("vcd.head");

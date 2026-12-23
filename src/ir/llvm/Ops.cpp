@@ -241,13 +241,13 @@ std::optional<Emitter::StaticWindow> Emitter::static_window(const LValueInfo& lv
     return StaticWindow{ lo, static_cast<uint32_t>(lo - first), hi - lo };
 }
 
-static llvm::Value* bit_words(llvm::IRBuilder<>& b,
-                              llvm::Value*       ptr,
-                              uint32_t           field_bits,
-                              uint32_t           lo,
-                              uint32_t           n,
-                              llvm::Type*&       ty,
-                              uint32_t&          shift) {
+static llvm::Value* bit_words(LlvmBuilder& b,
+                              llvm::Value* ptr,
+                              uint32_t     field_bits,
+                              uint32_t     lo,
+                              uint32_t     n,
+                              llvm::Type*& ty,
+                              uint32_t&    shift) {
     if (field_bits <= 64) {
         ty    = b.getIntNTy(field_bits);
         shift = lo;
@@ -1518,12 +1518,12 @@ Piece piece_of(llvm::Value* v, uint32_t w) {
     return Piece{ v, w };
 }
 
-llvm::Value* widen(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t to) {
+llvm::Value* widen(LlvmBuilder& b, llvm::Value* v, uint32_t to) {
     assert(v->getType()->getIntegerBitWidth() <= to);
     return v->getType()->getIntegerBitWidth() == to ? v : b.CreateZExt(v, b.getIntNTy(to));
 }
 
-Piece join_pieces(llvm::IRBuilder<>& b, Piece hi, Piece lo) {
+Piece join_pieces(LlvmBuilder& b, Piece hi, Piece lo) {
     const uint32_t w = hi.w + lo.w;
     if (hi.v == nullptr) {
         return { lo.v != nullptr ? widen(b, lo.v, w) : nullptr, w };
@@ -1534,7 +1534,7 @@ Piece join_pieces(llvm::IRBuilder<>& b, Piece hi, Piece lo) {
 
 class ConcatPlane {
 public:
-    explicit ConcatPlane(llvm::IRBuilder<>& b)
+    explicit ConcatPlane(LlvmBuilder& b)
       : b_(b) {}
 
     void open(uint32_t bits) {
@@ -1572,7 +1572,7 @@ public:
     }
 
 private:
-    llvm::IRBuilder<>& b_;
+    LlvmBuilder&            b_;
     llvm::Value*       run_      = nullptr;
     uint32_t           run_bits_ = 0;
     std::array<Piece, 33>   joined_{};

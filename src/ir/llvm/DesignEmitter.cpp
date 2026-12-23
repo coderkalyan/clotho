@@ -1,6 +1,8 @@
 
 #include "ir/llvm/BodyEmitter.h"
 
+#include <llvm/IR/ValueSymbolTable.h>
+
 namespace clotho::ir::backend {
 
 std::vector<std::unique_ptr<llvm::Module>> DesignEmitter::take_unit_modules() {
@@ -497,12 +499,25 @@ llvm::Function* BodyEmitter::coro_intr(llvm::Intrinsic::ID id, llvm::ArrayRef<ll
     return llvm::Intrinsic::getOrInsertDeclaration(&env_->llmod, id, tys);
 }
 
-// Hoist to the entry block so loop scratch allocas do not grow the stack.
+// The one maker of stack slots. The slot is in the entry block, so every run of the code
+// that uses it reuses it. The only raw llvm::IRBuilder, because LlvmBuilder cannot allocate.
 llvm::AllocaInst* BodyEmitter::entry_alloca(llvm::Type* ty, const llvm::Twine& name) {
     auto*             fn = b_.GetInsertBlock()->getParent();
     auto&             eb = fn->getEntryBlock();
     llvm::IRBuilder<> ab(&eb, eb.getFirstInsertionPt());
     return ab.CreateAlloca(ty, nullptr, name);
+}
+
+llvm::AllocaInst* BodyEmitter::shared_alloca(llvm::ArrayType* ty, llvm::StringRef name) {
+    auto* fn   = b_.GetInsertBlock()->getParent();
+    auto* slot = llvm::cast_or_null<llvm::AllocaInst>(fn->getValueSymbolTable()->lookup(name));
+    if (slot == nullptr) {
+        return entry_alloca(ty, name);
+    }
+    if (llvm::cast<llvm::ArrayType>(slot->getAllocatedType())->getNumElements() < ty->getNumElements()) {
+        slot->setAllocatedType(ty);
+    }
+    return slot;
 }
 
 SourceText BodyEmitter::loc_text(Index i) const {

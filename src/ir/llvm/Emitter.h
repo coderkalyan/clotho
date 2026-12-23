@@ -2,6 +2,7 @@
 
 #include "ir/Codegen.h"
 #include "ir/DesignQueries.h"
+#include "ir/llvm/LlvmBuilder.h"
 
 #include <algorithm>
 #include <array>
@@ -29,7 +30,6 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LLVMContext.h>
@@ -156,7 +156,7 @@ protected:
     const SimulationConfig& config_;
     const LocResolver&      resolve_;
     // Each emitter's own: one body can be emitted in the middle of another.
-    llvm::IRBuilder<> b_;
+    LlvmBuilder b_;
 
     llvm::IntegerType* sched_word_ty();
 
