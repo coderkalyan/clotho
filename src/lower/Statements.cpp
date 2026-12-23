@@ -1684,11 +1684,7 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    if (is_agg_abi_ref(ty)) {
-        emit_port_agg_copy(iter_lv, key.lv(b, l), ty, b, l);
-    } else {
-        emit_agg_copy(iter_lv, key.lv(b, l), ty, ir::Inst::Tag::Store, b, l);
-    }
+    emit_agg_copy(iter_lv, key.lv(b, l), ty, ir::Inst::Tag::Store, b, l);
     lower_foreach_dim(f, dim + 1, b);
     const ir::ExtraSlice body = b.close_region();
 

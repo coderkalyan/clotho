@@ -255,8 +255,9 @@ llvm::Value* BodyEmitter::vcd_index_value(Signal sig, int32_t base) {
     return b_.getInt32(static_cast<uint32_t>(base));
 }
 
-// No-op for non-dumped signals and PreInit stores.
-void BodyEmitter::vcd_touch_lvalue(const LValueInfo& lv) {
+// `leaves` is how many array elements the write to `lv` covers. No-op for non-dumped signals and
+// PreInit stores.
+void BodyEmitter::vcd_touch_lvalue(const LValueInfo& lv, uint32_t leaves) {
     if (!design_.design_uses_vcd_ || silent_stores_ || !lv.is_signal) {
         return;
     }
@@ -276,17 +277,23 @@ void BodyEmitter::vcd_touch_lvalue(const LValueInfo& lv) {
             });
             return;
         }
-        emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
+        const auto index = [&] {
             // Every element is its own dump var, numbered in storage order.
-            llvm::Value* index = vcd_index_value(lv.sig, base);
-            Ref          type  = s.ir_type;
+            llvm::Value* n    = vcd_index_value(lv.sig, base);
+            Ref          type = s.ir_type;
             for (const PathStep& step : lv.path) {
-                type  = std::get<Type>(mod_.pool.get(type)).element;
-                index = b_.CreateAdd(index, b_.CreateMul(step.index, b_.getInt32(array_leaf_count(type))));
+                type = std::get<Type>(mod_.pool.get(type)).element;
+                n    = b_.CreateAdd(n, b_.CreateMul(step.index, b_.getInt32(array_leaf_count(type))));
             }
-            assert(is_leaf_type(type) && "a store services one element");
-            return llvm::SmallVector<llvm::Value*, 2>{ index };
-        });
+            return n;
+        };
+        if (leaves == 1) {
+            emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch),
+                                   [&] { return llvm::SmallVector<llvm::Value*, 2>{ index() }; });
+        } else {
+            emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch_range),
+                                   [&] { return llvm::SmallVector<llvm::Value*, 2>{ index(), b_.getInt32(leaves) }; });
+        }
         return;
     }
     emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {

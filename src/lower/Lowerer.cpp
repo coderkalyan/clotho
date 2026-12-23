@@ -254,19 +254,6 @@ bool Lowerer::is_agg_abi_ref(ir::Ref type) const {
     return ir::types::is_agg_abi(module_.pool, type);
 }
 
-// Whether a whole-object copy of the type may be a single memcpy of its
-// storage: no leaf owns a heap buffer (string / dynamic array / queue), so
-// duplicating the byte image duplicates the value. A class-handle leaf IS
-// trivially copyable — the pointer copy is the reference semantics.
-//
-// NOTE: distinct from trivial relocatability, which every value type here
-// has (no self-pointers): the runtime containers memcpy-MOVE elements
-// (ring growth, insert/delete shifts) even for heap-owning element types;
-// only memcpy DUPLICATION is what this predicate gates.
-bool Lowerer::is_trivially_copyable(ir::Ref type) const {
-    return ir::types::is_trivially_copyable(module_.pool, type);
-}
-
 // A pattern/concatenation-lvalue element that is itself a variable_lvalue
 // needing a type inferred from context (observed for a nested assignment
 // pattern, e.g. the `'{a,b}` in `'{'{a,b}, c} = r`) arrives wrapped in an
@@ -319,11 +306,7 @@ bool Lowerer::is_assoc(const slang::ast::Expression& e) {
     return e.type->getCanonicalType().as_if<slang::ast::AssociativeArrayType>() != nullptr;
 }
 
-// True if an expression is `a[k]` selecting an element out of an associative
-// array. Such an element's backend storage is the recursive aggregate image
-// in the map slot, which does not share a plain array signal's flat layout --
-// so a whole-array memcpy (AggCopy) between the two is invalid; the copy must
-// decompose per element (each element resolves the map slot and stores).
+// True if an expression is `a[k]` selecting an element out of an associative array.
 bool Lowerer::is_assoc_element_select(const slang::ast::Expression& e) {
     return e.kind == ExpressionKind::ElementSelect && is_assoc(e.as<slang::ast::ElementSelectExpression>().value());
 }
