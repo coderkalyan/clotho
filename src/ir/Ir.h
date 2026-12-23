@@ -618,7 +618,7 @@ struct AssocArg {
 // selects hex vs binary digits.
 struct ReadMemInfo {
     // The array lvalue the load names, or the one an indexed slice selects from.
-    Index target;
+    Index target = kNoIndex;
     // Optional first / last address operands, in the loaded array's own bounds.
     Index start;
     Index finish;
@@ -1432,7 +1432,7 @@ struct ScanfInfo {
 // optional address / word-count operands over its highest dimension.
 struct FreadMemInfo {
     // The array lvalue the load names, or the one an indexed slice selects from.
-    Index target;
+    Index target = kNoIndex;
     // Optional first-address and max-word-count operands.
     Index start;
     Index count;

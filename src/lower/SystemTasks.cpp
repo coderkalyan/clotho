@@ -272,8 +272,7 @@ void Lowerer::lower_readmem(const CallExpression& call, bool hex, ir::Builder& b
     if (args.size() >= 4) {
         finish = lower_address_arg(*args[3], b);
     }
-    const ir::ReadMemInfo info{ .target     = ir::kNoIndex, // read_mem sets it
-                                .start      = start,
+    const ir::ReadMemInfo info{ .start      = start,
                                 .finish     = finish,
                                 .slice_base = target.slice_base,
                                 .slice_end  = target.slice_end,
@@ -2046,8 +2045,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             if (args.size() >= 4) {
                 cnt = lower_address_arg(*args[3], b);
             }
-            const ir::FreadMemInfo info{ .target     = ir::kNoIndex, // fread_mem sets it
-                                         .start      = start,
+            const ir::FreadMemInfo info{ .start      = start,
                                          .count      = cnt,
                                          .slice_base = mem.slice_base,
                                          .slice_end  = mem.slice_end,
