@@ -691,6 +691,9 @@ ir::Ref Lowerer::text_temp_type(const Expression& actual) {
 // Binds the output argument of a system task, which assign_output assigns the result to as the
 // return of a subroutine would (LRM 13.5). The actual is evaluated here, once.
 Lowerer::TaskOutput Lowerer::bind_output(const Expression& actual, ir::Builder& b) {
+    if (is_positional_array_slice(actual)) {
+        return { .actual = &actual }; // names no storage of its own: assign_output copies into it
+    }
     TaskOutput out{ .actual = &actual, .place = bind_rmw_place(actual, b) };
     if (!out.place.has_value()) {
         out.lv = lower_lvalue(actual, b, Access::Write);
@@ -712,7 +715,14 @@ void Lowerer::assign_output(const TaskOutput& out, ir::Builder& b, ir::SourceLoc
 void Lowerer::assign_output(const TaskOutput& out, ir::Index value, ir::Builder& b, ir::SourceLoc l) {
     const Expression& to = *out.actual;
     if (is_unpacked_array(to)) {
-        emit_string_array_store(out.lv, lower_type(*to.type), value, b, l);
+        const ir::Ref   type  = lower_type(*to.type);
+        const bool      slice = is_positional_array_slice(to);
+        const ir::Index array = slice ? make_canonical_agg_temp(type, b, l) : out.lv;
+        emit_string_array_store(array, type, value, b, l);
+        if (slice) {
+            emit_indexed_slice_copy(
+              to.as<RangeSelectExpression>(), array, /*into_slice=*/true, ir::Inst::Tag::Store, b, l);
+        }
         return;
     }
     if (!to.type->isString()) {

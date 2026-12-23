@@ -2516,6 +2516,30 @@ endmodule
     std::remove(path.c_str());
 }
 
+// LRM 7.4.5: a slice is an unpacked array, whose elements out of range take no write.
+TEST_CASE("system task output arguments: a slice of an array of byte") {
+    CHECK(run_capture(R"(
+module t;
+  byte d[], f[0:4];
+  int i = 1;
+  function automatic void in_frame();
+    byte e[] = new[3];
+    $swrite(e[0:1], "pq"); $display("%p", e);
+  endfunction
+  initial begin
+    d = new[4];
+    $sformat(d[1:2], "xyz");   $display("%p", d);
+    $sformat(d[i+:2], "a");    $display("%p", d);
+    $sformat(d[3+:2], "mn");   $display("%p", d);
+    $sformat(f[1:2], "xy");    $display("%p", f);
+    $sformat(f[i+2+:2], "ab"); $display("%p", f);
+    in_frame();
+  end
+endmodule
+)") == "'{0, 120, 121, 0}\n'{0, 97, 0, 0}\n'{0, 97, 0, 109}\n'{0, 120, 121, 0, 0}\n'{0, 120, 121, 97, 98}\n"
+       "'{112, 113, 0}\n");
+}
+
 TEST_CASE("system task output arguments: a queue or dynamic array of byte is rejected") {
     for (const char* target : { "byte t[$];", "byte t[];" }) {
         CAPTURE(target);
