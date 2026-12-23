@@ -3429,3 +3429,48 @@ TEST_CASE("assoc key order: struct and container keys traverse in the order of t
     )";
     CHECK(run_capture(src) == "1 2 3 4 1 2 3 103 4 5 \n");
 }
+
+// An operation that visits the entries of an associative array reads each key back from the
+// cell that holds it: a value for an integral or string key, the key itself for one that has no
+// value (an unpacked struct, a fixed, dynamic or queue array). `foreach` over a dimension reaches
+// the entry the dimensions before it name (LRM 12.7.3), `inside` visits every value (11.4.13) and
+// `$bits` adds up the values, which an associative array packs in index order without the
+// indices (20.6.2, 6.24.3). One entry keeps every order the LRM leaves open out of the result.
+TEST_CASE("assoc: foreach, inside and $bits read a key of every type back from its cell") {
+    struct Key {
+        const char* name;
+        const char* decl;  // typedef of key_t
+        const char* value; // one key
+    };
+    constexpr Key keys[] = {
+        { "integral", "typedef int key_t;", "5" },
+        { "string", "typedef string key_t;", "\"s\"" },
+        { "unpacked struct", "typedef struct { int x; int y; } key_t;", "'{1, 2}" },
+        { "unpacked struct with a string", "typedef struct { string s; int y; } key_t;", "'{\"s\", 2}" },
+        { "fixed array", "typedef int key_t[2];", "'{1, 2}" },
+        { "dynamic array", "typedef int key_t[];", "'{1, 2}" },
+        { "queue", "typedef int key_t[$];", "'{1, 2}" },
+    };
+    for (const Key& key : keys) {
+        CAPTURE(key.name);
+        const std::string src = std::string("`define KEY ") + key.decl + "\n`define VALUE " + key.value + R"(
+            module m;
+                `KEY
+                typedef int q_t[$];
+                q_t a[key_t];       // foreach reaches a[i] through the key
+                int b[key_t][int];  // and the entries of an entry
+                int c[key_t];
+                key_t k;
+                initial begin
+                    k = `VALUE;
+                    a[k] = '{5, 6}; b[k][3] = 9; c[k] = 7;
+                    foreach (a[i, j]) $display("a %0d %0d", j, a[i][j]);
+                    foreach (b[i, j]) $display("b %0d %0d", j, b[i][j]);
+                    $display("inside %0d %0d", 7 inside {c}, 8 inside {c});
+                    $display("bits %0d %0d", $bits(a), $bits(c));
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src) == "a 0 5\na 1 6\nb 3 9\ninside 1 0\nbits 64 32\n");
+    }
+}

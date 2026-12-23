@@ -1022,13 +1022,6 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
     const TempCell  hit    = make_temp_cell(log1, "inside_hit");
     const TempCell  key    = make_temp_cell(kr, "inside_key");
     const TempCell  ok     = make_temp_cell(bit1, "inside_ok");
-    // An aggregate key travels as an lvalue, a scalar one as a value (lower_assoc_key).
-    const auto key_operand = [&]() -> ir::Operand {
-        if (is_agg_abi_ref(kr)) {
-            return key.lv(b, l);
-        }
-        return b.load(key.lv(b, l), l);
-    };
 
     const ir::Place hit_lv   = hit.lv(b, l);
     const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
@@ -1042,7 +1035,7 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    const ir::Index elem     = b.load(b.assoc_select(arr, key_operand(), aty, l), l);
+    const ir::Index elem     = b.load(b.assoc_select(arr, read(key.lv(b, l), kr, b, l), aty, l), l);
     const ir::Place hit_slot = hit.lv(b, l);
     const ir::Index seen     = b.load(hit.lv(b, l), l);
     const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
