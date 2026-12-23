@@ -3716,42 +3716,19 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
 
 // $fgets(str, fd) (LRM 21.3.4.2).
 ir::Index Lowerer::lower_fgets(const Expression& actual, const Expression& fd_arg, ir::Builder& b, ir::SourceLoc l) {
-    using T = ir::Inst::Tag;
     // TODO: a width that is not a whole number of bytes: the LRM does not say where the characters go.
     if (actual.type->isIntegral() && actual.type->getBitWidth() % 8 != 0) {
         fail("$fgets into a target whose width is not a whole number of bytes is not supported (the LRM does not say "
              "where the characters go)");
     }
-    if (!is_unpacked_array(actual)) {
-        const TaskOutput out  = bind_output(actual, text_temp_type(actual), b);
-        const ir::Index  fd   = lower_expr(fd_arg, b);
-        const ir::Index  read = b.fgets(out.temp, fd, l);
-        assign_output_if_above(read, 0, out, b, l);
-        return read;
-    }
-    // An array of byte bounds the read by its size, as a vector does. The vector holds the
-    // characters right-justified and the array takes them left-justified (LRM 5.9).
-    const ir::Ref    type  = lower_type(*actual.type);
-    const uint32_t   count = ir::types::array_dim(std::get<ir::Type>(module_.pool.get(type)));
-    const TaskOutput out   = bind_output(actual, make_int_type(8 * count, /*is_four=*/false), b);
-    const ir::Index  fd    = lower_expr(fd_arg, b);
-    const ir::Index  read  = b.fgets(out.temp, fd, l);
-    const ir::Index  some  = b.binary(T::SGt, read, int_const(0, 32, b, l), l);
-    b.open_region();
-    const ir::Index unused =
-      b.binary(T::Mul, b.binary(T::Sub, int_const(count, 32, b, l), read, l), int_const(8, 32, b, l), l);
-    const ir::Index left = b.binary(T::Sll, b.unary(T::Load, out.temp, l), unused, l);
-    emit_byte_array_store(
-      out.lv,
-      type,
-      [&](uint32_t k) { return b.binary(T::Srl, left, int_const(8 * (count - 1 - k), 32, b, l), l); },
-      T::Store,
-      b,
-      l);
-    const ir::ExtraSlice then_r = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice else_r = b.close_region();
-    b.cond(some, then_r, else_r, l);
+    const TaskOutput out = bind_output(actual, text_temp_type(actual), b);
+    // An array of byte bounds the read by its size, as a vector does.
+    const uint32_t  limit = is_unpacked_array(actual)
+                              ? ir::types::array_dim(std::get<ir::Type>(module_.pool.get(lower_type(*actual.type))))
+                              : 0;
+    const ir::Index fd    = lower_expr(fd_arg, b);
+    const ir::Index read  = b.fgets(out.temp, fd, limit, l);
+    assign_output_if_above(read, 0, out, b, l);
     return read;
 }
 

@@ -1292,6 +1292,16 @@ struct FseekInfo {
     static constexpr auto fields = std::tuple{ &FseekInfo::offset, &FseekInfo::operation };
 };
 
+// Extra payload for `fgets`; the variable it writes is the instruction's op.
+struct FgetsInfo {
+    // The file descriptor operand.
+    Index fd;
+    // The most characters read into a string, 0 for no limit. A vector limits the read itself.
+    uint32_t limit;
+
+    static constexpr auto fields = std::tuple{ &FgetsInfo::fd, &FgetsInfo::limit };
+};
+
 // Extra payload for `real_math_binary`: the second real operand plus the
 // ir::RealMathOp selecting the routine (Pow / Atan2 / Hypot); the first
 // operand is the instruction's op.

@@ -958,8 +958,9 @@ Index Builder::fseek(Index fd, Index offset, Index operation, SourceLoc loc) {
     return emit({ Inst::Tag::Fseek, Inst::Payload{ .op_extra = { fd, extra } } }, loc);
 }
 
-Index Builder::fgets(Index dst, Index fd, SourceLoc loc) {
-    return emit({ Inst::Tag::Fgets, Inst::Payload{ .binary = { dst, fd } } }, loc);
+Index Builder::fgets(Index dst, Index fd, uint32_t limit, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(FgetsInfo{ fd, limit });
+    return emit({ Inst::Tag::Fgets, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
 }
 
 Index Builder::sformat(Index dst, std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc) {

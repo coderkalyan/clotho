@@ -402,10 +402,10 @@ OPCODE(Feof,                  "feof",                     Unary,       fx::none,
 OPCODE(Ftell,                 "ftell",                    Unary,       fx::none,    ty::i32)
 OPCODE(Fseek,                 "fseek",                    OpExtra,     fx::none,    ty::i32,       FseekInfo)
 OPCODE(Rewind,                "rewind",                   Unary,       fx::none,    ty::i32)
-// l is the destination lvalue, r the descriptor; so for Ferror and FreadWord.
-OPCODE(Fgets,                 "fgets",                    Binary,      fx::none,    ty::i32)
+OPCODE(Fgets,                 "fgets",                    OpExtra,     fx::none,    ty::i32,       FgetsInfo)
 OPCODE(Sformat,               "sformat",                  Sformat,     fx::none,    ty::none,      SformatInfo)
 OPCODE(Sformatf,              "sformatf",                 Sformatf,    fx::none,    ty::str,       SformatfInfo)
+// l is the destination lvalue, r the descriptor; so for FreadWord.
 OPCODE(Ferror,                "ferror",                   Binary,      fx::none,    ty::i32)
 OPCODE(Fscanf,                "fscanf",                   Scanf,       fx::none,    ty::i32,       ScanfInfo)
 OPCODE(Sscanf,                "sscanf",                   Scanf,       fx::none,    ty::i32,       ScanfInfo)

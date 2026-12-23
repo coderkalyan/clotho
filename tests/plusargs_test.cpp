@@ -578,6 +578,13 @@ TEST_CASE("$value$plusargs: a forced variable keeps its value") {
                       { "V=5" }) == "7 1\n");
 }
 
+// LRM 21.6, 5.9: the text is left-justified.
+TEST_CASE("$value$plusargs: %s into an unpacked array of byte") {
+    CHECK(run_capture("module t; byte a [0:3] = '{1, 2, 3, 4}; initial begin void'($value$plusargs(\"X=%s\", a)); "
+                      "$display(\"%p\", a); end endmodule",
+                      { "X=ab" }) == "'{97, 98, 0, 0}\n");
+}
+
 TEST_CASE("$value$plusargs: a select target takes x digits and keeps its value when absent") {
     constexpr std::string_view src = R"(
 module t;

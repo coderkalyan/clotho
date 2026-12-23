@@ -2506,6 +2506,45 @@ TEST_CASE("system task output arguments: a queue or dynamic array of byte is rej
     }
 }
 
+// A NUL read from a file is a character of the array (LRM 5.9), unlike of a string (6.16).
+TEST_CASE("system task output arguments: $fgets keeps a NUL in an array of byte") {
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".dat")).generic_string();
+    const std::string src = R"(
+module t;
+  byte up [0:3];
+  int rc, fd;
+  initial begin
+    fd = $fopen(")" + path + R"(", "w"); $fwrite(fd, "%c%c%c", 8'd97, 8'd0, 8'd98); $fclose(fd);
+    fd = $fopen(")" + path + R"(", "r");
+    rc = $fgets(up, fd); $display("%0d %p", rc, up);
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == "3 '{97, 0, 98, 0}\n");
+    std::remove(path.c_str());
+}
+
+// LRM 10.6.2, 9.4.3.
+TEST_CASE("system task output arguments: a forced string, a forced concatenation operand, a waiter") {
+    CHECK(run_capture(R"(
+module t;
+  string s;
+  logic [7:0] a, b;
+  byte up [0:3];
+  int rc;
+  initial begin
+    force a = 8'haa;
+    rc = $sscanf("ff12", "%h", {a, b}); $display("%h %h %0d", a, b, rc);
+    #1 $sformat(up, "abcd");
+  end
+  initial begin
+    wait (up[1] == "b"); $display("woke %0t", $time);
+  end
+endmodule
+)") == "aa 12 1\nwoke 1\n");
+}
+
 TEST_CASE("system task output arguments: a concatenation (LRM 11.4.12)") {
     CHECK(run_capture(R"(
 module t;
