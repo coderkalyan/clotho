@@ -948,12 +948,12 @@ uint32_t rt_readmem(const char*    path_buf,
                     uint32_t       flags,
                     const rt_loc*  site);
 
-// -- Value-change dump (VCD, LRM 1800-2023 §21.7; design in docs/VCD.md) --
+// -- Value-change dump (VCD, LRM 1800-2023 §21.7; design in docs/design/waveforms.md) --
 //
 // Registration is table-based: at the $dumpvars site the design hands
 // rt_vcd_dumpvars one constant table of its scope tree. A row's plane pointers are
 // live pointers into the design state (stable for the run), so the runtime needs no
-// offset math or state base. See docs/VCD.md.
+// offset math or state base.
 
 // rt_vcd_row flags of a variable: bit 0 four-state (has x/z; clear for a 2-state
 // `{ iW }` slot, whose single iW word is read as the value, with must == may and no z

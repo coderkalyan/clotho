@@ -641,7 +641,7 @@ public:
     // The same with a string value operand for the suffix.
     Index timeformat(Index units, Index precision, Index suffix_value, Index min_width, SourceLoc loc);
 
-    // -- Value-change dump (VCD; see docs/VCD.md) --
+    // -- Value-change dump (VCD; see docs/design/waveforms.md) --
     // $dumpfile: set the output path to the `filename` value.
     Index dump_file(Index filename, SourceLoc loc);
     // $dumpvars (whole-design form): begin dumping every dumpable signal. The
