@@ -2432,4 +2432,8 @@ Index select_base(const Ir& ir, Index i);
 // a select form is added.
 LvalueRoot lvalue_root(const Ir& ir, Index lv);
 
+// The place that an assignment writes: a blocking store, a nonblocking one, or a copy of a whole
+// array or struct. kNoIndex for any other instruction.
+Index written_place(const Ir& ir, Index i);
+
 } // namespace clotho::ir

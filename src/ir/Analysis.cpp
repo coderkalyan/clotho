@@ -461,8 +461,16 @@ struct Structural {
                     }
                     break;
                 }
+                case Inst::Tag::AggCopy: {
+                    const Index src = lvalue_root(ir, ir.extra_data<AggCopyInfo>(p.op_extra.extra).src).root;
+                    if (ir.tag(src) == Inst::Tag::Signal) {
+                        facts.reads.push_back(ir.payload(src).signal);
+                    }
+                    [[fallthrough]];
+                }
                 case Inst::Tag::Store: {
-                    const Index root = lvalue_root(ir, p.binary.l).root;
+                    const Index place = written_place(ir, i);
+                    const Index root  = lvalue_root(ir, place).root;
                     if (ir.tag(root) == Inst::Tag::Signal) {
                         facts.writes.push_back(ir.payload(root).signal);
                         if (for_process) {
@@ -476,8 +484,8 @@ struct Structural {
                             }
                         }
                     }
-                    mark_driven_root(ir, p.binary.l);
-                    mark_partial(ir, p.binary.l);
+                    mark_driven_root(ir, place);
+                    mark_partial(ir, place);
                     break;
                 }
                 case Inst::Tag::StoreNb:
@@ -1703,12 +1711,13 @@ bool is_simple_always(const Process& p) {
                 // id it carries is per-INSTANCE, and only a thunk group is ever
                 // shared across instances, so a shared body would bake the wrong id.
                 return false;
-            case Inst::Tag::Store: {
+            case Inst::Tag::Store:
+            case Inst::Tag::AggCopy: {
                 // A blocking write to a signal in the process's own sensitivity
                 // list would self-retrigger, which an elided coroutine cannot
                 // service. Membership in the raw wait list is identical to
                 // membership in the deduped canonical set, so scan it directly.
-                const LvalueRoot r = lvalue_root(p.ir, p.ir.payload(idx).binary.l);
+                const LvalueRoot r = lvalue_root(p.ir, written_place(p.ir, idx));
                 if (p.ir.tag(r.root) != Inst::Tag::Signal) {
                     break;
                 }

@@ -436,6 +436,18 @@ Index select_base(const Ir& ir, Index i) {
     }
 }
 
+Index written_place(const Ir& ir, Index i) {
+    switch (ir.tag(i)) {
+        case Inst::Tag::Store:
+        case Inst::Tag::StoreNb:
+            return ir.payload(i).binary.l;
+        case Inst::Tag::AggCopy:
+            return ir.payload(i).op_extra.op;
+        default:
+            return kNoIndex;
+    }
+}
+
 LvalueRoot lvalue_root(const Ir& ir, Index lv) {
     bool whole = true;
     for (Index base = select_base(ir, lv); base != kNoIndex; base = select_base(ir, lv)) {
