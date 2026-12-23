@@ -155,7 +155,8 @@ private:
     static constexpr uint32_t no_bind = ~0u;
     uint32_t                  binding_of(const SignalSlot& s);
 
-    llvm::Value* own_field(uint32_t field, llvm::Type* ty);
+    // Loads a field of the record of the body's own instance.
+    llvm::Value* own_field(RecordPart part, uint32_t k = 0);
 
     llvm::Value* bound_record(const SignalSlot& s);
 
@@ -171,9 +172,9 @@ private:
 
     llvm::Value* shadow_ptr(const SignalSlot& owner, uint32_t field);
 
-    llvm::Value* ctx_field(Anchor& a, uint32_t field, llvm::Type* ty);
+    llvm::Value* ctx_field(Anchor& a, RecordPart part, uint32_t k = 0);
 
-    llvm::Value* ctx_field_ptr(Anchor& a, uint32_t field);
+    llvm::Value* ctx_field_ptr(Anchor& a, RecordPart part, uint32_t k = 0);
 
     llvm::Value* record_ptr(const SignalSlot& s, llvm::Value* vif_ctx);
 
@@ -2107,7 +2108,7 @@ private:
     // none for a plain StoreNb.
     NbaHold nba_hold_;
     // The subroutine's ordinal in its unit, whose first NBA block
-    // id is the record field at Anchor::ctx_subblk_base + it.
+    // id is that RecordPart::SubroutineBlock of the record.
     uint32_t cur_sub_ordinal_ = 0;
 };
 

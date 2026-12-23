@@ -547,7 +547,7 @@ llvm::Value* BodyEmitter::dpi_scope_value(FunctionId callee) {
     if (owner != SignalSlot::no_anchor) {
         if (owner == own_anchor_ && own_ctx_ != nullptr) {
             Anchor& a = design_.anchors_[owner];
-            return ctx_field(a, a.ctx_dpi_base + ordinal, b_.getInt32Ty());
+            return ctx_field(a, RecordPart::DpiScope, ordinal);
         }
         design_.taint("names the DPI scope of another instance");
     }

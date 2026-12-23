@@ -874,7 +874,7 @@ void BodyEmitter::fire_port_trigger(Signal sig, uint32_t edge) {
 
 llvm::Function* BodyEmitter::bound_notify_fn(const PortLayout& pl) {
     llvm::Module* const m   = &env_->llmod;
-    const auto          key = std::make_tuple(m, pl.ty, pl.need, pl.all);
+    const auto          key = std::make_tuple(m, design_.port_ty(pl), pl.need, pl.all);
     if (const auto it = decls_.bound_notify_fns.find(key); it != decls_.bound_notify_fns.end()) {
         return it->second;
     }
@@ -905,7 +905,7 @@ void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm:
     auto* const i32  = b_.getInt32Ty();
     auto* const i64  = b_.getInt64Ty();
     auto* const f    = b_.GetInsertBlock()->getParent();
-    const auto  elem = [&](llvm::Type* ty, uint32_t k) { return b_.CreateLoad(ty, b_.CreateStructGEP(pl.ty, port, k)); };
+    const auto  elem = [&](llvm::Type* ty, uint32_t k) { return b_.CreateLoad(ty, b_.CreateStructGEP(design_.port_ty(pl), port, k)); };
     const auto  when = [&](llvm::Value* cond, const char* label, auto&& emit) {
         auto* const body = llvm::BasicBlock::Create(ctx_, label, f);
         auto* const cont = llvm::BasicBlock::Create(ctx_, std::string(label) + ".cont", f);
@@ -951,7 +951,7 @@ void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm:
 
 llvm::Function* BodyEmitter::bound_store_fn(const PortLayout& pl, bool four) {
     llvm::Module* const m   = &env_->llmod;
-    const auto          key = std::make_tuple(m, pl.ty, four, pl.need, pl.all);
+    const auto          key = std::make_tuple(m, design_.port_ty(pl), four, pl.need, pl.all);
     if (const auto it = decls_.bound_store_fns.find(key); it != decls_.bound_store_fns.end()) {
         return it->second;
     }
@@ -1008,7 +1008,7 @@ llvm::Function* BodyEmitter::bound_store_fn(const PortLayout& pl, bool four) {
         const auto touch = [&] {
             emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
                 return llvm::SmallVector<llvm::Value*, 2>{ b_.CreateLoad(i32,
-                                                                         b_.CreateStructGEP(pl.ty, port, pl.vcd)) };
+                                                                         b_.CreateStructGEP(design_.port_ty(pl), port, pl.vcd)) };
             });
         };
         if ((pl.all & vcd_bit) != 0) {
