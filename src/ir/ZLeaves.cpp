@@ -1,7 +1,6 @@
 #include "ir/ZLeaves.h"
 
 #include <cassert>
-#include <map>
 #include <utility>
 
 #include "ir/TypeModel.h"
@@ -29,8 +28,8 @@ void ZLeaves::number_classes() {
     for (const ClassDesc& c : m_->class_descs()) {
         decl_of_class.emplace(static_cast<uint32_t>(c.class_ref), c.decl_id);
     }
-    std::map<std::vector<uint32_t>, std::vector<uint32_t>> known;
-    std::vector<Ref>                                       chain;
+    DeclaredProperties known;
+    std::vector<Ref>   chain;
     for (const ClassDesc& c : m_->class_descs()) {
         // The class and its bases, up to one that is done, which every base has to be before it.
         for (Ref k = c.class_ref; k != Ref::Invalid && !properties_.contains(static_cast<uint32_t>(k));
@@ -46,11 +45,8 @@ void ZLeaves::number_classes() {
     }
 }
 
-// The first leaf of each property of the class `class_ref`, whose base is done. `known` has the
-// properties numbered so far that a class adds to its base, by declaration and shape.
-std::vector<uint32_t> ZLeaves::number_properties(Ref                                                     class_ref,
-                                                 uint32_t                                                decl,
-                                                 std::map<std::vector<uint32_t>, std::vector<uint32_t>>& known) {
+// The first leaf of each property of the class `class_ref`, whose base is done.
+std::vector<uint32_t> ZLeaves::number_properties(Ref class_ref, uint32_t decl, DeclaredProperties& known) {
     const Type&           t      = types::type_of(m_->pool, class_ref);
     const auto            fields = m_->pool.struct_fields(t.fields_id);
     std::vector<uint32_t> firsts;
@@ -66,19 +62,17 @@ std::vector<uint32_t> ZLeaves::number_properties(Ref                            
             firsts.push_back(base[k]);
         }
     }
-    const uint32_t        start = size();
-    std::vector<uint32_t> own;
-    std::vector<uint32_t> shape{ decl };
+    // By name and one at a time, because the classes of one declaration can differ in the fields
+    // the frontend adds, which only some of them need.
     for (size_t k = firsts.size(); k < fields.size(); ++k) {
-        own.push_back(add(fields[k].type));
-        shape.push_back(size() - own.back());
+        const uint32_t       first = add(fields[k].type);
+        std::vector<uint8_t> shape(four_state_.begin() + first, four_state_.end());
+        const auto [same, fresh] = known.try_emplace({ decl, m_->pool.field_name(fields[k]), std::move(shape) }, first);
+        if (!fresh) {
+            four_state_.resize(first);
+        }
+        firsts.push_back(same->second);
     }
-    shape.insert(shape.end(), four_state_.begin() + start, four_state_.end());
-    const auto [same, fresh] = known.try_emplace(std::move(shape), std::move(own));
-    if (!fresh) {
-        four_state_.resize(start);
-    }
-    firsts.insert(firsts.end(), same->second.begin(), same->second.end());
     return firsts;
 }
 

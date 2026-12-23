@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
@@ -63,7 +65,7 @@ public:
     std::vector<Ref> classes() const;
     // Property `field` of an object of class `class_ref`. Classes whose objects one piece of code
     // may run on have the same leaves for it: a class and those derived from it, and the classes
-    // of one declaration (ClassDesc::decl_id) that add properties of the same shape. Of the
+    // of one declaration (ClassDesc::decl_id) if the property has the same shape in them. Of the
     // latter, code that goes through a virtual interface (LRM 25.9) names one for all instances.
     Range property(Ref class_ref, size_t field) const;
 
@@ -71,6 +73,10 @@ public:
     Range place(const Ir& body, std::optional<FunctionId> fn, Index lv) const;
 
 private:
+    // The first leaf of a property by the declaration of its class, its name and, for each of its
+    // leaves, four_state.
+    using DeclaredProperties = std::map<std::tuple<uint32_t, std::string_view, std::vector<uint8_t>>, uint32_t>;
+
     Range variable(uint32_t first, Ref type) const {
         return { Range::Kind::Variable, first, count(type) };
     }
@@ -80,9 +86,7 @@ private:
     const std::vector<uint32_t>& member_leaves(Ref type) const;
     uint32_t add(Ref type);
     void                         number_classes();
-    std::vector<uint32_t>        number_properties(Ref                                                     class_ref,
-                                                   uint32_t                                                decl,
-                                                   std::map<std::vector<uint32_t>, std::vector<uint32_t>>& known);
+    std::vector<uint32_t>        number_properties(Ref class_ref, uint32_t decl, DeclaredProperties& known);
 
     const Module*         m_;
     std::vector<uint32_t> signals_;   // first leaf, by signal

@@ -841,6 +841,8 @@ module t;
   ifc a(), b();
   virtual ifc v;
   initial begin
+    // Gives the class of `a` alone the hidden fields for randomization.
+    a.c.srandom(1);
     a.c.w = 256'h1;
     b.c.w = 'z;
     v = a;
