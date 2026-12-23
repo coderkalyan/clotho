@@ -65,16 +65,20 @@ Analyzed analyze(std::string_view source) {
     return a;
 }
 
-// Whether the signal's storage has room for z, once the module's types say so.
-bool stored_with_z(ir::Module& m, std::string_view name) {
-    ir::mark_never_z(m, ir::analyze(m), /*elide=*/true);
+ir::Ref signal_type(const ir::Module& m, std::string_view name) {
     for (const ir::SignalInfo& s : m.signals()) {
         if (s.name == name) {
-            return m.pool.layout(s.type).may_z;
+            return s.type;
         }
     }
     FAIL("no signal named ", name);
-    return true;
+    return ir::Ref::Invalid;
+}
+
+// Whether the signal's storage has room for z, once the module's types say so.
+bool stored_with_z(ir::Module& m, std::string_view name) {
+    ir::mark_never_z(m, ir::analyze(m), /*elide=*/true);
+    return m.pool.layout(signal_type(m, name)).may_z;
 }
 
 // The same for each local of a function, formals first, and last its result: a letter per
@@ -110,13 +114,7 @@ std::string members_with_z(const ir::Module& m, ir::Ref type) {
 }
 
 std::string members_with_z(const ir::Module& m, std::string_view name) {
-    for (const ir::SignalInfo& s : m.signals()) {
-        if (s.name == name) {
-            return members_with_z(m, s.type);
-        }
-    }
-    FAIL("no signal named ", name);
-    return {};
+    return members_with_z(m, signal_type(m, name));
 }
 
 // JIT-run a module and return what it wrote to stdout.
@@ -659,22 +657,31 @@ TEST_CASE("a constant table's image seeds z for every signal read from it") {
     CHECK(!a.z("from_cs"));
 }
 
-TEST_CASE("a 4-state member read from a container element of an unpacked struct may carry z") {
+TEST_CASE("a container element carries z only if one was put into the container") {
     const Analyzed a = analyze(R"(
         typedef struct { logic [3:0] f; } fs_t;
         typedef struct { int n; } ns_t;
         module top;
-            fs_t fq[$];
+            fs_t fq[$], clean[$], popped[$];
             fs_t fd[];
             fs_t fa[int];
             ns_t nq[$];
-            logic [3:0]  from_q, from_d, from_a;
+            logic [3:0]  from_q, from_d, from_a, from_clean, from_pop;
             logic [31:0] from_n;
             initial begin
-                from_q = fq[0].f;
-                from_d = fd[0].f;
-                from_a = fa[1].f;
-                from_n = nq[0].n;
+                clean.push_back('{4'h5});
+                fq        = clean;
+                fq.push_back('{4'bz});
+                popped    = fq;
+                fd        = new[1];
+                fd[0].f   = 4'bz;
+                fa[1].f   = 4'bz;
+                from_clean = clean[0].f;
+                from_pop   = popped.pop_front().f;
+                from_q     = fq[0].f;
+                from_d     = fd[0].f;
+                from_a     = fa[1].f;
+                from_n     = nq[0].n;
             end
         endmodule
     )");
@@ -683,7 +690,57 @@ TEST_CASE("a 4-state member read from a container element of an unpacked struct 
     CHECK(a.z("from_q"));
     CHECK(a.z("from_d"));
     CHECK(a.z("from_a"));
+    CHECK(a.z("from_pop"));
     CHECK(!a.z("from_n"));
+    // `clean` is copied into `fq`, which gets its z elsewhere.
+    CHECK(!a.z("from_clean"));
+}
+
+// The elements of a container are stored alike. Containers copied whole into each other, and an
+// aggregate that becomes an element, agree with it; containers that are only compared need not.
+TEST_CASE("container elements are stored with z only where a z can reach them") {
+    constexpr std::string_view source = R"(
+module t;
+  typedef struct { logic [7:0] bus; logic [7:0] data; } pkt_t;
+  typedef logic [7:0] bytes_t [$];
+  bytes_t clean, dirty, copy;
+  logic [7:0] from_copy [];
+  pkt_t pkts [$], pkt;
+  bytes_t nested [string];
+  function automatic void add(ref bytes_t v); v.push_back(8'hz6); endfunction
+  initial begin
+    clean = '{8'h12, 8'h34};
+    dirty = '{8'h12, 8'h34};
+    $write("%b ", clean === dirty);
+    add(dirty);
+    clean.push_back(8'hx6);
+    $display("%b %h", clean === dirty, dirty[2]);
+    copy = dirty;
+    from_copy = copy;
+    $display("%h %h", from_copy[1], from_copy[2]);
+    pkt = '{8'h01, 8'h02};
+    pkts.push_back(pkt);
+    pkts[0].bus = 8'bz;
+    pkts.push_back(pkts[0]);
+    $display("%h %h %h", pkts[1].bus, pkts[1].data, pkt.bus);
+    nested["a"] = clean;
+    $display("%h %h", nested["a"][1], nested["a"][2]);
+  end
+endmodule
+)";
+    const LowerResult          r      = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    ir::Module& m = *r.module;
+    ir::mark_never_z(m, ir::analyze(m), /*elide=*/true);
+    const auto element_z = [&](std::string_view name) {
+        return m.pool.layout(std::get<ir::Type>(m.pool.get(signal_type(m, name))).element).may_z;
+    };
+    CHECK_FALSE(element_z("clean"));
+    CHECK(element_z("dirty"));
+    CHECK(element_z("copy"));
+    CHECK(element_z("from_copy"));
+    CHECK(members_with_z(m, "pkt") == "z-");
+    CHECK(run_capture(source) == "1 0 z6\n34 z6\nzz 02 01\n34 x6\n");
 }
 
 TEST_CASE("$sscanf seeds a 4-state member of an unpacked struct") {

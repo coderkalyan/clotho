@@ -1247,7 +1247,7 @@ Plane BodyEmitter::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type
         return known(bit_plane(bit, bit), true);
     }
     if (t.kind == Type::Kind::Queue || t.kind == Type::Kind::DynArray) {
-        return known(emit_container_eq_loop(lhs, rhs, type, design_.dynarr_elem(type), mode), true);
+        return known(emit_container_eq_loop(lhs, rhs, type, mode), true);
     }
     if (t.kind == Type::Kind::Assoc) {
         return known(emit_assoc_eq_loop(lhs, rhs, type, mode), true);

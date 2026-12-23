@@ -874,6 +874,9 @@ private:
 
     llvm::Value* agg_place_ptr(const Guarded& g, Ref type);
 
+    // The container `g` names, for code that takes its elements to be those of the type `as`.
+    llvm::Value* container_ptr(const Guarded& g, Ref as, HandleUse use);
+
     void lower_region(std::span<const Index> region);
 
     void branch_to(llvm::BasicBlock* bb);
@@ -1778,7 +1781,7 @@ private:
 
     LValue tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* idx);
 
-    Plane emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, const DynElem& e, AggEqMode mode);
+    Plane emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode);
 
     Plane emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode);
 

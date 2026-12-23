@@ -870,7 +870,7 @@ llvm::Value* BodyEmitter::ref_witness_chain(const RefActual& ra) {
 llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     emit_bounds_reports(g, /*is_write=*/true);
     if (g.is_string || g.is_handle) {
-        return g.is_string ? lv_string_ptr(g, StringUse::Place) : lv_handle_ptr(g, HandleUse::Place);
+        return g.is_string ? lv_string_ptr(g, StringUse::Place) : container_ptr(g, type, HandleUse::Place);
     }
     if (g.is_agg && !g.agg_leaf) {
         return agg_place_ptr(g, type);

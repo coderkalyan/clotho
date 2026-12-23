@@ -127,8 +127,8 @@ private:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<AggCopyInfo>(p.op_extra.extra).src));
                 break;
             case Inst::Tag::Ret:
-                // An aggregate is copied into the caller's temporary; a scalar is returned by value.
-                if (types::is_aggregate(m_.pool, m_.function(*fn_).return_type)) {
+                // Copied into the caller's temporary; a scalar is returned by value.
+                if (types::is_by_address(m_.pool, m_.function(*fn_).return_type)) {
                     storage_.join(of(p.unary), storage_.leaves.result(*fn_));
                 }
                 break;
@@ -148,7 +148,64 @@ private:
                 call(info.func, info.args, /*known=*/false);
                 break;
             }
+            // A copy between containers copies the bytes of the elements.
+            case Inst::Tag::DynArrayNewInit:
+                storage_.join(of(p.op_extra.op), of(body_.extra_data<DynArrayNewInitInfo>(p.op_extra.extra).src));
+                break;
+            case Inst::Tag::DynArrayCopy:
+            case Inst::Tag::DynArrayCopyQueue:
+                storage_.join(of(p.op_extra.op), of(body_.extra_data<DynArrayArg>(p.op_extra.extra).arg));
+                break;
+            case Inst::Tag::QueueCopy:
+            case Inst::Tag::QueueCopyDyn:
+            case Inst::Tag::HandleCopyNb:
+                storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueArg>(p.op_extra.extra).arg));
+                break;
+            case Inst::Tag::QueueAppendRange:
+                storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueSliceInfo>(p.op_extra.extra).src));
+                break;
+            case Inst::Tag::AssocCopy:
+                storage_.join(of(p.op_extra.op), of(body_.extra_data<AssocArg>(p.op_extra.extra).arg));
+                break;
+            case Inst::Tag::QueuePushBack:
+            case Inst::Tag::QueuePushFront:
+                add_element(p.op_extra.op, body_.extra_data<QueueArg>(p.op_extra.extra).arg);
+                break;
+            case Inst::Tag::QueueInsert:
+                add_element(p.op_extra.op, body_.extra_data<QueueInsertInfo>(p.op_extra.extra).val);
+                break;
+            // The runtime reads and writes a key in the layout of the declared key type.
+            case Inst::Tag::AssocSelect:
+            case Inst::Tag::AssocExists:
+            case Inst::Tag::AssocDeleteKey:
+            case Inst::Tag::AssocFirst:
+            case Inst::Tag::AssocLast:
+            case Inst::Tag::AssocNext:
+            case Inst::Tag::AssocPrev:
+                open(body_.extra_data<AssocArg>(p.op_extra.extra).arg);
+                break;
             // These read and write their operands through the layout of the operands' types.
+            case Inst::Tag::AssocDefault:
+            case Inst::Tag::AssocDeleteAll:
+            case Inst::Tag::AssocNum:
+            case Inst::Tag::ContainerFmtP:
+            case Inst::Tag::ContainerReset:
+            case Inst::Tag::DynArrayDelete:
+            case Inst::Tag::DynArrayNew:
+            case Inst::Tag::DynArrayReverse:
+            case Inst::Tag::DynArrayRsort:
+            case Inst::Tag::DynArrayShuffle:
+            case Inst::Tag::DynArraySize:
+            case Inst::Tag::DynArraySort:
+            case Inst::Tag::QueueDeleteAll:
+            case Inst::Tag::QueueDeleteIdx:
+            case Inst::Tag::QueuePopBack:
+            case Inst::Tag::QueuePopFront:
+            case Inst::Tag::QueueReverse:
+            case Inst::Tag::QueueRsort:
+            case Inst::Tag::QueueShuffle:
+            case Inst::Tag::QueueSize:
+            case Inst::Tag::QueueSort:
             case Inst::Tag::Load:
             case Inst::Tag::Store:
             case Inst::Tag::AggEq:
@@ -161,14 +218,17 @@ private:
             case Inst::Tag::Wait:
                 break;
             default:
-                // The rest hand the address of a whole aggregate to the runtime, or copy it
-                // into a container, in the layout with z.
-                body_.for_each_operand(i, [&](Index op) {
-                    if (names_aggregate(op)) {
-                        storage_.open(of(op));
-                    }
-                });
+                // The rest hand the address of whole storage to the runtime, in the layout with z.
+                body_.for_each_operand(i, [&](Index op) { open(op); });
                 break;
+        }
+    }
+
+    // `value` becomes an element of the container `box`. A scalar is stored by value.
+    void add_element(Index box, Index value) {
+        const Ref element = types::type_of(m_.pool, type_of(box)).element;
+        if (types::is_by_address(m_.pool, element)) {
+            storage_.join(of(box), of(value));
         }
     }
 
@@ -179,22 +239,31 @@ private:
         for (size_t k = 0; k < args.size(); ++k) {
             const ArgDir dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
             // A scalar input is passed by value.
-            if (dir != ArgDir::In || types::is_aggregate(m_.pool, f.param_types[k])) {
+            if (dir != ArgDir::In || types::is_by_address(m_.pool, f.param_types[k])) {
                 storage_.join(of(args[k]), known ? storage_.leaves.local(callee, k) : Storage::Range{});
             }
         }
     }
 
-    // Whether `lv` names a whole aggregate. A signal that is a plain array does not count: the
-    // frontend copies it into a temporary (SignalInfo::force_agg) for whoever takes its address.
-    bool names_aggregate(Index lv) const {
+    // The operand `lv` has the layout with room for z if it names a whole aggregate or container.
+    // A signal that is a plain array does not count: the frontend copies it into a temporary
+    // (SignalInfo::force_agg) for whoever takes its address.
+    void open(Index lv) {
         const Index root = lvalue_root(body_, lv).root;
-        if (body_.tag(root) == Inst::Tag::Signal &&
-            !types::contains_struct(m_.pool, m_.signal(body_.payload(root).signal).type)) {
-            return false;
+        if (body_.tag(root) == Inst::Tag::Signal) {
+            const Ref type = m_.signal(body_.payload(root).signal).type;
+            if (types::is_aggregate(m_.pool, type) && !types::needs_agg_storage(m_.pool, type)) {
+                return;
+            }
         }
-        const Ref type = place_type(m_, fn_ ? &m_.function(*fn_) : nullptr, body_, lv);
-        return type != Ref::Invalid && types::is_aggregate(m_.pool, type);
+        const Ref type = type_of(lv);
+        if (type != Ref::Invalid && types::is_by_address(m_.pool, type)) {
+            storage_.open(of(lv));
+        }
+    }
+
+    Ref type_of(Index lv) const {
+        return place_type(m_, fn_ ? &m_.function(*fn_) : nullptr, body_, lv);
     }
 
     Storage::Range of(Index lv) const {
