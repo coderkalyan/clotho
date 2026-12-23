@@ -493,14 +493,6 @@ void Lowerer::emit_fixed_mirror_copy(ir::Index           arr,
     if (!agg) {
         b.binary(T::Store, dst, b.unary(T::Load, src, l), l);
     } else {
-        // Per-leaf, never the whole-image agg_copy memcpy the other aggregate
-        // copies in this file can take: one side here is a fixed array's
-        // storage and the other a container element. A fixed array of
-        // scalar-element sub-arrays stores FLAT leaf slots that may be
-        // independently z-widened, while the container's element image is the
-        // CANONICAL aggregate layout rt_elem_ops::stride was computed from, so
-        // the two images can differ in size. Decomposing resolves each side's
-        // own layout.
         emit_agg_copy(dst, src, er, T::Store, b, l);
     }
     const ir::ExtraSlice body = b.close_region();
@@ -658,10 +650,6 @@ ir::Index Lowerer::lower_array_iter_method(std::string_view      name,
         const ir::Index dst = value_lvalue(*iter_var, b, l);
         if (!agg_elem) {
             b.binary(T::Store, dst, elem_at(k), l);
-            return;
-        }
-        if (is_trivially_copyable(elem_ref)) {
-            b.agg_copy(dst, elem_lv(k), elem_ref, l);
             return;
         }
         emit_agg_copy(dst, elem_lv(k), elem_ref, T::Store, b, l);

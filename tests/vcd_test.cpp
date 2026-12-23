@@ -737,6 +737,34 @@ TEST_CASE("vcd: unpacked-array memory dumps one $var per element") {
     CHECK(contains(body, "#5\nb10101011 "));
 }
 
+// LRM 21.7: a dump records each change of value, however it was assigned.
+TEST_CASE("vcd: a whole-array copy dumps the elements it changed") {
+    const std::string vcd = run_vcd(R"(
+        module top;
+          int a [2], b [2], c [4];
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 a[0] = 5;
+            #1 b = a;
+            #1 a[1] = 6;
+            #1 b = a;
+            #1 c[1:2] = a;
+            #1 $finish;
+          end
+        endmodule
+    )");
+    const auto        id  = [&](const std::string& name) {
+        const size_t at    = vcd.find(" " + name + " $end");
+        const size_t start = vcd.rfind(' ', at - 1) + 1;
+        return vcd.substr(start, at - start);
+    };
+    const std::string body = body_of(vcd);
+    CHECK(contains(body, "#2\nb101 " + id("b[0]") + "\n#3\n"));
+    CHECK(contains(body, "#4\nb110 " + id("b[1]") + "\n"));
+    CHECK(contains(body, "#5\nb101 " + id("c[1]") + "\nb110 " + id("c[2]") + "\n"));
+}
+
 TEST_CASE("vcd: nonblocking array-element writes are dumped per element") {
     // mem[idx] <= ... each cycle: the touched element must re-emit on its write
     // cycle only (array writes are instrumented, not always-scanned).

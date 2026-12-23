@@ -60,13 +60,10 @@ void BodyEmitter::emit_class_body_init(Ref class_ref, llvm::Value* body_ptr) {
 // duplicating ownership of a string or container leaf's allocation.
 void BodyEmitter::emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type) {
     if (has_heap_leaf(type)) {
-        std::vector<llvm::Value*> path;
-        emit_agg_deep_copy(type, dst, src, path, design_.agg_storage_ty(type));
+        emit_agg_deep_copy(type, dst, src, { .at = SourceText{ .where = "<unknown>" }, .changed = nullptr });
         return;
     }
-    const Extent      e = storage_.extent(type);
-    const llvm::Align align(e.align);
-    b_.CreateMemCpy(dst, align, src, align, e.bytes);
+    emit_agg_bytes_copy(dst, src, storage_.extent(type), nullptr);
 }
 
 void DesignEmitter::fill_agg_leaf(LValueInfo& lv) {
@@ -316,11 +313,17 @@ void BodyEmitter::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm:
 
 // Precondition: the destination's managed leaves are already constructed.
 // rt_string_assign and handle assigns release what the destination held.
-void BodyEmitter::emit_agg_deep_copy(Ref                        type,
-                                 llvm::Value*               dst,
-                                 llvm::Value*               src,
-                                 std::vector<llvm::Value*>& path,
-                                 llvm::Type*                root_ty) {
+void BodyEmitter::emit_agg_deep_copy(Ref type, llvm::Value* dst, llvm::Value* src, const DeepCopy& copy) {
+    std::vector<llvm::Value*> path;
+    emit_agg_deep_copy_at(type, dst, src, path, design_.agg_storage_ty(type), copy);
+}
+
+void BodyEmitter::emit_agg_deep_copy_at(Ref                        type,
+                                        llvm::Value*               dst,
+                                        llvm::Value*               src,
+                                        std::vector<llvm::Value*>& path,
+                                        llvm::Type*                root_ty,
+                                        const DeepCopy&            copy) {
     const auto sub_ptr = [&](llvm::Value* base) {
         std::vector<llvm::Value*> idx;
         idx.reserve(path.size() + 1);
@@ -331,16 +334,14 @@ void BodyEmitter::emit_agg_deep_copy(Ref                        type,
         return b_.CreateInBoundsGEP(root_ty, base, idx);
     };
     if (!has_heap_leaf(type)) {
-        const Extent      e = storage_.extent(type);
-        const llvm::Align align(e.align);
-        b_.CreateMemCpy(sub_ptr(dst), align, sub_ptr(src), align, e.bytes);
+        emit_agg_bytes_copy(sub_ptr(dst), sub_ptr(src), storage_.extent(type), copy.changed);
         return;
     }
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         emit_counted_loop(array_dim(t), "acopy", [&](llvm::Value* idx) {
             path.push_back(idx);
-            emit_agg_deep_copy(t.element, dst, src, path, root_ty);
+            emit_agg_deep_copy_at(t.element, dst, src, path, root_ty, copy);
             path.pop_back();
         });
         return;
@@ -350,7 +351,7 @@ void BodyEmitter::emit_agg_deep_copy(Ref                        type,
         const auto* st = llvm::cast<llvm::StructType>(design_.agg_storage_ty(type));
         for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
             path.push_back(b_.getInt32(element_of(st, f++)));
-            emit_agg_deep_copy(fld.type, dst, src, path, root_ty);
+            emit_agg_deep_copy_at(fld.type, dst, src, path, root_ty, copy);
             path.pop_back();
         }
         return;
@@ -358,10 +359,33 @@ void BodyEmitter::emit_agg_deep_copy(Ref                        type,
     llvm::Value* d = sub_ptr(dst);
     llvm::Value* s = sub_ptr(src);
     if (t.kind == Type::Kind::String) {
-        b_.CreateCall(RUNTIME_FN(rt_string_assign), { d, s, alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
+        if (copy.changed != nullptr) {
+            // LRM 6.16: the value is the characters, not the handle.
+            note_changed(copy.changed,
+                         b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { d, s }), b_.getInt32(0)));
+        }
+        b_.CreateCall(RUNTIME_FN(rt_string_assign), { d, s, alloc_site_global(copy.at, "string") });
         return;
     }
-    emit_handle_assign(d, s, type);
+    if (copy.changed != nullptr) {
+        // A container's contents are not compared, as for any other assignment to one.
+        b_.CreateStore(b_.getTrue(), copy.changed);
+    }
+    emit_handle_assign(d, s, type, copy.at);
+}
+
+void BodyEmitter::note_changed(llvm::Value* changed, llvm::Value* differs) {
+    b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt1Ty(), changed), differs), changed);
+}
+
+void BodyEmitter::emit_agg_bytes_copy(llvm::Value* dst, llvm::Value* src, Extent extent, llvm::Value* changed) {
+    const uint64_t    sz = extent.bytes;
+    const llvm::Align al(extent.align);
+    if (changed != nullptr) {
+        auto cmp = rt_fn("memcmp", b_.getInt32Ty(), { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty() });
+        note_changed(changed, b_.CreateICmpNE(b_.CreateCall(cmp, { dst, src, b_.getInt64(sz) }), b_.getInt32(0)));
+    }
+    b_.CreateMemCpy(dst, al, src, al, sz);
 }
 
 // One leaf's slot constant: `mm` packs must | may << W for 4-state, or the bare value for 2-state.
@@ -550,61 +574,42 @@ llvm::Value* BodyEmitter::agg_place_ptr(const Guarded& g, Ref type) {
     return ptr;
 }
 
-void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv) {
+void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at) {
+    const CtxOverride  ov(*this, dlv.vif_ctx, design_.lvalue_ctx_anchor(dlv));
     llvm::Value* const dst = slot_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv);
-    // The elements of a plain array are the places' own, whose types say if they can hold z.
-    const bool canonical = needs_agg_storage(info.type) || !is_agg_abi(info.type);
-    assert((canonical || design_.agg_leaf_slot_ty(leaf_type(dlv.type)) == design_.agg_leaf_slot_ty(leaf_type(slv.type))) &&
-           "arrays copied whole share a layout (mark_never_z)");
-    const Extent      extent = canonical ? storage_.extent(info.type) : storage_.extent(leaf_type(dlv.type));
-    const uint64_t    sz     = canonical ? extent.bytes : array_leaf_count(info.type) * extent.bytes;
-    const llvm::Align al(extent.align);
-    // Wake only on change to avoid an unsettled feedback delta wave.
-    const bool service = !silent_stores_ && dlv.is_signal &&
-                         design_.signal_has_waiters(dlv.sig);
-    const bool ref_service = !silent_stores_ && dlv.ref_wake_fn != nullptr;
-    // LRM 9.4.2.2: a store to any member of the property is a change.
-    const bool chg_service = !silent_stores_ && dlv.chg != nullptr;
-    if (chg_service && !dlv.chg->wants(Edge::Any)) {
-        throw BackendError{ "internal: aggregate class property change notifier with no any-change field" };
-    }
+    // The array that holds an entry told its waiters when the entry was found.
+    const bool waited =
+      !silent_stores_ && !dlv.in_entry &&
+      (dlv.ref_wake_fn != nullptr || dlv.chg != nullptr || (dlv.is_signal && design_.signal_has_waiters(dlv.sig)));
     llvm::Value* changed = nullptr;
-    if (service || ref_service || chg_service) {
-        auto cmp = rt_fn("memcmp", b_.getInt32Ty(),
-                         { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty() });
-        changed   = b_.CreateICmpNE(
-          b_.CreateCall(cmp, { dst, src, b_.getInt64(sz) }), b_.getInt32(0));
+    if (waited) {
+        changed = entry_alloca(b_.getInt1Ty(), "aggcopy.changed");
+        b_.CreateStore(b_.getFalse(), changed);
     }
-    b_.CreateMemCpy(dst, al, src, al, sz);
-    if (service) {
-        auto* fn   = b_.GetInsertBlock()->getParent();
-        auto* svc  = llvm::BasicBlock::Create(ctx_, "aggcopy.svc", fn);
-        auto* cont = llvm::BasicBlock::Create(ctx_, "aggcopy.cont", fn);
-        b_.CreateCondBr(changed, svc, cont);
-        b_.SetInsertPoint(svc);
-        service_any_waiters(dlv.sig);
-        b_.CreateBr(cont);
-        b_.SetInsertPoint(cont);
-    } else if (ref_service) {
-        auto* fn   = b_.GetInsertBlock()->getParent();
-        auto* svc  = llvm::BasicBlock::Create(ctx_, "aggcopy.refwake", fn);
-        auto* cont = llvm::BasicBlock::Create(ctx_, "aggcopy.cont", fn);
-        b_.CreateCondBr(changed, svc, cont);
-        b_.SetInsertPoint(svc);
-        emit_ref_wake_call(dlv.ref_wake_fn, dlv.ref_wake_ctx, b_.getTrue(), b_.getFalse(), b_.getFalse());
-        b_.CreateBr(cont);
-        b_.SetInsertPoint(cont);
-    } else if (chg_service) {
-        auto* fn   = b_.GetInsertBlock()->getParent();
-        auto* svc  = llvm::BasicBlock::Create(ctx_, "aggcopy.chg", fn);
-        auto* cont = llvm::BasicBlock::Create(ctx_, "aggcopy.cont", fn);
-        b_.CreateCondBr(changed, svc, cont);
-        b_.SetInsertPoint(svc);
-        fire_prop_notifier(dlv, Edge::Any);
-        b_.CreateBr(cont);
-        b_.SetInsertPoint(cont);
+    if (has_heap_leaf(info.type)) {
+        emit_agg_deep_copy(info.type, dst, src, { .at = at, .changed = changed });
+    } else if (needs_agg_storage(info.type) || !is_agg_abi(info.type)) {
+        emit_agg_bytes_copy(dst, src, storage_.extent(info.type), changed);
+    } else {
+        assert(design_.agg_leaf_slot_ty(leaf_type(dlv.type)) == design_.agg_leaf_slot_ty(leaf_type(slv.type)) &&
+               "arrays copied whole share a layout (mark_never_z)");
+        const Extent leaf = storage_.extent(leaf_type(dlv.type));
+        emit_agg_bytes_copy(dst, src, { array_leaf_count(info.type) * leaf.bytes, leaf.align }, changed);
     }
+    vcd_touch_lvalue(dlv, array_leaf_count(info.type));
+    if (!waited) {
+        return;
+    }
+    // Wake only on change to avoid an unsettled feedback delta wave.
+    auto* fn   = b_.GetInsertBlock()->getParent();
+    auto* wake = llvm::BasicBlock::Create(ctx_, "aggcopy.wake", fn);
+    auto* cont = llvm::BasicBlock::Create(ctx_, "aggcopy.cont", fn);
+    b_.CreateCondBr(b_.CreateLoad(b_.getInt1Ty(), changed), wake, cont);
+    b_.SetInsertPoint(wake);
+    notify_container_mutation(dlv);
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
 }
 
 } // namespace clotho::ir::backend

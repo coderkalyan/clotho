@@ -1414,7 +1414,7 @@ void Lowerer::gen_prod_item(const RsProdItem& item, const RandSeqCtx& rs, const 
 
 // Move a production's returned value out of the caller temp the output formal
 // wrote and into the rule variable that names it (LRM 18.17.7). Place-to-place,
-// so there is no expression to dispatch on: an aggregate copies element-wise, a
+// so there is no expression to dispatch on: an aggregate copies whole, a
 // container deep-copies its handle, everything else is a load and a store.
 void Lowerer::emit_result_copy(ir::Index place, ir::Index temp, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
     if (is_agg_abi_ref(ty)) {

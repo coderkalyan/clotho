@@ -336,9 +336,9 @@ TEST_CASE("2-state vs 4-state widths") {
     // from the packed-word paths (no ABI / NBA / array), so they get the genuine
     // single-iW slot `%bit.4 = { i4 }`; the 4-state z keeps the i(2W) must|may
     // word. Named-type layout survives only in the raw IR (the optimizer drops it).
-    CHECK(raw.find("%m.state = type { %logic.nz.8, %bit.4, %bit.4 }") != std::string::npos);
-    CHECK(raw.find("%bit.4 = type { i4 }") != std::string::npos);
-    CHECK(raw.find("%logic.nz.8 = type { i16 }") != std::string::npos);
+    CHECK(raw.find("%m.state = type <{ %logic.nz.8, %bit.4, %bit.4 }>") != std::string::npos);
+    CHECK(raw.find("%bit.4 = type <{ i4 }>") != std::string::npos);
+    CHECK(raw.find("%logic.nz.8 = type <{ i16 }>") != std::string::npos);
     CHECK(raw.find("@clotho.state = ") != std::string::npos);
     // z's must|may word is an i16 (2W = 16).
     CHECK(ir.find("store i16") != std::string::npos);
@@ -367,8 +367,8 @@ TEST_CASE("instance state structs replicate per instantiation as per-scope globa
     // shadow global carries the staging fields. No z sources → every slot
     // elided. Named-type layout survives only in the raw IR (the optimizer
     // drops it).
-    CHECK(raw.find("%leaf.state = type { %logic.nz.8, %logic.nz.8, %logic.nz.1 }") != std::string::npos);
-    CHECK(raw.find("%top.state = type { %logic.nz.8, %logic.nz.8, %logic.nz.1 }") != std::string::npos);
+    CHECK(raw.find("%leaf.state = type <{ %logic.nz.8, %logic.nz.8, %logic.nz.1, [1 x i8] }>") != std::string::npos);
+    CHECK(raw.find("%top.state = type <{ %logic.nz.8, %logic.nz.8, %logic.nz.1, [1 x i8] }>") != std::string::npos);
     // Whether a global is internal or external depends on whether another module
     // names it, which is not what this test is about.
     const auto global_line = [&](std::string_view name) {
@@ -7086,8 +7086,8 @@ TEST_CASE("a z-carrying signal keeps its z word and round-trips z through copies
     const std::string raw = emit_raw(src);
     // v and y carry z (full slot); clean is proven never-z (elided slot).
     // Named-type layout survives only in the raw IR (the optimizer drops it).
-    CHECK(raw.find("%logic.4 = type { i8, i4 }") != std::string::npos);
-    CHECK(raw.find("%logic.nz.4 = type { i8 }") != std::string::npos);
+    CHECK(raw.find("%logic.4 = type <{ i8, i4 }>") != std::string::npos);
+    CHECK(raw.find("%logic.nz.4 = type <{ i8 }>") != std::string::npos);
     CHECK(run_capture(src) == "z01x z01x 1010\n1 1\ncasez hit\n");
 }
 
@@ -7310,10 +7310,10 @@ TEST_CASE("--no-z-elision keeps every 4-state slot's z word") {
     std::string              text;
     llvm::raw_string_ostream os(text);
     REQUIRE(ir::emit_llvm(*r.module, os, { .lower_coro = false, .z_elision = false }));
-    CHECK(text.find("%logic.4 = type { i8, i4 }") != std::string::npos);
+    CHECK(text.find("%logic.4 = type <{ i8, i4 }>") != std::string::npos);
     CHECK(text.find(".nz.") == std::string::npos);
     // A 2-state signal has no z word to keep.
-    CHECK(text.find("%bit.4 = type { i4 }") != std::string::npos);
+    CHECK(text.find("%bit.4 = type <{ i4 }>") != std::string::npos);
 }
 
 TEST_CASE("an undriven 4-state net powers up z, an undriven variable x (LRM 6.6)") {
