@@ -10,6 +10,19 @@ llvm::Value* BodyEmitter::bounds_index(Index idx_expr) {
     return cast(must_of(idx_expr), 64, true);
 }
 
+llvm::Constant* BodyEmitter::loc_global(const SourceText& at) {
+    auto* const i32  = b_.getInt32Ty();
+    auto* const rec  = loc_ty();
+    auto*       init = llvm::ConstantStruct::get(rec,
+                                                 { b_.CreateGlobalString(at.where, "loc.at"),
+                                                   b_.CreateGlobalString(at.line, "loc.src"),
+                                                   llvm::ConstantInt::get(i32, at.line_no),
+                                                   llvm::ConstantInt::get(i32, at.column),
+                                                   llvm::ConstantInt::get(i32, at.end_column) });
+    return new llvm::GlobalVariable(
+      env_->llmod, rec, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, "clotho.loc");
+}
+
 // Pass the same SourceText for `idx` and `acc` when there is no separate index.
 llvm::Constant* BodyEmitter::bounds_site_global(const SourceText&  idx,
                                             const SourceText&  acc,
@@ -19,22 +32,15 @@ llvm::Constant* BodyEmitter::bounds_site_global(const SourceText&  idx,
                                             int32_t            right,
                                             int32_t            width) {
     auto*       i32 = b_.getInt32Ty();
-    auto* const rec = bounds_site_ty();
-    const bool  same = acc.line_no == idx.line_no;
-    auto*       init =
-      llvm::ConstantStruct::get(rec, { b_.CreateGlobalString(idx.where, "bounds.at"),
-                                       b_.CreateGlobalString(idx.line, "bounds.src"),
-                                       b_.CreateGlobalString(name, "bounds.of"),
-                                       llvm::ConstantInt::get(i32, idx.line_no),
-                                       llvm::ConstantInt::get(i32, idx.column),
-                                       llvm::ConstantInt::get(i32, idx.end_column),
-                                       llvm::ConstantInt::get(i32, same ? acc.line_no : 0),
-                                       llvm::ConstantInt::get(i32, same ? acc.column : 0),
-                                       llvm::ConstantInt::get(i32, same ? acc.end_column : 0),
-                                       llvm::ConstantInt::get(i32, static_cast<int32_t>(what)),
-                                       llvm::ConstantInt::get(i32, static_cast<uint32_t>(left)),
-                                       llvm::ConstantInt::get(i32, static_cast<uint32_t>(right)),
-                                       llvm::ConstantInt::get(i32, static_cast<uint32_t>(width)) });
+    auto* const rec  = bounds_site_ty();
+    auto*       init = llvm::ConstantStruct::get(rec,
+                                                 { loc_global(idx),
+                                                   loc_global(acc),
+                                                   b_.CreateGlobalString(name, "bounds.of"),
+                                                   llvm::ConstantInt::get(i32, static_cast<int32_t>(what)),
+                                                   llvm::ConstantInt::get(i32, static_cast<uint32_t>(left)),
+                                                   llvm::ConstantInt::get(i32, static_cast<uint32_t>(right)),
+                                                   llvm::ConstantInt::get(i32, static_cast<uint32_t>(width)) });
     return new llvm::GlobalVariable(env_->llmod, rec, /*isConstant=*/true,
                                     llvm::GlobalValue::PrivateLinkage, init, "clotho.bounds.site");
 }
@@ -212,12 +218,8 @@ void BodyEmitter::emit_bounds_reports(const LValueInfo& lv, bool is_write) {
 llvm::Constant* BodyEmitter::null_site_global(const SourceText& at, NullKind kind) {
     auto* const i32  = b_.getInt32Ty();
     auto* const rec  = null_site_ty();
-    auto*       init = llvm::ConstantStruct::get(
-      rec, { b_.CreateGlobalString(at.where, "null.at"),
-             b_.CreateGlobalString(at.line, "null.src"),
-             llvm::ConstantInt::get(i32, at.line_no), llvm::ConstantInt::get(i32, at.column),
-             llvm::ConstantInt::get(i32, at.end_column),
-             llvm::ConstantInt::get(i32, static_cast<int32_t>(kind)) });
+    auto*       init =
+      llvm::ConstantStruct::get(rec, { loc_global(at), llvm::ConstantInt::get(i32, static_cast<int32_t>(kind)) });
     return new llvm::GlobalVariable(env_->llmod, rec, /*isConstant=*/true,
                                     llvm::GlobalValue::PrivateLinkage, init,
                                     "clotho.null.site");
@@ -255,7 +257,7 @@ void BodyEmitter::emit_divzero_check(llvm::Value* divisor_zero) {
 
     b_.SetInsertPoint(bad);
     llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-    b_.CreateCall(RUNTIME_FN(rt_divzero_report), { null_site_global(loc_text(cur_inst_), NullKind::Class), now });
+    b_.CreateCall(RUNTIME_FN(rt_divzero_report), { loc_global(loc_text(cur_inst_)), now });
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -277,8 +279,7 @@ void BodyEmitter::emit_encoding_check(Plane v, bool four, Index at) {
     b_.SetInsertPoint(fail);
     // Use rt_diag_now because function bodies have no wheel argument.
     llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_diag_now), {});
-    auto*        call = b_.CreateCall(RUNTIME_FN(rt_encoding_violation),
-                                      { null_site_global(loc_text(at), NullKind::Class), now });
+    auto*        call = b_.CreateCall(RUNTIME_FN(rt_encoding_violation), { loc_global(loc_text(at)), now });
     call->addFnAttr(llvm::Attribute::NoReturn);
     call->addFnAttr(llvm::Attribute::Cold);
     b_.CreateUnreachable();
@@ -328,11 +329,9 @@ void BodyEmitter::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Ind
       b_.CreateOr(b_.CreateZExt(x_bad, b_.getInt32Ty()), b_.CreateShl(b_.CreateZExt(z_bad, b_.getInt32Ty()), 1));
     // Use rt_diag_now because function bodies have no wheel argument.
     llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_diag_now), {});
-    auto*        call = b_.CreateCall(RUNTIME_FN(rt_xz_audit_violation),
-                                      { null_site_global(loc_text(at), NullKind::Class),
-                                        b_.CreateGlobalString(tag_name(ir_->tag(at)), "xz_audit.inst"),
-                                        planes,
-                                        now });
+    auto*        call = b_.CreateCall(
+      RUNTIME_FN(rt_xz_audit_violation),
+      { loc_global(loc_text(at)), b_.CreateGlobalString(tag_name(ir_->tag(at)), "xz_audit.inst"), planes, now });
     call->addFnAttr(llvm::Attribute::NoReturn);
     call->addFnAttr(llvm::Attribute::Cold);
     b_.CreateUnreachable();
@@ -340,14 +339,8 @@ void BodyEmitter::emit_xz_audit_trap(llvm::Value* x_bad, llvm::Value* z_bad, Ind
 }
 
 llvm::Constant* BodyEmitter::ref_site_global(const SourceText& at, std::string_view formal) {
-    auto* const i32  = b_.getInt32Ty();
     auto* const rec  = ref_site_ty();
-    auto*       init = llvm::ConstantStruct::get(
-      rec, { b_.CreateGlobalString(at.where, "ref.at"),
-             b_.CreateGlobalString(at.line, "ref.src"),
-             llvm::ConstantInt::get(i32, at.line_no), llvm::ConstantInt::get(i32, at.column),
-             llvm::ConstantInt::get(i32, at.end_column),
-             b_.CreateGlobalString(formal, "ref.formal") });
+    auto*       init = llvm::ConstantStruct::get(rec, { loc_global(at), b_.CreateGlobalString(formal, "ref.formal") });
     return new llvm::GlobalVariable(env_->llmod, rec, /*isConstant=*/true,
                                     llvm::GlobalValue::PrivateLinkage, init,
                                     "clotho.ref.site");
@@ -481,15 +474,14 @@ llvm::Constant* BodyEmitter::tagged_site_global(const SourceText& at, const Tagg
                                                llvm::ConstantArray::get(lty, lens),
                                                "clotho.tagged.lens");
 
-    auto* init = llvm::ConstantStruct::get(
-      rec, { b_.CreateGlobalString(at.where, "tagged.at"),
-             b_.CreateGlobalString(at.line, "tagged.src"),
-             llvm::ConstantInt::get(i32, at.line_no), llvm::ConstantInt::get(i32, at.column),
-             llvm::ConstantInt::get(i32, at.end_column),
-             b_.CreateGlobalString(ir_->extra_bytes(info.name_at, info.name_len),
-                                   "tagged.member"),
-             ng, lg, llvm::ConstantInt::get(i32, count),
-             llvm::ConstantInt::get(i32, info.is_write) });
+    auto* init =
+      llvm::ConstantStruct::get(rec,
+                                { loc_global(at),
+                                  b_.CreateGlobalString(ir_->extra_bytes(info.name_at, info.name_len), "tagged.member"),
+                                  ng,
+                                  lg,
+                                  llvm::ConstantInt::get(i32, count),
+                                  llvm::ConstantInt::get(i32, info.is_write) });
     return new llvm::GlobalVariable(env_->llmod, rec, /*isConstant=*/true,
                                     llvm::GlobalValue::PrivateLinkage, init,
                                     "clotho.tagged.site");
@@ -497,18 +489,12 @@ llvm::Constant* BodyEmitter::tagged_site_global(const SourceText& at, const Tagg
 
 // Empty `name` stores a null pointer in the record.
 llvm::Constant* BodyEmitter::alloc_site_global(const SourceText& at, std::string_view what, std::string_view name) {
-    auto* const i32  = b_.getInt32Ty();
     auto* const rec  = alloc_site_ty();
     llvm::Constant* name_ptr = name.empty()
                                  ? static_cast<llvm::Constant*>(llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(raw_ptr_ty())))
                                  : static_cast<llvm::Constant*>(b_.CreateGlobalString(name, "alloc.name"));
-    auto*       init = llvm::ConstantStruct::get(
-      rec, { b_.CreateGlobalString(at.where, "alloc.at"),
-             b_.CreateGlobalString(at.line, "alloc.src"),
-             b_.CreateGlobalString(what, "alloc.what"),
-             llvm::ConstantInt::get(i32, at.line_no), llvm::ConstantInt::get(i32, at.column),
-             llvm::ConstantInt::get(i32, at.end_column),
-             name_ptr });
+    auto*           init =
+      llvm::ConstantStruct::get(rec, { loc_global(at), b_.CreateGlobalString(what, "alloc.what"), name_ptr });
     return new llvm::GlobalVariable(env_->llmod, rec, /*isConstant=*/true,
                                     llvm::GlobalValue::PrivateLinkage, init,
                                     "clotho.alloc.site");

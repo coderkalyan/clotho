@@ -91,12 +91,7 @@ int run_design(const char* path) {
 int report_encoding_violation(const char* path) {
     binary_std_streams();
     std::string line = clotho::test::detail::read_file(path);
-    const rt_null_site site{ .where      = "design.sv:7:12",
-                             .line       = line.c_str(),
-                             .line_no    = 7,
-                             .column     = 12,
-                             .end_column = 15,
-                             .kind       = RT_NULL_CLASS };
+    const rt_loc site{ .where = "design.sv:7:12", .line = line.c_str(), .line_no = 7, .column = 12, .end_column = 15 };
     rt_encoding_violation(&site, 42);
 }
 
@@ -106,12 +101,7 @@ int report_encoding_violation(const char* path) {
 int report_xz_audit_violation(const char* path) {
     binary_std_streams();
     std::string        line = clotho::test::detail::read_file(path);
-    const rt_null_site site{ .where      = "design.sv:7:12",
-                             .line       = line.c_str(),
-                             .line_no    = 7,
-                             .column     = 12,
-                             .end_column = 15,
-                             .kind       = RT_NULL_CLASS };
+    const rt_loc site{ .where = "design.sv:7:12", .line = line.c_str(), .line_no = 7, .column = 12, .end_column = 15 };
     rt_xz_audit_violation(&site, "add", 1, 42);
 }
 

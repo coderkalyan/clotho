@@ -153,12 +153,20 @@ void rt_observed_case_violation(const char* banner, uint64_t now, int32_t kind, 
 uint64_t* rt_gen_cell_alloc(void);
 void      rt_gen_cell_free(uint64_t* cell);
 
-// Emit and clear every Observed-region report queued this instant. Called by
-// the sim loop at the settled point (between the NBA-settle and Postponed
-// regions) and by rt_finish (a $finish ends the step before that point). A
-// no-op when nothing is queued.
+// Mature and clear the Observed-region reports queued this instant: unique /
+// priority violations, then observed deferred assertions. Called by the sim loop
+// at the settled point (between the NBA-settle and Postponed regions). A no-op
+// when nothing is queued.
 void rt_observed_flush(void);
 
+// The `level` of rt_severity and rt_defer_report, numbered as ir::Severity.
+typedef enum rt_severity_level {
+    RT_SEVERITY_INFO    = 0,
+    RT_SEVERITY_WARNING = 1,
+    RT_SEVERITY_ERROR   = 2,
+    RT_SEVERITY_FATAL   = 3, // the one level that changes how the run ends
+    RT_SEVERITY_COVER   = 4, // no report: files a cover site's counts
+} rt_severity_level;
 
 // Report a severity system task ($info / $warning / $error / $fatal, LRM 20.10)
 // or an immediate-assertion default failure (LRM 16.3). Renders the $display-
@@ -167,7 +175,7 @@ void rt_observed_flush(void);
 //
 //     <LABEL>: <banner> at <time>[: <message>]
 //
-// `level` is the ir::Severity label (0 info, 1 warning, 2 error, 3 fatal); it
+// `level` is an rt_severity_level; it
 // selects LABEL, and a fatal also makes the run end with exit status 1
 // (rt_run). The banner is "<file>:<line>: <scope>": the call's location and the
 // hierarchical name of the scope it is made in, both of which LRM 20.10 requires
@@ -197,9 +205,8 @@ void rt_defer_report(int32_t level, uint64_t is_final, const void* gen, uint64_t
                      const struct rt_string* path, const char* tail, const char* fmt, uint32_t argc,
                      const rt_arg* argv);
 
-// Mature and clear the queued observed / final deferred assertion reports.
-// Called by the sim loop at the Observed / Postponed points, and by rt_finish.
-void rt_defer_flush_observed(void);
+// Mature and clear the queued final deferred assertion reports. Called by the sim
+// loop at the Postponed point.
 void rt_defer_flush_final(void);
 
 // What kind of indexing an instrumented access performs. Selects the wording of
@@ -227,6 +234,23 @@ typedef enum rt_bounds_what {
     RT_BOUNDS_ASSOC_KEY = 6,
 } rt_bounds_what;
 
+// The source position of an expression or statement, emitted by the backend as a
+// constant global.
+typedef struct rt_loc {
+    // "<file>:<line>:<col>", or "<unknown>".
+    const char* where;
+    // The source line it starts on, verbatim and without its newline, for the
+    // snippet under a message. Empty when unavailable.
+    const char* line;
+    // 1-based line and column of the first character; 0 when unknown.
+    int32_t line_no;
+    int32_t column;
+    // 1-based column one past the last character, so the carets span
+    // [column, end_column). At or below `column` when no extent was recorded,
+    // which draws a single caret.
+    int32_t end_column;
+} rt_loc;
+
 // One instrumented access, emitted by the backend as a constant global beside
 // the code that reports it. Everything here is compile-time; the index, the
 // runtime extent, the direction and the time travel as arguments. Its address
@@ -237,34 +261,15 @@ typedef enum rt_bounds_what {
 // caret. The indexed expression is secondary, underlined on the same snippet
 // line when it shares it, because `q[i]` and `mem[i]` in one statement are told
 // apart by which array is named, not by the index.
-//
-// Field order and types are the emitted LLVM struct's, so the two must change
-// together: { ptr, ptr, ptr, i32 x10 }.
 typedef struct rt_bounds_site {
-    // "<file>:<line>:<col>" of the index expression, or "<unknown>".
-    const char* where;
-    // The source line the index expression sits on, verbatim and without its
-    // newline, for the snippet under the message. Empty when the source is
-    // unavailable, in which case no snippet is drawn.
-    const char* line;
+    const rt_loc* index;
+    // The expression being indexed, underlined on the snippet only when it
+    // starts on `index`'s line. A site with no index of its own (an empty-queue
+    // pop) passes the same position twice.
+    const rt_loc* access;
     // What was indexed: an array's hierarchical name, or "<local>" for a frame
     // local (the backend has no name for one).
     const char* name;
-    // 1-based line and column of the index expression within `line`, and one
-    // past its last column, so the carets span [column, end_column). 0 when
-    // unknown; an end at or below the start means no recorded extent and draws
-    // a single caret.
-    int32_t line_no;
-    int32_t column;
-    int32_t end_column;
-    // The same three for the expression being indexed. Underlined on the
-    // snippet only when `acc_line_no` equals `line_no` -- an index split across
-    // lines from the array it indexes gets the carets alone. All 0 for a site
-    // with no index of its own (an empty-queue pop), where the two positions
-    // are the same thing.
-    int32_t acc_line_no;
-    int32_t acc_column;
-    int32_t acc_end_column;
     // An rt_bounds_what.
     int32_t what;
     // The declared bounds [left:right], as written. Meaningful only when the
@@ -403,22 +408,10 @@ typedef enum rt_null_kind {
 } rt_null_kind;
 
 // Nothing about a null handle is dynamic except the simulation time, so the whole
-// record is compile-time. Field order and types mirror the LLVM struct the
-// backend builds: { ptr, ptr, i32 x4 }.
+// record is compile-time.
 typedef struct rt_null_site {
-    // "<file>:<line>:<col>" of the handle expression, or "<unknown>" when the
-    // location cannot be resolved.
-    const char* where;
-    // The source line that expression starts on, verbatim and without its
-    // newline. Empty when unavailable.
-    const char* line;
-    // 1-based line and column of the expression's first character; 0 when
-    // unknown.
-    int32_t line_no;
-    int32_t column;
-    // 1-based column one past its last character, so the caret spans
-    // [column, end_column). Equals `column` when no extent was recorded.
-    int32_t end_column;
+    // The handle expression.
+    const rt_loc* loc;
     // An rt_null_kind.
     int32_t kind;
 } rt_null_site;
@@ -434,14 +427,14 @@ typedef struct rt_null_site {
 // A 2-state divide or modulo by zero, found by `--sanitize=divzero`. LRM 11.4.3 makes
 // the result x, which a 2-state result makes 0 (LRM 6.3.1): the operation still gives 0
 // and this only makes that silent outcome audible. Non-fatal. Like rt_bounds_report it
-// goes quiet after a few reports from one site. The site's `kind` is unused.
-void rt_divzero_report(const rt_null_site* site, uint64_t now);
+// goes quiet after a few reports from one `site`.
+void rt_divzero_report(const rt_loc* site, uint64_t now);
 
 // A 4-state value whose planes break the encoding's invariants (must & ~may == 0,
 // z only on unknown bits), caught by a check generated only under
 // CLOTHO_EXTRA_ASSERTS. A Clotho bug, not the design's: prints a located internal
 // error and ends the simulation with a nonzero status. Never returns.
-[[noreturn]] void rt_encoding_violation(const rt_null_site* site, uint64_t now);
+[[noreturn]] void rt_encoding_violation(const rt_loc* site, uint64_t now);
 
 // A value the x/z analysis claims never carries x (`planes` bit 0) or never carries
 // z (bit 1) holds one, caught by the x/z audit (SimulationConfig::xz_audit). `inst`
@@ -449,23 +442,16 @@ void rt_divzero_report(const rt_null_site* site, uint64_t now);
 // analysis is unsound there, and every storage fact derived from it is suspect.
 // Prints a located internal error and ends the simulation with a nonzero status.
 // Never returns.
-[[noreturn]] void rt_xz_audit_violation(const rt_null_site* site, const char* inst, uint32_t planes, uint64_t now);
+[[noreturn]] void rt_xz_audit_violation(const rt_loc* site, const char* inst, uint32_t planes, uint64_t now);
 
 // -- A `ref` whose actual's container was restructured under it (LRM 13.5.2) --
 
 // The site of one guarded `ref` dereference, emitted by the backend as a
 // constant global beside the check. Everything except the two epoch values is
-// compile-time. Field order and types mirror the LLVM struct the backend
-// builds: { ptr, ptr, i32 x3, ptr, ptr }.
+// compile-time.
 typedef struct rt_ref_site {
-    // "<file>:<line>:<col>" of the dereference, or "<unknown>".
-    const char* where;
-    // The source line that dereference starts on, verbatim, no newline.
-    const char* line;
-    // 1-based line / column of the dereference, and one past its last column.
-    int32_t line_no;
-    int32_t column;
-    int32_t end_column;
+    // The dereference.
+    const rt_loc* loc;
     // Declared name of the `ref` formal, for the diagnostic text. Never null.
     //
     // No container name: which container went stale is answered by the epoch
@@ -541,20 +527,10 @@ void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chain, const vo
 
 // The site of one guarded tagged-union member access, emitted by the backend as
 // a constant global beside the guard. Everything except the tag the union
-// actually held is compile-time. Field order and types mirror the LLVM struct
-// the backend builds: { ptr, ptr, i32 x3, ptr, ptr, ptr, i32, i32 }.
+// actually held is compile-time.
 typedef struct rt_tagged_site {
-    // "<file>:<line>:<col>" of the member access, or "<unknown>".
-    const char* where;
-    // The source line that access starts on, verbatim and without its newline.
-    // Empty when unavailable.
-    const char* line;
-    // 1-based line and column of the access's first character; 0 when unknown.
-    int32_t line_no;
-    int32_t column;
-    // 1-based column one past its last character, so the caret spans
-    // [column, end_column). Equals `column` when no extent was recorded.
-    int32_t end_column;
+    // The member access.
+    const rt_loc* loc;
     // Name of the member the design reached for.
     const char* member;
     // Every member name, indexed by tag value, so the report can name the tag the
@@ -590,23 +566,13 @@ typedef struct rt_tagged_site {
 
 // Where an allocation came from, emitted by the backend as a constant global
 // beside the call it guards. Everything here is compile-time; only the size and
-// the simulation time are dynamic. Field order and types mirror the LLVM struct
-// the backend builds: { ptr, ptr, ptr, i32, i32, i32 }.
+// the simulation time are dynamic.
 typedef struct rt_alloc_site {
-    // "<file>:<line>:<col>" of the statement that allocates, or "<unknown>".
-    const char* where;
-    // The source line it sits on, verbatim and without its newline. Empty when
-    // unavailable.
-    const char* line;
+    // The statement that allocates.
+    const rt_loc* loc;
     // What is being allocated, as the diagnostic's noun: "dynamic array",
     // "queue", "string", ... Never null.
     const char* what;
-    // 1-based line and column of the statement; 0 when unknown.
-    int32_t line_no;
-    int32_t column;
-    // 1-based column one past its last character, so the caret spans
-    // [column, end_column). Equals `column` when no extent was recorded.
-    int32_t end_column;
     // Declared name of the container the operation works on, for a report that names
     // it (a bounded-queue overflow); null when the site has none.
     const char* name;
@@ -911,15 +877,29 @@ int32_t rt_sscanf(const char* buf, uint32_t len, int32_t fwd, const char* fmt, u
 // <= 64. A `start` outside the declared range reads nothing and returns 0 after a
 // run-time warning located by `site` (null for the scalar form, which has no start)
 // at simulation time `now`.
-int32_t rt_fread(int32_t fd, uint8_t* mm_base, uint8_t* z_base, uint32_t stride, uint32_t width,
-                 uint32_t four_state, const int64_t* inner, uint32_t inner_dims, int64_t decl_left,
-                 int64_t decl_right, int64_t lo_word, int64_t word_count, int64_t ring_head, int64_t ring_cap,
-                 int64_t start, int64_t max_count, uint32_t flags, const rt_null_site* site, uint64_t now);
+int32_t rt_fread(int32_t        fd,
+                 uint8_t*       mm_base,
+                 uint8_t*       z_base,
+                 uint32_t       stride,
+                 uint32_t       width,
+                 uint32_t       four_state,
+                 const int64_t* inner,
+                 uint32_t       inner_dims,
+                 int64_t        decl_left,
+                 int64_t        decl_right,
+                 int64_t        lo_word,
+                 int64_t        word_count,
+                 int64_t        ring_head,
+                 int64_t        ring_cap,
+                 int64_t        start,
+                 int64_t        max_count,
+                 uint32_t       flags,
+                 const rt_loc*  site,
+                 uint64_t       now);
 
 // The warning behind rt_fread's out-of-range `start` (docs/LRM_NOTES.md 55). Goes quiet
 // after a few reports from one site, like the divide-by-zero report.
-void rt_fread_range_report(const rt_null_site* site, int64_t start, int64_t decl_left, int64_t decl_right,
-                           uint64_t now);
+void rt_fread_range_report(const rt_loc* site, int64_t start, int64_t decl_left, int64_t decl_right, uint64_t now);
 
 // $fflush(desc): flush the output buffers of descriptor `desc` (an MCD or FD).
 // The no-argument $fflush passes 0, which flushes every open stream (LRM
@@ -950,79 +930,101 @@ void rt_fflush(int32_t desc);
 // An `@` address of the file outside the range the task names ends the load with an error,
 // the words before it staying loaded (LRM 21.4); `site` locates that and the load's other
 // diagnostics at the call (null for none). Returns the number of leaves the load changed.
-uint32_t rt_readmem(const char* path_buf, uint32_t path_len, uint8_t* mm_base, uint8_t* z_base, uint32_t stride,
-                    uint32_t width, const int64_t* inner, uint32_t inner_dims, int64_t decl_left,
-                    int64_t decl_right, int64_t lo_word, int64_t word_count, int64_t ring_head, int64_t ring_cap,
-                    int64_t start, int64_t finish, uint32_t flags, const rt_null_site* site);
+uint32_t rt_readmem(const char*    path_buf,
+                    uint32_t       path_len,
+                    uint8_t*       mm_base,
+                    uint8_t*       z_base,
+                    uint32_t       stride,
+                    uint32_t       width,
+                    const int64_t* inner,
+                    uint32_t       inner_dims,
+                    int64_t        decl_left,
+                    int64_t        decl_right,
+                    int64_t        lo_word,
+                    int64_t        word_count,
+                    int64_t        ring_head,
+                    int64_t        ring_cap,
+                    int64_t        start,
+                    int64_t        finish,
+                    uint32_t       flags,
+                    const rt_loc*  site);
 
 // -- Value-change dump (VCD, LRM 1800-2023 §21.7; design in docs/VCD.md) --
 //
-// Registration is call-based: at the $dumpvars site the backend walks the design
-// scope tree, calling rt_vcd_begin, then rt_vcd_scope / rt_vcd_var / rt_vcd_upscope
-// in tree order, then rt_vcd_start. Each rt_vcd_var passes live pointers to the
-// signal's planes in the design state buffer (stable for the run), so the runtime
-// needs no offset math or state base. See docs/VCD.md.
+// Registration is table-based: at the $dumpvars site the design hands
+// rt_vcd_dumpvars one constant table of its scope tree. A row's plane pointers are
+// live pointers into the design state (stable for the run), so the runtime needs no
+// offset math or state base. See docs/VCD.md.
 
-// rt_vcd_var flags: bit 0 four-state (has x/z), bit 1 net (`wire` vs `reg` var),
-// bit 2 narrow (a 2-state `{ iW }` slot: read the single iW word as the value,
-// with must == may and no z plane), bit 3 real (the value word is an IEEE-754 bit
-// pattern -- `$var real`, dumped as `r<decimal>`; width 64 double / 32 shortreal),
-// bit 4 event (`$var event 1`, dumped as the bare pulse `1<id>` at each trigger;
-// `mm` points at the event's 64-bit last-trigger tick rather than a value slot,
-// and `z` is null), bit 5 hidden (registered for the identifier code an
-// rt_vcd_alias line names, with no `$var` line of its own: storage only an alias
-// declares).
+// rt_vcd_row flags of a variable: bit 0 four-state (has x/z; clear for a 2-state
+// `{ iW }` slot, whose single iW word is read as the value, with must == may and no z
+// plane), bit 1 net (`wire` vs `reg` var), bit 2 real (the value word is an IEEE-754
+// bit pattern -- `$var real`, dumped as `r<decimal>`; width 64 double / 32
+// shortreal), bit 3 event (`$var event 1`, dumped as the bare pulse `1<id>` at each
+// trigger; `mm` is the address of the event variable rather than a value slot, and
+// `z` is null), bit 4 hidden (registered for the identifier code an alias row names,
+// with no `$var` line of its own: storage only an alias declares).
 #define RT_VCD_FLAG_FOUR_STATE 1u
 #define RT_VCD_FLAG_NET        2u
-#define RT_VCD_FLAG_NARROW     4u
-#define RT_VCD_FLAG_REAL       8u
-#define RT_VCD_FLAG_EVENT      16u
-#define RT_VCD_FLAG_HIDDEN     32u
+#define RT_VCD_FLAG_REAL       4u
+#define RT_VCD_FLAG_EVENT      8u
+#define RT_VCD_FLAG_HIDDEN     16u
 
-// $dumpfile: record the output path. When `forward` is 0 the path is a right-
-// justified packed-ASCII vector (byte 0 = last character), as the backend spills a
-// packed value; when 1 it is the natural-order bytes of a string object. The file
-// is opened at rt_vcd_begin.
-void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward);
-
-// Begin the header: open the file and write $date / $version / $timescale. `wheel`
-// is cached for the close-time flush; `tick_fs` / `units` set the timescale.
-void rt_vcd_begin(void* wheel, uint64_t tick_fs, int32_t units);
-
-// $scope <kind> <name> / $upscope: open / close a hierarchy level in the header.
-// `kind` is an RT_VCD_SCOPE_* value, the scope_type of LRM 21.7.2.1.
+// The scope_type of a `$scope` (LRM 21.7.2.1).
 #define RT_VCD_SCOPE_MODULE   0u
 #define RT_VCD_SCOPE_BEGIN    1u
 #define RT_VCD_SCOPE_FORK     2u
 #define RT_VCD_SCOPE_FUNCTION 3u
 #define RT_VCD_SCOPE_TASK     4u
-void rt_vcd_scope(const char* name, uint32_t name_len, uint32_t kind);
-void rt_vcd_upscope(void);
 
-// Register one dumped variable: `name` its leaf reference, `width` its bit width
-// (any width; wider than 64 bits travels as multiple words), `flags` per
-// RT_VCD_FLAG_*, `mm` its packed must|may plane pointer, `z` its z plane pointer
-// (null for a never-z / narrow slot). Writes the $var line and adds the variable
-// to the scan table.
-void rt_vcd_var(const char* name, uint32_t name_len, uint32_t width, uint32_t flags, const uint8_t* mm,
-                const uint8_t* z);
+// What a row of the table is, and the members it uses:
+//   SCOPE    `$scope`: `name`, and `flags` an RT_VCD_SCOPE_* value
+//   UPSCOPE  `$upscope`
+//   VAR      one dumped variable: `name` its leaf reference, `width` its bit width
+//            (any width; wider than 64 bits travels as multiple words), `flags`,
+//            `mm` its packed must|may plane pointer, `z` its z plane pointer (null
+//            for a never-z or 2-state slot), `index`
+//   ARRAY    a whole unpacked array (memory), one $var per element, named
+//            `<name>[<addr>]` over the declared address range [left:right]. Element
+//            k's planes sit at `mm + k*stride` (and `z + k*stride`, or z null).
+//            `width` / `flags` describe one element, `index` is the first's. One row
+//            keeps the emitted design independent of the array size.
+//   ALIAS    one more reference name for the variable of dump-var index `index`
+//            (registered before or after this row): a $var line on that variable's
+//            identifier code, which LRM 21.7.2.3 allows. `width` / `flags` as VAR.
+#define RT_VCD_ROW_SCOPE   0u
+#define RT_VCD_ROW_UPSCOPE 1u
+#define RT_VCD_ROW_VAR     2u
+#define RT_VCD_ROW_ARRAY   3u
+#define RT_VCD_ROW_ALIAS   4u
 
-// Register a whole unpacked-array (memory) as one $var per element, named
-// `<name>[<addr>]` over the declared address range [left:right]. Element k's
-// planes sit at `mm_base + k*stride` (and `z_base + k*stride`, or z_base null for a
-// never-z / narrow memory). `width`/`flags` describe one element. Registering the
-// array in a single call keeps the emitted design independent of the array size.
-void rt_vcd_array(const char* name, uint32_t name_len, uint32_t count, uint32_t width, uint32_t flags,
-                  const uint8_t* mm_base, const uint8_t* z_base, uint32_t stride, int64_t left, int64_t right);
+typedef struct rt_vcd_row {
+    uint32_t       kind; // RT_VCD_ROW_*
+    uint32_t       name_len;
+    const char*    name;
+    uint32_t       width;
+    uint32_t       flags;
+    const uint8_t* mm;
+    const uint8_t* z;
+    uint32_t       count; // elements of an ARRAY
+    uint32_t       stride;
+    int64_t        left;
+    int64_t        right;
+    // The number rt_vcd_touch knows the variable by. The design assigns it, and
+    // registration asserts that it numbers the variables the same way.
+    uint32_t index;
+} rt_vcd_row;
 
-// Finish the header ($enddefinitions) and arm the initial full dump.
-void rt_vcd_start(void);
+// $dumpfile: record the output path. When `forward` is 0 the path is a right-
+// justified packed-ASCII vector (byte 0 = last character), as the backend spills a
+// packed value; when 1 it is the natural-order bytes of a string object. The file
+// is opened at rt_vcd_dumpvars.
+void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward);
 
-// Declare one more reference name `name` for the variable of dump-var index
-// `target` (registered before or after this call): a $var line on that
-// variable's identifier code, which LRM 21.7.2.3 allows. `width` / `flags` as
-// rt_vcd_var; nothing is added to the scan table. Called before rt_vcd_start.
-void rt_vcd_alias(const char* name, uint32_t name_len, uint32_t width, uint32_t flags, uint32_t target);
+// $dumpvars (LRM 21.7.1.2): the first call opens the file, writes the header from the
+// `n` rows and arms the initial full dump; a later one only re-arms it. `wheel` is
+// cached for the close-time flush; `tick_fs` sets the timescale.
+void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row* rows, uint32_t n);
 
 // Mark variable `idx` changed this instant (activity-driven dirty set). Called
 // from the design at each write to a dumped scalar signal (blocking store and NBA
@@ -1781,17 +1783,39 @@ int rt_assoc_step_raw(rt_assoc* h, void* key, const rt_key_table* t, uint32_t st
 // bit4=path_forward, bit5=narrow, bit7=signed index, bit8=names no array (a target that is
 // invalid at run time: nothing is loaded). Returns the number of leaves the load changed, an
 // element it created counting as one.
-uint32_t rt_readmem_assoc(const char* path_buf, uint32_t path_len, rt_assoc* handle, const rt_elem_ops* ops,
-                          uint32_t key_width, uint32_t stride, uint32_t width, uint32_t z_off, const int64_t* inner,
-                          uint32_t inner_dims, int64_t start, int64_t finish, uint32_t flags,
-                          const rt_alloc_site* alloc, const rt_null_site* site);
+uint32_t rt_readmem_assoc(const char*          path_buf,
+                          uint32_t             path_len,
+                          rt_assoc*            handle,
+                          const rt_elem_ops*   ops,
+                          uint32_t             key_width,
+                          uint32_t             stride,
+                          uint32_t             width,
+                          uint32_t             z_off,
+                          const int64_t*       inner,
+                          uint32_t             inner_dims,
+                          int64_t              start,
+                          int64_t              finish,
+                          uint32_t             flags,
+                          const rt_alloc_site* alloc,
+                          const rt_loc*        site);
 
 // rt_fread_assoc `flags`: bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state,
 // bit4=signed index, bit5=names no array. Returns the number of bytes read; a `start` the
 // index type does not have reads nothing and warns, as rt_fread does for a memory.
-int32_t rt_fread_assoc(int32_t fd, rt_assoc* handle, const rt_elem_ops* ops, uint32_t key_width, uint32_t stride,
-                       uint32_t width, uint32_t z_off, const int64_t* inner, uint32_t inner_dims, int64_t start,
-                       int64_t max_count, uint32_t flags, const rt_alloc_site* alloc, const rt_null_site* site);
+int32_t rt_fread_assoc(int32_t              fd,
+                       rt_assoc*            handle,
+                       const rt_elem_ops*   ops,
+                       uint32_t             key_width,
+                       uint32_t             stride,
+                       uint32_t             width,
+                       uint32_t             z_off,
+                       const int64_t*       inner,
+                       uint32_t             inner_dims,
+                       int64_t              start,
+                       int64_t              max_count,
+                       uint32_t             flags,
+                       const rt_alloc_site* alloc,
+                       const rt_loc*        site);
 
 // -- SystemVerilog string objects --
 //
@@ -2207,7 +2231,7 @@ uint32_t rt_proc_pool_blocks(void);
 
 // LRM 9.7 makes `p.await()` on the current process an error; the check is dynamic
 // (the target is a handle value), so this is its located fatal.
-[[noreturn]] void rt_proc_await_self(const rt_null_site* site, uint64_t now);
+[[noreturn]] void rt_proc_await_self(const rt_loc* site, uint64_t now);
 
 // Random stability (LRM 9.7, 18.14): a thread's generator state as a string, and back.
 // The format is implementation-defined and only has to round-trip through
@@ -2216,9 +2240,9 @@ uint32_t rt_proc_pool_blocks(void);
 void rt_proc_randstate_get(rt_string* dst, const void* rng, const rt_alloc_site* site);
 // LRM 18.14.4 leaves a string that did not come from get_randstate undefined; clotho
 // reports it rather than silently seeding something arbitrary.
-void rt_proc_randstate_set(void* rng, const rt_string* s, const rt_null_site* site, uint64_t now);
+void rt_proc_randstate_set(void* rng, const rt_string* s, const rt_loc* site, uint64_t now);
 // The report for such a string.
-[[noreturn]] void rt_proc_randstate_bad(const rt_null_site* site, uint64_t now);
+[[noreturn]] void rt_proc_randstate_bad(const rt_loc* site, uint64_t now);
 
 // -- Timing wheel --
 //
