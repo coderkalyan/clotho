@@ -131,6 +131,26 @@ TEST_CASE("assoc integral put/get/num, absent-read no create") {
 
 // exists() reports membership without creating; delete(k) removes one entry;
 // delete() clears all (LRM 7.9.1/7.9.2).
+// LRM 7.8.7: the write allocates the entry, here in the array the value is read from.
+TEST_CASE("assoc a new entry assigned from another entry of the same array") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int a; int b; } pair_t;
+            string s[int];
+            pair_t p[int];
+            int    wrong = 0;
+            initial begin
+                s[0] = "a value long enough to live on the heap";
+                p[0] = '{11, 22};
+                for (int i = 1; i < 100; i++) begin s[i] = s[i-1]; p[i] = p[i-1]; end
+                foreach (s[i]) if (s[i] != "a value long enough to live on the heap") wrong++;
+                foreach (p[i]) if (p[i] != pair_t'{11, 22}) wrong++;
+                $display("%0d %0d %0d", s.num(), p.num(), wrong);
+            end
+        endmodule
+    )") == "100 100 0\n");
+}
+
 TEST_CASE("assoc exists/delete/delete-all") {
     constexpr std::string_view src = R"(
         module m;

@@ -72,12 +72,14 @@ void q_destroy_elem(const rt_elem_ops* ops, void* slot) {
 
 // Move the element at the tail to position `i`, and those from `i` on up by one. A
 // relocation: element bytes move, nothing is copied or destroyed. Done in pieces of
-// bounded size, because an element is as large as its type.
+// bounded size, because an element is as large as its type. The size keeps the stack
+// frame under a page: Windows would make a larger one call a function of its C runtime,
+// which the bitcode image cannot refer to.
 void q_rotate_tail_to(rt_queue* h, uint64_t stride, uint64_t i, uint64_t tail) {
     uint8_t* const base = static_cast<uint8_t*>(h->base);
     const uint64_t head = h->head;
     const uint64_t cap  = h->cap;
-    uint8_t        piece[256];
+    uint8_t        piece[2048];
     for (uint64_t at = 0; at < stride; at += sizeof(piece)) {
         const uint64_t left = stride - at;
         const auto     n    = static_cast<size_t>(left < sizeof(piece) ? left : sizeof(piece));

@@ -129,13 +129,25 @@ TEST_CASE("queue pop/insert/delete") {
 // .7), so it has the value it had before the queue changed (13.5.1), also when it is an
 // element of that queue. The sizes pass every point where the queue's storage could grow.
 TEST_CASE("queue methods take an element of the same queue, at every position and size") {
-    constexpr std::string_view src = R"(
+    // A string owns storage of its own. A struct of plain integers does not, and is copied
+    // as bytes.
+    constexpr std::string_view of_string = R"(
         module m;
-            string q[$];
-            int    calls = 0;
-            function automatic string name(int i);
+            typedef string elem_t;
+            function automatic elem_t name(int i);
                 return $sformatf("element %0d, long enough to live on the heap", i);
             endfunction
+    )";
+    constexpr std::string_view of_struct = R"(
+        module m;
+            typedef struct { int a; int b; } elem_t;
+            function automatic elem_t name(int i);
+                return '{i, ~i};
+            endfunction
+    )";
+    constexpr std::string_view body      = R"(
+            elem_t q[$];
+            int    calls = 0;
             // name(0) .. name(n-1), built from the middle outwards or with one extra popped.
             task automatic build(int n, int spare);
                 q.delete();
@@ -169,7 +181,9 @@ TEST_CASE("queue methods take an element of the same queue, at every position an
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "4488 calls\n"); // 2 * the sum of n * n + 3 * n
+    // 2 * the sum of n * n + 3 * n
+    CHECK(run_capture(std::string(of_string) + std::string(body)) == "4488 calls\n");
+    CHECK(run_capture(std::string(of_struct) + std::string(body)) == "4488 calls\n");
 }
 
 TEST_CASE("queue methods take an element of the same queue, however it is named") {
@@ -177,7 +191,7 @@ TEST_CASE("queue methods take an element of the same queue, however it is named"
         module m;
             class C; string q[$]; endclass
             typedef struct { int id; string name; } rec_t;
-            string q[$];
+            string q[$], full[$];
             rec_t  r[$];
             int    qq[$][$];
             int    one = 1;
@@ -186,6 +200,7 @@ TEST_CASE("queue methods take an element of the same queue, however it is named"
                 q.insert(0, s);
             endtask
             initial begin
+                full = '{"a", "b", "c", "d"}; full.insert(4, full[0]); $display("full %p", full);
                 q = '{"a", "b"}; q.push_back(q[$]);                  $display("last %p", q);
                 q = '{"a", "b"}; q.push_back(q[2]);                  $display("none back %p", q);
                 q = '{"a", "b"}; q.insert(0, q[2]);                  $display("none insert %p", q);
@@ -204,7 +219,8 @@ TEST_CASE("queue methods take an element of the same queue, however it is named"
         endmodule
     )";
     // A missing element reads as the default of its type (LRM 7.10.1, Table 7-1).
-    CHECK(run_capture(src) == "last '{\"a\", \"b\", \"b\"}\n"
+    CHECK(run_capture(src) == "full '{\"a\", \"b\", \"c\", \"d\", \"a\"}\n"
+                              "last '{\"a\", \"b\", \"b\"}\n"
                               "none back '{\"a\", \"b\", \"\"}\n"
                               "none insert '{\"\", \"a\", \"b\"}\n"
                               "empty '{\"\"}\n"
