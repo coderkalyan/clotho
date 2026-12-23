@@ -542,3 +542,92 @@ TEST_CASE("array manipulation methods on unsupported receivers fail loudly") {
                 " initial q = a.find_index with (item.index(2) == 1); endmodule",
                 "only supported for dimension 1");
 }
+
+// An element that is itself an unpacked array is bound to the iterator, and returned by a locator,
+// as a value of its own: the whole element is copied, whatever kind of array it is (LRM 7.12.1,
+// 7.12.4, 7.6). Writing the result changes nothing in the array searched.
+TEST_CASE("array locator methods over elements that are arrays (LRM 7.12.1)") {
+    struct Element {
+        const char* name;
+        const char* decl; // typedef of e_t, an array of int with elements [0] and [1]
+    };
+    constexpr Element elements[] = {
+        { "fixed array", "typedef int e_t[2];" },
+        { "dynamic array", "typedef int e_t[];" },
+        { "queue", "typedef int e_t[$];" },
+    };
+    // A queue receiver, and a fixed-size one.
+    struct Receiver {
+        const char* name;
+        const char* decl;
+        const char* put; // statement storing `t` as element `k`
+    };
+    constexpr Receiver receivers[] = {
+        { "queue", "e_t a[$];", "a.push_back(t)" },
+        { "fixed array", "e_t a[3];", "a[k] = t" },
+    };
+    for (const Element& elem : elements) {
+        for (const Receiver& recv : receivers) {
+            CAPTURE(elem.name);
+            CAPTURE(recv.name);
+            const std::string src = std::string("`define ELEM ") + elem.decl + "\n`define ARRAY " + recv.decl +
+                                    "\n`define PUT(k) " + recv.put + R"(
+                module m;
+                    `ELEM
+                    `ARRAY
+                    e_t t, r[$];
+                    int i[$];
+                    initial begin
+                        t = '{1, 10}; `PUT(0);
+                        t = '{2, 20}; `PUT(1);
+                        t = '{2, 30}; `PUT(2);
+                        r = a.find(x) with (x[0] == 2);
+                        $display("%0d %0d %0d", r.size(), r[0][1], r[1][1]);
+                        r = a.find_first(x) with (x[1] > 10);
+                        $display("%0d %0d", r.size(), r[0][1]);
+                        r = a.find_last(x) with (x[0] == 2);
+                        $display("%0d %0d", r.size(), r[0][1]);
+                        r = a.min(x) with (x[1]);
+                        $display("%0d %0d", r.size(), r[0][1]);
+                        r = a.max(x) with (x[1]);
+                        $display("%0d %0d", r.size(), r[0][1]);
+                        r = a.unique(x) with (x[0]);
+                        $display("%0d %0d %0d", r.size(), r[0][0] + r[1][0], $size(r[0]));
+                        i = a.find_index(x) with (x[0] == 2);
+                        $display("%0d %0d %0d", i.size(), i[0], i[1]);
+                        $display("%0d", a.sum(x) with (x[1]));
+                        r = a.find(x) with (x[1] == 10);
+                        r[0][1] = 99;
+                        $display("%0d %0d", r[0][1], a[0][1]);
+                    end
+                endmodule
+            )";
+            CHECK(run_capture(src) == "2 20 30\n1 20\n1 30\n1 10\n1 30\n2 3 2\n2 1 2\n60\n99 10\n");
+        }
+    }
+}
+
+// What is compared is the `with` clause's value, or the element where there is no clause, and the
+// relational operators have to be defined for it (LRM 7.12.1), which they are not for an unpacked
+// struct or array of any kind.
+TEST_CASE("unique and unique_index need a key with relational operators (LRM 7.12.1)") {
+    for (const char* elem :
+         { "typedef struct { int a; } e_t;", "typedef int e_t[2];", "typedef int e_t[];", "typedef int e_t[$];" }) {
+        for (const char* call :
+             { "a.unique()", "a.unique_index()", "a.unique(x) with (x)", "a.unique_index(x) with (x)" }) {
+            CAPTURE(elem);
+            CAPTURE(call);
+            const std::string result =
+              std::string_view(call).find("index") == std::string_view::npos ? "e_t r[$];" : "int r[$];";
+            // slang rejects some of these itself, so only the rejection is checked here.
+            const LowerResult r = lower_text(std::string("module m; ") + elem + " e_t a[$]; " + result +
+                                             " initial r = " + call + "; endmodule");
+            CHECK_FALSE(r.ok);
+            CHECK_MESSAGE(r.diagnostic_text().find("internal") == std::string::npos, r.diagnostic_text());
+        }
+    }
+    expect_fail("module m; typedef int e_t[$]; e_t a[$], r[$];\n initial r = a.unique(); endmodule",
+                "needs a `with` clause");
+    expect_fail("module m; typedef int e_t[$]; e_t a[$], r[$];\n initial r = a.unique(x) with (x); endmodule",
+                "needs a `with` clause");
+}

@@ -2437,19 +2437,6 @@ TEST_CASE("%p of a container with a non-scalar or wide element") {
                               "u='{'{i:7}}\n");
 }
 
-TEST_CASE("a keyless locator over an aggregate element is refused") {
-    // With no clause the key is the element itself (7.12.1), and an unpacked
-    // aggregate has no ordering to sort or fold by.
-    expect_fail(R"(
-        module m;
-            typedef struct { int a; } t;
-            t q[$], r[$];
-            initial r = q.unique();
-        endmodule
-    )",
-                "needs a `with` clause");
-}
-
 // LRM 7.4.5 / 7.10: the index value is compared with the size at its own width
 // and signedness, so a 2-bit signed -1 is out of range (it is not 3) and so is a
 // 128-bit index of 2**64 + 1 (it is not 1). Out of range reads the Table 7-1
@@ -3230,4 +3217,68 @@ TEST_CASE("queue slice read: x/z bound is empty and a bound keeps its own signed
                               "2 3 4 5 6 7 n=6\n"
                               "n=0\n"
                               "9 n=1\n");
+}
+
+// A pop's result is a value like any other call's (LRM 7.10.2.4, 7.10.2.5): an element that is an
+// array assigns to a whole array, a member or a slice (7.6).
+TEST_CASE("a popped array assigns to a whole array, a member or a slice (LRM 7.6)") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef int a4_t[4];
+            typedef struct { int x; string s; } st_t;
+            typedef st_t st2_t[2];
+            typedef struct { int pre; a4_t m; int post; } w_t;
+            a4_t fq[$], whole;
+            int down[3:0];
+            st2_t sq[$], pair;
+            w_t w;
+            int wide[8];
+            int i;
+            initial begin
+                for (int k = 0; k < 6; k++) fq.push_back('{4*k, 4*k+1, 4*k+2, 4*k+3});
+                whole = fq.pop_front();     $display("%0d %0d %0d", whole[0], whole[3], fq.size());
+                whole = fq.pop_back();      $display("%0d %0d %0d", whole[0], whole[3], fq.size());
+                w.pre = 100; w.post = 200;
+                w.m = fq.pop_front();
+                $display("%0d %0d %0d %0d %0d %0d", w.pre, w.m[0], w.m[1], w.m[2], w.m[3], w.post);
+                i = 2;
+                wide[i +: 4] = fq.pop_front();
+                foreach (wide[k]) $write("%0d ", wide[k]);
+                $display;
+                wide[0:3] = fq.pop_front();
+                foreach (wide[k]) $write("%0d ", wide[k]);
+                $display;
+                whole <= fq.pop_front();    $display("%0d %0d", whole[0], fq.size());
+                #1                          $display("%0d %0d", whole[0], whole[3]);
+                // Elements correspond left to right, not by index.
+                fq.push_back('{0, 1, 2, 3});
+                down = fq.pop_front();      $display("%0d %0d", down[3], down[0]);
+                // An empty queue pops the element default (LRM 7.10.2.4).
+                whole = fq.pop_front();     $display("%0d %0d %0d", whole[0], whole[3], fq.size());
+                sq.push_back('{'{1, "a"}, '{2, "b"}});
+                pair = sq.pop_front();
+                $display("%0d %s %0d %s %0d", pair[0].x, pair[0].s, pair[1].x, pair[1].s, sq.size());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 3 5\n20 23 4\n100 4 5 6 7 200\n0 0 8 9 10 11 0 0 \n"
+                              "12 13 14 15 10 11 0 0 \n20 0\n16 19\n0 3\n0 0 0\n1 a 2 b 0\n");
+}
+
+// A system call's result is not cast on its way into an array, so a cast that reshapes a popped
+// array (LRM 6.24.3) has to reshape it or be rejected, never be dropped.
+TEST_CASE("a cast of a popped array is not dropped (LRM 6.24.3)") {
+    for (const char* assign : { "w = a_t'(q.pop_front());",
+                                "w <= a_t'(q.pop_front()); #1;",
+                                "wide[i +: 2] = a_t'(q.pop_front()); w = wide;" }) {
+        CAPTURE(assign);
+        const std::string src = std::string("module m; typedef byte b_t[4]; typedef shortint a_t[2];\n"
+                                            " b_t q[$]; a_t w; shortint wide[2]; int i;\n"
+                                            " initial begin q.push_back('{1, 2, 3, 4}); ") +
+                                assign + " $display(\"%h %h\", w[0], w[1]); end endmodule";
+        const LowerResult r   = lower_text(src);
+        if (r.ok) {
+            CHECK(run_capture(src) == "0102 0304\n");
+        }
+    }
 }

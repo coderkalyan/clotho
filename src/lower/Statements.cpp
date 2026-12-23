@@ -1528,8 +1528,9 @@ ir::Place Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir
             unsupported("foreach over a runtime-sized dimension whose outer dimension is "
                         "skipped is not supported");
         }
-        const ir::Index iter = b.load(value_lvalue(*d.loopVar, b, l), l);
-        base = is_assoc ? b.assoc_select(base, iter, cref, l) : b.elem_select(base, iter, cref, l);
+        const ir::Place iter = value_lvalue(*d.loopVar, b, l);
+        base = is_assoc ? b.assoc_select(base, read(iter, lower_type(d.loopVar->getType()), b, l), cref, l)
+                        : b.elem_select(base, b.load(iter, l), cref, l);
     }
     return base;
 }
