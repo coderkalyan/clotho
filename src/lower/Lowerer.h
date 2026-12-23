@@ -85,6 +85,7 @@
 #include "ir/Builder.h"
 #include "ir/Partition.h"
 #include "ir/TypeModel.h"
+#include "runtime/Coverage.h"
 #include "runtime/Format.h"
 
 namespace clotho::lower {
@@ -6174,21 +6175,12 @@ private:
         std::vector<CoverOpts> point_opts;
     };
 
-    // Option ids and the covergroup-level point, mirroring src/runtime/Coverage.h.
-    static constexpr uint32_t kCoverOptGroup   = 0xFFFFFFFFu;
-    static constexpr uint32_t kCoverOptWeight  = 0;
-    static constexpr uint32_t kCoverOptGoal    = 1;
-    static constexpr uint32_t kCoverOptAtLeast = 2;
-    static constexpr uint32_t kCoverOptCrossNumPrintMissing = 3;
-    static constexpr uint32_t kCoverOptComment = 4;
-    static constexpr uint32_t kCoverOptName    = 5;
-
     // `h.option.f` / `h.cp.option.f` (LRM 19.7, 19.10): the covergroup handle, the
     // coverpoint (or the covergroup's own options) and the field.
     struct CoverOptRef {
         const Expression*                 handle = nullptr;
         const slang::ast::CovergroupType* cgt    = nullptr;
-        uint32_t                          point  = kCoverOptGroup;
+        uint32_t                          point    = RT_COVER_OPT_GROUP;
         bool                              is_type  = false;
         bool                              on_cross = false;
         std::string_view                  field;

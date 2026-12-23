@@ -1,6 +1,6 @@
 #pragma once
 
-// Config-matrix mode for the suite (docs/VERIFICATION.md, "Detectors"): every design
+// Config-matrix mode for the suite: every design
 // a test lowers is run in child processes under the default configuration and under
 // each semantics-preserving backend gate flipped on its own, and the test that
 // lowered it fails if the output differs. A gate that holds its contract changes
@@ -8,6 +8,9 @@
 // difference is a bug in the gate. A design whose output the LRM leaves open (LRM
 // 4.7) can differ legitimately, and a test that owns one is listed in
 // tests/config-matrix-known.txt.
+//
+// CLOTHO_CONFIG_MATRIX_TIMEOUT sets the seconds each child may run, and
+// CLOTHO_CONFIG_MATRIX_LOG names a file that gets a line per design.
 //
 // Opt-in, `CLOTHO_CONFIG_MATRIX=1`: each design costs a process per variant. The
 // hook is the lowering entry points' (`set_design_check`, Lower.h), as twin mode's is,

@@ -27,14 +27,14 @@ ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
               (docs/design/scheduler-trace.md)
   xz-audit    the run broke a claim of the x/z analysis: the x/z audit of a build with
               CLOTHO_EXTRA_ASSERTS printed `internal error: a value the x/z analysis`
-              in the log (docs/design/never-x-inference.md). Always a Clotho bug, so no
+              in the log (docs/design/x-and-z.md). Always a Clotho bug, so no
               known entry explains one. Read before everything else, for the same
               reason as trace
 
 self-check and ran are where silent miscompiles show up. Exits 1 on any crash,
 timeout or xz-audit, on any self-check, ran or trace outcome not explained by the
 known list, and on an out-of-date known entry, so a nightly that exits 0 has no
-unexplained failure (docs/VERIFICATION.md).
+unexplained failure.
 
 sv-tests-known.txt, next to this script, lists tests whose self-check, ran or
 trace outcome is understood and is not a Clotho defect to fix now. A listed test
@@ -72,7 +72,7 @@ SELF_CHECK_FAILED = re.compile(r"^\s*FAIL(ED)?\b", re.M)
 # (docs/design/scheduler-trace.md); the next line names the rule and what broke it.
 TRACE_VIOLATION = re.compile(r"^clotho: scheduler trace violation:\n(.*)$", re.M)
 # What `clotho run` prints, in a build with the x/z audit, when a value breaks a claim of the
-# x/z analysis (docs/design/never-x-inference.md); the line after the location names it.
+# x/z analysis (docs/design/x-and-z.md); the line after the location names it.
 XZ_AUDIT_VIOLATION = re.compile(r"^internal error: a value the x/z analysis (.*)$", re.M)
 # A construct clotho does not implement yet, refused at compile time or when the run reaches it.
 UNSUPPORTED = re.compile(r"\[unsupported-construct\]|^FATAL: .*\bnot supported\b", re.M)

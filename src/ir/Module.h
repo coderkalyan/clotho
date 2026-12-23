@@ -883,14 +883,13 @@ struct CoverRange {
     bool operator==(const CoverRange&) const = default;
 };
 
-// Bin kinds, mirroring RT_COVER_BIN_* in src/runtime/Coverage.h.
-enum class CoverBinKind : uint32_t {
-    Normal  = 0,
-    Ignore  = 1,
-    Illegal = 2,
+enum class CoverBinKind : uint8_t {
+    Normal,
+    Ignore,
+    Illegal,
     // A `default` bin (LRM 19.5): catches what no other bin of the coverpoint
     // takes and is excluded from the coverage computation. Carries no ranges.
-    Default = 3,
+    Default,
 };
 
 struct CoverBin {

@@ -6,6 +6,20 @@ namespace clotho::ir::backend {
 // -- Functional coverage (LRM 19) --
 // rt_cover_init validates these struct sizes against Coverage.h.
 
+static uint32_t cover_bin_kind(CoverBinKind kind) {
+    switch (kind) {
+        case CoverBinKind::Normal:
+            return RT_COVER_BIN_NORMAL;
+        case CoverBinKind::Ignore:
+            return RT_COVER_BIN_IGNORE;
+        case CoverBinKind::Illegal:
+            return RT_COVER_BIN_ILLEGAL;
+        case CoverBinKind::Default:
+            return RT_COVER_BIN_DEFAULT;
+    }
+    llvm_unreachable("every bin kind has a runtime kind");
+}
+
 // Empty list yields null (paired with a zero count).
 llvm::Constant* Emitter::cover_array(llvm::StructType*                   row_ty,
                                      const std::vector<llvm::Constant*>& rows,
@@ -57,7 +71,7 @@ llvm::Constant* BodyEmitter::cover_config_global() {
                 bins.push_back(llvm::ConstantStruct::get(
                   cover_bin_ty(),
                   { b_.CreateGlobalString(cb.name),
-                    b_.getInt32(static_cast<uint32_t>(cb.kind)),
+                    b_.getInt32(cover_bin_kind(cb.kind)),
                     b_.getInt32(static_cast<uint32_t>(cb.ranges.size())),
                     cover_array(cover_range_ty(), ranges, pn + "." + std::to_string(bi) + ".ranges") }));
             }

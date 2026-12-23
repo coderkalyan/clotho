@@ -7,7 +7,7 @@
 #include "Lower.h"
 #include "Twin.h"
 
-// Twin mode (Lower.h, docs/VERIFICATION.md): what it hands the check, what it
+// Twin mode (Lower.h): what it hands the check, what it
 // skips, and that a failing check fails the lowering that triggered it.
 
 using namespace clotho;
