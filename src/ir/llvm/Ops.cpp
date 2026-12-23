@@ -1187,29 +1187,9 @@ Plane BodyEmitter::lower_shift(Inst::Tag tag, Plane a, bool a_four, Plane amt, b
 }
 
 bool Emitter::agg_eq_four(Ref type, AggEqMode mode) {
-    if (mode == AggEqMode::Case) {
-        return false;
-    }
-    const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        for (const auto& f : mod_.pool.struct_fields(t.fields_id)) {
-            if (agg_eq_four(f.type, mode)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    switch (t.kind) {
-        case Type::Kind::UnpackedArray:
-            return agg_eq_four(t.element, mode);
-        case Type::Kind::String:
-        case Type::Kind::Queue:
-        case Type::Kind::DynArray:
-        case Type::Kind::Assoc:
-            return true;
-        default:
-            return value_type_of(mod_.pool, type).four_state;
-    }
+    return mode != AggEqMode::Case && types::any_leaf(mod_.pool, type, [&](Ref leaf) {
+        return has_heap_leaf(leaf) || value_type_of(mod_.pool, leaf).four_state;
+    });
 }
 
 // LRM 11.2.2, 11.4.5.

@@ -34,9 +34,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   properties: the xoshiro256++ state (`bit[63:0][4]`), a `rand_mode` bitmask,
   and one 256-bit already-used bitmap per `randc` property. Carrying them as
   fields rather than a backend layout extension keeps the whole backend out of
-  the feature: member selects reach them, `new src` copies them, GC tracing is
-  unchanged (no pointers), `class_header_words()` stays 1 and every property GEP
-  stays `1 + declIndex`.
+  the feature: member selects reach them, `new src` copies them, and GC tracing is
+  unchanged (no pointers).
 - Rand ordinals are the rand-flagged subsequence of the property index,
   deepest-base-first, so a derived class extends the base's ordinals and one
   flat `i64` mask covers the chain.

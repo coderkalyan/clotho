@@ -719,11 +719,12 @@ llvm::Value* BodyEmitter::emit_proc_object(llvm::Value* pcb, Ref class_ref) {
     b_.CreateCondBr(b_.CreateICmpEQ(have, null), make, done);
 
     b_.SetInsertPoint(make);
-    llvm::Type*  body_ty = design_.class_body_ty(class_ref);
+    llvm::Type*  body_ty = design_.members_ty(class_ref);
     llvm::Value* obj     = emit_gc_alloc_fast(class_ref, nullptr);
     b_.CreateStore(design_.class_vptr(class_ref), b_.CreateStructGEP(body_ty, obj, 0));
     // The PCB pointer stored as chandle (not a class handle; collector never follows it).
-    b_.CreateStore(b_.CreatePtrToInt(pcb, b_.getInt64Ty()), b_.CreateStructGEP(body_ty, obj, 1));
+    b_.CreateStore(b_.CreatePtrToInt(pcb, b_.getInt64Ty()),
+                   b_.CreateStructGEP(body_ty, obj, design_.member_element(class_ref, 0)));
     b_.CreateStore(obj, slot);
     b_.CreateCall(RUNTIME_FN(rt_proc_obj_retain), { pcb });
     auto* made = b_.GetInsertBlock();

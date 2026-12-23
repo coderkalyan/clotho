@@ -134,8 +134,6 @@ struct RuntimeDecls {
 
     llvm::StructType* str_slot_ty = nullptr;
 
-    ankerl::unordered_dense::map<uint32_t, llvm::StructType*> class_body_ty;
-
     llvm::StructType* dynarr_slot_ty = nullptr;
 
     llvm::StructType* elem_leaf_ty = nullptr;

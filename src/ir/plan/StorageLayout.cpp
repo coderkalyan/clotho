@@ -3,8 +3,6 @@
 #include <utility>
 #include <variant>
 
-#include "ir/TypeModel.h"
-
 namespace clotho::ir {
 
 FieldLayout plane_layout(uint32_t width, bool four_state, bool has_z) {
@@ -54,7 +52,7 @@ Extent StorageLayout::compute(Ref type) {
     }
 }
 
-const FieldLayout& StorageLayout::members(Ref type) {
+const MemberLayout& StorageLayout::members(Ref type) {
     const auto key = static_cast<uint32_t>(type);
     if (const auto it = members_.find(key); it != members_.end()) {
         return it->second;
@@ -62,14 +60,15 @@ const FieldLayout& StorageLayout::members(Ref type) {
     const Type& t         = std::get<Type>(pool_.get(type));
     const bool  is_object = t.kind == Type::Kind::Class;
     assert((is_object || (t.kind == Type::Kind::Struct && !t.is_packed)) && "a type with members");
+    const auto  members = pool_.struct_fields(t.fields_id);
     FieldLayout fields;
     if (is_object) {
         fields.add(kWordExtent);
     }
-    for (const Field& f : pool_.struct_fields(t.fields_id)) {
+    for (const Field& f : members) {
         fields.add(extent(f.type));
     }
-    return members_.try_emplace(key, std::move(fields)).first->second;
+    return members_.try_emplace(key, members, std::move(fields)).first->second;
 }
 
 } // namespace clotho::ir
