@@ -508,8 +508,7 @@ void rt_ref_stale(const rt_ref_site* site, const void* epoch, uint64_t expect, u
 // buffer carries: the container's relocation epoch and its value when the ref
 // was formed. The levels are outermost first, because level n's epoch lives in
 // level n-1's buffer and may be read only once level n-1 is known current; a
-// level whose `epoch` is null ends the chain. Field order and types mirror the
-// LLVM struct the backend builds: { ptr, i64 }.
+// level whose `epoch` is null ends the chain.
 typedef struct rt_ref_witness {
     const uint64_t* epoch;
     uint64_t        expect;
@@ -1227,8 +1226,6 @@ enum {
 };
 
 // The four trailing fields are the GC's (docs/design/garbage-collection.md).
-// They are APPENDED, so every existing field keeps its offset and the backend's
-// mirror (`elem_ops_ty`, ir/llvm/RuntimeAbi.cpp) changes in lockstep by growing.
 //
 // `nhandles` / `handles` describe the class-handle words inside ONE element image,
 // by byte offset: a bare class-handle element is `nhandles == 1` at offset 0, an
@@ -2027,9 +2024,6 @@ void  rt_free(void* p);
 // (a pending `->> e`, a `->> #d e` timer, a `->> @(x) e` subscription, the dump)
 // names it. Design state, class bodies, containers and frames name it the way
 // they name a class object; the runtime's records are roots of their own.
-
-// Mirror of the backend's `%clotho.event`. Field order and types must match it
-// exactly, like rt_null_site -- the two change together.
 typedef struct rt_event {
     const void* vptr;      // names the collector's trace map, as a class object's does
     uint64_t    last_trig; // tick of the last fire; UINT64_MAX == never triggered
@@ -2111,9 +2105,6 @@ uint64_t rt_event_timer_take(void* timer);
 // LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact. That is the
 // whole reason the block is not simply frame-resident.
 // See docs/design/processes.md.
-
-// Mirror of the backend's `%clotho.pcb`. Field order and types must match it
-// exactly, like rt_event -- the two change together.
 typedef struct rt_proc {
     // LRM 9.7 `state` in bits 0-2, flags above (RT_PROC_* below).
     uint32_t ctl;
@@ -2294,11 +2285,17 @@ uint64_t rt_wheel_now(const rt_wheel* wheel);
 // Scheduler queue overrun: more entries were live at one instant than the
 // statically sized buffer holds, so the next push would overwrite a live one.
 // Prints a FATAL diagnostic naming the buffer and ends the simulation (never
-// returns). `ring` selects the buffer -- 0 Active ring, 1 Reactive ring (LRM
-// 4.4.2), 2 inactive `#0` batch, 3 reactive inactive batch, 4 event wait queue --
-// and must stay in step with the kRing* constants in src/ir/llvm/BodyEmitter.h;
-// `capacity` is that buffer's slot count. Only a miscomputed capacity can reach
+// returns). `ring` selects the buffer (RT_RING_*, LRM 4.4.2) and `capacity` is that
+// buffer's slot count. Only a miscomputed capacity can reach
 // this -- see the sizing arguments in ensure_active_queue and wait_counts.
+enum {
+    RT_RING_ACTIVE      = 0,
+    RT_RING_REACTIVE    = 1,
+    RT_RING_INACTIVE    = 2, // the `#0` batch
+    RT_RING_RE_INACTIVE = 3,
+    RT_RING_EVENT_WAIT  = 4,
+    RT_RING_COUNT
+};
 [[noreturn]] void rt_ring_overflow(uint32_t ring, uint32_t capacity);
 
 // An exported task (LRM 35.8) driven from a DPI import did not complete in zero

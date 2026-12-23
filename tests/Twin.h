@@ -1,9 +1,10 @@
 #pragma once
 
-// Twin mode's check for the suite (docs/VERIFICATION.md, "Shared code"): every
+// Twin mode's check for the suite (set_twin_check, Lower.h): every
 // design a test lowers is lowered again with each top instantiated twice, and the
 // backend checks the code the instances of a unit share against each instance's
 // own lowering. A mismatch throws, so the test that compiled the design fails.
+// CLOTHO_TWIN_VERBOSE=1 prints why a design could not be checked this way.
 
 #include <cstdio>
 #include <cstdlib>

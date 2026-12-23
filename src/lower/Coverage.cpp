@@ -1316,8 +1316,12 @@ ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpress
         const std::string_view tf = r.field;
         const auto       which = [&](uint32_t id) { return int_const(id, 32, b, l); };
         if (tf == "comment") {
-            return b.cover_query(ir::CoverOp::TypeOptGetStr, { { which(kCoverOptComment) } },
-                                 module_.pool.string_type, tidx, r.point, l);
+            return b.cover_query(ir::CoverOp::TypeOptGetStr,
+                                 { { which(RT_COVER_OPT_COMMENT) } },
+                                 module_.pool.string_type,
+                                 tidx,
+                                 r.point,
+                                 l);
         }
         if (tf != "weight" && tf != "goal") {
             // TODO: reading the remaining type options (strobe, merge_instances,
@@ -1325,8 +1329,11 @@ ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpress
             unsupported("coverage option 'type_option." + std::string(tf) + "' cannot be read here");
         }
         const ir::Index tv = b.cover_query(ir::CoverOp::TypeOptGet,
-                                           { { which(tf == "weight" ? kCoverOptWeight : kCoverOptGoal) } },
-                                           make_int_type(64, true), tidx, r.point, l);
+                                           { { which(tf == "weight" ? RT_COVER_OPT_WEIGHT : RT_COVER_OPT_GOAL) } },
+                                           make_int_type(64, true),
+                                           tidx,
+                                           r.point,
+                                           l);
         return b.convert(tv, tty, true, l);
     }
     if (r.handle == nullptr) {
@@ -1334,7 +1341,7 @@ ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpress
     }
     const uint32_t   idx   = cover_type_of(*r.cgt);
     const CoverDecl& decl  = cover_decls_.at(r.cgt);
-    const bool       group = r.point == kCoverOptGroup;
+    const bool             group = r.point == RT_COVER_OPT_GROUP;
     const CoverOpts& o     = group ? decl.group : decl.point_opts[r.point];
     const ir::Ref    ty    = lower_type(*ma.type);
     const ir::Ref    i64   = make_int_type(64, true);
@@ -1360,16 +1367,20 @@ ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpress
     const ir::Index h  = lower_expr(*r.handle, b);
     uint32_t        id = 0;
     if (f == "weight") {
-        id = kCoverOptWeight;
+        id = RT_COVER_OPT_WEIGHT;
     } else if (f == "goal") {
-        id = kCoverOptGoal;
+        id = RT_COVER_OPT_GOAL;
     } else if (f == "at_least") {
-        id = kCoverOptAtLeast;
+        id = RT_COVER_OPT_AT_LEAST;
     } else if (group && f == "cross_num_print_missing") {
-        id = kCoverOptCrossNumPrintMissing;
+        id = RT_COVER_OPT_CROSS_NUM_PRINT_MISSING;
     } else if (f == "comment" || (group && f == "name")) {
-        return b.cover_query(ir::CoverOp::OptGetStr, { { h, which(f == "name" ? kCoverOptName : kCoverOptComment) } },
-                             module_.pool.string_type, idx, r.point, l);
+        return b.cover_query(ir::CoverOp::OptGetStr,
+                             { { h, which(f == "name" ? RT_COVER_OPT_NAME : RT_COVER_OPT_COMMENT) } },
+                             module_.pool.string_type,
+                             idx,
+                             r.point,
+                             l);
     } else {
         unsupported("coverage option '" + std::string(f) + "' cannot be read here");
     }
@@ -1395,11 +1406,11 @@ ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const
         uint32_t               id    = 0;
         bool                   text  = false;
         if (tf == "weight") {
-            id = kCoverOptWeight;
+            id = RT_COVER_OPT_WEIGHT;
         } else if (tf == "goal") {
-            id = kCoverOptGoal;
+            id = RT_COVER_OPT_GOAL;
         } else if (tf == "comment") {
-            id   = kCoverOptComment;
+            id   = RT_COVER_OPT_COMMENT;
             text = true;
         } else if (tf == "strobe" || tf == "real_interval") {
             // LRM 19.7.1: "The strobe and real_interval type options can only be set in the
@@ -1424,24 +1435,24 @@ ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const
         unsupported("only a plain blocking assignment to a coverage option is supported");
     }
     const uint32_t         idx   = cover_type_of(*r.cgt);
-    const bool             group = r.point == kCoverOptGroup;
+    const bool             group = r.point == RT_COVER_OPT_GROUP;
     const std::string_view f     = r.field;
     const auto             which = [&](uint32_t id) { return int_const(id, 32, b, l); };
     uint32_t               id    = 0;
     bool                   text  = false;
     if (f == "weight") {
-        id = kCoverOptWeight;
+        id = RT_COVER_OPT_WEIGHT;
     } else if (f == "goal") {
-        id = kCoverOptGoal;
+        id = RT_COVER_OPT_GOAL;
     } else if (f == "at_least") {
-        id = kCoverOptAtLeast;
+        id = RT_COVER_OPT_AT_LEAST;
     } else if (group && f == "cross_num_print_missing") {
-        id = kCoverOptCrossNumPrintMissing;
+        id = RT_COVER_OPT_CROSS_NUM_PRINT_MISSING;
     } else if (f == "comment") {
-        id   = kCoverOptComment;
+        id   = RT_COVER_OPT_COMMENT;
         text = true;
     } else if (group && f == "name") {
-        id   = kCoverOptName;
+        id   = RT_COVER_OPT_NAME;
         text = true;
     } else {
         // What is left (per_instance, get_inst_coverage, auto_bin_max, detect_overlap,

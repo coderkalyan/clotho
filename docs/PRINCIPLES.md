@@ -9,6 +9,8 @@ does.
   be opt-in.
 - A construct Clotho cannot simulate correctly is rejected with an error at its
   location. Clotho does not accept code it cannot simulate correctly.
+- Every input is simulated or rejected with a diagnostic. A crash is a bug even
+  when the input is invalid, but a crash is still better than a wrong result.
 - Every known gap is listed until it is closed: a missing mechanism in
   `docs/TODO.md`, anything smaller as a GitHub issue.
 - Where the LRM allows more than one behavior, Clotho picks the fastest, then

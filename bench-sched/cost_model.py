@@ -39,7 +39,7 @@ cross-definition member call, so on a real design it is an upper bound on
 process activations.
 
 Throwaway measurement tooling, like the rest of bench-sched: results are not
-checked in. Numbers recorded in docs/design/regions.md were taken with this.
+checked in.
 """
 
 import argparse

@@ -163,7 +163,7 @@ LowerResult lower_buffer(std::string_view path,
                          Timings*         timings      = nullptr,
                          ir::SystemAccess allow_system = ir::SystemAccess::Off);
 
-// Twin mode (docs/VERIFICATION.md, "Shared code"). The backend shares one lowering
+// Twin mode (tests/Twin.h). The backend shares one lowering
 // of a unit's code between its instances, and checks it against each instance's
 // own only for units a design instantiates twice, so a bake the taint list misses
 // goes unseen by every design that has one instance of the unit. With a twin check
@@ -189,7 +189,7 @@ struct TwinStats {
 };
 const TwinStats& twin_stats();
 
-// Config-matrix mode (docs/VERIFICATION.md, "Detectors"). With a design check
+// Config-matrix mode (tests/ConfigMatrix.h). With a design check
 // installed, `lower_text`, `lower_files` and `lower_sources` hand it every design
 // they lower, refused ones included, together with the inputs that lowered it, so
 // the check can lower and run the same design again in another process

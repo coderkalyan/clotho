@@ -17,7 +17,7 @@ or `docs/design/` already cite it. Tests are cited by file.
 - Step 2, config differential: every test design run with each speedup gate off.
   Catches a gated speedup that changes an order-independent design (B25, B43); blind
   to ungated speedups. Landed as config-matrix mode (`tests/ConfigMatrix.h`, opt-in
-  `CLOTHO_CONFIG_MATRIX=1`, `docs/VERIFICATION.md`), covering `fuse`, `comb_fuse`,
+  `CLOTHO_CONFIG_MATRIX=1`), covering `fuse`, `comb_fuse`,
   `thunk`, `dedup`, `split`, `z_elision`, `o3`, `gc_stress`, `tier_up`; legitimately
   order-dependent designs go in `tests/config-matrix-known.txt`.
 - Step 3, scheduler trace and a rule checker (`scheduler-trace.md`): violations visible
@@ -44,7 +44,7 @@ differential run.
 | S7 | **V1 fusion.** Processes with identical canonical sensitivity run as one body. | `fuse` | Each member's wake set equals the group's; the member order is one 4.7 order; no member blocking-writes its own sensitivity. |
 | S8 | **Comb fusion.** Every comb-eligible process of an instance runs in one group, producer-before-consumer, subscribed to what its members wait on from outside the group (`comb-logic.md`). A member whose body may store one signal twice in a run is gated: it runs only when an event on one of its own signals happened since the group last ran, as a trigger bit the static list entry sets in the group's word or as a changing store of an earlier member (B52). | `comb_fuse` (needs `fuse`) | An ungated member run that its own trigger did not ask for is unobservable: pure body, reads within sensitivity, each signal stored at most once per run and change-detected, so equal inputs store equal values and make no event. A gated member runs exactly when its own events fired (9.4.2). A collapsed delta wave is a legal 4.7 schedule. A signal only the group's own members write needs no subscription. |
 | S10 | **Schedule groups.** Thunk groups of several instances waiting on one (signal, edge) set share one subscription, wake word and dispatcher. | none (exists only with `thunk` on) | No row writes a signal of the shared set, so no row wakes another. Rows run in scheduled-rank order. |
-| S11 | **Code shared across instances.** A unit's groups and subroutines are lowered once and run with each instance's record (wake words, buckets, ports); one module per unit. | `dedup`, `split` | The shared code is each instance's own lowering up to symbols; a taint list keeps instance facts out. Checked by `verify_shared_code` and twin mode (`VERIFICATION.md`). |
+| S11 | **Code shared across instances.** A unit's groups and subroutines are lowered once and run with each instance's record (wake words, buckets, ports); one module per unit. | `dedup`, `split` | The shared code is each instance's own lowering up to symbols; a taint list keeps instance facts out. Checked by `verify_shared_code` and twin mode (`src/Lower.h`). |
 | S12 | **Run-once regions.** Preponed, Observed and Re-NBA processes are in no queue: Preponed at the top of a slot, Observed at each settle, Re-NBA in its region. | none | These bodies are timing-free. A second Observed run in a slot finds no clocking event and does nothing; same assumed for Re-NBA drives [INFERENCE]. |
 | S13 | **Region elision.** A region's code exists only if some construct can fill it (`has_nba` including `->>`, `has_inactive`, reactive set, Observed, `$finish`, VCD, `$strobe`, `$monitor`). | none | An empty region is a no-op. Relies on each predicate covering every source (B20, B18). |
 | S14 | **Reactive continuous ring.** A program's port copies, assigns and resolvers drain before program code. | none | 4.7 leaves order inside Reactive open (LRM_NOTES 50). |
@@ -173,7 +173,7 @@ test and the suite of the time unless marked (msg).
 | B40 | 84d5b497 | R12 | S24 | iverilog differs, Verilator orders by source position (msg); no test released two updates of one signal around an unrelated write. [INFERENCE] |
 | B41 | 472ddda0 | R12, R20 | S25 | iverilog has no `->>` (msg); none fired two in one slot. [INFERENCE] |
 | B42 | dd0fd197 | R11, R12 | S24 | A record released by its own site's commit was never tried. [INFERENCE] |
-| B43 | 99cd87ef, 04b85c0f | R5, R26 | S11 | The check compares only units a design instantiates twice; every `expect` test had one instance (`VERIFICATION.md`). |
+| B43 | 99cd87ef, 04b85c0f | R5, R26 | S11 | The check compares only units a design instantiates twice; every `expect` test had one instance. |
 | B44 | 679e3ce2 | R23 | S2, S16 | Needs a body never waited on an event, parked only on `#delay` (msg). |
 | B45 | 6b6ec151 | R26 | none | No flush point after a mid-body event control or `wait`; no simulator implements deferred assertions (msg). |
 | B46 | eb815175 | R26 | none | No `$time` argument and no change that renders alike. |

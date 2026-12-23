@@ -7,11 +7,12 @@ namespace clotho::ir::backend {
 // cannot alias a later delay, and `state` claims the park (0 armed, 1 claimed) because
 // the scheduled flag stays set mid-body.
 llvm::StructType* DesignEmitter::awaiter_ty() {
-    auto* ptr = llvm::PointerType::getUnqual(ctx_);
+    auto* ptr   = llvm::PointerType::getUnqual(ctx_);
+    auto* timer = rt_mirror_literal<rt_timer>();
     if (!park_claim_wanted()) {
-        return llvm::StructType::get(ctx_, { ptr, ptr, ptr });
+        return llvm::StructType::get(ctx_, { timer, ptr });
     }
-    return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, b_.getInt32Ty() });
+    return llvm::StructType::get(ctx_, { timer, ptr, ptr, b_.getInt32Ty() });
 }
 
 llvm::Value* BodyEmitter::awaiter() {
@@ -71,7 +72,8 @@ void BodyEmitter::build_enqueue_trampoline() {
     LlvmBuilder tb(ctx_);
     tb.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", decls_.enqueue_fn));
     if (!design_.park_claim_wanted()) {
-        llvm::Value* hp  = tb.CreateStructGEP(design_.awaiter_ty(), decls_.enqueue_fn->getArg(0), 2);
+        llvm::Value* hp =
+          tb.CreateStructGEP(design_.awaiter_ty(), decls_.enqueue_fn->getArg(0), DesignEmitter::kParkHandle);
         llvm::Value* hdl = tb.CreateLoad(ptr, hp);
         emit_wake_push(tb, hdl, { .kind = RT_TRACE_TIMER });
         tb.CreateRetVoid();
@@ -83,15 +85,16 @@ void BodyEmitter::build_enqueue_trampoline() {
     auto*        fn    = decls_.enqueue_fn;
     auto*        mine  = llvm::BasicBlock::Create(ctx_, "timer.claim", fn);
     auto*        done  = llvm::BasicBlock::Create(ctx_, "timer.done", fn);
-    llvm::Value* state = tb.CreateLoad(tb.getInt32Ty(), tb.CreateStructGEP(aw, rec, 4));
+    llvm::Value* state = tb.CreateLoad(tb.getInt32Ty(), tb.CreateStructGEP(aw, rec, DesignEmitter::kParkState));
     tb.CreateCondBr(tb.CreateICmpEQ(state, tb.getInt32(0)), mine, done);
 
     tb.SetInsertPoint(mine);
-    tb.CreateStore(tb.getInt32(1), tb.CreateStructGEP(aw, rec, 4));
+    tb.CreateStore(tb.getInt32(1), tb.CreateStructGEP(aw, rec, DesignEmitter::kParkState));
     // Mark the activation parked so a later `disable` uses the scheduled flag.
     tb.CreateStore(llvm::ConstantPointerNull::get(ptr),
-                   tb.CreateLoad(ptr, tb.CreateStructGEP(aw, rec, 3)));
-    emit_wake_push(tb, tb.CreateLoad(ptr, tb.CreateStructGEP(aw, rec, 2)), { .kind = RT_TRACE_TIMER });
+                   tb.CreateLoad(ptr, tb.CreateStructGEP(aw, rec, DesignEmitter::kParkSlot)));
+    emit_wake_push(
+      tb, tb.CreateLoad(ptr, tb.CreateStructGEP(aw, rec, DesignEmitter::kParkHandle)), { .kind = RT_TRACE_TIMER });
     tb.CreateBr(done);
 
     tb.SetInsertPoint(done);
@@ -102,7 +105,7 @@ void BodyEmitter::build_enqueue_trampoline() {
 // LRM 24.3.1, 24.5. Shared bodies read the calling thread's home region at each park.
 void BodyEmitter::emit_suspend(const char* label, const TracePark& park) {
     // LRM 9.7.
-    emit_proc_state(kProcRunning, kProcWaiting);
+    emit_proc_state(RT_PROC_RUNNING, RT_PROC_WAITING);
     llvm::Constant* control = emit_trace_park(park);
     emit_proc_park_notify();
     auto* save   = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_save), { coro().handle });
@@ -112,7 +115,7 @@ void BodyEmitter::emit_suspend(const char* label, const TracePark& park) {
     sw->addCase(b_.getInt8(0), resume);
     sw->addCase(b_.getInt8(1), coro().cleanup_bb);
     b_.SetInsertPoint(resume);
-    emit_proc_state(kProcWaiting, kProcRunning);
+    emit_proc_state(RT_PROC_WAITING, RT_PROC_RUNNING);
     // Re-link the frame for young collection if a collection retired it while parked.
     emit_gc_frame_resumed();
     if (decls_.gen_gv != nullptr) {
@@ -385,14 +388,12 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
     emit_run_once(Activation::Final, finals->getArg(1), procs);
     b_.CreateRetVoid();
 
-    // Mirrors `rt_design` in Runtime.h.
     {
         auto* top     = llvm::ConstantDataArray::getString(ctx_, mod_.top_name);
         auto* top_var = new llvm::GlobalVariable(
           env_->llmod, top->getType(), true, llvm::GlobalValue::PrivateLinkage, top, "clotho.design.top");
         top_var->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-        auto* design_ty =
-          llvm::StructType::get(ctx_, { b_.getInt64Ty(), b_.getInt32Ty(), llvm::PointerType::getUnqual(ctx_) });
+        auto* design_ty = rt_mirror_literal<rt_design>();
         auto* design = llvm::ConstantStruct::get(
           design_ty,
           { b_.getInt64(mod_.tick_fs), b_.getInt32(static_cast<uint32_t>(config_.allow_system)), top_var });
@@ -639,7 +640,7 @@ void BodyEmitter::emit_active_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_active_queue();
     auto*        i32  = b.getInt32Ty();
     llvm::Value* tl   = b.CreateLoad(i32, design_.sym(design_.sched_state_.active_tail_gv));
-    emit_ring_full_check(b, design_.sym(design_.sched_state_.active_head_gv), tl, b.getInt32(kRingActive));
+    emit_ring_full_check(b, design_.sym(design_.sched_state_.active_head_gv), tl, b.getInt32(RT_RING_ACTIVE));
     llvm::Value* idx  = b.CreateAnd(tl, ring_mask(b));
     llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), design_.sym(design_.sched_state_.active_gv), idx);
     b.CreateStore(handle, slot);
@@ -650,7 +651,7 @@ void BodyEmitter::emit_inactive_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_inactive_queue();
     auto*        i32  = b.getInt32Ty();
     llvm::Value* sp   = b.CreateLoad(i32, design_.sym(design_.sched_state_.inactive_top_gv));
-    emit_len_full_check(b, sp, b.CreateAdd(ring_mask(b), b.getInt32(1)), kRingInactive);
+    emit_len_full_check(b, sp, b.CreateAdd(ring_mask(b), b.getInt32(1)), RT_RING_INACTIVE);
     llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), design_.sym(design_.sched_state_.inactive_gv), sp);
     b.CreateStore(handle, slot);
     b.CreateStore(b.CreateAdd(sp, b.getInt32(1)), design_.sym(design_.sched_state_.inactive_top_gv));
@@ -721,7 +722,7 @@ void BodyEmitter::emit_reactive_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_reactive_queue();
     auto*        i32  = b.getInt32Ty();
     llvm::Value* tl   = b.CreateLoad(i32, design_.sym(design_.sched_state_.reactive_tail_gv));
-    emit_ring_full_check(b, design_.sym(design_.sched_state_.reactive_head_gv), tl, b.getInt32(kRingReactive));
+    emit_ring_full_check(b, design_.sym(design_.sched_state_.reactive_head_gv), tl, b.getInt32(RT_RING_REACTIVE));
     llvm::Value* idx  = b.CreateAnd(tl, ring_mask(b));
     llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), design_.sym(design_.sched_state_.reactive_gv), idx);
     b.CreateStore(handle, slot);
@@ -732,7 +733,7 @@ void BodyEmitter::emit_reactive_cont_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_reactive_cont_queue();
     auto*        i32 = b.getInt32Ty();
     llvm::Value* tl  = b.CreateLoad(i32, design_.sym(design_.sched_state_.reactive_cont_tail_gv));
-    emit_ring_full_check(b, design_.sym(design_.sched_state_.reactive_cont_head_gv), tl, b.getInt32(kRingReactive));
+    emit_ring_full_check(b, design_.sym(design_.sched_state_.reactive_cont_head_gv), tl, b.getInt32(RT_RING_REACTIVE));
     llvm::Value* idx  = b.CreateAnd(tl, ring_mask(b));
     llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), design_.sym(design_.sched_state_.reactive_cont_gv), idx);
     b.CreateStore(handle, slot);
@@ -743,7 +744,7 @@ void BodyEmitter::emit_re_inactive_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_re_inactive_queue();
     auto*        i32  = b.getInt32Ty();
     llvm::Value* sp   = b.CreateLoad(i32, design_.sym(design_.sched_state_.re_inactive_top_gv));
-    emit_len_full_check(b, sp, b.CreateAdd(ring_mask(b), b.getInt32(1)), kRingReInactive);
+    emit_len_full_check(b, sp, b.CreateAdd(ring_mask(b), b.getInt32(1)), RT_RING_RE_INACTIVE);
     llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), design_.sym(design_.sched_state_.re_inactive_gv), sp);
     b.CreateStore(handle, slot);
     b.CreateStore(b.CreateAdd(sp, b.getInt32(1)), design_.sym(design_.sched_state_.re_inactive_top_gv));
@@ -847,8 +848,7 @@ void BodyEmitter::emit_wake_push(LlvmBuilder& b, llvm::Value* parked, const Trac
         emit_trace_wake(b, parked, pushed);
     }
     llvm::Value* tl   = b.CreateLoad(i32, tp);
-    emit_ring_full_check(b, hp, tl,
-                         b.CreateSelect(home, b.getInt32(kRingReactive), b.getInt32(kRingActive)));
+    emit_ring_full_check(b, hp, tl, b.CreateSelect(home, b.getInt32(RT_RING_REACTIVE), b.getInt32(RT_RING_ACTIVE)));
     llvm::Value* idx  = b.CreateAnd(tl, ring_mask(b));
     llvm::Value* slot = b.CreateInBoundsGEP(llvm::PointerType::getUnqual(ctx_), arr, idx);
     b.CreateStore(hdl, slot);

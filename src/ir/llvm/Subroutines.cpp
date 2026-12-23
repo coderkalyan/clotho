@@ -360,9 +360,9 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     // LRM 24.7. pcb->acts is linked after the initial suspend, so a queued program initial has no activation.
     if (in_program_body_ && pcb_ != nullptr) {
         auto*        live = llvm::BasicBlock::Create(ctx_, "program.initial.live", fn_);
-        llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
+        llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
         b_.CreateCondBr(
-          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)), coro().program_end_bb, live);
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), coro().program_end_bb, live);
         b_.SetInsertPoint(live);
     }
     if (design_.subscribed_statically(proc_index)) {
@@ -1282,9 +1282,9 @@ void BodyEmitter::lower_task(FunctionId id) {
     // LRM 24.3. pcb->acts is null while queued.
     if (f.is_fork_child && pcb_ != nullptr) {
         auto*        alive = llvm::BasicBlock::Create(ctx_, "fork.child.alive", fn_);
-        llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
+        llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
         b_.CreateCondBr(
-          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)), epilogue_bb, alive);
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), epilogue_bb, alive);
         b_.SetInsertPoint(alive);
     }
     lower_region(ir_->root());
@@ -1306,11 +1306,11 @@ void BodyEmitter::lower_task(FunctionId id) {
         if (design_.design_uses_status_ && pcb_ != nullptr && !f.is_fork_child) {
             // Tell a fork branch that is directly this task (emit_proc_disable_kill) whether a
             // `disable` ended the activation: its thread was then terminated, not finished.
-            llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
-            llvm::Value* flag = b_.CreateSelect(b_.CreateICmpNE(aborted, b_.getInt32(0)),
-                                                b_.getInt32(kProcDisabledTask), b_.getInt32(0));
+            llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
+            llvm::Value* flag = b_.CreateSelect(
+              b_.CreateICmpNE(aborted, b_.getInt32(0)), b_.getInt32(RT_PROC_DISABLED_TASK), b_.getInt32(0));
             b_.CreateStore(b_.CreateOr(b_.CreateAnd(b_.CreateLoad(b_.getInt32Ty(), ctlp),
-                                                     b_.getInt32(~kProcDisabledTask)),
+                                                    b_.getInt32(~uint32_t{ RT_PROC_DISABLED_TASK })),
                                        flag),
                            ctlp);
         }

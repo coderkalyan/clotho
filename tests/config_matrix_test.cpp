@@ -14,7 +14,7 @@
 #include "ConfigMatrix.h"
 #include "Lower.h"
 
-// Config-matrix mode (tests/ConfigMatrix.h, docs/VERIFICATION.md): the hook, the
+// Config-matrix mode (tests/ConfigMatrix.h): the hook, the
 // variants, what it skips, how a difference is reported and listed. Oracle: the
 // mode's own contract. A design whose output the LRM fixes runs the same under every
 // gate; one with a race the LRM leaves open (4.7) may not, and the known list

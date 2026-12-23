@@ -6,16 +6,7 @@ namespace clotho::ir::backend {
 
 namespace {
 
-constexpr unsigned kFieldKind    = 0;
-constexpr unsigned kFieldNleaves = 1;
-constexpr unsigned kFieldStride  = 2;
-constexpr unsigned kFieldProto   = 3;
-constexpr unsigned kFieldInner   = 4;
-constexpr unsigned kFieldLeaves  = 5;
-constexpr unsigned kFieldCopy    = 10;
-constexpr unsigned kFieldDestroy = 11;
-constexpr unsigned kFieldBound   = 12;
-constexpr unsigned kFieldCount   = 13;
+using rt_types::field_index;
 
 constexpr uint32_t kElemKernelLeavesUnrolledMax = 16;
 
@@ -38,11 +29,11 @@ struct ElemOpsView {
     }
 
     uint64_t leaf_offset(uint32_t i) const {
-        return llvm::cast<llvm::ConstantInt>(leaf(i)->getOperand(0))->getZExtValue();
+        return llvm::cast<llvm::ConstantInt>(leaf(i)->getOperand(field_index<&rt_elem_leaf::offset>))->getZExtValue();
     }
 
     llvm::GlobalVariable* leaf_ops(uint32_t i) const {
-        return llvm::cast<llvm::GlobalVariable>(leaf(i)->getOperand(1));
+        return llvm::cast<llvm::GlobalVariable>(leaf(i)->getOperand(field_index<&rt_elem_leaf::ops>));
     }
 
     bool looped() const {
@@ -53,15 +44,16 @@ struct ElemOpsView {
 ElemOpsView view_of(const llvm::Constant* ops) {
     const auto* global = llvm::dyn_cast<llvm::GlobalVariable>(ops);
     const auto* init   = llvm::cast<llvm::ConstantStruct>(global != nullptr ? global->getInitializer() : ops);
-    assert(init->getNumOperands() == kFieldCount && "a descriptor has every rt_elem_ops field");
     ElemOpsView v;
-    v.kind    = static_cast<uint32_t>(llvm::cast<llvm::ConstantInt>(init->getOperand(kFieldKind))->getZExtValue());
-    v.nleaves = static_cast<uint32_t>(llvm::cast<llvm::ConstantInt>(init->getOperand(kFieldNleaves))->getZExtValue());
-    v.stride  = llvm::cast<llvm::ConstantInt>(init->getOperand(kFieldStride))->getZExtValue();
-    v.bound   = llvm::cast<llvm::ConstantInt>(init->getOperand(kFieldBound))->getZExtValue();
-    v.proto   = llvm::cast<llvm::GlobalVariable>(init->getOperand(kFieldProto));
-    v.inner   = llvm::dyn_cast<llvm::GlobalVariable>(init->getOperand(kFieldInner));
-    if (const auto* table = llvm::dyn_cast<llvm::GlobalVariable>(init->getOperand(kFieldLeaves))) {
+    v.kind = static_cast<uint32_t>(
+      llvm::cast<llvm::ConstantInt>(init->getOperand(field_index<&rt_elem_ops::kind>))->getZExtValue());
+    v.nleaves = static_cast<uint32_t>(
+      llvm::cast<llvm::ConstantInt>(init->getOperand(field_index<&rt_elem_ops::nleaves>))->getZExtValue());
+    v.stride = llvm::cast<llvm::ConstantInt>(init->getOperand(field_index<&rt_elem_ops::stride>))->getZExtValue();
+    v.bound  = llvm::cast<llvm::ConstantInt>(init->getOperand(field_index<&rt_elem_ops::bound>))->getZExtValue();
+    v.proto  = llvm::cast<llvm::GlobalVariable>(init->getOperand(field_index<&rt_elem_ops::proto>));
+    v.inner  = llvm::dyn_cast<llvm::GlobalVariable>(init->getOperand(field_index<&rt_elem_ops::inner>));
+    if (const auto* table = llvm::dyn_cast<llvm::GlobalVariable>(init->getOperand(field_index<&rt_elem_ops::leaves>))) {
         v.table  = table;
         v.leaves = llvm::cast<llvm::ConstantArray>(table->getInitializer());
     }
@@ -140,9 +132,8 @@ void append_constant(const llvm::Constant* c, const llvm::DataLayout& dl, std::v
 void append_layout(const llvm::Constant* ops, const llvm::DataLayout& dl, std::vector<uint64_t>& key) {
     const auto* global = llvm::dyn_cast<llvm::GlobalVariable>(ops);
     const auto* init   = llvm::cast<llvm::ConstantStruct>(global != nullptr ? global->getInitializer() : ops);
-    assert(init->getNumOperands() == kFieldCount && "a descriptor has every rt_elem_ops field");
-    for (unsigned f = 0; f < kFieldCount; ++f) {
-        if (f == kFieldCopy || f == kFieldDestroy) {
+    for (unsigned f = 0; f < init->getNumOperands(); ++f) {
+        if (f == field_index<&rt_elem_ops::copy> || f == field_index<&rt_elem_ops::destroy>) {
             continue;
         }
         const llvm::Constant* field = init->getOperand(f);
@@ -153,15 +144,17 @@ void append_layout(const llvm::Constant* ops, const llvm::DataLayout& dl, std::v
         const auto* target = llvm::dyn_cast<llvm::GlobalVariable>(field);
         if (target == nullptr) {
             key.push_back(0); // a null pointer: no inner descriptor, no leaves, no handles
-        } else if (f == kFieldInner) {
+        } else if (f == field_index<&rt_elem_ops::inner>) {
             key.push_back(1);
             append_layout(target, dl, key);
-        } else if (f == kFieldLeaves) {
+        } else if (f == field_index<&rt_elem_ops::leaves>) {
             const auto* leaves = llvm::cast<llvm::ConstantArray>(target->getInitializer());
             for (unsigned i = 0; i < leaves->getNumOperands(); ++i) {
                 const auto* leaf = llvm::cast<llvm::ConstantStruct>(leaves->getOperand(i));
-                key.push_back(llvm::cast<llvm::ConstantInt>(leaf->getOperand(0))->getZExtValue());
-                append_layout(llvm::cast<llvm::GlobalVariable>(leaf->getOperand(1)), dl, key);
+                key.push_back(
+                  llvm::cast<llvm::ConstantInt>(leaf->getOperand(field_index<&rt_elem_leaf::offset>))->getZExtValue());
+                append_layout(
+                  llvm::cast<llvm::GlobalVariable>(leaf->getOperand(field_index<&rt_elem_leaf::ops>)), dl, key);
             }
         } else {
             append_constant(target->getInitializer(), dl, key); // the prototype image, the handle tables
@@ -353,8 +346,8 @@ void BodyEmitter::emit_elem_copy_aggregate(const llvm::Constant* ops,
     llvm::Value* end = emit_leaf_loop(
       v.table, v.nleaves, b_.getInt64(0), [&](llvm::Value* offset, llvm::Value* leaf_ops, llvm::Value* previous_end) {
           copy_gap(previous_end, offset);
-          llvm::Value* leaf_stride =
-            b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(elem_ops_ty(), leaf_ops, kFieldStride));
+          llvm::Value* leaf_stride = b_.CreateLoad(
+            b_.getInt64Ty(), b_.CreateStructGEP(elem_ops_ty(), leaf_ops, field_index<&rt_elem_ops::stride>));
           return b_.CreateAdd(offset, leaf_stride);
       });
     copy_gap(end, b_.getInt64(v.stride));
@@ -453,17 +446,13 @@ llvm::Constant* DesignEmitter::queue_elem_ops(Ref elem_type) {
         return it->second;
     }
     std::vector<llvm::Constant*> fields;
-    for (unsigned f = 0; f < kFieldCount; ++f) {
+    for (unsigned f = 0; f < init->getNumOperands(); ++f) {
         fields.push_back(init->getOperand(f));
     }
-    assert(fields[kFieldCopy]->isNullValue() && "a plain descriptor has no copy kernel");
-    assert(fields[kFieldDestroy]->isNullValue() && "a plain descriptor has no destroy kernel");
-    [[maybe_unused]] const llvm::StructLayout* layout = env_->llmod.getDataLayout().getStructLayout(elem_ops_ty());
-    assert(layout->getSizeInBytes() == sizeof(rt_elem_ops) && "the mirror is as big as rt_elem_ops");
-    assert(layout->getElementOffset(kFieldCopy) == offsetof(rt_elem_ops, copy) && "copy is where the engine reads it");
-    assert(layout->getElementOffset(kFieldDestroy) == offsetof(rt_elem_ops, destroy) && "destroy likewise");
-    fields[kFieldCopy]    = BodyEmitter(*this).elem_copy_kernel(init);
-    fields[kFieldDestroy] = BodyEmitter(*this).elem_destroy_kernel(init);
+    assert(fields[field_index<&rt_elem_ops::copy>]->isNullValue() && "a plain descriptor has no copy kernel");
+    assert(fields[field_index<&rt_elem_ops::destroy>]->isNullValue() && "a plain descriptor has no destroy kernel");
+    fields[field_index<&rt_elem_ops::copy>]    = BodyEmitter(*this).elem_copy_kernel(init);
+    fields[field_index<&rt_elem_ops::destroy>] = BodyEmitter(*this).elem_destroy_kernel(init);
     auto* kernels         = new llvm::GlobalVariable(env_->llmod,
                                                      elem_ops_ty(),
                                                      /*isConstant=*/true,
