@@ -2,10 +2,10 @@
 
 // Trace-check mode for the suite (docs/design/scheduler-trace.md): in a build
 // with CLOTHO_EXTRA_ASSERTS every design a test simulates is checked against the
-// scheduler's rules while it runs, and the test that ran a design that breaks one fails, naming the rule, the time, the activation, the control and the cause. The
-// checker is the runtime's (src/runtime/TraceCheck.cpp); this is the suite's side of it: the
-// hook run_jit calls once a run that broke a rule has returned, the report a child process
-// hands back through a file (Subprocess.h), the known list, and the summary.
+// scheduler's rules while it runs, and the test that ran a design that breaks one fails, naming the rule, the time, the
+// activation, the control and the cause. The checker is the runtime's (src/runtime/TraceCheck.cpp); this is the suite's
+// side of it: the hook run_jit calls once a run that broke a rule has returned, the report a child process hands back
+// through a file (Subprocess.h), the known list, and the summary.
 //
 // On by default in such a build, as twin mode is; CLOTHO_NO_TRACE_CHECK=1 turns it off, to time
 // the suite without it. A violation is a Clotho bug or a rule that needs rewording, never a
