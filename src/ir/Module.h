@@ -1149,6 +1149,13 @@ public:
         return functions_[static_cast<uint32_t>(id)];
     }
 
+    void set_function_types(FunctionId id, Ref result, std::vector<Ref> params, std::vector<Ref> locals) {
+        Function& f   = functions_[static_cast<uint32_t>(id)];
+        f.return_type = result;
+        f.param_types = std::move(params);
+        f.local_types = std::move(locals);
+    }
+
     size_t function_count() const {
         return functions_.size();
     }

@@ -23,6 +23,7 @@
 //    carry structured operands, never English.
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -76,6 +77,17 @@ struct GuardNode {
 };
 
 // -- Assignments ---------------------------------------------------------------
+
+// What an assignment instruction assigns. `value` is an expression, or the array that a whole
+// array is copied from.
+struct Assignment {
+    ir::Index place;
+    ir::Index value;
+    bool      nonblocking;
+};
+
+// Null for an instruction that assigns nothing.
+std::optional<Assignment> as_assignment(const ir::Ir& ir, ir::Index i);
 
 struct GuardedStore {
     GuardId   guard       = GuardId::None;

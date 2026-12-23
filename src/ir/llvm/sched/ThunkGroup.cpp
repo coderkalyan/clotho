@@ -38,7 +38,7 @@ llvm::Function* BodyEmitter::emit_thunk_group(const std::vector<uint32_t>&      
                     throw BackendError{ "internal: local net '" + mod_.signal(s).name +
                                         "' has a waiter or a port" };
                 }
-                local_alloca_[si] = b_.CreateAlloca(design_.slots_[si].storage_ty, nullptr, "net");
+                local_alloca_[si] = entry_alloca(design_.slots_[si].storage_ty, "net");
             }
         }
     }

@@ -569,7 +569,7 @@ TEST_CASE("a suspending process is not thunk-eligible") {
     }
 }
 
-TEST_CASE("ptr_arg marks the actual behind a task output argument") {
+TEST_CASE("a task output argument drives the actual and the temp behind it") {
     const Analyzed a = run(R"(
         module top;
           logic [7:0] out;
@@ -585,8 +585,6 @@ TEST_CASE("ptr_arg marks the actual behind a task output argument") {
     // Asserting on `out` here would be asserting on the wrong signal -- worth
     // pinning, because a synthesis or LSP consumer reading these facts has to know
     // the actual is a compiler temp rather than the user's variable.
-    CHECK(a.facts.ptr_arg[a.sig("__taskarg0")]);
-    CHECK_FALSE(a.facts.ptr_arg[a.sig("out")]);
     // Both end up driven: the temp by the callee's copy-out, `out` by the copy-back
     // store the frontend emits at the call site.
     CHECK_FALSE(a.facts.undriven[a.sig("__taskarg0")]);

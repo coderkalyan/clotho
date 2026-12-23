@@ -19,6 +19,9 @@
 //   * Flat u32 "extra" side-table for variable-length / overflow operands and
 //     region bodies. Structs whose every field is a 4-byte handle are overlaid
 //     onto the buffer with std::bit_cast.
+//   * Each such record lists its members in `fields`, and a member's type says
+//     what it holds: the operand walk (Ir::for_each_operand) and the renumbering
+//     of handles (Ir::rebased) follow from the types.
 //
 // `Ir` is the immutable, finished product. `Builder` (Builder.h) owns the
 // growable build-time state and hands back an `Ir` from finish().
@@ -30,6 +33,7 @@
 #include <functional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -110,6 +114,26 @@ enum class Signal : uint32_t {};
 // Handle to a function in the enclosing module's function table; the callee of a
 // `call`. Resolved by the module, like Signal.
 enum class FunctionId : uint32_t {};
+// A signal that names only a layout (HandleFamily::Layout): some instance's
+// member, standing for that member of whichever instance a virtual interface
+// handle supplies.
+struct LayoutSignal {
+    Signal rep;
+
+    operator Signal() const {
+        return rep;
+    }
+};
+// The other module-table ids a body holds. Unscoped, so a reader indexes with
+// one directly; the types tell Ir::rebased which table each names.
+// Index into Module::monitors.
+enum MonitorId : uint32_t {};
+// An elaborated interface instance, by its InstanceScope id.
+enum IfaceScopeId : uint32_t {};
+// Index into Module::cover_types.
+enum CoverTypeId : uint32_t {};
+// The id of a `disable` target, or kNoDisableTarget / kDisableOwnTarget.
+enum DisableTarget : uint32_t {};
 
 // Which real math system function a `real_math` invokes (LRM §20.8.2, Table
 // 20-4). Each takes real operands and returns a real; the LRM requires each to
@@ -169,13 +193,43 @@ template<class T>
 concept ExtraPayload =
   std::is_trivially_copyable_v<T> && (sizeof(T) % sizeof(uint32_t) == 0) && std::has_unique_object_representations_v<T>;
 
-// Half-open range [start, end) of u32 words in the extra buffer. Doubles as a
-// region: a run of instruction indices in nested-execution order.
+// Half-open range [start, end) of u32 words in the extra buffer. As a member of
+// a record it is a region: a run of instruction indices in nested-execution
+// order.
 struct ExtraSlice {
     // First word covered by the slice.
     ExtraIndex start;
     // One past the last word covered by the slice.
     ExtraIndex end;
+};
+
+// A slice holding back-to-back T: Index for a run of SSA operands, FunctionId,
+// a record, or uint32_t for plain words.
+template<class T>
+struct ExtraRun : ExtraSlice {
+    using element = T;
+};
+
+// A value a region yields (a loop's predicate, a select_lazy branch's result).
+// It is defined inside that region, so it is no operand of the instruction that
+// holds the region.
+struct RegionValue {
+    Index value;
+
+    operator Index() const {
+        return value;
+    }
+};
+
+// The SSA value of a virtual interface handle a `wait` edge parks through (LRM
+// 25.9). Ir::for_each_operand does not report it; a pass that needs it reads the
+// edges.
+struct VifValue {
+    Index value;
+
+    operator Index() const {
+        return value;
+    }
 };
 
 // Decode a record written to an extra side-table by Builder::add_extra. Shared by
@@ -196,7 +250,7 @@ T decode_extra(std::span<const uint32_t> extra, ExtraIndex at) {
 // A slice of the extra table reinterpreted as a run of instruction indices.
 //
 // NOTE: viewing u32 extra words as enum-class handles (here and in
-// wait_edges) is formally an aliasing violation — an enum is not
+// decode_run) is formally an aliasing violation — an enum is not
 // aliasing-compatible with its underlying type ([basic.lval]). Accepted
 // deliberately: the representation is identical, every compiler this
 // builds on reads it as intended, and the alternative (per-element
@@ -208,15 +262,26 @@ inline std::span<const Index> decode_slice(std::span<const uint32_t> extra, Extr
     return { reinterpret_cast<const Index*>(extra.data() + a), b - a };
 }
 
+// A run viewed as its elements, like decode_slice.
+template<class T>
+std::span<const T> decode_run(std::span<const uint32_t> extra, ExtraRun<T> run) {
+    const auto a = static_cast<uint32_t>(run.start);
+    const auto b = static_cast<uint32_t>(run.end);
+
+    return { reinterpret_cast<const T*>(extra.data() + a), (b - a) / (sizeof(T) / sizeof(uint32_t)) };
+}
+
 // Extra payload for `strength_res`: the driver slot values and a parallel run
 // of packed per-driver (strength0<<8 | strength1) constants (one u32 word per
 // driver, low 16 bits used). `values` are the SSA operands; `strengths` are
 // compile-time constants read directly by the backend fold.
 struct StrengthResInfo {
     // The driver slot values, in driver order (the SSA operands).
-    ExtraSlice values;
+    ExtraRun<Index> values;
     // Packed (strength0<<8 | strength1) per driver, parallel to `values`.
-    ExtraSlice strengths;
+    ExtraRun<uint32_t> strengths;
+
+    static constexpr auto fields = std::tuple{ &StrengthResInfo::values, &StrengthResInfo::strengths };
 };
 
 // Extra payload for `select`: the two selected values (the condition is the op).
@@ -225,6 +290,8 @@ struct Select {
     Index a;
     // Value chosen when the condition is false.
     Index b;
+
+    static constexpr auto fields = std::tuple{ &Select::a, &Select::b };
 };
 
 // Extra payload for `store_nb_delay`: the sampled RHS value and the delay in
@@ -234,6 +301,8 @@ struct StoreNbDelayInfo {
     Index value;
     // Delay in scaled ticks before the store lands.
     Index delay;
+
+    static constexpr auto fields = std::tuple{ &StoreNbDelayInfo::value, &StoreNbDelayInfo::delay };
 };
 
 // One (trigger signal, edge) of a nonblocking intra-assignment event. Two u32
@@ -244,6 +313,8 @@ struct IntraTrigger {
     Signal signal;
     // Edge to trigger on (ir::Edge value).
     uint32_t edge;
+
+    static constexpr auto fields = std::tuple{ &IntraTrigger::signal, &IntraTrigger::edge };
 };
 
 // Extra payload for `store_nb_event`: the sampled RHS value, the repeat count
@@ -258,7 +329,10 @@ struct StoreNbEventInfo {
     // `@(a or b)` lists each, and the store matures on whichever brings the
     // countdown to zero FIRST -- it is then removed from the others (LRM 9.4.5's
     // "N occurrences of the event", where the event is the whole list).
-    ExtraSlice trigs;
+    ExtraRun<IntraTrigger> trigs;
+
+    static constexpr auto fields =
+      std::tuple{ &StoreNbEventInfo::value, &StoreNbEventInfo::count, &StoreNbEventInfo::trigs };
 };
 
 // Extra payload for `store_nb_gated`: a nonblocking assignment to a variable a
@@ -274,6 +348,9 @@ struct StoreNbGatedInfo {
     // The target's `assign_site` state signal, likewise, or kNoIndex when the
     // variable is no `assign` target.
     Index assign_site;
+
+    static constexpr auto fields =
+      std::tuple{ &StoreNbGatedInfo::value, &StoreNbGatedInfo::force_site, &StoreNbGatedInfo::assign_site };
 };
 
 // Extra payload for `part_select`: a constant [msb:lsb] slice of the base.
@@ -282,6 +359,8 @@ struct PartSelect {
     uint32_t msb;
     // Least-significant selected bit.
     uint32_t lsb;
+
+    static constexpr auto fields = std::tuple{ &PartSelect::msb, &PartSelect::lsb };
 };
 
 // Extra payload for `dyn_part_select`: a runtime-offset, constant-width slice of
@@ -294,6 +373,8 @@ struct DynPartSelect {
     Index offset;
     // Number of selected bits (constant).
     uint32_t width;
+
+    static constexpr auto fields = std::tuple{ &DynPartSelect::offset, &DynPartSelect::width };
 };
 
 // Extra payload for `elem_select`: a runtime element index into an unpacked
@@ -306,6 +387,8 @@ struct ElemSelect {
     // base's own type but not always its range: an element-wise copy between arrays of
     // different ranges indexes both in the range of one.
     Ref array_type;
+
+    static constexpr auto fields = std::tuple{ &ElemSelect::index, &ElemSelect::array_type };
 };
 
 // Extra payload for `arr_slice`: a constant-bounds slice of a fixed unpacked
@@ -319,6 +402,8 @@ struct ArrSlice {
     Ref slice_type;
     // 0-based storage position of the slice's first element in the base array.
     uint32_t first_pos;
+
+    static constexpr auto fields = std::tuple{ &ArrSlice::slice_type, &ArrSlice::first_pos };
 };
 
 // Extra payload for `agg_copy`: a whole-object blocking copy of one aggregate
@@ -331,6 +416,8 @@ struct AggCopyInfo {
     Index src;
     // The aggregate type (gives the storage size to copy).
     Ref type;
+
+    static constexpr auto fields = std::tuple{ &AggCopyInfo::src, &AggCopyInfo::type };
 };
 
 // Extra payload for `inside_set`: the `inside` operator's membership test of
@@ -342,13 +429,16 @@ struct AggCopyInfo {
 // `sel >= lo && sel <= hi`. All operands are pre-resized to the selector type.
 struct InsideSetInfo {
     // Singular member values (wildcard-equality tests).
-    ExtraSlice values;
+    ExtraRun<Index> values;
     // [lo, hi] range operand pairs, two indices per range.
-    ExtraSlice ranges;
+    ExtraRun<Index> ranges;
     // Nonzero when the ranges compare as signed numbers: the selector's type decides
     // (LRM 11.4.13 tests `sel >= lo && sel <= hi`, LRM 11.8.1). Chosen by the
     // frontend; equality against the singular members does not depend on it.
     uint32_t ranges_signed;
+
+    static constexpr auto fields =
+      std::tuple{ &InsideSetInfo::values, &InsideSetInfo::ranges, &InsideSetInfo::ranges_signed };
 };
 
 // Extra payload for `pow`: the exponent and the signedness of both operands, which
@@ -361,6 +451,8 @@ struct PowInfo {
     uint32_t base_signed;
     // Nonzero when the exponent is signed.
     uint32_t exp_signed;
+
+    static constexpr auto fields = std::tuple{ &PowInfo::exp, &PowInfo::base_signed, &PowInfo::exp_signed };
 };
 
 // Which equality an `agg_eq` computes (LRM 11.4.5). The two differ only at a leaf
@@ -381,6 +473,8 @@ struct AggEqInfo {
     // dynamic array or an associative array.
     Ref type;
     AggEqMode mode;
+
+    static constexpr auto fields = std::tuple{ &AggEqInfo::rhs, &AggEqInfo::type, &AggEqInfo::mode };
 };
 
 // Extra payload for `member_select`: a member of an unpacked struct (the base is
@@ -395,13 +489,17 @@ struct MemberSelect {
     uint32_t field_index;
     // The unpacked Kind::Struct type being accessed.
     Ref struct_type;
+
+    static constexpr auto fields = std::tuple{ &MemberSelect::field_index, &MemberSelect::struct_type };
 };
 
 // Extra payload for `iface_ref`: which elaborated interface instance a virtual
 // interface handle names, as its InstanceScope id. The backend maps the id to
 // that instance's runtime context record and yields its address.
 struct IfaceInst {
-    uint32_t scope;
+    IfaceScopeId scope;
+
+    static constexpr auto fields = std::tuple{ &IfaceInst::scope };
 };
 
 // Extra payload for `iface_signal`: which member of the interface definition is
@@ -410,7 +508,9 @@ struct IfaceInst {
 // members out identically, so the representative supplies the def-local field
 // index while the handle supplies the base. See docs/design/classes.md.
 struct IfaceMember {
-    Signal signal;
+    LayoutSignal signal;
+
+    static constexpr auto fields = std::tuple{ &IfaceMember::signal };
 };
 
 // Extra payload for `dyn_array_new` / `dyn_array_copy`: the tag's single
@@ -423,6 +523,8 @@ struct DynArrayArg {
     Index arg;
     // The interned DynArray type of the target.
     Ref array_type;
+
+    static constexpr auto fields = std::tuple{ &DynArrayArg::arg, &DynArrayArg::array_type };
 };
 
 // Extra payload for `dyn_array_new_init`: arr = new[size](src) (LRM 7.5.1) —
@@ -435,6 +537,9 @@ struct DynArrayNewInitInfo {
     Index src;
     // The interned DynArray type of the target.
     Ref array_type;
+
+    static constexpr auto fields =
+      std::tuple{ &DynArrayNewInitInfo::size, &DynArrayNewInitInfo::src, &DynArrayNewInitInfo::array_type };
 };
 
 // Extra payload for the one-operand queue tags (QueuePushBack / QueuePushFront
@@ -447,6 +552,8 @@ struct QueueArg {
     Index arg;
     // The interned Queue type of the target.
     Ref queue_type;
+
+    static constexpr auto fields = std::tuple{ &QueueArg::arg, &QueueArg::queue_type };
 };
 
 // Extra payload for `queue_insert`: q.insert(idx, e) inserts the element value
@@ -458,6 +565,9 @@ struct QueueInsertInfo {
     Index val;
     // The interned Queue type of the target.
     Ref queue_type;
+
+    static constexpr auto fields =
+      std::tuple{ &QueueInsertInfo::idx, &QueueInsertInfo::val, &QueueInsertInfo::queue_type };
 };
 
 // Extra payload for `queue_append_range`: append `src`'s live elements at
@@ -473,6 +583,9 @@ struct QueueSliceInfo {
     Index hi;
     // The interned Queue type of the target.
     Ref queue_type;
+
+    static constexpr auto fields =
+      std::tuple{ &QueueSliceInfo::src, &QueueSliceInfo::lo, &QueueSliceInfo::hi, &QueueSliceInfo::queue_type };
 };
 
 // Extra payload for the one-operand associative-array tags (AssocSelect,
@@ -485,6 +598,8 @@ struct AssocArg {
     // The interned Assoc type of the target (element = value, fields_id = key,
     // right = wildcard flag).
     Ref assoc_type;
+
+    static constexpr auto fields = std::tuple{ &AssocArg::arg, &AssocArg::assoc_type };
 };
 
 // Extra payload for `read_mem`: a $readmemh / $readmemb load of a file into an
@@ -499,7 +614,7 @@ struct AssocArg {
 // base value is `slice_base`, `base_type` the type of `target` it selects from, and
 // `type` the slice's own. A slice of a queue has runtime bounds as well, its first
 // and last indices `slice_base` and `slice_end` (kMemSliceQueue). `start` / `finish`
-// are optional address-bound operands (valid per `has_start` / `has_finish`). `hex`
+// are optional address-bound operands. An operand the form lacks is kNoIndex. `hex`
 // selects hex vs binary digits.
 struct ReadMemInfo {
     // The array lvalue the load names, or the one an indexed slice selects from.
@@ -508,11 +623,11 @@ struct ReadMemInfo {
     Index start;
     Index finish;
     // The base value of an indexed slice, or the first index of a queue slice, widened
-    // to its own signedness so that it reads as a signed number; unused unless `slice`
-    // is not kMemSliceNone.
+    // to its own signedness so that it reads as a signed number; kNoIndex when `slice`
+    // is kMemSliceNone.
     Index slice_base;
-    // The last index of a queue slice, widened as `slice_base` is; unused unless `slice`
-    // is kMemSliceQueue.
+    // The last index of a queue slice, widened as `slice_base` is; kNoIndex unless
+    // `slice` is kMemSliceQueue.
     Index slice_end;
     // The UnpackedArray type of the array the load fills.
     Ref type;
@@ -520,11 +635,12 @@ struct ReadMemInfo {
     Ref base_type;
     // 1 for $readmemh, 0 for $readmemb.
     uint32_t hex;
-    // Whether the start / finish operands are present.
-    uint32_t has_start;
-    uint32_t has_finish;
     // kMemSliceNone, kMemSliceUp (`+:`), kMemSliceDown (`-:`) or kMemSliceQueue.
     uint32_t slice;
+
+    static constexpr auto fields = std::tuple{ &ReadMemInfo::target,     &ReadMemInfo::start,     &ReadMemInfo::finish,
+                                               &ReadMemInfo::slice_base, &ReadMemInfo::slice_end, &ReadMemInfo::type,
+                                               &ReadMemInfo::base_type,  &ReadMemInfo::hex,       &ReadMemInfo::slice };
 };
 
 // How an indexed slice of the array a memory task loads is written (ReadMemInfo,
@@ -541,7 +657,9 @@ struct CallInfo {
     // Function being called, resolved against the module's function table.
     FunctionId func;
     // The argument value operands, in order.
-    ExtraSlice args;
+    ExtraRun<Index> args;
+
+    static constexpr auto fields = std::tuple{ &CallInfo::func, &CallInfo::args };
 };
 
 // Extra payload for `task_call`: the callee task plus one operand per formal, in
@@ -554,7 +672,9 @@ struct TaskCallInfo {
     // Task being called, resolved against the module's function table.
     FunctionId func;
     // One operand per formal, in order (value for input, lvalue for output/inout).
-    ExtraSlice args;
+    ExtraRun<Index> args;
+
+    static constexpr auto fields = std::tuple{ &TaskCallInfo::func, &TaskCallInfo::args };
 };
 
 // "Not an interface dispatch": VirtualCallInfo::iface_index of an ordinary
@@ -582,7 +702,13 @@ struct VirtualCallInfo {
     // pointer sits at body field 0 of a polymorphic class).
     Ref class_ref;
     // Argument value operands (this handle first, then the formals), like CallInfo.
-    ExtraSlice args;
+    ExtraRun<Index> args;
+
+    static constexpr auto fields = std::tuple{ &VirtualCallInfo::func,
+                                               &VirtualCallInfo::slot,
+                                               &VirtualCallInfo::iface_index,
+                                               &VirtualCallInfo::class_ref,
+                                               &VirtualCallInfo::args };
 };
 
 // Join discipline of a fork block (LRM 9.3.2). V1 implements Join only.
@@ -611,11 +737,13 @@ enum class ForkKind : uint32_t {
 // the children's ABIs identical. Empty for a fork in a process body, which is
 // every fork whose parent variables are module signals.
 struct ForkInfo {
-    // FunctionIds of the child bodies, stored as u32 (FunctionId is a u32 enum).
-    ExtraSlice children;
+    // FunctionIds of the child bodies.
+    ExtraRun<FunctionId> children;
     // Captured box-handle operands, one In formal per entry in every child.
-    ExtraSlice args;
-    ForkKind   kind;
+    ExtraRun<Index> args;
+    ForkKind        kind;
+
+    static constexpr auto fields = std::tuple{ &ForkInfo::children, &ForkInfo::args, &ForkInfo::kind };
 };
 
 // Which built-in `process` method (LRM 9.7) a ProcQuery / ProcCtl / ProcWait
@@ -653,11 +781,13 @@ struct ProcCtlInfo {
     // SSA operands, in order: the receiver handle (absent for `self`, `disable fork`
     // and `wait fork`, which name the calling thread), then the value argument of
     // `srandom` / `set_randstate`.
-    ExtraSlice args;
+    ExtraRun<Index> args;
     // Result type, for ProcQuery only: the `process` class Ref for Self, the 32-bit
     // enum for Status, the string type for RandstateGet. Invalid elsewhere.
     Ref    type = Ref::Invalid;
     ProcOp op   = ProcOp::Self;
+
+    static constexpr auto fields = std::tuple{ &ProcCtlInfo::args, &ProcCtlInfo::type, &ProcCtlInfo::op };
 };
 
 // Which functional-coverage primitive a CoverQuery / CoverCtl instruction
@@ -711,6 +841,9 @@ enum class CoverOp : uint32_t {
     TypeOptSetStr, // a string option
 };
 
+// CoverInfo::type_idx of an op that names no covergroup type.
+inline constexpr CoverTypeId kNoCoverType = static_cast<CoverTypeId>(UINT32_MAX);
+
 // Extra payload for the two coverage tags.
 struct CoverInfo {
     // SSA operands, in order: the covergroup handle (absent for the type-level and
@@ -722,15 +855,15 @@ struct CoverInfo {
     // path (an InstPath value, borrowed), which the report names the new instance
     // by. The path is an operand rather than part of the type, so the instances of
     // one module share their covergroup types.
-    ExtraSlice args;
+    ExtraRun<Index> args;
     // Result type, for CoverQuery only: the 64-bit handle type for New / Ctx /
     // First / Next, the real type for a coverage percentage, 32-bit signed for a
     // bin count. Invalid for CoverCtl.
     Ref type = Ref::Invalid;
-    // Which covergroup type in Module::cover_types this op addresses. Meaningful
-    // for New and the type-level queries; the instance ops read the type off the
-    // instance record instead.
-    uint32_t type_idx = 0;
+    // Which covergroup type in Module::cover_types this op addresses, or
+    // kNoCoverType when the op names none (cover_op_names_type): the instance ops
+    // read the type off the instance record instead.
+    CoverTypeId type_idx = kNoCoverType;
     // Which coverpoint of that type, for Hit, StartPoint and the coverpoint-level queries.
     uint32_t point = 0;
     CoverOp  op    = CoverOp::New;
@@ -742,11 +875,14 @@ struct CoverInfo {
     ExtraIndex text = {};
     // Length of that text in bytes.
     uint32_t text_len = 0;
+
+    static constexpr auto fields =
+      std::tuple{ &CoverInfo::args, &CoverInfo::type, &CoverInfo::type_idx, &CoverInfo::point,
+                  &CoverInfo::op,   &CoverInfo::text, &CoverInfo::text_len };
 };
 
 // Whether `op` names its covergroup type through CoverInfo::type_idx. The other
-// ops reach the type through the instance handle, or need none, and leave the
-// index unset -- so only these have a type for Ir::rebased to map.
+// ops reach the type through the instance handle, or need none.
 constexpr bool cover_op_names_type(CoverOp op) {
     switch (op) {
         case CoverOp::New:
@@ -813,13 +949,15 @@ struct SyncInfo {
     // SSA operands, in order: the queue's head-word lvalue, then its tail-word
     // lvalue. Both are ordinary members of the object's synthetic body, so the
     // backend needs no layout knowledge -- the frontend selects the field.
-    ExtraSlice args;
+    ExtraRun<Index> args;
     // Wait SITE identity within its body. A `Park` and the `Leave` that
     // discharges it carry the same site, which is how they share one
     // frame-resident node (the backend allocates one per site per body), so a
     // site means nothing outside the body that holds it.
     uint32_t site = 0;
     SyncOp   op   = SyncOp::Park;
+
+    static constexpr auto fields = std::tuple{ &SyncInfo::args, &SyncInfo::site, &SyncInfo::op };
 };
 
 // Extra payload for `cond`: the then / else regions (the condition is the op).
@@ -831,6 +969,8 @@ struct Regions {
     // Hint (1/0) that the condition is rarely true; biases backend branch
     // weights toward the else path (e.g. a violation check).
     uint32_t unlikely = 0;
+
+    static constexpr auto fields = std::tuple{ &Regions::then_, &Regions::else_, &Regions::unlikely };
 };
 
 // Extra payload for `select_lazy`: a value-producing conditional (the predicate
@@ -842,11 +982,14 @@ struct SelectLazy {
     // Instructions evaluated when the predicate is a definite 1.
     ExtraSlice then_;
     // Value produced by the then-branch.
-    Index then_val;
+    RegionValue then_val;
     // Instructions evaluated when the predicate is 0.
     ExtraSlice else_;
     // Value produced by the else-branch.
-    Index else_val;
+    RegionValue else_val;
+
+    static constexpr auto fields =
+      std::tuple{ &SelectLazy::then_, &SelectLazy::then_val, &SelectLazy::else_, &SelectLazy::else_val };
 };
 
 // Extra payload for `loop`. `cond` holds the instructions that recompute the
@@ -857,7 +1000,7 @@ struct LoopInfo {
     // Instructions recomputing the predicate at the top of each iteration.
     ExtraSlice cond;
     // The 1-bit predicate value, defined inside `cond`.
-    Index pred;
+    RegionValue pred;
     // Loop body, executed while the predicate is a definite 1.
     ExtraSlice body;
     // Per-iteration update, executed after the body (empty for while / forever).
@@ -865,6 +1008,9 @@ struct LoopInfo {
     // do-while (1/0): run the body once before the first predicate test. The
     // backend branches entry -> body instead of entry -> header (LRM 12.7.1).
     uint32_t bottom_test;
+
+    static constexpr auto fields =
+      std::tuple{ &LoopInfo::cond, &LoopInfo::pred, &LoopInfo::body, &LoopInfo::step, &LoopInfo::bottom_test };
 };
 
 // Extra payload for `named_block`: the block's statements, plus the label a
@@ -880,12 +1026,14 @@ struct BlockInfo {
     // per targeted block symbol, and slang gives every elaborated instance its
     // own StatementBlockSymbol, so one id already names one block IN one instance
     // -- there is no separate instance dimension to resolve.
-    uint32_t label;
+    DisableTarget label;
     // Whether some `disable` names this block from outside it (a sibling block, or
     // another process). Only such a block carries the occupant bookkeeping a
     // remote abort needs; a purely lexical target stays a bare region plus a
     // branch, as in V1.
     uint32_t remote;
+
+    static constexpr auto fields = std::tuple{ &BlockInfo::body, &BlockInfo::label, &BlockInfo::remote };
 };
 
 // A BlockInfo::remote / block-target id naming no target: the block is a purely
@@ -908,9 +1056,11 @@ inline constexpr uint64_t kGenDisableBump = uint64_t{ 1 } << 32;
 // match.
 struct SwitchArm {
     // Constant case-value keys selecting this arm (u64 each).
-    ExtraSlice keys;
+    ExtraRun<uint32_t> keys;
     // Statement region run on a match.
     ExtraSlice body;
+
+    static constexpr auto fields = std::tuple{ &SwitchArm::keys, &SwitchArm::body };
 };
 
 // Extra payload for `switch` (payload: op_extra -> SwitchInfo; the op is the
@@ -921,7 +1071,7 @@ struct SwitchArm {
 // range and falls to `default_`. `arms` is a run of SwitchArm records.
 struct SwitchInfo {
     // Run of SwitchArm records (each sizeof(SwitchArm)/4 words).
-    ExtraSlice arms;
+    ExtraRun<SwitchArm> arms;
     // Default region, run when no key matches (empty when the case had none).
     ExtraSlice default_;
     // Selector VALUE width, 1..64, or 0 when the frontend cannot state one and
@@ -945,6 +1095,12 @@ struct SwitchInfo {
     // the lowering already committed to; this makes the base slot a property of the
     // analysis precisely so that cannot happen here.
     uint32_t pragmas;
+
+    static constexpr auto fields = std::tuple{ &SwitchInfo::arms,
+                                               &SwitchInfo::default_,
+                                               &SwitchInfo::sel_width,
+                                               &SwitchInfo::sel_four,
+                                               &SwitchInfo::pragmas };
 };
 
 // One value operand of a format-family op ($display, $sformat, $sformatf, the
@@ -976,10 +1132,16 @@ struct DisplayInfo {
     // 1 => append a trailing newline ($display / $fdisplay); 0 => none.
     uint32_t newline;
     // Value operands consumed by the format specifiers.
-    ExtraSlice args;
+    ExtraRun<Index> args;
     // One word per operand of `args`: bit 0 is set when it prints as a signed
     // number, bit 1 when it is a FmtArg::is_time operand.
-    ExtraSlice signs;
+    ExtraRun<uint32_t> signs;
+
+    static constexpr auto fields = std::tuple{ &DisplayInfo::fmt,
+                                               &DisplayInfo::fmt_len,
+                                               &DisplayInfo::newline,
+                                               &DisplayInfo::args,
+                                               &DisplayInfo::signs };
 };
 
 // Extra payload for `finish`: a $finish / $stop. `arg` is the diagnostic level
@@ -994,6 +1156,8 @@ struct FinishInfo {
     uint32_t banner_len;
     // Diagnostic level (0/1/2), defaulting to 1 when the source omits it.
     uint32_t arg;
+
+    static constexpr auto fields = std::tuple{ &FinishInfo::banner, &FinishInfo::banner_len, &FinishInfo::arg };
 };
 
 // Extra payload for `case_viol`: a unique/priority violation report (LRM
@@ -1007,6 +1171,8 @@ struct CaseViolInfo {
     uint32_t banner_len;
     // Violation-message selector: 0 no-match, 1 overlap.
     uint32_t kind;
+
+    static constexpr auto fields = std::tuple{ &CaseViolInfo::banner, &CaseViolInfo::banner_len, &CaseViolInfo::kind };
 };
 
 // Extra payload naming a compiler-synthesized zero-formal task that some
@@ -1018,6 +1184,8 @@ struct StrobePendInfo {
     // The synthesized zero-formal task: a $strobe / $monitor format-args body,
     // or a concurrent assertion's action block.
     FunctionId func;
+
+    static constexpr auto fields = std::tuple{ &StrobePendInfo::func };
 };
 
 // Extra payload for `expect_wait`: which monitor's attempt the executing process
@@ -1029,7 +1197,9 @@ struct StrobePendInfo {
 // exactly as an assert's are, so the process that resumes needs to know only THAT
 // its attempt resolved -- never how.
 struct ExpectInfo {
-    uint32_t monitor = 0;
+    MonitorId monitor{};
+
+    static constexpr auto fields = std::tuple{ &ExpectInfo::monitor };
 };
 
 // Extra payload for `randc_next`: the state of one `randc` property's cycle (LRM
@@ -1038,13 +1208,15 @@ struct ExpectInfo {
 //
 // The RNG lvalue lives here rather than in a second payload slot because op_extra
 // holds exactly one operand plus one extra handle, and both lvalues are genuine
-// operands: Ir::operands() reports this one too, so a def-use walk sees the stream
-// the pick advances instead of just the bitmap it marks.
+// operands: Ir::for_each_operand reports this one too, so a def-use walk sees the
+// stream the pick advances instead of just the bitmap it marks.
 struct RandcInfo {
     // The object's xoshiro256++ state lvalue (4 x `bit [63:0]`, LRM 18.14.2).
     Index rng;
     // Values in one cycle: `1 << width`, with width <= 8 (wider randc is refused).
     uint32_t nvals;
+
+    static constexpr auto fields = std::tuple{ &RandcInfo::rng, &RandcInfo::nvals };
 };
 
 // Severity level of a `severity` instruction. Selects the diagnostic label the
@@ -1092,9 +1264,9 @@ struct SeverityInfo {
     // Deferral region: 0 immediate, 1 observed (#0), 2 final. See LRM 16.4.
     uint32_t defer;
     // Value operands consumed by the format specifiers.
-    ExtraSlice args;
+    ExtraRun<Index> args;
     // As DisplayInfo::signs.
-    ExtraSlice signs;
+    ExtraRun<uint32_t> signs;
     // The path of the instance the report is made in (an InstPath value), or
     // kNoIndex when `banner` already holds the whole banner.
     Index path;
@@ -1102,6 +1274,11 @@ struct SeverityInfo {
     ExtraIndex tail;
     // Length of that text in bytes; zero when `path` is kNoIndex.
     uint32_t tail_len;
+
+    static constexpr auto fields =
+      std::tuple{ &SeverityInfo::banner, &SeverityInfo::banner_len, &SeverityInfo::fmt,     &SeverityInfo::fmt_len,
+                  &SeverityInfo::level,  &SeverityInfo::defer,      &SeverityInfo::args,    &SeverityInfo::signs,
+                  &SeverityInfo::path,   &SeverityInfo::tail,       &SeverityInfo::tail_len };
 };
 
 // Extra payload for `fseek`: $fseek(fd, offset, operation) — the descriptor is
@@ -1111,6 +1288,8 @@ struct FseekInfo {
     Index offset;
     // Seek-origin operand (0/1/2 per C fseek whence).
     Index operation;
+
+    static constexpr auto fields = std::tuple{ &FseekInfo::offset, &FseekInfo::operation };
 };
 
 // Extra payload for `real_math_binary`: the second real operand plus the
@@ -1121,6 +1300,8 @@ struct RealMathBinaryInfo {
     Index rhs;
     // ir::RealMathOp value.
     uint32_t fn;
+
+    static constexpr auto fields = std::tuple{ &RealMathBinaryInfo::rhs, &RealMathBinaryInfo::fn };
 };
 
 // Extra payload for `dist_unary`: a one-parameter distribution function
@@ -1131,6 +1312,8 @@ struct DistUnaryInfo {
     Index p1;
     // ir::DistOp value.
     uint32_t fn;
+
+    static constexpr auto fields = std::tuple{ &DistUnaryInfo::p1, &DistUnaryInfo::fn };
 };
 
 // Extra payload for `dist_binary`: a two-parameter distribution function
@@ -1144,6 +1327,8 @@ struct DistBinaryInfo {
     Index p2;
     // ir::DistOp value.
     uint32_t fn;
+
+    static constexpr auto fields = std::tuple{ &DistBinaryInfo::p1, &DistBinaryInfo::p2, &DistBinaryInfo::fn };
 };
 
 // `SformatInfo::fmt_value` / `SformatfInfo::fmt_value` is absent: the format is
@@ -1179,9 +1364,9 @@ struct SformatInfo {
     // Format-string length in bytes.
     uint32_t fmt_len;
     // Value operands consumed by the format specifiers.
-    ExtraSlice args;
+    ExtraRun<Index> args;
     // As DisplayInfo::signs.
-    ExtraSlice signs;
+    ExtraRun<uint32_t> signs;
     // The format as a runtime STRING VALUE, for the $sformat form LRM §21.3.3
     // exempts from the literal-format rule; kNoFormatValue on the ordinary path,
     // where `fmt` / `fmt_len` carry the text instead. Never both.
@@ -1189,6 +1374,11 @@ struct SformatInfo {
     // Only read with `fmt_value`: with a constant format the frontend has already
     // scaled every %t operand (lower/Assign.cpp scale_to_ticks).
     TickScale tick_scale;
+
+    // The value arguments are walked before the destination and the format value.
+    static constexpr auto fields =
+      std::tuple{ &SformatInfo::args,    &SformatInfo::dst,   &SformatInfo::fmt_value, &SformatInfo::fmt,
+                  &SformatInfo::fmt_len, &SformatInfo::signs, &SformatInfo::tick_scale };
 };
 
 // Extra payload for `sformatf`: $sformatf (LRM §21.3.3) formats the value args
@@ -1200,13 +1390,17 @@ struct SformatfInfo {
     // Format-string length in bytes.
     uint32_t fmt_len;
     // Value operands consumed by the format specifiers.
-    ExtraSlice args;
+    ExtraRun<Index> args;
     // As DisplayInfo::signs.
-    ExtraSlice signs;
+    ExtraRun<uint32_t> signs;
     // As SformatInfo::fmt_value.
     Index fmt_value;
     // As SformatInfo::tick_scale.
     TickScale tick_scale;
+
+    static constexpr auto fields =
+      std::tuple{ &SformatfInfo::fmt,   &SformatfInfo::fmt_len,   &SformatfInfo::args,
+                  &SformatfInfo::signs, &SformatfInfo::fmt_value, &SformatfInfo::tick_scale };
 };
 
 // Extra payload for `fscanf` / `sscanf` (LRM §21.3.4): parse `source` per the
@@ -1221,37 +1415,42 @@ struct ScanfInfo {
     // Source operand: an FD value (Fscanf) or a packed string value (Sscanf).
     Index source;
     // Output lvalue operands, one per conversion, in order.
-    ExtraSlice args;
+    ExtraRun<Index> args;
     // First extra word of the packed conversion characters, one byte per output in
     // `args`: the conversion each is scanned by (`d`, `s`, ...).
     ExtraIndex convs;
+
+    // The outputs are walked before the source.
+    static constexpr auto fields =
+      std::tuple{ &ScanfInfo::fmt, &ScanfInfo::fmt_len, &ScanfInfo::args, &ScanfInfo::source, &ScanfInfo::convs };
 };
 
 // Extra payload for `fread_mem`: $fread(mem, fd[, start[, count]]) reads raw bytes
 // into the unpacked array `mem` names (LRM 21.3.4.4). The fd value is the
 // instruction's `op`; `target`, `type`, `slice_base`, `slice_end`, `base_type` and
 // `slice` name the array exactly as ReadMemInfo does, and `start` / `count` are
-// optional address / word-count operands (valid per has_*) over its highest dimension.
+// optional address / word-count operands over its highest dimension.
 struct FreadMemInfo {
     // The array lvalue the load names, or the one an indexed slice selects from.
     Index target;
     // Optional first-address and max-word-count operands.
     Index start;
     Index count;
-    // The base value of an indexed slice, or the first index of a queue slice; unused
-    // unless `slice` is not kMemSliceNone.
+    // The base value of an indexed slice, or the first index of a queue slice; kNoIndex
+    // when `slice` is kMemSliceNone.
     Index slice_base;
-    // The last index of a queue slice; unused unless `slice` is kMemSliceQueue.
+    // The last index of a queue slice; kNoIndex unless `slice` is kMemSliceQueue.
     Index slice_end;
     // The UnpackedArray type of the array the load fills.
     Ref type;
     // The UnpackedArray type of `target` for an indexed slice, else unused.
     Ref base_type;
-    // Whether the start / count operands are present.
-    uint32_t has_start;
-    uint32_t has_count;
     // kMemSliceNone, kMemSliceUp (`+:`), kMemSliceDown (`-:`) or kMemSliceQueue.
     uint32_t slice;
+
+    static constexpr auto fields =
+      std::tuple{ &FreadMemInfo::target,    &FreadMemInfo::start, &FreadMemInfo::count,     &FreadMemInfo::slice_base,
+                  &FreadMemInfo::slice_end, &FreadMemInfo::type,  &FreadMemInfo::base_type, &FreadMemInfo::slice };
 };
 
 // Extra payload for `test_plusargs`: $test$plusargs(str) (LRM §21.6). `str` is
@@ -1262,6 +1461,8 @@ struct TestPlusArgsInfo {
     ExtraIndex str;
     // Query-string length in bytes.
     uint32_t str_len;
+
+    static constexpr auto fields = std::tuple{ &TestPlusArgsInfo::str, &TestPlusArgsInfo::str_len };
 };
 
 // Extra payload for `value_plusargs`: $value$plusargs(user_string, var) (LRM
@@ -1279,6 +1480,9 @@ struct ValuePlusArgsInfo {
     uint32_t prefix_len;
     // Lowercase format conversion character ('d'/'o'/'b'/'h'/'s').
     uint32_t conv;
+
+    static constexpr auto fields =
+      std::tuple{ &ValuePlusArgsInfo::prefix, &ValuePlusArgsInfo::prefix_len, &ValuePlusArgsInfo::conv };
 };
 
 // Extra payload for `timeformat`: a $timeformat system task. `units`,
@@ -1299,6 +1503,10 @@ struct TimeFormatInfo {
     uint32_t suffix_len;
     // A string operand holding the suffix, or kNoFormatValue for the literal.
     Index suffix_value;
+
+    static constexpr auto fields =
+      std::tuple{ &TimeFormatInfo::units,  &TimeFormatInfo::precision,  &TimeFormatInfo::min_width,
+                  &TimeFormatInfo::suffix, &TimeFormatInfo::suffix_len, &TimeFormatInfo::suffix_value };
 };
 
 // Extra payload for `str_putc`: s[i] = c / s.putc(i, c). The string lvalue is
@@ -1308,6 +1516,8 @@ struct StrPutcInfo {
     Index index;
     // Character value operand (low 8 bits used).
     Index ch;
+
+    static constexpr auto fields = std::tuple{ &StrPutcInfo::index, &StrPutcInfo::ch };
 };
 
 // Extra payload for `str_substr`: s.substr(i, j). The source string is the op;
@@ -1317,6 +1527,8 @@ struct StrSubstrInfo {
     Index i;
     // Last selected position operand (inclusive).
     Index j;
+
+    static constexpr auto fields = std::tuple{ &StrSubstrInfo::i, &StrSubstrInfo::j };
 };
 
 // One row of an enum's name table: a member value (low 64 bits) and its source
@@ -1332,13 +1544,16 @@ struct EnumNameEntry {
     ExtraIndex name_at;
     // Name length in bytes.
     uint32_t name_len;
+
+    static constexpr auto fields =
+      std::tuple{ &EnumNameEntry::val_at, &EnumNameEntry::val_len, &EnumNameEntry::name_at, &EnumNameEntry::name_len };
 };
 
 // Extra payload for `enum_name`: the enum's member table, a run of back-to-back
 // EnumNameEntry records the runtime scans for a value match.
 struct EnumNameInfo {
     // The member rows, as back-to-back EnumNameEntry records.
-    ExtraSlice entries;
+    ExtraRun<EnumNameEntry> entries;
     // 1 when a value matching no member renders as a decimal leaf rather than ""
     // — LRM 21.2.1.6's rule for `%p` of an enum, against LRM 6.19.2's "" for
     // `.name()`.
@@ -1346,6 +1561,9 @@ struct EnumNameInfo {
     // Nonzero when the enum's base type is signed, so the decimal fallback prints
     // a negative value with its sign.
     uint32_t is_signed;
+
+    static constexpr auto fields =
+      std::tuple{ &EnumNameInfo::entries, &EnumNameInfo::fmt_fallback, &EnumNameInfo::is_signed };
 };
 
 // One member of a tagged union's name table, in tag order (its slang
@@ -1355,6 +1573,8 @@ struct TaggedNameEntry {
     ExtraIndex name_at;
     // Name length in bytes.
     uint32_t name_len;
+
+    static constexpr auto fields = std::tuple{ &TaggedNameEntry::name_at, &TaggedNameEntry::name_len };
 };
 
 // Extra payload for `tagged_check`: everything the LRM 11.9 diagnostic needs
@@ -1371,7 +1591,13 @@ struct TaggedCheckInfo {
     ExtraIndex name_at;
     uint32_t   name_len;
     // Every member name in tag order, as back-to-back TaggedNameEntry records.
-    ExtraSlice names;
+    ExtraRun<TaggedNameEntry> names;
+
+    static constexpr auto fields = std::tuple{ &TaggedCheckInfo::expected,
+                                               &TaggedCheckInfo::is_write,
+                                               &TaggedCheckInfo::name_at,
+                                               &TaggedCheckInfo::name_len,
+                                               &TaggedCheckInfo::names };
 };
 
 // One member of a tagged union's `%p` format table, in tag order.
@@ -1387,6 +1613,11 @@ struct TaggedFmtEntry {
     // Nonzero when the member's type is signed, so its decimal payload prints with
     // a sign (21.2.1.6 prints a singular element as it would print unformatted).
     uint32_t is_signed;
+
+    static constexpr auto fields = std::tuple{ &TaggedFmtEntry::name_at,
+                                               &TaggedFmtEntry::name_len,
+                                               &TaggedFmtEntry::width,
+                                               &TaggedFmtEntry::is_signed };
 };
 
 // Extra payload for `tagged_fmt_p`: what the runtime needs to render a tagged
@@ -1398,7 +1629,10 @@ struct TaggedFmtInfo {
     // High discriminant bits; 0 for a single-member tagged union.
     uint32_t tag_bits;
     // One entry per member, in tag order, as back-to-back TaggedFmtEntry records.
-    ExtraSlice members;
+    ExtraRun<TaggedFmtEntry> members;
+
+    static constexpr auto fields =
+      std::tuple{ &TaggedFmtInfo::width, &TaggedFmtInfo::tag_bits, &TaggedFmtInfo::members };
 };
 
 // Which 4-state bit values a CountBits op tallies (LRM 20.9 $countbits control
@@ -1416,6 +1650,8 @@ enum CountBitsClass : uint32_t {
 struct CountBitsInfo {
     // OR of CountBitsClass bits.
     uint32_t mask;
+
+    static constexpr auto fields = std::tuple{ &CountBitsInfo::mask };
 };
 
 // Extra payload for `wait`: one (signal, edge) event of an intra-body event
@@ -1440,7 +1676,9 @@ struct WaitEdge {
     // SSA value of the handle. `signal` is then a representative of the member and
     // this names the instance whose waiter list the park goes onto. Same sentinel
     // and same defaulting rule as `handle`, with which it is mutually exclusive.
-    Index inst = static_cast<Index>(~uint32_t{ 0 });
+    VifValue inst = { static_cast<Index>(~uint32_t{ 0 }) };
+
+    static constexpr auto fields = std::tuple{ &WaitEdge::signal, &WaitEdge::edge, &WaitEdge::handle, &WaitEdge::inst };
 };
 
 // `WaitEdge::handle` is absent: this wait names its signal directly.
@@ -1451,7 +1689,9 @@ inline constexpr Index kNoWaitHandle = static_cast<Index>(~uint32_t{ 0 });
 // packed WaitEdge records (each two words wide) in the extra buffer.
 struct WaitInfo {
     // The (signal, edge) events, as back-to-back WaitEdge records.
-    ExtraSlice events;
+    ExtraRun<WaitEdge> events;
+
+    static constexpr auto fields = std::tuple{ &WaitInfo::events };
 };
 
 // Extra payload for `event_trigger_nb_delayed` (`->> #d e`): the target event
@@ -1465,62 +1705,10 @@ struct EventDetachInfo {
     uint32_t edge;
     // Number of occurrences before the trigger fires (1 for the bare form).
     uint32_t count;
-};
 
-static_assert(ExtraPayload<ExtraSlice>);
-static_assert(ExtraPayload<CallInfo>);
-static_assert(ExtraPayload<TaskCallInfo>);
-static_assert(ExtraPayload<VirtualCallInfo>);
-static_assert(ExtraPayload<ForkInfo>);
-static_assert(ExtraPayload<Select>);
-static_assert(ExtraPayload<PartSelect>);
-static_assert(ExtraPayload<DynPartSelect>);
-static_assert(ExtraPayload<ElemSelect>);
-static_assert(ExtraPayload<ArrSlice>);
-static_assert(ExtraPayload<MemberSelect>);
-static_assert(ExtraPayload<AggCopyInfo>);
-static_assert(ExtraPayload<AggEqInfo>);
-static_assert(ExtraPayload<InsideSetInfo>);
-static_assert(ExtraPayload<DynArrayArg>);
-static_assert(ExtraPayload<DynArrayNewInitInfo>);
-static_assert(ExtraPayload<QueueArg>);
-static_assert(ExtraPayload<QueueInsertInfo>);
-static_assert(ExtraPayload<QueueSliceInfo>);
-static_assert(ExtraPayload<AssocArg>);
-static_assert(ExtraPayload<ReadMemInfo>);
-static_assert(ExtraPayload<Regions>);
-static_assert(ExtraPayload<LoopInfo>);
-static_assert(ExtraPayload<SwitchArm>);
-static_assert(ExtraPayload<SwitchInfo>);
-static_assert(ExtraPayload<DisplayInfo>);
-static_assert(ExtraPayload<FinishInfo>);
-static_assert(ExtraPayload<CaseViolInfo>);
-static_assert(ExtraPayload<StrobePendInfo>);
-static_assert(ExtraPayload<ExpectInfo>);
-static_assert(ExtraPayload<RandcInfo>);
-static_assert(ExtraPayload<SeverityInfo>);
-static_assert(ExtraPayload<FseekInfo>);
-static_assert(ExtraPayload<RealMathBinaryInfo>);
-static_assert(ExtraPayload<DistUnaryInfo>);
-static_assert(ExtraPayload<DistBinaryInfo>);
-static_assert(ExtraPayload<SformatInfo>);
-static_assert(ExtraPayload<SformatfInfo>);
-static_assert(ExtraPayload<ScanfInfo>);
-static_assert(ExtraPayload<FreadMemInfo>);
-static_assert(ExtraPayload<TimeFormatInfo>);
-static_assert(ExtraPayload<WaitEdge>);
-static_assert(ExtraPayload<WaitInfo>);
-static_assert(ExtraPayload<StrPutcInfo>);
-static_assert(ExtraPayload<StrSubstrInfo>);
-static_assert(ExtraPayload<EnumNameEntry>);
-static_assert(ExtraPayload<EnumNameInfo>);
-static_assert(ExtraPayload<TaggedNameEntry>);
-static_assert(ExtraPayload<TaggedCheckInfo>);
-static_assert(ExtraPayload<TaggedFmtEntry>);
-static_assert(ExtraPayload<TaggedFmtInfo>);
-static_assert(ExtraPayload<CountBitsInfo>);
-static_assert(ExtraPayload<TestPlusArgsInfo>);
-static_assert(ExtraPayload<ValuePlusArgsInfo>);
+    static constexpr auto fields =
+      std::tuple{ &EventDetachInfo::signal, &EventDetachInfo::edge, &EventDetachInfo::count };
+};
 
 // The VCD control a `dump_control` performs: $dumpoff, $dumpon, $dumpall,
 // $dumpflush (payload: imm).
@@ -1539,7 +1727,7 @@ struct Inst {
 #undef OPCODE
     };
 
-    // Which union member a tag activates. Drives payload_kind() / operands().
+    // Which union member a tag activates. Drives payload_kind() / for_each_operand().
     enum class PayloadKind : uint8_t {
         None,
         // The label member: a lexical branch target, not an SSA operand.
@@ -1558,6 +1746,8 @@ struct Inst {
         Repl,
         // The op_imm member: one operand plus a 32-bit immediate.
         OpImm,
+        // The op_monitor member: one operand plus a monitor.
+        OpMonitor,
         OpExtra,
         Extra,
         Call,
@@ -1580,7 +1770,7 @@ struct Inst {
         // Label of the enclosing NamedBlock a `disable` leaves (disable). Not an
         // operand: the target is a lexical region, resolved by the backend
         // against the stack of blocks it is currently inside.
-        uint32_t label;
+        DisableTarget label;
         // Time-unit multiplier for sim_time: $time returns the wheel tick count
         // rounded down by this to the calling module's time unit. 1 == unitless.
         uint64_t scale;
@@ -1635,6 +1825,13 @@ struct Inst {
             // Tag-defined immediate.
             uint32_t imm;
         } op_imm;
+        // One operand plus the monitor it serves (expect_wake).
+        struct {
+            // The operand value.
+            Index op;
+            // Index into Module::monitors.
+            MonitorId monitor;
+        } op_monitor;
         // Primary operand plus a handle to an extra struct (select, part_select, cond).
         struct {
             // Condition / base operand.
@@ -1747,7 +1944,7 @@ struct OpcodeInfo {
 
 // Indexed by Inst::Tag.
 inline constexpr OpcodeInfo opcode_table[] = {
-#define OPCODE(tag, name, payload, effects) { name, Inst::PayloadKind::payload, effects },
+#define OPCODE(tag, name, payload, effects, ...) { name, Inst::PayloadKind::payload, effects },
 #include "Opcodes.def"
 #undef OPCODE
 };
@@ -1771,235 +1968,125 @@ constexpr TagInfo tag_info(Inst::Tag tag) {
     return opcode_table[static_cast<size_t>(tag)].effects;
 }
 
-// How Ir::operands() reads the SSA operands of a PayloadKind::Extra tag.
-//
-// PayloadKind says which union member a tag activates, but every Extra tag
-// activates the same one (`extra`) while pointing at a different record, so it
-// cannot say how to decode that record. This table supplies the missing half.
-// Guessing is unsound: an ExtraSlice is a {start, end} pair, so decoding a
-// record that is not one yields a span over unrelated words -- either far out
-// of bounds (FinishInfo's {banner, banner_len} with len < banner wraps to a
-// huge count) or, worse, quietly in bounds and meaningless (ForkInfo's
-// children are FunctionIds, LoopInfo's cond is a region).
-enum class ExtraOperandShape : uint8_t {
-    // Not an Extra-payload tag; operands come from the payload member instead.
-    // Never observed for a real Extra tag -- see the static_assert below.
-    NotExtra,
-    // The record holds no SSA operands: regions, FunctionIds, packed bytes or
-    // constants only.
-    None,
-    // `extra` is a bare ExtraSlice that is itself the operand run.
-    SliceIsOperands,
-    // `extra` is a StrengthResInfo whose `values` slice is the operand run.
-    StrengthResValues,
-    // `extra` is a ForkInfo whose `args` slice is the operand run (the captured
-    // frame lvalues each child aliases); `children` are FunctionIds, not operands.
-    ForkArgs,
-    // `extra` is a ProcCtlInfo whose `args` slice is the operand run (the receiver
-    // handle, then any value argument); the op selector and result type are not.
-    ProcArgs,
-    // `extra` is a SyncInfo whose `args` slice is the operand run (the queue's
-    // head-word and tail-word lvalues); the site id and op selector are not.
-    SyncArgs,
-    // `extra` is a CoverInfo whose `args` slice is the operand run (the covergroup
-    // handle, then the op's value arguments); the type index, coverpoint index, op
-    // selector and result type are not.
-    CoverArgs,
-};
+// Whether a payload of this kind points at a record in the extra buffer.
+constexpr bool has_record(Inst::PayloadKind kind) {
+    using K = Inst::PayloadKind;
+    switch (kind) {
+        case K::OpExtra:
+        case K::Extra:
+        case K::Call:
+        case K::CallVirtual:
+        case K::TaskCall:
+        case K::Display:
+        case K::FDisplay:
+        case K::TimeFormat:
+        case K::Wait:
+        case K::Sformat:
+        case K::Sformatf:
+        case K::Scanf:
+        case K::Severity:
+            return true;
+        case K::None:
+        case K::Label:
+        case K::Scale:
+        case K::Imm:
+        case K::Ref:
+        case K::Signal:
+        case K::Unary:
+        case K::Binary:
+        case K::OpType:
+        case K::Arg:
+        case K::Local:
+        case K::Repl:
+        case K::OpImm:
+        case K::OpMonitor:
+            return false;
+    }
+    return false;
+}
 
-// Constexpr for the same reason as payload_kind(): operand walks inline it.
-constexpr ExtraOperandShape extra_operand_shape(Inst::Tag tag) {
-    using T = Inst::Tag;
-    using S = ExtraOperandShape;
+// Where that record is.
+constexpr ExtraIndex record_at(Inst::PayloadKind kind, const Inst::Payload& p) {
+    return kind == Inst::PayloadKind::OpExtra || kind == Inst::PayloadKind::FDisplay ? p.op_extra.extra : p.extra;
+}
+
+// Whether no member of `T` is left out. A record decodes from the extra buffer and its
+// `fields` names every member -- it has no padding, so a missing one leaves the sizes
+// short -- and so do the records its runs hold.
+template<class T>
+constexpr bool fields_complete() {
+    if constexpr (requires { T::fields; }) {
+        return ExtraPayload<T> &&
+               std::apply(
+                 []<class... M>(M T::*...) { return (sizeof(M) + ...) == sizeof(T) && (fields_complete<M>() && ...); },
+                 T::fields);
+    } else if constexpr (requires { typename T::element; }) {
+        using E = typename T::element;
+        if constexpr (std::is_class_v<E>) {
+            return requires { E::fields; } && fields_complete<E>();
+        } else {
+            return true;
+        }
+    } else {
+        return true;
+    }
+}
+
+// What a row of Opcodes.def can name: a record, or a bare run.
+template<class R>
+concept ExtraRecord = (requires { R::fields; } || requires { typename R::element; }) && fields_complete<R>();
+
+#define OPCODE(tag, name, payload, effects, ...)                                                            \
+    static_assert(has_record(Inst::PayloadKind::payload) == (false __VA_OPT__(|| true)),                    \
+                  name ": a row names a record exactly when its payload points at one");                    \
+    __VA_OPT__(static_assert(ExtraRecord<__VA_ARGS__>, name ": the record's `fields` lists every member");)
+#include "Opcodes.def"
+#undef OPCODE
+
+// fn(std::type_identity<R>{}) for the record R that the payload of `tag` points at.
+template<class Fn>
+constexpr void with_record(Inst::Tag tag, Fn&& fn) {
     switch (tag) {
-        case T::Concat:
-        case T::WireRes:
-        case T::WandRes:
-        case T::WorRes:
-            return S::SliceIsOperands;
-        case T::StrengthRes:
-            return S::StrengthResValues;
-        // fork: the children are FunctionIds, but the captured frame lvalues a
-        // child aliases through its ref formals ARE operands (ForkInfo::args).
-        case T::Fork:
-            return S::ForkArgs;
-        // process control: the receiver handle and any value argument are operands;
-        // the op selector and result type are not.
-        case T::ProcQuery:
-        case T::ProcCtl:
-        case T::ProcWait:
-            return S::ProcArgs;
-        // wait queue: the two queue-word lvalues are operands; the site and op are
-        // not.
-        case T::SyncWait:
-        case T::SyncCtl:
-            return S::SyncArgs;
-        // functional coverage: the handle and the op's value arguments are operands;
-        // the type / coverpoint indices and the op selector are not.
-        case T::CoverQuery:
-        case T::CoverCtl:
-            return S::CoverArgs;
-        // loop: the predicate and regions are not top-level operands (the
-        // predicate is defined inside the cond region, walked via region()).
-        case T::Loop:
-        // named_block: a body region and a label, no operands.
-        case T::NamedBlock:
-        // strobe_pend / monitor_set / reactive_pend: the target is a FunctionId;
-        // the deferred body re-evaluates its own args.
-        case T::StrobePend:
-        case T::ReactivePend:
-        case T::MonitorSet:
-        // expect_wait: a monitor index only.
-        case T::ExpectWait:
-        // iface_ref: a scope id only.
-        case T::IfaceRef:
-        // finish / case_viol / test_plusargs: banner / query bytes only.
-        case T::Finish:
-        case T::CaseViol:
-        case T::TestPlusArgs:
-            return S::None;
+#define OPCODE(op, name, payload, effects, ...)                                     \
+    __VA_OPT__(case Inst::Tag::op : fn(std::type_identity<__VA_ARGS__>{}); return;)
+#include "Opcodes.def"
+#undef OPCODE
         default:
-            return S::NotExtra;
+            return;
     }
 }
 
-// A new Extra tag must be classified above. The default arm is deliberately
-// safe rather than exhaustive -- listing all 200-odd non-Extra tags would just
-// restate payload_kind() -- so this is what turns forgetting one into a build
-// break instead of a fabricated operand span.
-constexpr bool extra_operand_shapes_total() {
-    for (unsigned v = 0; v < std::size(opcode_table); ++v) {
-        const auto tag = static_cast<Inst::Tag>(v);
-        if (payload_kind(tag) == Inst::PayloadKind::Extra && extra_operand_shape(tag) == ExtraOperandShape::NotExtra) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-static_assert(extra_operand_shapes_total(), "every PayloadKind::Extra tag needs an extra_operand_shape() case");
-
-// Operands a tag carries that `Ir::operands` cannot put in its single span.
-//
-// operands() returns one `std::span`, so a tag whose variadic run lives in the
-// extra buffer cannot also expose a scalar that lives elsewhere -- the two are
-// not contiguous and copying the run out is the cost the zero-copy view exists
-// to avoid. Seven tags are in that position. This table names what each one keeps
-// back, and `Ir::for_each_operand` visits it, so a walk that must see every use
-// (def-use, liveness, DCE) has a total interface while the span stays fast.
-//
-// Two tails are CONDITIONAL -- WaitHandles (an edge may name its signal directly)
-// and SformatfFmt (the format is a value only for the runtime-format form) -- so
-// a tail-classified tag does not always contribute an operand.
-enum class ExtraOperandTail : uint8_t {
-    // operands() is already total for this tag.
-    None,
-    // + payload.op_extra.op: the file descriptor of fdisplay / monitor_emit,
-    // whose variadic value args occupy the span.
-    Descriptor,
-    // + SformatInfo::dst: $sformat's destination lvalue. An lvalue IS an
-    // operand by this codebase's convention -- Store's lhs, AggCopy's op/src
-    // and every queue handle are all reported. Plus SformatInfo::fmt_value when
-    // the format is a runtime string value rather than constant bytes.
-    SformatDst,
-    // + SformatfInfo::fmt_value, when $sformatf's format is a runtime string
-    // value. $sformatf has no destination operand -- its result IS the value --
-    // so this is the whole tail.
-    SformatfFmt,
-    // + ScanfInfo::source: the string or descriptor being scanned. The span
-    // holds the output lvalues.
-    ScanfSource,
-    // + InsideSetInfo::values and ::ranges: `inside`'s member and [lo:hi]
-    // range operands, two slices, neither of which is the span (which holds
-    // only the selector, payload.op_extra.op).
-    InsideSetMembers,
-    // + WaitInfo::events[k].handle for each event edge that carries one. The
-    // handles are strided three words apart inside the packed WaitEdge run, so
-    // they are not a slice and cannot be a span.
-    WaitHandles,
-    // + SeverityInfo::path, when the report's banner names the instance it is
-    // made in: an InstPath value, read at run time.
-    SeverityPath,
-    // + ReadMemInfo::slice_base / FreadMemInfo::slice_base: the runtime base of an
-    // indexed slice of the array a memory task loads, when it has one, and with
-    // ::slice_end the last index of a slice of a queue. The span holds the filename or
-    // descriptor, the target lvalue and the optional address operands.
-    MemSliceBase,
-};
-
-// Constexpr for the same reason as extra_operand_shape(): operand walks inline
-// it. Same fail-closed shape too -- a short case list plus a default, with the
-// static_assert below turning a missed tag into a build break.
-constexpr ExtraOperandTail extra_operand_tail(Inst::Tag tag) {
-    using T = Inst::Tag;
-    using E = ExtraOperandTail;
-    switch (tag) {
-        case T::FDisplay:
-        case T::MonitorEmit:
-            return E::Descriptor;
-        case T::Sformat:
-            return E::SformatDst;
-        case T::Fscanf:
-        case T::Sscanf:
-            return E::ScanfSource;
-        case T::Sformatf:
-            return E::SformatfFmt;
-        case T::InsideSet:
-            return E::InsideSetMembers;
-        case T::Wait:
-            return E::WaitHandles;
-        case T::Severity:
-            return E::SeverityPath;
-        case T::ReadMem:
-        case T::FreadMem:
-            return E::MemSliceBase;
-        default:
-            return E::None;
+// fn(member) for each member of `record`, in the order its `fields` lists them. A bare
+// run that is itself the record (concat's parts) is its one member.
+template<class R, class Fn>
+constexpr void for_each_field(R& record, Fn&& fn) {
+    if constexpr (requires { record.fields; }) {
+        std::apply([&](auto... member) { (fn(record.*member), ...); }, record.fields);
+    } else {
+        fn(record);
     }
 }
 
-// Four of the five tails are implied by the payload kind, so they can be
-// checked as a biconditional: a new tag on PayloadKind::FDisplay / Sformat /
-// Sformatf / Scanf fails the build until it is classified, and a tag wrongly
-// given one of those tails fails too. InsideSetMembers is tag-specific
-// (InsideSet shares PayloadKind::OpExtra with ~40 others), so it gets the
-// one-way check.
-constexpr bool extra_operand_tails_total() {
-    for (unsigned v = 0; v < std::size(opcode_table); ++v) {
-        const auto tag  = static_cast<Inst::Tag>(v);
-        const auto tail = extra_operand_tail(tag);
-        const auto kind = payload_kind(tag);
-
-        if ((kind == Inst::PayloadKind::FDisplay) != (tail == ExtraOperandTail::Descriptor)) {
-            return false;
+// fn(Index) for each operand a record holds: an Index member other than kNoIndex, a run
+// of them, and those of the records in its runs.
+template<class R, class Fn>
+void for_each_record_operand(const R& record, std::span<const uint32_t> extra, Fn& fn) {
+    for_each_field(record, [&]<class T>(const T& field) {
+        if constexpr (std::is_same_v<T, Index>) {
+            if (field != kNoIndex) {
+                fn(field);
+            }
+        } else if constexpr (std::is_same_v<T, ExtraRun<Index>>) {
+            for (const Index op : decode_slice(extra, field)) {
+                fn(op);
+            }
+        } else if constexpr (requires { T::element::fields; }) {
+            for (const auto& element : decode_run(extra, field)) {
+                for_each_record_operand(element, extra, fn);
+            }
         }
-        if ((kind == Inst::PayloadKind::Sformat) != (tail == ExtraOperandTail::SformatDst)) {
-            return false;
-        }
-        if ((kind == Inst::PayloadKind::Scanf) != (tail == ExtraOperandTail::ScanfSource)) {
-            return false;
-        }
-        if ((kind == Inst::PayloadKind::Sformatf) != (tail == ExtraOperandTail::SformatfFmt)) {
-            return false;
-        }
-        if ((kind == Inst::PayloadKind::Severity) != (tail == ExtraOperandTail::SeverityPath)) {
-            return false;
-        }
-        if (tail == ExtraOperandTail::InsideSetMembers && tag != Inst::Tag::InsideSet) {
-            return false;
-        }
-        if (tail == ExtraOperandTail::MemSliceBase && tag != Inst::Tag::ReadMem && tag != Inst::Tag::FreadMem) {
-            return false;
-        }
-    }
-
-    return true;
+    });
 }
-
-static_assert(extra_operand_tails_total(),
-              "a tag on PayloadKind::FDisplay / Sformat / Sformatf / Scanf needs its "
-              "extra_operand_tail() case");
 
 // Whether `tag` converts an integral value to another width or domain without
 // otherwise changing it: the instructions a pass looks through to find the value.
@@ -2231,135 +2318,87 @@ public:
         return s;
     }
 
-    // The (signal, edge) events of a `wait` instruction's WaitInfo, in order,
-    // viewed directly over the extra buffer: WaitEdge is two u32-sized fields
-    // (ExtraPayload), so the packed records overlay the words exactly. Valid
-    // while this Ir lives, like every other extra view.
     // The (signal, edge) triggers of a `store_nb_event` instruction's
     // StoreNbEventInfo, viewed directly over the extra buffer (see wait_edges).
     std::span<const IntraTrigger> intra_trigs(ExtraIndex info) const {
-        const StoreNbEventInfo si     = extra_data<StoreNbEventInfo>(info);
-        const auto             start  = static_cast<uint32_t>(si.trigs.start);
-        constexpr uint32_t     stride = sizeof(IntraTrigger) / sizeof(uint32_t);
-        const uint32_t         count  = (static_cast<uint32_t>(si.trigs.end) - start) / stride;
-
-        return { reinterpret_cast<const IntraTrigger*>(extra_.data() + start), count };
+        return decode_run(extra_raw(), extra_data<StoreNbEventInfo>(info).trigs);
     }
 
+    // The (signal, edge) events of a `wait` instruction's WaitInfo, in order,
+    // viewed directly over the extra buffer: WaitEdge is padding-free
+    // (ExtraPayload), so the packed records overlay the words exactly. Valid
+    // while this Ir lives, like every other extra view.
     std::span<const WaitEdge> wait_edges(ExtraIndex info) const {
-        const WaitInfo     wi     = extra_data<WaitInfo>(info);
-        const auto         start  = static_cast<uint32_t>(wi.events.start);
-        constexpr uint32_t stride = sizeof(WaitEdge) / sizeof(uint32_t);
-        const uint32_t     count  = (static_cast<uint32_t>(wi.events.end) - start) / stride;
-
-        return { reinterpret_cast<const WaitEdge*>(extra_.data() + start), count };
+        return decode_run(extra_raw(), extra_data<WaitInfo>(info).events);
     }
 
-    // Fill `scratch` with the SSA operands of an instruction and return a view
-    // of them. Fixed-arity ops use the scratch buffer; variadic ops (concat)
-    // return a view straight into the extra buffer. Region bodies are not
-    // operands — walk them via region(), and note that a value a region
-    // designates as its result (LoopInfo::pred, SelectLazy::then_val /
-    // else_val) is defined inside that region, so it is not a top-level
-    // operand either.
-    //
-    // Total over every tag, and sound for every tag: each index returned is a
-    // real operand of `inst`, so it is in bounds for this body and was created
-    // before `inst`. Extra-payload tags decode via extra_operand_shape(), which
-    // a new tag must be added to or the build breaks; the result is never a
-    // span reinterpreted from the wrong record.
-    //
-    // NOT exhaustive for the six tags extra_operand_tail() names: a tag whose
-    // args are an extra slice can also carry a scalar operand outside it, and
-    // one span cannot express both without copying the run out of the extra
-    // buffer — the cost this zero-copy view exists to avoid. That is a
-    // deliberate contract, not a gap: this returns the *span-expressible*
-    // operands, and `for_each_operand` below is the total walk. A pass that
-    // must see every use (def-use, liveness, DCE) MUST use that one.
-    std::span<const Index> operands(Index inst, std::array<Index, 4>& scratch) const;
-
-    // Visit every SSA operand of `inst` exactly once, in operand order.
-    //
-    // Total AND exhaustive, where operands() is only total: it yields the span
-    // then whatever extra_operand_tail() says that tag holds back. Callback
-    // rather than a span because the two runs are not contiguous, so no single
-    // view can cover them and a buffer big enough for a variadic run would have
-    // to allocate. This costs nothing extra for the ~205 tags with no tail.
-    //
-    // Region bodies are still not operands (see operands() above).
+    // Visit every SSA operand of `inst` exactly once, in operand order: the
+    // payload's own, and those of its record in the order the record lists its
+    // members. Region bodies are not operands (walk them via region()), nor is a
+    // value a region yields (RegionValue), nor a wait edge's VifValue. Every
+    // index visited is a real instruction created before `inst`. Runs are read
+    // in place: the walk allocates nothing.
     template<typename Fn>
     void for_each_operand(Index inst, Fn&& fn) const {
-        std::array<Index, 4> scratch{};
-        for (const Index op : operands(inst, scratch)) {
-            fn(op);
-        }
-
-        const Inst::Payload& p = payload(inst);
-        switch (extra_operand_tail(tag(inst))) {
-            case ExtraOperandTail::None:
+        const Inst::Tag         t      = tag(inst);
+        const Inst::PayloadKind kind   = payload_kind(t);
+        const Inst::Payload&    p      = payload(inst);
+        const auto              record = [&] {
+            with_record(t, [&]<class R>(std::type_identity<R>) {
+                for_each_record_operand(decode_extra<R>(extra_raw(), record_at(kind, p)), extra_raw(), fn);
+            });
+        };
+        using K = Inst::PayloadKind;
+        switch (kind) {
+            case K::Unary:
+                fn(p.unary);
                 return;
-            case ExtraOperandTail::Descriptor:
+            case K::Binary:
+                fn(p.binary.l);
+                fn(p.binary.r);
+                return;
+            case K::OpType:
+                fn(p.op_type.op);
+                return;
+            case K::Repl:
+                fn(p.repl.value);
+                return;
+            case K::OpImm:
+                fn(p.op_imm.op);
+                return;
+            case K::OpMonitor:
+                fn(p.op_monitor.op);
+                return;
+            case K::OpExtra:
+                fn(p.op_extra.op);
+                record();
+                return;
+            // The descriptor follows the value arguments.
+            case K::FDisplay:
+                record();
                 fn(p.op_extra.op);
                 return;
-            case ExtraOperandTail::SformatDst: {
-                const auto info = extra_data<SformatInfo>(p.extra);
-                fn(info.dst);
-                if (info.fmt_value != kNoFormatValue) {
-                    fn(info.fmt_value);
-                }
+            case K::Extra:
+            case K::Call:
+            case K::CallVirtual:
+            case K::TaskCall:
+            case K::Display:
+            case K::TimeFormat:
+            case K::Wait:
+            case K::Sformat:
+            case K::Sformatf:
+            case K::Scanf:
+            case K::Severity:
+                record();
                 return;
-            }
-            case ExtraOperandTail::SformatfFmt: {
-                const auto info = extra_data<SformatfInfo>(p.extra);
-                if (info.fmt_value != kNoFormatValue) {
-                    fn(info.fmt_value);
-                }
-                return;
-            }
-            case ExtraOperandTail::ScanfSource:
-                fn(extra_data<ScanfInfo>(p.extra).source);
-                return;
-            case ExtraOperandTail::InsideSetMembers: {
-                const auto info = extra_data<InsideSetInfo>(p.op_extra.extra);
-                for (const Index op : index_slice(info.values)) {
-                    fn(op);
-                }
-                for (const Index op : index_slice(info.ranges)) {
-                    fn(op);
-                }
-                return;
-            }
-            case ExtraOperandTail::SeverityPath: {
-                const auto info = extra_data<SeverityInfo>(p.extra);
-                if (info.path != kNoIndex) {
-                    fn(info.path);
-                }
-                return;
-            }
-            case ExtraOperandTail::MemSliceBase: {
-                // The two records agree on which operands those are; the slice only
-                // exists for the form the operands name.
-                const auto visit = [&](const auto& info) {
-                    if (info.slice != kMemSliceNone) {
-                        fn(info.slice_base);
-                    }
-                    if (info.slice == kMemSliceQueue) {
-                        fn(info.slice_end);
-                    }
-                };
-                if (tag(inst) == Inst::Tag::ReadMem) {
-                    visit(extra_data<ReadMemInfo>(p.op_extra.extra));
-                } else {
-                    visit(extra_data<FreadMemInfo>(p.op_extra.extra));
-                }
-                return;
-            }
-            case ExtraOperandTail::WaitHandles:
-                for (const WaitEdge& e : wait_edges(p.extra)) {
-                    if (e.handle != kNoWaitHandle) {
-                        fn(e.handle);
-                    }
-                }
+            case K::None:
+            case K::Label:
+            case K::Scale:
+            case K::Imm:
+            case K::Ref:
+            case K::Signal:
+            case K::Arg:
+            case K::Local:
                 return;
         }
     }

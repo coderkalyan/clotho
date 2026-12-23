@@ -8,11 +8,11 @@
 #include <string>
 #include <vector>
 
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/MDBuilder.h>
 
 #include "ir/Ir.h"
 #include "ir/Module.h"
+#include "ir/llvm/LlvmBuilder.h"
 #include "ir/llvm/Plane.h"
 
 namespace clotho::ir::backend {
@@ -144,7 +144,7 @@ struct LValueInfo {
 
     // Selects an element or a slice of the array this place is. A slice is still an
     // array of the same dimension, so a position in it adds to its start.
-    void select_position(llvm::IRBuilder<>& b, PathStep::Kind kind, llvm::Value* pos) {
+    void select_position(LlvmBuilder& b, PathStep::Kind kind, llvm::Value* pos) {
         assert(kind != PathStep::Kind::Field && "a member is not a position");
         if (!path.empty() && path.back().kind == PathStep::Kind::Slice) {
             path.back() = { kind, b.CreateAdd(path.back().index, pos) };
@@ -179,7 +179,7 @@ public:
     // select nested in an invalid one is invalid -- so a producer adds its own with
     // this and never assigns one. A null `ok` (an index that cannot be invalid)
     // changes nothing.
-    void require(llvm::IRBuilder<>& b, llvm::Value* ok) {
+    void require(LlvmBuilder& b, llvm::Value* ok) {
         if (ok == nullptr || never_valid()) {
             return;
         }
@@ -214,7 +214,7 @@ public:
     // write, and everything that must not happen for a dropped one (waking
     // waiters, staging a deferred record).
     template<class Emit>
-    void when_valid(llvm::IRBuilder<>& b, Emit&& emit) const {
+    void when_valid(LlvmBuilder& b, Emit&& emit) const {
         // Must skip statically-invalid bodies: block_register coalesces NBA enqueues
         // per source segment, so emitting in a dead arm drops later live NBAs.
         if (never_valid()) {
@@ -238,7 +238,7 @@ public:
     }
 
     template<class Read>
-    Plane read_or(llvm::IRBuilder<>& b, Read&& read, const Plane& otherwise) const {
+    Plane read_or(LlvmBuilder& b, Read&& read, const Plane& otherwise) const {
         const LValue lv = open();
         if (valid_ == nullptr) {
             return read(lv);
@@ -276,7 +276,7 @@ public:
     // `fallback` runs only for a place that can be invalid, so one that cannot emits
     // no sink.
     template<class Form, class Fallback>
-    llvm::Value* pointer_or(llvm::IRBuilder<>& b, Form&& form, Fallback&& fallback) const {
+    llvm::Value* pointer_or(LlvmBuilder& b, Form&& form, Fallback&& fallback) const {
         llvm::Value* ptr = form(open());
         return valid_ == nullptr ? ptr : b.CreateSelect(valid_, ptr, fallback());
     }

@@ -11,7 +11,7 @@ namespace clotho::ir::backend::peepholes {
 
 namespace {
 
-llvm::Value* zext_or_trunc(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t to) {
+llvm::Value* zext_or_trunc(LlvmBuilder& b, llvm::Value* v, uint32_t to) {
     const auto from = llvm::cast<llvm::IntegerType>(v->getType())->getBitWidth();
     if (from == to) {
         return v;
@@ -22,14 +22,14 @@ llvm::Value* zext_or_trunc(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t to) {
 
 } // namespace
 
-llvm::Value* byte_reverse(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width) {
+llvm::Value* byte_reverse(LlvmBuilder& b, llvm::Value* v, uint32_t width) {
     assert(width % 8 == 0 && llvm::cast<llvm::IntegerType>(v->getType())->getBitWidth() == width);
     const uint32_t padded  = (width + 15) / 16 * 16;
     llvm::Value*   swapped = b.CreateUnaryIntrinsic(llvm::Intrinsic::bswap, zext_or_trunc(b, v, padded));
     return padded == width ? swapped : zext_or_trunc(b, b.CreateLShr(swapped, padded - width), width);
 }
 
-llvm::Value* reverse_blocks(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width, uint32_t slice) {
+llvm::Value* reverse_blocks(LlvmBuilder& b, llvm::Value* v, uint32_t width, uint32_t slice) {
     assert(slice > 0 && llvm::cast<llvm::IntegerType>(v->getType())->getBitWidth() == width);
     if (slice >= width) {
         return v; // A single block.
@@ -59,7 +59,7 @@ llvm::Value* reverse_blocks(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t width
     return acc;
 }
 
-llvm::Value* replicate(llvm::IRBuilder<>& b, llvm::Value* v, uint32_t pw, uint32_t count) {
+llvm::Value* replicate(LlvmBuilder& b, llvm::Value* v, uint32_t pw, uint32_t count) {
     assert(count > 0 && llvm::cast<llvm::IntegerType>(v->getType())->getBitWidth() == pw);
     const uint32_t w = pw * count;
     if (count == 1) {

@@ -2871,3 +2871,39 @@ TEST_CASE("a remote disable in twin instances ends the target of its own instanc
         endmodule
     )") == "t.m1.P done\nt.m0.tk task done\n");
 }
+
+// A temporary's stack slot is reused by every iteration. Each design needs several times the
+// usual 8 MB main-thread stack if an iteration keeps its slot.
+TEST_CASE("a loop that calls a struct-returning function does not grow the stack") {
+    CHECK(test::run_design_subprocess(R"(
+        module t;
+          typedef struct { int a[64]; } S;
+          S s;
+          function automatic S mk(int i);
+            S q;
+            q.a[3] = i;
+            return q;
+          endfunction
+          initial begin
+            for (int i = 0; i < 100000; i++) s = mk(i);
+            $display("%0d", s.a[3]);
+          end
+        endmodule
+    )") == "99999\n");
+}
+
+TEST_CASE("a loop that formats a string does not grow the stack") {
+    CHECK(test::run_design_subprocess(R"(
+        module t;
+          int x;
+          string s;
+          function automatic void loop(int k);
+            for (int i = 0; i < k; i++) $sformat(s, "%0d %0d %0d", i, x, i);
+          endfunction
+          initial begin
+            loop(200000);
+            $display("%s", s);
+          end
+        endmodule
+    )") == "199999 0 199999\n");
+}
