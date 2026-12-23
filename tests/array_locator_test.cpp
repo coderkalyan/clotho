@@ -542,3 +542,77 @@ TEST_CASE("array manipulation methods on unsupported receivers fail loudly") {
                 " initial q = a.find_index with (item.index(2) == 1); endmodule",
                 "only supported for dimension 1");
 }
+
+// An element that is itself an unpacked array is bound to the iterator, and returned by a locator,
+// as a value of its own: the whole element is copied, whatever kind of array it is (LRM 7.12.1,
+// 7.12.4, 7.6). Writing the result changes nothing in the array searched.
+TEST_CASE("array locator methods over elements that are arrays (LRM 7.12.1)") {
+    struct Element {
+        const char* name;
+        const char* decl; // typedef of e_t, an array of int with elements [0] and [1]
+    };
+    constexpr Element elements[] = {
+        { "fixed array", "typedef int e_t[2];" },
+        { "dynamic array", "typedef int e_t[];" },
+        { "queue", "typedef int e_t[$];" },
+    };
+    // A queue receiver, and a fixed-size one.
+    struct Receiver {
+        const char* name;
+        const char* decl;
+        const char* put; // statement storing `t` as element `k`
+    };
+    constexpr Receiver receivers[] = {
+        { "queue", "e_t a[$];", "a.push_back(t)" },
+        { "fixed array", "e_t a[3];", "a[k] = t" },
+    };
+    for (const Element& elem : elements) {
+        for (const Receiver& recv : receivers) {
+            CAPTURE(elem.name);
+            CAPTURE(recv.name);
+            const std::string src = std::string("`define ELEM ") + elem.decl + "\n`define ARRAY " + recv.decl +
+                                    "\n`define PUT(k) " + recv.put + R"(
+                module m;
+                    `ELEM
+                    `ARRAY
+                    e_t t, r[$];
+                    int i[$];
+                    initial begin
+                        t = '{1, 10}; `PUT(0);
+                        t = '{2, 20}; `PUT(1);
+                        t = '{2, 30}; `PUT(2);
+                        r = a.find(x) with (x[0] == 2);
+                        $display("%0d %0d %0d", r.size(), r[0][1], r[1][1]);
+                        r = a.find_first(x) with (x[1] > 10);
+                        $display("%0d %0d", r.size(), r[0][1]);
+                        r = a.find_last(x) with (x[0] == 2);
+                        $display("%0d %0d", r.size(), r[0][1]);
+                        r = a.min(x) with (x[1]);
+                        $display("%0d %0d", r.size(), r[0][1]);
+                        r = a.max(x) with (x[1]);
+                        $display("%0d %0d", r.size(), r[0][1]);
+                        r = a.unique(x) with (x[0]);
+                        $display("%0d", r.size());
+                        i = a.find_index(x) with (x[0] == 2);
+                        $display("%0d %0d %0d", i.size(), i[0], i[1]);
+                        $display("%0d", a.sum(x) with (x[1]));
+                        r = a.find(x) with (x[1] == 10);
+                        r[0][1] = 99;
+                        $display("%0d %0d", r[0][1], a[0][1]);
+                    end
+                endmodule
+            )";
+            CHECK(run_capture(src) == "2 20 30\n1 20\n1 30\n1 10\n1 30\n2\n2 1 2\n60\n99 10\n");
+        }
+    }
+}
+
+// The `with` clause may be omitted only where the relational operators are defined for the element
+// (LRM 7.12.1), which they are not for an array element of any kind.
+TEST_CASE("unique over elements that are arrays needs a `with` clause (LRM 7.12.1)") {
+    for (const char* elem : { "int e_t[2];", "int e_t[];", "int e_t[$];" }) {
+        CAPTURE(elem);
+        expect_fail(std::string("module m; typedef ") + elem + " e_t a[$], r[$];\n initial r = a.unique(); endmodule",
+                    "needs a `with` clause");
+    }
+}

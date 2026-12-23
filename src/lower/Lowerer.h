@@ -4698,7 +4698,6 @@ private:
         TempCell                       key_hold;
         const Expression*              iter_expr = nullptr;
         const slang::ast::ValueSymbol* iter_var  = nullptr;
-        bool                           agg_elem  = false;
         bool                           key_real  = false;
         // An integral key compares as a signed number.
         bool key_signed = false;
