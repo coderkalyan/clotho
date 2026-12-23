@@ -1015,6 +1015,7 @@ TEST_CASE("deferred assertion: inside a function, a task and a fork child") {
         CHECK_EQ(run(fail + "@(posedge x);", "#0 disable c;"), 0u);
         CHECK_EQ(run("@(e); " + fail + "@(posedge x);", "#1 -> e; #0 disable c;"), 0u);
         CHECK_EQ(run(fail + "disable c;", "#1;"), 0u);
+        CHECK_EQ(run("static process p; p = process::self(); " + fail + "p.suspend();", "#0 disable c;"), 0u);
         CHECK_EQ(run(fail + "@(posedge x);", "#0;"), 1u);
     }
     SUBCASE("a fork child that reuses an ended child's counter leaves its report pending") {
