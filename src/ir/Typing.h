@@ -42,10 +42,10 @@ ValueType value_type_of(const InternPool& pool, Ref type);
 
 // The type of instruction `i` of `ir`, given the types of every instruction
 // before it (`done`, indexed by Index; it holds at least `i` entries). `ir` is a
-// body of `m`, finished or still being built. A statement, or an lvalue producer
-// with no value of its own, gets the placeholder its tag defines; only values
-// are ever asked for. An operand that does not precede `i` is malformed IR and
-// types as a void placeholder, which the verifier reports.
+// body of `m`, finished or still being built. An opcode whose rule is ty::none
+// (a statement, or a place producer with no value of its own) has no type:
+// it gets ValueType{}, which nothing asks for. An operand that does not precede
+// `i` is malformed IR and types as ValueType{} too, which the verifier reports.
 ValueType compute_type(const Module& m, const IrView& ir, Index i, std::span<const ValueType> done);
 
 // The value type of every instruction of `ir`, indexed by Index. `ir` must be a

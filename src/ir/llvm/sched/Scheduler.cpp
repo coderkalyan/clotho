@@ -1084,11 +1084,8 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         b_.SetInsertPoint(settled);
     }
     // LRM 4.4.2.4, 12.4.2, 12.5.3, 16.4.
-    if (design_.design_uses_observed_) {
+    if (design_.design_uses_observed_ || design_.design_uses_defer_) {
         b_.CreateCall(RUNTIME_FN(rt_observed_flush), {});
-    }
-    if (design_.design_uses_defer_) {
-        b_.CreateCall(RUNTIME_FN(rt_defer_flush_observed), {});
     }
     // LRM 4.4.2.6, 4.4.2.7.
     if (design_.design_uses_reactive_) {

@@ -212,32 +212,32 @@ the var table entry it owns.
 
 ## 5. Runtime engine
 
-### 5.1 Registration is call-based, not a descriptor blob
+### 5.1 Registration is a constant table
 
-At the `$dumpvars` site the backend walks the `InstanceScope` tree (`Module.h`)
-and emits calls in tree order: `rt_vcd_begin`, then `rt_vcd_scope` /
-`rt_vcd_var` / `rt_vcd_array` / `rt_vcd_upscope`, then `rt_vcd_start`. Each
-`rt_vcd_var` passes the signal's **live plane pointers** — GEPs into
-`%clotho.state`, constants after `DataLayout` — plus its leaf name, width and
-flags (four-state, net, narrow, real). `rt_vcd_array` registers a whole unpacked
-array as one `$var` per element from a base pointer and a stride, so the emitted
-design does not grow with the array.
+The backend walks the `InstanceScope` tree (`Module.h`) and emits one constant
+table of `rt_vcd_row` in header order, which the `$dumpvars` site hands to
+`rt_vcd_dumpvars`. A variable's row carries the signal's **live plane pointers**
+— GEPs into the design state, constants after `DataLayout` — plus its leaf name,
+width, flags (four-state, net, real, event) and the dump-var index the backend's
+touches use, which the runtime asserts is the one it assigns. An array row
+registers a whole unpacked array as one `$var` per element from a base pointer
+and a stride, so the emitted design does not grow with the array.
 
 A declared signal with no storage of its own (`InstanceScope::aliases`: an
 alias of a removed copy, or a port whose parent supplies its storage,
 modular-compilation.md "Copy aliasing" and "The boundary") is registered by
-`rt_vcd_alias`: one more `$var` line on its target's identifier code (LRM
+an alias row: one more `$var` line on its target's identifier code (LRM
 21.7.2.3 b), with no var-table entry and no touch; an array alias names each
 element. Storage no scope declares, such as a temporary a parent binds to a
 child's port, is registered in its owner's scope with `RT_VCD_FLAG_HIDDEN`,
 which gives it an identifier code and no `$var` line, so the alias is its only
 name.
 
-No blob, no offset math in the runtime, no state base: the runtime stores the
-pointers it was handed, and they stay valid for the run. `SignalInfo::name`
+No offset math in the runtime, no state base: the runtime stores the pointers
+it was handed, and they stay valid for the run. `SignalInfo::name`
 holds the full hierarchical path; the leaf is the tail after the scope prefix.
 
-### 5.2 State (allocated once at `rt_vcd_start`)
+### 5.2 State (allocated once at `$dumpvars`)
 
 - **Var table** — one entry per dumped var: plane pointers, width, word count,
   flags, shadow offset, idcode bytes.
@@ -326,7 +326,7 @@ Backpressure is the pool running dry: the sim thread waits for a recycled
 buffer, and never for the disk otherwise.
 
 Ownership is what keeps this lock-light: the writer owns the file, the var table
-is read-only after `rt_vcd_start`, and the shadow is sim-thread-only.
+is read-only after `rt_vcd_dumpvars`, and the shadow is sim-thread-only.
 `$dumpflush` drains the pool and pushes the `FILE` buffer to the OS;
 `rt_vcd_close` (including the `rt_finish` path) hands off the tail and joins
 before closing.
@@ -343,7 +343,7 @@ queue; a non-dumped target passes `-1`.
 After the first `$dumpvars`, the simulation runs to completion with **zero VCD
 heap allocations**, regardless of activity or file size. Every structure in §5.2
 is sized from compile-time-known bounds (whole-design dump ⇒ `N_dumped` and
-total plane/idcode bytes are constants) and allocated once at `rt_vcd_start`.
+total plane/idcode bytes are constants) and allocated once at `rt_vcd_dumpvars`.
 
 The hot path — per store (`touch`), per settled instant (`flush`: diff, format,
 append), per change, per `write()` — touches only preallocated structures. No
@@ -357,7 +357,7 @@ never allocates a bigger buffer. The record-buffer pool works the same way: when
 it is exhausted the producer blocks until the writer recycles one. Bursts are
 absorbed by sizing, not growth.
 
-Caveats: (1) `rt_vcd_start` itself does the one-time allocations — reducible to
+Caveats: (1) `rt_vcd_dumpvars` itself does the one-time allocations — reducible to
 a single arena, or fully zero-heap via caller-owned storage (backend sizes a
 state region like `rt_wheel`); the multi-MB output buffers are best left as one
 `mmap`/`malloc` at start rather than bloating `%clotho.state` when not dumping.

@@ -592,13 +592,7 @@ rt_gc_mutator g_mutator{ .cursor      = nullptr,
     }
     std::fprintf(stderr, "  note: at time %" PRIu64 "\n", rt_diag_now());
     std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    // Same reasoning as alloc_fatal (runtime/Reports.cpp): there is no defined
-    // state to hand back mid-instant, and a nonzero status distinguishes this from
-    // a clean run.
-    std::exit(1);
+    rt_internal::fatal_exit();
 }
 
 // The fatal for an allocation that names its statement when it has one. alloc_fatal
