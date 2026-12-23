@@ -39,12 +39,11 @@ ir::Index Lowerer::lower_system_call(const CallExpression& call, ir::Builder& b)
     return b.system(lower_string_arg(cmd, b), /*has_arg=*/1, l);
 }
 
-// $dumpvars (LRM §21.7.1.3). Phase 0 supports only the whole-design form:
+// $dumpvars (LRM §21.7.1.2). Only the whole-design form is supported:
 // $dumpvars, $dumpvars(0), or $dumpvars(0, <top>...) whose listed scopes are
 // exactly the design's top-module instances (so the request equals the whole
 // design). A level > 0 limits hierarchy depth and any other scope / variable
-// argument selects a subset; both are deferred (docs/VCD.md, sparse dumping) and
-// loud-fail rather than dumping the wrong set.
+// argument selects a subset; both are refused rather than dumping the wrong set.
 void Lowerer::lower_dumpvars(const CallExpression& call, ir::Builder& b) {
     const auto args = call.arguments();
     if (!args.empty()) {
