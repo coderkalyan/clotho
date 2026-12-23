@@ -481,7 +481,7 @@ void BodyEmitter::service_after_write(const Guarded& g, ServiceSnapshot old) {
                   emit_edge_facts(old.mm, new_mm, lv.store_width, lv.four_state, old.z, new_z, false, false, true);
                 b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt1Ty(), old.track), f.changed), old.track);
                 if (!design_.signal_has_waiters(lv.sig)) {
-                    vcd_touch_lvalue(lv);
+                    vcd_touch_lvalue(lv, 1);
                     return;
                 }
             }
@@ -492,7 +492,7 @@ void BodyEmitter::service_after_write(const Guarded& g, ServiceSnapshot old) {
                 return;
             }
         }
-        vcd_touch_lvalue(lv);
+        vcd_touch_lvalue(lv, 1);
     });
 }
 

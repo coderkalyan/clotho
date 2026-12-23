@@ -741,7 +741,7 @@ TEST_CASE("vcd: unpacked-array memory dumps one $var per element") {
 TEST_CASE("vcd: a whole-array copy dumps the elements it changed") {
     const std::string vcd = run_vcd(R"(
         module top;
-          int a [2], b [2];
+          int a [2], b [2], c [4];
           initial begin
             $dumpfile("OUT.vcd");
             $dumpvars;
@@ -749,6 +749,7 @@ TEST_CASE("vcd: a whole-array copy dumps the elements it changed") {
             #1 b = a;
             #1 a[1] = 6;
             #1 b = a;
+            #1 c[1:2] = a;
             #1 $finish;
           end
         endmodule
@@ -761,6 +762,7 @@ TEST_CASE("vcd: a whole-array copy dumps the elements it changed") {
     const std::string body = body_of(vcd);
     CHECK(contains(body, "#2\nb101 " + id("b[0]") + "\n#3\n"));
     CHECK(contains(body, "#4\nb110 " + id("b[1]") + "\n"));
+    CHECK(contains(body, "#5\nb101 " + id("c[1]") + "\nb110 " + id("c[2]") + "\n"));
 }
 
 TEST_CASE("vcd: nonblocking array-element writes are dumped per element") {
