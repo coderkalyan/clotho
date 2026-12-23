@@ -540,9 +540,8 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
     // nonzero bit offset cannot be watched directly. Synthesize a temp net
     // continuously assigned from the expression and subscribe to it: the net's
     // bit 0 is the expression's LSB (exact for edge detection) and its whole
-    // word feeds the level `changed` compare. Costs one delta of latency vs. a
-    // direct signal (the continuous process runs first) — identical to
-    // hand-writing the intermediate `assign`.
+    // word feeds the level `changed` compare. It changes with the operand, unlike
+    // a hand-written `assign` (ir::Process::event_net).
     if (!e.type->isIntegral()) {
         // A real / aggregate / other non-integral event expression has no flat
         // packed net to extract onto; the temp-net store expects a scalar.
@@ -552,8 +551,8 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
 }
 
 // Synthesize the temp net an expression event control subscribes to: a fresh
-// internal signal of the expression's type, driven by a self-starting
-// continuous process sensitive to the expression's reads (LRM 4.9.1).
+// internal signal of the expression's type, driven by a process sensitive to the
+// expression's reads.
 ir::Signal Lowerer::synth_event_net(const Expression& e) {
     // A synthesized event net is a module-level continuous process with no
     // frame. If the operand references a frame-local (a task/function formal
@@ -583,7 +582,14 @@ ir::Signal Lowerer::synth_event_net(const Expression& e) {
     // which a continuous assignment's own rule leaves out (continuous_events).
     std::vector<ir::WaitEvent> events = continuous_events(e);
     add_callee_wait_events(e, events);
-    add_continuous_process(std::move(events), l, b);
+    add_process(ir::Process{ .activation    = ir::Activation::Always,
+                             .wait_events   = std::move(events),
+                             .self_start    = true,
+                             .reactive_home = in_program_,
+                             .event_net     = true,
+                             .span          = ir::SourceSpan{ l, l },
+                             .ir            = b.finish(),
+                             .scope         = cur_scope_id() });
     return tmp;
 }
 
@@ -2160,8 +2166,8 @@ ir::Index Lowerer::sampled_event_hit(ir::Index            old,
 //
 // The value compared is the one the expression has when the woken process runs, which is
 // after the process that changed it has suspended. A change that is undone before then is
-// not seen, as it is not by the net synth_event_net drives for an expression over signals
-// (docs/design/scheduler-rules.md R8, R9).
+// not seen, unlike one of an expression over signals (synth_event_net;
+// docs/design/scheduler-rules.md R9).
 //
 // An explicit control evaluates its expression where the wait begins, so a null class
 // handle in a term is the located fatal of LRM 8.4 and a null virtual interface the one

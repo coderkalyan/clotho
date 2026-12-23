@@ -2863,3 +2863,78 @@ TEST_CASE("a lone property or member beside a signal in a list keeps the signal'
     )");
     CHECK(out == "2 2\n");
 }
+
+// LRM 9.4.2: an event is a change of the expression's value, and a process waits for one only from
+// when it reaches the control. A change it makes itself, one made just before, and the value the
+// expression starts with are no events for it.
+TEST_CASE("a wait on an expression ignores what changed before the process was waiting") {
+    CHECK(run_capture(R"(
+        module leaf;
+          logic [3:0] v = 0; int n;
+          always @(v[1]) begin n++; if (n < 5) v[1] = ~v[1]; end
+        endmodule
+        module top;
+          typedef struct { int x; string s; } st_t;
+          logic [7:0] v = 0, w = 0, z = 0, r = 0;
+          int a[2], q[$], m[int], nv, na, ns, nq, nm, nf, nr, nw, nz;
+          st_t s;
+          leaf l0(), l1();
+          function void flip(); w[7] = ~w[7]; endfunction
+          task automatic set(ref logic [7:0] x); #1 x[3] = 1; endtask
+          always @(v[0])     begin nv++; if (nv < 5) v[0] = ~v[0]; end
+          always @(a[0])     begin na++; if (na < 5) a[0] = a[0] + 1; end
+          always @(s.x)      begin ns++; if (ns < 5) s.x = s.x + 1; end
+          always @(q.size()) begin nq++; if (nq < 5) q.push_back(1); end
+          always @(m[1])     begin nm++; if (nm < 5) m[1] = m[1] + 1; end
+          always @(w[7])     begin nf++; if (nf < 5) flip(); end
+          always @(r[3])     nr++;
+          always @(z[0])     nz++;
+          initial begin #1 w[0] = 1; @(w[0]) nw++; end
+          initial begin
+            #1 v[0] = 1; a[0] = 1; s.x = 1; q.push_back(0); m[1] = 1; w[7] = 1; l0.v[1] = 1;
+            set(r);
+            #1 $display("own %0d %0d %0d %0d %0d %0d", nv, na, ns, nq, nm, nf);
+            $display("ref %0d instances %0d %0d earlier %0d none %0d", nr, l0.n, l1.n, nw, nz);
+          end
+        endmodule
+    )") == "own 1 1 1 1 1 1\nref 1 instances 1 0 earlier 0 none 0\n");
+}
+
+// LRM 9.4.2, 15.5.3: the expression is evaluated again at each change of an operand, so a value
+// that holds only between two blocking assignments is seen. v[1] and v[7:4] are in no expression.
+TEST_CASE("a wait on an expression sees a value that one process sets and takes back") {
+    CHECK(run_capture(R"(
+        module m;
+            logic [7:0] v = 0;
+            int np = 0, nn = 0, nc = 0;
+            always @(posedge v[0]) np++;
+            always @(negedge v[0]) nn++;
+            always @(v[3:2]) nc++;
+            initial begin
+                #2 v[0] = 1; v[0] = 0;
+                #1 $display("%0d %0d %0d", np, nn, nc);
+                v[3:2] = 2'b11; v[3:2] = 2'b00;
+                #1 $display("%0d %0d %0d", np, nn, nc);
+                v[1] = 1; v[1] = 0; v[7:4] = 4'hf; v[7:4] = 4'h0;
+                #1 $display("%0d %0d %0d", np, nn, nc);
+            end
+        endmodule
+    )") == "1 1 0\n1 1 1\n1 1 1\n");
+}
+
+// LRM 4.6 b): nonblocking updates are performed in the order their statements were executed. Here
+// `a | b` is 1 after each, whatever order the simulator keeps the two variables in.
+TEST_CASE("a wait on two operands does not see an order of updates that did not happen") {
+    CHECK(run_capture(R"(
+        module m;
+            logic a = 1, b = 0, c = 0, d = 1;
+            int n, k;
+            always @(a | b) n++;
+            always @(c | d) k++;
+            initial begin
+                #1 b <= 1; a <= 0; c <= 1; d <= 0;
+                #1 $display("%0d %0d", n, k);
+            end
+        endmodule
+    )") == "0 0\n");
+}

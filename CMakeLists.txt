@@ -716,6 +716,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/sched/SchedFlags.cpp
   src/ir/llvm/sched/Scheduler.cpp
   src/ir/llvm/sched/SubscriptionOrder.cpp
+  src/ir/llvm/sched/EventNets.cpp
   src/ir/llvm/sched/ThunkGroup.cpp
   src/ir/llvm/sched/WaitQueues.cpp
   src/ir/llvm/StateLayout.cpp
