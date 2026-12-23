@@ -1087,7 +1087,7 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool forc
         } else {
             const ir::Index dst = value_lvalue(vs, b, l);
             const ir::Index rhs = lower_expr(*init, b);
-            b.binary(ir::Inst::Tag::Store, dst, rhs, l);
+            b.store(dst, rhs, l);
         }
         return;
     }
@@ -1129,10 +1129,10 @@ void Lowerer::emit_default_init(ir::Index lv, ir::Ref ty, ir::Builder& b, ir::So
             // same task do not share one -- which is the whole reason an
             // automatic event cannot take a baked constant handle the way a
             // static one does.
-            b.binary(ir::Inst::Tag::Store, lv, b.event_new(l), l);
+            b.store(lv, b.event_new(l), l);
             return;
         case ir::Type::Kind::String:
-            b.binary(ir::Inst::Tag::Store, lv, b.constant(string_value_ref(""), l), l);
+            b.store(lv, b.constant(string_value_ref(""), l), l);
             return;
         case ir::Type::Kind::UnpackedArray: {
             // Unrolled per element, in declared-address order, like every other
@@ -1163,14 +1163,14 @@ void Lowerer::emit_default_init(ir::Index lv, ir::Ref ty, ir::Builder& b, ir::So
     // A singular leaf: a packed value (a packed struct / union included), a real,
     // or a handle word (a class handle / chandle powers on null == 0).
     if (module_.pool.is_float(ty)) {
-        b.binary(ir::Inst::Tag::Store, lv, b.constant(module_.pool.put_real(ty, 0.0), l), l);
+        b.store(lv, b.constant(module_.pool.put_real(ty, 0.0), l), l);
         return;
     }
     const ir::Layout lay = module_.pool.layout(ty);
     const uint32_t   w   = lay.width == 0 ? 1 : lay.width;
     const ir::Ref    dv  = lay.domain == ir::Domain::Four ? svint_to_ref(slang::SVInt::createFillX(w, false), ty)
                                                           : module_.pool.put_int(ty, 0);
-    b.binary(ir::Inst::Tag::Store, lv, b.constant(dv, l), l);
+    b.store(lv, b.constant(dv, l), l);
 }
 
 // The initializer a variable's declaration carries (LRM 6.8). The variable a
@@ -1252,7 +1252,7 @@ void Lowerer::lower_var_initializer(const VariableSymbol& vs) {
     } else {
         const ir::Index dst = value_lvalue(vs, b, l);
         const ir::Index rhs = lower_expr(*init, b);
-        b.binary(ir::Inst::Tag::Store, dst, rhs, l);
+        b.store(dst, rhs, l);
     }
 }
 
@@ -1418,14 +1418,14 @@ void Lowerer::lower_repeat(const RepeatLoopStatement& r, ir::Builder& b) {
     const TempCell  counter   = make_temp_cell(ty, "repeat_count");
     const ir::Index bound_lv  = bound.lv(b, l);
     const ir::Index bound_val = coerce(lower_expr(r.count, b), *r.count.type, ty, b, l);
-    b.binary(ir::Inst::Tag::Store, bound_lv, bound_val, l);
+    b.store(bound_lv, bound_val, l);
     const ir::Index counter_lv = counter.lv(b, l);
     const ir::Index zero       = b.constant(module_.pool.put_int(ty, 0), l);
-    b.binary(ir::Inst::Tag::Store, counter_lv, zero, l);
+    b.store(counter_lv, zero, l);
 
     b.open_region();
-    const ir::Index      cur  = b.unary(ir::Inst::Tag::Load, counter.lv(b, l), l);
-    const ir::Index      lim  = b.unary(ir::Inst::Tag::Load, bound.lv(b, l), l);
+    const ir::Index      cur  = b.load(counter.lv(b, l), l);
+    const ir::Index      lim  = b.load(bound.lv(b, l), l);
     const ir::Index      pred = b.binary(
       r.count.type->isFloating() || r.count.type->isSigned() ? ir::Inst::Tag::SLt : ir::Inst::Tag::ULt, cur, lim, l);
     const ir::ExtraSlice cond = b.close_region();
@@ -1435,10 +1435,10 @@ void Lowerer::lower_repeat(const RepeatLoopStatement& r, ir::Builder& b) {
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
-    const ir::Index step_cur = b.unary(ir::Inst::Tag::Load, counter.lv(b, l), l);
+    const ir::Index step_cur = b.load(counter.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(ty, 1), l);
     const ir::Index next     = b.binary(ir::Inst::Tag::Add, step_cur, one, l);
-    b.binary(ir::Inst::Tag::Store, counter.lv(b, l), next, l);
+    b.store(counter.lv(b, l), next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1521,7 +1521,7 @@ ir::Index Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir
             fail("foreach over a runtime-sized dimension whose outer dimension is "
                  "skipped is not supported");
         }
-        const ir::Index iter = b.unary(ir::Inst::Tag::Load, value_lvalue(*d.loopVar, b, l), l);
+        const ir::Index iter = b.load(value_lvalue(*d.loopVar, b, l), l);
         base = is_assoc ? b.assoc_select(base, iter, cref, l) : b.elem_select(base, iter, cref, l);
     }
     return base;
@@ -1556,9 +1556,7 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
         // queues bound the inner index to a key.
         const ir::Ref cref = foreach_dim_ref(f, dim);
         if (ir::types::is_string(module_.pool, cref)) {
-            const ir::Index len =
-              b.unary(ir::Inst::Tag::StrLen,
-                      b.unary(ir::Inst::Tag::Load, foreach_base_lv(f, dim, b, l), l), l);
+            const ir::Index len = b.unary(ir::Inst::Tag::StrLen, b.load(foreach_base_lv(f, dim, b, l), l), l);
             lower_foreach_runtime_dim(f, dim, ty, iter_lv, len, b, l);
             return;
         }
@@ -1586,13 +1584,10 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
     // nothing to snapshot.
     const slang::ConstantRange r         = *d.range;
     const bool                 ascending = r.left <= r.right;
-    b.binary(ir::Inst::Tag::Store,
-             iter_lv,
-             b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.left))), l),
-             l);
+    b.store(iter_lv, b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.left))), l), l);
 
     b.open_region();
-    const ir::Index cur = b.unary(ir::Inst::Tag::Load, iter_lv, l);
+    const ir::Index cur = b.load(iter_lv, l);
     const ir::Index lim =
       b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.right))), l);
     const bool           loop_signed = d.loopVar->getType().isSigned();
@@ -1608,10 +1603,10 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
-    const ir::Index step_cur = b.unary(ir::Inst::Tag::Load, iter_lv, l);
+    const ir::Index step_cur = b.load(iter_lv, l);
     const ir::Index one      = b.constant(module_.pool.put_int(ty, 1), l);
     const ir::Index next     = b.binary(ascending ? ir::Inst::Tag::Add : ir::Inst::Tag::Sub, step_cur, one, l);
-    b.binary(ir::Inst::Tag::Store, iter_lv, next, l);
+    b.store(iter_lv, next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1634,12 +1629,12 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
     const TempCell  bound     = make_temp_cell(ty, "foreach_bound");
     const ir::Index bound_lv  = bound.lv(b, l);
     const ir::Index                      bound_val = b.convert(len, ty, d.loopVar->getType().isSigned(), l);
-    b.binary(ir::Inst::Tag::Store, bound_lv, bound_val, l);
-    b.binary(ir::Inst::Tag::Store, iter_lv, b.constant(module_.pool.put_int(ty, 0), l), l);
+    b.store(bound_lv, bound_val, l);
+    b.store(iter_lv, b.constant(module_.pool.put_int(ty, 0), l), l);
 
     b.open_region();
-    const ir::Index      cur  = b.unary(ir::Inst::Tag::Load, iter_lv, l);
-    const ir::Index      lim  = b.unary(ir::Inst::Tag::Load, bound.lv(b, l), l);
+    const ir::Index      cur         = b.load(iter_lv, l);
+    const ir::Index      lim         = b.load(bound.lv(b, l), l);
     const bool           loop_signed = d.loopVar->getType().isSigned();
     const ir::Index      pred        = b.binary(loop_signed ? ir::Inst::Tag::SLt : ir::Inst::Tag::ULt, cur, lim, l);
     const ir::ExtraSlice cond = b.close_region();
@@ -1649,9 +1644,9 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
-    const ir::Index step_cur = b.unary(ir::Inst::Tag::Load, iter_lv, l);
+    const ir::Index step_cur = b.load(iter_lv, l);
     const ir::Index one      = b.constant(module_.pool.put_int(ty, 1), l);
-    b.binary(ir::Inst::Tag::Store, iter_lv, b.binary(ir::Inst::Tag::Add, step_cur, one, l), l);
+    b.store(iter_lv, b.binary(ir::Inst::Tag::Add, step_cur, one, l), l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1677,10 +1672,10 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const ir::Index first_base = foreach_base_lv(f, dim, b, l);
     const ir::Index first_hit  = b.assoc_traverse(first_base, key.lv(b, l), Step::First, aty, l);
     const ir::Index first_ok   = b.convert(first_hit, bit1, false, l);
-    b.binary(ir::Inst::Tag::Store, first_lv, first_ok, l);
+    b.store(first_lv, first_ok, l);
 
     b.open_region();
-    const ir::Index      pred = b.unary(ir::Inst::Tag::Load, ok.lv(b, l), l);
+    const ir::Index      pred = b.load(ok.lv(b, l), l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
@@ -1693,7 +1688,7 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const ir::Index next_base = foreach_base_lv(f, dim, b, l);
     const ir::Index next_hit  = b.assoc_traverse(next_base, key.lv(b, l), Step::Next, aty, l);
     const ir::Index next_ok   = b.convert(next_hit, bit1, false, l);
-    b.binary(ir::Inst::Tag::Store, next_lv, next_ok, l);
+    b.store(next_lv, next_ok, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -3100,7 +3095,7 @@ void Lowerer::lower_break(const Statement& stmt, ir::Builder& b) {
         const ir::Ref   bit1 = make_int_type(1, false);
         const ir::Index dst  = b.local(fn_ctx_->randseq_abort, bit1, l);
         const ir::Index yes  = b.constant(module_.pool.put_int(bit1, 1), l);
-        b.binary(ir::Inst::Tag::Store, dst, yes, l);
+        b.store(dst, yes, l);
         sync_capture_boxes(b, l, false);
         b.ret_void(l);
         return;
@@ -3136,12 +3131,9 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
                 emit_agg_store(
                   slot, fn_ctx_->randseq_result_ty, unwrap_conversion(*r.expr), ir::Inst::Tag::Store, b, l);
             } else if (is_string_ref(fn_ctx_->randseq_result_ty)) {
-                b.binary(ir::Inst::Tag::Store, slot, lower_expr(*r.expr, b), l);
+                b.store(slot, lower_expr(*r.expr, b), l);
             } else {
-                b.binary(ir::Inst::Tag::Store,
-                         slot,
-                         coerce(lower_expr(*r.expr, b), *r.expr->type, fn_ctx_->randseq_result_ty, b, l),
-                         l);
+                b.store(slot, coerce(lower_expr(*r.expr, b), *r.expr->type, fn_ctx_->randseq_result_ty, b, l), l);
             }
         }
         if (fn_ctx_->randseq_has_stop) {
@@ -3151,7 +3143,7 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
             const ir::Ref   bit1 = make_int_type(1, false);
             const ir::Index dst  = b.local(fn_ctx_->randseq_stop, bit1, l);
             const ir::Index yes  = b.constant(module_.pool.put_int(bit1, 1), l);
-            b.binary(ir::Inst::Tag::Store, dst, yes, l);
+            b.store(dst, yes, l);
         }
         sync_capture_boxes(b, l, false);
         b.ret_void(l);
@@ -3198,7 +3190,7 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
             b.unary(ir::Inst::Tag::Ret, rv, l);
             return;
         }
-        const ir::Index operand = is_handle_ref(fn_ctx_->ret_type) ? rv : b.unary(ir::Inst::Tag::Load, rv, l);
+        const ir::Index operand = is_handle_ref(fn_ctx_->ret_type) ? rv : b.load(rv, l);
         sync_formal_mirrors(b, l);
         b.unary(ir::Inst::Tag::Ret, operand, l);
     } else {

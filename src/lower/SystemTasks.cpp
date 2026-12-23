@@ -1030,17 +1030,17 @@ ir::Index Lowerer::bitstream_width(ir::Index lv, const slang::ast::Type& t, ir::
     // A running total in a cell, for what loops and branches add into.
     const auto add_into = [&](const TempCell& acc, ir::Index w) {
         const ir::Index slot = acc.lv(b, l);
-        const ir::Index cur  = b.unary(T::Load, acc.lv(b, l), l);
-        b.binary(T::Store, slot, b.binary(T::Add, cur, w, l), l);
+        const ir::Index cur  = b.load(acc.lv(b, l), l);
+        b.store(slot, b.binary(T::Add, cur, w, l), l);
     };
     const auto zeroed = [&](const TempCell& acc) {
         const ir::Index slot = acc.lv(b, l);
-        b.binary(T::Store, slot, count(0), l);
+        b.store(slot, count(0), l);
     };
 
     const slang::ast::Type& ct = t.getCanonicalType();
     if (ct.isString()) {
-        return b.binary(T::Mul, wide(b.unary(T::StrLen, b.unary(T::Load, lv, l), l)), count(8), l);
+        return b.binary(T::Mul, wide(b.unary(T::StrLen, b.load(lv, l), l)), count(8), l);
     }
     if (ct.isUnpackedStruct()) {
         const ir::Ref            sty = lower_type(t);
@@ -1078,25 +1078,25 @@ ir::Index Lowerer::bitstream_width(ir::Index lv, const slang::ast::Type& t, ir::
         zeroed(acc);
         const ir::Index ok_lv    = ok.lv(b, l);
         const ir::Index ok_first = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::First, aty, l), bit1, false, l);
-        b.binary(T::Store, ok_lv, ok_first, l);
+        b.store(ok_lv, ok_first, l);
 
         b.open_region();
-        const ir::Index      pred = b.unary(T::Load, ok.lv(b, l), l);
+        const ir::Index      pred = b.load(ok.lv(b, l), l);
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        const ir::Index key_operand = is_agg_abi_ref(kr) ? key.lv(b, l) : b.unary(T::Load, key.lv(b, l), l);
+        const ir::Index key_operand = is_agg_abi_ref(kr) ? key.lv(b, l) : b.load(key.lv(b, l), l);
         add_into(acc, bitstream_width(b.assoc_select(lv, key_operand, aty, l), et, b, l));
         const ir::ExtraSlice body = b.close_region();
 
         b.open_region();
         const ir::Index ok_step = ok.lv(b, l);
         const ir::Index ok_next = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::Next, aty, l), bit1, false, l);
-        b.binary(T::Store, ok_step, ok_next, l);
+        b.store(ok_step, ok_next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
-        return b.unary(T::Load, acc.lv(b, l), l);
+        return b.load(acc.lv(b, l), l);
     }
 
     // An index-addressed container: a queue, a dynamic array, or a fixed-size
@@ -1118,20 +1118,20 @@ ir::Index Lowerer::bitstream_width(ir::Index lv, const slang::ast::Type& t, ir::
     const TempCell bound = make_temp_cell(i32, "bits_n");
     zeroed(acc);
     const ir::Index bound_lv = bound.lv(b, l);
-    b.binary(T::Store, bound_lv, b.convert(count32, i32, true, l), l);
+    b.store(bound_lv, b.convert(count32, i32, true, l), l);
     const ir::Index idx_lv = idx.lv(b, l);
-    b.binary(T::Store, idx_lv, b.constant(module_.pool.put_int(i32, 0), l), l);
+    b.store(idx_lv, b.constant(module_.pool.put_int(i32, 0), l), l);
 
     b.open_region();
-    const ir::Index      cur  = b.unary(T::Load, idx.lv(b, l), l);
-    const ir::Index      lim  = b.unary(T::Load, bound.lv(b, l), l);
+    const ir::Index      cur  = b.load(idx.lv(b, l), l);
+    const ir::Index      lim  = b.load(bound.lv(b, l), l);
     const ir::Index      pred = b.binary(T::SLt, cur, lim, l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
     // A fixed-size array is addressed by its declared index, which runs up or down
     // from its left bound; a queue and a dynamic array are 0-based.
-    ir::Index at_index = b.unary(T::Load, idx.lv(b, l), l);
+    ir::Index at_index = b.load(idx.lv(b, l), l);
     if (at.kind == ir::Type::Kind::UnpackedArray) {
         const ir::Index left = b.constant(module_.pool.put_int(i32, at.left), l);
         at_index             = b.binary(at.left <= at.right ? T::Add : T::Sub, left, at_index, l);
@@ -1141,13 +1141,13 @@ ir::Index Lowerer::bitstream_width(ir::Index lv, const slang::ast::Type& t, ir::
 
     b.open_region();
     const ir::Index idx_slot = idx.lv(b, l);
-    const ir::Index sc       = b.unary(T::Load, idx.lv(b, l), l);
+    const ir::Index sc       = b.load(idx.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
-    b.binary(T::Store, idx_slot, b.binary(T::Add, sc, one, l), l);
+    b.store(idx_slot, b.binary(T::Add, sc, one, l), l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
-    return b.unary(T::Load, acc.lv(b, l), l);
+    return b.load(acc.lv(b, l), l);
 }
 
 // A failed $cast called as a task is a run-time error (LRM 6.24.2), reported
@@ -1208,7 +1208,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
     // assigned, so an absent entry of an associative array is not allocated.
     const auto store_if = [&](ir::Index valid, ir::Index value) {
         b.open_region();
-        b.binary(ir::Inst::Tag::Store, dst, value, l);
+        b.store(dst, value, l);
         const ir::ExtraSlice then_r = b.close_region();
         b.open_region();
         const ir::ExtraSlice else_r = b.close_region();
@@ -1230,7 +1230,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
         // answers both -- slang types the null literal as `null`, which is
         // assignment compatible with every class handle.
         if (dt.isAssignmentCompatible(st)) {
-            b.binary(ir::Inst::Tag::Store, dst, coerce(src, st, dest_ty, b, l), l);
+            b.store(dst, coerce(src, st, dest_ty, b, l), l);
             return int1;
         }
         // Which run-time test applies depends on the DESTINATION: an interface
@@ -1293,7 +1293,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
         return assign_if_valid(packed_tags_valid(conv, dt, b, l));
     }
     // Numeric destination: a value cast always succeeds (LRM 6.24.2).
-    b.binary(ir::Inst::Tag::Store, dst, conv, l);
+    b.store(dst, conv, l);
     return int1;
 }
 
@@ -1496,7 +1496,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         const ir::Index sh32    = b.constant(module_.pool.put_int(make_int_type(64, false), 32u), l);
         const ir::Index seed_lv = lower_lvalue(seed_lvalue_expr(seed_arg), b, Access::Write);
         const ir::Index seed    = b.convert(b.binary(ir::Inst::Tag::Srl, packed, sh32, l), i32s, true, l);
-        b.binary(ir::Inst::Tag::Store, seed_lv, in_lvalue_domain(seed_lv, seed, b, l), l);
+        b.store(seed_lv, in_lvalue_domain(seed_lv, seed, b, l), l);
         return b.convert(packed, i32s, true, l);
     };
 
@@ -1777,7 +1777,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
               lay.domain == ir::Domain::Four
                 ? b.constant(svint_to_ref(slang::SVInt::createFillX(w, call.type->isSigned()), result_ty), l)
                 : b.constant(module_.pool.put_int(result_ty, 0), l);
-            const ir::Index key_val = b.unary(ir::Inst::Tag::Load, key.lv(b, l), l);
+            const ir::Index key_val = b.load(key.lv(b, l), l);
             return b.select(found, key_val, x_const, l);
         }
 
@@ -2211,23 +2211,23 @@ ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpressi
     }
     if (name == "itoa" && args.size() == 2) {
         const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
-        return b.binary(T::StrItoa, str, lower_expr(*args[1], b), l);
+        return b.str_write(T::StrItoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "hextoa" && args.size() == 2) {
         const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
-        return b.binary(T::StrHextoa, str, lower_expr(*args[1], b), l);
+        return b.str_write(T::StrHextoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "octtoa" && args.size() == 2) {
         const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
-        return b.binary(T::StrOctoa, str, lower_expr(*args[1], b), l);
+        return b.str_write(T::StrOctoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "bintoa" && args.size() == 2) {
         const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
-        return b.binary(T::StrBintoa, str, lower_expr(*args[1], b), l);
+        return b.str_write(T::StrBintoa, str, lower_expr(*args[1], b), l);
     }
     if (name == "realtoa" && args.size() == 2) {
         const ir::Index str = lower_lvalue(*args[0], b, Access::Write);
-        return b.binary(T::StrRealtoa, str, lower_expr(*args[1], b), l);
+        return b.str_write(T::StrRealtoa, str, lower_expr(*args[1], b), l);
     }
     // LRM 6.16 defines eighteen string methods and all eighteen are handled
     // above. slang binds no other name on a string receiver, so this is an
@@ -2919,7 +2919,7 @@ void Lowerer::expand_p_lvalue(ir::Index                lv,
     // A singular leaf. With the slang type in hand this may still be one of LRM
     // 21.2.1.6's named cases (a nested tagged union, packed struct, plain union,
     // or enum); otherwise it is an integral / real / string leaf.
-    const ir::Index v = b.unary(ir::Inst::Tag::Load, lv, l);
+    const ir::Index v = b.load(lv, l);
     if (sty != nullptr) {
         expand_p_scalar(v, *sty, frag, args, b, l);
         return;
@@ -2954,30 +2954,30 @@ ir::Index Lowerer::build_container_p_string(ir::Index               lv,
     const bool              is_q      = t.kind == ir::Type::Kind::Queue;
     const auto              str_const = [&](std::string_view s) { return b.constant(string_value_ref(s), l); };
     const auto              append    = [&](ir::Index piece) {
-        const std::array<ir::Index, 2> parts{ b.unary(T::Load, out.lv(b, l), l), piece };
+        const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), piece };
         const ir::Index                dst    = out.lv(b, l);
         const ir::Index                joined = b.concat(parts, l);
-        b.binary(T::Store, dst, joined, l);
+        b.store(dst, joined, l);
     };
 
     const ir::Index out_lv = out.lv(b, l);
     const ir::Index open   = str_const("'{");
-    b.binary(T::Store, out_lv, open, l);
+    b.store(out_lv, open, l);
     const ir::Index bound_lv = bound.lv(b, l);
     const ir::Index count    = b.convert(is_q ? b.queue_size(lv, ty, l) : b.dyn_array_size(lv, ty, l), i32, true, l);
-    b.binary(T::Store, bound_lv, count, l);
+    b.store(bound_lv, count, l);
     const ir::Index idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.binary(T::Store, idx_lv, idx_init, l);
+    b.store(idx_lv, idx_init, l);
 
     b.open_region();
-    const ir::Index      cur  = b.unary(T::Load, idx.lv(b, l), l);
-    const ir::Index      lim  = b.unary(T::Load, bound.lv(b, l), l);
+    const ir::Index      cur  = b.load(idx.lv(b, l), l);
+    const ir::Index      lim  = b.load(bound.lv(b, l), l);
     const ir::Index      pred = b.binary(T::SLt, cur, lim, l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    const ir::Index k = b.unary(T::Load, idx.lv(b, l), l);
+    const ir::Index k = b.load(idx.lv(b, l), l);
     b.open_region();
     append(str_const(", "));
     const ir::ExtraSlice sep_r = b.close_region();
@@ -2992,15 +2992,15 @@ ir::Index Lowerer::build_container_p_string(ir::Index               lv,
 
     b.open_region();
     const ir::Index slot = idx.lv(b, l);
-    const ir::Index sc   = b.unary(T::Load, idx.lv(b, l), l);
+    const ir::Index sc   = b.load(idx.lv(b, l), l);
     const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
     const ir::Index next = b.binary(T::Add, sc, one, l);
-    b.binary(T::Store, slot, next, l);
+    b.store(slot, next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
     append(str_const("}"));
-    return b.unary(T::Load, out.lv(b, l), l);
+    return b.load(out.lv(b, l), l);
 }
 
 // `%p` of an associative array, as a string value: `'{k0:v0, k1:v1, ...}` over
@@ -3022,7 +3022,6 @@ ir::Index Lowerer::build_assoc_p_string(ir::Index               lv,
                                         const slang::ast::Type* sty,
                                         ir::Builder&            b,
                                         ir::SourceLoc           l) {
-    using T    = ir::Inst::Tag;
     using Step = ir::Builder::AssocStep;
     const slang::ast::AssociativeArrayType* ast =
       sty != nullptr ? &sty->getCanonicalType().as<slang::ast::AssociativeArrayType>() : nullptr;
@@ -3037,32 +3036,30 @@ ir::Index Lowerer::build_assoc_p_string(ir::Index               lv,
     const TempCell ok   = make_temp_cell(bit1, "pstr_ok");
     const TempCell more = make_temp_cell(bit1, "pstr_more");
     const auto     str_const = [&](std::string_view s) { return b.constant(string_value_ref(s), l); };
-    const auto     append    = [&](ir::Index piece) {
-        const std::array<ir::Index, 2> parts{ b.unary(T::Load, out.lv(b, l), l), piece };
+    const auto              append    = [&](ir::Index piece) {
+        const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), piece };
         const ir::Index                dst    = out.lv(b, l);
         const ir::Index                joined = b.concat(parts, l);
-        b.binary(T::Store, dst, joined, l);
+        b.store(dst, joined, l);
     };
     // An aggregate key has no plane value, so it travels as an lvalue -- the same
     // split lower_assoc_key makes for `a[k]`.
-    const auto key_operand = [&] {
-        return is_agg_abi_ref(kr) ? key.lv(b, l) : b.unary(T::Load, key.lv(b, l), l);
-    };
+    const auto key_operand = [&] { return is_agg_abi_ref(kr) ? key.lv(b, l) : b.load(key.lv(b, l), l); };
 
     const ir::Index out_lv = out.lv(b, l);
     const ir::Index open   = str_const("'{");
-    b.binary(T::Store, out_lv, open, l);
+    b.store(out_lv, open, l);
     // `more` is "an entry has already been emitted", i.e. the separator flag. A
     // key walk has no index to compare against zero the way the queue loop does.
     const ir::Index more_lv   = more.lv(b, l);
     const ir::Index more_zero = b.constant(module_.pool.put_int(bit1, 0), l);
-    b.binary(T::Store, more_lv, more_zero, l);
+    b.store(more_lv, more_zero, l);
     const ir::Index ok_lv    = ok.lv(b, l);
     const ir::Index ok_first = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::First, ty, l), bit1, false, l);
-    b.binary(T::Store, ok_lv, ok_first, l);
+    b.store(ok_lv, ok_first, l);
 
     b.open_region();
-    const ir::Index      pred = b.unary(T::Load, ok.lv(b, l), l);
+    const ir::Index      pred = b.load(ok.lv(b, l), l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
@@ -3071,10 +3068,10 @@ ir::Index Lowerer::build_assoc_p_string(ir::Index               lv,
     const ir::ExtraSlice sep_r = b.close_region();
     b.open_region();
     const ir::ExtraSlice nosep_r = b.close_region();
-    b.cond(b.unary(T::Load, more.lv(b, l), l), sep_r, nosep_r, l);
+    b.cond(b.load(more.lv(b, l), l), sep_r, nosep_r, l);
     const ir::Index more_set_lv = more.lv(b, l);
     const ir::Index more_one    = b.constant(module_.pool.put_int(bit1, 1), l);
-    b.binary(T::Store, more_set_lv, more_one, l);
+    b.store(more_set_lv, more_one, l);
     std::string            efrag;
     std::vector<ir::FmtArg> eargs;
     // The key prints by the same leaf rules as any other %p element, so an enum
@@ -3092,11 +3089,11 @@ ir::Index Lowerer::build_assoc_p_string(ir::Index               lv,
     if (kst == nullptr) {
         efrag += "%0d";
         // A wildcard index (`[*]`) has no slang type; its keys are unsigned.
-        eargs.push_back({ b.unary(T::Load, key.lv(b, l), l), false });
+        eargs.push_back({ b.load(key.lv(b, l), l), false });
     } else if (is_agg_abi_ref(kr)) {
         expand_p_lvalue(key.lv(b, l), kr, kst, efrag, eargs, b, l);
     } else {
-        expand_p_scalar(b.unary(T::Load, key.lv(b, l), l), *kst, efrag, eargs, b, l);
+        expand_p_scalar(b.load(key.lv(b, l), l), *kst, efrag, eargs, b, l);
     }
     efrag += ':';
     expand_p_lvalue(b.assoc_select(lv, key_operand(), ty, l), t.element, est, efrag, eargs, b, l);
@@ -3106,12 +3103,12 @@ ir::Index Lowerer::build_assoc_p_string(ir::Index               lv,
     b.open_region();
     const ir::Index ok_step_lv = ok.lv(b, l);
     const ir::Index ok_next    = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::Next, ty, l), bit1, false, l);
-    b.binary(T::Store, ok_step_lv, ok_next, l);
+    b.store(ok_step_lv, ok_next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
     append(str_const("}"));
-    return b.unary(T::Load, out.lv(b, l), l);
+    return b.load(out.lv(b, l), l);
 }
 
 // Offset AND length of the first `%p` / `%0p` in `fmt` that is a real conversion,

@@ -2497,7 +2497,7 @@ private:
         rb.open_region();
         const ir::Index dst   = rb.signal(v, l);
         const ir::Index rhs   = lower_expr(a.right(), rb);
-        const ir::Index store = rb.binary(ir::Inst::Tag::Store, dst, rhs, l);
+        const ir::Index store = rb.store(dst, rhs, l);
         if (apply) {
             rb.mark_override(store, ir::OverrideMark{ .kind = *apply, .state = state_lv });
         }
@@ -3296,10 +3296,10 @@ private:
     void repeat_verdict(ir::Index count, const Body& body, ir::Builder& b, ir::SourceLoc l) {
         const ir::Ref  ty  = mask_type(counter_bits);
         const TempCell rem = make_temp_cell(ty, "sva_verdicts");
-        b.binary(ir::Inst::Tag::Store, rem.lv(b, l), count, l);
+        b.store(rem.lv(b, l), count, l);
 
         b.open_region();
-        const ir::Index      cur  = b.unary(ir::Inst::Tag::Load, rem.lv(b, l), l);
+        const ir::Index      cur  = b.load(rem.lv(b, l), l);
         const ir::Index      pred = b.binary(ir::Inst::Tag::Ne, cur, zero_mask(counter_bits, b, l), l);
         const ir::ExtraSlice cond = b.close_region();
 
@@ -3308,10 +3308,10 @@ private:
         const ir::ExtraSlice body_region = b.close_region();
 
         b.open_region();
-        const ir::Index step_cur = b.unary(ir::Inst::Tag::Load, rem.lv(b, l), l);
+        const ir::Index step_cur = b.load(rem.lv(b, l), l);
         const ir::Index dst      = rem.lv(b, l);
         const ir::Index next     = b.binary(ir::Inst::Tag::Sub, step_cur, int_const(1, counter_bits, b, l), l);
-        b.binary(ir::Inst::Tag::Store, dst, next, l);
+        b.store(dst, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_region, step, /*bottom_test=*/false, l);
@@ -4263,8 +4263,8 @@ private:
         if (op.result) {
             args.push_back(op.result->lv(b, l));
         }
-        args.push_back(b.unary(ir::Inst::Tag::Load, op.rule_idx.lv(b, l), l));
-        args.push_back(b.unary(ir::Inst::Tag::Load, op.pos.lv(b, l), l));
+        args.push_back(b.load(op.rule_idx.lv(b, l), l));
+        args.push_back(b.load(op.pos.lv(b, l), l));
         args.push_back(op.stop.lv(b, l));
         args.insert(args.end(), op.formals.begin(), op.formals.end());
         args.insert(args.end(), op.rulevars.begin(), op.rulevars.end());
@@ -4279,31 +4279,28 @@ private:
         // (LRM 18.17.6's `return`), in which case its remaining units are dropped
         // and the other sequences carry on.
         const ir::Index pos_lv = op.pos.lv(b, l);
-        const ir::Index cur    = b.unary(ir::Inst::Tag::Load, op.pos.lv(b, l), l);
+        const ir::Index cur    = b.load(op.pos.lv(b, l), l);
         const ir::Index one    = kconst(1);
         const ir::Index next   = b.binary(ir::Inst::Tag::Add, cur, one, l);
-        b.binary(ir::Inst::Tag::Store, pos_lv, next, l);
-        const ir::Index left     = b.unary(ir::Inst::Tag::Load, op.nleft.lv(b, l), l);
+        b.store(pos_lv, next, l);
+        const ir::Index left     = b.load(op.nleft.lv(b, l), l);
         const ir::Index dec      = b.binary(ir::Inst::Tag::Sub, left, kconst(1), l);
         const ir::Index nleft_lv = op.nleft.lv(b, l);
-        const ir::Index stopped  = b.unary(ir::Inst::Tag::RedOr, b.unary(ir::Inst::Tag::Load, op.stop.lv(b, l), l), l);
+        const ir::Index stopped  = b.unary(ir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l);
         const ir::Index zero     = kconst(0);
         const ir::Index nleft    = b.select(stopped, zero, dec, l);
-        b.binary(ir::Inst::Tag::Store, nleft_lv, nleft, l);
+        b.store(nleft_lv, nleft, l);
         if (op.result) {
             // Only a production that actually returned a value wrote the slot, so
             // the rule variable is written exactly then; otherwise it keeps the type
             // default lower_var_decl gave it (LRM 18.17.7's "undefined value").
             b.open_region();
             const ir::Index place = result_slot(*op.item, *op.prod, vars, b, l);
-            b.binary(ir::Inst::Tag::Store, place, b.unary(ir::Inst::Tag::Load, op.result->lv(b, l), l), l);
+            b.store(place, b.load(op.result->lv(b, l), l), l);
             const ir::ExtraSlice then_region = b.close_region();
             b.open_region();
             const ir::ExtraSlice else_region = b.close_region();
-            b.cond(b.unary(ir::Inst::Tag::RedOr, b.unary(ir::Inst::Tag::Load, op.stop.lv(b, l), l), l),
-                   then_region,
-                   else_region,
-                   l);
+            b.cond(b.unary(ir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l), then_region, else_region, l);
         }
         emit_abort_check(b, l);
     }
@@ -4962,27 +4959,27 @@ private:
         const ir::Index size      = c.is_queue ? b.queue_size(c.value, c.ty, l) : b.dyn_array_size(c.value, c.ty, l);
         const ir::Index bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(size, i32, true, l);
-        b.binary(T::Store, bound_lv, bound_val, l);
+        b.store(bound_lv, bound_val, l);
         const ir::Index idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.binary(T::Store, idx_lv, idx_init, l);
+        b.store(idx_lv, idx_init, l);
 
         b.open_region();
-        const ir::Index      cur  = b.unary(T::Load, idx.lv(b, l), l);
-        const ir::Index      lim  = b.unary(T::Load, bound.lv(b, l), l);
+        const ir::Index      cur  = b.load(idx.lv(b, l), l);
+        const ir::Index      lim  = b.load(bound.lv(b, l), l);
         const ir::Index      pred = b.binary(T::SLt, cur, lim, l);
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        body(b.elem_select(c.value, b.unary(T::Load, idx.lv(b, l), l), c.ty, l));
+        body(b.elem_select(c.value, b.load(idx.lv(b, l), l), c.ty, l));
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
         const ir::Index slot = idx.lv(b, l);
-        const ir::Index sc   = b.unary(T::Load, idx.lv(b, l), l);
+        const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.binary(T::Store, slot, next, l);
+        b.store(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5000,27 +4997,27 @@ private:
         const TempCell  bound     = make_temp_cell(i32, "stream_bn");
         const ir::Index bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(b.unary(T::StrLen, str, l), i32, true, l);
-        b.binary(T::Store, bound_lv, bound_val, l);
+        b.store(bound_lv, bound_val, l);
         const ir::Index idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.binary(T::Store, idx_lv, idx_init, l);
+        b.store(idx_lv, idx_init, l);
 
         b.open_region();
-        const ir::Index      cur  = b.unary(T::Load, idx.lv(b, l), l);
-        const ir::Index      lim  = b.unary(T::Load, bound.lv(b, l), l);
+        const ir::Index      cur  = b.load(idx.lv(b, l), l);
+        const ir::Index      lim  = b.load(bound.lv(b, l), l);
         const ir::Index      pred = b.binary(T::SLt, cur, lim, l);
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        body(b.convert(b.binary(T::StrGetc, str, b.unary(T::Load, idx.lv(b, l), l), l), byte_ty, false, l));
+        body(b.convert(b.binary(T::StrGetc, str, b.load(idx.lv(b, l), l), l), byte_ty, false, l));
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
         const ir::Index slot = idx.lv(b, l);
-        const ir::Index sc   = b.unary(T::Load, idx.lv(b, l), l);
+        const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.binary(T::Store, slot, next, l);
+        b.store(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5076,12 +5073,10 @@ private:
                 case StreamChunk::Kind::Elems:
                     if (c.elem_is_str) {
                         emit_stream_elem_loop(c, b, l, [&](ir::Index elem) {
-                            emit_stream_byte_loop(
-                              b.unary(T::Load, elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
+                            emit_stream_byte_loop(b.load(elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
                         });
                     } else {
-                        emit_stream_elem_loop(
-                          c, b, l, [&](ir::Index elem) { split(b.unary(T::Load, elem, l), c.width); });
+                        emit_stream_elem_loop(c, b, l, [&](ir::Index elem) { split(b.load(elem, l), c.width); });
                     }
                     break;
             }

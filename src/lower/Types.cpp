@@ -825,7 +825,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
         if (!dflt.bad()) {
             const ir::Index slot = b.assoc_default(lhs, ty, l);
             const ir::Index val  = b.constant(lower_constant(dflt, at.elementType), l);
-            b.binary(ir::Inst::Tag::Store, slot, val, l);
+            b.store(slot, val, l);
         }
         for (const auto& [key, val] : *cv.map()) {
             // P4c: `lower_constant` cannot pool a
@@ -843,7 +843,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
             const ir::Index k        = b.constant(key_ref(key), l);
             const ir::Index slot     = b.assoc_select(lhs, k, ty, l);
             const ir::Index elem_val = b.constant(lower_constant(val, at.elementType), l);
-            b.binary(ir::Inst::Tag::Store, slot, elem_val, l);
+            b.store(slot, elem_val, l);
         }
         return;
     }
@@ -851,7 +851,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     // A leaf: a plane value, a real, or a string handle — a Store of the
     // pooled constant, which the backend routes to a deep string assign when
     // the destination is a string.
-    b.binary(ir::Inst::Tag::Store, lhs, b.constant(lower_constant(cv, sv_type), l), l);
+    b.store(lhs, b.constant(lower_constant(cv, sv_type), l), l);
 }
 
 // Register the Variable members of a package or `$unit` scope as signals
@@ -1987,11 +1987,11 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
             const ir::Index dst = pb.signal(sig, il);
             const ir::Index val = lower_expr(*init, pb);
-            pb.binary(ir::Inst::Tag::Store, dst, val, il);
+            pb.store(dst, val, il);
         } else {
             const ir::Index dst = pb.signal(sig, il);
             const ir::Index val = coerce(lower_expr(*init, pb), *init->type, pty, pb, il);
-            pb.binary(ir::Inst::Tag::Store, dst, val, il);
+            pb.store(dst, val, il);
         }
         home_init.commit();
     } else if (aggregate_has_field_defaults(prop.getType())) {

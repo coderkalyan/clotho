@@ -322,7 +322,7 @@ ir::Index Lowerer::box_field_lvalue(ir::Index handle, ir::Ref cls, ir::Builder& 
 // The lvalue of a boxed local: dereference the handle in its frame slot and select
 // the single field. Re-emitted per access, like every other place.
 ir::Index Lowerer::boxed_lvalue(const FnCtx::Boxed& bx, ir::Builder& b, ir::SourceLoc l) {
-    return box_field_lvalue(b.unary(ir::Inst::Tag::Load, b.local(bx.local, bx.cls, l), l), bx.cls, b, l);
+    return box_field_lvalue(b.load(b.local(bx.local, bx.cls, l), l), bx.cls, b, l);
 }
 
 // Whether `vs` resolves through a capture box at this point in lowering: a
@@ -344,7 +344,7 @@ ir::Index Lowerer::boxed_notifier_handle(const ValueSymbol& vs, ir::Builder& b, 
     ir::Ref   cls = ir::Ref::Invalid;
     if (fn_ctx_ != nullptr) {
         if (const auto bx = fn_ctx_->boxed.find(&vs); bx != fn_ctx_->boxed.end()) {
-            handle = b.unary(ir::Inst::Tag::Load, b.local(bx->second.local, bx->second.cls, l), l);
+            handle = b.load(b.local(bx->second.local, bx->second.cls, l), l);
             cls    = bx->second.cls;
         }
     }
@@ -353,7 +353,7 @@ ir::Index Lowerer::boxed_notifier_handle(const ValueSymbol& vs, ir::Builder& b, 
         if (fb == proc_fork_boxes_.end()) {
             fail("internal: no capture box for waited automatic '" + std::string(vs.name) + "'");
         }
-        handle = b.unary(ir::Inst::Tag::Load, b.signal(fb->second.sig, l), l);
+        handle = b.load(b.signal(fb->second.sig, l), l);
         cls    = fb->second.cls;
     }
     if (!box_is_notified(cls)) {
@@ -362,8 +362,7 @@ ir::Index Lowerer::boxed_notifier_handle(const ValueSymbol& vs, ir::Builder& b, 
         fail("internal: waited automatic '" + std::string(vs.name) +
              "' was boxed without a change notifier");
     }
-    return b.unary(ir::Inst::Tag::Load,
-                   b.member_select(b.handle_deref(handle, cls, l), 1, cls, l), l);
+    return b.load(b.member_select(b.handle_deref(handle, cls, l), 1, cls, l), l);
 }
 
 // The enclosing method's `this` handle, as a value. One helper rather than four
@@ -373,10 +372,10 @@ ir::Index Lowerer::boxed_notifier_handle(const ValueSymbol& vs, ir::Builder& b, 
 ir::Index Lowerer::this_handle(ir::Builder& b, ir::SourceLoc l) {
     if (fn_ctx_->this_var != nullptr) {
         if (const auto bx = fn_ctx_->boxed.find(fn_ctx_->this_var); bx != fn_ctx_->boxed.end()) {
-            return b.unary(ir::Inst::Tag::Load, boxed_lvalue(bx->second, b, l), l);
+            return b.load(boxed_lvalue(bx->second, b, l), l);
         }
     }
-    return b.unary(ir::Inst::Tag::Load, b.local(fn_ctx_->this_local, fn_ctx_->this_class, l), l);
+    return b.load(b.local(fn_ctx_->this_local, fn_ctx_->this_class, l), l);
 }
 
 // Find what the body's fork children reference, and box the formals among it, before
@@ -445,7 +444,7 @@ void Lowerer::box_one_capture(const ValueSymbol& vs, ir::Builder& b, ir::SourceL
     fn_ctx_->local_types.push_back(cls);
     const ir::Index dst = b.local(slot, cls, l);
     const ir::Index obj = b.class_new(cls, l);
-    b.binary(ir::Inst::Tag::Store, dst, obj, l);
+    b.store(dst, obj, l);
     // The formal's own Local, which the backend's prologue has filled.
     emit_place_copy(boxed_lvalue({ slot, cls }, b, l), b.local(fn_local(vs), inner, l), inner, b, l);
     fn_ctx_->boxed[&vs] = { slot, cls };
@@ -546,7 +545,7 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::Source
         }
         const ir::Index dst = b.local(slot, cls, l);
         const ir::Index obj = b.class_new(cls, l);
-        b.binary(ir::Inst::Tag::Store, dst, obj, l);
+        b.store(dst, obj, l);
         return;
     }
     const auto it = proc_fork_boxes_.find(&vs);
@@ -561,7 +560,7 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::Source
     const ProcForkBox& pb  = proc_fork_boxes_.at(&vs);
     const ir::Index    dst = b.signal(pb.sig, l);
     const ir::Index    obj = b.class_new(cls, l);
-    b.binary(ir::Inst::Tag::Store, dst, obj, l);
+    b.store(dst, obj, l);
 }
 
 // The box handle a fork child's formal takes, by value: an rvalue, so nothing the
@@ -569,11 +568,11 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::Source
 ir::Index Lowerer::capture_handle(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l) {
     if (fn_ctx_ != nullptr) {
         if (const auto bx = fn_ctx_->boxed.find(&vs); bx != fn_ctx_->boxed.end()) {
-            return b.unary(ir::Inst::Tag::Load, b.local(bx->second.local, bx->second.cls, l), l);
+            return b.load(b.local(bx->second.local, bx->second.cls, l), l);
         }
     }
     if (const auto fb = proc_fork_boxes_.find(&vs); fb != proc_fork_boxes_.end()) {
-        return b.unary(ir::Inst::Tag::Load, b.signal(fb->second.sig, l), l);
+        return b.load(b.signal(fb->second.sig, l), l);
     }
     // The two walks that decide captures disagreed, which is a lowering bug rather
     // than a source-level refusal.
@@ -1360,7 +1359,7 @@ std::optional<ir::Index> Lowerer::vif_ctx_arg(const SubroutineSymbol& sub, ir::B
     if (!vif_ctx_arg_wanted(sub)) {
         return std::nullopt;
     }
-    return b.unary(ir::Inst::Tag::Load, b.local(0, module_.pool.viface_type, l), l);
+    return b.load(b.local(0, module_.pool.viface_type, l), l);
 }
 
 // Splice the implicit `this` handle of a class method (LRM 8.11) as frame Local
@@ -1851,8 +1850,8 @@ void Lowerer::sync_formal_mirrors(ir::Builder& b, ir::SourceLoc l) {
         return;
     }
     for (const auto& [fa, sig] : fn_ctx_->formal_mirrors) {
-        const ir::Index value = b.unary(ir::Inst::Tag::Load, value_lvalue(*fa, b, l), l);
-        b.binary(ir::Inst::Tag::Store, b.signal(sig, l), value, l);
+        const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
+        b.store(b.signal(sig, l), value, l);
     }
 }
 
@@ -1965,7 +1964,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
         // in lower_return. Without this a queue return lowers to Ret(Load(handle)),
         // an uninitialized-lvalue read that SIGSEGVs in emit_handle_assign.
         const ir::Index rv  = implicit_return_ref(ctx, el, b);
-        const ir::Index ret = is_handle_ref(ctx.ret_type) ? rv : b.unary(ir::Inst::Tag::Load, rv, el);
+        const ir::Index ret = is_handle_ref(ctx.ret_type) ? rv : b.load(rv, el);
         sync_formal_mirrors(b, el);
         b.unary(ir::Inst::Tag::Ret, ret, el);
     }
@@ -2532,7 +2531,7 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
             // no resize (the Store deep-copies it), like the In case above.
             const ir::Index in = is_string_ref(pty) ? lower_expr(*actual, b)
                                                     : coerce(lower_expr(*actual, b), *actual->type, pty, b, l);
-            b.binary(ir::Inst::Tag::Store, temp, in, l);
+            b.store(temp, in, l);
         }
         args.push_back(temp);
         outs.push_back(CopyOutArg{ temp, actual, lower_type(*actual->type), &formals[i]->getType() });
@@ -2604,7 +2603,7 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
             emit_agg_copy(dst, oc.temp, oc.agg_ty, ir::Inst::Tag::Store, b, l);
             continue;
         }
-        const ir::Index tv = b.unary(ir::Inst::Tag::Load, oc.temp, l);
+        const ir::Index tv = b.load(oc.temp, l);
         // A string temp's Load is its handle, and formal type == actual type (a
         // mixed string / packed argument is refused in build_call_args), so there
         // is nothing to coerce: the Store below deep-copies the handle into the
@@ -2705,7 +2704,7 @@ void Lowerer::emit_place_copy(ir::Index dst, ir::Index src, ir::Ref type, ir::Bu
     } else if (is_agg_abi_ref(type)) {
         emit_agg_copy(dst, src, type, ir::Inst::Tag::Store, b, l);
     } else {
-        b.binary(ir::Inst::Tag::Store, dst, b.unary(ir::Inst::Tag::Load, src, l), l);
+        b.store(dst, b.load(src, l), l);
     }
 }
 

@@ -185,15 +185,15 @@ TEST_CASE("verify: predicates are one bit") {
 TEST_CASE("verify: store width and domain are separate records") {
     Body      ok;
     const Ref u8 = ok.bits(8);
-    ok.b.binary(Inst::Tag::Store, ok.signal(u8), ok.konst(u8), kLoc);
+    ok.b.store(ok.signal(u8), ok.konst(u8), kLoc);
     CHECK(ok.verified().empty());
 
     Body w;
-    w.b.binary(Inst::Tag::StoreNb, w.signal(w.bits(8)), w.konst(w.bits(4)), kLoc);
+    w.b.store_nb(w.signal(w.bits(8)), w.konst(w.bits(4)), kLoc);
     only(w.verified(), Rule::StoreWidth);
 
     Body d;
-    d.b.binary(Inst::Tag::Store, d.signal(d.bits(8)), d.konst(d.logic(8)), kLoc);
+    d.b.store(d.signal(d.bits(8)), d.konst(d.logic(8)), kLoc);
     const auto v = d.verified();
     only(v, Rule::StoreDomain);
     CHECK(is_record(v[0].rule));
@@ -203,13 +203,13 @@ TEST_CASE("verify: a store to a part select compares against the select's width"
     Body        t;
     const Index base = t.signal(t.bits(8));
     const Index part = t.b.part_select(base, 3, 0, kLoc);
-    t.b.binary(Inst::Tag::Store, part, t.konst(t.bits(4)), kLoc);
+    t.b.store(part, t.konst(t.bits(4)), kLoc);
     CHECK(t.verified().empty());
 
     Body        bad;
     const Index base2 = bad.signal(bad.bits(8));
     const Index part2 = bad.b.part_select(base2, 3, 0, kLoc);
-    bad.b.binary(Inst::Tag::Store, part2, bad.konst(bad.bits(8)), kLoc);
+    bad.b.store(part2, bad.konst(bad.bits(8)), kLoc);
     only(bad.verified(), Rule::StoreWidth);
 }
 
@@ -511,15 +511,15 @@ TEST_CASE("verify: an override mark names a Store and lvalues of signals before 
     const Ref   u32   = t.bits(32);
     const Index state = t.signal(u32);
     const Index k     = t.konst(u32);
-    const Index st    = t.b.binary(Inst::Tag::Store, state, k, kLoc);
+    const Index st    = t.b.store(state, k, kLoc);
     t.b.mark_override(st, { .kind = OverrideKind::ForceState });
     const Index dst = t.signal(u32);
-    const Index ap  = t.b.binary(Inst::Tag::Store, dst, k, kLoc);
+    const Index ap  = t.b.store(dst, k, kLoc);
     t.b.mark_override(ap, { .kind = OverrideKind::ForceApply, .state = state });
     const Index val = t.signal(u32);
-    const Index sa  = t.b.binary(Inst::Tag::Store, dst, k, kLoc);
+    const Index sa  = t.b.store(dst, k, kLoc);
     t.b.mark_override(sa, { .kind = OverrideKind::SiteApply, .state = state, .shadow = val });
-    const Index rs = t.b.binary(Inst::Tag::Store, dst, k, kLoc);
+    const Index rs = t.b.store(dst, k, kLoc);
     t.b.mark_override(rs, { .kind = OverrideKind::Resolve });
     CHECK(t.verified().empty());
 }
@@ -529,11 +529,11 @@ TEST_CASE("verify: an override mark of a non-store, or naming a later or missing
     const Ref   u32 = t.bits(32);
     const Index s   = t.signal(u32);
     const Index k   = t.konst(u32);
-    const Index ld  = t.b.unary(Inst::Tag::Load, s, kLoc);
+    const Index ld  = t.b.load(s, kLoc);
     t.b.mark_override(ld, { .kind = OverrideKind::ForceState });
-    const Index st = t.b.binary(Inst::Tag::Store, s, k, kLoc);
+    const Index st = t.b.store(s, k, kLoc);
     t.b.mark_override(st, { .kind = OverrideKind::ForceApply });
-    const Index st2 = t.b.binary(Inst::Tag::Store, s, k, kLoc);
+    const Index st2 = t.b.store(s, k, kLoc);
     t.b.mark_override(st2, { .kind = OverrideKind::ForceApply, .state = static_cast<Index>(static_cast<uint32_t>(st2) + 1) });
     const auto v = t.verified();
     CHECK(count(v, Rule::OverrideMark) == 3);

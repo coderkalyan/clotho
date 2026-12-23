@@ -38,7 +38,7 @@ void Lowerer::store_leaf(ir::Inst::Tag        tag,
                          ir::SourceLoc        l) {
     const ir::Index v = in_lvalue_domain(lv, value, b, l);
     if (t == nullptr) {
-        b.binary(tag, lv, v, l);
+        b.store(tag, lv, v, l);
         return;
     }
     if (!t->is_event) {
@@ -53,7 +53,7 @@ void Lowerer::store_leaf(ir::Inst::Tag        tag,
         // is fixed instead, which put it after a later `<=` to the same signal.
         // Per leaf, like the repeat count below: the delay is evaluated once.
         b.open_region();
-        b.binary(ir::Inst::Tag::StoreNb, lv, v, l);
+        b.store_nb(lv, v, l);
         const ir::ExtraSlice now_r = b.close_region();
 
         b.open_region();
@@ -82,7 +82,7 @@ void Lowerer::store_leaf(ir::Inst::Tag        tag,
     // free, whereas wrapping the walk would re-lower every leaf's RHS inside
     // both arms and break 9.4.5's single evaluation.
     b.open_region();
-    b.binary(ir::Inst::Tag::StoreNb, lv, v, l);
+    b.store_nb(lv, v, l);
     const ir::ExtraSlice now_r = b.close_region();
 
     b.open_region();
@@ -149,9 +149,9 @@ void Lowerer::emit_struct_field_defaults(ir::Index               lhs,
             const ir::Index fld_lv = b.member_select(lhs, idx, sty, l);
             const ir::Index rhs    = lower_expr(*init, b);
             if (f.getType().getCanonicalType().isString()) {
-                b.binary(ir::Inst::Tag::Store, fld_lv, rhs, l);
+                b.store(fld_lv, rhs, l);
             } else {
-                b.binary(ir::Inst::Tag::Store, fld_lv, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l);
+                b.store(fld_lv, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l);
             }
         } else if (aggregate_has_field_defaults(f.getType())) {
             emit_field_defaults(b.member_select(lhs, idx, sty, l), f.getType(), b, l);
@@ -395,7 +395,7 @@ void Lowerer::emit_agg_store(ir::Index            lhs,
             // tail class (docs/design/intra-assignment-timing.md, R3).
             fail("intra-assignment timing on a string target is not supported");
         }
-        b.binary(tag, lhs, lower_expr(rhs, b), l);
+        b.store(tag, lhs, lower_expr(rhs, b), l);
         return;
     }
     // Aggregate RHS: another struct/array lvalue, or an aggregate-returning
@@ -727,8 +727,8 @@ ir::Index Lowerer::agg_cond_elem_match(ir::Index a, ir::Index other, ir::Ref ety
              "queues, dynamic arrays or associative arrays is not supported "
              "(LRM 11.4.11)");
     }
-    const ir::Index a_val     = b.unary(ir::Inst::Tag::Load, a, l);
-    const ir::Index other_val = b.unary(ir::Inst::Tag::Load, other, l);
+    const ir::Index a_val     = b.load(a, l);
+    const ir::Index other_val = b.load(other, l);
     const ir::Index cmp =
       b.binary(module_.pool.is_float(ety) ? ir::Inst::Tag::FEq : ir::Inst::Tag::Eq, a_val, other_val, l);
     if (module_.pool.layout(ety).domain != ir::Domain::Four) {
@@ -823,10 +823,10 @@ void Lowerer::emit_table7_1_default(ir::Index               lv,
             return;
         case ir::Type::Kind::Event:
             // Divergence 1 above: `null`, not a fresh event.
-            b.binary(tag, lv, b.constant(module_.pool.put_int(ty, 0), l), l);
+            b.store(tag, lv, b.constant(module_.pool.put_int(ty, 0), l), l);
             return;
         case ir::Type::Kind::String:
-            b.binary(tag, lv, b.constant(string_value_ref(""), l), l);
+            b.store(tag, lv, b.constant(string_value_ref(""), l), l);
             return;
         case ir::Type::Kind::UnpackedArray: {
             const slang::ast::Type* est = ct.getArrayElementType();
@@ -860,9 +860,9 @@ void Lowerer::emit_table7_1_default(ir::Index               lv,
                     if (const Expression* init = f.getInitializer()) {
                         const ir::Index rhs = lower_expr(*init, b);
                         if (f.getType().getCanonicalType().isString()) {
-                            b.binary(tag, fld, rhs, l);
+                            b.store(tag, fld, rhs, l);
                         } else {
-                            b.binary(tag, fld, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l);
+                            b.store(tag, fld, coerce(rhs, *init->type, lower_type(f.getType()), b, l), l);
                         }
                     } else {
                         // Re-fetch the row: lowering anything above can intern a
@@ -881,7 +881,7 @@ void Lowerer::emit_table7_1_default(ir::Index               lv,
     }
     if (module_.pool.is_float(ty)) {
         // "real, shortreal" -> 0.0.
-        b.binary(tag, lv, b.constant(module_.pool.put_real(ty, 0.0), l), l);
+        b.store(tag, lv, b.constant(module_.pool.put_real(ty, 0.0), l), l);
         return;
     }
     // What is left is a single plane value, and one branch covers every
@@ -896,7 +896,7 @@ void Lowerer::emit_table7_1_default(ir::Index               lv,
     const uint32_t   w   = lay.width == 0 ? 1 : lay.width;
     const ir::Ref    dv  = lay.domain == ir::Domain::Four ? svint_to_ref(slang::SVInt::createFillX(w, false), ty)
                                                           : module_.pool.put_int(ty, 0);
-    b.binary(tag, lv, b.constant(dv, l), l);
+    b.store(tag, lv, b.constant(dv, l), l);
 }
 
 // Build a dynamic-array or queue handle from a flat positional element list
@@ -936,7 +936,7 @@ void Lowerer::emit_handle_literal_init(ir::Index                          lhs,
             }
             const ir::Index slot = b.elem_select(lhs, idx, type, l);
             const ir::Index val  = lower_expr(*elems[k % n], b);
-            b.binary(ir::Inst::Tag::Store, slot, val, l);
+            b.store(slot, val, l);
         }
         return;
     }
@@ -1005,12 +1005,12 @@ void Lowerer::emit_assoc_literal_init(ir::Index         lhs,
     b.container_reset(lhs, type, l);
     if (sap.defaultSetter != nullptr) {
         const ir::Index dv = lower_assoc_value(*sap.defaultSetter, elem, b, l);
-        b.binary(ir::Inst::Tag::Store, b.assoc_default(lhs, type, l), dv, l);
+        b.store(b.assoc_default(lhs, type, l), dv, l);
     }
     for (const auto& setter : sap.indexSetters) {
         const ir::Index key = lower_assoc_key(*setter.index, type, b, l);
         const ir::Index val = lower_assoc_value(*setter.expr, elem, b, l);
-        b.binary(ir::Inst::Tag::Store, b.assoc_select(lhs, key, type, l), val, l);
+        b.store(b.assoc_select(lhs, key, type, l), val, l);
     }
 }
 
@@ -1111,7 +1111,7 @@ void Lowerer::emit_agg_copy(ir::Index            lhs,
         // record's owned-handle tail class.
         fail("intra-assignment timing on a string target is not supported");
     }
-    store_leaf(tag, nbt, lhs, b.unary(ir::Inst::Tag::Load, rhs, l), b, l);
+    store_leaf(tag, nbt, lhs, b.load(rhs, l), b, l);
 }
 
 // Deep-copy into a queue / dynamic-array member of an aggregate from an
@@ -1924,7 +1924,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
                     // block-commit path rather than the deferred record's.
                     const ir::Index val0 = lower_expr(a.right(), b);
                     const ir::Index lv0  = lower_lvalue(a.left(), b, Access::Write);
-                    b.binary(ir::Inst::Tag::StoreNb, lv0, in_lvalue_domain(lv0, val0, b, loc(a)), loc(a));
+                    b.store_nb(lv0, in_lvalue_domain(lv0, val0, b, loc(a)), loc(a));
                     return val0;
                 }
                 // RHS before delay, the order this form has always used. The event
@@ -1966,7 +1966,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
             return rhs;
         }
         const ir::Index lvt = lower_lvalue(a.left(), b, Access::Write);
-        b.binary(ir::Inst::Tag::Store, lvt, in_lvalue_domain(lvt, rhs, b, loc(a)), loc(a));
+        b.store(lvt, in_lvalue_domain(lvt, rhs, b, loc(a)), loc(a));
         return rhs;
     }
     if (a.isNonBlocking() && fn_ctx_ != nullptr) {
@@ -2155,7 +2155,7 @@ ir::Index Lowerer::lower_compound_rhs(const AssignmentExpression& a, const Compo
 
 // The same for a single lvalue `lv`, which the reference loads.
 ir::Index Lowerer::lower_compound_rhs(const AssignmentExpression& a, ir::Index lv, ir::Builder& b) {
-    const CompoundRead read = [lv](ir::Builder& bb, ir::SourceLoc l) { return bb.unary(ir::Inst::Tag::Load, lv, l); };
+    const CompoundRead read = [lv](ir::Builder& bb, ir::SourceLoc l) { return bb.load(lv, l); };
     return lower_compound_rhs(a, read, b);
 }
 
@@ -2204,7 +2204,7 @@ std::optional<Lowerer::RmwPlace> Lowerer::bind_rmw_place(const Expression& targe
                 if (op.kind == ExpressionKind::Concatenation) {
                     parts.push_back(self(self, op.as<ConcatenationExpression>().operands(), bb, l));
                 } else {
-                    parts.push_back(narrow_to_declared(bb.unary(T::Load, bound->at(&op), l), *op.type, bb, l));
+                    parts.push_back(narrow_to_declared(bb.load(bound->at(&op), l), *op.type, bb, l));
                 }
             }
             return parts.size() == 1 ? parts.front() : bb.concat(parts, l);
@@ -2224,11 +2224,11 @@ std::optional<Lowerer::RmwPlace> Lowerer::bind_rmw_place(const Expression& targe
         const auto&     es  = target.as<ElementSelectExpression>();
         const ir::Index str = lower_lvalue(es.value(), b, Access::Write);
         const ir::Index idx = lower_index(es.selector(), b);
-        return RmwPlace{ .read = [str, idx](ir::Builder& bb,
-                                            ir::SourceLoc l) { return bb.binary(T::StrGetc, bb.unary(T::Load, str, l), idx, l); },
-                         .write = [str, idx](ir::Index val, ir::Builder& bb, ir::SourceLoc l) {
-                             bb.str_putc(str, idx, val, l);
-                         } };
+        return RmwPlace{
+            .read = [str, idx](ir::Builder&  bb,
+                               ir::SourceLoc l) { return bb.binary(T::StrGetc, bb.load(str, l), idx, l); },
+            .write = [str, idx](ir::Index val, ir::Builder& bb, ir::SourceLoc l) { bb.str_putc(str, idx, val, l); }
+        };
     }
     return std::nullopt;
 }
@@ -2256,7 +2256,7 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, ir::Buil
     // covers both; the write wording is the more specific of the two.
     const ir::Index lv  = lower_lvalue(a.left(), b, Access::Write);
     const ir::Index rhs = lower_compound_rhs(a, lv, b);
-    b.binary(ir::Inst::Tag::Store, lv, in_lvalue_domain(lv, rhs, b, l), l);
+    b.store(lv, in_lvalue_domain(lv, rhs, b, l), l);
     return rhs;
 }
 
@@ -2434,8 +2434,7 @@ void Lowerer::store_pattern_elem(const Expression&    member,
         return;
     }
     if (member.kind == ExpressionKind::Concatenation) {
-        store_concat(member.as<ConcatenationExpression>(), b.unary(ir::Inst::Tag::Load, rhs_elem_addr, l), tag,
-                     b, l, nbt);
+        store_concat(member.as<ConcatenationExpression>(), b.load(rhs_elem_addr, l), tag, b, l, nbt);
         return;
     }
     if (is_string_expr(member) || value_cat(elem_ty) == ValueCat::string ||
@@ -2450,8 +2449,7 @@ void Lowerer::store_pattern_elem(const Expression&    member,
         emit_agg_copy(dst, rhs_elem_addr, elem_ty, tag, b, l, nbt);
         return;
     }
-    const ir::Index val =
-      b.convert(b.unary(ir::Inst::Tag::Load, rhs_elem_addr, l), lower_type(*member.type), member.type->isSigned(), l);
+    const ir::Index val = b.convert(b.load(rhs_elem_addr, l), lower_type(*member.type), member.type->isSigned(), l);
     store_leaf(tag, nbt, lower_lvalue(member, b, Access::Write), val, b, l);
 }
 

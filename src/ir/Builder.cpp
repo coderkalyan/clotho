@@ -151,11 +151,41 @@ Index Builder::event_trigger_nb_delayed(Index handle, Index delay, SourceLoc loc
 }
 
 Index Builder::unary(Inst::Tag tag, Index op, SourceLoc loc) {
+    assert(tag != Inst::Tag::Load && "a load is load()");
     return emit({ tag, pay(&Inst::Payload::unary, op) }, loc);
 }
 
 Index Builder::binary(Inst::Tag tag, Index l, Index r, SourceLoc loc) {
+    assert(tag != Inst::Tag::Store && tag != Inst::Tag::StoreNb && "a store is store()");
     return emit({ tag, Inst::Payload{ .binary = { l, r } } }, loc);
+}
+
+Index Builder::load(Index place, SourceLoc loc) {
+    return emit({ Inst::Tag::Load, pay(&Inst::Payload::unary, place) }, loc);
+}
+
+Index Builder::store(Index place, Index value, SourceLoc loc) {
+    return store(Inst::Tag::Store, place, value, loc);
+}
+
+Index Builder::store_nb(Index place, Index value, SourceLoc loc) {
+    return store(Inst::Tag::StoreNb, place, value, loc);
+}
+
+Index Builder::store(Inst::Tag tag, Index place, Index value, SourceLoc loc) {
+    assert((tag == Inst::Tag::Store || tag == Inst::Tag::StoreNb) && "not a store tag");
+    return emit({ tag, Inst::Payload{ .binary = { place, value } } }, loc);
+}
+
+Index Builder::str_write(Inst::Tag tag, Index dst, Index value, SourceLoc loc) {
+    assert((tag == Inst::Tag::StrItoa || tag == Inst::Tag::StrHextoa || tag == Inst::Tag::StrOctoa ||
+            tag == Inst::Tag::StrBintoa || tag == Inst::Tag::StrRealtoa || tag == Inst::Tag::StrAppendPacked) &&
+           "not a string-writing tag");
+    return emit({ tag, Inst::Payload{ .binary = { dst, value } } }, loc);
+}
+
+Index Builder::bit_select(Index base, Index bit, SourceLoc loc) {
+    return binary(Inst::Tag::BitSelect, base, bit, loc);
 }
 
 Index Builder::store_nb_delay(Index lvalue, Index value, Index delay, SourceLoc loc) {

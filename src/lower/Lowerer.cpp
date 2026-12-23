@@ -703,7 +703,7 @@ ir::Index Lowerer::slot_mask(uint32_t bit, uint32_t width, ir::Builder& b, ir::S
 }
 
 ir::Index Lowerer::load_signal(ir::Signal sig, ir::Builder& b, ir::SourceLoc l) {
-    return b.unary(ir::Inst::Tag::Load, b.signal(sig, l), l);
+    return b.load(b.signal(sig, l), l);
 }
 
 // Complement of a definite 2-state bit. Not Lnot: these bits are already

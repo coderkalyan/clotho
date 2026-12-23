@@ -74,7 +74,7 @@ Index byte_const(Builder& b, InternPool& pool, uint64_t value) {
 
 // dst = value.
 void store_const(Builder& b, InternPool& pool, Signal dst, uint64_t value) {
-    b.binary(Inst::Tag::Store, b.signal(dst, kLoc), byte_const(b, pool, value), kLoc);
+    b.store(b.signal(dst, kLoc), byte_const(b, pool, value), kLoc);
 }
 
 void delay(Builder& b, InternPool& pool, uint64_t ticks) {
@@ -86,7 +86,7 @@ void delay(Builder& b, InternPool& pool, uint64_t ticks) {
 void display(Builder& b, std::string_view fmt, std::span<const Signal> sigs) {
     std::vector<FmtArg> args;
     for (const Signal s : sigs) {
-        args.push_back(FmtArg{ b.unary(Inst::Tag::Load, b.signal(s, kLoc), kLoc), /*is_signed=*/false });
+        args.push_back(FmtArg{ b.load(b.signal(s, kLoc), kLoc), /*is_signed=*/false });
     }
     b.display(fmt, true, args, kLoc);
 }
@@ -95,7 +95,7 @@ void display(Builder& b, std::string_view fmt, std::span<const Signal> sigs) {
 // continuous assignment or a port copy.
 Process copy_process(Module& scratch, Signal dst, Signal src) {
     Builder b(scratch);
-    b.binary(Inst::Tag::Store, b.signal(dst, kLoc), b.unary(Inst::Tag::Load, b.signal(src, kLoc), kLoc), kLoc);
+    b.store(b.signal(dst, kLoc), b.load(b.signal(src, kLoc), kLoc), kLoc);
     return Process{ .activation  = Activation::Always,
                     .wait_events = { WaitEvent{ .signal = src, .edge = Edge::Any } },
                     .self_start  = true,
@@ -153,7 +153,7 @@ TEST_CASE("flatten copies a unit once per instance and resolves child member imp
         const Signal in   = local(leaf, "d", byte, SignalInfo::Direction::Input);
         const Signal out  = local(leaf, "q", byte, SignalInfo::Direction::Output);
         Builder      b(scratch.module());
-        b.binary(Inst::Tag::Store, b.signal(out, kLoc), b.unary(Inst::Tag::Load, b.signal(in, kLoc), kLoc), kLoc);
+        b.store(b.signal(out, kLoc), b.load(b.signal(in, kLoc), kLoc), kLoc);
         leaf.processes.push_back(Process{ .activation  = Activation::Always,
                                           .wait_events = { WaitEvent{ .signal = in, .edge = Edge::Any } },
                                           .ir          = b.finish() });
@@ -285,7 +285,7 @@ TEST_CASE("flatten resolves package members through a static root") {
         top.functions.push_back({ .fn = Function{ .name = "f", .return_type = byte },
                                   .import = static_cast<uint32_t>(top.imports.size() - 1) });
         Builder b(scratch.module());
-        b.binary(Inst::Tag::Store, b.signal(x, kLoc), b.call(FunctionId{ 0 }, {}, kLoc), kLoc);
+        b.store(b.signal(x, kLoc), b.call(FunctionId{ 0 }, {}, kLoc), kLoc);
         const Signal shown[] = { x, pv };
         display(b, "%0d %0d", shown);
         top.processes.push_back(Process{ .activation = Activation::Initial, .ir = b.finish() });
@@ -316,7 +316,7 @@ TEST_CASE("flatten lists each instance's functions and the ones its declarations
         Unit&        leaf = d.units.back();
         const Signal in   = local(leaf, "d", byte, SignalInfo::Direction::Input);
         Builder      fb(scratch.module());
-        fb.unary(Inst::Tag::Ret, fb.unary(Inst::Tag::Load, fb.signal(in, kLoc), kLoc), kLoc);
+        fb.unary(Inst::Tag::Ret, fb.load(fb.signal(in, kLoc), kLoc), kLoc);
         leaf.functions.push_back({ .fn = Function{ .name = "g", .return_type = byte, .ir = fb.finish() }, .name = "g" });
     }
 
@@ -346,8 +346,8 @@ TEST_CASE("flatten lists each instance's functions and the ones its declarations
         store_const(b, pool, a0, 3);
         store_const(b, pool, a1, 5);
         delay(b, pool, 1);
-        b.binary(Inst::Tag::Store, b.signal(x0, kLoc), b.call(FunctionId{ 0 }, {}, kLoc), kLoc);
-        b.binary(Inst::Tag::Store, b.signal(x1, kLoc), b.call(FunctionId{ 1 }, {}, kLoc), kLoc);
+        b.store(b.signal(x0, kLoc), b.call(FunctionId{ 0 }, {}, kLoc), kLoc);
+        b.store(b.signal(x1, kLoc), b.call(FunctionId{ 1 }, {}, kLoc), kLoc);
         const Signal shown[] = { x0, x1 };
         display(b, "%0d %0d", shown);
         top.processes.push_back(Process{ .activation = Activation::Initial, .ir = b.finish() });
@@ -439,7 +439,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     Builder b(scratch);
 
     const Index sig  = b.signal(Signal{ 0 }, kLoc);
-    const Index val  = b.unary(Inst::Tag::Load, sig, kLoc);
+    const Index val  = b.load(sig, kLoc);
     const Index call = b.call(FunctionId{ 1 }, std::span<const Index>{ &val, 1 }, kLoc);
     b.task_call(FunctionId{ 0 }, {}, kLoc);
     const WaitEdge edges[] = { { .signal = Signal{ 1 }, .edge = 0 },

@@ -1193,7 +1193,7 @@ int32_t Lowerer::const_control_arg(const Expression& e, const char* what) {
 void Lowerer::store_control_bit(ir::Signal sig, bool set, ir::Builder& b, ir::SourceLoc l) {
     const ir::Index dst = b.signal(sig, l);
     const ir::Index val = set ? true_const(b, l) : zero_mask(1, b, l);
-    b.binary(ir::Inst::Tag::Store, dst, val, l);
+    b.store(dst, val, l);
 }
 
 // The same, but holding its current value while the assertion is locked
@@ -1209,7 +1209,7 @@ void Lowerer::store_control_locked(const MonitorControl& ctl,
     const ir::Index locked = load_signal(ctl.lock, b, l);
     const ir::Index cur    = load_signal(sig, b, l);
     const ir::Index val    = b.select(locked, cur, want, l);
-    b.binary(ir::Inst::Tag::Store, dst, val, l);
+    b.store(dst, val, l);
 }
 
 // One control task's effect on one assertion.
@@ -1744,7 +1744,7 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
     // which is exact rather than an approximation -- see the guard above.
     const ir::Index req = b.signal(ports.req, l);
     const ir::Index yes = true_const(b, l);
-    b.binary(ir::Inst::Tag::Store, req, yes, l);
+    b.store(req, yes, l);
     b.expect_wait(id, l);
 }
 
@@ -1895,9 +1895,9 @@ ir::Signal Lowerer::new_cover_counter(ir::SourceLoc l) {
 }
 
 void Lowerer::bump_cover_counter(ir::Signal counter, ir::Builder& b, ir::SourceLoc l) {
-    const ir::Index cur  = b.unary(ir::Inst::Tag::Load, b.signal(counter, l), l);
+    const ir::Index cur  = b.load(b.signal(counter, l), l);
     const ir::Index next = b.binary(ir::Inst::Tag::Add, cur, int_const(1, counter_bits, b, l), l);
-    b.binary(ir::Inst::Tag::Store, b.signal(counter, l), next, l);
+    b.store(b.signal(counter, l), next, l);
 }
 
 // What the runtime is told of a site: `op` ('r' files the counts it is given, 'h' is one
@@ -1920,7 +1920,7 @@ void Lowerer::emit_cover_record(const std::string&         banner,
                                 ir::Builder&               b) {
     std::vector<ir::FmtArg> args;
     for (const ir::Signal c : counters) {
-        args.push_back(ir::FmtArg{ .value = b.unary(ir::Inst::Tag::Load, b.signal(c, l), l) });
+        args.push_back(ir::FmtArg{ .value = b.load(b.signal(c, l), l) });
     }
     const auto      level = static_cast<uint32_t>(ir::Severity::Cover);
     const ScopeName scope = hier_name();
@@ -2012,8 +2012,8 @@ void Lowerer::finalize_sva_history() {
     for (const auto& [live, entry] : sva_history_seeds_) {
         const ir::SourceLoc l   = module_.signal(entry).loc;
         const ir::Index     dst = b.signal(entry, l);
-        const ir::Index     val = b.unary(ir::Inst::Tag::Load, b.signal(live, l), l);
-        b.binary(ir::Inst::Tag::Store, dst, val, l);
+        const ir::Index     val = b.load(b.signal(live, l), l);
+        b.store(dst, val, l);
     }
     sva_history_seeds_.clear();
 }
@@ -2204,8 +2204,8 @@ void Lowerer::finalize_preponed() {
         ir::Builder&        b   = body_of(shadow);
         const ir::SourceLoc l   = module_.signal(shadow).loc;
         const ir::Index     dst = b.signal(shadow, l);
-        const ir::Index     val = b.unary(ir::Inst::Tag::Load, b.signal(live, l), l);
-        b.binary(ir::Inst::Tag::Store, dst, val, l);
+        const ir::Index     val = b.load(b.signal(live, l), l);
+        b.store(dst, val, l);
     }
     // "Did this clocking block's event occur in the current time step" (LRM
     // 14.11's `##0`, and the maturation window of a drive): set in Observed,
@@ -2215,7 +2215,7 @@ void Lowerer::finalize_preponed() {
         const ir::SourceLoc l    = module_.signal(sig).loc;
         const ir::Index     dst  = b.signal(sig, l);
         const ir::Index     zero = zero_mask(1, b, l);
-        b.binary(ir::Inst::Tag::Store, dst, zero, l);
+        b.store(dst, zero, l);
     }
     for (Body& body : bodies) {
         add_process(ir::Process{ .activation = ir::Activation::Preponed, .ir = body.b->finish(), .scope = body.scope });

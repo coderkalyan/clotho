@@ -68,11 +68,26 @@ public:
                                  SourceLoc loc);
 
     // -- Generic ops sharing a payload shape --
-    // tag must be a unary-payload op (load, bnot, lnot, red_*, ret).
+    // tag must be a unary-payload op that takes a value (bnot, lnot, red_*, ret).
     Index unary(Inst::Tag tag, Index op, SourceLoc loc);
-    // tag must be a binary-payload op (arithmetic, bitwise, shift, compare,
-    // logical and/or, store, store_nb, bit_select).
+    // tag must be a binary-payload op that takes values (arithmetic, bitwise, shift,
+    // compare, logical and/or).
     Index binary(Inst::Tag tag, Index l, Index r, SourceLoc loc);
+
+    // Read the value at `place`. A string is not copied: the value is the variable's own
+    // storage, so a later write to the variable changes what it reads.
+    Index load(Index place, SourceLoc loc);
+    // `place = value`, blocking.
+    Index store(Index place, Index value, SourceLoc loc);
+    // `place <= value`: the update is applied in the NBA region.
+    Index store_nb(Index place, Index value, SourceLoc loc);
+    // store or store_nb, as `tag` (Store or StoreNb) says.
+    Index store(Inst::Tag tag, Index place, Index value, SourceLoc loc);
+    // A string method or stream target that writes the string at `dst` from `value`
+    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked).
+    Index str_write(Inst::Tag tag, Index dst, Index value, SourceLoc loc);
+    // The bit at runtime position `bit` of a packed vector.
+    Index bit_select(Index base, Index bit, SourceLoc loc);
 
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
     // sample `value` now, store it to `lvalue` after `delay` ticks.

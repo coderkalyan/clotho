@@ -857,7 +857,7 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
         // storage out through the trailing return out-param), while a scalar, a
         // string handle and a class handle travel as a loaded value.
         const bool by_lvalue = agg || is_handle_ref(return_type);
-        b.unary(ir::Inst::Tag::Ret, by_lvalue ? rv : b.unary(ir::Inst::Tag::Load, rv, el), el);
+        b.unary(ir::Inst::Tag::Ret, by_lvalue ? rv : b.load(rv, el), el);
     }
     module_.set_function(id,
                          ir::Function{ .name        = std::string(proto.name) + ".pure",
@@ -1045,7 +1045,7 @@ void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
     // Every rand property starts enabled (LRM 18.8).
     const ir::Index mode = b.member_select(body, rd.mode_field, class_ref, l);
     const ir::Index all  = b.constant(module_.pool.put_int(u64, ~0ull), l);
-    b.binary(ir::Inst::Tag::Store, mode, all, l);
+    b.store(mode, all, l);
 }
 
 // Lower a class shallow copy (LRM 8.12): `dst = new src`. Allocates a second
@@ -1141,7 +1141,7 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
     std::vector<ir::Ref>    local_types{ class_ref };
     ir::Builder             b(module_);
     const ir::SourceLoc     el  = to_source_loc(clt.location);
-    const ir::Index         src = b.unary(ir::Inst::Tag::Load, b.local(0, class_ref, el), el);
+    const ir::Index         src = b.load(b.local(0, class_ref, el), el);
     const ir::Index         dst = b.class_new(class_ref, el);
     emit_class_body_copy(dst, src, class_ref, b, el);
     b.unary(ir::Inst::Tag::Ret, dst, el);
@@ -1319,12 +1319,9 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
             // {ptr,len}-shaped handle, instead of building it.
             emit_struct_store(lv, lower_type(prop.getType()), *init, ir::Inst::Tag::Store, b, il);
         } else if (prop.getType().getCanonicalType().isString()) {
-            b.binary(ir::Inst::Tag::Store, lv, lower_expr(*init, b), il);
+            b.store(lv, lower_expr(*init, b), il);
         } else {
-            b.binary(ir::Inst::Tag::Store,
-                     lv,
-                     coerce(lower_expr(*init, b), *init->type, lower_type(prop.getType()), b, il),
-                     il);
+            b.store(lv, coerce(lower_expr(*init, b), *init->type, lower_type(prop.getType()), b, il), il);
         }
     }
 }
