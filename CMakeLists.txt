@@ -1434,6 +1434,15 @@ foreach(root IN LISTS clotho_corpus_roots)
   endforeach()
 endforeach()
 
+# The write matrix (tests/write_matrix.py): its pairwise subset, through the CLI. The full
+# matrix is the same command without --subset.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_dependencies(clotho_test clotho_cli)
+add_test(NAME write_matrix
+         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tests/write_matrix.py"
+                 --clotho $<TARGET_FILE:clotho_cli> --subset)
+set_tests_properties(write_matrix PROPERTIES PROCESSORS 4 TIMEOUT 900)
+
 # Executables written by `clotho build`, linked by its in-process lld, and run:
 # what no in-process test can show is that every platform's link works and the
 # result runs. Each design prints its line only when its own checks pass, so the

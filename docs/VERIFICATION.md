@@ -106,6 +106,14 @@ VCD, not only what a test prints.
   longer differs fails the run. `CLOTHO_CONFIG_MATRIX_TIMEOUT` (seconds per child)
   and `CLOTHO_CONFIG_MATRIX_LOG` (one line per design) tune it. It costs a process
   per variant per design, so it is not in CI.
+- **Write matrix.** LRM-derived, through the CLI (`tests/write_matrix.py`). It crosses
+  every way to write a variable with every kind of storage and type, and also covers
+  default values and assignments whose source overlaps the target. A cell's expected
+  value is computed by the generator; it also checks that a waiting process wakes once
+  for a change and never otherwise. CTest runs a fixed subset holding every pair of axis
+  values; without `--subset` the same command runs the full matrix, which is not in CI.
+  A cell that does not pass is listed in `tests/write-matrix-known.txt` under its GitHub
+  issue, or as `refused`; a listed cell that passes fails the run.
 - **Scheduler trace check.** A build with `CLOTHO_EXTRA_ASSERTS` makes the generated
   code and the scheduler report each spawn, park, wake, dispatch, resume, end, region,
   NBA update and pass, `->>` pend and trigger, and `$finish` to `src/runtime/TraceCheck.cpp`,

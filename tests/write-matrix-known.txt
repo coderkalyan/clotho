@@ -1,0 +1,833 @@
+# Cells of the write matrix (tests/write_matrix.py) that do not pass. One line per writer and
+# storage (or place, or operation):
+#
+#   <tag> <cell name without its type> <type>...
+#
+# A tag is the GitHub issue the failure belongs to, or `refused` for a cell Clotho rejects
+# with an [unsupported-construct] diagnostic:
+#   271  whatever writes a variable does not apply force, wake-up and conversion alike
+#   272  the default value of a type
+#   273  a value versus a reference to live storage
+# The run fails on an unlisted cell that does not pass and on a listed one that does.
+
+271 write/assign/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/literal/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/intra/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/clocking/var real
+271 write/clocking/forced int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/output_port/packed_member int bit12 bit128 enum
+271 write/ret/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/fn_out/ref_formal dyn queue assoc
+271 write/fn_out/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/fn_inout/ref_formal dyn queue assoc
+271 write/fn_inout/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/fn_ref/forced int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/fn_ref/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/fn_out_static/ref_formal dyn queue assoc
+271 write/fn_out_static/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/task_out/ref_formal dyn queue assoc
+271 write/task_out/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/task_inout/ref_formal dyn queue assoc
+271 write/task_inout/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/task_ref/assoc_el int bit12 logic12 logic100 bit128 enum pstruct string struct uarray
+271 write/task_ref/assoc_new int bit12 logic12 logic100 bit128 enum pstruct string struct uarray
+271 write/task_ref/assoc_nested int bit12 logic12 logic100 bit128 enum pstruct string struct uarray
+271 write/task_ref/assoc_member int bit12 logic12 logic100 bit128 enum pstruct string struct uarray
+271 write/task_ref/prop_queue int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+271 write/task_ref/forced int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/task_ref/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/task_out_static/ref_formal dyn queue assoc
+271 write/task_out_static/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/method_out/ref_formal dyn queue assoc
+271 write/method_out/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/method_ref/forced int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/method_ref/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/concat/forced_static int bit12 logic12 logic100 bit128 enum pstruct
+271 write/stream_target/forced_static int bit12 logic12 logic100 bit128 enum pstruct
+271 write/stream_source/forced_static int bit12 logic12 logic100 bit128 enum pstruct
+271 write/pattern_target/var real
+271 write/pattern_target/auto real
+271 write/pattern_target/member real
+271 write/pattern_target/auto_member real
+271 write/pattern_target/array real
+271 write/pattern_target/array_var real
+271 write/pattern_target/queue_el real
+271 write/pattern_target/dyn_el real
+271 write/pattern_target/assoc_el real
+271 write/pattern_target/assoc_new real
+271 write/pattern_target/assoc_nested real
+271 write/pattern_target/assoc_member real
+271 write/pattern_target/queue_member real
+271 write/pattern_target/queue_queue real
+271 write/pattern_target/prop real
+271 write/pattern_target/prop_queue real
+271 write/pattern_target/static_prop real
+271 write/pattern_target/hier real
+271 write/pattern_target/package real
+271 write/pattern_target/ref_formal real
+271 write/pattern_target/forced int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/pattern_target/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/conditional/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/part_select/forced_static bit12 logic12 logic100 bit128
+271 write/packed_members/forced pstruct
+271 write/packed_members/forced_static pstruct
+271 write/compound/forced_static int bit12 bit128 real
+271 write/increment/packed_member int bit12 bit128
+271 write/increment/forced_static int bit12 bit128 real
+271 write/for_loop/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/foreach_loop/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/repeat_loop/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/fork_join/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/fork_none/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/cast/var string
+271 write/cast/auto string
+271 write/cast/member string
+271 write/cast/auto_member string
+271 write/cast/packed_member int bit12 bit128 enum
+271 write/cast/array string
+271 write/cast/array_var string
+271 write/cast/queue_el string
+271 write/cast/dyn_el string
+271 write/cast/assoc_el string
+271 write/cast/assoc_new string
+271 write/cast/assoc_nested string
+271 write/cast/assoc_member string
+271 write/cast/queue_member string
+271 write/cast/queue_queue string
+271 write/cast/prop string
+271 write/cast/prop_queue string
+271 write/cast/static_prop string
+271 write/cast/hier string
+271 write/cast/package string
+271 write/cast/ref_formal string
+271 write/cast/forced int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/cast/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/mailbox_get/forced int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/mailbox_get/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/mailbox_try_get/forced int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/mailbox_try_get/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/mailbox_peek/forced int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/mailbox_peek/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/queue_pop/forced_static int bit12 logic12 logic100 bit128 enum pstruct real
+271 write/assoc_first/forced_static int bit12 bit128 enum
+271 write/sscanf/forced int bit12 logic12 logic100 bit128
+271 write/sscanf/forced_static int bit12 logic12 logic100 bit128
+271 write/fscanf/forced int bit12 logic12 logic100 bit128
+271 write/fscanf/forced_static int bit12 logic12 logic100 bit128
+271 write/plusargs/forced int bit12 logic12 logic100 bit128
+271 write/plusargs/forced_static int bit12 logic12 logic100 bit128
+271 write/sformat/forced int bit12 logic12 logic100 bit128
+271 write/sformat/forced_static int bit12 logic12 logic100 bit128
+271 write/swrite/forced int bit12 logic12 logic100 bit128
+271 write/swrite/forced_static int bit12 logic12 logic100 bit128
+271 write/fread/forced int bit128
+271 write/fread/forced_static int bit128
+271 write/readmem/auto uarray
+271 write/readmem/auto_member uarray assoc
+271 write/readmem/prop uarray
+271 write/randomize_free/forced int bit12 bit128 enum
+271 write/random_seed/forced int
+271 write/random_seed/forced_static int
+271 write/assign/vif uarray
+271 write/assign/vif_watched uarray
+271 write/nba/vif string
+271 write/nba_delay/vif uarray
+271 write/nba_delay/vif_watched uarray
+271 write/pattern_target/vif real uarray
+271 write/pattern_target/vif_watched real uarray
+271 write/conditional/vif uarray
+271 write/conditional/vif_watched uarray
+271 write/for_loop/vif uarray
+271 write/for_loop/vif_watched uarray
+271 write/foreach_loop/vif uarray
+271 write/foreach_loop/vif_watched uarray
+271 write/repeat_loop/vif uarray
+271 write/repeat_loop/vif_watched uarray
+271 write/fork_join/vif uarray
+271 write/fork_join/vif_watched uarray
+271 write/fork_none/vif uarray
+271 write/fork_none/vif_watched uarray
+271 write/cast/vif string
+271 write/cast/vif_watched string
+271 write/mailbox_get/vif uarray
+271 write/mailbox_get/vif_watched uarray
+271 write/mailbox_try_get/vif uarray
+271 write/mailbox_try_get/vif_watched uarray
+
+272 default/variable outer_init member_array_init
+272 default/automatic outer_init member_array_init
+272 default/automatic_again outer_init member_array_init
+272 default/static_task_local outer_init member_array_init
+272 default/return_variable event struct_init string_init nested_init outer_init array_init member_array_init
+272 default/function_output event struct_init string_init nested_init outer_init array_init member_array_init
+272 default/task_output event struct_init string_init nested_init outer_init array_init member_array_init
+272 default/property outer_init member_array_init
+272 default/static_property outer_init member_array_init
+272 default/member outer_init member_array_init
+272 default/automatic_member outer_init member_array_init
+272 default/property_member outer_init member_array_init
+272 default/element outer_init member_array_init
+272 default/interface outer_init member_array_init
+272 default/new_element struct_init string_init nested_init outer_init array_init member_array_init
+272 default/new_grown struct_init string_init nested_init outer_init array_init member_array_init
+272 default/new_member struct_init string_init nested_init outer_init array_init member_array_init
+272 default/absent_output event struct_init string_init nested_init outer_init array_init member_array_init
+272 default/allocated_member struct_init string_init nested_init outer_init array_init member_array_init
+272 default/absent_ref struct_init string_init nested_init outer_init array_init member_array_init
+272 default/out_of_range struct_init string_init nested_init outer_init array_init member_array_init
+272 default/x_index struct_init string_init nested_init outer_init array_init member_array_init
+272 default/dyn_out_of_range struct_init string_init nested_init outer_init array_init member_array_init
+272 default/queue_out_of_range struct_init string_init nested_init outer_init array_init member_array_init
+272 default/queue_member_out_of_range struct_init string_init nested_init outer_init array_init member_array_init
+272 default/pop_front_empty struct_init string_init nested_init outer_init array_init member_array_init
+272 default/pop_back_empty struct_init string_init nested_init outer_init array_init member_array_init
+272 default/absent_entry event struct_init string_init nested_init outer_init array_init member_array_init
+272 default/unknown_condition handle outer_init member_array_init
+
+273 write/intra/var dyn queue assoc
+273 write/intra/static_prop dyn queue assoc
+273 write/intra/hier dyn queue assoc
+273 write/intra/package dyn queue assoc
+273 write/intra/ref_formal dyn queue assoc
+273 write/mailbox_peek/var struct uarray
+273 write/mailbox_peek/auto struct uarray
+273 write/mailbox_peek/member struct uarray
+273 write/mailbox_peek/auto_member struct uarray
+273 write/mailbox_peek/array struct uarray
+273 write/mailbox_peek/array_var struct uarray
+273 write/mailbox_peek/queue_el struct uarray
+273 write/mailbox_peek/dyn_el struct uarray
+273 write/mailbox_peek/assoc_el struct uarray
+273 write/mailbox_peek/assoc_new struct uarray
+273 write/mailbox_peek/assoc_nested struct uarray
+273 write/mailbox_peek/assoc_member struct uarray
+273 write/mailbox_peek/queue_member struct uarray
+273 write/mailbox_peek/queue_queue struct uarray
+273 write/mailbox_peek/prop struct uarray
+273 write/mailbox_peek/prop_queue struct uarray
+273 write/mailbox_peek/static_prop struct uarray
+273 write/mailbox_peek/hier struct uarray
+273 write/mailbox_peek/package struct uarray
+273 write/mailbox_peek/ref_formal struct uarray
+273 overlap/push_back_self string struct dyn queue assoc
+273 overlap/push_front_self string struct dyn queue assoc
+273 overlap/insert_self string struct dyn queue assoc
+273 overlap/mailbox_put_blocked string struct dyn queue assoc
+273 overlap/pattern_swap int bit12 logic12 logic100 bit128 enum pstruct string struct uarray dyn queue assoc
+273 overlap/pattern_key_swap int bit12 logic12 logic100 bit128 enum pstruct string struct uarray dyn queue assoc
+273 overlap/array_swap int bit12 logic12 logic100 bit128 enum pstruct string struct uarray dyn queue assoc
+273 overlap/pattern_target_swap int bit12 logic12 logic100 bit128 enum pstruct struct uarray
+273 overlap/dyn_literal_self int bit12 logic12 logic100 bit128 enum pstruct string struct uarray
+273 overlap/assoc_literal_self int bit12 logic12 logic100 bit128 enum pstruct string
+273 overlap/member_queue_literal int bit12 logic12 logic100 bit128 enum pstruct string struct uarray dyn queue assoc
+273 overlap/intra_delay_swap dyn queue assoc
+273 write/intra/vif dyn queue assoc
+273 write/intra/vif_watched dyn queue assoc
+273 write/mailbox_peek/vif struct uarray
+273 write/mailbox_peek/vif_watched struct uarray
+
+refused write/assign/member real handle
+refused write/assign/array real handle
+refused write/assign/array_var real handle
+refused write/assign/queue_el real handle
+refused write/assign/dyn_el real handle
+refused write/assign/assoc_el real handle
+refused write/assign/assoc_new real handle
+refused write/assign/assoc_nested real handle
+refused write/assign/assoc_member real handle
+refused write/assign/queue_member real handle
+refused write/assign/queue_queue real handle
+refused write/assign/forced string handle
+refused write/assign/forced_static string handle
+refused write/literal/member real handle
+refused write/literal/array real handle
+refused write/literal/array_var real handle
+refused write/literal/queue_el real handle
+refused write/literal/dyn_el real handle
+refused write/literal/assoc_el real handle
+refused write/literal/assoc_new real handle
+refused write/literal/assoc_nested real handle
+refused write/literal/assoc_member real handle
+refused write/literal/queue_member real handle
+refused write/literal/queue_queue real handle
+refused write/literal/forced string handle
+refused write/literal/forced_static string handle
+refused write/nba/member real handle
+refused write/nba/array real handle
+refused write/nba/array_var real handle
+refused write/nba/prop int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/nba/forced string handle
+refused write/nba/forced_static int bit12 logic12 logic100 bit128 enum pstruct real string handle
+refused write/nba_delay/var string handle struct dyn queue assoc
+refused write/nba_delay/member real string handle struct dyn queue assoc
+refused write/nba_delay/array real string handle struct dyn queue assoc
+refused write/nba_delay/array_var real string handle struct dyn queue assoc
+refused write/nba_delay/prop int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/nba_delay/static_prop string handle struct dyn queue assoc
+refused write/nba_delay/hier string handle struct dyn queue assoc
+refused write/nba_delay/package string handle struct dyn queue assoc
+refused write/nba_delay/forced int bit12 logic12 logic100 bit128 enum pstruct real string handle
+refused write/nba_delay/forced_static int bit12 logic12 logic100 bit128 enum pstruct real string handle
+refused write/intra/var string struct uarray
+refused write/intra/auto string struct uarray dyn queue assoc
+refused write/intra/member real string handle struct uarray dyn queue assoc
+refused write/intra/auto_member string struct uarray dyn queue assoc
+refused write/intra/array real string handle struct uarray dyn queue assoc
+refused write/intra/array_var real string handle struct uarray dyn queue assoc
+refused write/intra/queue_el real string handle struct uarray dyn queue assoc
+refused write/intra/dyn_el real string handle struct uarray dyn queue assoc
+refused write/intra/assoc_el real string handle struct uarray dyn queue assoc
+refused write/intra/assoc_new real string handle struct uarray dyn queue assoc
+refused write/intra/assoc_nested real string handle struct uarray dyn queue assoc
+refused write/intra/assoc_member real string handle struct uarray dyn queue assoc
+refused write/intra/queue_member real string handle struct uarray dyn queue assoc
+refused write/intra/queue_queue real string handle struct uarray dyn queue assoc
+refused write/intra/prop string struct uarray dyn queue assoc
+refused write/intra/prop_queue string struct uarray dyn queue assoc
+refused write/intra/static_prop string struct uarray
+refused write/intra/hier string struct uarray
+refused write/intra/package string struct uarray
+refused write/intra/ref_formal string struct uarray
+refused write/intra/forced int bit12 logic12 logic100 bit128 enum pstruct real string handle
+refused write/intra/forced_static string handle
+refused write/continuous/member real handle
+refused write/continuous/array real handle
+refused write/proc_assign/var string handle
+refused write/proc_assign/static_prop string handle
+refused write/proc_assign/hier string handle
+refused write/proc_assign/package string handle
+refused write/force/var string handle
+refused write/force/static_prop string handle
+refused write/force/hier string handle
+refused write/force/package string handle
+refused write/clocking/var string
+refused write/clocking/forced string handle
+refused write/output_port/var string struct dyn queue assoc
+refused write/output_port/member real string handle struct dyn queue assoc
+refused write/output_port/array real string handle struct dyn queue assoc
+refused write/output_port/static_prop string struct dyn queue assoc
+refused write/output_port/hier string struct dyn queue assoc
+refused write/output_port/package string struct dyn queue assoc
+refused write/ref_port/member int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/ref_port/array int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/ret/member real handle
+refused write/ret/array real handle
+refused write/ret/array_var real handle
+refused write/ret/queue_el real handle
+refused write/ret/dyn_el real handle
+refused write/ret/assoc_el real handle
+refused write/ret/assoc_new real handle
+refused write/ret/assoc_nested real handle
+refused write/ret/assoc_member real handle
+refused write/ret/queue_member real handle
+refused write/ret/queue_queue real handle
+refused write/ret/forced string handle
+refused write/ret/forced_static string handle
+refused write/fn_out/member real handle
+refused write/fn_out/array real handle
+refused write/fn_out/array_var real handle
+refused write/fn_out/queue_el real handle
+refused write/fn_out/dyn_el real handle
+refused write/fn_out/assoc_el real handle
+refused write/fn_out/assoc_new real handle
+refused write/fn_out/assoc_nested real handle
+refused write/fn_out/assoc_member real handle
+refused write/fn_out/queue_member real handle
+refused write/fn_out/queue_queue real handle
+refused write/fn_out/forced string handle
+refused write/fn_out/forced_static string handle
+refused write/fn_inout/member real handle
+refused write/fn_inout/array real handle
+refused write/fn_inout/array_var real handle
+refused write/fn_inout/queue_el real handle
+refused write/fn_inout/dyn_el real handle
+refused write/fn_inout/assoc_el real handle
+refused write/fn_inout/assoc_new real handle
+refused write/fn_inout/assoc_nested real handle
+refused write/fn_inout/assoc_member real handle
+refused write/fn_inout/queue_member real handle
+refused write/fn_inout/queue_queue real handle
+refused write/fn_inout/forced string handle
+refused write/fn_inout/forced_static string handle
+refused write/fn_ref/member real handle
+refused write/fn_ref/array real handle
+refused write/fn_ref/array_var real handle
+refused write/fn_ref/queue_el real handle
+refused write/fn_ref/dyn_el real handle
+refused write/fn_ref/assoc_el real handle
+refused write/fn_ref/assoc_new real handle
+refused write/fn_ref/assoc_nested real handle
+refused write/fn_ref/assoc_member real handle
+refused write/fn_ref/queue_member real handle
+refused write/fn_ref/queue_queue real handle
+refused write/fn_ref/forced string handle
+refused write/fn_ref/forced_static string handle
+refused write/fn_out_static/member real handle
+refused write/fn_out_static/array real handle
+refused write/fn_out_static/array_var real handle
+refused write/fn_out_static/queue_el real handle
+refused write/fn_out_static/dyn_el real handle
+refused write/fn_out_static/assoc_el real handle
+refused write/fn_out_static/assoc_new real handle
+refused write/fn_out_static/assoc_nested real handle
+refused write/fn_out_static/assoc_member real handle
+refused write/fn_out_static/queue_member real handle
+refused write/fn_out_static/queue_queue real handle
+refused write/fn_out_static/forced string handle
+refused write/fn_out_static/forced_static string handle
+refused write/task_out/member real handle
+refused write/task_out/array real handle
+refused write/task_out/array_var real handle
+refused write/task_out/queue_el real handle
+refused write/task_out/dyn_el real handle
+refused write/task_out/assoc_el real handle
+refused write/task_out/assoc_new real handle
+refused write/task_out/assoc_nested real handle
+refused write/task_out/assoc_member real handle
+refused write/task_out/queue_member real handle
+refused write/task_out/queue_queue real handle
+refused write/task_out/forced string handle
+refused write/task_out/forced_static string handle
+refused write/task_inout/member real handle
+refused write/task_inout/array real handle
+refused write/task_inout/array_var real handle
+refused write/task_inout/queue_el real handle
+refused write/task_inout/dyn_el real handle
+refused write/task_inout/assoc_el real handle
+refused write/task_inout/assoc_new real handle
+refused write/task_inout/assoc_nested real handle
+refused write/task_inout/assoc_member real handle
+refused write/task_inout/queue_member real handle
+refused write/task_inout/queue_queue real handle
+refused write/task_inout/forced string handle
+refused write/task_inout/forced_static string handle
+refused write/task_ref/member real handle
+refused write/task_ref/array real handle
+refused write/task_ref/array_var real handle
+refused write/task_ref/queue_el real handle
+refused write/task_ref/dyn_el real handle
+refused write/task_ref/assoc_el real handle
+refused write/task_ref/assoc_new real handle
+refused write/task_ref/assoc_nested real handle
+refused write/task_ref/assoc_member real handle
+refused write/task_ref/queue_member real handle
+refused write/task_ref/queue_queue real handle
+refused write/task_ref/forced string handle
+refused write/task_ref/forced_static string handle
+refused write/task_out_static/member real handle
+refused write/task_out_static/array real handle
+refused write/task_out_static/array_var real handle
+refused write/task_out_static/queue_el real handle
+refused write/task_out_static/dyn_el real handle
+refused write/task_out_static/assoc_el real handle
+refused write/task_out_static/assoc_new real handle
+refused write/task_out_static/assoc_nested real handle
+refused write/task_out_static/assoc_member real handle
+refused write/task_out_static/queue_member real handle
+refused write/task_out_static/queue_queue real handle
+refused write/task_out_static/forced string handle
+refused write/task_out_static/forced_static string handle
+refused write/method_out/member real handle
+refused write/method_out/array real handle
+refused write/method_out/array_var real handle
+refused write/method_out/queue_el real handle
+refused write/method_out/dyn_el real handle
+refused write/method_out/assoc_el real handle
+refused write/method_out/assoc_new real handle
+refused write/method_out/assoc_nested real handle
+refused write/method_out/assoc_member real handle
+refused write/method_out/queue_member real handle
+refused write/method_out/queue_queue real handle
+refused write/method_out/forced string handle
+refused write/method_out/forced_static string handle
+refused write/method_ref/member real handle
+refused write/method_ref/array real handle
+refused write/method_ref/array_var real handle
+refused write/method_ref/queue_el real handle
+refused write/method_ref/dyn_el real handle
+refused write/method_ref/assoc_el real handle
+refused write/method_ref/assoc_new real handle
+refused write/method_ref/assoc_nested real handle
+refused write/method_ref/assoc_member real handle
+refused write/method_ref/queue_member real handle
+refused write/method_ref/queue_queue real handle
+refused write/method_ref/forced string handle
+refused write/method_ref/forced_static string handle
+refused write/stream_target/var uarray dyn queue
+refused write/stream_target/auto uarray dyn queue
+refused write/stream_target/member uarray dyn queue
+refused write/stream_target/auto_member uarray dyn queue
+refused write/stream_target/array uarray dyn queue
+refused write/stream_target/array_var uarray dyn queue
+refused write/stream_target/queue_el uarray dyn queue
+refused write/stream_target/dyn_el uarray dyn queue
+refused write/stream_target/assoc_el uarray dyn queue
+refused write/stream_target/assoc_new uarray dyn queue
+refused write/stream_target/assoc_nested uarray dyn queue
+refused write/stream_target/assoc_member uarray dyn queue
+refused write/stream_target/queue_member uarray dyn queue
+refused write/stream_target/queue_queue uarray dyn queue
+refused write/stream_target/prop uarray dyn queue
+refused write/stream_target/prop_queue uarray dyn queue
+refused write/stream_target/static_prop uarray dyn queue
+refused write/stream_target/hier uarray dyn queue
+refused write/stream_target/package uarray dyn queue
+refused write/stream_target/ref_formal uarray dyn queue
+refused write/pattern_target/var string dyn queue assoc
+refused write/pattern_target/auto string dyn queue assoc
+refused write/pattern_target/member string handle dyn queue assoc
+refused write/pattern_target/auto_member string dyn queue assoc
+refused write/pattern_target/array string handle dyn queue assoc
+refused write/pattern_target/array_var string handle dyn queue assoc
+refused write/pattern_target/queue_el string handle dyn queue assoc
+refused write/pattern_target/dyn_el string handle dyn queue assoc
+refused write/pattern_target/assoc_el string handle dyn queue assoc
+refused write/pattern_target/assoc_new string handle dyn queue assoc
+refused write/pattern_target/assoc_nested string handle dyn queue assoc
+refused write/pattern_target/assoc_member string handle dyn queue assoc
+refused write/pattern_target/queue_member string handle dyn queue assoc
+refused write/pattern_target/queue_queue string handle dyn queue assoc
+refused write/pattern_target/prop string dyn queue assoc
+refused write/pattern_target/prop_queue string dyn queue assoc
+refused write/pattern_target/static_prop string dyn queue assoc
+refused write/pattern_target/hier string dyn queue assoc
+refused write/pattern_target/package string dyn queue assoc
+refused write/pattern_target/ref_formal string dyn queue assoc
+refused write/pattern_target/forced string handle
+refused write/pattern_target/forced_static string handle
+refused write/conditional/var dyn queue assoc
+refused write/conditional/auto dyn queue assoc
+refused write/conditional/member real handle dyn queue assoc
+refused write/conditional/auto_member dyn queue assoc
+refused write/conditional/array real handle dyn queue assoc
+refused write/conditional/array_var real handle dyn queue assoc
+refused write/conditional/queue_el real handle dyn queue assoc
+refused write/conditional/dyn_el real handle dyn queue assoc
+refused write/conditional/assoc_el real handle dyn queue assoc
+refused write/conditional/assoc_new real handle dyn queue assoc
+refused write/conditional/assoc_nested real handle dyn queue assoc
+refused write/conditional/assoc_member real handle dyn queue assoc
+refused write/conditional/queue_member real handle dyn queue assoc
+refused write/conditional/queue_queue real handle dyn queue assoc
+refused write/conditional/prop dyn queue assoc
+refused write/conditional/prop_queue dyn queue assoc
+refused write/conditional/static_prop dyn queue assoc
+refused write/conditional/hier dyn queue assoc
+refused write/conditional/package dyn queue assoc
+refused write/conditional/ref_formal dyn queue assoc
+refused write/conditional/forced string handle
+refused write/conditional/forced_static string handle
+refused write/compound/member real
+refused write/compound/array real
+refused write/compound/array_var real
+refused write/compound/queue_el real
+refused write/compound/dyn_el real
+refused write/compound/assoc_el real
+refused write/compound/assoc_new real
+refused write/compound/assoc_nested real
+refused write/compound/assoc_member real
+refused write/compound/queue_member real
+refused write/compound/queue_queue real
+refused write/increment/member real
+refused write/increment/array real
+refused write/increment/array_var real
+refused write/increment/queue_el real
+refused write/increment/dyn_el real
+refused write/increment/assoc_el real
+refused write/increment/assoc_new real
+refused write/increment/assoc_nested real
+refused write/increment/assoc_member real
+refused write/increment/queue_member real
+refused write/increment/queue_queue real
+refused write/for_loop/member real handle
+refused write/for_loop/array real handle
+refused write/for_loop/array_var real handle
+refused write/for_loop/queue_el real handle
+refused write/for_loop/dyn_el real handle
+refused write/for_loop/assoc_el real handle
+refused write/for_loop/assoc_new real handle
+refused write/for_loop/assoc_nested real handle
+refused write/for_loop/assoc_member real handle
+refused write/for_loop/queue_member real handle
+refused write/for_loop/queue_queue real handle
+refused write/for_loop/forced string handle
+refused write/for_loop/forced_static string handle
+refused write/foreach_loop/member real handle
+refused write/foreach_loop/array real handle
+refused write/foreach_loop/array_var real handle
+refused write/foreach_loop/queue_el real handle
+refused write/foreach_loop/dyn_el real handle
+refused write/foreach_loop/assoc_el real handle
+refused write/foreach_loop/assoc_new real handle
+refused write/foreach_loop/assoc_nested real handle
+refused write/foreach_loop/assoc_member real handle
+refused write/foreach_loop/queue_member real handle
+refused write/foreach_loop/queue_queue real handle
+refused write/foreach_loop/forced string handle
+refused write/foreach_loop/forced_static string handle
+refused write/repeat_loop/member real handle
+refused write/repeat_loop/array real handle
+refused write/repeat_loop/array_var real handle
+refused write/repeat_loop/queue_el real handle
+refused write/repeat_loop/dyn_el real handle
+refused write/repeat_loop/assoc_el real handle
+refused write/repeat_loop/assoc_new real handle
+refused write/repeat_loop/assoc_nested real handle
+refused write/repeat_loop/assoc_member real handle
+refused write/repeat_loop/queue_member real handle
+refused write/repeat_loop/queue_queue real handle
+refused write/repeat_loop/forced string handle
+refused write/repeat_loop/forced_static string handle
+refused write/fork_join/member real handle
+refused write/fork_join/array real handle
+refused write/fork_join/array_var real handle
+refused write/fork_join/queue_el real handle
+refused write/fork_join/dyn_el real handle
+refused write/fork_join/assoc_el real handle
+refused write/fork_join/assoc_new real handle
+refused write/fork_join/assoc_nested real handle
+refused write/fork_join/assoc_member real handle
+refused write/fork_join/queue_member real handle
+refused write/fork_join/queue_queue real handle
+refused write/fork_join/ref_formal int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/fork_join/forced string handle
+refused write/fork_join/forced_static string handle
+refused write/fork_none/member real handle
+refused write/fork_none/array real handle
+refused write/fork_none/array_var real handle
+refused write/fork_none/queue_el real handle
+refused write/fork_none/dyn_el real handle
+refused write/fork_none/assoc_el real handle
+refused write/fork_none/assoc_new real handle
+refused write/fork_none/assoc_nested real handle
+refused write/fork_none/assoc_member real handle
+refused write/fork_none/queue_member real handle
+refused write/fork_none/queue_queue real handle
+refused write/fork_none/forced string handle
+refused write/fork_none/forced_static string handle
+refused write/cast/member real handle
+refused write/cast/array real handle
+refused write/cast/array_var real handle
+refused write/cast/queue_el real handle
+refused write/cast/dyn_el real handle
+refused write/cast/assoc_el real handle
+refused write/cast/assoc_new real handle
+refused write/cast/assoc_nested real handle
+refused write/cast/assoc_member real handle
+refused write/cast/queue_member real handle
+refused write/cast/queue_queue real handle
+refused write/cast/forced string handle
+refused write/cast/forced_static string handle
+refused write/mailbox_get/member real handle
+refused write/mailbox_get/array real handle
+refused write/mailbox_get/array_var real handle
+refused write/mailbox_get/queue_el real handle
+refused write/mailbox_get/dyn_el real handle
+refused write/mailbox_get/assoc_el real handle
+refused write/mailbox_get/assoc_new real handle
+refused write/mailbox_get/assoc_nested real handle
+refused write/mailbox_get/assoc_member real handle
+refused write/mailbox_get/queue_member real handle
+refused write/mailbox_get/queue_queue real handle
+refused write/mailbox_get/forced string handle
+refused write/mailbox_get/forced_static string handle
+refused write/mailbox_try_get/member real handle
+refused write/mailbox_try_get/array real handle
+refused write/mailbox_try_get/array_var real handle
+refused write/mailbox_try_get/queue_el real handle
+refused write/mailbox_try_get/dyn_el real handle
+refused write/mailbox_try_get/assoc_el real handle
+refused write/mailbox_try_get/assoc_new real handle
+refused write/mailbox_try_get/assoc_nested real handle
+refused write/mailbox_try_get/assoc_member real handle
+refused write/mailbox_try_get/queue_member real handle
+refused write/mailbox_try_get/queue_queue real handle
+refused write/mailbox_try_get/forced string handle
+refused write/mailbox_try_get/forced_static string handle
+refused write/mailbox_peek/var dyn queue assoc
+refused write/mailbox_peek/auto dyn queue assoc
+refused write/mailbox_peek/member real handle dyn queue assoc
+refused write/mailbox_peek/auto_member dyn queue assoc
+refused write/mailbox_peek/array real handle dyn queue assoc
+refused write/mailbox_peek/array_var real handle dyn queue assoc
+refused write/mailbox_peek/queue_el real handle dyn queue assoc
+refused write/mailbox_peek/dyn_el real handle dyn queue assoc
+refused write/mailbox_peek/assoc_el real handle dyn queue assoc
+refused write/mailbox_peek/assoc_new real handle dyn queue assoc
+refused write/mailbox_peek/assoc_nested real handle dyn queue assoc
+refused write/mailbox_peek/assoc_member real handle dyn queue assoc
+refused write/mailbox_peek/queue_member real handle dyn queue assoc
+refused write/mailbox_peek/queue_queue real handle dyn queue assoc
+refused write/mailbox_peek/prop dyn queue assoc
+refused write/mailbox_peek/prop_queue dyn queue assoc
+refused write/mailbox_peek/static_prop dyn queue assoc
+refused write/mailbox_peek/hier dyn queue assoc
+refused write/mailbox_peek/package dyn queue assoc
+refused write/mailbox_peek/ref_formal dyn queue assoc
+refused write/mailbox_peek/forced string handle
+refused write/mailbox_peek/forced_static string handle
+refused write/queue_pop/var uarray
+refused write/queue_pop/auto uarray
+refused write/queue_pop/member real handle uarray
+refused write/queue_pop/auto_member uarray
+refused write/queue_pop/array real handle uarray
+refused write/queue_pop/array_var real handle uarray
+refused write/queue_pop/queue_el real handle uarray
+refused write/queue_pop/dyn_el real handle uarray
+refused write/queue_pop/assoc_el real handle uarray
+refused write/queue_pop/assoc_new real handle uarray
+refused write/queue_pop/assoc_nested real handle uarray
+refused write/queue_pop/assoc_member real handle uarray
+refused write/queue_pop/queue_member real handle uarray
+refused write/queue_pop/queue_queue real handle uarray
+refused write/queue_pop/prop uarray
+refused write/queue_pop/prop_queue uarray
+refused write/queue_pop/static_prop uarray
+refused write/queue_pop/hier uarray
+refused write/queue_pop/package uarray
+refused write/queue_pop/ref_formal uarray
+refused write/queue_pop/forced string handle
+refused write/queue_pop/forced_static string handle
+refused write/assoc_first/forced string
+refused write/assoc_first/forced_static string
+refused write/sscanf/var real
+refused write/sscanf/auto real
+refused write/sscanf/member real
+refused write/sscanf/auto_member real
+refused write/sscanf/array real
+refused write/sscanf/array_var real
+refused write/sscanf/queue_el real
+refused write/sscanf/dyn_el real
+refused write/sscanf/assoc_el real
+refused write/sscanf/assoc_new real
+refused write/sscanf/assoc_nested real
+refused write/sscanf/assoc_member real
+refused write/sscanf/queue_member real
+refused write/sscanf/queue_queue real
+refused write/sscanf/prop real
+refused write/sscanf/prop_queue real
+refused write/sscanf/static_prop real
+refused write/sscanf/hier real
+refused write/sscanf/package real
+refused write/sscanf/ref_formal real
+refused write/sscanf/forced real string
+refused write/sscanf/forced_static real string
+refused write/fscanf/var real
+refused write/fscanf/auto real
+refused write/fscanf/member real
+refused write/fscanf/auto_member real
+refused write/fscanf/array real
+refused write/fscanf/array_var real
+refused write/fscanf/queue_el real
+refused write/fscanf/dyn_el real
+refused write/fscanf/assoc_el real
+refused write/fscanf/assoc_new real
+refused write/fscanf/assoc_nested real
+refused write/fscanf/assoc_member real
+refused write/fscanf/queue_member real
+refused write/fscanf/queue_queue real
+refused write/fscanf/prop real
+refused write/fscanf/prop_queue real
+refused write/fscanf/static_prop real
+refused write/fscanf/hier real
+refused write/fscanf/package real
+refused write/fscanf/ref_formal real
+refused write/fscanf/forced real string
+refused write/fscanf/forced_static real string
+refused write/plusargs/var real
+refused write/plusargs/auto real
+refused write/plusargs/member real
+refused write/plusargs/auto_member real
+refused write/plusargs/array real
+refused write/plusargs/array_var real
+refused write/plusargs/queue_el real
+refused write/plusargs/dyn_el real
+refused write/plusargs/assoc_el real
+refused write/plusargs/assoc_new real
+refused write/plusargs/assoc_nested real
+refused write/plusargs/assoc_member real
+refused write/plusargs/queue_member real
+refused write/plusargs/queue_queue real
+refused write/plusargs/prop real
+refused write/plusargs/prop_queue real
+refused write/plusargs/static_prop real
+refused write/plusargs/hier real
+refused write/plusargs/package real
+refused write/plusargs/ref_formal real
+refused write/plusargs/forced real string
+refused write/plusargs/forced_static real string
+refused write/sformat/forced string
+refused write/sformat/forced_static string
+refused write/swrite/forced string
+refused write/swrite/forced_static string
+refused write/fgets/forced string
+refused write/fgets/forced_static string
+refused write/ferror/forced string
+refused write/ferror/forced_static string
+refused write/itoa/forced string
+refused write/itoa/forced_static string
+refused write/putc/forced string
+refused write/putc/forced_static string
+refused write/string_index/forced string
+refused write/string_index/forced_static string
+refused write/randomize/var int bit12 bit128 enum
+refused write/randomize/auto int bit12 bit128 enum
+refused write/randomize/ref_formal int bit12 bit128 enum
+refused write/randomize/forced int bit12 bit128 enum
+refused default/new_element union
+refused default/new_grown union
+refused default/absent_output union
+refused default/absent_ref union
+refused default/dyn_out_of_range union
+refused default/queue_out_of_range union
+refused default/pop_front_empty union uarray
+refused default/pop_back_empty union uarray
+refused default/absent_entry union
+refused default/unknown_condition dyn queue assoc
+refused overlap/slice_all real handle
+refused overlap/pop_into_element uarray
+refused overlap/pop_push real handle
+refused overlap/conditional_self real handle dyn queue assoc
+refused overlap/return_of_argument real handle
+refused overlap/input_output_same real handle
+refused overlap/input_inout_swap real handle
+refused overlap/mailbox_put_blocked real handle
+refused overlap/assoc_copy_entry real handle
+refused overlap/assoc_output_entry real handle
+refused overlap/assoc_push_entry real handle
+refused overlap/pattern_swap real handle
+refused overlap/pattern_key_swap real handle
+refused overlap/array_swap real handle
+refused overlap/pattern_target_swap real string handle dyn queue assoc
+refused overlap/dyn_literal_self real handle dyn queue assoc
+refused overlap/assoc_literal_self real handle struct uarray dyn queue assoc
+refused overlap/member_queue_literal real handle
+refused overlap/new_from_self real handle
+refused overlap/intra_delay_swap string struct uarray
+refused overlap/stream_swap int bit12 logic12 logic100 bit128 pstruct
+refused write/nba_delay/vif string handle struct dyn queue assoc
+refused write/nba_delay/vif_watched string handle struct dyn queue assoc
+refused write/intra/vif string struct uarray
+refused write/intra/vif_watched string struct uarray
+refused write/fn_ref/vif int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/fn_ref/vif_watched int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/task_ref/vif int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/task_ref/vif_watched int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/method_ref/vif int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/method_ref/vif_watched int bit12 logic12 logic100 bit128 enum pstruct real string handle struct uarray dyn queue assoc
+refused write/stream_target/vif uarray dyn queue
+refused write/stream_target/vif_watched uarray dyn queue
+refused write/pattern_target/vif string dyn queue assoc
+refused write/pattern_target/vif_watched string dyn queue assoc
+refused write/conditional/vif dyn queue assoc
+refused write/conditional/vif_watched dyn queue assoc
+refused write/mailbox_peek/vif dyn queue assoc
+refused write/mailbox_peek/vif_watched dyn queue assoc
+refused write/queue_pop/vif uarray
+refused write/queue_pop/vif_watched uarray
+refused write/sscanf/vif real
+refused write/sscanf/vif_watched real
+refused write/fscanf/vif real
+refused write/fscanf/vif_watched real
+refused write/plusargs/vif real
+refused write/plusargs/vif_watched real
