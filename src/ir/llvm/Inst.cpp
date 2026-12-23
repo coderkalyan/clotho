@@ -171,7 +171,7 @@ void BodyEmitter::build_str_temps() {
             set_str(i, lv_string_ptr(lv, StringUse::Place));
             continue;
         }
-        auto* temp = b_.CreateAlloca(str_slot_ty(), nullptr, "str.tmp");
+        auto* temp = entry_alloca(str_slot_ty(), "str.tmp");
         temp->setAlignment(llvm::Align(alignof(rt_string)));
         emit_str_init(temp);
         set_str(i, temp);
@@ -223,11 +223,11 @@ void BodyEmitter::lower_inst(Index i) {
             // The handle a `vif = bus;` stores: the address of that instance's
             // context record, as an i64 (LRM 25.9). A link-time constant.
             const auto info = ir_->extra_data<IfaceInst>(p.extra);
-            if (info.scope >= design_.anchor_of_scope_.size() ||
-                design_.anchor_of_scope_[info.scope] == SignalSlot::no_anchor) {
+            const uint32_t anchor = design_.tree_.of_scope(info.scope);
+            if (anchor == InstanceTree::none) {
                 throw BackendError{ "internal: virtual interface names an unanchored scope" };
             }
-            Anchor& a = design_.anchors_[design_.anchor_of_scope_[info.scope]];
+            Anchor& a = design_.anchors_[anchor];
             set_value(i, two_val(b_.CreatePtrToInt(design_.ensure_ctx(a), b_.getInt64Ty())));
             return;
         }
@@ -1048,7 +1048,7 @@ void BodyEmitter::lower_inst(Index i) {
             llvm::Value* ng = make_gv(ptr_arr, llvm::ConstantArray::get(ptr_arr, names), "clotho.enum.names");
             llvm::Value* lg = make_gv(len_arr, llvm::ConstantArray::get(len_arr, lens), "clotho.enum.lens");
             const uint32_t spill  = plane_bytes(type_of(p.op_extra.op).width);
-            llvm::Value*   valbuf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(spill), "enum.val");
+            llvm::Value*   valbuf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), spill), "enum.val");
             b_.CreateAlignedStore(must_of(p.op_extra.op), valbuf, llvm::Align(1));
             b_.CreateCall(RUNTIME_FN(rt_enum_name),
                           { str_of(i),
@@ -1131,7 +1131,7 @@ void BodyEmitter::lower_inst(Index i) {
             // X bits read as 0 because the runtime reads must-bits only.
             const ValueType t   = type_of(p.unary);
             const uint32_t pb  = plane_bytes(t.width);
-            llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.pack");
+            llvm::Value*    buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.pack");
             b_.CreateAlignedStore(must_of(p.unary), buf, llvm::Align(1));
             b_.CreateCall(RUNTIME_FN(rt_string_from_packed), { str_of(i), buf, b_.getInt32(t.width),
                                                   alloc_site_global(loc_text(i), "string") });
@@ -1140,7 +1140,7 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::StrToPacked: {
             const ValueType to  = value_type_of(mod_.pool, p.op_type.type);
             const uint32_t pb  = plane_bytes(to.width);
-            llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.unpack");
+            llvm::Value*    buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.unpack");
             b_.CreateCall(RUNTIME_FN(rt_string_to_packed), { str_of(p.op_type.op), buf, b_.getInt32(to.width) });
             llvm::Value* v = b_.CreateAlignedLoad(int_ty(to.width), buf, llvm::Align(1));
             set_value(i, known_plane(v, to.four_state));
@@ -1150,7 +1150,7 @@ void BodyEmitter::lower_inst(Index i) {
             // The runtime keeps 0x00 bytes because a stream has a known bit count.
             const ValueType t   = type_of(p.binary.r);
             const uint32_t pb  = plane_bytes(t.width);
-            llvm::Value*   buf = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(pb), "str.append");
+            llvm::Value*    buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.append");
             b_.CreateAlignedStore(must_of(p.binary.r), buf, llvm::Align(1));
             const Guarded alv  = place(p.binary.l, Access::Create);
             llvm::Value*  snap = str_chg_snapshot(alv);
@@ -1576,8 +1576,7 @@ void BodyEmitter::lower_inst(Index i) {
                 return;
             }
             const ValueType t = value_type_of(mod_.pool, p.arg.type);
-            Plane         v   = t.four_state ? Plane{ fn_->getArg(base), fn_->getArg(base + 1) }
-                                             : two_val(fn_->getArg(base));
+            Plane           v = formal_plane(k);
             if (t.is_real) {
                 v = real_plane(planes_to_real(v, t.width));
             }
@@ -1658,7 +1657,7 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
     auto*              i64    = b_.getInt64Ty();
     auto*              pad_ty = llvm::ArrayType::get(i8, sizeof(rt_string) - sizeof(rt_string_heap) - 1);
     auto*              ty     = llvm::StructType::get(ctx_, { raw_ptr_ty(), i64, i64, pad_ty, i8 }, /*isPacked=*/true);
-    const std::string& path   = anchors_[anchor].name;
+    const std::string& path   = tree_[anchor].path;
     llvm::Module&      root   = root_env_.llmod;
 
     llvm::Constant* text  = llvm::ConstantDataArray::getString(ctx_, path, /*AddNull=*/true);
@@ -1675,11 +1674,10 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
 }
 
 llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
-    if (scope == Process::no_scope || scope >= design_.anchor_of_scope_.size() ||
-        design_.anchor_of_scope_[scope] == SignalSlot::no_anchor) {
+    const uint32_t anchor = design_.tree_.of_scope(scope);
+    if (anchor == InstanceTree::none) {
         throw BackendError{ "internal: inst_path in a body that belongs to no instance" };
     }
-    const uint32_t anchor = design_.anchor_of_scope_[scope];
     if (own_ctx_ != nullptr && anchor == own_anchor_) {
         Anchor& a = design_.anchors_[anchor];
         return ctx_field(a, a.ctx_name_base, llvm::PointerType::getUnqual(ctx_));
@@ -1691,11 +1689,10 @@ llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
 }
 
 void BodyEmitter::lower_string_concat(Index i) {
-    std::array<Index, 4> scratch;
-    const auto           parts  = ir_->operands(i, scratch);
+    const auto           parts  = ir_->region(ir_->extra_data<ExtraSlice>(ir_->payload(i).extra));
     const auto           n      = static_cast<uint32_t>(parts.size());
     auto*                arr_ty = llvm::ArrayType::get(llvm::PointerType::getUnqual(ctx_), n);
-    llvm::Value*         arr    = b_.CreateAlloca(arr_ty, nullptr, "str.parts");
+    llvm::Value*         arr    = entry_alloca(arr_ty, "str.parts");
     for (uint32_t k = 0; k < n; ++k) {
         b_.CreateStore(str_of(parts[k]),
                        b_.CreateInBoundsGEP(arr_ty, arr, { b_.getInt32(0), b_.getInt32(k) }));
@@ -1802,7 +1799,7 @@ LValue BodyEmitter::local_lvalue(uint32_t index) {
     lv.queue_bound = s.is_ref ? ref_ptr_[index].bound : nullptr;
     lv.slot_ty     = s.slot_ty;
     lv.four_state  = s.four_state;
-    lv.has_z       = s.four_state;
+    lv.has_z       = s.has_z;
     lv.store_width = s.width;
     lv.bit_off     = b_.getInt64(0);
     lv.width       = s.width;
@@ -2186,8 +2183,7 @@ void BodyEmitter::lower_named_block(Index i) {
 llvm::Value* BodyEmitter::block_node(uint32_t label) {
     auto [it, fresh] = coro().block_nodes.try_emplace(label, nullptr);
     if (fresh) {
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        it->second = ab.CreateAlloca(design_.disable_node_ty(), nullptr, "block_node");
+        it->second = entry_alloca(design_.disable_node_ty(), "block_node");
     }
     return it->second;
 }

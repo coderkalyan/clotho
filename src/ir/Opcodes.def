@@ -1,9 +1,10 @@
 // One row per IR opcode, in the numeric order of Inst::Tag:
 //
-//   OPCODE(Name, "printed name", PayloadKind, effects)
+//   OPCODE(Name, "printed name", PayloadKind, effects[, Record])
 //
 // `effects` is an fx:: preset of TagInfo (Ir.h), stated on every row so that no opcode is
-// classified by omission. Ir.h alone includes this file.
+// classified by omission. `Record` is the struct the payload's extra index points at, on
+// exactly the rows whose PayloadKind has one. Ir.h alone includes this file.
 
 // -- Leaves --
 OPCODE(Constant,              "constant",                 Ref,         fx::synth)
@@ -23,16 +24,16 @@ OPCODE(InstPath,              "inst_path",                None,        fx::none)
 
 // -- Lvalue derivation --
 OPCODE(BitSelect,             "bit_select",               Binary,      fx::synth)
-OPCODE(PartSelect,            "part_select",              OpExtra,     fx::synth)
-OPCODE(DynPartSelect,         "dyn_part_select",          OpExtra,     fx::synth)
-OPCODE(ElemSelect,            "elem_select",              OpExtra,     fx::synth)
+OPCODE(PartSelect,            "part_select",              OpExtra,     fx::synth,   PartSelect)
+OPCODE(DynPartSelect,         "dyn_part_select",          OpExtra,     fx::synth,   DynPartSelect)
+OPCODE(ElemSelect,            "elem_select",              OpExtra,     fx::synth,   ElemSelect)
 // Lvalue only, never lowered as a value.
-OPCODE(ArrSlice,              "arr_slice",                OpExtra,     fx::synth)
-OPCODE(MemberSelect,          "member_select",            OpExtra,     fx::hw)
+OPCODE(ArrSlice,              "arr_slice",                OpExtra,     fx::synth,   ArrSlice)
+OPCODE(MemberSelect,          "member_select",            OpExtra,     fx::hw,      MemberSelect)
 // The constant a `vif = bus;` assignment stores (LRM 25.9).
-OPCODE(IfaceRef,              "iface_ref",                Extra,       fx::none)
+OPCODE(IfaceRef,              "iface_ref",                Extra,       fx::none,    IfaceInst)
 // op is a virtual interface handle. Yields the member's lvalue; a null handle is a located fatal.
-OPCODE(IfaceSignal,           "iface_signal",             OpExtra,     fx::none)
+OPCODE(IfaceSignal,           "iface_signal",             OpExtra,     fx::none,    IfaceMember)
 // LRM 8.7: allocates and power-on initializes the object, yields its handle. The constructor is a
 // separate Call, with the handle spliced as `this`.
 OPCODE(ClassNew,              "class_new",                Ref,         fx::none)
@@ -47,46 +48,46 @@ OPCODE(Store,                 "store",                    Binary,      fx::hw)
 OPCODE(StoreNb,               "store_nb",                 Binary,      fx::hw)
 // `lhs <= #d rhs` (LRM 9.4.5): samples rhs now, does not block the process. This and the other
 // deferred stores block thunk elision: their record slot is anchored on the coroutine.
-OPCODE(StoreNbDelay,          "store_nb_delay",           OpExtra,     fx::blocks)
+OPCODE(StoreNbDelay,          "store_nb_delay",           OpExtra,     fx::blocks,  StoreNbDelayInfo)
 // `lhs <= repeat (N) @e rhs` (LRM 9.4.5): samples rhs and N now, does not block the process.
-OPCODE(StoreNbEvent,          "store_nb_event",           OpExtra,     fx::blocks)
+OPCODE(StoreNbEvent,          "store_nb_event",           OpExtra,     fx::blocks,  StoreNbEventInfo)
 // `assign #d lhs = rhs` (LRM 10.3.3): a change supersedes a still-pending store (pulse rejection).
-OPCODE(StoreInertialDelay,    "store_inertial_delay",     OpExtra,     fx::blocks)
+OPCODE(StoreInertialDelay,    "store_inertial_delay",     OpExtra,     fx::blocks,  StoreNbDelayInfo)
 // Copies a whole unpacked array or struct, whatever it holds.
-OPCODE(AggCopy,               "agg_copy",                 OpExtra,     fx::hw)
+OPCODE(AggCopy,               "agg_copy",                 OpExtra,     fx::hw,      AggCopyInfo)
 // `!=` / `!==` are a Lnot of this.
-OPCODE(AggEq,                 "agg_eq",                   OpExtra,     fx::hw)
+OPCODE(AggEq,                 "agg_eq",                   OpExtra,     fx::hw,      AggEqInfo)
 
 // -- Dynamic arrays (LRM 7.5) --
 // op is the handle lvalue.
 // `new[size]` gives every element its power-on value (LRM 7.5.1).
-OPCODE(DynArrayNew,           "dyn_array_new",            OpExtra,     fx::none)
-OPCODE(DynArrayNewInit,       "dyn_array_new_init",       OpExtra,     fx::none)
+OPCODE(DynArrayNew,           "dyn_array_new",            OpExtra,     fx::none,    DynArrayArg)
+OPCODE(DynArrayNewInit,       "dyn_array_new_init",       OpExtra,     fx::none,    DynArrayNewInitInfo)
 OPCODE(DynArraySize,          "dyn_array_size",           OpType,      fx::none)
 OPCODE(DynArrayDelete,        "dyn_array_delete",         OpType,      fx::none)
-OPCODE(DynArrayCopy,          "dyn_array_copy",           OpExtra,     fx::none)
+OPCODE(DynArrayCopy,          "dyn_array_copy",           OpExtra,     fx::none,    DynArrayArg)
 // Queue source into a dynamic array (LRM 7.5.1): the mirror of QueueCopyDyn.
-OPCODE(DynArrayCopyQueue,     "dyn_array_copy_queue",     OpExtra,     fx::none)
+OPCODE(DynArrayCopyQueue,     "dyn_array_copy_queue",     OpExtra,     fx::none,    DynArrayArg)
 
 // -- Queues (LRM 7.10.2) --
 // op is the handle lvalue.
 OPCODE(QueueSize,             "queue_size",               OpType,      fx::none)
 // On a bounded queue a push drops the overflowing element from the opposite end.
-OPCODE(QueuePushBack,         "queue_push_back",          OpExtra,     fx::none)
-OPCODE(QueuePushFront,        "queue_push_front",         OpExtra,     fx::none)
+OPCODE(QueuePushBack,         "queue_push_back",          OpExtra,     fx::none,    QueueArg)
+OPCODE(QueuePushFront,        "queue_push_front",         OpExtra,     fx::none,    QueueArg)
 // A pop of an empty queue yields the element default.
 OPCODE(QueuePopBack,          "queue_pop_back",           OpType,      fx::none)
 OPCODE(QueuePopFront,         "queue_pop_front",          OpType,      fx::none)
-OPCODE(QueueInsert,           "queue_insert",             OpExtra,     fx::none)
-OPCODE(QueueDeleteIdx,        "queue_delete_idx",         OpExtra,     fx::none)
+OPCODE(QueueInsert,           "queue_insert",             OpExtra,     fx::none,    QueueInsertInfo)
+OPCODE(QueueDeleteIdx,        "queue_delete_idx",         OpExtra,     fx::none,    QueueArg)
 OPCODE(QueueDeleteAll,        "queue_delete_all",         OpType,      fx::none)
-OPCODE(QueueCopy,             "queue_copy",               OpExtra,     fx::none)
+OPCODE(QueueCopy,             "queue_copy",               OpExtra,     fx::none,    QueueArg)
 // Nonblocking `dst <= src` of a whole queue, dynamic array or associative array (LRM 10.4.2). The
 // Active region deep-copies the source into a staging handle and the NBA region MOVES it into the
 // live one, so the commit costs no second copy and the prior elements are freed exactly once.
-OPCODE(HandleCopyNb,          "handle_copy_nb",           OpExtra,     fx::none)
-OPCODE(QueueCopyDyn,          "queue_copy_dynarr",        OpExtra,     fx::none)
-OPCODE(QueueAppendRange,      "queue_append_range",       OpExtra,     fx::none)
+OPCODE(HandleCopyNb,          "handle_copy_nb",           OpExtra,     fx::none,    QueueArg)
+OPCODE(QueueCopyDyn,          "queue_copy_dynarr",        OpExtra,     fx::none,    QueueArg)
+OPCODE(QueueAppendRange,      "queue_append_range",       OpExtra,     fx::none,    QueueSliceInfo)
 
 // -- Array ordering methods (LRM 7.12.2) --
 // op is the handle lvalue. A shuffle draws from the calling thread's RNG, so like Urandom it
@@ -106,10 +107,10 @@ OPCODE(QueueShuffle,          "queue_shuffle",            OpType,      fx::block
 // The place a[k], looked up by the op that uses it: a read of an absent entry yields the default
 // and allocates nothing (LRM 7.8.6), a write allocates it (7.8.7). The key must not change before
 // the last use.
-OPCODE(AssocSelect,           "assoc_select",             OpExtra,     fx::none)
+OPCODE(AssocSelect,           "assoc_select",             OpExtra,     fx::none,    AssocArg)
 OPCODE(AssocNum,              "assoc_num",                OpType,      fx::none)
-OPCODE(AssocExists,           "assoc_exists",             OpExtra,     fx::none)
-OPCODE(AssocDeleteKey,        "assoc_delete_key",         OpExtra,     fx::none)
+OPCODE(AssocExists,           "assoc_exists",             OpExtra,     fx::none,    AssocArg)
+OPCODE(AssocDeleteKey,        "assoc_delete_key",         OpExtra,     fx::none,    AssocArg)
 OPCODE(AssocDeleteAll,        "assoc_delete_all",         OpType,      fx::none)
 // The `'{default: v}` slot (LRM 7.9.11) as an lvalue. A read of an absent key resolves to it;
 // num/exists/first/next do not see it and it outlives a.delete().
@@ -117,13 +118,13 @@ OPCODE(AssocDefault,          "assoc_default",            OpType,      fx::none)
 // Empties a container as the target of an assignment, which allocates the target (LRM 7.8.7) and
 // drops an associative array's pattern default. The delete methods do neither.
 OPCODE(ContainerReset,        "container_reset",          OpType,      fx::none)
-OPCODE(AssocCopy,             "assoc_copy",               OpExtra,     fx::none)
+OPCODE(AssocCopy,             "assoc_copy",               OpExtra,     fx::none,    AssocArg)
 // LRM 7.9.3. The operand is a compiler cell of the index type, never the source variable, which an
 // ordinary store assigns from it: nothing waits on a cell.
-OPCODE(AssocFirst,            "assoc_first",              OpExtra,     fx::none)
-OPCODE(AssocLast,             "assoc_last",               OpExtra,     fx::none)
-OPCODE(AssocNext,             "assoc_next",               OpExtra,     fx::none)
-OPCODE(AssocPrev,             "assoc_prev",               OpExtra,     fx::none)
+OPCODE(AssocFirst,            "assoc_first",              OpExtra,     fx::none,    AssocArg)
+OPCODE(AssocLast,             "assoc_last",               OpExtra,     fx::none,    AssocArg)
+OPCODE(AssocNext,             "assoc_next",               OpExtra,     fx::none,    AssocArg)
+OPCODE(AssocPrev,             "assoc_prev",               OpExtra,     fx::none,    AssocArg)
 
 // -- Arithmetic --
 // Division and remainder come in unsigned and signed forms, picked by the frontend from the
@@ -135,7 +136,7 @@ OPCODE(UDiv,                  "udiv",                     Binary,      fx::synth
 OPCODE(SDiv,                  "sdiv",                     Binary,      fx::synth)
 OPCODE(UMod,                  "umod",                     Binary,      fx::synth)
 OPCODE(SMod,                  "smod",                     Binary,      fx::synth)
-OPCODE(Pow,                   "pow",                      OpExtra,     fx::synth)
+OPCODE(Pow,                   "pow",                      OpExtra,     fx::synth,   PowInfo)
 
 // -- Bitwise --
 OPCODE(Band,                  "band",                     Binary,      fx::synth)
@@ -150,14 +151,14 @@ OPCODE(Bnot,                  "bnot",                     Unary,       fx::synth
 //  WandRes  0 if any 0; else x if any x; else 1 / z.
 //  WorRes   1 if any 1; else x if any x; else 0 / z.
 // The result is 4-state even when every driver is 2-state. Single-driver nets never use these.
-OPCODE(WireRes,               "wire_res",                 Extra,       fx::synth)
-OPCODE(WandRes,               "wand_res",                 Extra,       fx::synth)
-OPCODE(WorRes,                "wor_res",                  Extra,       fx::synth)
+OPCODE(WireRes,               "wire_res",                 Extra,       fx::synth,   ExtraRun<Index>)
+OPCODE(WandRes,               "wand_res",                 Extra,       fx::synth,   ExtraRun<Index>)
+OPCODE(WorRes,                "wor_res",                  Extra,       fx::synth,   ExtraRun<Index>)
 // Resolution with drive strengths (LRM 6.6.1, 28.11, 28.12), N-ary because the winner needs every
 // driver's strength at once. An x driver spans the range strength0..strength1 (28.12.3). A bit is
 // 0 (1) when the strongest definite 0 (1) beats every strength the other value can have, z when
 // nothing drives, else x. Not synthesizable: strength resolution is not target-independent.
-OPCODE(StrengthRes,           "strength_res",             Extra,       fx::pure)
+OPCODE(StrengthRes,           "strength_res",             Extra,       fx::pure,    StrengthResInfo)
 // tri0 / tri1 pull (LRM 6.6.4), applied after all drivers are resolved: a z bit becomes the
 // immediate, so the result never carries z. Not synthesizable, like StrengthRes.
 OPCODE(NetPull,               "net_pull",                 OpImm,       fx::pure)
@@ -196,7 +197,7 @@ OPCODE(CasezEq,               "casez_eq",                 Binary,      fx::synth
 OPCODE(CasexEq,               "casex_eq",                 Binary,      fx::synth)
 // `==?`: only the right operand's x/z bits are wildcards; other x/z bits still give x.
 OPCODE(WildEq,                "wild_eq",                  Binary,      fx::synth)
-OPCODE(InsideSet,             "inside_set",               OpExtra,     fx::synth)
+OPCODE(InsideSet,             "inside_set",               OpExtra,     fx::synth,   InsideSetInfo)
 
 // -- Real / shortreal (LRM 6.12) --
 // Operands and result share one float type, converted by the frontend (LRM 11.8.2). Not
@@ -228,7 +229,7 @@ OPCODE(FBitcast,              "fbitcast",                 OpType,      fx::pure)
 OPCODE(FResize,               "fresize",                  OpType,      fx::pure)
 // imm is the ir::RealMathOp.
 OPCODE(RealMathUnary,         "real_math_unary",          OpImm,       fx::pure)
-OPCODE(RealMathBinary,        "real_math_binary",         OpExtra,     fx::pure)
+OPCODE(RealMathBinary,        "real_math_binary",         OpExtra,     fx::pure,    RealMathBinaryInfo)
 
 // -- Logical, 1-bit results --
 OPCODE(Land,                  "land",                     Binary,      fx::synth)
@@ -240,11 +241,11 @@ OPCODE(Limplies,              "limplies",                 Binary,      fx::synth
 OPCODE(Lequiv,                "lequiv",                   Binary,      fx::synth)
 
 // -- Selection and structure --
-OPCODE(Select,                "select",                   OpExtra,     fx::synth)
+OPCODE(Select,                "select",                   OpExtra,     fx::synth,   Select)
 // op is a definite 2-state predicate. Short-circuit conditional: only the taken region runs (LRM
 // 11.3.5, 11.4.7).
-OPCODE(SelectLazy,            "select_lazy",              OpExtra,     fx::synth)
-OPCODE(Concat,                "concat",                   Extra,       fx::synth)
+OPCODE(SelectLazy,            "select_lazy",              OpExtra,     fx::synth,   SelectLazy)
+OPCODE(Concat,                "concat",                   Extra,       fx::synth,   ExtraRun<Index>)
 OPCODE(Repl,                  "repl",                     Repl,        fx::synth)
 // {<<S{x}} (LRM 11.4.14.2): reverses the S-bit blocks sliced from the LSB; a final partial block
 // keeps its width. imm is S.
@@ -263,24 +264,24 @@ OPCODE(ToTwo,                 "to_two",                   OpType,      fx::synth
 // -- Control flow --
 // Ret, RetVoid, Break, Continue, Disable and DisableAbort are terminators: what follows in the
 // same region is unreachable.
-OPCODE(Cond,                  "cond",                     OpExtra,     fx::synth)
-OPCODE(Switch,                "switch",                   OpExtra,     fx::synth)
+OPCODE(Cond,                  "cond",                     OpExtra,     fx::synth,   Regions)
+OPCODE(Switch,                "switch",                   OpExtra,     fx::synth,   SwitchInfo)
 OPCODE(Ret,                   "ret",                      Unary,       fx::hw)
 // A task branches to its copy-out epilogue instead of returning.
 OPCODE(RetVoid,               "ret_void",                 None,        fx::hw)
-OPCODE(Call,                  "call",                     Call,        fx::none)
-OPCODE(CallVirtual,           "call_virtual",             CallVirtual, fx::none)
+OPCODE(Call,                  "call",                     Call,        fx::none,    CallInfo)
+OPCODE(CallVirtual,           "call_virtual",             CallVirtual, fx::none,    VirtualCallInfo)
 // Parks until the task completes (LRM 13.3), so only legal inside a coroutine.
-OPCODE(TaskCall,              "task_call",                TaskCall,    fx::parks)
-OPCODE(TaskCallVirtual,       "task_call_virtual",        CallVirtual, fx::parks)
+OPCODE(TaskCall,              "task_call",                TaskCall,    fx::parks,   TaskCallInfo)
+OPCODE(TaskCallVirtual,       "task_call_virtual",        CallVirtual, fx::parks,   VirtualCallInfo)
 // A `for` init runs in the enclosing region, before this op.
-OPCODE(Loop,                  "loop",                     Extra,       fx::synth)
+OPCODE(Loop,                  "loop",                     Extra,       fx::synth,   LoopInfo)
 OPCODE(Break,                 "break",                    None,        fx::synth)
 OPCODE(Continue,              "continue",                 None,        fx::synth)
 // A block some `disable` targets. Neither it nor the disable ops are synthesizable: the
 // legalizer's guard narrowing models only Break and Continue, so claiming it would under-guard the
 // stores after a disable.
-OPCODE(NamedBlock,            "named_block",              Extra,       fx::none)
+OPCODE(NamedBlock,            "named_block",              Extra,       fx::none,    BlockInfo)
 // `disable` of an enclosing block (LRM 9.6.2), bound lexically by the label.
 OPCODE(Disable,               "disable",                  Label,       fx::none)
 // `disable` of another block or task (LRM 9.6.2): ends every activation of the target. NOT a
@@ -297,7 +298,7 @@ OPCODE(DeferFlush,            "defer_flush",              Label,       fx::none)
 OPCODE(Delay,                 "delay",                    Unary,       fx::parks)
 // An event control, or `wait` (a loop around one). This and the other parks that queue the process
 // on a list of their own arm the wake word; a delay, a join and a task call do not.
-OPCODE(Wait,                  "wait",                     Wait,        fx::arms)
+OPCODE(Wait,                  "wait",                     Wait,        fx::arms,    WaitInfo)
 // LRM Table 6-7: a new event is an event variable's default. The named-event ops block thunk
 // elision: they wake waiters or read per-event state, outside the pure function of signals a thunk
 // computes.
@@ -310,19 +311,19 @@ OPCODE(EventTriggered,        "event_triggered",          Unary,       fx::block
 // `->> e` (LRM 15.5.1): wakes in the NBA region. Neither this nor its event- and delay-controlled
 // forms block the process.
 OPCODE(EventTriggerNb,        "event_trigger_nb",         Unary,       fx::blocks)
-OPCODE(EventTriggerNbEvent,   "event_trigger_nb_event",   OpExtra,     fx::blocks)
+OPCODE(EventTriggerNbEvent,   "event_trigger_nb_event",   OpExtra,     fx::blocks,  EventDetachInfo)
 // l is the delay in ticks, r the event handle.
 OPCODE(EventTriggerNbDelayed, "event_trigger_nb_delayed", Binary,      fx::blocks)
 // LRM 9.3.2. join and join_any park, so need a coroutine; join_none is also legal in a plain
 // function (LRM 13.4.4).
-OPCODE(Fork,                  "fork",                     Extra,       fx::parks)
+OPCODE(Fork,                  "fork",                     Extra,       fx::parks,   ForkInfo)
 
 // -- Strings --
 OPCODE(StrLen,                "str_len",                  Unary,       fx::none)
 // 0 when the index is out of range.
 OPCODE(StrGetc,               "str_getc",                 Binary,      fx::none)
 // A no-op when the index is out of range or the character is 0.
-OPCODE(StrPutc,               "str_putc",                 OpExtra,     fx::none)
+OPCODE(StrPutc,               "str_putc",                 OpExtra,     fx::none,    StrPutcInfo)
 OPCODE(StrCmp,                "str_cmp",                  Binary,      fx::none)
 OPCODE(StrICmp,               "str_icmp",                 Binary,      fx::none)
 OPCODE(StrUpper,              "str_upper",                Unary,       fx::none)
@@ -330,15 +331,15 @@ OPCODE(StrLower,              "str_lower",                Unary,       fx::none)
 // Unlike Repl the count is a runtime operand: a string result has no static width.
 OPCODE(StrRepl,               "str_repl",                 Binary,      fx::none)
 // "" when the range is invalid.
-OPCODE(StrSubstr,             "str_substr",               OpExtra,     fx::none)
+OPCODE(StrSubstr,             "str_substr",               OpExtra,     fx::none,    StrSubstrInfo)
 // "" when no member matches (LRM 6.19.2).
-OPCODE(EnumName,              "enum_name",                OpExtra,     fx::none)
+OPCODE(EnumName,              "enum_name",                OpExtra,     fx::none,    EnumNameInfo)
 OPCODE(ContainerFmtP,         "container_fmt_p",          OpType,      fx::none)
 // LRM 11.9 tag check: falls through or ends the run; an x/z tag matches nothing. Like CaseViol it
 // is synthesizable: the language's own simulation-time assertion with no hardware, and refusing it
 // would refuse every tagged union.
-OPCODE(TaggedCheck,           "tagged_check",             OpExtra,     fx::hw)
-OPCODE(TaggedFmtP,            "tagged_fmt_p",             OpExtra,     fx::none)
+OPCODE(TaggedCheck,           "tagged_check",             OpExtra,     fx::hw,      TaggedCheckInfo)
+OPCODE(TaggedFmtP,            "tagged_fmt_p",             OpExtra,     fx::none,    TaggedFmtInfo)
 // Bytes MSB first, 0x00 bytes dropped.
 OPCODE(StrFromPacked,         "str_from_packed",          Unary,       fx::none)
 // Packs MSB first, right-justified to the target width.
@@ -365,19 +366,19 @@ OPCODE(StrBintoa,             "str_bintoa",               Binary,      fx::none)
 OPCODE(StrRealtoa,            "str_realtoa",              Binary,      fx::none)
 
 // -- System tasks --
-OPCODE(Display,               "display",                  Display,     fx::none)
-OPCODE(FDisplay,              "fdisplay",                 FDisplay,    fx::none)
+OPCODE(Display,               "display",                  Display,     fx::none,    DisplayInfo)
+OPCODE(FDisplay,              "fdisplay",                 FDisplay,    fx::none,    DisplayInfo)
 // `func` runs once in the Postponed region (LRM 21.2.2): evaluation of the arguments, not only the
 // print, is deferred. It is ramped with the null record, so the op is legal in a plain function.
 // The pends block thunk elision: the body is ramped from the process's own thread state.
-OPCODE(StrobePend,            "strobe_pend",              Extra,       fx::blocks)
+OPCODE(StrobePend,            "strobe_pend",              Extra,       fx::blocks,  StrobePendInfo)
 // `func` runs in the Reactive region (LRM 4.4.2.5), ramped per execution: each failure needs its
 // own frame.
-OPCODE(ReactivePend,          "reactive_pend",            Extra,       fx::blocks)
+OPCODE(ReactivePend,          "reactive_pend",            Extra,       fx::blocks,  StrobePendInfo)
 // A new monitor replaces the prior one (LRM 21.2.2).
-OPCODE(MonitorSet,            "monitor_set",              Extra,       fx::none)
+OPCODE(MonitorSet,            "monitor_set",              Extra,       fx::none,    StrobePendInfo)
 // Emits only when an argument other than a FmtArg::is_time one changed.
-OPCODE(MonitorEmit,           "monitor_emit",             FDisplay,    fx::none)
+OPCODE(MonitorEmit,           "monitor_emit",             FDisplay,    fx::none,    DisplayInfo)
 OPCODE(MonitorOn,             "monitor_on",               None,        fx::none)
 OPCODE(MonitorOff,            "monitor_off",              None,        fx::none)
 // l is the file name, r the mode (LRM 21.3).
@@ -391,32 +392,32 @@ OPCODE(Fgetc,                 "fgetc",                    Unary,       fx::none)
 OPCODE(Ungetc,                "ungetc",                   Binary,      fx::none)
 OPCODE(Feof,                  "feof",                     Unary,       fx::none)
 OPCODE(Ftell,                 "ftell",                    Unary,       fx::none)
-OPCODE(Fseek,                 "fseek",                    OpExtra,     fx::none)
+OPCODE(Fseek,                 "fseek",                    OpExtra,     fx::none,    FseekInfo)
 OPCODE(Rewind,                "rewind",                   Unary,       fx::none)
 // l is the destination lvalue, r the descriptor; so for Ferror and FreadWord.
 OPCODE(Fgets,                 "fgets",                    Binary,      fx::none)
-OPCODE(Sformat,               "sformat",                  Sformat,     fx::none)
-OPCODE(Sformatf,              "sformatf",                 Sformatf,    fx::none)
+OPCODE(Sformat,               "sformat",                  Sformat,     fx::none,    SformatInfo)
+OPCODE(Sformatf,              "sformatf",                 Sformatf,    fx::none,    SformatfInfo)
 OPCODE(Ferror,                "ferror",                   Binary,      fx::none)
-OPCODE(Fscanf,                "fscanf",                   Scanf,       fx::none)
-OPCODE(Sscanf,                "sscanf",                   Scanf,       fx::none)
+OPCODE(Fscanf,                "fscanf",                   Scanf,       fx::none,    ScanfInfo)
+OPCODE(Sscanf,                "sscanf",                   Scanf,       fx::none,    ScanfInfo)
 OPCODE(FreadWord,             "fread_word",               Binary,      fx::none)
-OPCODE(FreadMem,              "fread_mem",                OpExtra,     fx::none)
-OPCODE(TimeFormat,            "timeformat",               TimeFormat,  fx::none)
+OPCODE(FreadMem,              "fread_mem",                OpExtra,     fx::none,    FreadMemInfo)
+OPCODE(TimeFormat,            "timeformat",               TimeFormat,  fx::none,    TimeFormatInfo)
 // $finish / $stop (LRM 20.2). With no resume mechanism a suspend is observationally an exit, so
 // both exit.
-OPCODE(Finish,                "finish",                   Extra,       fx::none)
+OPCODE(Finish,                "finish",                   Extra,       fx::none,    FinishInfo)
 // unique / priority violation (LRM 12.5.3), non-fatal, reported in the Observed region.
 // Synthesizable: not user I/O but the language's assertion about a case, whose synthesis meaning
 // full_case / parallel_case already carry.
-OPCODE(CaseViol,              "case_viol",                Extra,       fx::hw)
+OPCODE(CaseViol,              "case_viol",                Extra,       fx::hw,      CaseViolInfo)
 // Never terminates: $fatal is this followed by a Finish (LRM 20.10).
-OPCODE(Severity,              "severity",                 Severity,    fx::none)
+OPCODE(Severity,              "severity",                 Severity,    fx::none,    SeverityInfo)
 // A constant 0 descriptor flushes all.
 OPCODE(Fflush,                "fflush",                   Unary,       fx::none)
 // imm is 1 when a command is given; without one, system(NULL).
 OPCODE(System,                "system",                   OpImm,       fx::none)
-OPCODE(ReadMem,               "read_mem",                 OpExtra,     fx::none)
+OPCODE(ReadMem,               "read_mem",                 OpExtra,     fx::none,    ReadMemInfo)
 
 // -- Value change dump (LRM 21.7) --
 OPCODE(DumpFile,              "dump_file",                Unary,       fx::none)
@@ -433,8 +434,8 @@ OPCODE(SimTime,               "sim_time",                 Scale,       fx::none)
 // their seed is a variable or global.
 OPCODE(Random,                "random",                   None,        fx::none)
 // op is the seed. Yields i64: the updated seed in [32,64), the draw in [0,32).
-OPCODE(DistUnary,             "dist_unary",               OpExtra,     fx::none)
-OPCODE(DistBinary,            "dist_binary",              OpExtra,     fx::none)
+OPCODE(DistUnary,             "dist_unary",               OpExtra,     fx::none,    DistUnaryInfo)
+OPCODE(DistBinary,            "dist_binary",              OpExtra,     fx::none,    DistBinaryInfo)
 // A draw from the calling thread's stream, which lives in the coroutine frame (LRM 18.13), so the
 // $urandom family blocks thunk elision. In a subroutine it is the caller's stream.
 OPCODE(Urandom,               "urandom",                  None,        fx::blocks)
@@ -446,25 +447,25 @@ OPCODE(UrandomRange,          "urandom_range",            Binary,      fx::block
 OPCODE(Clog2,                 "clog2",                    Unary,       fx::synth)
 // LRM 20.9. $onehot, $onehot0 have their own tags; $isunknown is IsUnknown. A constant operand
 // folds in slang and never reaches this op.
-OPCODE(CountBits,             "count_bits",               OpExtra,     fx::synth)
+OPCODE(CountBits,             "count_bits",               OpExtra,     fx::synth,   CountBitsInfo)
 OPCODE(OneHot,                "onehot",                   Unary,       fx::synth)
 OPCODE(OneHot0,               "onehot0",                  Unary,       fx::synth)
 // Not synthesizable: an X query has no synthesis answer.
 OPCODE(IsUnknown,             "isunknown",                Unary,       fx::pure)
-OPCODE(TestPlusArgs,          "test_plusargs",            Extra,       fx::none)
+OPCODE(TestPlusArgs,          "test_plusargs",            Extra,       fx::none,    TestPlusArgsInfo)
 // op is the output lvalue, untouched when nothing matches (LRM 21.6).
-OPCODE(ValuePlusArgs,         "value_plusargs",           OpExtra,     fx::none)
+OPCODE(ValuePlusArgs,         "value_plusargs",           OpExtra,     fx::none,    ValuePlusArgsInfo)
 
 // -- `expect` (LRM 16.17) --
 // Parks the caller in the monitor's waiter queue and resumes it in the REACTIVE region, whatever
 // its home region (LRM 4.4.2.5). The attempt is requested by a Store just before this, into the
 // monitor's request signal.
-OPCODE(ExpectWait,            "expect_wait",              Extra,       fx::arms)
+OPCODE(ExpectWait,            "expect_wait",              Extra,       fx::arms,    ExpectInfo)
 // op is high in the cycle the attempt resolved, imm the monitor index. Drains the queue, from the
 // monitor's Observed body only, so it blocks thunk elision. A process joins the queue only while
 // no attempt is in flight (lower_concurrent_assertion), so the queue is exactly the cohort of the
 // next attempt to resolve.
-OPCODE(ExpectWake,            "expect_wake",              OpImm,       fx::blocks)
+OPCODE(ExpectWake,            "expect_wake",              OpMonitor,   fx::blocks)
 
 // -- Constrained randomization (LRM 18) --
 // State is reached through an lvalue operand and lives in the object on the heap, so unlike
@@ -474,21 +475,21 @@ OPCODE(ObjRandom,             "obj_random",               Unary,       fx::none)
 OPCODE(ObjRandSeed,           "obj_rand_seed",            Binary,      fx::none)
 // op is the property's used-this-cycle bitmap: picks a clear bit and sets it, clearing the bitmap
 // when full, so each cycle is a permutation (LRM 18.6).
-OPCODE(RandcNext,             "randc_next",               OpExtra,     fx::none)
+OPCODE(RandcNext,             "randc_next",               OpExtra,     fx::none,    RandcInfo)
 
 // -- The `process` class (LRM 9.7) --
 // All block thunk elision: each needs the calling thread's control block, which a thunk group does
 // not have.
-OPCODE(ProcQuery,             "proc_query",               Extra,       fx::blocks)
-OPCODE(ProcCtl,               "proc_ctl",                 Extra,       fx::blocks)
+OPCODE(ProcQuery,             "proc_query",               Extra,       fx::blocks,  ProcCtlInfo)
+OPCODE(ProcCtl,               "proc_ctl",                 Extra,       fx::blocks,  ProcCtlInfo)
 // `await` and `wait fork` (LRM 9.6.1).
-OPCODE(ProcWait,              "proc_wait",                Extra,       fx::arms)
+OPCODE(ProcWait,              "proc_wait",                Extra,       fx::arms,    ProcCtlInfo)
 
 // -- Wait queues of `semaphore` / `mailbox` (LRM 15.3, 15.4) --
 // Both block thunk elision: the waiter node lives in the frame.
 // Yields 1 when it resumed as the queue's head.
-OPCODE(SyncWait,              "sync_wait",                Extra,       fx::arms)
-OPCODE(SyncCtl,               "sync_ctl",                 Extra,       fx::blocks)
+OPCODE(SyncWait,              "sync_wait",                Extra,       fx::arms,    SyncInfo)
+OPCODE(SyncCtl,               "sync_ctl",                 Extra,       fx::blocks,  SyncInfo)
 
 // -- Interface classes (LRM 8.26) --
 // A null handle answers 1, as for ClassIsA (LRM 8.26.5).
@@ -502,10 +503,10 @@ OPCODE(ProgramExit,           "program_exit",             None,        fx::none)
 
 // -- Functional coverage (LRM 19) --
 // Testbench code by construction, so both block thunk elision.
-OPCODE(CoverQuery,            "cover_query",              Extra,       fx::blocks)
-OPCODE(CoverCtl,              "cover_ctl",                Extra,       fx::blocks)
+OPCODE(CoverQuery,            "cover_query",              Extra,       fx::blocks,  CoverInfo)
+OPCODE(CoverCtl,              "cover_ctl",                Extra,       fx::blocks,  CoverInfo)
 // A nonblocking store that a `force` or procedural `assign` can override: the NBA region drops it
 // while either is set, because LRM 10.6.2 decides at the update. Simulation only.
-OPCODE(StoreNbGated,          "store_nb_gated",           OpExtra,     fx::none)
+OPCODE(StoreNbGated,          "store_nb_gated",           OpExtra,     fx::none,    StoreNbGatedInfo)
 // The object's identity number, 0 for null: what a handle formats as, the same in every run.
 OPCODE(HandleIdentity,        "handle_identity",          Unary,       fx::none)

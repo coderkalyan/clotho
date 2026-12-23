@@ -2,6 +2,7 @@
 
 #include "ir/Codegen.h"
 #include "ir/DesignQueries.h"
+#include "ir/llvm/LlvmBuilder.h"
 
 #include <algorithm>
 #include <array>
@@ -29,7 +30,6 @@
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LLVMContext.h>
@@ -156,7 +156,7 @@ protected:
     const SimulationConfig& config_;
     const LocResolver&      resolve_;
     // Each emitter's own: one body can be emitted in the middle of another.
-    llvm::IRBuilder<> b_;
+    LlvmBuilder b_;
 
     llvm::IntegerType* sched_word_ty();
 
@@ -359,6 +359,9 @@ protected:
     llvm::Type* fn_return_ty(Ref return_type);
 
     bool abi_four_state(Ref type) const;
+
+    // Whether a value of `type` has a z word where it is stored or passed.
+    bool has_z_word(Ref type) const;
 
     llvm::Type* dpi_c_llvm_ty(DpiCType t);
 
@@ -751,7 +754,7 @@ protected:
         std::vector<BlockCommit> blocks;
         // The field of the instance's record that holds the id of the first.
         uint32_t first_block_field = ~0u;
-        // Of the instance's imports (Anchor::externs, fn_externs), the ones it goes through.
+        // Of the instance's imports (Instance::externs, InstanceScope::fn_externs), the ones it goes through.
         std::vector<uint8_t> binds;
         std::vector<uint8_t> fbinds;
         // What of the instance is baked into the code, so that no other can run it; else null.

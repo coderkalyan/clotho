@@ -1790,8 +1790,8 @@ private:
         // builder's extra buffer so every leaf of a decomposing target shares one
         // list. Several triggers means `@(a or b)`: the first to bring the countdown
         // to zero matures the store.
-        ir::ExtraSlice trigs{};
-        bool           is_event = false;
+        ir::ExtraRun<ir::IntraTrigger> trigs{};
+        bool                           is_event = false;
     };
 
     ir::Index bit_like(ir::Index like, uint64_t value, ir::Builder& b, ir::SourceLoc l);
@@ -4373,8 +4373,8 @@ private:
         ir::Index target;
         ir::Ref   type;
         ir::Ref   base_type  = ir::Ref::Invalid;
-        ir::Index slice_base = ir::Index{ 0 };
-        ir::Index slice_end  = ir::Index{ 0 };
+        ir::Index slice_base = ir::kNoIndex;
+        ir::Index slice_end  = ir::kNoIndex;
         uint32_t  slice      = ir::kMemSliceNone;
     };
 

@@ -178,7 +178,7 @@ llvm::GlobalVariable* DesignEmitter::expect_queue(uint32_t monitor) {
 }
 
 llvm::Value* BodyEmitter::expect_queue_ptr(uint32_t monitor) {
-    const auto [owner, ordinal] = design_.expect_owner_.at(monitor);
+    const auto [owner, ordinal] = design_.tree_.expect_home(monitor);
     if (owner == SignalSlot::no_anchor) {
         return design_.sym(design_.expect_queue(monitor));
     }
@@ -191,7 +191,7 @@ llvm::Value* BodyEmitter::expect_queue_ptr(uint32_t monitor) {
 }
 
 llvm::Value* BodyEmitter::expect_trace_id(uint32_t monitor) {
-    const auto [owner, ordinal] = design_.expect_owner_.at(monitor);
+    const auto [owner, ordinal] = design_.tree_.expect_home(monitor);
     (void)ordinal;
     if (owner != SignalSlot::no_anchor && owner == own_anchor_) {
         return own_ctx_ != nullptr ? static_cast<llvm::Value*>(own_ctx_) : static_cast<llvm::Value*>(design_.ensure_ctx(design_.anchors_[owner]));
@@ -235,7 +235,7 @@ void BodyEmitter::lower_expect_wait(Index i) {
 
 // Pushed after the step's action blocks so `expect` actions run before waiters resume.
 void BodyEmitter::lower_expect_wake(Index i) {
-    const auto&  p      = ir_->payload(i).op_imm;
+    const auto&  p      = ir_->payload(i).op_monitor;
     auto*        i32    = b_.getInt32Ty();
     auto*        ptr_ty = llvm::PointerType::getUnqual(ctx_);
 
@@ -247,8 +247,8 @@ void BodyEmitter::lower_expect_wake(Index i) {
     b_.CreateCondBr(b_.CreateICmpNE(must_of(p.op), zero(1)), drain, done);
 
     b_.SetInsertPoint(drain);
-    llvm::Value* q        = expect_queue_ptr(p.imm);
-    llvm::Value* trace_id = trace_on() ? expect_trace_id(p.imm) : nullptr;
+    llvm::Value* q        = expect_queue_ptr(p.monitor);
+    llvm::Value* trace_id = trace_on() ? expect_trace_id(p.monitor) : nullptr;
     llvm::Value* n = b_.CreateLoad(i32, q);
     // Clear the count before pushing so a woken process re-entering `expect` is not swallowed.
     b_.CreateStore(b_.getInt32(0), q);
@@ -469,7 +469,7 @@ void BodyEmitter::lower_system(Index i) {
 // Handles are opaque 2-state words and never traced roots.
 
 llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
-    const auto [owner, ordinal] = design_.cover_owner_.at(t);
+    const auto [owner, ordinal] = design_.tree_.cover_home(t);
     if (owner == SignalSlot::no_anchor) {
         return b_.getInt32(t);
     }
@@ -852,7 +852,7 @@ BodyEmitter::FormatArg BodyEmitter::format_arg(Index i, Index fmt_value, ExtraIn
                  llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)) };
     }
     llvm::StructType* sty = fmt_dyn_struct_ty();
-    llvm::Value*      ctx = b_.CreateAlloca(sty, nullptr, "fmt_dyn");
+    llvm::Value*      ctx = entry_alloca(sty, "fmt_dyn");
     b_.CreateStore(b_.getInt64(scale.value()), b_.CreateStructGEP(sty, ctx, 0));
     b_.CreateStore(alloc_site_global(loc_text(i), "format string"), b_.CreateStructGEP(sty, ctx, 1));
     return { b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(fmt_value) }), ctx };
@@ -946,7 +946,7 @@ void BodyEmitter::lower_scanf(Index i) {
     std::vector<OutputArg>       dests;
     dests.reserve(n);
     if (n > 0) {
-        arr = b_.CreateAlloca(sty, b_.getInt32(n), "scan_args");
+        arr = entry_alloca(llvm::ArrayType::get(sty, n), "scan_args");
         for (uint32_t k = 0; k < n; ++k) {
             const OutputArg& out = dests.emplace_back(output_arg(outs[k]));
             const Guarded&   lv  = out.lv;
@@ -1085,7 +1085,7 @@ void BodyEmitter::lower_value_plusargs(Index i) {
         two_state = !dest.four_state;
     }
     llvm::StructType* sty = scan_arg_struct_ty();
-    llvm::Value*      arg = b_.CreateAlloca(sty, nullptr, "plusarg_val");
+    llvm::Value*      arg = entry_alloca(sty, "plusarg_val");
     b_.CreateStore(mm, b_.CreateStructGEP(sty, arg, 0));
     b_.CreateStore(z, b_.CreateStructGEP(sty, arg, 1));
     b_.CreateStore(b_.getInt32(width), b_.CreateStructGEP(sty, arg, 2));
@@ -1104,7 +1104,7 @@ void BodyEmitter::lower_value_plusargs(Index i) {
 
 std::pair<llvm::Value*, uint32_t> BodyEmitter::spill_ascii(Index v, const char* name) {
     const uint32_t bytes = std::max<uint32_t>((type_of(v).width + 7) / 8, 1);
-    llvm::Value*   buf   = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(bytes), name);
+    llvm::Value*   buf   = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), bytes), name);
     b_.CreateAlignedStore(must_of(v), buf, llvm::Align(1));
     return { buf, bytes };
 }
@@ -1431,9 +1431,11 @@ void BodyEmitter::lower_fread_mem(Index i) {
 
     llvm::Value*   fd     = cast(must_of(fdi), 32, true);
     const auto     i64_of = [&](Index idx) { return cast(must_of(idx), 64, true); };
-    llvm::Value*   start  = info.has_start ? i64_of(info.start) : b_.getInt64(0);
-    llvm::Value*   cnt    = info.has_count ? i64_of(info.count) : b_.getInt64(0);
-    const uint32_t flags  = (info.has_start ? 1u : 0u) | (info.has_count ? 2u : 0u) | (!t.four_state ? 4u : 0u);
+    const bool     has_start = info.start != kNoIndex;
+    const bool     has_count = info.count != kNoIndex;
+    llvm::Value*   start     = has_start ? i64_of(info.start) : b_.getInt64(0);
+    llvm::Value*   cnt       = has_count ? i64_of(info.count) : b_.getInt64(0);
+    const uint32_t flags     = (has_start ? 1u : 0u) | (has_count ? 2u : 0u) | (!t.four_state ? 4u : 0u);
 
     if (t.assoc) {
         llvm::Value* aflags = b_.getInt32(flags | (t.four_state ? 8u : 0u) | (t.key_signed ? 16u : 0u));
@@ -1478,18 +1480,19 @@ void BodyEmitter::lower_readmem(Index i) {
         path_len            = b_.CreateTrunc(b_.CreateCall(RUNTIME_FN(rt_string_len), { handle }), b_.getInt32Ty());
     } else {
         const uint32_t fbytes = std::max<uint32_t>((fty.width + 7) / 8, 1);
-        path                  = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(fbytes), "readmem.path");
+        path                  = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), fbytes), "readmem.path");
         path_len              = b_.getInt32(fbytes);
         b_.CreateAlignedStore(must_of(fname), path, llvm::Align(1));
     }
 
-    const auto   i64_of = [&](Index idx) { return cast(must_of(idx), 64, true); };
-    llvm::Value* start  = info.has_start ? i64_of(info.start) : b_.getInt64(0);
-    llvm::Value* finish = info.has_finish ? i64_of(info.finish) : b_.getInt64(0);
+    const auto   i64_of     = [&](Index idx) { return cast(must_of(idx), 64, true); };
+    const bool   has_start  = info.start != kNoIndex;
+    const bool   has_finish = info.finish != kNoIndex;
+    llvm::Value* start      = has_start ? i64_of(info.start) : b_.getInt64(0);
+    llvm::Value* finish     = has_finish ? i64_of(info.finish) : b_.getInt64(0);
 
-    const uint32_t flags = (info.hex ? 1u : 0u) | (info.has_start ? 2u : 0u) |
-                           (info.has_finish ? 4u : 0u) | (t.four_state ? 8u : 0u) |
-                           (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
+    const uint32_t flags = (info.hex ? 1u : 0u) | (has_start ? 2u : 0u) | (has_finish ? 4u : 0u) |
+                           (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
                            (info.slice != kMemSliceNone ? 64u : 0u);
 
     if (t.assoc) {

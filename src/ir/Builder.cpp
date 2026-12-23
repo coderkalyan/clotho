@@ -169,7 +169,7 @@ Index Builder::store_inertial_delay(Index lvalue, Index value, Index delay, Sour
     return emit({ Inst::Tag::StoreInertialDelay, Inst::Payload{ .op_extra = { lvalue, extra } } }, loc);
 }
 
-Index Builder::store_nb_event(Index lvalue, Index value, Index count, ExtraSlice trigs, SourceLoc loc) {
+Index Builder::store_nb_event(Index lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc) {
     const ExtraIndex extra = add_extra(StoreNbEventInfo{ value, count, trigs });
 
     return emit({ Inst::Tag::StoreNbEvent, Inst::Payload{ .op_extra = { lvalue, extra } } }, loc);
@@ -256,7 +256,7 @@ Index Builder::net_res(Inst::Tag tag, std::span<const Index> drivers, SourceLoc 
     assert((tag == Inst::Tag::WireRes || tag == Inst::Tag::WandRes || tag == Inst::Tag::WorRes) &&
            "net_res takes a strengthless resolution tag");
     assert(!drivers.empty() && "a resolution has at least one driver");
-    const ExtraSlice slice = add_slice(drivers);
+    const auto       slice = add_slice(drivers);
     const ExtraIndex extra = add_extra(slice);
 
     return emit({ tag, pay(&Inst::Payload::extra, extra) }, loc);
@@ -277,7 +277,7 @@ Index Builder::select(Index cond, Index a, Index b, SourceLoc loc) {
 }
 
 Index Builder::concat(std::span<const Index> parts, SourceLoc loc) {
-    const ExtraSlice slice = add_slice(parts);
+    const auto       slice = add_slice(parts);
     const ExtraIndex extra = add_extra(slice);
 
     return emit({ Inst::Tag::Concat, pay(&Inst::Payload::extra, extra) }, loc);
@@ -314,13 +314,13 @@ Index Builder::member_select(Index base, uint32_t field_index, Ref struct_type, 
 }
 
 Index Builder::iface_ref(uint32_t scope, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(IfaceInst{ scope });
+    const ExtraIndex extra = add_extra(IfaceInst{ IfaceScopeId{ scope } });
 
     return emit({ Inst::Tag::IfaceRef, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
 Index Builder::iface_signal(Index handle, Signal rep, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(IfaceMember{ rep });
+    const ExtraIndex extra = add_extra(IfaceMember{ { rep } });
 
     return emit({ Inst::Tag::IfaceSignal, Inst::Payload{ .op_extra = { handle, extra } } }, loc);
 }
@@ -551,7 +551,7 @@ Index Builder::switch_(Index                           selector,
             extra_.push_back(static_cast<uint32_t>(k >> 32));
         }
         const auto keys_end = static_cast<ExtraIndex>(extra_.size());
-        records.push_back(SwitchArm{ ExtraSlice{ keys_start, keys_end }, arm.body });
+        records.push_back(SwitchArm{ { { keys_start, keys_end } }, arm.body });
     }
 
     const auto arms_start = static_cast<ExtraIndex>(extra_.size());
@@ -561,7 +561,7 @@ Index Builder::switch_(Index                           selector,
     const auto arms_end = static_cast<ExtraIndex>(extra_.size());
 
     const ExtraIndex extra =
-      add_extra(SwitchInfo{ ExtraSlice{ arms_start, arms_end }, default_region, sel_width, sel_four, pragmas });
+      add_extra(SwitchInfo{ { { arms_start, arms_end } }, default_region, sel_width, sel_four, pragmas });
 
     return emit({ Inst::Tag::Switch, Inst::Payload{ .op_extra = { selector, extra } } }, loc);
 }
@@ -572,7 +572,7 @@ Index Builder::select_lazy(Index      pred,
                            ExtraSlice else_region,
                            Index      else_val,
                            SourceLoc  loc) {
-    const ExtraIndex extra = add_extra(SelectLazy{ then_region, then_val, else_region, else_val });
+    const ExtraIndex extra = add_extra(SelectLazy{ then_region, { then_val }, else_region, { else_val } });
 
     return emit({ Inst::Tag::SelectLazy, Inst::Payload{ .op_extra = { pred, extra } } }, loc);
 }
@@ -583,7 +583,8 @@ Index Builder::loop(ExtraSlice cond_region,
                     ExtraSlice step_region,
                     bool       bottom_test,
                     SourceLoc  loc) {
-    const ExtraIndex extra = add_extra(LoopInfo{ cond_region, pred, body_region, step_region, bottom_test ? 1u : 0u });
+    const ExtraIndex extra =
+      add_extra(LoopInfo{ cond_region, { pred }, body_region, step_region, bottom_test ? 1u : 0u });
 
     return emit({ Inst::Tag::Loop, pay(&Inst::Payload::extra, extra) }, loc);
 }
@@ -601,21 +602,21 @@ Index Builder::continue_(SourceLoc loc) {
 }
 
 Index Builder::named_block(ExtraSlice body_region, uint32_t label, bool remote, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(BlockInfo{ body_region, label, remote ? 1u : 0u });
+    const ExtraIndex extra = add_extra(BlockInfo{ body_region, DisableTarget{ label }, remote ? 1u : 0u });
 
     return emit({ Inst::Tag::NamedBlock, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
 Index Builder::disable(uint32_t label, SourceLoc loc) {
-    return emit({ Inst::Tag::Disable, pay(&Inst::Payload::label, label) }, loc);
+    return emit({ Inst::Tag::Disable, pay(&Inst::Payload::label, DisableTarget{ label }) }, loc);
 }
 
 Index Builder::disable_remote(uint32_t target, SourceLoc loc) {
-    return emit({ Inst::Tag::DisableRemote, pay(&Inst::Payload::label, target) }, loc);
+    return emit({ Inst::Tag::DisableRemote, pay(&Inst::Payload::label, DisableTarget{ target }) }, loc);
 }
 
 Index Builder::defer_flush(uint32_t target, SourceLoc loc) {
-    return emit({ Inst::Tag::DeferFlush, pay(&Inst::Payload::label, target) }, loc);
+    return emit({ Inst::Tag::DeferFlush, pay(&Inst::Payload::label, DisableTarget{ target }) }, loc);
 }
 
 Index Builder::disable_abort(SourceLoc loc) {
@@ -671,8 +672,7 @@ Index Builder::enum_name(Index                        val,
     }
     const auto end = static_cast<ExtraIndex>(extra_.size());
 
-    const ExtraIndex extra =
-      add_extra(EnumNameInfo{ ExtraSlice{ start, end }, fmt_fallback ? 1u : 0u, is_signed ? 1u : 0u });
+    const ExtraIndex extra = add_extra(EnumNameInfo{ { { start, end } }, fmt_fallback ? 1u : 0u, is_signed ? 1u : 0u });
 
     return emit({ Inst::Tag::EnumName, Inst::Payload{ .op_extra = { val, extra } } }, loc);
 }
@@ -699,11 +699,8 @@ Index Builder::tagged_check(Index                             tag,
     }
     const auto end = static_cast<ExtraIndex>(extra_.size());
 
-    const ExtraIndex extra = add_extra(TaggedCheckInfo{ expected,
-                                                        is_write ? 1u : 0u,
-                                                        member_at,
-                                                        static_cast<uint32_t>(member.size()),
-                                                        ExtraSlice{ start, end } });
+    const ExtraIndex extra = add_extra(TaggedCheckInfo{
+      expected, is_write ? 1u : 0u, member_at, static_cast<uint32_t>(member.size()), { { start, end } } });
 
     return emit({ Inst::Tag::TaggedCheck, Inst::Payload{ .op_extra = { tag, extra } } }, loc);
 }
@@ -727,7 +724,7 @@ Index Builder::tagged_fmt_p(Index                         value,
     }
     const auto end = static_cast<ExtraIndex>(extra_.size());
 
-    const ExtraIndex extra = add_extra(TaggedFmtInfo{ width, tag_bits, ExtraSlice{ start, end } });
+    const ExtraIndex extra = add_extra(TaggedFmtInfo{ width, tag_bits, { { start, end } } });
 
     return emit({ Inst::Tag::TaggedFmtP, Inst::Payload{ .op_extra = { value, extra } } }, loc);
 }
@@ -743,8 +740,8 @@ Index Builder::inside_set(Index                  sel,
                           std::span<const Index> ranges,
                           bool                   ranges_signed,
                           SourceLoc              loc) {
-    const ExtraSlice vals  = add_slice(values);
-    const ExtraSlice rngs  = add_slice(ranges);
+    const auto       vals  = add_slice(values);
+    const auto       rngs  = add_slice(ranges);
     const ExtraIndex extra = add_extra(InsideSetInfo{ vals, rngs, ranges_signed ? 1u : 0u });
 
     return emit({ Inst::Tag::InsideSet, Inst::Payload{ .op_extra = { sel, extra } } }, loc);
@@ -765,14 +762,13 @@ Index Builder::wait(std::span<const WaitEdge> events, SourceLoc loc) {
         extra_.insert(extra_.end(), words.begin(), words.end());
     }
     const auto       end = static_cast<uint32_t>(extra_.size());
-    const ExtraIndex info =
-      add_extra(WaitInfo{ ExtraSlice{ static_cast<ExtraIndex>(start), static_cast<ExtraIndex>(end) } });
+    const ExtraIndex info = add_extra(WaitInfo{ { { static_cast<ExtraIndex>(start), static_cast<ExtraIndex>(end) } } });
 
     return emit({ Inst::Tag::Wait, pay(&Inst::Payload::extra, info) }, loc);
 }
 
 Index Builder::call(FunctionId func, std::span<const Index> args, SourceLoc loc) {
-    const ExtraSlice slice = add_slice(args);
+    const auto       slice = add_slice(args);
     const ExtraIndex extra = add_extra(CallInfo{ func, slice });
 
     return emit({ Inst::Tag::Call, pay(&Inst::Payload::extra, extra) }, loc);
@@ -784,14 +780,14 @@ Index Builder::call_virtual(FunctionId             func,
                             std::span<const Index> args,
                             SourceLoc              loc,
                             uint32_t               iface_index) {
-    const ExtraSlice slice = add_slice(args);
+    const auto       slice = add_slice(args);
     const ExtraIndex extra = add_extra(VirtualCallInfo{ func, slot, iface_index, class_ref, slice });
 
     return emit({ Inst::Tag::CallVirtual, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
 Index Builder::task_call(FunctionId func, std::span<const Index> args, SourceLoc loc) {
-    const ExtraSlice slice = add_slice(args);
+    const auto       slice = add_slice(args);
     const ExtraIndex extra = add_extra(TaskCallInfo{ func, slice });
 
     return emit({ Inst::Tag::TaskCall, pay(&Inst::Payload::extra, extra) }, loc);
@@ -803,7 +799,7 @@ Index Builder::task_call_virtual(FunctionId             func,
                                  std::span<const Index> args,
                                  SourceLoc              loc,
                                  uint32_t               iface_index) {
-    const ExtraSlice slice = add_slice(args);
+    const auto       slice = add_slice(args);
     const ExtraIndex extra = add_extra(VirtualCallInfo{ func, slot, iface_index, class_ref, slice });
 
     return emit({ Inst::Tag::TaskCallVirtual, pay(&Inst::Payload::extra, extra) }, loc);
@@ -819,9 +815,9 @@ Index Builder::fork(std::span<const FunctionId> children,
     for (const FunctionId c : children) {
         extra_.push_back(static_cast<uint32_t>(c));
     }
-    const ExtraSlice slice = { start, static_cast<ExtraIndex>(extra_.size()) };
+    const ExtraRun<FunctionId> slice{ { start, static_cast<ExtraIndex>(extra_.size()) } };
     // Appended after the children, so the two runs never overlap.
-    const ExtraSlice args  = add_slice(captures);
+    const auto       args  = add_slice(captures);
     const ExtraIndex extra = add_extra(ForkInfo{ slice, args, kind });
 
     return emit({ Inst::Tag::Fork, pay(&Inst::Payload::extra, extra) }, loc);
@@ -855,7 +851,7 @@ Index Builder::cover_query(CoverOp                op,
     const ExtraIndex text_at = text.empty() ? ExtraIndex{} : add_bytes(text);
     const ExtraIndex extra   = add_extra(CoverInfo{ add_slice(args),
                                                     type,
-                                                    cover_op_names_type(op) ? type_idx : 0,
+                                                    cover_op_names_type(op) ? CoverTypeId{ type_idx } : kNoCoverType,
                                                     point,
                                                     op,
                                                     text_at,
@@ -864,8 +860,8 @@ Index Builder::cover_query(CoverOp                op,
 }
 
 Index Builder::cover_ctl(CoverOp op, std::span<const Index> args, uint32_t type_idx, uint32_t point, SourceLoc loc) {
-    const ExtraIndex extra =
-      add_extra(CoverInfo{ add_slice(args), Ref::Invalid, cover_op_names_type(op) ? type_idx : 0, point, op });
+    const ExtraIndex extra = add_extra(CoverInfo{
+      add_slice(args), Ref::Invalid, cover_op_names_type(op) ? CoverTypeId{ type_idx } : kNoCoverType, point, op });
     return emit({ Inst::Tag::CoverCtl, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
@@ -898,11 +894,12 @@ Index Builder::reactive_pend(FunctionId func, SourceLoc loc) {
 }
 
 Index Builder::expect_wait(uint32_t monitor, SourceLoc loc) {
-    return emit({ Inst::Tag::ExpectWait, pay(&Inst::Payload::extra, add_extra(ExpectInfo{ monitor })) }, loc);
+    return emit({ Inst::Tag::ExpectWait, pay(&Inst::Payload::extra, add_extra(ExpectInfo{ MonitorId{ monitor } })) },
+                loc);
 }
 
 Index Builder::expect_wake(Index resolved, uint32_t monitor, SourceLoc loc) {
-    return emit({ Inst::Tag::ExpectWake, Inst::Payload{ .op_imm = { resolved, monitor } } }, loc);
+    return emit({ Inst::Tag::ExpectWake, Inst::Payload{ .op_monitor = { resolved, MonitorId{ monitor } } } }, loc);
 }
 
 Index Builder::monitor_set(FunctionId func, SourceLoc loc) {
@@ -918,7 +915,7 @@ Index Builder::monitor_enable(bool on, SourceLoc loc) {
     return emit({ on ? Inst::Tag::MonitorOn : Inst::Tag::MonitorOff, no_payload() }, loc);
 }
 
-ExtraSlice Builder::add_fmt_args(std::span<const FmtArg> args, ExtraSlice& signs) {
+ExtraRun<Index> Builder::add_fmt_args(std::span<const FmtArg> args, ExtraRun<uint32_t>& signs) {
     std::vector<Index>    values;
     std::vector<uint32_t> flags;
     values.reserve(args.size());
@@ -936,8 +933,8 @@ ExtraIndex Builder::display_info(std::string_view fmt, bool newline, std::span<c
     // Order in the extra buffer: format bytes, then the arg-index slice and its
     // flags, then the DisplayInfo record pointing at all three.
     const ExtraIndex fmt_at = add_bytes(fmt);
-    ExtraSlice       signs;
-    const ExtraSlice slice = add_fmt_args(args, signs);
+    ExtraRun<uint32_t> signs;
+    const auto         slice = add_fmt_args(args, signs);
 
     return add_extra(DisplayInfo{ fmt_at, static_cast<uint32_t>(fmt.size()), newline ? 1u : 0u, slice, signs });
 }
@@ -968,8 +965,8 @@ Index Builder::sformat(Index dst, std::string_view fmt, std::span<const FmtArg> 
     // Order in the extra buffer: format bytes, then the arg-index slice and its
     // flags, then the SformatInfo record pointing at all three.
     const ExtraIndex fmt_at = add_bytes(fmt);
-    ExtraSlice       signs;
-    const ExtraSlice slice = add_fmt_args(args, signs);
+    ExtraRun<uint32_t> signs;
+    const auto         slice = add_fmt_args(args, signs);
     const ExtraIndex extra = add_extra(
       SformatInfo{ dst, fmt_at, static_cast<uint32_t>(fmt.size()), slice, signs, kNoFormatValue, TickScale::of(1) });
 
@@ -978,8 +975,8 @@ Index Builder::sformat(Index dst, std::string_view fmt, std::span<const FmtArg> 
 
 Index Builder::sformatf(std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc) {
     const ExtraIndex fmt_at = add_bytes(fmt);
-    ExtraSlice       signs;
-    const ExtraSlice slice = add_fmt_args(args, signs);
+    ExtraRun<uint32_t> signs;
+    const auto         slice = add_fmt_args(args, signs);
     const ExtraIndex extra = add_extra(
       SformatfInfo{ fmt_at, static_cast<uint32_t>(fmt.size()), slice, signs, kNoFormatValue, TickScale::of(1) });
 
@@ -993,8 +990,8 @@ Index Builder::sformat_dyn(Index                   dst,
                            SourceLoc               loc) {
     // No format bytes to add: `fmt` / `fmt_len` name an empty run, and fmt_value
     // carries the format instead.
-    ExtraSlice       signs;
-    const ExtraSlice slice = add_fmt_args(args, signs);
+    ExtraRun<uint32_t> signs;
+    const auto         slice = add_fmt_args(args, signs);
     const ExtraIndex extra =
       add_extra(SformatInfo{ dst, ExtraIndex{ 0 }, 0, slice, signs, fmt_value, TickScale::of(tick_scale) });
 
@@ -1002,8 +999,8 @@ Index Builder::sformat_dyn(Index                   dst,
 }
 
 Index Builder::sformatf_dyn(Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc) {
-    ExtraSlice       signs;
-    const ExtraSlice slice = add_fmt_args(args, signs);
+    ExtraRun<uint32_t> signs;
+    const auto         slice = add_fmt_args(args, signs);
     const ExtraIndex extra =
       add_extra(SformatfInfo{ ExtraIndex{ 0 }, 0, slice, signs, fmt_value, TickScale::of(tick_scale) });
 
@@ -1041,7 +1038,7 @@ Index Builder::scanf(Index                  source,
     // Order in the extra buffer: format bytes, then the output-lvalue slice, then the
     // conversion characters, then the ScanfInfo record pointing at all three.
     const ExtraIndex fmt_at   = add_bytes(fmt);
-    const ExtraSlice slice    = add_slice(args);
+    const auto       slice    = add_slice(args);
     const ExtraIndex convs_at = add_bytes(convs);
     const ExtraIndex extra = add_extra(ScanfInfo{ fmt_at, static_cast<uint32_t>(fmt.size()), source, slice, convs_at });
 
@@ -1075,8 +1072,8 @@ Index Builder::severity(uint32_t                level,
     const ExtraIndex banner_at = add_bytes(banner);
     const ExtraIndex tail_at   = add_bytes(tail);
     const ExtraIndex fmt_at    = add_bytes(fmt);
-    ExtraSlice       signs;
-    const ExtraSlice slice = add_fmt_args(args, signs);
+    ExtraRun<uint32_t> signs;
+    const auto         slice = add_fmt_args(args, signs);
     const ExtraIndex extra = add_extra(SeverityInfo{ banner_at,
                                                      static_cast<uint32_t>(banner.size()),
                                                      fmt_at,

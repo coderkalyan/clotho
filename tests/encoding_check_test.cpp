@@ -8,7 +8,6 @@
 #include <string>
 
 #include <llvm/IR/Constants.h>
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/raw_ostream.h>
@@ -17,6 +16,7 @@
 #include "Subprocess.h"
 #include "ir/Codegen.h"
 #include "ir/llvm/EncodingCheck.h"
+#include "ir/llvm/LlvmBuilder.h"
 
 using namespace clotho;
 
@@ -26,7 +26,7 @@ namespace {
 // over constants, which is all that is needed to read its answer.
 bool violates(unsigned must, unsigned may, unsigned z) {
     llvm::LLVMContext ctx;
-    llvm::IRBuilder<> b(ctx);
+    ir::backend::LlvmBuilder b(ctx);
     auto*             mm = llvm::ConstantInt::get(llvm::Type::getIntNTy(ctx, 8), (may << 4) | must);
     auto*             zp = llvm::ConstantInt::get(llvm::Type::getIntNTy(ctx, 4), z);
     auto*             r  = llvm::dyn_cast<llvm::ConstantInt>(ir::backend::encoding_violated(b, mm, zp));
