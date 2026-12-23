@@ -53,7 +53,8 @@ endif()
 # The cache is shared between checkouts in one directory (worktrees): ccache makes paths
 # below it relative and leaves the build directory out of the key. The debug info then
 # names the sources relative to the build directory, or a cached object would name the
-# checkout that compiled it. An object compiled with a precompiled header is not shared.
+# checkout that compiled it. Targets with a precompiled header do not share
+# (clotho_cache_per_checkout).
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
   find_program(CLOTHO_CCACHE ccache)
   if(CLOTHO_CCACHE AND NOT DEFINED CMAKE_C_COMPILER_LAUNCHER AND NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
@@ -71,6 +72,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
       else()
         add_compile_options(-ffile-compilation-dir=.)
       endif()
+      set(clotho_shares_ccache ON)
       message(STATUS "Compiling through ${CLOTHO_CCACHE}")
     endif()
   endif()
@@ -794,6 +796,16 @@ target_include_directories(clotho PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_precompile_headers(clotho PRIVATE src/lower/Lowerer.h)
 set_source_files_properties(src/Diagnostic.cpp src/SourceContext.cpp src/SourceMap.cpp src/Sva.cpp
   TARGET_DIRECTORY clotho PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+# A precompiled header names the headers it was made from by absolute path. In another checkout
+# the sources would include the same headers under other paths, and define every type twice.
+function(clotho_cache_per_checkout target)
+  if(clotho_shares_ccache)
+    set_target_properties(${target} PROPERTIES
+      CXX_COMPILER_LAUNCHER "${CMAKE_CXX_COMPILER_LAUNCHER};namespace=${CMAKE_BINARY_DIR}")
+  endif()
+endfunction()
+clotho_cache_per_checkout(clotho_ir)
+clotho_cache_per_checkout(clotho)
 # ccache caches a file compiled against a Clang PCH only when the PCH carries no
 # timestamp (https://ccache.dev/manual/4.7.4.html#_precompiled_headers); CI and
 # the launcher set above pass the matching sloppiness.
