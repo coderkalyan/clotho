@@ -91,17 +91,20 @@ private:
 
     void emit_str_init(llvm::Value* slot);
 
-    // -- Garbage collection: rt_gc_* ABI mirrors (field order must match C) --
+    // -- Garbage collection --
 
-    // `prev` is field 0; emit_gc_frame_link stores through the node pointer directly.
-    static constexpr unsigned kGcFramePrev  = 0;
-    static constexpr unsigned kGcFrameNext  = 1;
-    static constexpr unsigned kGcFrameBase  = 2;
-    static constexpr unsigned kGcFrameBytes = 3;
-    static constexpr unsigned kGcFrameRan   = 4;
-    static constexpr unsigned kGcFrameOpen  = 5;
+    // The address of member `M` of the coroutine's rt_gc_frame.
+    template<auto M>
+    llvm::Value* gc_frame_field() {
+        return b_.CreateStructGEP(gc_frame_ty(), coro().gc_frame_node, rt_types::field_index<M>);
+    }
 
-    llvm::Value* gc_mut_ptr(GcMutField f, const char* nm);
+    // The address of member `M` of the current mutator.
+    template<auto M>
+    llvm::Value* gc_mut_ptr(const char* nm) {
+        return gc_mut_ptr_at(gc_mut_off(rt_types::field_index<M>), nm);
+    }
+    llvm::Value* gc_mut_ptr_at(uint32_t off, const char* nm);
     void emit_elem_init(const llvm::Constant* ops, llvm::Value* p);
     void emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
     void emit_elem_copy_aggregate(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
@@ -441,13 +444,6 @@ private:
 
     llvm::Constant* cover_config_global();
 
-    static constexpr uint32_t kEventTrig    = 1;
-    static constexpr uint32_t kEventWaiters = 2;
-    static constexpr uint32_t kEventNextPend = 3;
-    static constexpr uint32_t kEventVcd     = 4;
-    static constexpr uint32_t kEventTrigId  = 5;
-    static constexpr uint32_t kEventPending = 6;
-
     static constexpr uint32_t kNodeNext   = 0;
     static constexpr uint32_t kNodePrev   = 1;
     static constexpr uint32_t kNodeHandle = 2;
@@ -461,7 +457,11 @@ private:
 
     llvm::Value* load_event_handle(Signal sig);
 
-    llvm::Value* event_field(llvm::Value* obj, uint32_t field);
+    // The address of member `M` of the rt_event at `obj`.
+    template<auto M>
+    llvm::Value* event_field(llvm::Value* obj) {
+        return b_.CreateStructGEP(event_obj_ty(), obj, rt_types::field_index<M>);
+    }
 
     llvm::Value* event_obj_for(Signal sig);
 
@@ -662,13 +662,6 @@ private:
     void emit_event_net_release();
 
     void emit_event_net_seed(const std::vector<llvm::Constant*>& nets);
-
-    // Buffer selectors for rt_ring_overflow's diagnostic, in the order the runtime prints.
-    static constexpr uint32_t kRingActive      = 0;
-    static constexpr uint32_t kRingReactive    = 1;
-    static constexpr uint32_t kRingInactive    = 2;
-    static constexpr uint32_t kRingReInactive  = 3;
-    static constexpr uint32_t kRingWaitDynamic = 4;
 
     void emit_ring_full_check(LlvmBuilder& b, llvm::Value* head_ptr, llvm::Value* tail, llvm::Value* ring);
 
@@ -1106,6 +1099,12 @@ private:
     llvm::Value* intra_pack_mm(const SignalSlot& s, Plane& rhs);
 
     void fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec);
+
+    // The address of member `M` of the header of the deferred store's record at `rec`.
+    template<auto M>
+    llvm::Value* intra_header(llvm::Value* rec) {
+        return b_.CreateStructGEP(rt_mirror_literal<rt_intra_rec>(), rec, rt_types::field_index<M>);
+    }
 
     void fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec);
 
@@ -1894,7 +1893,11 @@ private:
 
     llvm::Value* proc_arg();
 
-    llvm::Value* pcb_field(llvm::Value* pcb, uint32_t field);
+    // The address of member `M` of the rt_proc at `pcb`.
+    template<auto M>
+    llvm::Value* pcb_field(llvm::Value* pcb) {
+        return b_.CreateStructGEP(pcb_ty(), pcb, rt_types::field_index<M>);
+    }
 
     llvm::Value* proc_pcb_slot(uint32_t proc_index);
 

@@ -1,7 +1,7 @@
 # Differential corpus
 
 Whole designs simulated by Clotho and checked against Icarus Verilog's results, on
-every platform CI builds (docs/VERIFICATION.md, "Oracles"). Icarus's results are
+every platform CI builds. Icarus's results are
 committed beside each design, so a test never runs Icarus; `regenerate.py` writes
 them.
 

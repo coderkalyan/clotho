@@ -209,7 +209,7 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   commit function per sharing instance and diffs the normalized printed code
   (`CodeText`); a difference is a bake the taint list missed, or a root symbol
   only the per-instance lowering creates. Twin mode
-  (`set_twin_check`, docs/VERIFICATION.md) re-lowers every suite design with
+  (`set_twin_check`, `src/Lower.h`) re-lowers every suite design with
   each top instantiated twice, since the check otherwise only sees units with
   two instances in the design.
 - Baseline entry: the entry takes its record from the wake slot (no root

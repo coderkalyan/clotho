@@ -29,7 +29,9 @@ void Lowerer::guard_agg_key_leaves(const slang::ast::Type& kt, ir::Ref kr) {
         return;
     }
     if (module_.pool.is_float(kr)) {
-        fail("associative array key type containing a real is illegal (LRM 7.8.5)");
+        // 7.8.5: "real or shortreal data types, or a type containing a real or
+        // shortreal, shall be an illegal index type."
+        illegal("associative array key type containing a real is illegal (LRM 7.8.5)");
     }
     if (t.kind == ir::Type::Kind::String) {
         return; // P1: length-prefixed leaf, admitted.
@@ -116,7 +118,7 @@ void Lowerer::guard_container_element(const slang::ast::Type& et, ir::Ref er, st
     if (e.kind == ir::Type::Kind::Event) {
         return;
     }
-    fail(std::string(what) + " element type is not supported");
+    unsupported(std::string(what) + " element type is not supported");
 }
 
 ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
@@ -207,10 +209,10 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
                 // count-prefixes its normalized elements the same way a string
                 // length-prefixes its bytes (P1), and an associative array (P3)
                 // count-prefixes its (key, value) pairs in sorted-key order.
-                fail("associative array key type is not supported (integral, enum, "
-                     "packed, string, class handle, chandle, event, virtual interface, "
-                     "unpacked union, unpacked struct / array, queue, dynamic array, "
-                     "associative array, or wildcard [*])");
+                unsupported("associative array key type is not supported (integral, enum, "
+                            "packed, string, class handle, chandle, event, virtual interface, "
+                            "unpacked union, unpacked struct / array, queue, dynamic array, "
+                            "associative array, or wildcard [*])");
             }
             if (is_agg_abi_type(kt) || kt.as_if<slang::ast::QueueType>() != nullptr ||
                 kt.as_if<slang::ast::DynamicArrayType>() != nullptr ||
@@ -364,7 +366,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
                 // TODO: unpacked-union member that is not a flat bit-vector
                 // (real / string / unpacked struct or array / dynamic array /
                 // queue / class) — no defined bit-level overlay (LRM 7.3).
-                fail("unpacked union member must be an integral type");
+                unsupported("unpacked union member must be an integral type");
             }
             max_width = std::max<uint32_t>(max_width, mt.getBitWidth());
             four |= mt.isFourState();
@@ -447,7 +449,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // TODO: any OTHER type kind reaching here is a genuine gap; every kind
         // slang currently defines is handled by a branch above or by
         // isCovergroup() just above, so this should be unreachable in practice.
-        fail("unsupported non-integral type");
+        unsupported("unsupported non-integral type");
     }
 
     return make_int_type(ct.getBitWidth(), ct.isFourState());
@@ -485,7 +487,7 @@ ir::Ref Lowerer::svint_to_ref(const slang::SVInt& v, ir::Ref ty) {
 ir::Ref Lowerer::lower_param_constant(const slang::ast::ParameterSymbol& p, const slang::ast::Type& type) {
     if (refused_params_.contains(&p)) {
         // Its value is not of its type; check_defparam_type reported why.
-        fail(std::format("parameter '{}' cannot be read: the defparam that sets it is refused", p.name));
+        unsupported(std::format("parameter '{}' cannot be read: the defparam that sets it is refused", p.name));
     }
     return lower_constant(p.getValue(), type);
 }
@@ -512,7 +514,7 @@ ir::Ref Lowerer::lower_constant(const slang::ConstantValue& cv, const slang::ast
         return module_.pool.put_int(lower_type(type), 0);
     }
     if (!cv.isInteger()) {
-        fail("only integral, real, string and null constant parameters are supported");
+        unsupported("only integral, real, string and null constant parameters are supported");
     }
     return svint_to_ref(cv.integer(), lower_type(type));
 }
@@ -542,11 +544,12 @@ void Lowerer::check_defparam_type(const slang::ast::DefParamSymbol& d) {
     // TODO: give an implicitly typed parameter the type of its defparam value
     // (LRM 6.20.2); slang types every reference by the original initializer.
     refused_params_.insert(&p);
-    fail(std::format("a defparam gives parameter '{}' a value of type '{}', but it keeps type '{}'; an implicitly "
-                     "typed parameter taking its final value's type (LRM 6.20.2) is not supported",
-                     p.name,
-                     value.type->toString(),
-                     p.getType().toString()));
+    unsupported(
+      std::format("a defparam gives parameter '{}' a value of type '{}', but it keeps type '{}'; an implicitly "
+                  "typed parameter taking its final value's type (LRM 6.20.2) is not supported",
+                  p.name,
+                  value.type->toString(),
+                  p.getType().toString()));
 }
 
 // Append one integral constant's canonical plane bytes to `out`: the val
@@ -592,7 +595,7 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
     if (t.kind == ir::Type::Kind::UnpackedArray) {
         const uint32_t count = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
         if (!cv.isUnpacked() || cv.elements().size() != count) {
-            fail("constant table value does not match its array type");
+            internal_error("internal: constant table value does not match its array type");
         }
         for (const slang::ConstantValue& e : cv.elements()) {
             append_const_image(e, t.element, out);
@@ -602,7 +605,7 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
     if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
         const auto fields = module_.pool.struct_fields(t.fields_id);
         if (!cv.isUnpacked() || cv.elements().size() != fields.size()) {
-            fail("constant table value does not match its struct type");
+            internal_error("internal: constant table value does not match its struct type");
         }
         uint32_t f = 0;
         for (const slang::ConstantValue& e : cv.elements()) {
@@ -613,7 +616,7 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
 
     const ir::Layout lay = module_.pool.layout(ty);
     if (lay.byte_count == 0) {
-        fail("a constant table of this element type is not supported");
+        unsupported("a constant table of this element type is not supported");
     }
     const size_t start = out.size();
     if (cv.isNullHandle()) {
@@ -624,7 +627,7 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
     }
     if (module_.pool.is_float(ty)) {
         if (!cv.isReal() && !cv.isShortReal()) {
-            fail("constant table value does not match its element type");
+            internal_error("internal: constant table value does not match its element type");
         }
         const double d = cv.isReal() ? static_cast<double>(cv.real()) : static_cast<double>(cv.shortReal());
         out.resize(start + lay.byte_count, 0);
@@ -637,8 +640,12 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
         }
         return;
     }
+    if (cv.isUnion()) {
+        // An unpacked union lowers as a flat vector, but its constant is not an integer.
+        unsupported("a constant table of unpacked union elements is not supported");
+    }
     if (!cv.isInteger()) {
-        fail("constant table value does not match its element type");
+        internal_error("internal: constant table value does not match its element type");
     }
     append_svint_bytes(cv.integer(), ty, out);
 }
@@ -717,7 +724,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     if (t.kind == ir::Type::Kind::UnpackedArray) {
         const uint32_t count = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
         if (!cv.isUnpacked() || cv.elements().size() != count) {
-            fail("constant table value does not match its array type");
+            internal_error("internal: constant table value does not match its array type");
         }
         const slang::ast::Type& et = *ct.getArrayElementType();
         for (uint32_t k = 0; k < count; ++k) {
@@ -731,12 +738,12 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     }
     if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
         if (!cv.isUnpacked()) {
-            fail("constant table value does not match its struct type");
+            internal_error("internal: constant table value does not match its struct type");
         }
         uint32_t i = 0;
         for (const auto& f : ct.as<slang::ast::UnpackedStructType>().membersOfType<slang::ast::FieldSymbol>()) {
             if (i >= cv.elements().size()) {
-                fail("constant table value does not match its struct type");
+                internal_error("internal: constant table value does not match its struct type");
             }
             // Re-fetch the row each step: lowering a field can intern a new
             // struct's field table and invalidate a held span.
@@ -748,7 +755,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     }
     if (t.kind == ir::Type::Kind::DynArray) {
         if (!cv.isUnpacked()) {
-            fail("constant table value does not match its dynamic array type");
+            internal_error("internal: constant table value does not match its dynamic array type");
         }
         const auto              n  = static_cast<uint32_t>(cv.elements().size());
         const slang::ast::Type& et = *ct.getArrayElementType();
@@ -762,13 +769,13 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     }
     if (t.kind == ir::Type::Kind::Queue) {
         if (!cv.isQueue()) {
-            fail("constant table value does not match its queue type");
+            internal_error("internal: constant table value does not match its queue type");
         }
         const slang::ast::Type& et = *ct.getArrayElementType();
         if (!is_scalar_element(t.element)) {
             // A push takes one element VALUE, so an element that is itself a
             // container or an aggregate would need a temp built per entry.
-            fail("a constant queue of aggregate or container elements is not supported");
+            unsupported("a constant queue of aggregate or container elements is not supported");
         }
         // A literal longer than a bounded queue holds is built whole in an unbounded temp and
         // assigned once, so it reports one overflow with its full count (LRM_NOTES 6) rather
@@ -793,7 +800,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     }
     if (t.kind == ir::Type::Kind::Assoc) {
         if (!cv.isMap()) {
-            fail("constant table value does not match its associative array type");
+            internal_error("internal: constant table value does not match its associative array type");
         }
         const auto& at = ct.as<slang::ast::AssociativeArrayType>();
         // LRM 7.8.1: a wildcard index has no declared key type; an entry is
@@ -807,18 +814,18 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
                 return lower_constant(key, *at.indexType);
             }
             if (!key.isInteger()) {
-                fail("constant table value does not match its associative array type");
+                internal_error("internal: constant table value does not match its associative array type");
             }
             const slang::SVInt& v = key.integer();
             if (v.getBitWidth() > 64) {
                 // TODO: a wildcard index wider than 64 bits; same limit and
                 // reason as a runtime key (lower_assoc_key).
-                fail("a wildcard [*] index of more than 64 bits is not supported");
+                unsupported("a wildcard [*] index of more than 64 bits is not supported");
             }
             return svint_to_ref(v, make_int_type(v.getBitWidth(), v.isSigned()));
         };
         if (!is_scalar_element(t.element)) {
-            fail("a constant associative array of aggregate or container elements is not supported");
+            unsupported("a constant associative array of aggregate or container elements is not supported");
         }
         b.container_reset(lhs, ty, l);
         const slang::ConstantValue& dflt = cv.map()->defaultValue;
@@ -952,11 +959,11 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
             const std::string port = std::string(input ? "input" : "output") + " port '" +
                                      std::string(p.name.empty() ? p.internalSymbol->name : p.name) + "'";
             if (!allow_port_coercion_) {
-                refuse(port +
-                       (input ? " is driven from inside the module"
-                              : " is read inside the module while its net has other drivers") +
-                       "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); pass "
-                       "--allow-port-coercion to coerce it");
+                disabled(port +
+                         (input ? " is driven from inside the module"
+                                : " is read inside the module while its net has other drivers") +
+                         "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); pass "
+                         "--allow-port-coercion to coerce it");
             }
             const Expression& c =
               expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;
@@ -966,12 +973,13 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
             if ((c.kind != ExpressionKind::NamedValue && c.kind != ExpressionKind::HierarchicalValue) ||
                 p.getInternalExpr() != nullptr || !c.type->isIntegral() ||
                 c.type->getBitWidth() != p.getType().getBitWidth()) {
-                fail(port +
-                     " needs coercion to inout (LRM 23.3.3.1), which is only supported for a port connected to a "
-                     "whole net of the same width");
+                unsupported(
+                  port + " needs coercion to inout (LRM 23.3.3.1), which is only supported for a port connected to a "
+                         "whole net of the same width");
             }
             if (canonical_value_symbol(c.as<ValueExpressionBase>().symbol).kind != SymbolKind::Net) {
-                fail(port + " needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected to an inout "
+                unsupported(port +
+                            " needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected to an inout "
                             "port (LRM 23.3.3.2)");
             }
             coerced_ports_.insert(&p);
@@ -980,7 +988,7 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
             // TODO: an inout/ref port that is a select of its net (`module
             // m(io[1:0])`, LRM 23.2.2.1) connects those bits only; aliasing the
             // whole net would put the connection's storage under all of it.
-            fail("inout/ref port with a select port expression is not supported");
+            unsupported("inout/ref port with a select port expression is not supported");
         }
         // slang may wrap the connection in an AssignmentExpression; the shared
         // net is the underlying value reference.
@@ -995,13 +1003,14 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // needs sub-signal aliasing.
         const slang::ast::Type& port_type = p.getType();
         if (port_type.isIntegral() && conn.type->isIntegral() && port_type.getBitWidth() != conn.type->getBitWidth()) {
-            fail("inout/ref port connected to a net of another width (" + std::to_string(port_type.getBitWidth()) +
-                 " and " + std::to_string(conn.type->getBitWidth()) + " bits) is not supported");
+            unsupported("inout/ref port connected to a net of another width (" +
+                        std::to_string(port_type.getBitWidth()) + " and " + std::to_string(conn.type->getBitWidth()) +
+                        " bits) is not supported");
         }
         if (conn.kind != ExpressionKind::NamedValue && conn.kind != ExpressionKind::HierarchicalValue) {
             // TODO: inout/ref port with a bit/part-select or concat connection
             // (per-bit collapse or resolved-net partial-driver slots).
-            fail("inout/ref port with a non-whole-signal connection is not supported");
+            unsupported("inout/ref port with a non-whole-signal connection is not supported");
         }
         const ValueSymbol& parent = canonical_value_symbol(conn.as<ValueExpressionBase>().symbol);
         const ir::Signal   target = signal_of(parent);
@@ -1013,7 +1022,7 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // nets: the nets they connect become one net.
         if (const auto prior = inout_alias_.find(p.internalSymbol); prior != inout_alias_.end()) {
             if (prior->second != target) {
-                fail("two inout/ref ports bound to one net, connected to different nets, are not supported");
+                unsupported("two inout/ref ports bound to one net, connected to different nets, are not supported");
             }
             continue;
         }
@@ -1479,7 +1488,7 @@ void Lowerer::collect_scope_signals(
                     // which finalize_sim_nets applies once Collect has met every port.
                     // TODO: trireg carries charge semantics clotho does not model.
                     if (!is_modeled_net_kind(net.netType.netKind)) {
-                        fail(std::string(kUnmodeledNetType));
+                        unsupported(std::string(kUnmodeledNetType));
                     }
                     // A delay3 on the net_declaration syntax is either a
                     // true net delay (LRM 28.16, no net_decl_assignment) or,
@@ -1494,7 +1503,7 @@ void Lowerer::collect_scope_signals(
                             // TODO: rise/fall/turn-off net delay
                             // (`wire #(a,b,c) w;`), LRM 28.16 — same gap as
                             // the continuous-assign / gate delay triple.
-                            fail(std::string(kNetDelayTriple));
+                            unsupported(std::string(kNetDelayTriple));
                         }
                         if (is_aggregate(vs.getType()) || vs.getType().getCanonicalType().isUnpackedArray()) {
                             // TODO: net delay on an unpacked array or aggregate
@@ -1502,7 +1511,7 @@ void Lowerer::collect_scope_signals(
                             // intra-assignment aggregate commit), not the
                             // flat packed-plane resolver fold this forces
                             // every other net delay through.
-                            fail("net delay on an unpacked-array or unpacked-aggregate net is not supported");
+                            unsupported("net delay on an unpacked-array or unpacked-aggregate net is not supported");
                         }
                     }
                     info.is_net = true;
@@ -1526,8 +1535,8 @@ void Lowerer::collect_scope_signals(
                     // and container elements as well as array dimensions, so a
                     // struct-with-string port and a queue-of-string port are
                     // caught too -- the old array-only walk let both through.
-                    fail("string module ports are not supported, including a string "
-                         "reached through a struct member or a container element");
+                    unsupported("string module ports are not supported, including a string "
+                                "reached through a struct member or a container element");
                 }
 
                 const ir::Signal sig = register_signal(std::move(info));
@@ -1642,8 +1651,8 @@ ir::Signal Lowerer::signal_of(const ValueSymbol& sym) {
         // (`.name(sig[hi:lo])` or a concat, LRM 25.5.3) — maps to a bit
         // sub-range, not a whole signal, so it must lower as that
         // sub-lvalue. Plain renames resolve above.
-        fail("modport expression port with a non-trivial connection "
-             "expression is not supported");
+        unsupported("modport expression port with a non-trivial connection "
+                    "expression is not supported");
     }
     const auto it = sigmap_.find(&csym);
     if (it != sigmap_.end()) {
@@ -1665,7 +1674,7 @@ ir::Signal Lowerer::signal_of(const ValueSymbol& sym) {
         // the body declaring the static.
         return declare_method_static(*method, csym.as<VariableSymbol>());
     }
-    fail("reference to unknown signal '" + std::string(csym.name) + "'");
+    unsupported("reference to unknown signal '" + std::string(csym.name) + "'");
 }
 
 // Register a procedural local variable (a for-loop control variable or a
@@ -1756,7 +1765,7 @@ uint32_t Lowerer::unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& 
     }
     const auto it = unnamed_block_ordinals_.find(&block);
     if (it == unnamed_block_ordinals_.end()) {
-        fail("internal: an unnamed block is not a member of its parent scope");
+        internal_error("internal: an unnamed block is not a member of its parent scope");
     }
     return it->second;
 }
@@ -1795,7 +1804,10 @@ ir::Signal Lowerer::const_table_signal(const ValueSymbol& vs) {
         cv = &sp->getValue();
     }
     if (cv == nullptr || cv->bad()) {
-        fail("reference to unknown signal '" + std::string(vs.name) + "'");
+        // Callers pass a parameter or specparam, and slang has diagnosed any it
+        // could not evaluate.
+        internal_error("internal: reference to unknown signal '" + std::string(vs.name) +
+                       "': a constant table with no constant value");
     }
 
     const ir::Ref  ty     = lower_type(vs.getType());

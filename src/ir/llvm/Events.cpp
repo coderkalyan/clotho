@@ -38,14 +38,14 @@ void BodyEmitter::emit_delay_timer(llvm::Value* ticks) {
     if (design_.park_claim_wanted()) {
         const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(aw_ty);
         aw                  = b_.CreateCall(RUNTIME_FN(rt_alloc), { b_.getInt64(size) });
-        b_.CreateStore(slot, b_.CreateStructGEP(aw_ty, aw, 3));
-        b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(aw_ty, aw, 4));
+        b_.CreateStore(slot, b_.CreateStructGEP(aw_ty, aw, DesignEmitter::kParkSlot));
+        b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(aw_ty, aw, DesignEmitter::kParkState));
         b_.CreateStore(aw, slot);
         if (sched_ptr_ != nullptr) {
             b_.CreateStore(b_.getInt64(1), sched_ptr_);
         }
     }
-    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(aw_ty, aw, 2));
+    b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(aw_ty, aw, DesignEmitter::kParkHandle));
     b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, aw, ticks, design_.enqueue_trampoline() });
 }
 
@@ -123,7 +123,7 @@ bool Emitter::edge_is_handle(const WaitEdge& e) {
 }
 
 Plane BodyEmitter::lower_event_triggered(llvm::Value* obj) {
-    llvm::Value* stamp = b_.CreateLoad(b_.getInt64Ty(), event_field(obj, kEventTrig));
+    llvm::Value* stamp = b_.CreateLoad(b_.getInt64Ty(), event_field<&rt_event::last_trig>(obj));
     llvm::Value* now   = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
     return two_val(b_.CreateICmpEQ(stamp, now));
 }

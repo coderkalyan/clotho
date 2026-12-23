@@ -2,13 +2,13 @@
 
 namespace clotho::ir::backend {
 
-// The event object (LRM 15.5): { ptr vptr, i64 trig, ptr waiters, ptr next_pend, i32 vcd,
-// i32 trig_id, i8 pending }. An event owns a waiter list rather than fixed-capacity buckets
+// The event object (LRM 15.5). An event owns a waiter list rather than fixed-capacity buckets
 // because a trigger has no value transition and a handle-reached event's waiter set is dynamic.
 llvm::StructType* Emitter::event_obj_ty() {
-    auto* ptr = llvm::PointerType::getUnqual(ctx_);
-    return llvm::StructType::get(
-      ctx_, { ptr, b_.getInt64Ty(), ptr, ptr, b_.getInt32Ty(), b_.getInt32Ty(), b_.getInt8Ty() });
+    if (decls_.event_obj_ty == nullptr) {
+        decls_.event_obj_ty = rt_mirror_literal<rt_event>();
+    }
+    return decls_.event_obj_ty;
 }
 
 // One waiter on an event: { ptr next, ptr prev, ptr handle, ptr flag, ptr owner }. The `flag`
@@ -33,10 +33,6 @@ llvm::Value* BodyEmitter::event_obj_live(llvm::Value* handle) {
 llvm::Value* BodyEmitter::load_event_handle(Signal sig) {
     return b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(design_.slot_of(sig).slot_ty,
                                                              storage_ptr(design_.slot_of(sig)), 0));
-}
-
-llvm::Value* BodyEmitter::event_field(llvm::Value* obj, uint32_t field) {
-    return b_.CreateStructGEP(event_obj_ty(), obj, field);
 }
 
 llvm::Value* BodyEmitter::event_obj_for(Signal sig) {
@@ -83,13 +79,13 @@ void BodyEmitter::emit_event_pend(llvm::Value* obj) {
     auto* link = llvm::BasicBlock::Create(ctx_, "evpend.link", fn);
     auto* done = llvm::BasicBlock::Create(ctx_, "evpend.done", fn);
 
-    llvm::Value* pendp = event_field(obj, kEventPending);
+    llvm::Value* pendp = event_field<&rt_event::pending>(obj);
     b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), pendp), b_.getInt8(0)), link, done);
 
     b_.SetInsertPoint(link);
     b_.CreateStore(b_.getInt8(1), pendp);
     llvm::Value* headp = design_.sym(design_.sched_state_.event_pend_head_gv);
-    b_.CreateStore(b_.CreateLoad(ptr, headp), event_field(obj, kEventNextPend));
+    b_.CreateStore(b_.CreateLoad(ptr, headp), event_field<&rt_event::next_pend>(obj));
     b_.CreateStore(obj, headp);
     emit_trace_pend(obj);
     b_.CreateBr(done);
@@ -126,8 +122,8 @@ void BodyEmitter::emit_event_pend_drain(llvm::Value* wheel) {
     b_.CreateCondBr(b_.CreateICmpNE(cur, null), relnk, head);
 
     b_.SetInsertPoint(relnk);
-    llvm::Value* older = b_.CreateLoad(ptr, event_field(cur, kEventNextPend));
-    b_.CreateStore(oldest_first, event_field(cur, kEventNextPend));
+    llvm::Value* older = b_.CreateLoad(ptr, event_field<&rt_event::next_pend>(cur));
+    b_.CreateStore(oldest_first, event_field<&rt_event::next_pend>(cur));
     cur->addIncoming(older, relnk);
     oldest_first->addIncoming(cur, relnk);
     b_.CreateBr(flip);
@@ -138,9 +134,9 @@ void BodyEmitter::emit_event_pend_drain(llvm::Value* wheel) {
     b_.CreateCondBr(b_.CreateICmpNE(n, null), body, done);
 
     b_.SetInsertPoint(body);
-    llvm::Value* next = b_.CreateLoad(ptr, event_field(n, kEventNextPend));
-    b_.CreateStore(null, event_field(n, kEventNextPend));
-    b_.CreateStore(b_.getInt8(0), event_field(n, kEventPending));
+    llvm::Value* next = b_.CreateLoad(ptr, event_field<&rt_event::next_pend>(n));
+    b_.CreateStore(null, event_field<&rt_event::next_pend>(n));
+    b_.CreateStore(b_.getInt8(0), event_field<&rt_event::pending>(n));
     emit_event_fire(n, wheel, RT_TRACE_TRIGGER_NB);
     n->addIncoming(next, b_.GetInsertBlock());
     b_.CreateBr(head);
@@ -151,7 +147,7 @@ void BodyEmitter::emit_event_pend_drain(llvm::Value* wheel) {
 // Stamp the event object's trigger time and wake every waiter on its list.
 void BodyEmitter::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t trigger) {
     emit_trace_trigger(obj, trigger);
-    b_.CreateStore(b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel }), event_field(obj, kEventTrig));
+    b_.CreateStore(b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel }), event_field<&rt_event::last_trig>(obj));
     vcd_touch_event_obj(obj);
     emit_event_wake_list(obj, { .kind = RT_TRACE_EVENT, .obj = obj });
     // A `@`/`wait` on an event property (LRM 9.4.2) re-evaluates on every trigger.
@@ -167,7 +163,7 @@ void BodyEmitter::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t
     auto*        fn   = b_.GetInsertBlock()->getParent();
     auto*        ctrl = llvm::BasicBlock::Create(ctx_, "ev.control", fn);
     auto*        done = llvm::BasicBlock::Create(ctx_, "ev.fired", fn);
-    llvm::Value* id   = b_.CreateLoad(b_.getInt32Ty(), event_field(obj, kEventTrigId));
+    llvm::Value* id   = b_.CreateLoad(b_.getInt32Ty(), event_field<&rt_event::trig>(obj));
     b_.CreateCondBr(b_.CreateICmpNE(id, b_.getInt32(0)), ctrl, done);
     b_.SetInsertPoint(ctrl);
     // One occurrence of the event is one release moment for the records it matures.
@@ -206,7 +202,7 @@ void BodyEmitter::emit_event_wake_list(llvm::Value* obj, const TraceCause& why, 
     auto* step = llvm::BasicBlock::Create(ctx_, "ev.next", fn);
     auto* done = llvm::BasicBlock::Create(ctx_, "ev.done", fn);
 
-    llvm::Value* first = b_.CreateLoad(ptr, event_field(obj, kEventWaiters));
+    llvm::Value* first = b_.CreateLoad(ptr, event_field<&rt_event::waiters>(obj));
     auto*        entry = b_.GetInsertBlock();
     b_.CreateBr(head);
 
@@ -254,7 +250,7 @@ void BodyEmitter::emit_event_link(llvm::Value* obj,
     if (record_owner) {
         b_.CreateStore(obj, b_.CreateStructGEP(nty, node, kNodeOwner));
     }
-    llvm::Value* headp = event_field(obj, kEventWaiters);
+    llvm::Value* headp = event_field<&rt_event::waiters>(obj);
     llvm::Value* old   = b_.CreateLoad(ptr, headp);
     b_.CreateStore(null, b_.CreateStructGEP(nty, node, kNodePrev));
     b_.CreateStore(old, b_.CreateStructGEP(nty, node, kNodeNext));
@@ -292,7 +288,7 @@ void BodyEmitter::emit_event_unlink(llvm::Value* node) {
     b_.CreateStore(next, b_.CreateStructGEP(nty, prev, kNodeNext));
     b_.CreateBr(mid);
     b_.SetInsertPoint(no_prev);
-    b_.CreateStore(next, event_field(obj, kEventWaiters));
+    b_.CreateStore(next, event_field<&rt_event::waiters>(obj));
     b_.CreateBr(mid);
 
     b_.SetInsertPoint(mid);

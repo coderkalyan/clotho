@@ -5,10 +5,19 @@ edges, and expect review to be strict about correctness.
 
 A few things worth knowing before you start: the IEEE 1800-2023 LRM is the
 source of truth for every semantic question, and `docs/PRINCIPLES.md`
-describes what the codebase holds itself to. `docs/VERIFICATION.md` says how
-changes are tested and bugs are fixed. `docs/TODO.md` lists the mechanisms not
-built yet and the issue tracker the smaller gaps; a change closes a whole entry
-or issue, never the easy part of one.
+describes what the codebase holds itself to. `docs/TODO.md` lists the mechanisms
+not built yet and the issue tracker the smaller gaps; a change closes a whole
+entry or issue, never the easy part of one.
+
+## Tests
+
+Tests are SystemVerilog designs checked by what they print. The expected output
+comes from the LRM, worked out before the implementation, and never from
+Clotho's own output. A test is worth adding if it fails for a plausible mistake
+that no other test catches.
+
+A bug fix starts with the test that should have caught the bug: repair it, or add
+one if the rule had none, and check that it fails without the fix.
 
 ## Adding a command-line option
 

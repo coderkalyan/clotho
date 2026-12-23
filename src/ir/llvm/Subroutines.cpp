@@ -360,9 +360,9 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     // LRM 24.7. pcb->acts is linked after the initial suspend, so a queued program initial has no activation.
     if (in_program_body_ && pcb_ != nullptr) {
         auto*        live = llvm::BasicBlock::Create(ctx_, "program.initial.live", fn_);
-        llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
+        llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
         b_.CreateCondBr(
-          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)), coro().program_end_bb, live);
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), coro().program_end_bb, live);
         b_.SetInsertPoint(live);
     }
     if (design_.subscribed_statically(proc_index)) {
@@ -395,7 +395,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     } else if (design_.waits_at_head(proc_index)) {
         // LRM 9.2.2, 9.4.2. Never fused, continuously active, or reactive-home.
         if (members.size() != 1 || proc.self_start || proc.starts_after_procedures || proc.reactive_home) {
-            throw BackendError{ "internal: a fused, continuously active or reactive-home process parks at an "
+            throw BackendError{ ErrorReason::Internal,
+                                "internal: a fused, continuously active or reactive-home process parks at an "
                                 "intra-body control" };
         }
         std::vector<WaitEdge> head;
@@ -512,9 +513,9 @@ llvm::Type* Emitter::dpi_c_llvm_ty(DpiCType t) {
         case DpiCType::BitVec:
         case DpiCType::LogicVec:
         case DpiCType::OpenArray:
-            throw BackendError{ "internal: DPI vec / open array has no by-value C type" };
+            throw BackendError{ ErrorReason::Internal, "internal: DPI vec / open array has no by-value C type" };
     }
-    throw BackendError{ "internal: unknown DPI C type" };
+    throw BackendError{ ErrorReason::Internal, "internal: unknown DPI C type" };
 }
 
 bool Emitter::is_dpi_vec(DpiCType ct) {
@@ -541,8 +542,9 @@ llvm::Function* Emitter::declare_dpi_import(FunctionId id) {
     auto  callee = env_->llmod.getOrInsertFunction(f.extern_name, fnty);
     auto* fn     = llvm::dyn_cast<llvm::Function>(callee.getCallee());
     if (fn == nullptr) {
-        throw BackendError{ "DPI import '" + f.extern_name +
-                            "' conflicts with an existing symbol of a different type" };
+        throw BackendError{ ErrorReason::Unsupported,
+                            "DPI import '" + f.extern_name +
+                              "' conflicts with an existing symbol of a different type" };
     }
     if (f.is_pure) {
         fn->setDoesNotAccessMemory();
@@ -1280,9 +1282,9 @@ void BodyEmitter::lower_task(FunctionId id) {
     // LRM 24.3. pcb->acts is null while queued.
     if (f.is_fork_child && pcb_ != nullptr) {
         auto*        alive = llvm::BasicBlock::Create(ctx_, "fork.child.alive", fn_);
-        llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
+        llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
         b_.CreateCondBr(
-          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)), epilogue_bb, alive);
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), epilogue_bb, alive);
         b_.SetInsertPoint(alive);
     }
     lower_region(ir_->root());
@@ -1304,11 +1306,11 @@ void BodyEmitter::lower_task(FunctionId id) {
         if (design_.design_uses_status_ && pcb_ != nullptr && !f.is_fork_child) {
             // Tell a fork branch that is directly this task (emit_proc_disable_kill) whether a
             // `disable` ended the activation: its thread was then terminated, not finished.
-            llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
-            llvm::Value* flag = b_.CreateSelect(b_.CreateICmpNE(aborted, b_.getInt32(0)),
-                                                b_.getInt32(kProcDisabledTask), b_.getInt32(0));
+            llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
+            llvm::Value* flag = b_.CreateSelect(
+              b_.CreateICmpNE(aborted, b_.getInt32(0)), b_.getInt32(RT_PROC_DISABLED_TASK), b_.getInt32(0));
             b_.CreateStore(b_.CreateOr(b_.CreateAnd(b_.CreateLoad(b_.getInt32Ty(), ctlp),
-                                                     b_.getInt32(~kProcDisabledTask)),
+                                                    b_.getInt32(~uint32_t{ RT_PROC_DISABLED_TASK })),
                                        flag),
                            ctlp);
         }
@@ -1605,8 +1607,10 @@ void BodyEmitter::lower_call_common(Index               i,
                                 llvm::Value*        record,
                                 ExtraSlice          arg_slice) {
     if (ir_->region(arg_slice).size() != f.param_types.size()) {
-        throw BackendError{ std::format("internal: call to '{}' passes {} arguments for {} formals",
-                                        f.name, ir_->region(arg_slice).size(),
+        throw BackendError{ ErrorReason::Internal,
+                            std::format("internal: call to '{}' passes {} arguments for {} formals",
+                                        f.name,
+                                        ir_->region(arg_slice).size(),
                                         f.param_types.size()) };
     }
     std::vector<llvm::Value*> argv;
@@ -1757,8 +1761,11 @@ void BodyEmitter::lower_task_call_inst(Index i) {
 
     const std::span<const Index> args = ir_->region(argslice);
     if (args.size() != tf.param_types.size()) {
-        throw BackendError{ std::format("internal: task enable of '{}' passes {} arguments for {} formals",
-                                        tf.name, args.size(), tf.param_types.size()) };
+        throw BackendError{ ErrorReason::Internal,
+                            std::format("internal: task enable of '{}' passes {} arguments for {} formals",
+                                        tf.name,
+                                        args.size(),
+                                        tf.param_types.size()) };
     }
     std::vector<llvm::Value*>    argv;
     argv.push_back(virt ? design_.dispatch_record() : callee_record(fid));
