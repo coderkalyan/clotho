@@ -18,10 +18,6 @@
 // LRM 19.11.3 aggregates type coverage over instances the design has already
 // dropped. A covergroup handle in the design is the 64-bit address of one
 // rt_cover_inst; null is 0, exactly like a class handle.
-//
-// The model structs below are mirrored field-for-field by the backend. Any change
-// is a lockstep two-file edit; rt_cover_init cross-checks the struct sizes the
-// backend computes independently.
 #ifndef CLOTHO_RUNTIME_COVERAGE_H
 #define CLOTHO_RUNTIME_COVERAGE_H
 

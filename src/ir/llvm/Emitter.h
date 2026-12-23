@@ -238,22 +238,11 @@ protected:
         uint64_t stride    = 0;
     };
 
-    // -- Garbage collection: rt_gc_* ABI mirrors (field order must match C) --
-
-    uint32_t gc_frame_off(unsigned field);
-
-    enum class GcMutField : unsigned {
-        Cursor     = 0,
-        Limit      = 1,
-        BudgetLeft = 2,
-        Reserved   = 3,
-        Request    = 4,
-        FramesHead = 5,
-    };
+    // -- Garbage collection --
 
     int32_t gc_mutator_bytes();
 
-    uint32_t gc_mut_off(GcMutField f);
+    uint32_t gc_mut_off(unsigned field);
 
     int32_t gc_mutator_request_offset();
 
@@ -454,14 +443,14 @@ protected:
     }
 
     // The mirror of C struct `S` (rt_types::mirror), laid out by the module being emitted.
-    template <class S, auto... Members>
+    template<class S>
     llvm::StructType* rt_mirror(llvm::StringRef name) {
-        return rt_types::mirror<S, Members...>(ctx_, env_->llmod.getDataLayout(), name);
+        return rt_types::mirror<S>(ctx_, env_->llmod.getDataLayout(), name);
     }
 
-    template <class S, auto... Members>
+    template<class S>
     llvm::StructType* rt_mirror_literal() {
-        return rt_types::mirror_literal<S, Members...>(ctx_, env_->llmod.getDataLayout());
+        return rt_types::mirror_literal<S>(ctx_, env_->llmod.getDataLayout());
     }
 
     llvm::Type* raw_ptr_ty();
@@ -530,6 +519,13 @@ protected:
     uint32_t add_gc_cards(std::vector<llvm::Type*>& fields, bool any_handle);
 
     void carry_gc_place(LValueInfo& to, const LValueInfo& from);
+    // The first members of a deferred store's record after its rt_intra_rec header: the value
+    // and its z plane, or an aggregate's destination and size.
+    static constexpr unsigned kIntraValue    = 1;
+    static constexpr unsigned kIntraZ        = 2;
+    static constexpr unsigned kIntraAggDest  = 1;
+    static constexpr unsigned kIntraAggBytes = 2;
+
     uint32_t intra_rec_mask(const SignalSlot& s) const;
     uint32_t intra_rec_mm_ptr(const SignalSlot& s) const;
     uint32_t intra_rec_z_ptr(const SignalSlot& s) const;
@@ -688,42 +684,7 @@ protected:
 
     llvm::StructType* pcb_ty();
 
-    // The full rt_proc field table (Runtime.h). Fields only the runtime touches are
-    // listed too, so the indices stay a complete map of the layout.
-    static constexpr uint32_t                  kPcbCtl        = 0;
-    [[maybe_unused]] static constexpr uint32_t kPcbRefs       = 1;
-    static constexpr uint32_t                  kPcbActs       = 2;
-    static constexpr uint32_t                  kPcbWaiters    = 3;
-    static constexpr uint32_t                  kPcbRng        = 4;
-    [[maybe_unused]] static constexpr uint32_t kPcbJoinRec    = 5;
-    static constexpr uint32_t                  kPcbObj        = 6;
-    [[maybe_unused]] static constexpr uint32_t kPcbParent     = 7;
-    static constexpr uint32_t                  kPcbFirstChild = 8;
-    [[maybe_unused]] static constexpr uint32_t kPcbNextSib    = 9;
-    [[maybe_unused]] static constexpr uint32_t kPcbPrevSib    = 10;
-    static constexpr uint32_t                  kPcbNextMarked = 11;
-
-    // LRM 9.7 `process::state`, the values slang's synthesized enum assigns, plus
-    // the flags that share the word (RT_PROC_* in Runtime.h).
-    static constexpr uint32_t kProcFinished  = 0;
-    static constexpr uint32_t kProcRunning   = 1;
-    static constexpr uint32_t kProcWaiting   = 2;
-    static constexpr uint32_t kProcSuspended = 3;
-    static constexpr uint32_t kProcKilled    = 4;
-    static constexpr uint32_t kProcStateMask = 7;
-    static constexpr uint32_t kProcStatic    = 1u << 8;
-    // `kill` requested: the thread aborts at its next poll point.
-    static constexpr uint32_t kProcAbort     = 1u << 9;
-    // Woken while SUSPENDED, so `resume` owes it a push rather than a re-park.
-    static constexpr uint32_t kProcWakePend  = 1u << 10;
-    // Suspended itself: no source can wake it, only `resume`.
-    static constexpr uint32_t kProcSelfPark  = 1u << 11;
-    // Parked in `wait fork`, woken when the last live descendant completes.
-    static constexpr uint32_t kProcWaitFork  = 1u << 12;
-    // Announced as WAITING to whatever waits on `status()`: the next park is no news.
-    static constexpr uint32_t kProcSeenWait = 1u << 13;
-    // The task activation that last returned in this thread was ended by a `disable`.
-    static constexpr uint32_t kProcDisabledTask = 1u << 14;
+    llvm::Constant* pcb_image(uint32_t ctl);
 
     llvm::GlobalVariable* proc_pcb_table();
 
