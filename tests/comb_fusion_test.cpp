@@ -1266,3 +1266,34 @@ a=1 t=1 y=1 q_step_in_1_2=1
 c=0 t=1 y=1 q_step=0
 )sv");
 }
+
+TEST_CASE("comb fusion: two instances hold an object beside wires only their own logic reads") {
+    // LRM 10.3.2 and 23.3.2: each instance computes from its own wires, (d + 1) ^ 3 of the d
+    // it samples; LRM 8.4: each handle names the object its instance made.
+    const std::string out = run_capture(R"sv(
+class C;
+  int v;
+endclass
+module leaf(input logic clk, input logic [7:0] d, output logic [7:0] q);
+  C h;
+  logic [7:0] sum, mix;
+  assign sum = d + 8'd1;
+  assign mix = sum ^ 8'h3;
+  always_ff @(posedge clk) q <= mix;
+  initial begin
+    h = new;
+    #2 h.v = int'(d);
+    #2 $display("%m %0d %0d", h.v, q);
+  end
+endmodule
+module top;
+  logic clk = 0;
+  logic [7:0] p, q;
+  leaf x(clk, 8'd3, p);
+  leaf y(clk, 8'd4, q);
+  initial #1 clk = 1;
+endmodule
+)sv");
+    const bool in_order = out == "top.x 3 7\ntop.y 4 6\n" || out == "top.y 4 6\ntop.x 3 7\n";
+    CHECK_MESSAGE(in_order, out);
+}

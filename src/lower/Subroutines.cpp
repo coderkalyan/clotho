@@ -2370,9 +2370,8 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
             // A struct-bearing type has canonical aggregate storage already, so an
             // `input` hands over the actual's own storage. Everything else goes
             // through a canonical temp:
-            //   - a flat (scalar-element) array's module storage may be
-            //     may-z-narrowed (z-elided) relative to the callee's canonical
-            //     formal, so the copy-in must be layout-converting; and
+            //   - a flat (scalar-element) array's module storage may have no z
+            //     plane (mark_never_z), which the callee's formal has; and
             //   - an `output` / `inout` write must reach the actual through the
             //     ordinary store path (emit_call_copyouts), or the callee's raw
             //     memcpy through the actual's pointer would leave the signal's
@@ -2601,8 +2600,7 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
         }
         if (oc.is_agg) {
             // A whole-array output / inout: copy the callee-written temp back
-            // into the actual element-wise (layout-converting), the reverse of
-            // the copy-in above.
+            // into the actual, the reverse of the copy-in above.
             emit_agg_copy(dst, oc.temp, oc.agg_ty, ir::Inst::Tag::Store, b, l);
             continue;
         }
@@ -2699,8 +2697,8 @@ void Lowerer::emit_container_place_copy(ir::Index     dst,
 }
 
 // Copy the value at place `src` into place `dst`, both of `type`, with assignment's
-// value semantics: a container deep-copies, an unpacked aggregate copies element by
-// element, anything else (a string included) is one Load and Store.
+// value semantics: a container or an unpacked aggregate deep-copies, anything else (a string included) is one Load and
+// Store.
 void Lowerer::emit_place_copy(ir::Index dst, ir::Index src, ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
     if (is_handle_ref(type)) {
         emit_container_place_copy(dst, type, src, type, b, l);

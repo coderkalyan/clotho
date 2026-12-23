@@ -1468,13 +1468,11 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
             }
             if (is_aggregate(*a.left().type) || is_unpacked_array_type(*a.left().type)) {
                 // A whole unpacked-struct / unpacked-array / aggregate port: the
-                // copy is a per-leaf (or memcpy) whole-object copy, not a scalar
-                // store. Port types are equivalent (LRM 23.3.3), so both sides
-                // share the recursive storage layout (a plain unpacked array is
-                // trivially copyable, so emit_port_agg_copy memcpy's it).
+                // copy is a whole-object copy, not a scalar store. Port types are
+                // equivalent (LRM 23.3.3).
                 const ir::Index dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Index src = port_lvalue(Access::Read);
-                emit_port_agg_copy(dst, src, lower_type(*a.left().type), b, l);
+                emit_agg_copy(dst, src, lower_type(*a.left().type), ir::Inst::Tag::Store, b, l);
             } else if (a.left().kind == ExpressionKind::Concatenation) {
                 // Output connected to a concatenation target `.o({a,b})`:
                 // sample the child net once and scatter it MSB-first into the
@@ -1547,8 +1545,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
             const ir::Ref ty = lower_type(ptype);
             if (is_aggregate(ptype) || is_unpacked_array_type(ptype)) {
                 // A whole unpacked-struct / unpacked-array / aggregate input
-                // port: whole-object copy of the source into the child net (a
-                // plain unpacked array memcpy's via emit_port_agg_copy). An
+                // port: whole-object copy of the source into the child net. An
                 // lvalue-shaped actual (the common case -- a plain variable /
                 // member / element) passes straight through with no extra
                 // copy beyond the port's own; anything else (a `'{...}`
@@ -1562,7 +1559,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const Expression& src = unwrap_conversion(*expr);
                 const ir::Index   av =
                   is_struct_lvalue_shape(src) ? lower_lvalue(src, b, Access::Read) : agg_input_actual(src, ty, b, l);
-                emit_port_agg_copy(port_lvalue(Access::Write), av, ty, b, l);
+                emit_agg_copy(port_lvalue(Access::Write), av, ty, ir::Inst::Tag::Store, b, l);
             } else {
                 const ir::Index dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);

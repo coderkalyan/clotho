@@ -92,13 +92,10 @@ void Lowerer::store_leaf(ir::Inst::Tag        tag,
     b.cond(*t->nonpos, now_r, wait_r, l);
 }
 
-// Store a whole unpacked struct: one blocking store per member (the aggregate
-// has no flat value, so a whole-object copy decomposes field-wise). `lhs_base`
+// Store a whole unpacked struct. `lhs_base`
 // is the struct's lvalue; `sty` its interned Kind::Struct type. The RHS is
 // either a `'{...}` assignment pattern (per-field element expressions, already
-// in declaration order and type-converted by slang) or another struct lvalue
-// (member-by-member copy). Members are scalar (nested unpacked struct members
-// are guarded at lower_type), so each store is a plain scalar store.
+// in declaration order and type-converted by slang) or another struct lvalue.
 void Lowerer::emit_struct_store(ir::Index            lhs_base,
                                 ir::Ref              sty,
                                 const Expression&    rhs,
@@ -429,11 +426,7 @@ void Lowerer::emit_agg_store(ir::Index            lhs,
         if (!cv) {
             fail("aggregate assignment from a void call");
         }
-        if (tag == ir::Inst::Tag::Store && is_trivially_copyable(type)) {
-            b.agg_copy(lhs, *cv, type, l);
-        } else {
-            emit_agg_copy(lhs, *cv, type, tag, b, l, nbt);
-        }
+        emit_agg_copy(lhs, *cv, type, tag, b, l, nbt);
         return;
     }
     if (!is_struct_lvalue_shape(src)) {
@@ -441,14 +434,6 @@ void Lowerer::emit_agg_store(ir::Index            lhs,
              "variables, and function results are supported)");
     }
     const ir::Index src_lv = lower_lvalue(src, b, Access::Read);
-    // A blocking copy of a trivially copyable aggregate is a single memcpy
-    // of the storage (the byte image is the value). A heap-owning leaf
-    // (string / dynamic array / queue) must copy per-leaf (its stores
-    // deep-copy); a nonblocking copy always decomposes per-leaf (it defers).
-    if (tag == ir::Inst::Tag::Store && is_trivially_copyable(type)) {
-        b.agg_copy(lhs, src_lv, type, l);
-        return;
-    }
     emit_agg_copy(lhs, src_lv, type, tag, b, l, nbt);
 }
 
@@ -1059,10 +1044,6 @@ ir::Index Lowerer::lower_assoc_value(const Expression&       e,
     return coerce(lower_expr(e, b), *e.type, lower_type(elem), b, l);
 }
 
-// Per-leaf copy of one aggregate lvalue into another (both of `type`),
-// recursing structs and (for a blocking copy) unrolling arrays. Reached only
-// for a string-containing aggregate or a nonblocking copy; a nonblocking
-// whole-array copy is guarded (element-wise deferral is a follow-up).
 void Lowerer::emit_agg_copy(ir::Index            lhs,
                             ir::Index            rhs,
                             ir::Ref              type,
@@ -1070,6 +1051,11 @@ void Lowerer::emit_agg_copy(ir::Index            lhs,
                             ir::Builder&         b,
                             ir::SourceLoc        l,
                             const IntraNbTiming* nbt) {
+    if (tag == ir::Inst::Tag::Store && value_cat(type) == ValueCat::aggregate) {
+        assert(nbt == nullptr && "only a nonblocking copy is deferred");
+        b.agg_copy(lhs, rhs, type, l);
+        return;
+    }
     const ir::Type t = std::get<ir::Type>(module_.pool.get(type));
     if (t.kind == ir::Type::Kind::UnpackedArray) {
         // A nonblocking copy decomposes to per-element StoreNb: each element
@@ -1221,18 +1207,6 @@ void Lowerer::emit_handle_member_copy(ir::Index         lhs,
         emit_fixed_array_into_dynarr(lhs, src, type, n, b, l);
     } else {
         b.dyn_array_copy(lhs, lower_lvalue(src, b, Access::Read), type, l);
-    }
-}
-
-// Whole-object blocking copy of one aggregate lvalue into another, for a port
-// connection or net-declaration continuous copy (same fast/slow split as a
-// blocking `a = b`). A trivially copyable aggregate is one memcpy (AggCopy);
-// a heap-owning leaf forces the per-leaf deep copy.
-void Lowerer::emit_port_agg_copy(ir::Index dst, ir::Index src, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
-    if (is_trivially_copyable(ty)) {
-        b.agg_copy(dst, src, ty, l);
-    } else {
-        emit_agg_copy(dst, src, ty, ir::Inst::Tag::Store, b, l);
     }
 }
 
@@ -2016,18 +1990,14 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
         return lower_assoc_assign(a, b);
     }
     if (is_unpacked_array(a.left())) {
-        // A whole blocking copy of one trivially copyable plain array into
-        // another plain array is a single memcpy of the storage (AggCopy). A
-        // nonblocking copy, a `'{...}` pattern, a string-literal assignment,
-        // or a slice on either side decomposes per element: each leaf store
-        // into an array element rides the backend's deferred array-NBA queue
-        // (nba_classify_ir) for the NBA case. An array with heap-owning
-        // elements (string / container) also decomposes per element, each leaf
-        // a deep copy; only its NONBLOCKING form is still refused (emit_agg_copy).
+        // A blocking copy of an array or an anchored slice is one AggCopy. A
+        // nonblocking copy, a `'{...}` pattern, a string-literal assignment
+        // or an indexed slice decomposes per element: each leaf store into an
+        // array element rides the backend's deferred array-NBA queue
+        // (nba_classify_ir) for the NBA case.
         const ir::Ref       ty        = lower_type(*a.left().type);
         const Expression&   src       = unwrap_conversion(a.right());
         const ir::Inst::Tag tag       = a.isNonBlocking() ? ir::Inst::Tag::StoreNb : ir::Inst::Tag::Store;
-        const bool          whole_lhs = is_whole_array_lvalue(a.left());
         if (is_positional_array_slice(a.left())) {
             // `a[i +: n] = rhs` / `<= rhs`: the target positions are runtime
             // indices, so there is no anchored slice lvalue to store through.
@@ -2048,11 +2018,11 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
                                     /*into_slice=*/true, tag, b, loc(a));
             return true_const(b, loc(a));
         }
-        if (!a.isNonBlocking() && whole_lhs && is_trivially_copyable(ty) && is_whole_array_lvalue(src) &&
-            !is_assoc_element_select(a.left()) && !is_assoc_element_select(src)) {
+        if (is_whole_array_lvalue(a.left()) && is_whole_array_lvalue(src)) {
+            // Two whole arrays of one type are the same storage or do not overlap.
             const ir::Index dst  = lower_lvalue(a.left(), b, Access::Write);
             const ir::Index from = lower_lvalue(src, b, Access::Read);
-            b.agg_copy(dst, from, ty, loc(a));
+            emit_agg_copy(dst, from, ty, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
         }
         if (as_assignment_pattern(src)) {
@@ -2070,13 +2040,10 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
         }
         const bool slice_src = src.kind == ExpressionKind::RangeSelect && is_unpacked_array(src);
         if (is_whole_array_lvalue(src) || slice_src) {
-            // Array-to-array copy where a fast memcpy does not apply: a
-            // nonblocking copy, or a slice on either side (a constant-bounds
-            // ArrSlice lvalue, or an indexed slice materialized into a temp).
-            // Per-element, element-order (position k of dst <- position k of
-            // the source), reading the source through a staging temp when the
-            // two may overlap. A single-memcpy deferred record for the NBA
-            // whole-array case is a performance gap listed in docs/TODO.md.
+            // A slice on either side: a constant-bounds ArrSlice lvalue, or an
+            // indexed slice materialized into a temp. Position k of dst takes
+            // position k of the source, which is read through a staging temp when
+            // the two may overlap.
             const ir::Index dst  = lower_lvalue(a.left(), b, Access::Write);
             const ir::Index from = array_copy_source(a.left(), src, ty, b, loc(a));
             emit_agg_copy(dst, from, ty, tag, b, loc(a), nbt);
@@ -2084,11 +2051,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
         }
         if (src.kind == ExpressionKind::Call) {
             // `arr = f(...)`: the callee returns its result into a canonical
-            // aggregate temp (the call result lvalue); copy it into the array
-            // target element-wise (a flat / narrowed target is not memcpy-
-            // compatible with the canonical result — the same layout hazard the
-            // by-value argument path handles). Blocking and nonblocking both
-            // decompose per element.
+            // aggregate temp (the call result lvalue).
             const std::optional<ir::Index> cv = lower_user_call(src.as<CallExpression>(), b);
             if (!cv) {
                 fail("whole-array assignment from a void call");
@@ -2484,11 +2447,7 @@ void Lowerer::store_pattern_elem(const Expression&    member,
     }
     if (is_agg_abi_ref(elem_ty)) {
         const ir::Index dst = lower_lvalue(member, b, Access::Write);
-        if (tag == ir::Inst::Tag::Store && is_trivially_copyable(elem_ty)) {
-            b.agg_copy(dst, rhs_elem_addr, elem_ty, l);
-        } else {
-            emit_agg_copy(dst, rhs_elem_addr, elem_ty, tag, b, l, nbt);
-        }
+        emit_agg_copy(dst, rhs_elem_addr, elem_ty, tag, b, l, nbt);
         return;
     }
     const ir::Index val =
