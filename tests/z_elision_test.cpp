@@ -743,6 +743,75 @@ endmodule
     CHECK(run_capture(source) == "1 0 z6\n34 z6\nzz 02 01\n34 x6\n");
 }
 
+// A property has one answer for all objects, because any handle may name any of them. Code of the
+// base class runs on objects of a derived one, and two tops see one package class.
+TEST_CASE("a class property is stored with z only where a z can reach it in some object") {
+    constexpr std::string_view source = R"(
+package p;
+  typedef struct { logic [7:0] bus; logic [7:0] data; } pkt_t;
+  class base;
+    logic [7:0] clean = 8'h11, by_base, by_derived;
+    pkt_t pkt;
+    logic [7:0] q [$];
+    function void release_bus(); by_base = 8'hz1; endfunction
+  endclass
+  class derived extends base;
+    logic [7:0] own;
+    function void write(); by_derived = 8'hz2; own = by_base; pkt.data = 8'h33; q.push_back(own); endfunction
+  endclass
+  derived shared;
+  event written;
+endpackage
+module t;
+  import p::*;
+  base b;
+  derived d, copy;
+  pkt_t pkt;
+  initial begin
+    d = new;
+    b = d;
+    b.release_bus();
+    d.write();
+    b.pkt.bus = 8'h44;
+    copy = new d;
+    pkt = copy.pkt;
+    $display("%h %h %h %h %h", b.clean, b.by_base, b.by_derived, d.own, copy.q[0]);
+    $display("%h %h %h", pkt.bus, pkt.data, copy.by_base);
+    shared = d;
+    -> written;
+  end
+endmodule
+module other;
+  import p::*;
+  initial begin
+    @written shared.pkt.bus = 8'hz5;
+    $display("%h %h %h %h", shared.clean, shared.own, shared.pkt.bus, shared.pkt.data);
+  end
+endmodule
+)";
+    const LowerResult          r      = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    ir::Module& m = *r.module;
+    ir::mark_never_z(m, ir::analyze(m), /*elide=*/true);
+    size_t classes = 0;
+    for (const ir::ClassDesc& c : m.class_descs()) {
+        for (const ir::Field& f : m.pool.struct_fields(std::get<ir::Type>(m.pool.get(c.class_ref)).fields_id)) {
+            const std::string_view name = m.pool.field_name(f);
+            classes += name == "clean" ? 1 : 0;
+            const std::string_view want = name == "clean"                                              ? "-"
+                                          : name == "pkt"                                              ? "z-"
+                                          : name == "by_base" || name == "by_derived" || name == "own" ? "z"
+                                                                                                       : "";
+            if (!want.empty()) {
+                CHECK_MESSAGE(members_with_z(m, f.type) == want, name);
+            }
+        }
+    }
+    // The tops have types of their own for the two classes.
+    CHECK(classes > 2);
+    CHECK(run_capture(source) == "11 z1 z2 z1 z1\n44 33 z1\n11 z1 z5 33\n");
+}
+
 // The commit of a nonblocking assignment releases the old elements, and it does so for all the
 // containers of a signal in one layout.
 TEST_CASE("containers of one struct that are assigned nonblocking are stored alike") {

@@ -194,7 +194,8 @@ net is always a plane.
 Every unpacked array is stored nested, but a 4-state element slot or struct member
 comes in two shapes: one that can never be z has no z plane. Each member of each
 struct variable has its own answer, and the elements of an array or container share
-one. Class objects and the keys of associative arrays always keep the z plane.
+one. A class property has one answer for all objects, including those of derived
+classes. The keys of associative arrays always keep the z plane.
 Aggregates and containers that are copied whole into each other all have the same
 shape, so such a copy never converts.
 

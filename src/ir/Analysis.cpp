@@ -983,8 +983,8 @@ struct ValueSweep {
                 break;
             }
             default:
-                // Args are read-only; a class property (HandleDeref) is no tracked
-                // storage node, and every read of one is conservatively x/z.
+                // Args are read-only; a class property (HandleDeref) has no may-x of
+                // its own, and every read of one is conservatively x.
                 break;
         }
     }
@@ -1183,9 +1183,8 @@ struct ValueSweep {
                     val_x[raw] = 1;
                     break;
                 case Inst::Tag::HandleDeref:
-                    // An aggregate lvalue rooted at the heap object body, whose
-                    // 4-state property leaves keep their own planes; report
-                    // conservatively.
+                    // The whole object, which nothing reads: a property is a
+                    // MemberSelect off it, with leaves of its own.
                     val_z[raw] = 1;
                     val_x[raw] = 1;
                     break;
@@ -1579,9 +1578,8 @@ struct ValueSweep {
                     // memory reads x/z as 0 and stays clean. What decides is a 4-state
                     // leaf anywhere under the target's type: a memory held as a member
                     // of a struct, a dynamic array or queue, a frame local (a formal
-                    // included) or an interface member reached through a handle are
-                    // all folded like any other store (store_into); a class property's
-                    // reads are conservative anyway.
+                    // included), a class property or an interface member reached through a
+                    // handle are all folded like any other store (store_into).
                     const ReadMemInfo info = ir.extra_data<ReadMemInfo>(p.op_extra.extra);
                     if (storage_four_state(ir, fn, info.target)) {
                         store_into(ir, fn, info.target, true, true);

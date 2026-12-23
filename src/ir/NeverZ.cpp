@@ -432,6 +432,17 @@ void mark_never_z(Module& m, const DesignFacts& facts, bool elide) {
         const Ref result = typed(m.function(f).return_type, storage.leaves.result(f));
         m.set_function_types(f, result, std::move(params), std::move(locals));
     }
+    for (const Ref c : storage.leaves.classes()) {
+        const uint32_t   fields_id = types::type_of(m.pool, c).fields_id;
+        std::vector<Ref> properties;
+        for (const Field& f : m.pool.struct_fields(fields_id)) {
+            properties.push_back(f.type);
+        }
+        for (size_t k = 0; k < properties.size(); ++k) {
+            properties[k] = typed(properties[k], storage.leaves.property(c, k));
+        }
+        m.pool.set_field_types(fields_id, properties);
+    }
 }
 
 } // namespace clotho::ir

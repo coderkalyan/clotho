@@ -329,6 +329,14 @@ void InternPool::set_struct_fields(uint32_t fields_id, std::vector<FieldRow> row
     field_runs_[fields_id] = { start, static_cast<uint32_t>(rows.size()) };
 }
 
+void InternPool::set_field_types(uint32_t fields_id, std::span<const Ref> types) {
+    const auto [start, count] = field_runs_[fields_id];
+    assert(types.size() == count && "one type for each field");
+    for (size_t k = 0; k < count; ++k) {
+        struct_fields_[start + k].type = types[k];
+    }
+}
+
 std::span<const Field> InternPool::struct_fields(uint32_t fields_id) const {
     const auto [start, count] = field_runs_[fields_id];
 

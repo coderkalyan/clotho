@@ -419,6 +419,9 @@ public:
     uint32_t reserve_struct_fields();
     // Fill an id reserved by reserve_struct_fields (appends its rows to the arena).
     void set_struct_fields(uint32_t fields_id, std::vector<FieldRow> rows);
+    // Give each field of a filled table another type, in place. For a class, whose type is
+    // known by its table: a struct gets a new one instead (with_z).
+    void set_field_types(uint32_t fields_id, std::span<const Ref> types);
     // Declared member list of a Kind::Struct / Kind::Class type, in declaration
     // order (struct members / class properties). The rows live in one flat array,
     // so the span is invalidated by a later intern_struct_fields / set_struct_fields

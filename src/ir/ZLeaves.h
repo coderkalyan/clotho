@@ -12,16 +12,17 @@
 
 namespace clotho::ir {
 
-// Numbers the leaves of every signal, and of every local and the result of every function. A
-// member of an unpacked struct is a leaf, or several if it is a struct itself. The elements of
-// an array share their leaves, whether it is fixed, dynamic, a queue or associative; the keys
-// of an associative array have none. Anything else is one leaf. The leaves of a type are
-// numbered in the order InternPool::with_z reads them.
+// Numbers the leaves of every signal, of every local and the result of every function, and of
+// every property of a class, which has the same ones in all objects. A member of an unpacked
+// struct is a leaf, or several if it is a struct itself. The elements of an array share their
+// leaves, whether it is fixed, dynamic, a queue or associative; the keys of an associative array
+// have none. Anything else is one leaf. The leaves of a type are numbered in the order
+// InternPool::with_z reads them.
 class ZLeaves {
 public:
     struct Range {
         enum class Kind : uint8_t {
-            // Storage no leaf stands for: a class property.
+            // Storage no leaf stands for, or no storage at all.
             Unknown,
             // The leaves of a variable or a part of one.
             Variable,
@@ -57,6 +58,13 @@ public:
         return variable(locals_[functions_[static_cast<uint32_t>(f)] + fn.local_types.size()], fn.return_type);
     }
 
+    // Every class type that has properties numbered.
+    std::vector<Ref> classes() const;
+    // Property `field` of an object of class `class_ref`. A class and one derived from it have
+    // the same leaves for a property they share, because code for either runs on objects of the
+    // other; and so have two types that stand for one class (ClassDesc::type_id).
+    Range property(Ref class_ref, size_t field) const;
+
     // What the lvalue `lv` of `body` names. `fn` is the function `body` belongs to, if any.
     Range place(const Ir& body, std::optional<FunctionId> fn, Index lv) const;
 
@@ -69,12 +77,16 @@ private:
     // struct's first leaf, and last the number of its leaves. Valid until the next call.
     const std::vector<uint32_t>& member_leaves(Ref type) const;
     uint32_t add(Ref type);
+    void                         number_classes();
+    std::vector<uint32_t>        number_properties(Ref class_ref);
 
     const Module*         m_;
     std::vector<uint32_t> signals_;   // first leaf, by signal
     std::vector<uint32_t> functions_; // index in locals_ of the first local, by function
     std::vector<uint32_t> locals_;    // first leaf, each function's locals and then its result
     std::vector<uint8_t>  four_state_;
+    // The first leaf of each property, by class type.
+    ankerl::unordered_dense::map<uint32_t, std::vector<uint32_t>> properties_;
     // member_leaves by struct type, filled on first use: a sweep asks for every select.
     mutable ankerl::unordered_dense::map<uint32_t, std::vector<uint32_t>> members_;
 };
