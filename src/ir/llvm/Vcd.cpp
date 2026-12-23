@@ -639,7 +639,7 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         throw BackendError{ ErrorReason::Unsupported,
                             "VCD dump of multidimensional array '" + info.name + "' is not supported" };
     }
-    const auto  stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(s.slot_ty));
+    const auto  stride = static_cast<uint32_t>(layout_of(s.slot_ty).extent().bytes);
     rows.add({ .kind   = RT_VCD_ROW_ARRAY,
                .width  = s.width,
                .flags  = flags,

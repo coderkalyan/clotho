@@ -2039,8 +2039,6 @@ private:
 
     void append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std::vector<uint8_t>& out);
 
-    bool has_heap_leaf(ir::Ref ty);
-
     bool is_scalar_element(ir::Ref ty);
 
     void emit_const_seed(ir::Place                   lhs,
@@ -4455,7 +4453,7 @@ private:
     ir::Place lower_call_place(const CallExpression& call, ir::Builder& b);
 
     // Read `place`, of type `type`, as an operand: the place itself for an aggregate or
-    // container (ir::types::is_place_carried), else the value a load produces.
+    // container (ir::types::is_by_address), else the value a load produces.
     ir::Operand read(ir::Place place, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_string_method(std::string_view name, const CallExpression& call, ir::Builder& b);

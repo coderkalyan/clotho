@@ -1242,17 +1242,17 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
             throw BackendError{ ErrorReason::Internal,
                                 "internal: the index of an associative array a memory load fills is not integral" };
         }
-        const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-        MemTarget               t;
+        const FieldLayout& planes = layout_of(slot_ty);
+        MemTarget          t;
         t.assoc        = true;
         t.assoc_handle = lv_handle_ptr(g, HandleUse::Place);
         t.assoc_ops    = design_.elem_ops_global(named);
         t.key_width    = key.W;
         t.key_signed   = key.is_signed;
-        t.stride       = static_cast<uint32_t>(dl.getTypeAllocSize(slot_ty));
+        t.stride       = static_cast<uint32_t>(planes.extent().bytes);
         t.width        = width;
         t.four_state   = four_state;
-        t.z_off        = has_z ? static_cast<uint32_t>(dl.getStructLayout(slot_ty)->getElementOffset(1)) : 0;
+        t.z_off        = has_z ? static_cast<uint32_t>(planes.offset(1)) : 0;
         t.inner        = mem_inner_dims(type);
         t.assoc_valid  = g.valid();
         t.place        = static_cast<const LValueInfo&>(g);
@@ -1353,7 +1353,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         t.mm_base = slot;
         t.z_base  = has_z ? b_.CreateStructGEP(slot_ty, slot, 1) : no_z;
     }
-    t.stride     = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(slot_ty));
+    t.stride     = static_cast<uint32_t>(layout_of(slot_ty).extent().bytes);
     t.width      = width;
     t.four_state = four_state;
     t.inner      = mem_inner_dims(type);

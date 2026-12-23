@@ -181,8 +181,8 @@ TEST_CASE("integer is 4-state, int is 2-state") {
         endmodule
     )");
     // int -> a narrow single-iW bit slot; integer -> a 4-state logic slot.
-    CHECK(ir.find("%bit.32 = type { i32 }") != std::string::npos);
-    CHECK(ir.find("%logic.nz.32 = type { i64 }") != std::string::npos);
+    CHECK(ir.find("%bit.32 = type <{ i32 }>") != std::string::npos);
+    CHECK(ir.find("%logic.nz.32 = type <{ i64 }>") != std::string::npos);
 }
 
 // A decoupled 2-state signal gets the genuine single-iW slot and native iW
@@ -194,7 +194,7 @@ TEST_CASE("2-state signal storage shrinks to a single iW slot") {
             initial begin a = 8'd1; b = a + 8'd1; end
         endmodule
     )");
-    CHECK(ir.find("%bit.8 = type { i8 }") != std::string::npos);
+    CHECK(ir.find("%bit.8 = type <{ i8 }>") != std::string::npos);
     CHECK(ir.find("load i8") != std::string::npos);
     CHECK(ir.find("store i8") != std::string::npos);
     // No packed i16 word for these signals.
@@ -211,7 +211,7 @@ TEST_CASE("2-state NBA-target signal narrows to iW") {
             always @(posedge clk) q <= q + 8'd1;
         endmodule
     )");
-    CHECK(ir.find("%bit.8 = type { i8 }") != std::string::npos);
+    CHECK(ir.find("%bit.8 = type <{ i8 }>") != std::string::npos);
     CHECK(ir.find("%bit.nz.8") == std::string::npos);
 
     // Clocked accumulate through the NBA commit path.
@@ -241,7 +241,7 @@ TEST_CASE("2-state memory element storage shrinks to iW") {
         endmodule
     )");
     CHECK(ir.find("[4 x %bit.8]") != std::string::npos);
-    CHECK(ir.find("%bit.8 = type { i8 }") != std::string::npos);
+    CHECK(ir.find("%bit.8 = type <{ i8 }>") != std::string::npos);
 
     const std::string out = run_capture(prog(
       "bit [7:0] a [0:3]; int s;",
@@ -653,7 +653,6 @@ TEST_CASE("a 2-state signal written from a may-z source is still a single iW slo
         endmodule
     )";
     const std::string ir = emit(src);
-    CHECK(ir.find("%bit.8 = type { i8 }") != std::string::npos);
-    CHECK(ir.find("%bit.8 = type { i16, i8 }") == std::string::npos);
+    CHECK(ir.find("%bit.8 = type <{ i8 }>") != std::string::npos);
     CHECK(run_capture(src) == "9\n");
 }

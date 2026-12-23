@@ -2,6 +2,7 @@
 
 #include "ir/Codegen.h"
 #include "ir/DesignQueries.h"
+#include "ir/plan/StorageLayout.h"
 #include "ir/llvm/LlvmBuilder.h"
 
 #include <algorithm>
@@ -135,6 +136,7 @@ struct EmitShared {
     ModuleEnv        root_env;
     ModuleEnv*       env = &root_env;
     RuntimeDecls     decls;
+    StorageLayout    storage{ mod.pool };
     // Every runtime function and variable the modules were made to refer to, by name.
     ankerl::unordered_dense::map<std::string_view, RuntimeSymbol> runtime_uses;
     SimulationConfig config;
@@ -153,6 +155,7 @@ protected:
       , root_env_(s.root_env)
       , env_(s.env)
       , decls_(s.decls)
+      , storage_(s.storage)
       , runtime_uses_(s.runtime_uses)
       , config_(s.config)
       , resolve_(s.resolve)
@@ -166,6 +169,7 @@ protected:
     ModuleEnv&              root_env_;
     ModuleEnv*&             env_;
     RuntimeDecls&           decls_;
+    StorageLayout&          storage_;
     ankerl::unordered_dense::map<std::string_view, RuntimeSymbol>& runtime_uses_;
     const SimulationConfig& config_;
     const LocResolver&      resolve_;
@@ -211,6 +215,23 @@ protected:
     // -- State types --
 
     llvm::StructType* str_slot_ty();
+
+    // The struct of `layout`, whose field k is of type `types[k]`.
+    llvm::StructType* storage_struct(const FieldLayout& layout, llvm::ArrayRef<llvm::Type*> types, llvm::StringRef name);
+    llvm::StructType* storage_struct(StorageStruct s, llvm::StringRef name);
+
+    // Of a type made by storage_struct.
+    const FieldLayout& layout_of(const llvm::StructType* st) const;
+    uint32_t           element_of(const llvm::StructType* st, uint32_t field) const;
+    uint64_t           element_offset(const llvm::StructType* st, uint32_t element) const;
+    llvm::Constant*    storage_const(llvm::StructType* st, llvm::ArrayRef<llvm::Constant*> fields) const;
+
+    // A packed struct tells LLVM nothing of its alignment, so each variable of one says it
+    // where LLVM would assume or do less. No effect on a variable of another type.
+    void align_storage(llvm::AllocaInst* slot) const;
+    void align_storage(llvm::GlobalVariable* gv) const;
+    llvm::MaybeAlign declared_align(const llvm::GlobalVariable* gv) const;
+    const StorageStruct* storage_in(llvm::Type* type) const;
 
     llvm::Constant* str_empty_const();
 
@@ -294,8 +315,6 @@ protected:
 
     uint32_t array_dim(const Type& t) const;
 
-    uint32_t class_header_words(Ref class_ref) const;
-
     llvm::StructType* class_desc_ty(size_t slots);
 
     uint32_t iface_bitmap_words() const;
@@ -313,7 +332,7 @@ protected:
 
     // -- Per-class trace map --
 
-    void collect_class_handles(Ref type, uint64_t base, llvm::Type* storage,
+    void collect_class_handles(Ref type, uint64_t base,
                                std::vector<uint32_t>& out);
 
     // -- Container roots --
@@ -348,8 +367,6 @@ protected:
 
     std::vector<llvm::Value*> path_indices(const LValue& lv);
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
-    llvm::Constant* slot_default_const(llvm::StructType* slot_ty, uint32_t width, bool four_state,
-                                       bool has_z);
 
     // The highest index a queue of the type can have, or 0 for no bound.
     uint64_t queue_type_bound(Ref queue_type) const;
@@ -395,8 +412,6 @@ protected:
     };
 
     // -- Precise global roots --
-
-    void signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vector<uint32_t>& out);
 
     llvm::Constant* gc_config_global();
 
@@ -519,11 +534,11 @@ protected:
 
     // Append the container flag bytes after the card bytes; returns the field index or
     // Anchor::no_flags when `nflags` is zero.
-    uint32_t add_gc_flags(std::vector<llvm::Type*>& fields, uint32_t nflags);
+    uint32_t add_gc_flags(StorageStruct& fields, uint32_t nflags);
 
     // Append the card bytes to the fields of a state struct whose signals include one that can
     // reach a class handle; returns the field index or Anchor::no_cards.
-    uint32_t add_gc_cards(std::vector<llvm::Type*>& fields, bool any_handle);
+    uint32_t add_gc_cards(StorageStruct& fields, bool any_handle);
 
     void carry_gc_place(LValueInfo& to, const LValueInfo& from);
     // The first members of a deferred store's record after its rt_intra_rec header: the value
@@ -548,10 +563,6 @@ protected:
     llvm::Constant* const_leaf(llvm::StructType* slot_ty, uint32_t width, bool four_state,
                                bool has_z, std::span<const uint8_t> planes);
 
-    llvm::Constant* const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor);
-
-    llvm::Constant* const_data_init(const SignalSlot& s, Ref const_data);
-
     // -- Value / lvalue access --
 
     llvm::Value* str_sink_global();
@@ -569,8 +580,6 @@ protected:
     static uint32_t sel_buf_bits(uint32_t n);
 
     LValue elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e);
-
-    llvm::Constant* elem_default_const(const DynElem& e);
 
     // -- Associative arrays (LRM 7.8, 7.9) --
 
@@ -696,8 +705,6 @@ protected:
     llvm::GlobalVariable* proc_pcb_table();
 
     uint32_t proc_status_notify() const;
-
-    llvm::StructType* proc_obj_body_ty();
 
     llvm::StructType* sync_node_ty();
 
