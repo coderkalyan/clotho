@@ -588,7 +588,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     // (7.12.1: "as if a with(item) clause were specified"), and an unpacked struct or
     // array has no ordering, no bit-exact dedup compare and no fold.
     const slang::ast::Type& kty = iter_expr != nullptr ? *iter_expr->type : *recv.type->getArrayElementType();
-    if (ir::types::is_place_carried(module_.pool, lower_type(kty))) {
+    if (ir::types::is_by_address(module_.pool, lower_type(kty))) {
         // 7.12.1: "the relational operators shall be defined for the type of the
         // expression"; 7.12.3 reductions apply to "any unpacked array of integral values".
         illegal("array method '" + std::string(name) +

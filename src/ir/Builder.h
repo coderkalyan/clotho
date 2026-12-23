@@ -34,7 +34,7 @@ namespace clotho::ir {
 class Place;
 
 // Either of the two, where which one is only known case by case, by the type of what is
-// read or computed (types::is_place_carried), or by the direction of a call's formal:
+// read or computed (types::is_by_address), or by the direction of a call's formal:
 // the value an `input` takes, or the place an `output`, `inout` or `ref` reads and
 // writes through (LRM 13.5).
 using Operand = std::variant<Index, Place>;
@@ -870,7 +870,7 @@ private:
 
     // The result `i` of an instruction that yields a `type`.
     Operand result(Index i, Ref type) const {
-        if (types::is_place_carried(pool_, type)) {
+        if (types::is_by_address(pool_, type)) {
             return Place(i);
         }
         return i;

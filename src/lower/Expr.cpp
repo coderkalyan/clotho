@@ -1326,7 +1326,7 @@ ir::Place Lowerer::lower_call_place(const CallExpression& call, ir::Builder& b) 
 }
 
 ir::Operand Lowerer::read(ir::Place place, ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
-    if (ir::types::is_place_carried(module_.pool, type)) {
+    if (ir::types::is_by_address(module_.pool, type)) {
         return place;
     }
     return b.load(place, l);

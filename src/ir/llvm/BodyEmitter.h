@@ -141,8 +141,7 @@ private:
     void emit_gc_nba_queues();
 
     enum class GcRootOp : uint8_t { Add, Remove };
-    void emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base,
-                                 llvm::Type* storage);
+    void emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base);
 
     void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr);
 
@@ -210,6 +209,7 @@ private:
     llvm::Value* lv_field_ptr(const LValue& lv, uint32_t field);
     llvm::Value* slot_ptr(const LValue& lv);
     LValue safe_lvalue(const Guarded& g);
+    void   store_slot_default(llvm::Value* slot, llvm::StructType* slot_ty, uint32_t width, bool four_state, bool has_z);
 
     RefActual ref_actual_arg(const Guarded& raw, Ref type);
 
@@ -843,7 +843,7 @@ private:
                                const DeepCopy&            copy);
 
     // `changed` as in DeepCopy.
-    void emit_agg_bytes_copy(llvm::Value* dst, llvm::Value* src, llvm::Type* storage, llvm::Value* changed);
+    void emit_agg_bytes_copy(llvm::Value* dst, llvm::Value* src, Extent extent, llvm::Value* changed);
 
     void note_changed(llvm::Value* changed, llvm::Value* differs);
 
@@ -866,6 +866,9 @@ private:
     llvm::Value* agg_read_ptr(const Guarded& g, Ref as);
 
     llvm::Value* agg_place_ptr(const Guarded& g, Ref type);
+
+    // The container `g` names, for code that takes its elements to be those of the type `as`.
+    llvm::Value* container_ptr(const Guarded& g, Ref as, HandleUse use);
 
     void lower_region(std::span<const Index> region);
 
@@ -975,6 +978,10 @@ private:
     // overlaps two slots, so a slot per site would give a function with many formatting
     // calls a frame holding all of their arguments.
     llvm::AllocaInst* shared_alloca(llvm::ArrayType* ty, llvm::StringRef name);
+
+    llvm::Value* frame_field(uint32_t local) {
+        return b_.CreateStructGEP(frame_ty_, frame_, element_of(frame_ty_, local));
+    }
 
     LValue dyn_agg_elem_lvalue(const LValueInfo& container,
                                const DynElem&    e,
@@ -1777,7 +1784,7 @@ private:
 
     LValue tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* idx);
 
-    Plane emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, const DynElem& e, AggEqMode mode);
+    Plane emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode);
 
     Plane emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode);
 
@@ -1908,6 +1915,8 @@ private:
     llvm::Value* emit_proc_object(llvm::Value* pcb, Ref class_ref);
 
     llvm::Value* proc_pcb_of(llvm::Value* handle, Index at);
+
+    llvm::Value* proc_obj_pcb_slot(Ref class_ref, llvm::Value* obj);
 
     // Wake every thread parked on the waiter list at `head`. `who` names the thread whose
     // completion does it, for the trace (null: not known).
