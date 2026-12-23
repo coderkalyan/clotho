@@ -1626,20 +1626,24 @@ TEST_CASE("whole-object copy of a nested struct is per-leaf") {
     )") == "aa 5 33\n");
 }
 
+// LRM 11.4.5: `==` is x only where no known bit already decides it; `===` compares x as a value.
 TEST_CASE("nested unpacked struct equality (x-propagating)") {
     CHECK(run_capture(R"(
         module m;
-            typedef struct { logic [7:0] a; } inner_t;
-            typedef struct { inner_t i; logic [3:0] t; } outer_t;
+            typedef struct { logic [7:0] a; int n; } inner_t;
+            typedef struct { inner_t i; inner_t arr [2]; logic [3:0] t; } outer_t;
             outer_t x, y;
             initial begin
-                x.i.a = 8'h5; x.t = 4'h3; y.i.a = 8'h5; y.t = 4'h3;
-                $display("%b", x == y);
-                y.t = 4'h4;
-                $display("%b", x == y);
+                x.i = '{8'h5, 1}; x.arr[0] = '{8'h6, 2}; x.arr[1] = '{8'h7, 3}; x.t = 4'h3;
+                y = x;              $display("%b %b", x == y, x === y);
+                y.i.n = 9;          $display("%b %b", x == y, x === y);
+                y = x;
+                y.arr[1].a = 8'h8;  $display("%b %b", x == y, x === y);
+                y.arr[1].a = 'x;    $display("%b %b", x == y, x === y);
+                y.t = 4'h4;         $display("%b %b", x == y, x === y);
             end
         endmodule
-    )") == "1\n0\n");
+    )") == "1 1\n0 0\n0 0\nx 0\n0 0\n");
 }
 
 // --- Deferred nonblocking assignment through a runtime array index into an
@@ -2452,6 +2456,31 @@ TEST_CASE("NBA to a narrow leaf under an array index uses the deferred record") 
         endmodule
     )";
     CHECK(run_capture(src) == "7 3c 0\n");
+}
+
+TEST_CASE("struct members and array elements of uneven widths keep x and z through whole copies") {
+    // LRM 7.2.2, 7.6: a whole assignment copies every member and element. LRM 10.4.2: the
+    // right-hand side of <= is sampled before a[2].z changes. LRM 5.7.1: 32'hxz pads with x.
+    CHECK(run_capture(R"(
+module m;
+  typedef struct { bit [3:0] n; logic [7:0] z; logic [32:0] w; byte t; } s_t;
+  s_t a[0:2], b[0:2];
+  logic [32:0] f[0:2], g[0:2];
+  initial begin
+    a[0] = '{4'h1, 8'b1z0x01z0, {1'bz, 32'h89abcdef}, 8'h11};
+    a[1] = '{4'h2, 8'bzzzz0000, {1'b0, 32'h13579bdf}, 8'h22};
+    a[2] = '{4'h3, 8'b0101xxzz, {1'b1, 32'hxz}, 8'h33};
+    for (int i = 0; i < 3; i++) f[i] = a[i].w;
+    b = a; g = f;
+    b[1] <= a[2];
+    a[2].z = 0;
+    #1;
+    for (int i = 0; i < 3; i++) $display("%h %b %h %h | %h", b[i].n, b[i].z, b[i].w, b[i].t, g[i]);
+  end
+endmodule
+)") == "1 1z0x01z0 z89abcdef 11 | z89abcdef\n"
+       "3 0101xxzz 1xxxxxxxz 33 | 013579bdf\n"
+       "3 0101xxzz 1xxxxxxxz 33 | 1xxxxxxxz\n");
 }
 
 // Regression: a replicated assignment pattern ('{N{...}}) targeting an

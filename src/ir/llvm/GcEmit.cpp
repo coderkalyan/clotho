@@ -126,29 +126,6 @@ bool Emitter::key_shape(Ref type, std::vector<uint32_t>& out, size_t& last_skip)
     return false;
 }
 
-// LRM 8.3, 8.16, 8.20. Field 0 is always the descriptor pointer so prefix layout
-// and upcasts stay uniform across every hierarchy.
-uint32_t Emitter::class_header_words(Ref class_ref) const {
-    const Type& t = std::get<Type>(mod_.pool.get(class_ref));
-    return t.kind == Type::Kind::Class ? 1u : 0u;
-}
-
-llvm::StructType* DesignEmitter::class_body_ty(Ref class_ref) {
-    const auto key = static_cast<uint32_t>(class_ref);
-    if (const auto it = decls_.class_body_ty.find(key); it != decls_.class_body_ty.end()) {
-        return it->second;
-    }
-    const Type&              t = std::get<Type>(mod_.pool.get(class_ref));
-    std::vector<llvm::Type*> fields;
-    fields.push_back(raw_ptr_ty());
-    for (const Field& f : mod_.pool.struct_fields(t.fields_id)) {
-        fields.push_back(agg_storage_ty(f.type));
-    }
-    auto* st              = llvm::StructType::create(ctx_, fields, "clotho.class.body");
-    decls_.class_body_ty[key]   = st;
-    return st;
-}
-
 // LRM 8.26. The object header points at vtable slot 0; display, trace map, interface
 // bitmap, and interface method table sit at constant negative offsets from the vptr.
 llvm::StructType* Emitter::class_desc_ty(size_t slots) {
@@ -195,7 +172,7 @@ llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
     }
     const ClassDesc* cd = mod_.class_desc(class_ref);
     if (cd == nullptr) {
-        throw BackendError{ "internal: class without a descriptor" };
+        throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
     }
     std::vector<llvm::Constant*> entries;
     entries.reserve(cd->slots.size());
@@ -207,7 +184,7 @@ llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
     for (Ref k = class_ref; k != Ref::Invalid; k = std::get<Type>(mod_.pool.get(k)).element) {
         const ClassDesc* anc = mod_.class_desc(k);
         if (anc == nullptr) {
-            throw BackendError{ "internal: class without a descriptor" };
+            throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
         }
         disp[depth--] = b_.getInt32(anc->type_id);
     }
@@ -302,26 +279,18 @@ llvm::Constant* Emitter::null_object_global() {
 
 // Offsets are from the handle (object body base).
 std::vector<uint32_t> DesignEmitter::class_handle_offsets(Ref class_ref) {
-    const Type& t = std::get<Type>(mod_.pool.get(class_ref));
-    assert(t.kind == Type::Kind::Class && "a trace map describes a class body");
-    auto*                 body = class_body_ty(class_ref);
-    const auto*           bl   = env_->llmod.getDataLayout().getStructLayout(body);
-    const uint32_t        hdr  = class_header_words(class_ref);
+    const MemberLayout& body = storage_.members(class_ref);
+    assert(body.has_descriptor() && "a trace map describes a class body");
     std::vector<uint32_t> out;
     // LRM 8.30. Weak referents are omitted here and stored in rt_gc_map::weak_referent.
     const WeakClass* weak = mod_.weak_class(class_ref);
-    uint32_t         f    = 0;
-    for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-        if (weak == nullptr || weak->referent_field != f) {
-            collect_class_handles(fld.type, bl->getElementOffset(hdr + f), body->getElementType(hdr + f), out);
+    for (uint32_t k = 0; k < body.size(); ++k) {
+        if (weak == nullptr || weak->referent_field != k) {
+            collect_class_handles(body[k].type, body.offset(k), out);
         }
-        ++f;
     }
-    // Sorted ascending for a forward scan and stable output.
-    std::ranges::sort(out);
-    assert(std::ranges::adjacent_find(out) == out.end() && "a handle word was listed twice");
     assert((out.empty() ||
-            out.back() + 8 <= env_->llmod.getDataLayout().getTypeAllocSize(body)) &&
+            out.back() + 8 <= body.extent().bytes) &&
            "a handle offset landed outside the class body");
     return out;
 }
@@ -329,26 +298,14 @@ std::vector<uint32_t> DesignEmitter::class_handle_offsets(Ref class_ref) {
 // Class-property containers are not roots; they are traced only through this table.
 // Gated per property on has_heap_leaf so `nleaves > 0` implies a non-null `finalize`.
 std::vector<llvm::Constant*> DesignEmitter::class_elem_leaves(Ref class_ref) {
-    const Type& t = std::get<Type>(mod_.pool.get(class_ref));
-    assert(t.kind == Type::Kind::Class && "a trace map describes a class body");
-    const auto                   flds = mod_.pool.struct_fields(t.fields_id);
-    auto*                        body = class_body_ty(class_ref);
-    const auto*                  bl   = env_->llmod.getDataLayout().getStructLayout(body);
-    const uint32_t               hdr  = class_header_words(class_ref);
+    const MemberLayout& body = storage_.members(class_ref);
+    assert(body.has_descriptor() && "a trace map describes a class body");
     std::vector<llvm::Constant*> out;
-    uint32_t                     f = 0;
-    for (const Field& fld : flds) {
-        const uint32_t idx = hdr + f++;
-        if (!has_heap_leaf(fld.type)) {
-            continue; // owns no heap: no leaf here, and no finalizer walk either
+    for (uint32_t k = 0; k < body.size(); ++k) {
+        if (has_heap_leaf(body[k].type)) { // else no leaf here, and no finalizer walk either
+            collect_elem_leaves(body[k].type, body.offset(k), out);
         }
-        collect_elem_leaves(fld.type, bl->getElementOffset(idx),
-                            body->getElementType(idx), out);
     }
-    assert(f == flds.size() && "every property was visited exactly once");
-    assert((out.empty() ||
-            std::ranges::any_of(flds, [&](const Field& p) { return has_heap_leaf(p.type); })) &&
-           "a traced leaf implies the has_heap_leaf property class_finalizer_fn needs");
     return out;
 }
 
@@ -370,25 +327,19 @@ llvm::Constant* BodyEmitter::class_finalizer_fn(Ref class_ref) {
     auto* fn   = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, nm, env_->llmod);
     fn->addParamAttr(0, llvm::Attribute::NoAlias);
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
-    llvm::Type*    root_ty = design_.class_body_ty(class_ref);
-    llvm::Value*   body    = fn->getArg(0);
-    const uint32_t hdr     = class_header_words(class_ref);
-    uint32_t       f       = 0;
+    llvm::StructType* root_ty = design_.members_ty(class_ref);
+    llvm::Value*      body    = fn->getArg(0);
     if (process) {
-        // Block pointer stored as a 2-state word so the collector never follows it.
-        llvm::Value* w = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(root_ty, body, hdr));
+        llvm::Value* w = b_.CreateLoad(b_.getInt64Ty(), proc_obj_pcb_slot(class_ref, body));
         b_.CreateCall(RUNTIME_FN(rt_proc_obj_release), { b_.CreateIntToPtr(w, raw_ptr_ty()), body });
     }
-    for (const Field& fld : flds) {
-        const uint32_t idx = hdr + f++;
-        if (!has_heap_leaf(fld.type)) {
-            continue; // a plane-only property owns nothing; emit no walk
+    design_.for_each_member(class_ref, [&](const Field& property, uint32_t element) {
+        if (has_heap_leaf(property.type)) { // a plane-only property owns nothing; emit no walk
+            std::vector<llvm::Value*> path{ b_.getInt32(element) };
+            emit_agg_deinit(property.type, body, path, root_ty);
         }
-        std::vector<llvm::Value*> path{ b_.getInt32(idx) };
-        emit_agg_deinit(fld.type, body, path, root_ty);
-    }
+    });
     b_.CreateRetVoid();
-    assert(f == flds.size() && "every property was visited exactly once");
     return fn;
 }
 
@@ -415,13 +366,11 @@ llvm::Constant* DesignEmitter::class_gc_map_global(Ref class_ref) {
     uint32_t        weak_notify   = 0;
     llvm::Constant* weak_shared   = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     if (const WeakClass* weak = mod_.weak_class(class_ref); weak != nullptr) {
-        const auto*    sl      = env_->llmod.getDataLayout().getStructLayout(class_body_ty(class_ref));
-        const uint32_t hdr     = class_header_words(class_ref);
-        weak_referent          = static_cast<uint32_t>(sl->getElementOffset(hdr + weak->referent_field));
+        const MemberLayout& body = storage_.members(class_ref);
+        weak_referent            = static_cast<uint32_t>(body.offset(weak->referent_field));
         const ChangeNotify* cn = mod_.change_notify(class_ref, weak->referent_field);
         if (cn != nullptr && cn->field[static_cast<uint32_t>(Edge::Any)] != kNoNotify) {
-            weak_notify =
-              static_cast<uint32_t>(sl->getElementOffset(hdr + cn->field[static_cast<uint32_t>(Edge::Any)]));
+            weak_notify = static_cast<uint32_t>(body.offset(cn->field[static_cast<uint32_t>(Edge::Any)]));
         }
         if (cn != nullptr && cn->shared != kNoNotify) {
             weak_shared = chg_shared_slot(cn->shared);
@@ -444,8 +393,7 @@ llvm::Constant* DesignEmitter::class_gc_map_global(Ref class_ref) {
 
 // Rounded up to the heap granule; shared by ClassNew and rt_gc_map::size.
 uint64_t DesignEmitter::gc_object_bytes(Ref class_ref) {
-    const uint64_t body_bytes =
-      env_->llmod.getDataLayout().getTypeAllocSize(class_body_ty(class_ref));
+    const uint64_t body_bytes = storage_.members(class_ref).extent().bytes;
     const uint64_t size = (body_bytes + RT_GC_ALIGN - 1) & ~(uint64_t{ RT_GC_ALIGN } - 1);
     assert(size >= body_bytes && "object size must cover the body");
     assert(size % RT_GC_ALIGN == 0 && "object size must be heap-aligned");
@@ -454,49 +402,15 @@ uint64_t DesignEmitter::gc_object_bytes(Ref class_ref) {
 
 // Container handles are boundaries (do not descend into elements).
 // Shared by state roots and frame add/remove so they cannot disagree.
-void DesignEmitter::collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage, std::vector<GcContainer>& out) {
-    assert(storage != nullptr && "a storage mirror is required to read offsets");
-    [[maybe_unused]] static constexpr uint32_t kWalkStepsMax = 1u << 24;
-    struct Node {
-        Ref         type;
-        uint64_t    base;
-        llvm::Type* storage;
-    };
-    const llvm::DataLayout&   dl = env_->llmod.getDataLayout();
-    std::vector<Node>         work{ { type, base, storage } };
-    [[maybe_unused]] uint32_t steps = 0;
-    while (!work.empty()) {
-        ++steps;
-        assert(steps < kWalkStepsMax && "container storage walk did not converge");
-        const Node n = work.back();
-        work.pop_back();
-        const Type& t = std::get<Type>(mod_.pool.get(n.type));
-        if (types::is_container(mod_.pool, n.type)) {
-            if (queries_->reaches_class_handle(n.type)) {
-                out.push_back({ n.base, n.type });
-            }
-            continue; // a boundary either way: never descend into its elements
-        }
-        if (t.kind == Type::Kind::UnpackedArray) {
-            auto*          arr    = llvm::cast<llvm::ArrayType>(n.storage);
-            llvm::Type*    et     = arr->getElementType();
-            const uint64_t stride = dl.getTypeAllocSize(et);
-            for (uint64_t k = 0; k < arr->getNumElements(); ++k) {
-                work.push_back({ t.element, n.base + k * stride, et });
-            }
-            continue;
-        }
-        if (t.kind == Type::Kind::Struct && !t.is_packed) {
-            auto*       st = llvm::cast<llvm::StructType>(n.storage);
-            const auto* sl = dl.getStructLayout(st);
-            uint32_t    f  = 0;
-            for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-                work.push_back({ fld.type, n.base + sl->getElementOffset(f),
-                                 st->getElementType(f) });
-                ++f;
-            }
-        }
-    }
+void DesignEmitter::collect_gc_containers(Ref type, uint64_t base, std::vector<GcContainer>& out) {
+    storage_.for_each_leaf(
+      type, base, [&](Ref leaf) { return is_gc_container(leaf); },
+      [&](Ref leaf, uint64_t offset) { out.push_back({ offset, leaf }); });
+}
+
+// A container whose elements can reach a class handle, and so one the collector reads.
+bool DesignEmitter::is_gc_container(Ref type) {
+    return types::is_container(mod_.pool, type) && queries_->reaches_class_handle(type);
 }
 
 // Shared by rt_gc_container::kind and rt_elem_ops::kind so they match.
@@ -514,10 +428,10 @@ uint32_t Emitter::gc_container_kind(Ref container_type) {
     return rt_elem_assoc;
 }
 
-void BodyEmitter::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, llvm::Type* storage) {
+void BodyEmitter::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base) {
     assert(base != nullptr && "a container root needs its storage address");
     std::vector<GcContainer> found;
-    design_.collect_gc_containers(type, 0, storage, found);
+    design_.collect_gc_containers(type, 0, found);
     for (const GcContainer& c : found) {
         llvm::Value* ptr = b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), base, c.offset);
         if (op == GcRootOp::Remove) {
@@ -569,20 +483,16 @@ void BodyEmitter::emit_gc_root_tables() {
         }
         const size_t region = s.anchor == SignalSlot::no_anchor ? root_region : s.anchor;
         assert(region < by_region.size() && "a slot named a region that does not exist");
-        llvm::Type* owner = region == root_region ? design_.state_ty_ : design_.anchors_[s.anchor].ty;
-        std::vector<llvm::Value*> idx{ b_.getInt32(0) };
-        for (const uint32_t f : s.path) {
-            idx.push_back(b_.getInt32(f));
-        }
-        const int64_t off = dl.getIndexedOffsetInType(owner, idx);
-        assert(off >= 0 && "a signal cannot sit before its own state buffer");
-        signal_handle_offsets(s, static_cast<uint64_t>(off), by_region[region]);
+        const llvm::StructType* owner = region == root_region ? design_.state_ty_ : design_.anchors_[s.anchor].ty;
+        assert(s.path.size() == 1 && "a signal is a field of its state struct");
+        const uint64_t off = element_offset(owner, s.path.front());
+        collect_class_handles(s.ir_type, off, by_region[region]);
         const size_t first_container = cont_by_region[region].size();
-        design_.signal_gc_containers(s, static_cast<uint64_t>(off), cont_by_region[region]);
+        design_.collect_gc_containers(s.ir_type, off, cont_by_region[region]);
         for (size_t k = first_container; k < cont_by_region[region].size(); ++k) {
             GcContainer& c = cont_by_region[region][k];
             assert(s.cflag_base != SignalSlot::no_flags && "a signal that holds a container has flag bytes");
-            c.flag = s.cflag_base + static_cast<uint32_t>((c.offset - static_cast<uint64_t>(off)) >> RT_GC_CFLAG_SHIFT);
+            c.flag = s.cflag_base + static_cast<uint32_t>((c.offset - off) >> RT_GC_CFLAG_SHIFT);
         }
     }
     auto*                        ptr     = raw_ptr_ty();
@@ -666,47 +576,6 @@ void BodyEmitter::emit_gc_nba_queues() {
     }
 }
 
-void Emitter::signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vector<uint32_t>& out) {
-    if (s.is_agg) {
-        collect_class_handles(s.ir_type, base, s.storage_ty, out);
-        return;
-    }
-    // An array's leaves are packed whatever its dimensions, so walk leaf type and stride directly.
-    [[maybe_unused]] static constexpr uint32_t kArrayDepthMax = 64;
-    Ref                       leaf           = s.ir_type;
-    [[maybe_unused]] uint32_t depth          = 0;
-    while (std::get<Type>(mod_.pool.get(leaf)).kind == Type::Kind::UnpackedArray) {
-        ++depth;
-        assert(depth < kArrayDepthMax && "unpacked array nesting did not bottom out");
-        leaf = std::get<Type>(mod_.pool.get(leaf)).element;
-    }
-    if (!types::is_object_handle(mod_.pool, leaf)) {
-        return;
-    }
-    assert(s.slot_ty != nullptr && "a handle slot has a leaf slot type");
-    const uint64_t stride = env_->llmod.getDataLayout().getTypeAllocSize(s.slot_ty);
-    const uint32_t n      = s.is_array ? s.elem_count : 1u;
-    for (uint32_t k = 0; k < n; ++k) {
-        out.push_back(static_cast<uint32_t>(base + k * stride));
-    }
-}
-
-void DesignEmitter::signal_gc_containers(const SignalSlot& s, uint64_t base, std::vector<GcContainer>& out) {
-    assert(s.ir_type != Ref::Invalid && "every slot carries its interned IR type");
-    if (s.is_agg) {
-        collect_gc_containers(s.ir_type, base, s.storage_ty, out);
-        return;
-    }
-    if (!types::is_container(mod_.pool, s.ir_type)) {
-        return; // a plane, string or memory slot owns no container
-    }
-    assert((s.is_dynarr || s.is_queue || s.is_assoc) &&
-           "a container-typed slot is classified as one");
-    if (queries_->reaches_class_handle(s.ir_type)) {
-        out.push_back({ base, s.ir_type });
-    }
-}
-
 llvm::Constant* DesignEmitter::gc_roots_global(llvm::Constant*                 base,
                                          const std::vector<uint32_t>&    offsets,
                                          const std::vector<GcContainer>& containers,
@@ -715,17 +584,15 @@ llvm::Constant* DesignEmitter::gc_roots_global(llvm::Constant*                 b
                                          uint32_t                        cards_field,
                                          uint32_t                        flags_field) {
     assert(std::is_sorted(offsets.begin(), offsets.end()) && "a root table's offsets ascend");
-    const llvm::DataLayout&   dl    = env_->llmod.getDataLayout();
-    const llvm::StructLayout* sl    = dl.getStructLayout(owner);
-    const std::string         nm    = "clotho.gcroots." + std::to_string(index);
-    llvm::Constant*           arr   = gc_offsets_global(offsets, nm + ".offsets");
-    const uint64_t            cards = sl->getElementOffset(cards_field);
-    uint64_t                  bytes = cards + dl.getTypeAllocSize(owner->getElementType(cards_field));
-    uint64_t                  flags = 0;
+    const std::string nm    = "clotho.gcroots." + std::to_string(index);
+    llvm::Constant*   arr   = gc_offsets_global(offsets, nm + ".offsets");
+    const uint64_t    cards = element_offset(owner, cards_field);
+    uint64_t          bytes = cards + owner->getElementType(cards_field)->getArrayNumElements();
+    uint64_t          flags = 0;
     if (flags_field != Anchor::no_flags) {
-        flags = sl->getElementOffset(flags_field);
+        flags = element_offset(owner, flags_field);
         assert(flags == bytes && "the flag bytes follow the card bytes");
-        bytes = flags + dl.getTypeAllocSize(owner->getElementType(flags_field));
+        bytes = flags + owner->getElementType(flags_field)->getArrayNumElements();
     }
     llvm::Constant* entries = llvm::Constant::getNullValue(raw_ptr_ty());
     if (!containers.empty()) {
@@ -921,7 +788,7 @@ llvm::Value* BodyEmitter::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site
     b_.CreateMemCpy(emit_gc_meta_ptr(cur, "gc.meta"), llvm::MaybeAlign(1), gc_meta_pattern(granules, fin),
                     llvm::MaybeAlign(1), b_.getInt64(granules));
     // LRM Table 7-1. Body must be zeroed because heap bytes are recycled.
-    const uint64_t body = env_->llmod.getDataLayout().getTypeAllocSize(design_.class_body_ty(class_ref));
+    const uint64_t body = storage_.members(class_ref).extent().bytes;
     assert(body <= size && size - body < RT_GC_ALIGN && "an object is its body rounded up to a granule");
     b_.CreateMemSet(cur, b_.getInt8(0), b_.getInt64(body), llvm::MaybeAlign(RT_GC_ALIGN));
     b_.CreateBr(cont);
@@ -1072,8 +939,7 @@ uint64_t DesignEmitter::gc_store_bytes(const LValueInfo& lv) const {
     if (lv.gc_state_base == nullptr || !lv.is_signal || !lv.path.empty()) {
         return sizeof(void*);
     }
-    return std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(slot_of(lv.gc_state_sig).storage_ty),
-                              sizeof(void*));
+    return std::max<uint64_t>(storage_.extent(slot_of(lv.gc_state_sig).ir_type).bytes, sizeof(void*));
 }
 
 void Emitter::carry_gc_place(LValueInfo& to, const LValueInfo& from) {
@@ -1096,15 +962,11 @@ void BodyEmitter::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, 
 void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite what) {
     assert(v.gc_state_base != nullptr && "a state barrier needs the signal's storage");
     const SignalSlot&         s     = design_.slot_of(v.gc_state_sig);
-    const llvm::DataLayout&   dl    = env_->llmod.getDataLayout();
     llvm::StructType* const   owner = s.anchor == SignalSlot::no_anchor ? design_.state_ty_ : design_.anchors_[s.anchor].ty;
-    std::vector<llvm::Value*> path{ b_.getInt32(0) };
-    for (const uint32_t f : s.path) {
-        path.push_back(b_.getInt32(f));
-    }
+    assert(s.path.size() == 1 && "a signal is a field of its state struct");
     const bool     in_payload = !v.epoch_chain.empty();
     const bool     container  = in_payload || what == GcWrite::Container;
-    const int64_t  sig_off    = dl.getIndexedOffsetInType(owner, path);
+    const int64_t  sig_off    = static_cast<int64_t>(element_offset(owner, s.path.front()));
     auto*          i64        = b_.getInt64Ty();
     llvm::Value*   addr       = in_payload ? v.epoch_chain.front() : slot_ptr(v);
     const uint64_t span       = in_payload ? 1 : bytes;
@@ -1119,14 +981,14 @@ void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite
         clean = b_.getTrue(); // more than a word (an aggregate copy): the runtime logs each card and container
     } else if (container) {
         const int64_t flags_off =
-          static_cast<int64_t>(dl.getStructLayout(owner)->getElementOffset(design_.gc_flags_field(s))) + s.cflag_base;
+          static_cast<int64_t>(element_offset(owner, design_.gc_flags_field(s))) + s.cflag_base;
         llvm::Value* rel = b_.CreateSub(addr_int, base_int);
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CFLAG_SHIFT));
         llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(flags_off - sig_off)));
         llvm::Value* ptr = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
         clean            = b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), ptr, "gc.flag"), b_.getInt8(0));
     } else {
-        const int64_t cards_off = static_cast<int64_t>(dl.getStructLayout(owner)->getElementOffset(design_.gc_cards_field(s)));
+        const int64_t cards_off = static_cast<int64_t>(element_offset(owner, design_.gc_cards_field(s)));
         llvm::Value* rel = b_.CreateAdd(b_.CreateSub(addr_int, base_int), b_.getInt64(static_cast<uint64_t>(sig_off)));
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CARD_SHIFT));
         llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(cards_off - sig_off)));

@@ -265,7 +265,7 @@ void BodyEmitter::lower_assoc_copy(Index i) {
     emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_assoc_assign),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
-                    lv_handle_ptr(place(aa.arg, Access::Read), HandleUse::Read),
+                    container_ptr(place(aa.arg, Access::Read), dst.type, HandleUse::Read),
                     design_.elem_ops_global(dst.type),
                     alloc_site_global(loc_text(i), "associative array") });
 }
@@ -307,7 +307,7 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
         uint64_t key_bytes = sizeof(void*);
         if (design_.queries_->reaches_class_handle(info.key_ty)) {
             key_bytes = std::max<uint64_t>(2 * sizeof(void*),
-                                           env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(info.key_ty)));
+                                           storage_.extent(info.key_ty).bytes);
         }
         emit_gc_barrier_for(key_lv, key_bytes);
         const uint32_t step   = tag == Inst::Tag::AssocFirst  ? rt_assoc_step_first
@@ -383,13 +383,14 @@ Plane BodyEmitter::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Re
     b_.CreateBr(done);
 
     b_.SetInsertPoint(vals);
-    const DynElem ve      = design_.dynarr_elem(type);
-    const auto    elem_lv = [&](llvm::Value* slot) {
-        LValue lv    = tmp_elem_lvalue(b_.CreateLoad(raw_ptr_ty(), slot), ve, b_.getInt64(0));
-        lv.is_string = ve.is_string;
+    // The two may differ in whether their elements have a z word.
+    const auto elem_lv = [&](llvm::Value* slot, const Guarded& map) {
+        const DynElem ve = design_.dynarr_elem(map.type);
+        LValue        lv = tmp_elem_lvalue(b_.CreateLoad(raw_ptr_ty(), slot), ve, b_.getInt64(0));
+        lv.is_string     = ve.is_string;
         return Guarded(lv);
     };
-    const Plane e_eq = lower_agg_eq(elem_lv(va), elem_lv(vb), et, mode);
+    const Plane e_eq = lower_agg_eq(elem_lv(va, lhs), elem_lv(vb, rhs), et, mode);
     const Plane acc  = lower_logical(
       Inst::Tag::Land, bit_plane(b_.CreateLoad(i1, must), b_.CreateLoad(i1, may)), true, e_eq, agg_eq_four(et, mode));
     llvm::Value* some = b_.CreateTrunc(may_of(acc, true), i1);

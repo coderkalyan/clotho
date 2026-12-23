@@ -92,18 +92,30 @@ namespace clotho::lower {
 
 using namespace slang::ast;
 
-// Raised when lowering meets a construct Clotho does not implement, or one it
-// refuses until the operator opts in (`Lowerer::refuse`). Caught at the top level
-// and turned into a Diagnostic carrying `code` and `origin`.
+// Raised when lowering cannot go on with a construct, for the reason it states.
+// Caught at a recovery point or at the top level and turned into a Diagnostic.
 //
 // The location travels as a span, not as text prepended to `message`: a
 // structured consumer needs the range, and a renderer can add the "file:line:col:"
 // prefix itself. `message` is therefore the bare complaint, with no location in it.
 struct LowerError {
-    std::string      message;
-    ir::SourceSpan   span;
-    std::string      code   = "unsupported-construct";
-    DiagnosticOrigin origin = DiagnosticOrigin::Unsupported;
+    LowerError(ErrorReason reason, std::string message, ir::SourceSpan span)
+      : reason(reason)
+      , message(std::move(message))
+      , span(span) {}
+
+    ErrorReason    reason;
+    std::string    message;
+    ir::SourceSpan span;
+
+    [[nodiscard]] Diagnostic diagnostic(Severity severity = Severity::Error) const {
+        return Diagnostic{ .severity = severity,
+                           .origin   = DiagnosticOrigin::Lowering,
+                           .reason   = reason,
+                           .code     = std::string(error_tag(reason)),
+                           .message  = message,
+                           .span     = span };
+    }
 };
 
 const ValueSymbol& canonical_value_symbol(const ValueSymbol& sym);
@@ -1495,8 +1507,8 @@ private:
 
     // Source extent of the construct currently being lowered, tracked at the
     // statement / expression / member-declaration dispatch boundaries so an
-    // unsupported-construct guard can point the user at the offending construct
-    // without every one of the ~290 `fail` sites threading a location by hand.
+    // guard can point the user at the offending construct without every site
+    // that raises an error threading a location by hand.
     // A range rather than a point so a diagnostic can highlight the whole
     // construct; `cur_loc()` is the start, for the runtime banner helpers.
     slang::SourceRange cur_range_{};
@@ -1512,13 +1524,12 @@ private:
     // source is one finding.
     void report_once(Severity sev, std::string code, std::string msg, ir::SourceSpan span);
 
-    [[noreturn]] void fail(std::string msg);
-
-    // fail() for a construct Clotho implements but refuses by default until the
-    // operator opts in (--allow-system, --allow-port-coercion). The diagnostic is
-    // not a gap, so it carries no `unsupported-construct` tag; `msg` names the
-    // flag that allows it.
-    [[noreturn]] void refuse(std::string msg);
+    // Each raises a LowerError at the current construct, named for its ErrorReason.
+    [[noreturn]] void illegal(std::string msg);
+    [[noreturn]] void unsupported(std::string msg);
+    [[noreturn]] void internal_error(std::string msg);
+    // `msg` names the flag that allows the construct.
+    [[noreturn]] void disabled(std::string msg);
 
     // Refuse, at `where`, a value of `width` bits that no LLVM integer can hold
     // (ir::max_integer_bits; a 4-state value takes twice its width), which would
@@ -1576,8 +1587,7 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            diags_.push_back(Diagnostic{
-              .severity = Severity::Error, .origin = e.origin, .code = e.code, .message = e.message, .span = e.span });
+            diags_.push_back(e.diagnostic());
             poisoned_ = true;
         }
     }
@@ -1824,10 +1834,10 @@ private:
 
     void emit_field_defaults(ir::Index lv, const slang::ast::Type& sv_type, ir::Builder& b, ir::SourceLoc l);
 
-    void emit_string_literal_array_store(ir::Index            lhs,
-                                         ir::Ref              type,
-                                         const ir::Type&      t,
-                                         std::string_view     text,
+    void emit_string_literal_array_store(ir::Index        lhs,
+                                         ir::Ref          type,
+                                         const ir::Type&  t,
+                                         std::string_view text,
                                          ir::Inst::Tag        tag,
                                          ir::Builder&         b,
                                          ir::SourceLoc        l,
@@ -2031,8 +2041,6 @@ private:
 
     void append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std::vector<uint8_t>& out);
 
-    bool has_heap_leaf(ir::Ref ty);
-
     bool is_scalar_element(ir::Ref ty);
 
     void emit_const_seed(ir::Index                   lhs,
@@ -2094,7 +2102,7 @@ private:
         uint64_t          prec_over_tick;
     };
 
-    // fail()'s text for a net delay of rise / fall / turn-off values.
+    // unsupported()'s text for a net delay of rise / fall / turn-off values.
     static constexpr std::string_view kNetDelayTriple =
       "net delay rise/fall/turn-off triples (wire #(a,b,c)) are not supported";
 
@@ -2104,7 +2112,7 @@ private:
 
     static bool is_modeled_net_kind(NetType::NetKind kind);
 
-    // fail()'s text for a net type is_modeled_net_kind refuses.
+    // unsupported()'s text for a net type is_modeled_net_kind refuses.
     static constexpr std::string_view kUnmodeledNetType =
       "unsupported net type (only wire/tri/uwire/wand/wor/tri0/tri1/supply0/supply1 are modeled)";
 
@@ -3329,7 +3337,7 @@ private:
 
     // Redirects assertion-expression operands to their Preponed shadows for the
     // extent of one atom. Scoped rather than a bare flag because lower_predicate
-    // can fail() out of the middle of an expression.
+    // can throw a LowerError out of the middle of an expression.
     struct SampledScope {
         Lowerer& owner;
         bool     saved;
@@ -3392,8 +3400,8 @@ private:
     };
 
     // Publishes the monitor's rings for the extent of its root evaluation. Scoped
-    // for the same reason SampledScope is: eval_atom can fail() out of the middle
-    // of an expression.
+    // for the same reason SampledScope is: eval_atom can throw a LowerError out of
+    // the middle of an expression.
     struct HistoryScope {
         Lowerer&    owner;
         SvaHistory* saved;
@@ -4591,7 +4599,7 @@ private:
 
     IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, ir::Builder& b);
 
-    void check_subroutine_nba_target(const Expression& lhs);
+    void check_subroutine_nba_target(const Expression& lhs, bool through_handle = false);
 
     ir::Index lower_assign(const AssignmentExpression& a, ir::Builder& b);
 
@@ -5081,8 +5089,8 @@ private:
                 // TODO: a stream whose operand does not divide into whole
                 // destination elements. Realigning across a granule boundary needs
                 // a bit-level buffer, not this shift-and-resize walk.
-                fail("streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
-                     "-bit elements is not supported (not a whole number of elements)");
+                unsupported("streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
+                            "-bit elements is not supported (not a whole number of elements)");
             }
             for (uint32_t k = 0; k < w / g; ++k) {
                 const uint32_t lsb  = w - (k + 1) * g;
@@ -5367,7 +5375,7 @@ private:
             return lower_predicate(*cond.expr, b);
         };
         if (conds.empty()) {
-            fail("internal: empty cond_predicate"); // slang guarantees at least one condition.
+            internal_error("internal: empty cond_predicate"); // slang guarantees at least one condition.
         }
         ir::Index acc = lower_one(conds.front());
         for (const auto& cond : conds.subspan(1)) {
@@ -5774,6 +5782,8 @@ private:
     static bool is_global_scope(const Scope* scope);
 
     static std::optional<ir::DpiCType> dpi_ctype(const slang::ast::Type& type);
+    static bool                        is_dpi_result_type(const slang::ast::Type& type);
+    static bool                        is_dpi_aggregate_type(const slang::ast::Type& type);
 
     void build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id);
 
@@ -5919,7 +5929,7 @@ private:
                                   ir::SourceLoc             l,
                                   ir::SourceSpan            handle_span = {});
 
-    bool stub_eligible(const SubroutineSymbol& sub) const;
+    bool stub_eligible(const SubroutineSymbol& sub, ErrorReason reason) const;
 
     void emit_unsupported_body_stub(const SubroutineSymbol& sub,
                                     const LowerError&       e,
@@ -6230,7 +6240,14 @@ private:
         uint64_t cardinality = 0;
     };
 
-    int64_t cover_const(const Expression& e, const char* what);
+    // What kind of expression a folded value is: LRM 19.5 restricts the variables a
+    // covergroup_expression may name, and an option value is not one.
+    enum class CoverExpr : uint8_t { Covergroup, Option };
+
+    int64_t cover_const(const Expression& e, const char* what, CoverExpr kind);
+
+    // Raise illegal() when `e` names a variable a covergroup_expression may not.
+    void require_covergroup_expression(const Expression& e, const char* what);
 
     std::string cover_const_string(const Expression& e, const char* what);
 

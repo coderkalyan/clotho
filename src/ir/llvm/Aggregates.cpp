@@ -11,24 +11,49 @@ llvm::StructType* DesignEmitter::agg_leaf_slot_ty(Ref type) {
     return slot_type(w, four, lay.may_z);
 }
 
-// One StructType per list of field types, not per struct type or per use. If field types
-// differ between instances of a definition, their state struct splits and a virtual interface
-// handle reading the representative's layout reads the wrong instance's record.
+// An unpacked struct has one StructType per list of field types, not per struct type or per use.
+// If field types differ between instances of a definition, their state struct splits and a virtual
+// interface handle reading the representative's layout reads the wrong instance's record.
+llvm::StructType* DesignEmitter::members_ty(Ref type) {
+    // Asked for on every access to a member, so the members are walked once.
+    const auto key = static_cast<uint32_t>(type);
+    if (const auto it = members_tys_.find(key); it != members_tys_.end()) {
+        return it->second;
+    }
+    const MemberLayout&      members = storage_.members(type);
+    std::vector<llvm::Type*> fields;
+    fields.reserve(members.layout().size());
+    if (members.has_descriptor()) {
+        fields.push_back(raw_ptr_ty());
+    }
+    for (uint32_t k = 0; k < members.size(); ++k) {
+        fields.push_back(agg_storage_ty(members[k].type));
+    }
+    llvm::StructType* st = nullptr;
+    if (members.has_descriptor()) {
+        st = storage_struct(members.layout(), fields, "clotho.class.body");
+    } else {
+        const auto [it, fresh] = agg_struct_tys_.try_emplace(std::move(fields), nullptr);
+        if (fresh) {
+            it->second = storage_struct(members.layout(), it->first, "clotho.agg");
+        }
+        st = it->second;
+    }
+    members_tys_.emplace(key, st);
+    return st;
+}
+
+uint32_t DesignEmitter::member_element(Ref type, uint32_t member) {
+    return element_of(members_ty(type), storage_.members(type).field(member));
+}
+
 llvm::Type* DesignEmitter::agg_storage_ty(Ref type) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         return llvm::ArrayType::get(agg_storage_ty(t.element), array_dim(t));
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        std::vector<llvm::Type*> fields;
-        for (const Field& f : mod_.pool.struct_fields(t.fields_id)) {
-            fields.push_back(agg_storage_ty(f.type));
-        }
-        const auto [it, fresh] = agg_struct_tys_.try_emplace(std::move(fields), nullptr);
-        if (fresh) {
-            it->second = llvm::StructType::create(ctx_, it->first, "clotho.agg");
-        }
-        return it->second;
+        return members_ty(type);
     }
     if (t.kind == Type::Kind::String) {
         return str_slot_ty();
@@ -43,16 +68,13 @@ llvm::Type* DesignEmitter::agg_storage_ty(Ref type) {
 // LRM 8.8: power-on initialization. Caller has already zeroed the block; this writes X
 // into 4-state leaves only.
 void BodyEmitter::emit_class_body_init(Ref class_ref, llvm::Value* body_ptr) {
-    const Type&               t       = std::get<Type>(mod_.pool.get(class_ref));
-    llvm::Type*               root_ty = design_.class_body_ty(class_ref);
+    llvm::StructType*         root_ty = design_.members_ty(class_ref);
     std::vector<llvm::Value*> path;
-    const uint32_t            hdr = class_header_words(class_ref);
-    uint32_t                  f   = 0;
-    for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-        path.push_back(b_.getInt32(hdr + f++));
-        emit_agg_init(fld.type, body_ptr, path, root_ty, /*object_body=*/true);
+    design_.for_each_member(class_ref, [&](const Field& property, uint32_t element) {
+        path.push_back(b_.getInt32(element));
+        emit_agg_init(property.type, body_ptr, path, root_ty, /*object_body=*/true);
         path.pop_back();
-    }
+    });
 }
 
 // One memcpy when no leaf owns heap; otherwise a per-leaf deep copy to avoid
@@ -62,7 +84,7 @@ void BodyEmitter::emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref 
         emit_agg_deep_copy(type, dst, src, { .at = SourceText{ .where = "<unknown>" }, .changed = nullptr });
         return;
     }
-    emit_agg_bytes_copy(dst, src, design_.agg_storage_ty(type), nullptr);
+    emit_agg_bytes_copy(dst, src, storage_.extent(type), nullptr);
 }
 
 void DesignEmitter::fill_agg_leaf(LValueInfo& lv) {
@@ -106,12 +128,11 @@ void DesignEmitter::collect_static_leaves(Ref type, std::vector<uint32_t>& path,
         return;
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        uint32_t f = 0;
-        for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-            path.push_back(f++);
-            collect_static_leaves(fld.type, path, out);
+        for_each_member(type, [&](const Field& member, uint32_t element) {
+            path.push_back(element);
+            collect_static_leaves(member.type, path, out);
             path.pop_back();
-        }
+        });
         return;
     }
     AggLeaf leaf;
@@ -134,12 +155,12 @@ bool Emitter::is_leaf_type(Ref type) const {
 }
 
 Guarded DesignEmitter::agg_member(Guarded lv, uint32_t field_index) {
-    const Ref   struct_type = lv.type;
-    const Type& st          = std::get<Type>(mod_.pool.get(struct_type));
-    lv.type                 = mod_.pool.struct_fields(st.fields_id)[field_index].type;
-    // Skip the vtable header (LLVM field 0); logical field paths stay 0-based.
-    const bool off_body = lv.path.empty();
-    lv.path.push_back({ PathStep::Kind::Field, b_.getInt32(field_index + class_header_words(struct_type)) });
+    const Ref           struct_type = lv.type;
+    const bool          off_body    = lv.path.empty();
+    const MemberLayout& members     = storage_.members(struct_type);
+    lv.type                         = members[field_index].type;
+    lv.path.push_back({ PathStep::Kind::Field,
+                        b_.getInt32(element_of(members_ty(struct_type), members.field(field_index))) });
     // LRM 9.4.2: change notifiers resolved here, the one member-GEP chokepoint.
     // Descending into an aggregate property keeps the notifier: a store to any
     // member is a change of the property (LRM 9.4.2.2).
@@ -216,12 +237,11 @@ void BodyEmitter::emit_agg_init(Ref                        type,
         return;
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        uint32_t f = 0;
-        for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-            path.push_back(b_.getInt32(f++));
-            emit_agg_init(fld.type, base, path, root_ty, object_body);
+        design_.for_each_member(type, [&](const Field& member, uint32_t element) {
+            path.push_back(b_.getInt32(element));
+            emit_agg_init(member.type, base, path, root_ty, object_body);
             path.pop_back();
-        }
+        });
         return;
     }
     std::vector<llvm::Value*> idx;
@@ -276,12 +296,11 @@ void BodyEmitter::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm:
         return;
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        uint32_t f = 0;
-        for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-            path.push_back(b_.getInt32(f++));
-            emit_agg_deinit(fld.type, base, path, root_ty);
+        design_.for_each_member(type, [&](const Field& member, uint32_t element) {
+            path.push_back(b_.getInt32(element));
+            emit_agg_deinit(member.type, base, path, root_ty);
             path.pop_back();
-        }
+        });
         return;
     }
     const bool is_str    = t.kind == Type::Kind::String;
@@ -327,7 +346,7 @@ void BodyEmitter::emit_agg_deep_copy_at(Ref                        type,
         return b_.CreateInBoundsGEP(root_ty, base, idx);
     };
     if (!has_heap_leaf(type)) {
-        emit_agg_bytes_copy(sub_ptr(dst), sub_ptr(src), design_.agg_storage_ty(type), copy.changed);
+        emit_agg_bytes_copy(sub_ptr(dst), sub_ptr(src), storage_.extent(type), copy.changed);
         return;
     }
     const Type& t = std::get<Type>(mod_.pool.get(type));
@@ -340,12 +359,11 @@ void BodyEmitter::emit_agg_deep_copy_at(Ref                        type,
         return;
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        uint32_t f = 0;
-        for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-            path.push_back(b_.getInt32(f++));
-            emit_agg_deep_copy_at(fld.type, dst, src, path, root_ty, copy);
+        design_.for_each_member(type, [&](const Field& member, uint32_t element) {
+            path.push_back(b_.getInt32(element));
+            emit_agg_deep_copy_at(member.type, dst, src, path, root_ty, copy);
             path.pop_back();
-        }
+        });
         return;
     }
     llvm::Value* d = sub_ptr(dst);
@@ -370,9 +388,9 @@ void BodyEmitter::note_changed(llvm::Value* changed, llvm::Value* differs) {
     b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt1Ty(), changed), differs), changed);
 }
 
-void BodyEmitter::emit_agg_bytes_copy(llvm::Value* dst, llvm::Value* src, llvm::Type* storage, llvm::Value* changed) {
-    const auto sz = env_->llmod.getDataLayout().getTypeAllocSize(storage);
-    const auto al = env_->llmod.getDataLayout().getABITypeAlign(storage);
+void BodyEmitter::emit_agg_bytes_copy(llvm::Value* dst, llvm::Value* src, Extent extent, llvm::Value* changed) {
+    const uint64_t    sz = extent.bytes;
+    const llvm::Align al(extent.align);
     if (changed != nullptr) {
         auto cmp = rt_fn("memcmp", b_.getInt32Ty(), { raw_ptr_ty(), raw_ptr_ty(), b_.getInt64Ty() });
         note_changed(changed, b_.CreateICmpNE(b_.CreateCall(cmp, { dst, src, b_.getInt64(sz) }), b_.getInt32(0)));
@@ -403,12 +421,11 @@ llvm::Constant* Emitter::const_leaf(llvm::StructType*        slot_ty,
     if (has_z) {
         fields.push_back(llvm::ConstantInt::get(ctx_, xz & ~val));
     }
-    return llvm::ConstantStruct::get(slot_ty, fields);
+    return storage_const(slot_ty, fields);
 }
 
-// Decodes the planes at `cursor` into a constant of `storage`, the layout of `type` in the
-// signal being initialized.
-llvm::Constant* Emitter::const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor) {
+// Decodes the planes at `cursor` into a constant of `storage`, which is agg_storage_ty(type).
+llvm::Constant* DesignEmitter::const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::UnpackedArray) {
         auto*                        at = llvm::cast<llvm::ArrayType>(storage);
@@ -422,24 +439,23 @@ llvm::Constant* Emitter::const_agg(Ref type, llvm::Type* storage, std::span<cons
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
         auto*                        st = llvm::cast<llvm::StructType>(storage);
         std::vector<llvm::Constant*> fields;
-        uint32_t                     f = 0;
-        for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-            fields.push_back(const_agg(fld.type, st->getElementType(f++), cursor));
-        }
-        return llvm::ConstantStruct::get(st, fields);
+        for_each_member(type, [&](const Field& member, uint32_t element) {
+            fields.push_back(const_agg(member.type, st->getElementType(element), cursor));
+        });
+        return storage_const(st, fields);
     }
     const Layout   lay  = mod_.pool.layout(type);
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
     const bool     four = lay.domain == Domain::Four;
     const uint32_t used = (four ? 2u : 1u) * plane_bytes(w);
     auto* const     slot = llvm::cast<llvm::StructType>(storage);
-    llvm::Constant* leaf = const_leaf(slot, w, four, /*has_z=*/slot->getNumElements() > 1, cursor.subspan(0, used));
+    llvm::Constant* leaf = const_leaf(slot, w, four, lay.may_z, cursor.subspan(0, used));
     cursor = cursor.subspan(used);
     return leaf;
 }
 
 // The pool holds constant planes leaf-major; each leaf decodes into this signal's slot layout.
-llvm::Constant* Emitter::const_data_init(const SignalSlot& s, Ref const_data) {
+llvm::Constant* DesignEmitter::const_data_init(const SignalSlot& s, Ref const_data) {
     std::span<const uint8_t> img = mod_.pool.bytes(const_data);
     return const_agg(s.ir_type, s.storage_ty, img);
 }
@@ -469,7 +485,7 @@ llvm::Constant* DesignEmitter::slot_const(const SignalSlot& s) {
     if (s.has_z) {
         fields.push_back(init_z_plane(s));
     }
-    return llvm::ConstantStruct::get(s.slot_ty, fields);
+    return storage_const(s.slot_ty, fields);
 }
 
 void BodyEmitter::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee) {
@@ -514,11 +530,28 @@ void BodyEmitter::emit_array_init(const SignalSlot& s) {
 }
 
 bool DesignEmitter::same_layout(Ref a, Ref b) {
-    if (needs_agg_storage(a) || needs_agg_storage(b)) {
-        return agg_storage_ty(a) == agg_storage_ty(b);
+    if ((needs_agg_storage(a) || needs_agg_storage(b)) && agg_storage_ty(a) != agg_storage_ty(b)) {
+        return false;
     }
     // The place of a slice of a plain array has the type of the whole array.
-    return agg_leaf_slot_ty(leaf_type(a)) == agg_leaf_slot_ty(leaf_type(b));
+    const Ref   la = leaf_type(a);
+    const Ref   lb = leaf_type(b);
+    const Type& ta = std::get<Type>(mod_.pool.get(la));
+    const Type& tb = std::get<Type>(mod_.pool.get(lb));
+    if (is_handle_type(la) || is_handle_type(lb)) {
+        return is_handle_type(la) && is_handle_type(lb) && same_layout(ta.element, tb.element);
+    }
+    if (contains_struct(la)) {
+        return std::ranges::equal(mod_.pool.struct_fields(ta.fields_id),
+                                  mod_.pool.struct_fields(tb.fields_id),
+                                  [&](const Field& x, const Field& y) { return same_layout(x.type, y.type); });
+    }
+    return agg_leaf_slot_ty(la) == agg_leaf_slot_ty(lb);
+}
+
+llvm::Value* BodyEmitter::container_ptr(const Guarded& g, Ref as, HandleUse use) {
+    assert(design_.same_layout(g.type, as) && "a container handed over whole has the reader's layout (mark_never_z)");
+    return lv_handle_ptr(g, use);
 }
 
 // Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).
@@ -541,6 +574,7 @@ llvm::GlobalVariable* DesignEmitter::agg_sink_global(Ref type) {
     auto*       gv = new llvm::GlobalVariable(env_->llmod, st, /*isConstant=*/false,
                                               llvm::GlobalValue::InternalLinkage,
                                               agg_proto_const(type, st), "clotho.agg.sink");
+    align_storage(gv);
     env_->agg_sinks.emplace(key, gv);
     return gv;
 }
@@ -568,7 +602,7 @@ llvm::Value* BodyEmitter::agg_place_ptr(const Guarded& g, Ref type) {
         std::vector<llvm::Value*> path;
         emit_agg_deinit(type, sink, path, design_.agg_storage_ty(type));
     }
-    const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(type));
+    const uint64_t size = storage_.extent(type).bytes;
     b_.CreateMemCpy(sink, llvm::MaybeAlign(), design_.agg_proto_global(type), llvm::MaybeAlign(),
                     b_.getInt64(size));
     b_.CreateBr(cont);
@@ -599,10 +633,10 @@ void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, cons
     if (has_heap_leaf(type)) {
         emit_agg_deep_copy(type, dst, src, { .at = at, .changed = changed });
     } else if (needs_agg_storage(type) || !is_agg_abi(type)) {
-        emit_agg_bytes_copy(dst, src, design_.agg_storage_ty(type), changed);
+        emit_agg_bytes_copy(dst, src, storage_.extent(type), changed);
     } else {
-        llvm::StructType* const slot = design_.agg_leaf_slot_ty(leaf_type(dlv.type));
-        emit_agg_bytes_copy(dst, src, llvm::ArrayType::get(slot, array_leaf_count(info.type)), changed);
+        const Extent leaf = storage_.extent(leaf_type(dlv.type));
+        emit_agg_bytes_copy(dst, src, { array_leaf_count(info.type) * leaf.bytes, leaf.align }, changed);
     }
     vcd_touch_lvalue(dlv, array_leaf_count(info.type));
     if (!waited) {

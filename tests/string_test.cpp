@@ -7,6 +7,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -1596,13 +1597,17 @@ void check_rejected(std::string_view source, std::string_view needle) {
 // whitelists StringType) but LRM Table 11-1 makes it illegal; Clotho rejects it
 // (docs/LRM_NOTES.md, note 17).
 TEST_CASE("logical negation of a string is rejected") {
-    check_rejected(R"(
+    const LowerResult r = lower_text(R"(
         module m;
             string s;
             reg r;
             initial r = !s;
         endmodule
-    )", "logical negation of a string is not legal (LRM Table 11-1)");
+    )");
+    const Diagnostic& error =
+      clotho::test::check_error(r, ErrorReason::Illegal, "logical negation of a string is not legal (LRM Table 11-1)");
+    CHECK(error.code == "illegal-construct");
+    CHECK(error.rendered.find("[illegal-construct]") != std::string::npos);
 }
 
 // A negative runtime replication multiplier is an ILLEGAL value, not a defined

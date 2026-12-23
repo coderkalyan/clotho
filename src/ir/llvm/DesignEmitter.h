@@ -76,7 +76,7 @@ private:
 
     llvm::Constant* elem_proto_const(const DynElem& e);
 
-    void collect_elem_leaves(Ref type, uint64_t base, llvm::Type* storage, std::vector<llvm::Constant*>& out);
+    void collect_elem_leaves(Ref type, uint64_t base, std::vector<llvm::Constant*>& out);
 
     llvm::ConstantStruct* elem_ops_init(Ref elem_type);
     llvm::Constant*       elem_ops_for(Ref elem_type);
@@ -88,9 +88,24 @@ private:
 
     llvm::StructType* agg_leaf_slot_ty(Ref type);
 
+    // Of a variable of type `type`: how LLVM spells storage_.extent(type).
     llvm::Type* agg_storage_ty(Ref type);
 
-    llvm::StructType* class_body_ty(Ref class_ref);
+    // Of the members of an unpacked struct, or of the object of a class: storage_.members(type).
+    llvm::StructType* members_ty(Ref type);
+
+    // The place of a member in members_ty(type).
+    uint32_t member_element(Ref type, uint32_t member);
+
+    // Calls visit(member, member_element) for each member, in declaration order.
+    template <class Visit>
+    void for_each_member(Ref type, const Visit& visit) {
+        const MemberLayout&  members = storage_.members(type);
+        const StorageStruct& st      = decls_.storage.at(members_ty(type));
+        for (uint32_t k = 0; k < members.size(); ++k) {
+            visit(members[k], st.element_of[members.field(k)]);
+        }
+    }
 
     llvm::GlobalVariable* class_desc_global(Ref class_ref);
 
@@ -98,6 +113,7 @@ private:
 
     // -- Per-class trace map --
 
+    bool is_gc_container(Ref type);
     bool holds_gc_container(Ref type);
 
     std::vector<uint32_t> class_handle_offsets(Ref class_ref);
@@ -110,7 +126,7 @@ private:
 
     // -- Container roots --
 
-    void collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage,
+    void collect_gc_containers(Ref type, uint64_t base,
                                std::vector<GcContainer>& out);
     void fill_agg_leaf(LValueInfo& lv);
 
@@ -223,8 +239,6 @@ private:
     uint32_t program_inst_of(uint32_t proc_index) const;
 
     // -- Precise global roots --
-
-    void signal_gc_containers(const SignalSlot& s, uint64_t base, std::vector<GcContainer>& out);
 
     llvm::Constant* gc_roots_global(llvm::Constant*                 base,
                                     const std::vector<uint32_t>&    offsets,
@@ -402,11 +416,14 @@ private:
 
     llvm::Constant* scope_state_initializer(const Anchor& a);
 
+    llvm::Constant* const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor);
+    llvm::Constant* const_data_init(const SignalSlot& s, Ref const_data);
     llvm::Constant* slot_const(const SignalSlot& s);
 
     llvm::GlobalVariable* agg_sink_global(Ref type);
 
-    // Whether whole aggregates of two types that differ at most in z have the same bytes.
+    // Whether whole aggregates of two types that differ at most in z have the same bytes, and
+    // so do the elements of containers of the two types or in them.
     bool same_layout(Ref a, Ref b);
 
     // -- Leaves --
@@ -747,8 +764,10 @@ private:
     llvm::ArrayType*        nba_blocks_ty_        = nullptr;
     llvm::GlobalVariable*   block_head_gv_        = nullptr;    // ptr: first pending block's descriptor
 
-    // Memoized unpacked-struct storage mirror per field-type list (see agg_storage_ty).
+    // Memoized unpacked-struct storage mirror per field-type list (see members_ty).
     std::map<std::vector<llvm::Type*>, llvm::StructType*> agg_struct_tys_;
+    // members_ty of each struct and class, by Ref.
+    ankerl::unordered_dense::map<uint32_t, llvm::StructType*> members_tys_;
 };
 
 } // namespace clotho::ir::backend

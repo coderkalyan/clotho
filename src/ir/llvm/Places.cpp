@@ -68,7 +68,7 @@ const Guarded& BodyEmitter::path_root(Index i) const {
     }
     const std::optional<Guarded>& root = member_.lvals[static_cast<uint32_t>(i)];
     if (!root.has_value()) {
-        throw BackendError{ "internal: operand used as a place was lowered as a value" };
+        throw BackendError{ ErrorReason::Internal, "internal: operand used as a place was lowered as a value" };
     }
     return *root;
 }
@@ -77,7 +77,7 @@ const Guarded& BodyEmitter::path_root(Index i) const {
 Guarded BodyEmitter::packed_place(Guarded lv, Index at, Index offset, uint32_t width, BoundsWhat what) {
     if (lv.is_string) {
         // String indexing lowers to StrGetc / StrPutc in the frontend.
-        throw BackendError{ "internal: string value in a packed select" };
+        throw BackendError{ ErrorReason::Internal, "internal: string value in a packed select" };
     }
     llvm::Value* const cbase        = lv.bit_off != nullptr ? lv.bit_off : b_.getInt64(0);
     const uint32_t     cwidth       = lv.width;
@@ -135,7 +135,7 @@ Guarded BodyEmitter::fixed_elem_place(Guarded lv, Index at, const ElemSelect& es
 
 Guarded BodyEmitter::slice_place(Guarded lv, const ArrSlice& as) {
     if (lv.is_agg) {
-        throw BackendError{ "aggregate-element unpacked-array slice not supported" };
+        throw BackendError{ ErrorReason::Unsupported, "aggregate-element unpacked-array slice not supported" };
     }
     lv.select_position(b_, PathStep::Kind::Slice, b_.getInt32(as.first_pos));
     return lv;

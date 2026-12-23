@@ -387,7 +387,7 @@ Plane BodyEmitter::lower_net_res(Index i) {
             rmay  = b_.CreateOr(d1, b_.CreateOr(dx, dz));
             break;
         default:
-            throw BackendError{ "lower_net_res: not a resolution tag" };
+            throw BackendError{ ErrorReason::Internal, "internal: lower_net_res: not a resolution tag" };
     }
     return packed(rmust, rmay, dz);
 }
@@ -465,7 +465,7 @@ Plane Emitter::real_plane(llvm::Value* fp) {
 
 llvm::Value* Emitter::fp_of(Plane a) {
     if (a.fp == nullptr) {
-        throw BackendError{ "internal: real op on a non-real value" };
+        throw BackendError{ ErrorReason::Internal, "internal: real op on a non-real value" };
     }
     return a.fp;
 }
@@ -689,7 +689,7 @@ Plane BodyEmitter::lower_real_math_unary(Index i) {
         case O::Hypot:
             break;
     }
-    throw BackendError{ "internal: two-operand routine on RealMathUnary" };
+    throw BackendError{ ErrorReason::Internal, "internal: two-operand routine on RealMathUnary" };
 }
 
 Plane BodyEmitter::lower_real_math_binary(Index i) {
@@ -706,7 +706,7 @@ Plane BodyEmitter::lower_real_math_binary(Index i) {
         case O::Hypot:
             return real_plane(libm_call("hypot", x, y));
         default:
-            throw BackendError{ "internal: one-operand routine on RealMathBinary" };
+            throw BackendError{ ErrorReason::Internal, "internal: one-operand routine on RealMathBinary" };
     }
 }
 
@@ -1187,29 +1187,9 @@ Plane BodyEmitter::lower_shift(Inst::Tag tag, Plane a, bool a_four, Plane amt, b
 }
 
 bool Emitter::agg_eq_four(Ref type, AggEqMode mode) {
-    if (mode == AggEqMode::Case) {
-        return false;
-    }
-    const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        for (const auto& f : mod_.pool.struct_fields(t.fields_id)) {
-            if (agg_eq_four(f.type, mode)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    switch (t.kind) {
-        case Type::Kind::UnpackedArray:
-            return agg_eq_four(t.element, mode);
-        case Type::Kind::String:
-        case Type::Kind::Queue:
-        case Type::Kind::DynArray:
-        case Type::Kind::Assoc:
-            return true;
-        default:
-            return value_type_of(mod_.pool, type).four_state;
-    }
+    return mode != AggEqMode::Case && types::any_leaf(mod_.pool, type, [&](Ref leaf) {
+        return has_heap_leaf(leaf) || value_type_of(mod_.pool, leaf).four_state;
+    });
 }
 
 // LRM 11.2.2, 11.4.5.
@@ -1247,7 +1227,7 @@ Plane BodyEmitter::lower_agg_eq(const Guarded& lhs, const Guarded& rhs, Ref type
         return known(bit_plane(bit, bit), true);
     }
     if (t.kind == Type::Kind::Queue || t.kind == Type::Kind::DynArray) {
-        return known(emit_container_eq_loop(lhs, rhs, type, design_.dynarr_elem(type), mode), true);
+        return known(emit_container_eq_loop(lhs, rhs, type, mode), true);
     }
     if (t.kind == Type::Kind::Assoc) {
         return known(emit_assoc_eq_loop(lhs, rhs, type, mode), true);

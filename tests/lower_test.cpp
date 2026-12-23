@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "Lower.h"
+#include "Refusal.h"
 
 using namespace clotho;
 
@@ -1625,9 +1626,7 @@ TEST_CASE("source the LRM makes illegal is refused, not warned about") {
     // designs that use them (br_gh79, br_gh62, parameter_override_invalid1/7)
     // expect a compile failure.
     const auto refused = [](std::string_view source, std::string_view needle) {
-        const LowerResult r = lower_text(source);
-        CHECK_FALSE(r.ok);
-        CHECK_MESSAGE(r.diagnostic_text().find(needle) != std::string::npos, r.diagnostic_text());
+        clotho::test::check_error(lower_text(source), ErrorReason::Illegal, needle);
     };
     // LRM 5.7.1: an underscore is legal anywhere in a number except as its first
     // character.
@@ -1643,9 +1642,7 @@ TEST_CASE("source the LRM makes illegal is refused, not warned about") {
 
 TEST_CASE("legal source slang elaborates differently from the LRM is refused") {
     const auto refused = [](std::string_view source, std::string_view needle) {
-        const LowerResult r = lower_text(source);
-        CHECK_FALSE(r.ok);
-        CHECK_MESSAGE(r.diagnostic_text().find(needle) != std::string::npos, r.diagnostic_text());
+        clotho::test::check_error(lower_text(source), ErrorReason::Unsupported, needle);
     };
     // LRM 23.10.1: P would be 3; slang keeps the first override, 2.
     refused("module c #(parameter P = 1); endmodule\n"
@@ -1659,6 +1656,18 @@ TEST_CASE("legal source slang elaborates differently from the LRM is refused") {
             "`pragma protect end_protected\n"
             "endmodule",
             "protected envelopes cannot be decrypted");
+    // LRM 20.7: an out-of-range dimension argument returns 'x.
+    refused("module m; int a[3]; initial $display($size(a, 5)); endmodule", "not a valid dimension");
+    // LRM 10.9, 7.6: a queue's element count is checked when the assignment runs.
+    refused("module m; byte a, b, q[$]; initial '{a, b} = q; endmodule", "cannot be assigned from dynamic arrays");
+    // LRM 18.3: a constraint may compare strings that hold no random variable.
+    refused("class C; rand int x; string s; constraint c { (s == \"a\") -> x == 1; } endclass\n"
+            "module m; C c = new; endmodule",
+            "not valid in a constraint");
+    // A.2.2.3: the delay grammar derives `#1step`.
+    refused("module m; initial #1step $display(1); endmodule", "timing control on a statement");
+    // A limit on the size of a value (LRM 6.9.1).
+    refused("module m; initial $display({20000000{1'b1}}); endmodule", "maximum vector width");
 }
 
 // -- Values wider than an LLVM integer --
@@ -1674,7 +1683,7 @@ TEST_CASE("a value too wide for an LLVM integer is refused where its width is in
     // at the given line and column (1-based; the source starts with a newline).
     const auto refused_at = [](std::string_view src, uint32_t line, uint32_t column) {
         const LowerResult r = lower_text(src);
-        CHECK_FALSE(r.ok);
+        clotho::test::check_error(r, ErrorReason::Unsupported, "too wide");
         const auto error = std::find_if(r.diagnostics.begin(), r.diagnostics.end(), [](const Diagnostic& d) {
             return d.severity == Severity::Error && d.message.find("too wide") != std::string::npos;
         });
