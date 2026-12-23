@@ -373,6 +373,10 @@ struct Process {
     // initial nor an always procedure and runs after the drain has ended (a child
     // pushed there could never be resumed). Read by check_spawn_roots.
     bool spawn_root = false;
+    // Drives the net that an event control over an expression waits on (Lowerer::synth_event_net).
+    // The backend evaluates it at each change of an operand rather than queueing it, so that the
+    // net changes while the write that changed it is still running (LRM 9.4.2).
+    bool event_net = false;
     // Full source extent of the AST construct that produced this process (the
     // continuous assign, always block, ...). A span rather than a point because
     // this is what an editor highlights and what an inferred-hardware hint

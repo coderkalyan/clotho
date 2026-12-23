@@ -535,7 +535,7 @@ UnitDemand analyze_unit(const Design& design, uint32_t ui, const Scope& scope) {
         const Process& p = u.processes[k];
         scanner.scan(p.ir, body[k]);
         bool ok = body[k].comb_shape && body[k].nb_writes.empty() && p.activation == Activation::Always &&
-                  !p.wait_events.empty();
+                  !p.wait_events.empty() && !p.event_net;
         for (const WaitEvent& w : p.wait_events) {
             ok = ok && w.edge == Edge::Any && w.handle == kNoWaitHandle && w.inst == kNoWaitHandle;
         }

@@ -213,6 +213,8 @@ private:
     llvm::IntegerType* sta_word_ty();
 
     bool subscribed_statically(uint32_t k) const;
+
+    void classify_event_nets();
     bool waits_at_head(uint32_t k) const;
 
     void fill_instance_records(const std::vector<llvm::Function*>& procs);

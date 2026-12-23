@@ -36,6 +36,12 @@ struct StorageStruct {
     void     pad(uint64_t bytes, llvm::LLVMContext& ctx);
 };
 
+// The functions of root that evaluate event nets (sched/EventNets.cpp).
+struct EventNetFns {
+    llvm::Function* visit   = nullptr; // (wake): an operand of the net changed
+    llvm::Function* release = nullptr; // (): evaluates the nets held since the last hold
+};
+
 struct RuntimeDecls {
     // Every type made by Emitter::storage_struct.
     ankerl::unordered_dense::segmented_map<const llvm::StructType*, StorageStruct> storage;
@@ -119,6 +125,8 @@ struct RuntimeDecls {
     llvm::Function*                     inertial_cb_tramp = nullptr;
 
     llvm::Function*                     active_next_fn    = nullptr;
+
+    EventNetFns event_net_fns;
 
     llvm::GlobalVariable*               pend_record_gv     = nullptr;
 
