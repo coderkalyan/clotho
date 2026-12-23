@@ -530,11 +530,28 @@ void BodyEmitter::emit_array_init(const SignalSlot& s) {
 }
 
 bool DesignEmitter::same_layout(Ref a, Ref b) {
-    if (needs_agg_storage(a) || needs_agg_storage(b)) {
-        return agg_storage_ty(a) == agg_storage_ty(b);
+    if ((needs_agg_storage(a) || needs_agg_storage(b)) && agg_storage_ty(a) != agg_storage_ty(b)) {
+        return false;
     }
     // The place of a slice of a plain array has the type of the whole array.
-    return agg_leaf_slot_ty(leaf_type(a)) == agg_leaf_slot_ty(leaf_type(b));
+    const Ref   la = leaf_type(a);
+    const Ref   lb = leaf_type(b);
+    const Type& ta = std::get<Type>(mod_.pool.get(la));
+    const Type& tb = std::get<Type>(mod_.pool.get(lb));
+    if (is_handle_type(la) || is_handle_type(lb)) {
+        return is_handle_type(la) && is_handle_type(lb) && same_layout(ta.element, tb.element);
+    }
+    if (contains_struct(la)) {
+        return std::ranges::equal(mod_.pool.struct_fields(ta.fields_id),
+                                  mod_.pool.struct_fields(tb.fields_id),
+                                  [&](const Field& x, const Field& y) { return same_layout(x.type, y.type); });
+    }
+    return agg_leaf_slot_ty(la) == agg_leaf_slot_ty(lb);
+}
+
+llvm::Value* BodyEmitter::container_ptr(const Guarded& g, Ref as, HandleUse use) {
+    assert(design_.same_layout(g.type, as) && "a container handed over whole has the reader's layout (mark_never_z)");
+    return lv_handle_ptr(g, use);
 }
 
 // Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).
