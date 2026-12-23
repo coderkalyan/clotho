@@ -1416,13 +1416,10 @@ struct ScanfInfo {
     Index source;
     // Output lvalue operands, one per conversion, in order.
     ExtraRun<Index> args;
-    // First extra word of the packed conversion characters, one byte per output in
-    // `args`: the conversion each is scanned by (`d`, `s`, ...).
-    ExtraIndex convs;
 
     // The outputs are walked before the source.
     static constexpr auto fields =
-      std::tuple{ &ScanfInfo::fmt, &ScanfInfo::fmt_len, &ScanfInfo::args, &ScanfInfo::source, &ScanfInfo::convs };
+      std::tuple{ &ScanfInfo::fmt, &ScanfInfo::fmt_len, &ScanfInfo::args, &ScanfInfo::source };
 };
 
 // Extra payload for `fread_mem`: $fread(mem, fd[, start[, count]]) reads raw bytes

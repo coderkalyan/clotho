@@ -1824,14 +1824,13 @@ private:
 
     void emit_field_defaults(ir::Index lv, const slang::ast::Type& sv_type, ir::Builder& b, ir::SourceLoc l);
 
-    void emit_string_literal_array_store(ir::Index        lhs,
-                                         ir::Ref          type,
-                                         const ir::Type&  t,
-                                         std::string_view text,
-                                         ir::Inst::Tag        tag,
-                                         ir::Builder&         b,
-                                         ir::SourceLoc        l,
-                                         const IntraNbTiming* nbt = nullptr);
+    void emit_byte_array_store(ir::Index                                lhs,
+                               ir::Ref                                  type,
+                               slang::function_ref<ir::Index(uint32_t)> char_at,
+                               ir::Inst::Tag                            tag,
+                               ir::Builder&                             b,
+                               ir::SourceLoc                            l,
+                               const IntraNbTiming*                     nbt = nullptr);
 
     void emit_agg_store(ir::Index            lhs,
                         ir::Ref              type,
@@ -4851,6 +4850,34 @@ private:
 
     // Null for an ordinary single-lvalue target.
     std::optional<RmwPlace> bind_rmw_place(const Expression& target, ir::Builder& b);
+
+    // An output argument of a system task (bind_output).
+    struct TaskOutput {
+        const Expression*       actual;
+        std::optional<RmwPlace> place;               // the actual, where it is not one lvalue
+        ir::Index               lv   = ir::kNoIndex; // the actual otherwise
+        ir::Index               temp = ir::kNoIndex; // what the task writes
+    };
+
+    static const Expression& output_actual(const Expression& arg);
+
+    static bool is_packed_select(const Expression& e);
+
+    ir::Ref value_temp_type(const Expression& actual);
+
+    ir::Ref text_temp_type(const Expression& actual);
+
+    TaskOutput bind_output(const Expression& actual, ir::Ref temp_type, ir::Builder& b);
+
+    void assign_output(const TaskOutput& out, ir::Builder& b, ir::SourceLoc l);
+
+    void assign_output_if_above(ir::Index         result,
+                                uint32_t          floor,
+                                const TaskOutput& out,
+                                ir::Builder&      b,
+                                ir::SourceLoc     l);
+
+    ir::Index lower_fgets(const Expression& actual, const Expression& fd_arg, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const CompoundRead& read, ir::Builder& b);
 

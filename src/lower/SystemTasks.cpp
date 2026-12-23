@@ -605,42 +605,137 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
              std::to_string(out_args.size()) + " output argument(s)");
     }
     // The source lowers as a value (FD) or a packed string ($sscanf).
-    const ir::Index        source = is_sscanf ? lower_string_arg(*args[0], b) : lower_expr(*args[0], b);
-    std::vector<ir::Index> outs;
+    const ir::Index         source = is_sscanf ? lower_string_arg(*args[0], b) : lower_expr(*args[0], b);
+    std::vector<TaskOutput> outs;
+    std::vector<ir::Index>  temps;
     outs.reserve(out_args.size());
+    temps.reserve(out_args.size());
     for (size_t k = 0; k < out_args.size(); ++k) {
-        const Expression* a = out_args[k];
-        // The scan engine writes every conversion as must/may plane words
-        // (rt_scan_arg), and a real slot holds an IEEE-754 double -- the parsed
-        // bits would land in its mantissa and the design would read a silently
-        // wrong number ($sscanf("12", "%d", r) left r at 0.000000 and still
-        // returned 1). The clause's own real conversions (%f/%e/%g) are already
-        // refused by scan_conversion_chars, so this closes the integral spelling
-        // of the same gap. Same guard, same reason, as $value$plusargs's.
-        if (a->type->isFloating()) {
+        const Expression&       actual = output_actual(*out_args[k]);
+        const slang::ast::Type& type   = actual.type->getCanonicalType();
+        // TODO: a real destination (LRM 21.3.4.3); the scan engine has no real conversion.
+        if (type.isFloating()) {
             fail("$fscanf / $sscanf into a real variable is not supported");
         }
-        // A `string` object destination: %s assigns the token verbatim (LRM
-        // 21.3.4.3: "The string format specifier %s (or %S) may be used to
-        // read into a variable of integral, unpacked array of byte, or string
-        // data types"), and any other conversion stores its value as an
-        // integral-to-string assignment (LRM 6.16), sized like an unsized literal
-        // (docs/LRM_NOTES.md): the scan engine does both.
-        // An unpacked aggregate destination. The integer specifiers "shall not
-        // be used with any unpacked aggregate data type" (LRM 21.3.4.3), and
-        // the flat plane store the engine does would land a %s token
-        // right-justified -- reversed across the elements of the clause's own
-        // sanctioned "unpacked array of byte" form ($sscanf("hello", "%s", b)
-        // put 'o' in b[0]) -- so either pairing was a silent wrong answer.
-        // TODO: %s into an unpacked array of byte needs an element-ordered
-        // store (a descriptor variant like the string one).
-        const slang::ast::Type& ct = a->type->getCanonicalType();
-        if (ct.isUnpackedArray() || ct.isUnpackedStruct() || ct.isUnpackedUnion()) {
+        // The integer specifiers "shall not be used with any unpacked aggregate data type"
+        // (LRM 21.3.4.3).
+        // TODO: %s into an unpacked array of byte.
+        if (type.isUnpackedArray() || type.isUnpackedStruct() || type.isUnpackedUnion()) {
             fail("$fscanf / $sscanf into an unpacked aggregate destination is not supported");
         }
-        outs.push_back(lower_lvalue(*a, b, Access::Write));
+        // TODO: %s into a select: the LRM does not say how the token is justified or cut.
+        if (convs[k] == 's' && is_packed_select(actual)) {
+            fail("$fscanf / $sscanf %s into a bit-select or part-select target is not supported (the LRM does not "
+                 "define how the token is justified or cut)");
+        }
+        outs.push_back(bind_output(actual, value_temp_type(actual), b));
+        temps.push_back(outs.back().temp);
     }
-    return b.scanf(source, is_sscanf, fmt, outs, std::string_view(convs.data(), convs.size()), l);
+    const ir::Index matched = b.scanf(source, is_sscanf, fmt, temps, l);
+    // The conversions that ran are those of the first `matched` arguments (LRM 21.3.4.3).
+    for (size_t k = 0; k < outs.size(); ++k) {
+        assign_output_if_above(matched, static_cast<uint32_t>(k), outs[k], b, l);
+    }
+    return matched;
+}
+
+// The place a system task's output argument names. slang binds the argument as an
+// AssignmentExpression whose left side it is.
+const Expression& Lowerer::output_actual(const Expression& arg) {
+    return arg.kind == ExpressionKind::Assignment ? arg.as<AssignmentExpression>().left() : arg;
+}
+
+// Whether `e` names fewer bits than the packed value it selects from has.
+bool Lowerer::is_packed_select(const Expression& e) {
+    const Expression* base = nullptr;
+    switch (e.kind) {
+        case ExpressionKind::ElementSelect:
+            base = &e.as<ElementSelectExpression>().value();
+            break;
+        case ExpressionKind::RangeSelect:
+            base = &e.as<RangeSelectExpression>().value();
+            break;
+        case ExpressionKind::MemberAccess:
+            base = &e.as<MemberAccessExpression>().value();
+            break;
+        default:
+            return false;
+    }
+    return base->type->isIntegral() && (base->type->getBitWidth() != e.type->getBitWidth() || is_packed_select(*base));
+}
+
+// The type of the temporary for a number: the actual's own.
+ir::Ref Lowerer::value_temp_type(const Expression& actual) {
+    return actual.type->isString() ? module_.pool.string_type
+                                   : make_int_type(actual.type->getBitWidth(), actual.type->isFourState());
+}
+
+// The type of the temporary for text: a vector of whole bytes for an integral actual, whose
+// low bits the actual takes (LRM 5.9), else a string.
+ir::Ref Lowerer::text_temp_type(const Expression& actual) {
+    if (!actual.type->isIntegral()) {
+        if (!actual.type->isString() && !is_unpacked_array(actual)) {
+            // TODO: a dynamic array or queue of byte.
+            fail("a system task that writes text into a dynamic array or queue of byte is not supported");
+        }
+        return module_.pool.string_type;
+    }
+    return make_int_type((actual.type->getBitWidth() + 7) / 8 * 8, /*is_four=*/false);
+}
+
+// Binds the output argument of a system task: the task writes `temp`, a new variable of type
+// `temp_type`, and assign_output assigns that to the actual as the return of a subroutine
+// would (LRM 13.5). The actual is evaluated here, once.
+Lowerer::TaskOutput Lowerer::bind_output(const Expression& actual, ir::Ref temp_type, ir::Builder& b) {
+    TaskOutput out{ .actual = &actual, .place = bind_rmw_place(actual, b) };
+    if (!out.place.has_value()) {
+        out.lv = lower_lvalue(actual, b, Access::Write);
+    }
+    out.temp = make_arg_temp(temp_type, b, loc(actual));
+    return out;
+}
+
+void Lowerer::assign_output(const TaskOutput& out, ir::Builder& b, ir::SourceLoc l) {
+    using T                = ir::Inst::Tag;
+    const ir::Index   temp = b.unary(T::Load, out.temp, l);
+    const Expression& to   = *out.actual;
+    if (is_unpacked_array(to)) {
+        emit_byte_array_store(
+          out.lv,
+          lower_type(*to.type),
+          [&](uint32_t k) { return b.binary(T::StrGetc, temp, int_const(k, 32, b, l), l); },
+          T::Store,
+          b,
+          l);
+        return;
+    }
+    const ir::Index value =
+      to.type->isString() ? temp : b.convert(temp, lower_type(*to.type), /*sign_extend=*/false, l);
+    if (out.place.has_value()) {
+        out.place->write(value, b, l);
+        return;
+    }
+    store_or_gate(pca_info_of_lvalue(to),
+                  T::Store,
+                  out.lv,
+                  to.type->isString() ? value : in_lvalue_domain(out.lv, value, b, l),
+                  b,
+                  l);
+}
+
+// Assigns `out` only where the signed `result` of the task is above `floor`.
+void Lowerer::assign_output_if_above(ir::Index         result,
+                                     uint32_t          floor,
+                                     const TaskOutput& out,
+                                     ir::Builder&      b,
+                                     ir::SourceLoc     l) {
+    const ir::Index above = b.binary(ir::Inst::Tag::SGt, result, int_const(floor, 32, b, l), l);
+    b.open_region();
+    assign_output(out, b, l);
+    const ir::ExtraSlice then_r = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice else_r = b.close_region();
+    b.cond(above, then_r, else_r, l);
 }
 
 // Collect an enum type's members in declaration order (LRM 6.19: the order
@@ -1894,9 +1989,8 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         }
         // NOTE: the LRM does not say what a read that gets nothing does to the target
         // (21.3.4.2); it leaves it alone.
-        const ir::Index dst = lower_lvalue(*args[0], b, Access::Write);
-        const ir::Index fd  = lower_expr(*args[1], b);
-        return b.fgets(dst, fd, l);
+        const Expression& actual = output_actual(*args[0]);
+        return lower_fgets(actual, *args[1], b, l);
     }
 
     // $ferror(fd, str) (LRM §21.3.6): write the descriptor's error message into
@@ -1907,8 +2001,11 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             fail("$ferror expects two arguments (fd, str)");
         }
         const ir::Index fd  = lower_expr(*args[0], b);
-        const ir::Index dst = lower_lvalue(*args[1], b, Access::Write);
-        return b.ferror(dst, fd, l);
+        const Expression& actual = output_actual(*args[1]);
+        const TaskOutput  out    = bind_output(actual, text_temp_type(actual), b);
+        const ir::Index   code   = b.ferror(out.temp, fd, l);
+        assign_output(out, b, l);
+        return code;
     }
 
     // $fscanf(fd, fmt, args) / $sscanf(str, fmt, args) (LRM §21.3.4).
@@ -1992,9 +2089,17 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             fail(std::string("$value$plusargs %") + us[i] +
                  " into a real variable is not supported");
         }
-        const std::string_view prefix = us.substr(0, pct);
-        const ir::Index        dst    = lower_lvalue(*args[1], b, Access::Write);
-        return b.value_plusargs(dst, prefix, conv, l);
+        const Expression& actual = output_actual(*args[1]);
+        // TODO: %s into a select: the LRM does not say which end of the text is kept.
+        if (conv == 's' && is_packed_select(actual)) {
+            fail("$value$plusargs %s into a bit-select or part-select target is not supported (the LRM does not say "
+                 "which end of the text is kept)");
+        }
+        const ir::Ref    type  = actual.type->isIntegral() ? value_temp_type(actual) : text_temp_type(actual);
+        const TaskOutput out   = bind_output(actual, type, b);
+        const ir::Index  found = b.value_plusargs(out.temp, us.substr(0, pct), conv, l);
+        assign_output_if_above(found, 0, out, b, l);
+        return found;
     }
 
     // $sformatf(fmt, args) (LRM §21.3.3): format into a new string value.
@@ -2060,9 +2165,17 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             fail("$fread into a scalar variable takes exactly two arguments");
         }
         // NOTE: as for $fgets, a read that gets nothing leaves the target alone (21.3.4.4).
-        const ir::Index dst = lower_lvalue(target, b, Access::Write);
-        const ir::Index fd  = lower_expr(*args[1], b);
-        return b.fread_word(dst, fd, l);
+        // TODO: a select whose width is not a whole number of bytes: the LRM does not say
+        // which byte loses its bits (21.3.4.4).
+        if (is_packed_select(target) && target.type->getBitWidth() % 8 != 0) {
+            fail("$fread into a bit-select or part-select whose width is not a whole number of bytes is not supported "
+                 "(the LRM does not say which byte loses its bits)");
+        }
+        const TaskOutput out   = bind_output(target, make_int_type(target.type->getBitWidth(), /*is_four=*/false), b);
+        const ir::Index  fd    = lower_expr(*args[1], b);
+        const ir::Index  bytes = b.fread_word(out.temp, fd, l);
+        assign_output_if_above(bytes, 0, out, b, l);
+        return bytes;
     }
 
     // Real conversion functions (LRM §20.5). Constant contexts never reach
@@ -3564,12 +3677,15 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
     if (args.empty()) {
         fail("$sformat / $swrite requires a destination string argument");
     }
+    const ir::SourceLoc     l      = loc(call);
+    const Expression&       actual = output_actual(*args[0]);
     std::string            fmt;
     std::vector<ir::FmtArg> values;
     if (!is_sformat) {
-        const ir::Index dst = lower_lvalue(*args[0], b, Access::Write);
+        const TaskOutput out = bind_output(actual, text_temp_type(actual), b);
         build_format(args.subspan(1), fmt, values, b, default_conv);
-        b.sformat(dst, fmt, values, loc(call));
+        b.sformat(out.temp, fmt, values, l);
+        assign_output(out, b, l);
         return;
     }
     if (args.size() < 2) {
@@ -3579,20 +3695,64 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
     while (lit->kind == ExpressionKind::Conversion) {
         lit = &lit->as<ConversionExpression>().operand();
     }
-    const ir::Index dst = lower_lvalue(*args[0], b, Access::Write);
+    const TaskOutput out = bind_output(actual, text_temp_type(actual), b);
     if (lit->kind == ExpressionKind::StringLiteral) {
         build_format(args.subspan(1), fmt, values, b, default_conv);
-        b.sformat(dst, fmt, values, loc(call));
+        b.sformat(out.temp, fmt, values, l);
+        assign_output(out, b, l);
         return;
     }
     if (const std::optional<std::string> text = const_format_text(*args[1])) {
         build_format(args.subspan(2), fmt, values, b, default_conv, *text);
-        b.sformat(dst, fmt, values, loc(call));
+        b.sformat(out.temp, fmt, values, l);
+        assign_output(out, b, l);
         return;
     }
     const ir::Index fv =
       lower_dynamic_format(*args[1], args.subspan(2), 3, values, b, "$sformat");
-    b.sformat_dyn(dst, fv, values, time_mul_, loc(call));
+    b.sformat_dyn(out.temp, fv, values, time_mul_, l);
+    assign_output(out, b, l);
+}
+
+// $fgets(str, fd) (LRM 21.3.4.2).
+ir::Index Lowerer::lower_fgets(const Expression& actual, const Expression& fd_arg, ir::Builder& b, ir::SourceLoc l) {
+    using T = ir::Inst::Tag;
+    // TODO: a width that is not a whole number of bytes: the LRM does not say where the characters go.
+    if (actual.type->isIntegral() && actual.type->getBitWidth() % 8 != 0) {
+        fail("$fgets into a target whose width is not a whole number of bytes is not supported (the LRM does not say "
+             "where the characters go)");
+    }
+    if (!is_unpacked_array(actual)) {
+        const TaskOutput out  = bind_output(actual, text_temp_type(actual), b);
+        const ir::Index  fd   = lower_expr(fd_arg, b);
+        const ir::Index  read = b.fgets(out.temp, fd, l);
+        assign_output_if_above(read, 0, out, b, l);
+        return read;
+    }
+    // An array of byte bounds the read by its size, as a vector does. The vector holds the
+    // characters right-justified and the array takes them left-justified (LRM 5.9).
+    const ir::Ref    type  = lower_type(*actual.type);
+    const uint32_t   count = ir::types::array_dim(std::get<ir::Type>(module_.pool.get(type)));
+    const TaskOutput out   = bind_output(actual, make_int_type(8 * count, /*is_four=*/false), b);
+    const ir::Index  fd    = lower_expr(fd_arg, b);
+    const ir::Index  read  = b.fgets(out.temp, fd, l);
+    const ir::Index  some  = b.binary(T::SGt, read, int_const(0, 32, b, l), l);
+    b.open_region();
+    const ir::Index unused =
+      b.binary(T::Mul, b.binary(T::Sub, int_const(count, 32, b, l), read, l), int_const(8, 32, b, l), l);
+    const ir::Index left = b.binary(T::Sll, b.unary(T::Load, out.temp, l), unused, l);
+    emit_byte_array_store(
+      out.lv,
+      type,
+      [&](uint32_t k) { return b.binary(T::Srl, left, int_const(8 * (count - 1 - k), 32, b, l), l); },
+      T::Store,
+      b,
+      l);
+    const ir::ExtraSlice then_r = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice else_r = b.close_region();
+    b.cond(some, then_r, else_r, l);
+    return read;
 }
 
 // Lower $sformatf (LRM §21.3.3): render like $sformat but yield a new string

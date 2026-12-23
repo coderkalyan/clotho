@@ -198,30 +198,26 @@ void Lowerer::emit_field_defaults(ir::Index lv, const slang::ast::Type& sv_type,
     }
 }
 
-// Store a string literal into a fixed-size unpacked array of byte-shaped
-// elements (LRM 5.9: "A string literal can be assigned to an unpacked
-// array of bytes. If the size differs, it is left justified."). Character
-// 0 lands at the array's declared left bound, one element per character,
-// walking toward the right bound; a shorter string zero-pads the
-// remaining (rightmost) elements, a longer string's excess tail is
-// dropped. Unlike a `string`-typed object, an array element is not
-// string-terminated, so an embedded NUL byte is kept, not stripped.
-void Lowerer::emit_string_literal_array_store(ir::Index            lhs,
-                                              ir::Ref              type,
-                                              const ir::Type&      t,
-                                              std::string_view     text,
-                                              ir::Inst::Tag        tag,
-                                              ir::Builder&         b,
-                                              ir::SourceLoc        l,
-                                              const IntraNbTiming* nbt) {
-    const uint32_t array_len = (t.left > t.right ? t.left - t.right : t.right - t.left) + 1;
-    for (uint32_t k = 0; k < array_len; ++k) {
+// Store text into a fixed-size unpacked array of byte-shaped elements (LRM 5.9: "A string
+// literal can be assigned to an unpacked array of bytes. If the size differs, it is left
+// justified."). `char_at(k)` is character `k`, its low 8 bits, and 0 past the end: character 0
+// lands at the array's declared left bound, one element per character, walking toward the
+// right bound, and a longer text's excess tail is dropped.
+void Lowerer::emit_byte_array_store(ir::Index                                lhs,
+                                    ir::Ref                                  type,
+                                    slang::function_ref<ir::Index(uint32_t)> char_at,
+                                    ir::Inst::Tag                            tag,
+                                    ir::Builder&                             b,
+                                    ir::SourceLoc                            l,
+                                    const IntraNbTiming*                     nbt) {
+    const ir::Type t     = std::get<ir::Type>(module_.pool.get(type));
+    const uint32_t count = ir::types::array_dim(t);
+    for (uint32_t k = 0; k < count; ++k) {
         const int32_t coord =
           t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
-        const uint8_t   byte_val = k < text.size() ? static_cast<uint8_t>(text[k]) : 0;
-        const ir::Index idx      = b.constant(
+        const ir::Index idx = b.constant(
           module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-        const ir::Index val = b.constant(module_.pool.put_int(t.element, byte_val), l);
+        const ir::Index val = b.convert(char_at(k), t.element, /*sign_extend=*/false, l);
         store_leaf(tag, nbt, b.elem_select(lhs, idx, type, l), val, b, l);
     }
 }
@@ -412,7 +408,19 @@ void Lowerer::emit_agg_store(ir::Index            lhs,
             fail("a string literal is only assignable to an unpacked array of "
                  "bytes (LRM 5.9)");
         }
-        emit_string_literal_array_store(lhs, type, t, src.as<StringLiteral>().getValue(), tag, b, l, nbt);
+        // Unlike a `string`, an array of byte keeps an embedded NUL.
+        const std::string_view text = src.as<StringLiteral>().getValue();
+        emit_byte_array_store(
+          lhs,
+          type,
+          [&](uint32_t k) {
+              const uint8_t c = k < text.size() ? static_cast<uint8_t>(text[k]) : 0;
+              return b.constant(module_.pool.put_int(t.element, c), l);
+          },
+          tag,
+          b,
+          l,
+          nbt);
         return;
     }
     if (src.kind == ExpressionKind::Call) {
