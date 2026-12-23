@@ -95,10 +95,7 @@ const char* location(char* out, size_t cap, const char* banner) {
     }
     std::fprintf(stderr, "  note: at time %" PRIu64 "\n", rt_diag_now());
     std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    std::exit(1);
+    rt_internal::fatal_exit();
 }
 
 // The four sizes the backend computed from its own mirror of the model layouts,
@@ -808,7 +805,7 @@ extern "C" void rt_cover_report(void) {
     }
     std::FILE* f = std::fopen(g_config->report_path, "wb");
     if (f == nullptr) {
-        // rt_vcd_begin's soft failure (runtime/Vcd.cpp): one diagnostic to
+        // $dumpvars' soft failure (runtime/Vcd.cpp): one diagnostic to
         // stderr and carry on. A report that cannot be written is not a reason to
         // fail a simulation that has already finished running.
         std::fprintf(stderr, "--coverage: cannot open '%s'\n", g_config->report_path);

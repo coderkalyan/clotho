@@ -18,28 +18,56 @@ llvm::StructType* Emitter::arg_struct_ty() {
     return rt_mirror_literal<rt_arg, &rt_arg::width, &rt_arg::flags, &rt_arg::val, &rt_arg::xz, &rt_arg::z>();
 }
 
+// -- Value-change dump (LRM 21.7) --
+
+llvm::StructType* Emitter::vcd_row_ty() {
+    return rt_mirror_literal<rt_vcd_row,
+                             &rt_vcd_row::kind,
+                             &rt_vcd_row::name_len,
+                             &rt_vcd_row::name,
+                             &rt_vcd_row::width,
+                             &rt_vcd_row::flags,
+                             &rt_vcd_row::mm,
+                             &rt_vcd_row::z,
+                             &rt_vcd_row::count,
+                             &rt_vcd_row::stride,
+                             &rt_vcd_row::left,
+                             &rt_vcd_row::right,
+                             &rt_vcd_row::index>();
+}
+
 // -- Simulation control --
 
+llvm::StructType* Emitter::loc_ty() {
+    return rt_mirror_literal<rt_loc,
+                             &rt_loc::where,
+                             &rt_loc::line,
+                             &rt_loc::line_no,
+                             &rt_loc::column,
+                             &rt_loc::end_column>();
+}
+
 llvm::StructType* Emitter::bounds_site_ty() {
-    return rt_mirror_literal<rt_bounds_site, &rt_bounds_site::where, &rt_bounds_site::line, &rt_bounds_site::name,
-                             &rt_bounds_site::line_no, &rt_bounds_site::column, &rt_bounds_site::end_column,
-                             &rt_bounds_site::acc_line_no, &rt_bounds_site::acc_column,
-                             &rt_bounds_site::acc_end_column, &rt_bounds_site::what, &rt_bounds_site::left,
-                             &rt_bounds_site::right, &rt_bounds_site::width>();
+    return rt_mirror_literal<rt_bounds_site,
+                             &rt_bounds_site::index,
+                             &rt_bounds_site::access,
+                             &rt_bounds_site::name,
+                             &rt_bounds_site::what,
+                             &rt_bounds_site::left,
+                             &rt_bounds_site::right,
+                             &rt_bounds_site::width>();
 }
 
 // -- Null class-handle dereference (LRM 8.4) --
 
 llvm::StructType* Emitter::null_site_ty() {
-    return rt_mirror_literal<rt_null_site, &rt_null_site::where, &rt_null_site::line, &rt_null_site::line_no,
-                             &rt_null_site::column, &rt_null_site::end_column, &rt_null_site::kind>();
+    return rt_mirror_literal<rt_null_site, &rt_null_site::loc, &rt_null_site::kind>();
 }
 
 // -- A `ref` whose actual's container was restructured under it (LRM 13.5.2) --
 
 llvm::StructType* Emitter::ref_site_ty() {
-    return rt_mirror_literal<rt_ref_site, &rt_ref_site::where, &rt_ref_site::line, &rt_ref_site::line_no,
-                             &rt_ref_site::column, &rt_ref_site::end_column, &rt_ref_site::formal>();
+    return rt_mirror_literal<rt_ref_site, &rt_ref_site::loc, &rt_ref_site::formal>();
 }
 
 llvm::StructType* Emitter::ref_witness_ty() {
@@ -53,18 +81,19 @@ llvm::StructType* Emitter::ref_name_ty() {
 // -- Tagged-union member access inconsistent with the current tag (LRM 11.9) --
 
 llvm::StructType* Emitter::tagged_site_ty() {
-    return rt_mirror_literal<rt_tagged_site, &rt_tagged_site::where, &rt_tagged_site::line, &rt_tagged_site::line_no,
-                             &rt_tagged_site::column, &rt_tagged_site::end_column, &rt_tagged_site::member,
-                             &rt_tagged_site::names, &rt_tagged_site::name_lens, &rt_tagged_site::count,
+    return rt_mirror_literal<rt_tagged_site,
+                             &rt_tagged_site::loc,
+                             &rt_tagged_site::member,
+                             &rt_tagged_site::names,
+                             &rt_tagged_site::name_lens,
+                             &rt_tagged_site::count,
                              &rt_tagged_site::is_write>();
 }
 
 // -- Checked heap allocation --
 
 llvm::StructType* Emitter::alloc_site_ty() {
-    return rt_mirror_literal<rt_alloc_site, &rt_alloc_site::where, &rt_alloc_site::line, &rt_alloc_site::what,
-                             &rt_alloc_site::line_no, &rt_alloc_site::column, &rt_alloc_site::end_column,
-                             &rt_alloc_site::name>();
+    return rt_mirror_literal<rt_alloc_site, &rt_alloc_site::loc, &rt_alloc_site::what, &rt_alloc_site::name>();
 }
 
 // -- File I/O (LRM 1800-2023 §21.3) --
@@ -176,7 +205,7 @@ llvm::StructType* Emitter::assoc_slot_ty() {
 
 // The runtime rt_intra_total word: records waiting on any ready list.
 llvm::Constant* Emitter::intra_total_gv() {
-    return env_->llmod.getOrInsertGlobal("rt_intra_total", b_.getInt32Ty());
+    return RUNTIME_VAR(rt_intra_total);
 }
 
 // -- DPI open arrays (LRM 35.5.6.2) --

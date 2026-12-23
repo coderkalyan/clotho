@@ -822,7 +822,7 @@ void finish_report(const char* banner, uint64_t now, int32_t arg) {
     // flushed here: they mature only IN the Observed / Postponed region, so a
     // $finish that preempts that region discards the un-matured reports, which
     // is what the LRM 16.4.1 maturation model implies.
-    rt_observed_flush();
+    flush_violations();
     if (arg >= 1) {
         std::fflush(stdout);
         std::string line = banner;
@@ -877,13 +877,7 @@ extern "C" void rt_oscillation_abort(const rt_wheel* wheel) {
     line += " (zero-delay oscillation: delta-cycle activation limit exceeded)\n";
     std::fputs(line.c_str(), stderr);
     std::fflush(stderr);
-    rt_vcd_close();
-    rt_finishing = 1;
-    // A non-converging design cannot be handed back to the host mid-instant --
-    // there is no settled state to return -- so this one path still ends the
-    // process. std::exit, not a longjmp: it is portable, and it keeps the
-    // nonzero status that distinguishes a hang from a clean run.
-    std::exit(1);
+    fatal_exit();
 }
 
 extern "C" void rt_ring_overflow(uint32_t ring, uint32_t capacity) {
@@ -910,136 +904,22 @@ extern "C" void rt_ring_overflow(uint32_t ring, uint32_t capacity) {
     line += fmt::format(" (capacity {} entries)\n", capacity);
     std::fputs(line.c_str(), stderr);
     std::fflush(stderr);
-    rt_vcd_close();
-    rt_finishing = 1;
-    // Same reasoning as rt_oscillation_abort: there is no settled state to hand
-    // back mid-instant, so this path ends the process with a nonzero status.
-    std::exit(1);
+    fatal_exit();
 }
 
 // LRM 9.7: "it shall be an error to call this task on the current process, i.e., a
 // process cannot wait for its own completion." Dynamic, because the target is a
-// handle value -- so this is the report, laid out like rt_null_handle.
-extern "C" void rt_proc_await_self(const rt_null_site* site, uint64_t now) {
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-
+// handle value -- so this is the report.
+extern "C" void rt_proc_await_self(const rt_loc* site, uint64_t now) {
     std::string when;
     append_finish_time(when, now);
-
-    fmt::print(stderr, label, "fatal:");
-    fmt::print(stderr, head, " process::await() on the current process");
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        const std::string text = snippet_text(site->line);
-        print_snippet(text, site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column), '^' } },
-                      loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " the handle names the thread that is awaiting at {}, which can never "
-                             "complete while it waits",
-               when);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " LRM 9.7 makes awaiting the current process an error");
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    std::exit(1);
-}
-namespace {
-
-// ---- Deferred immediate assertion reports (LRM 16.4) ----
-//
-// A deferred assertion's action (a single severity system task, or the default
-// $error) is rendered here when the assertion executes in the Active region —
-// its arguments are sampled at that instant (LRM 16.4.1) — but its emission is
-// delayed: an observed (`#0`) report matures + fires in the Observed region, a
-// final report in the Postponed region. Each queued report is tagged with a
-// per-process generation counter address and the counter's value at queue time.
-// The owning process bumps its generation at every activation (a flush point,
-// LRM 16.4.2), so a report left over from a superseded activation has a stale
-// generation and is dropped at maturation instead of firing — this is the
-// glitch suppression the construct exists for. All same-mode reports leave the
-// queue at their maturation region regardless (fired if current, dropped if
-// stale), so the queue never carries a report across time steps.
-struct DeferReport {
-    std::string     line;     // fully rendered report line, newline included
-    const uint64_t* gen;      // owning process's generation counter
-    uint64_t        gen_val;  // generation at queue time
-    bool            is_final; // final (Postponed) vs observed (#0, Observed)
-    // A deferred `cover`'s hit, filed when it matures instead of printed; `line` is empty.
-    bool     is_cover = false;
-    CoverRef cover;
-};
-std::vector<DeferReport> g_defer;
-
-} // namespace
-
-extern "C" void rt_defer_report(int32_t level, uint64_t is_final, const void* gen, uint64_t gen_val,
-                                const char* banner, const rt_string* path, const char* tail, const char* fmt,
-                                uint32_t argc, const rt_arg* argv) {
-    io_ensure_init();
-    if (level == 4) { // ir::Severity::Cover: a hit to count once it matures, nothing to print
-        g_defer.push_back({ {}, static_cast<const uint64_t*>(gen), gen_val, is_final != 0, true,
-                            cover_ref(banner, path, tail, fmt) });
-        return;
-    }
-    // Rendered, and stamped with the time, now: the arguments are sampled at the
-    // point the assertion executes, and maturation is in the same instant.
-    std::string line = severity_line(level, banner, path, tail, fmt, argc, argv);
-    g_defer.push_back(
-      { std::move(line), static_cast<const uint64_t*>(gen), gen_val, is_final != 0 });
-}
-
-// Mature the queued reports of one mode: fire those whose process generation is
-// still current (not superseded by a later activation) and drop the rest; every
-// same-mode report leaves the queue. `final_pass` selects final vs observed.
-static void defer_mature(bool final_pass) {
-    if (g_defer.empty()) {
-        return;
-    }
-    std::fflush(stdout);
-    std::vector<DeferReport> keep;
-    bool                     wrote = false;
-    for (DeferReport& r : g_defer) {
-        if (r.is_final != final_pass) {
-            keep.push_back(std::move(r));
-            continue;
-        }
-        if (r.gen == nullptr || *r.gen == r.gen_val) {
-            if (r.is_cover) {
-                cover_file(r.cover, 0, nullptr);
-                continue;
-            }
-            std::fputs(r.line.c_str(), stderr);
-            wrote = true;
-        }
-    }
-    g_defer.swap(keep);
-    if (wrote) {
-        std::fflush(stderr);
-    }
-}
-
-extern "C" void rt_defer_flush_observed() {
-    defer_mature(/*final_pass=*/false);
-}
-
-extern "C" void rt_defer_flush_final() {
-    defer_mature(/*final_pass=*/true);
+    fatal_report({ .kind     = ReportKind::Fatal,
+                   .headline = "process::await() on the current process",
+                   .loc      = site,
+                   .notes    = { fmt::format("the handle names the thread that is awaiting at {}, which can never "
+                                             "complete while it waits",
+                                             when),
+                                 "LRM 9.7 makes awaiting the current process an error" } });
 }
 namespace {
 
@@ -1057,14 +937,7 @@ void sim_teardown() {
     g_monitor = MonitorState{};
     g_strobe_queue.clear();
     g_strobe_read = 0;
-    g_observed_case.clear();
-    // Cells of fork children still live at the end go back to the pool.
-    g_gen_free.clear();
-    for (const std::unique_ptr<uint64_t>& cell : g_gen_cells) {
-        *cell = 0;
-        g_gen_free.push_back(cell.get());
-    }
-    g_defer.clear();
+    deferred_reset();
     rt_nba_arr_reset();
     rt_intra_reset();
     // A stop time belongs to the run it was armed for.
@@ -1673,8 +1546,7 @@ extern "C" void rt_run_init(void* event_pend_head) {
     // 7. Per-site diagnostic suppression. Both are keyed on the addresses of JIT
     // globals, so carrying them across runs grows them without bound AND charges a
     // new design's first report against a dead design's count.
-    g_bounds_hits.clear();
-    g_ref_stale_seen.clear();
+    g_report_hits.clear();
 
     // 8. The unseeded $random stream, back to the 0 that :4904-4906 says makes an
     // unseeded run draw the same sequence every time -- which held only for the
