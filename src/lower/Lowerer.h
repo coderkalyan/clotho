@@ -99,10 +99,23 @@ using namespace slang::ast;
 // structured consumer needs the range, and a renderer can add the "file:line:col:"
 // prefix itself. `message` is therefore the bare complaint, with no location in it.
 struct LowerError {
-    std::string      message;
-    ir::SourceSpan   span;
-    std::string      code   = "unsupported-construct";
-    DiagnosticOrigin origin = DiagnosticOrigin::Unsupported;
+    LowerError(ErrorReason reason, std::string message, ir::SourceSpan span)
+      : reason(reason)
+      , message(std::move(message))
+      , span(span) {}
+
+    ErrorReason    reason;
+    std::string    message;
+    ir::SourceSpan span;
+
+    [[nodiscard]] Diagnostic diagnostic() const {
+        return Diagnostic{ .severity = Severity::Error,
+                           .origin   = DiagnosticOrigin::Lowering,
+                           .reason   = reason,
+                           .code     = std::string(error_tag(reason)),
+                           .message  = message,
+                           .span     = span };
+    }
 };
 
 const ValueSymbol& canonical_value_symbol(const ValueSymbol& sym);
@@ -1494,8 +1507,8 @@ private:
 
     // Source extent of the construct currently being lowered, tracked at the
     // statement / expression / member-declaration dispatch boundaries so an
-    // unsupported-construct guard can point the user at the offending construct
-    // without every one of the ~290 `fail` sites threading a location by hand.
+    // guard can point the user at the offending construct without every site
+    // that raises an error threading a location by hand.
     // A range rather than a point so a diagnostic can highlight the whole
     // construct; `cur_loc()` is the start, for the runtime banner helpers.
     slang::SourceRange cur_range_{};
@@ -1511,13 +1524,10 @@ private:
     // source is one finding.
     void report_once(Severity sev, std::string code, std::string msg, ir::SourceSpan span);
 
-    [[noreturn]] void fail(std::string msg);
-
-    // fail() for a construct Clotho implements but refuses by default until the
-    // operator opts in (--allow-system, --allow-port-coercion). The diagnostic is
-    // not a gap, so it carries no `unsupported-construct` tag; `msg` names the
-    // flag that allows it.
-    [[noreturn]] void refuse(std::string msg);
+    // Each raises a LowerError at the current construct, named for its ErrorReason.
+    [[noreturn]] void unsupported(std::string msg);
+    // `msg` names the flag that allows the construct.
+    [[noreturn]] void disabled(std::string msg);
 
     // Refuse, at `where`, a value of `width` bits that no LLVM integer can hold
     // (ir::max_integer_bits; a 4-state value takes twice its width), which would
@@ -1575,8 +1585,7 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            diags_.push_back(Diagnostic{
-              .severity = Severity::Error, .origin = e.origin, .code = e.code, .message = e.message, .span = e.span });
+            diags_.push_back(e.diagnostic());
             poisoned_ = true;
         }
     }
@@ -2091,7 +2100,7 @@ private:
         uint64_t          prec_over_tick;
     };
 
-    // fail()'s text for a net delay of rise / fall / turn-off values.
+    // unsupported()'s text for a net delay of rise / fall / turn-off values.
     static constexpr std::string_view kNetDelayTriple =
       "net delay rise/fall/turn-off triples (wire #(a,b,c)) are not supported";
 
@@ -2101,7 +2110,7 @@ private:
 
     static bool is_modeled_net_kind(NetType::NetKind kind);
 
-    // fail()'s text for a net type is_modeled_net_kind refuses.
+    // unsupported()'s text for a net type is_modeled_net_kind refuses.
     static constexpr std::string_view kUnmodeledNetType =
       "unsupported net type (only wire/tri/uwire/wand/wor/tri0/tri1/supply0/supply1 are modeled)";
 
@@ -3326,7 +3335,7 @@ private:
 
     // Redirects assertion-expression operands to their Preponed shadows for the
     // extent of one atom. Scoped rather than a bare flag because lower_predicate
-    // can fail() out of the middle of an expression.
+    // can unsupported() out of the middle of an expression.
     struct SampledScope {
         Lowerer& owner;
         bool     saved;
@@ -3389,7 +3398,7 @@ private:
     };
 
     // Publishes the monitor's rings for the extent of its root evaluation. Scoped
-    // for the same reason SampledScope is: eval_atom can fail() out of the middle
+    // for the same reason SampledScope is: eval_atom can unsupported() out of the middle
     // of an expression.
     struct HistoryScope {
         Lowerer&    owner;
@@ -5046,8 +5055,8 @@ private:
                 // TODO: a stream whose operand does not divide into whole
                 // destination elements. Realigning across a granule boundary needs
                 // a bit-level buffer, not this shift-and-resize walk.
-                fail("streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
-                     "-bit elements is not supported (not a whole number of elements)");
+                unsupported("streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
+                            "-bit elements is not supported (not a whole number of elements)");
             }
             for (uint32_t k = 0; k < w / g; ++k) {
                 const uint32_t lsb  = w - (k + 1) * g;
@@ -5332,7 +5341,7 @@ private:
             return lower_predicate(*cond.expr, b);
         };
         if (conds.empty()) {
-            fail("internal: empty cond_predicate"); // slang guarantees at least one condition.
+            unsupported("internal: empty cond_predicate"); // slang guarantees at least one condition.
         }
         ir::Index acc = lower_one(conds.front());
         for (const auto& cond : conds.subspan(1)) {

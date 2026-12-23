@@ -27,12 +27,12 @@ void Lowerer::report_once(Severity sev, std::string code, std::string msg, ir::S
     }
 }
 
-void Lowerer::fail(std::string msg) {
-    throw LowerError{ std::move(msg), to_source_span(cur_range_) };
+void Lowerer::unsupported(std::string msg) {
+    throw LowerError{ ErrorReason::Unsupported, std::move(msg), to_source_span(cur_range_) };
 }
 
-void Lowerer::refuse(std::string msg) {
-    throw LowerError{ std::move(msg), to_source_span(cur_range_), "disabled-by-default", DiagnosticOrigin::Rejected };
+void Lowerer::disabled(std::string msg) {
+    throw LowerError{ ErrorReason::DisabledByDefault, std::move(msg), to_source_span(cur_range_) };
 }
 
 void Lowerer::check_value_width(uint32_t width, bool four_state, slang::SourceRange where) {
@@ -40,10 +40,14 @@ void Lowerer::check_value_width(uint32_t width, bool four_state, slang::SourceRa
         return;
     }
     const uint32_t limit = ir::max_integer_bits / (four_state ? 2 : 1);
-    throw LowerError{ std::format("a {}-state value of {} bits is too wide: Clotho holds a value in one LLVM "
+    throw LowerError{ ErrorReason::Unsupported,
+                      std::format("a {}-state value of {} bits is too wide: Clotho holds a value in one LLVM "
                                   "integer of at most {} bits, and a 4-state value takes twice its width, "
                                   "so the limit here is {} bits",
-                                  four_state ? 4 : 2, width, ir::max_integer_bits, limit),
+                                  four_state ? 4 : 2,
+                                  width,
+                                  ir::max_integer_bits,
+                                  limit),
                       to_source_span(where) };
 }
 

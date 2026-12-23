@@ -20,7 +20,7 @@ Emitter::NbaTarget Emitter::nba_target(const Ir& ir, Index lv) const {
         return { ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal, r.whole };
     }
     if (ir.tag(r.root) != Inst::Tag::Signal) {
-        throw BackendError{ "unsupported nonblocking-assignment lvalue" };
+        throw BackendError{ ErrorReason::Unsupported, "unsupported nonblocking-assignment lvalue" };
     }
     return { ir.payload(r.root).signal, r.whole };
 }
@@ -276,7 +276,8 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
                 const NbaHold hold        = nba_hold_of(ir, idx);
                 const auto [it, inserted] = arr_hold_.try_emplace(static_cast<uint32_t>(t.sig), hold);
                 if (!inserted && it->second != hold) {
-                    throw BackendError{ "internal: the writers of one member name different force state" };
+                    throw BackendError{ ErrorReason::Internal,
+                                        "internal: the writers of one member name different force state" };
                 }
             }
             continue;
@@ -444,7 +445,8 @@ void BodyEmitter::block_register(Signal sig, const llvm::APInt& mask, bool dynam
     } else {
         // Writes to one signal in a block agree on the hold (store_or_gate gates them in the frontend).
         if (it->hold != nba_hold_) {
-            throw BackendError{ "internal: gated and ungated nonblocking writes to one signal in one block" };
+            throw BackendError{ ErrorReason::Internal,
+                                "internal: gated and ungated nonblocking writes to one signal in one block" };
         }
         it->dynamic = it->dynamic || dynamic;
         if (!dynamic) {
@@ -593,7 +595,7 @@ llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
     const auto nonzero = [&](Signal sig) {
         const SignalSlot& g = design_.slot_of(sig);
         if (g.four_state) {
-            throw BackendError{ "internal: a force or assign state signal is 4-state" };
+            throw BackendError{ ErrorReason::Internal, "internal: a force or assign state signal is 4-state" };
         }
         llvm::Value* v = b_.CreateLoad(int_ty(g.width), b_.CreateStructGEP(g.slot_ty, storage_ptr(g), 0));
         return b_.CreateICmpNE(v, zero(g.width));
@@ -1558,7 +1560,8 @@ void BodyEmitter::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructTy
     }
     if (lv.wide_dyn) {
         // TODO: runtime-offset select on a very wide vector cannot be encoded in the deferred record.
-        throw BackendError{ "nonblocking intra-assignment timing on a runtime-offset "
+        throw BackendError{ ErrorReason::Unsupported,
+                            "nonblocking intra-assignment timing on a runtime-offset "
                             "select of a very wide vector is not supported" };
     }
     if (s.is_agg) {
@@ -1682,7 +1685,8 @@ void BodyEmitter::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* t
 void BodyEmitter::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
     if (lv.wide_dyn) {
         // TODO: runtime-offset select of a very wide vector cannot be encoded in the deferred record.
-        throw BackendError{ "nonblocking assignment to a runtime-offset select of a very wide "
+        throw BackendError{ ErrorReason::Unsupported,
+                            "nonblocking assignment to a runtime-offset select of a very wide "
                             "vector that also takes a timed nonblocking assignment is not "
                             "supported" };
     }
@@ -2061,7 +2065,8 @@ void BodyEmitter::emit_array_commit(Signal sig, llvm::Value* state) {
             return state == NbaHold::no_hold || design_.slot_of(state).anchor == s.anchor;
         };
         if (!same_instance(h->second.force) || !same_instance(h->second.assign)) {
-            throw BackendError{ "internal: a member's force state is not in the member's instance" };
+            throw BackendError{ ErrorReason::Internal,
+                                "internal: a member's force state is not in the member's instance" };
         }
         llvm::Value* held = nullptr;
         {

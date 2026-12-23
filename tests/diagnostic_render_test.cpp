@@ -79,7 +79,7 @@ TEST_CASE("a Clotho refusal carries its source line and a caret") {
     REQUIRE_FALSE(r.ok);
     REQUIRE(r.diagnostics.size() == 1);
     const Diagnostic& d = r.diagnostics[0];
-    CHECK(d.origin == DiagnosticOrigin::Unsupported);
+    CHECK(d.reason == ErrorReason::Unsupported);
     CHECK(contains(d.rendered, ":5:5: error: "));
     CHECK(contains(d.rendered, "[unsupported-construct]"));
     CHECK(contains(d.rendered, "\n    c.v <= 1;\n    ^"));

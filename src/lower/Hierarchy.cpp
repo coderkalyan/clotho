@@ -445,11 +445,10 @@ std::optional<VifClockVar> Lowerer::vif_clockvar(const slang::ast::ClockVarSymbo
     // Same rule as an ordinary member: the block must belong to the body the
     // handle's type names, not to an interface instantiated inside it.
     if (named != nullptr && !named->hasSameType(placeholder)) {
-        fail(std::string(what) + " through a virtual interface is not supported: clocking block '" +
-             std::string(cb.name) + "' belongs to interface '" +
-             std::string(placeholder.getDefinition().name) + "' instantiated inside '" +
-             std::string(named->getDefinition().name) +
-             "', a separate instance the handle does not name");
+        unsupported(std::string(what) + " through a virtual interface is not supported: clocking block '" +
+                    std::string(cb.name) + "' belongs to interface '" + std::string(placeholder.getDefinition().name) +
+                    "' instantiated inside '" + std::string(named->getDefinition().name) +
+                    "', a separate instance the handle does not name");
     }
     const std::string key = std::string(cb.name) + "." + std::string(cv.name);
     for (const VifInstance& inst : vif_defs_->insts) {
@@ -459,9 +458,9 @@ std::optional<VifClockVar> Lowerer::vif_clockvar(const slang::ast::ClockVarSymbo
         if (const auto it = inst.clockvars.find(key); it != inst.clockvars.end()) {
             return it->second;
         }
-        fail(std::string(what) + " through a virtual interface is not supported: clocking block '" +
-             std::string(cb.name) + "' of interface '" + std::string(placeholder.getDefinition().name) +
-             "' provides no clockvar '" + std::string(cv.name) + "'");
+        unsupported(std::string(what) + " through a virtual interface is not supported: clocking block '" +
+                    std::string(cb.name) + "' of interface '" + std::string(placeholder.getDefinition().name) +
+                    "' provides no clockvar '" + std::string(cv.name) + "'");
     }
     report(Severity::Warning,
            "virtual-interface-never-bound",
@@ -498,8 +497,8 @@ uint32_t Lowerer::iface_scope_of(const InstanceSymbol& inst) {
             return rec.scope;
         }
     }
-    fail("virtual interface assignment from '" + std::string(inst.name) +
-         "' is not supported: it is not an elaborated interface instance");
+    unsupported("virtual interface assignment from '" + std::string(inst.name) +
+                "' is not supported: it is not an elaborated interface instance");
 }
 
 // The interface body a virtual interface handle's TYPE names (LRM 25.9): the
@@ -525,7 +524,7 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
         // A modport-qualified handle resolves to the modport's port symbol;
         // the storage is the interface's own member behind it.
         if (mp->internalSymbol == nullptr) {
-            fail("a modport expression port reached through a virtual interface is not supported");
+            unsupported("a modport expression port reached through a virtual interface is not supported");
         }
         m = mp->internalSymbol;
     }
@@ -540,8 +539,8 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
             return std::nullopt;
         }
         if (rec->sampled == ir::Signal{ 0 }) {
-            fail(std::string(what) + " through a virtual interface is not readable: it is an "
-                 "output-only clockvar");
+            unsupported(std::string(what) + " through a virtual interface is not readable: it is an "
+                                            "output-only clockvar");
         }
         return rec->sampled;
     }
@@ -550,7 +549,7 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
         owner = owner->asSymbol().getParentScope();
     }
     if (owner == nullptr) {
-        fail("internal: virtual interface member outside an interface body");
+        unsupported("internal: virtual interface member outside an interface body");
     }
     const auto& placeholder = owner->asSymbol().as<slang::ast::InstanceBodySymbol>();
     // The body the member lives in must be the body the HANDLE'S TYPE names.
@@ -565,10 +564,11 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
     // names (LRM 25.9) -- needs the context record to carry its children's
     // records, so the nested instance's base can be reached from the outer's.
     if (named != nullptr && !named->hasSameType(placeholder)) {
-        fail(std::string(what) + " through a virtual interface is not supported: it is a member "
-             "of interface '" + std::string(placeholder.getDefinition().name) +
-             "' instantiated inside '" + std::string(named->getDefinition().name) +
-             "', a separate instance the handle does not name");
+        unsupported(std::string(what) +
+                    " through a virtual interface is not supported: it is a member "
+                    "of interface '" +
+                    std::string(placeholder.getDefinition().name) + "' instantiated inside '" +
+                    std::string(named->getDefinition().name) + "', a separate instance the handle does not name");
     }
     if (const std::optional<ir::Signal> rep = vif_rep_lookup(*m, placeholder)) {
         return rep;
@@ -589,9 +589,9 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
         if (inst.body->hasSameType(placeholder)) {
             // An instance DOES exist; the member itself is what has no storage
             // (a parameter, or a shape with no lowering here yet).
-            fail(std::string(what) + " through a virtual interface is not supported: interface '" +
-                 std::string(placeholder.getDefinition().name) + "' provides no signal '" +
-                 std::string(m->name) + "'");
+            unsupported(std::string(what) + " through a virtual interface is not supported: interface '" +
+                        std::string(placeholder.getDefinition().name) + "' provides no signal '" +
+                        std::string(m->name) + "'");
         }
     }
     report(Severity::Warning,
@@ -1189,14 +1189,14 @@ void Lowerer::lower_members(const Scope&       scope,
             // construct clotho really does not handle, so it still fails.
             case SymbolKind::UninstantiatedDef:
                 if (!scope.getCompilation().hasFlag(slang::ast::CompilationFlags::IgnoreUnknownModules)) {
-                    fail("unsupported module member kind=" + std::string(toString(m.kind)));
+                    unsupported("unsupported module member kind=" + std::string(toString(m.kind)));
                 }
                 break;
             default:
                 // Anything else (gate primitives, specify blocks, checkers,
                 // nettype aliases, ...) may carry behavior; refusing loudly
                 // beats silently dropping it (see PRINCIPLES.md).
-                fail("unsupported module member kind=" + std::string(toString(m.kind)));
+                unsupported("unsupported module member kind=" + std::string(toString(m.kind)));
         }
     }
 }
@@ -1266,7 +1266,7 @@ void Lowerer::lower_instance_array(const InstanceArraySymbol& arr,
             default:
                 // A checker instance array: checkers aren't lowered at
                 // all today, so fail the same way a lone one would.
-                fail("unsupported instance array element kind=" + std::string(toString(elem->kind)));
+                unsupported("unsupported instance array element kind=" + std::string(toString(elem->kind)));
         }
     }
 }
@@ -1341,7 +1341,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
         }
         if (pc->port.kind != SymbolKind::Port) {
             // TODO: any other non-value port kind.
-            fail("unsupported port connection kind");
+            unsupported("unsupported port connection kind");
         }
         const PortSymbol& p = pc->port.as<PortSymbol>();
         if (p.direction == slang::ast::ArgumentDirection::InOut || p.direction == slang::ast::ArgumentDirection::Ref ||
@@ -1359,7 +1359,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
         if (p.internalSymbol == nullptr) {
             // TODO: a port with no internal net (e.g. an unnamed expression
             // port) — has no signal storage to copy to/from.
-            fail("port without an internal net is not supported");
+            unsupported("port without an internal net is not supported");
         }
         const Expression* expr = pc->getExpression();
         if (expr == nullptr) {
@@ -1431,8 +1431,8 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
         // TODO: container ports (a handle-aware continuous copy). Reached by a
         // `program` port too, hence no "module" in the message.
         if (ir::types::is_container(module_.pool, lower_type(ptype))) {
-            fail("a dynamic-array, queue or associative-array port connection "
-                 "is not supported");
+            unsupported("a dynamic-array, queue or associative-array port connection "
+                        "is not supported");
         }
         if (expr->kind == ExpressionKind::Assignment) {
             // Output: parent_target = child_net. slang gives an assignment whose
@@ -1456,7 +1456,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // resolved net (lower_continuous_assign).
                 if (is_aggregate(*a.left().type)) {
                     // TODO: aggregate driver of a multiply-driven net.
-                    fail("aggregate driver of a multiply-driven net is not supported");
+                    unsupported("aggregate driver of a multiply-driven net is not supported");
                 }
                 const ir::Index  child_val = lower_port_output(a, port_rvalue(), b);
                 const ir::Index  val  = build_driver_slot_value(*net, a.left(), child_val, b, l);
@@ -1529,7 +1529,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 if (is_aggregate(ptype) || is_unpacked_array_type(ptype)) {
                     // TODO: aggregate driver of a multiply-driven net (matches
                     // the OUTPUT port and continuous-assign refusals above).
-                    fail("aggregate driver of a multiply-driven net is not supported");
+                    unsupported("aggregate driver of a multiply-driven net is not supported");
                 }
                 const ir::Ref   ty     = lower_type(ptype);
                 const ir::Index driven = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
@@ -1590,7 +1590,7 @@ ir::Index Lowerer::lower_port_output(const AssignmentExpression& a, ir::Index po
         leaf = &leaf->as<ConversionExpression>().operand();
     }
     if (leaf->kind != ExpressionKind::EmptyArgument) {
-        fail("malformed output port connection");
+        unsupported("malformed output port connection");
     }
     const Restore<std::optional<ir::Index>> bind(port_value_, port_value);
     return lower_expr(a.right(), b);

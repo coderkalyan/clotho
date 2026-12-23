@@ -35,8 +35,8 @@ llvm::Function* BodyEmitter::emit_thunk_group(const std::vector<uint32_t>&      
                     continue;
                 }
                 if (design_.signal_has_waiters(s) || design_.port_of(design_.slots_[si]) != nullptr) {
-                    throw BackendError{ "internal: local net '" + mod_.signal(s).name +
-                                        "' has a waiter or a port" };
+                    throw BackendError{ ErrorReason::Internal,
+                                        "internal: local net '" + mod_.signal(s).name + "' has a waiter or a port" };
                 }
                 local_alloca_[si] = entry_alloca(design_.slots_[si].storage_ty, "net");
             }

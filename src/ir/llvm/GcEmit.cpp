@@ -205,7 +205,7 @@ llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
     }
     const ClassDesc* cd = mod_.class_desc(class_ref);
     if (cd == nullptr) {
-        throw BackendError{ "internal: class without a descriptor" };
+        throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
     }
     std::vector<llvm::Constant*> entries;
     entries.reserve(cd->slots.size());
@@ -217,7 +217,7 @@ llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
     for (Ref k = class_ref; k != Ref::Invalid; k = std::get<Type>(mod_.pool.get(k)).element) {
         const ClassDesc* anc = mod_.class_desc(k);
         if (anc == nullptr) {
-            throw BackendError{ "internal: class without a descriptor" };
+            throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
         }
         disp[depth--] = b_.getInt32(anc->type_id);
     }

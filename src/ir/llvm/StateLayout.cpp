@@ -478,7 +478,7 @@ llvm::Value* BodyEmitter::own_field(uint32_t field, llvm::Type* ty) {
 
 llvm::Constant* DesignEmitter::storage_address(const SignalSlot& s) {
     if (slot_dropped(s)) {
-        throw BackendError{ "internal: address of a local net outside its comb group" };
+        throw BackendError{ ErrorReason::Internal, "internal: address of a local net outside its comb group" };
     }
     std::vector<llvm::Constant*> idx{ b_.getInt32(0) };
     for (const uint32_t f : s.path) {
@@ -557,7 +557,7 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
         }
     }
     if (design_.slot_dropped(s)) {
-        throw BackendError{ "internal: storage of a local net outside its comb group" };
+        throw BackendError{ ErrorReason::Internal, "internal: storage of a local net outside its comb group" };
     }
     // A record's state pointer and its bindings are filled at start-up and never
     // written again, so their loads are invariant: every access of a group body
@@ -598,7 +598,7 @@ llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
     const auto        si  = static_cast<uint32_t>(sig);
     const uint32_t    ord = design_.vif_head_ord_[si][edge];
     if (s.anchor == SignalSlot::no_anchor || ord == ~0u) {
-        throw BackendError{ "internal: no virtual-interface waiter head for this member" };
+        throw BackendError{ ErrorReason::Internal, "internal: no virtual-interface waiter head for this member" };
     }
     Anchor&      a    = design_.anchors_[s.anchor];
     if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
@@ -905,7 +905,7 @@ llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     if (!g.is_agg) {
         const bool whole = !g.masked() && is_zero_const(g.bit_off) && g.width == g.store_width;
         if (!whole) {
-            throw BackendError{ "ref actual must be a whole variable, element or member" };
+            throw BackendError{ ErrorReason::Unsupported, "ref actual must be a whole variable, element or member" };
         }
     }
     // A plane slot: the whole variable, `&array[idx]`, or a leaf of an aggregate.

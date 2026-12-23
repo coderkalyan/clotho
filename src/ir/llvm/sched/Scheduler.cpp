@@ -253,7 +253,8 @@ void BodyEmitter::lower_program_exit(Index i) {
     }
     if (cur_program_inst_ == kAmbiguousProgramInst) {
         // TODO: `$exit` in a subroutine reached by multiple thread origins (LRM 24.7).
-        throw BackendError{ "`$exit` in a subroutine reachable from more than one program "
+        throw BackendError{ ErrorReason::Unsupported,
+                            "`$exit` in a subroutine reachable from more than one program "
                             "instance's `initial` procedures, or from an `initial` and from "
                             "code that is not one, is not supported: LRM 24.7 answers by "
                             "where the calling thread originates and this body is lowered "
@@ -262,12 +263,13 @@ void BodyEmitter::lower_program_exit(Index i) {
     llvm::BasicBlock* exit = proc_abort_exit();
     if (exit == nullptr) {
         // TODO: `$exit` inside a function (needs a caller poll like callee_may_finish).
-        throw BackendError{ "`$exit` inside a function is not supported: the function has no "
+        throw BackendError{ ErrorReason::Unsupported,
+                            "`$exit` inside a function is not supported: the function has no "
                             "abort exit, so its caller would keep running past the point "
                             "LRM 24.7 ends the thread" };
     }
     if (pcb_ == nullptr) {
-        throw BackendError{ "internal: `$exit` with no thread control block" };
+        throw BackendError{ ErrorReason::Internal, "internal: `$exit` with no thread control block" };
     }
     // LRM 24.7. with_self marks the `initial` itself; suppress branch_on_self to finish all walks.
     for (const uint32_t p : design_.sched_state_.program_inst_procs[cur_program_inst_]) {
@@ -314,7 +316,7 @@ void BodyEmitter::emit_program_end(uint32_t proc_index) {
     auto*          i32  = b_.getInt32Ty();
     const uint32_t inst = design_.program_inst_of(proc_index);
     if (inst == kNoProgramInst) {
-        throw BackendError{ "internal: a program `initial` with no program instance" };
+        throw BackendError{ ErrorReason::Internal, "internal: a program `initial` with no program instance" };
     }
 
     // Emitted only when design_uses_process_ is true.

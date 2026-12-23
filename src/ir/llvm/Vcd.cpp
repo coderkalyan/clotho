@@ -76,7 +76,7 @@ uint32_t vcd_scope_kind(DumpScope::Kind kind) {
         case DumpScope::Kind::Task:
             return RT_VCD_SCOPE_TASK;
     }
-    throw BackendError{ "internal: unknown dump scope kind" };
+    throw BackendError{ ErrorReason::Internal, "internal: unknown dump scope kind" };
 }
 
 } // namespace
@@ -618,7 +618,8 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         if (info.loc == SourceLoc{ 0 }) {
             return;
         }
-        throw BackendError{ std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported" };
+        throw BackendError{ ErrorReason::Unsupported,
+                            std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported" };
     }
     const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (info.is_net ? RT_VCD_FLAG_NET : 0u) |
                               (s.is_real ? RT_VCD_FLAG_REAL : 0u) | hide;
@@ -635,7 +636,8 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     // TODO: multidimensional arrays need per-dimension index naming.
     const Type& at = std::get<Type>(mod_.pool.get(info.type));
     if (std::get<Type>(mod_.pool.get(at.element)).kind == Type::Kind::UnpackedArray) {
-        throw BackendError{ "VCD dump of multidimensional array '" + info.name + "' is not supported" };
+        throw BackendError{ ErrorReason::Unsupported,
+                            "VCD dump of multidimensional array '" + info.name + "' is not supported" };
     }
     const auto  stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(s.slot_ty));
     rows.add({ .kind   = RT_VCD_ROW_ARRAY,
@@ -666,7 +668,7 @@ void BodyEmitter::lower_dump_control(DumpCtl ctl) {
             b_.CreateCall(RUNTIME_FN(rt_vcd_dumpflush), {});
             return;
     }
-    throw BackendError{ "internal: unknown dump control" };
+    throw BackendError{ ErrorReason::Internal, "internal: unknown dump control" };
 }
 
 } // namespace clotho::ir::backend
