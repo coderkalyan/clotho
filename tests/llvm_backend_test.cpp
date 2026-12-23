@@ -7524,10 +7524,10 @@ TEST_CASE("backend lowers string signals, constants, and string ops (hand-built 
     const Ref int_ty =
       mod->pool.put(Type{ .kind = Type::Kind::PackedArray, .element = mod->pool.bit_type, .left = 31, .right = 0 });
 
-    const Index sig = b.signal(s, loc);
+    const Place sig = b.signal(s, loc);
     const Index k   = b.constant(lit, loc);
-    b.binary(Inst::Tag::Store, sig, k, loc);
-    const Index v   = b.unary(Inst::Tag::Load, sig, loc);
+    b.store(sig, k, loc);
+    const Index  v   = b.load(sig, loc);
     const Index len = b.unary(Inst::Tag::StrLen, v, loc);
     const FmtArg len_arg{ len, /*is_signed=*/true };
     b.display("%0d", true, std::span<const FmtArg>{ &len_arg, 1 }, loc);
@@ -7829,8 +7829,8 @@ TEST_CASE("real signal storage round-trips, defaults to 0.0, and wakes waiters")
     // Watcher: @(r) $display("%0d", FtoI(r)).
     {
         ir::Builder     b(m);
-        const ir::Index sig  = b.signal(r, kLoc);
-        const ir::Index load = b.unary(ir::Inst::Tag::Load, sig, kLoc);
+        const ir::Place sig  = b.signal(r, kLoc);
+        const ir::Index load = b.load(sig, kLoc);
         display_int(b, b.float_cvt(ir::Inst::Tag::FtoI, load, i32, kLoc));
         m.add_process(
           ir::Process{ .activation = ir::Activation::Always, .wait_events = { { r, ir::Edge::Any } }, .span = { kLoc, kLoc }, .ir = b.finish() });
@@ -7841,11 +7841,11 @@ TEST_CASE("real signal storage round-trips, defaults to 0.0, and wakes waiters")
     {
         ir::Builder     b(m);
         const auto      real = [&](double v) { return b.constant(m.pool.put_real(m.pool.real_type, v), kLoc); };
-        const ir::Index sig  = b.signal(r, kLoc);
-        const ir::Index ld0  = b.unary(ir::Inst::Tag::Load, sig, kLoc);
+        const ir::Place sig  = b.signal(r, kLoc);
+        const ir::Index ld0  = b.load(sig, kLoc);
         display_int(b, b.float_cvt(ir::Inst::Tag::FtoI, ld0, i32, kLoc)); // 0 (default 0.0)
-        b.binary(ir::Inst::Tag::Store, sig, real(2.25), kLoc);            // wakes watcher: 2
-        b.binary(ir::Inst::Tag::StoreNb, sig, real(4.5), kLoc);           // commits later: 5 (4.5 rounds)
+        b.store(sig, real(2.25), kLoc);                                   // wakes watcher: 2
+        b.store_nb(sig, real(4.5), kLoc);                                 // commits later: 5 (4.5 rounds)
         m.add_process(ir::Process{ .activation = ir::Activation::Initial, .span = { kLoc, kLoc }, .ir = b.finish() });
     }
 
