@@ -1846,6 +1846,8 @@ private:
 
     void emit_disable_poll();
 
+    void emit_disable_poll_block(size_t j);
+
     // The landing a thread's outermost block is left through when a `disable` marked it
     // (OpenNamedBlock::kill): ABORT on the block, then the block's end.
     llvm::BasicBlock* disable_kill_landing(size_t j);
@@ -2023,6 +2025,8 @@ private:
     // In a task or function that needs the generation: the frame slot
     // holding the pointer read at entry (a fork child's own cell), else null.
     llvm::Value* gen_slot_ = nullptr;
+    // Whether that counter is this fork child's own (rt_gen_cell_alloc).
+    bool owns_gen_cell_ = false;
     // LLVM arg index of each formal (see param_indices) -- string formals make
     // the stride non-uniform.
     std::vector<uint32_t> param_llvm_index_;

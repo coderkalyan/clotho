@@ -153,10 +153,10 @@ void rt_observed_case_violation(const char* banner, uint64_t now, int32_t kind, 
 uint64_t* rt_gen_cell_alloc(void);
 void      rt_gen_cell_free(uint64_t* cell);
 
-// Emit and clear every Observed-region report queued this instant. Called by
-// the sim loop at the settled point (between the NBA-settle and Postponed
-// regions) and by rt_finish (a $finish ends the step before that point). A
-// no-op when nothing is queued.
+// Mature and clear the Observed-region reports queued this instant: unique /
+// priority violations, then observed deferred assertions. Called by the sim loop
+// at the settled point (between the NBA-settle and Postponed regions). A no-op
+// when nothing is queued.
 void rt_observed_flush(void);
 
 
@@ -197,9 +197,8 @@ void rt_defer_report(int32_t level, uint64_t is_final, const void* gen, uint64_t
                      const struct rt_string* path, const char* tail, const char* fmt, uint32_t argc,
                      const rt_arg* argv);
 
-// Mature and clear the queued observed / final deferred assertion reports.
-// Called by the sim loop at the Observed / Postponed points, and by rt_finish.
-void rt_defer_flush_observed(void);
+// Mature and clear the queued final deferred assertion reports. Called by the sim
+// loop at the Postponed point.
 void rt_defer_flush_final(void);
 
 // What kind of indexing an instrumented access performs. Selects the wording of

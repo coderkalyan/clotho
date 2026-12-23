@@ -982,6 +982,69 @@ TEST_CASE("deferred assertion: inside a function, a task and a fork child") {
         )");
         CHECK_EQ(count_occ(c.err, "child"), 1u);
     }
+    SUBCASE("a fork child that waited, failed and ended matures its report") {
+        for (const char* mode : { "#0", "final" }) {
+            const Captured c = run_capture(std::string(R"(
+                module t;
+                  logic x = 0;
+                  event e;
+                  initial begin
+                    fork
+                      begin
+                        @(e);
+                        assert )") + mode + R"( (x) else $error("child");
+                      end
+                    join_none
+                    #1 -> e;
+                    #5;
+                  end
+                endmodule
+            )");
+            CAPTURE(mode);
+            CHECK_EQ(count_occ(c.err, "ERROR:"), 1u);
+            CHECK_EQ(count_occ(c.err, "at 1 s: child"), 1u);
+        }
+    }
+    SUBCASE("of what ends a fork child, only a disable of its outermost scope clears its report (LRM 16.4.2)") {
+        const auto run = [](const std::string& child, const std::string& parent) {
+            const Captured c =
+              run_capture("module t; logic x = 0; event e; process p; initial begin : outer fork begin : c " + child +
+                          " end join_none " + parent + " end endmodule");
+            return count_occ(c.err, "ERROR:");
+        };
+        const std::string fail = "assert #0 (x) else $error; ";
+        CHECK_EQ(run(fail + "@(posedge x);", "#0 disable c;"), 0u);
+        CHECK_EQ(run("@(e); " + fail + "@(posedge x);", "#1 -> e; #0 disable c;"), 0u);
+        CHECK_EQ(run(fail + "disable c;", "#1;"), 0u);
+        CHECK_EQ(run("p = process::self(); " + fail + "p.suspend();", "#0 disable c;"), 0u);
+        const std::string waited = "p = process::self(); @(e); " + fail + "@(posedge x);";
+        for (const char* end : { "disable fork;", "p.kill();", "disable outer;" }) {
+            CAPTURE(end);
+            CHECK_EQ(run(waited, std::string("#1 -> e; #0 ") + end), 1u);
+        }
+    }
+    SUBCASE("a fork child that reuses an ended child's counter leaves its report pending") {
+        const Captured c = run_capture(R"(
+            module t;
+              logic x = 0;
+              event e, f;
+              initial begin
+                fork
+                  begin @(e); assert #0 (x) else $error("first"); end
+                join_none
+                #1 -> e;
+                #0;
+                fork
+                  begin @(f); assert #0 (x) else $error("second"); end
+                join_none
+                #0 -> f;
+                #5;
+              end
+            endmodule
+        )");
+        CHECK_EQ(count_occ(c.err, "first"), 1u);
+        CHECK_EQ(count_occ(c.err, "second"), 1u);
+    }
     SUBCASE("a fork child resumed twice in one time step reports once") {
         const Captured c = run_capture(R"(
             module t;

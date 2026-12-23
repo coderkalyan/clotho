@@ -822,7 +822,7 @@ void finish_report(const char* banner, uint64_t now, int32_t arg) {
     // flushed here: they mature only IN the Observed / Postponed region, so a
     // $finish that preempts that region discards the un-matured reports, which
     // is what the LRM 16.4.1 maturation model implies.
-    rt_observed_flush();
+    flush_violations();
     if (arg >= 1) {
         std::fflush(stdout);
         std::string line = banner;
@@ -961,88 +961,6 @@ extern "C" void rt_proc_await_self(const rt_null_site* site, uint64_t now) {
 }
 namespace {
 
-// ---- Deferred immediate assertion reports (LRM 16.4) ----
-//
-// A deferred assertion's action (a single severity system task, or the default
-// $error) is rendered here when the assertion executes in the Active region —
-// its arguments are sampled at that instant (LRM 16.4.1) — but its emission is
-// delayed: an observed (`#0`) report matures + fires in the Observed region, a
-// final report in the Postponed region. Each queued report is tagged with a
-// per-process generation counter address and the counter's value at queue time.
-// The owning process bumps its generation at every activation (a flush point,
-// LRM 16.4.2), so a report left over from a superseded activation has a stale
-// generation and is dropped at maturation instead of firing — this is the
-// glitch suppression the construct exists for. All same-mode reports leave the
-// queue at their maturation region regardless (fired if current, dropped if
-// stale), so the queue never carries a report across time steps.
-struct DeferReport {
-    std::string     line;     // fully rendered report line, newline included
-    const uint64_t* gen;      // owning process's generation counter
-    uint64_t        gen_val;  // generation at queue time
-    bool            is_final; // final (Postponed) vs observed (#0, Observed)
-    // A deferred `cover`'s hit, filed when it matures instead of printed; `line` is empty.
-    bool     is_cover = false;
-    CoverRef cover;
-};
-std::vector<DeferReport> g_defer;
-
-} // namespace
-
-extern "C" void rt_defer_report(int32_t level, uint64_t is_final, const void* gen, uint64_t gen_val,
-                                const char* banner, const rt_string* path, const char* tail, const char* fmt,
-                                uint32_t argc, const rt_arg* argv) {
-    io_ensure_init();
-    if (level == 4) { // ir::Severity::Cover: a hit to count once it matures, nothing to print
-        g_defer.push_back({ {}, static_cast<const uint64_t*>(gen), gen_val, is_final != 0, true,
-                            cover_ref(banner, path, tail, fmt) });
-        return;
-    }
-    // Rendered, and stamped with the time, now: the arguments are sampled at the
-    // point the assertion executes, and maturation is in the same instant.
-    std::string line = severity_line(level, banner, path, tail, fmt, argc, argv);
-    g_defer.push_back(
-      { std::move(line), static_cast<const uint64_t*>(gen), gen_val, is_final != 0 });
-}
-
-// Mature the queued reports of one mode: fire those whose process generation is
-// still current (not superseded by a later activation) and drop the rest; every
-// same-mode report leaves the queue. `final_pass` selects final vs observed.
-static void defer_mature(bool final_pass) {
-    if (g_defer.empty()) {
-        return;
-    }
-    std::fflush(stdout);
-    std::vector<DeferReport> keep;
-    bool                     wrote = false;
-    for (DeferReport& r : g_defer) {
-        if (r.is_final != final_pass) {
-            keep.push_back(std::move(r));
-            continue;
-        }
-        if (r.gen == nullptr || *r.gen == r.gen_val) {
-            if (r.is_cover) {
-                cover_file(r.cover, 0, nullptr);
-                continue;
-            }
-            std::fputs(r.line.c_str(), stderr);
-            wrote = true;
-        }
-    }
-    g_defer.swap(keep);
-    if (wrote) {
-        std::fflush(stderr);
-    }
-}
-
-extern "C" void rt_defer_flush_observed() {
-    defer_mature(/*final_pass=*/false);
-}
-
-extern "C" void rt_defer_flush_final() {
-    defer_mature(/*final_pass=*/true);
-}
-namespace {
-
 // Return the process-global simulation state to its power-on condition. Called
 // at the end of every run, so the next simulation in this process starts clean.
 //
@@ -1057,14 +975,7 @@ void sim_teardown() {
     g_monitor = MonitorState{};
     g_strobe_queue.clear();
     g_strobe_read = 0;
-    g_observed_case.clear();
-    // Cells of fork children still live at the end go back to the pool.
-    g_gen_free.clear();
-    for (const std::unique_ptr<uint64_t>& cell : g_gen_cells) {
-        *cell = 0;
-        g_gen_free.push_back(cell.get());
-    }
-    g_defer.clear();
+    deferred_reset();
     rt_nba_arr_reset();
     rt_intra_reset();
     // A stop time belongs to the run it was armed for.

@@ -82,14 +82,117 @@ extern "C" void rt_dpi_export_no_scope(const char* name, const char* exporters) 
     dpi_export_fatal(std::move(line));
 }
 
-extern "C" void rt_observed_case_violation(const char* banner, uint64_t now, int32_t kind, const uint64_t* gen) {
-    g_observed_case.push_back({ banner, now, kind, gen, gen != nullptr ? *gen : 0 });
+namespace {
+
+// ir::Severity::Fatal, the one level that changes how the run ends, and ir::Severity::Cover,
+// which is no report: it files a cover site's counts (rt_internal::cover_file).
+constexpr int32_t kSeverityFatal = 3;
+constexpr int32_t kSeverityCover = 4;
+
+// ---- Deferred reports (LRM 12.4.2, 12.5.3, 16.4) ----
+//
+// A unique / priority violation report or a deferred immediate assertion's action is
+// rendered where it executes, its arguments sampled then (LRM 16.4.1), and held until
+// the region it matures in. The executing thread bumps its generation counter at each of
+// its flush points (LRM 16.4.2: resuming from an event control or wait, or starting an
+// activation), so an entry whose counter has moved on is dropped (docs/LRM_NOTES.md,
+// note 18). Every entry leaves the queue at its region, so none crosses a time step.
+
+enum class Region : uint8_t { Observed, Postponed };
+
+// The part of a counter that flushes an entry. The low half counts resumes and activation
+// starts; the high half counts `disable`s, which flush a deferred assertion's report
+// (LRM 16.4.4) but not a violation report.
+constexpr uint64_t kViolationFlush = UINT32_MAX;
+constexpr uint64_t kAssertionFlush = UINT64_MAX;
+
+struct Deferred {
+    std::string     line; // the report, newline included; empty for a cover hit
+    bool            is_cover = false;
+    CoverRef        cover    = {}; // a deferred `cover`'s hit, filed instead of printed
+    Region          region;
+    uint64_t        flush_mask;
+    const uint64_t* gen;     // the executing thread's counter; null if nothing can flush
+    uint64_t        gen_val; // the counter when the entry was queued
+
+    bool flushed() const {
+        return gen != nullptr && ((*gen ^ gen_val) & flush_mask) != 0;
+    }
+};
+
+std::vector<Deferred> g_deferred;
+
+// The generation counters of fork children (a child is a thread of its own, so its resumes
+// flush its own reports). Cells come from a pool because the child's frame is gone when its
+// last report matures. The pool never shrinks and a cell has a stable address.
+std::vector<std::unique_ptr<uint64_t>> g_gen_cells;
+std::vector<uint64_t*>                 g_gen_free;
+
+// Issue and remove the entries of one region and kind, in the order they were queued.
+void mature(Region region, uint64_t flush_mask) {
+    if (g_deferred.empty()) {
+        return;
+    }
+    // Reports are simulator diagnostics, not design output, so they go to stderr. Flush
+    // stdout first so buffered $display text is committed before they interleave.
+    std::fflush(stdout);
+    const auto due = [=](const Deferred& r) { return r.region == region && r.flush_mask == flush_mask; };
+    for (const Deferred& r : g_deferred) {
+        if (!due(r) || r.flushed()) {
+            continue;
+        }
+        if (r.is_cover) {
+            cover_file(r.cover, 0, nullptr);
+        } else {
+            std::fputs(r.line.c_str(), stderr);
+        }
+    }
+    std::erase_if(g_deferred, due);
+    std::fflush(stderr);
 }
 
-// A fork child's report generation (LRM 16.4.2: a child is a thread of its own, so
-// its resumes flush its own reports). Cells come from a pool because the child's
-// frame is gone when its last report matures. The pool never shrinks and a cell
-// has a stable address, so a pending report can name it.
+} // namespace
+
+extern "C" void rt_observed_case_violation(const char* banner, uint64_t now, int32_t kind, const uint64_t* gen) {
+    // The message content is not LRM-mandated; the two forms name the two violations a
+    // unique / priority if or case can produce.
+    std::string line = banner;
+    line += kind == 0 ? "no condition is true in the unique/priority if/case at time "
+                      : "if/case statement is not unique (overlapping items) at time ";
+    append_finish_time(line, now);
+    line += '\n';
+    g_deferred.push_back({ .line       = std::move(line),
+                           .region     = Region::Observed,
+                           .flush_mask = kViolationFlush,
+                           .gen        = gen,
+                           .gen_val    = gen != nullptr ? *gen : 0 });
+}
+
+extern "C" void rt_defer_report(int32_t          level,
+                                uint64_t         is_final,
+                                const void*      gen,
+                                uint64_t         gen_val,
+                                const char*      banner,
+                                const rt_string* path,
+                                const char*      tail,
+                                const char*      fmt,
+                                uint32_t         argc,
+                                const rt_arg*    argv) {
+    io_ensure_init();
+    Deferred r{ .line       = {},
+                .region     = is_final != 0 ? Region::Postponed : Region::Observed,
+                .flush_mask = kAssertionFlush,
+                .gen        = static_cast<const uint64_t*>(gen),
+                .gen_val    = gen_val };
+    if (level == kSeverityCover) {
+        r.is_cover = true;
+        r.cover    = cover_ref(banner, path, tail, fmt);
+    } else {
+        r.line = severity_line(level, banner, path, tail, fmt, argc, argv);
+    }
+    g_deferred.push_back(std::move(r));
+}
+
 extern "C" uint64_t* rt_gen_cell_alloc() {
     if (g_gen_free.empty()) {
         g_gen_cells.push_back(std::make_unique<uint64_t>(0));
@@ -101,10 +204,11 @@ extern "C" uint64_t* rt_gen_cell_alloc() {
     return cell;
 }
 
-// The child ended: nothing can flush its pending reports any more, so they are
-// issued at the Observed flush like any report of a finished process.
+// The child ended. What a flush point already discarded goes; nothing can flush the rest
+// any more, so they mature in their region.
 extern "C" void rt_gen_cell_free(uint64_t* cell) {
-    for (ObservedCaseViol& r : g_observed_case) {
+    std::erase_if(g_deferred, [cell](const Deferred& r) { return r.gen == cell && r.flushed(); });
+    for (Deferred& r : g_deferred) {
         if (r.gen == cell) {
             r.gen = nullptr;
         }
@@ -114,45 +218,31 @@ extern "C" void rt_gen_cell_free(uint64_t* cell) {
 }
 
 extern "C" void rt_observed_flush() {
-    if (g_observed_case.empty()) {
-        return;
-    }
-    // A simulator diagnostic (not design output), so it goes to stderr, like
-    // rt_finish's banner. The message content is not LRM-mandated; the two forms
-    // below name the two violations a unique / priority if or case can produce.
-    // Flush stdout first so buffered $display text is committed before the
-    // warning interleaves.
-    std::fflush(stdout);
-    for (const ObservedCaseViol& r : g_observed_case) {
-        // A report whose process has run since (a flush point, LRM 12.4.2.1 / 16.4.2) is dropped.
-        // Only the low half of the counter counts resumes and activation starts; the high half
-        // counts `disable`s, which flush a deferred assertion's report (16.4.4) but not this one.
-        if (r.gen != nullptr && static_cast<uint32_t>(*r.gen ^ r.gen_val) != 0) {
-            continue;
-        }
-        std::string line = r.banner;
-        line += r.kind == 0 ? "no condition is true in the unique/priority if/case at time "
-                            : "if/case statement is not unique (overlapping items) at time ";
-        append_finish_time(line, r.now);
-        line += '\n';
-        std::fputs(line.c_str(), stderr);
-    }
-    std::fflush(stderr);
-    g_observed_case.clear();
+    // Violation reports first, then deferred assertions.
+    mature(Region::Observed, kViolationFlush);
+    mature(Region::Observed, kAssertionFlush);
 }
-namespace {
 
-// ir::Severity::Fatal, the one level that changes how the run ends, and ir::Severity::Cover,
-// which is no report: it files a cover site's counts (rt_internal::cover_file).
-constexpr int32_t kSeverityFatal = 3;
-constexpr int32_t kSeverityCover = 4;
+extern "C" void rt_defer_flush_final() {
+    mature(Region::Postponed, kAssertionFlush);
+}
 
-} // namespace
 namespace rt_internal {
 
-std::vector<ObservedCaseViol>                    g_observed_case;
-std::vector<std::unique_ptr<uint64_t>>           g_gen_cells;
-std::vector<uint64_t*>                           g_gen_free;
+void flush_violations() {
+    mature(Region::Observed, kViolationFlush);
+}
+
+void deferred_reset() {
+    g_deferred.clear();
+    // Cells of fork children still live at the end go back to the pool.
+    g_gen_free.clear();
+    for (const std::unique_ptr<uint64_t>& cell : g_gen_cells) {
+        *cell = 0;
+        g_gen_free.push_back(cell.get());
+    }
+}
+
 std::vector<CoverSite>                           g_cover_sites;
 ankerl::unordered_dense::map<std::string, size_t> g_cover_index;
 ankerl::unordered_dense::map<uint64_t, uint32_t> g_bounds_hits;
