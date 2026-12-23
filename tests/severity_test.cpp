@@ -1005,18 +1005,23 @@ TEST_CASE("deferred assertion: inside a function, a task and a fork child") {
             CHECK_EQ(count_occ(c.err, "at 1 s: child"), 1u);
         }
     }
-    SUBCASE("a disable of a fork child's outermost scope clears its report (LRM 16.4.2)") {
+    SUBCASE("of what ends a fork child, only a disable of its outermost scope clears its report (LRM 16.4.2)") {
         const auto run = [](const std::string& child, const std::string& parent) {
-            const Captured c = run_capture("module t; logic x = 0; event e; initial begin fork begin : c " + child +
-                                           " end join_none " + parent + " end endmodule");
+            const Captured c =
+              run_capture("module t; logic x = 0; event e; process p; initial begin : outer fork begin : c " + child +
+                          " end join_none " + parent + " end endmodule");
             return count_occ(c.err, "ERROR:");
         };
         const std::string fail = "assert #0 (x) else $error; ";
         CHECK_EQ(run(fail + "@(posedge x);", "#0 disable c;"), 0u);
         CHECK_EQ(run("@(e); " + fail + "@(posedge x);", "#1 -> e; #0 disable c;"), 0u);
         CHECK_EQ(run(fail + "disable c;", "#1;"), 0u);
-        CHECK_EQ(run("static process p; p = process::self(); " + fail + "p.suspend();", "#0 disable c;"), 0u);
-        CHECK_EQ(run(fail + "@(posedge x);", "#0;"), 1u);
+        CHECK_EQ(run("p = process::self(); " + fail + "p.suspend();", "#0 disable c;"), 0u);
+        const std::string waited = "p = process::self(); @(e); " + fail + "@(posedge x);";
+        for (const char* end : { "disable fork;", "p.kill();", "disable outer;" }) {
+            CAPTURE(end);
+            CHECK_EQ(run(waited, std::string("#1 -> e; #0 ") + end), 1u);
+        }
     }
     SUBCASE("a fork child that reuses an ended child's counter leaves its report pending") {
         const Captured c = run_capture(R"(

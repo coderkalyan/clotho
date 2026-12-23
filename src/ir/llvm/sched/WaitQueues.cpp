@@ -243,6 +243,10 @@ void DesignEmitter::build_wait_queues() {
             // Module-dedup: every twin instance gets the per-definition maximum capacity.
             const size_t nsig = by_anchor[members.front()].size();
             for (size_t j = 0; j < nsig; ++j) {
+                // A field that is no signal's: the collector's bytes, or a waiter-list head.
+                if (by_anchor[members.front()][j] == Signal{ ~0u }) {
+                    continue;
+                }
                 for (uint32_t e = 0; e < 3; ++e) {
                     uint32_t max_dyn = 0;
                     bool     any_sta = false;
