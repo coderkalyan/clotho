@@ -15,9 +15,11 @@ ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
   timeout     the harness killed the run (exit code 71)
   ran         clotho exited 0 but the test failed: a wrong result, or an
               invalid design accepted
-  unsupported clotho refused a construct it does not implement yet: an
-              `[unsupported-construct]` diagnostic, or a FATAL line saying a
-              construct is not supported once the run reached it
+  unsupported clotho refused a construct it does not implement yet: an error or
+              FATAL line tagged `[unsupported-construct]`, at compile time or once
+              the run reached the construct. Read before pass for a test that
+              expects a failure, since a refusal does not show that the design's
+              violation was found
   error       any other non-zero exit: a compile error on the design, or a
               fatal error while it ran. Listed, but not yet a failure of the job
   trace       the run broke a rule of the scheduler: the trace check of a build with
@@ -27,14 +29,14 @@ ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
               (docs/design/scheduler-trace.md)
   xz-audit    the run broke a claim of the x/z analysis: the x/z audit of a build with
               CLOTHO_EXTRA_ASSERTS printed `internal error: a value the x/z analysis`
-              in the log (docs/design/never-x-inference.md). Always a Clotho bug, so no
+              in the log (docs/design/x-and-z.md). Always a Clotho bug, so no
               known entry explains one. Read before everything else, for the same
               reason as trace
 
 self-check and ran are where silent miscompiles show up. Exits 1 on any crash,
 timeout or xz-audit, on any self-check, ran or trace outcome not explained by the
 known list, and on an out-of-date known entry, so a nightly that exits 0 has no
-unexplained failure (docs/VERIFICATION.md).
+unexplained failure.
 
 sv-tests-known.txt, next to this script, lists tests whose self-check, ran or
 trace outcome is understood and is not a Clotho defect to fix now. A listed test
@@ -72,10 +74,14 @@ SELF_CHECK_FAILED = re.compile(r"^\s*FAIL(ED)?\b", re.M)
 # (docs/design/scheduler-trace.md); the next line names the rule and what broke it.
 TRACE_VIOLATION = re.compile(r"^clotho: scheduler trace violation:\n(.*)$", re.M)
 # What `clotho run` prints, in a build with the x/z audit, when a value breaks a claim of the
-# x/z analysis (docs/design/never-x-inference.md); the line after the location names it.
+# x/z analysis (docs/design/x-and-z.md); the line after the location names it.
 XZ_AUDIT_VIOLATION = re.compile(r"^internal error: a value the x/z analysis (.*)$", re.M)
 # A construct clotho does not implement yet, refused at compile time or when the run reaches it.
-UNSUPPORTED = re.compile(r"\[unsupported-construct\]|^FATAL: .*\bnot supported\b", re.M)
+# A warning carries the tag too (a class method compiled to a fatal stub) and refuses nothing.
+# The run-time format renderer writes `fatal:`, the other run-time reports `FATAL:`.
+UNSUPPORTED = re.compile(r"^(?:.*\b(?:error|note):|(?:FATAL|fatal):).*\[unsupported-construct\]", re.M)
+# The line sv-tests' runner writes at the head of the log of a test that expects a failure.
+SHOULD_FAIL = re.compile(r"^should_fail: 1$", re.M)
 # The first diagnostic of a run that ended in some other error.
 ERROR_LINE = re.compile(r"^.*?\b(?:error|fatal|FATAL)\b:.*$", re.M)
 
@@ -119,7 +125,11 @@ def outcome(row, hits):
     if name in hits["trace"]:
         return "trace"
     if row["Pass"] == "True":
-        return "self-check" if name in hits["self-check"] else "pass"
+        if name in hits["self-check"]:
+            return "self-check"
+        if name in hits["should-fail"] and name in hits["unsupported"]:
+            return "unsupported"
+        return "pass"
     code = int(row["ExitCode"])
     if code < 0:
         return "crash"
@@ -163,6 +173,7 @@ def main():
             "trace": (TRACE_VIOLATION, 1),
             "xz-audit": (XZ_AUDIT_VIOLATION, 0),
             "unsupported": (UNSUPPORTED, 0),
+            "should-fail": (SHOULD_FAIL, 0),
             "error": (ERROR_LINE, 0),
         },
     )

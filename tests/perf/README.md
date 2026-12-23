@@ -142,8 +142,7 @@ args = ["-UVERILATOR"]
 
 Fetched third-party sources are pinned by full SHA and never committed. Expected output
 comes from the LRM or the design's own definition (a reference model written before
-any simulator ran, or the firmware's own source), never from a simulator's output
-(`docs/VERIFICATION.md`).
+any simulator ran, or the firmware's own source), never from a simulator's output.
 
 A tool installed outside the system PATH is located via `tools.local.json` (gitignored;
 copy `tools.local.json.example`), a `{tool: bindir}` map.

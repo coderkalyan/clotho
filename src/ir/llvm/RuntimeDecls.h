@@ -140,6 +140,10 @@ struct RuntimeDecls {
 
     llvm::Function* run_once_fn = nullptr;
 
+    llvm::StructType* pcb_ty = nullptr;
+
+    llvm::StructType* event_obj_ty = nullptr;
+
     llvm::StructType* str_slot_ty = nullptr;
 
     llvm::StructType* dynarr_slot_ty = nullptr;

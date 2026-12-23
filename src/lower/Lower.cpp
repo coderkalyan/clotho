@@ -52,6 +52,122 @@ Severity to_severity(slang::DiagnosticSeverity s) {
     return Severity::Error;
 }
 
+// Constructs the LRM makes illegal -- "shall be an error", "shall not", or no
+// derivation from the Annex A grammar -- that slang accepts with a warning for
+// compatibility with other tools. Clotho rejects source the LRM rejects.
+// Most are errors by default in slang's own driver (driver/CompatSettings.cpp),
+// which `clotho run` reports through, but not in a fresh engine (lower_text), so
+// every entry point gets them from here.
+constexpr slang::DiagCode kIllegalWarnings[] = {
+    // LRM 6.5 / 10.3.2 both use normative "shall be an error" for a variable
+    // driven by more than one continuous assignment, or by a mix of continuous
+    // and procedural assignments. Clotho's signal model has one driver per
+    // variable slot with no multi-driver resolution, so keeping slang's severity
+    // would also mean one of the conflicting drivers is silently dropped.
+    slang::diag::MixedVarAssigns,
+    slang::diag::MultipleContAssigns,
+    // A name redeclared in the same scope: slang silently keeps one declaration.
+    slang::diag::Redefinition,
+    slang::diag::RedefinitionDifferentType,
+    slang::diag::DuplicateDefinition, // 3.13
+    // An out-of-block member declaration (extern method / prototype) whose
+    // implementation is never found: slang elaborates the design without the body.
+    slang::diag::MemberImplNotFound,            // 8.24
+    slang::diag::BadProceduralForce,            // 10.6
+    slang::diag::UnknownSystemName,             // A.9.3
+    slang::diag::ConcatWithStringInt,           // 6.16
+    slang::diag::EnumRangeLiteral,              // 6.19.2
+    slang::diag::EmptyUdpPort,                  // A.5.4
+    slang::diag::LifetimeForPrototype,          // A.2.6
+    slang::diag::InvalidPulseStyle,             // 30.7.4.1
+    slang::diag::ImplicitNamedPortTypeMismatch, // 23.3.2.3
+    slang::diag::SplitDistWeightOp,             // A.1.10
+    slang::diag::DPIPureTask,                   // 35.5.1.3
+    slang::diag::SpecifyPathConditionExpr,      // 30.4.4.1
+    slang::diag::SolveBeforeDisallowed,         // A.1.10
+    slang::diag::DynamicNotProcedural,          // 6.21
+    slang::diag::NonstandardStringConcat,       // 6.16
+    slang::diag::MisplacedTrailingSeparator,    // A.1.3
+    slang::diag::QualifiersOnOutOfBlock,        // 8.24
+    slang::diag::InitializerRequired,           // 6.3.2
+    slang::diag::PackageImportInClass,          // A.10
+    slang::diag::ForeachCallExpr,               // 12.7.3
+    slang::diag::NonstandardHierarchicalCross,  // A.2.11
+    slang::diag::NonstandardInside,             // A.8.3
+    slang::diag::BareAssociativePattern,        // A.6.7.1
+    slang::diag::DigitsLeadingUnderscore,       // 5.7.1
+    slang::diag::RefArgAutomaticFunc,           // 13.5.2
+    slang::diag::NonstandardConstraintBlock,    // A.1.10
+    slang::diag::FormatEmptyArg,                // 21.2.1.1
+    slang::diag::ClockVarTargetAssign,          // 14.16.2
+    slang::diag::CrossIdentInBinsof,            // 19.6
+    slang::diag::RefArgForkJoin,                // 9.3.2
+    slang::diag::CannotIndexScalar,             // 11.5.1
+    slang::diag::RangeSelectReversed,           // 11.5.1
+    slang::diag::VirtualArgNameMismatch,        // 8.20
+    slang::diag::ParameterDoesNotExist,         // 23.10.2.2
+    slang::diag::MissingFormatSpecifier,        // 21.2.1.1
+};
+
+// Legal source slang elaborates differently from the LRM, warning as it does.
+// Accepting it would simulate something other than what was written.
+constexpr slang::DiagCode kGapWarnings[] = {
+    slang::diag::DuplicateDefparam, // LRM 23.10.1: the last defparam wins; slang keeps the first. #114
+    slang::diag::ProtectedEnvelope, // LRM 34: slang drops the envelope's contents.
+    // LRM 18.3 allows a string operand that depends on no random variable.
+    slang::diag::StringConstraintExpr,
+};
+
+// slang's errors for legal code: source it rejects, and its implementation limits.
+constexpr slang::DiagCode kGapErrors[] = {
+    slang::diag::DimensionIndexInvalid,          // LRM 20.7: an out-of-range dimension returns 'x. #167
+    slang::diag::AssignmentPatternLValueDynamic, // LRM 10.9: the count is checked at run time. #349
+    slang::diag::PackedTypeTooLarge,
+    slang::diag::ValueExceedsMaxBitWidth,
+    slang::diag::EnumValueCountExceeded,
+    slang::diag::ArrayDimTooLarge,
+    slang::diag::ObjectTooLarge,
+    slang::diag::LiteralSizeTooLarge,
+    slang::diag::ConstEvalExceededMaxCallDepth,
+    slang::diag::ConstEvalExceededMaxSteps,
+    slang::diag::ConstEvalExceededMaxSize,
+    slang::diag::MaxInstanceDepthExceeded,
+    slang::diag::MaxInstanceArrayExceeded,
+    slang::diag::MaxGenerateStepsExceeded,
+    slang::diag::ParseTreeTooDeep,
+    slang::diag::ExceededMaxIncludeDepth,
+};
+
+bool is_gap(slang::DiagCode code) {
+    return std::ranges::contains(kGapWarnings, code) || std::ranges::contains(kGapErrors, code);
+}
+
+// The tag as it ends the message of a slang diagnostic that reports a gap.
+std::string gap_suffix() {
+    return " [" + std::string(error_tag(ErrorReason::Unsupported)) + "]";
+}
+
+// Why an error of slang's stops the design. slang's errors are illegal code, but for
+// the gaps above and what the command line causes.
+ErrorReason slang_reason(const slang::Diagnostic& d) {
+    // An implementation limit can be a note under the error it causes.
+    if (is_gap(d.code) || std::ranges::any_of(d.notes, is_gap, &slang::Diagnostic::code)) {
+        return ErrorReason::Unsupported;
+    }
+    if (d.code == slang::diag::InvalidTopModule || d.code == slang::diag::CouldNotOpenIncludeFile) {
+        return ErrorReason::Invocation;
+    }
+    // A warning that is not the LRM's error is one only because `-Werror` says so.
+    // MultipleAlwaysAssigns (LRM 9.2.2.2) is an error by default in slang's driver
+    // alone (see apply_severity_policy).
+    if (slang::getDefaultSeverity(d.code) == slang::DiagnosticSeverity::Warning &&
+        d.code != slang::diag::MultipleAlwaysAssigns && !std::ranges::contains(kIllegalWarnings, d.code)) {
+        return ErrorReason::Invocation;
+    }
+
+    return ErrorReason::Illegal;
+}
+
 // Normalize a slang diagnostic (and its note chain) into Clotho's shape. The
 // caller attaches `rendered` — slang's own pretty text — separately, because that
 // only exists once the engine has actually issued the item.
@@ -61,6 +177,15 @@ Diagnostic from_slang(const slang::DiagnosticEngine& engine, const slang::Diagno
     out.severity = to_severity(engine.getSeverity(d.code, d.location));
     out.code     = std::string(engine.getOptionName(d.code));
     out.message  = engine.formatMessage(d);
+    if (out.severity == Severity::Error) {
+        out.reason = slang_reason(d);
+        if (out.reason == ErrorReason::Unsupported) {
+            out.code = std::string(error_tag(ErrorReason::Unsupported));
+            if (out.message.ends_with(gap_suffix())) {
+                out.message.resize(out.message.size() - gap_suffix().size());
+            }
+        }
+    }
     // Prefer the primary highlighted range; fall back to a point at the reported
     // location for a diagnostic that carries no range.
     if (d.ranges.empty()) {
@@ -118,69 +243,13 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
     // ---- Invariant across policies: representation limits, one compliance
     // ---- reading, and one noise judgment. None of these vary by semantics. ----
 
-    // LRM 6.5 / 10.3.2 both use normative "shall be an error" for a variable
-    // driven by more than one continuous assignment, or by a mix of continuous
-    // and procedural assignments -- slang defaults these to warnings. Clotho's
-    // signal model has one driver per variable slot with no multi-driver
-    // resolution, so keeping the default severity would mean one of the
-    // conflicting drivers is silently dropped instead of the design rejected.
-    engine.setSeverity(slang::diag::MixedVarAssigns, slang::DiagnosticSeverity::Error);
-    engine.setSeverity(slang::diag::MultipleContAssigns, slang::DiagnosticSeverity::Error);
-    // A name redeclared in the same scope: slang also defaults this to a warning
-    // and silently keeps one declaration. Clotho's symbol table has no "last one
-    // wins" rule, so promote rather than silently favoring whichever declaration
-    // slang's lookup resolves to.
-    engine.setSeverity(slang::diag::Redefinition, slang::DiagnosticSeverity::Error);
-    engine.setSeverity(slang::diag::RedefinitionDifferentType, slang::DiagnosticSeverity::Error);
-    // An out-of-block member declaration (extern method / prototype) whose
-    // implementation is never found in the parent scope: slang defaults this to a
-    // warning and elaborates the design without the body. Clotho would then lower
-    // a call to a member with no lowered implementation.
-    engine.setSeverity(slang::diag::MemberImplNotFound, slang::DiagnosticSeverity::Error);
     // slang rejects a timing-control-free `always` as a hard error, but LRM
     // 9.2.2.1 only describes it as a simulation deadlock, and Clotho lowers it
     // faithfully (see lower_procedural_block). A compliance decision, not a
     // preference, so it does not vary by policy.
     engine.setSeverity(slang::diag::AlwaysWithoutTimingControl, slang::DiagnosticSeverity::Warning);
 
-    // Constructs the LRM makes illegal -- "shall be an error", "shall not", or no
-    // derivation from the Annex A grammar -- that slang accepts with a warning for
-    // compatibility with other tools. Clotho rejects source the LRM rejects.
-    // Most are errors by default in slang's own driver (driver/CompatSettings.cpp),
-    // which `clotho run` reports through, but not in a fresh engine (lower_text), so
-    // every entry point gets them from here.
-    for (const slang::DiagCode code : {
-           slang::diag::EnumRangeLiteral,              // 6.19.2
-           slang::diag::EmptyUdpPort,                  // A.5.4
-           slang::diag::LifetimeForPrototype,          // A.2.6
-           slang::diag::InvalidPulseStyle,             // 30.7.4.1
-           slang::diag::ImplicitNamedPortTypeMismatch, // 23.3.2.3
-           slang::diag::SplitDistWeightOp,             // A.1.10
-           slang::diag::DPIPureTask,                   // 35.5.1.3
-           slang::diag::SpecifyPathConditionExpr,      // 30.4.4.1
-           slang::diag::SolveBeforeDisallowed,         // A.1.10
-           slang::diag::DynamicNotProcedural,          // 6.21
-           slang::diag::NonstandardStringConcat,       // 6.16
-           slang::diag::MisplacedTrailingSeparator,    // A.1.3
-           slang::diag::QualifiersOnOutOfBlock,        // 8.24
-           slang::diag::InitializerRequired,           // 6.3.2
-           slang::diag::PackageImportInClass,          // A.10
-           slang::diag::ForeachCallExpr,               // 12.7.3
-           slang::diag::NonstandardHierarchicalCross,  // A.2.11
-           slang::diag::NonstandardInside,             // A.8.3
-           slang::diag::BareAssociativePattern,        // A.6.7.1
-           slang::diag::DigitsLeadingUnderscore,       // 5.7.1
-           slang::diag::RefArgAutomaticFunc,           // 13.5.2
-           slang::diag::NonstandardConstraintBlock,    // A.1.10
-           slang::diag::FormatEmptyArg,                // 21.2.1.1
-           slang::diag::ClockVarTargetAssign,          // 14.16.2
-           slang::diag::CrossIdentInBinsof,            // 19.6
-           slang::diag::RefArgForkJoin,                // 9.3.2
-           slang::diag::CannotIndexScalar,             // 11.5.1
-           slang::diag::RangeSelectReversed,           // 11.5.1
-           slang::diag::VirtualArgNameMismatch,        // 8.20
-           slang::diag::ParameterDoesNotExist,         // 23.10.2.2
-         }) {
+    for (const slang::DiagCode code : kIllegalWarnings) {
         engine.setSeverity(code, slang::DiagnosticSeverity::Error);
     }
     // NOTE: SeqNoMatch stays a warning although LRM 16.12.22 forbids a degenerate
@@ -192,14 +261,15 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
     // initial block for an always_ff variable. UnsizedInConcat (11.4.12): `{'0, x}`,
     // whose `'0` is one bit wide in a self-determined context (5.7.1).
 
-    // Legal source slang elaborates differently from the LRM, warning as it does.
-    // Accepting it would simulate something other than what was written.
-    // TODO: Each is a docs/TODO.md entry.
-    // LRM 23.10.1: of several defparams on one parameter the last wins; slang
-    // keeps the first.
-    engine.setSeverity(slang::diag::DuplicateDefparam, slang::DiagnosticSeverity::Error);
-    // LRM 34: slang drops a protected envelope's contents.
-    engine.setSeverity(slang::diag::ProtectedEnvelope, slang::DiagnosticSeverity::Error);
+    for (const slang::DiagCode code : kGapWarnings) {
+        engine.setSeverity(code, slang::DiagnosticSeverity::Error);
+    }
+    // The tag goes into slang's own message, so its text and JSON carry it.
+    const auto tag_gap = [&](slang::DiagCode code) {
+        engine.setMessage(code, std::string(engine.getMessage(code)) + gap_suffix());
+    };
+    std::ranges::for_each(kGapWarnings, tag_gap);
+    std::ranges::for_each(kGapErrors, tag_gap);
 
     // The unused-parameter pair, silenced. CheckUnused is on for every run, and
     // on real parameterised RTL this one finding drowns the rest: measured on
@@ -306,12 +376,10 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
         if (what == nullptr) {
             continue;
         }
-        out.push_back(
-          Diagnostic{ .severity = Severity::Error,
-                      .origin   = DiagnosticOrigin::Unsupported,
-                      .code     = "unsupported-construct",
-                      .message  = "$dumpvars cannot dump '" + info.name + "': " + what + " has no VCD representation",
-                      .span     = ir::SourceSpan{ info.loc, info.loc } });
+        out.push_back(LowerError{ ErrorReason::Unsupported,
+                                  "$dumpvars cannot dump '" + info.name + "': " + what + " has no VCD representation",
+                                  ir::SourceSpan{ info.loc, info.loc } }
+                        .diagnostic());
     }
     for (const ir::InstanceScope& child : sc.children) {
         check_vcd_scope(m, child, out);
@@ -461,19 +529,19 @@ const char* non_spawn_root(const ir::Process& p) {
 
 void report_bad_spawn(std::string_view where, ir::SourceLoc site, ir::SourceSpan root,
                       std::vector<Diagnostic>& out) {
-    Diagnostic d{ .severity = Severity::Error,
-                  .origin   = DiagnosticOrigin::Rejected,
-                  .code     = "illegal-construct",
-                  .message  = "a function that spawns a background process (fork..join_none, LRM "
-                              "13.4.4) is called from " +
-                              std::string(where) +
-                              ", which is not a thread of an initial or always procedure: the "
-                              "spawned process could not become active",
-                  .span     = ir::SourceSpan{ site, site } };
+    Diagnostic d = LowerError{
+        ErrorReason::Illegal,
+        "a function that spawns a background process (fork..join_none, LRM "
+        "13.4.4) is called from " +
+          std::string(where) +
+          ", which is not a thread of an initial or always procedure: the "
+          "spawned process could not become active",
+        ir::SourceSpan{ site, site }
+    }.diagnostic();
     if (root.valid()) {
         d.notes.push_back(Diagnostic{ .severity = Severity::Note,
-                                      .origin   = DiagnosticOrigin::Rejected,
-                                      .code     = "illegal-construct",
+                                      .origin   = DiagnosticOrigin::Lowering,
+                                      .code     = std::string(error_tag(ErrorReason::Illegal)),
                                       .message  = "called from here",
                                       .span     = root });
     }
@@ -524,8 +592,14 @@ void check_spawn_roots(const ir::Module& m, std::vector<Diagnostic>& out) {
     for (const ir::DpiExport& ex : m.dpi_exports) {
         const auto f = static_cast<uint32_t>(ex.func);
         if (f < g.spawns.size() && g.spawns[f] != 0) {
-            report_bad_spawn("a DPI export, entered from native C with no calling thread", g.site[f],
-                             m.function(ex.func).span, out);
+            // LRM 13.4.4 judges the thread that makes the call, and C called from an
+            // initial procedure carries that thread into the export. Clotho enters an
+            // export with no thread to fork from. #336
+            out.push_back(LowerError{ ErrorReason::Unsupported,
+                                      "exporting through DPI a subroutine that forks a process is not supported: "
+                                      "an export runs with no thread the process could belong to",
+                                      ir::SourceSpan{ g.site[f], g.site[f] } }
+                            .diagnostic());
         }
     }
 }
@@ -626,6 +700,14 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             }
             Diagnostic out = from_slang(engine, d);
             out.rendered   = client->getString();
+            // A gap is reported under its tag alone: a `-W` name beside it would
+            // suggest that an option lifts it.
+            if (out.reason == ErrorReason::Unsupported) {
+                const std::string option = " [-W" + std::string(engine.getOptionName(d.code)) + "]";
+                if (const size_t at = out.rendered.find(option); at != std::string::npos) {
+                    out.rendered.erase(at, option.size());
+                }
+            }
             result.diagnostics.push_back(std::move(out));
         };
         for (const slang::Diagnostic& d : diags) {
@@ -743,6 +825,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             bad_override = true;
             result.diagnostics.push_back(Diagnostic{ .severity = Severity::Error,
                                                      .origin   = DiagnosticOrigin::Driver,
+                                                     .reason   = ErrorReason::Invocation,
                                                      .code     = "bad-param-override",
                                                      .message  = std::move(msg) });
         }
@@ -1022,8 +1105,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         // A structural failure (an instance, generate block or instance array),
         // which the member walk deliberately does not recover from because
         // continuing would misalign the scope tree. No module is produced.
-        result.diagnostics.push_back(Diagnostic{
-          .severity = Severity::Error, .origin = e.origin, .code = e.code, .message = e.message, .span = e.span });
+        result.diagnostics.push_back(e.diagnostic());
         return result;
     }
     // The frontend's output is a design of units; the backend still consumes
@@ -1292,6 +1374,9 @@ LowerResult lower_compilation(slang::ast::Compilation&       comp,
         if (!style.client->empty()) {
             Diagnostic item = from_slang(engine, d);
             item.rendered   = style.client->getString();
+            if (item.severity == Severity::Error) {
+                item.reason = ErrorReason::Invocation;
+            }
             option_items.push_back(std::move(item));
         }
     }
@@ -1307,6 +1392,8 @@ LowerResult lower_compilation(slang::ast::Compilation&       comp,
                                       as_written);
     result.diagnostics.insert(result.diagnostics.begin(), std::make_move_iterator(option_items.begin()),
                               std::make_move_iterator(option_items.end()));
+    assert(std::ranges::all_of(
+      result.diagnostics, [](const Diagnostic& d) { return d.severity != Severity::Error || d.reason.has_value(); }));
     assert_well_typed(result);
 
     // slang's own items arrive rendered (lower_design harvests them one by one).
@@ -1480,6 +1567,7 @@ LowerResult lower_files(std::span<const std::string_view> paths,
             result.diagnostics.push_back(
               Diagnostic{ .severity = Severity::Error,
                           .origin   = DiagnosticOrigin::Driver,
+                          .reason   = ErrorReason::Invocation,
                           .code     = "cannot-read-source",
                           .message  = "cannot read '" + std::string(path) + "': " + std::string(tree.error().second) });
             return result;
@@ -1530,6 +1618,7 @@ LowerResult lower_driver(std::unique_ptr<slang::driver::Driver> driver,
         result.sources = ctx;
         result.diagnostics.push_back(Diagnostic{ .severity = Severity::Error,
                                                  .origin   = DiagnosticOrigin::Driver,
+                                                 .reason   = ErrorReason::Invocation,
                                                  .code     = "bad-command-line",
                                                  .message  = "command-line or source-loading error",
                                                  .reported = true });
@@ -1546,6 +1635,7 @@ LowerResult lower_driver(std::unique_ptr<slang::driver::Driver> driver,
         result.sources = ctx;
         result.diagnostics.push_back(Diagnostic{ .severity = Severity::Error,
                                                  .origin   = DiagnosticOrigin::Driver,
+                                                 .reason   = ErrorReason::Invocation,
                                                  .code     = "parse-failed",
                                                  .message  = "failed to parse one or more source files",
                                                  .reported = true });
@@ -1616,6 +1706,7 @@ LowerResult lower_sources(std::span<const std::string_view> args,
         result.sources = ctx;
         result.diagnostics.push_back(Diagnostic{ .severity = Severity::Error,
                                                  .origin   = DiagnosticOrigin::Driver,
+                                                 .reason   = ErrorReason::Invocation,
                                                  .code     = "bad-command-line",
                                                  .message  = "command-line or source-loading error",
                                                  .reported = true });

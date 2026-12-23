@@ -68,7 +68,7 @@ private:
     DynElem dynarr_elem(Ref array_type);
     ContainerFmt container_fmt(Ref container_type);
 
-    // -- Garbage collection: rt_gc_* ABI mirrors (field order must match C) --
+    // -- Garbage collection --
 
     llvm::Constant* agg_proto_const(Ref type, llvm::Type* storage);
 
@@ -197,6 +197,11 @@ private:
     uint32_t task_record_param(const Function& f) const;
 
     // -- Tasks --
+
+    // The members of awaiter_ty() after the timer; the last two only when park_claim_wanted().
+    static constexpr unsigned kParkHandle = 1;
+    static constexpr unsigned kParkSlot   = 2;
+    static constexpr unsigned kParkState  = 3;
 
     llvm::StructType* awaiter_ty();
 

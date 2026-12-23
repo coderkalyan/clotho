@@ -36,16 +36,13 @@ namespace {
 
 using namespace backend;
 
-// Internal invariant guards open with "internal:"; others use `unsupported-construct`.
 void report_backend_error(const BackendError& e, const LocResolver& resolve) {
-    const std::string_view code =
-      e.message.starts_with("internal:") ? "internal-error" : "unsupported-construct";
     SourceText at;
     if (e.span.valid() && resolve) {
         at = resolve(e.span);
         llvm::errs() << at.where << ": ";
     }
-    llvm::errs() << "error: " << e.message << " [" << code << "]\n";
+    llvm::errs() << "error: " << e.message << " [" << error_tag(e.reason) << "]\n";
     // Preserve leading tabs so the caret aligns regardless of tab width.
     if (!at.line.empty() && at.column >= 1 && at.column <= at.line.size() + 1) {
         std::string pad;
@@ -252,7 +249,7 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
     root->setDataLayout(target.createDataLayout());
 
     if (auto refusal = check_reactive_code(m)) {
-        report_backend_error(BackendError{ std::move(*refusal) }, resolve);
+        report_backend_error(BackendError{ ErrorReason::Unsupported, std::move(*refusal) }, resolve);
         return {};
     }
 

@@ -1,6 +1,6 @@
 # Test cases whose designs break a rule of the scheduler (docs/design/scheduler-trace.md, the
 # trace check that every design the suite simulates runs through in a CLOTHO_EXTRA_ASSERTS
-# build, docs/VERIFICATION.md, "Detectors") and are understood. Read by tests/TraceCheck.h: a
+# build) and are understood. Read by tests/TraceCheck.h: a
 # listed test case is not failed for a violation of its rule, and a run in which a listed test
 # case passes without breaking its rule fails, so an entry is deleted when its cause is gone.
 #

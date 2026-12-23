@@ -591,8 +591,9 @@ const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, co
         // reason ("a string argument to $display/$write requires %s").
         // TODO: %d / %h / ... of a string object, on both paths at once.
         if (lc != 's' && lc != 'p') {
-            dynfmt_fatal(dyn, spec_name(conv) + " of a string argument is not supported: a string "
-                                                "renders under %s, or %p in quotes (LRM §21.2.1.1)");
+            dynfmt_fatal(dyn,
+                         spec_name(conv) + " of a string argument is not supported: a string "
+                                           "renders under %s, or %p in quotes (LRM §21.2.1.1) [unsupported-construct]");
         }
         return a;
     }
@@ -631,7 +632,7 @@ const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, co
             scratch.arg       = rt_arg{ single ? 32u : 64u, 0u, &scratch.val, &scratch.zero, &scratch.zero };
             return scratch.arg;
         }
-        dynfmt_fatal(dyn, spec_name(conv) + " with a real argument is not supported");
+        dynfmt_fatal(dyn, spec_name(conv) + " with a real argument is not supported [unsupported-construct]");
     }
 
     // An integral operand.
@@ -754,9 +755,10 @@ void render(std::string& out, const char* fmt, uint32_t argc, const rt_arg* argv
             // the library.cell of the call site would have to ride the IR record
             // (two more byte runs on SformatInfo / SformatfInfo) and reach the
             // renderer through rt_fmt_dyn.
-            dynfmt_fatal(dyn, spec_name(spec.conv) + " is not supported in a runtime format string: "
-                                                     "it names the invoking scope, which only the "
-                                                     "compiler knows");
+            dynfmt_fatal(dyn,
+                         spec_name(spec.conv) + " is not supported in a runtime format string: "
+                                                "it names the invoking scope, which only the "
+                                                "compiler knows [unsupported-construct]");
         }
         if (ai >= argc) {
             if (dyn != nullptr) {
@@ -784,7 +786,7 @@ void render(std::string& out, const char* fmt, uint32_t argc, const rt_arg* argv
             // TODO: %v (per-bit net strength) has no runtime model to read at all
             // -- Clotho resolves drive strengths away at the resolver. Rejected on
             // the compile-time path by check_specifier for the same reason.
-            dynfmt_fatal(dyn, "%v (net signal strength) is not supported");
+            dynfmt_fatal(dyn, "%v (net signal strength) is not supported [unsupported-construct]");
         }
         render_arg(out, a, spec, dyn);
     }

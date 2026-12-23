@@ -75,7 +75,8 @@ void BodyEmitter::set_str(Index i, llvm::Value* handle) {
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
 llvm::Value* BodyEmitter::lv_string_ptr(const Guarded& g, StringUse use) {
     if (use == StringUse::Write && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_ == 0) {
-        throw BackendError{ "internal: write to a waited-on string outside a change-notify "
+        throw BackendError{ ErrorReason::Internal,
+                            "internal: write to a waited-on string outside a change-notify "
                             "bracket (LRM 9.4.2)" };
     }
     const auto form = [&](const LValue& lv) { return slot_ptr(lv); };
@@ -223,7 +224,7 @@ void BodyEmitter::lower_inst(Index i) {
             const auto info = ir_->extra_data<IfaceInst>(p.extra);
             const uint32_t anchor = design_.tree_.of_scope(info.scope);
             if (anchor == InstanceTree::none) {
-                throw BackendError{ "internal: virtual interface names an unanchored scope" };
+                throw BackendError{ ErrorReason::Internal, "internal: virtual interface names an unanchored scope" };
             }
             Anchor& a = design_.anchors_[anchor];
             set_value(i, two_val(b_.CreatePtrToInt(design_.ensure_ctx(a), b_.getInt64Ty())));
@@ -281,7 +282,7 @@ void BodyEmitter::lower_inst(Index i) {
             const Ref        dest = p.op_type.type;
             const ClassDesc* cd   = mod_.class_desc(dest);
             if (cd == nullptr) {
-                throw BackendError{ "internal: class without a descriptor" };
+                throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
             }
             llvm::Value* handle = must_of(p.op_type.op);
             llvm::Value* isnull = b_.CreateICmpEQ(handle, b_.getInt64(0));
@@ -299,7 +300,7 @@ void BodyEmitter::lower_inst(Index i) {
             const Ref                     iface = p.op_type.type;
             const std::optional<uint32_t> id    = mod_.iface_type_id(iface);
             if (!id.has_value()) {
-                throw BackendError{ "internal: interface class without an id" };
+                throw BackendError{ ErrorReason::Internal, "internal: interface class without an id" };
             }
             llvm::Value* handle = must_of(p.op_type.op);
             llvm::Value* isnull = b_.CreateICmpEQ(handle, b_.getInt64(0));
@@ -324,7 +325,7 @@ void BodyEmitter::lower_inst(Index i) {
             emit_bounds_reports(lv, /*is_write=*/false);
             if (lv.is_handle) {
                 // A container handle has no plane value; every legal consumer uses the dedicated ops.
-                throw BackendError{ "plane load of a container handle" };
+                throw BackendError{ ErrorReason::Internal, "internal: plane load of a container handle" };
             }
             if (lv.is_string) {
                 // Returns the storage handle pointer, not a copy. Consumers deep-copy on write.
@@ -346,7 +347,7 @@ void BodyEmitter::lower_inst(Index i) {
             CtxOverride   ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
             emit_bounds_reports(lv, /*is_write=*/true);
             if (lv.is_handle) {
-                throw BackendError{ "plane store to a container handle" };
+                throw BackendError{ ErrorReason::Internal, "internal: plane store to a container handle" };
             }
             if (lv.is_string) {
                 // A forwarded concat already built its result in the target.
@@ -391,7 +392,7 @@ void BodyEmitter::lower_inst(Index i) {
             ov.emplace(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
             emit_bounds_reports(lv, /*is_write=*/true);
             if (gated && lv.is_string) {
-                throw BackendError{ "internal: a force or assign target is a string" };
+                throw BackendError{ ErrorReason::Internal, "internal: a force or assign target is a string" };
             }
             if (lv.is_string) {
                 // Must precede value_of because a string operand has no plane form.
@@ -417,7 +418,8 @@ void BodyEmitter::lower_inst(Index i) {
                     const auto info = ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra);
                     if (!v.is_signal || v.is_agg || design_.slot_of(v.sig).is_array || design_.is_intra_target(v.sig) ||
                         ir_->tag(info.force_site) != Inst::Tag::Signal) {
-                        throw BackendError{ "internal: a gated nonblocking assignment does not commit through "
+                        throw BackendError{ ErrorReason::Internal,
+                                            "internal: a gated nonblocking assignment does not commit through "
                                             "its block" };
                     }
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
@@ -869,7 +871,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         case Inst::Tag::Repl:
             if (type_of(p.repl.value).is_string) {
-                throw BackendError{ "internal: string value in repl" };
+                throw BackendError{ ErrorReason::Internal, "internal: string value in repl" };
             }
             set_value(i, lower_repl(value_of(p.repl.value), type_of(p.repl.value).four_state,
                                     type_of(p.repl.value).width, p.repl.count));
@@ -911,7 +913,7 @@ void BodyEmitter::lower_inst(Index i) {
             const ValueType from = type_of(p.op_type.op);
             const ValueType to   = type_of(i);
             if (from.is_string || from.is_real || to.is_string || to.is_real) {
-                throw BackendError{ "internal: conversion of a string or a real value" };
+                throw BackendError{ ErrorReason::Internal, "internal: conversion of a string or a real value" };
             }
             set_value(i, lower_conversion(ir_->tag(i), value_of(p.op_type.op), from, to));
             return;
@@ -1670,7 +1672,7 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
 llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
     const uint32_t anchor = design_.tree_.of_scope(scope);
     if (anchor == InstanceTree::none) {
-        throw BackendError{ "internal: inst_path in a body that belongs to no instance" };
+        throw BackendError{ ErrorReason::Internal, "internal: inst_path in a body that belongs to no instance" };
     }
     if (own_ctx_ != nullptr && anchor == own_anchor_) {
         Anchor& a = design_.anchors_[anchor];
@@ -2189,7 +2191,7 @@ size_t BodyEmitter::block_index(uint32_t label) const {
         }
     }
 
-    throw BackendError{ "internal: disable of a block that does not enclose it" };
+    throw BackendError{ ErrorReason::Internal, "internal: disable of a block that does not enclose it" };
 }
 
 // Unlink open remote-block nodes innermost first on exits that skip the block's end block.
