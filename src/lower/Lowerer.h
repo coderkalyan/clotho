@@ -1524,7 +1524,9 @@ private:
     void report_once(Severity sev, std::string code, std::string msg, ir::SourceSpan span);
 
     // Each raises a LowerError at the current construct, named for its ErrorReason.
+    [[noreturn]] void illegal(std::string msg);
     [[noreturn]] void unsupported(std::string msg);
+    [[noreturn]] void internal_error(std::string msg);
     // `msg` names the flag that allows the construct.
     [[noreturn]] void disabled(std::string msg);
 
@@ -5340,7 +5342,7 @@ private:
             return lower_predicate(*cond.expr, b);
         };
         if (conds.empty()) {
-            unsupported("internal: empty cond_predicate"); // slang guarantees at least one condition.
+            internal_error("internal: empty cond_predicate"); // slang guarantees at least one condition.
         }
         ir::Index acc = lower_one(conds.front());
         for (const auto& cond : conds.subspan(1)) {
@@ -5747,6 +5749,8 @@ private:
     static bool is_global_scope(const Scope* scope);
 
     static std::optional<ir::DpiCType> dpi_ctype(const slang::ast::Type& type);
+    static bool                        is_dpi_result_type(const slang::ast::Type& type);
+    static bool                        is_dpi_aggregate_type(const slang::ast::Type& type);
 
     void build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id);
 
@@ -5892,7 +5896,7 @@ private:
                                   ir::SourceLoc             l,
                                   ir::SourceSpan            handle_span = {});
 
-    bool stub_eligible(const SubroutineSymbol& sub) const;
+    bool stub_eligible(const SubroutineSymbol& sub, ErrorReason reason) const;
 
     void emit_unsupported_body_stub(const SubroutineSymbol& sub,
                                     const LowerError&       e,

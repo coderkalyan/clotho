@@ -387,7 +387,7 @@ Plane BodyEmitter::lower_net_res(Index i) {
             rmay  = b_.CreateOr(d1, b_.CreateOr(dx, dz));
             break;
         default:
-            throw BackendError{ ErrorReason::Unsupported, "lower_net_res: not a resolution tag" };
+            throw BackendError{ ErrorReason::Internal, "internal: lower_net_res: not a resolution tag" };
     }
     return packed(rmust, rmay, dz);
 }

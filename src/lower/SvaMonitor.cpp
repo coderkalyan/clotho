@@ -523,8 +523,8 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
         // blessed here: "the use of $sampled in a disable iff clause is
         // meaningful since the disable condition by default is not sampled".
         // It reads the shadow and nothing else, so it falls through unchanged.
-        unsupported(std::string(name) + " must be given an explicit clocking argument in a `disable iff` or "
-                                        "asynchronous `accept_on` / `reject_on` condition");
+        illegal(std::string(name) + " must be given an explicit clocking argument in a `disable iff` or "
+                                    "asynchronous `accept_on` / `reject_on` condition (LRM 16.9.3, 16.12.14)");
     }
 
     uint32_t          ticks = 1;
@@ -539,12 +539,17 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
             gate = args[2];
         }
         if (args.size() > 1 && args[1]->kind != ExpressionKind::EmptyArgument) {
-            const std::optional<int32_t> n = try_const_int(*args[1], Fold::Required);
+            const slang::ConstantValue   cv = fold_const(*args[1], Fold::Required);
+            const std::optional<int32_t> n  = cv.isInteger() ? cv.integer().as<int32_t>() : std::nullopt;
+            if (!n.has_value() && cv.isInteger() && !cv.integer().hasUnknown() && !cv.integer().isNegative()) {
+                // Legal, and past what the history ring can be sized to.
+                unsupported("the number of ticks on $past is too large");
+            }
             if (!n.has_value() || *n < 1) {
-                // The ring is sized at compile time, so the tick count has to
-                // be one too. slang diagnoses a constant below 1 on its own;
-                // the non-constant case it leaves alone, and this catches both.
-                unsupported("the number of ticks on $past must be a positive constant");
+                // slang diagnoses a constant below 1 on its own; the
+                // non-constant case it leaves alone, and this catches both.
+                illegal("the number of ticks on $past must be a positive constant: LRM 16.9.3 requires "
+                        "number_of_ticks to be 1 or greater and an elaboration-time constant expression");
             }
             ticks = static_cast<uint32_t>(*n);
         }
@@ -785,7 +790,7 @@ ir::Index Lowerer::eval_root(const sva::Result& lowered, uint32_t node, bool sam
             // automaton_satisfy.
             return bit_not(eval_root(lowered, item.lhs, sampled, b, l), b, l);
     }
-    unsupported("internal: unknown assertion boolean node");
+    internal_error("internal: unknown assertion boolean node");
 }
 
 // One monitor: the hidden state it owns, plus the process that steps it once
@@ -833,7 +838,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     if (mon.obligation.state_count == 0 || (mon.has_trigger && mon.trigger.state_count == 0) ||
         mon.reset_root >= lowered.root_index.size() ||
         (mon.tracking == ir::AssertionTracking::Ring && mon.depth == 0)) {
-        unsupported("internal: a concurrent assertion lowered to an empty automaton");
+        internal_error("internal: a concurrent assertion lowered to an empty automaton");
     }
     if (mon.tracking == ir::AssertionTracking::Counted) {
         for (const ir::AssertionAbort& abort : mon.aborts) {
@@ -845,7 +850,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
                 // stands for that subset minus the mask. libsva refuses the
                 // pairing (SVA_ERROR_UNSUPPORTED_ABORT_SCOPE), so this is the
                 // backstop rather than a gap of clotho's own.
-                unsupported("internal: a branch-scoped abort over a counted obligation");
+                internal_error("internal: a branch-scoped abort over a counted obligation");
             }
         }
     }

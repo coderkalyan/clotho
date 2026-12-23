@@ -215,7 +215,7 @@ void Lowerer::emit_container_store(ir::Index dst, ir::Ref ty, const Expression& 
             emit_assoc_store(dst, ty, rhs, b, l);
             return;
         default:
-            unsupported("internal: whole-container store on a non-container type");
+            internal_error("internal: whole-container store on a non-container type");
     }
 }
 
@@ -593,10 +593,13 @@ ir::Index Lowerer::lower_array_iter_method(std::string_view      name,
     // dedup compare and no fold -- so those forms need a scalar clause. A
     // find*'s clause is mandatory anyway, and its predicate is already scalar.
     if (agg_elem && iter_expr == nullptr) {
-        unsupported("array method '" + std::string(name) +
-                    "' on a container with an unpacked struct or array element needs a `with` clause "
-                    "(the element itself is not a key: LRM 7.12.1 and 7.12.3 both require the operation "
-                    "to be defined for the element type)");
+        // 7.12.1: the `with` clause "may be omitted if the relational operators (<, >, ==)
+        // are defined for the element type"; 7.12.3 reductions apply to "any unpacked
+        // array of integral values".
+        illegal("array method '" + std::string(name) +
+                "' on a container with an unpacked struct or array element needs a `with` clause "
+                "(the element itself is not a key: LRM 7.12.1 and 7.12.3 both require the operation "
+                "to be defined for the element type)");
     }
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Ref   bit1  = make_int_type(1, false);
@@ -1037,7 +1040,7 @@ void Lowerer::append_queue_pieces(ir::Index dst, const Expression& e, ir::Ref qt
             // is_dyn_array in lower_range_select for that separate, still
             // unimplemented shape). Kept as defense in depth against that
             // binder guarantee changing.
-            unsupported("internal: slice of a non-queue base flowed into queue lowering");
+            internal_error("internal: slice of a non-queue base flowed into queue lowering");
         }
         const ir::Index src = materialize_queue_rvalue(rs.value(), b);
         // `$` in any bound (LRM 7.10.4, e.g. `q[1:$]`, `q[0:$-1]`) resolves
@@ -1620,11 +1623,9 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
         }
         const Expression& u = unwrap_conversion(e);
         if (is_assoc(u)) {
-            // LRM 6.24.1 excludes associative arrays from the bit-stream
-            // types, so this is a legality gap, not a size limitation: no
-            // sizing/reordering change would ever make this legal.
-            unsupported("streaming an associative-array operand is not supported "
-                        "(not a bit-stream type, LRM 6.24.1)");
+            // TODO: stream an associative array, a bit-stream type (LRM 6.24.3),
+            // element by element in index-sorted order (11.4.14.1).
+            unsupported("streaming an associative-array operand is not supported (LRM 11.4.14.1)");
         }
         if (is_string_expr(u)) {
             out.push_back({ .kind = StreamChunk::Kind::Str, .value = lower_expr(u, b) });
@@ -1701,11 +1702,9 @@ void Lowerer::collect_agg_stream_chunks(ir::Index                 lv,
         return;
     }
     if (t.kind == ir::Type::Kind::Assoc) {
-        // TODO: an associative-array member (LRM 6.24.1 excludes associative
-        // arrays from the bit-stream types, so this is not a size limitation
-        // to lift -- an assoc member is simply never a legal stream leaf).
-        unsupported("streaming an associative-array aggregate member is not supported "
-                    "(not a bit-stream type, LRM 6.24.1)");
+        // TODO: stream an associative-array member (LRM 6.24.3, 11.4.14.1), as for
+        // an associative-array operand (collect_stream_chunks).
+        unsupported("streaming an associative-array aggregate member is not supported (LRM 11.4.14.1)");
     }
     if (t.kind == ir::Type::Kind::Queue || t.kind == ir::Type::Kind::DynArray) {
         StreamChunk c{ .kind = StreamChunk::Kind::Elems, .value = lv, .ty = ty,
@@ -2201,9 +2200,10 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
     }
     const uint32_t used = tgt_w + dyn;
     if (used > src_w) {
-        // slang rejects this when both sides are fixed (diag::BadStreamSize);
-        // reachable only if a destination width and the source disagree here.
-        unsupported("streaming assignment source is narrower than its target");
+        // 11.4.14.3: "if more bits are needed than are provided by the source
+        // expression, an error shall be generated." slang rejects this when both
+        // sides are fixed; a target with a dynamically sized operand reaches here.
+        illegal("streaming assignment source is narrower than its target (LRM 11.4.14.3)");
     }
     // Take the leftmost `used` bits: the low src_w - used are discarded.
     StreamUnpack u{ .src = rhs, .pos = used, .dyn_bits = dyn };

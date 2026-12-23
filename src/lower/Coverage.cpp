@@ -4,14 +4,63 @@
 
 namespace clotho::lower {
 
+namespace {
+
+// Whether an expression names a variable that a covergroup_expression may not (LRM 19.5):
+// anything but a constant, a global or instance constant, or a non-ref covergroup argument.
+struct CoverVariableScan : ASTVisitor<CoverVariableScan, VisitFlags::AllGood> {
+    bool names_variable = false;
+
+    void note(const Symbol& s) {
+        if (const auto* arg = s.as_if<slang::ast::FormalArgumentSymbol>()) {
+            names_variable = names_variable || arg->direction == slang::ast::ArgumentDirection::Ref;
+        } else if (slang::ast::VariableSymbol::isKind(s.kind)) {
+            names_variable =
+              names_variable || !s.as<slang::ast::VariableSymbol>().flags.has(slang::ast::VariableFlags::Const);
+        } else if (s.kind == SymbolKind::Net) {
+            names_variable = true;
+        }
+    }
+    void handle(const slang::ast::NamedValueExpression& e) {
+        note(e.symbol);
+    }
+    void handle(const slang::ast::HierarchicalValueExpression& e) {
+        note(e.symbol);
+    }
+    void handle(const slang::ast::MemberAccessExpression& e) {
+        if (e.member.kind == SymbolKind::ClassProperty) {
+            note(e.member);
+        }
+        visitDefault(e);
+    }
+};
+
+} // namespace
+
 // Fold one covergroup expression to an integer, in the covergroup's own scope.
 // LRM 19.5 lets a bin bound name a covergroup formal or an instance constant,
-// which makes the bin SET a per-instance run-time quantity; formals are refused
-// (below), so everything that reaches here must fold, and one that does not is
-// named rather than approximated.
+// which makes the bin SET a per-instance run-time quantity; those are refused
+// (below), so everything legal that reaches here must fold, and one that does not
+// is named rather than approximated. A bin bound or count is a covergroup_expression,
+// so a variable in one is illegal; the value of a coverage option is a plain
+// expression, so a variable there is legal and merely unsupported (`what` of an
+// option begins "coverage option").
 int64_t Lowerer::cover_const(const Expression& e, const char* what) {
     const slang::ConstantValue cv = fold_const(e, Fold::Required);
     if (!cv.isInteger()) {
+        if (!std::string_view(what).starts_with("coverage option")) {
+            CoverVariableScan scan;
+            e.visit(scan);
+            if (scan.names_variable) {
+                // LRM 19.5: "Only constant expressions (see 11.2.1), global and instance
+                // constants (for an embedded covergroup, see 19.4 and 8.19), or non-ref
+                // arguments to the covergroup are allowed to be used as variables in a
+                // covergroup_expression."
+                illegal(std::string("a ") + what +
+                        " names a variable; a covergroup expression may use only constant expressions, global and "
+                        "instance constants, or non-ref covergroup arguments (LRM 19.5)");
+            }
+        }
         // TODO: a non-constant bin bound or coverage option (LRM 19.5.1's
         // `bins good = {[low:high]}` over covergroup formals). It needs the bin
         // table built per instance at construction time -- see
@@ -49,7 +98,9 @@ Lowerer::CoverSpace Lowerer::cover_space_of(const slang::ast::Type& t) {
         unsupported("a coverpoint of a real expression is not supported");
     }
     if (!ct.isIntegral()) {
-        unsupported("a coverpoint must be an integral expression");
+        // slang refuses a coverpoint of any other type (LRM 19.5: "The data type shall be an
+        // integral or real type").
+        internal_error("internal: a coverpoint of a non-integral, non-real type reached lowering");
     }
     CoverSpace s;
     s.width     = ct.getBitWidth();
@@ -140,7 +191,11 @@ std::vector<ir::CoverRange> Lowerer::cover_ranges_of(const slang::ast::CoverageB
             continue;
         }
         if (e->type->isUnbounded()) {
-            unsupported("a bare '$' is not a coverage bin value");
+            // LRM A.8.4, footnote 47: "The $ primary shall be legal only in a select for a queue
+            // variable." Clause 19.5.1 adds it as a bound of a covergroup_value_range, which a
+            // bare value is not.
+            illegal("a bare '$' is not a coverage bin value: the $ primary is legal only as a bound of a "
+                    "covergroup value range or in a select for a queue variable (LRM 19.5.1, A.8.4)");
         }
         const uint64_t v = cover_trunc(cover_const(*e, "bin value"), space);
         out.push_back({ v, v });
@@ -229,8 +284,9 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
             unsupported("an array of default coverage bins is not supported");
         }
         if (kind != ir::CoverBinKind::Normal) {
-            // LRM 19.5: "A default bin cannot be explicitly ignored."
-            unsupported("a default coverage bin cannot be an ignore_bins or illegal_bins");
+            // slang refuses `ignore_bins ... = default` (LRM 19.5: "A default bin cannot be
+            // explicitly ignored"); the LRM says nothing of `illegal_bins ... = default`.
+            unsupported("an illegal_bins default coverage bin is not supported");
         }
         cp.bins.push_back({ name, ir::CoverBinKind::Default, {} });
         return;
@@ -351,13 +407,21 @@ void Lowerer::cover_apply_option(const slang::ast::CoverageOptionSetter& set, Co
     const std::string_view name  = set.getName();
     const Expression&      whole = set.getExpression();
     if (whole.kind != ExpressionKind::Assignment) {
-        unsupported("unsupported coverage option assignment");
+        // slang's parser refuses an option setter that is not `option.x = e` or `type_option.x = e`.
+        internal_error("internal: a coverage option setter that is not an assignment");
     }
     const Expression& rhs    = whole.as<slang::ast::AssignmentExpression>().right();
     const auto        as_u32 = [&](const char* what) {
         const int64_t v = cover_const(rhs, what);
         if (v < 0) {
-            unsupported(std::string("a negative ") + what + " is not legal");
+            if (name == "weight") {
+                // LRM Tables 19-1 and 19-3: "The specified weight shall be a non-negative
+                // integral value."
+                illegal(std::string("a negative ") + what +
+                        " is not legal: the specified weight shall be a "
+                        "non-negative integral value (LRM 19.7)");
+            }
+            unsupported(std::string("a negative ") + what + " is not supported");
         }
         return static_cast<uint32_t>(v);
     };
@@ -955,7 +1019,7 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
 ir::Index Lowerer::lower_new_covergroup(const slang::ast::NewCovergroupExpression& nc, ir::Builder& b) {
     const slang::ast::Type& t = nc.type->getCanonicalType();
     if (!t.isCovergroup()) {
-        unsupported("expected a covergroup type");
+        internal_error("internal: a covergroup constructor of a type that is not a covergroup");
     }
     const auto&         cgt = t.as<slang::ast::CovergroupType>();
     const ir::SourceLoc l   = loc(nc);
@@ -973,7 +1037,10 @@ ir::Index Lowerer::lower_new_covergroup(const slang::ast::NewCovergroupExpressio
     ir::Index ctx = int_const(0, 64, b, l);
     if (embedded) {
         if (fn_ctx_ == nullptr || !fn_ctx_->has_this) {
-            unsupported("an embedded covergroup must be constructed from a method of its class");
+            // LRM 19.4: "The covergroup variable shall not be assigned outside the new() method of
+            // the parent class."
+            illegal("an embedded covergroup must be constructed from a method of its class: its variable "
+                    "shall not be assigned outside the new() method of the parent class (LRM 19.4)");
         }
         ctx = this_handle(b, l);
     }
@@ -1032,7 +1099,7 @@ ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
         const auto& points = cover_decls_.at(&cgt).points;
         const auto  it     = std::ranges::find(points, sym);
         if (it == points.end()) {
-            unsupported("internal: coverpoint '" + std::string(sym->name) + "' is not in its covergroup's model");
+            internal_error("internal: coverpoint '" + std::string(sym->name) + "' is not in its covergroup's model");
         }
         point = static_cast<uint32_t>(it - points.begin());
     }
@@ -1041,13 +1108,17 @@ ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
     const Expression* handle = recv;
     if (on_point && recv != nullptr) {
         if (recv->kind != ExpressionKind::MemberAccess) {
-            unsupported("internal: a coverpoint-level coverage method has no covergroup handle");
+            internal_error("internal: a coverpoint-level coverage method has no covergroup handle");
         }
         handle = &recv->as<slang::ast::MemberAccessExpression>().value();
     }
     const bool type_level = sub.name == "get_coverage";
     if (handle == nullptr && !type_level) {
-        // Only get_coverage is static (LRM 19.8); slang rejects the others through a type.
+        // Only get_coverage is static. slang accepts the others through a type too.
+        if (sub.name == "get_inst_coverage") {
+            // LRM 19.8: get_inst_coverage "can only be invoked via the . operator".
+            illegal("get_inst_coverage can only be invoked on a covergroup instance, with the . operator (LRM 19.8)");
+        }
         unsupported("a covergroup method needs a covergroup handle receiver");
     }
     const ir::Ref   real = module_.pool.real_type;
@@ -1055,7 +1126,8 @@ ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
     const auto      args = call.arguments();
     if (sub.name == "sample") {
         if (!args.empty()) {
-            unsupported("a covergroup with a custom sample method (LRM 19.8.1) is not supported");
+            // cover_type_of refused a custom sample method, and slang checks the argument count.
+            internal_error("internal: a built-in sample() call with arguments");
         }
         b.call(cover_decls_.at(&cgt).sample, { { h } }, l);
         return ir::Index{};
@@ -1075,13 +1147,13 @@ ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
     }
     if (sub.name == "set_inst_name") {
         if (args.size() != 1) {
-            unsupported("set_inst_name takes one string argument");
+            internal_error("internal: set_inst_name without exactly one argument"); // slang checks the call.
         }
         b.cover_ctl(ir::CoverOp::SetName, { { h, lower_expr(*args[0], b) } }, idx, 0, l);
         return ir::Index{};
     }
     if (sub.name != "get_inst_coverage" && !type_level) {
-        unsupported("unsupported coverage method '" + std::string(sub.name) + "'");
+        internal_error("internal: unknown built-in coverage method '" + std::string(sub.name) + "'");
     }
     // The coverage number and its two bin counts: this instance's for get_inst_coverage,
     // every instance's for get_coverage, of the whole covergroup or of one coverpoint.
@@ -1138,7 +1210,7 @@ const slang::ast::CovergroupType& Lowerer::cover_type_owning(const slang::ast::S
     const slang::ast::Scope* type =
       body != nullptr && body->asSymbol().kind == SymbolKind::CovergroupBody ? body->asSymbol().getParentScope() : nullptr;
     if (type == nullptr || type->asSymbol().kind != SymbolKind::CovergroupType) {
-        unsupported("internal: a coverage method is declared outside a covergroup");
+        internal_error("internal: a coverage method is declared outside a covergroup");
     }
     return type->asSymbol().as<slang::ast::CovergroupType>();
 }
@@ -1199,8 +1271,8 @@ std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& 
         const auto& points = cover_decls_.at(r.cgt).points;
         const auto  it     = std::ranges::find(points, &owner->asSymbol().as<slang::ast::CoverpointSymbol>());
         if (it == points.end()) {
-            unsupported("internal: coverpoint '" + std::string(owner->asSymbol().name) +
-                        "' is not in its covergroup's model");
+            internal_error("internal: coverpoint '" + std::string(owner->asSymbol().name) +
+                           "' is not in its covergroup's model");
         }
         r.point = static_cast<uint32_t>(it - points.begin());
     }
@@ -1235,7 +1307,7 @@ ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpress
         return b.convert(tv, tty, true, l);
     }
     if (r.handle == nullptr) {
-        unsupported("internal: an instance option with no covergroup handle");
+        internal_error("internal: an instance option with no covergroup handle");
     }
     const uint32_t   idx   = cover_type_of(*r.cgt);
     const CoverDecl& decl  = cover_decls_.at(r.cgt);
@@ -1307,8 +1379,10 @@ ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const
             id   = kCoverOptComment;
             text = true;
         } else if (tf == "strobe" || tf == "real_interval") {
-            unsupported("type option '" + std::string(tf) +
-                        "' may only be set in the covergroup definition (LRM 19.7.1)");
+            // LRM 19.7.1: "The strobe and real_interval type options can only be set in the
+            // covergroup definition." slang refuses the assignment, so the definition's own
+            // setter (cover_apply_option) is the only one that reaches here.
+            internal_error("internal: procedural assignment to type option '" + std::string(tf) + "'");
         } else {
             // TODO: assigning the remaining type options (merge_instances, distribute_first)
             // procedurally; their definition-level forms are refused too (docs/TODO.md).
@@ -1321,7 +1395,7 @@ ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const
         return tv;
     }
     if (r.handle == nullptr) {
-        unsupported("internal: an instance option with no covergroup handle");
+        internal_error("internal: an instance option with no covergroup handle");
     }
     if (a.isNonBlocking() || a.op.has_value()) {
         unsupported("only a plain blocking assignment to a coverage option is supported");
@@ -1347,7 +1421,10 @@ ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const
         id   = kCoverOptName;
         text = true;
     } else {
-        unsupported("coverage option '" + std::string(f) + "' may only be set in the covergroup definition (LRM 19.7)");
+        // What is left (per_instance, get_inst_coverage, auto_bin_max, detect_overlap,
+        // cross_retain_auto_bins) "can only be set in the covergroup definition" (LRM 19.7), and
+        // slang refuses a procedural assignment to each.
+        internal_error("internal: procedural assignment to coverage option '" + std::string(f) + "'");
     }
     const ir::Index h = lower_expr(*r.handle, b);
     const ir::Index v = lower_expr(a.right(), b);

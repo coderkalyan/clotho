@@ -1255,3 +1255,29 @@ reject `A.map() with (item + 1)` for an `int` array. Clotho keeps slang's types:
 literal without x or z bits is 2-state, so `1` is an `int`.
 
 Decided by the project owner. The types are slang's; `map` itself is not lowered (#63).
+
+## 82. A forking function in a `$strobe` or `$monitor` argument (13.4.4, 4.4.2.9)
+
+The standard does not say when such an argument is evaluated. Clotho evaluates it in the Postponed
+region, where no thread of an initial or always procedure makes the call and no side effect is
+allowed, so calling a function that forks there is an error.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+`tests/fork_test.cpp`.
+
+## 83. A forking function exported through DPI (13.4.4, 35.2.1, 35.7)
+
+Declaring the export is legal (35.7). No clause says which thread a call back from C belongs to: a
+subroutine call creates no thread (9.5), so it is the thread that called the import, and a fork there
+is legal when an initial or always procedure made that call. Clotho refuses the export as
+unsupported (#336).
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+`tests/fork_test.cpp`.
+
+## 84. `force` of an element of an unpacked array variable (10.6.2)
+
+`mem[1]` is a reference to a singular variable (18.8 uses the term for an array element), not a
+bit-select or part-select, so forcing it is legal. slang rejects it (#337).
+
+Ruled by the LRM judges (Inferred). Tests: `tests/force_release_test.cpp`.

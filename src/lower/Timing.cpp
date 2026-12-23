@@ -121,7 +121,7 @@ void Lowerer::collect_wait_events_impl(const TimingControl&        tc,
                 // before the wait, as a property's is. A class handle has no edges,
                 // and slang refuses an edge control on one.
                 if (wait_builder_ == nullptr) {
-                    unsupported("internal: a weak_reference::get() event control with no body builder");
+                    internal_error("internal: a weak_reference::get() event control with no body builder");
                 }
                 out.push_back(ir::WaitEvent{ .signal = ir::Signal{ 0 },
                                              .edge   = ir::Edge::Any,
@@ -204,7 +204,7 @@ void Lowerer::push_prop_wait_events(const SignalEventControl&              ev,
     if (wait_builder_ == nullptr) {
         // A process's static sensitivity cannot carry a handle, so a property
         // control must have been left in the body (sensitivity_needs_handle).
-        unsupported("internal: a class-property event control with no body builder");
+        internal_error("internal: a class-property event control with no body builder");
     }
     if (ev.edge != slang::ast::EdgeKind::None &&
         !prop_has_edges(prop.getType().getCanonicalType())) {
@@ -219,11 +219,11 @@ void Lowerer::push_prop_wait_events(const SignalEventControl&              ev,
         // not integral" before lowering runs at all. Bit 0 of a heap pointer, of
         // an IEEE-754 significand or of the first character is not a logic level,
         // so there is nothing to classify; without this guard the design would
-        // reach prop_notifier_handle and report an "internal:" gap instead.
-        unsupported("an edge event control on a class property of type '" + std::string(prop.getType().toString()) +
-                    "' is not supported: LRM 9.4.2 and Table 9-2 define posedge and "
-                    "negedge on the least significant bit of the expression, which this "
-                    "type does not have (use a non-edge `@` or `wait`)");
+        // reach prop_notifier_handle and report a missing notifier instead.
+        internal_error("internal: an edge event control on a class property of type '" +
+                       std::string(prop.getType().toString()) +
+                       "': LRM 9.4.2 and Table 9-2 define posedge and negedge on the least "
+                       "significant bit of the expression, which this type does not have");
     }
     const auto park = [&](ir::Edge edge) {
         out.push_back(ir::WaitEvent{ .signal = ir::Signal{ 0 },
@@ -323,7 +323,7 @@ ir::Index Lowerer::prop_notifier_handle(const Expression&                      e
         // The design-wide pre-pass decides which notifiers exist and this decides
         // which are used; they read the same resolver, so a gap is a bug here, not
         // an unsupported design.
-        unsupported("internal: no change notifier for class property '" + std::string(prop.name) + "'");
+        internal_error("internal: no change notifier for class property '" + std::string(prop.name) + "'");
     }
     ir::Index      handle{};
     ir::Ref        cls{};
@@ -606,7 +606,8 @@ void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
                                        ir::Builder&                  b) {
     const auto& cv = ma.member.as<slang::ast::ClockVarSymbol>();
     if (!a.isNonBlocking()) {
-        unsupported("a clocking block drive must use `<=` (LRM 14.16)");
+        // slang refuses it (diag::ClockVarSyncDrive).
+        internal_error("internal: a clocking block drive that does not use `<=` (LRM 14.16)");
     }
     if (a.timingControl != nullptr) {
         unsupported("a cycle delay on a synchronous drive is not supported");
@@ -619,7 +620,8 @@ void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
         return;
     }
     if (!rec->drives) {
-        unsupported("a drive of a clocking block input is not legal SystemVerilog");
+        // slang refuses it (diag::WriteToInputClockVar).
+        internal_error("internal: a drive of a clocking block input (LRM 14.3)");
     }
     const ir::Index handle = lower_expr(ma.value(), b);
     const ir::Index val    = b.iface_signal(handle, rec->drive_val, l);
@@ -692,7 +694,7 @@ void Lowerer::lower_event_wait(const TimingControl& tc, ir::Builder& b, ir::Sour
         // An implicit `@*` never gets here (lower_implicit_event_wait infers its
         // own list), and an event class property no longer lands here: it parks
         // on its object through the handle path (event_wait_needs_handle).
-        unsupported("internal: an event control that names no signal or event object");
+        internal_error("internal: an event control that names no signal or event object");
     }
     std::vector<ir::WaitEdge> edges;
     edges.reserve(events.size());
@@ -955,7 +957,8 @@ void Lowerer::lower_intra_timing(const TimingControl& tc, ir::Builder& b, ir::So
         case TimingControlKind::RepeatedEvent: {
             const RepeatedEventControl& rec = tc.as<RepeatedEventControl>();
             if (!is_event_control(rec.event)) {
-                unsupported("repeat intra-assignment timing requires an event control");
+                illegal("repeat intra-assignment timing requires an event control: LRM 9.4.5 allows "
+                        "`repeat (expression)` only before an event control");
             }
             // A real count is counted in a signed 64-bit type, rounded into it
             // half away from zero (LRM 6.12.1's real -> integral conversion, the
@@ -1035,7 +1038,7 @@ ir::Index Lowerer::event_handle(const Expression& e, ir::Builder& b) {
     if (!e.type->isEvent()) {
         // Defensive: slang types a trigger target and a `.triggered` receiver as
         // an event already.
-        unsupported("expected an event expression");
+        internal_error("internal: expected an event expression");
     }
     return lower_expr(e, b);
 }
@@ -1087,7 +1090,10 @@ void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, ir::Builder& 
             inner           = &rec.event;
         }
         if (!is_event_control(*inner)) {
-            unsupported("event-controlled nonblocking trigger requires an event control");
+            // A lone delay is handled above and slang refuses a cycle delay
+            // (diag::EventTriggerCycleDelay), so this is a `repeat` without one.
+            illegal("event-controlled nonblocking trigger requires an event control: LRM 15.5.1 "
+                    "allows `repeat (expression)` only before an event control");
         }
         refuse_detached_member_event(*inner);
         std::vector<ir::WaitEvent> evs;
@@ -1587,7 +1593,7 @@ void Lowerer::lower_clocking_drives(const ClockingBlockSymbol& cb) {
 const Lowerer::ClockingBlockState& Lowerer::default_clocking_state() {
     const Symbol* cb = scope_->getCompilation().getDefaultClocking(*scope_);
     if (cb == nullptr) {
-        unsupported("a cycle delay needs a `default clocking` in scope (LRM 14.11)");
+        internal_error("internal: a cycle delay with no `default clocking` in scope (LRM 14.11)");
     }
     return clocking_state(cb->as<ClockingBlockSymbol>());
 }
@@ -1611,7 +1617,7 @@ const Lowerer::ClockingBlockState& Lowerer::default_clocking_state() {
 void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, ir::Builder& b, ir::SourceLoc l) {
     const ClockingBlockState& st = default_clocking_state();
     if (cd.expr.type->isFloating()) {
-        unsupported("internal: a real cycle delay count reached lowering");
+        internal_error("internal: a real cycle delay count reached lowering");
     }
     const std::vector<ir::WaitEdge> edges{ ir::WaitEdge{ st.event, static_cast<uint32_t>(ir::Edge::Any) } };
     const ir::Ref                   ty         = lower_type(*cd.expr.type);
@@ -1678,7 +1684,7 @@ void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, ir::Builder& b, ir:
 const ClockingBlockSymbol& Lowerer::global_clocking() {
     const Symbol* gc = scope_->getCompilation().getGlobalClockingAndNoteUse(*scope_);
     if (gc == nullptr) {
-        unsupported("`$global_clock` needs a `global clocking` declaration (LRM 14.14)");
+        internal_error("internal: `$global_clock` with no `global clocking` declaration (LRM 14.14)");
     }
     return gc->as<ClockingBlockSymbol>();
 }
@@ -1736,7 +1742,8 @@ void Lowerer::lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExp
         }
     }
     if (var == nullptr || !var->drives) {
-        unsupported("a drive of a clocking block input is not legal SystemVerilog");
+        // slang refuses a drive of an input (diag::WriteToInputClockVar).
+        internal_error("internal: a drive of a clocking block input (LRM 14.3)");
     }
     if (a.timingControl != nullptr) {
         // TODO: `cb.sig <= ##n expr` (LRM 14.16), which postpones the drive by n
@@ -1766,7 +1773,7 @@ void Lowerer::lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExp
 const Lowerer::ClockingBlockState& Lowerer::clocking_state(const ClockingBlockSymbol& cb) {
     const auto it = clocking_.find(&cb);
     if (it == clocking_.end()) {
-        unsupported("reference to a clocking block that could not be lowered");
+        internal_error("internal: reference to a clocking block that could not be lowered");
     }
     return it->second;
 }
@@ -1871,7 +1878,7 @@ void Lowerer::add_callee_wait_events(const Expression& e, std::vector<ir::WaitEv
         if (entry == nullptr) {
             // The pre-pass decides which design-wide notifiers exist and this
             // decides which are used; both run callee_reads on the expression.
-            unsupported("internal: no design-wide change notifier for '" + std::string(sym.name) + "'");
+            internal_error("internal: no design-wide change notifier for '" + std::string(sym.name) + "'");
         }
         add(entry->signal);
     };
@@ -1977,7 +1984,7 @@ void Lowerer::declare_shared_notifiers(const RootSymbol& root) {
         return;
     }
     if (root.compilationUnits.empty()) {
-        unsupported("internal: a wait in a design with no compilation unit");
+        internal_error("internal: a wait in a design with no compilation unit");
     }
     const Restore<const Scope*> scope(scope_, root.compilationUnits.front());
     uint32_t                    next = 0;
@@ -2312,7 +2319,7 @@ void Lowerer::lower_wait_stmt(const WaitStatement& w, ir::Builder& b) {
         // this is a disagreement between the pre-pass and the lowering, not a user error.
         // `wait(0)` still parks silently, because that one reads nothing at all and is
         // the documented LRM 9.4.3 behaviour.
-        unsupported("internal: wait on a class property of a type with no change notifier");
+        internal_error("internal: wait on a class property of a type with no change notifier");
     }
 
     const auto park = [&] {

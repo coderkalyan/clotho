@@ -16,7 +16,7 @@ ir::Index Lowerer::lower_system_call(const CallExpression& call, ir::Builder& b)
     const ir::SourceLoc l    = loc(call);
     const auto          args = call.arguments();
     if (args.size() > 1) {
-        unsupported("$system expects at most one argument (a command string)");
+        internal_error("internal: $system expects at most one argument (a command string)");
     }
     if (allow_system_ == ir::SystemAccess::Off) {
         disabled("$system requires --allow-system=const or --allow-system=full "
@@ -249,7 +249,7 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
 void Lowerer::lower_readmem(const CallExpression& call, bool hex, ir::Builder& b) {
     const auto args = call.arguments();
     if (args.size() < 2 || args.size() > 4) {
-        unsupported("$readmem requires 2 to 4 arguments");
+        internal_error("internal: $readmem requires 2 to 4 arguments");
     }
     // slang (post-8.0) binds the memory as a system-task output argument: an
     // AssignmentExpression whose left side is the target lvalue, the same
@@ -345,7 +345,7 @@ void Lowerer::lower_printtimescale(const CallExpression& call, ir::Builder& b) {
         // those three are all that can arrive here.
         const auto* as = call.arguments()[0]->as_if<slang::ast::ArbitrarySymbolExpression>();
         if (as == nullptr) {
-            unsupported("$printtimescale argument must name a module instance, $unit or $root");
+            internal_error("internal: $printtimescale argument must name a module instance, $unit or $root");
         }
         const slang::ast::Symbol& sym = *as->symbol;
         switch (sym.kind) {
@@ -368,7 +368,7 @@ void Lowerer::lower_printtimescale(const CallExpression& call, ir::Builder& b) {
                 path = ScopeName{ .text = "$root" };
                 break;
             default:
-                unsupported("$printtimescale argument must name a module instance, $unit or $root");
+                internal_error("internal: $printtimescale argument must name a module instance, $unit or $root");
         }
     }
 
@@ -587,7 +587,7 @@ std::vector<char> Lowerer::scan_conversion_chars(std::string_view fmt) {
 ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::Builder& b, ir::SourceLoc l) {
     const auto args = call.arguments();
     if (args.size() < 2) {
-        unsupported("$fscanf / $sscanf requires a source and a format string");
+        internal_error("internal: $fscanf / $sscanf requires a source and a format string");
     }
     const Expression* fmt_e = args[1];
     while (fmt_e->kind == ExpressionKind::Conversion) {
@@ -627,8 +627,8 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
         // integral-to-string assignment (LRM 6.16), sized like an unsized literal
         // (docs/LRM_NOTES.md): the scan engine does both.
         // An unpacked aggregate destination. The integer specifiers "shall not
-        // be used with any unpacked aggregate data type" (LRM 21.3.4.3), and
-        // the flat plane store the engine does would land a %s token
+        // be used with any unpacked aggregate data type" (LRM 21.3.4.3). For %s,
+        // the flat plane store the engine does would land the token
         // right-justified -- reversed across the elements of the clause's own
         // sanctioned "unpacked array of byte" form ($sscanf("hello", "%s", b)
         // put 'o' in b[0]) -- so either pairing was a silent wrong answer.
@@ -636,6 +636,10 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
         // store (a descriptor variant like the string one).
         const slang::ast::Type& ct = a->type->getCanonicalType();
         if (ct.isUnpackedArray() || ct.isUnpackedStruct() || ct.isUnpackedUnion()) {
+            if (convs[k] != 's') {
+                illegal(std::string("$fscanf / $sscanf conversion %") + convs[k] +
+                        " shall not read into an unpacked aggregate destination (LRM 21.3.4.3)");
+            }
             unsupported("$fscanf / $sscanf into an unpacked aggregate destination is not supported");
         }
         outs.push_back(lower_lvalue(*a, b, Access::Write));
@@ -787,7 +791,7 @@ ir::Index Lowerer::lower_enum_method(std::string_view            name,
     // LRM 6.19.2-6.19.5 defines six enum methods -- first, last, next, prev,
     // name, num -- and all six are handled above. slang binds no other name on
     // an enum receiver, so this is an invariant, not a feature gap.
-    unsupported("internal: unhandled enum method '" + std::string(name) + "'");
+    internal_error("internal: unhandled enum method '" + std::string(name) + "'");
 }
 
 // Format a type as its LRM 20.6.1 $typename string.
@@ -848,7 +852,7 @@ ir::Index Lowerer::lower_bit_query(std::string_view      name,
     // 20.6.2); every other operand goes through bits_of_expr.
     if (name == "$bits") {
         if (args.size() != 1) {
-            unsupported("internal: $bits takes one argument");
+            internal_error("internal: $bits takes one argument");
         }
         if (!is_string_expr(*args[0])) {
             return b.convert(bits_of_expr(*args[0], b, l), lower_type(*call.type), call.type->isSigned(), l);
@@ -990,7 +994,10 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, ir::Builder& b, ir::SourceL
         return bitstream_width(lower_lvalue(bare, b, Access::Read), t, b, l);
     }
     if (bare.kind == ExpressionKind::Call) {
-        unsupported("$bits of a call that returns a dynamically sized type is not legal (LRM 20.6.2)");
+        if (bare.type->isFixedSize()) {
+            unsupported("$bits of a call converted to a dynamically sized type is not supported");
+        }
+        illegal("$bits of a call that returns a dynamically sized type is an error (LRM 20.6.2)");
     }
     const ir::Ref   ty  = lower_type(t);
     const ir::Index tmp = make_arg_temp(ty, b, l);
@@ -1058,7 +1065,7 @@ ir::Index Lowerer::bitstream_width(ir::Index lv, const slang::ast::Type& t, ir::
         return dynamic ? b.binary(T::Add, *dynamic, count(fixed), l) : count(fixed);
     }
     if (!ct.isUnpackedArray()) {
-        unsupported("internal: $bits of a dynamically sized type that is not a string, struct or array");
+        internal_error("internal: $bits of a dynamically sized type that is not a string, struct or array");
     }
 
     const slang::ast::Type& et  = *ct.getArrayElementType();
@@ -1187,7 +1194,7 @@ void Lowerer::emit_cast_fatal_unless(ir::Index valid, const CallExpression& call
 ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool task_form) {
     const ir::SourceLoc l = loc(call);
     if (call.arguments().size() != 2) {
-        unsupported("$cast expects exactly two arguments");
+        internal_error("internal: $cast expects exactly two arguments");
     }
     const Expression&       dest_expr = *call.arguments()[0];
     const Expression&       src_expr  = *call.arguments()[1];
@@ -1391,7 +1398,7 @@ ir::Index Lowerer::packed_tags_valid(ir::Index v, const slang::ast::Type& ct, ir
 // calls are not yet supported.
 ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     if (!call.isSystemCall()) {
-        unsupported("user function calls are not supported");
+        internal_error("internal: user function calls are not supported");
     }
     const std::string_view name = call.getSubroutineName();
     const ir::SourceLoc    l    = loc(call);
@@ -1538,7 +1545,8 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         }
         const auto argv = call.arguments();
         if (argv.size() != d.nparam + 1) {
-            unsupported(std::string(d.nm) + " requires a seed and " + std::to_string(d.nparam) + " parameter(s)");
+            internal_error("internal: " + std::string(d.nm) + " requires a seed and " + std::to_string(d.nparam) +
+                           " parameter(s)");
         }
         std::vector<ir::Index> args;
         args.reserve(argv.size());
@@ -1564,7 +1572,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     if (name == "$urandom_range") {
         const auto argv = call.arguments();
         if (argv.empty() || argv.size() > 2) {
-            unsupported("$urandom_range requires one or two arguments (maxval [, minval])");
+            internal_error("internal: $urandom_range requires one or two arguments (maxval [, minval])");
         }
         const ir::Index maxv = lower_expr(*argv[0], b);
         const ir::Index minv =
@@ -1579,7 +1587,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     // so downstream widening sign- vs zero-extends correctly.
     if (name == "$signed" || name == "$unsigned") {
         if (call.arguments().size() != 1) {
-            unsupported("$signed / $unsigned expects exactly one argument");
+            internal_error("internal: $signed / $unsigned expects exactly one argument");
         }
         return b.convert(lower_expr(*call.arguments()[0], b), lower_type(*call.type), call.type->isSigned(), l);
     }
@@ -1592,7 +1600,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     // gives (patches/slang-clog2-unknown.patch, docs/LRM_NOTES.md note 53).
     if (name == "$clog2") {
         if (call.arguments().size() != 1) {
-            unsupported("$clog2 expects exactly one argument");
+            internal_error("internal: $clog2 expects exactly one argument");
         }
         const slang::ConstantValue cv = fold_const(call, Fold::Runtime);
         if (cv.isInteger()) {
@@ -1810,7 +1818,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     // $typename fold answers before this path is reached at all.
     if (name == "$typename") {
         if (call.arguments().size() != 1) {
-            unsupported("$typename expects exactly one argument");
+            internal_error("internal: $typename expects exactly one argument");
         }
         return b.constant(string_value_ref(format_typename(*call.arguments()[0]->type)), l);
     }
@@ -1826,7 +1834,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     if (name == "$fopen") {
         const auto args = call.arguments();
         if (args.empty() || args.size() > 2) {
-            unsupported("$fopen expects one or two arguments");
+            internal_error("internal: $fopen expects one or two arguments");
         }
         const ir::Index fname = lower_string_arg(*args[0], b);
         if (args.size() == 2) {
@@ -1869,7 +1877,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         }
         const auto args = call.arguments();
         if (args.size() != want) {
-            unsupported(std::string(name) + " expects " + std::to_string(want) + " argument(s)");
+            internal_error("internal: " + std::string(name) + " expects " + std::to_string(want) + " argument(s)");
         }
         std::vector<ir::Index> vals;
         vals.reserve(args.size());
@@ -1890,7 +1898,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     if (name == "$fgets") {
         const auto args = call.arguments();
         if (args.size() != 2) {
-            unsupported("$fgets expects two arguments (str, fd)");
+            internal_error("internal: $fgets expects two arguments (str, fd)");
         }
         // NOTE: the LRM does not say what a read that gets nothing does to the target
         // (21.3.4.2); it leaves it alone.
@@ -1904,7 +1912,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     if (name == "$ferror") {
         const auto args = call.arguments();
         if (args.size() != 2) {
-            unsupported("$ferror expects two arguments (fd, str)");
+            internal_error("internal: $ferror expects two arguments (fd, str)");
         }
         const ir::Index fd  = lower_expr(*args[0], b);
         const ir::Index dst = lower_lvalue(*args[1], b, Access::Write);
@@ -1924,7 +1932,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     if (name == "$test$plusargs") {
         const auto args = call.arguments();
         if (args.size() != 1) {
-            unsupported("$test$plusargs expects one argument");
+            internal_error("internal: $test$plusargs expects one argument");
         }
         const Expression* e = args[0];
         while (e->kind == ExpressionKind::Conversion) {
@@ -1946,7 +1954,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     if (name == "$value$plusargs") {
         const auto args = call.arguments();
         if (args.size() != 2) {
-            unsupported("$value$plusargs expects two arguments (user_string, var)");
+            internal_error("internal: $value$plusargs expects two arguments (user_string, var)");
         }
         const Expression* e = args[0];
         while (e->kind == ExpressionKind::Conversion) {
@@ -1959,14 +1967,14 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         const std::string_view us  = e->as<StringLiteral>().getValue();
         const size_t           pct = us.rfind('%');
         if (pct == std::string_view::npos) {
-            unsupported("$value$plusargs user_string must end in a %conversion");
+            illegal("$value$plusargs user_string must end in a %conversion (LRM 21.6)");
         }
         size_t i = pct + 1;
         while (i < us.size() && us[i] >= '0' && us[i] <= '9') {
             ++i; // "leading 0 forms" (LRM §21.6) — no width semantics here.
         }
         if (i >= us.size() || i + 1 != us.size()) {
-            unsupported("$value$plusargs user_string must end in a %[0-9]*<conv>");
+            illegal("$value$plusargs user_string must end in a %[0-9]*<conv> (LRM 21.6)");
         }
         const char conv = static_cast<char>(std::tolower(static_cast<unsigned char>(us[i])));
         switch (conv) {
@@ -1977,12 +1985,16 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             case 'x':
             case 's':
                 break;
-            default:
+            case 'e':
+            case 'f':
+            case 'g':
                 // TODO: %e/%f/%g need real support.
                 unsupported(std::string("$value$plusargs conversion %") + us[i] + " is not supported");
+            default:
+                illegal(std::string("$value$plusargs conversion %") + us[i] +
+                        " is not one of the valid format strings (LRM 21.6)");
         }
-        // A `real` destination is only ever reachable with %e/%f/%g, which the
-        // switch above already refuses. The integral conversions have no plane
+        // %e/%f/%g are refused above. The integral conversions have no plane
         // storage to write here -- a real slot holds an IEEE-754 double, so the
         // parsed bit pattern would land in its mantissa and the design would read
         // a silently wrong number (`+V=12` with %d read back as 0.000000). Refused
@@ -2016,7 +2028,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     if (name == "$fread") {
         const auto args = call.arguments();
         if (args.size() < 2 || args.size() > 4) {
-            unsupported("$fread requires 2 to 4 arguments");
+            internal_error("internal: $fread requires 2 to 4 arguments");
         }
         // slang (post-8.0) binds the target as a system-task output argument;
         // unwrap the AssignmentExpression to the lvalue (see lower_lvalue).
@@ -2070,7 +2082,7 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     if (name == "$rtoi" || name == "$itor" || name == "$realtobits" || name == "$bitstoreal" ||
         name == "$shortrealtobits" || name == "$bitstoshortreal") {
         if (call.arguments().size() != 1) {
-            unsupported(std::string(name) + " expects exactly one argument");
+            internal_error("internal: " + std::string(name) + " expects exactly one argument");
         }
         // slang has converted the argument to the function's formal type
         // (real / shortreal / 64- or 32-bit vector), so only the result
@@ -2116,7 +2128,8 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
               op == ir::RealMathOp::Pow || op == ir::RealMathOp::Atan2 || op == ir::RealMathOp::Hypot;
             const auto args = call.arguments();
             if (args.size() != (two ? 2u : 1u)) {
-                unsupported(std::string(name) + " expects " + (two ? "two arguments" : "one argument"));
+                internal_error("internal: " + std::string(name) + " expects " +
+                               (two ? "two arguments" : "one argument"));
             }
             std::vector<ir::Index> vals;
             for (const Expression* a : args) {
@@ -2232,7 +2245,7 @@ ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpressi
     // LRM 6.16 defines eighteen string methods and all eighteen are handled
     // above. slang binds no other name on a string receiver, so this is an
     // invariant, not a feature gap.
-    unsupported("internal: unhandled string method '" + std::string(name) + "'");
+    internal_error("internal: unhandled string method '" + std::string(name) + "'");
 }
 
 // Build the combined format string and value-arg list of a $display-family
@@ -3402,7 +3415,7 @@ void Lowerer::lower_monitor(const CallExpression& call, ir::Builder& b, char def
 void Lowerer::lower_fdisplay(const CallExpression& call, bool newline, ir::Builder& b, char default_conv) {
     const auto args_in = call.arguments();
     if (args_in.empty()) {
-        unsupported("$fdisplay / $fwrite requires a file-descriptor argument");
+        internal_error("internal: $fdisplay / $fwrite requires a file-descriptor argument");
     }
     const ir::Index        fd = lower_expr(*args_in[0], b);
     std::string            fmt;
@@ -3561,7 +3574,7 @@ ir::Index Lowerer::lower_dynamic_format(const Expression&                  fmt_e
 void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Builder& b, char default_conv) {
     const auto args = call.arguments();
     if (args.empty()) {
-        unsupported("$sformat / $swrite requires a destination string argument");
+        internal_error("internal: $sformat / $swrite requires a destination string argument");
     }
     std::string            fmt;
     std::vector<ir::FmtArg> values;
@@ -3572,7 +3585,7 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
         return;
     }
     if (args.size() < 2) {
-        unsupported("$sformat requires a format-string argument");
+        internal_error("internal: $sformat requires a format-string argument");
     }
     const Expression* lit = args[1];
     while (lit->kind == ExpressionKind::Conversion) {
@@ -3599,7 +3612,7 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
 ir::Index Lowerer::lower_sformatf(const CallExpression& call, ir::Builder& b) {
     const auto args = call.arguments();
     if (args.empty()) {
-        unsupported("$sformatf requires a format-string argument");
+        internal_error("internal: $sformatf requires a format-string argument");
     }
     const Expression* lit = args[0];
     while (lit->kind == ExpressionKind::Conversion) {

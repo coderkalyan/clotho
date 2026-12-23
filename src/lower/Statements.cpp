@@ -142,7 +142,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
             // arriving here would have its request store and its wait DROPPED
             // with the builder and block its process forever. Checked rather than
             // trusted, because the cost of being wrong is silence.
-            unsupported("internal: an `expect` as a module item");
+            internal_error("internal: an `expect` as a module item");
         }
         ir::Builder b(module_);
         // `ap: assert property (...)` is the statement wrapped in a block named
@@ -285,7 +285,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
         for (size_t i = 0; i < body_ir.inst_count(); ++i) {
             const ir::Inst::Tag t = body_ir.tag(static_cast<ir::Index>(i));
             if (t == ir::Inst::Tag::Delay || t == ir::Inst::Tag::Wait) {
-                unsupported("timing control in a final block is not legal (LRM 9.2.3)");
+                internal_error("internal: a final block holds a timing control, which slang rejects (LRM 9.2.3)");
             }
         }
     }
@@ -382,7 +382,7 @@ void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
             } else if (timed.timing.kind == TimingControlKind::CycleDelay) {
                 lower_cycle_delay(timed.timing.as<CycleDelayControl>(), b, loc(stmt));
             } else {
-                unsupported("unsupported timing control inside a process body");
+                internal_error("internal: a timing control of a kind slang never binds to a statement");
             }
             lower_stmt(timed.stmt, b);
             break;
@@ -404,10 +404,12 @@ void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
                 // extends-arg / ctor-formal scope right. The body statement is a
                 // no-op marker.
                 if (!e.as<slang::ast::NewClassExpression>().isSuperClass) {
-                    unsupported("unsupported expression statement");
+                    illegal("a constructor call is a statement only as super.new(...); no statement_item derives a "
+                            "bare `new` (LRM 12.3, Syntax 12-1)");
                 }
             } else {
-                unsupported("unsupported expression statement");
+                illegal("an expression is a statement only as an assignment, an increment or decrement, or a "
+                        "subroutine call (LRM 12.3, Syntax 12-1: no statement_item derives any other expression)");
             }
             break;
         }
@@ -506,6 +508,8 @@ void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
         case StatementKind::WaitOrder:
             lower_wait_order(stmt.as<slang::ast::WaitOrderStatement>(), b);
             break;
+        case StatementKind::ProceduralChecker:
+            unsupported("a checker instantiated in procedural code is not supported (LRM 17.3)");
         default:
             unsupported("unsupported statement");
     }
@@ -527,7 +531,7 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, ir::Builder& 
 
     const auto it = disable_targets_.find(&target);
     if (it == disable_targets_.end()) {
-        unsupported("internal: disable target was not labelled in the Collect pass");
+        internal_error("internal: disable target was not labelled in the Collect pass");
     }
 
     if (is_deferred_assertion_label(target)) {
@@ -629,7 +633,7 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, ir::Builder& 
         return;
     }
     if (label == kNoBlockLabel) {
-        unsupported("internal: disable target was not labelled in the Collect pass");
+        internal_error("internal: disable target was not labelled in the Collect pass");
     }
     if (inherited) {
         // This body is a fork child of the target's, an activation of it with no
@@ -798,7 +802,9 @@ void Lowerer::lower_fork(const BlockStatement& blk, ir::Builder& b) {
         // Which CALLERS may reach a spawning function is a whole-call-graph
         // question and is checked once, after lowering, by check_spawn_roots.
         if (!fn_ctx_->is_task && kind != ir::ForkKind::JoinNone) {
-            unsupported(std::string(kind_name) + " inside a function is not supported");
+            internal_error("internal: " + std::string(kind_name) +
+                           " inside a function, which slang rejects as "
+                           "time-consuming (LRM 13.4.4)");
         }
         // "the enclosing task's" would be wrong in a function, where the captures
         // that matter are its own formals -- which is exactly the shape of LRM
@@ -810,8 +816,8 @@ void Lowerer::lower_fork(const BlockStatement& blk, ir::Builder& b) {
         // is one nothing boxes.
         for (const ValueSymbol* sym : captures) {
             if (!fn_ctx_->boxed.contains(sym)) {
-                unsupported(std::string(kind_name) + " child that reads the enclosing " + enclosing + "'s '" +
-                            std::string(sym->name) + "' is not supported (internal: no capture box)");
+                internal_error("internal: " + std::string(kind_name) + " child that reads the enclosing " + enclosing +
+                               "'s '" + std::string(sym->name) + "' has no capture box");
             }
         }
     }
@@ -1211,7 +1217,7 @@ const Expression* Lowerer::declaration_initializer(const VariableSymbol& vs) {
             e = &e->as<ConversionExpression>().operand();
         }
         if (e == nullptr || e->syntax == nullptr) {
-            unsupported("internal: the initializer of a select port has no syntax to bind again");
+            internal_error("internal: the initializer of a select port has no syntax to bind again");
         }
         init_syntax  = e->syntax;
         assign_range = e->sourceRange;
@@ -1576,7 +1582,8 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
             lower_foreach_runtime_dim(f, dim, ty, iter_lv, len, b, l);
             return;
         }
-        unsupported("foreach over an unsupported runtime-sized dimension");
+        internal_error("internal: a foreach dimension without a range that is neither a string, queue, "
+                       "dynamic array nor associative array");
     }
 
     // Fixed-range dimension (packed or unpacked): iterate the declared
@@ -1720,7 +1727,7 @@ void Lowerer::lower_for_step(const Expression& e, ir::Builder& b) {
         return;
     }
     // slang binds a step only as one of the three forms above.
-    unsupported("internal: unhandled for-step expression");
+    internal_error("internal: unhandled for-step expression");
 }
 
 // `(* full_case *)` / `(* parallel_case *)`: a designer claim about the case
@@ -2236,7 +2243,7 @@ ir::Index Lowerer::string_case_label_pred(const Expression& label, ir::Index sel
         if (vr.rangeKind != ValueRangeKind::Simple) {
             // slang binds a tolerance range only over numeric bounds, which
             // 11.4.13 defines the arithmetic of, so no string reaches one.
-            unsupported("internal: a tolerance range over strings");
+            internal_error("internal: a tolerance range over strings");
         }
         // A `$` side bounds nothing, as for a number (inside_real_range_pred).
         std::optional<ir::Index> above;
@@ -2248,7 +2255,7 @@ ir::Index Lowerer::string_case_label_pred(const Expression& label, ir::Index sel
             below = b.binary(ir::Inst::Tag::ULe, sel, lower_expr(vr.right(), b), loc(label));
         }
         if (!above && !below) {
-            unsupported("internal: an inside range with no bound");
+            internal_error("internal: an inside range with no bound");
         }
         return above && below ? b.binary(ir::Inst::Tag::Land, *above, *below, loc(label)) : (above ? *above : *below);
     }
@@ -2259,7 +2266,7 @@ ir::Index Lowerer::string_case_label_pred(const Expression& label, ir::Index sel
         // labels. Kept because the reading below assumes both sides are strings,
         // and 6.16 does define string/packed conversion, so a future slang could
         // start admitting it.
-        unsupported("a non-string label in a case statement over strings is not supported");
+        internal_error("internal: a non-string label in a case statement over strings, which slang rejects");
     }
     return b.binary(ir::Inst::Tag::Eq, sel, lower_expr(label, b), loc(label));
 }
@@ -2322,7 +2329,7 @@ void Lowerer::lower_case_string(const CaseStatement& c, ir::Builder& b) {
         // none, so if it ever did arrive there would be nothing for the wildcard
         // to mean -- and silently demoting it to `case` would be a wrong answer
         // rather than a refusal.
-        unsupported("casez / casex over strings is not supported");
+        internal_error("internal: casez / casex over strings, which slang rejects");
     }
     const bool no_match_report =
       (c.check == Check::Priority || c.check == Check::Unique) && c.defaultCase == nullptr;
@@ -2781,7 +2788,9 @@ void Lowerer::lower_case(const CaseStatement& c, ir::Builder& b) {
             for (const Expression* item : group.expressions) {
                 const Expression& ue = unwrap_conversion(*item);
                 if (ue.kind != ExpressionKind::TypeReference) {
-                    unsupported("case statement over type() with a non-type() item is not supported");
+                    illegal("a case statement over type() has an item that is not a type reference (LRM 6.23: "
+                            "\"When a type reference is used in an equality/inequality or case equality/inequality "
+                            "comparison, it shall only be compared with another type reference.\")");
                 }
                 if (ue.as<TypeReferenceExpression>().targetType.isMatching(sel_ty)) {
                     lower_stmt(*group.stmt, b);
@@ -2824,7 +2833,7 @@ void Lowerer::lower_case(const CaseStatement& c, ir::Builder& b) {
             cmp = ir::Inst::Tag::CasexEq;
             break;
         default:
-            unsupported("unsupported case condition"); // unreachable: Inside handled above.
+            internal_error("internal: unhandled case condition"); // Inside is handled above.
     }
     // unique / unique0 / priority (c.check) add the LRM 12.5.3 violation
     // checks; first-match execution is conforming for all of them.
@@ -3110,7 +3119,8 @@ void Lowerer::lower_break(const Statement& stmt, ir::Builder& b) {
 
 void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
     if (fn_ctx_ == nullptr) {
-        unsupported("return statement outside of a function");
+        illegal("a return statement is used outside a subroutine (LRM 12.8: \"The return statement can only be "
+                "used in a subroutine.\")");
     }
     const ir::SourceLoc l = loc(r);
     if (fn_ctx_->in_randseq) {
@@ -3124,7 +3134,8 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
             if (!fn_ctx_->randseq_has_result) {
                 // slang emits MissingReturnValueProd for the converse; this
                 // direction it leaves to the return type, which is void here.
-                unsupported("return with a value in a void randsequence production");
+                illegal("a return with a value in a void randsequence production (LRM 13.2: \"a task or void "
+                        "function shall not return a value\")");
             }
             const ir::Index slot = b.local(fn_ctx_->randseq_result, fn_ctx_->randseq_result_ty, l);
             if (is_handle_ref(fn_ctx_->randseq_result_ty)) {
@@ -3159,7 +3170,8 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
     }
     if (r.expr != nullptr) {
         if (!fn_ctx_->has_ret_local) {
-            unsupported("return with a value in a void function");
+            illegal("a return with a value in a void function or a task (LRM 13.2: \"a task or void function "
+                    "shall not return a value\")");
         }
         // An aggregate / whole-array result's Ret operand is the returned
         // object's lvalue (the backend copies its storage out through the

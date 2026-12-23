@@ -15,9 +15,11 @@ ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
   timeout     the harness killed the run (exit code 71)
   ran         clotho exited 0 but the test failed: a wrong result, or an
               invalid design accepted
-  unsupported clotho refused a construct it does not implement yet: an
-              `[unsupported-construct]` diagnostic, or a FATAL line saying a
-              construct is not supported once the run reached it
+  unsupported clotho refused a construct it does not implement yet: an error or
+              FATAL line tagged `[unsupported-construct]`, at compile time or once
+              the run reached the construct. Read before pass for a test that
+              expects a failure, since a refusal does not show that the design's
+              violation was found
   error       any other non-zero exit: a compile error on the design, or a
               fatal error while it ran. Listed, but not yet a failure of the job
   trace       the run broke a rule of the scheduler: the trace check of a build with
@@ -75,7 +77,10 @@ TRACE_VIOLATION = re.compile(r"^clotho: scheduler trace violation:\n(.*)$", re.M
 # x/z analysis (docs/design/never-x-inference.md); the line after the location names it.
 XZ_AUDIT_VIOLATION = re.compile(r"^internal error: a value the x/z analysis (.*)$", re.M)
 # A construct clotho does not implement yet, refused at compile time or when the run reaches it.
-UNSUPPORTED = re.compile(r"\[unsupported-construct\]|^FATAL: .*\bnot supported\b", re.M)
+# A warning carries the tag too (a class method compiled to a fatal stub) and refuses nothing.
+UNSUPPORTED = re.compile(r"^(?:.*\b(?:error|note):|FATAL:).*\[unsupported-construct\]", re.M)
+# The line sv-tests' runner writes at the head of the log of a test that expects a failure.
+SHOULD_FAIL = re.compile(r"^should_fail: 1$", re.M)
 # The first diagnostic of a run that ended in some other error.
 ERROR_LINE = re.compile(r"^.*?\b(?:error|fatal|FATAL)\b:.*$", re.M)
 
@@ -119,7 +124,11 @@ def outcome(row, hits):
     if name in hits["trace"]:
         return "trace"
     if row["Pass"] == "True":
-        return "self-check" if name in hits["self-check"] else "pass"
+        if name in hits["self-check"]:
+            return "self-check"
+        if name in hits["should-fail"] and name in hits["unsupported"]:
+            return "unsupported"
+        return "pass"
     code = int(row["ExitCode"])
     if code < 0:
         return "crash"
@@ -163,6 +172,7 @@ def main():
             "trace": (TRACE_VIOLATION, 1),
             "xz-audit": (XZ_AUDIT_VIOLATION, 0),
             "unsupported": (UNSUPPORTED, 0),
+            "should-fail": (SHOULD_FAIL, 0),
             "error": (ERROR_LINE, 0),
         },
     )

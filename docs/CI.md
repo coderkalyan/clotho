@@ -52,9 +52,10 @@ with the clotho runner from the `coderkalyan/sv-tests` fork, pinned by
 `SV_TESTS_REF`. `.github/scripts/sv-tests-summary.py` classifies each test as
 pass, self-check (sv-tests counts a pass but the design printed `FAILED`, as
 ivtest designs do when their own checks fail), crash, timeout, ran (exit 0 but
-failed: a wrong result or an accepted invalid design), unsupported (refused with an
-`[unsupported-construct]` diagnostic, or a `FATAL:` line saying a construct is not
-supported once the run reached it), error (any other non-zero exit: a compile error
+failed: a wrong result or an accepted invalid design), unsupported (an error or
+`FATAL:` line tagged `[unsupported-construct]`, at compile time or once the run
+reached the construct; it also replaces the pass of a test that expects a failure,
+which a refusal does not show), error (any other non-zero exit: a compile error
 or a fatal error during the run; listed, but not yet a failure of the job), trace
 (the binary's scheduler trace check, which the extra asserts turn on, ended the run
 at a broken rule and printed `clotho: scheduler trace violation:`; read before

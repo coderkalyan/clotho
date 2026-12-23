@@ -28,8 +28,9 @@ void Lowerer::guard_ordering_sort(std::string_view name, const CallExpression& c
     if (kc.isIntegral() || kc.isFloating() || kc.isString()) {
         return;
     }
-    unsupported("'" + std::string(name) + "' needs an " + what +
-                " with the relational operators (<, >, ==) defined (LRM 7.12.2), not '" + kty.toString() + "'");
+    // 7.12.2: the clause "shall be" one the relational operators are defined for.
+    illegal("'" + std::string(name) + "' needs an " + what +
+            " with the relational operators (<, >, ==) defined (LRM 7.12.2), not '" + kty.toString() + "'");
 }
 
 // Whether sort()/rsort() has to go through the IR permutation sort instead of

@@ -221,7 +221,7 @@ void Lowerer::lower_randsequence(const RandSequenceStatement& rs, ir::Builder& b
     const ir::SourceLoc l   = loc(rs);
     const auto          it  = ctx.ids.find(rs.firstProduction);
     if (it == ctx.ids.end()) {
-        unsupported("internal: randsequence top production has no lowered body");
+        internal_error("internal: randsequence top production has no lowered body");
     }
     // The entry call. slang has already required the top production to take no
     // arguments (RandSequenceStatement::fromSyntax), and its result -- if it
@@ -895,7 +895,7 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
     ops.reserve(rule.prods.size());
     for (const RsProdBase* prod : rule.prods) {
         if (prod->kind != RsProdKind::Item) {
-            unsupported("internal: a randsequence rand join operand is not a production reference");
+            internal_error("internal: a randsequence rand join operand is not a production reference");
         }
         const RsProdItem& item = prod->as<RsProdItem>();
         if (item.target == nullptr) {
@@ -917,7 +917,7 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
     // The activation state, set up once, before any unit runs.
     for (Operand& op : ops) {
         if (op.item->args.size() != op.prod->arguments.size()) {
-            unsupported("randsequence production argument count mismatch");
+            internal_error("internal: randsequence production argument count mismatch"); // slang binds them.
         }
         for (size_t k = 0; k < op.prod->arguments.size(); k++) {
             const FormalArgumentSymbol& fa = *op.prod->arguments[k];
@@ -1369,10 +1369,10 @@ void Lowerer::gen_prod_item(const RsProdItem& item, const RandSeqCtx& rs, const 
     const ir::SourceLoc l      = to_source_loc(target.location);
     const auto          idit   = rs.ids.find(&target);
     if (idit == rs.ids.end()) {
-        unsupported("internal: randsequence production '" + std::string(target.name) + "' has no lowered body");
+        internal_error("internal: randsequence production '" + std::string(target.name) + "' has no lowered body");
     }
     if (item.args.size() != target.arguments.size()) {
-        unsupported("randsequence production argument count mismatch");
+        internal_error("internal: randsequence production argument count mismatch"); // slang binds them.
     }
 
     std::vector<ir::Index> args;
@@ -1484,8 +1484,8 @@ ir::Index Lowerer::result_slot(const RsProdItem&      item,
     if (vit == vars.byname.end() || oit == vars.occ.end() || tit == vars.total.end()) {
         // createRuleVariables makes one variable for every non-void production a
         // rule names, so a miss is a lowering bug, not an unimplemented construct.
-        unsupported("internal: randsequence production '" + std::string(target.name) +
-                    "' has no result variable in its rule");
+        internal_error("internal: randsequence production '" + std::string(target.name) +
+                       "' has no result variable in its rule");
     }
     const ir::Index base = value_lvalue(*vit->second, b, l);
     if (tit->second == 1) {
@@ -1730,7 +1730,7 @@ ir::Index Lowerer::emit_rand_enum(const slang::ast::EnumType& et,
         }
     }
     if (values.empty()) {
-        unsupported("internal: rand enum with no members");
+        internal_error("internal: rand enum with no members");
     }
     const ir::Ref   u64   = make_int_type(64, false);
     const ir::Index wide  = b.convert(draw, u64, false, l);
@@ -1912,7 +1912,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, ir::Builder
 ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder& b, ir::SourceLoc l) {
     const auto args = call.arguments();
     if (args.empty()) {
-        unsupported("rand_mode requires a property receiver");
+        internal_error("internal: a rand_mode call without its random variable");
     }
     const Expression&         target = *args[0];
     const slang::ast::Symbol* sym    = target.getSymbolReference();
@@ -1928,7 +1928,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder&
     if (target.kind == ExpressionKind::MemberAccess) {
         const Expression& recv = target.as<slang::ast::MemberAccessExpression>().value();
         if (!recv.type->isClass()) {
-            unsupported("rand_mode on a non-class receiver is not supported");
+            internal_error("internal: a rand property selected from a value that is not a class handle");
         }
         self = lower_expr(recv, b);
         clt  = &recv.type->getCanonicalType().as<slang::ast::ClassType>();

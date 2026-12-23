@@ -327,7 +327,7 @@ void BodyEmitter::lower_inst(Index i) {
             emit_bounds_reports(lv, /*is_write=*/false);
             if (lv.is_handle) {
                 // A container handle has no plane value; every legal consumer uses the dedicated ops.
-                throw BackendError{ ErrorReason::Unsupported, "plane load of a container handle" };
+                throw BackendError{ ErrorReason::Internal, "internal: plane load of a container handle" };
             }
             if (lv.is_string) {
                 // Returns the storage handle pointer, not a copy. Consumers deep-copy on write.
@@ -349,7 +349,7 @@ void BodyEmitter::lower_inst(Index i) {
             CtxOverride   ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
             emit_bounds_reports(lv, /*is_write=*/true);
             if (lv.is_handle) {
-                throw BackendError{ ErrorReason::Unsupported, "plane store to a container handle" };
+                throw BackendError{ ErrorReason::Internal, "internal: plane store to a container handle" };
             }
             if (lv.is_string) {
                 // A forwarded concat already built its result in the target.
