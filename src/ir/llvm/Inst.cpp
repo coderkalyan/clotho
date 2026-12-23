@@ -409,40 +409,30 @@ void BodyEmitter::lower_inst(Index i) {
             // Emit at staging because commit is a runtime memcpy without owner identity.
             // Staged handles stay rooted across any collection before commit.
             emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
+            assert(lv.is_signal && "a nonblocking assignment targets a signal");
+            const bool shadow = design_.nba_leaf(*ir_, lv_i).route == NbaRoute::Shadow;
+            // The commit tests the force state: a block's in the writer's instance, a record's in the
+            // instance that holds the member.
+            if (gated && !design_.slot_of(lv.sig).vif_rec &&
+                (!shadow || lv.is_agg || design_.is_intra_target(lv.sig) ||
+                 ir_->tag(ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).force_site) != Inst::Tag::Signal)) {
+                throw BackendError{ ErrorReason::Internal,
+                                    "internal: a gated nonblocking assignment does not commit through "
+                                    "its block" };
+            }
             lv.when_valid(b_, [&](const LValue& v) {
-                if (gated) {
-                    if (v.is_signal && !v.is_agg && design_.slot_of(v.sig).vif_rec) {
-                        emit_array_nba(v, rhs);
-                        return;
-                    }
-                    const auto info = ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra);
-                    if (!v.is_signal || v.is_agg || design_.slot_of(v.sig).is_array || design_.is_intra_target(v.sig) ||
-                        ir_->tag(info.force_site) != Inst::Tag::Signal) {
-                        throw BackendError{ ErrorReason::Internal,
-                                            "internal: a gated nonblocking assignment does not commit through "
-                                            "its block" };
-                    }
+                if (shadow) {
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
                     // segment: never inside a conditional when_valid arm.
                     assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
-                    nba_hold_ = nba_hold_of(*ir_, i);
-                    lower_store_nb(v, rhs);
-                    nba_hold_ = NbaHold{};
-                    return;
-                }
-                const bool agg_partial = v.is_agg && v.agg_leaf && !selects_whole(v);
-                // Aggregate leaves are classified before vif members so they take the right record queue.
-                if (v.is_signal && !v.is_agg && (design_.slot_of(v.sig).is_array || design_.slot_of(v.sig).vif_rec)) {
-                    emit_array_nba(v, rhs);
-                } else if (v.is_agg && (!v.only_fields() || agg_partial || design_.slot_of(v.sig).vif_rec)) {
+                    lower_store_nb(v, rhs, design_.nba_.leaf_of(*ir_, lv_i), gated ? nba_hold_of(*ir_, i) : NbaHold{});
+                } else if (v.is_agg) {
                     emit_agg_nba(v, rhs);
                 } else {
-                    // As above: block_register must not run in a conditional arm.
-                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
-                    lower_store_nb(v, rhs);
+                    emit_array_nba(v, rhs);
                 }
                 // Timed-NBA signals use the member's record list; the record carries the instance.
-                if (v.is_signal && design_.is_intra_target(v.sig)) {
+                if (!gated && design_.is_intra_target(v.sig)) {
                     ov.reset();
                     emit_intra_nba_ordered(v, rhs);
                 }

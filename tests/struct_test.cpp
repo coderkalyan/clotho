@@ -1460,20 +1460,58 @@ TEST_CASE("combinational reader re-evaluates after a struct-member NBA commit") 
     )") == "sum=25\n");
 }
 
-TEST_CASE("partial nonblocking write to a struct member (masked deferred record)") {
+// LRM 4.6 b), 10.4.2: updates are performed in the order the assignments were executed, whether
+// each writes the whole member or some of its bits, at a constant or a run-time position.
+TEST_CASE("nonblocking writes to a member and to bits of it are performed in order") {
     CHECK(run_capture(R"(
         module m;
-            typedef struct { logic [7:0] a; logic [7:0] b; } s_t;
-            s_t x;
-            logic clk;
+            typedef struct { logic [7:0] f; } s_t;
+            logic [7:0] v;
+            s_t s, r;
+            int i = 1, j = 3;
             initial begin
-                clk = 0; x.a = 8'hFF; x.b = 8'h00;
-                #1 clk = 1; #1 clk = 0; #1;
-                $display("%h %h", x.a, x.b);
+                v[0]   <= 1'b1; v   <= 8'h00; v[2]   <= 1'b1;
+                s.f[0] <= 1'b1; s.f <= 8'h00; s.f[2] <= 1'b1;
+                r.f[i] <= 1'b1; r.f <= 8'h00; r.f[j] <= 1'b1;
+                #1 $display("%h %h %h", v, s.f, r.f);
             end
-            always @(posedge clk) begin x.a[3:0] <= 4'h5; x.b[7:4] <= 4'hC; end
         endmodule
-    )") == "f5 c0\n");
+    )") == "04 04 08\n");
+}
+
+TEST_CASE("nonblocking writes to a struct and to bits of its members are performed in order") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { logic [7:0] f; logic [7:0] g; } s_t;
+            s_t s, t;
+            initial begin
+                t.f = 8'h00; t.g = 8'h00;
+                s.f[0] <= 1'b1;
+                s      <= t;
+                s.g[0] <= 1'b1;
+                #1 $display("%h %h", s.f, s.g);
+            end
+        endmodule
+    )") == "00 01\n");
+}
+
+// The order is that of execution, not of the source: the `#0` resumes after the process the
+// event woke (LRM 4.4.2.3).
+TEST_CASE("nonblocking writes to a struct member from two processes are performed in order") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { logic [7:0] f; } s_t;
+            s_t s;
+            event e;
+            initial @(e) s.f <= 8'h00;
+            initial begin
+                #1 s.f[0] <= 1'b1;
+                -> e;
+                #0 s.f[1] <= 1'b1;
+                #1 $display("%h", s.f);
+            end
+        endmodule
+    )") == "02\n");
 }
 
 TEST_CASE("partial NBA preserves x in the unwritten bits of a 4-state leaf") {
@@ -1497,16 +1535,17 @@ TEST_CASE("partial NBA through a runtime array index into a struct member") {
         module m;
             typedef struct { logic [7:0] a; } s_t;
             s_t arr [0:3];
-            logic clk; logic [1:0] idx;
+            logic [1:0] p, q, n;
             initial begin
-                clk = 0; idx = 2'd0;
-                for (int i = 0; i < 4; i++) arr[i].a = 8'hAA;
-                idx = 2'd2; #1 clk = 1; #1 clk = 0; #1;
-                $display("%h %h", arr[2].a, arr[0].a);
+                for (int k = 0; k < 4; k++) arr[k].a = 8'hAA;
+                p = 2'd0; q = 2'd1; n = 2'd2;
+                arr[0].a      <= 8'h55; arr[p].a[3:0] <= 4'h6;
+                arr[q].a[3:0] <= 4'h9;  arr[1].a      <= 8'h77;
+                arr[n].a[3:0] <= 4'h3;
+                #1 $display("%h %h %h %h", arr[0].a, arr[1].a, arr[2].a, arr[3].a);
             end
-            always @(posedge clk) arr[idx].a[3:0] <= 4'h3;
         endmodule
-    )") == "a3 aa\n");
+    )") == "56 77 a3 aa\n");
 }
 
 // --- Recursive aggregates: arbitrary nesting (array-of-struct, nested struct,

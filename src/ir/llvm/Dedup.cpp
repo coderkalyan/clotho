@@ -371,16 +371,18 @@ std::string DesignEmitter::shared_code_differs(std::string_view what, SharedBody
     const auto                     describe = [&](const BlockCommit& bc) {
         std::string out = "{";
         for (const BlockSig& bs : bc.sigs) {
-            out += std::format("{}{} #{}{}", out.size() > 1 ? ", " : "", mod_.signals()[static_cast<size_t>(bs.sig)].name,
-                               static_cast<uint32_t>(bs.sig), bs.dynamic ? " (dynamic mask)" : "");
+            out += std::format("{}{} #{}{}",
+                               out.size() > 1 ? ", " : "",
+                               mod_.signals()[static_cast<size_t>(bs.sig)].name,
+                               static_cast<uint32_t>(bs.sig),
+                               bs.leaves.size() > 1 ? std::format(" ({} members)", bs.leaves.size()) : "");
         }
         return out + "}";
     };
     const auto same_block = [](const BlockCommit& x, const BlockCommit& y) {
         return x.sigs.size() == y.sigs.size() &&
                std::equal(x.sigs.begin(), x.sigs.end(), y.sigs.begin(), [](const BlockSig& p, const BlockSig& q) {
-                   return p.sig == q.sig && p.dynamic == q.dynamic && p.mask.getBitWidth() == q.mask.getBitWidth() &&
-                          p.mask == q.mask && p.hold == q.hold;
+                   return p.sig == q.sig && p.leaves == q.leaves && p.hold == q.hold;
                });
     };
     if (shared.size() != own.blocks.size()) {

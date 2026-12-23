@@ -495,7 +495,7 @@ private:
 
     llvm::Value* member_runs(uint32_t m);
 
-    void block_register(Signal sig, const llvm::APInt& mask, bool dynamic);
+    void block_register(Signal sig, const BlockLeaf& leaf, const NbaHold& hold);
 
     void emit_block_commit_tail(llvm::Value* desc);
 
@@ -503,10 +503,16 @@ private:
 
     llvm::Value* nba_hold_active(const NbaHold& hold);
 
-    llvm::Value* agg_leaf_ptr(llvm::Value* base, llvm::Type* root_ty,
-                              const std::vector<uint32_t>& path, uint32_t field);
+    // The planes of a leaf before and after its commit.
+    struct LeafChange {
+        llvm::Value* old_mm = nullptr;
+        llvm::Value* new_mm = nullptr;
+        llvm::Value* old_z  = nullptr;
+        llvm::Value* new_z  = nullptr;
+    };
+    LeafChange commit_leaf(const SignalSlot& s, const BlockLeaf& written);
 
-    void emit_agg_commit(Signal sig, const llvm::APInt& mask);
+    void commit_struct(const BlockSig& bs);
 
     llvm::Value* load_mm(Signal sig);
 
@@ -1066,13 +1072,10 @@ private:
 
     void lower_store(const LValue& lv, Plane rhs);
 
-    void lower_store_nb(const LValue& lv, Plane rhs);
+    // Stages a write to a leaf that waits in the shadow.
+    void lower_store_nb(const LValue& lv, Plane rhs, uint32_t leaf, const NbaHold& hold);
 
-    void stage_dyn_mask(const SignalSlot& s, llvm::Value* bmask);
-
-    void wide_dyn_stage_mask(const LValue& lv, const SignalSlot& s);
-
-    void register_block_store(const LValueInfo& lv, const SignalSlot& s);
+    void stage_shadow(const LValue& lv, const SignalSlot& s, const ShadowLeaf& m, Plane rhs);
 
     void emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type);
 
@@ -1123,8 +1126,6 @@ private:
     void emit_intra_agg_commit(Signal sig);
 
     void emit_array_commit(Signal sig, llvm::Value* state);
-
-    void service_any_waiters(Signal sig);
 
     llvm::Value* merge_bits(llvm::Value* old, llvm::Value* ins, llvm::Value* off, llvm::Value* mask,
                             llvm::Value* nmask);
@@ -1239,7 +1240,7 @@ private:
         return { merge(a.mm, c.mm), merge(a.z, c.z), merge(a.fp, c.fp) };
     }
 
-    void stage_partial(const LValue& lv, const SignalSlot& s, Plane rhs);
+    void stage_partial(const LValue& lv, const SignalSlot& s, const ShadowLeaf& m, Plane rhs);
 
     // -- Constant selects touch only the words they cover (LRM 11.5.1) --
 
@@ -2100,9 +2101,6 @@ private:
     uint32_t cur_seg_epoch_   = 0;
     int64_t  cur_block_epoch_ = -1; // epoch cur_block_ was opened at (-1: none)
     uint32_t cur_block_       = 0;  // in LoweredBody::blocks
-    // The hold of the StoreNbGated being staged (lower_store_nb -> block_register);
-    // none for a plain StoreNb.
-    NbaHold nba_hold_;
     // The subroutine's ordinal in its unit, whose first NBA block
     // id is the record field at Anchor::ctx_subblk_base + it.
     uint32_t cur_sub_ordinal_ = 0;
