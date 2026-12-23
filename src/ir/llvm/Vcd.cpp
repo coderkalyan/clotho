@@ -168,8 +168,7 @@ void DesignEmitter::build_vcd_index() {
 }
 
 void DesignEmitter::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
-    const uint32_t aid =
-      sc.id < anchor_of_scope_.size() ? anchor_of_scope_[sc.id] : SignalSlot::no_anchor;
+    const uint32_t aid = tree_.of_scope(sc.id);
     const auto index = [&](Signal sig) {
         const uint32_t before = next;
         vcd_index_signal(sig, next);

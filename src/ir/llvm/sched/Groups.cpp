@@ -360,7 +360,7 @@ void DesignEmitter::compute_fusion_groups() {
             if (by_anchor[a].empty()) {
                 continue;
             }
-            const uint32_t du = anchors_[a].unit;
+            const uint32_t du = tree_[a].decl.unit;
             uint32_t       idx;
             if (du == InstanceScope::no_unit) {
                 idx = static_cast<uint32_t>(units.size());

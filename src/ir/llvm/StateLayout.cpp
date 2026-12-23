@@ -8,8 +8,7 @@
 namespace clotho::ir::backend {
 
 uint32_t DesignEmitter::process_anchor(const Process& p) const {
-    return p.scope != Process::no_scope && p.scope < anchor_of_scope_.size() ? anchor_of_scope_[p.scope]
-                                                                              : SignalSlot::no_anchor;
+    return tree_.of_scope(p.scope);
 }
 
 // Memoized slot struct per (width, domain, has_z). The single-field form keeps
@@ -83,69 +82,11 @@ bool Emitter::is_assoc_type(Ref type) const {
     return types::is_assoc(mod_.pool, type);
 }
 
-// Children are NOT nested as fields; each scope owns its own state global and
-// recurses into its own anchor and struct. Struct types are deduplicated per
-// module definition: instances of one unit share one identified type.
-void DesignEmitter::scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier) {
-    const auto aid = static_cast<uint32_t>(anchors_.size());
-    anchors_.push_back(Anchor{ .name = hier, .unit = scope.unit, .unit_key = scope.unit_key });
-    if (scope.id >= anchor_of_scope_.size()) {
-        anchor_of_scope_.resize(scope.id + 1, SignalSlot::no_anchor);
-    }
-    anchor_of_scope_[scope.id] = aid;
-    for (const Signal e : scope.externs) {
-        if (e == InstanceScope::no_extern) {
-            continue;
-        }
-        Anchor& an = anchors_[aid];
-        // Two declarations can name one signal in one instance (an inout port
-        // and the contribution a child drives through it, when the child is the
-        // net's only driver). A flat signal says nothing of which declaration the
-        // code named, so the first stands for all of them: code is shared
-        // between instances whose declarations alias alike (code_key).
-        an.bind_of.try_emplace(static_cast<uint32_t>(e), static_cast<uint32_t>(an.externs.size()));
-        an.externs.push_back(e);
-    }
-    {
-        Anchor& an    = anchors_[aid];
-        an.fn_locals  = scope.fn_locals;
-        an.fn_externs = scope.fn_externs;
-        an.disable_locals = scope.disable_locals;
-        an.cover_locals   = scope.cover_locals;
-        for (uint32_t m = scope.monitor_base; m < scope.monitor_base + scope.monitor_count; ++m) {
-            if (mod_.monitors[m].kind == AssertionKind::Expect) {
-                an.expect_locals.push_back(m);
-            }
-        }
-        for (uint32_t k = 0; k < an.fn_externs.size(); ++k) {
-            an.fn_bind_of.try_emplace(static_cast<uint32_t>(an.fn_externs[k]), k);
-        }
-        for (const FunctionId f : an.fn_locals) {
-            const Function& fn = mod_.function(f);
-            if (fn.is_dpi && fn.dpi_context) {
-                an.dpi_ctx_locals.push_back(f);
-            }
-        }
-    }
-    const std::vector<Signal>& defined = scope.unit == InstanceScope::no_unit ? scope.signals : scope.locals;
-    for (uint32_t k = 0; k < defined.size(); ++k) {
-        const auto si = static_cast<uint32_t>(defined[k]);
-        if (si >= slots_.size() || claimed[si]) {
-            throw BackendError{ "malformed instance hierarchy: signal claimed twice" };
-        }
-        claimed[si] = true;
-        slots_[si].anchor = aid;
-    }
-    for (const InstanceScope& child : scope.children) {
-        scope_type(child, claimed, hier + "." + child.name);
-    }
-    build_scope_struct(scope, aid);
-}
-
-// State struct for one instance scope. Local nets (sched_state_.local_net) are excluded:
+// State struct for one instance scope: its own signals, not its children's. Struct types are
+// deduplicated per module definition: instances of one unit share one identified type. Local nets (sched_state_.local_net) are excluded:
 // their path is a def-local index past the struct's last field.
 void DesignEmitter::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
-    const std::vector<Signal>& defined = scope.unit == InstanceScope::no_unit ? scope.signals : scope.locals;
+    const std::span<const Signal> defined = tree_[aid].signals;
     const auto dropped = [&](uint32_t si) { return si < sched_state_.local_net.size() && sched_state_.local_net[si] != 0; };
     std::vector<llvm::Type*>   fields;
     // Fields by ABI alignment, widest first, declaration order within a class,
@@ -224,6 +165,13 @@ bool DesignEmitter::slot_dropped(const SignalSlot& s) const {
 void DesignEmitter::build_state_types() {
     const auto sigs = mod_.signals();
     slots_.resize(sigs.size());
+    anchors_.reserve(tree_.size());
+    for (uint32_t a = 0; a < tree_.size(); ++a) {
+        anchors_.push_back(Anchor{ .inst = tree_[a] });
+    }
+    for (uint32_t i = 0; i < sigs.size(); ++i) {
+        slots_[i].anchor = tree_.owner(Signal{ i });
+    }
     // Before classification: which members a handle nonblocking-writes decides
     // their staging path, and every writer of such a member must agree on it.
     for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -311,12 +259,11 @@ void DesignEmitter::build_state_types() {
     }
 
     std::vector<llvm::Type*> root_fields;
-    std::vector<bool>        claimed(sigs.size(), false);
-    for (const InstanceScope& top : mod_.tops()) {
-        scope_type(top, claimed, top.name);
+    for (const uint32_t a : tree_.bottom_up()) {
+        build_scope_struct(tree_[a].decl, a);
     }
     for (uint32_t i = 0; i < sigs.size(); ++i) {
-        if (!claimed[i]) {
+        if (slots_[i].anchor == SignalSlot::no_anchor) {
             slots_[i].path = { static_cast<uint32_t>(root_fields.size()) };
             root_fields.push_back(slots_[i].storage_ty);
         }
@@ -405,7 +352,7 @@ void DesignEmitter::build_state_types() {
         bool     any_handle = false;
         uint32_t nflags     = 0;
         for (uint32_t i = 0; i < sigs.size(); ++i) {
-            if (claimed[i]) {
+            if (slots_[i].anchor != SignalSlot::no_anchor) {
                 continue;
             }
             any_handle = any_handle || queries_->reaches_class_handle(slots_[i].ir_type);
@@ -508,13 +455,13 @@ uint32_t BodyEmitter::binding_of(const SignalSlot& s) {
         return no_bind;
     }
     const Anchor& a  = design_.anchors_[own_anchor_];
-    const auto    it = a.bind_of.find(static_cast<uint32_t>(&s - design_.slots_.data()));
-    if (it == a.bind_of.end()) {
+    const auto    it = a.inst.extern_at.find(static_cast<uint32_t>(&s - design_.slots_.data()));
+    if (it == a.inst.extern_at.end()) {
         return no_bind;
     }
     LoweredBody& body = design_.recording();
     assert(body.anchor == own_anchor_ && "the imports are the instance's of the body");
-    body.binds.resize(a.externs.size(), 0);
+    body.binds.resize(a.inst.externs.size(), 0);
     body.binds[it->second] = 1;
     return it->second;
 }
@@ -707,7 +654,7 @@ llvm::GlobalVariable* DesignEmitter::anchor_shadow_base(Anchor& a) {
         a.shadow_base_gv = new llvm::GlobalVariable(root_env_.llmod, ptr, false,
                                                     llvm::GlobalValue::InternalLinkage,
                                                     llvm::ConstantPointerNull::get(ptr),
-                                                    "clotho.inst." + a.name + ".shadow_base");
+                                                    "clotho.inst." + a.inst.path + ".shadow_base");
     }
     return sym(a.shadow_base_gv);
 }
@@ -723,7 +670,7 @@ void DesignEmitter::emit_state_global() {
         a.state_gv = new llvm::GlobalVariable(env_->llmod, a.ty, false,
                                               llvm::GlobalValue::InternalLinkage,
                                               scope_state_initializer(a),
-                                              "clotho.inst." + a.name + ".state");
+                                              "clotho.inst." + a.inst.path + ".state");
     }
 
     for (Anchor& a : anchors_) {
@@ -731,7 +678,7 @@ void DesignEmitter::emit_state_global() {
             a.shadow_gv = new llvm::GlobalVariable(env_->llmod, a.shadow_ty, false,
                                                    llvm::GlobalValue::InternalLinkage,
                                                    llvm::ConstantAggregateZero::get(a.shadow_ty),
-                                                   "clotho.inst." + a.name + ".shadow");
+                                                   "clotho.inst." + a.inst.path + ".shadow");
         }
     }
     if (shadow_ty_ != nullptr) {
@@ -740,17 +687,6 @@ void DesignEmitter::emit_state_global() {
                                                   llvm::ConstantAggregateZero::get(shadow_ty_),
                                                   "clotho.nba.shadow");
     }
-
-    const auto procs = mod_.processes();
-    for (uint32_t k = 0; k < procs.size(); ++k) {
-        const uint32_t sc = procs[k].scope;
-        if (sc == Process::no_scope || sc >= anchor_of_scope_.size() ||
-            anchor_of_scope_[sc] == SignalSlot::no_anchor) {
-            continue;
-        }
-        uint32_t& first = anchors_[anchor_of_scope_[sc]].first_proc;
-        first           = std::min(first, k);
-    }
 }
 
 llvm::GlobalVariable* DesignEmitter::ensure_ctx(Anchor& a) {
@@ -758,7 +694,7 @@ llvm::GlobalVariable* DesignEmitter::ensure_ctx(Anchor& a) {
         a.ctx_gv = new llvm::GlobalVariable(root_env_.llmod, a.ctx_ty, false,
                                             llvm::GlobalValue::InternalLinkage,
                                             llvm::ConstantAggregateZero::get(a.ctx_ty),
-                                            "clotho.inst." + a.name + ".ctx");
+                                            "clotho.inst." + a.inst.path + ".ctx");
     }
     return sym(a.ctx_gv);
 }
@@ -1281,15 +1217,15 @@ void DesignEmitter::build_ports() {
     // Per unit, the layout its binding k names in the first instance seen.
     ankerl::unordered_dense::map<uint32_t, std::vector<uint32_t>> first;
     for (const Anchor& a : anchors_) {
-        if (a.unit == InstanceScope::no_unit) {
+        if (a.inst.decl.unit == InstanceScope::no_unit) {
             continue;
         }
-        std::vector<uint32_t>& at = first[a.unit];
-        if (at.size() < a.externs.size()) {
-            at.resize(a.externs.size(), no_port);
+        std::vector<uint32_t>& at = first[a.inst.decl.unit];
+        if (at.size() < a.inst.externs.size()) {
+            at.resize(a.inst.externs.size(), no_port);
         }
-        for (uint32_t k = 0; k < a.externs.size(); ++k) {
-            const auto si = static_cast<uint32_t>(a.externs[k]);
+        for (uint32_t k = 0; k < a.inst.externs.size(); ++k) {
+            const auto si = static_cast<uint32_t>(a.inst.externs[k]);
             if (slots_[si].anchor == SignalSlot::no_anchor || port_idx_[si] == no_port ||
                 port_layouts_[port_idx_[si]].mask == no_port_elem) {
                 continue;
@@ -1331,24 +1267,6 @@ uint32_t DesignEmitter::wake_mask(uint32_t si, const PortLayout& pl) const {
 void DesignEmitter::build_instance_ctx_layout() {
     assign_id_fields();
     build_ports();
-    disable_owner_.assign(mod_.disable_targets, { SignalSlot::no_anchor, 0 });
-    cover_owner_.assign(mod_.cover_types.size(), { SignalSlot::no_anchor, 0 });
-    dpi_ctx_owner_.assign(mod_.function_count(), { SignalSlot::no_anchor, 0 });
-    expect_owner_.assign(mod_.monitors.size(), { SignalSlot::no_anchor, 0 });
-    for (uint32_t ai = 0; ai < anchors_.size(); ++ai) {
-        for (uint32_t k = 0; k < anchors_[ai].disable_locals.size(); ++k) {
-            disable_owner_.at(anchors_[ai].disable_locals[k]) = { ai, k };
-        }
-        for (uint32_t k = 0; k < anchors_[ai].cover_locals.size(); ++k) {
-            cover_owner_.at(anchors_[ai].cover_locals[k]) = { ai, k };
-        }
-        for (uint32_t k = 0; k < anchors_[ai].expect_locals.size(); ++k) {
-            expect_owner_.at(anchors_[ai].expect_locals[k]) = { ai, k };
-        }
-        for (uint32_t k = 0; k < anchors_[ai].dpi_ctx_locals.size(); ++k) {
-            dpi_ctx_owner_.at(static_cast<uint32_t>(anchors_[ai].dpi_ctx_locals[k])) = { ai, k };
-        }
-    }
     // Twin instances own the same number of processes; size blk fields by the
     // definition-wide maximum so layouts agree even if one of them degenerated
     // (they should be equal by construction).
@@ -1369,8 +1287,8 @@ void DesignEmitter::build_instance_ctx_layout() {
     std::map<std::pair<llvm::StructType*, uint32_t>, llvm::StructType*> def_ctx;
     for (Anchor& a : anchors_) {
         a.n_blk          = def_blk[a.ty];
-        a.n_bind         = static_cast<uint32_t>(a.externs.size());
-        a.n_fbind        = static_cast<uint32_t>(a.fn_externs.size());
+        a.n_bind         = static_cast<uint32_t>(a.inst.externs.size());
+        a.n_fbind        = static_cast<uint32_t>(a.inst.decl.fn_externs.size());
         a.n_defer        = any_defer_ ? a.n_blk : 0;
         a.n_proc         = design_uses_process_ || any_rng ? a.n_blk : 0;
         a.n_prog         = queries_->has_program_initial() ? 1 : 0;
@@ -1387,11 +1305,11 @@ void DesignEmitter::build_instance_ctx_layout() {
         a.ctx_proc_base   = a.ctx_defer_base + a.n_defer;
         a.ctx_prog_base   = a.ctx_proc_base + a.n_proc;
         a.ctx_dis_base    = a.ctx_prog_base + a.n_prog;
-        a.ctx_cov_base    = a.ctx_dis_base + static_cast<uint32_t>(a.disable_locals.size());
-        a.ctx_subblk_base = a.ctx_cov_base + static_cast<uint32_t>(a.cover_locals.size());
-        a.ctx_expect_base = a.ctx_subblk_base + static_cast<uint32_t>(a.fn_locals.size());
-        a.ctx_dpi_base    = a.ctx_expect_base + static_cast<uint32_t>(a.expect_locals.size());
-        const auto [it, fresh] = def_ctx.try_emplace({ a.ty, a.unit }, nullptr);
+        a.ctx_cov_base    = a.ctx_dis_base + static_cast<uint32_t>(a.inst.decl.disable_locals.size());
+        a.ctx_subblk_base = a.ctx_cov_base + static_cast<uint32_t>(a.inst.decl.cover_locals.size());
+        a.ctx_expect_base = a.ctx_subblk_base + static_cast<uint32_t>(a.inst.decl.fn_locals.size());
+        a.ctx_dpi_base    = a.ctx_expect_base + static_cast<uint32_t>(a.inst.expects.size());
+        const auto [it, fresh] = def_ctx.try_emplace({ a.ty, a.inst.decl.unit }, nullptr);
         if (fresh) {
             std::vector<llvm::Type*> f{ i32, ptr, ptr };
             static_assert(kCtxFixed == 3 && kCtxFirstVcd == 0 && kCtxShadow == 1 && kCtxState == 2,
@@ -1405,17 +1323,17 @@ void DesignEmitter::build_instance_ctx_layout() {
             f.insert(f.end(), a.n_defer, b_.getInt64Ty());
             f.insert(f.end(), a.n_proc, i32);
             f.insert(f.end(), a.n_prog, i32);
-            f.insert(f.end(), a.disable_locals.size(), i32);
-            f.insert(f.end(), a.cover_locals.size(), i32);
-            f.insert(f.end(), a.fn_locals.size(), i32);
-            f.insert(f.end(), a.expect_locals.size(), ptr);
-            f.insert(f.end(), a.dpi_ctx_locals.size(), i32);
+            f.insert(f.end(), a.inst.decl.disable_locals.size(), i32);
+            f.insert(f.end(), a.inst.decl.cover_locals.size(), i32);
+            f.insert(f.end(), a.inst.decl.fn_locals.size(), i32);
+            f.insert(f.end(), a.inst.expects.size(), ptr);
+            f.insert(f.end(), a.inst.dpi_context_imports.size(), i32);
             it->second = llvm::StructType::create(
               ctx_, f, a.ty->getName().str() + ".ctx");
         }
         a.ctx_ty = it->second;
         assert(a.ctx_ty->getNumElements() ==
-                 a.ctx_dpi_base + a.dpi_ctx_locals.size() &&
+                 a.ctx_dpi_base + a.inst.dpi_context_imports.size() &&
                "instances of one unit lay their records out alike");
     }
 }

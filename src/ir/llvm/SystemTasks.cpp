@@ -178,7 +178,7 @@ llvm::GlobalVariable* DesignEmitter::expect_queue(uint32_t monitor) {
 }
 
 llvm::Value* BodyEmitter::expect_queue_ptr(uint32_t monitor) {
-    const auto [owner, ordinal] = design_.expect_owner_.at(monitor);
+    const auto [owner, ordinal] = design_.tree_.expect_home(monitor);
     if (owner == SignalSlot::no_anchor) {
         return design_.sym(design_.expect_queue(monitor));
     }
@@ -191,7 +191,7 @@ llvm::Value* BodyEmitter::expect_queue_ptr(uint32_t monitor) {
 }
 
 llvm::Value* BodyEmitter::expect_trace_id(uint32_t monitor) {
-    const auto [owner, ordinal] = design_.expect_owner_.at(monitor);
+    const auto [owner, ordinal] = design_.tree_.expect_home(monitor);
     (void)ordinal;
     if (owner != SignalSlot::no_anchor && owner == own_anchor_) {
         return own_ctx_ != nullptr ? static_cast<llvm::Value*>(own_ctx_) : static_cast<llvm::Value*>(design_.ensure_ctx(design_.anchors_[owner]));
@@ -469,7 +469,7 @@ void BodyEmitter::lower_system(Index i) {
 // Handles are opaque 2-state words and never traced roots.
 
 llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
-    const auto [owner, ordinal] = design_.cover_owner_.at(t);
+    const auto [owner, ordinal] = design_.tree_.cover_home(t);
     if (owner == SignalSlot::no_anchor) {
         return b_.getInt32(t);
     }

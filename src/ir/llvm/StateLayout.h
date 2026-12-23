@@ -10,6 +10,7 @@
 #include "ir/Ir.h"
 #include "ir/Module.h"
 #include "ir/llvm/LValue.h"
+#include "ir/plan/InstanceTree.h"
 
 namespace clotho::ir::backend {
 
@@ -68,7 +69,7 @@ struct SignalSlot {
     bool is_queue = false;
     bool is_assoc = false;
     // no_anchor for root-level signals.
-    static constexpr uint32_t no_anchor = ~0u;
+    static constexpr uint32_t no_anchor = InstanceTree::none;
     uint32_t anchor = no_anchor;
     // no_flags unless the signal holds a container that can reach a class handle.
     static constexpr uint32_t no_flags   = ~0u;
@@ -133,10 +134,9 @@ inline constexpr uint32_t kTriggerBits = 31;
 
 // Each scope owns `@clotho.inst.<hier>.state` so unit code stays def-relative.
 struct Anchor {
+    const Instance&       inst;
     llvm::GlobalVariable* state_gv = nullptr;
     llvm::StructType* ty = nullptr;
-    std::string name;
-    uint32_t first_proc = ~0u;
     uint32_t n_owned = 0;
     uint32_t wake_base = 0;
     llvm::StructType*     shadow_ty      = nullptr;
@@ -165,9 +165,6 @@ struct Anchor {
     uint32_t ctx_bind_base = 0;
     uint32_t                                         ctx_fbind_base = 0;
     uint32_t                                         n_fbind        = 0;
-    std::vector<FunctionId>                          fn_externs;
-    ankerl::unordered_dense::map<uint32_t, uint32_t> fn_bind_of;
-    std::vector<FunctionId> fn_locals;
     std::vector<uint8_t> fbind_used; // empty when none is
     uint32_t ctx_name_base = 0;
     // LRM 16.4.2.
@@ -178,22 +175,14 @@ struct Anchor {
     // LRM 24.3.
     uint32_t ctx_prog_base = 0;
     uint32_t n_prog        = 0;
-    std::vector<uint32_t> disable_locals;
-    std::vector<uint32_t> cover_locals;
     uint32_t              ctx_dis_base = 0;
     uint32_t              ctx_cov_base = 0;
     uint32_t              ctx_subblk_base = 0;
-    std::vector<uint32_t> expect_locals;
     uint32_t              ctx_expect_base = 0;
     // LRM 35.5.3.
-    std::vector<FunctionId> dpi_ctx_locals;
     uint32_t                ctx_dpi_base = 0;
     uint32_t n_bind        = 0;
-    std::vector<Signal> externs;
-    ankerl::unordered_dense::map<uint32_t, uint32_t> bind_of;
     std::vector<uint8_t> bind_used; // empty when none is
-    uint32_t unit = InstanceScope::no_unit;
-    std::string unit_key;
 };
 
 } // namespace clotho::ir::backend
