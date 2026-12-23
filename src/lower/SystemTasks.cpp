@@ -688,44 +688,87 @@ ir::Ref Lowerer::text_temp_type(const Expression& actual) {
     return make_int_type((actual.type->getBitWidth() + 7) / 8 * 8, /*is_four=*/false);
 }
 
-// Binds the output argument of a system task: the task writes `temp`, a new variable of type
-// `temp_type`, and assign_output assigns that to the actual as the return of a subroutine
-// would (LRM 13.5). The actual is evaluated here, once.
-Lowerer::TaskOutput Lowerer::bind_output(const Expression& actual, ir::Ref temp_type, ir::Builder& b) {
+// Binds the output argument of a system task, which assign_output assigns the result to as the
+// return of a subroutine would (LRM 13.5). The actual is evaluated here, once.
+Lowerer::TaskOutput Lowerer::bind_output(const Expression& actual, ir::Builder& b) {
     TaskOutput out{ .actual = &actual, .place = bind_rmw_place(actual, b) };
     if (!out.place.has_value()) {
         out.lv = lower_lvalue(actual, b, Access::Write);
     }
-    out.temp = make_arg_temp(temp_type, b, loc(actual));
+    return out;
+}
+
+// The same for a task that writes a variable: `temp`, a new one of type `temp_type`.
+Lowerer::TaskOutput Lowerer::bind_output(const Expression& actual, ir::Ref temp_type, ir::Builder& b) {
+    TaskOutput out = bind_output(actual, b);
+    out.temp       = make_arg_temp(temp_type, b, loc(actual));
     return out;
 }
 
 void Lowerer::assign_output(const TaskOutput& out, ir::Builder& b, ir::SourceLoc l) {
-    using T                = ir::Inst::Tag;
-    const ir::Index   temp = b.unary(T::Load, out.temp, l);
-    const Expression& to   = *out.actual;
+    assign_output(out, b.unary(ir::Inst::Tag::Load, out.temp, l), b, l);
+}
+
+void Lowerer::assign_output(const TaskOutput& out, ir::Index value, ir::Builder& b, ir::SourceLoc l) {
+    const Expression& to = *out.actual;
     if (is_unpacked_array(to)) {
-        emit_byte_array_store(
-          out.lv,
-          lower_type(*to.type),
-          [&](uint32_t k) { return b.binary(T::StrGetc, temp, int_const(k, 32, b, l), l); },
-          T::Store,
-          b,
-          l);
+        emit_string_array_store(out.lv, lower_type(*to.type), value, b, l);
         return;
     }
-    const ir::Index value =
-      to.type->isString() ? temp : b.convert(temp, lower_type(*to.type), /*sign_extend=*/false, l);
+    if (!to.type->isString()) {
+        value = b.convert(value, lower_type(*to.type), /*sign_extend=*/false, l);
+    }
     if (out.place.has_value()) {
         out.place->write(value, b, l);
         return;
     }
     store_or_gate(pca_info_of_lvalue(to),
-                  T::Store,
+                  ir::Inst::Tag::Store,
                   out.lv,
                   to.type->isString() ? value : in_lvalue_domain(out.lv, value, b, l),
                   b,
                   l);
+}
+
+// Assigns the string `str` to a fixed-size unpacked array of byte by the rules for a literal
+// (LRM 5.9, 21.3.3): from the left bound on, with zeros after the text and its excess dropped. A
+// loop, because LLVM takes quadratic time over a long run of calls.
+void Lowerer::emit_string_array_store(ir::Index lhs, ir::Ref type, ir::Index str, ir::Builder& b, ir::SourceLoc l) {
+    using T               = ir::Inst::Tag;
+    const ir::Type  t     = std::get<ir::Type>(module_.pool.get(type));
+    const ir::Ref   i32   = make_int_type(32, false);
+    const TempCell  pos   = make_temp_cell(i32, "text_pos");
+    const TempCell  size  = make_temp_cell(i32, "text_size");
+    const auto      load  = [&](const TempCell& cell) { return b.unary(T::Load, cell.lv(b, l), l); };
+    const ir::Index chars = b.convert(b.unary(T::StrLen, str, l), i32, /*sign_extend=*/true, l);
+    b.binary(T::Store, size.lv(b, l), chars, l);
+    b.binary(T::Store, pos.lv(b, l), int_const(0, 32, b, l), l);
+
+    b.open_region();
+    const ir::Index      more = b.binary(T::SLt, load(pos), int_const(ir::types::array_dim(t), 32, b, l), l);
+    const ir::ExtraSlice cond = b.close_region();
+
+    b.open_region();
+    const ir::Index left = b.constant(
+      module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(t.left))), l);
+    const ir::Index index   = b.binary(t.left <= t.right ? T::Add : T::Sub, left, load(pos), l);
+    const ir::Index elem    = b.elem_select(lhs, index, type, l);
+    const ir::Index in_text = b.binary(T::SLt, load(pos), load(size), l);
+    b.open_region();
+    b.binary(T::Store, elem, b.convert(b.binary(T::StrGetc, str, load(pos), l), t.element, false, l), l);
+    const ir::ExtraSlice text_r = b.close_region();
+    b.open_region();
+    b.binary(T::Store, elem, b.constant(module_.pool.put_int(t.element, 0), l), l);
+    const ir::ExtraSlice rest_r = b.close_region();
+    b.cond(in_text, text_r, rest_r, l);
+    const ir::ExtraSlice body = b.close_region();
+
+    b.open_region();
+    const ir::Index slot = pos.lv(b, l);
+    b.binary(T::Store, slot, b.binary(T::Add, load(pos), int_const(1, 32, b, l), l), l);
+    const ir::ExtraSlice step = b.close_region();
+
+    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
 }
 
 // Assigns `out` only where the signed `result` of the task is above `floor`.
@@ -3688,13 +3731,23 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
     }
     const ir::SourceLoc     l      = loc(call);
     const Expression&       actual = output_actual(*args[0]);
-    std::string            fmt;
+    const ir::Ref           type   = text_temp_type(actual);
+    // Text for an integral target is written to a vector, other text is a string value.
+    const bool              vector = actual.type->isIntegral();
+    const TaskOutput        out    = vector ? bind_output(actual, type, b) : bind_output(actual, b);
+    std::string             fmt;
     std::vector<ir::FmtArg> values;
+    const auto              format = [&] {
+        if (vector) {
+            b.sformat(out.temp, fmt, values, l);
+            assign_output(out, b, l);
+        } else {
+            assign_output(out, b.sformatf(fmt, values, l), b, l);
+        }
+    };
     if (!is_sformat) {
-        const TaskOutput out = bind_output(actual, text_temp_type(actual), b);
         build_format(args.subspan(1), fmt, values, b, default_conv);
-        b.sformat(out.temp, fmt, values, l);
-        assign_output(out, b, l);
+        format();
         return;
     }
     if (args.size() < 2) {
@@ -3704,23 +3757,23 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
     while (lit->kind == ExpressionKind::Conversion) {
         lit = &lit->as<ConversionExpression>().operand();
     }
-    const TaskOutput out = bind_output(actual, text_temp_type(actual), b);
     if (lit->kind == ExpressionKind::StringLiteral) {
         build_format(args.subspan(1), fmt, values, b, default_conv);
-        b.sformat(out.temp, fmt, values, l);
-        assign_output(out, b, l);
+        format();
         return;
     }
     if (const std::optional<std::string> text = const_format_text(*args[1])) {
         build_format(args.subspan(2), fmt, values, b, default_conv, *text);
-        b.sformat(out.temp, fmt, values, l);
-        assign_output(out, b, l);
+        format();
         return;
     }
-    const ir::Index fv =
-      lower_dynamic_format(*args[1], args.subspan(2), 3, values, b, "$sformat");
-    b.sformat_dyn(out.temp, fv, values, time_mul_, l);
-    assign_output(out, b, l);
+    const ir::Index fv = lower_dynamic_format(*args[1], args.subspan(2), 3, values, b, "$sformat");
+    if (vector) {
+        b.sformat_dyn(out.temp, fv, values, time_mul_, l);
+        assign_output(out, b, l);
+    } else {
+        assign_output(out, b.sformatf_dyn(fv, values, time_mul_, l), b, l);
+    }
 }
 
 // $fgets(str, fd) (LRM 21.3.4.2).

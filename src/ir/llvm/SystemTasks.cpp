@@ -778,11 +778,7 @@ void BodyEmitter::lower_sformat(Index i) {
     llvm::Value*                 argc = b_.getInt32(static_cast<uint32_t>(args.size()));
     const FormatArg              f    = format_arg(i, info.fmt_value, info.fmt, info.fmt_len, info.tick_scale);
     const TaskDest               dst  = task_dest(info.dst);
-    if (dst.str != nullptr) {
-        b_.CreateCall(RUNTIME_FN(rt_sformat_str),
-                      { dst.str, f.fmt, argc, arr, alloc_site_global(loc_text(i), "string"), f.dyn });
-        return;
-    }
+    assert(dst.str == nullptr && "text for a string is the value of a sformatf");
     b_.CreateCall(
       RUNTIME_FN(rt_sformat),
       { dst.mm, dst.z, b_.getInt32(dst.width), f.fmt, argc, arr, b_.getInt32(dst.two_state ? 1u : 0u), f.dyn });
