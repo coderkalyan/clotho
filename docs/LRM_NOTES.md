@@ -1283,7 +1283,8 @@ Ruled by the LRM judges (Inferred). Tests: `tests/force_release_test.cpp`.
 
 `'{a, b} = q` is legal for a queue or dynamic array `q`, and a count other than two is a run-time
 error that writes nothing, as for a fixed-size array target (7.6). With an associative array on the
-right it is illegal: its entries have keys and no positions. slang rejects the legal form (#349).
+right it is illegal: its entries have keys and no positions. slang rejects the untyped form (#349);
+the typed form `T'{a, b} = q` runs without the count check (#380).
 
 Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`kGapErrors`). Tests:
 `tests/lower_test.cpp`.
