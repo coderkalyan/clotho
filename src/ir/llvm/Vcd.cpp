@@ -356,7 +356,7 @@ void BodyEmitter::vcd_touch_event_obj(llvm::Value* obj) {
     if (!design_.design_uses_vcd_) {
         return;
     }
-    llvm::Value* idx = b_.CreateLoad(b_.getInt32Ty(), event_field(obj, kEventVcd));
+    llvm::Value* idx = b_.CreateLoad(b_.getInt32Ty(), event_field<&rt_event::vcd>(obj));
     emit_guarded_vcd_touch(RUNTIME_FN(rt_vcd_touch), [&] {
         return llvm::SmallVector<llvm::Value*, 2>{ idx };
     }, b_.CreateICmpSGE(idx, b_.getInt32(0)));

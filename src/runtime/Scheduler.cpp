@@ -889,10 +889,8 @@ extern "C" void rt_ring_overflow(uint32_t ring, uint32_t capacity) {
     // past the end of the buffer, overwriting a live coroutine handle or whatever
     // global follows it, which corrupts the scheduler and surfaces as a hang or a
     // wrong answer with no diagnostic.
-    //
-    // Selector order matches the kRing* constants in src/ir/llvm/BodyEmitter.h.
-    static constexpr const char* kNames[] = {
-        "active scheduler ring", "reactive scheduler ring", "inactive (#0) batch",
+    static constexpr const char* kNames[RT_RING_COUNT] = {
+        "active scheduler ring",        "reactive scheduler ring", "inactive (#0) batch",
         "reactive inactive (#0) batch", "event wait queue",
     };
     const uint64_t now = rt_diag_now();

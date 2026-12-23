@@ -21,6 +21,17 @@ namespace clotho::ir::backend::rt_types {
 template <class>
 inline constexpr bool kUnsupported = false;
 
+template<auto... M>
+struct MemberList {};
+
+// The members of C struct `S`, as pointers to members in declaration order: a MemberList base
+// (RuntimeLayouts.h).
+template<class S>
+struct Members;
+
+template<class S>
+llvm::StructType* literal_struct(llvm::LLVMContext& ctx);
+
 // The LLVM type of a value of C type `T` in memory: a struct member or an array element.
 template <class T>
 llvm::Type* storage_type(llvm::LLVMContext& ctx) {
@@ -40,8 +51,10 @@ llvm::Type* storage_type(llvm::LLVMContext& ctx) {
         return llvm::Type::getFloatTy(ctx);
     } else if constexpr (std::is_bounded_array_v<U>) {
         return llvm::ArrayType::get(storage_type<std::remove_extent_t<U>>(ctx), std::extent_v<U>);
+    } else if constexpr (std::is_class_v<U>) {
+        return literal_struct<U>(ctx);
     } else {
-        static_assert(kUnsupported<U>, "a mirrored member must be a scalar, a pointer or an array of those");
+        static_assert(kUnsupported<U>, "a mirrored member must be a scalar, a pointer, a struct or an array of those");
         return nullptr;
     }
 }
@@ -101,11 +114,28 @@ struct MemberOf<T S::*> {
     using Type  = T;
 };
 
-// An initializer that converts to any scalar or pointer, but not to an array, so aggregate
-// initialization with it brace-elides arrays element by element.
+template<auto M>
+struct MemberTag {};
+
+template<auto M, auto... Ms>
+constexpr unsigned index_in(MemberList<Ms...>) {
+    static_assert((std::is_same_v<MemberTag<M>, MemberTag<Ms>> + ...) == 1, "the struct's list has the member once");
+    unsigned index = 0;
+    (void)((std::is_same_v<MemberTag<M>, MemberTag<Ms>> || (++index, false)) || ...);
+    return index;
+}
+
+// The place of member `M` in its struct's mirror, for a GEP or a constant's operand.
+template<auto M>
+inline constexpr unsigned field_index = index_in<M>(Members<typename MemberOf<decltype(M)>::Owner>{});
+
+// An initializer that converts to any scalar or pointer, but not to an array or a struct, so
+// aggregate initialization with it brace-elides those member by member.
 struct AnyInit {
-    template <class T>
-    constexpr operator T() const noexcept; // NOLINT(google-explicit-constructor): never defined, only used in unevaluated contexts
+    template<class T>
+        requires(!std::is_class_v<T>)
+    constexpr operator T()
+      const noexcept; // NOLINT(google-explicit-constructor): never defined, only used in unevaluated contexts
 };
 
 template <class S, size_t... I>
@@ -113,8 +143,8 @@ constexpr bool initializable_with(std::index_sequence<I...>) {
     return requires { S{ (static_cast<void>(I), AnyInit{})... }; };
 }
 
-// The most initializers aggregate initialization of `S` accepts: its scalar members, each array
-// member counted as its number of elements.
+// The most initializers aggregate initialization of `S` accepts: its scalar members, those of an
+// array or struct member included.
 template <class S, size_t Lo = 0, size_t Hi = 1024>
 constexpr size_t flat_member_count() {
     if constexpr (Lo == Hi) {
@@ -133,53 +163,66 @@ template <class T>
 constexpr size_t flat_count() {
     if constexpr (std::is_bounded_array_v<T>) {
         return std::extent_v<T> * flat_count<std::remove_extent_t<T>>();
+    } else if constexpr (std::is_class_v<T>) {
+        return flat_member_count<T>();
     } else {
         return 1;
     }
 }
 
-template <class S, auto... Members>
-llvm::StructType* build_mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llvm::StringRef name,
-                               bool literal) {
+template<auto... Ms>
+std::array<llvm::Type*, sizeof...(Ms)> field_types(llvm::LLVMContext& ctx, MemberList<Ms...>) {
+    return { storage_type<typename MemberOf<decltype(Ms)>::Type>(ctx)... };
+}
+
+template<class S>
+llvm::StructType* literal_struct(llvm::LLVMContext& ctx) {
+    return llvm::StructType::get(ctx, field_types(ctx, Members<S>{}));
+}
+
+template<class S, auto... Ms>
+void check_mirror(const llvm::DataLayout& dl, llvm::StructType* st, MemberList<Ms...>) {
     static_assert(std::is_standard_layout_v<S> && std::is_trivially_default_constructible_v<S> &&
                     std::is_aggregate_v<S>,
                   "a mirrored struct is a plain C struct");
-    static_assert((std::is_same_v<typename MemberOf<decltype(Members)>::Owner, S> && ...),
+    static_assert((std::is_same_v<typename MemberOf<decltype(Ms)>::Owner, S> && ...),
                   "every member listed belongs to the struct mirrored");
-    static_assert((flat_count<typename MemberOf<decltype(Members)>::Type>() + ...) == flat_member_count<S>(),
+    static_assert((flat_count<typename MemberOf<decltype(Ms)>::Type>() + ...) == flat_member_count<S>(),
                   "the members listed are not all of the struct's members");
-    const std::array<llvm::Type*, sizeof...(Members)> fields{
-        storage_type<typename MemberOf<decltype(Members)>::Type>(ctx)...
-    };
-    llvm::StructType* st = literal ? llvm::StructType::get(ctx, fields)
-                                   : llvm::StructType::create(ctx, fields, name);
 
-    const S                                                         probe{};
-    const auto*                                                     base = reinterpret_cast<const char*>(&probe);
-    [[maybe_unused]] const std::array<uint64_t, sizeof...(Members)> offsets{
-        static_cast<uint64_t>(reinterpret_cast<const char*>(&(probe.*Members)) - base)...
-    };
+    const S                                                    probe{};
+    const auto*                                                base = reinterpret_cast<const char*>(&probe);
+    [[maybe_unused]] const std::array<uint64_t, sizeof...(Ms)> offsets{ static_cast<uint64_t>(
+      reinterpret_cast<const char*>(&(probe.*Ms)) - base)... };
     [[maybe_unused]] const llvm::StructLayout* layout = dl.getStructLayout(st);
     assert(layout->getSizeInBytes() == sizeof(S) && "the mirror's size differs from the C struct's");
     for (size_t k = 0; k < offsets.size(); ++k) {
         assert(layout->getElementOffset(static_cast<unsigned>(k)) == offsets[k] &&
                "a mirror member's offset differs from the C struct's (members out of order?)");
     }
+    const auto check_nested = [&]<class T>(std::type_identity<T>) {
+        if constexpr (std::is_class_v<T>) {
+            check_mirror<T>(dl, literal_struct<T>(st->getContext()), Members<T>{});
+        }
+    };
+    (check_nested(std::type_identity<typename MemberOf<decltype(Ms)>::Type>{}), ...);
+}
+
+// The LLVM struct `name` mirroring C struct `S`. The list of its members is checked at compile
+// time, and the layout on `dl` against the host compiler's layout of `S` when the mirror is built.
+template<class S>
+llvm::StructType* mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llvm::StringRef name) {
+    llvm::StructType* st = llvm::StructType::create(ctx, field_types(ctx, Members<S>{}), name);
+    check_mirror<S>(dl, st, Members<S>{});
     return st;
 }
 
-// The LLVM struct `name` mirroring C struct `S`. `Members` must be every member of `S`, as
-// pointers to members, in declaration order. The member list is checked at compile time, and the
-// layout on `dl` against the host compiler's layout of `S` when the mirror is built.
-template <class S, auto... Members>
-llvm::StructType* mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llvm::StringRef name) {
-    return build_mirror<S, Members...>(ctx, dl, name, /*literal=*/false);
-}
-
 // Same checks as `mirror`, returning an unnamed literal struct type.
-template <class S, auto... Members>
+template<class S>
 llvm::StructType* mirror_literal(llvm::LLVMContext& ctx, const llvm::DataLayout& dl) {
-    return build_mirror<S, Members...>(ctx, dl, "", /*literal=*/true);
+    llvm::StructType* st = literal_struct<S>(ctx);
+    check_mirror<S>(dl, st, Members<S>{});
+    return st;
 }
 
 } // namespace clotho::ir::backend::rt_types

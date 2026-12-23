@@ -12,11 +12,8 @@
 // per-class map the backend emits beside each class descriptor, rooted precisely
 // in the design state and conservatively in live coroutine frames.
 //
-// Everything here is part of the JIT-callable C ABI, so the struct layouts below
-// are mirrored bit-for-bit by the backend (ir/llvm/RuntimeAbi.cpp, `gc_map_ty` /
-// `gc_roots_ty` / `gc_frame_ty`) exactly as rt_elem_ops is. Any change is a
-// lockstep two-file edit; rt_gc_init cross-checks the one offset the backend
-// computes independently.
+// Everything here is part of the JIT-callable C ABI; the backend's list of the
+// structs' members is ir/llvm/RuntimeLayouts.h.
 #ifndef CLOTHO_RUNTIME_GC_H
 #define CLOTHO_RUNTIME_GC_H
 
