@@ -438,9 +438,10 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     }
     Builder b(scratch);
 
-    const Index sig  = b.signal(Signal{ 0 }, kLoc);
-    const Index val  = b.load(sig, kLoc);
-    const Index call = b.call(FunctionId{ 1 }, std::span<const Index>{ &val, 1 }, kLoc);
+    const Place   sig  = b.signal(Signal{ 0 }, kLoc);
+    const Index   val  = b.load(sig, kLoc);
+    const Operand arg  = val;
+    const Index   call = b.call(FunctionId{ 1 }, std::span<const Operand>{ &arg, 1 }, kLoc);
     b.task_call(FunctionId{ 0 }, {}, kLoc);
     const WaitEdge edges[] = { { .signal = Signal{ 1 }, .edge = 0 },
                                { .signal = Signal{ 0 }, .edge = 0, .handle = val } };
@@ -460,7 +461,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     const Index      ct     = b.cover_query(CoverOp::TypeTotal, {}, byte, 2, 0, kLoc);
     const Index cc  = b.cover_ctl(CoverOp::Start, {}, 2, 0, kLoc);
     const Index ir_ = b.iface_ref(0, kLoc);
-    const Index is  = b.iface_signal(val, Signal{ 1 }, kLoc);
+    const Place      is     = b.iface_signal(val, Signal{ 1 }, kLoc);
     const FunctionId kids[] = { FunctionId{ 0 }, FunctionId{ 1 } };
     const Index      fork   = b.fork(kids, {}, ForkKind::Join, kLoc);
     const Index      k      = b.convert(b.constant(pool.put_int(pool.bit_type, 1), kLoc), byte, /*sign_extend=*/false, kLoc);
@@ -492,7 +493,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     const Ir out = body.rebased(offsets);
 
     REQUIRE(out.inst_count() == body.inst_count());
-    CHECK(out.payload(sig).signal == Signal{ 10 });
+    CHECK(out.payload(sig.as_index()).signal == Signal{ 10 });
     CHECK(out.extra_data<CallInfo>(out.payload(call).extra).func == FunctionId{ 21 });
     CHECK(out.extra_data<CallInfo>(out.payload(call).extra).args.start ==
           body.extra_data<CallInfo>(body.payload(call).extra).args.start);
@@ -522,7 +523,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     CHECK(out.extra_data<CoverInfo>(out.payload(cc).extra).type_idx == kNoCoverType);
     CHECK(out.extra_data<IfaceInst>(out.payload(ir_).extra).scope == 30);
     // A virtual interface member names a layout, not storage.
-    CHECK(out.extra_data<IfaceMember>(out.payload(is).op_extra.extra).signal == Signal{ 41 });
+    CHECK(out.extra_data<IfaceMember>(out.payload(is.as_index()).op_extra.extra).signal == Signal{ 41 });
 
     const ForkInfo fi    = out.extra_data<ForkInfo>(out.payload(fork).extra);
     const auto     words = out.extra_raw();
@@ -532,7 +533,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     // Constants and types are not handles.
     CHECK(out.payload(k).op_type.type == body.payload(k).op_type.type);
     // The source body is untouched.
-    CHECK(body.payload(sig).signal == Signal{ 0 });
+    CHECK(body.payload(sig.as_index()).signal == Signal{ 0 });
     CHECK(body.payload(dis).label == 2);
 }
 

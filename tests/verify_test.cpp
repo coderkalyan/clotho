@@ -45,7 +45,7 @@ struct Body {
     Index konst(Ref type, uint64_t v = 1) {
         return b.constant(m.pool.put_int(type, v), kLoc);
     }
-    Index signal(Ref type) {
+    Place signal(Ref type) {
         return b.signal(m.add_signal({ .name = "s", .type = type }), kLoc);
     }
 
@@ -201,14 +201,14 @@ TEST_CASE("verify: store width and domain are separate records") {
 
 TEST_CASE("verify: a store to a part select compares against the select's width") {
     Body        t;
-    const Index base = t.signal(t.bits(8));
-    const Index part = t.b.part_select(base, 3, 0, kLoc);
+    const Place base = t.signal(t.bits(8));
+    const Place part = t.b.part_select(base, 3, 0, kLoc);
     t.b.store(part, t.konst(t.bits(4)), kLoc);
     CHECK(t.verified().empty());
 
     Body        bad;
-    const Index base2 = bad.signal(bad.bits(8));
-    const Index part2 = bad.b.part_select(base2, 3, 0, kLoc);
+    const Place base2 = bad.signal(bad.bits(8));
+    const Place part2 = bad.b.part_select(base2, 3, 0, kLoc);
     bad.b.store(part2, bad.konst(bad.bits(8)), kLoc);
     only(bad.verified(), Rule::StoreWidth);
 }
@@ -258,7 +258,7 @@ TEST_CASE("verify: call actuals against formals") {
       add_function(t.m, u8, { u8 }, [&](Builder& fb) { fb.unary(Inst::Tag::Ret, fb.arg(0, u8, kLoc), kLoc); });
 
     const auto call = [&](Index actual) {
-        const std::array<Index, 1> args{ actual };
+        const std::array<Operand, 1> args{ actual };
         t.b.call(f, args, kLoc);
     };
     call(t.konst(u8));
@@ -268,8 +268,8 @@ TEST_CASE("verify: call actuals against formals") {
     const Ref        w8 = w.bits(8);
     const FunctionId fw =
       add_function(w.m, w8, { w8 }, [&](Builder& fb) { fb.unary(Inst::Tag::Ret, fb.arg(0, w8, kLoc), kLoc); });
-    const std::array<Index, 1> narrow{ w.konst(w.bits(4)) };
-    const std::array<Index, 1> four{ w.konst(w.logic(8)) };
+    const std::array<Operand, 1> narrow{ w.konst(w.bits(4)) };
+    const std::array<Operand, 1> four{ w.konst(w.logic(8)) };
     w.b.call(fw, narrow, kLoc);
     w.b.call(fw, four, kLoc);
     const auto v = w.verified();
@@ -344,7 +344,7 @@ TEST_CASE("verify: a DPI open-array formal is a phantom slot, not a value to com
     t.m.set_function(f, std::move(g));
     // The actual is the array lvalue itself: a dynamic array's slot reports 1 bit.
     const Ref                  dyn = t.m.pool.put(Type{ .kind = Type::Kind::DynArray, .element = i32 });
-    const std::array<Index, 1> args{ t.signal(dyn) };
+    const std::array<Operand, 1> args{ t.signal(dyn) };
     t.b.call(f, args, kLoc);
     CHECK(t.verified().empty());
 }
@@ -509,32 +509,32 @@ TEST_CASE("typing: every custom opcode is typed") {
 TEST_CASE("verify: an override mark names a Store and lvalues of signals before it") {
     Body        t;
     const Ref   u32   = t.bits(32);
-    const Index state = t.signal(u32);
+    const Place state = t.signal(u32);
     const Index k     = t.konst(u32);
     const Index st    = t.b.store(state, k, kLoc);
-    t.b.mark_override(st, { .kind = OverrideKind::ForceState });
-    const Index dst = t.signal(u32);
+    t.b.mark_override(st, OverrideKind::ForceState);
+    const Place dst = t.signal(u32);
     const Index ap  = t.b.store(dst, k, kLoc);
-    t.b.mark_override(ap, { .kind = OverrideKind::ForceApply, .state = state });
-    const Index val = t.signal(u32);
+    t.b.mark_override(ap, OverrideKind::ForceApply, state);
+    const Place val = t.signal(u32);
     const Index sa  = t.b.store(dst, k, kLoc);
-    t.b.mark_override(sa, { .kind = OverrideKind::SiteApply, .state = state, .shadow = val });
+    t.b.mark_override(sa, OverrideKind::SiteApply, state, val);
     const Index rs = t.b.store(dst, k, kLoc);
-    t.b.mark_override(rs, { .kind = OverrideKind::Resolve });
+    t.b.mark_override(rs, OverrideKind::Resolve);
     CHECK(t.verified().empty());
 }
 
 TEST_CASE("verify: an override mark of a non-store, or naming a later or missing lvalue, is reported") {
     Body        t;
     const Ref   u32 = t.bits(32);
-    const Index s   = t.signal(u32);
+    const Place s   = t.signal(u32);
     const Index k   = t.konst(u32);
     const Index ld  = t.b.load(s, kLoc);
-    t.b.mark_override(ld, { .kind = OverrideKind::ForceState });
+    t.b.mark_override(ld, OverrideKind::ForceState);
     const Index st = t.b.store(s, k, kLoc);
-    t.b.mark_override(st, { .kind = OverrideKind::ForceApply });
+    t.b.mark_override(st, OverrideKind::ForceApply);
     const Index st2 = t.b.store(s, k, kLoc);
-    t.b.mark_override(st2, { .kind = OverrideKind::ForceApply, .state = static_cast<Index>(static_cast<uint32_t>(st2) + 1) });
+    t.b.mark_override(st2, OverrideKind::ForceApply, t.signal(u32));
     const auto v = t.verified();
     CHECK(count(v, Rule::OverrideMark) == 3);
 }

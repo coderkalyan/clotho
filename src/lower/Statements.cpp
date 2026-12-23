@@ -1085,7 +1085,7 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool forc
         if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
             emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, ir::Inst::Tag::Store, b, l);
         } else {
-            const ir::Index dst = value_lvalue(vs, b, l);
+            const ir::Place dst = value_lvalue(vs, b, l);
             const ir::Index rhs = lower_expr(*init, b);
             b.store(dst, rhs, l);
         }
@@ -1111,7 +1111,7 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool forc
 //
 // Only an automatic declaration with no initializer needs it (LRM 6.21): static
 // storage already powers on at the default, once, in the backend's init_state.
-void Lowerer::emit_default_init(ir::Index lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_default_init(ir::Place lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
     switch (t.kind) {
         case ir::Type::Kind::Queue:
@@ -1250,7 +1250,7 @@ void Lowerer::lower_var_initializer(const VariableSymbol& vs) {
     if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
         emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, ir::Inst::Tag::Store, b, l);
     } else {
-        const ir::Index dst = value_lvalue(vs, b, l);
+        const ir::Place dst = value_lvalue(vs, b, l);
         const ir::Index rhs = lower_expr(*init, b);
         b.store(dst, rhs, l);
     }
@@ -1416,10 +1416,10 @@ void Lowerer::lower_repeat(const RepeatLoopStatement& r, ir::Builder& b) {
     // or concurrently-invoked task keeps its own count.
     const TempCell  bound     = make_temp_cell(ty, "repeat_bound");
     const TempCell  counter   = make_temp_cell(ty, "repeat_count");
-    const ir::Index bound_lv  = bound.lv(b, l);
+    const ir::Place bound_lv  = bound.lv(b, l);
     const ir::Index bound_val = coerce(lower_expr(r.count, b), *r.count.type, ty, b, l);
     b.store(bound_lv, bound_val, l);
-    const ir::Index counter_lv = counter.lv(b, l);
+    const ir::Place counter_lv = counter.lv(b, l);
     const ir::Index zero       = b.constant(module_.pool.put_int(ty, 0), l);
     b.store(counter_lv, zero, l);
 
@@ -1505,8 +1505,8 @@ ir::Ref Lowerer::foreach_dim_ref(const ForeachLoopStatement& f, size_t dim) {
 // three separate instruction regions and each needs its own leaf — the same reason
 // TempCell::lv re-emits. Read-only: measuring a container never creates an entry
 // (LRM 7.8.6), and the body's own accesses carry their own direction.
-ir::Index Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir::Builder& b, ir::SourceLoc l) {
-    ir::Index base = lower_lvalue(f.arrayRef, b, Access::Read);
+ir::Place Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir::Builder& b, ir::SourceLoc l) {
+    ir::Place base = lower_lvalue(f.arrayRef, b, Access::Read);
     for (size_t k = 0; k < dim; ++k) {
         const ir::Ref   cref = foreach_dim_ref(f, k);
         // Read now: lowering the loop variable below can grow the pool.
@@ -1541,7 +1541,7 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
     const ir::SourceLoc l = loc(f);
     declare_storage(*d.loopVar, /*force_frame*/ true);
     const ir::Ref   ty      = lower_type(d.loopVar->getType());
-    const ir::Index iter_lv = value_lvalue(*d.loopVar, b, l);
+    const ir::Place iter_lv = value_lvalue(*d.loopVar, b, l);
 
     if (!d.range.has_value()) {
         // A runtime-sized dimension: snapshot the length once and iterate
@@ -1621,13 +1621,13 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
 void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
                                         size_t                      dim,
                                         ir::Ref                     ty,
-                                        ir::Index                   iter_lv,
+                                        ir::Place                   iter_lv,
                                         ir::Index                   len,
                                         ir::Builder&                b,
                                         ir::SourceLoc               l) {
     const ForeachLoopStatement::LoopDim& d         = f.loopDims[dim];
     const TempCell  bound     = make_temp_cell(ty, "foreach_bound");
-    const ir::Index bound_lv  = bound.lv(b, l);
+    const ir::Place                      bound_lv  = bound.lv(b, l);
     const ir::Index                      bound_val = b.convert(len, ty, d.loopVar->getType().isSigned(), l);
     b.store(bound_lv, bound_val, l);
     b.store(iter_lv, b.constant(module_.pool.put_int(ty, 0), l), l);
@@ -1660,7 +1660,7 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
 void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
                                       size_t                      dim,
                                       ir::Ref                     ty,
-                                      ir::Index                   iter_lv,
+                                      ir::Place                   iter_lv,
                                       ir::Builder&                b,
                                       ir::SourceLoc               l) {
     const ir::Ref  bit1        = make_int_type(1, false);
@@ -1668,8 +1668,8 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const TempCell ok          = make_temp_cell(bit1, "foreach_ok");
     const TempCell key         = make_temp_cell(ty, "foreach_key");
     using Step                 = ir::Builder::AssocStep;
-    const ir::Index first_lv   = ok.lv(b, l);
-    const ir::Index first_base = foreach_base_lv(f, dim, b, l);
+    const ir::Place first_lv   = ok.lv(b, l);
+    const ir::Place first_base = foreach_base_lv(f, dim, b, l);
     const ir::Index first_hit  = b.assoc_traverse(first_base, key.lv(b, l), Step::First, aty, l);
     const ir::Index first_ok   = b.convert(first_hit, bit1, false, l);
     b.store(first_lv, first_ok, l);
@@ -1684,8 +1684,8 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
-    const ir::Index next_lv   = ok.lv(b, l);
-    const ir::Index next_base = foreach_base_lv(f, dim, b, l);
+    const ir::Place next_lv   = ok.lv(b, l);
+    const ir::Place next_base = foreach_base_lv(f, dim, b, l);
     const ir::Index next_hit  = b.assoc_traverse(next_base, key.lv(b, l), Step::Next, aty, l);
     const ir::Index next_ok   = b.convert(next_hit, bit1, false, l);
     b.store(next_lv, next_ok, l);
@@ -3093,7 +3093,7 @@ void Lowerer::lower_break(const Statement& stmt, ir::Builder& b) {
     const ir::SourceLoc l = loc(stmt);
     if (loop_depth_ == 0 && fn_ctx_ != nullptr && fn_ctx_->in_randseq) {
         const ir::Ref   bit1 = make_int_type(1, false);
-        const ir::Index dst  = b.local(fn_ctx_->randseq_abort, bit1, l);
+        const ir::Place dst  = b.local(fn_ctx_->randseq_abort, bit1, l);
         const ir::Index yes  = b.constant(module_.pool.put_int(bit1, 1), l);
         b.store(dst, yes, l);
         sync_capture_boxes(b, l, false);
@@ -3121,7 +3121,7 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
                 // direction it leaves to the return type, which is void here.
                 fail("return with a value in a void randsequence production");
             }
-            const ir::Index slot = b.local(fn_ctx_->randseq_result, fn_ctx_->randseq_result_ty, l);
+            const ir::Place slot = b.local(fn_ctx_->randseq_result, fn_ctx_->randseq_result_ty, l);
             if (is_handle_ref(fn_ctx_->randseq_result_ty)) {
                 // A queue / dynamic array / associative array result: the same
                 // deep-copy rules a whole-container assignment applies, reached
@@ -3141,7 +3141,7 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
             // returning from it only ends that unit. Tell the driver the whole
             // production aborted, so it stops advancing this sequence.
             const ir::Ref   bit1 = make_int_type(1, false);
-            const ir::Index dst  = b.local(fn_ctx_->randseq_stop, bit1, l);
+            const ir::Place dst  = b.local(fn_ctx_->randseq_stop, bit1, l);
             const ir::Index yes  = b.constant(module_.pool.put_int(bit1, 1), l);
             b.store(dst, yes, l);
         }
@@ -3157,19 +3157,19 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
         // object's lvalue (the backend copies its storage out through the
         // return out-param).
         if (is_agg_abi_ref(fn_ctx_->ret_type)) {
-            const ir::Index operand = agg_return_operand(unwrap_conversion(*r.expr), b, l);
+            const ir::Place operand = agg_return_operand(unwrap_conversion(*r.expr), b, l);
             sync_capture_boxes(b, l, false);
             sync_formal_mirrors(b, l);
-            b.unary(ir::Inst::Tag::Ret, operand, l);
+            b.unary(ir::Inst::Tag::Ret, ir::place_as_value(operand), l);
             return;
         }
         // A dynamic-array result is returned as its handle lvalue; the backend
         // deep-copies it into the caller's result handle (LRM 13.4 value return).
         if (is_handle_ref(fn_ctx_->ret_type)) {
-            const ir::Index operand = lower_lvalue(*r.expr, b, Access::Read);
+            const ir::Place operand = lower_lvalue(*r.expr, b, Access::Read);
             sync_capture_boxes(b, l, false);
             sync_formal_mirrors(b, l);
-            b.unary(ir::Inst::Tag::Ret, operand, l);
+            b.unary(ir::Inst::Tag::Ret, ir::place_as_value(operand), l);
             return;
         }
         // A string result needs no width resize (slang already converted).
@@ -3184,13 +3184,13 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
         // an aggregate / whole array / dynamic array yields its lvalue (copied
         // out by the backend), else the loaded value.
         sync_capture_boxes(b, l, true);
-        const ir::Index rv = implicit_return_ref(*fn_ctx_, l, b);
+        const ir::Place rv = implicit_return_ref(*fn_ctx_, l, b);
         if (is_agg_abi_ref(fn_ctx_->ret_type)) {
             sync_formal_mirrors(b, l);
-            b.unary(ir::Inst::Tag::Ret, rv, l);
+            b.unary(ir::Inst::Tag::Ret, ir::place_as_value(rv), l);
             return;
         }
-        const ir::Index operand = is_handle_ref(fn_ctx_->ret_type) ? rv : b.load(rv, l);
+        const ir::Index operand = is_handle_ref(fn_ctx_->ret_type) ? ir::place_as_value(rv) : b.load(rv, l);
         sync_formal_mirrors(b, l);
         b.unary(ir::Inst::Tag::Ret, operand, l);
     } else {

@@ -1191,7 +1191,7 @@ int32_t Lowerer::const_control_arg(const Expression& e, const char* what) {
 
 // A 1-bit control signal, written unconditionally.
 void Lowerer::store_control_bit(ir::Signal sig, bool set, ir::Builder& b, ir::SourceLoc l) {
-    const ir::Index dst = b.signal(sig, l);
+    const ir::Place dst = b.signal(sig, l);
     const ir::Index val = set ? true_const(b, l) : zero_mask(1, b, l);
     b.store(dst, val, l);
 }
@@ -1205,7 +1205,7 @@ void Lowerer::store_control_locked(const MonitorControl& ctl,
                                    ir::Builder&          b,
                                    ir::SourceLoc         l) {
     const ir::Index want   = set ? true_const(b, l) : zero_mask(1, b, l);
-    const ir::Index dst    = b.signal(sig, l);
+    const ir::Place dst    = b.signal(sig, l);
     const ir::Index locked = load_signal(ctl.lock, b, l);
     const ir::Index cur    = load_signal(sig, b, l);
     const ir::Index val    = b.select(locked, cur, want, l);
@@ -1742,7 +1742,7 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
     // One bit, set: the monitor's next edge consumes it and clears it. Several
     // processes storing it before that edge are one cohort and share the attempt,
     // which is exact rather than an approximation -- see the guard above.
-    const ir::Index req = b.signal(ports.req, l);
+    const ir::Place req = b.signal(ports.req, l);
     const ir::Index yes = true_const(b, l);
     b.store(req, yes, l);
     b.expect_wait(id, l);
@@ -2011,7 +2011,7 @@ void Lowerer::finalize_sva_history() {
     ir::Builder& b = *preinit_;
     for (const auto& [live, entry] : sva_history_seeds_) {
         const ir::SourceLoc l   = module_.signal(entry).loc;
-        const ir::Index     dst = b.signal(entry, l);
+        const ir::Place     dst = b.signal(entry, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
         b.store(dst, val, l);
     }
@@ -2203,7 +2203,7 @@ void Lowerer::finalize_preponed() {
     for (const auto& [live, shadow] : sva_shadow_pairs_) {
         ir::Builder&        b   = body_of(shadow);
         const ir::SourceLoc l   = module_.signal(shadow).loc;
-        const ir::Index     dst = b.signal(shadow, l);
+        const ir::Place     dst = b.signal(shadow, l);
         const ir::Index     val = b.load(b.signal(live, l), l);
         b.store(dst, val, l);
     }
@@ -2213,7 +2213,7 @@ void Lowerer::finalize_preponed() {
     for (const ir::Signal sig : preponed_clears_) {
         ir::Builder&        b    = body_of(sig);
         const ir::SourceLoc l    = module_.signal(sig).loc;
-        const ir::Index     dst  = b.signal(sig, l);
+        const ir::Place     dst  = b.signal(sig, l);
         const ir::Index     zero = zero_mask(1, b, l);
         b.store(dst, zero, l);
     }

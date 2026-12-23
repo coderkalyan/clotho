@@ -705,7 +705,7 @@ bool Lowerer::is_scalar_element(ir::Ref ty) {
 // initializer at all, and an instance override's expression is bound in the
 // instantiating scope rather than the one being lowered (slang
 // ParameterBuilder::createParam).
-void Lowerer::emit_const_seed(ir::Index                   lhs,
+void Lowerer::emit_const_seed(ir::Place                   lhs,
                               ir::Ref                     ty,
                               const slang::ast::Type&     sv_type,
                               const slang::ConstantValue& cv,
@@ -775,7 +775,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
         // than one per element past the bound.
         const bool overflows = t.left != 0 && cv.queue()->size() > static_cast<size_t>(t.left) + 1;
         ir::Ref    build_ty  = ty;
-        ir::Index  build     = lhs;
+        ir::Place  build     = lhs;
         if (overflows) {
             ir::Type unbounded = t;
             unbounded.left     = 0;
@@ -823,7 +823,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
         b.container_reset(lhs, ty, l);
         const slang::ConstantValue& dflt = cv.map()->defaultValue;
         if (!dflt.bad()) {
-            const ir::Index slot = b.assoc_default(lhs, ty, l);
+            const ir::Place slot = b.assoc_default(lhs, ty, l);
             const ir::Index val  = b.constant(lower_constant(dflt, at.elementType), l);
             b.store(slot, val, l);
         }
@@ -841,7 +841,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
             // assoc VALUES, applied to the key instead, if that restriction
             // is ever lifted.
             const ir::Index k        = b.constant(key_ref(key), l);
-            const ir::Index slot     = b.assoc_select(lhs, k, ty, l);
+            const ir::Place slot     = b.assoc_select(lhs, k, ty, l);
             const ir::Index elem_val = b.constant(lower_constant(val, at.elementType), l);
             b.store(slot, elem_val, l);
         }
@@ -1985,11 +1985,11 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
-            const ir::Index dst = pb.signal(sig, il);
+            const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = lower_expr(*init, pb);
             pb.store(dst, val, il);
         } else {
-            const ir::Index dst = pb.signal(sig, il);
+            const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = coerce(lower_expr(*init, pb), *init->type, pty, pb, il);
             pb.store(dst, val, il);
         }

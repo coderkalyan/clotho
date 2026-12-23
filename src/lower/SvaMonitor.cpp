@@ -32,7 +32,7 @@ void Lowerer::store_gated(ir::Signal    sig,
                           uint32_t      width,
                           ir::Builder&  b,
                           ir::SourceLoc l) {
-    const ir::Index dst     = b.signal(sig, l);
+    const ir::Place dst     = b.signal(sig, l);
     const ir::Index stepped = b.select(active, value, zero_mask(width, b, l), l);
     const ir::Index cur     = load_signal(sig, b, l);
     const ir::Index val     = b.select(edge, stepped, cur, l);
@@ -388,7 +388,7 @@ ir::Signal Lowerer::sva_history_slot(ir::Signal live, const Expression* gate, ui
 // Store when `when` holds, hold otherwise. store_gated's sibling for state
 // that must survive `disable iff` rather than be reset by it.
 void Lowerer::store_when(ir::Signal sig, ir::Index value, ir::Index when, ir::Builder& b, ir::SourceLoc l) {
-    const ir::Index dst = b.signal(sig, l);
+    const ir::Place dst = b.signal(sig, l);
     const ir::Index val = b.select(when, value, load_signal(sig, b, l), l);
     b.store(dst, val, l);
 }
@@ -929,7 +929,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     if (st.ctl != nullptr) {
         const ir::Index killed = load_signal(st.ctl->kill, b, l);
         disabled               = b.binary(ir::Inst::Tag::Bor, disabled, killed, l);
-        const ir::Index dst    = b.signal(st.ctl->kill, l);
+        const ir::Place dst    = b.signal(st.ctl->kill, l);
         const ir::Index val    = b.select(edge, zero_mask(1, b, l), killed, l);
         b.store(dst, val, l);
     }
@@ -955,7 +955,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         // belongs to the cycle, and a cycle the assertion is disabled for
         // discards it along with everything else. So the condition is tested
         // over (previous edge, this edge], with no gap and no double count.
-        const ir::Index dst = b.signal(st.abort_seen[i], l);
+        const ir::Place dst = b.signal(st.abort_seen[i], l);
         const ir::Index val = b.select(edge, zero_mask(1, b, l), abort_cond[i], l);
         b.store(dst, val, l);
     }
@@ -2253,7 +2253,7 @@ void Lowerer::emit_expect_step(const MonitorState& st,
     // (t=10 rather than t=15 on tests/sva/diff_expect.sv), which is the OFFSET
     // that fixture exists to measure.
     const ir::Index resolved = b.binary(ir::Inst::Tag::Band, active, verdict, l);
-    const ir::Index req_lv   = b.signal(st.expect_req, l);
+    const ir::Place req_lv   = b.signal(st.expect_req, l);
     const ir::Index zeros    = zero_mask(1, b, l);
     const ir::Index req_now  = load_signal(st.expect_req, b, l);
     const ir::Index req_next = b.select(started, zeros, req_now, l);
@@ -2267,7 +2267,7 @@ void Lowerer::emit_expect_step(const MonitorState& st,
     // Ungated by `active`, unlike the automaton's own state: both terms already
     // carry it, and a plain store keeps this readable as the two-line state
     // machine it is.
-    const ir::Index busy_lv    = b.signal(st.expect_busy, l);
+    const ir::Place busy_lv    = b.signal(st.expect_busy, l);
     const ir::Index busy_now   = b.binary(ir::Inst::Tag::Bor, load_signal(st.expect_busy, b, l), started, l);
     const ir::Index unresolved = bit_not(resolved, b, l);
     const ir::Index busy_next  = b.binary(ir::Inst::Tag::Band, busy_now, unresolved, l);

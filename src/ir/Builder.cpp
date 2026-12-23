@@ -45,7 +45,7 @@ ValueType Builder::type_of(Index i) {
 
 Ir Builder::finish() {
     // Whatever remains in scratch_ is the root region.
-    const ExtraSlice root = add_slice(scratch_);
+    const ExtraSlice root = add_slice(std::span<const Index>(scratch_));
 
     return Ir(pool_,
               std::move(tags_),
@@ -108,12 +108,12 @@ Index Builder::arg(uint32_t position, Ref type, SourceLoc loc) {
     return emit({ Inst::Tag::Arg, Inst::Payload{ .arg = { position, type } } }, loc);
 }
 
-Index Builder::signal(Signal sig, SourceLoc loc) {
-    return emit({ Inst::Tag::Signal, pay(&Inst::Payload::signal, sig) }, loc);
+Place Builder::signal(Signal sig, SourceLoc loc) {
+    return Place(emit({ Inst::Tag::Signal, pay(&Inst::Payload::signal, sig) }, loc));
 }
 
-Index Builder::local(uint32_t index, Ref type, SourceLoc loc) {
-    return emit({ Inst::Tag::Local, Inst::Payload{ .local = { index, type } } }, loc);
+Place Builder::local(uint32_t index, Ref type, SourceLoc loc) {
+    return Place(emit({ Inst::Tag::Local, Inst::Payload{ .local = { index, type } } }, loc));
 }
 
 Index Builder::inst_path(SourceLoc loc) {
@@ -151,65 +151,66 @@ Index Builder::event_trigger_nb_delayed(Index handle, Index delay, SourceLoc loc
 }
 
 Index Builder::unary(Inst::Tag tag, Index op, SourceLoc loc) {
-    assert(tag != Inst::Tag::Load && "a load is load()");
+    assert(tag != Inst::Tag::Load && "a load reads a Place");
     return emit({ tag, pay(&Inst::Payload::unary, op) }, loc);
 }
 
 Index Builder::binary(Inst::Tag tag, Index l, Index r, SourceLoc loc) {
-    assert(tag != Inst::Tag::Store && tag != Inst::Tag::StoreNb && "a store is store()");
+    assert(tag != Inst::Tag::Store && tag != Inst::Tag::StoreNb && "a store writes a Place");
     return emit({ tag, Inst::Payload{ .binary = { l, r } } }, loc);
 }
 
-Index Builder::load(Index place, SourceLoc loc) {
-    return emit({ Inst::Tag::Load, pay(&Inst::Payload::unary, place) }, loc);
+Index Builder::load(Place place, SourceLoc loc) {
+    return emit({ Inst::Tag::Load, pay(&Inst::Payload::unary, place.i_) }, loc);
 }
 
-Index Builder::store(Index place, Index value, SourceLoc loc) {
+Index Builder::store(Place place, Index value, SourceLoc loc) {
     return store(Inst::Tag::Store, place, value, loc);
 }
 
-Index Builder::store_nb(Index place, Index value, SourceLoc loc) {
+Index Builder::store_nb(Place place, Index value, SourceLoc loc) {
     return store(Inst::Tag::StoreNb, place, value, loc);
 }
 
-Index Builder::store(Inst::Tag tag, Index place, Index value, SourceLoc loc) {
+Index Builder::store(Inst::Tag tag, Place place, Index value, SourceLoc loc) {
     assert((tag == Inst::Tag::Store || tag == Inst::Tag::StoreNb) && "not a store tag");
-    return emit({ tag, Inst::Payload{ .binary = { place, value } } }, loc);
+    return emit({ tag, Inst::Payload{ .binary = { place.i_, value } } }, loc);
 }
 
-Index Builder::str_write(Inst::Tag tag, Index dst, Index value, SourceLoc loc) {
+Index Builder::str_write(Inst::Tag tag, Place dst, Index value, SourceLoc loc) {
     assert((tag == Inst::Tag::StrItoa || tag == Inst::Tag::StrHextoa || tag == Inst::Tag::StrOctoa ||
             tag == Inst::Tag::StrBintoa || tag == Inst::Tag::StrRealtoa || tag == Inst::Tag::StrAppendPacked) &&
            "not a string-writing tag");
-    return emit({ tag, Inst::Payload{ .binary = { dst, value } } }, loc);
+    return emit({ tag, Inst::Payload{ .binary = { dst.i_, value } } }, loc);
 }
 
-Index Builder::bit_select(Index base, Index bit, SourceLoc loc) {
-    return binary(Inst::Tag::BitSelect, base, bit, loc);
-}
-
-Index Builder::store_nb_delay(Index lvalue, Index value, Index delay, SourceLoc loc) {
+Index Builder::store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc) {
     const ExtraIndex extra = add_extra(StoreNbDelayInfo{ value, delay });
 
-    return emit({ Inst::Tag::StoreNbDelay, Inst::Payload{ .op_extra = { lvalue, extra } } }, loc);
+    return emit({ Inst::Tag::StoreNbDelay, Inst::Payload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
 
-Index Builder::store_inertial_delay(Index lvalue, Index value, Index delay, SourceLoc loc) {
+Index Builder::store_inertial_delay(Place lvalue, Index value, Index delay, SourceLoc loc) {
     const ExtraIndex extra = add_extra(StoreNbDelayInfo{ value, delay });
 
-    return emit({ Inst::Tag::StoreInertialDelay, Inst::Payload{ .op_extra = { lvalue, extra } } }, loc);
+    return emit({ Inst::Tag::StoreInertialDelay, Inst::Payload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
 
-Index Builder::store_nb_event(Index lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc) {
+Index Builder::store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc) {
     const ExtraIndex extra = add_extra(StoreNbEventInfo{ value, count, trigs });
 
-    return emit({ Inst::Tag::StoreNbEvent, Inst::Payload{ .op_extra = { lvalue, extra } } }, loc);
+    return emit({ Inst::Tag::StoreNbEvent, Inst::Payload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
 
-Index Builder::store_nb_gated(Index lvalue, Index value, Index force_site, Index assign_site, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StoreNbGatedInfo{ value, force_site, assign_site });
+Index Builder::store_nb_gated(Place                lvalue,
+                              Index                value,
+                              Place                force_site,
+                              std::optional<Place> assign_site,
+                              SourceLoc            loc) {
+    const ExtraIndex extra =
+      add_extra(StoreNbGatedInfo{ value, force_site.i_, assign_site ? assign_site->i_ : kNoIndex });
 
-    return emit({ Inst::Tag::StoreNbGated, Inst::Payload{ .op_extra = { lvalue, extra } } }, loc);
+    return emit({ Inst::Tag::StoreNbGated, Inst::Payload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
 
 Index Builder::zext(Index op, Ref type, SourceLoc loc) {
@@ -332,10 +333,14 @@ Index Builder::elem_select(Index base, Index index, Ref array_type, SourceLoc lo
     return emit({ Inst::Tag::ElemSelect, Inst::Payload{ .op_extra = { base, extra } } }, loc);
 }
 
-Index Builder::arr_slice(Index base, Ref slice_type, uint32_t first_pos, SourceLoc loc) {
+Index Builder::bit_select(Index base, Index bit, SourceLoc loc) {
+    return binary(Inst::Tag::BitSelect, base, bit, loc);
+}
+
+Place Builder::arr_slice(Place base, Ref slice_type, uint32_t first_pos, SourceLoc loc) {
     const ExtraIndex extra = add_extra(ArrSlice{ slice_type, first_pos });
 
-    return emit({ Inst::Tag::ArrSlice, Inst::Payload{ .op_extra = { base, extra } } }, loc);
+    return Place(emit({ Inst::Tag::ArrSlice, Inst::Payload{ .op_extra = { base.i_, extra } } }, loc));
 }
 
 Index Builder::member_select(Index base, uint32_t field_index, Ref struct_type, SourceLoc loc) {
@@ -350,18 +355,18 @@ Index Builder::iface_ref(uint32_t scope, SourceLoc loc) {
     return emit({ Inst::Tag::IfaceRef, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::iface_signal(Index handle, Signal rep, SourceLoc loc) {
+Place Builder::iface_signal(Index handle, Signal rep, SourceLoc loc) {
     const ExtraIndex extra = add_extra(IfaceMember{ { rep } });
 
-    return emit({ Inst::Tag::IfaceSignal, Inst::Payload{ .op_extra = { handle, extra } } }, loc);
+    return Place(emit({ Inst::Tag::IfaceSignal, Inst::Payload{ .op_extra = { handle, extra } } }, loc));
 }
 
 Index Builder::class_new(Ref class_type, SourceLoc loc) {
     return emit({ Inst::Tag::ClassNew, pay(&Inst::Payload::ref, class_type) }, loc);
 }
 
-Index Builder::handle_deref(Index handle, Ref class_type, SourceLoc loc) {
-    return emit({ Inst::Tag::HandleDeref, Inst::Payload{ .op_type = { handle, class_type } } }, loc);
+Place Builder::handle_deref(Index handle, Ref class_type, SourceLoc loc) {
+    return Place(emit({ Inst::Tag::HandleDeref, Inst::Payload{ .op_type = { handle, class_type } } }, loc));
 }
 
 Index Builder::class_is_a(Index handle, Ref class_type, SourceLoc loc) {
@@ -372,171 +377,172 @@ Index Builder::class_implements(Index handle, Ref iface_type, SourceLoc loc) {
     return emit({ Inst::Tag::ClassImplements, Inst::Payload{ .op_type = { handle, iface_type } } }, loc);
 }
 
-Index Builder::agg_copy(Index dst, Index src, Ref type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(AggCopyInfo{ src, type });
+Index Builder::agg_copy(Place dst, Place src, Ref type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(AggCopyInfo{ src.i_, type });
 
-    return emit({ Inst::Tag::AggCopy, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
+    return emit({ Inst::Tag::AggCopy, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
-Index Builder::agg_eq(Index lhs, Index rhs, Ref type, AggEqMode mode, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(AggEqInfo{ rhs, type, mode });
+Index Builder::agg_eq(Place lhs, Place rhs, Ref type, AggEqMode mode, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(AggEqInfo{ rhs.i_, type, mode });
 
-    return emit({ Inst::Tag::AggEq, Inst::Payload{ .op_extra = { lhs, extra } } }, loc);
+    return emit({ Inst::Tag::AggEq, Inst::Payload{ .op_extra = { lhs.i_, extra } } }, loc);
 }
 
-Index Builder::dyn_array_new(Index arr, Index size, std::optional<Index> init, Ref array_type, SourceLoc loc) {
+Index Builder::dyn_array_new(Place arr, Index size, std::optional<Place> init, Ref array_type, SourceLoc loc) {
     if (init) {
-        const ExtraIndex extra = add_extra(DynArrayNewInitInfo{ size, *init, array_type });
+        const ExtraIndex extra = add_extra(DynArrayNewInitInfo{ size, init->i_, array_type });
 
-        return emit({ Inst::Tag::DynArrayNewInit, Inst::Payload{ .op_extra = { arr, extra } } }, loc);
+        return emit({ Inst::Tag::DynArrayNewInit, Inst::Payload{ .op_extra = { arr.i_, extra } } }, loc);
     }
     const ExtraIndex extra = add_extra(DynArrayArg{ size, array_type });
 
-    return emit({ Inst::Tag::DynArrayNew, Inst::Payload{ .op_extra = { arr, extra } } }, loc);
+    return emit({ Inst::Tag::DynArrayNew, Inst::Payload{ .op_extra = { arr.i_, extra } } }, loc);
 }
 
-Index Builder::dyn_array_size(Index arr, Ref array_type, SourceLoc loc) {
-    return emit({ Inst::Tag::DynArraySize, Inst::Payload{ .op_type = { arr, array_type } } }, loc);
+Index Builder::dyn_array_size(Place arr, Ref array_type, SourceLoc loc) {
+    return emit({ Inst::Tag::DynArraySize, Inst::Payload{ .op_type = { arr.i_, array_type } } }, loc);
 }
 
-Index Builder::dyn_array_delete(Index arr, Ref array_type, SourceLoc loc) {
-    return emit({ Inst::Tag::DynArrayDelete, Inst::Payload{ .op_type = { arr, array_type } } }, loc);
+Index Builder::dyn_array_delete(Place arr, Ref array_type, SourceLoc loc) {
+    return emit({ Inst::Tag::DynArrayDelete, Inst::Payload{ .op_type = { arr.i_, array_type } } }, loc);
 }
 
-Index Builder::dyn_array_copy(Index dst, Index src, Ref array_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(DynArrayArg{ src, array_type });
+Index Builder::dyn_array_copy(Place dst, Place src, Ref array_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(DynArrayArg{ src.i_, array_type });
 
-    return emit({ Inst::Tag::DynArrayCopy, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
+    return emit({ Inst::Tag::DynArrayCopy, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
-Index Builder::dyn_array_copy_queue(Index dst, Index src, Ref array_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(DynArrayArg{ src, array_type });
+Index Builder::dyn_array_copy_queue(Place dst, Place src, Ref array_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(DynArrayArg{ src.i_, array_type });
 
-    return emit({ Inst::Tag::DynArrayCopyQueue, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
+    return emit({ Inst::Tag::DynArrayCopyQueue, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
-Index Builder::dyn_array_reverse(Index arr, Ref array_type, SourceLoc loc) {
-    return emit({ Inst::Tag::DynArrayReverse, Inst::Payload{ .op_type = { arr, array_type } } }, loc);
+Index Builder::dyn_array_reverse(Place arr, Ref array_type, SourceLoc loc) {
+    return emit({ Inst::Tag::DynArrayReverse, Inst::Payload{ .op_type = { arr.i_, array_type } } }, loc);
 }
 
-Index Builder::dyn_array_sort(Index arr, bool reversed, Ref array_type, SourceLoc loc) {
+Index Builder::dyn_array_sort(Place arr, bool reversed, Ref array_type, SourceLoc loc) {
     const Inst::Tag tag = reversed ? Inst::Tag::DynArrayRsort : Inst::Tag::DynArraySort;
-    return emit({ tag, Inst::Payload{ .op_type = { arr, array_type } } }, loc);
+    return emit({ tag, Inst::Payload{ .op_type = { arr.i_, array_type } } }, loc);
 }
 
-Index Builder::dyn_array_shuffle(Index arr, Ref array_type, SourceLoc loc) {
-    return emit({ Inst::Tag::DynArrayShuffle, Inst::Payload{ .op_type = { arr, array_type } } }, loc);
+Index Builder::dyn_array_shuffle(Place arr, Ref array_type, SourceLoc loc) {
+    return emit({ Inst::Tag::DynArrayShuffle, Inst::Payload{ .op_type = { arr.i_, array_type } } }, loc);
 }
 
-Index Builder::queue_size(Index q, Ref queue_type, SourceLoc loc) {
-    return emit({ Inst::Tag::QueueSize, Inst::Payload{ .op_type = { q, queue_type } } }, loc);
+Index Builder::queue_size(Place q, Ref queue_type, SourceLoc loc) {
+    return emit({ Inst::Tag::QueueSize, Inst::Payload{ .op_type = { q.i_, queue_type } } }, loc);
 }
 
-Index Builder::queue_push(Index q, Index elem, bool front, Ref queue_type, SourceLoc loc) {
+Index Builder::queue_push(Place q, Index elem, bool front, Ref queue_type, SourceLoc loc) {
     const ExtraIndex extra = add_extra(QueueArg{ elem, queue_type });
 
     return emit(
-      { front ? Inst::Tag::QueuePushFront : Inst::Tag::QueuePushBack, Inst::Payload{ .op_extra = { q, extra } } }, loc);
-}
-
-Index Builder::queue_pop(Index q, bool front, Ref queue_type, SourceLoc loc) {
-    return emit(
-      { front ? Inst::Tag::QueuePopFront : Inst::Tag::QueuePopBack, Inst::Payload{ .op_type = { q, queue_type } } },
+      { front ? Inst::Tag::QueuePushFront : Inst::Tag::QueuePushBack, Inst::Payload{ .op_extra = { q.i_, extra } } },
       loc);
 }
 
-Index Builder::queue_insert(Index q, Index idx, Index elem, Ref queue_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(QueueInsertInfo{ idx, elem, queue_type });
-
-    return emit({ Inst::Tag::QueueInsert, Inst::Payload{ .op_extra = { q, extra } } }, loc);
+Index Builder::queue_pop(Place q, bool front, Ref queue_type, SourceLoc loc) {
+    return emit(
+      { front ? Inst::Tag::QueuePopFront : Inst::Tag::QueuePopBack, Inst::Payload{ .op_type = { q.i_, queue_type } } },
+      loc);
 }
 
-Index Builder::queue_delete(Index q, std::optional<Index> idx, Ref queue_type, SourceLoc loc) {
+Index Builder::queue_insert(Place q, Index idx, Index elem, Ref queue_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(QueueInsertInfo{ idx, elem, queue_type });
+
+    return emit({ Inst::Tag::QueueInsert, Inst::Payload{ .op_extra = { q.i_, extra } } }, loc);
+}
+
+Index Builder::queue_delete(Place q, std::optional<Index> idx, Ref queue_type, SourceLoc loc) {
     if (!idx) {
-        return emit({ Inst::Tag::QueueDeleteAll, Inst::Payload{ .op_type = { q, queue_type } } }, loc);
+        return emit({ Inst::Tag::QueueDeleteAll, Inst::Payload{ .op_type = { q.i_, queue_type } } }, loc);
     }
     const ExtraIndex extra = add_extra(QueueArg{ *idx, queue_type });
 
-    return emit({ Inst::Tag::QueueDeleteIdx, Inst::Payload{ .op_extra = { q, extra } } }, loc);
+    return emit({ Inst::Tag::QueueDeleteIdx, Inst::Payload{ .op_extra = { q.i_, extra } } }, loc);
 }
 
-Index Builder::queue_copy(Index dst, Index src, Ref queue_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(QueueArg{ src, queue_type });
+Index Builder::queue_copy(Place dst, Place src, Ref queue_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(QueueArg{ src.i_, queue_type });
 
-    return emit({ Inst::Tag::QueueCopy, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
+    return emit({ Inst::Tag::QueueCopy, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
-Index Builder::handle_copy_nb(Index dst, Index src, Ref queue_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(QueueArg{ src, queue_type });
+Index Builder::handle_copy_nb(Place dst, Place src, Ref queue_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(QueueArg{ src.i_, queue_type });
 
-    return emit({ Inst::Tag::HandleCopyNb, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
+    return emit({ Inst::Tag::HandleCopyNb, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
-Index Builder::queue_copy_dynarr(Index dst, Index src, Ref queue_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(QueueArg{ src, queue_type });
+Index Builder::queue_copy_dynarr(Place dst, Place src, Ref queue_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(QueueArg{ src.i_, queue_type });
 
-    return emit({ Inst::Tag::QueueCopyDyn, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
+    return emit({ Inst::Tag::QueueCopyDyn, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
-Index Builder::queue_append_range(Index dst, Index src, Index lo, Index hi, Ref queue_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(QueueSliceInfo{ src, lo, hi, queue_type });
+Index Builder::queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(QueueSliceInfo{ src.i_, lo, hi, queue_type });
 
-    return emit({ Inst::Tag::QueueAppendRange, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
+    return emit({ Inst::Tag::QueueAppendRange, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
-Index Builder::queue_reverse(Index q, Ref queue_type, SourceLoc loc) {
-    return emit({ Inst::Tag::QueueReverse, Inst::Payload{ .op_type = { q, queue_type } } }, loc);
+Index Builder::queue_reverse(Place q, Ref queue_type, SourceLoc loc) {
+    return emit({ Inst::Tag::QueueReverse, Inst::Payload{ .op_type = { q.i_, queue_type } } }, loc);
 }
 
-Index Builder::queue_sort(Index q, bool reversed, Ref queue_type, SourceLoc loc) {
+Index Builder::queue_sort(Place q, bool reversed, Ref queue_type, SourceLoc loc) {
     const Inst::Tag tag = reversed ? Inst::Tag::QueueRsort : Inst::Tag::QueueSort;
-    return emit({ tag, Inst::Payload{ .op_type = { q, queue_type } } }, loc);
+    return emit({ tag, Inst::Payload{ .op_type = { q.i_, queue_type } } }, loc);
 }
 
-Index Builder::queue_shuffle(Index q, Ref queue_type, SourceLoc loc) {
-    return emit({ Inst::Tag::QueueShuffle, Inst::Payload{ .op_type = { q, queue_type } } }, loc);
+Index Builder::queue_shuffle(Place q, Ref queue_type, SourceLoc loc) {
+    return emit({ Inst::Tag::QueueShuffle, Inst::Payload{ .op_type = { q.i_, queue_type } } }, loc);
 }
 
-Index Builder::assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc) {
+Place Builder::assoc_select(Place a, Index key, Ref assoc_type, SourceLoc loc) {
     const ExtraIndex extra = add_extra(AssocArg{ key, assoc_type });
 
-    return emit({ Inst::Tag::AssocSelect, Inst::Payload{ .op_extra = { a, extra } } }, loc);
+    return Place(emit({ Inst::Tag::AssocSelect, Inst::Payload{ .op_extra = { a.i_, extra } } }, loc));
 }
 
-Index Builder::assoc_num(Index a, Ref assoc_type, SourceLoc loc) {
-    return emit({ Inst::Tag::AssocNum, Inst::Payload{ .op_type = { a, assoc_type } } }, loc);
+Index Builder::assoc_num(Place a, Ref assoc_type, SourceLoc loc) {
+    return emit({ Inst::Tag::AssocNum, Inst::Payload{ .op_type = { a.i_, assoc_type } } }, loc);
 }
 
-Index Builder::assoc_exists(Index a, Index key, Ref assoc_type, SourceLoc loc) {
+Index Builder::assoc_exists(Place a, Index key, Ref assoc_type, SourceLoc loc) {
     const ExtraIndex extra = add_extra(AssocArg{ key, assoc_type });
 
-    return emit({ Inst::Tag::AssocExists, Inst::Payload{ .op_extra = { a, extra } } }, loc);
+    return emit({ Inst::Tag::AssocExists, Inst::Payload{ .op_extra = { a.i_, extra } } }, loc);
 }
 
-Index Builder::assoc_delete(Index a, std::optional<Index> key, Ref assoc_type, SourceLoc loc) {
+Index Builder::assoc_delete(Place a, std::optional<Index> key, Ref assoc_type, SourceLoc loc) {
     if (!key) {
-        return emit({ Inst::Tag::AssocDeleteAll, Inst::Payload{ .op_type = { a, assoc_type } } }, loc);
+        return emit({ Inst::Tag::AssocDeleteAll, Inst::Payload{ .op_type = { a.i_, assoc_type } } }, loc);
     }
     const ExtraIndex extra = add_extra(AssocArg{ *key, assoc_type });
 
-    return emit({ Inst::Tag::AssocDeleteKey, Inst::Payload{ .op_extra = { a, extra } } }, loc);
+    return emit({ Inst::Tag::AssocDeleteKey, Inst::Payload{ .op_extra = { a.i_, extra } } }, loc);
 }
 
-Index Builder::assoc_default(Index a, Ref assoc_type, SourceLoc loc) {
-    return emit({ Inst::Tag::AssocDefault, Inst::Payload{ .op_type = { a, assoc_type } } }, loc);
+Place Builder::assoc_default(Place a, Ref assoc_type, SourceLoc loc) {
+    return Place(emit({ Inst::Tag::AssocDefault, Inst::Payload{ .op_type = { a.i_, assoc_type } } }, loc));
 }
 
-Index Builder::container_reset(Index box, Ref type, SourceLoc loc) {
-    return emit({ Inst::Tag::ContainerReset, Inst::Payload{ .op_type = { box, type } } }, loc);
+Index Builder::container_reset(Place box, Ref type, SourceLoc loc) {
+    return emit({ Inst::Tag::ContainerReset, Inst::Payload{ .op_type = { box.i_, type } } }, loc);
 }
 
-Index Builder::assoc_copy(Index dst, Index src, Ref assoc_type, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(AssocArg{ src, assoc_type });
+Index Builder::assoc_copy(Place dst, Place src, Ref assoc_type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(AssocArg{ src.i_, assoc_type });
 
-    return emit({ Inst::Tag::AssocCopy, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
+    return emit({ Inst::Tag::AssocCopy, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
-Index Builder::assoc_traverse(Index a, Index key, AssocStep which, Ref assoc_type, SourceLoc loc) {
+Index Builder::assoc_traverse(Place a, Place key, AssocStep which, Ref assoc_type, SourceLoc loc) {
     Inst::Tag tag = Inst::Tag::AssocFirst;
     switch (which) {
         case AssocStep::First:
@@ -552,9 +558,9 @@ Index Builder::assoc_traverse(Index a, Index key, AssocStep which, Ref assoc_typ
             tag = Inst::Tag::AssocPrev;
             break;
     }
-    const ExtraIndex extra = add_extra(AssocArg{ key, assoc_type });
+    const ExtraIndex extra = add_extra(AssocArg{ key.i_, assoc_type });
 
-    return emit({ tag, Inst::Payload{ .op_extra = { a, extra } } }, loc);
+    return emit({ tag, Inst::Payload{ .op_extra = { a.i_, extra } } }, loc);
 }
 
 Index Builder::cond(Index condition, ExtraSlice then_region, ExtraSlice else_region, SourceLoc loc, bool unlikely) {
@@ -658,10 +664,10 @@ Index Builder::program_exit(SourceLoc loc) {
     return emit({ Inst::Tag::ProgramExit, pay(&Inst::Payload::none, 0u) }, loc);
 }
 
-Index Builder::str_putc(Index str, Index index, Index ch, SourceLoc loc) {
+Index Builder::str_putc(Place str, Index index, Index ch, SourceLoc loc) {
     const ExtraIndex extra = add_extra(StrPutcInfo{ index, ch });
 
-    return emit({ Inst::Tag::StrPutc, Inst::Payload{ .op_extra = { str, extra } } }, loc);
+    return emit({ Inst::Tag::StrPutc, Inst::Payload{ .op_extra = { str.i_, extra } } }, loc);
 }
 
 Index Builder::str_substr(Index str, Index i, Index j, SourceLoc loc) {
@@ -798,38 +804,38 @@ Index Builder::wait(std::span<const WaitEdge> events, SourceLoc loc) {
     return emit({ Inst::Tag::Wait, pay(&Inst::Payload::extra, info) }, loc);
 }
 
-Index Builder::call(FunctionId func, std::span<const Index> args, SourceLoc loc) {
+Index Builder::call(FunctionId func, std::span<const Operand> args, SourceLoc loc) {
     const auto       slice = add_slice(args);
     const ExtraIndex extra = add_extra(CallInfo{ func, slice });
 
     return emit({ Inst::Tag::Call, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::call_virtual(FunctionId             func,
-                            uint32_t               slot,
-                            Ref                    class_ref,
-                            std::span<const Index> args,
-                            SourceLoc              loc,
-                            uint32_t               iface_index) {
+Index Builder::call_virtual(FunctionId               func,
+                            uint32_t                 slot,
+                            Ref                      class_ref,
+                            std::span<const Operand> args,
+                            SourceLoc                loc,
+                            uint32_t                 iface_index) {
     const auto       slice = add_slice(args);
     const ExtraIndex extra = add_extra(VirtualCallInfo{ func, slot, iface_index, class_ref, slice });
 
     return emit({ Inst::Tag::CallVirtual, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::task_call(FunctionId func, std::span<const Index> args, SourceLoc loc) {
+Index Builder::task_call(FunctionId func, std::span<const Operand> args, SourceLoc loc) {
     const auto       slice = add_slice(args);
     const ExtraIndex extra = add_extra(TaskCallInfo{ func, slice });
 
     return emit({ Inst::Tag::TaskCall, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::task_call_virtual(FunctionId             func,
-                                 uint32_t               slot,
-                                 Ref                    class_ref,
-                                 std::span<const Index> args,
-                                 SourceLoc              loc,
-                                 uint32_t               iface_index) {
+Index Builder::task_call_virtual(FunctionId               func,
+                                 uint32_t                 slot,
+                                 Ref                      class_ref,
+                                 std::span<const Operand> args,
+                                 SourceLoc                loc,
+                                 uint32_t                 iface_index) {
     const auto       slice = add_slice(args);
     const ExtraIndex extra = add_extra(VirtualCallInfo{ func, slot, iface_index, class_ref, slice });
 
@@ -896,12 +902,12 @@ Index Builder::cover_ctl(CoverOp op, std::span<const Index> args, uint32_t type_
     return emit({ Inst::Tag::CoverCtl, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::sync_wait(uint32_t site, std::span<const Index> args, SourceLoc loc) {
+Index Builder::sync_wait(uint32_t site, std::span<const Place> args, SourceLoc loc) {
     const ExtraIndex extra = add_extra(SyncInfo{ add_slice(args), site, SyncOp::Park });
     return emit({ Inst::Tag::SyncWait, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::sync_ctl(SyncOp op, uint32_t site, std::span<const Index> args, SourceLoc loc) {
+Index Builder::sync_ctl(SyncOp op, uint32_t site, std::span<const Place> args, SourceLoc loc) {
     const ExtraIndex extra = add_extra(SyncInfo{ add_slice(args), site, op });
     return emit({ Inst::Tag::SyncCtl, pay(&Inst::Payload::extra, extra) }, loc);
 }
@@ -957,7 +963,7 @@ ExtraRun<Index> Builder::add_fmt_args(std::span<const FmtArg> args, ExtraRun<uin
     }
     signs = add_u32_slice(flags);
 
-    return add_slice(values);
+    return add_slice(std::span<const Index>(values));
 }
 
 ExtraIndex Builder::display_info(std::string_view fmt, bool newline, std::span<const FmtArg> args) {
@@ -988,18 +994,18 @@ Index Builder::fseek(Index fd, Index offset, Index operation, SourceLoc loc) {
     return emit({ Inst::Tag::Fseek, Inst::Payload{ .op_extra = { fd, extra } } }, loc);
 }
 
-Index Builder::fgets(Index dst, Index fd, SourceLoc loc) {
-    return emit({ Inst::Tag::Fgets, Inst::Payload{ .binary = { dst, fd } } }, loc);
+Index Builder::fgets(Place dst, Index fd, SourceLoc loc) {
+    return emit({ Inst::Tag::Fgets, Inst::Payload{ .binary = { dst.i_, fd } } }, loc);
 }
 
-Index Builder::sformat(Index dst, std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc) {
+Index Builder::sformat(Place dst, std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc) {
     // Order in the extra buffer: format bytes, then the arg-index slice and its
     // flags, then the SformatInfo record pointing at all three.
     const ExtraIndex fmt_at = add_bytes(fmt);
     ExtraRun<uint32_t> signs;
     const auto         slice = add_fmt_args(args, signs);
-    const ExtraIndex extra = add_extra(
-      SformatInfo{ dst, fmt_at, static_cast<uint32_t>(fmt.size()), slice, signs, kNoFormatValue, TickScale::of(1) });
+    const ExtraIndex   extra = add_extra(
+      SformatInfo{ dst.i_, fmt_at, static_cast<uint32_t>(fmt.size()), slice, signs, kNoFormatValue, TickScale::of(1) });
 
     return emit({ Inst::Tag::Sformat, pay(&Inst::Payload::extra, extra) }, loc);
 }
@@ -1014,7 +1020,7 @@ Index Builder::sformatf(std::string_view fmt, std::span<const FmtArg> args, Sour
     return emit({ Inst::Tag::Sformatf, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::sformat_dyn(Index                   dst,
+Index Builder::sformat_dyn(Place                   dst,
                            Index                   fmt_value,
                            std::span<const FmtArg> args,
                            uint64_t                tick_scale,
@@ -1023,8 +1029,8 @@ Index Builder::sformat_dyn(Index                   dst,
     // carries the format instead.
     ExtraRun<uint32_t> signs;
     const auto         slice = add_fmt_args(args, signs);
-    const ExtraIndex extra =
-      add_extra(SformatInfo{ dst, ExtraIndex{ 0 }, 0, slice, signs, fmt_value, TickScale::of(tick_scale) });
+    const ExtraIndex   extra =
+      add_extra(SformatInfo{ dst.i_, ExtraIndex{ 0 }, 0, slice, signs, fmt_value, TickScale::of(tick_scale) });
 
     return emit({ Inst::Tag::Sformat, pay(&Inst::Payload::extra, extra) }, loc);
 }
@@ -1038,23 +1044,24 @@ Index Builder::sformatf_dyn(Index fmt_value, std::span<const FmtArg> args, uint6
     return emit({ Inst::Tag::Sformatf, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::container_fmt_p(Index handle, Ref container_type, SourceLoc loc) {
-    return emit({ Inst::Tag::ContainerFmtP, Inst::Payload{ .op_type = { handle, container_type } } }, loc);
+Index Builder::container_fmt_p(Place handle, Ref container_type, SourceLoc loc) {
+    return emit({ Inst::Tag::ContainerFmtP, Inst::Payload{ .op_type = { handle.i_, container_type } } }, loc);
 }
 
-Index Builder::ferror(Index dst, Index fd, SourceLoc loc) {
-    return emit({ Inst::Tag::Ferror, Inst::Payload{ .binary = { dst, fd } } }, loc);
+Index Builder::ferror(Place dst, Index fd, SourceLoc loc) {
+    return emit({ Inst::Tag::Ferror, Inst::Payload{ .binary = { dst.i_, fd } } }, loc);
 }
 
 Index Builder::system(Index cmd, uint32_t has_arg, SourceLoc loc) {
     return emit({ Inst::Tag::System, Inst::Payload{ .op_imm = { cmd, has_arg } } }, loc);
 }
 
-Index Builder::fread_word(Index dst, Index fd, SourceLoc loc) {
-    return emit({ Inst::Tag::FreadWord, Inst::Payload{ .binary = { dst, fd } } }, loc);
+Index Builder::fread_word(Place dst, Index fd, SourceLoc loc) {
+    return emit({ Inst::Tag::FreadWord, Inst::Payload{ .binary = { dst.i_, fd } } }, loc);
 }
 
-Index Builder::fread_mem(Index fd, const FreadMemInfo& info, SourceLoc loc) {
+Index Builder::fread_mem(Index fd, Place target, FreadMemInfo info, SourceLoc loc) {
+    info.target            = target.i_;
     const ExtraIndex extra = add_extra(info);
 
     return emit({ Inst::Tag::FreadMem, Inst::Payload{ .op_extra = { fd, extra } } }, loc);
@@ -1063,7 +1070,7 @@ Index Builder::fread_mem(Index fd, const FreadMemInfo& info, SourceLoc loc) {
 Index Builder::scanf(Index                  source,
                      bool                   is_string,
                      std::string_view       fmt,
-                     std::span<const Index> args,
+                     std::span<const Place> args,
                      std::string_view       convs,
                      SourceLoc              loc) {
     // Order in the extra buffer: format bytes, then the output-lvalue slice, then the
@@ -1123,7 +1130,8 @@ Index Builder::fflush(Index handle, SourceLoc loc) {
     return emit({ Inst::Tag::Fflush, pay(&Inst::Payload::unary, handle) }, loc);
 }
 
-Index Builder::read_mem(Index filename, const ReadMemInfo& info, SourceLoc loc) {
+Index Builder::read_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc) {
+    info.target            = target.i_;
     const ExtraIndex extra = add_extra(info);
 
     return emit({ Inst::Tag::ReadMem, Inst::Payload{ .op_extra = { filename, extra } } }, loc);
@@ -1191,17 +1199,17 @@ Index Builder::urandom_range(Index maxval, Index minval, SourceLoc loc) {
     return emit({ Inst::Tag::UrandomRange, Inst::Payload{ .binary = { maxval, minval } } }, loc);
 }
 
-Index Builder::obj_random(Index rng_lv, SourceLoc loc) {
-    return emit({ Inst::Tag::ObjRandom, pay(&Inst::Payload::unary, rng_lv) }, loc);
+Index Builder::obj_random(Place rng_lv, SourceLoc loc) {
+    return emit({ Inst::Tag::ObjRandom, pay(&Inst::Payload::unary, rng_lv.i_) }, loc);
 }
 
-Index Builder::obj_rand_seed(Index rng_lv, Index seed, SourceLoc loc) {
-    return emit({ Inst::Tag::ObjRandSeed, Inst::Payload{ .binary = { rng_lv, seed } } }, loc);
+Index Builder::obj_rand_seed(Place rng_lv, Index seed, SourceLoc loc) {
+    return emit({ Inst::Tag::ObjRandSeed, Inst::Payload{ .binary = { rng_lv.i_, seed } } }, loc);
 }
 
-Index Builder::randc_next(Index seen_lv, Index rng_lv, uint32_t nvals, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(RandcInfo{ rng_lv, nvals });
-    return emit({ Inst::Tag::RandcNext, Inst::Payload{ .op_extra = { seen_lv, extra } } }, loc);
+Index Builder::randc_next(Place seen_lv, Place rng_lv, uint32_t nvals, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(RandcInfo{ rng_lv.i_, nvals });
+    return emit({ Inst::Tag::RandcNext, Inst::Payload{ .op_extra = { seen_lv.i_, extra } } }, loc);
 }
 
 Index Builder::test_plusargs(std::string_view str, SourceLoc loc) {
@@ -1210,11 +1218,11 @@ Index Builder::test_plusargs(std::string_view str, SourceLoc loc) {
     return emit({ Inst::Tag::TestPlusArgs, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::value_plusargs(Index dst, std::string_view prefix, char conv, SourceLoc loc) {
+Index Builder::value_plusargs(Place dst, std::string_view prefix, char conv, SourceLoc loc) {
     const ExtraIndex prefix_at = add_bytes(prefix);
     const ExtraIndex extra =
       add_extra(ValuePlusArgsInfo{ prefix_at, static_cast<uint32_t>(prefix.size()), static_cast<uint32_t>(conv) });
-    return emit({ Inst::Tag::ValuePlusArgs, Inst::Payload{ .op_extra = { dst, extra } } }, loc);
+    return emit({ Inst::Tag::ValuePlusArgs, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
 } // namespace clotho::ir

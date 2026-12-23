@@ -477,7 +477,7 @@ std::optional<VifClockVar> Lowerer::vif_clockvar(const slang::ast::ClockVarSymbo
 // null virtual interface a fatal run-time error, so that is what this emits;
 // the throwaway storage exists only to give the surrounding read or write a
 // well-formed target on the unreachable path after it.
-ir::Index Lowerer::vif_null_place(const slang::ast::Type& type, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::vif_null_place(const slang::ast::Type& type, ir::Builder& b, ir::SourceLoc l) {
     const std::string banner = banner_at(cur_range_.start());
     emit_report(b,
                static_cast<uint32_t>(ir::Severity::Fatal),
@@ -1470,8 +1470,8 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // A whole unpacked-struct / unpacked-array / aggregate port: the
                 // copy is a whole-object copy, not a scalar store. Port types are
                 // equivalent (LRM 23.3.3).
-                const ir::Index dst = lower_lvalue(a.left(), b, Access::Write);
-                const ir::Index src = port_lvalue(Access::Read);
+                const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
+                const ir::Place src = port_lvalue(Access::Read);
                 emit_agg_copy(dst, src, lower_type(*a.left().type), ir::Inst::Tag::Store, b, l);
             } else if (a.left().kind == ExpressionKind::Concatenation) {
                 // Output connected to a concatenation target `.o({a,b})`:
@@ -1482,7 +1482,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 store_concat(a.left().as<ConcatenationExpression>(), val, ir::Inst::Tag::Store, b, l);
             } else {
                 const ir::Index val = port_rvalue();
-                const ir::Index dst = lower_lvalue(a.left(), b, Access::Write);
+                const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
                 const ir::Index src = lower_port_output(a, val, b);
                 // The copy is an implicit continuous assignment (LRM 4.9.6), so a `force`
                 // on the variable it drives overrides it and a `release` re-evaluates it
@@ -1557,11 +1557,11 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 // so the same staging is correct here, not just reused for
                 // convenience.
                 const Expression& src = unwrap_conversion(*expr);
-                const ir::Index   av =
+                const ir::Place   av =
                   is_struct_lvalue_shape(src) ? lower_lvalue(src, b, Access::Read) : agg_input_actual(src, ty, b, l);
                 emit_agg_copy(port_lvalue(Access::Write), av, ty, ir::Inst::Tag::Store, b, l);
             } else {
-                const ir::Index dst = port_lvalue(Access::Write);
+                const ir::Place dst = port_lvalue(Access::Write);
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
                 b.store(dst, val, l);
             }

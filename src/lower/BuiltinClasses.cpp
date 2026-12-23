@@ -389,7 +389,7 @@ std::optional<ir::Index> Lowerer::lower_weak_method(const CallExpression&   call
     }
     if (sub.name == "clear") {
         // LRM 8.30.4. An ordinary store, so a wait on get() sees it.
-        const ir::Index dst  = referent();
+        const ir::Place dst  = referent();
         const ir::Index null = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
         b.store(dst, null, l);
         return std::nullopt;
@@ -519,10 +519,8 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
     const auto field = [&](uint32_t idx) {
         return b.member_select(b.handle_deref(handle, ref, l), idx, ref, l);
     };
-    const auto keys     = [&] { return b.load(field(kSemKeys), l); };
-    const auto qwords   = [&] {
-        return std::array<ir::Index, 2>{ field(kSemQHead), field(kSemQTail) };
-    };
+    const auto keys   = [&] { return b.load(field(kSemKeys), l); };
+    const auto qwords = [&] { return std::array<ir::Place, 2>{ field(kSemQHead), field(kSemQTail) }; };
     // `keyCount` defaults to 1 (`put`/`get`/`try_get`); slang materialises the
     // default actual, so an absent one is an internal error rather than a case.
     const auto count = [&]() -> ir::Index {
@@ -538,7 +536,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         // waiting for a key, that process shall execute if enough keys have been
         // returned" -- the woken head re-tests and takes them.
         const ir::Index n   = count();
-        const ir::Index dst = field(kSemKeys);
+        const ir::Place dst = field(kSemKeys);
         const ir::Index val = b.binary(ir::Inst::Tag::Add, keys(), n, l);
         b.store(dst, val, l);
         b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(), l);
@@ -551,7 +549,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         // in docs/design/events.md; Verilator agrees.
         const ir::Index n     = count();
         const ir::Index ok    = b.binary(ir::Inst::Tag::SGe, keys(), n, l);
-        const ir::Index dst   = field(kSemKeys);
+        const ir::Place dst   = field(kSemKeys);
         const ir::Index taken = b.binary(ir::Inst::Tag::Sub, keys(), n, l);
         const ir::Index kept  = keys();
         const ir::Index val   = b.select(ok, taken, kept, l);
@@ -569,7 +567,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
         const ir::Index                head              = b.load(field(kSemQHead), l);
         const ir::Index                none = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
         const ir::Index empty             = b.binary(ir::Inst::Tag::Eq, head, none, l);
-        const std::array<ir::Index, 2> qw = qwords();
+        const std::array<ir::Place, 2> qw                = qwords();
         emit_sync_park_loop(
           site,
           qw,
@@ -578,7 +576,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
           /*require_head=*/true,
           b,
           l);
-        const ir::Index dst = field(kSemKeys);
+        const ir::Place dst = field(kSemKeys);
         const ir::Index val = b.binary(ir::Inst::Tag::Sub, keys(), n, l);
         b.store(dst, val, l);
         return std::nullopt;
@@ -618,7 +616,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         return b.binary(ir::Inst::Tag::Eq, first, none, l);
     };
     const auto qwords = [&](uint32_t head, uint32_t tail) {
-        return std::array<ir::Index, 2>{ field(head), field(tail) };
+        return std::array<ir::Place, 2>{ field(head), field(tail) };
     };
     // Room for one more message: an unbounded mailbox (bound 0) never blocks a
     // send (LRM 15.4.1 / 15.4).
@@ -664,26 +662,42 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     // T exactly (it is a `ref T` formal), so nothing is converted -- but WHICH
     // copy verb applies is the element type's business, exactly as it is for a
     // queue element: a plane or a string stores, a nested container deep-copies
-    // through its own runtime verb, and an aggregate copies whole.
-    const auto store_dest = [&](ir::Index dst, ir::Index value) {
-        switch (value_cat(elem_ty)) {
+    // through its own runtime verb, and an aggregate copies whole. So a retrieved
+    // message is a value for the first kind and a place for the other two.
+    const ValueCat elem_cat     = value_cat(elem_ty);
+    const bool     elem_is_word = elem_cat == ValueCat::scalar || elem_cat == ValueCat::string;
+    const auto     message_at   = [&](ir::Place at) -> ir::Operand {
+        if (elem_is_word) {
+            return b.load(at, l);
+        }
+        return b.load_place(at, l);
+    };
+    const auto pop_message = [&](ir::Place fifo) -> ir::Operand {
+        if (elem_is_word) {
+            return b.queue_pop(fifo, /*front=*/true, fifo_ty, l);
+        }
+        return b.queue_pop_place(fifo, /*front=*/true, fifo_ty, l);
+    };
+    const auto store_dest = [&](ir::Place dst, const ir::Operand& value) {
+        switch (elem_cat) {
             case ValueCat::scalar:
             case ValueCat::string:
-                b.store(dst, value, l);
+                b.store(dst, std::get<ir::Index>(value), l);
                 return;
             case ValueCat::handle: {
-                const ir::Type et = std::get<ir::Type>(module_.pool.get(elem_ty));
+                const ir::Type  et  = std::get<ir::Type>(module_.pool.get(elem_ty));
+                const ir::Place src = std::get<ir::Place>(value);
                 if (et.kind == ir::Type::Kind::Queue) {
-                    b.queue_copy(dst, value, elem_ty, l);
+                    b.queue_copy(dst, src, elem_ty, l);
                 } else if (et.kind == ir::Type::Kind::Assoc) {
-                    b.assoc_copy(dst, value, elem_ty, l);
+                    b.assoc_copy(dst, src, elem_ty, l);
                 } else {
-                    b.dyn_array_copy(dst, value, elem_ty, l);
+                    b.dyn_array_copy(dst, src, elem_ty, l);
                 }
                 return;
             }
             case ValueCat::aggregate:
-                emit_agg_copy(dst, value, elem_ty, ir::Inst::Tag::Store, b, l);
+                emit_agg_copy(dst, std::get<ir::Place>(value), elem_ty, ir::Inst::Tag::Store, b, l);
                 return;
         }
     };
@@ -697,14 +711,14 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // LRM 15.4.4: place the message if the mailbox is not full, else 0.
         const ir::Index m    = message();
         const ir::Index room = has_room();
-        const ir::Index res  = make_arg_temp(int_ty, b, l);
+        const ir::Place res  = make_arg_temp(int_ty, b, l);
         b.open_region();
         {
             b.queue_push(field(kMbxFifo), m, /*front=*/false, fifo_ty, l);
-            const ir::Index get_head  = field(kMbxGetHead);
-            const ir::Index get_tail  = field(kMbxGetTail);
-            const ir::Index peek_head = field(kMbxPeekHead);
-            const ir::Index peek_tail = field(kMbxPeekTail);
+            const ir::Place get_head  = field(kMbxGetHead);
+            const ir::Place get_tail  = field(kMbxGetTail);
+            const ir::Place peek_head = field(kMbxPeekHead);
+            const ir::Place peek_tail = field(kMbxPeekTail);
             emit_mbx_message_arrived(get_head, get_tail, peek_head, peek_tail, b, l);
             b.store(res, one32(), l);
         }
@@ -721,19 +735,19 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // mailbox only -- here slang has already type-checked the actual.
         const bool        consume = sub.name == "try_get";
         const Expression& d       = dest();
-        const ir::Index   dst     = lower_lvalue(d, b, Access::Write);
-        const ir::Index   res     = make_arg_temp(int_ty, b, l);
+        const ir::Place   dst     = lower_lvalue(d, b, Access::Write);
+        const ir::Place   res     = make_arg_temp(int_ty, b, l);
         const ir::Index   avail   = has_msg();
         b.open_region();
         {
             if (consume) {
-                store_dest(dst, b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l));
+                store_dest(dst, pop_message(field(kMbxFifo)));
                 // Room freed: hand off to the head of the send queue.
                 b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
             } else {
-                const ir::Index fifo = field(kMbxFifo);
+                const ir::Place fifo = field(kMbxFifo);
                 const ir::Index at0  = zero64();
-                store_dest(dst, b.load(b.elem_select(fifo, at0, fifo_ty, l), l));
+                store_dest(dst, message_at(b.elem_select(fifo, at0, fifo_ty, l)));
             }
             b.store(res, one32(), l);
         }
@@ -742,9 +756,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         if (names_assoc_entry(d)) {
             // The argument is a `ref`, and passing an entry by reference allocates it (LRM
             // 7.8.7) whatever the call does with it.
-            const ValueCat cat    = value_cat(elem_ty);
-            const bool     scalar = cat == ValueCat::scalar || cat == ValueCat::string;
-            store_dest(dst, scalar ? b.load(dst, l) : dst);
+            store_dest(dst, elem_is_word ? ir::Operand{ b.load(dst, l) } : ir::Operand{ dst });
         }
         b.store(res, zero32(), l);
         const ir::ExtraSlice else_r = b.close_region();
@@ -757,24 +769,24 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // only when no other sender is queued (15.4.5's arrival-order rule).
         const uint32_t                 site  = sync_site_seq_++;
         const ir::Index                m     = message();
-        const std::array<ir::Index, 2> qw    = qwords(kMbxPutHead, kMbxPutTail);
+        const std::array<ir::Place, 2> qw    = qwords(kMbxPutHead, kMbxPutTail);
         const ir::Index                empty = qempty(kMbxPutHead);
         emit_sync_park_loop(site, qw, empty, [&] { return has_room(); }, /*require_head=*/true, b, l);
         b.queue_push(field(kMbxFifo), m, /*front=*/false, fifo_ty, l);
-        const ir::Index get_head  = field(kMbxGetHead);
-        const ir::Index get_tail  = field(kMbxGetTail);
-        const ir::Index peek_head = field(kMbxPeekHead);
-        const ir::Index peek_tail = field(kMbxPeekTail);
+        const ir::Place get_head  = field(kMbxGetHead);
+        const ir::Place get_tail  = field(kMbxGetTail);
+        const ir::Place peek_head = field(kMbxPeekHead);
+        const ir::Place peek_tail = field(kMbxPeekTail);
         emit_mbx_message_arrived(get_head, get_tail, peek_head, peek_tail, b, l);
         return std::nullopt;
     }
     if (sub.name == "get") {
         const uint32_t                 site  = sync_site_seq_++;
         const Expression&              d     = dest();
-        const std::array<ir::Index, 2> qw    = qwords(kMbxGetHead, kMbxGetTail);
+        const std::array<ir::Place, 2> qw    = qwords(kMbxGetHead, kMbxGetTail);
         const ir::Index                empty = qempty(kMbxGetHead);
         emit_sync_park_loop(site, qw, empty, [&] { return has_msg(); }, /*require_head=*/true, b, l);
-        const ir::Index msg = b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l);
+        const ir::Operand msg = pop_message(field(kMbxFifo));
         store_dest(lower_lvalue(d, b, Access::Write), msg);
         b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
         return std::nullopt;
@@ -791,9 +803,9 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         const ir::Index   any  = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
         emit_sync_park_loop(site, qwords(kMbxPeekHead, kMbxPeekTail), any, [&] { return has_msg(); },
                             /*require_head=*/false, b, l);
-        const ir::Index fifo = field(kMbxFifo);
+        const ir::Place   fifo = field(kMbxFifo);
         const ir::Index at0  = zero64();
-        const ir::Index msg  = b.load(b.elem_select(fifo, at0, fifo_ty, l), l);
+        const ir::Operand msg  = message_at(b.elem_select(fifo, at0, fifo_ty, l));
         store_dest(lower_lvalue(d, b, Access::Write), msg);
         return std::nullopt;
     }
@@ -804,14 +816,14 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
 
 // A message was placed: hand off to the head of the receive queue, and wake
 // every peeker (LRM 15.4.7 unblocks all of them while a message remains).
-void Lowerer::emit_mbx_message_arrived(ir::Index     get_head,
-                                       ir::Index     get_tail,
-                                       ir::Index     peek_head,
-                                       ir::Index     peek_tail,
+void Lowerer::emit_mbx_message_arrived(ir::Place     get_head,
+                                       ir::Place     get_tail,
+                                       ir::Place     peek_head,
+                                       ir::Place     peek_tail,
                                        ir::Builder&  b,
                                        ir::SourceLoc l) {
-    const std::array<ir::Index, 2> getq{ get_head, get_tail };
-    const std::array<ir::Index, 2> peekq{ peek_head, peek_tail };
+    const std::array<ir::Place, 2> getq{ get_head, get_tail };
+    const std::array<ir::Place, 2> peekq{ peek_head, peek_tail };
     b.sync_ctl(ir::SyncOp::WakeAll, sync_site_seq_++, peekq, l);
     b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, getq, l);
 }
@@ -886,7 +898,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         const ir::Index zero = op(0);
 
         const ir::Ref   state_ty = rng_state_type();
-        const ir::Index state    = make_canonical_agg_temp(state_ty, b, l);
+        const ir::Place state    = make_canonical_agg_temp(state_ty, b, l);
         const ir::Ref   idx_ty   = make_int_type(32, false);
         const auto      word_lv  = [&](uint32_t k) {
             return b.elem_select(state, b.constant(module_.pool.put_int(idx_ty, k), l), state_ty, l);
@@ -896,9 +908,12 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
                 const ir::Index word = emit_randops_dispatch(*clt, self, op(kRandOpStateGet + k), zero, b, l);
                 b.store(word_lv(k), word, l);
             }
-            return b.proc_query(ir::ProcOp::StateFormat, std::array<ir::Index, 1>{ state }, module_.pool.string_type, l);
+            return b.proc_query(ir::ProcOp::StateFormat,
+                                std::array<ir::Index, 1>{ ir::place_as_value(state) },
+                                module_.pool.string_type,
+                                l);
         }
-        b.proc_ctl(ir::ProcOp::StateParse, std::array<ir::Index, 2>{ state, str }, l);
+        b.proc_ctl(ir::ProcOp::StateParse, std::array<ir::Index, 2>{ ir::place_as_value(state), str }, l);
         for (uint32_t k = 0; k < 4; ++k) {
             emit_randops_dispatch(*clt, self, op(kRandOpStateSet + k), b.load(word_lv(k), l), b, l);
         }
