@@ -512,14 +512,14 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     CHECK(out.payload(df).label == kNoDisableTarget);
 
     CHECK(out.extra_data<ExpectInfo>(out.payload(ew).extra).monitor == 100);
-    CHECK(out.payload(ek).op_imm.imm == 101);
+    CHECK(out.payload(ek).op_monitor.monitor == 101);
     CHECK(out.extra_data<StrobePendInfo>(out.payload(sp).extra).func == FunctionId{ 21 });
     // A wait site is an identity within its body, not a handle.
     CHECK(out.extra_data<SyncInfo>(out.payload(sw).extra).site == 3);
     CHECK(out.extra_data<CoverInfo>(out.payload(ct).extra).type_idx == 202);
     // An instance op takes its type from the handle, so the body records no index
     // for it, and rebasing has none to map.
-    CHECK(out.extra_data<CoverInfo>(out.payload(cc).extra).type_idx == 0);
+    CHECK(out.extra_data<CoverInfo>(out.payload(cc).extra).type_idx == kNoCoverType);
     CHECK(out.extra_data<IfaceInst>(out.payload(ir_).extra).scope == 30);
     // A virtual interface member names a layout, not storage.
     CHECK(out.extra_data<IfaceMember>(out.payload(is).op_extra.extra).signal == Signal{ 41 });

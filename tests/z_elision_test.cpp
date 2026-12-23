@@ -77,6 +77,24 @@ bool stored_with_z(ir::Module& m, std::string_view name) {
     return true;
 }
 
+// The same for each local of a function, formals first, and last its result: a letter per
+// type, 'z' with room for z and '-' without.
+std::string function_z(const ir::Module& m, std::string_view name) {
+    const auto letter = [&](ir::Ref type) { return m.pool.layout(type).may_z ? 'z' : '-'; };
+    for (uint32_t k = 0; k < m.function_count(); ++k) {
+        const ir::Function& f = m.function(static_cast<ir::FunctionId>(k));
+        if (f.name == name) {
+            std::string out;
+            for (const ir::Ref type : f.local_types) {
+                out += letter(type);
+            }
+            return out + letter(f.return_type);
+        }
+    }
+    FAIL("no function named ", name);
+    return {};
+}
+
 // JIT-run a module and return what it wrote to stdout.
 std::string run_capture(std::string_view source) {
     const LowerResult r = lower_text(source);
@@ -248,9 +266,47 @@ endmodule
     // A copy into one row decides for the whole array, and the other way around.
     CHECK(stored_with_z(m, "row"));
     CHECK(stored_with_z(m, "grid"));
-    // A subroutine's local always has room for z.
-    CHECK(stored_with_z(m, "kept"));
+    // A copy into a subroutine's local that never holds z needs no room for it.
+    CHECK_FALSE(stored_with_z(m, "kept"));
     CHECK(run_capture(source) == "88\n22 zz 22 44 55 zz\n");
+}
+
+// The formals, the locals and the result of a subroutine follow the values that reach them. An
+// actual passed by address has one layout with its formal.
+TEST_CASE("the locals of a subroutine are stored with z only where a z can reach") {
+    constexpr std::string_view source = R"(
+module t;
+  logic [7:0] r, by_ref, by_ref_z;
+  function automatic logic [7:0] clean(input logic [7:0] v);
+    logic [7:0] l[2];
+    logic [7:0] m[2];
+    l = '{v, 8'h0f};
+    m = l;
+    clean = m[0] ^ m[1];
+  endfunction
+  function automatic logic [7:0] pass(input logic [7:0] v); pass = v; endfunction
+  function automatic void bump(ref logic [7:0] v); v = v + 1; endfunction
+  function automatic void release_bus(ref logic [7:0] v); v = 'z; endfunction
+  initial begin
+    r = clean(8'h31);
+    by_ref = 8'h41;
+    bump(by_ref);
+    release_bus(by_ref_z);
+    $display("%h %h %h %h", r, pass(8'bz), by_ref, by_ref_z);
+  end
+endmodule
+)";
+    const LowerResult          r      = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    ir::Module& m = *r.module;
+    CHECK_FALSE(stored_with_z(m, "r"));
+    CHECK_FALSE(stored_with_z(m, "by_ref"));
+    CHECK(stored_with_z(m, "by_ref_z"));
+    CHECK(function_z(m, "clean").find('z') == std::string::npos);
+    CHECK(function_z(m, "pass").find('-') == std::string::npos);
+    CHECK(function_z(m, "bump").front() == '-');
+    CHECK(function_z(m, "release_bus").front() == 'z');
+    CHECK(run_capture(source) == "3e zz 42 zz\n");
 }
 
 TEST_CASE("z rides through transparent ops") {
