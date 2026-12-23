@@ -125,6 +125,144 @@ TEST_CASE("queue pop/insert/delete") {
           "after clear s=0\n");
 }
 
+// The item of insert(), push_front() and push_back() is an input argument (LRM 7.10.2.2, .6,
+// .7), so it has the value it had before the queue changed (13.5.1), also when it is an
+// element of that queue. The sizes pass every point where the queue's storage could grow.
+TEST_CASE("queue methods take an element of the same queue, at every position and size") {
+    constexpr std::string_view src = R"(
+        module m;
+            string q[$];
+            int    calls = 0;
+            function automatic string name(int i);
+                return $sformatf("element %0d, long enough to live on the heap", i);
+            endfunction
+            // name(0) .. name(n-1), built from the middle outwards or with one extra popped.
+            task automatic build(int n, int spare);
+                q.delete();
+                if (spare != 0) begin
+                    for (int i = 0; i <= n; i++) q.push_back(name(i));
+                    void'(q.pop_back());
+                end else begin
+                    for (int i = n / 2; i < n; i++) q.push_back(name(i));
+                    for (int i = n / 2 - 1; i >= 0; i--) q.push_front(name(i));
+                end
+            endtask
+            task automatic check(string what, int n, int p, int k);
+                bit ok;
+                ok = q.size() == n + 1;
+                for (int j = 0; ok && j <= n; j++)
+                    ok = q[j] == name(j < p ? j : j == p ? k : j - 1);
+                calls++;
+                if (!ok) $display("%s n=%0d p=%0d k=%0d: %p", what, n, p, k, q);
+            endtask
+            initial begin
+                for (int n = 1; n <= 17; n++)
+                    for (int s = 0; s < 2; s++)
+                        for (int k = 0; k < n; k++) begin
+                            for (int p = 0; p <= n; p++) begin
+                                build(n, s); q.insert(p, q[k]); check("insert", n, p, k);
+                            end
+                            build(n, s); q.push_front(q[k]); check("push_front", n, 0, k);
+                            build(n, s); q.push_back(q[k]);  check("push_back", n, n, k);
+                        end
+                $display("%0d calls", calls);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "4488 calls\n"); // 2 * the sum of n * n + 3 * n
+}
+
+TEST_CASE("queue methods take an element of the same queue, however it is named") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C; string q[$]; endclass
+            typedef struct { int id; string name; } rec_t;
+            string q[$];
+            rec_t  r[$];
+            int    qq[$][$];
+            int    one = 1;
+            C      c, d;
+            task automatic dup(ref string s);
+                q.insert(0, s);
+            endtask
+            initial begin
+                q = '{"a", "b"}; q.push_back(q[$]);                  $display("last %p", q);
+                q = '{"a", "b"}; q.push_back(q[2]);                  $display("none back %p", q);
+                q = '{"a", "b"}; q.insert(0, q[2]);                  $display("none insert %p", q);
+                q.delete();      q.push_back(q[0]);                  $display("empty %p", q);
+                q = '{"a", "b"}; q.insert(0, one ? q[1] : q[0]);     $display("cond %p", q);
+                q = '{"a", "b"}; dup(q[1]);                          $display("ref %p", q);
+                c = new; d = c;
+                c.q = '{"a", "b"}; c.q.insert(0, d.q[1]);            $display("handle %p", c.q);
+                q = '{"a", "b", "c"}; q.push_back(q.pop_front());    $display("pop %p", q);
+                q = '{"abc"}; q.push_back(q[0]); q[0].putc(0, "Z");  $display("own %p", q);
+                r.push_back('{id: 1, name: "one"});
+                r.push_back('{id: 2, name: "two"});
+                r.insert(0, '{id: r[1].id, name: r[0].name});        $display("members %p", r);
+                qq = '{ '{1, 2, 3} }; qq.insert(0, qq[0][1:2]);      $display("slice %p", qq);
+            end
+        endmodule
+    )";
+    // A missing element reads as the default of its type (LRM 7.10.1, Table 7-1).
+    CHECK(run_capture(src) == "last '{\"a\", \"b\", \"b\"}\n"
+                              "none back '{\"a\", \"b\", \"\"}\n"
+                              "none insert '{\"\", \"a\", \"b\"}\n"
+                              "empty '{\"\"}\n"
+                              "cond '{\"b\", \"a\", \"b\"}\n"
+                              "ref '{\"b\", \"a\", \"b\"}\n"
+                              "handle '{\"b\", \"a\", \"b\"}\n"
+                              "pop '{\"b\", \"c\", \"a\"}\n"
+                              "own '{\"Zbc\", \"abc\"}\n"
+                              "members '{'{id:2, name:\"one\"}, '{id:1, name:\"one\"}, '{id:2, name:\"two\"}}\n"
+                              "slice '{'{2, 3}, '{1, 2, 3}}\n");
+}
+
+TEST_CASE("queue methods take an element of the same queue, of every kind of type") {
+    constexpr std::string_view src = R"(
+        `define RUN(Q, A, B) \
+            Q.push_back(A); Q.push_back(B); \
+            Q.insert(0, Q[1]); \
+            repeat (6) Q.push_back(Q[0]); \
+            Q.push_front(Q[1]); \
+            foreach (Q[i]) $write("%s", Q[i] == A ? "A" : Q[i] == B ? "B" : "?"); \
+            $display("");
+        module m;
+            class K; int v; endclass
+            typedef struct { int a; int b; } pair_t;
+            typedef struct { int id; string name; } rec_t;
+            typedef struct { byte pad[600]; int id; } wide_t;
+            logic [95:0] w[$], wa = 96'h1_0000_0000_0000_0001, wb = 96'h2_0000_0000_0000_0002;
+            pair_t p[$], pa, pb;
+            rec_t  r[$], ra, rb;
+            wide_t x[$], xa, xb;
+            int    qq[$][$], qa[$], qb[$];
+            int    qd[$][], da[], db[];
+            K      k[$], ka, kb;
+            initial begin
+                pa = '{11, 22}; pb = '{33, 44};
+                ra = '{1, "first, long enough to live on the heap"};
+                rb = '{2, "second, long enough to live on the heap"};
+                foreach (xa.pad[i]) begin xa.pad[i] = i; xb.pad[i] = 7 * i; end
+                xa.id = 1; xb.id = 2;
+                qa = '{1, 2}; qb = '{3, 4, 5};
+                da = '{1, 2}; db = '{3, 4, 5};
+                ka = new; kb = new;
+                `RUN(w, wa, wb)
+                `RUN(p, pa, pb)
+                `RUN(r, ra, rb)
+                `RUN(x, xa, xb)
+                `RUN(qq, qa, qb)
+                `RUN(qd, da, db)
+                `RUN(k, ka, kb)
+                qq[0][0] = 99;
+                $display("%0d %0d", qq[0][0], qq[2][0]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) ==
+          "ABABBBBBBB\nABABBBBBBB\nABABBBBBBB\nABABBBBBBB\nABABBBBBBB\nABABBBBBBB\nABABBBBBBB\n99 1\n");
+}
+
 // foreach iterates 0..size-1 (LRM 12.7.3).
 TEST_CASE("queue foreach") {
     constexpr std::string_view src = R"(
@@ -338,6 +476,7 @@ TEST_CASE("queue bounded push drops excess") {
     constexpr std::string_view src = R"(
         module m;
             int q[$:2];
+            string s[$:2];
             int i;
             initial begin
                 q.push_back(1); q.push_back(2); q.push_back(3); q.push_back(4);
@@ -349,10 +488,14 @@ TEST_CASE("queue bounded push drops excess") {
                 $write("pf s=%0d:", q.size());
                 foreach (q[i]) $write(" %0d", q[i]);
                 $display("");
+                // The element that is then discarded is still what goes in (LRM 7.10.5).
+                s = '{"a", "b", "c"}; s.push_front(s[$]); $display("%p", s);
+                s = '{"a", "b", "c"}; s.insert(1, s[2]);  $display("%p", s);
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "pb s=3: 1 2 3\npf s=3: 4 3 2\n");
+    CHECK(run_capture(src) == "pb s=3: 1 2 3\npf s=3: 4 3 2\n"
+                              "'{\"c\", \"a\", \"b\"}\n'{\"a\", \"c\", \"b\"}\n");
 }
 
 // A queue passed by reference keeps its own bound, wherever it is stored (LRM 7.10.5, 13.5.2).
