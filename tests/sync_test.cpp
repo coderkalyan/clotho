@@ -468,6 +468,30 @@ TEST_CASE("mailbox: peek and try_peek copy a message of every type, and the mail
     }
 }
 
+// `get` and `peek` take a `ref` argument (LRM 15.4.5, 15.4.7), which names the actual as it is at
+// the call (13.5.2): an index that changes while the call blocks does not move the destination.
+TEST_CASE("mailbox: a blocked get or peek writes the element its index named at the call") {
+    CHECK(run_capture(R"(
+        module t;
+          typedef int q_t[$];
+          mailbox #(int) gi = new, pi = new;
+          mailbox #(q_t) gq = new, pq = new;
+          int a[2], b[2];
+          q_t c[2], d[2];
+          int i = 0;
+          initial gi.get(a[i]);
+          initial pi.peek(b[i]);
+          initial gq.get(c[i]);
+          initial pq.peek(d[i]);
+          initial begin
+            #1 i = 1;
+            #1 gi.put(5); pi.put(6); gq.put('{7}); pq.put('{8});
+            #1 $display("%p %p %p %p", a, b, c, d);
+          end
+        endmodule
+    )") == "'{5, 0} '{6, 0} '{'{7}, '{}} '{'{8}, '{}}\n");
+}
+
 // LRM 15.4.1: bound 0 is unbounded and "a put() operation shall never block".
 TEST_CASE("mailbox: an unbounded mailbox never blocks a send") {
     const std::string out = run_capture(R"(

@@ -770,12 +770,13 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     }
     if (sub.name == "get") {
         const uint32_t                 site  = sync_site_seq_++;
-        const Expression&              d     = dest();
+        // The argument is a `ref` (LRM 13.5.2): the call names it, not the end of the wait.
+        const ir::Place                dst   = lower_lvalue(dest(), b, Access::Write);
         const std::array<ir::Place, 2> qw    = qwords(kMbxGetHead, kMbxGetTail);
         const ir::Index                empty = qempty(kMbxGetHead);
         emit_sync_park_loop(site, qw, empty, [&] { return has_msg(); }, /*require_head=*/true, b, l);
         const ir::Operand msg = b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l);
-        store_dest(lower_lvalue(d, b, Access::Write), msg);
+        store_dest(dst, msg);
         b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
         return std::nullopt;
     }
@@ -786,15 +787,14 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // the arrival-order rule of 15.4.5: it consumes nothing, so it can
         // starve nobody. Hence its own queue, woken as a set, and a fast path
         // that only asks whether a message is there.
-        const uint32_t    site = sync_site_seq_++;
-        const Expression& d    = dest();
-        const ir::Index   any  = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
+        const uint32_t  site = sync_site_seq_++;
+        const ir::Place dst  = lower_lvalue(dest(), b, Access::Write);
+        const ir::Index any  = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
         emit_sync_park_loop(site, qwords(kMbxPeekHead, kMbxPeekTail), any, [&] { return has_msg(); },
                             /*require_head=*/false, b, l);
         const ir::Place   fifo = field(kMbxFifo);
         const ir::Index at0  = zero64();
-        const ir::Operand msg  = read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l);
-        store_dest(lower_lvalue(d, b, Access::Write), msg);
+        store_dest(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
         return std::nullopt;
     }
     // Every method of LRM 15.4 is handled above; a new one would arrive with a
