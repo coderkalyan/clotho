@@ -585,6 +585,15 @@ TEST_CASE("$value$plusargs: %s into an unpacked array of byte") {
                       { "X=ab" }) == "'{97, 98, 0, 0}\n");
 }
 
+TEST_CASE("$value$plusargs: a number into an unpacked array is rejected") {
+    for (const char* target : { "byte t[0:3];", "byte t[$];" }) {
+        CAPTURE(target);
+        CHECK(
+          lower_error(std::string("module m; ") + target + " initial void'($value$plusargs(\"X=%d\", t)); endmodule\n")
+            .find("$value$plusargs %d into an unpacked array is not supported") != std::string::npos);
+    }
+}
+
 TEST_CASE("$value$plusargs: a select target takes x digits and keeps its value when absent") {
     constexpr std::string_view src = R"(
 module t;

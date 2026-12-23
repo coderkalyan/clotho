@@ -623,6 +623,11 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
         if (type.isUnpackedArray() || type.isUnpackedStruct() || type.isUnpackedUnion()) {
             fail("$fscanf / $sscanf into an unpacked aggregate destination is not supported");
         }
+        // What is left has no number or text to hold: a handle, an event, a chandle or a virtual interface.
+        if (!type.isIntegral() && !type.isString()) {
+            fail("$fscanf / $sscanf into a variable of type '" + actual.type->toString() +
+                 "' is illegal (LRM 21.3.4.3)");
+        }
         // TODO: %s into a select: the LRM does not say how the token is justified or cut.
         if (convs[k] == 's' && is_packed_select(actual)) {
             fail("$fscanf / $sscanf %s into a bit-select or part-select target is not supported (the LRM does not "
@@ -2094,6 +2099,10 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         if (conv == 's' && is_packed_select(actual)) {
             fail("$value$plusargs %s into a bit-select or part-select target is not supported (the LRM does not say "
                  "which end of the text is kept)");
+        }
+        // TODO: a number into an array of byte: the LRM does not say how its bytes are laid out.
+        if (conv != 's' && actual.type->isUnpackedArray()) {
+            fail(std::string("$value$plusargs %") + us[i] + " into an unpacked array is not supported");
         }
         const ir::Ref    type  = actual.type->isIntegral() ? value_temp_type(actual) : text_temp_type(actual);
         const TaskOutput out   = bind_output(actual, type, b);
