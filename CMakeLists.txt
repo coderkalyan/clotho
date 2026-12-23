@@ -1313,6 +1313,7 @@ set(CLOTHO_TEST_SOURCES
   tests/exe_test.cpp
   tests/todo_test.cpp
   tests/corpus_test.cpp
+  tests/lrm_test.cpp
   tests/vcd_compare_test.cpp
 )
 # The server tests exist only where the servers do.
@@ -1385,7 +1386,10 @@ foreach(source IN LISTS CLOTHO_TEST_SOURCES)
     continue()
   endif()
   set(file_filter "-sf=*/${stem}.cpp,*\\${stem}.cpp")
-  if(stem STREQUAL "data_model_test")
+  if(stem STREQUAL "lrm_test")
+    # Its suites are registered one by one below.
+    add_test(NAME ${stem} COMMAND clotho_test --duration=true ${file_filter} "-tce=lrm: *")
+  elseif(stem STREQUAL "data_model_test")
     add_test(NAME ${stem} COMMAND clotho_test --duration=true ${file_filter}
                                   "-tce=data model matrix*")
   elseif(stem STREQUAL "gc_test")
@@ -1433,6 +1437,16 @@ foreach(root IN LISTS clotho_corpus_roots)
     set_tests_properties(${prefix}/${case_name} PROPERTIES
                          ENVIRONMENT "CLOTHO_CORPUS_CASE=${case_dir}" TIMEOUT 900)
   endforeach()
+endforeach()
+
+# One entry per LRM suite, a directory of tests/lrm (tests/lrm/README.md).
+file(GLOB clotho_lrm_suites CONFIGURE_DEPENDS LIST_DIRECTORIES true "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm/*")
+foreach(suite IN LISTS clotho_lrm_suites)
+  if(IS_DIRECTORY "${suite}")
+    get_filename_component(name "${suite}" NAME)
+    add_test(NAME lrm/${name} COMMAND clotho_test --duration=true "-tc=lrm: *")
+    set_tests_properties(lrm/${name} PROPERTIES ENVIRONMENT "CLOTHO_LRM_SUITE=${suite}")
+  endif()
 endforeach()
 
 # Executables written by `clotho build`, linked by its in-process lld, and run:
