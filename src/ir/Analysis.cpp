@@ -794,7 +794,7 @@ struct ValueSweep {
     // nearest the root first, or nullopt. Such an element lives in the container's
     // heap buffer, which its writers (push_back, insert, new[] with an initializer,
     // a whole-container copy) fill from other values without a store the sweep folds
-    // into the root, so the root's bits say nothing about it.
+    // into the root, so the root's may-x says nothing about it.
     std::optional<Ref> heap_element(const Ir& ir, Index lv) const {
         std::optional<Ref> found;
         for (;;) {
@@ -892,7 +892,7 @@ struct ValueSweep {
         for (size_t k = 0; k < args.size(); ++k) {
             const ArgDir         dir    = callee.arg_dirs.empty() ? ArgDir::In : callee.arg_dirs[k];
             const ZLeaves::Range formal = leaves.local(callee_id, k);
-            if (types::is_aggregate(m.pool, callee.param_types[k])) {
+            if (types::is_by_address(m.pool, callee.param_types[k])) {
                 if (dir != ArgDir::Out) {
                     copy_z(formal, place(ir, fn, args[k]), storage_z(ir, fn, args[k]));
                 }
@@ -907,11 +907,28 @@ struct ValueSweep {
 
     // May-z of the storage behind an lvalue. What no leaf stands for is conservatively z.
     bool storage_z(const Ir& ir, const FnState* fn, Index lv) const {
-        if (const std::optional<Ref> elem = heap_element(ir, lv)) {
-            return types::has_four_state_leaf(m.pool, *elem);
-        }
         const ZLeaves::Range r = place(ir, fn, lv);
         return r.kind != ZLeaves::Range::Kind::Variable || any_z(r);
+    }
+
+    // The same of `lv`, an element of an array of type `array`.
+    uint8_t element_z(const Ir& ir, const FnState* fn, Index lv, Ref array) const {
+        const Ref element = std::get<Type>(m.pool.get(array)).element;
+        return types::has_four_state_leaf(m.pool, element) && storage_z(ir, fn, lv) ? 1 : 0;
+    }
+
+    // `src`, a container or a value to be an element of one, is copied into the container `dst`.
+    void copy_elements_z(const Ir& ir, const FnState* fn, Index dst, Index src) {
+        copy_z(place(ir, fn, dst), place(ir, fn, src), storage_z(ir, fn, src));
+    }
+
+    // An element of the value `value` is added to the container `dst` of type `container`.
+    void add_element_z(const Ir& ir, const FnState* fn, Index dst, Ref container, Index value) {
+        if (types::is_by_address(m.pool, std::get<Type>(m.pool.get(container)).element)) {
+            copy_elements_z(ir, fn, dst, value);
+        } else if (z_of(value) != 0) {
+            mark_z(place(ir, fn, dst));
+        }
     }
 
     bool storage_x(const Ir& ir, const FnState* fn, Index lv) const {
@@ -1100,38 +1117,24 @@ struct ValueSweep {
                     val_x[raw] = 1; // runtime offset: out-of-range reads x
                     break;
                 case Inst::Tag::ElemSelect: {
-                    // A fixed-array element narrows its base's z. A dynamic-array or
-                    // queue element lives in a separate heap slot that keeps its own
-                    // z plane, so a 4-state element may carry z regardless of the
-                    // handle; report conservatively.
-                    const auto  es = ir.extra_data<ElemSelect>(p.op_extra.extra);
-                    const Type& at = std::get<Type>(m.pool.get(es.array_type));
-                    if (at.kind == Type::Kind::DynArray || at.kind == Type::Kind::Queue) {
-                        val_z[raw] = types::has_four_state_leaf(m.pool, at.element) ? 1 : 0;
-                    } else {
-                        val_z[raw] = z_of(p.op_extra.op);
-                    }
+                    val_z[raw] = element_z(ir, fn, i, ir.extra_data<ElemSelect>(p.op_extra.extra).array_type);
                     val_x[raw] = 1; // runtime index: out-of-range reads x
                     break;
                 }
 
                 case Inst::Tag::AssocSelect: {
-                    // An associative-array element lives in its own heap slot that
-                    // keeps its own z plane, so a 4-state value element may carry z
-                    // regardless of the handle; report conservatively.
                     const auto  aa   = ir.extra_data<AssocArg>(p.op_extra.extra);
                     const Type& at   = std::get<Type>(m.pool.get(aa.assoc_type));
                     const bool  four = types::has_four_state_leaf(m.pool, at.element);
-                    val_z[raw]       = four ? 1 : 0;
+                    val_z[raw]       = element_z(ir, fn, i, aa.assoc_type);
                     val_x[raw]       = four ? 1 : 0;
                     break;
                 }
                 case Inst::Tag::AssocDefault: {
-                    // The pattern default slot is an element slot like any other,
-                    // so a 4-state value element may carry x/z.
+                    // The pattern default slot is an element slot like any other.
                     const Type& dt   = std::get<Type>(m.pool.get(p.op_type.type));
                     const bool  four = types::has_four_state_leaf(m.pool, dt.element);
-                    val_z[raw]       = four ? 1 : 0;
+                    val_z[raw]       = element_z(ir, fn, i, p.op_type.type);
                     val_x[raw]       = four ? 1 : 0;
                     break;
                 }
@@ -1140,13 +1143,18 @@ struct ValueSweep {
                 case Inst::Tag::AssocExists:
                 case Inst::Tag::AssocDeleteKey:
                 case Inst::Tag::AssocDeleteAll:
-                case Inst::Tag::AssocCopy:
                 case Inst::Tag::AssocFirst:
                 case Inst::Tag::AssocLast:
                 case Inst::Tag::AssocNext:
                 case Inst::Tag::AssocPrev:
-                    // num()/exists() and the traversal status are definite ints;
-                    // delete/copy write the handle, not a value plane slot.
+                    // num()/exists() and the traversal status are definite ints. A key
+                    // with an x or z bit is never stored (LRM 7.8), so the key that a
+                    // traversal writes has none.
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
+                case Inst::Tag::AssocCopy:
+                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<AssocArg>(p.op_extra.extra).arg);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
@@ -1223,36 +1231,62 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::DynArrayNew:
-                case Inst::Tag::DynArrayNewInit:
                 case Inst::Tag::DynArraySize:
                 case Inst::Tag::DynArrayDelete:
+                    // size() is a definite int. New elements hold x, not z.
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
+                case Inst::Tag::DynArrayNewInit:
+                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<DynArrayNewInitInfo>(p.op_extra.extra).src);
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
                 case Inst::Tag::DynArrayCopy:
                 case Inst::Tag::DynArrayCopyQueue:
-                    // size() is a definite int; new / delete / copy write the
-                    // handle, not a plane slot.
+                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<DynArrayArg>(p.op_extra.extra).arg);
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
                 case Inst::Tag::QueuePopBack:
                 case Inst::Tag::QueuePopFront: {
-                    // pop* yields an element; each element keeps its own planes in
-                    // the heap buffer, so report conservatively by element domain.
+                    // An empty queue gives the element default, x (LRM 7.10.2.4).
                     const bool four =
                       types::has_four_state_leaf(m.pool, std::get<Type>(m.pool.get(p.op_type.type)).element);
-                    val_z[raw] = four ? 1 : 0;
+                    val_z[raw] = element_z(ir, fn, i, p.op_type.type);
                     val_x[raw] = four ? 1 : 0;
                     break;
                 }
-                case Inst::Tag::QueueSize:
                 case Inst::Tag::QueuePushBack:
-                case Inst::Tag::QueuePushFront:
-                case Inst::Tag::QueueInsert:
+                case Inst::Tag::QueuePushFront: {
+                    const auto qa = ir.extra_data<QueueArg>(p.op_extra.extra);
+                    add_element_z(ir, fn, p.op_extra.op, qa.queue_type, qa.arg);
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
+                }
+                case Inst::Tag::QueueInsert: {
+                    const auto qi = ir.extra_data<QueueInsertInfo>(p.op_extra.extra);
+                    add_element_z(ir, fn, p.op_extra.op, qi.queue_type, qi.val);
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
+                }
+                case Inst::Tag::QueueCopy:
+                case Inst::Tag::QueueCopyDyn:
+                case Inst::Tag::HandleCopyNb:
+                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<QueueArg>(p.op_extra.extra).arg);
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
+                case Inst::Tag::QueueAppendRange:
+                    copy_elements_z(ir, fn, p.op_extra.op, ir.extra_data<QueueSliceInfo>(p.op_extra.extra).src);
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
+                case Inst::Tag::QueueSize:
                 case Inst::Tag::QueueDeleteIdx:
                 case Inst::Tag::QueueDeleteAll:
-                case Inst::Tag::QueueCopy:
-                case Inst::Tag::HandleCopyNb:
-                case Inst::Tag::QueueCopyDyn:
-                case Inst::Tag::QueueAppendRange:
                 case Inst::Tag::DynArrayReverse:
                 case Inst::Tag::DynArraySort:
                 case Inst::Tag::DynArrayRsort:
@@ -1447,7 +1481,7 @@ struct ValueSweep {
                 case Inst::Tag::Ret:
                     if (fn != nullptr) {
                         const ZLeaves::Range result = leaves.result(id_of(*fn));
-                        if (types::is_aggregate(m.pool, fn->func->return_type)) {
+                        if (types::is_by_address(m.pool, fn->func->return_type)) {
                             copy_z(result, place(ir, fn, p.unary), storage_z(ir, fn, p.unary));
                         } else if (z_of(p.unary) != 0) {
                             mark_z(result);

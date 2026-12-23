@@ -115,17 +115,14 @@ void DesignEmitter::fill_agg_leaf(LValueInfo& lv) {
     lv.bit_off          = b_.getInt64(0);
 }
 
-// Visits the leaves of `type` in the order ZLeaves numbers them, `next` being the first one's.
+// Collects the leaves of `type` that wait in the shadow. `next` is the position in `plan` of its
+// first leaf, and becomes that of the one after its last.
 void DesignEmitter::collect_shadow(Ref                      type,
                                    std::span<const NbaLeaf> plan,
                                    uint32_t&                next,
                                    std::vector<uint32_t>&   path,
                                    std::vector<ShadowLeaf>& out) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray) {
-        collect_shadow(t.element, plan, next, path, out);
-        return;
-    }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
         for_each_member(type, [&](const Field& member, uint32_t element) {
             path.push_back(element);
@@ -134,8 +131,10 @@ void DesignEmitter::collect_shadow(Ref                      type,
         });
         return;
     }
-    const uint32_t leaf = next++;
-    if (plan[leaf].route != NbaRoute::Shadow) {
+    const uint32_t leaf = next;
+    next += nba_.leaf_count(type);
+    // The elements of an array or a container never wait in the shadow.
+    if (types::storage_class(mod_.pool, type) != types::StorageClass::Plane || plan[leaf].route != NbaRoute::Shadow) {
         return;
     }
     const Layout   lay   = mod_.pool.layout(type);
@@ -531,11 +530,28 @@ void BodyEmitter::emit_array_init(const SignalSlot& s) {
 }
 
 bool DesignEmitter::same_layout(Ref a, Ref b) {
-    if (needs_agg_storage(a) || needs_agg_storage(b)) {
-        return agg_storage_ty(a) == agg_storage_ty(b);
+    if ((needs_agg_storage(a) || needs_agg_storage(b)) && agg_storage_ty(a) != agg_storage_ty(b)) {
+        return false;
     }
     // The place of a slice of a plain array has the type of the whole array.
-    return agg_leaf_slot_ty(leaf_type(a)) == agg_leaf_slot_ty(leaf_type(b));
+    const Ref   la = leaf_type(a);
+    const Ref   lb = leaf_type(b);
+    const Type& ta = std::get<Type>(mod_.pool.get(la));
+    const Type& tb = std::get<Type>(mod_.pool.get(lb));
+    if (is_handle_type(la) || is_handle_type(lb)) {
+        return is_handle_type(la) && is_handle_type(lb) && same_layout(ta.element, tb.element);
+    }
+    if (contains_struct(la)) {
+        return std::ranges::equal(mod_.pool.struct_fields(ta.fields_id),
+                                  mod_.pool.struct_fields(tb.fields_id),
+                                  [&](const Field& x, const Field& y) { return same_layout(x.type, y.type); });
+    }
+    return agg_leaf_slot_ty(la) == agg_leaf_slot_ty(lb);
+}
+
+llvm::Value* BodyEmitter::container_ptr(const Guarded& g, Ref as, HandleUse use) {
+    assert(design_.same_layout(g.type, as) && "a container handed over whole has the reader's layout (mark_never_z)");
+    return lv_handle_ptr(g, use);
 }
 
 // Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).

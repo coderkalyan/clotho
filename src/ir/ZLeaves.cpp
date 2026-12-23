@@ -22,7 +22,7 @@ ZLeaves::ZLeaves(const Module& m)
 uint32_t ZLeaves::add(Ref type) {
     const uint32_t first = size();
     const Type&    t     = std::get<Type>(m_->pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray) {
+    if (t.kind == Type::Kind::UnpackedArray || types::is_container(m_->pool, type)) {
         return add(t.element);
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
@@ -37,7 +37,7 @@ uint32_t ZLeaves::add(Ref type) {
 
 uint32_t ZLeaves::count(Ref type) const {
     const Type& t = std::get<Type>(m_->pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray) {
+    if (t.kind == Type::Kind::UnpackedArray || types::is_container(m_->pool, type)) {
         return count(t.element);
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
@@ -74,7 +74,7 @@ ZLeaves::Range ZLeaves::place(const Ir& body, std::optional<FunctionId> fn, Inde
         }
         case Inst::Tag::MemberSelect: {
             Range base = place(body, fn, p.op_extra.op);
-            if (base.kind == Range::Kind::Unknown || base.kind == Range::Kind::Container) {
+            if (base.kind == Range::Kind::Unknown) {
                 return base;
             }
             const auto                   ms     = body.extra_data<MemberSelect>(p.op_extra.extra);
@@ -83,17 +83,14 @@ ZLeaves::Range ZLeaves::place(const Ir& body, std::optional<FunctionId> fn, Inde
             base.count = starts[ms.field_index + 1] - starts[ms.field_index];
             return base;
         }
-        case Inst::Tag::ElemSelect: {
-            Range      base = place(body, fn, p.op_extra.op);
-            const Ref  type = body.extra_data<ElemSelect>(p.op_extra.extra).array_type;
-            const auto kind = std::get<Type>(m_->pool.get(type)).kind;
-            if (kind != Type::Kind::UnpackedArray && base.kind != Range::Kind::Unknown) {
-                base.kind = Range::Kind::Container;
-            }
-            return base;
-        }
         case Inst::Tag::BitSelect:
             return place(body, fn, p.binary.l);
+        case Inst::Tag::AssocDefault:
+        case Inst::Tag::QueuePopBack:
+        case Inst::Tag::QueuePopFront:
+            return place(body, fn, p.op_type.op);
+        case Inst::Tag::ElemSelect:
+        case Inst::Tag::AssocSelect:
         case Inst::Tag::PartSelect:
         case Inst::Tag::DynPartSelect:
         case Inst::Tag::ArrSlice:

@@ -95,6 +95,14 @@ inline bool is_container(const InternPool& pool, Ref ref) {
     }
 }
 
+// Whether a variable of the type is copied, passed and returned by the address of its storage,
+// which reaches 4-state leaves: an aggregate or a container. (So is a string, which has none.)
+// Such a type has no value form, so reading a place of it yields the place; every other type, a
+// string included, is read as the value a load produces.
+inline bool is_by_address(const InternPool& pool, Ref ref) {
+    return is_aggregate(pool, ref) || is_container(pool, ref);
+}
+
 // A handle to a COLLECTED object: a class handle or a named-event handle. The
 // word is the object's address, null being 0, so everything that makes a
 // reference visible to the collector -- trace maps, root tables, element

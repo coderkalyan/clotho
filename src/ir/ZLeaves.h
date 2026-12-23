@@ -14,18 +14,17 @@ namespace clotho::ir {
 
 // Numbers the leaves of every signal, and of every local and the result of every function. A
 // member of an unpacked struct is a leaf, or several if it is a struct itself. The elements of
-// a fixed array share their leaves. Anything else is one leaf, a whole container included. The
-// leaves of a type are numbered in the order InternPool::with_z reads them.
+// an array share their leaves, whether it is fixed, dynamic, a queue or associative; the keys
+// of an associative array have none. Anything else is one leaf. The leaves of a type are
+// numbered in the order InternPool::with_z reads them.
 class ZLeaves {
 public:
     struct Range {
         enum class Kind : uint8_t {
-            // Storage no leaf stands for: a class property, an associative-array entry.
+            // Storage no leaf stands for: a class property.
             Unknown,
             // The leaves of a variable or a part of one.
             Variable,
-            // Something inside the container that the one leaf stands for.
-            Container,
             // The leaves of an interface member reached through a handle, in the instance
             // that represents its definition (LRM 25.9).
             Interface,
@@ -61,11 +60,13 @@ public:
     // What the lvalue `lv` of `body` names. `fn` is the function `body` belongs to, if any.
     Range place(const Ir& body, std::optional<FunctionId> fn, Index lv) const;
 
+    // How many leaves a variable of type `type` has.
+    uint32_t count(Ref type) const;
+
 private:
     Range variable(uint32_t first, Ref type) const {
         return { Range::Kind::Variable, first, count(type) };
     }
-    uint32_t count(Ref type) const;
     // Where the leaves of each member of the unpacked struct `type` start, counted from the
     // struct's first leaf, and last the number of its leaves. Valid until the next call.
     const std::vector<uint32_t>& member_leaves(Ref type) const;

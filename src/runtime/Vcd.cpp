@@ -12,17 +12,14 @@ using namespace rt_internal;
 
 namespace {
 
-// -- Value-change dump (VCD, LRM §21.7; design in docs/VCD.md) --
+// -- Value-change dump (VCD, LRM §21.7; design in docs/design/waveforms.md) --
 //
 // The sim thread is the sole producer: at each settled instant rt_vcd_flush reads
 // the planes of the variables the dirty set marked, diffs them against a
 // per-variable shadow, and appends backend-neutral records to a buffer. A writer
 // thread formats whole buffers into VCD text and owns the file. Storage (var
 // table, shadows, record buffers, the 1 MiB output buffer) is allocated once at
-// the first $dumpvars; the steady state performs no heap allocation. docs/VCD.md is the
-// design of record; what is still open there (multithreaded formatting, io_uring,
-// crash-handler durability, FST / viewer sinks) all sits behind this same
-// producer/record/sink split.
+// the first $dumpvars.
 
 // 64-bit words needed to hold `width` bits.
 inline uint32_t vcd_nwords(uint32_t width) {
@@ -59,9 +56,9 @@ struct VcdVar {
     std::string suffix;
 };
 
-// The producer -> sink record stream is a byte buffer of self-describing records
-// (docs/VCD.md §4), so a value of any width travels inline and the sink stays
-// stateless. A record is a tag byte followed by:
+// The producer -> sink record stream is a byte buffer of self-describing records,
+// so a value of any width travels inline and the sink stays stateless. A record is
+// a tag byte followed by:
 //   tag 1 (time):   u64 tick
 //   tag 0 (change): u32 idx, u32 nwords, then nwords u64 each of must, may, z
 // Keeping the planes in the record (not a shadow reference) is what lets the sink

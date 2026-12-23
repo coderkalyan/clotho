@@ -209,27 +209,27 @@ TEST_CASE("build a combinational process and query it") {
     Builder         b(m);
     const SourceLoc loc{ 1 };
 
-    const Index a  = b.signal(Signal{ 0 }, loc);
-    const Index bs = b.signal(Signal{ 1 }, loc);
-    const Index y  = b.signal(Signal{ 2 }, loc);
-    const Index va = b.unary(Inst::Tag::Load, a, loc);
-    const Index vb = b.unary(Inst::Tag::Load, bs, loc);
+    const Place a  = b.signal(Signal{ 0 }, loc);
+    const Place bs = b.signal(Signal{ 1 }, loc);
+    const Place y  = b.signal(Signal{ 2 }, loc);
+    const Index va = b.load(a, loc);
+    const Index vb = b.load(bs, loc);
     const Index r  = b.binary(Inst::Tag::Band, va, vb, loc);
-    b.binary(Inst::Tag::Store, y, r, loc);
+    b.store(y, r, loc);
 
     Ir ir = b.finish();
     REQUIRE(ir.inst_count() == 7);
     REQUIRE(ir.root().size() == 7); // everything is top-level here
 
-    CHECK(ir.tag(a) == Inst::Tag::Signal);
+    CHECK(ir.tag(place_as_value(a)) == Inst::Tag::Signal);
     CHECK(ir.tag(va) == Inst::Tag::Load);
     CHECK(ir.tag(r) == Inst::Tag::Band);
 
-    CHECK(operands_of(ir, a).empty()); // signal is a leaf
+    CHECK(operands_of(ir, place_as_value(a)).empty()); // signal is a leaf
 
     const auto load_ops = operands_of(ir, va);
     REQUIRE(load_ops.size() == 1);
-    CHECK(load_ops[0] == a);
+    CHECK(load_ops[0] == place_as_value(a));
 
     const auto and_ops = operands_of(ir, r);
     REQUIRE(and_ops.size() == 2);
@@ -279,16 +279,16 @@ TEST_CASE("structured cond carries then/else regions") {
     Builder         b(m);
     const SourceLoc loc{ 1 };
 
-    const Index c  = b.signal(Signal{ 0 }, loc);
-    const Index vc = b.unary(Inst::Tag::Load, c, loc);
-    const Index q  = b.signal(Signal{ 1 }, loc);
+    const Place c  = b.signal(Signal{ 0 }, loc);
+    const Index vc = b.load(c, loc);
+    const Place q  = b.signal(Signal{ 1 }, loc);
 
     b.open_region();
-    b.binary(Inst::Tag::StoreNb, q, b.constant(konst(pool, 1), loc), loc);
+    b.store_nb(q, b.constant(konst(pool, 1), loc), loc);
     const ExtraSlice then_region = b.close_region();
 
     b.open_region();
-    b.binary(Inst::Tag::StoreNb, q, b.constant(konst(pool, 0), loc), loc);
+    b.store_nb(q, b.constant(konst(pool, 0), loc), loc);
     const ExtraSlice else_region = b.close_region();
 
     const Index cnd = b.cond(vc, then_region, else_region, loc);
@@ -315,7 +315,7 @@ TEST_CASE("case-equality comparisons are binary ops over two operands") {
     Builder         b(m);
     const SourceLoc loc{ 1 };
 
-    const Index sel = b.unary(Inst::Tag::Load, b.signal(Signal{ 0 }, loc), loc);
+    const Index sel = b.load(b.signal(Signal{ 0 }, loc), loc);
     const Index lab = b.constant(konst(pool, 1), loc);
     const Index eq  = b.binary(Inst::Tag::CasezEq, sel, lab, loc);
 
@@ -362,13 +362,13 @@ TEST_CASE("printer renders a flat combinational body") {
     Builder         b(m);
     const SourceLoc loc{ 1 };
 
-    const Index a  = b.signal(Signal{ 0 }, loc);
-    const Index bs = b.signal(Signal{ 1 }, loc);
-    const Index y  = b.signal(Signal{ 2 }, loc);
-    const Index va = b.unary(Inst::Tag::Load, a, loc);
-    const Index vb = b.unary(Inst::Tag::Load, bs, loc);
+    const Place a  = b.signal(Signal{ 0 }, loc);
+    const Place bs = b.signal(Signal{ 1 }, loc);
+    const Place y  = b.signal(Signal{ 2 }, loc);
+    const Index va = b.load(a, loc);
+    const Index vb = b.load(bs, loc);
     const Index r  = b.binary(Inst::Tag::Band, va, vb, loc);
-    b.binary(Inst::Tag::Store, y, r, loc);
+    b.store(y, r, loc);
 
     Ir ir = b.finish();
 
@@ -388,16 +388,16 @@ TEST_CASE("printer indents cond regions and decodes constants") {
     Builder         b(m);
     const SourceLoc loc{ 1 };
 
-    const Index c  = b.signal(Signal{ 0 }, loc);
-    const Index vc = b.unary(Inst::Tag::Load, c, loc);
-    const Index q  = b.signal(Signal{ 1 }, loc);
+    const Place c  = b.signal(Signal{ 0 }, loc);
+    const Index vc = b.load(c, loc);
+    const Place q  = b.signal(Signal{ 1 }, loc);
 
     b.open_region();
-    b.binary(Inst::Tag::StoreNb, q, b.constant(konst(pool, 1), loc), loc);
+    b.store_nb(q, b.constant(konst(pool, 1), loc), loc);
     const ExtraSlice then_region = b.close_region();
 
     b.open_region();
-    b.binary(Inst::Tag::StoreNb, q, b.constant(konst(pool, 0), loc), loc);
+    b.store_nb(q, b.constant(konst(pool, 0), loc), loc);
     const ExtraSlice else_region = b.close_region();
 
     b.cond(vc, then_region, else_region, loc);
@@ -451,8 +451,8 @@ TEST_CASE("string instructions carry their operands and print") {
     const Ref       lit   = pool.put_value(
       pool.string_type, { reinterpret_cast<const uint8_t*>(chars.data()), chars.size() });
 
-    const Index s   = b.signal(Signal{ 0 }, loc);
-    const Index v   = b.unary(Inst::Tag::Load, s, loc);
+    const Place s   = b.signal(Signal{ 0 }, loc);
+    const Index v   = b.load(s, loc);
     const Index k   = b.constant(lit, loc);
     const Index len = b.unary(Inst::Tag::StrLen, v, loc);
     const Index ch  = b.binary(Inst::Tag::StrGetc, v, len, loc);
@@ -466,7 +466,7 @@ TEST_CASE("string instructions carry their operands and print") {
     // Operand exposure: str_putc / str_substr surface op + their extra operands.
     const auto putc_ops = operands_of(ir, Index{ 5 });
     REQUIRE(putc_ops.size() == 3);
-    CHECK(putc_ops[0] == s);
+    CHECK(putc_ops[0] == place_as_value(s));
     CHECK(putc_ops[1] == len);
     CHECK(putc_ops[2] == ch);
 
@@ -556,8 +556,8 @@ TEST_CASE("float tags round-trip through builder, payload_kind, and operands") {
     const Index cvt = b.float_cvt(Inst::Tag::FtoI, neg, pool.bit_type, l);
     const std::array<Index, 2> margs{ x, y };
     const Index                pw = b.real_math(RealMathOp::Pow, margs, l);
-    b.unary(Inst::Tag::Ret, cvt, l);
-    b.unary(Inst::Tag::Ret, pw, l);
+    b.ret(cvt, l);
+    b.ret(pw, l);
 
     const Ir ir = b.finish();
     CHECK(payload_kind(ir.tag(sum)) == Inst::PayloadKind::Binary);
@@ -585,7 +585,7 @@ TEST_CASE("one-operand real math rides the op_imm payload") {
     const Index                x = b.constant(pool.put_real(pool.real_type, 1.5), l);
     const std::array<Index, 1> margs{ x };
     const Index                sq = b.real_math(RealMathOp::Sqrt, margs, l);
-    b.unary(Inst::Tag::Ret, sq, l);
+    b.ret(sq, l);
 
     const Ir ir = b.finish();
     CHECK(payload_kind(ir.tag(sq)) == Inst::PayloadKind::OpImm);
@@ -912,10 +912,10 @@ TEST_CASE("printer: an override mark prints on a line after its store") {
     Module  m;
     Builder b(m);
     const Ref t   = m.pool.put(Type{ .kind = Type::Kind::PackedArray, .element = m.pool.bit_type, .left = 31, .right = 0 });
-    const Index s = b.signal(m.add_signal({ .name = "s", .type = t }), SourceLoc{ 1 });
+    const Place s   = b.signal(m.add_signal({ .name = "s", .type = t }), SourceLoc{ 1 });
     const Index k = b.constant(m.pool.put_int(t, 1), SourceLoc{ 1 });
-    const Index st = b.binary(Inst::Tag::Store, s, k, SourceLoc{ 1 });
-    b.mark_override(st, { .kind = OverrideKind::ForceApply, .state = s });
+    const Index st  = b.store(s, k, SourceLoc{ 1 });
+    b.mark_override(st, OverrideKind::ForceApply, s);
     const std::string text = toString(b.finish());
     CHECK(text.find("; override force_apply state=%0") != std::string::npos);
 }

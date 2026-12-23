@@ -44,6 +44,10 @@ public:
     }
     // The leaf the target `lv` of an assignment in `body` is or lies in, by its position in `of`.
     uint32_t leaf_of(const Ir& body, Index lv) const;
+    // How many positions a member of type `type` takes in `of`.
+    uint32_t leaf_count(Ref type) const {
+        return leaves_.count(type);
+    }
     // Whether a record of the signal carries a mask of the bits to write.
     bool masks_records(Signal sig) const;
 

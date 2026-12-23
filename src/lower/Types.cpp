@@ -682,7 +682,7 @@ bool Lowerer::is_scalar_element(ir::Ref ty) {
 // initializer at all, and an instance override's expression is bound in the
 // instantiating scope rather than the one being lowered (slang
 // ParameterBuilder::createParam).
-void Lowerer::emit_const_seed(ir::Index                   lhs,
+void Lowerer::emit_const_seed(ir::Place                   lhs,
                               ir::Ref                     ty,
                               const slang::ast::Type&     sv_type,
                               const slang::ConstantValue& cv,
@@ -730,7 +730,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
         const auto              n  = static_cast<uint32_t>(cv.elements().size());
         const slang::ast::Type& et = *ct.getArrayElementType();
         const ir::Index         sz = b.constant(module_.pool.put_int(make_int_type(32, false), n), l);
-        b.dyn_array_new(lhs, sz, lhs, /*has_init=*/false, ty, l);
+        b.dyn_array_new(lhs, sz, std::nullopt, ty, l);
         for (uint32_t k = 0; k < n; ++k) {
             const ir::Index idx = b.constant(module_.pool.put_int(make_int_type(32, false), k), l);
             emit_const_seed(b.elem_select(lhs, idx, ty, l), t.element, et, cv.elements()[k], b, l);
@@ -752,14 +752,14 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
         // than one per element past the bound.
         const bool overflows = t.left != 0 && cv.queue()->size() > static_cast<size_t>(t.left) + 1;
         ir::Ref    build_ty  = ty;
-        ir::Index  build     = lhs;
+        ir::Place  build     = lhs;
         if (overflows) {
             ir::Type unbounded = t;
             unbounded.left     = 0;
             build_ty           = module_.pool.put(ir::Item{ unbounded });
             build              = make_arg_temp(build_ty, b, l);
         }
-        b.queue_delete(build, build, /*has_idx=*/false, build_ty, l);
+        b.queue_delete(build, std::nullopt, build_ty, l);
         for (const slang::ConstantValue& e : *cv.queue()) {
             b.queue_push(build, b.constant(lower_constant(e, et), l), /*front=*/false, build_ty, l);
         }
@@ -800,9 +800,9 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
         b.container_reset(lhs, ty, l);
         const slang::ConstantValue& dflt = cv.map()->defaultValue;
         if (!dflt.bad()) {
-            const ir::Index slot = b.assoc_default(lhs, ty, l);
+            const ir::Place slot = b.assoc_default(lhs, ty, l);
             const ir::Index val  = b.constant(lower_constant(dflt, at.elementType), l);
-            b.binary(ir::Inst::Tag::Store, slot, val, l);
+            b.store(slot, val, l);
         }
         for (const auto& [key, val] : *cv.map()) {
             // P4c: `lower_constant` cannot pool a
@@ -818,9 +818,9 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
             // assoc VALUES, applied to the key instead, if that restriction
             // is ever lifted.
             const ir::Index k        = b.constant(key_ref(key), l);
-            const ir::Index slot     = b.assoc_select(lhs, k, ty, l);
+            const ir::Place slot     = b.assoc_select(lhs, k, ty, l);
             const ir::Index elem_val = b.constant(lower_constant(val, at.elementType), l);
-            b.binary(ir::Inst::Tag::Store, slot, elem_val, l);
+            b.store(slot, elem_val, l);
         }
         return;
     }
@@ -828,7 +828,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     // A leaf: a plane value, a real, or a string handle — a Store of the
     // pooled constant, which the backend routes to a deep string assign when
     // the destination is a string.
-    b.binary(ir::Inst::Tag::Store, lhs, b.constant(lower_constant(cv, sv_type), l), l);
+    b.store(lhs, b.constant(lower_constant(cv, sv_type), l), l);
 }
 
 // Register the Variable members of a package or `$unit` scope as signals
@@ -1969,13 +1969,13 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
-            const ir::Index dst = pb.signal(sig, il);
+            const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = lower_expr(*init, pb);
-            pb.binary(ir::Inst::Tag::Store, dst, val, il);
+            pb.store(dst, val, il);
         } else {
-            const ir::Index dst = pb.signal(sig, il);
+            const ir::Place dst = pb.signal(sig, il);
             const ir::Index val = coerce(lower_expr(*init, pb), *init->type, pty, pb, il);
-            pb.binary(ir::Inst::Tag::Store, dst, val, il);
+            pb.store(dst, val, il);
         }
         home_init.commit();
     } else if (aggregate_has_field_defaults(prop.getType())) {

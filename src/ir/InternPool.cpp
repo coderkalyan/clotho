@@ -250,7 +250,8 @@ Ref InternPool::with_z(Ref type, std::span<const uint8_t> may_z) {
 // `leaf` counts the answers used.
 Ref InternPool::with_z(Ref type, std::span<const uint8_t> may_z, size_t& leaf) {
     Type t = std::get<Type>(get(type)); // a copy: put() moves the items
-    if (t.kind == Type::Kind::UnpackedArray) {
+    if (t.kind == Type::Kind::UnpackedArray || t.kind == Type::Kind::DynArray || t.kind == Type::Kind::Queue ||
+        t.kind == Type::Kind::Assoc) {
         t.element = with_z(t.element, may_z, leaf);
         return put(t);
     }

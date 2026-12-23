@@ -1514,6 +1514,23 @@ TEST_CASE("nonblocking writes to a struct member from two processes are performe
     )") == "02\n");
 }
 
+// LRM 7.2, 10.4.2. The members after a queue of structs, one written whole and one in part.
+TEST_CASE("nonblocking writes to members beside a queue of structs") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int a; int b; } p_t;
+            typedef struct { p_t q [$]; logic [7:0] f; int g; } s_t;
+            s_t s;
+            initial begin
+                s.q.push_back('{1, 2}); s.f = 8'h00; s.g = 0;
+                s.f[3:0] <= 4'h5;
+                s.g      <= 7;
+                #1 $display("%h %0d %0d %0d", s.f, s.g, s.q[0].a, s.q[0].b);
+            end
+        endmodule
+    )") == "05 7 1 2\n");
+}
+
 TEST_CASE("partial NBA preserves x in the unwritten bits of a 4-state leaf") {
     CHECK(run_capture(R"(
         module m;

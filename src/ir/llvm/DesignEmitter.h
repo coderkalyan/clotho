@@ -437,7 +437,8 @@ private:
 
     llvm::GlobalVariable* agg_sink_global(Ref type);
 
-    // Whether whole aggregates of two types that differ at most in z have the same bytes.
+    // Whether whole aggregates of two types that differ at most in z have the same bytes, and
+    // so do the elements of containers of the two types or in them.
     bool same_layout(Ref a, Ref b);
 
     // -- Leaves --
