@@ -481,7 +481,6 @@ bool Emitter::contains_struct(Ref type) const {
     return types::contains_struct(mod_.pool, type);
 }
 
-// Canonical storage is never may-z-narrowed.
 bool Emitter::is_agg_abi(Ref type) const {
     return types::is_agg_abi(mod_.pool, type);
 }

@@ -401,6 +401,9 @@ private:
 
     llvm::GlobalVariable* agg_sink_global(Ref type);
 
+    // Whether whole aggregates of two types that differ at most in z have the same bytes.
+    bool same_layout(Ref a, Ref b);
+
     // -- Leaves --
 
     // The global of root holding the borrowed string handle of the path of the

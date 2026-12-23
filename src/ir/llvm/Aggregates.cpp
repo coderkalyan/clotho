@@ -4,7 +4,6 @@
 
 namespace clotho::ir::backend {
 
-// 4-state leaf carries z conservatively (no per-leaf may-z analysis under an aggregate).
 llvm::StructType* DesignEmitter::agg_leaf_slot_ty(Ref type) {
     const Layout   lay  = mod_.pool.layout(type);
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
@@ -527,8 +526,17 @@ void BodyEmitter::emit_array_init(const SignalSlot& s) {
     }
 }
 
+bool DesignEmitter::same_layout(Ref a, Ref b) {
+    if (needs_agg_storage(a) || needs_agg_storage(b)) {
+        return agg_storage_ty(a) == agg_storage_ty(b);
+    }
+    // The place of a slice of a plain array has the type of the whole array.
+    return agg_leaf_slot_ty(leaf_type(a)) == agg_leaf_slot_ty(leaf_type(b));
+}
+
 // Returns the place's storage pointer, or the type's power-on image for an invalid select (LRM 7.4.5).
-llvm::Value* BodyEmitter::agg_read_ptr(const Guarded& g) {
+llvm::Value* BodyEmitter::agg_read_ptr(const Guarded& g, Ref as) {
+    assert(design_.same_layout(g.type, as) && "an aggregate handed over whole has the reader's layout (mark_never_z)");
     return g.pointer_or(
       b_,
       [&](const LValue& lv) { return slot_ptr(lv); },
@@ -554,6 +562,8 @@ llvm::GlobalVariable* DesignEmitter::agg_sink_global(Ref type) {
 // LRM 7.4.5: on the invalid path, reads return the default and writes go nowhere.
 // The sink is reset only on the invalid path; an aggregate is too large to rewrite on every call.
 llvm::Value* BodyEmitter::agg_place_ptr(const Guarded& g, Ref type) {
+    assert(design_.same_layout(g.type, type) &&
+           "an aggregate written through a pointer has the writer's layout (mark_never_z)");
     llvm::GlobalVariable* sink = nullptr;
     if (g.valid() != nullptr) {
         sink = design_.agg_sink_global(type);
@@ -580,10 +590,16 @@ llvm::Value* BodyEmitter::agg_place_ptr(const Guarded& g, Ref type) {
     return ptr;
 }
 
+// The type of what `info` copies, with the layout its end `lv` has. The place of a slice of a
+// plain array has the type of the whole.
+Ref BodyEmitter::copied_type(const AggCopyInfo& info, const LValueInfo& lv) const {
+    return needs_agg_storage(info.type) || !is_agg_abi(info.type) ? lv.type : info.type;
+}
+
 void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at) {
     const CtxOverride  ov(*this, dlv.vif_ctx, design_.lvalue_ctx_anchor(dlv));
     llvm::Value* const dst = slot_ptr(dlv);
-    llvm::Value* const src = agg_read_ptr(slv);
+    llvm::Value* const src = agg_read_ptr(slv, dlv.type);
     // The array that holds an entry told its waiters when the entry was found.
     const bool waited =
       !silent_stores_ && !dlv.in_entry &&
@@ -593,13 +609,12 @@ void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, cons
         changed = entry_alloca(b_.getInt1Ty(), "aggcopy.changed");
         b_.CreateStore(b_.getFalse(), changed);
     }
-    if (has_heap_leaf(info.type)) {
-        emit_agg_deep_copy(info.type, dst, src, { .at = at, .changed = changed });
-    } else if (needs_agg_storage(info.type) || !is_agg_abi(info.type)) {
-        emit_agg_bytes_copy(dst, src, storage_.extent(info.type), changed);
+    const Ref type = copied_type(info, dlv);
+    if (has_heap_leaf(type)) {
+        emit_agg_deep_copy(type, dst, src, { .at = at, .changed = changed });
+    } else if (needs_agg_storage(type) || !is_agg_abi(type)) {
+        emit_agg_bytes_copy(dst, src, storage_.extent(type), changed);
     } else {
-        assert(design_.agg_leaf_slot_ty(leaf_type(dlv.type)) == design_.agg_leaf_slot_ty(leaf_type(slv.type)) &&
-               "arrays copied whole share a layout (mark_never_z)");
         const Extent leaf = storage_.extent(leaf_type(dlv.type));
         emit_agg_bytes_copy(dst, src, { array_leaf_count(info.type) * leaf.bytes, leaf.align }, changed);
     }
