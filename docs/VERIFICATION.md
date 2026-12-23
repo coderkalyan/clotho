@@ -10,26 +10,20 @@ In strict order:
    answer.
 2. **Never crash.** Every input is simulated or rejected with a diagnostic. An
    internal error is a bug even when the input is invalid.
-3. **Complete sections, not common subsets.** What is implemented is
-   implemented completely, rare cases and interactions included; a feature not
-   implemented at all is refused and listed, in `docs/TODO.md` or as a GitHub
-   issue. Refusing a case of an implemented feature is a gap, not a finish, and
-   needs the maintainer's approval. Sections are completed in milestone order.
 
 ## Oracles
 
-A test is evidence only if its expected result did not come from Clotho. Each
-oracle below is first class and none is sufficient alone:
+A test is evidence only if its expected result did not come from Clotho. The LRM
+decides what is correct; none of the oracles below is sufficient alone:
 
 - **LRM-derived.** Expected output written from the LRM by an author
   independent of the implementation (see "Writing tests").
 - **External simulators.** Icarus Verilog for event semantics; Verilator only
   for race-free designs. They cover a shrinking share of what Clotho
-  implements and are sometimes wrong. A disagreement with the LRM goes to a
-  human and is decided by the LRM. The differential corpus
-  (`tests/corpus/README.md`) holds whole designs with Icarus's stdout, exit
-  status and waveform committed beside them, checked under `clotho run` and
-  `clotho build` on every platform CI builds.
+  implements and are sometimes wrong. Where one disagrees with the LRM, the LRM
+  decides. The differential corpus (`tests/corpus/README.md`) holds whole
+  designs with Icarus's stdout, exit status and waveform committed beside them,
+  checked under `clotho run` and `clotho build` on every platform CI builds.
 - **Self-consistency.** A design produces identical output under every
   semantics-preserving configuration: optimization levels, optional passes,
   `clotho run` and `clotho build`.
@@ -153,23 +147,19 @@ VCD, not only what a test prints.
 
 - Tests are SystemVerilog designs checked by observable output. C++ tests of
   internals are only for invariants with no observable effect.
-- Expected values come first, from an independent author: an agent that reads
-  only the LRM, with no knowledge of Clotho or the implementation plan. It
-  writes the cases and their expected output before implementation starts,
-  working out the clause's rules and their edge cases, not every combination of
-  types and positions it allows. The implementer does not edit them; a
-  disagreement goes to a human and is decided by the LRM.
-- Composition is tested by construction. Where components must compose, test
-  the property that makes them compose, such as one type-classification
-  predicate, one width and signedness contract per operator, or one storage
-  layout that every access path agrees on. Generated matrices of combinations
-  are for where no such property can be stated; they cost build and run time.
+- Expected values come from the LRM, worked out before the implementation by
+  someone who has not seen it. The implementer does not change them to fit the
+  code.
+- A test earns its place by failing for a plausible mistake that no other test
+  catches. Each rule is tested once, not once per type or position.
 - Refusals are tested: a construct listed in `docs/TODO.md` or in a gap issue is
   rejected with a diagnostic that names it.
 
 ## Fixing bugs
 
-- The fix comes with a test that fails without it, reduced to the bug.
+- The existing tests missed the bug, so the fix starts with them: repair or
+  replace the test that should have failed, and add one only if the rule had
+  none. It fails without the fix.
 - Look for the same defect at sibling sites, and state the result in the
   commit body.
 - Fix commits carry `Found-by:` (how it was found) and `Bug-class:` trailers.
@@ -181,8 +171,7 @@ VCD, not only what a test prints.
 
 ## Review
 
-Human review concentrates on intent and on where expected values came from.
-Agent review also checks that:
+Review checks that:
 
 - predicates fail closed: allowlists, exhaustive switches, no `default:` in a
   semantic classification;
@@ -191,27 +180,4 @@ Agent review also checks that:
 - error paths leave no partial state;
 - interactions with neighboring features are probed, and a failure is treated as
   a design problem, not patched for that one combination;
-- type classifications are not duplicated;
-- each new test names its oracle, and its expected values were not written by
-  the implementer.
-
-## Sections
-
-A section, an LRM clause or a coherent part of one, is complete when:
-
-- independently authored tests cover it;
-- the differential fuzzer covering it has run clean for a fixed budget since
-  its last fix;
-- coverage shows no unreached lowering path for it;
-- nothing in it is refused: a refusal left in the section is an open gap, listed
-  in `docs/TODO.md` or as an issue, and the section is not complete until it
-  closes.
-
-## Trust levels
-
-| Level | Bar |
-|---|---|
-| Developer | Used by someone who can troubleshoot the simulator. |
-| Shared | Tested builds keep assertions; sanitizers clean; sv-tests at zero crashes; no known miscompile. |
-| Teaching | Differential fuzzing and the oracle-labeled corpus in place; the synthesizable RTL sections complete; reference cores match Icarus Verilog by VCD on Linux, macOS and Windows. |
-| Small commercial | The same bar across the M3 and M4 milestones. |
+- type classifications are not duplicated.
