@@ -551,34 +551,31 @@ TEST_CASE("$value$plusargs: an integral conversion into a real is rejected") {
           != std::string::npos);
 }
 
-// -- The shape of a backend-stage refusal ---------------------------------
-//
-// Two destination shapes in this path are still refused, and both refusals are
-// made in the BACKEND, because only it knows what storage a destination has.
-// That used to render as a bare `llvm backend error: <prose>` with no location
-// and no code: nothing to jump to and nothing to filter on. These pin the
-// repaired shape -- `file:line:col: error: <message> [<code>]`, then the source
-// line with a caret under it, the form Diagnostic.cpp's render gives a frontend
-// guard -- and pin it EXACTLY, since the location and the code are the whole
-// point.
-//
-// The plumbing is general: the span is attached by lower_region for whichever
-// instruction tripped the guard, so every refusal made while lowering an
-// instruction is located, not just these two.
+TEST_CASE("$value$plusargs: %s into a part-select is rejected") {
+    CHECK(lower_error("module m; logic [31:0] v; initial void'($value$plusargs(\"X=%s\", v[7:0])); endmodule\n")
+            .find("into a bit-select or part-select target is not supported") != std::string::npos);
+}
+
+// A refusal made while lowering an instruction to LLVM is located like one of the frontend's:
+// `file:line:col: error: <message> [<code>]`, then the source line with a caret under it. The
+// location and the code are the point, so the whole text is compared.
 TEST_CASE("a backend refusal carries a source location and a diagnostic code") {
-    SUBCASE("a part-select target") {
-        const std::string err = backend_error("module m;\n"
-                                              "    logic [31:0] v;\n"
-                                              "    initial begin\n"
-                                              "        void'($value$plusargs(\"X=%s\", v[7:0]));\n"
-                                              "    end\n"
-                                              "endmodule\n");
-        CHECK(err == "source:4:15: error: $value$plusargs %s into a bit-select or part-select target is not "
-                     "supported (the LRM does not say which end of the text is kept) "
-                     "[unsupported-construct]\n"
-                     "        void'($value$plusargs(\"X=%s\", v[7:0]));\n"
-                     "              ^\n");
-    }
+    const std::string err = backend_error("module m;\n"
+                                          "    import \"DPI-C\" function void f(input logic [31:0] a[]);\n"
+                                          "    logic [31:0] d[];\n"
+                                          "    initial f(d);\n"
+                                          "endmodule\n");
+    CHECK(err == "source:4:13: error: DPI open-array over a dynamic array supports only byte/shortint/int/longint "
+                 "(zero-copy) elements so far [unsupported-construct]\n"
+                 "    initial f(d);\n"
+                 "            ^\n");
+}
+
+// LRM 10.6.2, 21.6: the value is stored as a procedural assignment would store it.
+TEST_CASE("$value$plusargs: a forced variable keeps its value") {
+    CHECK(run_capture("module t; int v, rc; initial begin force v = 7; rc = $value$plusargs(\"V=%d\", v); "
+                      "$display(\"%0d %0d\", v, rc != 0); end endmodule",
+                      { "V=5" }) == "7 1\n");
 }
 
 TEST_CASE("$value$plusargs: a select target takes x digits and keeps its value when absent") {
