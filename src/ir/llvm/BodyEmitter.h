@@ -1823,6 +1823,8 @@ private:
 
     void emit_disable_poll();
 
+    void emit_disable_poll_block(size_t j);
+
     // The landing a thread's outermost block is left through when a `disable` marked it
     // (OpenNamedBlock::kill): ABORT on the block, then the block's end.
     llvm::BasicBlock* disable_kill_landing(size_t j);

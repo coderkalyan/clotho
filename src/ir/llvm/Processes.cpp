@@ -323,7 +323,7 @@ void BodyEmitter::lower_disable_list(uint32_t target) {
     b_.CreateCondBr(mine, step, self);
 
     b_.SetInsertPoint(self);
-    if (design_.design_uses_status_ && design_.design_uses_suspend_) {
+    if (design_.design_uses_suspend_) {
         // A suspended thread is terminated here directly (not via force-wake) and pushed to abort.
         auto*        kill  = llvm::BasicBlock::Create(ctx_, "disable.kill.suspended", fn);
         auto*        force = llvm::BasicBlock::Create(ctx_, "disable.force", fn);
@@ -378,20 +378,23 @@ void BodyEmitter::emit_task_abort_poll() {
 // After a suspend in a remotely-named block: take the structured exit if a `disable` marked us.
 // Runs after the suspending op's own resume bookkeeping (after bucket compaction).
 void BodyEmitter::emit_disable_poll() {
-    auto* fn = b_.GetInsertBlock()->getParent();
     for (size_t j = 0; j < block_targets_.size(); ++j) {
-        if (block_targets_[j].remote == kNoDisableTarget) {
-            continue;
-        }
-        llvm::Value* pend =
-          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), block_targets_[j].node, 5));
-        auto* cont = llvm::BasicBlock::Create(ctx_, "disable.resume", fn);
-        // Leaving block j leaves every inner block too; a thread's outermost block exits as KILLED.
-        llvm::BasicBlock* to = block_targets_[j].ends_thread ? disable_kill_landing(j) : block_targets_[j].end;
-        b_.CreateCondBr(b_.CreateICmpNE(pend, b_.getInt32(0)), leave_blocks(j + 1, to), cont);
-
-        b_.SetInsertPoint(cont);
+        emit_disable_poll_block(j);
     }
+}
+
+void BodyEmitter::emit_disable_poll_block(size_t j) {
+    if (block_targets_[j].remote == kNoDisableTarget) {
+        return;
+    }
+    llvm::Value* pend =
+      b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), block_targets_[j].node, 5));
+    auto* cont = llvm::BasicBlock::Create(ctx_, "disable.resume", b_.GetInsertBlock()->getParent());
+    // Leaving block j leaves every inner block too; a thread's outermost block exits as KILLED.
+    llvm::BasicBlock* to = block_targets_[j].ends_thread ? disable_kill_landing(j) : block_targets_[j].end;
+    b_.CreateCondBr(b_.CreateICmpNE(pend, b_.getInt32(0)), leave_blocks(j + 1, to), cont);
+
+    b_.SetInsertPoint(cont);
 }
 
 // Whether a `disable` of `blk` ends this thread (LRM 9.7, 9.6.3) and the thread has a state that
@@ -888,6 +891,7 @@ void BodyEmitter::emit_polls_with_suspend() {
     auto*             fn   = b_.GetInsertBlock()->getParent();
     auto*             i32  = b_.getInt32Ty();
     auto*             top  = llvm::BasicBlock::Create(ctx_, "poll.top", fn);
+    auto*             kill = llvm::BasicBlock::Create(ctx_, "proc.kill", fn);
     auto*             live = llvm::BasicBlock::Create(ctx_, "proc.alive", fn);
     auto*             park = llvm::BasicBlock::Create(ctx_, "susp.park", fn);
     auto*             done = llvm::BasicBlock::Create(ctx_, "susp.done", fn);
@@ -896,8 +900,14 @@ void BodyEmitter::emit_polls_with_suspend() {
     b_.SetInsertPoint(top);
     llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
     llvm::Value* ctl  = b_.CreateLoad(i32, ctlp);
-    b_.CreateCondBr(
-      b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), leave_blocks(0, exit), live);
+    b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), kill, live);
+
+    // A `disable` ends a suspended thread the way `kill` does (lower_disable_list).
+    b_.SetInsertPoint(kill);
+    if (!block_targets_.empty() && block_targets_.front().ends_thread) {
+        emit_disable_poll_block(0);
+    }
+    b_.CreateBr(leave_blocks(0, exit));
 
     b_.SetInsertPoint(live);
     b_.CreateCondBr(
@@ -1626,8 +1636,8 @@ llvm::Value* BodyEmitter::disable_slot(llvm::IRBuilder<>&     b,
 // sched_flag, abort }. A list (not a single slot) is what 'all activations' requires.
 llvm::StructType* DesignEmitter::disable_node_ty() {
     auto* ptr = llvm::PointerType::getUnqual(ctx_);
-    // With process suspend and status: add the PCB for disable-of-suspended-thread handling.
-    if (design_uses_status_ && design_uses_suspend_) {
+    // With process suspend: add the PCB for disable-of-suspended-thread handling.
+    if (design_uses_suspend_) {
         return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, b_.getInt32Ty(), ptr });
     }
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, ptr, b_.getInt32Ty() });
@@ -1650,7 +1660,7 @@ void BodyEmitter::emit_disable_link(uint32_t target, llvm::Value* node, llvm::Va
     b_.CreateStore(awaiter(), b_.CreateStructGEP(nty, node, 3));
     b_.CreateStore(flag != nullptr ? flag : sched_ptr_, b_.CreateStructGEP(nty, node, 4));
     b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(nty, node, 5));
-    if (design_.design_uses_status_ && design_.design_uses_suspend_) {
+    if (design_.design_uses_suspend_) {
         b_.CreateStore(ends_thread && pcb_ != nullptr ? static_cast<llvm::Value*>(pcb_) : null,
                        b_.CreateStructGEP(nty, node, 6));
     }
