@@ -74,7 +74,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         if (clt.name == "weak_reference") {
             return lower_weak_class(clt);
         }
-        unsupported("the built-in '" + std::string(clt.name) + "' class is not supported");
+        // `std` declares these four classes and no other.
+        internal_error("internal: unknown built-in class '" + std::string(clt.name) + "'");
     }
     // An interface class (LRM 8.26) is a handle TYPE with no object: it declares
     // only pure virtual prototypes, typedefs and parameters (slang rejects
@@ -383,9 +384,9 @@ uint32_t Lowerer::reserve_change_notifiers(const slang::ast::ClassPropertySymbol
             // running index, so a derived class's pass must land on the same slot.
             // Checked rather than assumed -- a mismatch would make a base-class
             // method fire whatever field happened to sit there.
-            unsupported("internal: change-notifier index moved between a base and a "
-                        "derived class for property '" +
-                        std::string(prop.name) + "'");
+            internal_error("internal: change-notifier index moved between a base and a "
+                           "derived class for property '" +
+                           std::string(prop.name) + "'");
         }
         slot->second[e] = at;
         module_.set_change_notify(class_ref, prop_field, edge, at, waited_props_->is_container(prop));
@@ -687,11 +688,11 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
             continue;
         }
         if (!clt.isAbstract) {
-            unsupported("concrete class has an unimplemented pure virtual method");
+            internal_error("internal: concrete class has an unimplemented pure virtual method"); // slang rejects it.
         }
         const auto* proto = find_pure_proto(clt, name);
         if (proto == nullptr) {
-            unsupported("internal: pure virtual slot without a prototype");
+            internal_error("internal: pure virtual slot without a prototype");
         }
         table[s] = pure_stub_id(*proto);
     }
@@ -741,7 +742,8 @@ std::pair<std::vector<ir::FunctionId>, std::vector<uint32_t>> Lowerer::build_ifa
                 // through `implements` (diag::IfaceMethodNoImpl), and a virtual
                 // class that re-declares one keeps a prototype of that name, so
                 // the name is in this class's own numbering either way.
-                unsupported("internal: implemented interface method '" + std::string(p.name) + "' has no vtable slot");
+                internal_error("internal: implemented interface method '" + std::string(p.name) +
+                               "' has no vtable slot");
             }
             entries.emplace_back(iface_slot(p.name), table[it->second]);
         }
@@ -952,7 +954,7 @@ ir::FunctionId Lowerer::virtual_sig_id(const slang::ast::SubroutineSymbol& sub) 
     }
     const auto* proto = find_pure_proto(declaring_class(sub), sub.name);
     if (proto == nullptr) {
-        unsupported("internal: pure virtual call without a prototype");
+        internal_error("internal: pure virtual call without a prototype");
     }
     return pure_stub_id(*proto);
 }
@@ -987,9 +989,9 @@ ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, ir:
     // no-op'd as a statement, so it never reaches here as an rvalue.
     const auto& clt = nc.type->getCanonicalType().as<slang::ast::ClassType>();
     if (clt.isAbstract) {
-        // An abstract class cannot be instantiated (LRM 8.21). slang already
-        // rejects this; guard for defense in depth (PRINCIPLES.md).
-        unsupported("cannot instantiate an abstract (virtual) class");
+        // An abstract class cannot be instantiated (LRM 8.21), and slang already
+        // rejects this.
+        internal_error("internal: cannot instantiate an abstract (virtual) class");
     }
     const ir::Ref   class_ref = lower_type(*nc.type);
     const ir::Index handle    = b.class_new(class_ref, l);
@@ -1193,7 +1195,7 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
     const ir::FunctionId id      = function_id(*ctor); // splices `this` as formal 0
     const auto           formals = ctor->getArguments();
     if (actuals.size() > formals.size()) {
-        unsupported("constructor argument count mismatch");
+        internal_error("internal: constructor argument count mismatch"); // slang binds the arguments.
     }
     // A class that declares no `new` constructs its base with an implicit
     // `super.new()` and therefore supplies no actuals (LRM 8.7 / 8.15) -- but the

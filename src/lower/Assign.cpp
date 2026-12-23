@@ -315,7 +315,8 @@ void Lowerer::emit_agg_store(ir::Index            lhs,
             : 1;
         if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
             if (pat == nullptr) {
-                unsupported("unpacked concatenation literal into a struct is not supported");
+                internal_error("internal: an unpacked array concatenation targets a structure, which slang "
+                               "rejects");
             }
             // Re-fetch each row: lowering an element expression can intern a
             // new struct's field table, which invalidates a held
@@ -369,6 +370,10 @@ void Lowerer::emit_agg_store(ir::Index            lhs,
             emit_handle_literal_init(lhs, type, t, elems, reps, tag, b, l);
             return;
         }
+        if (t.kind == ir::Type::Kind::Assoc) {
+            illegal("an unpacked array concatenation cannot target an associative array: \"A target of "
+                    "any other type (including associative array) shall be illegal\" (LRM 10.10)");
+        }
         unsupported("'{...} assignment pattern over this aggregate is not supported");
     }
     if (value_cat(type) == ValueCat::handle) {
@@ -409,8 +414,8 @@ void Lowerer::emit_agg_store(ir::Index            lhs,
             // unpacked array of bytes", and slang's implicit conversion fires
             // only for Type::isByteArray() -- a `byte` element -- so a
             // non-byte element is rejected upstream and this is defensive.
-            unsupported("a string literal is only assignable to an unpacked array of "
-                        "bytes (LRM 5.9)");
+            internal_error("internal: a string literal reached an unpacked array whose element is not a "
+                           "byte, which slang rejects");
         }
         emit_string_literal_array_store(lhs, type, t, src.as<StringLiteral>().getValue(), tag, b, l, nbt);
         return;
@@ -424,7 +429,7 @@ void Lowerer::emit_agg_store(ir::Index            lhs,
         const std::optional<ir::Index> cv =
           call.subroutine.index() == 0 ? lower_user_call(call, b) : std::optional<ir::Index>{ lower_expr(src, b) };
         if (!cv) {
-            unsupported("aggregate assignment from a void call");
+            internal_error("internal: aggregate assignment from a void call, which slang rejects");
         }
         emit_agg_copy(lhs, *cv, type, tag, b, l, nbt);
         return;
@@ -678,8 +683,8 @@ void Lowerer::emit_agg_cond_elementwise(ir::Index               lhs,
     const ir::Type          t   = std::get<ir::Type>(module_.pool.get(type));
     const slang::ast::Type* est = sv_type.getCanonicalType().getArrayElementType();
     if (est == nullptr) {
-        unsupported("an ambiguous aggregate conditional over an array with no element "
-                    "type is not supported");
+        internal_error("internal: an ambiguous aggregate conditional over an unpacked array with no "
+                       "element type");
     }
     const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
     for (uint32_t k = 0; k < n; ++k) {
@@ -831,8 +836,7 @@ void Lowerer::emit_table7_1_default(ir::Index               lv,
         case ir::Type::Kind::UnpackedArray: {
             const slang::ast::Type* est = ct.getArrayElementType();
             if (est == nullptr) {
-                unsupported("a Table 7-1 default over an array with no element type is "
-                            "not supported");
+                internal_error("internal: a Table 7-1 default over an unpacked array with no element type");
             }
             const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
             for (uint32_t k = 0; k < n; ++k) {
@@ -989,12 +993,16 @@ void Lowerer::emit_assoc_literal_init(ir::Index         lhs,
         // TODO: unreachable through slang today (it rejects a positional or
         // replicated pattern over an associative array); guarded rather than
         // silently dropped if that ever changes.
-        unsupported("only a keyed '{key:value} / '{default:value} literal is supported for an "
-                    "associative array");
+        internal_error("internal: an associative array literal that is not keyed reached lowering, "
+                       "which slang rejects");
     }
     const auto& sap = rhs.as<slang::ast::StructuredAssignmentPatternExpression>();
-    if (!sap.memberSetters.empty() || !sap.typeSetters.empty()) {
-        unsupported("member / type keys in an associative array literal are not supported");
+    if (!sap.memberSetters.empty()) {
+        // An array has no members to name; slang binds a key over an array as an index.
+        internal_error("internal: an associative array literal holds a member key, which slang rejects");
+    }
+    if (!sap.typeSetters.empty()) {
+        unsupported("type keys in an associative array literal are not supported");
     }
     const slang::ast::Type& elem = *rhs.type->getArrayElementType();
     if (!elem.isIntegral() && !elem.isFloating() && !elem.getCanonicalType().isString()) {
@@ -1037,7 +1045,8 @@ ir::Index Lowerer::lower_assoc_value(const Expression&       e,
     }
     if (is_string_expr(e)) {
         if (!elem.isIntegral()) {
-            unsupported("unsupported string value in an associative array literal");
+            illegal("a string value in an associative array literal of real values is illegal: it \"shall be "
+                    "castable to the type of the element\" (LRM 10.9.1)");
         }
         return b.str_to_packed(lower_expr(e, b), lower_type(elem), l);
     }
@@ -1591,7 +1600,8 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
         t.count = b.constant(module_.pool.put_int(make_int_type(32, false), 1), l);
     }
     if (!is_event_control(*evt)) {
-        unsupported("nonblocking intra-assignment requires a delay or event control");
+        internal_error("internal: a nonblocking intra-assignment timing control that is neither a delay "
+                       "nor an event control");
     }
     refuse_detached_member_event(*evt);
     std::vector<ir::WaitEvent> events;
@@ -1601,7 +1611,8 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
         unsupported("iff qualifier on a nonblocking intra-assignment event is not supported");
     }
     if (events.empty()) {
-        unsupported("nonblocking intra-assignment requires a delay or event control");
+        unsupported("nonblocking intra-assignment whose event control names no signal event is not "
+                    "supported");
     }
     // Duplicate (signal, edge) pairs are collapsed. The record is registered
     // once per listed trigger, so `@(posedge a or posedge a)` would otherwise
@@ -1684,21 +1695,21 @@ bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
 // static local, or unpacked-array element is fine: nba_classify walks subroutine
 // bodies, so a signal gets shadow storage and an array element defers through the
 // global runtime queue exactly as it does from a process.
-void Lowerer::check_subroutine_nba_target(const Expression& lhs) {
+void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_handle) {
     switch (lhs.kind) {
         case ExpressionKind::Concatenation:
             for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                check_subroutine_nba_target(*op);
+                check_subroutine_nba_target(*op, through_handle);
             }
             return;
         case ExpressionKind::Conversion:
-            check_subroutine_nba_target(lhs.as<ConversionExpression>().operand());
+            check_subroutine_nba_target(lhs.as<ConversionExpression>().operand(), through_handle);
             return;
         case ExpressionKind::ElementSelect:
-            check_subroutine_nba_target(lhs.as<ElementSelectExpression>().value());
+            check_subroutine_nba_target(lhs.as<ElementSelectExpression>().value(), through_handle);
             return;
         case ExpressionKind::RangeSelect:
-            check_subroutine_nba_target(lhs.as<RangeSelectExpression>().value());
+            check_subroutine_nba_target(lhs.as<RangeSelectExpression>().value(), through_handle);
             return;
         case ExpressionKind::MemberAccess: {
             const MemberAccessExpression& ma = lhs.as<MemberAccessExpression>();
@@ -1715,13 +1726,23 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs) {
                 // or a frame local) and named a construct the statement never wrote.
                 return;
             }
-            check_subroutine_nba_target(ma.value());
+            check_subroutine_nba_target(ma.value(), through_handle || ma.value().type->getCanonicalType().isClass());
             return;
         }
         case ExpressionKind::NamedValue: {
             const ValueSymbol& vs = lhs.as<NamedValueExpression>().symbol;
             if (fn_ctx_->localmap.contains(&vs)) {
-                // TODO: nonblocking assignment to a subroutine local / formal argument.
+                // Through a handle the target is in the object, which is neither automatic
+                // nor dynamically sized; only the handle is in the variable.
+                if (const auto* var = vs.as_if<slang::ast::VariableSymbol>();
+                    !through_handle && var != nullptr && var->lifetime == slang::ast::VariableLifetime::Automatic &&
+                    !var->flags.has(slang::ast::VariableFlags::RefStatic)) {
+                    illegal("a nonblocking assignment to an automatic variable is illegal: \"Automatic "
+                            "variables and elements of dynamically sized array variables shall not be "
+                            "written with nonblocking, continuous, or procedural continuous assignments\" "
+                            "(LRM 6.21)");
+                }
+                // TODO: nonblocking assignment to a static subroutine local / formal argument.
                 unsupported("nonblocking assignment to a subroutine-local variable is not supported");
             }
             if (vs.kind == SymbolKind::ClassProperty) {
@@ -1843,8 +1864,12 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
             // LRM 10.8's assignment-like contexts do not include
             // operator_assignment, so an assignment pattern cannot appear
             // on the left of one.
-            unsupported("compound assignment to an assignment-pattern lvalue is not "
-                        "legal SystemVerilog");
+            if (!a.left().type->isIntegral()) {
+                illegal("compound assignment to an assignment-pattern lvalue of an unpacked type is illegal: "
+                        "the arithmetic assignment operators take integral, real or shortreal operands "
+                        "(LRM Table 11-1)");
+            }
+            unsupported("compound assignment to an assignment-pattern lvalue is not supported");
         }
         if (a.timingControl != nullptr && !a.isNonBlocking()) {
             // TODO: intra-assignment timing control on a pattern lvalue, BLOCKING
@@ -1864,7 +1889,8 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
         // is whole-struct NBA semantics.
         const ir::SourceLoc l = loc(a);
         if (a.isCompound()) {
-            unsupported("compound assignment to an unpacked struct is not supported");
+            illegal("compound assignment to an unpacked struct or array is illegal: the arithmetic "
+                    "assignment operators take integral, real or shortreal operands (LRM Table 11-1)");
         }
         if (a.timingControl != nullptr && !a.isNonBlocking()) {
             // TODO: intra-assignment timing on a whole unpacked aggregate,
@@ -2054,7 +2080,7 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
             // aggregate temp (the call result lvalue).
             const std::optional<ir::Index> cv = lower_user_call(src.as<CallExpression>(), b);
             if (!cv) {
-                unsupported("whole-array assignment from a void call");
+                internal_error("internal: whole-array assignment from a void call, which slang rejects");
             }
             emit_agg_copy(lower_lvalue(a.left(), b, Access::Write), *cv, ty, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
@@ -2112,8 +2138,9 @@ ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
         // and a `ref int r[$]` formal), so this is defence in depth rather than a
         // reachable path: slang's test is keyed on the value's
         // getSymbolReference(), and a shape whose reference is null would skip it.
-        unsupported("a nonblocking assignment to a queue element is not legal "
-                    "SystemVerilog (LRM 6.21)");
+        illegal("a nonblocking assignment to a queue element is not legal: \"elements of dynamically "
+                "sized array variables shall not be written with nonblocking ... assignments\" "
+                "(LRM 6.21), and a queue is a variable-size array (LRM 7.10)");
     }
     // StoreNb gets correct two-phase NBA semantics in the backend: the RHS is
     // sampled here in the active region and committed in the NBA update region.
@@ -2188,7 +2215,8 @@ std::optional<Lowerer::RmwPlace> Lowerer::bind_rmw_place(const Expression& targe
         const auto bound = std::make_shared<ConcatLvalues>();
         for (const Expression* leaf : leaves) {
             if (is_string_expr(*leaf)) {
-                unsupported("string operand in an lvalue concatenation is not supported");
+                illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
+                        "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
             }
             bound->emplace(leaf, lower_lvalue(*leaf, b, Access::Write));
         }
@@ -2250,7 +2278,8 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, ir::Buil
         // The LRM defines the assignment operators over numeric operands (11.4.1,
         // Table 11-1), so `s += x` is not LRM source; slang rejects it as a
         // non-standard string concatenation unless that diagnostic is downgraded.
-        unsupported("compound assignment to a string is not supported");
+        illegal("compound assignment to a string is illegal: the arithmetic assignment operators take "
+                "integral, real or shortreal operands (LRM Table 11-1)");
     }
     // A compound assignment reads then writes the same member, so one guard
     // covers both; the write wording is the more specific of the two.
@@ -2296,7 +2325,8 @@ void Lowerer::store_concat_ops(std::span<const Expression* const> ops,
     for (size_t k = ops.size(); k-- > 0;) {
         const Expression& op = unwrap_lvalue_elem(*ops[k]);
         if (is_string_expr(op)) {
-            unsupported("string operand in an lvalue concatenation is not supported");
+            illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
+                    "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
         }
         ir::Index chunk = rhs;
         if (offset != 0) {
@@ -2329,8 +2359,8 @@ void Lowerer::store_concat_ops(std::span<const Expression* const> ops,
 // inside an lvalue concatenation, and one nested in another pattern -- and
 // they share the sentence.
 void Lowerer::fail_keyed_pattern_lvalue() {
-    unsupported("a keyed or replicated assignment pattern is not legal as an lvalue "
-                "(LRM 10.9 requires positional notation)");
+    illegal("a keyed or replicated assignment pattern is not legal as an lvalue: \"the positional "
+            "notation shall be required\" (LRM 10.9)");
 }
 
 // Entry point for an assignment-pattern lvalue, `'{a, b, c} = rhs` / typed
@@ -2347,9 +2377,8 @@ ir::Index Lowerer::lower_pattern_assign(const slang::ast::AssignmentPatternExpre
                                         ir::SourceLoc                                      l,
                                         const IntraNbTiming*                               nbt) {
     if (is_queue(rhs_expr) || is_dyn_array(rhs_expr) || is_assoc(rhs_expr)) {
-        unsupported("an assignment-pattern lvalue is not legal with a queue, dynamic "
-                    "array or associative array right-hand value (no statically known "
-                    "element count)");
+        unsupported("an assignment-pattern lvalue with a queue, dynamic array or associative "
+                    "array right-hand value is not supported (no statically known element count)");
     }
     const ir::Ref rty = lower_type(*rhs_expr.type);
     if (!is_agg_abi_ref(rty)) {
@@ -2387,8 +2416,8 @@ void Lowerer::store_pattern(const slang::ast::AssignmentPatternExpressionBase& p
     if (rt.kind == ir::Type::Kind::Struct) {
         const auto fields = module_.pool.struct_fields(rt.fields_id);
         if (elems.size() != fields.size()) {
-            unsupported("assignment-pattern lvalue element count does not match the "
-                        "right-hand struct's member count");
+            illegal("assignment-pattern lvalue element count does not match the right-hand struct's "
+                    "member count: \"Every member shall be covered\" (LRM 10.9.2)");
         }
         for (uint32_t i = 0; i < fields.size(); ++i) {
             store_pattern_elem(unwrap_lvalue_elem(*elems[i]), b.member_select(rhs_addr, i, rhs_ty, l),
@@ -2399,8 +2428,8 @@ void Lowerer::store_pattern(const slang::ast::AssignmentPatternExpressionBase& p
     // UnpackedArray — the only other is_agg_abi_ref shape.
     const uint32_t n = (rt.left >= rt.right ? rt.left - rt.right : rt.right - rt.left) + 1;
     if (elems.size() != n) {
-        unsupported("assignment-pattern lvalue element count does not match the "
-                    "right-hand array's size");
+        illegal("assignment-pattern lvalue element count does not match the right-hand array's size: "
+                "\"The expressions shall match element for element\" (LRM 10.9.1)");
     }
     for (uint32_t k = 0; k < n; ++k) {
         const int32_t coord =

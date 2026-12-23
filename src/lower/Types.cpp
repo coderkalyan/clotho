@@ -29,7 +29,9 @@ void Lowerer::guard_agg_key_leaves(const slang::ast::Type& kt, ir::Ref kr) {
         return;
     }
     if (module_.pool.is_float(kr)) {
-        unsupported("associative array key type containing a real is illegal (LRM 7.8.5)");
+        // 7.8.5: "real or shortreal data types, or a type containing a real or
+        // shortreal, shall be an illegal index type."
+        illegal("associative array key type containing a real is illegal (LRM 7.8.5)");
     }
     if (t.kind == ir::Type::Kind::String) {
         return; // P1: length-prefixed leaf, admitted.
@@ -593,7 +595,7 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
     if (t.kind == ir::Type::Kind::UnpackedArray) {
         const uint32_t count = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
         if (!cv.isUnpacked() || cv.elements().size() != count) {
-            unsupported("constant table value does not match its array type");
+            internal_error("internal: constant table value does not match its array type");
         }
         for (const slang::ConstantValue& e : cv.elements()) {
             append_const_image(e, t.element, out);
@@ -603,7 +605,7 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
     if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
         const auto fields = module_.pool.struct_fields(t.fields_id);
         if (!cv.isUnpacked() || cv.elements().size() != fields.size()) {
-            unsupported("constant table value does not match its struct type");
+            internal_error("internal: constant table value does not match its struct type");
         }
         uint32_t f = 0;
         for (const slang::ConstantValue& e : cv.elements()) {
@@ -625,7 +627,7 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
     }
     if (module_.pool.is_float(ty)) {
         if (!cv.isReal() && !cv.isShortReal()) {
-            unsupported("constant table value does not match its element type");
+            internal_error("internal: constant table value does not match its element type");
         }
         const double d = cv.isReal() ? static_cast<double>(cv.real()) : static_cast<double>(cv.shortReal());
         out.resize(start + lay.byte_count, 0);
@@ -638,8 +640,12 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
         }
         return;
     }
+    if (cv.isUnion()) {
+        // An unpacked union lowers as a flat vector, but its constant is not an integer.
+        unsupported("a constant table of unpacked union elements is not supported");
+    }
     if (!cv.isInteger()) {
-        unsupported("constant table value does not match its element type");
+        internal_error("internal: constant table value does not match its element type");
     }
     append_svint_bytes(cv.integer(), ty, out);
 }
@@ -718,7 +724,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     if (t.kind == ir::Type::Kind::UnpackedArray) {
         const uint32_t count = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
         if (!cv.isUnpacked() || cv.elements().size() != count) {
-            unsupported("constant table value does not match its array type");
+            internal_error("internal: constant table value does not match its array type");
         }
         const slang::ast::Type& et = *ct.getArrayElementType();
         for (uint32_t k = 0; k < count; ++k) {
@@ -732,12 +738,12 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     }
     if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
         if (!cv.isUnpacked()) {
-            unsupported("constant table value does not match its struct type");
+            internal_error("internal: constant table value does not match its struct type");
         }
         uint32_t i = 0;
         for (const auto& f : ct.as<slang::ast::UnpackedStructType>().membersOfType<slang::ast::FieldSymbol>()) {
             if (i >= cv.elements().size()) {
-                unsupported("constant table value does not match its struct type");
+                internal_error("internal: constant table value does not match its struct type");
             }
             // Re-fetch the row each step: lowering a field can intern a new
             // struct's field table and invalidate a held span.
@@ -749,7 +755,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     }
     if (t.kind == ir::Type::Kind::DynArray) {
         if (!cv.isUnpacked()) {
-            unsupported("constant table value does not match its dynamic array type");
+            internal_error("internal: constant table value does not match its dynamic array type");
         }
         const auto              n  = static_cast<uint32_t>(cv.elements().size());
         const slang::ast::Type& et = *ct.getArrayElementType();
@@ -763,7 +769,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     }
     if (t.kind == ir::Type::Kind::Queue) {
         if (!cv.isQueue()) {
-            unsupported("constant table value does not match its queue type");
+            internal_error("internal: constant table value does not match its queue type");
         }
         const slang::ast::Type& et = *ct.getArrayElementType();
         if (!is_scalar_element(t.element)) {
@@ -794,7 +800,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
     }
     if (t.kind == ir::Type::Kind::Assoc) {
         if (!cv.isMap()) {
-            unsupported("constant table value does not match its associative array type");
+            internal_error("internal: constant table value does not match its associative array type");
         }
         const auto& at = ct.as<slang::ast::AssociativeArrayType>();
         // LRM 7.8.1: a wildcard index has no declared key type; an entry is
@@ -808,7 +814,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
                 return lower_constant(key, *at.indexType);
             }
             if (!key.isInteger()) {
-                unsupported("constant table value does not match its associative array type");
+                internal_error("internal: constant table value does not match its associative array type");
             }
             const slang::SVInt& v = key.integer();
             if (v.getBitWidth() > 64) {
@@ -1759,7 +1765,7 @@ uint32_t Lowerer::unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& 
     }
     const auto it = unnamed_block_ordinals_.find(&block);
     if (it == unnamed_block_ordinals_.end()) {
-        unsupported("internal: an unnamed block is not a member of its parent scope");
+        internal_error("internal: an unnamed block is not a member of its parent scope");
     }
     return it->second;
 }
@@ -1798,7 +1804,10 @@ ir::Signal Lowerer::const_table_signal(const ValueSymbol& vs) {
         cv = &sp->getValue();
     }
     if (cv == nullptr || cv->bad()) {
-        unsupported("reference to unknown signal '" + std::string(vs.name) + "'");
+        // Callers pass a parameter or specparam, and slang has diagnosed any it
+        // could not evaluate.
+        internal_error("internal: reference to unknown signal '" + std::string(vs.name) +
+                       "': a constant table with no constant value");
     }
 
     const ir::Ref  ty     = lower_type(vs.getType());

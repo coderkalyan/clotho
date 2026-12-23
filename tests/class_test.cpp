@@ -8,6 +8,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -3159,22 +3160,88 @@ TEST_CASE("interface class: randomize() through an interface handle in two insta
     CHECK(run_capture(src) == "ok 1 same 1\nok 1 same 1\n");
 }
 
+// A class method built only for a static initializer may compile to a run-time fatal
+// stub. Only a gap or an opt-in can wait for the run: illegal code is an error.
+TEST_CASE("class: illegal code in a method that would be stubbed is still an error") {
+    const LowerResult r = lower_text("package p;\n"
+                                     "  class c;\n"
+                                     "    static function int f(); string s; return !s; endfunction\n"
+                                     "    static int x = f();\n"
+                                     "  endclass\n"
+                                     "endpackage\n"
+                                     "module m; initial $finish; endmodule");
+    clotho::test::check_error(r, ErrorReason::Illegal, "logical negation of a string");
+}
+
+// The stub reports the refusal when it runs, and the refusal here names specifiers.
+TEST_CASE("class: a stub's run-time report holds the refusal's text whole") {
+    const auto run = clotho::test::run_design_captured("package p;\n"
+                                                       "  class c;\n"
+                                                       "    static function int f(); real r; "
+                                                       "return $value$plusargs(\"A=%f\", r); endfunction\n"
+                                                       "    static int x = f();\n"
+                                                       "  endclass\n"
+                                                       "endpackage\n"
+                                                       "module m; initial $display(p::c::x); endmodule\n");
+    CHECK(clotho::test::design_exit_code(run) == 1);
+    CHECK_MESSAGE(run.err.find("%f") != std::string::npos, run.err);
+    CHECK_MESSAGE(run.err.find("[unsupported-construct]") != std::string::npos, run.err);
+}
+
+// LRM 6.21: an element of a queue or dynamic array is no target, in an object too.
+TEST_CASE("class: a nonblocking assignment to an element of a dynamic property is illegal") {
+    for (const std::string_view target : { "o.d[0]", "o.q[0]" }) {
+        const LowerResult r = lower_text("module m; class C; int d[]; int q[$]; endclass\n"
+                                         "task automatic t(C o); " +
+                                         std::string(target) + " <= 1; endtask\nendmodule\n");
+        clotho::test::check_error(r, ErrorReason::Illegal, "dynamically sized arrays");
+    }
+}
+
+// The target of a nonblocking assignment through a handle is in the object, which is
+// neither automatic nor dynamically sized (LRM 6.21), so refusing one is a gap, and
+// one a method that is never called can carry.
+TEST_CASE("class: a nonblocking assignment to part of a property is unsupported, not illegal") {
+    for (const std::string_view target : { "o.a[1]", "o.s.f", "o.a[1][0]" }) {
+        const LowerResult r = lower_text(R"(
+            package p;
+              typedef struct { int f; } S;
+              class C;
+                int a[2];
+                S s;
+                static function int f(C o); )" +
+                                         std::string(target) + R"( <= 1; return 1; endfunction
+                static int x = f(null);
+              endclass
+            endpackage
+            module m; initial $finish; endmodule
+        )");
+        CHECK_MESSAGE(r.ok, r.diagnostic_text());
+        CHECK(r.diagnostic_text().find("[unsupported-construct]") != std::string::npos);
+    }
+}
+
 // LRM 8.26.9: "Use of rand_mode and constraint_mode shall not be legal" through an
-// interface class handle. slang installs both built-ins on every class including an
-// interface one, so the refusal is clotho's.
-TEST_CASE("interface class: rand_mode through an interface handle is refused") {
-    constexpr std::string_view src = R"(
-        interface class I; pure virtual function int v(); endclass
-        class Obj implements I; rand bit [3:0] x; virtual function int v(); return x; endfunction endclass
-        module m;
-            initial begin
-                Obj o = new;
-                I   h = o;
-                h.rand_mode(0);
-            end
-        endmodule
-    )";
-    CHECK(fails(src).find("rand_mode through an interface class handle is not legal") != std::string::npos);
+// interface class handle, and 20.6.2 makes $bits of one an error. slang accepts the
+// first two, so their refusal is clotho's.
+TEST_CASE("interface class: rand_mode, constraint_mode and $bits through an interface handle are illegal") {
+    const auto lower = [](std::string_view use) {
+        return lower_text(R"(
+            interface class I; pure virtual function int v(); endclass
+            class Obj implements I; rand bit [3:0] x; virtual function int v(); return x; endfunction endclass
+            module m;
+                initial begin
+                    Obj o = new;
+                    I   h = o;
+                    )" + std::string(use) +
+                          R"(
+                end
+            endmodule
+        )");
+    };
+    clotho::test::check_error(lower("h.rand_mode(0);"), ErrorReason::Illegal, "rand_mode");
+    clotho::test::check_error(lower("h.constraint_mode(0);"), ErrorReason::Illegal, "constraint_mode");
+    clotho::test::check_error(lower("$display($bits(h));"), ErrorReason::Illegal, "invalid argument type");
 }
 
 // `%p` of a class handle prints `null` or the handle's own class name, and an

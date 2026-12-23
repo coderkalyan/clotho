@@ -539,8 +539,9 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
             return std::nullopt;
         }
         if (rec->sampled == ir::Signal{ 0 }) {
-            unsupported(std::string(what) + " through a virtual interface is not readable: it is an "
-                                            "output-only clockvar");
+            illegal(std::string(what) + " through a virtual interface is not readable: it is an output-only "
+                                        "clockvar, and \"It shall be illegal to read the value of any clockvar "
+                                        "whose clocking_direction is output\" (LRM 14.3)");
         }
         return rec->sampled;
     }
@@ -549,7 +550,7 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
         owner = owner->asSymbol().getParentScope();
     }
     if (owner == nullptr) {
-        unsupported("internal: virtual interface member outside an interface body");
+        internal_error("internal: virtual interface member outside an interface body");
     }
     const auto& placeholder = owner->asSymbol().as<slang::ast::InstanceBodySymbol>();
     // The body the member lives in must be the body the HANDLE'S TYPE names.
@@ -1590,7 +1591,7 @@ ir::Index Lowerer::lower_port_output(const AssignmentExpression& a, ir::Index po
         leaf = &leaf->as<ConversionExpression>().operand();
     }
     if (leaf->kind != ExpressionKind::EmptyArgument) {
-        unsupported("malformed output port connection");
+        internal_error("internal: an output port connection whose source is not the port's placeholder");
     }
     const Restore<std::optional<ir::Index>> bind(port_value_, port_value);
     return lower_expr(a.right(), b);

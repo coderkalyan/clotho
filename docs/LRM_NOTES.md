@@ -1252,3 +1252,55 @@ reject `A.map() with (item + 1)` for an `int` array. Clotho keeps slang's types:
 literal without x or z bits is 2-state, so `1` is an `int`.
 
 Decided by the project owner. The types are slang's; `map` itself is not lowered (#63).
+
+## 82. A forking function in a `$strobe` or `$monitor` argument (13.4.4, 4.4.2.9)
+
+The standard does not say when such an argument is evaluated. Clotho evaluates it in the Postponed
+region, where no thread of an initial or always procedure makes the call and no side effect is
+allowed, so calling a function that forks there is an error.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+`tests/fork_test.cpp`.
+
+## 83. A forking function exported through DPI (13.4.4, 35.2.1, 35.7)
+
+Declaring the export is legal (35.7). No clause says which thread a call back from C belongs to: a
+subroutine call creates no thread (9.5), so it is the thread that called the import, and a fork there
+is legal when an initial or always procedure made that call. Clotho refuses the export as
+unsupported (#336).
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+`tests/fork_test.cpp`.
+
+## 84. `force` of an element of an unpacked array variable (10.6.2)
+
+`mem[1]` is a reference to a singular variable (18.8 uses the term for an array element), not a
+bit-select or part-select, so forcing it is legal. slang rejects it (#337).
+
+Ruled by the LRM judges (Inferred). Tests: `tests/force_release_test.cpp`.
+
+## 85. An assignment-pattern lvalue with a dynamically sized right-hand side (10.9, 7.6, 7.9.9)
+
+`'{a, b} = q` is legal for a queue or dynamic array `q`, and a count other than two is a run-time
+error that writes nothing, as for a fixed-size array target (7.6). With an associative array on the
+right it is illegal: its entries have keys and no positions. slang rejects the untyped form (#349);
+the typed form `T'{a, b} = q` runs without the count check (#380).
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`kGapErrors`). Tests:
+`tests/lower_test.cpp`.
+
+## 86. A compound assignment to an assignment pattern (11.4.1, 10.8, 10.9)
+
+`'{a, b} += x` is illegal: by 11.4.1 the pattern is also an operand of `+`, where it has no type. A
+type-prefixed pattern of an integral type, `T'{a, b} += x`, is legal; Clotho refuses it as
+unsupported.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Assign.cpp`.
+
+## 87. Coverage option values the standard gives no range (19.7, 19.10, 19.5.3)
+
+A negative `goal` or `at_least` is legal, and a negative `at_least` covers every bin from the
+start. `auto_bin_max = 0` is legal and creates no automatic bins. In a covergroup definition
+Clotho refuses all of these as unsupported.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.

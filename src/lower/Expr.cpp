@@ -67,7 +67,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             // surrounding conversion resizes it to the assignment context.
             const slang::ConstantValue cv = fold_const(expr, Fold::Required);
             if (!cv.isInteger()) {
-                unsupported("non-integral string literal");
+                // A string literal is a packed array of bytes, and slang folds it to an integer.
+                internal_error("internal: a string literal that does not fold to an integer");
             }
             return b.constant(svint_to_ref(cv.integer(), lower_type(*expr.type)), l);
         }
@@ -116,7 +117,9 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             // (LRM 11.4.1 single-evaluation), read through whatever place that
             // bound: an lvalue, a concatenation, a string character.
             if (compound_read_ == nullptr) {
-                unsupported("LValueReference outside a compound assignment");
+                // slang makes an LValueReference only inside a compound assignment's
+                // right-hand side, and lower_compound_rhs binds it first.
+                internal_error("internal: an LValueReference outside a compound assignment");
             }
             const ir::Index v = (*compound_read_)(b, l);
             // A no-op for every lvalue shape except a struct member
@@ -346,7 +349,11 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             }
             const std::optional<ir::Index> v = lower_user_call(call, b);
             if (!v) {
-                unsupported("void function call used as an expression");
+                // LRM 13.4.1: "Function calls may be used as expressions unless of type
+                // void, which are statements"; LRM 13.5: "Tasks and void functions are
+                // called as statements within procedural blocks".
+                illegal("void function call used as an expression: only a nonvoid function call "
+                        "is an operand (LRM 13.4.1, 13.5)");
             }
             return *v;
         }
@@ -455,9 +462,8 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, ir::Builder& b) {
                 return b.binary(T::FEq, op, real_zero(u.operand(), b, l), l);
             default:
                 // Bitwise / reduction operators are illegal on reals (LRM
-                // Table 11-1); slang rejects them upstream.
-                unsupported("this unary operator is not legal on a real operand (LRM "
-                            "Table 11-1)");
+                // Table 11-1); slang rejects them upstream, so none arrives.
+                internal_error("internal: a bitwise or reduction operator on a real operand");
         }
     }
     switch (u.op) {
@@ -471,7 +477,8 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, ir::Builder& b) {
                 // TODO: fix upstream in slang — Type::isBooleanConvertible
                 // whitelists StringType, so UnaryLogicalNot binds with no
                 // diagnostic and reaches us.
-                unsupported("logical negation of a string is not legal (LRM Table 11-1)");
+                // Table 11-1: "! Unary logical negation operator: Integral, real, shortreal".
+                illegal("logical negation of a string is not legal (LRM Table 11-1)");
             }
             return b.unary(T::Lnot, op, l);
         case U::BitwiseAnd:
@@ -494,7 +501,7 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, ir::Builder& b) {
         }
         default:
             // ++ / -- returned above, and every other UnaryOperator has an arm.
-            unsupported("internal: unhandled unary operator");
+            internal_error("internal: unhandled unary operator");
     }
 }
 
@@ -560,7 +567,7 @@ ir::Index Lowerer::lower_short_circuit(const BinaryExpression& bin, ir::Builder&
             combine_tag = T::Limplies;
             break;
         default:
-            unsupported("internal: not a short-circuit operator"); // unreachable: see call site.
+            internal_error("internal: not a short-circuit operator"); // unreachable: see call site.
     }
 
     b.open_region();
@@ -679,11 +686,15 @@ ir::Index Lowerer::lower_real_binary(const BinaryExpression& bin, ir::Index lhs,
               bin.right().type->isFloating() ? b.binary(T::FNe, rhs, real_zero(bin.right(), b, l), l) : rhs;
             return b.binary(T::Lequiv, lp, rp, l);
         }
+        case B::CaseEquality:
+        case B::CaseInequality:
+            // Table 11-1: "=== !== Binary case equality operators: Any except real and
+            // shortreal". slang accepts them on reals with a warning.
+            illegal("case equality on a real operand is not legal (LRM Table 11-1)");
         default:
-            // %, bitwise, shifts, ===, ==? are illegal on reals (LRM Table
-            // 11-1); slang rejects them upstream.
-            unsupported("this binary operator is not legal on real operands (LRM Table "
-                        "11-1)");
+            // %, bitwise, shifts and ==? are illegal on reals (LRM Table 11-1), and slang
+            // rejects them upstream, so none arrives.
+            internal_error("internal: a binary operator on real operands that slang rejects");
     }
 }
 
@@ -746,7 +757,9 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, ir::Builder& b) {
         if (bin.left().kind != ExpressionKind::TypeReference || bin.right().kind != ExpressionKind::TypeReference ||
             (bin.op != B::Equality && bin.op != B::Inequality && bin.op != B::CaseEquality &&
              bin.op != B::CaseInequality)) {
-            unsupported("type() is only supported in an equality comparison with another type()");
+            // slang binds a type reference only as an operand of an equality
+            // comparison with another type reference.
+            internal_error("internal: a type() operand outside an equality comparison with another type()");
         }
         const bool matches = bin.left().as<TypeReferenceExpression>().targetType.isMatching(
           bin.right().as<TypeReferenceExpression>().targetType);
@@ -777,11 +790,15 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, ir::Builder& b) {
                 return b.binary(T::UGt, lhs, rhs, l);
             case B::GreaterThanEqual:
                 return b.binary(T::UGe, lhs, rhs, l);
+            case B::Add:
+                // slang accepts `s1 + s2` as a non-standard string concatenation. Table
+                // 11-1: "+ - * / ** Binary arithmetic operators: Integral, real, shortreal";
+                // Table 6-9 lists no arithmetic operator for strings.
+                illegal("the + operator is not legal on string operands (LRM Table 11-1, 6.16)");
             default:
                 // Only comparison, concatenation and replication apply to a
                 // string (LRM 6.16); slang rejects the rest upstream.
-                unsupported("this binary operator is not legal on string operands (LRM "
-                            "6.16)");
+                internal_error("internal: a binary operator on string operands that slang rejects");
         }
     }
     if (bin.left().type->isFloating() || bin.right().type->isFloating()) {
@@ -853,7 +870,7 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, ir::Builder& b) {
             // The three short-circuit operators returned at the top of this
             // function, and the other 25 BinaryOperator enumerators each have an
             // arm above, so this is an invariant rather than a gap.
-            unsupported("internal: unhandled binary operator");
+            internal_error("internal: unhandled binary operator");
     }
 }
 
@@ -1159,7 +1176,7 @@ ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::In
         }
         if (!above && !below) {
             // slang rejects a range with `$` at both ends (ValueRangeUnbounded).
-            unsupported("internal: an inside range with no bound");
+            internal_error("internal: an inside range with no bound");
         }
         return above ? *above : *below;
     }
@@ -1227,7 +1244,7 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, ir::Builder& b) {
                 if (vr.rangeKind != ValueRangeKind::Simple) {
                     // slang binds a tolerance range only over numeric bounds, which
                     // 11.4.13 defines the arithmetic of, so no string reaches one.
-                    unsupported("internal: a tolerance range over strings");
+                    internal_error("internal: a tolerance range over strings");
                 }
                 // A `$` side bounds nothing, as for a number (inside_real_range_pred).
                 std::optional<ir::Index> above;
@@ -1239,7 +1256,7 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, ir::Builder& b) {
                     below = b.binary(T::ULe, sel, lower_expr(vr.right(), b), l);
                 }
                 if (!above && !below) {
-                    unsupported("internal: an inside range with no bound");
+                    internal_error("internal: an inside range with no bound");
                 }
                 fold(above && below ? b.binary(T::Land, *above, *below, l) : (above ? *above : *below));
                 continue;
@@ -1251,7 +1268,7 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, ir::Builder& b) {
             fold(b.binary(T::Eq, sel, lower_expr(*m, b), l));
         }
         if (!have) {
-            unsupported("internal: an inside set with no members");
+            internal_error("internal: an inside set with no members");
         }
         return acc;
     }
@@ -1299,7 +1316,7 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, ir::Builder& b) {
     if (!have_acc) {
         // A range_list has at least one value_range (A.8.3), and every shape of
         // one either lands in the instruction or folds its own predicate.
-        unsupported("internal: an inside set with no members");
+        internal_error("internal: an inside set with no members");
     }
     return acc;
 }
@@ -1358,7 +1375,9 @@ ir::Index Lowerer::lower_range_select(const RangeSelectExpression& rs,
         }
         const std::optional<int32_t> lo = try_const_int(rs.left(), Fold::Required);
         if (!lo) {
-            unsupported("expected constant unpacked-array slice bounds");
+            // slang requires constant bounds in a range select of a fixed array and
+            // evaluates them; failing to fold them again is a bug.
+            internal_error("internal: an unpacked-array slice bound that does not fold to a constant");
         }
         const slang::ConstantRange base_range =
           rs.value().type->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>().range;
@@ -1381,7 +1400,8 @@ ir::Index Lowerer::lower_range_select(const RangeSelectExpression& rs,
         const std::optional<int32_t> left  = try_const_int(rs.left(), Fold::Required);
         const std::optional<int32_t> right = try_const_int(rs.right(), Fold::Required);
         if (!left || !right) {
-            unsupported("expected constant part-select bounds");
+            // slang requires constant part-select bounds and evaluates them.
+            internal_error("internal: a part-select bound that does not fold to a constant");
         }
         // translateIndex puts the left bound at the higher LSB offset for
         // either endianness (slang has already checked the select's
@@ -1509,8 +1529,8 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
     const bool     simple   = rs.getSelectionKind() == RangeSelectionKind::Simple;
     const bool     dynarr   = is_dyn_array(rs.value());
     if (simple && !dynarr) {
-        unsupported("internal: a fixed array's constant-bounds slice has a live ArrSlice "
-                    "view and should never reach position-wise copy");
+        internal_error("internal: a fixed array's constant-bounds slice has a live ArrSlice "
+                       "view and should never reach position-wise copy");
     }
     const ir::Ref  arr_ty   = lower_type(*rs.value().type);
     const ir::Ref  slice_ty = lower_type(*rs.type);
@@ -1526,8 +1546,10 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
         const std::optional<int32_t> lo = try_const_int(rs.left(), Fold::Required);
         const std::optional<int32_t> hi = try_const_int(rs.right(), Fold::Required);
         if (!lo || !hi) {
-            unsupported("expected constant dynamic-array slice bounds (LRM 7.5.1: `$` and a "
-                        "runtime bound there are queue-only)");
+            // slang requires constant bounds in a range select of a dynamic array
+            // (LRM 7.4.5: "The size of the part-select or slice shall be constant";
+            // only a queue slice takes run-time bounds, 7.10) and evaluates them.
+            internal_error("internal: a dynamic-array slice bound that does not fold to a constant");
         }
         n      = static_cast<uint32_t>(*hi - *lo + 1);
         idx_ty = make_int_type(32, false);
@@ -1620,7 +1642,8 @@ ir::Index Lowerer::array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Bu
     if (src.kind == ExpressionKind::Call) {
         const std::optional<ir::Index> cv = lower_user_call(src.as<CallExpression>(), b);
         if (!cv) {
-            unsupported("unpacked-array slice assignment from a void call");
+            // The source has an array type, so its call returns a value.
+            internal_error("internal: a call with an array type returned no value");
         }
         return *cv;
     }
@@ -1888,7 +1911,8 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
             return acc;
         }
         default:
-            unsupported("unsupported pattern");
+            // slang's other pattern kind is Invalid, which only an error leaves.
+            internal_error("internal: an invalid pattern kind");
     }
 }
 
@@ -1913,9 +1937,9 @@ ir::Inst::Tag Lowerer::pattern_cmp(CaseStatementCondition cond) {
 void Lowerer::lower_pattern_case(const slang::ast::PatternCaseStatement& c, ir::Builder& b) {
     using Check = slang::ast::UniquePriorityCheck;
     if (c.condition == CaseStatementCondition::Inside) {
-        // `case (x) matches inside` is not valid SV (matches and inside are
-        // mutually exclusive case forms); defend anyway.
-        unsupported("case ... matches inside is not supported");
+        // `case (x) matches inside` has no derivation from the grammar (A.6.7: matches
+        // and inside are separate case forms), so slang's parser never builds it.
+        internal_error("internal: a pattern case with the inside condition");
     }
     if (is_aggregate(*c.expr.type)) {
         // TODO: pattern case over an unpacked (aggregate) subject — no flat
@@ -2157,7 +2181,7 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
                 }
                 const std::optional<ir::Index> v = lower_user_call(call, b);
                 if (!v) {
-                    unsupported("handle-returning call used as an lvalue produced no value");
+                    internal_error("internal: a call with an array or queue type returned no value");
                 }
                 return *v;
             }
@@ -2195,8 +2219,9 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
                 unsupported("unsupported assignment target kind=ConditionalOp");
             }
             if (access == Access::Write) {
-                unsupported("a conditional operator is not a legal assignment target "
-                            "(LRM 11.4.11)");
+                // slang rejects a conditional operator as a write target ("expression is
+                // not assignable"), so none arrives.
+                internal_error("internal: a conditional operator as a write target");
             }
             const ir::Ref   cty  = lower_type(*expr.type);
             const ir::Index temp = make_canonical_agg_temp(cty, b, l);

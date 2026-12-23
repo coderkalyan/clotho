@@ -27,8 +27,16 @@ void Lowerer::report_once(Severity sev, std::string code, std::string msg, ir::S
     }
 }
 
+void Lowerer::illegal(std::string msg) {
+    throw LowerError{ ErrorReason::Illegal, std::move(msg), to_source_span(cur_range_) };
+}
+
 void Lowerer::unsupported(std::string msg) {
     throw LowerError{ ErrorReason::Unsupported, std::move(msg), to_source_span(cur_range_) };
+}
+
+void Lowerer::internal_error(std::string msg) {
+    throw LowerError{ ErrorReason::Internal, std::move(msg), to_source_span(cur_range_) };
 }
 
 void Lowerer::disabled(std::string msg) {

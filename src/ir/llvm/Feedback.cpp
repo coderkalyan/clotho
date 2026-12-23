@@ -26,13 +26,12 @@ void DesignEmitter::plan_feedback() {
             }
             std::fclose(f);
         } else {
-            throw BackendError{ ErrorReason::Unsupported,
-                                "--feedback-use: cannot read '" + config_.feedback_use + "'" };
+            throw BackendError{ ErrorReason::Invocation, "--feedback-use: cannot read '" + config_.feedback_use + "'" };
         }
         std::string                           error;
         std::optional<feedback::SavedProfile> parsed = feedback::parse_profile(text, error);
         if (!parsed) {
-            throw BackendError{ ErrorReason::Unsupported, "--feedback-use: '" + config_.feedback_use + "', " + error };
+            throw BackendError{ ErrorReason::Invocation, "--feedback-use: '" + config_.feedback_use + "', " + error };
         }
         saved = std::move(*parsed);
     }

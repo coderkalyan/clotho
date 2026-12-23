@@ -12,6 +12,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "ir/Codegen.h"
 #include "ir/Jit.h"
 
@@ -639,7 +640,8 @@ TEST_CASE("array query functions (LRM 20.7): dynamic array / queue runtime path"
 // one -- verified directly against clotho and unaffected by the runtime
 // path above (checkArguments / checkDim run during binding, before Clotho
 // ever lowers the call). Pinned here so a change to that boundary is caught.
-TEST_CASE("array query functions (LRM 20.7): an out-of-range dimension on a dynamic operand is a compile error") {
+// TODO(#167): LRM 20.7 returns 'x for an out-of-range dimension; slang rejects it.
+TEST_CASE("array query functions (LRM 20.7): an out-of-range dimension on a dynamic operand is unsupported") {
     const LowerResult r = lower_text(R"(
         module t;
             int d[];
@@ -649,8 +651,7 @@ TEST_CASE("array query functions (LRM 20.7): an out-of-range dimension on a dyna
             end
         endmodule
     )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("not a valid dimension") != std::string::npos);
+    clotho::test::check_error(r, ErrorReason::Unsupported, "not a valid dimension");
 }
 
 // A dimension argument that is not itself a compile-time constant cannot be
@@ -669,8 +670,14 @@ TEST_CASE("array query functions (LRM 20.7): a non-constant dimension argument o
             end
         endmodule
     )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("non-constant dimension argument") != std::string::npos);
+    clotho::test::check_error(r, ErrorReason::Unsupported, "non-constant dimension argument");
+}
+
+// LRM 20.7.1 makes this one constant dimension an error: it names a variable-sized
+// dimension other than the first.
+TEST_CASE("array query functions (LRM 20.7.1): a variable-sized inner dimension is illegal") {
+    const LowerResult r = lower_text("module t; int a[3][][5]; initial $display($size(a, 2)); endmodule");
+    clotho::test::check_error(r, ErrorReason::Illegal, "dynamically sized dimension");
 }
 
 // The `iff` guard (LRM 9.4.2.3) must be honored, not dropped: a posedge with the
