@@ -167,13 +167,12 @@ std::vector<uint32_t> Emitter::elem_handle_offsets(Ref elem_type, const DynElem&
     return out;
 }
 
-// Kind 0 is POD; kind 4 has managed string or container leaves.
 llvm::ConstantStruct* DesignEmitter::elem_ops_init(Ref elem_type) {
     if (const auto it = env_->elem_ops_inits.find(static_cast<uint32_t>(elem_type)); it != env_->elem_ops_inits.end()) {
         return it->second;
     }
     const DynElem   e       = elem_desc(elem_type);
-    uint32_t        kind    = 0;
+    uint32_t              kind        = rt_elem_pod;
     llvm::Constant* inner = llvm::Constant::getNullValue(raw_ptr_ty());
     llvm::Constant* leaves  = llvm::Constant::getNullValue(raw_ptr_ty());
     uint32_t        nleaves = 0;
@@ -181,9 +180,9 @@ llvm::ConstantStruct* DesignEmitter::elem_ops_init(Ref elem_type) {
     std::vector<uint32_t> key_shape_words;
     if (std::get<Type>(mod_.pool.get(elem_type)).kind == Type::Kind::Event) {
         // LRM Table 6-7. Event elements need per-slot construction (its own kind, not POD).
-        kind = 6;
+        kind = rt_elem_event;
     } else if (e.is_string) {
-        kind = 1;
+        kind = rt_elem_string;
     } else if (e.is_handle) {
         // gc_container_kind feeds both rt_gc_container::kind and rt_elem_ops::kind so they match.
         const Type& et = std::get<Type>(mod_.pool.get(elem_type));
@@ -206,7 +205,7 @@ llvm::ConstantStruct* DesignEmitter::elem_ops_init(Ref elem_type) {
                                                 llvm::ConstantArray::get(arr_ty, table),
                                                 "clotho.elem.leaves");
         nleaves      = static_cast<uint32_t>(table.size());
-        kind         = 4;
+        kind         = rt_elem_aggregate;
     }
     const std::vector<uint32_t> handle_offs = elem_handle_offsets(elem_type, e);
     llvm::Type* proto_ty = e.is_agg ? e.agg_ty : e.slot_ty;
@@ -301,8 +300,8 @@ void BodyEmitter::emit_handle_delete(llvm::Value* handle, Ref type) {
 }
 
 void BodyEmitter::lower_container_reset(Index i) {
-    const auto& p = ir_->payload(i).op_type;
-    emit_handle_delete(lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), p.type);
+    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
+    emit_handle_delete(lv_handle_ptr(dst, HandleUse::Mutate), dst.type);
 }
 
 // LRM 7.4.5, Table 7-1. Invalid nested-container accesses redirect to an emptied sink.
@@ -336,7 +335,7 @@ llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
         return s;
     };
     if (g.valid() != nullptr && !g.is_handle) {
-        throw BackendError{ "internal: bounds-checked place is not a container" };
+        throw BackendError{ ErrorReason::Internal, "internal: bounds-checked place is not a container" };
     }
     return g.pointer_or(b_, form, sink);
 }
@@ -344,6 +343,10 @@ llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
 // LRM 9.4.3, 9.4.2. Unconditional because container value is its contents, not a word.
 // Emitted before the mutation (no suspend between notify and mutate).
 void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
+    if (!silent_stores_) {
+        emit_event_net_hold();
+        holds_event_nets_ = true;
+    }
     if (lv.ref_wake_fn != nullptr) {
         // Ref-bound containers wake via the call's thunk on each mutation.
         if (!silent_stores_) {
@@ -365,7 +368,7 @@ void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
         return;
     }
     if (!lv.chg->wants(Edge::Any)) {
-        throw BackendError{ "internal: container change notifier with no any-change field" };
+        throw BackendError{ ErrorReason::Internal, "internal: container change notifier with no any-change field" };
     }
     fire_prop_notifier(lv, Edge::Any);
 }
@@ -385,7 +388,7 @@ void BodyEmitter::fire_prop_notifier(const LValueInfo& lv, Edge edge) {
 
 llvm::Constant* DesignEmitter::chg_shared_slot(uint32_t k) {
     if (sched_state_.chg_shared_gv == nullptr || k >= sched_state_.chg_shared_ty->getNumElements()) {
-        throw BackendError{ "internal: a design-wide change notifier with no event signal" };
+        throw BackendError{ ErrorReason::Internal, "internal: a design-wide change notifier with no event signal" };
     }
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
       sched_state_.chg_shared_ty, sym(sched_state_.chg_shared_gv), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(k) });
@@ -403,7 +406,7 @@ llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
     }
     if (lv.chg != nullptr && !lv.chg->wants(Edge::Any)) {
         // Table 9-2. Strings have no edges, only the any-change notifier.
-        throw BackendError{ "internal: string change notifier with no any-change field" };
+        throw BackendError{ ErrorReason::Internal, "internal: string change notifier with no any-change field" };
     }
     auto* snap = entry_alloca(str_slot_ty(), "chg.str");
     snap->setAlignment(llvm::Align(alignof(rt_string)));
@@ -471,7 +474,7 @@ void BodyEmitter::build_agg_elem_temps() {
         if (ir_->tag(i) != Inst::Tag::QueuePopBack && ir_->tag(i) != Inst::Tag::QueuePopFront) {
             continue;
         }
-        const DynElem e = design_.dynarr_elem(ir_->payload(i).op_type.type);
+        const DynElem e = design_.dynarr_elem(place_type(mod_, cur_fn_, *ir_, ir_->payload(i).op_type.op));
         if (e.is_agg) {
             auto* temp = entry_alloca(e.agg_ty, "q.pop.agg");
             emit_agg_proto_fill(temp, e);
@@ -519,7 +522,7 @@ void BodyEmitter::lower_dyn_array_new(Index i) {
     emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_new),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
-                    design_.elem_ops_global(da.array_type),
+                    design_.elem_ops_global(dst.type),
                     n,
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
@@ -533,7 +536,7 @@ void BodyEmitter::lower_dyn_array_new_init(Index i) {
     emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_new_copy),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
-                    design_.elem_ops_global(da.array_type),
+                    design_.elem_ops_global(dst.type),
                     n,
                     lv_handle_ptr(place(da.src, Access::Read), HandleUse::Read),
                     alloc_site_global(loc_text(i), "dynamic array") });
@@ -554,7 +557,7 @@ void BodyEmitter::lower_dyn_array_copy(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_dynarr_assign),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     lv_handle_ptr(place(da.arg, Access::Read), HandleUse::Read),
-                    design_.elem_ops_global(da.array_type),
+                    design_.elem_ops_global(dst.type),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
 
@@ -567,35 +570,34 @@ void BodyEmitter::lower_dyn_array_copy_queue(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_dynarr_assign_queue),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     lv_handle_ptr(place(da.arg, Access::Read), HandleUse::Read),
-                    design_.elem_ops_global(da.array_type),
+                    design_.elem_ops_global(dst.type),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
 
 // LRM 7.12.2.
 void BodyEmitter::lower_dyn_array_reverse(Index i) {
-    const auto& p = ir_->payload(i).op_type;
+    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_reverse),
-                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type) });
+                  { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type) });
 }
 
 void BodyEmitter::lower_dyn_array_sort(Index i, bool reversed) {
-    const auto&    p = ir_->payload(i).op_type;
-    const SortDesc d = dynarr_sort_desc(p.type);
+    const Guarded  dst = place(ir_->payload(i).op_type.op, Access::Create);
+    const SortDesc d   = dynarr_sort_desc(dst.type);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_sort),
-                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate),
-                    design_.elem_ops_global(p.type),
+                  { lv_handle_ptr(dst, HandleUse::Mutate),
+                    design_.elem_ops_global(dst.type),
                     b_.getInt32(d.kind),
                     b_.getInt32(d.width),
                     b_.getInt32(reversed ? 1 : 0) });
 }
 
 void BodyEmitter::lower_dyn_array_shuffle(Index i) {
-    const auto& p = ir_->payload(i).op_type;
     // rng_slot_ is non-null in every body.
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    b_.CreateCall(
-      RUNTIME_FN(rt_dynarr_shuffle),
-      { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type), rng_slot_ });
+    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
+    b_.CreateCall(RUNTIME_FN(rt_dynarr_shuffle),
+                  { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type), rng_slot_ });
 }
 
 // LRM 7.4.5.
@@ -662,11 +664,10 @@ void BodyEmitter::lower_queue_size(Index i) {
 void BodyEmitter::lower_queue_push(Index i, bool front) {
     const auto&   p     = ir_->payload(i).op_extra;
     const auto    qa    = ir_->extra_data<QueueArg>(p.extra);
-    const DynElem e     = design_.dynarr_elem(qa.queue_type);
-    llvm::Value*  ops   = design_.elem_ops_global(qa.queue_type);
-    const uint64_t bound_v = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
-    const Guarded  dst     = place(p.op, Access::Create);
-    llvm::Value*   bound   = queue_bound_of(dst, bound_v);
+    const Guarded dst   = place(p.op, Access::Create);
+    const DynElem e     = design_.dynarr_elem(dst.type);
+    llvm::Value*  ops   = design_.elem_ops_global(dst.type);
+    llvm::Value*  bound = queue_bound_of(dst);
     // Write barrier goes on the owning object (the container ABI carries no owner identity).
     // Only ops that add a reference are instrumented; relocations change no reference.
     emit_gc_container_barrier(dst);
@@ -676,18 +677,18 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
                       ops,
                       bound,
                       str_of(qa.arg),
-                      alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound_v)) });
+                      alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
         return;
     }
     if (e.is_agg || e.is_handle) {
-        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qa.arg, Access::Read))
+        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qa.arg, Access::Read), e.elem_type)
                                     : lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read);
         engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
                     { lv_handle_ptr(dst, HandleUse::Mutate),
                       ops,
                       bound,
                       src,
-                      alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound_v)) });
+                      alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
@@ -697,14 +698,13 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
                   ops,
                   bound,
                   scratch,
-                  alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound_v)) });
+                  alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
 }
 
 void BodyEmitter::lower_queue_pop(Index i, bool front) {
-    const auto&   p      = ir_->payload(i).op_type;
-    const DynElem e      = design_.dynarr_elem(p.type);
-    llvm::Value*  ops    = design_.elem_ops_global(p.type);
-    const Guarded qlv    = place(p.op, Access::Create);
+    const Guarded qlv    = place(ir_->payload(i).op_type.op, Access::Create);
+    const DynElem e      = design_.dynarr_elem(qlv.type);
+    llvm::Value*  ops    = design_.elem_ops_global(qlv.type);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_empty_pop_bounds_check(i, handle, qlv);
     if (e.is_string) {
@@ -758,40 +758,33 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
 
 void BodyEmitter::lower_queue_insert(Index i) {
     const auto&   p     = ir_->payload(i).op_extra;
-    const auto    qi    = ir_->extra_data<QueueInsertInfo>(p.extra);
-    const DynElem e     = design_.dynarr_elem(qi.queue_type);
-    llvm::Value*  ops   = design_.elem_ops_global(qi.queue_type);
+    const auto    qi     = ir_->extra_data<QueueInsertInfo>(p.extra);
     llvm::Value*  idx   = cast(must_of(qi.idx), 64, false);
-    const uint64_t bound_v = std::get<Type>(mod_.pool.get(qi.queue_type)).left;
-    const Guarded  qlv     = place(p.op, Access::Create);
-    llvm::Value*  bound = queue_bound_of(qlv, bound_v);
+    const Guarded qlv    = place(p.op, Access::Create);
+    const DynElem e      = design_.dynarr_elem(qlv.type);
+    llvm::Value*  ops    = design_.elem_ops_global(qlv.type);
+    llvm::Value*  bound  = queue_bound_of(qlv);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_gc_container_barrier(qlv);
     // Inserting at `size` is an append, so `[0, size]` is legal.
     emit_queue_bounds_check(i, handle, qi.idx, qlv, /*allow_append=*/true);
     if (e.is_string) {
-        engine_call(RUNTIME_FN(rt_queue_insert),
-                    { handle,
-                      ops,
-                      bound,
-                      idx,
-                      str_of(qi.val),
-                      alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
+        engine_call(
+          RUNTIME_FN(rt_queue_insert),
+          { handle, ops, bound, idx, str_of(qi.val), alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
         return;
     }
     if (e.is_agg || e.is_handle) {
-        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qi.val, Access::Read))
+        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qi.val, Access::Read), e.elem_type)
                                     : lv_handle_ptr(place(qi.val, Access::Read), HandleUse::Read);
-        engine_call(
-          RUNTIME_FN(rt_queue_insert),
-          { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
+        engine_call(RUNTIME_FN(rt_queue_insert),
+                    { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     lower_store(elem_scratch_lvalue(scratch, e), value_of(qi.val));
-    engine_call(
-      RUNTIME_FN(rt_queue_insert),
-      { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv, bound_v)) });
+    engine_call(RUNTIME_FN(rt_queue_insert),
+                { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
 }
 
 void BodyEmitter::lower_queue_delete_idx(Index i) {
@@ -801,12 +794,12 @@ void BodyEmitter::lower_queue_delete_idx(Index i) {
     const Guarded qlv    = place(p.op, Access::Existing);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_queue_bounds_check(i, handle, qa.arg, qlv, /*allow_append=*/false);
-    engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qa.queue_type), idx });
+    engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qlv.type), idx });
 }
 
-void BodyEmitter::lower_queue_delete_all(Index i) {
-    const auto& p = ir_->payload(i).op_type;
-    emit_handle_delete(lv_handle_ptr(place(p.op, Access::Existing), HandleUse::Mutate), p.type);
+void BodyEmitter::lower_container_delete_all(Index i) {
+    const Guarded box = place(ir_->payload(i).op_type.op, Access::Existing);
+    emit_handle_delete(lv_handle_ptr(box, HandleUse::Mutate), box.type);
 }
 
 void BodyEmitter::lower_queue_copy(Index i) {
@@ -814,13 +807,12 @@ void BodyEmitter::lower_queue_copy(Index i) {
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
     emit_gc_container_barrier(dst);
-    const uint64_t bound = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
     b_.CreateCall(RUNTIME_FN(rt_queue_assign),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
-                    design_.elem_ops_global(qa.queue_type),
-                    queue_bound_of(dst, bound),
-                    alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound)) });
+                    design_.elem_ops_global(dst.type),
+                    queue_bound_of(dst),
+                    alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
 }
 
 void BodyEmitter::lower_queue_copy_dynarr(Index i) {
@@ -828,21 +820,19 @@ void BodyEmitter::lower_queue_copy_dynarr(Index i) {
     const auto  qa = ir_->extra_data<QueueArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
     emit_gc_container_barrier(dst);
-    const uint64_t bound = std::get<Type>(mod_.pool.get(qa.queue_type)).left;
     b_.CreateCall(RUNTIME_FN(rt_queue_assign_dynarr),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
-                    design_.elem_ops_global(qa.queue_type),
-                    queue_bound_of(dst, bound),
-                    alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound)) });
+                    design_.elem_ops_global(dst.type),
+                    queue_bound_of(dst),
+                    alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
 }
 
 void BodyEmitter::lower_queue_append_range(Index i) {
     const auto& p     = ir_->payload(i).op_extra;
-    const auto  qs    = ir_->extra_data<QueueSliceInfo>(p.extra);
-    const uint64_t bound_v = std::get<Type>(mod_.pool.get(qs.queue_type)).left;
+    const auto     qs      = ir_->extra_data<QueueSliceInfo>(p.extra);
     const Guarded  dst     = place(p.op, Access::Create);
-    llvm::Value*   bound   = queue_bound_of(dst, bound_v);
+    llvm::Value*   bound   = queue_bound_of(dst);
     // LRM 7.10.1. An x or z bound makes the slice empty.
     llvm::Value* lo = select_index(value_of(qs.lo), type_of(qs.lo));
     llvm::Value* hi = select_index(value_of(qs.hi), type_of(qs.hi));
@@ -853,37 +843,36 @@ void BodyEmitter::lower_queue_append_range(Index i) {
     engine_call(RUNTIME_FN(rt_queue_append_range),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
                   lv_handle_ptr(place(qs.src, Access::Read), HandleUse::Read),
-                  design_.elem_ops_global(qs.queue_type),
+                  design_.elem_ops_global(dst.type),
                   bound,
                   lo,
                   hi,
-                  alloc_site_global(loc_text(i), "queue", queue_site_name(dst, bound_v)) });
+                  alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
 }
 
 // LRM 7.12.2.
 void BodyEmitter::lower_queue_reverse(Index i) {
-    const auto& p = ir_->payload(i).op_type;
+    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
     b_.CreateCall(RUNTIME_FN(rt_queue_reverse),
-                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type) });
+                  { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type) });
 }
 
 void BodyEmitter::lower_queue_sort(Index i, bool reversed) {
-    const auto&    p = ir_->payload(i).op_type;
-    const SortDesc d = dynarr_sort_desc(p.type);
+    const Guarded  dst = place(ir_->payload(i).op_type.op, Access::Create);
+    const SortDesc d   = dynarr_sort_desc(dst.type);
     b_.CreateCall(RUNTIME_FN(rt_queue_sort),
-                  { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate),
-                    design_.elem_ops_global(p.type),
+                  { lv_handle_ptr(dst, HandleUse::Mutate),
+                    design_.elem_ops_global(dst.type),
                     b_.getInt32(d.kind),
                     b_.getInt32(d.width),
                     b_.getInt32(reversed ? 1 : 0) });
 }
 
 void BodyEmitter::lower_queue_shuffle(Index i) {
-    const auto& p = ir_->payload(i).op_type;
     assert(rng_slot_ != nullptr && "shuffle needs an RNG");
-    b_.CreateCall(
-      RUNTIME_FN(rt_queue_shuffle),
-      { lv_handle_ptr(place(p.op, Access::Create), HandleUse::Mutate), design_.elem_ops_global(p.type), rng_slot_ });
+    const Guarded dst = place(ir_->payload(i).op_type.op, Access::Create);
+    b_.CreateCall(RUNTIME_FN(rt_queue_shuffle),
+                  { lv_handle_ptr(dst, HandleUse::Mutate), design_.elem_ops_global(dst.type), rng_slot_ });
 }
 
 std::pair<llvm::Value*, llvm::Value*> BodyEmitter::container_len_base(llvm::Value* handle, Ref type) {

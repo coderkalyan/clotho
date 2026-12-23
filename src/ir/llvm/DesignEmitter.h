@@ -68,7 +68,7 @@ private:
     DynElem dynarr_elem(Ref array_type);
     ContainerFmt container_fmt(Ref container_type);
 
-    // -- Garbage collection: rt_gc_* ABI mirrors (field order must match C) --
+    // -- Garbage collection --
 
     llvm::Constant* agg_proto_const(Ref type, llvm::Type* storage);
 
@@ -182,6 +182,11 @@ private:
 
     // -- Tasks --
 
+    // The members of awaiter_ty() after the timer; the last two only when park_claim_wanted().
+    static constexpr unsigned kParkHandle = 1;
+    static constexpr unsigned kParkSlot   = 2;
+    static constexpr unsigned kParkState  = 3;
+
     llvm::StructType* awaiter_ty();
 
     llvm::Function* enqueue_trampoline();
@@ -197,6 +202,8 @@ private:
     llvm::IntegerType* sta_word_ty();
 
     bool subscribed_statically(uint32_t k) const;
+
+    void classify_event_nets();
     bool waits_at_head(uint32_t k) const;
 
     void fill_instance_records(const std::vector<llvm::Function*>& procs);
@@ -398,6 +405,9 @@ private:
     llvm::Constant* slot_const(const SignalSlot& s);
 
     llvm::GlobalVariable* agg_sink_global(Ref type);
+
+    // Whether whole aggregates of two types that differ at most in z have the same bytes.
+    bool same_layout(Ref a, Ref b);
 
     // -- Leaves --
 

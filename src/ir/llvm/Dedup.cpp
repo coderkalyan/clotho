@@ -68,6 +68,7 @@ void DesignEmitter::report_dedup_stat() {
         put32(static_cast<uint32_t>(p.activation));
         put32(p.self_start ? 1u : 0u);
         put32(p.starts_after_procedures ? 1u : 0u);
+        put32(p.event_net ? 1u : 0u);
         for (const WaitEvent& w : p.wait_events) {
             canon_signal(w.signal);
             put32(static_cast<uint32_t>(w.edge));
@@ -430,12 +431,18 @@ void DesignEmitter::verify_shared_group(uint32_t g, SharedBody& rep) {
     if (resolve_ && first.span.valid()) {
         at = " (" + resolve_(first.span).where + ")";
     }
-    throw BackendError{ std::format("internal: the code shared by the instances of unit '{}' is not what instance '{}' "
+    throw BackendError{ ErrorReason::Internal,
+                        std::format("internal: the code shared by the instances of unit '{}' is not what instance '{}' "
                                     "lowers for itself\n  group {}{}, lowered once for '{}' and run by '{}' too\n{}"
                                     "  a fact of one instance is baked into code the others run: move it into the "
                                     "instance record, or taint the lowering (DesignEmitter::taint)",
-                                    unit, a.inst.path, sched_state_.group_unit_ordinal[g], at, tree_[rep.anchor].path,
-                                    a.inst.path, differs),
+                                    unit,
+                                    a.inst.path,
+                                    sched_state_.group_unit_ordinal[g],
+                                    at,
+                                    tree_[rep.anchor].path,
+                                    a.inst.path,
+                                    differs),
                         first.span };
 }
 
@@ -466,13 +473,21 @@ void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedBody& rep) {
     if (resolve_ && fu.span.valid()) {
         at = " (" + resolve_(fu.span).where + ")";
     }
-    throw BackendError{ std::format("internal: the code shared by the instances of unit '{}' is not what instance '{}' "
-                                    "lowers for itself\n  {} '{}'{}, lowered once for '{}' and run by '{}' too\n{}"
-                                    "  a fact of one instance is baked into code the others run: move it into the "
-                                    "instance record, add it to the family key (DesignEmitter::subroutine_key), or taint "
-                                    "the lowering (DesignEmitter::taint)",
-                                    unit, a.inst.path, fu.is_task ? "task" : "function", fu.name, at,
-                                    tree_[rep.anchor].path, a.inst.path, differs),
+    throw BackendError{ ErrorReason::Internal,
+                        std::format(
+                          "internal: the code shared by the instances of unit '{}' is not what instance '{}' "
+                          "lowers for itself\n  {} '{}'{}, lowered once for '{}' and run by '{}' too\n{}"
+                          "  a fact of one instance is baked into code the others run: move it into the "
+                          "instance record, add it to the family key (DesignEmitter::subroutine_key), or taint "
+                          "the lowering (DesignEmitter::taint)",
+                          unit,
+                          a.inst.path,
+                          fu.is_task ? "task" : "function",
+                          fu.name,
+                          at,
+                          tree_[rep.anchor].path,
+                          a.inst.path,
+                          differs),
                         fu.span };
 }
 

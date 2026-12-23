@@ -208,8 +208,8 @@ void Lowerer::finalize_sim_nets() {
         const NetType::NetKind kind       = sim.type->netKind;
         cur_range_                        = slang::SourceRange{ dominating.location, dominating.location };
         if (!is_modeled_net_kind(kind)) {
-            fail(std::string(kUnmodeledNetType) + ": the simulated net of '" + std::string(dominating.name) +
-                 "' (LRM 23.3.3.7) is " + std::string(sim.type->name));
+            unsupported(std::string(kUnmodeledNetType) + ": the simulated net of '" + std::string(dominating.name) +
+                        "' (LRM 23.3.3.7) is " + std::string(sim.type->name));
         }
 
         // The pull collect_scope_signals recorded is the owner's own.
@@ -217,7 +217,7 @@ void Lowerer::finalize_sim_nets() {
         if (const std::optional<int> pull = net_pull_value(kind)) {
             const auto scope = signal_scope_.find(net_u);
             if (scope == signal_scope_.end()) {
-                fail("internal: a simulated net's signal is in no instance scope");
+                internal_error("internal: a simulated net's signal is in no instance scope");
             }
             net_pull_[net_u] = PullInfo{
                 *pull, scope->second, module_.signal(static_cast<ir::Signal>(net_u)).loc, net_pull_strength(kind)
@@ -251,7 +251,7 @@ void Lowerer::finalize_sim_nets() {
 Lowerer::NetDelay Lowerer::net_delay_of(const NetSymbol& net) {
     const Expression* expr = single_delay_expr(*net.getDelay());
     if (expr == nullptr) {
-        fail(std::string(kNetDelayTriple));
+        unsupported(std::string(kNetDelayTriple));
     }
     NetDelay d{ expr, 1, 1 };
     if (tick_fs_ != 0) {
@@ -782,7 +782,7 @@ ir::InstanceScope* Lowerer::find_node(uint32_t id) {
 ir::InstanceScope* Lowerer::scope_node(uint32_t id) {
     ir::InstanceScope* node = find_node(id);
     if (node == nullptr) {
-        fail("internal: an instance scope is missing from the scope tree");
+        internal_error("internal: an instance scope is missing from the scope tree");
     }
     return node;
 }
@@ -938,7 +938,7 @@ ir::Index Lowerer::build_driver_slot_value(ir::Signal        net,
         // A packed vector or packed struct is integral and folds directly;
         // an unpacked array / unpacked struct net has no single packed plane.
         // TODO: per-element slots + a per-element resolver for unpacked nets.
-        fail("unpacked-array or unpacked-struct multiply-driven net is not supported");
+        unsupported("unpacked-array or unpacked-struct multiply-driven net is not supported");
     }
     const ir::Ref  net_ty = module_.signal(net).type;
     const uint32_t net_w  = module_.pool.layout(net_ty).width;
@@ -955,7 +955,7 @@ ir::Index Lowerer::build_driver_slot_value(ir::Signal        net,
         // TODO: dynamic-index / unpacked-array-element partial drivers (a
         // runtime-varying region needs a per-activation Z refill or a
         // per-element resolver).
-        fail("dynamic or unpacked-array partial driver of a multiply-driven net is not supported");
+        unsupported("dynamic or unpacked-array partial driver of a multiply-driven net is not supported");
     }
     if (module_.pool.layout(net_ty).domain != ir::Domain::Four) {
         // Not a gap: LRM 6.7.1 restricts a built-in net type's data type to a
@@ -966,7 +966,7 @@ ir::Index Lowerer::build_driver_slot_value(ir::Signal        net,
         // in collect_scope_signals. A 2-state MEMBER of a 4-state packed net
         // (`struct packed { bit [3:0] lo; logic [3:0] hi; }`) is a partial
         // driver of a 4-state net and takes the path below.
-        fail("internal: resolved net storage is not 4-state");
+        internal_error("internal: resolved net storage is not 4-state");
     }
     const uint32_t  region_w = reg.bit_hi - reg.bit_lo + 1;
     const ir::Index rhs      = b.convert(driven, make_int_type(region_w, true), false, l);
@@ -999,7 +999,7 @@ void Lowerer::reject_concat_resolved_driver(const Expression& lhs) {
         default:
             if (resolved_net_of(lhs)) {
                 // TODO: split a concatenation driver into per-net slot stores.
-                fail("concatenation driver of a multiply-driven net is not supported");
+                unsupported("concatenation driver of a multiply-driven net is not supported");
             }
     }
 }
@@ -1180,7 +1180,7 @@ void Lowerer::emit_wire_resolvers() {
                 // Wired-AND / wired-OR nets combine drivers by value, not by
                 // strength; mixing the two resolution models is not defined here.
                 // TODO: drive strengths on wand/wor nets (LRM 6.6.1-6.6.3).
-                fail("drive strengths on a wand/wor net are not supported");
+                unsupported("drive strengths on a wand/wor net are not supported");
             }
             std::vector<ir::Index> slot_vals;
             std::vector<uint16_t>  str_vec(strengths.begin(), strengths.end());
@@ -1375,7 +1375,7 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
     const uint16_t    strength = pack_strength(sym.getDriveStrength());
     const Expression& e        = sym.getAssignment();
     if (e.kind != ExpressionKind::Assignment) {
-        fail("malformed continuous assignment");
+        internal_error("internal: a continuous assignment whose expression is not an assignment");
     }
     const AssignmentExpression& a    = e.as<AssignmentExpression>();
     const Expression&           left = a.left();
@@ -1389,8 +1389,8 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
     if (delay_tc != nullptr && delay == nullptr) {
         // TODO: continuous-assign rise/fall/turn-off (vector-net transition)
         // delays, LRM 10.3.3 / 28.16.
-        fail("continuous assignment rise/fall/turn-off delays (assign #(a,b,c)) are "
-             "not supported");
+        unsupported("continuous assignment rise/fall/turn-off delays (assign #(a,b,c)) are "
+                    "not supported");
     }
 
     if (cur_pass_ == Pass::Classify) {
@@ -1431,8 +1431,8 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
           (left.kind == ExpressionKind::NamedValue || left.kind == ExpressionKind::HierarchicalValue) &&
           left.type->isIntegral() && !left.type->isUnpackedArray() && !is_aggregate(*left.type);
         if (!whole_scalar) {
-            fail("continuous assignment delay is only supported for a whole integral "
-                 "scalar target");
+            unsupported("continuous assignment delay is only supported for a whole integral "
+                        "scalar target");
         }
         if (const ValueSymbol* root = lvalue_root(left); root != nullptr && force_info_of(*root) != nullptr) {
             // TODO: a delayed continuous assignment onto a force-target variable. The
@@ -1444,7 +1444,7 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
             // delays every update of the assignment, and iverilog 13 takes the driver's
             // value at once. A net with a delayed driver is unaffected: its driver
             // stores into a slot the resolver folds under the force.
-            fail("continuous assignment delay on a force-target variable is not supported");
+            unsupported("continuous assignment delay on a force-target variable is not supported");
         }
         const ir::Index rhs   = lower_expr(a.right(), b);
         const ir::Index ticks = scaled_delay(*delay, b);
@@ -1787,7 +1787,7 @@ void Lowerer::join_pca_targets() {
                 const auto* twin = symbol_at_path(*body, m.path);
                 const auto* vs   = twin != nullptr ? twin->as_if<ValueSymbol>() : nullptr;
                 if (vs == nullptr) {
-                    fail("internal: an instance of a forced member's type lacks the member");
+                    internal_error("internal: an instance of a forced member's type lacks the member");
                 }
                 // The storage the member names, which a port can alias to its
                 // connection (an inout, or an input or output the parent binds,
@@ -1809,7 +1809,7 @@ void Lowerer::join_pca_targets() {
                     }
                     const auto scope = home != nullptr ? owners_->scopes.find(home) : owners_->scopes.end();
                     if (scope == owners_->scopes.end()) {
-                        fail("internal: a forced member's instance was not collected");
+                        internal_error("internal: a forced member's instance was not collected");
                     }
                     scope_id = scope->second.index;
                 }
@@ -2003,8 +2003,8 @@ void Lowerer::store_or_gate(const ForceInfo*     fi,
         // lvalue_root of the statement's lvalue cannot see. LRM 10.6.2 decides
         // the suppression when the deferred update commits, not when it is
         // armed, and store_nb_delay / store_nb_event carry no predicate.
-        fail("intra-assignment timing on a write to a force-target variable "
-             "is not supported");
+        unsupported("intra-assignment timing on a write to a force-target variable "
+                    "is not supported");
     }
     // Through a virtual interface handle, the state of the instance it names.
     const ir::Index handle = vif_handle_of(lv, b);
@@ -2041,11 +2041,16 @@ bool Lowerer::is_externally_driven_port(const ValueSymbol& sym) {
 const ValueSymbol* Lowerer::pca_target_var(const Expression& lhs, const char* verb) {
     const ValueSymbol* sym = force_target_var(lhs);
     if (sym == nullptr) {
-        fail(std::string(verb) + " is only supported on a whole integral variable "
-                                 "(LRM 10.6); nets, selects, and aggregates are not yet supported");
+        if (!lhs.type->isSingular()) {
+            illegal(std::string(verb) + " of an unpacked aggregate is illegal: the left-hand side \"shall be "
+                                        "a singular variable reference or a concatenation of variables\" "
+                                        "(LRM 10.6.1)");
+        }
+        unsupported(std::string(verb) + " is only supported on a whole integral or real variable "
+                                        "(LRM 10.6.1); a concatenation and other types are not yet supported");
     }
     if (is_externally_driven_port(*sym)) {
-        fail(std::string(verb) + " on an input or inout port variable is not supported");
+        unsupported(std::string(verb) + " on an input or inout port variable is not supported");
     }
     return sym;
 }
@@ -2063,11 +2068,24 @@ constexpr const char* kUnregisteredForce =
   "force that this top's procedural-block scan did not register is not supported (a cross-top "
   "hierarchical reference; inside a task or function, a force of a net or of a variable that no "
   "procedural block forces)";
+
+// A bit-select or part-select of a packed value, as opposed to an element of an
+// unpacked array or a member.
+bool selects_packed_bits(const Expression& e) {
+    switch (e.kind) {
+        case ExpressionKind::ElementSelect:
+            return e.as<ElementSelectExpression>().value().type->isIntegral();
+        case ExpressionKind::RangeSelect:
+            return e.as<RangeSelectExpression>().value().type->isIntegral();
+        default:
+            return false;
+    }
+}
 } // namespace
 
 void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, ir::Builder& b) {
     if (s.assignment.kind != ExpressionKind::Assignment) {
-        fail("malformed force/assign statement");
+        internal_error("internal: a force/assign statement whose expression is not an assignment");
     }
     const AssignmentExpression& a = s.assignment.as<AssignmentExpression>();
     const ir::SourceLoc         l = loc(s);
@@ -2076,10 +2094,18 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, ir::Builder&
         bool               is_net = false;
         const ValueSymbol* sym    = force_target(a.left(), &is_net);
         if (sym == nullptr && !stmt_force_site_.contains(&s)) {
-            fail("force of a bit-select or part-select of a variable is illegal (LRM 10.6.2; "
-                 "10.6.1 for assign); force is only supported on a whole variable/net or a "
-                 "constant bit/part-select of a net; a concatenation and an aggregate are not "
-                 "yet supported");
+            if (selects_packed_bits(a.left())) {
+                const ValueSymbol* root = lvalue_root(a.left());
+                const bool         net  = root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net;
+                if (!net || !packed_bit_range(a.left())) {
+                    illegal("force of a bit-select or part-select of a variable, or of a non-constant one of a "
+                            "net, is illegal: the left-hand side \"shall not be a bit-select or a part-select "
+                            "of a variable\", and a net's select is \"a constant bit-select\" or \"a constant "
+                            "part-select\" (LRM 10.6.2)");
+                }
+            }
+            unsupported("force is only supported on a whole variable/net or a constant bit/part-select of a "
+                        "net (LRM 10.6.2); a concatenation, an aggregate and other types are not yet supported");
         }
         if (is_net || stmt_force_site_.contains(&s)) {
             // Net force (LRM 10.6.2), whole or a constant bit/part-select: set the
@@ -2088,12 +2114,8 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, ir::Builder&
             // (emit_wire_resolvers). Track the RHS into `val` while active.
             const auto it = stmt_force_site_.find(&s);
             if (it == stmt_force_site_.end()) {
-                if (a.left().kind == ExpressionKind::NamedValue || a.left().kind == ExpressionKind::HierarchicalValue ||
-                    packed_bit_range(a.left())) {
-                    fail(kUnregisteredForce);
-                }
-                fail("force on a dynamic or non-constant net bit/part-select is not "
-                     "supported (only a constant select, LRM 10.6.2)");
+                // A select with no site was refused above, so this is a whole net.
+                unsupported(kUnregisteredForce);
             }
             const auto [net_u, idx]   = it->second;
             const NetForceSite& site  = net_force_sites_[net_u][idx];
@@ -2122,10 +2144,10 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, ir::Builder&
         if (fip == nullptr) {
             // The Classify scan registers every target of a force statement in this
             // top's procedural blocks. What is left is a target that scan never met.
-            fail(kUnregisteredForce);
+            unsupported(kUnregisteredForce);
         }
         if (is_externally_driven_port(*sym)) {
-            fail("force on an input or inout port variable is not supported");
+            unsupported("force on an input or inout port variable is not supported");
         }
         // Variable force: highest priority. Apply now unconditionally, then track
         // the RHS while this site stays the active force (last-force-wins).
@@ -2149,8 +2171,8 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, ir::Builder&
     const ValueSymbol* sym = pca_target_var(a.left(), "procedural continuous assign");
     ForceInfo*         fip = force_info_of(*sym);
     if (fip == nullptr) {
-        fail("procedural continuous assign on a hierarchical or cross-scope target "
-             "is not supported");
+        unsupported("procedural continuous assign on a hierarchical or cross-scope target "
+                    "is not supported");
     }
     ForceInfo&       fi = *fip;
     const ir::Signal v  = signal_of(*sym);
@@ -2191,8 +2213,8 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, ir::Buil
 
     if (is_net) {
         if (!s.isRelease) {
-            fail("deassign of a net is not legal (deassign applies to a variable's "
-                 "procedural continuous assignment, LRM 10.6.1)");
+            illegal("deassign of a net is not legal: \"The deassign procedural statement shall end an assign "
+                    "procedural continuous assignment to a variable\" (LRM 10.6.1)");
         }
         release_net(lv, *root, b, l);
         return;
@@ -2201,9 +2223,13 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, ir::Buil
     // Variable release / deassign.
     const ValueSymbol* sym = force_target_var(lv);
     if (sym == nullptr) {
-        fail(std::string(s.isRelease ? "release" : "deassign") +
-             " is only supported on a whole variable/net or a constant bit/part-"
-             "select of a net (LRM 10.6)");
+        if (!s.isRelease && !lv.type->isSingular()) {
+            illegal("deassign of an unpacked aggregate is illegal: an assign procedural continuous assignment "
+                    "takes \"a singular variable reference or a concatenation of variables\" (LRM 10.6.1)");
+        }
+        unsupported(std::string(s.isRelease ? "release" : "deassign") +
+                    " is only supported on a whole variable/net or a constant bit/part-"
+                    "select of a net (LRM 10.6)");
     }
     ForceInfo* fi = force_info_of(*sym);
     if (fi == nullptr) {
@@ -2244,8 +2270,11 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, ir::Bui
     if (lv.kind != ExpressionKind::NamedValue && lv.kind != ExpressionKind::HierarchicalValue) {
         const auto r = packed_bit_range(lv);
         if (!r) {
-            fail("release of a dynamic or non-constant net bit/part-select is not "
-                 "supported (only a constant select, LRM 10.6.2)");
+            if (selects_packed_bits(lv)) {
+                illegal("release of a non-constant net bit-select or part-select is illegal: only \"a constant "
+                        "bit-select\" or \"a constant part-select\" of a vector net is allowed (LRM 10.6.2)");
+            }
+            unsupported("release of this net select is not supported (only a constant select, LRM 10.6.2)");
         }
         rlo = r->first;
         rhi = r->second;
@@ -2266,7 +2295,7 @@ void Lowerer::release_net(const Expression& lv, const ValueSymbol& root, ir::Bui
             emit_report(b,
                         static_cast<uint32_t>(ir::Severity::Fatal),
                         banner,
-                        "release of part of an active force is not supported (LRM 10.6.2)",
+                        "release of part of an active force is not supported (LRM 10.6.2) [unsupported-construct]",
                         {},
                         l);
             b.finish(banner + "release", 1, l);
@@ -2345,14 +2374,14 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         if (resolved) {
             // TODO: multi-driver resolution of an unpacked-aggregate net —
             // WireRes folds packed planes only.
-            fail("multiple drivers on an aggregate net are not supported");
+            unsupported("multiple drivers on an aggregate net are not supported");
         }
         if (ns.getDelay() != nullptr) {
             // TODO: net declaration assignment delay on an unpacked
             // aggregate — emit_agg_store has no inertial-delay counterpart
             // (that needs a leaf-wise replay, like the intra-assignment
             // aggregate commit does for `<= #d`).
-            fail("a delay on an aggregate net declaration assignment is not supported");
+            unsupported("a delay on an aggregate net declaration assignment is not supported");
         }
         // A whole unpacked-struct / aggregate net initializer is a whole-object
         // continuous copy (one process on the source's sensitivity), the same
@@ -2374,8 +2403,8 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
     if (delay_tc != nullptr && delay == nullptr) {
         // TODO: net declaration assignment rise/fall/turn-off delays
         // (`wire #(a,b,c) w = ...;`) — same gap as `assign #(a,b,c)`.
-        fail("net declaration assignment rise/fall/turn-off delays (wire #(a,b,c) w = ...) "
-             "are not supported");
+        unsupported("net declaration assignment rise/fall/turn-off delays (wire #(a,b,c) w = ...) "
+                    "are not supported");
     }
     ir::Builder         b(module_);
     const ir::SourceLoc l = loc(*init);
@@ -2670,7 +2699,7 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
 // hold.
 Lowerer::GateTerm Lowerer::lower_gate_output(const Expression& conn) {
     if (conn.kind != ExpressionKind::Assignment) {
-        fail("malformed gate output terminal");
+        internal_error("internal: a gate output terminal that is not an assignment");
     }
     const Expression& lhs = conn.as<AssignmentExpression>().left();
     if (const auto term = gate_static_term(lhs, Fold::Required)) {
@@ -2681,7 +2710,7 @@ Lowerer::GateTerm Lowerer::lower_gate_output(const Expression& conn) {
     }
     // TODO: concatenation / part-select / unpacked-element gate output
     // lvalues (rare in netlists).
-    fail("unsupported gate output terminal");
+    unsupported("unsupported gate output terminal");
 }
 
 // A bit of a packed net or variable reached through packed-struct members and
@@ -2728,7 +2757,7 @@ std::optional<Lowerer::GateTerm> Lowerer::gate_packed_term(const Expression& lhs
 void Lowerer::lower_pull_source(const PrimitiveInstanceSymbol& gi, bool up) {
     const auto conns = gi.getPortConnections();
     if (conns.empty() || conns[0] == nullptr) {
-        fail("malformed pullup/pulldown terminal");
+        internal_error("internal: a pullup/pulldown source with no terminal");
     }
     // slang wraps the output terminal in an AssignmentExpression (lhs = source);
     // the driven net is its left().
@@ -2755,11 +2784,11 @@ void Lowerer::lower_pull_terminal(const Expression& term, bool up, uint8_t level
     }
     const ValueSymbol* root = lvalue_root(e);
     if (root == nullptr) {
-        fail("pullup/pulldown target must be a net");
+        unsupported("pullup/pulldown target must be a net");
     }
     const ValueSymbol& sym = canonical_value_symbol(*root);
     if (sym.kind != SymbolKind::Net) {
-        fail("pullup/pulldown target must be a net");
+        unsupported("pullup/pulldown target must be a net");
     }
     emit_pull_driver(sym, is_whole_net_lvalue(e) ? nullptr : &e, up, level, l, /*program_driver=*/false);
 }
@@ -2828,8 +2857,8 @@ void Lowerer::lower_unconnected_drive(const PortSymbol& p, bool up, bool program
         is_unpacked_array_type(sym.getType())) {
         // TODO: `unconnected_drive on an unconnected input variable, aggregate
         // or select port.
-        fail("`unconnected_drive on an unconnected input port that is not a whole packed net is not "
-             "supported");
+        unsupported("`unconnected_drive on an unconnected input port that is not a whole packed net is not "
+                    "supported");
     }
     emit_pull_driver(sym, nullptr, up, /*level=*/2, to_source_loc(p.location), program_driver);
 }
@@ -2847,7 +2876,7 @@ void Lowerer::lower_cmos_switch(const PrimitiveInstanceSymbol& gi) {
     if (conns.size() != 4 || conns[0] == nullptr || conns[1] == nullptr || conns[2] == nullptr ||
         conns[3] == nullptr || conns[0]->kind != ExpressionKind::Assignment) {
         // slang has already diagnosed a malformed terminal list.
-        fail("malformed cmos/rcmos terminal list");
+        internal_error("internal: malformed cmos/rcmos terminal list");
     }
     const Expression& left = conns[0]->as<AssignmentExpression>().left();
     if (cur_pass_ == Pass::Classify) {
@@ -2868,7 +2897,7 @@ void Lowerer::lower_cmos_switch(const PrimitiveInstanceSymbol& gi) {
         // TODO: cmos/rcmos rise/fall/turn-off delay triples #(a,b,c) (LRM 28.16)
         // — needs the per-transition delay selection Clotho has no
         // representation for. A single #d is lowered onto each half below.
-        fail("gate rise/fall/turn-off delays (#(a,b,c)) are not supported");
+        unsupported("gate rise/fall/turn-off delays (#(a,b,c)) are not supported");
     }
     const std::optional<ir::Signal> net = driver_net_of(left);
     if (!net) {
@@ -2877,7 +2906,7 @@ void Lowerer::lower_cmos_switch(const PrimitiveInstanceSymbol& gi) {
         // output, an interface modport proxy record_net_driver skips) would
         // silently lose one half, so it fails instead.
         // TODO: cmos/rcmos driving something other than a plain net.
-        fail("cmos/rcmos output must be a net");
+        unsupported("cmos/rcmos output must be a net");
     }
     const uint16_t      gate_strength = pack_strength(gi.getDriveStrength());
     const ir::SourceLoc l             = to_source_loc(gi.location);
@@ -3099,10 +3128,10 @@ void Lowerer::check_mos_switch_strength(const PrimitiveInstanceSymbol& gi, const
     if (all_strong || (!others && !weak_pull && (on_net->second.size() == 1 || uniform))) {
         return;
     }
-    fail("MOS switch '" + std::string(gi.primitiveType.name) +
-         "' shares its output net with another driver or a pull, and its output strength is not known to order "
-         "like strong there (LRM 28.13: it passes its data input's strength; LRM 28.14: a resistive switch "
-         "reduces it), which is not supported: Clotho has no strength on a net value");
+    unsupported("MOS switch '" + std::string(gi.primitiveType.name) +
+                "' shares its output net with another driver or a pull, and its output strength is not known to order "
+                "like strong there (LRM 28.13: it passes its data input's strength; LRM 28.14: a resistive switch "
+                "reduces it), which is not supported: Clotho has no strength on a net value");
 }
 
 void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
@@ -3130,7 +3159,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
             }
             const ValueSymbol* root = lvalue_root(conns[i]->as<AssignmentExpression>().left());
             if (root != nullptr && force_info_of(*root) != nullptr) {
-                fail("a gate or switch output on a force-target variable is not supported");
+                unsupported("a gate or switch output on a force-target variable is not supported");
             }
         }
     }
@@ -3156,7 +3185,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
         // one-pass driver-slot fold. Note that slang classifies only tran,
         // tranif0 and tranif1 as BiDiSwitch — rtran and rtranif0/rtranif1 are
         // Fixed — so this family must be recognized by name, not by kind.
-        fail("gate primitive '" + std::string(prim.name) + "' is not supported");
+        unsupported("gate primitive '" + std::string(prim.name) + "' is not supported");
     }
     const TimingControl* gate_delay_tc = gi.getDelay();
     const Expression*    gate_delay    = gate_delay_tc != nullptr ? single_delay_expr(*gate_delay_tc) : nullptr;
@@ -3164,14 +3193,14 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
         // TODO: gate rise/fall/turn-off delay triples #(a,b,c) (LRM 28.16) —
         // needs the per-transition delay selection Clotho has no representation
         // for. A single #d or #(d) delay is lowered below.
-        fail("gate rise/fall/turn-off delays (#(a,b,c)) are not supported");
+        unsupported("gate rise/fall/turn-off delays (#(a,b,c)) are not supported");
     }
     const uint16_t gate_strength = pack_strength(gi.getDriveStrength());
 
     const auto conns = gi.getPortConnections();
     if (conns.size() < 2) {
         // slang has already diagnosed a malformed terminal list.
-        fail("malformed gate terminal list");
+        internal_error("internal: malformed gate terminal list");
     }
 
     // NInput: terminal 0 is the output, the rest are inputs. NOutput (buf /
@@ -3240,7 +3269,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
                 // The inertial-delay store targets a whole signal; a gate driving
                 // one bit of a wider vector (`and #d (v[i], ...)`) has no whole-
                 // signal lvalue. TODO: bit-addressed gate output with a delay.
-                fail("gate delay is only supported for a whole scalar output");
+                unsupported("gate delay is only supported for a whole scalar output");
             }
             emit_gate_as_process(output, val, std::move(wait_events), b, loc, gate_delay);
         }

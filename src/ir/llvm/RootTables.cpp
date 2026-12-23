@@ -271,6 +271,7 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
         uint32_t        subs = 0;
     };
     std::vector<Row>      rows;
+    std::vector<llvm::Constant*> event_nets;
     std::vector<uint32_t> row_of(procs.size(), ~0u);
     std::vector<uint32_t> late;
     std::array<bool, 4>   rings{};
@@ -282,7 +283,7 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
     };
     std::vector<TraceRow>                     trace_rows;
     std::vector<std::vector<llvm::Constant*>> trace_entries(procs.size());
-    auto* const                               trace_entry_ty = llvm::StructType::get(ctx_, { ptr_ty, ptr_ty, i64, ptr_ty });
+    auto* const                               trace_entry_ty = rt_mirror_literal<rt_trace_entry>();
 
     // LRM 4.9.1, 4.7. One late row defers the entire schedule group.
     const auto starts_late = [&](uint32_t g) {
@@ -313,6 +314,10 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
                 continue;
             default:
                 break;
+        }
+        if (design_.sched_state_.event_net[k]) {
+            event_nets.push_back(design_.sched_flag_ptr(k));
+            continue;
         }
         Row row;
         row.wake = design_.sched_flag_ptr(k);
@@ -407,6 +412,13 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
             continue;
         }
         subscribed[g] = true;
+        if (design_.sched_state_.event_net[f]) {
+            for (const WaitEvent& w : design_.sched_state_.sched[g].events) {
+                design_.plan_static_subscribe(
+                  w.signal, static_cast<uint32_t>(w.edge), design_.sched_state_.wake_slot[f], 0);
+            }
+            continue;
+        }
         assert(row_of[g] != ~0u && "a group that subscribes is seeded");
         assert((!all[f].reactive_home || !design_.design_uses_reactive_ || design_.design_uses_reactive_cont_) &&
                "a continuous tag needs the continuous ring's strip");
@@ -578,6 +590,7 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
         return b_.CreateIntToPtr(b_.CreateOr(b_.CreatePtrToInt(h, i64), tag), ptr_ty);
     };
 
+    emit_event_net_seed(event_nets);
     count_loop(static_cast<uint32_t>(rows.size()), "seed", [&](llvm::Value* i) {
         llvm::Value* ramp = b_.CreateLoad(ptr_ty, row_field(i, 0));
         llvm::Value* wake = b_.CreateLoad(ptr_ty, row_field(i, 2));

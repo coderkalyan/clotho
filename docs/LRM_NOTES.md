@@ -642,16 +642,13 @@ statement, are performed in the order their statements were executed. The events
 triggers in the NBA region are such updates too, and trigger in the order the `->>`
 statements ran.
 
-A signal's own controls share a moment; a control on a select or an expression of it does
-not. `@(posedge c[0])`, a struct member, an array element or an operator expression is
-waited on through a net that Clotho synthesizes for it and drives with a continuous
-process (`event_signal`, `synth_event_net`; the wait engine detects edges on whole signals),
-and that net changes one step after the signal. Its records are released in a separate,
-later moment than those of `@(c)` and `@(posedge c)`, so `w <= @(posedge c[0]) 10;
-w <= @(posedge c) 20; c = 1;` ends with `w` 10 (the control on `c` released first, and
-the one on `c[0]` was created last), whichever statement was executed first, while
-`v <= @(posedge c) 10; v <= @(c) 20;` ends with `v` 20. The clauses do not say how soon
-an expression is noticed to have changed. iverilog 13 prints 10 for the first design too.
+A control on a select or an expression of a signal shares the moment of the signal's own
+controls: `@(posedge c[0])`, a struct member, an array element or an operator expression
+is evaluated at the change of its operand (`ir::Process::event_net`). So
+`w <= @(posedge c[0]) 10; w <= @(posedge c) 20; c = 1;` ends with `w` 20, the order the
+statements were executed, as `v <= @(posedge c) 10; v <= @(c) 20;` does. The clauses do
+not say how soon an expression is noticed to have changed. iverilog 13 notices a step
+later and prints 10 for the first design.
 
 So a plain NBA executed after a timed update was created wins over it, and one executed
 before commits before it. Both are decided by every reading. Two cases are not, and the
@@ -673,7 +670,7 @@ occurrence or a `#d` update is involved. Verilator 5.050 orders by source positi
 the `initial` blocks of the first case and its answer changes) and does not support
 `repeat (n) @e`. Neither decides, so the choice is Clotho's, made once.
 
-Code: `src/runtime/Scheduler.cpp` (`intra_ready_push`, `rt_intra_now`, `rt_intra_moment`), `src/ir/llvm/Events.cpp` (`emit_release_moment`, `emit_event_fire`, `emit_event_pend_drain`), `src/ir/llvm/Stores.cpp` (`emit_intra_nba_ordered`, `emit_nba_service`), `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("a plain NBA executed before the event commits before the update", "event-controlled updates commit in the order their events occurred", "a delayed update precedes an event-controlled one released in its instant", "updates released by one change keep the order of their statements", "an edge control on a select is a later moment than the signal's own", "nonblocking event triggers occur in the order they executed"). Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
+Code: `src/runtime/Scheduler.cpp` (`intra_ready_push`, `rt_intra_now`, `rt_intra_moment`), `src/ir/llvm/Events.cpp` (`emit_release_moment`, `emit_event_fire`, `emit_event_pend_drain`), `src/ir/llvm/Stores.cpp` (`emit_intra_nba_ordered`, `emit_nba_service`), `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("a plain NBA executed before the event commits before the update", "event-controlled updates commit in the order their events occurred", "a delayed update precedes an event-controlled one released in its instant", "updates released by one change keep the order of their statements", "an edge control on a select shares the moment of the signal's own", "nonblocking event triggers occur in the order they executed"). Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
 
 ## 52. An ambiguous strength against an unambiguous one at an equal level (28.12.3, 28.12.2)
 
@@ -1255,3 +1252,55 @@ reject `A.map() with (item + 1)` for an `int` array. Clotho keeps slang's types:
 literal without x or z bits is 2-state, so `1` is an `int`.
 
 Decided by the project owner. The types are slang's; `map` itself is not lowered (#63).
+
+## 82. A forking function in a `$strobe` or `$monitor` argument (13.4.4, 4.4.2.9)
+
+The standard does not say when such an argument is evaluated. Clotho evaluates it in the Postponed
+region, where no thread of an initial or always procedure makes the call and no side effect is
+allowed, so calling a function that forks there is an error.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+`tests/fork_test.cpp`.
+
+## 83. A forking function exported through DPI (13.4.4, 35.2.1, 35.7)
+
+Declaring the export is legal (35.7). No clause says which thread a call back from C belongs to: a
+subroutine call creates no thread (9.5), so it is the thread that called the import, and a fork there
+is legal when an initial or always procedure made that call. Clotho refuses the export as
+unsupported (#336).
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_roots`). Tests:
+`tests/fork_test.cpp`.
+
+## 84. `force` of an element of an unpacked array variable (10.6.2)
+
+`mem[1]` is a reference to a singular variable (18.8 uses the term for an array element), not a
+bit-select or part-select, so forcing it is legal. slang rejects it (#337).
+
+Ruled by the LRM judges (Inferred). Tests: `tests/force_release_test.cpp`.
+
+## 85. An assignment-pattern lvalue with a dynamically sized right-hand side (10.9, 7.6, 7.9.9)
+
+`'{a, b} = q` is legal for a queue or dynamic array `q`, and a count other than two is a run-time
+error that writes nothing, as for a fixed-size array target (7.6). With an associative array on the
+right it is illegal: its entries have keys and no positions. slang rejects the untyped form (#349);
+the typed form `T'{a, b} = q` runs without the count check (#380).
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`kGapErrors`). Tests:
+`tests/lower_test.cpp`.
+
+## 86. A compound assignment to an assignment pattern (11.4.1, 10.8, 10.9)
+
+`'{a, b} += x` is illegal: by 11.4.1 the pattern is also an operand of `+`, where it has no type. A
+type-prefixed pattern of an integral type, `T'{a, b} += x`, is legal; Clotho refuses it as
+unsupported.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Assign.cpp`.
+
+## 87. Coverage option values the standard gives no range (19.7, 19.10, 19.5.3)
+
+A negative `goal` or `at_least` is legal, and a negative `at_least` covers every bin from the
+start. `auto_bin_max = 0` is legal and creates no automatic bins. In a covergroup definition
+Clotho refuses all of these as unsupported.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.

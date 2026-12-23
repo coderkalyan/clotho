@@ -17,12 +17,6 @@ namespace {
 // x86-64 ELF. The layouts checked here are the same on every 64-bit target Clotho builds for.
 constexpr const char* kLayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
 
-struct WithArray {
-    uint32_t n;
-    uint8_t  bytes[5];
-    void*    p;
-};
-
 } // namespace
 
 TEST_CASE("a runtime function is declared with the LLVM type of its C declaration") {
@@ -43,14 +37,12 @@ TEST_CASE("a runtime function is declared with the LLVM type of its C declaratio
 }
 
 TEST_CASE("a struct mirror has the C struct's member types and layout") {
-    static_assert(rt_types::flat_member_count<rt_gc_frame>() == 6);
-    static_assert(rt_types::flat_member_count<WithArray>() == 7, "an array member counts once per element");
+    static_assert(rt_types::member_count<rt_gc_frame>() == 6);
+    static_assert(rt_types::member_count<rt_intra_rec>() == 5, "a struct member counts once");
 
     llvm::LLVMContext       ctx;
     const llvm::DataLayout  dl(kLayout);
-    llvm::StructType* frame = rt_types::mirror<rt_gc_frame, &rt_gc_frame::prev, &rt_gc_frame::next,
-                                               &rt_gc_frame::base, &rt_gc_frame::bytes, &rt_gc_frame::ran,
-                                               &rt_gc_frame::open>(ctx, dl, "clotho.gcframe");
+    llvm::StructType*       frame = rt_types::mirror<rt_gc_frame>(ctx, dl, "clotho.gcframe");
     auto* ptr = llvm::PointerType::getUnqual(ctx);
     auto* i8  = llvm::Type::getInt8Ty(ctx);
     CHECK(frame->getName() == "clotho.gcframe");
@@ -58,7 +50,8 @@ TEST_CASE("a struct mirror has the C struct's member types and layout") {
           llvm::ArrayRef<llvm::Type*>({ ptr, ptr, ptr, llvm::Type::getInt64Ty(ctx), i8, i8 }));
     CHECK(dl.getTypeAllocSize(frame) == sizeof(rt_gc_frame));
 
-    llvm::StructType* arr = rt_types::mirror<WithArray, &WithArray::n, &WithArray::bytes, &WithArray::p>(ctx, dl, "t");
-    CHECK(arr->getElementType(1) == llvm::ArrayType::get(i8, 5));
-    CHECK(dl.getStructLayout(arr)->getElementOffset(2) == offsetof(WithArray, p));
+    llvm::StructType* nested = rt_types::mirror<rt_intra_rec>(ctx, dl, "rec");
+    CHECK(nested->getElementType(0) == llvm::StructType::get(ctx, { ptr, ptr }));
+    CHECK(dl.getStructLayout(nested)->getElementOffset(rt_types::field_index<&rt_intra_rec::epoch>) ==
+          offsetof(rt_intra_rec, epoch));
 }

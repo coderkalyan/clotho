@@ -91,17 +91,20 @@ private:
 
     void emit_str_init(llvm::Value* slot);
 
-    // -- Garbage collection: rt_gc_* ABI mirrors (field order must match C) --
+    // -- Garbage collection --
 
-    // `prev` is field 0; emit_gc_frame_link stores through the node pointer directly.
-    static constexpr unsigned kGcFramePrev  = 0;
-    static constexpr unsigned kGcFrameNext  = 1;
-    static constexpr unsigned kGcFrameBase  = 2;
-    static constexpr unsigned kGcFrameBytes = 3;
-    static constexpr unsigned kGcFrameRan   = 4;
-    static constexpr unsigned kGcFrameOpen  = 5;
+    // The address of member `M` of the coroutine's rt_gc_frame.
+    template<auto M>
+    llvm::Value* gc_frame_field() {
+        return b_.CreateStructGEP(gc_frame_ty(), coro().gc_frame_node, rt_types::field_index<M>);
+    }
 
-    llvm::Value* gc_mut_ptr(GcMutField f, const char* nm);
+    // The address of member `M` of the current mutator.
+    template<auto M>
+    llvm::Value* gc_mut_ptr(const char* nm) {
+        return gc_mut_ptr_at(gc_mut_off(rt_types::field_index<M>), nm);
+    }
+    llvm::Value* gc_mut_ptr_at(uint32_t off, const char* nm);
     void emit_elem_init(const llvm::Constant* ops, llvm::Value* p);
     void emit_elem_copy(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
     void emit_elem_copy_aggregate(const llvm::Constant* ops, llvm::Value* dst, llvm::Value* src, llvm::Value* site);
@@ -211,8 +214,6 @@ private:
     RefActual ref_actual_arg(const Guarded& raw, Ref type);
 
     llvm::Value* ref_witness_chain(const RefActual& ra);
-
-    llvm::Value* ref_queue_bound(const Guarded& actual, Index actual_ix);
 
     llvm::Value* ref_actual_ptr(const Guarded& lv, Ref type);
 
@@ -443,13 +444,6 @@ private:
 
     llvm::Constant* cover_config_global();
 
-    static constexpr uint32_t kEventTrig    = 1;
-    static constexpr uint32_t kEventWaiters = 2;
-    static constexpr uint32_t kEventNextPend = 3;
-    static constexpr uint32_t kEventVcd     = 4;
-    static constexpr uint32_t kEventTrigId  = 5;
-    static constexpr uint32_t kEventPending = 6;
-
     static constexpr uint32_t kNodeNext   = 0;
     static constexpr uint32_t kNodePrev   = 1;
     static constexpr uint32_t kNodeHandle = 2;
@@ -463,7 +457,11 @@ private:
 
     llvm::Value* load_event_handle(Signal sig);
 
-    llvm::Value* event_field(llvm::Value* obj, uint32_t field);
+    // The address of member `M` of the rt_event at `obj`.
+    template<auto M>
+    llvm::Value* event_field(llvm::Value* obj) {
+        return b_.CreateStructGEP(event_obj_ty(), obj, rt_types::field_index<M>);
+    }
 
     llvm::Value* event_obj_for(Signal sig);
 
@@ -650,12 +648,20 @@ private:
     llvm::Function* active_next_fn();
     void            emit_thunk_return();
 
-    // Buffer selectors for rt_ring_overflow's diagnostic, in the order the runtime prints.
-    static constexpr uint32_t kRingActive      = 0;
-    static constexpr uint32_t kRingReactive    = 1;
-    static constexpr uint32_t kRingInactive    = 2;
-    static constexpr uint32_t kRingReInactive  = 3;
-    static constexpr uint32_t kRingWaitDynamic = 4;
+    void emit_thunk_end(uint32_t front);
+
+    // Event nets (EventNets.cpp).
+    const EventNetFns& event_net_fns();
+
+    void emit_event_net_call(LlvmBuilder& b, llvm::Value* wake);
+
+    void emit_event_net_visit(llvm::Value* wake, llvm::Value* old, llvm::BasicBlock* cont);
+
+    void emit_event_net_hold();
+
+    void emit_event_net_release();
+
+    void emit_event_net_seed(const std::vector<llvm::Constant*>& nets);
 
     void emit_ring_full_check(LlvmBuilder& b, llvm::Value* head_ptr, llvm::Value* tail, llvm::Value* ring);
 
@@ -852,9 +858,12 @@ private:
     // The source resolves through its own guard (agg_read_ptr) as the copy forms it.
     void emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at);
 
+    Ref copied_type(const AggCopyInfo& info, const LValueInfo& lv) const;
+
     // The image of an aggregate place, for a consumer that only reads it: the place
     // where it is valid and the type's power-on image (Table 7-1) where not.
-    llvm::Value* agg_read_ptr(const Guarded& g);
+    // `as` is the type whose layout the reader expects, which must be the place's.
+    llvm::Value* agg_read_ptr(const Guarded& g, Ref as);
 
     llvm::Value* agg_place_ptr(const Guarded& g, Ref type);
 
@@ -869,8 +878,6 @@ private:
         assert(result_rule(ir_->tag(i)) != ty::none && "a statement has no type");
         return member_.types[static_cast<uint32_t>(i)];
     }
-
-    Ref queue_elem_type(Index queue_lv);
 
     // -- Value / lvalue access --
 
@@ -987,7 +994,8 @@ private:
 
     void lower_queue_delete_idx(Index i);
 
-    void lower_queue_delete_all(Index i);
+    // `delete()` of a dynamic array or a queue.
+    void lower_container_delete_all(Index i);
 
     void lower_queue_copy(Index i);
 
@@ -1087,6 +1095,12 @@ private:
     llvm::Value* intra_pack_mm(const SignalSlot& s, Plane& rhs);
 
     void fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec);
+
+    // The address of member `M` of the header of the deferred store's record at `rec`.
+    template<auto M>
+    llvm::Value* intra_header(llvm::Value* rec) {
+        return b_.CreateStructGEP(rt_mirror_literal<rt_intra_rec>(), rec, rt_types::field_index<M>);
+    }
 
     void fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec);
 
@@ -1875,7 +1889,11 @@ private:
 
     llvm::Value* proc_arg();
 
-    llvm::Value* pcb_field(llvm::Value* pcb, uint32_t field);
+    // The address of member `M` of the rt_proc at `pcb`.
+    template<auto M>
+    llvm::Value* pcb_field(llvm::Value* pcb) {
+        return b_.CreateStructGEP(pcb_ty(), pcb, rt_types::field_index<M>);
+    }
 
     llvm::Value* proc_pcb_slot(uint32_t proc_index);
 
@@ -2007,6 +2025,9 @@ private:
     // Whether the body is subscribed statically (subscribed_statically).
     // emit_arm_wake_word asserts it is not: its entry would wake the body at the park.
     bool static_sub_body_ = false;
+
+    // The instruction being lowered told the waiters of a container it has yet to change.
+    bool holds_event_nets_ = false;
 
     // -- The LLVM function and what it is passed --
 

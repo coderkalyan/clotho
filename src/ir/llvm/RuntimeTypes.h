@@ -21,7 +21,10 @@ namespace clotho::ir::backend::rt_types {
 template <class>
 inline constexpr bool kUnsupported = false;
 
-// The LLVM type of a value of C type `T` in memory: a struct member or an array element.
+template<class S>
+llvm::StructType* literal_struct(llvm::LLVMContext& ctx);
+
+// The LLVM type of a value of C type `T` in memory, as a struct member.
 template <class T>
 llvm::Type* storage_type(llvm::LLVMContext& ctx) {
     using U = std::remove_cv_t<T>;
@@ -38,10 +41,10 @@ llvm::Type* storage_type(llvm::LLVMContext& ctx) {
         return llvm::Type::getDoubleTy(ctx);
     } else if constexpr (std::is_same_v<U, float>) {
         return llvm::Type::getFloatTy(ctx);
-    } else if constexpr (std::is_bounded_array_v<U>) {
-        return llvm::ArrayType::get(storage_type<std::remove_extent_t<U>>(ctx), std::extent_v<U>);
+    } else if constexpr (std::is_class_v<U>) {
+        return literal_struct<U>(ctx);
     } else {
-        static_assert(kUnsupported<U>, "a mirrored member must be a scalar, a pointer or an array of those");
+        static_assert(kUnsupported<U>, "a mirrored member must be a scalar, a pointer or a struct");
         return nullptr;
     }
 }
@@ -92,94 +95,165 @@ llvm::FunctionCallee declare(llvm::Module& mod, llvm::StringRef name) {
     return mod.getOrInsertFunction(name, ty);
 }
 
-template <class M>
+// An initializer that converts to the type of any member of `S` but an array.
+template<class S>
+struct AnyInit {
+    template<class T>
+        requires(!std::is_same_v<T, S>)
+    constexpr operator T()
+      const noexcept; // NOLINT(google-explicit-constructor): never defined, only used in unevaluated contexts
+};
+
+template<class S, size_t... I>
+constexpr bool initializable_with(std::index_sequence<I...>) {
+    return requires { S{ (static_cast<void>(I), AnyInit<S>{})... }; };
+}
+
+inline constexpr size_t max_members = 16;
+
+// The number of members of `S`: the most initializers it takes. One more than max_members stands
+// for any greater number.
+template<class S, size_t N = max_members + 1>
+constexpr size_t member_count() {
+    if constexpr (initializable_with<S>(std::make_index_sequence<N>{})) {
+        return N;
+    } else {
+        return member_count<S, N - 1>();
+    }
+}
+
+// Calls `f` with every member of `s`, in declaration order. A struct with an array member does not
+// compile: its count includes the array's elements.
+template<class S, class F>
+constexpr auto with_members(const S& s, F f) {
+    constexpr size_t n = member_count<S>();
+    static_assert(n <= max_members, "a struct this large needs another case here");
+    if constexpr (n == 1) {
+        const auto& [m0] = s;
+        return f(m0);
+    } else if constexpr (n == 2) {
+        const auto& [m0, m1] = s;
+        return f(m0, m1);
+    } else if constexpr (n == 3) {
+        const auto& [m0, m1, m2] = s;
+        return f(m0, m1, m2);
+    } else if constexpr (n == 4) {
+        const auto& [m0, m1, m2, m3] = s;
+        return f(m0, m1, m2, m3);
+    } else if constexpr (n == 5) {
+        const auto& [m0, m1, m2, m3, m4] = s;
+        return f(m0, m1, m2, m3, m4);
+    } else if constexpr (n == 6) {
+        const auto& [m0, m1, m2, m3, m4, m5] = s;
+        return f(m0, m1, m2, m3, m4, m5);
+    } else if constexpr (n == 7) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6);
+    } else if constexpr (n == 8) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6, m7] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6, m7);
+    } else if constexpr (n == 9) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6, m7, m8);
+    } else if constexpr (n == 10) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9);
+    } else if constexpr (n == 11) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10);
+    } else if constexpr (n == 12) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11);
+    } else if constexpr (n == 13) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12);
+    } else if constexpr (n == 14) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13);
+    } else if constexpr (n == 15) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14);
+    } else if constexpr (n == 16) {
+        const auto& [m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15] = s;
+        return f(m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15);
+    }
+}
+
+template<class S>
+inline constexpr S zero{};
+
+template<class M>
 struct MemberOf;
 
-template <class S, class T>
+template<class S, class T>
 struct MemberOf<T S::*> {
     using Owner = S;
-    using Type  = T;
 };
 
-// An initializer that converts to any scalar or pointer, but not to an array, so aggregate
-// initialization with it brace-elides arrays element by element.
-struct AnyInit {
-    template <class T>
-    constexpr operator T() const noexcept; // NOLINT(google-explicit-constructor): never defined, only used in unevaluated contexts
-};
-
-template <class S, size_t... I>
-constexpr bool initializable_with(std::index_sequence<I...>) {
-    return requires { S{ (static_cast<void>(I), AnyInit{})... }; };
+template<auto M>
+constexpr unsigned index_of() {
+    constexpr const auto& s = zero<typename MemberOf<decltype(M)>::Owner>;
+    return with_members(s, [&](const auto&... m) {
+        unsigned index = 0;
+        (void)((static_cast<const void*>(&m) == static_cast<const void*>(&(s.*M)) || (++index, false)) || ...);
+        return index;
+    });
 }
 
-// The most initializers aggregate initialization of `S` accepts: its scalar members, each array
-// member counted as its number of elements.
-template <class S, size_t Lo = 0, size_t Hi = 1024>
-constexpr size_t flat_member_count() {
-    if constexpr (Lo == Hi) {
-        return Lo;
-    } else {
-        constexpr size_t mid = (Lo + Hi + 1) / 2;
-        if constexpr (initializable_with<S>(std::make_index_sequence<mid>{})) {
-            return flat_member_count<S, mid, Hi>();
-        } else {
-            return flat_member_count<S, Lo, mid - 1>();
-        }
-    }
+// The place of member `M` in its struct's mirror, for a GEP or a constant's operand.
+template<auto M>
+inline constexpr unsigned field_index = index_of<M>();
+
+template<class S>
+auto field_types(llvm::LLVMContext& ctx) {
+    return with_members(zero<S>, [&](const auto&... m) {
+        return std::array<llvm::Type*, sizeof...(m)>{ storage_type<std::remove_cvref_t<decltype(m)>>(ctx)... };
+    });
 }
 
-template <class T>
-constexpr size_t flat_count() {
-    if constexpr (std::is_bounded_array_v<T>) {
-        return std::extent_v<T> * flat_count<std::remove_extent_t<T>>();
-    } else {
-        return 1;
-    }
+template<class S>
+llvm::StructType* literal_struct(llvm::LLVMContext& ctx) {
+    return llvm::StructType::get(ctx, field_types<S>(ctx));
 }
 
-template <class S, auto... Members>
-llvm::StructType* build_mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llvm::StringRef name,
-                               bool literal) {
+template<class S>
+void check_mirror(const llvm::DataLayout& dl, llvm::StructType* st) {
     static_assert(std::is_standard_layout_v<S> && std::is_trivially_default_constructible_v<S> &&
                     std::is_aggregate_v<S>,
                   "a mirrored struct is a plain C struct");
-    static_assert((std::is_same_v<typename MemberOf<decltype(Members)>::Owner, S> && ...),
-                  "every member listed belongs to the struct mirrored");
-    static_assert((flat_count<typename MemberOf<decltype(Members)>::Type>() + ...) == flat_member_count<S>(),
-                  "the members listed are not all of the struct's members");
-    const std::array<llvm::Type*, sizeof...(Members)> fields{
-        storage_type<typename MemberOf<decltype(Members)>::Type>(ctx)...
-    };
-    llvm::StructType* st = literal ? llvm::StructType::get(ctx, fields)
-                                   : llvm::StructType::create(ctx, fields, name);
-
-    const S                                                         probe{};
-    const auto*                                                     base = reinterpret_cast<const char*>(&probe);
-    [[maybe_unused]] const std::array<uint64_t, sizeof...(Members)> offsets{
-        static_cast<uint64_t>(reinterpret_cast<const char*>(&(probe.*Members)) - base)...
-    };
     [[maybe_unused]] const llvm::StructLayout* layout = dl.getStructLayout(st);
     assert(layout->getSizeInBytes() == sizeof(S) && "the mirror's size differs from the C struct's");
-    for (size_t k = 0; k < offsets.size(); ++k) {
-        assert(layout->getElementOffset(static_cast<unsigned>(k)) == offsets[k] &&
-               "a mirror member's offset differs from the C struct's (members out of order?)");
-    }
+    with_members(zero<S>, [&](const auto&... m) {
+        unsigned   k     = 0;
+        const auto check = [&]<class T>(const T& member) {
+            [[maybe_unused]] const auto offset =
+              reinterpret_cast<const char*>(&member) - reinterpret_cast<const char*>(&zero<S>);
+            assert(layout->getElementOffset(k) == static_cast<uint64_t>(offset) &&
+                   "a mirror member's offset differs from the C struct's");
+            ++k;
+            if constexpr (std::is_class_v<T>) {
+                check_mirror<T>(dl, literal_struct<T>(st->getContext()));
+            }
+        };
+        (check(m), ...);
+    });
+}
+
+// The LLVM struct `name` mirroring C struct `S`. Its layout on `dl` is checked against the host
+// compiler's layout of `S` when it is built.
+template<class S>
+llvm::StructType* mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llvm::StringRef name) {
+    llvm::StructType* st = llvm::StructType::create(ctx, field_types<S>(ctx), name);
+    check_mirror<S>(dl, st);
     return st;
 }
 
-// The LLVM struct `name` mirroring C struct `S`. `Members` must be every member of `S`, as
-// pointers to members, in declaration order. The member list is checked at compile time, and the
-// layout on `dl` against the host compiler's layout of `S` when the mirror is built.
-template <class S, auto... Members>
-llvm::StructType* mirror(llvm::LLVMContext& ctx, const llvm::DataLayout& dl, llvm::StringRef name) {
-    return build_mirror<S, Members...>(ctx, dl, name, /*literal=*/false);
-}
-
 // Same checks as `mirror`, returning an unnamed literal struct type.
-template <class S, auto... Members>
+template<class S>
 llvm::StructType* mirror_literal(llvm::LLVMContext& ctx, const llvm::DataLayout& dl) {
-    return build_mirror<S, Members...>(ctx, dl, "", /*literal=*/true);
+    llvm::StructType* st = literal_struct<S>(ctx);
+    check_mirror<S>(dl, st);
+    return st;
 }
 
 } // namespace clotho::ir::backend::rt_types

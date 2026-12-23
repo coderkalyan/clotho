@@ -20,7 +20,7 @@ Emitter::NbaTarget Emitter::nba_target(const Ir& ir, Index lv) const {
         return { ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal, r.whole };
     }
     if (ir.tag(r.root) != Inst::Tag::Signal) {
-        throw BackendError{ "unsupported nonblocking-assignment lvalue" };
+        throw BackendError{ ErrorReason::Unsupported, "unsupported nonblocking-assignment lvalue" };
     }
     return { ir.payload(r.root).signal, r.whole };
 }
@@ -230,9 +230,8 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
             if (std::find(handle_nba_sigs_.begin(), handle_nba_sigs_.end(), t.sig) ==
                 handle_nba_sigs_.end()) {
                 handle_nba_sigs_.push_back(t.sig);
-                // Container type comes from the op, not the signal: the signal may be an array of containers.
-                handle_nba_types_.push_back(
-                  ir.extra_data<QueueArg>(ir.payload(idx).op_extra.extra).queue_type);
+                // The type of the container written, not the signal's: the signal may be an array of containers.
+                handle_nba_types_.push_back(place_type(mod_, nullptr, ir, ir.payload(idx).op_extra.op));
             }
             continue;
         }
@@ -276,7 +275,8 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
                 const NbaHold hold        = nba_hold_of(ir, idx);
                 const auto [it, inserted] = arr_hold_.try_emplace(static_cast<uint32_t>(t.sig), hold);
                 if (!inserted && it->second != hold) {
-                    throw BackendError{ "internal: the writers of one member name different force state" };
+                    throw BackendError{ ErrorReason::Internal,
+                                        "internal: the writers of one member name different force state" };
                 }
             }
             continue;
@@ -444,7 +444,8 @@ void BodyEmitter::block_register(Signal sig, const llvm::APInt& mask, bool dynam
     } else {
         // Writes to one signal in a block agree on the hold (store_or_gate gates them in the frontend).
         if (it->hold != nba_hold_) {
-            throw BackendError{ "internal: gated and ungated nonblocking writes to one signal in one block" };
+            throw BackendError{ ErrorReason::Internal,
+                                "internal: gated and ungated nonblocking writes to one signal in one block" };
         }
         it->dynamic = it->dynamic || dynamic;
         if (!dynamic) {
@@ -593,7 +594,7 @@ llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
     const auto nonzero = [&](Signal sig) {
         const SignalSlot& g = design_.slot_of(sig);
         if (g.four_state) {
-            throw BackendError{ "internal: a force or assign state signal is 4-state" };
+            throw BackendError{ ErrorReason::Internal, "internal: a force or assign state signal is 4-state" };
         }
         llvm::Value* v = b_.CreateLoad(int_ty(g.width), b_.CreateStructGEP(g.slot_ty, storage_ptr(g), 0));
         return b_.CreateICmpNE(v, zero(g.width));
@@ -739,6 +740,7 @@ llvm::Value* BodyEmitter::emit_nba_any_staged() {
 void BodyEmitter::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t region) {
     assert(design_.recording_ == nullptr && "the whole-design NBA commit is code of root, never of a shared unit");
     emit_trace_nba_pass(true, region);
+    emit_event_net_hold();
     auto*      ptr_ty   = llvm::PointerType::getUnqual(ctx_);
     const bool uses_vcd = design_uses_vcd();
     if (!design_.block_commits_.empty()) {
@@ -806,10 +808,11 @@ void BodyEmitter::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32
     if (design_.design_uses_nb_events_) {
         emit_event_pend_drain(wheel);
     }
+    emit_event_net_release();
     emit_trace_nba_pass(false, region);
 }
 
-// Header layout (fields 0-5): rt_timer, idx (routes fire), seq, count (#d vs @e countdown), epoch (inertial).
+// Field 0 is the rt_intra_rec header.
 // Tail layout: scalar { iMM, [iW z], [iW mask] }; array { same, ptr mm_ptr, [ptr z_ptr] };
 // aggregate { ptr dst, i32 nbytes, [i32 pad], [maxb x i8] payload, [maxb x i8] mask }.
 // An array element or aggregate leaf carries the destination pointer resolved at execution time (LRM 9.4.5).
@@ -829,14 +832,13 @@ bool DesignEmitter::intra_rec_rooted(const SignalSlot& s) {
 
 // A pad aligns the payload so the collector can scan the handle at a word boundary (intra_agg_payload).
 uint32_t DesignEmitter::intra_agg_payload(const SignalSlot& s) {
-    return intra_rec_rooted(s) ? 9 : 8;
+    return intra_rec_rooted(s) ? 4 : 3;
 }
 
 llvm::StructType* DesignEmitter::intra_rec_ty(const SignalSlot& s) {
     auto*                    ptr = raw_ptr_ty();
     auto*                    i32 = b_.getInt32Ty();
-    auto*                    i64 = b_.getInt64Ty();
-    std::vector<llvm::Type*> f   = { ptr, ptr, i32, i32, i32, i64 };
+    std::vector<llvm::Type*> f   = { rt_mirror_literal<rt_intra_rec>() };
     if (s.is_agg) {
         auto* bytes = llvm::ArrayType::get(b_.getInt8Ty(), agg_max_leaf_bytes(s.ir_type));
         f.push_back(ptr);
@@ -877,7 +879,7 @@ llvm::StructType* DesignEmitter::intra_rec_ty(const SignalSlot& s) {
 }
 
 uint32_t Emitter::intra_rec_mask(const SignalSlot& s) const {
-    return s.has_z ? 8 : 7;
+    return s.has_z ? 3 : 2;
 }
 
 uint32_t Emitter::intra_rec_mm_ptr(const SignalSlot& s) const {
@@ -1187,14 +1189,10 @@ void BodyEmitter::emit_handle_whole_nba(Index i) {
                                            { handle_id_value(dlv.sig), b_.getInt32(strd) });
     b_.CreateAlignedStore(lv_handle_ptr(dlv, HandleUse::Place), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
-    const auto   hsz    = env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(qa.queue_type));
+    const auto   hsz    = env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(dlv.type));
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(hsz), llvm::MaybeAlign{ 1 });
-    const auto qbound = is_queue_type(qa.queue_type) ? std::get<Type>(mod_.pool.get(qa.queue_type)).left : 0;
-    emit_handle_assign(staged,
-                       lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
-                       qa.queue_type,
-                       loc_text(i),
-                       queue_site_name(dlv, qbound));
+    emit_handle_assign(
+      staged, lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read), dlv.type, loc_text(i), queue_site_name(dlv));
     if (design_.slot_of(dlv.sig).vif_rec) {
         b_.CreateAlignedStore(
           record_ptr(design_.slot_of(dlv.sig), dlv.vif_ctx), b_.CreateStructGEP(rt, rec, 2), llvm::Align{ 1 });
@@ -1375,7 +1373,7 @@ llvm::StructType* DesignEmitter::agg_rec_ty(const SignalSlot& s) {
 // LRM 7.4.5: an invalid input returns the type's default; an invalid output writes nowhere.
 llvm::Value* BodyEmitter::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     emit_bounds_reports(g, /*is_write=*/dir != ArgDir::In);
-    return dir == ArgDir::In ? agg_read_ptr(g) : agg_place_ptr(g, type);
+    return dir == ArgDir::In ? agg_read_ptr(g, type) : agg_place_ptr(g, type);
 }
 
 void BodyEmitter::emit_agg_nba(const LValue& lv, Plane rhs) {
@@ -1558,7 +1556,8 @@ void BodyEmitter::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructTy
     }
     if (lv.wide_dyn) {
         // TODO: runtime-offset select on a very wide vector cannot be encoded in the deferred record.
-        throw BackendError{ "nonblocking intra-assignment timing on a runtime-offset "
+        throw BackendError{ ErrorReason::Unsupported,
+                            "nonblocking intra-assignment timing on a runtime-offset "
                             "select of a very wide vector is not supported" };
     }
     if (s.is_agg) {
@@ -1576,9 +1575,9 @@ void BodyEmitter::fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructTy
         llvm::Value* zval = place_val(lv, rhs.z, W);
         mm_val            = packed(must, may, zval).mm; // i2W: must | (may << W)
     }
-    b_.CreateAlignedStore(mm_val, b_.CreateStructGEP(rt, rec, 6), a1);
+    b_.CreateAlignedStore(mm_val, b_.CreateStructGEP(rt, rec, kIntraValue), a1);
     if (s.has_z) {
-        b_.CreateAlignedStore(place_val(lv, rhs.z, W), b_.CreateStructGEP(rt, rec, 7), a1);
+        b_.CreateAlignedStore(place_val(lv, rhs.z, W), b_.CreateStructGEP(rt, rec, kIntraZ), a1);
     }
     if (s.intra_masked) {
         b_.CreateAlignedStore(store_mask(lv, W), b_.CreateStructGEP(rt, rec, intra_rec_mask(s)), a1);
@@ -1600,9 +1599,9 @@ void BodyEmitter::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::Stru
     const uint32_t    W  = lv.store_width;
     const llvm::Align a1{ 1 };
     auto*             i8 = b_.getInt8Ty();
-    b_.CreateAlignedStore(slot_ptr(lv), b_.CreateStructGEP(rt, rec, 6), a1);
+    b_.CreateAlignedStore(slot_ptr(lv), b_.CreateStructGEP(rt, rec, kIntraAggDest), a1);
     const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
-    b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 7), a1);
+    b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, kIntraAggBytes), a1);
 
     const uint32_t zoff =
       (lv.four_state && lv.has_z)
@@ -1649,7 +1648,7 @@ void BodyEmitter::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* t
 
     llvm::Value* rec =
       b_.CreateCall(design_.intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
-    b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2)); // idx routes the fire
+    b_.CreateStore(idxv, intra_header<&rt_intra_rec::idx>(rec)); // idx routes the fire
     fill_intra_payload(lv, rhs, rt, rec);
     const TraceNba traced = restates ? TraceNba{} : trace_nba_of(lv, rhs, false);
 
@@ -1682,7 +1681,8 @@ void BodyEmitter::emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* t
 void BodyEmitter::emit_intra_nba_ordered(const LValue& lv, Plane rhs) {
     if (lv.wide_dyn) {
         // TODO: runtime-offset select of a very wide vector cannot be encoded in the deferred record.
-        throw BackendError{ "nonblocking assignment to a runtime-offset select of a very wide "
+        throw BackendError{ ErrorReason::Unsupported,
+                            "nonblocking assignment to a runtime-offset select of a very wide "
                             "vector that also takes a timed nonblocking assignment is not "
                             "supported" };
     }
@@ -1761,8 +1761,8 @@ void BodyEmitter::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ti
         b_.CreateStore(z_val, pend_z_ptr);
     }
     llvm::Value* rec = b_.CreateCall(RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
-    b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2)); // idx routes the fire
-    b_.CreateAlignedStore(ep, b_.CreateStructGEP(rt, rec, 5), a1); // deschedule stamp
+    b_.CreateStore(idxv, intra_header<&rt_intra_rec::idx>(rec));            // idx routes the fire
+    b_.CreateAlignedStore(ep, intra_header<&rt_intra_rec::epoch>(rec), a1); // deschedule stamp
     // LRM 28.16: a delayed gate may have a bit-select lvalue, so the filler must handle both.
     fill_intra_payload(lv, rhs, rt, rec);
     emit_trace_inertial_arm(idxv, rec, ticks, ep);
@@ -1798,8 +1798,8 @@ void BodyEmitter::emit_intra_event_arm(const LValue&                lv,
 
     llvm::Value* rec =
       b_.CreateCall(design_.intra_rec_rooted(s) ? RUNTIME_FN(rt_intra_alloc_rooted) : RUNTIME_FN(rt_intra_alloc), { idxv, b_.getInt32(stride) });
-    b_.CreateStore(idxv, b_.CreateStructGEP(rt, rec, 2));
-    b_.CreateStore(cast(count, 32, false), b_.CreateStructGEP(rt, rec, 4)); // event countdown
+    b_.CreateStore(idxv, intra_header<&rt_intra_rec::idx>(rec));
+    b_.CreateStore(cast(count, 32, false), intra_header<&rt_intra_rec::count>(rec)); // event countdown
     fill_intra_payload(lv, rhs, rt, rec);
     emit_trace_nba(rec, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_EVENT);
     emit_trace_nba_events(rec, cast(count, 32, false), traced);
@@ -1888,7 +1888,7 @@ void BodyEmitter::emit_intra_commit(Signal sig) {
       s.intra_ptr ? b_.CreateAlignedLoad(mmty, dst_mm, mm_al) : nullptr;
     llvm::Value* rec_old_z =
       (s.intra_ptr && s.has_z) ? b_.CreateAlignedLoad(zty, dst_z, z_al) : nullptr;
-    llvm::Value* mm_val = b_.CreateAlignedLoad(mmty, b_.CreateStructGEP(rt, recp, 6), a1);
+    llvm::Value* mm_val = b_.CreateAlignedLoad(mmty, b_.CreateStructGEP(rt, recp, kIntraValue), a1);
     llvm::Value* mask   = nullptr;
     if (s.intra_masked) {
         mask               = b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, intra_rec_mask(s)), a1);
@@ -1904,7 +1904,7 @@ void BodyEmitter::emit_intra_commit(Signal sig) {
         b_.CreateAlignedStore(mm_val, dst_mm, mm_al);
     }
     if (s.has_z) {
-        llvm::Value* z_val = b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, 7), a1);
+        llvm::Value* z_val = b_.CreateAlignedLoad(zty, b_.CreateStructGEP(rt, recp, kIntraZ), a1);
         if (s.intra_masked) {
             llvm::Value* old = b_.CreateAlignedLoad(zty, dst_z, z_al);
             b_.CreateAlignedStore(
@@ -1979,8 +1979,8 @@ void BodyEmitter::emit_intra_agg_commit(Signal sig) {
 
     b_.SetInsertPoint(body);
     llvm::Value* recp    = b_.CreateLoad(ptr, b_.CreateInBoundsGEP(ptr, base, k));
-    llvm::Value* dest    = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, 6), a1);
-    llvm::Value* nbytes  = b_.CreateAlignedLoad(i32, b_.CreateStructGEP(rt, recp, 7), a1);
+    llvm::Value* dest    = b_.CreateAlignedLoad(ptr, b_.CreateStructGEP(rt, recp, kIntraAggDest), a1);
+    llvm::Value* nbytes  = b_.CreateAlignedLoad(i32, b_.CreateStructGEP(rt, recp, kIntraAggBytes), a1);
     llvm::Value* payload = b_.CreateStructGEP(rt, recp, design_.intra_agg_payload(s));
     if (!s.intra_masked) {
         b_.CreateMemCpy(dest, llvm::MaybeAlign{ 1 }, payload, llvm::MaybeAlign{ 1 }, nbytes);
@@ -2061,7 +2061,8 @@ void BodyEmitter::emit_array_commit(Signal sig, llvm::Value* state) {
             return state == NbaHold::no_hold || design_.slot_of(state).anchor == s.anchor;
         };
         if (!same_instance(h->second.force) || !same_instance(h->second.assign)) {
-            throw BackendError{ "internal: a member's force state is not in the member's instance" };
+            throw BackendError{ ErrorReason::Internal,
+                                "internal: a member's force state is not in the member's instance" };
         }
         llvm::Value* held = nullptr;
         {

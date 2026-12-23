@@ -1,8 +1,7 @@
-# Architecture decisions (tier 2)
+# Architecture decisions
 
-The maintainer's decisions for tier 2 (`docs/PRINCIPLES.md`, review tiers): the
-IR, analyses and the compilation pipeline, memory management, containers and
-classes. They are normative. Code that
+The maintainer's decisions for the IR, analyses and the compilation pipeline,
+memory management, containers and classes. They are normative. Code that
 disagrees is drift unless the decision here is changed first.
 
 One rule applies throughout: a fact has one source of truth. Two pieces of state

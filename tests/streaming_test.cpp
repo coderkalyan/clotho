@@ -12,6 +12,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "ir/Codegen.h"
 #include "ir/Jit.h"
 
@@ -751,28 +752,37 @@ TEST_CASE("stream a dynamically-sized operand mixed with a fixed operand into a 
     )") == "cd500000\n");
 }
 
-// LRM 6.24.1 lists what a bit-stream type is (integral, packed, or an
-// unpacked array/struct of bit-stream types) and does not include an
-// associative array -- an unbounded key -> value map has no ordered bit
-// representation at all -- so it is illegal as a stream operand, at the top
-// level or buried in an aggregate, independent of size.
-TEST_CASE("associative-array operand is rejected as not a bit-stream type (LRM 6.24.1)") {
+// An associative array is no destination of a bit-stream cast (LRM 6.24.3), so none
+// of a stream assignment (11.4.14).
+TEST_CASE("an associative-array stream target is illegal (LRM 11.4.14)") {
+    for (const std::string_view assign : { "a = {>>{32'h1}};", "{>>{a}} = 32'h1;" }) {
+        const LowerResult r = lower_text("module t; int a[int]; initial " + std::string(assign) + " endmodule");
+        clotho::test::check_error(r, ErrorReason::Illegal, "is not a bit-stream type");
+    }
+}
+
+// An associative array is a bit-stream type (LRM 6.24.3), streamed in index order
+// (11.4.14.1), so refusing one is a gap, at the top level or inside an aggregate.
+TEST_CASE("associative-array stream operand is unsupported (LRM 11.4.14.1)") {
+    const auto unsupported = [](std::string_view source) {
+        clotho::test::check_error(lower_text(source), ErrorReason::Unsupported, "associative-array");
+    };
     SUBCASE("top-level operand") {
-        check_rejected(R"(
+        unsupported(R"(
             module t;
                 int a[string]; longint v;
                 initial v = { >> { a }};
             endmodule
-        )", "not a bit-stream type");
+        )");
     }
     SUBCASE("aggregate member") {
-        check_rejected(R"(
+        unsupported(R"(
             typedef struct { int a[string]; byte b; } bad_t;
             module t;
                 bad_t x; longint v;
                 initial v = { >> { x }};
             endmodule
-        )", "not a bit-stream type");
+        )");
     }
 }
 

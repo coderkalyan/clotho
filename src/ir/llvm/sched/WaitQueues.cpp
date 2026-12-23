@@ -52,7 +52,7 @@ void BodyEmitter::emit_dynamic_register(Signal sig, uint32_t edge) {
       port_reachable(s) && binding_of(s) != no_bind
         ? static_cast<llvm::Value*>(b_.CreateLoad(i32, port_elem_ptr(s, design_.port_of(s)->dyn[edge].cap)))
         : b_.getInt32(static_cast<uint32_t>(design_.sched_state_.wait_dyn_ty[i][edge]->getNumElements()));
-    emit_len_full_check(b_, len, cap, kRingWaitDynamic);
+    emit_len_full_check(b_, len, cap, RT_RING_EVENT_WAIT);
     emit_entry(q, len, parked_handle(b_, coro().handle), sched_ptr_);
     b_.CreateStore(b_.CreateAdd(len, b_.getInt32(1)), len_ptr);
 }
@@ -274,18 +274,21 @@ void DesignEmitter::build_wait_queues() {
             nnodes += c.sta[i][static_cast<uint32_t>(Edge::Any)];
         }
     }
-    auto* obj_ty = event_obj_ty();
-    auto* nullp  = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    auto*                        obj_ty = event_obj_ty();
+    std::vector<llvm::Constant*> null_event;
+    for (llvm::Type* const field : obj_ty->elements()) {
+        null_event.push_back(llvm::Constant::getNullValue(field));
+    }
+    null_event[rt_types::field_index<&rt_event::last_trig>] = b_.getInt64(~uint64_t{ 0 });
+    null_event[rt_types::field_index<&rt_event::vcd>]       = b_.getInt32(~uint32_t{ 0 });
     // The object a null handle resolves to (event_obj_of): never triggered, never
     // dumped, and not a collected object, since no handle holds its address.
-    sched_state_.event_null_gv = new llvm::GlobalVariable(
-      env_->llmod, obj_ty, false, llvm::GlobalValue::InternalLinkage,
-      llvm::ConstantStruct::get(obj_ty, { nullp, llvm::ConstantInt::get(b_.getInt64Ty(), ~uint64_t{ 0 }),
-                                          nullp, nullp,
-                                          llvm::ConstantInt::get(b_.getInt32Ty(), ~uint32_t{ 0 }),
-                                          llvm::ConstantInt::get(b_.getInt32Ty(), 0),
-                                          llvm::ConstantInt::get(b_.getInt8Ty(), 0) }),
-      "clotho.event_null");
+    sched_state_.event_null_gv      = new llvm::GlobalVariable(env_->llmod,
+                                                               obj_ty,
+                                                               false,
+                                                               llvm::GlobalValue::InternalLinkage,
+                                                               llvm::ConstantStruct::get(obj_ty, null_event),
+                                                               "clotho.event_null");
     sched_state_.event_pend_head_gv = new llvm::GlobalVariable(
       env_->llmod, llvm::PointerType::getUnqual(ctx_), false, llvm::GlobalValue::InternalLinkage,
       llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)),
@@ -923,7 +926,9 @@ void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm:
         }
         when(has(bit), label, emit);
     };
-    if (!design_.intra_trigger_edge_.empty()) {
+    if (design_.sched_state_.event_net_triggers) {
+        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
+    } else if (!design_.intra_trigger_edge_.empty()) {
         wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(RUNTIME_FN(rt_intra_moment), {}); });
     }
     for (const uint32_t e : { static_cast<uint32_t>(Edge::Any), static_cast<uint32_t>(Edge::Positive),
@@ -1068,7 +1073,8 @@ void BodyEmitter::service_change_notify(const LValue& lv,
 // Start a release moment when a change satisfies an edge that some `<= @(...)` control lists.
 // Records commit in statement execution order, not in the order Any/Pos/Neg buckets are scanned.
 void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
-    if (design_.intra_trigger_edge_.empty()) {
+    // The change of an event net is the change of its operand.
+    if (design_.intra_trigger_edge_.empty() || design_.sched_state_.event_net_target[static_cast<uint32_t>(sig)]) {
         return;
     }
     const auto&  listed = design_.intra_trigger_edge_[static_cast<uint32_t>(sig)];
@@ -1088,6 +1094,9 @@ void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon
     add(Edge::Any, f.changed);
     add(Edge::Positive, f.pos);
     add(Edge::Negative, f.neg);
+    if (design_.sched_state_.event_net_triggers && f.changed != nullptr) {
+        hit = f.changed;
+    }
     if (hit == nullptr) {
         return;
     }
@@ -1290,8 +1299,9 @@ void BodyEmitter::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) 
     llvm::Value* const fptr    = b_.CreateStructGEP(slot_ty, slot, 0);
     llvm::Value* const old     = b_.CreateLoad(word, fptr);
     auto* const        queued  = b_.CreateICmpNE(old, b_.getInt64(0));
+    const bool         nets    = design_.sched_state_.n_event_nets != 0;
     llvm::BasicBlock*  bits    = cont;
-    if (design_.sched_state_.triggers) {
+    if (design_.sched_state_.triggers || nets) {
         bits = llvm::BasicBlock::Create(ctx_, "nsta.bits", fn);
     }
     b_.CreateCondBr(queued, bits, wake);
@@ -1299,8 +1309,16 @@ void BodyEmitter::emit_static_scan_rt(llvm::Value* list, const TraceCause& why) 
     b_.CreateStore(design_.sched_state_.triggers ? b_.CreateOr(trigger, b_.getInt64(1)) : b_.getInt64(1), fptr);
     emit_wake_push(b_, b_.CreateLoad(ptr, b_.CreateStructGEP(slot_ty, slot, 1)), why);
     b_.CreateBr(cont);
-    if (design_.sched_state_.triggers) {
+    if (bits != cont) {
         b_.SetInsertPoint(bits);
+    }
+    if (nets) {
+        emit_event_net_visit(slot, old, cont);
+    }
+    if (bits != cont && !design_.sched_state_.triggers) {
+        b_.CreateBr(cont);
+    }
+    if (design_.sched_state_.triggers) {
         auto* const set = llvm::BasicBlock::Create(ctx_, "nsta.set", fn);
         b_.CreateCondBr(b_.CreateICmpEQ(trigger, b_.getInt64(0)), cont, set);
         b_.SetInsertPoint(set);
@@ -1426,6 +1444,9 @@ void BodyEmitter::service_any_waiters(Signal sig) {
         t.level = true;
         emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(design_.slot_of(sig)), t);
     }
+    if (design_.sched_state_.event_net_triggers) {
+        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
+    }
     if (design_.sched_state_.sta_has[i][e]) {
         service_static_queue(sig, e);
     }
@@ -1441,6 +1462,9 @@ void BodyEmitter::service_signal_container_mutation(Signal sig) {
         TraceSeen t;
         t.level = true;
         emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(design_.slot_of(sig)), t);
+    }
+    if (design_.sched_state_.event_net_triggers) {
+        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
     }
     if (design_.sched_state_.sta_has[i][e]) {
         service_static_queue(sig, e);

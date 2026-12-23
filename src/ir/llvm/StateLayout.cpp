@@ -478,7 +478,7 @@ llvm::Value* BodyEmitter::own_field(uint32_t field, llvm::Type* ty) {
 
 llvm::Constant* DesignEmitter::storage_address(const SignalSlot& s) {
     if (slot_dropped(s)) {
-        throw BackendError{ "internal: address of a local net outside its comb group" };
+        throw BackendError{ ErrorReason::Internal, "internal: address of a local net outside its comb group" };
     }
     std::vector<llvm::Constant*> idx{ b_.getInt32(0) };
     for (const uint32_t f : s.path) {
@@ -557,7 +557,7 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
         }
     }
     if (design_.slot_dropped(s)) {
-        throw BackendError{ "internal: storage of a local net outside its comb group" };
+        throw BackendError{ ErrorReason::Internal, "internal: storage of a local net outside its comb group" };
     }
     // A record's state pointer and its bindings are filled at start-up and never
     // written again, so their loads are invariant: every access of a group body
@@ -598,7 +598,7 @@ llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
     const auto        si  = static_cast<uint32_t>(sig);
     const uint32_t    ord = design_.vif_head_ord_[si][edge];
     if (s.anchor == SignalSlot::no_anchor || ord == ~0u) {
-        throw BackendError{ "internal: no virtual-interface waiter head for this member" };
+        throw BackendError{ ErrorReason::Internal, "internal: no virtual-interface waiter head for this member" };
     }
     Anchor&      a    = design_.anchors_[s.anchor];
     if (llvm::Value* port = bound_port(s); port != nullptr && design_.port_of(s)->vif[edge] != no_port_elem) {
@@ -837,40 +837,13 @@ RefActual BodyEmitter::ref_actual_arg(const Guarded& g, Ref type) {
     return ra;
 }
 
-llvm::Value* BodyEmitter::ref_queue_bound(const Guarded& actual, Index actual_ix) {
-    if (actual.queue_bound != nullptr) {
-        return actual.queue_bound;
-    }
-    const Inst::Payload& p = ir_->payload(actual_ix);
-    std::optional<Ref>   declared;
-    switch (ir_->tag(actual_ix)) {
-        case Inst::Tag::Signal:
-            declared = mod_.signal(p.signal).type;
-            break;
-        case Inst::Tag::IfaceSignal:
-            declared = mod_.signal(ir_->extra_data<IfaceMember>(p.op_extra.extra).signal).type;
-            break;
-        case Inst::Tag::Local:
-            declared = p.local.type;
-            break;
-        case Inst::Tag::ElemSelect:
-            declared = std::get<Type>(mod_.pool.get(ir_->extra_data<ElemSelect>(p.op_extra.extra).array_type)).element;
-            break;
-        case Inst::Tag::MemberSelect: {
-            const auto  ms = ir_->extra_data<MemberSelect>(p.op_extra.extra);
-            const Type& st = std::get<Type>(mod_.pool.get(ms.struct_type));
-            declared       = mod_.pool.struct_fields(st.fields_id)[ms.field_index].type;
-            break;
-        }
-        default:
-            break;
-    }
-    const uint64_t bound = declared && is_queue_type(*declared) ? std::get<Type>(mod_.pool.get(*declared)).left : 0;
-    return b_.getInt64(bound);
+uint64_t Emitter::queue_type_bound(Ref queue_type) const {
+    assert(is_queue_type(queue_type) && "only a queue has a bound");
+    return std::get<Type>(mod_.pool.get(queue_type)).left;
 }
 
-llvm::Value* Emitter::queue_bound_of(const LValueInfo& lv, uint64_t type_bound) {
-    return lv.queue_bound != nullptr ? lv.queue_bound : b_.getInt64(type_bound);
+llvm::Value* Emitter::queue_bound_of(const LValueInfo& lv) {
+    return lv.queue_bound != nullptr ? lv.queue_bound : b_.getInt64(queue_type_bound(lv.type));
 }
 
 llvm::Value* BodyEmitter::ref_witness_chain(const RefActual& ra) {
@@ -905,7 +878,7 @@ llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     if (!g.is_agg) {
         const bool whole = !g.masked() && is_zero_const(g.bit_off) && g.width == g.store_width;
         if (!whole) {
-            throw BackendError{ "ref actual must be a whole variable, element or member" };
+            throw BackendError{ ErrorReason::Unsupported, "ref actual must be a whole variable, element or member" };
         }
     }
     // A plane slot: the whole variable, `&array[idx]`, or a leaf of an aggregate.

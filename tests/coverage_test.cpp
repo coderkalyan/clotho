@@ -11,6 +11,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -678,22 +679,99 @@ TEST_CASE("wildcard bins are refused by name (LRM 19.5.4)") {
     CHECK(d.find("wildcard") != std::string::npos);
 }
 
-// LRM 19.5.1 allows a covergroup formal in a bin bound, which makes the bin set a
-// per-instance run-time quantity rather than static model data. Refused, because
-// the alternative is a silently wrong bin table.
-TEST_CASE("a non-constant bin bound is refused by name (LRM 19.5.1)") {
-    const std::string d = lower_error(R"(
+// LRM 19.5: a bin's values are constant expressions, instance constants or
+// non-ref covergroup arguments. A variable is none of these; the other two make the
+// bin set a per-instance run-time quantity, which Clotho does not implement.
+TEST_CASE("a non-constant bin bound is refused by name (LRM 19.5)") {
+    const auto lower_bins = [](std::string_view bins) {
+        return lower_text(R"(
+            module m;
+              int lo = 2;
+              int arr[2] = '{1, 2};
+              int v;
+              covergroup cg;
+                 cp: coverpoint v { )" +
+                          std::string(bins) + R"( }
+              endgroup
+              cg c = new;
+              initial $finish;
+            endmodule
+        )");
+    };
+    SUBCASE("a variable in a 'with' filter is illegal") {
+        clotho::test::check_error(
+          lower_bins("bins b = {[0:7]} with (item > lo);"), ErrorReason::Illegal, "names a variable");
+    }
+    SUBCASE("a variable as a set expression is illegal") {
+        clotho::test::check_error(lower_bins("bins b = arr;"), ErrorReason::Illegal, "names a variable");
+    }
+    SUBCASE("a 'with' filter over constants is unsupported") {
+        clotho::test::check_error(
+          lower_bins("bins b = {[0:7]} with (item > 2);"), ErrorReason::Unsupported, "'with' filter");
+    }
+    SUBCASE("a property that is not a constant is illegal") {
+        clotho::test::check_error(lower_text(R"(
+            module m;
+              class C;
+                int k;
+                int v;
+                covergroup cg; cp: coverpoint v { bins r = {[k:5]}; } endgroup
+                function new(); k = 2; cg = new; endfunction
+              endclass
+              initial begin C c = new; $finish; end
+            endmodule
+        )"),
+                                  ErrorReason::Illegal,
+                                  "bin bound");
+    }
+    SUBCASE("$bits of a variable is a constant, not a use of it") {
+        clotho::test::check_error(
+          lower_bins("bins b = {[0:7]} with (item < $bits(lo));"), ErrorReason::Unsupported, "'with' filter");
+    }
+    SUBCASE("a module variable is illegal") {
+        clotho::test::check_error(lower_text(R"(
+            module m;
+              int lo = 2;
+              int v;
+              covergroup cg;
+                 cp: coverpoint v { bins r = {[lo:5]}; }
+              endgroup
+              cg c = new;
+              initial begin c.sample(); $finish; end
+            endmodule
+        )"),
+                                  ErrorReason::Illegal,
+                                  "bin bound");
+    }
+    SUBCASE("an instance constant is unsupported") {
+        clotho::test::check_error(lower_text(R"(
+            module m;
+              class C;
+                const int k;
+                int v;
+                covergroup cg; cp: coverpoint v { bins r = {[k:5]}; } endgroup
+                function new(); k = 2; cg = new; endfunction
+              endclass
+              initial begin C c = new; $finish; end
+            endmodule
+        )"),
+                                  ErrorReason::Unsupported,
+                                  "bin bound");
+    }
+}
+
+// A query of the whole covergroup type has a value wherever it stands (LRM 19.8).
+TEST_CASE("get_coverage as the first statement of a body is a call with a value") {
+    const LowerResult r = lower_text(R"(
         module m;
-          int lo = 2;
-          int v;
-          covergroup cg;
-             cp: coverpoint v { bins r = {[lo:5]}; }
-          endgroup
+          bit v;
+          covergroup cg; coverpoint v; endgroup
           cg c = new;
-          initial begin c.sample(); $finish; end
+          real x;
+          initial x = cg::get_coverage();
         endmodule
     )");
-    CHECK(d.find("non-constant bin bound") != std::string::npos);
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
 }
 
 TEST_CASE("covergroup arguments are refused by name (LRM 19.3)") {

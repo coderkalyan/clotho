@@ -199,11 +199,18 @@ The seed list is the soundness argument. A construct that can produce z but is
 missing from it gives a silently wrong value, not a crash, so every new such
 construct must seed.
 
-A 4-state signal proven never z is stored without its z plane. Some signals keep
-it anyway because another piece of code addresses them with the full layout: a
-signal passed as an `output`, `inout` or `ref` actual, one reachable through a
-virtual interface, and the instances of one module, which share one compiled
-body and so share one layout.
+The analysis answers for each part of a variable: a scalar, each member of an
+unpacked struct, the elements of an array together. `mark_never_z`
+(`src/ir/NeverZ.cpp`) turns the answers into the types of signals and of the
+locals, arguments and results of subroutines, and storage and calls follow the
+types. A part proven never z has no z plane.
+
+Parts that some code reaches by address without knowing which it is share one
+answer: aggregates copied whole into each other, an argument and the formal it is
+passed to by address, and one declaration in the instances of a module, which
+share one compiled body. What the pass cannot follow keeps the z plane: members
+reachable through a virtual interface, containers, class properties, virtual
+methods and DPI.
 
 **The audit** checks the analysis while designs run. In a build with extra
 assertions, after every instruction whose value the sweep claims is free of z,

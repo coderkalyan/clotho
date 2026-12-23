@@ -17,18 +17,18 @@ Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol
     if (ordinal >= 64) {
         // TODO: more than 64 rand properties in one chain — the rand_mode mask is
         // one word (LRM 18.8 puts no bound on the count).
-        fail("more than 64 rand / randc properties in one class is not supported");
+        unsupported("more than 64 rand / randc properties in one class is not supported");
     }
     rand_ordinal_[&prop] = ordinal;
     if (prop.randMode == slang::ast::RandMode::RandC) {
         if (!ty.isIntegral()) {
-            fail("randc is supported on an integral property only");
+            unsupported("randc is supported on an integral property only");
         }
         const uint32_t w = ty.getBitWidth();
         if (w > 8) {
             // LRM 18.6 lets an implementation cap randc and requires only 8 bits;
             // the cycle history is a 256-bit bitmap in the object.
-            fail("randc wider than 8 bits is not supported");
+            unsupported("randc wider than 8 bits is not supported");
         }
         p.cyclic     = true;
         p.randc_vals = 1u << w;
@@ -221,7 +221,7 @@ void Lowerer::lower_randsequence(const RandSequenceStatement& rs, ir::Builder& b
     const ir::SourceLoc l   = loc(rs);
     const auto          it  = ctx.ids.find(rs.firstProduction);
     if (it == ctx.ids.end()) {
-        fail("internal: randsequence top production has no lowered body");
+        internal_error("internal: randsequence top production has no lowered body");
     }
     // The entry call. slang has already required the top production to take no
     // arguments (RandSequenceStatement::fromSyntax), and its result -- if it
@@ -434,8 +434,8 @@ void Lowerer::check_rand_join_operand(const RsProd& p) {
     for (const RsProd::Rule& rule : p.getRules()) {
         if (rule.isRandJoin) {
             // TODO: an operand of a `rand join` that is itself a `rand join`.
-            fail("a randsequence rand join operand that is itself a rand join is "
-                 "not supported");
+            unsupported("a randsequence rand join operand that is itself a rand join is "
+                        "not supported");
         }
     }
 }
@@ -896,7 +896,7 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
     ops.reserve(rule.prods.size());
     for (const RsProdBase* prod : rule.prods) {
         if (prod->kind != RsProdKind::Item) {
-            fail("internal: a randsequence rand join operand is not a production reference");
+            internal_error("internal: a randsequence rand join operand is not a production reference");
         }
         const RsProdItem& item = prod->as<RsProdItem>();
         if (item.target == nullptr) {
@@ -918,7 +918,7 @@ void Lowerer::gen_rand_join(const RsProd::Rule&    rule,
     // The activation state, set up once, before any unit runs.
     for (Operand& op : ops) {
         if (op.item->args.size() != op.prod->arguments.size()) {
-            fail("randsequence production argument count mismatch");
+            internal_error("internal: randsequence production argument count mismatch"); // slang binds them.
         }
         for (size_t k = 0; k < op.prod->arguments.size(); k++) {
             const FormalArgumentSymbol& fa = *op.prod->arguments[k];
@@ -1369,10 +1369,10 @@ void Lowerer::gen_prod_item(const RsProdItem& item, const RandSeqCtx& rs, const 
     const ir::SourceLoc l      = to_source_loc(target.location);
     const auto          idit   = rs.ids.find(&target);
     if (idit == rs.ids.end()) {
-        fail("internal: randsequence production '" + std::string(target.name) + "' has no lowered body");
+        internal_error("internal: randsequence production '" + std::string(target.name) + "' has no lowered body");
     }
     if (item.args.size() != target.arguments.size()) {
-        fail("randsequence production argument count mismatch");
+        internal_error("internal: randsequence production argument count mismatch"); // slang binds them.
     }
 
     std::vector<ir::Operand> args;
@@ -1484,8 +1484,8 @@ ir::Place Lowerer::result_slot(const RsProdItem&      item,
     if (vit == vars.byname.end() || oit == vars.occ.end() || tit == vars.total.end()) {
         // createRuleVariables makes one variable for every non-void production a
         // rule names, so a miss is a lowering bug, not an unimplemented construct.
-        fail("internal: randsequence production '" + std::string(target.name) +
-             "' has no result variable in its rule");
+        internal_error("internal: randsequence production '" + std::string(target.name) +
+                       "' has no result variable in its rule");
     }
     const ir::Place base = value_lvalue(*vit->second, b, l);
     if (tit->second == 1) {
@@ -1729,7 +1729,7 @@ ir::Index Lowerer::emit_rand_enum(const slang::ast::EnumType& et,
         }
     }
     if (values.empty()) {
-        fail("internal: rand enum with no members");
+        internal_error("internal: rand enum with no members");
     }
     const ir::Ref   u64   = make_int_type(64, false);
     const ir::Index wide  = b.convert(draw, u64, false, l);
@@ -1838,7 +1838,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, ir::Builder&
     if (const auto* rc = std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&sci.extraInfo);
         rc != nullptr && rc->inlineConstraints != nullptr) {
         // TODO: inline constraints (LRM 18.7) — step 2, the solver.
-        fail("inline constraints on randomize() are not supported");
+        unsupported("inline constraints on randomize() are not supported");
     }
     const auto args = call.arguments();
     if (!args.empty() && args[0]->kind == ExpressionKind::Assignment) {
@@ -1869,7 +1869,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, ir::Builder&
             if (it == rand_ordinal_.end()) {
                 // TODO: LRM 18.11 lets randomize(x) name a non-rand property,
                 // making it random for that call only; the mask has no bit for one.
-                fail("randomize() argument naming a non-rand property is not supported");
+                unsupported("randomize() argument naming a non-rand property is not supported");
             }
             mask |= 1ull << it->second;
         }
@@ -1890,12 +1890,12 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, ir::Builder
                                      : *arg;
         const slang::ast::Type& ty = target.type->getCanonicalType();
         if (const char* why = rand_type_unsupported(ty); why != nullptr) {
-            fail(why);
+            unsupported(why);
         }
         if (ty.isClass()) {
             // TODO: std::randomize of a class handle (LRM 18.12) — the recursion
             // needs the handle's own randomize, which is a virtual dispatch here.
-            fail("std::randomize of a class handle is not supported");
+            unsupported("std::randomize of a class handle is not supported");
         }
         emit_rand_value(lower_lvalue(target, b, Access::Write), ty, drawer, b, loc(target));
     }
@@ -1909,7 +1909,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, ir::Builder
 ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder& b, ir::SourceLoc l) {
     const auto args = call.arguments();
     if (args.empty()) {
-        fail("rand_mode requires a property receiver");
+        internal_error("internal: a rand_mode call without its random variable");
     }
     const Expression&         target = *args[0];
     const slang::ast::Symbol* sym    = target.getSymbolReference();
@@ -1917,7 +1917,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder&
     if (it == rand_ordinal_.end()) {
         // TODO: rand_mode on a SUBELEMENT of a rand property (LRM 18.8) — it
         // needs a per-element enable, not one bit per property.
-        fail("rand_mode is supported on a whole rand property only");
+        unsupported("rand_mode is supported on a whole rand property only");
     }
     const uint32_t               ordinal = it->second;
     ir::Index                    self{};
@@ -1925,7 +1925,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder&
     if (target.kind == ExpressionKind::MemberAccess) {
         const Expression& recv = target.as<slang::ast::MemberAccessExpression>().value();
         if (!recv.type->isClass()) {
-            fail("rand_mode on a non-class receiver is not supported");
+            internal_error("internal: a rand property selected from a value that is not a class handle");
         }
         self = lower_expr(recv, b);
         clt  = &recv.type->getCanonicalType().as<slang::ast::ClassType>();
@@ -1960,7 +1960,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, ir::Builder&
 uint32_t Lowerer::rand_slot_of(const slang::ast::ClassType& clt, std::string_view slot) {
     const auto it = class_vslot_.find(&clt);
     if (it == class_vslot_.end()) {
-        fail("randomization of a class that is still being laid out is not supported");
+        unsupported("randomization of a class that is still being laid out is not supported");
     }
     return it->second.at(slot);
 }
@@ -1970,7 +1970,7 @@ ir::FunctionId Lowerer::rand_slot_sig(
   const ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId>& map) {
     const auto it = map.find(&clt);
     if (it == map.end()) {
-        fail("randomization of a class that is still being laid out is not supported");
+        unsupported("randomization of a class that is still being laid out is not supported");
     }
     return it->second;
 }

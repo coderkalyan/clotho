@@ -406,9 +406,9 @@ jobs:
           retention-days: 14
 
   # sv-tests (https://github.com/chipsalliance/sv-tests) against the linux-x64
-  # binary, nightly. Any crash fails the job (docs/VERIFICATION.md); the
+  # binary, nightly. Any crash fails the job; the
   # summary classifies every other outcome, and the report and logs are kept.
-  # A green nightly on main publishes the report on GitHub Pages (docs/CI.md).
+  # A green nightly on main publishes the report on the website (publish-sv-tests).
   sv-tests:
     name: sv-tests
     needs: build

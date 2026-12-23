@@ -355,6 +355,25 @@ TEST_CASE("queue bounded push drops excess") {
     CHECK(run_capture(src) == "pb s=3: 1 2 3\npf s=3: 4 3 2\n");
 }
 
+// A queue passed by reference keeps its own bound, wherever it is stored (LRM 7.10.5, 13.5.2).
+TEST_CASE("a bounded queue entry of an associative array keeps its bound by reference") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef int bounded_t [$:2];
+            bounded_t map [string];
+            task automatic fill(ref bounded_t q);
+                for (int i = 0; i < 6; i++) q.push_back(i);
+            endtask
+            initial begin
+                map["x"].push_back(9);
+                fill(map["x"]);
+                $display("%0d %0d %0d %0d", map["x"].size(), map["x"][0], map["x"][1], map["x"][2]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "3 9 0 1\n");
+}
+
 // Building a queue in a loop exercises the ring buffer's growth and the
 // scratch-alloca hoisting (the scratch is allocated once, not per iteration).
 TEST_CASE("queue built in a loop") {

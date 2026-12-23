@@ -232,13 +232,9 @@ struct DesignFacts {
     // (LRM 6.6); an undriven variable powers on to x. Semantics, not optimization.
     std::vector<bool> undriven;
 
-    // Whether each frame local of a function can hold z, and its result. A formal is
-    // the local of its index. Indexed by FunctionId.
-    struct FunctionZ {
-        std::vector<bool> locals;
-        bool              result = false;
-    };
-    std::vector<FunctionZ> function_z;
+    // Whether each leaf (ZLeaves) of a signal, a frame local or a function's result can
+    // hold z.
+    std::vector<bool> leaf_z;
 
     // Passed as a `ref` actual somewhere: a `ref` formal aliases this storage, so a
     // write through the formal is a write to the signal.
