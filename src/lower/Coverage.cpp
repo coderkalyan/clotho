@@ -375,7 +375,7 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
     const uint64_t cardinality = space.cardinality;
     const uint64_t nbins       = std::min<uint64_t>(opts.auto_bin_max, cardinality);
     if (nbins == 0) {
-        unsupported("option.auto_bin_max must be positive");
+        unsupported("option.auto_bin_max of 0, which creates no automatic bins, is not supported");
     }
     if (nbins > kCoverMaxBins) {
         unsupported("option.auto_bin_max above " + std::to_string(kCoverMaxBins) + " is not supported");

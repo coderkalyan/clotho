@@ -1281,3 +1281,28 @@ Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`check_spawn_ro
 bit-select or part-select, so forcing it is legal. slang rejects it (#337).
 
 Ruled by the LRM judges (Inferred). Tests: `tests/force_release_test.cpp`.
+
+## 85. An assignment-pattern lvalue with a dynamically sized right-hand side (10.9, 7.6, 7.9.9)
+
+`'{a, b} = q` is legal for a queue or dynamic array `q`, and a count other than two is a run-time
+error that writes nothing, as for a fixed-size array target (7.6). With an associative array on the
+right it is illegal: its entries have keys and no positions. slang rejects the legal form (#349).
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Lower.cpp` (`kGapErrors`). Tests:
+`tests/lower_test.cpp`.
+
+## 86. A compound assignment to an assignment pattern (11.4.1, 10.8, 10.9)
+
+`'{a, b} += x` is illegal: by 11.4.1 the pattern is also an operand of `+`, where it has no type. A
+type-prefixed pattern of an integral type, `T'{a, b} += x`, is legal; Clotho refuses it as
+unsupported.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Assign.cpp`.
+
+## 87. Coverage option values the standard gives no range (19.7, 19.10, 19.5.3)
+
+A negative `goal` or `at_least` is legal, and a negative `at_least` covers every bin from the
+start. `auto_bin_max = 0` is legal and creates no automatic bins. Clotho refuses all of these as
+unsupported.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.

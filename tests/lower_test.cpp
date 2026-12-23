@@ -1658,6 +1658,8 @@ TEST_CASE("legal source slang elaborates differently from the LRM is refused") {
             "protected envelopes cannot be decrypted");
     // LRM 20.7: an out-of-range dimension argument returns 'x.
     refused("module m; int a[3]; initial $display($size(a, 5)); endmodule", "not a valid dimension");
+    // LRM 10.9, 7.6: a queue's element count is checked when the assignment runs.
+    refused("module m; byte a, b, q[$]; initial '{a, b} = q; endmodule", "cannot be assigned from dynamic arrays");
 }
 
 // -- Values wider than an LLVM integer --
