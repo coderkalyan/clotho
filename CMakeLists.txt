@@ -47,14 +47,14 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
-# A Debug build is the one rebuilt after every edit, so it uses ccache and lld where they
-# are installed. CI and release builds are Release and choose their own.
+# Builds use ccache and lld where they are installed, unless CMake is given a launcher or
+# a linker.
 #
 # The cache is shared between checkouts in one directory (worktrees): ccache makes paths
 # below it relative and leaves the build directory out of the key. The debug info then
 # names the sources relative to the build directory, or a cached object would name the
 # checkout that compiled it. An object compiled with a precompiled header is not shared.
-if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
   find_program(CLOTHO_CCACHE ccache)
   if(CLOTHO_CCACHE AND NOT DEFINED CMAKE_C_COMPILER_LAUNCHER AND NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
     execute_process(COMMAND "${CLOTHO_CCACHE}" --version OUTPUT_VARIABLE clotho_ccache_version)
@@ -65,8 +65,13 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" A
           "${CLOTHO_CCACHE}" "base_dir=${clotho_checkouts}" hash_dir=false
           sloppiness=pch_defines,time_macros,include_file_mtime,include_file_ctime)
       set(CMAKE_C_COMPILER_LAUNCHER ${CMAKE_CXX_COMPILER_LAUNCHER})
-      add_compile_options(-ffile-compilation-dir=.)
-      message(STATUS "Debug build: compiling through ${CLOTHO_CCACHE}")
+      if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # ccache caches a file compiled against a GCC PCH only with -fpch-preprocess.
+        add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}=." -fpch-preprocess)
+      else()
+        add_compile_options(-ffile-compilation-dir=.)
+      endif()
+      message(STATUS "Compiling through ${CLOTHO_CCACHE}")
     endif()
   endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT DEFINED CMAKE_LINKER_TYPE)
@@ -74,7 +79,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" A
     find_program(CLOTHO_LLD ld.lld HINTS "${clotho_compiler_dir}")
     if(CLOTHO_LLD)
       set(CMAKE_LINKER_TYPE LLD) # ignored by CMake before 3.29
-      message(STATUS "Debug build: linking with ${CLOTHO_LLD}")
+      message(STATUS "Linking with ${CLOTHO_LLD}")
     endif()
   endif()
 endif()
@@ -781,7 +786,7 @@ set_source_files_properties(src/Diagnostic.cpp src/SourceContext.cpp src/SourceM
   TARGET_DIRECTORY clotho PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 # ccache caches a file compiled against a Clang PCH only when the PCH carries no
 # timestamp (https://ccache.dev/manual/4.7.4.html#_precompiled_headers); CI and
-# the Debug build (above) set the matching sloppiness.
+# the launcher set above pass the matching sloppiness.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_options(clotho_ir PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
   target_compile_options(clotho PRIVATE "SHELL:-Xclang -fno-pch-timestamp")

@@ -150,7 +150,7 @@ To build Clotho yourself, you need:
 - Python 3
 - Zig 0.16+ and a [libsva](https://github.com/coderkalyan/libsva) checkout, for
   concurrent assertions
-- optionally ccache 4.8+, which a Debug build uses when it finds it
+- optionally ccache 4.8+, which the build uses when it finds it
 
 slang and the other C++ dependencies are fetched by CMake.
 
