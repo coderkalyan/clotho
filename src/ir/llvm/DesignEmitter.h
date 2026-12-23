@@ -29,6 +29,8 @@ public:
         return std::move(swap_entries_);
     }
 
+    std::vector<RuntimeSymbol> runtime_symbols() const;
+
     stability::Layout take_stability() {
         return std::move(stability_);
     }

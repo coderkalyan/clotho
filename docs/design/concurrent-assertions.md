@@ -236,8 +236,7 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
 - libsva builds from a Zig static library through an `add_custom_command` (the
   first external build tool in clotho's CMake); `.pic = true` is required (a
   non-PIC archive cannot link into a PIE executable; fixed upstream, not worked
-  around with `-no-pie`). No libsva symbol reaches `Jit.cpp`'s `expose()`
-  registrations.
+  around with `-no-pie`). Generated code refers to no libsva symbol.
 
 ## Clocking and instances
 

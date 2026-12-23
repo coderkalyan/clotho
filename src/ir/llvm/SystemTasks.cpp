@@ -1517,7 +1517,7 @@ void BodyEmitter::lower_readmem(Index i) {
 }
 
 llvm::Constant* Emitter::finishing_gv() {
-    return env_->llmod.getOrInsertGlobal("rt_finishing", b_.getInt8Ty());
+    return RUNTIME_VAR(rt_finishing);
 }
 
 llvm::Value* BodyEmitter::defer_gen_ptr() {

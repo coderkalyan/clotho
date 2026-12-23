@@ -84,7 +84,7 @@ uint32_t vcd_scope_kind(DumpScope::Kind kind) {
 } // namespace
 
 llvm::Constant* Emitter::vcd_active_gv() {
-    return env_->llmod.getOrInsertGlobal("rt_vcd_active", b_.getInt8Ty());
+    return RUNTIME_VAR(rt_vcd_active);
 }
 
 // `make_args` runs inside the taken branch to keep index loads off the inactive path.

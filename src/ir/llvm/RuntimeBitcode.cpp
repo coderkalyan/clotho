@@ -1,6 +1,7 @@
 
 #include "ir/llvm/RuntimeBitcode.h"
 
+#include "runtime/Gc.h"
 #include "runtime/Runtime.h"
 
 #include <algorithm>
@@ -343,6 +344,18 @@ void apply_inlining_policy(llvm::Module& m) {
 
 } // namespace
 
+std::span<const RuntimeSymbol> runtime_bitcode_callees() {
+#define CALLEE(f)                                   \
+    RuntimeSymbol {                                 \
+        #f, reinterpret_cast<const void*>(&f), true \
+    }
+    static const std::array callees{ CALLEE(rt_gc_identity),     CALLEE(rt_key_buf_grow), CALLEE(rt_key_encode_nested),
+                                     CALLEE(rt_queue_drop_tail), CALLEE(rt_queue_grow),   CALLEE(rt_string_data),
+                                     CALLEE(rt_string_len) };
+#undef CALLEE
+    return callees;
+}
+
 bool link_runtime_bitcode(llvm::Module& m) {
     const std::vector<llvm::GlobalVariable*> key_tables = repeated_key_tables(m);
     if (key_tables.empty() && !has_repeated_engine_call(m)) {
@@ -377,6 +390,10 @@ bool link_runtime_bitcode(llvm::Module& m) {
         strip_build_attributes(f);
         if (f.isDeclaration()) {
             f.setDSOLocal(false);
+            assert(
+              (!f.getName().starts_with("rt_") ||
+               std::ranges::contains(runtime_bitcode_callees(), std::string_view(f.getName()), &RuntimeSymbol::name)) &&
+              "every runtime function the image calls is a callee");
         }
     }
     // Drop build-specific module flags, ident, and TBAA metadata.

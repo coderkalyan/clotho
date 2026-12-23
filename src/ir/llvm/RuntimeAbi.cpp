@@ -173,7 +173,7 @@ llvm::StructType* Emitter::assoc_slot_ty() {
 
 // The runtime rt_intra_total word: records waiting on any ready list.
 llvm::Constant* Emitter::intra_total_gv() {
-    return env_->llmod.getOrInsertGlobal("rt_intra_total", b_.getInt32Ty());
+    return RUNTIME_VAR(rt_intra_total);
 }
 
 // -- DPI open arrays (LRM 35.5.6.2) --
