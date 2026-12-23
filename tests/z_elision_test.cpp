@@ -743,6 +743,38 @@ endmodule
     CHECK(run_capture(source) == "1 0 z6\n34 z6\nzz 02 01\n34 x6\n");
 }
 
+// The commit of a nonblocking assignment releases the old elements, and it does so for all the
+// containers of a signal in one layout.
+TEST_CASE("containers of one struct that are assigned nonblocking are stored alike") {
+    constexpr std::string_view source = R"(
+module t;
+  typedef struct { logic [63:0] v; string s; } elem_t;
+  typedef struct { elem_t a [$]; elem_t b [$]; } pair_t;
+  pair_t p;
+  elem_t x [$], y [$];
+  initial begin
+    x.push_back('{64'h1, "a string that is too long to be stored inline"});
+    y.push_back('{64'hz, "another string that is too long to be stored inline"});
+    repeat (3) begin
+      p.a <= x;
+      p.b <= y;
+      #1;
+    end
+    $display("%h %h %s", p.a[0].v, p.b[0].v, p.b[0].s);
+  end
+endmodule
+)";
+    const LowerResult          r      = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    ir::Module& m = *r.module;
+    ir::mark_never_z(m, ir::analyze(m), /*elide=*/true);
+    const auto fields = m.pool.struct_fields(std::get<ir::Type>(m.pool.get(signal_type(m, "p"))).fields_id);
+    CHECK(std::get<ir::Type>(m.pool.get(fields[0].type)).element ==
+          std::get<ir::Type>(m.pool.get(fields[1].type)).element);
+    CHECK(run_capture(source) ==
+          "0000000000000001 zzzzzzzzzzzzzzzz another string that is too long to be stored inline\n");
+}
+
 TEST_CASE("$sscanf seeds a 4-state member of an unpacked struct") {
     const Analyzed a = analyze(R"(
         typedef struct { logic [3:0] f; bit [3:0] g; } s_t;

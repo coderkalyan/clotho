@@ -156,9 +156,18 @@ private:
             case Inst::Tag::DynArrayCopyQueue:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<DynArrayArg>(p.op_extra.extra).arg));
                 break;
+            case Inst::Tag::HandleCopyNb: {
+                // The nonblocking writes of one signal are committed with one element layout, so
+                // containers in different members of a struct cannot differ in z.
+                const Index root = lvalue_root(body_, p.op_extra.op).root;
+                if (types::contains_struct(m_.pool, type_of(root))) {
+                    storage_.open(of(p.op_extra.op));
+                }
+                storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueArg>(p.op_extra.extra).arg));
+                break;
+            }
             case Inst::Tag::QueueCopy:
             case Inst::Tag::QueueCopyDyn:
-            case Inst::Tag::HandleCopyNb:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueArg>(p.op_extra.extra).arg));
                 break;
             case Inst::Tag::QueueAppendRange:
