@@ -2,6 +2,7 @@
 
 #include "ir/Codegen.h"
 #include "ir/DesignQueries.h"
+#include "ir/plan/StorageLayout.h"
 #include "ir/llvm/LlvmBuilder.h"
 
 #include <algorithm>
@@ -125,6 +126,7 @@ struct EmitShared {
     ModuleEnv        root_env;
     ModuleEnv*       env = &root_env;
     RuntimeDecls     decls;
+    StorageLayout    storage{ mod.pool };
     SimulationConfig config;
     // Renders a SourceLoc for a sanitizer report baked into the emitted code.
     // Empty for a caller with no SourceContext (the tests); see loc_text.
@@ -141,6 +143,7 @@ protected:
       , root_env_(s.root_env)
       , env_(s.env)
       , decls_(s.decls)
+      , storage_(s.storage)
       , config_(s.config)
       , resolve_(s.resolve)
       , b_(s.ctx) {}
@@ -153,6 +156,7 @@ protected:
     ModuleEnv&              root_env_;
     ModuleEnv*&             env_;
     RuntimeDecls&           decls_;
+    StorageLayout&          storage_;
     const SimulationConfig& config_;
     const LocResolver&      resolve_;
     // Each emitter's own: one body can be emitted in the middle of another.
@@ -197,6 +201,22 @@ protected:
     // -- State types --
 
     llvm::StructType* str_slot_ty();
+
+    // The struct of `layout`, whose field k is of type `types[k]`.
+    llvm::StructType* storage_struct(const FieldLayout& layout, llvm::ArrayRef<llvm::Type*> types, llvm::StringRef name);
+    llvm::StructType* storage_struct(StorageStruct s, llvm::StringRef name);
+
+    // Of a type made by storage_struct.
+    const FieldLayout& layout_of(const llvm::StructType* st) const;
+    uint32_t           element_of(const llvm::StructType* st, uint32_t field) const;
+    uint64_t           element_offset(const llvm::StructType* st, uint32_t element) const;
+    llvm::Constant*    storage_const(llvm::StructType* st, llvm::ArrayRef<llvm::Constant*> fields) const;
+
+    // A packed struct tells LLVM nothing of its alignment, so each variable of one says it.
+    // No effect on a variable of another type.
+    void align_storage(llvm::AllocaInst* slot) const;
+    void align_storage(llvm::GlobalVariable* gv) const;
+    const StorageStruct* storage_in(llvm::Type* type) const;
 
     llvm::Constant* str_empty_const();
 
@@ -310,7 +330,7 @@ protected:
 
     // -- Per-class trace map --
 
-    void collect_class_handles(Ref type, uint64_t base, llvm::Type* storage,
+    void collect_class_handles(Ref type, uint64_t base,
                                std::vector<uint32_t>& out);
 
     // -- Container roots --
@@ -500,11 +520,11 @@ protected:
 
     // Append the container flag bytes after the card bytes; returns the field index or
     // Anchor::no_flags when `nflags` is zero.
-    uint32_t add_gc_flags(std::vector<llvm::Type*>& fields, uint32_t nflags);
+    uint32_t add_gc_flags(StorageStruct& fields, uint32_t nflags);
 
     // Append the card bytes to the fields of a state struct whose signals include one that can
     // reach a class handle; returns the field index or Anchor::no_cards.
-    uint32_t add_gc_cards(std::vector<llvm::Type*>& fields, bool any_handle);
+    uint32_t add_gc_cards(StorageStruct& fields, bool any_handle);
 
     void carry_gc_place(LValueInfo& to, const LValueInfo& from);
     uint32_t intra_rec_mask(const SignalSlot& s) const;

@@ -370,7 +370,7 @@ llvm::Value* BodyEmitter::load_mm(Signal sig) {
     llvm::Value*      mm_ptr = b_.CreateStructGEP(s.slot_ty, storage_ptr(s), 0);
     return b_.CreateAlignedLoad(
       int_ty(2 * s.width), mm_ptr,
-      env_->llmod.getDataLayout().getABITypeAlign(int_ty(2 * s.width)));
+      llvm::Align(integer_extent(2 * uint64_t{ s.width }).align));
 }
 
 uint32_t Emitter::slot_mm_bits(const LValueInfo& lv) const {

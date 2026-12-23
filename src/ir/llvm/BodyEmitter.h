@@ -138,8 +138,7 @@ private:
     void emit_gc_nba_queues();
 
     enum class GcRootOp : uint8_t { Add, Remove };
-    void emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base,
-                                 llvm::Type* storage);
+    void emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base);
 
     void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr);
 
@@ -952,6 +951,10 @@ private:
     // overlaps two slots, so a slot per site would give a function with many formatting
     // calls a frame holding all of their arguments.
     llvm::AllocaInst* shared_alloca(llvm::ArrayType* ty, llvm::StringRef name);
+
+    llvm::Value* frame_field(uint32_t local) {
+        return b_.CreateStructGEP(frame_ty_, frame_, element_of(frame_ty_, local));
+    }
 
     LValue dyn_agg_elem_lvalue(const LValueInfo& container,
                                const DynElem&    e,

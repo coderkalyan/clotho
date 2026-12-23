@@ -505,7 +505,9 @@ llvm::AllocaInst* BodyEmitter::entry_alloca(llvm::Type* ty, const llvm::Twine& n
     auto*             fn = b_.GetInsertBlock()->getParent();
     auto&             eb = fn->getEntryBlock();
     llvm::IRBuilder<> ab(&eb, eb.getFirstInsertionPt());
-    return ab.CreateAlloca(ty, nullptr, name);
+    auto* slot = ab.CreateAlloca(ty, nullptr, name);
+    align_storage(slot);
+    return slot;
 }
 
 llvm::AllocaInst* BodyEmitter::shared_alloca(llvm::ArrayType* ty, llvm::StringRef name) {

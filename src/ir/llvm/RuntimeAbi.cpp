@@ -137,6 +137,7 @@ llvm::StructType* Emitter::dynarr_slot_ty() {
     if (decls_.dynarr_slot_ty == nullptr) {
         decls_.dynarr_slot_ty =
           rt_mirror<rt_dynarr, &rt_dynarr::data, &rt_dynarr::len, &rt_dynarr::epoch>("clotho.dynarr");
+        static_assert(kDynArrayExtent == Extent{ sizeof(rt_dynarr), alignof(rt_dynarr) });
     }
     return decls_.dynarr_slot_ty;
 }
@@ -147,6 +148,7 @@ llvm::StructType* Emitter::queue_slot_ty() {
     if (decls_.queue_slot_ty == nullptr) {
         decls_.queue_slot_ty = rt_mirror<rt_queue, &rt_queue::base, &rt_queue::head, &rt_queue::len, &rt_queue::cap,
                                          &rt_queue::epoch>("clotho.queue");
+        static_assert(kQueueExtent == Extent{ sizeof(rt_queue), alignof(rt_queue) });
     }
     return decls_.queue_slot_ty;
 }
@@ -165,6 +167,7 @@ llvm::CallInst* BodyEmitter::engine_call(llvm::FunctionCallee callee, llvm::Arra
 llvm::StructType* Emitter::assoc_slot_ty() {
     if (decls_.assoc_slot_ty == nullptr) {
         decls_.assoc_slot_ty = rt_mirror<rt_assoc, &rt_assoc::impl, &rt_assoc::epoch>("clotho.assoc");
+        static_assert(kAssocExtent == Extent{ sizeof(rt_assoc), alignof(rt_assoc) });
     }
     return decls_.assoc_slot_ty;
 }

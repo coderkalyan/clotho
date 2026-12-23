@@ -305,7 +305,7 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
         uint64_t key_bytes = sizeof(void*);
         if (design_.queries_->reaches_class_handle(info.key_ty)) {
             key_bytes = std::max<uint64_t>(2 * sizeof(void*),
-                                           env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(info.key_ty)));
+                                           storage_.extent(info.key_ty).bytes);
         }
         emit_gc_barrier_for(key_lv, key_bytes);
         const uint32_t step   = tag == Inst::Tag::AssocFirst  ? rt_assoc_step_first

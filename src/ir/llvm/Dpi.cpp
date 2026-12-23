@@ -260,7 +260,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                       
     const bool     copy_out = dir != ArgDir::In;    // output / inout write it back
 
     llvm::StructType* slot   = lv.slot_ty;
-    const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(slot));
+    const auto        stride = static_cast<uint32_t>(layout_of(slot).extent().bytes);
     llvm::Value*      storage = lv.base; // whole `[N x slot]` storage pointer
 
     llvm::Value* data;

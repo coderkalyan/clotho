@@ -162,8 +162,8 @@ llvm::Constant* DesignEmitter::trace_shape(llvm::Module& m, Signal sig) {
     if (const auto it = decls_.trace_shapes.find(key); it != decls_.trace_shapes.end()) {
         return it->second;
     }
-    const llvm::DataLayout& dl     = env_->llmod.getDataLayout();
-    const uint64_t          stride = dl.getTypeAllocSize(s.slot_ty);
+    const FieldLayout&      planes = layout_of(s.slot_ty);
+    const uint64_t          stride = planes.extent().bytes;
     const uint64_t          count  = s.is_array ? s.elem_count : 1;
     // The park copies these bytes and the slot poll reads them: a storage past this size is not
     // read (a large memory), which R6b says it skips.
@@ -172,7 +172,7 @@ llvm::Constant* DesignEmitter::trace_shape(llvm::Module& m, Signal sig) {
     if (stride * count <= max_bytes) {
         const uint32_t bits0 = s.four_state ? 2 * s.width : s.width;
         const uint32_t bits1 = s.four_state && s.has_z ? s.width : 0;
-        const uint32_t z_off = bits1 != 0 ? static_cast<uint32_t>(dl.getStructLayout(s.slot_ty)->getElementOffset(1)) : 0;
+        const uint32_t z_off = bits1 != 0 ? static_cast<uint32_t>(planes.offset(1)) : 0;
         auto* const    i32   = llvm::Type::getInt32Ty(ctx_);
         auto* const    ty    = llvm::StructType::get(ctx_, { i32, i32, i32, i32, i32, i32 });
         auto* const    init  = llvm::ConstantStruct::get(

@@ -192,7 +192,7 @@ Ref BodyEmitter::call_return_type(Index i) const {
 }
 
 void BodyEmitter::emit_agg_proto_fill(llvm::Value* dst, const DynElem& e) {
-    const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(e.agg_ty);
+    const uint64_t size = storage_.extent(e.elem_type).bytes;
     b_.CreateMemCpy(dst, llvm::MaybeAlign(), design_.agg_proto_global(e.elem_type), llvm::MaybeAlign(), b_.getInt64(size));
 }
 
@@ -458,7 +458,7 @@ void BodyEmitter::lower_inst(Index i) {
             // Emit before the guard so whole-record copies of handles are logged.
             emit_gc_barrier_for(
               dlv,
-              std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(info.type)),
+              std::max<uint64_t>(storage_.extent(info.type).bytes,
                                  2 * sizeof(void*)));
             // LRM 7.4.5.
             dlv.when_valid(b_, [&](const LValue& d) { emit_agg_copy(info, d, slv); });
@@ -1779,7 +1779,7 @@ LValue BodyEmitter::local_lvalue(uint32_t index) {
     if (s.is_agg) {
         LValue lv{};
         lv.type      = s.ir_type;
-        lv.base      = base != nullptr ? base : b_.CreateStructGEP(frame_ty_, frame_, index);
+        lv.base      = base != nullptr ? base : frame_field(index);
         lv.root_ty   = s.storage_ty;
         lv.is_agg    = true;
         lv.is_signal = false;
@@ -1791,7 +1791,7 @@ LValue BodyEmitter::local_lvalue(uint32_t index) {
         return lv;
     }
     if (base == nullptr) {
-        base = b_.CreateStructGEP(frame_ty_, frame_, index);
+        base = frame_field(index);
     }
     LValue lv;
     lv.type        = s.ir_type;

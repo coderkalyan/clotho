@@ -655,7 +655,7 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     if (std::get<Type>(mod_.pool.get(at.element)).kind == Type::Kind::UnpackedArray) {
         throw BackendError{ "VCD dump of multidimensional array '" + info.name + "' is not supported" };
     }
-    const auto  stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(s.slot_ty));
+    const auto  stride = static_cast<uint32_t>(layout_of(s.slot_ty).extent().bytes);
     rows.add(VcdRows::Array,
              leaf,
              s.width,

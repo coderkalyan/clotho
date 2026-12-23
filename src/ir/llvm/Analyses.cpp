@@ -4,16 +4,13 @@
 namespace clotho::ir::backend {
 
 // Container handles are boundaries (traced via rt_elem_ops). `chandle` is excluded.
-void Emitter::collect_class_handles(Ref type, uint64_t base, llvm::Type* storage, std::vector<uint32_t>& out) {
+void Emitter::collect_class_handles(Ref type, uint64_t base, std::vector<uint32_t>& out) {
     [[maybe_unused]] static constexpr uint32_t kWalkStepsMax = 1u << 24;
     struct Node {
-        Ref         type;
-        uint64_t    base;
-        llvm::Type* storage;
+        Ref      type;
+        uint64_t base;
     };
-    assert(storage != nullptr && "a storage mirror is required to read offsets");
-    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-    std::vector<Node>       work{ { type, base, storage } };
+    std::vector<Node>         work{ { type, base } };
     [[maybe_unused]] uint32_t steps = 0;
     while (!work.empty()) {
         ++steps;
@@ -27,21 +24,17 @@ void Emitter::collect_class_handles(Ref type, uint64_t base, llvm::Type* storage
             continue;
         }
         if (t.kind == Type::Kind::UnpackedArray) {
-            auto*          arr    = llvm::cast<llvm::ArrayType>(n.storage);
-            llvm::Type*    et     = arr->getElementType();
-            const uint64_t stride = dl.getTypeAllocSize(et);
-            for (uint64_t k = 0; k < arr->getNumElements(); ++k) {
-                work.push_back({ t.element, n.base + k * stride, et });
+            const uint64_t stride = storage_.extent(t.element).bytes;
+            for (uint64_t k = 0; k < array_dim(t); ++k) {
+                work.push_back({ t.element, n.base + k * stride });
             }
             continue;
         }
         if (t.kind == Type::Kind::Struct && !t.is_packed) {
-            auto*       st = llvm::cast<llvm::StructType>(n.storage);
-            const auto* sl = dl.getStructLayout(st);
-            uint32_t    f  = 0;
+            const FieldLayout& members = storage_.members(n.type);
+            uint32_t           f       = 0;
             for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-                work.push_back({ fld.type, n.base + sl->getElementOffset(f), st->getElementType(f) });
-                ++f;
+                work.push_back({ fld.type, n.base + members.offset(f++) });
             }
         }
     }

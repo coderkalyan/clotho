@@ -842,7 +842,11 @@ void BodyEmitter::build_frame_layout(const Function& f) {
         frame_slots_[i].has_z   = lay.may_z;
         fields[i]               = frame_slots_[i].slot_ty;
     }
-    frame_ty_ = llvm::StructType::create(ctx_, fields, design_.subroutine_base(f) + ".fn." + f.name + ".frame");
+    FieldLayout layout;
+    for (const Ref type : f.local_types) {
+        layout.add(storage_.extent(type));
+    }
+    frame_ty_ = storage_struct(layout, fields, design_.subroutine_base(f) + ".fn." + f.name + ".frame");
 }
 
 // 4-state locals power up X, 2-state 0.
@@ -853,15 +857,15 @@ void BodyEmitter::init_frame() {
         if (s.is_ref) {
             continue;
         }
-        llvm::Value*     slot = b_.CreateStructGEP(frame_ty_, frame_, i);
+        llvm::Value*     slot = frame_field(i);
         if (s.is_agg) {
             // Zero the slot first because frames are allocas, not zeroinitialized globals (LRM 6.21, Table 6-7).
-            const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-            b_.CreateMemSet(slot, b_.getInt8(0), dl.getTypeAllocSize(s.storage_ty), dl.getABITypeAlign(s.storage_ty));
+            const Extent extent = storage_.extent(s.ir_type);
+            b_.CreateMemSet(slot, b_.getInt8(0), extent.bytes, llvm::Align(extent.align));
             std::vector<llvm::Value*> path;
             emit_agg_init(s.ir_type, slot, path, s.storage_ty);
             // Paired with Remove in deinit_body_strings.
-            emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot, s.storage_ty);
+            emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot);
             continue;
         }
         if (s.is_string) {
@@ -873,7 +877,7 @@ void BodyEmitter::init_frame() {
             // empty handle (null buffer pointer, zero length).
             b_.CreateStore(llvm::Constant::getNullValue(s.slot_ty), slot);
             // Paired with Remove in deinit_body_strings.
-            emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot, s.slot_ty);
+            emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot);
             continue;
         }
         if (!s.four_state) {
@@ -895,7 +899,7 @@ void BodyEmitter::deinit_body_strings() {
         for (uint32_t i = 0; i < frame_slots_.size(); ++i) {
             // Ref formals borrow the caller's storage and must not be freed here.
             if (frame_slots_[i].is_string && !frame_slots_[i].is_ref) {
-                visit(b_.CreateStructGEP(frame_ty_, frame_, i));
+                visit(frame_field(i));
             }
         }
         for (llvm::Value* temp : member_.str_temps) {
@@ -926,35 +930,31 @@ void BodyEmitter::deinit_body_strings() {
         }
         if (frame_slots_[i].is_dynarr || frame_slots_[i].is_queue || frame_slots_[i].is_assoc) {
             // Unregister from the collector before freeing.
-            llvm::Value* slot = b_.CreateStructGEP(frame_ty_, frame_, i);
-            emit_gc_container_roots(GcRootOp::Remove, frame_slots_[i].ir_type, slot,
-                                    frame_slots_[i].slot_ty);
+            llvm::Value* slot = frame_field(i);
+            emit_gc_container_roots(GcRootOp::Remove, frame_slots_[i].ir_type, slot);
             emit_handle_delete(slot, frame_slots_[i].handle_type);
         } else if (frame_slots_[i].is_agg && has_heap_leaf(frame_slots_[i].ir_type)) {
             // Unregister every container leaf before emit_agg_deinit frees it.
-            llvm::Value* slot = b_.CreateStructGEP(frame_ty_, frame_, i);
-            emit_gc_container_roots(GcRootOp::Remove, frame_slots_[i].ir_type, slot,
-                                    frame_slots_[i].storage_ty);
+            llvm::Value* slot = frame_field(i);
+            emit_gc_container_roots(GcRootOp::Remove, frame_slots_[i].ir_type, slot);
             std::vector<llvm::Value*> path;
             emit_agg_deinit(frame_slots_[i].ir_type, slot, path, frame_slots_[i].storage_ty);
         }
     }
     for (const auto& [temp, type] : member_.dynarr_temps) {
-        emit_gc_container_roots(GcRootOp::Remove, type, temp, handle_slot_ty(type));
+        emit_gc_container_roots(GcRootOp::Remove, type, temp);
         emit_handle_delete(temp, type);
     }
     for (const auto& [temp, type] : member_.agg_elem_temps) {
         if (is_handle_type(type)) {
-            emit_gc_container_roots(GcRootOp::Remove, type, temp, handle_slot_ty(type));
+            emit_gc_container_roots(GcRootOp::Remove, type, temp);
             emit_handle_delete(temp, type);
             continue;
         }
         if (!has_heap_leaf(type)) {
             continue;
         }
-        // The aggregate case: agg_storage_ty is the same mirror build_agg_elem_temps
-        // allocated the buffer as, so the container-leaf offsets match the Add's.
-        emit_gc_container_roots(GcRootOp::Remove, type, temp, design_.agg_storage_ty(type));
+        emit_gc_container_roots(GcRootOp::Remove, type, temp);
         std::vector<llvm::Value*> path;
         emit_agg_deinit(type, temp, path, design_.agg_storage_ty(type));
     }
@@ -1064,7 +1064,7 @@ void BodyEmitter::emit_agg_copyin(const Function& f) {
         if (f.arg_dirs[k] == ArgDir::Out) {
             continue;
         }
-        emit_agg_storage_copy(b_.CreateStructGEP(frame_ty_, frame_, k),
+        emit_agg_storage_copy(frame_field(k),
                               fn_->getArg(param_llvm_index_[k]), f.param_types[k]);
     }
 }
@@ -1077,7 +1077,7 @@ void BodyEmitter::arm_body_ctx() {
     const SignalSlot& s = design_.slot_of(cur_fn_->ctx_member);
     // Read the handle from its frame Local, not the raw packed ABI parameter.
     llvm::Value* handle =
-      b_.CreateLoad(int_ty(64), b_.CreateStructGEP(frame_ty_, frame_, 0), "vif.ctx");
+      b_.CreateLoad(int_ty(64), frame_field(0), "vif.ctx");
     emit_null_handle_check(handle, Index{ 0 }, NullKind::Iface);
     ctx_override_        = b_.CreateIntToPtr(handle, raw_ptr_ty());
     ctx_override_anchor_ = s.anchor;
@@ -1427,7 +1427,7 @@ void BodyEmitter::emit_copyin(const Function& f) {
             if (f.arg_dirs[k] == ArgDir::In || f.arg_dirs[k] == ArgDir::Inout) {
                 // A bounded formal truncates what the actual holds. No call site is in
                 // scope in a prologue, so the report points at the subroutine.
-                emit_handle_assign(b_.CreateStructGEP(frame_ty_, frame_, k), fn_->getArg(base), f.param_types[k],
+                emit_handle_assign(frame_field(k), fn_->getArg(base), f.param_types[k],
                                    resolve_ ? resolve_(f.span) : SourceText{ .where = "<unknown>" },
                                    f.name + " argument " + std::to_string(k + 1));
             }
@@ -1436,7 +1436,7 @@ void BodyEmitter::emit_copyin(const Function& f) {
         if (is_string_type(f.param_types[k])) {
             if (f.arg_dirs[k] == ArgDir::In || f.arg_dirs[k] == ArgDir::Inout) {
                 b_.CreateCall(RUNTIME_FN(rt_string_assign),
-                              { b_.CreateStructGEP(frame_ty_, frame_, k),
+                              { frame_field(k),
                                 fn_->getArg(base),
                                 alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
             }
@@ -1473,25 +1473,25 @@ void BodyEmitter::emit_copyout(const Function& f) {
             if (design_.queries_->reaches_class_handle(f.param_types[k])) {
                 emit_gc_note_ref_store(fn_->getArg(base),
                                        nullptr,
-                                       env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(f.param_types[k])));
+                                       storage_.extent(f.param_types[k]).bytes);
             }
             emit_agg_storage_copy(fn_->getArg(base),
-                                  b_.CreateStructGEP(frame_ty_, frame_, k), f.param_types[k]);
+                                  frame_field(k), f.param_types[k]);
             continue;
         }
         if (is_handle_type(f.param_types[k])) {
             if (design_.queries_->reaches_class_handle(f.param_types[k])) {
                 emit_gc_note_ref_store(fn_->getArg(base),
                                        nullptr,
-                                       env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(f.param_types[k])));
+                                       storage_.extent(f.param_types[k]).bytes);
             }
-            emit_handle_assign(fn_->getArg(base), b_.CreateStructGEP(frame_ty_, frame_, k),
+            emit_handle_assign(fn_->getArg(base), frame_field(k),
                                f.param_types[k]);
             continue;
         }
         // Safe to move instead of copy because copy-out immediately precedes deinit_body_strings.
         if (is_string_type(f.param_types[k])) {
-            b_.CreateCall(RUNTIME_FN(rt_string_move), { fn_->getArg(base), b_.CreateStructGEP(frame_ty_, frame_, k) });
+            b_.CreateCall(RUNTIME_FN(rt_string_move), { fn_->getArg(base), frame_field(k) });
             continue;
         }
         const Plane v = lower_load(local_lvalue(k));

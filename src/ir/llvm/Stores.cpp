@@ -1187,7 +1187,7 @@ void BodyEmitter::emit_handle_whole_nba(Index i) {
                                            { handle_id_value(dlv.sig), b_.getInt32(strd) });
     b_.CreateAlignedStore(lv_handle_ptr(dlv, HandleUse::Place), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
-    const auto   hsz    = env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(qa.queue_type));
+    const auto   hsz    = storage_.extent(qa.queue_type).bytes;
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(hsz), llvm::MaybeAlign{ 1 });
     const auto qbound = is_queue_type(qa.queue_type) ? std::get<Type>(mod_.pool.get(qa.queue_type)).left : 0;
     emit_handle_assign(staged,
@@ -1336,9 +1336,7 @@ uint32_t DesignEmitter::agg_max_leaf_bytes(Ref type) {
         // so it contributes nothing to the record payload size.
         return 0;
     }
-    llvm::Type* slot = t.kind == Type::Kind::String ? static_cast<llvm::Type*>(str_slot_ty())
-                                                    : agg_leaf_slot_ty(type);
-    return static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(slot));
+    return static_cast<uint32_t>(storage_.extent(type).bytes);
 }
 
 // Deferred aggregate-NBA record: { ptr dest_slot, i32 nbytes, [i32 pad,] [max x i8] payload [, mask] }.
@@ -1388,11 +1386,11 @@ void BodyEmitter::emit_agg_nba(const LValue& lv, Plane rhs) {
     const auto        stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     llvm::Value* rec = b_.CreateCall(RUNTIME_FN(rt_nba_arr_slot), { agg_id_value(lv.sig), b_.getInt32(stride) });
     b_.CreateAlignedStore(slot_ptr(lv), b_.CreateStructGEP(rt, rec, 0), a1);
-    const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
+    const auto nbytes = static_cast<uint32_t>(layout_of(lv.slot_ty).extent().bytes);
     b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 1), a1);
 
     const uint32_t zoff = (lv.four_state && lv.has_z)
-                            ? static_cast<uint32_t>(env_->llmod.getDataLayout().getStructLayout(lv.slot_ty)->getElementOffset(1))
+                            ? static_cast<uint32_t>(layout_of(lv.slot_ty).offset(1))
                             : 0;
     auto put = [&](llvm::Value* region, llvm::Value* v, uint32_t off) {
         llvm::Value* p = off == 0 ? region : b_.CreateInBoundsGEP(i8, region, { b_.getInt32(off) });
@@ -1601,13 +1599,12 @@ void BodyEmitter::fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::Stru
     const llvm::Align a1{ 1 };
     auto*             i8 = b_.getInt8Ty();
     b_.CreateAlignedStore(slot_ptr(lv), b_.CreateStructGEP(rt, rec, 6), a1);
-    const auto nbytes = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(lv.slot_ty));
+    const auto nbytes = static_cast<uint32_t>(layout_of(lv.slot_ty).extent().bytes);
     b_.CreateAlignedStore(b_.getInt32(nbytes), b_.CreateStructGEP(rt, rec, 7), a1);
 
     const uint32_t zoff =
       (lv.four_state && lv.has_z)
-        ? static_cast<uint32_t>(
-            env_->llmod.getDataLayout().getStructLayout(lv.slot_ty)->getElementOffset(1))
+        ? static_cast<uint32_t>(layout_of(lv.slot_ty).offset(1))
         : 0;
     auto put = [&](llvm::Value* region, llvm::Value* v, uint32_t off) {
         llvm::Value* p = off == 0 ? region : b_.CreateInBoundsGEP(i8, region, { b_.getInt32(off) });
@@ -1837,8 +1834,8 @@ void BodyEmitter::emit_intra_commit(Signal sig) {
     auto*             rt   = design_.intra_rec_ty(s);
     const llvm::Align a1{ 1 };
     const uint32_t    idx  = design_.intra_idx(sig);
-    const llvm::Align mm_al = env_->llmod.getDataLayout().getABITypeAlign(mmty);
-    const llvm::Align z_al  = env_->llmod.getDataLayout().getABITypeAlign(zty);
+    const llvm::Align mm_al = llvm::Align(integer_extent(mmty->getIntegerBitWidth()).align);
+    const llvm::Align z_al  = llvm::Align(integer_extent(zty->getIntegerBitWidth()).align);
 
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* run   = llvm::BasicBlock::Create(ctx_, "intra.run", fn);
@@ -2035,8 +2032,8 @@ void BodyEmitter::emit_array_commit(Signal sig, llvm::Value* state) {
     const uint32_t    stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(rt));
     const llvm::Align a1{ 1 };
     // Design state is rt_alloc'd (64-byte aligned); element words meet ABI alignment.
-    const llvm::Align mm_al  = env_->llmod.getDataLayout().getABITypeAlign(mmty);
-    const llvm::Align z_al   = env_->llmod.getDataLayout().getABITypeAlign(zty);
+    const llvm::Align mm_al  = llvm::Align(integer_extent(mmty->getIntegerBitWidth()).align);
+    const llvm::Align z_al   = llvm::Align(integer_extent(zty->getIntegerBitWidth()).align);
 
     llvm::Value* n    = b_.CreateCall(RUNTIME_FN(rt_nba_arr_count), { b_.getInt32(design_.arr_idx(sig)) });
     llvm::Value* base = b_.CreateCall(RUNTIME_FN(rt_nba_arr_base), { b_.getInt32(design_.arr_idx(sig)) });
