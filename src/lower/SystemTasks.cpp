@@ -264,14 +264,12 @@ void Lowerer::lower_readmem(const CallExpression& call, bool hex, ir::Builder& b
     }
     const ir::Index  filename   = lower_expr(*args[0], b);
     const MemTarget  target     = lower_mem_target(mem, b);
-    ir::Index        start      = filename; // placeholder; unused unless has_start
-    ir::Index        finish     = filename;
-    const bool       has_start  = args.size() >= 3;
-    const bool       has_finish = args.size() >= 4;
-    if (has_start) {
+    ir::Index        start      = ir::kNoIndex;
+    ir::Index        finish     = ir::kNoIndex;
+    if (args.size() >= 3) {
         start = lower_address_arg(*args[2], b);
     }
-    if (has_finish) {
+    if (args.size() >= 4) {
         finish = lower_address_arg(*args[3], b);
     }
     const ir::ReadMemInfo info{ .target     = target.target,
@@ -282,8 +280,6 @@ void Lowerer::lower_readmem(const CallExpression& call, bool hex, ir::Builder& b
                                 .type       = target.type,
                                 .base_type  = target.base_type,
                                 .hex        = hex ? 1u : 0u,
-                                .has_start  = has_start ? 1u : 0u,
-                                .has_finish = has_finish ? 1u : 0u,
                                 .slice      = target.slice };
     b.read_mem(filename, info, loc(call));
 }
@@ -2042,14 +2038,12 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             }
             const ir::Index  fd        = lower_expr(*args[1], b);
             const MemTarget  mem       = lower_mem_target(target, b);
-            const bool       has_start = args.size() >= 3;
-            const bool       has_count = args.size() >= 4;
-            ir::Index        start     = fd; // placeholder unless present
-            ir::Index        cnt       = fd;
-            if (has_start) {
+            ir::Index        start     = ir::kNoIndex;
+            ir::Index        cnt       = ir::kNoIndex;
+            if (args.size() >= 3) {
                 start = lower_address_arg(*args[2], b);
             }
-            if (has_count) {
+            if (args.size() >= 4) {
                 cnt = lower_address_arg(*args[3], b);
             }
             const ir::FreadMemInfo info{ .target     = mem.target,
@@ -2059,8 +2053,6 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
                                          .slice_end  = mem.slice_end,
                                          .type       = mem.type,
                                          .base_type  = mem.base_type,
-                                         .has_start  = has_start ? 1u : 0u,
-                                         .has_count  = has_count ? 1u : 0u,
                                          .slice      = mem.slice };
             return b.fread_mem(fd, info, l);
         }

@@ -1653,6 +1653,42 @@ TEST_CASE("a memory keeps its unpacked dimensions") {
     CHECK(text.find("hi[32'h5]") != std::string::npos);
 }
 
+// A whole array is assigned by one instruction, which is not a Store.
+TEST_CASE("a whole-array assignment is written, and completes its signal") {
+    constexpr std::string_view src = R"(
+        module sub(input logic [7:0] i[2], output logic [7:0] o);
+          assign o = i[1];
+        endmodule
+        module m(input logic c, input logic clk, input logic [7:0] x, output logic [7:0] y);
+          logic [7:0] a[2], b[2], l[2], r[2];
+          always_comb begin a[0] = x; a[1] = ~x; end
+          always_comb if (c) b = a; else b = r;
+          always_latch if (c) l = a;
+          always_ff @(posedge clk) r <= l;
+          sub u(.i(b), .o(y));
+        endmodule
+    )";
+    const Run                  t   = run(src, { .keep_guards = true });
+    REQUIRE(t.find("b") != nullptr);
+    CHECK(t.find("b")->kind == legalize::StorageKind::Comb);
+    REQUIRE(t.find("l") != nullptr);
+    CHECK(t.find("l")->kind == legalize::StorageKind::Latch);
+
+    const std::string text = legalize::materialize(t.mod(), &t.result);
+    CAPTURE(text);
+    CHECK(text.find("b = a;") != std::string::npos);
+    CHECK(text.find("b = r;") != std::string::npos);
+    CHECK(text.find("l = a;") != std::string::npos);
+    CHECK(text.find(".i(b)") != std::string::npos);
+    CHECK(legalize::materialize(t.mod(), nullptr).find("b = a;") != std::string::npos);
+
+    // IEEE 1364-2005 has no such assignment, and the output says that it is missing.
+    const std::string old = legalize::materialize(t.mod(), &t.result, { .target = legalize::Target::V2005 });
+    CAPTURE(old);
+    CHECK(old.find("b = a;") == std::string::npos);
+    CHECK(old.find("// b: unrenderable operand") != std::string::npos);
+}
+
 TEST_CASE("a port with no hardware form is dropped from the header and named") {
     // `real` stands in for the whole unsynthesizable set (Legalize.cpp's
     // unsynthesizable_type: string, queue, dynamic array, associative array, class

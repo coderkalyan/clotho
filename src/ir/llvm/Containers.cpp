@@ -453,7 +453,7 @@ void BodyEmitter::build_dynarr_temps() {
             continue;
         }
         auto* slot = handle_slot_ty(rty);
-        auto* temp = b_.CreateAlloca(slot, nullptr, "handle.ret");
+        auto* temp = entry_alloca(slot, "handle.ret");
         temp->setAlignment(llvm::Align(8));
         b_.CreateStore(llvm::Constant::getNullValue(slot), temp); // empty handle
         // Registered while empty at a fixed address; paired with Remove in deinit_body_strings.
@@ -472,7 +472,7 @@ void BodyEmitter::build_agg_elem_temps() {
         }
         const DynElem e = design_.dynarr_elem(ir_->payload(i).op_type.type);
         if (e.is_agg) {
-            auto* temp = b_.CreateAlloca(e.agg_ty, nullptr, "q.pop.agg");
+            auto* temp = entry_alloca(e.agg_ty, "q.pop.agg");
             emit_agg_proto_fill(temp, e);
             // Registered once at a fixed address; not re-registered at pop sites.
             emit_gc_container_roots(GcRootOp::Add, e.elem_type, temp, e.agg_ty);
@@ -481,7 +481,7 @@ void BodyEmitter::build_agg_elem_temps() {
             continue;
         }
         if (e.is_handle) {
-            auto* temp = b_.CreateAlloca(e.slot_ty, nullptr, "q.pop.handle");
+            auto* temp = entry_alloca(e.slot_ty, "q.pop.handle");
             b_.CreateStore(llvm::Constant::getNullValue(e.slot_ty), temp);
             emit_gc_container_roots(GcRootOp::Add, e.elem_type, temp, e.slot_ty);
             member_.agg_elem_rets[k] = temp;
@@ -499,7 +499,7 @@ void BodyEmitter::build_agg_elem_temps() {
             continue;
         }
         llvm::Type*    st   = design_.agg_storage_ty(ret);
-        auto*          temp = b_.CreateAlloca(st, nullptr, "call.agg.ret");
+        auto*          temp = entry_alloca(st, "call.agg.ret");
         const uint64_t size = env_->llmod.getDataLayout().getTypeAllocSize(st);
         b_.CreateMemCpy(temp, llvm::MaybeAlign(), design_.agg_proto_global(ret), llvm::MaybeAlign(), b_.getInt64(size));
         emit_gc_container_roots(GcRootOp::Add, ret, temp, st);

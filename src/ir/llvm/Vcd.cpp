@@ -166,8 +166,7 @@ void DesignEmitter::build_vcd_index() {
 }
 
 void DesignEmitter::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
-    const uint32_t aid =
-      sc.id < anchor_of_scope_.size() ? anchor_of_scope_[sc.id] : SignalSlot::no_anchor;
+    const uint32_t aid = tree_.of_scope(sc.id);
     const auto index = [&](Signal sig) {
         const uint32_t before = next;
         vcd_index_signal(sig, next);
@@ -382,7 +381,7 @@ void BodyEmitter::lower_dump_file(Index i) {
         fwd                 = 1;
     } else {
         const uint32_t fbytes = std::max<uint32_t>((fty.width + 7) / 8, 1);
-        path                  = b_.CreateAlloca(b_.getInt8Ty(), b_.getInt32(fbytes), "dumpfile.path");
+        path                  = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), fbytes), "dumpfile.path");
         len                   = b_.getInt32(fbytes);
         b_.CreateAlignedStore(must_of(fname), path, llvm::Align(1));
     }
@@ -477,7 +476,8 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
                                                     llvm::Function::InternalLinkage,
                                                     "clotho.vcd.register",
                                                     env_->llmod);
-    llvm::IRBuilder<> tb(llvm::BasicBlock::Create(ctx_, "entry", decls_.vcd_register_fn));
+    LlvmBuilder tb(ctx_);
+    tb.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", decls_.vcd_register_fn));
     tb.CreateCall(RUNTIME_FN(rt_vcd_dumpvars),
                   { decls_.vcd_register_fn->getArg(0),
                     tb.getInt64(mod_.tick_fs),

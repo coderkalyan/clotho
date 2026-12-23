@@ -310,8 +310,7 @@ void BodyEmitter::emit_event_unlink(llvm::Value* node) {
 llvm::Value* BodyEmitter::event_wait_node(uint32_t k) {
     auto [it, fresh] = coro().event_wait_nodes.try_emplace(k, nullptr);
     if (fresh) {
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        it->second = ab.CreateAlloca(event_node_ty(), nullptr, "event_wait_node");
+        it->second = entry_alloca(event_node_ty(), "event_wait_node");
     }
     return it->second;
 }

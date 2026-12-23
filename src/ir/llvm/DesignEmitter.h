@@ -16,7 +16,8 @@ public:
       : EmitShared{ .mod = mod, .ctx = ctx, .root_env = { .llmod = llmod, .is_root = true }, .config = config,
                     .resolve = resolve }
       , Emitter(static_cast<EmitShared&>(*this))
-      , facts_(std::move(facts)) {}
+      , facts_(std::move(facts))
+      , tree_(mod) {}
 
     void run();
 
@@ -117,7 +118,6 @@ private:
 
     Guarded agg_member(Guarded lv, uint32_t field_index);
 
-    void scope_type(const InstanceScope& scope, std::vector<bool>& claimed, const std::string& hier);
     void build_scope_struct(const InstanceScope& scope, uint32_t aid);
     void relayout_local_nets();
     bool slot_dropped(const SignalSlot& s) const;
@@ -271,8 +271,7 @@ private:
 
     // Lowered callees first (SCC order) so callers' keys reflect settled callees; cycles are never shared.
 
-    // Where each function belongs (subroutine_home_), how many instances each
-    // unit has, and the order the functions are lowered in.
+    // The order the functions are lowered in.
     void plan_subroutines();
 
     // The module a function is emitted into: its unit's, else root.
@@ -540,16 +539,6 @@ private:
     std::map<std::string, uint64_t>                      unshared_subroutines_;
     ankerl::unordered_dense::set<const llvm::Function*> instance_fns_;
 
-    // Where a function belongs: the instance whose function it is, and its
-    // ordinal among its unit's functions. no_anchor for one of no unit.
-    struct SubroutineHome {
-        uint32_t anchor  = SignalSlot::no_anchor;
-        uint32_t ordinal = 0;
-    };
-    // By FunctionId (plan_subroutines).
-    std::vector<SubroutineHome> subroutine_home_;
-    // How many instances each Design unit has (by InstanceScope::unit).
-    ankerl::unordered_dense::map<uint32_t, uint32_t> unit_instances_;
     // The functions, callees before callers, and the size of the call cycle each
     // is in (1 when none).
     std::vector<uint32_t> subroutine_order_;
@@ -576,11 +565,8 @@ private:
     std::vector<std::tuple<uint32_t, bool, bool, llvm::StructType*>> slot_types_;
     std::vector<std::tuple<std::string, std::vector<llvm::Type*>, llvm::StructType*>> def_types_;
     std::vector<SignalSlot> slots_;
-    // Instance-scope anchors, one per scope occurrence (see Anchor); filled by
-    // scope_type, symbols created by emit_state_global.
+    // One per instance, numbered as in tree_; symbols created by emit_state_global.
     std::vector<Anchor> anchors_;
-    // InstanceScope::id -> anchor index (no_anchor when the id is unknown).
-    std::vector<uint32_t> anchor_of_scope_;
     // Twin sets (process indices) recorded by report_dedup_stat under
     // `--stat=dedup-sets`, compared post-lowering by report_dedup_shapes.
     std::vector<std::vector<uint32_t>> shape_sets_;
@@ -598,7 +584,8 @@ private:
     // -1 when the signal is not a touched scalar.
     bool                  design_uses_vcd_ = false;
     // Whole-design analysis results, computed once at the top of run() and read by every stage.
-    DesignFacts facts_;
+    DesignFacts        facts_;
+    const InstanceTree tree_;
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
@@ -640,16 +627,6 @@ private:
     std::vector<uint8_t> gen_root_;
     // Whether any process of the design holds a deferred assertion (sizes the records).
     bool any_defer_ = false;
-    // Who declares each flat `disable` target and covergroup type: the anchor and
-    // the ordinal among its unit's own (no_anchor for none).
-    std::vector<std::pair<uint32_t, uint32_t>> disable_owner_;
-    std::vector<std::pair<uint32_t, uint32_t>> cover_owner_;
-    // Who declares each flat `expect` monitor, and its ordinal among its unit's
-    // own `expect`s (no_anchor for a monitor no instance declares).
-    std::vector<std::pair<uint32_t, uint32_t>> expect_owner_;
-    // Who declares each flat context DPI import, and its ordinal among its unit's own
-    // (Anchor::dpi_ctx_locals); no_anchor for an import no instance declares.
-    std::vector<std::pair<uint32_t, uint32_t>> dpi_ctx_owner_;
     // Prefixed with "i:" (instance) or "g:" (package/$unit) to avoid name collisions.
     std::vector<std::string>                            dpi_scope_names_;
     ankerl::unordered_dense::map<std::string, uint32_t> dpi_scope_index_;

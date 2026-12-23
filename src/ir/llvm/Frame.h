@@ -18,6 +18,7 @@ struct FrameSlot {
     llvm::StructType* slot_ty    = nullptr;
     uint32_t          width      = 0;
     bool              four_state = false;
+    bool              has_z      = false;
     bool is_string = false;
     // slot_ty is null and width unused for aggregate locals.
     bool        is_agg     = false;

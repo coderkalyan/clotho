@@ -783,7 +783,6 @@ llvm::Constant* Emitter::gc_config_global() {
                                     "clotho.gc.config");
 }
 
-// Alloca must be placed after coro.begin so CoroSplit hoists it into the frame.
 // Region is the coroutine's handle for coro.size bytes (not size+align). Branchless using `prev` at field 0.
 void BodyEmitter::emit_gc_frame_link(llvm::Value* frame_bytes) {
     assert(frame_bytes != nullptr && "the frame byte count must reach coro.begin");
@@ -791,7 +790,7 @@ void BodyEmitter::emit_gc_frame_link(llvm::Value* frame_bytes) {
     static_assert(offsetof(rt_gc_frame, prev) == 0,
                   "rt_gc_frame::prev is field 0, so a node's address is its prev slot");
     llvm::Constant*   null = llvm::Constant::getNullValue(raw_ptr_ty());
-    llvm::Value*      node = b_.CreateAlloca(gc_frame_ty(), nullptr, "gc_frame");
+    llvm::Value*      node = entry_alloca(gc_frame_ty(), "gc_frame");
     coro().gc_frame_node   = node;
     llvm::Value* headp     = gc_mut_ptr<&rt_gc_mutator::frames_head>("gc.headp");
     llvm::Value* head      = b_.CreateLoad(raw_ptr_ty(), headp, "gc.head");

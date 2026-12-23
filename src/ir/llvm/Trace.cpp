@@ -306,8 +306,11 @@ void BodyEmitter::emit_trace_change(uint32_t path, std::optional<Signal> sig, ll
 #endif
 }
 
-void BodyEmitter::emit_trace_spawn(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t origin, const std::string& where,
-                               llvm::Value* parent) {
+void BodyEmitter::emit_trace_spawn(LlvmBuilder&       b,
+                                   llvm::Value*       a,
+                                   uint32_t           origin,
+                                   const std::string& where,
+                                   llvm::Value*       parent) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -347,7 +350,7 @@ llvm::Constant* BodyEmitter::emit_trace_park(const TracePark& park) {
 #endif
 }
 
-void BodyEmitter::emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const TraceCause& why) {
+void BodyEmitter::emit_trace_wake(LlvmBuilder& b, llvm::Value* a, const TraceCause& why) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return;
@@ -372,7 +375,7 @@ void BodyEmitter::emit_trace_wake(llvm::IRBuilder<>& b, llvm::Value* a, const Tr
 #endif
 }
 
-llvm::Value* BodyEmitter::emit_trace_dispatch(llvm::IRBuilder<>& b, llvm::Value* a, uint32_t how) {
+llvm::Value* BodyEmitter::emit_trace_dispatch(LlvmBuilder& b, llvm::Value* a, uint32_t how) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
         return nullptr;

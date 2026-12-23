@@ -348,7 +348,7 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     b_.SetInsertPoint(start_bb);
     // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
     if (design_.queries_->proc_draws_rng(proc_index)) {
-        rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
+        rng_slot_ = entry_alloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, b_.CreateZExt(proc_index_value(proc_index), b_.getInt64Ty()) });
     } else {
         rng_slot_ = design_.sym(design_.rng_global_);
@@ -452,21 +452,26 @@ bool Emitter::abi_four_state(Ref type) const {
     return mod_.pool.layout(type).domain == Domain::Four;
 }
 
-void BodyEmitter::push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, bool four) {
+bool Emitter::has_z_word(Ref type) const {
+    return mod_.pool.layout(type).may_z;
+}
+
+void BodyEmitter::push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, Ref formal) {
     if (pl.fp != nullptr) {
         pl = real_to_planes(fp_of(pl));
     }
-    emit_encoding_check(pl, four, cur_inst_);
+    emit_encoding_check(pl, abi_four_state(formal), cur_inst_);
     argv.push_back(pl.mm);
-    if (four) {
+    if (has_z_word(formal)) {
         argv.push_back(pl.z);
     }
 }
 
-void BodyEmitter::push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, bool four) {
-    assert(lv.four_state == four && "an out / inout temp is the native slot of its domain");
+void BodyEmitter::push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, Ref formal) {
+    assert(lv.four_state == abi_four_state(formal) && "an out / inout temp is the native slot of its domain");
+    assert(lv.has_z == has_z_word(formal) && "an actual passed by address has the formal's layout (mark_never_z)");
     argv.push_back(lv_mm_ptr(lv));
-    if (four) {
+    if (has_z_word(formal)) {
         argv.push_back(lv_z_ptr(lv));
     }
 }
@@ -476,10 +481,8 @@ llvm::Type* Emitter::fn_return_ty(Ref return_type) {
         return b_.getVoidTy();
     }
     const uint32_t w = width_of(return_type);
-    if (!abi_four_state(return_type)) {
-        return int_ty(w);
-    }
-    return llvm::StructType::get(ctx_, { int_ty(2 * w), int_ty(w) });
+    llvm::Type* const mm = int_ty(abi_four_state(return_type) ? 2 * w : w);
+    return has_z_word(return_type) ? llvm::StructType::get(ctx_, { mm, int_ty(w) }) : mm;
 }
 
 // The native LLVM type of a DPI-C scalar (LRM 35.5.6): the by-value C type
@@ -590,7 +593,7 @@ llvm::Function* DesignEmitter::declare_function(FunctionId id) {
         }
         if ((dir == ArgDir::Out || dir == ArgDir::Inout) && !is_agg_abi(pt) && !is_string_type(pt)) {
             params.push_back(ptr); // &caller_temp's value word
-            if (abi_four_state(pt)) {
+            if (has_z_word(pt)) {
                 params.push_back(ptr); // &caller_temp.z (copy-out at each return)
             }
             continue;
@@ -603,7 +606,7 @@ llvm::Function* DesignEmitter::declare_function(FunctionId id) {
         const uint32_t w    = width_of(pt);
         const bool     four = abi_four_state(pt);
         params.push_back(int_ty(four ? 2 * w : w)); // the value, or must|may
-        if (four) {
+        if (has_z_word(pt)) {
             params.push_back(int_ty(w)); // z
         }
     }
@@ -655,12 +658,12 @@ llvm::Function* DesignEmitter::declare_task(FunctionId id) {
             const uint32_t w    = width_of(f.param_types[k]);
             const bool     four = abi_four_state(f.param_types[k]);
             params.push_back(int_ty(four ? 2 * w : w)); // the value, or must|may
-            if (four) {
+            if (has_z_word(f.param_types[k])) {
                 params.push_back(int_ty(w)); // z
             }
         } else {
             params.push_back(ptr); // &caller_temp's value word
-            if (abi_four_state(f.param_types[k])) {
+            if (has_z_word(f.param_types[k])) {
                 params.push_back(ptr); // &caller_temp.z
             }
         }
@@ -675,8 +678,7 @@ llvm::Function* DesignEmitter::declare_task(FunctionId id) {
 }
 
 uint32_t DesignEmitter::subroutine_anchor(const Function& f) const {
-    return f.scope != Process::no_scope && f.scope < anchor_of_scope_.size() ? anchor_of_scope_[f.scope]
-                                                                              : SignalSlot::no_anchor;
+    return tree_.of_scope(f.scope);
 }
 
 llvm::Value* BodyEmitter::callee_record(FunctionId fid) {
@@ -689,11 +691,11 @@ llvm::Value* BodyEmitter::callee_record(FunctionId fid) {
     }
     if (own_anchor_ != SignalSlot::no_anchor && own_ctx_ != nullptr) {
         Anchor&    a  = design_.anchors_[own_anchor_];
-        const auto it = a.fn_bind_of.find(static_cast<uint32_t>(fid));
-        if (it != a.fn_bind_of.end()) {
+        const auto it = a.inst.fn_extern_at.find(static_cast<uint32_t>(fid));
+        if (it != a.inst.fn_extern_at.end()) {
             LoweredBody& body = design_.recording();
             assert(body.anchor == own_anchor_ && "the imports are the instance's of the body");
-            body.fbinds.resize(a.fn_externs.size(), 0);
+            body.fbinds.resize(a.inst.decl.fn_externs.size(), 0);
             body.fbinds[it->second] = 1;
             return own_field(a.ctx_fbind_base + it->second, llvm::PointerType::getUnqual(ctx_));
         }
@@ -726,7 +728,7 @@ void BodyEmitter::make_vtable_entries() {
         llvm::Function* callee = design_.fn_decls_[static_cast<uint32_t>(fid)];
         auto*           thunk  = llvm::Function::Create(callee->getFunctionType(), llvm::Function::InternalLinkage,
                                                         callee->getName() + ".vt", env_->llmod);
-        llvm::IRBuilder<> tb(llvm::BasicBlock::Create(ctx_, "entry", thunk));
+        LlvmBuilder     tb(llvm::BasicBlock::Create(ctx_, "entry", thunk));
         std::vector<llvm::Value*> args;
         for (llvm::Argument& arg : thunk->args()) {
             args.push_back(&arg);
@@ -772,7 +774,7 @@ uint32_t DesignEmitter::formal_param_count(const Function& f, size_t k) const {
     if (is_string_type(f.param_types[k])) {
         return 1;
     }
-    return abi_four_state(f.param_types[k]) ? 2 : 1;
+    return has_z_word(f.param_types[k]) ? 2 : 1;
 }
 
 // LLVM arg index of the `home` parameter. Both `proc` and `home` are always present
@@ -836,8 +838,8 @@ void BodyEmitter::build_frame_layout(const Function& f) {
             fields[i]                   = frame_slots_[i].slot_ty;
             continue;
         }
-        frame_slots_[i].slot_ty = design_.slot_type(frame_slots_[i].width, frame_slots_[i].four_state,
-                                            frame_slots_[i].four_state);
+        frame_slots_[i].slot_ty = design_.agg_leaf_slot_ty(f.local_types[i]);
+        frame_slots_[i].has_z   = lay.may_z;
         fields[i]               = frame_slots_[i].slot_ty;
     }
     frame_ty_ = llvm::StructType::create(ctx_, fields, design_.subroutine_base(f) + ".fn." + f.name + ".frame");
@@ -880,7 +882,9 @@ void BodyEmitter::init_frame() {
         }
         llvm::Value*     mm   = x_mm(s.width);
         b_.CreateStore(mm, b_.CreateStructGEP(s.slot_ty, slot, 0));
-        b_.CreateStore(zero(s.width), b_.CreateStructGEP(s.slot_ty, slot, 1));
+        if (s.has_z) {
+            b_.CreateStore(zero(s.width), b_.CreateStructGEP(s.slot_ty, slot, 1));
+        }
     }
 }
 
@@ -966,7 +970,7 @@ void BodyEmitter::lower_function(FunctionId id) {
     fn_exit_.emplace();
     own_anchor_      = design_.subroutine_anchor(f);
     cur_fn_          = &f;
-    cur_sub_ordinal_ = design_.subroutine_home_[static_cast<uint32_t>(id)].ordinal;
+    cur_sub_ordinal_ = design_.tree_.function_home(id).ordinal;
     // LRM 24.3.1.
     in_reactive_home_fn_ = design_.queries_->is_reactive_home_fn(id);
     cur_program_inst_    = design_.program_exit_owner_of(id);
@@ -1001,9 +1005,8 @@ void BodyEmitter::lower_function(FunctionId id) {
     }
     wheel_ = design_.sched_state_.wheel_gv != nullptr ? design_.sym(design_.sched_state_.wheel_gv) : nullptr;
 
-    frame_ = b_.CreateAlloca(frame_ty_, nullptr, "frame");
-    fn_exit_->result =
-      fn_->getReturnType()->isVoidTy() ? nullptr : b_.CreateAlloca(fn_->getReturnType(), nullptr, "result");
+    frame_                = entry_alloca(frame_ty_, "frame");
+    fn_exit_->result      = fn_->getReturnType()->isVoidTy() ? nullptr : entry_alloca(fn_->getReturnType(), "result");
     fn_exit_->copyout_bb  = llvm::BasicBlock::Create(ctx_, "fn.copyout");
     fn_exit_->teardown_bb = llvm::BasicBlock::Create(ctx_, "fn.teardown");
     // Bind ref formals before build_str_temps so concat forwarding uses the passed pointer.
@@ -1084,7 +1087,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     const Function& f = mod_.function(id);
     coro_.emplace();
     cur_fn_           = &f;
-    cur_sub_ordinal_  = design_.subroutine_home_[static_cast<uint32_t>(id)].ordinal;
+    cur_sub_ordinal_  = design_.tree_.function_home(id).ordinal;
     in_reactive_home_fn_  = design_.queries_->is_reactive_home_fn(id);
     cur_program_inst_     = design_.program_exit_owner_of(id);
     body_home_is_runtime_ = design_.queries_->is_shared_home_fn(id) || design_.queries_->ir_has_expect_wait(f.ir);
@@ -1146,12 +1149,11 @@ void BodyEmitter::lower_task(FunctionId id) {
         emit_gc_frame_link(size);
     }
 
-    // Placed after coro.begin so CoroSplit spills both into the coroutine frame.
-    frame_     = b_.CreateAlloca(frame_ty_, nullptr, "frame");
-    sched_ptr_ = b_.CreateAlloca(sched_word_ty(), nullptr, "task_sched");
+    frame_     = entry_alloca(frame_ty_, "frame");
+    sched_ptr_ = entry_alloca(sched_word_ty(), "task_sched");
     // LRM 16.4.2. Read in the ramp while the caller is running; republish after each park.
     if (decls_.gen_gv != nullptr && design_.fn_needs_gen(id)) {
-        gen_slot_ = b_.CreateAlloca(raw_ptr_ty(), nullptr, "gen");
+        gen_slot_ = entry_alloca(raw_ptr_ty(), "gen");
         llvm::Value* init;
         if (f.is_fork_child && design_.facts_.fn_report[static_cast<uint32_t>(id)] != 0) {
             init           = b_.CreateCall(RUNTIME_FN(rt_gen_cell_alloc), {});
@@ -1163,17 +1165,16 @@ void BodyEmitter::lower_task(FunctionId id) {
         }
         b_.CreateStore(init, gen_slot_);
     }
-    // And, for a task some `disable` names, this activation's list node — same
-    // placement and for the same reason: a `disable` reads it while we are parked.
+    // And, for a task some `disable` names, this activation's list node.
     coro().disable_node =
-      f.disable_target != kNoDisableTarget ? b_.CreateAlloca(design_.disable_node_ty(), nullptr, "disable_node") : nullptr;
+      f.disable_target != kNoDisableTarget ? entry_alloca(design_.disable_node_ty(), "disable_node") : nullptr;
     // The RNG (LRM 18.13). A fork child or runtime-ramped body seeds its own state
     // from one draw (LRM 18.14.1), since it can outlive the ramp.
     rng_slot_ = fn_->getArg(1);
     rng_slot_->setName("rng");
     if (design_.queries_->fn_owns_rng(id)) {
         llvm::Value* seed = emit_xoshiro_next(rng_slot_);
-        rng_slot_ = b_.CreateAlloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), nullptr, "urng");
+        rng_slot_         = entry_alloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), "urng");
         b_.CreateCall(RUNTIME_FN(rt_urandom_seed), { rng_slot_, seed });
     }
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
@@ -1195,11 +1196,11 @@ void BodyEmitter::lower_task(FunctionId id) {
     // LRM 9.6.2. Join enclosing block target lists in the ramp so a disable hits queued children.
     // Publish a 1 scheduled flag while queued so force-wake only marks without double-pushing.
     if (f.is_fork_child && design_.design_uses_disable_ && !f.fork_targets.empty()) {
-        llvm::IRBuilder<>  ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        llvm::Value* const spawn_sched = ab.CreateAlloca(sched_word_ty(), nullptr, "spawn_sched");
+        LlvmBuilder        ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
+        llvm::Value* const spawn_sched = entry_alloca(sched_word_ty(), "spawn_sched");
         b_.CreateStore(b_.getInt64(1), spawn_sched);
         for (const uint32_t target : f.fork_targets) {
-            llvm::Value* node = ab.CreateAlloca(design_.disable_node_ty(), nullptr, "fork_node");
+            llvm::Value* node = entry_alloca(design_.disable_node_ty(), "fork_node");
             emit_disable_link(target, node, spawn_sched, /*ends_thread=*/true);
             coro().fork_disable_nodes.emplace_back(target, node);
         }
@@ -1401,6 +1402,17 @@ void BodyEmitter::bind_ref_formals(const Function& f) {
     }
 }
 
+// The value a scalar input formal is passed.
+Plane BodyEmitter::formal_plane(uint32_t k) {
+    const Ref      type = cur_fn_->param_types[k];
+    const uint32_t base = param_llvm_index_[k];
+    llvm::Value*   mm   = fn_->getArg(base);
+    if (!abi_four_state(type)) {
+        return two_val(mm);
+    }
+    return { mm, has_z_word(type) ? static_cast<llvm::Value*>(fn_->getArg(base + 1)) : zero(width_of(type)) };
+}
+
 void BodyEmitter::emit_copyin(const Function& f) {
     for (uint32_t k = 0; k < f.param_types.size(); ++k) {
         if (is_agg_abi(f.param_types[k])) {
@@ -1431,13 +1443,14 @@ void BodyEmitter::emit_copyin(const Function& f) {
             continue;
         }
         const bool four = abi_four_state(f.param_types[k]);
+        const bool z_in = has_z_word(f.param_types[k]);
         if (f.arg_dirs[k] == ArgDir::In) {
-            lower_store(local_lvalue(k),
-                        four ? Plane{ fn_->getArg(base), fn_->getArg(base + 1) } : two_val(fn_->getArg(base)));
+            lower_store(local_lvalue(k), formal_plane(k));
         } else if (f.arg_dirs[k] == ArgDir::Inout) {
             if (four) {
                 llvm::Value* mm = b_.CreateLoad(int_ty(2 * w), fn_->getArg(base));
-                llvm::Value* z  = b_.CreateLoad(int_ty(w), fn_->getArg(base + 1));
+                llvm::Value* z =
+                  z_in ? static_cast<llvm::Value*>(b_.CreateLoad(int_ty(w), fn_->getArg(base + 1))) : zero(w);
                 lower_store(local_lvalue(k), Plane{ mm, z });
             } else {
                 lower_store(local_lvalue(k), two_val(b_.CreateLoad(int_ty(w), fn_->getArg(base))));
@@ -1488,7 +1501,7 @@ void BodyEmitter::emit_copyout(const Function& f) {
             emit_gc_note_ref_store(fn_->getArg(base), nullptr, sizeof(void*));
         }
         b_.CreateStore(v.mm, fn_->getArg(base));
-        if (abi_four_state(f.param_types[k])) {
+        if (has_z_word(f.param_types[k])) {
             b_.CreateStore(v.z, fn_->getArg(base + 1));
         }
     }
@@ -1536,7 +1549,7 @@ void BodyEmitter::lower_ret(Index value) {
         pl = real_to_planes(fp_of(pl));
     }
     emit_encoding_check(pl, abi_four_state(cur_fn_->return_type), cur_inst_);
-    if (!abi_four_state(cur_fn_->return_type)) {
+    if (!has_z_word(cur_fn_->return_type)) {
         b_.CreateStore(pl.mm, fn_exit_->result);
     } else {
         auto* rty = llvm::cast<llvm::StructType>(fn_->getReturnType());
@@ -1639,14 +1652,14 @@ void BodyEmitter::lower_call_common(Index               i,
         } else if (is_string_type(f.param_types[k]) && !is_agg_abi(f.param_types[k])) {
             argv.push_back(dir == ArgDir::In ? str_of(a) : lv_string_ptr(place(a, Access::Create), StringUse::Place));
         } else if ((dir == ArgDir::Out || dir == ArgDir::Inout) && !is_agg_abi(f.param_types[k])) {
-            push_scalar_out_arg(argv, place(a, Access::Create).unguarded(), abi_four_state(f.param_types[k]));
+            push_scalar_out_arg(argv, place(a, Access::Create).unguarded(), f.param_types[k]);
         } else if (is_agg_abi(f.param_types[k])) {
             const Guarded alv = place(a, arg_access(dir));
             argv.push_back(agg_arg_ptr(alv, f.param_types[k], dir));
             assert((dir == ArgDir::In || alv.epoch_chain.empty()) &&
                    "an aggregate output actual is a caller temp, not a place in a container's payload");
         } else {
-            push_scalar_arg(argv, value_of(a), abi_four_state(f.param_types[k]));
+            push_scalar_arg(argv, value_of(a), f.param_types[k]);
         }
         ++k;
     }
@@ -1655,7 +1668,7 @@ void BodyEmitter::lower_call_common(Index               i,
         auto*        st  = design_.agg_storage_ty(f.return_type);
         llvm::Value* tmp = member_.agg_elem_rets[static_cast<uint32_t>(i)];
         if (tmp == nullptr) {
-            tmp = b_.CreateAlloca(st, nullptr, "call.agg.ret");
+            tmp = entry_alloca(st, "call.agg.ret");
         }
         argv.push_back(tmp);
         b_.CreateCall(fnty, callee, argv);
@@ -1695,8 +1708,9 @@ void BodyEmitter::lower_call_common(Index               i,
     }
     if (f.return_type != mod_.pool.void_type) {
         const ValueType t  = value_type_of(mod_.pool, f.return_type);
-        Plane           pl = t.four_state ? Plane{ b_.CreateExtractValue(r, { 0 }), b_.CreateExtractValue(r, { 1 }) }
-                                          : two_val(r);
+        Plane pl = has_z_word(f.return_type) ? Plane{ b_.CreateExtractValue(r, { 0 }), b_.CreateExtractValue(r, { 1 }) }
+                   : t.four_state            ? Plane{ r, zero(t.width) }
+                                             : two_val(r);
         if (t.is_real) {
             pl = real_plane(planes_to_real(pl, t.width));
         }
@@ -1796,9 +1810,9 @@ void BodyEmitter::lower_task_call_inst(Index i) {
                              ? str_of(args[k])
                              : lv_string_ptr(place(args[k], Access::Create), StringUse::Place));
         } else if (tf.arg_dirs[k] == ArgDir::In) {
-            push_scalar_arg(argv, value_of(args[k]), abi_four_state(tf.param_types[k]));
+            push_scalar_arg(argv, value_of(args[k]), tf.param_types[k]);
         } else {
-            push_scalar_out_arg(argv, place(args[k], Access::Create).unguarded(), abi_four_state(tf.param_types[k]));
+            push_scalar_out_arg(argv, place(args[k], Access::Create).unguarded(), tf.param_types[k]);
         }
     }
     argv.push_back(record);
@@ -1870,9 +1884,9 @@ llvm::Value* BodyEmitter::build_rt_args(std::span<const Index> args, std::span<c
     }
 
     llvm::StructType* sty    = arg_struct_ty();
-    llvm::Value*      arr    = b_.CreateAlloca(sty, b_.getInt32(n), "fmt_args");
+    llvm::Value*      arr    = shared_alloca(llvm::ArrayType::get(sty, n), "fmt_args");
     auto*             i64    = b_.getInt64Ty();
-    llvm::Value*      planes = total != 0 ? b_.CreateAlloca(i64, b_.getInt32(total), "fmt_planes") : nullptr;
+    llvm::Value*      planes = total != 0 ? shared_alloca(llvm::ArrayType::get(i64, total), "fmt_planes") : nullptr;
     auto*             null   = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
 
     uint32_t off = 0;

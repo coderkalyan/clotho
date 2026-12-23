@@ -698,7 +698,7 @@ void BodyEmitter::finalize_block_nba() {
     auto* entry = llvm::BasicBlock::Create(ctx_, "entry", design_.nba_block_enqueue_fn_);
     auto* push  = llvm::BasicBlock::Create(ctx_, "push", design_.nba_block_enqueue_fn_);
     auto* done  = llvm::BasicBlock::Create(ctx_, "done", design_.nba_block_enqueue_fn_);
-    llvm::IRBuilder<> tb(entry);
+    LlvmBuilder       tb(entry);
     llvm::Value*      id    = design_.nba_block_enqueue_fn_->getArg(0);
     llvm::Value*      desc  = tb.CreateInBoundsGEP(design_.nba_blocks_ty_, design_.sym(design_.nba_blocks_gv_), { tb.getInt32(0), id });
     llvm::Value*      nextp = tb.CreateStructGEP(desc_ty, desc, 2);
