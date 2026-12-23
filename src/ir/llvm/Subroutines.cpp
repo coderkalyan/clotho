@@ -1626,7 +1626,7 @@ void BodyEmitter::lower_call_common(Index               i,
             argv.push_back(rb.slot);
             argv.push_back(ref_witness_chain(rb));
             if (is_queue_type(f.param_types[k])) {
-                argv.push_back(ref_queue_bound(lv, a));
+                argv.push_back(queue_bound_of(lv));
             }
             const bool woken = push_ref_wake(argv, lv, f.param_types[k]);
             if (woken) {
@@ -1777,7 +1777,7 @@ void BodyEmitter::lower_task_call_inst(Index i) {
             argv.push_back(rb.slot);
             argv.push_back(ref_witness_chain(rb));
             if (is_queue_type(tf.param_types[k])) {
-                argv.push_back(ref_queue_bound(lv, args[k]));
+                argv.push_back(queue_bound_of(lv));
             }
             const bool woken = push_ref_wake(argv, lv, tf.param_types[k]);
             if (woken) {
