@@ -3231,3 +3231,37 @@ TEST_CASE("queue slice read: x/z bound is empty and a bound keeps its own signed
                               "n=0\n"
                               "9 n=1\n");
 }
+
+// A pop's result is a value like any other call's (LRM 7.10.2.4, 7.10.2.5): an element that is an
+// array assigns to a whole array, a member or a slice (7.6).
+TEST_CASE("a popped array assigns to a whole array, a member or a slice (LRM 7.6)") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef int a4_t[4];
+            typedef struct { int x; string s; } st_t;
+            typedef st_t st2_t[2];
+            typedef struct { a4_t m; } w_t;
+            a4_t fq[$], whole;
+            st2_t sq[$], pair;
+            w_t w;
+            int wide[8];
+            int i;
+            initial begin
+                for (int k = 0; k < 6; k++) fq.push_back('{4*k, 4*k+1, 4*k+2, 4*k+3});
+                whole = fq.pop_front();     $display("%0d %0d %0d", whole[0], whole[3], fq.size());
+                whole = fq.pop_back();      $display("%0d %0d %0d", whole[0], whole[3], fq.size());
+                w.m = fq.pop_front();       $display("%0d %0d %0d", w.m[0], w.m[3], fq.size());
+                i = 2;
+                wide[i +: 4] = fq.pop_front();
+                $display("%0d %0d %0d", wide[2], wide[5], fq.size());
+                wide[0:3] = fq.pop_front(); $display("%0d %0d %0d", wide[0], wide[3], fq.size());
+                whole <= fq.pop_front();    $display("%0d %0d", whole[0], fq.size());
+                #1                          $display("%0d %0d", whole[0], whole[3]);
+                sq.push_back('{'{1, "a"}, '{2, "b"}});
+                pair = sq.pop_front();
+                $display("%0d %s %0d %s %0d", pair[0].x, pair[0].s, pair[1].x, pair[1].s, sq.size());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 3 5\n20 23 4\n4 7 3\n8 11 2\n12 15 1\n20 0\n16 19\n1 a 2 b 0\n");
+}

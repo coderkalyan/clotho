@@ -1650,13 +1650,9 @@ ir::Place Lowerer::array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Bu
         emit_agg_store(temp, ty, src, ir::Inst::Tag::Store, b, l);
         return temp;
     }
-    if (src.kind == ExpressionKind::Call) {
-        const std::optional<ir::Operand> cv = lower_user_call(src.as<CallExpression>(), b);
-        if (!cv) {
-            // The source has an array type, so its call returns a value.
-            internal_error("internal: a call with an array type returned no value");
-        }
-        return std::get<ir::Place>(*cv);
+    // A system call whose result is a queue (`q.find`) has no array image to copy from.
+    if (src.kind == ExpressionKind::Call && (!src.as<CallExpression>().isSystemCall() || is_unpacked_array(src))) {
+        return lower_call_place(src.as<CallExpression>(), b);
     }
     // TODO: a concatenation / streaming rvalue as an array slice source (the
     // same by-value array read gap the general rvalue path has).
