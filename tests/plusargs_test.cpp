@@ -434,6 +434,28 @@ TEST_CASE("$value$plusargs: illegal character writes 'bx") {
     CHECK(run_capture(src, { "X=12xz" }) == "x\n");
 }
 
+// LRM 21.6 with the character sets of Table 21-7 (docs/LRM_NOTES.md, note 82).
+TEST_CASE("$value$plusargs: underscores and unknown digits") {
+    const auto value = [](const char* conv, const char* text) {
+        return run_capture(std::string("module m; logic [15:0] v; initial begin void'($value$plusargs(\"V=%") + conv +
+                             "\", v)); $display(\"%b\", v); end endmodule",
+                           { std::string("V=") + text });
+    };
+    CHECK(value("d", "1_000") == "0000001111101000\n");
+    CHECK(value("d", "_12") == "0000000000001100\n");
+    CHECK(value("h", "1_0") == "0000000000010000\n");
+    CHECK(value("d", "_") == "0000000000000000\n");
+    CHECK(value("h", "1x") == "000000000001xxxx\n");
+    CHECK(value("h", "x") == "000000000000xxxx\n");
+    CHECK(value("b", "1z?") == "00000000000001zz\n");
+    CHECK(value("d", "z") == "zzzzzzzzzzzzzzzz\n");
+    CHECK(value("d", "zz") == "xxxxxxxxxxxxxxxx\n");
+    CHECK(value("d", "z_") == "xxxxxxxxxxxxxxxx\n");
+    CHECK(value("d", "5x") == "xxxxxxxxxxxxxxxx\n");
+    CHECK(value("d", " 12") == "xxxxxxxxxxxxxxxx\n");
+    CHECK(value("d", "12 ") == "xxxxxxxxxxxxxxxx\n");
+}
+
 // A negative decimal value.
 TEST_CASE("$value$plusargs: negative decimal") {
     const char* src = R"(

@@ -1252,3 +1252,22 @@ reject `A.map() with (item + 1)` for an `int` array. Clotho keeps slang's types:
 literal without x or z bits is 2-state, so `1` is an `int`.
 
 Decided by the project owner. The types are slang's; `map` itself is not lowered (#63).
+
+## 82. Characters of a number in `$fscanf`, `$sscanf` and `$value$plusargs` (21.3.4.3, 21.6, 5.7.1, 11.4.3)
+
+Table 21-7 lists the characters of each conversion, but not every value they give, and
+21.6 does not say which characters are "illegal for the specified conversion".
+Clotho's reading:
+
+- A lone `x` under `%d` makes every bit of the target x, and `z` or `?` every bit z. The
+  next conversion starts at the character after it. A sign may come first, and the value
+  is then x, because the sign is an operator (11.4.3).
+- `_` has no value and may be the first character. It counts towards the field width, as
+  a sign does. A field with no digit, such as `_` or `-`, is a matching failure, not the
+  end of the input.
+- `$value$plusargs` takes the same characters, and all of the remainder has to be the
+  number: `zz` under `%d`, or any white space, gives `'bx`. A remainder with no digit but
+  no illegal character gives 0. A value shorter than the target is zero-extended, also
+  one whose first digit is x or z.
+
+Code: `src/runtime/NumberText.h`, `src/runtime/Io.cpp` (`scan_run`, `value_plusargs_numeric`). Tests: `tests/llvm_backend_test.cpp` ("$sscanf numeric fields take every character of their set"), `tests/plusargs_test.cpp` ("$value$plusargs: underscores and unknown digits").

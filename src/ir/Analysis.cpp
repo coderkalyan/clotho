@@ -639,8 +639,8 @@ struct Structural {
 //   2. Interned constants with z bits (a literal like 4'bz01x, or a parameter
 //      folded from one).
 //   3. $readmem targets with a 4-state element type (the file may hold z digits).
-//   4. $fscanf / $sscanf 4-state output targets (%h/%b/%o accept z and ? per LRM
-//      Table 21-7).
+//   4. $fscanf / $sscanf / $value$plusargs 4-state output targets (%d/%h/%b/%o
+//      accept z and ? per LRM Table 21-7).
 //   5. Wire / wand / wor / strength resolution results (all drivers high-Z).
 //   6. DPI imports with a 4-state return or output (opaque C body).
 //   7. A materialized constant table whose image holds a z bit
@@ -1557,7 +1557,7 @@ struct ValueSweep {
                 }
                 case Inst::Tag::Fscanf:
                 case Inst::Tag::Sscanf: {
-                    // Seed 4: %h / %b / %o accept x, z and ? digits (LRM Table
+                    // Seed 4: %d / %h / %b / %o accept x, z and ? digits (LRM Table
                     // 21-7), which land in a 4-state target's planes. A 2-state
                     // target has no such plane; the runtime drops parsed x/z to 0.
                     const ScanfInfo info = ir.extra_data<ScanfInfo>(p.extra);
@@ -1570,11 +1570,10 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::ValuePlusArgs: {
-                    // Writes its target from clean ASCII digits, or 'bx on an
-                    // illegal character (LRM 21.6 says "'bx", never z), so it seeds
-                    // x but not z. The status result itself is definite.
+                    // Seed 4: the digits are those of $sscanf. The status result
+                    // itself is definite.
                     if (storage_four_state(ir, fn, p.op_extra.op)) {
-                        store_into(ir, fn, p.op_extra.op, false, true);
+                        store_into(ir, fn, p.op_extra.op, true, true);
                     }
                     val_x[raw] = 0;
                     break;
