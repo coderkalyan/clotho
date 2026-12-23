@@ -1461,7 +1461,8 @@ TEST_CASE("combinational reader re-evaluates after a struct-member NBA commit") 
 }
 
 // LRM 4.6 b), 10.4.2: updates are performed in the order the assignments were executed, whether
-// each writes the whole member or some of its bits, at a constant or a run-time position.
+// each writes the whole member or some of its bits, at a constant or a run-time position. The
+// position is evaluated with the assignment, not with the update (10.4.2).
 TEST_CASE("nonblocking writes to a member and to bits of it are performed in order") {
     CHECK(run_capture(R"(
         module m;
@@ -1474,9 +1475,33 @@ TEST_CASE("nonblocking writes to a member and to bits of it are performed in ord
                 s.f[0] <= 1'b1; s.f <= 8'h00; s.f[2] <= 1'b1;
                 r.f[i] <= 1'b1; r.f <= 8'h00; r.f[j] <= 1'b1;
                 #1 $display("%h %h %h", v, s.f, r.f);
+                s.f[7:4]    <= 4'hf; s.f <= 8'h00; s.f[6:5]    <= 2'b11;
+                r.f[i +: 4] <= 4'hf; r.f <= 8'h00; r.f[j +: 2] <= 2'b11;
+                i = 0; j = 0;
+                #1 $display("%h %h", s.f, r.f);
             end
         endmodule
-    )") == "04 04 08\n");
+    )") == "04 04 08\n60 18\n");
+}
+
+// The writers are in two modules and a task, which runs in line (LRM 13.3, 23.6).
+TEST_CASE("nonblocking writes to a struct member from two scopes are performed in order") {
+    CHECK(run_capture(R"(
+        module sub;
+            typedef struct { logic [7:0] f; } s_t;
+            s_t s;
+            task clr; s.f <= 8'h00; endtask
+        endmodule
+        module top;
+            sub u();
+            initial begin
+                u.s.f[0] <= 1'b1;
+                u.clr();
+                u.s.f[1] <= 1'b1;
+                #1 $display("%h", u.s.f);
+            end
+        endmodule
+    )") == "02\n");
 }
 
 TEST_CASE("nonblocking writes to a struct and to bits of its members are performed in order") {
@@ -1523,12 +1548,12 @@ TEST_CASE("nonblocking writes to members beside a queue of structs") {
             s_t s;
             initial begin
                 s.q.push_back('{1, 2}); s.f = 8'h00; s.g = 0;
-                s.f[3:0] <= 4'h5;
-                s.g      <= 7;
+                s.f[0] <= 1'b1; s.f <= 8'h00; s.f[2] <= 1'b1;
+                s.g    <= 7;
                 #1 $display("%h %0d %0d %0d", s.f, s.g, s.q[0].a, s.q[0].b);
             end
         endmodule
-    )") == "05 7 1 2\n");
+    )") == "04 7 1 2\n");
 }
 
 TEST_CASE("partial NBA preserves x in the unwritten bits of a 4-state leaf") {

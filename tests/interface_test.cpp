@@ -1522,21 +1522,23 @@ TEST_CASE("virtual interface: a nonblocking write to a struct member through a h
     CHECK(out == "s.b 7 9 t 11 12 5a sa 33 hit 1 1\n");
 }
 
-// LRM 25.9, 10.4.2, 11.5.1. Only the instance named directly has a write to some bits.
-TEST_CASE("virtual interface: a write to bits of a member follows a write through a handle") {
+// LRM 25.9, 10.4.2, 11.5.1. Only the instances named directly have a write to some bits.
+TEST_CASE("virtual interface: a write to bits of a member and one through a handle are performed in order") {
     CHECK(run_capture(R"(
         interface ibus; logic [7:0] x; endinterface
         module top;
-            ibus a(), b();
-            virtual ibus v;
+            ibus a(), b(), c();
+            virtual ibus v, w;
             initial begin
-                v = b;
+                v = b; w = c;
                 v.x <= 8'h55;
                 b.x[3:0] <= 4'h7;
-                #1 $display("%h", b.x);
+                c.x[3:0] <= 4'h7;
+                w.x <= 8'h55;
+                #1 $display("%h %h", b.x, c.x);
             end
         endmodule
-    )") == "57\n");
+    )") == "57 55\n");
 }
 
 // LRM 6.20.3, 25.9. A type parameter makes one member an `int` or a struct.
