@@ -372,7 +372,11 @@ protected:
     std::vector<llvm::Value*> path_indices(const LValue& lv);
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
 
-    llvm::Value* queue_bound_of(const LValueInfo& lv, uint64_t type_bound);
+    // The highest index a queue of the type can have, or 0 for no bound.
+    uint64_t queue_type_bound(Ref queue_type) const;
+
+    // The bound of the queue `lv` names, which for a ref formal is the actual's.
+    llvm::Value* queue_bound_of(const LValueInfo& lv);
 
     // -- Functions --
 
@@ -640,7 +644,7 @@ protected:
 
     std::string bounds_name(const LValueInfo& lv) const;
 
-    std::string queue_site_name(const LValueInfo& lv, uint64_t bound) const;
+    std::string queue_site_name(const LValueInfo& lv) const;
     static bool is_select(const Guarded& g) {
         return g.width != g.store_width;
     }

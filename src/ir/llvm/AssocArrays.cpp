@@ -215,8 +215,9 @@ void BodyEmitter::lower_assoc_num(Index i) {
 void BodyEmitter::lower_assoc_exists(Index i) {
     const auto&  p      = ir_->payload(i).op_extra;
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
-    llvm::Value* handle = lv_handle_ptr(place(p.op, Access::Read), HandleUse::Read);
-    const auto   key    = normalize_assoc_key_value(aa.arg, aa.assoc_type);
+    const Guarded map    = place(p.op, Access::Read);
+    llvm::Value*  handle = lv_handle_ptr(map, HandleUse::Read);
+    const auto    key    = normalize_assoc_key_value(aa.arg, map.type);
     llvm::Value* r      = key_call(
       key, key.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists), { handle, key.ptr, key.desc });
     if (key.valid != nullptr) {
@@ -230,11 +231,11 @@ void BodyEmitter::lower_assoc_delete_key(Index i) {
     const auto&   p    = ir_->payload(i).op_extra;
     const auto    aa   = ir_->extra_data<AssocArg>(p.extra);
     const Guarded map  = place(p.op, Access::Existing);
-    const auto    key  = normalize_assoc_key_value(aa.arg, aa.assoc_type);
+    const auto    key  = normalize_assoc_key_value(aa.arg, map.type);
     const auto    call = [&] {
         key_call(key,
                  key.raw ? RUNTIME_FN(rt_assoc_delete_raw) : RUNTIME_FN(rt_assoc_delete_key),
-                 { lv_handle_ptr(map, HandleUse::Mutate), design_.elem_ops_global(aa.assoc_type), key.ptr, key.desc });
+                 { lv_handle_ptr(map, HandleUse::Mutate), design_.elem_ops_global(map.type), key.ptr, key.desc });
     };
     if (key.valid == nullptr) {
         call();
@@ -252,9 +253,9 @@ void BodyEmitter::lower_assoc_delete_key(Index i) {
 
 // LRM 7.9.2, 7.9.11. Keeps the pattern default.
 void BodyEmitter::lower_assoc_delete_all(Index i) {
-    const auto& p = ir_->payload(i).op_type;
+    const Guarded map = place(ir_->payload(i).op_type.op, Access::Existing);
     b_.CreateCall(RUNTIME_FN(rt_assoc_delete_all),
-                  { lv_handle_ptr(place(p.op, Access::Existing), HandleUse::Mutate), design_.elem_ops_global(p.type) });
+                  { lv_handle_ptr(map, HandleUse::Mutate), design_.elem_ops_global(map.type) });
 }
 
 void BodyEmitter::lower_assoc_copy(Index i) {
@@ -265,7 +266,7 @@ void BodyEmitter::lower_assoc_copy(Index i) {
     b_.CreateCall(RUNTIME_FN(rt_assoc_assign),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     lv_handle_ptr(place(aa.arg, Access::Read), HandleUse::Read),
-                    design_.elem_ops_global(aa.assoc_type),
+                    design_.elem_ops_global(dst.type),
                     alloc_site_global(loc_text(i), "associative array") });
 }
 
@@ -273,7 +274,8 @@ void BodyEmitter::lower_assoc_copy(Index i) {
 void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
     const auto&  p      = ir_->payload(i).op_extra;
     const auto   aa     = ir_->extra_data<AssocArg>(p.extra);
-    llvm::Value* const handle = lv_handle_ptr(place(p.op, Access::Read), HandleUse::Read);
+    const Guarded      map    = place(p.op, Access::Read);
+    llvm::Value* const handle = lv_handle_ptr(map, HandleUse::Read);
     const Guarded      key_lv = place(aa.arg, Access::Create);
     assert(key_lv.valid() == nullptr && !key_lv.in_entry && key_lv.chg == nullptr && key_lv.ref_wake_fn == nullptr &&
            "a traversal's key operand is a compiler cell");
@@ -294,7 +296,7 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
           },
           /*is_write=*/false);
     };
-    const AssocKeyInfo info = assoc_key_info(aa.assoc_type);
+    const AssocKeyInfo info = assoc_key_info(map.type);
     if (info.is_agg) {
         const AssocKey key = raw_key(key_lv, info.key_ty);
         if (probes && key.fallible && sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
@@ -325,7 +327,7 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
         status = b_.CreateCall(tag == Inst::Tag::AssocLast ? RUNTIME_FN(rt_assoc_last) : RUNTIME_FN(rt_assoc_first),
                                { handle, outptr, outlen });
     } else {
-        const AssocKey cur = normalize_assoc_key_lvalue(key_lv, aa.assoc_type);
+        const AssocKey cur = normalize_assoc_key_lvalue(key_lv, map.type);
         status = b_.CreateCall(tag == Inst::Tag::AssocPrev ? RUNTIME_FN(rt_assoc_prev) : RUNTIME_FN(rt_assoc_next),
                                { handle, cur.ptr, cur.desc, outptr, outlen });
         check_invalid(cur.valid);
@@ -341,8 +343,8 @@ void BodyEmitter::lower_assoc_traverse(Index i, Inst::Tag tag) {
     b_.SetInsertPoint(dobb);
     // Emit the write barrier inside the found block because keys can be class handles.
     emit_gc_barrier_for(key_lv, sizeof(void*));
-    denormalize_assoc_key(b_.CreateLoad(raw_ptr_ty(), outptr),
-                          b_.CreateLoad(b_.getInt32Ty(), outlen), aa.assoc_type, key_lv, i);
+    denormalize_assoc_key(
+      b_.CreateLoad(raw_ptr_ty(), outptr), b_.CreateLoad(b_.getInt32Ty(), outlen), map.type, key_lv, i);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
     set_value(i, two_val(cast(status, 32, false)));

@@ -193,34 +193,8 @@ private:
             !types::contains_struct(m_.pool, m_.signal(body_.payload(root).signal).type)) {
             return false;
         }
-        const Ref type = place_type(lv);
+        const Ref type = place_type(m_, fn_ ? &m_.function(*fn_) : nullptr, body_, lv);
         return type != Ref::Invalid && types::is_aggregate(m_.pool, type);
-    }
-
-    // The type of what `lv` names, or Invalid where that is not an aggregate.
-    Ref place_type(Index lv) const {
-        const auto& p = body_.payload(lv);
-        switch (body_.tag(lv)) {
-            case Inst::Tag::Signal:
-                return m_.signal(p.signal).type;
-            case Inst::Tag::Local:
-                return m_.function(*fn_).local_types[p.local.index];
-            case Inst::Tag::Call:
-                return m_.function(body_.extra_data<CallInfo>(p.extra).func).return_type;
-            case Inst::Tag::ElemSelect: {
-                const Ref array = body_.extra_data<ElemSelect>(p.op_extra.extra).array_type;
-                return std::get<Type>(m_.pool.get(array)).element;
-            }
-            case Inst::Tag::MemberSelect: {
-                const auto  ms = body_.extra_data<MemberSelect>(p.op_extra.extra);
-                const Type& t  = std::get<Type>(m_.pool.get(ms.struct_type));
-                return m_.pool.struct_fields(t.fields_id)[ms.field_index].type;
-            }
-            case Inst::Tag::ArrSlice:
-                return body_.extra_data<ArrSlice>(p.op_extra.extra).slice_type;
-            default:
-                return Ref::Invalid;
-        }
     }
 
     Storage::Range of(Index lv) const {
