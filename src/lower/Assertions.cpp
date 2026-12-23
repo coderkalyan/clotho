@@ -45,8 +45,8 @@ void Lowerer::emit_deferred_action(const Statement*      action,
         // TODO: deferred action blocks that are a user task / void-function
         // call (LRM 16.4 allows any single subroutine) need a generic
         // deferred-call ABI (sample args now, invoke at maturation).
-        fail("deferred assertion action block must be a single severity system "
-             "task ($error / $warning / $info) — Phase 1");
+        unsupported("deferred assertion action block must be a single severity system "
+                    "task ($error / $warning / $info) — Phase 1");
     }
     const std::string_view nm = call->getSubroutineName();
     ir::Severity           sev;
@@ -59,8 +59,8 @@ void Lowerer::emit_deferred_action(const Statement*      action,
     } else {
         // TODO: $fatal (terminates — needs the deferred $finish), and
         // $display / $write (stdout, no label) as deferred actions.
-        fail("deferred assertion action '" + std::string(nm) +
-             "' is not supported (only $error / $warning / $info) — Phase 1");
+        unsupported("deferred assertion action '" + std::string(nm) +
+                    "' is not supported (only $error / $warning / $info) — Phase 1");
     }
     std::string            fmt;
     std::vector<ir::FmtArg> args;
@@ -81,7 +81,7 @@ void Lowerer::lower_deferred_assertion(const ImmediateAssertionStatement& a, ir:
     // that runs it (the backend publishes it, lower_severity), so there is nothing to refuse.
     const bool is_cover = a.assertionKind == AK::CoverProperty;
     if (a.assertionKind != AK::Assert && a.assertionKind != AK::Assume && !is_cover) {
-        fail("only deferred assert / assume / cover are supported");
+        unsupported("only deferred assert / assume / cover are supported");
     }
     const uint32_t  defer_mode = a.isFinal ? 2u : 1u;
     const ir::Index pred       = lower_predicate(a.cond, b);
@@ -645,7 +645,7 @@ void Lowerer::join_disable_targets() {
         const auto& body  = s->asSymbol().as<slang::ast::InstanceBodySymbol>();
         const auto  owner = owners_->scopes.find(&body);
         if (owner == owners_->scopes.end()) {
-            fail("internal: a disable target's instance was not collected");
+            unsupported("internal: a disable target's instance was not collected");
         }
         const uint32_t              spec = owners_->scope_specs.at(owner->second.index).spec;
         const std::vector<uint32_t> path = member_ordinal_path(*t, body);
@@ -655,7 +655,7 @@ void Lowerer::join_disable_targets() {
             }
             const Symbol* twin = symbol_at_path(*other, path);
             if (twin == nullptr || twin->kind != t->kind || twin->name != t->name) {
-                fail("internal: an instance of a specialization lacks a disable target's twin");
+                unsupported("internal: an instance of a specialization lacks a disable target's twin");
             }
             register_disable_target(twin, /*remote=*/true);
         }
@@ -1038,7 +1038,7 @@ void Lowerer::alloc_assert_control() {
         AssertSite&        site = sites_[i];
         ir::InstanceScope* node = find_scope_node(top_scope_, site.scope);
         if (node == nullptr) {
-            fail("internal: an assertion was enumerated outside the scope tree");
+            unsupported("internal: an assertion was enumerated outside the scope tree");
         }
         // Named by position in this table rather than by monitor id: the
         // monitor has no id yet (Emit hands those out), and an assertion
@@ -1076,7 +1076,7 @@ const Lowerer::MonitorControl* Lowerer::control_for(const slang::ast::Concurrent
     // Collect walks the same procedural blocks Emit lowers, so a miss means
     // the two disagree about what a block contains -- and the assertion
     // would silently ignore every control task aimed at it.
-    fail("internal: this concurrent assertion was not enumerated for assertion control");
+    unsupported("internal: this concurrent assertion was not enumerated for assertion control");
 }
 
 // At what hierarchy depth `target` names this assertion: 1 for the instance
@@ -1181,9 +1181,9 @@ int32_t Lowerer::const_control_arg(const Expression& e, const char* what) {
     const std::optional<int32_t> value = try_const_int(e);
     if (!value.has_value()) {
         // TODO: non-constant assertion control arguments (LRM 20.12).
-        fail("the " + std::string(what) +
-             " argument of an assertion control task must be a constant; only the "
-             "constant-argument subset of LRM 20.12 is supported");
+        unsupported("the " + std::string(what) +
+                    " argument of an assertion control task must be a constant; only the "
+                    "constant-argument subset of LRM 20.12 is supported");
     }
 
     return *value;
@@ -1302,22 +1302,22 @@ void Lowerer::lower_assert_control(std::string_view name, const CallExpression& 
     }
 
     if (code < static_cast<int32_t>(AssertCtl::Lock) || code > static_cast<int32_t>(AssertCtl::VacuousOff)) {
-        fail("'" + std::string(name) + "' control_type " + std::to_string(code) +
-             " is not one of LRM Table 20-5's codes 1..11");
+        unsupported("'" + std::string(name) + "' control_type " + std::to_string(code) +
+                    " is not one of LRM Table 20-5's codes 1..11");
     }
     if (levels < 0) {
-        fail("'" + std::string(name) + "' levels must not be negative");
+        unsupported("'" + std::string(name) + "' levels must not be negative");
     }
     if ((dtype & ~int32_t{ 7 }) != 0) {
-        fail("'" + std::string(name) + "' directive_type " + std::to_string(dtype) +
-             " has bits LRM Table 20-7 does not define (1 assert, 2 cover, 4 assume)");
+        unsupported("'" + std::string(name) + "' directive_type " + std::to_string(dtype) +
+                    " has bits LRM Table 20-7 does not define (1 assert, 2 cover, 4 assume)");
     }
     if ((atype & (32 | 64 | 128)) != 0) {
         // TODO: assertion control over unique / unique0 / priority violation
         // reporting (LRM Table 20-6, bits 32/64/128). Those are not
         // assertions with state of their own -- the check is emitted inline
         // at the `if` / `case` -- so gating them is a different mechanism.
-        fail("'" + std::string(name) + "' over unique/unique0/priority violation checks is not supported");
+        unsupported("'" + std::string(name) + "' over unique/unique0/priority violation checks is not supported");
     }
     if ((atype & (2 | 4 | 8)) != 0 && immediate_assertion_seen_) {
         // TODO: assertion control over immediate and deferred assertions (LRM
@@ -1325,9 +1325,9 @@ void Lowerer::lower_assert_control(std::string_view name, const CallExpression& 
         // them, with no per-assertion state for a control task to write, so an
         // enable would have to be threaded through lower_immediate_assertion
         // instead.
-        fail("'" + std::string(name) +
-             "' over immediate assertions is not supported; select concurrent assertions alone with "
-             "$assertcontrol(<control_type>, 1, ...)");
+        unsupported("'" + std::string(name) +
+                    "' over immediate assertions is not supported; select concurrent assertions alone with "
+                    "$assertcontrol(<control_type>, 1, ...)");
     }
     if ((atype & 16) != 0 && expect_seen()) {
         // Bit 16 is the `expect` (LRM Table 20-6), and it is the reason the nine
@@ -1340,9 +1340,9 @@ void Lowerer::lower_assert_control(std::string_view name, const CallExpression& 
         // assertion_type bit 16, which 16.17 explicitly extends to an expect's
         // pass and fail statements). Needs a disposition for a blocked process
         // whose attempt is killed, which is the `disable iff` question again.
-        fail("'" + std::string(name) +
-             "' over `expect` statements is not supported; select concurrent assertions alone with "
-             "$assertcontrol(<control_type>, 1, ...)");
+        unsupported("'" + std::string(name) +
+                    "' over `expect` statements is not supported; select concurrent assertions alone with "
+                    "$assertcontrol(<control_type>, 1, ...)");
     }
 
     std::vector<const Symbol*> targets;
@@ -1350,7 +1350,7 @@ void Lowerer::lower_assert_control(std::string_view name, const CallExpression& 
     for (size_t k = first; k < args.size(); ++k) {
         const auto* as = args[k]->as_if<slang::ast::ArbitrarySymbolExpression>();
         if (as == nullptr) {
-            fail("'" + std::string(name) + "' trailing arguments must name a scope or an assertion");
+            unsupported("'" + std::string(name) + "' trailing arguments must name a scope or an assertion");
         }
         targets.push_back(as->symbol.get());
     }
@@ -1369,9 +1369,9 @@ void Lowerer::lower_assert_control(std::string_view name, const CallExpression& 
         // TODO: assertion control from a class method reached only through a
         // virtual dispatch, or from any body scan_assert_control cannot
         // follow a call into.
-        fail("'" + std::string(name) +
-             "' in this position is not supported: the control state of its target assertions is allocated "
-             "from the declaration walk, which never reached this call");
+        unsupported("'" + std::string(name) +
+                    "' in this position is not supported: the control state of its target assertions is allocated "
+                    "from the declaration walk, which never reached this call");
     }
 
     const ir::SourceLoc l = loc(call);
@@ -1510,16 +1510,16 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
             // on. Picking the procedure's event control anyway would silently
             // clock the assertion on the wrong edge.
             // TODO: `$inferred_clock` (LRM 16.14.7) as an assertion clock.
-            fail("the clocking event inferred for this assertion is not one the "
-                 "enclosing procedure waits on");
+            unsupported("the clocking event inferred for this assertion is not one the "
+                        "enclosing procedure waits on");
         } else {
             // Unreachable for a well-formed design: slang's own analysis rejects
             // an assertion with neither an explicit nor an inferable clock
             // (diag::AssertionNoClock), and lowering never runs on a design that
             // errored. It still fails loudly rather than guessing, because the
             // table is only as complete as the analysis pass that filled it.
-            fail("a concurrent assertion needs a clocking event, and none could be "
-                 "inferred from its context");
+            unsupported("a concurrent assertion needs a clocking event, and none could be "
+                        "inferred from its context");
         }
     }
     // An event control that NAMES a clocking block -- `@(cb)`, or
@@ -1531,18 +1531,18 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
     clocking = &clocking_event_of(*clocking);
     if (clocking->kind != TimingControlKind::SignalEvent) {
         // TODO: multiclock assertions (LRM 16.13).
-        fail("only a single-signal clocking event is supported");
+        unsupported("only a single-signal clocking event is supported");
     }
     const auto& event = clocking->as<SignalEventControl>();
     if (event.iffCondition != nullptr) {
         // TODO: `@(posedge clk iff cond)` as an assertion clock.
-        fail("an `iff` qualifier on an assertion clock is not supported");
+        unsupported("an `iff` qualifier on an assertion clock is not supported");
     }
     if (event.edge != slang::ast::EdgeKind::PosEdge && event.edge != slang::ast::EdgeKind::NegEdge) {
         // A level-sensitive or both-edge assertion clock does not delimit
         // cycles the way the automaton assumes.
         // TODO: `edge` and level-sensitive assertion clocks.
-        fail("an assertion clock must be a posedge or a negedge");
+        unsupported("an assertion clock must be a posedge or a negedge");
     }
     // A program signal as the leading clocking event: LRM 24.3.1 requires the
     // scheduler to iterate from the reactive region set back around the outer
@@ -1553,12 +1553,12 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
     // signal "from outside any program block" an error and slang enforces it.
     // Full analysis, and the two candidate fixes, on program_clock_signal.
     if (const ValueSymbol* psig = program_clock_signal(event.expr)) {
-        fail("a concurrent assertion clocked by the program signal `" + std::string(psig->name) +
-             "` is not supported: the assertion is evaluated in the Observed region, which "
-             "Clotho does not re-enter after the reactive region set drains (LRM 24.3.1 "
-             "requires the scheduler to iterate back around the outer loop through Observed), "
-             "so it would step a full time slot late -- clock it from a design signal, which "
-             "is what LRM 24.4 asks for anyway");
+        unsupported("a concurrent assertion clocked by the program signal `" + std::string(psig->name) +
+                    "` is not supported: the assertion is evaluated in the Observed region, which "
+                    "Clotho does not re-enter after the reactive region set drains (LRM 24.3.1 "
+                    "requires the scheduler to iterate back around the outer loop through Observed), "
+                    "so it would step a full time slot late -- clock it from a design signal, which "
+                    "is what LRM 24.4 asks for anyway");
     }
 
     // Peel the disable condition. LRM 16.15: it is deliberately NOT sampled,
@@ -1585,8 +1585,8 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
     }
     if (const Expression* declared = body_disable(*body); declared != nullptr) {
         if (disable != nullptr) {
-            fail("an assertion and the named property it instantiates cannot both carry a "
-                 "`disable iff`");
+            unsupported("an assertion and the named property it instantiates cannot both carry a "
+                        "`disable iff`");
         }
         disable = declared;
     }
@@ -1606,7 +1606,7 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
             where = lowered.blame->syntax->sourceRange();
         }
         cur_range_ = where;
-        fail(std::move(lowered.error));
+        unsupported(std::move(lowered.error));
     }
 
     ir::AssertionMonitor& monitor = lowered.monitor;
@@ -1659,8 +1659,8 @@ void Lowerer::expect_shape_check(const ir::AssertionMonitor& monitor, const Expr
         // used to assert a property"). Needs the vacuous success of an
         // antecedent that failed to match to become a real verdict bit, which is
         // a change to the assert path shared with every other directive.
-        fail("an `expect` over an implication is not supported: a vacuous success "
-             "produces no verdict, and the process would never unblock");
+        unsupported("an `expect` over an implication is not supported: a vacuous success "
+                    "produces no verdict, and the process would never unblock");
     }
     if (disable != nullptr) {
         // LRM 16.15 ABANDONS the attempts a disable covers: no verdict, by
@@ -1670,8 +1670,8 @@ void Lowerer::expect_shape_check(const ir::AssertionMonitor& monitor, const Expr
         // abandoned attempt that has a process blocked on it -- resume it with
         // neither action, or leave it blocked -- which LRM 16.17 does not
         // settle.
-        fail("a `disable iff` on an `expect` is not supported: an abandoned "
-             "attempt produces no verdict, and the process would never unblock");
+        unsupported("a `disable iff` on an `expect` is not supported: an abandoned "
+                    "attempt produces no verdict, and the process would never unblock");
     }
 }
 
@@ -1697,7 +1697,7 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
                                const slang::ast::ConcurrentAssertionStatement& a,
                                ir::Builder&                                    b) {
     if (ports.req == ir::Signal{ 0 } || ports.busy == ir::Signal{ 0 }) {
-        fail("internal: an `expect` monitor without its request state");
+        unsupported("internal: an `expect` monitor without its request state");
     }
     if (fn_ctx_ != nullptr) {
         // An expect resumes its process into Reactive and LRM 24.3.1 keeps the
@@ -1712,8 +1712,8 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
         // a wait statement can appear", which includes one). Needs the resume
         // region to travel with the REASON for the wake up the call chain,
         // rather than with the frame that parked.
-        fail("an `expect` inside a task or function is not supported: the process "
-             "it blocks would resume in the Active region");
+        unsupported("an `expect` inside a task or function is not supported: the process "
+                    "it blocks would resume in the Active region");
     }
     const ir::SourceLoc l = to_source_loc(a.sourceRange.start());
 
@@ -1769,7 +1769,7 @@ void Lowerer::require_reactive_safe(const Statement& action) {
     ReactiveSafetyChecker checker;
     action.visit(checker);
     if (!checker.reason.empty()) {
-        fail(checker.reason);
+        unsupported(checker.reason);
     }
 }
 
@@ -1795,7 +1795,7 @@ void Lowerer::require_finish_inlinable(const Statement& action) {
     checker.copy = ReactiveSafetyChecker::Copy::Inlined;
     action.visit(checker);
     if (!checker.reason.empty()) {
-        fail(checker.reason);
+        unsupported(checker.reason);
     }
 }
 
@@ -1952,7 +1952,7 @@ void Lowerer::lower_immediate_assertion(const ImmediateAssertionStatement& a, ir
     if (a.assertionKind != AK::Assert && a.assertionKind != AK::Assume && !is_cover) {
         // TODO: immediate restrict / expect (LRM 16.3) need a property engine;
         // concurrent cover (CoverSequence) needs SVA.
-        fail("only immediate assert / assume / cover are supported");
+        unsupported("only immediate assert / assume / cover are supported");
     }
     const ir::Index pred = lower_predicate(a.cond, b);
 
@@ -2058,8 +2058,8 @@ ir::Signal Lowerer::sampled_shadow_of(ir::Signal live, std::string_view what) {
             own_scope = find_scope_node(top_scope_, sit->second);
         }
         if (own_scope == nullptr) {
-            fail("internal: a sampled variable's declaring scope is missing "
-                 "from the scope tree");
+            unsupported("internal: a sampled variable's declaring scope is missing "
+                        "from the scope tree");
         }
     }
     const uint64_t key = (uint64_t{ own_scope != nullptr ? own_scope->id : ir::Process::no_scope } << 32) |
@@ -2075,9 +2075,9 @@ ir::Signal Lowerer::sampled_shadow_of(ir::Signal live, std::string_view what) {
     // an unpacked aggregate would need a per-leaf copy.
     // TODO: sample an aggregate / container variable leaf-wise.
     if (live_info.is_event || value_cat(live_info.type) != ValueCat::scalar) {
-        fail(std::string(what) + " may only sample a variable with a packed "
-                                 "value; a string, an event, an unpacked aggregate, and a dynamic "
-                                 "array / queue / associative array are not supported");
+        unsupported(std::string(what) + " may only sample a variable with a packed "
+                                        "value; a string, an event, an unpacked aggregate, and a dynamic "
+                                        "array / queue / associative array are not supported");
     }
 
     ir::SignalInfo info;

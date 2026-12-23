@@ -306,12 +306,10 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
         if (what == nullptr) {
             continue;
         }
-        out.push_back(
-          Diagnostic{ .severity = Severity::Error,
-                      .origin   = DiagnosticOrigin::Unsupported,
-                      .code     = "unsupported-construct",
-                      .message  = "$dumpvars cannot dump '" + info.name + "': " + what + " has no VCD representation",
-                      .span     = ir::SourceSpan{ info.loc, info.loc } });
+        out.push_back(LowerError{ ErrorReason::Unsupported,
+                                  "$dumpvars cannot dump '" + info.name + "': " + what + " has no VCD representation",
+                                  ir::SourceSpan{ info.loc, info.loc } }
+                        .diagnostic());
     }
     for (const ir::InstanceScope& child : sc.children) {
         check_vcd_scope(m, child, out);
@@ -461,19 +459,19 @@ const char* non_spawn_root(const ir::Process& p) {
 
 void report_bad_spawn(std::string_view where, ir::SourceLoc site, ir::SourceSpan root,
                       std::vector<Diagnostic>& out) {
-    Diagnostic d{ .severity = Severity::Error,
-                  .origin   = DiagnosticOrigin::Rejected,
-                  .code     = "illegal-construct",
-                  .message  = "a function that spawns a background process (fork..join_none, LRM "
-                              "13.4.4) is called from " +
-                              std::string(where) +
-                              ", which is not a thread of an initial or always procedure: the "
-                              "spawned process could not become active",
-                  .span     = ir::SourceSpan{ site, site } };
+    Diagnostic d = LowerError{
+        ErrorReason::Illegal,
+        "a function that spawns a background process (fork..join_none, LRM "
+        "13.4.4) is called from " +
+          std::string(where) +
+          ", which is not a thread of an initial or always procedure: the "
+          "spawned process could not become active",
+        ir::SourceSpan{ site, site }
+    }.diagnostic();
     if (root.valid()) {
         d.notes.push_back(Diagnostic{ .severity = Severity::Note,
-                                      .origin   = DiagnosticOrigin::Rejected,
-                                      .code     = "illegal-construct",
+                                      .origin   = DiagnosticOrigin::Lowering,
+                                      .code     = std::string(error_tag(ErrorReason::Illegal)),
                                       .message  = "called from here",
                                       .span     = root });
     }
@@ -1022,8 +1020,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         // A structural failure (an instance, generate block or instance array),
         // which the member walk deliberately does not recover from because
         // continuing would misalign the scope tree. No module is produced.
-        result.diagnostics.push_back(Diagnostic{
-          .severity = Severity::Error, .origin = e.origin, .code = e.code, .message = e.message, .span = e.span });
+        result.diagnostics.push_back(e.diagnostic());
         return result;
     }
     // The frontend's output is a design of units; the backend still consumes

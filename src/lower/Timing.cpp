@@ -34,7 +34,7 @@ const Expression* Lowerer::collect_wait_events(const TimingControl& tc, std::vec
         // TODO: per-event `iff` in a multi-event list needs waking-source
         // identification to pick the matching guard (or a synthesized
         // edge-and-guard net per event). Rare in practice.
-        fail("iff qualifier on a multi-event control is not supported");
+        unsupported("iff qualifier on a multi-event control is not supported");
     }
     return iff;
 }
@@ -121,7 +121,7 @@ void Lowerer::collect_wait_events_impl(const TimingControl&        tc,
                 // before the wait, as a property's is. A class handle has no edges,
                 // and slang refuses an edge control on one.
                 if (wait_builder_ == nullptr) {
-                    fail("internal: a weak_reference::get() event control with no body builder");
+                    unsupported("internal: a weak_reference::get() event control with no body builder");
                 }
                 out.push_back(ir::WaitEvent{ .signal = ir::Signal{ 0 },
                                              .edge   = ir::Edge::Any,
@@ -204,7 +204,7 @@ void Lowerer::push_prop_wait_events(const SignalEventControl&              ev,
     if (wait_builder_ == nullptr) {
         // A process's static sensitivity cannot carry a handle, so a property
         // control must have been left in the body (sensitivity_needs_handle).
-        fail("internal: a class-property event control with no body builder");
+        unsupported("internal: a class-property event control with no body builder");
     }
     if (ev.edge != slang::ast::EdgeKind::None &&
         !prop_has_edges(prop.getType().getCanonicalType())) {
@@ -220,11 +220,10 @@ void Lowerer::push_prop_wait_events(const SignalEventControl&              ev,
         // an IEEE-754 significand or of the first character is not a logic level,
         // so there is nothing to classify; without this guard the design would
         // reach prop_notifier_handle and report an "internal:" gap instead.
-        fail("an edge event control on a class property of type '" +
-             std::string(prop.getType().toString()) +
-             "' is not supported: LRM 9.4.2 and Table 9-2 define posedge and "
-             "negedge on the least significant bit of the expression, which this "
-             "type does not have (use a non-edge `@` or `wait`)");
+        unsupported("an edge event control on a class property of type '" + std::string(prop.getType().toString()) +
+                    "' is not supported: LRM 9.4.2 and Table 9-2 define posedge and "
+                    "negedge on the least significant bit of the expression, which this "
+                    "type does not have (use a non-edge `@` or `wait`)");
     }
     const auto park = [&](ir::Edge edge) {
         out.push_back(ir::WaitEvent{ .signal = ir::Signal{ 0 },
@@ -262,9 +261,9 @@ void Lowerer::refuse_container_event_control(const SignalEventControl& ev) {
     if (!scan.any_container) {
         return;
     }
-    fail("an event control on a container class property (queue / dynamic array / "
-         "associative array) is not supported in a list with other events, nor as the "
-         "control of a nonblocking assignment or trigger; alone in a procedural `@` it is");
+    unsupported("an event control on a container class property (queue / dynamic array / "
+                "associative array) is not supported in a list with other events, nor as the "
+                "control of a nonblocking assignment or trigger; alone in a procedural `@` it is");
 }
 
 // Whether the event expression `e` reads heap state: a property, a weak reference,
@@ -303,8 +302,8 @@ void Lowerer::refuse_detached_member_event(const TimingControl& tc) {
     std::vector<const SignalEventControl*> terms;
     event_terms(tc, terms);
     if (std::ranges::any_of(terms, [](const SignalEventControl* t) { return event_term_reads_member(t->expr); })) {
-        fail("an event control on an intra-assignment or nonblocking trigger over a class-property or "
-             "virtual-interface member is not supported yet");
+        unsupported("an event control on an intra-assignment or nonblocking trigger over a class-property or "
+                    "virtual-interface member is not supported yet");
     }
 }
 
@@ -324,7 +323,7 @@ ir::Index Lowerer::prop_notifier_handle(const Expression&                      e
         // The design-wide pre-pass decides which notifiers exist and this decides
         // which are used; they read the same resolver, so a gap is a bug here, not
         // an unsupported design.
-        fail("internal: no change notifier for class property '" + std::string(prop.name) + "'");
+        unsupported("internal: no change notifier for class property '" + std::string(prop.name) + "'");
     }
     ir::Index      handle{};
     ir::Ref        cls{};
@@ -343,7 +342,7 @@ ir::Index Lowerer::prop_notifier_handle(const Expression&                      e
         handle = this_handle(b, l);
         cls    = fn_ctx_->this_class;
     } else {
-        fail("a bare class property in an event control needs an enclosing method");
+        unsupported("a bare class property in an event control needs an enclosing method");
     }
     const auto notifier = [&] {
         const ir::Index body = b.handle_deref(handle, cls, span.valid() ? span.start : l);
@@ -471,7 +470,7 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
         // covergroup or concurrent assertion, or in an event-controlled nonblocking trigger
         // (LRM 14.3, 19.4, 16.5, 15.5.1, 25.9) -- needs the synthesized net to re-read the
         // handle.
-        fail("an event control on an expression through a virtual interface is not supported");
+        unsupported("an event control on an expression through a virtual interface is not supported");
     }
     // A string variable is a signal whose stores wake its any-change bucket when
     // the characters change (BodyEmitter::str_chg_after), so it takes the path of any
@@ -509,10 +508,10 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
     // `<= @(...)` or `->> @(...)` or as a clocking event of a clocking block or a
     // covergroup, none of which is a process that could sample.
     if ((!e.type->isEvent() && event_expr_on_heap(e)) || (is_string_expr(e) && !named)) {
-        fail("an event control on a method call, on an expression of class properties or on a "
-             "string expression is supported only as a procedural `@`, alone or beside others "
-             "of its kind: not in a list with a signal or a named event, and not as the control "
-             "of a nonblocking assignment, a nonblocking trigger or a clocking event");
+        unsupported("an event control on a method call, on an expression of class properties or on a "
+                    "string expression is supported only as a procedural `@`, alone or beside others "
+                    "of its kind: not in a list with a signal or a named event, and not as the control "
+                    "of a nonblocking assignment, a nonblocking trigger or a clocking event");
     }
     if (named) {
         // Waiting on a hierarchical signal (`@(posedge top.dut.clk)`, LRM 23.6)
@@ -529,8 +528,8 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
             // not, because a WaitEdge names a signal.
             // TODO: carry the handle value on a WaitEdge so `@(<any event
             // expression>)` works; see docs/design/events.md.
-            fail("waiting on an event held in a subroutine argument or an "
-                 "automatic local is not supported (triggering one is)");
+            unsupported("waiting on an event held in a subroutine argument or an "
+                        "automatic local is not supported (triggering one is)");
         }
         return signal_of(vs);
     }
@@ -545,7 +544,7 @@ ir::Signal Lowerer::event_signal(const Expression& e) {
     if (!e.type->isIntegral()) {
         // A real / aggregate / other non-integral event expression has no flat
         // packed net to extract onto; the temp-net store expects a scalar.
-        fail("unsupported event expression (non-integral)");
+        unsupported("unsupported event expression (non-integral)");
     }
     return synth_event_net(e);
 }
@@ -565,9 +564,9 @@ ir::Signal Lowerer::synth_event_net(const Expression& e) {
         d.locals = &fn_ctx_->localmap;
         e.visit(d);
         if (d.found) {
-            fail("event control on an expression that reads a local variable / "
-                 "formal argument (e.g. a variable bit-select `@(posedge ack[p])` "
-                 "inside a task) is not supported");
+            unsupported("event control on an expression that reads a local variable / "
+                        "formal argument (e.g. a variable bit-select `@(posedge ack[p])` "
+                        "inside a task) is not supported");
         }
     }
     const ir::Ref       ty  = lower_type(*e.type);
@@ -613,10 +612,10 @@ void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
                                        ir::Builder&                  b) {
     const auto& cv = ma.member.as<slang::ast::ClockVarSymbol>();
     if (!a.isNonBlocking()) {
-        fail("a clocking block drive must use `<=` (LRM 14.16)");
+        unsupported("a clocking block drive must use `<=` (LRM 14.16)");
     }
     if (a.timingControl != nullptr) {
-        fail("a cycle delay on a synchronous drive is not supported");
+        unsupported("a cycle delay on a synchronous drive is not supported");
     }
     const std::optional<VifClockVar> rec =
       vif_clockvar(cv, vif_named_body(ma.value()), "'" + std::string(cv.name) + "'");
@@ -626,7 +625,7 @@ void Lowerer::lower_vif_clocking_drive(const MemberAccessExpression& ma,
         return;
     }
     if (!rec->drives) {
-        fail("a drive of a clocking block input is not legal SystemVerilog");
+        unsupported("a drive of a clocking block input is not legal SystemVerilog");
     }
     const ir::Index handle = lower_expr(ma.value(), b);
     const ir::Index val    = b.iface_signal(handle, rec->drive_val, l);
@@ -675,8 +674,8 @@ void Lowerer::lower_event_wait(const TimingControl& tc, ir::Builder& b, ir::Sour
             // a second trigger in the step the wait began in). Keeping those needs a
             // per-registration fired marker in the wait node, so the loop can tell which
             // registration woke it.
-            fail("an event list mixing a class-property or virtual-interface member with a signal or an "
-                 "event is not supported yet");
+            unsupported("an event list mixing a class-property or virtual-interface member with a signal or an "
+                        "event is not supported yet");
         case EventWait::Static:
             break;
     }
@@ -699,7 +698,7 @@ void Lowerer::lower_event_wait(const TimingControl& tc, ir::Builder& b, ir::Sour
         // An implicit `@*` never gets here (lower_implicit_event_wait infers its
         // own list), and an event class property no longer lands here: it parks
         // on its object through the handle path (event_wait_needs_handle).
-        fail("internal: an event control that names no signal or event object");
+        unsupported("internal: an event control that names no signal or event object");
     }
     std::vector<ir::WaitEdge> edges;
     edges.reserve(events.size());
@@ -818,8 +817,8 @@ void Lowerer::lower_wait_order(const slang::ast::WaitOrderStatement& s, ir::Buil
         // flush point, and the grammar's wait_statement includes `wait_order` (15.5.4), but a
         // violation resumes the process too and the clause does not say how that counts. It is
         // refused rather than guessed at.
-        fail("wait_order in a process that holds a deferred assertion is not supported yet "
-             "(whether resuming from it flushes the process's pending reports is not settled)");
+        unsupported("wait_order in a process that holds a deferred assertion is not supported yet "
+                    "(whether resuming from it flushes the process's pending reports is not settled)");
     }
     const auto          n = s.events.size();
 
@@ -962,7 +961,7 @@ void Lowerer::lower_intra_timing(const TimingControl& tc, ir::Builder& b, ir::So
         case TimingControlKind::RepeatedEvent: {
             const RepeatedEventControl& rec = tc.as<RepeatedEventControl>();
             if (!is_event_control(rec.event)) {
-                fail("repeat intra-assignment timing requires an event control");
+                unsupported("repeat intra-assignment timing requires an event control");
             }
             // A real count is counted in a signed 64-bit type, rounded into it
             // half away from zero (LRM 6.12.1's real -> integral conversion, the
@@ -1007,7 +1006,7 @@ void Lowerer::lower_intra_timing(const TimingControl& tc, ir::Builder& b, ir::So
             return;
         }
         default:
-            fail("unsupported intra-assignment timing control");
+            unsupported("unsupported intra-assignment timing control");
     }
 }
 
@@ -1028,7 +1027,7 @@ ir::Signal Lowerer::trigger_target(const Expression& target) {
     if (!named || !target.type->isEvent()) {
         // TODO: triggering an event element of an array / struct member, or an
         // event through a handle expression (docs/design/events.md).
-        fail("unsupported event trigger target");
+        unsupported("unsupported event trigger target");
     }
     return signal_of(target.as<ValueExpressionBase>().symbol);
 }
@@ -1042,7 +1041,7 @@ ir::Index Lowerer::event_handle(const Expression& e, ir::Builder& b) {
     if (!e.type->isEvent()) {
         // Defensive: slang types a trigger target and a `.triggered` receiver as
         // an event already.
-        fail("expected an event expression");
+        unsupported("expected an event expression");
     }
     return lower_expr(e, b);
 }
@@ -1055,8 +1054,8 @@ uint32_t Lowerer::repeat_count_const(const Expression& e) {
     const slang::ConstantValue cv = fold_const(e, Fold::Runtime);
     if (!cv.isInteger()) {
         // TODO: a runtime repeat count on `->> repeat(n) @(x) e`.
-        fail("a non-constant repeat count on an event-controlled nonblocking "
-             "trigger is not supported");
+        unsupported("a non-constant repeat count on an event-controlled nonblocking "
+                    "trigger is not supported");
     }
     const auto n = cv.integer().as<int64_t>();
     if (!n.has_value() || *n <= 0) {
@@ -1094,21 +1093,21 @@ void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, ir::Builder& 
             inner           = &rec.event;
         }
         if (!is_event_control(*inner)) {
-            fail("event-controlled nonblocking trigger requires an event control");
+            unsupported("event-controlled nonblocking trigger requires an event control");
         }
         refuse_detached_member_event(*inner);
         std::vector<ir::WaitEvent> evs;
         if (collect_wait_events(*inner, evs) != nullptr) {
             // TODO: `iff` on the controlling edge of a detached trigger.
-            fail("an iff qualifier on an event-controlled nonblocking trigger is "
-                 "not supported");
+            unsupported("an iff qualifier on an event-controlled nonblocking trigger is "
+                        "not supported");
         }
         if (evs.size() != 1) {
             // TODO: a multi-edge control (`->> @(a or b) e`) needs one
             // registration per edge plus a shared one-shot claim, so the first
             // edge to mature cancels the others.
-            fail("an event-controlled nonblocking trigger on a multi-event "
-                 "control is not supported");
+            unsupported("an event-controlled nonblocking trigger on a multi-event "
+                        "control is not supported");
         }
         b.event_trigger_nb_event(event_handle(ev.target, b), evs[0].signal,
                                  static_cast<uint32_t>(evs[0].edge), count, loc(ev));
@@ -1171,17 +1170,17 @@ const SignalEventControl& Lowerer::clocking_event(const ClockingBlockSymbol& cb)
     if (tc.kind != TimingControlKind::SignalEvent) {
         // TODO: a multi-signal clocking event, or one naming another clocking
         // block (LRM 14.3 / 14.6), which shares its synchronization event.
-        fail("only a single-signal clocking event is supported");
+        unsupported("only a single-signal clocking event is supported");
     }
     const SignalEventControl& ev = tc.as<SignalEventControl>();
     if (ev.iffCondition != nullptr) {
-        fail("an `iff` qualifier on a clocking event is not supported");
+        unsupported("an `iff` qualifier on a clocking event is not supported");
     }
     if (ev.edge != slang::ast::EdgeKind::PosEdge && ev.edge != slang::ast::EdgeKind::NegEdge) {
         // TODO: a level-sensitive (`@(clk)`) or `edge` clocking event. Both step
         // the block on more than one kind of transition, and 14.4's edge-based
         // skews are defined against them.
-        fail("a clocking event must be a posedge or a negedge");
+        unsupported("a clocking event must be a posedge or a negedge");
     }
     return ev;
 }
@@ -1310,7 +1309,7 @@ bool Lowerer::zero_input_skew(const ClockingBlockSymbol& cb, const ClockVarSymbo
         // TODO: an edge-based skew (`input posedge`, LRM 14.4): the sample is
         // taken on the named edge of the clocking signal, a second event for the
         // block to step on.
-        fail("an edge-based clocking skew is not supported");
+        unsupported("an edge-based clocking skew is not supported");
     }
     if (skew.delay->kind == TimingControlKind::OneStepDelay) {
         return false;
@@ -1323,7 +1322,7 @@ bool Lowerer::zero_input_skew(const ClockingBlockSymbol& cb, const ClockVarSymbo
     // one the signal held `skew` time units before the clocking event (LRM
     // 14.13), which is not knowable when the edge arrives: it needs a
     // per-clockvar history keyed by time, not a one-step Preponed shadow.
-    fail("an input skew other than `#1step` or `#0` is not supported");
+    unsupported("an input skew other than `#1step` or `#0` is not supported");
 }
 
 // Whether this clockvar's effective output skew is the LRM 14.4 default of
@@ -1337,7 +1336,7 @@ void Lowerer::check_output_skew(const ClockingBlockSymbol& cb, const ClockVarSym
     if (skew.edge != slang::ast::EdgeKind::None) {
         // TODO: an edge-based output skew (`output negedge`, LRM 14.4), which
         // drives on the named edge of the clocking signal instead.
-        fail("an edge-based clocking skew is not supported");
+        unsupported("an edge-based clocking skew is not supported");
     }
     if (skew.delay->kind == TimingControlKind::Delay &&
         const_uint(skew.delay->as<DelayControl>().expr, "a clocking skew delay (LRM 14.4)") == 0) {
@@ -1346,7 +1345,7 @@ void Lowerer::check_output_skew(const ClockingBlockSymbol& cb, const ClockVarSym
     // TODO: a nonzero output skew, which drives in the Re-NBA region of a FUTURE
     // time step (LRM 14.16) and so needs a scheduled maturation rather than this
     // block's own event.
-    fail("an output skew other than `#0` is not supported");
+    unsupported("an output skew other than `#0` is not supported");
 }
 
 // Collect: the block's own state, and storage for each clockvar. Registered here
@@ -1371,12 +1370,12 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
     // be refused. Full analysis, and the two candidate fixes, on
     // program_clock_signal.
     if (const ValueSymbol* psig = program_clock_signal(cev.expr)) {
-        fail("a clocking block clocked by the program signal `" + std::string(psig->name) +
-             "` is not supported: the block samples in the Observed region, which Clotho does "
-             "not re-enter after the reactive region set drains (LRM 24.3.1 requires the "
-             "scheduler to iterate back around the outer loop through Observed), so it would "
-             "sample a full time slot late -- clock it from a design signal, which is what LRM "
-             "24.4 asks for anyway");
+        unsupported("a clocking block clocked by the program signal `" + std::string(psig->name) +
+                    "` is not supported: the block samples in the Observed region, which Clotho does "
+                    "not re-enter after the reactive region set drains (LRM 24.3.1 requires the "
+                    "scheduler to iterate back around the outer loop through Observed), so it would "
+                    "sample a full time slot late -- clock it from a design signal, which is what LRM "
+                    "24.4 asks for anyway");
     }
 
     ClockingBlockState st;
@@ -1392,7 +1391,7 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
             // TODO: an `assertion_item_declaration` inside a clocking block
             // (LRM 14.3), which takes the block's event as its leading clocking
             // event under the restrictions of LRM 16.16(b).
-            fail("a " + std::string(toString(m.kind)) + " declared inside a clocking block is not supported");
+            unsupported("a " + std::string(toString(m.kind)) + " declared inside a clocking block is not supported");
         }
         const ClockVarSymbol& cv = m.as<ClockVarSymbol>();
         const bool is_input  = cv.direction != slang::ast::ArgumentDirection::Out;
@@ -1404,14 +1403,14 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
             // clocking item (LRM 14.5). slang binds the plain `input a;` form to
             // the enclosing scope's `a` as a value reference, so anything else is
             // an explicit `= expression` binding.
-            fail("a clocking item bound to an expression rather than to a signal is not supported");
+            unsupported("a clocking item bound to an expression rather than to a signal is not supported");
         }
         const ir::Ref type = lower_type(cv.getType());
         if (value_cat(type) != ValueCat::scalar) {
             // TODO: a clockvar of string / unpacked aggregate / container type.
             // The sample is one whole-signal Load feeding one whole-signal Store,
             // so the type must have a flat plane value.
-            fail("a clocking item must have a packed value");
+            unsupported("a clocking item must have a packed value");
         }
         ClockVarState var{ .sym = &cv };
         if (is_input) {
@@ -1559,7 +1558,7 @@ void Lowerer::lower_clocking_drives(const ClockingBlockSymbol& cb) {
             // a `'z`-initialized (strong1, strong0) driver on the net, resolved
             // against the net's other drivers, rather than writing it directly --
             // which is a driver-registration question, not a scheduling one.
-            fail("a clocking block output on a net is not supported");
+            unsupported("a clocking block output on a net is not supported");
         }
         const ir::Index pend = load_signal(cv.drive_pend, b, l);
         b.open_region();
@@ -1594,7 +1593,7 @@ void Lowerer::lower_clocking_drives(const ClockingBlockSymbol& cb) {
 const Lowerer::ClockingBlockState& Lowerer::default_clocking_state() {
     const Symbol* cb = scope_->getCompilation().getDefaultClocking(*scope_);
     if (cb == nullptr) {
-        fail("a cycle delay needs a `default clocking` in scope (LRM 14.11)");
+        unsupported("a cycle delay needs a `default clocking` in scope (LRM 14.11)");
     }
     return clocking_state(cb->as<ClockingBlockSymbol>());
 }
@@ -1618,7 +1617,7 @@ const Lowerer::ClockingBlockState& Lowerer::default_clocking_state() {
 void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, ir::Builder& b, ir::SourceLoc l) {
     const ClockingBlockState& st = default_clocking_state();
     if (cd.expr.type->isFloating()) {
-        fail("internal: a real cycle delay count reached lowering");
+        unsupported("internal: a real cycle delay count reached lowering");
     }
     const std::vector<ir::WaitEdge> edges{ ir::WaitEdge{ st.event, static_cast<uint32_t>(ir::Edge::Any) } };
     const ir::Ref                   ty         = lower_type(*cd.expr.type);
@@ -1685,7 +1684,7 @@ void Lowerer::lower_cycle_delay(const CycleDelayControl& cd, ir::Builder& b, ir:
 const ClockingBlockSymbol& Lowerer::global_clocking() {
     const Symbol* gc = scope_->getCompilation().getGlobalClockingAndNoteUse(*scope_);
     if (gc == nullptr) {
-        fail("`$global_clock` needs a `global clocking` declaration (LRM 14.14)");
+        unsupported("`$global_clock` needs a `global clocking` declaration (LRM 14.14)");
     }
     return gc->as<ClockingBlockSymbol>();
 }
@@ -1743,19 +1742,19 @@ void Lowerer::lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExp
         }
     }
     if (var == nullptr || !var->drives) {
-        fail("a drive of a clocking block input is not legal SystemVerilog");
+        unsupported("a drive of a clocking block input is not legal SystemVerilog");
     }
     if (a.timingControl != nullptr) {
         // TODO: `cb.sig <= ##n expr` (LRM 14.16), which postpones the drive by n
         // cycles of this clockvar's clocking block. slang has already rejected
         // every other intra-assignment delay form here (ClockVarBadTiming).
-        fail("a cycle delay on a synchronous drive is not supported");
+        unsupported("a cycle delay on a synchronous drive is not supported");
     }
     if (a.left().kind != ExpressionKind::NamedValue && a.left().kind != ExpressionKind::HierarchicalValue) {
         // TODO: a bit-select or slice of a clockvar as the drive target (LRM
         // 14.16 allows both). The pending value is one whole-signal store, so a
         // partial drive needs a per-bit pending mask.
-        fail("a synchronous drive of a bit-select or slice of a clockvar is not supported");
+        unsupported("a synchronous drive of a bit-select or slice of a clockvar is not supported");
     }
     const ir::SourceLoc l        = loc(a);
     const ir::Index     drive_lv = b.signal(var->drive_val, l);
@@ -1773,7 +1772,7 @@ void Lowerer::lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExp
 const Lowerer::ClockingBlockState& Lowerer::clocking_state(const ClockingBlockSymbol& cb) {
     const auto it = clocking_.find(&cb);
     if (it == clocking_.end()) {
-        fail("reference to a clocking block that could not be lowered");
+        unsupported("reference to a clocking block that could not be lowered");
     }
     return it->second;
 }
@@ -1878,7 +1877,7 @@ void Lowerer::add_callee_wait_events(const Expression& e, std::vector<ir::WaitEv
         if (entry == nullptr) {
             // The pre-pass decides which design-wide notifiers exist and this
             // decides which are used; both run callee_reads on the expression.
-            fail("internal: no design-wide change notifier for '" + std::string(sym.name) + "'");
+            unsupported("internal: no design-wide change notifier for '" + std::string(sym.name) + "'");
         }
         add(entry->signal);
     };
@@ -1984,7 +1983,7 @@ void Lowerer::declare_shared_notifiers(const RootSymbol& root) {
         return;
     }
     if (root.compilationUnits.empty()) {
-        fail("internal: a wait in a design with no compilation unit");
+        unsupported("internal: a wait in a design with no compilation unit");
     }
     const Restore<const Scope*> scope(scope_, root.compilationUnits.front());
     uint32_t                    next = 0;
@@ -2308,9 +2307,9 @@ void Lowerer::lower_wait_stmt(const WaitStatement& w, ir::Builder& b) {
     if (deps.unnotified_box != nullptr) {
         // TODO: a covergroup handle, the one type a capture box holds that has no
         // change notifier. A captured event is waited on through its own object.
-        fail("wait on the fork-captured automatic '" + std::string(deps.unnotified_box->name) + "' of type " +
-             deps.unnotified_box->getType().toString() +
-             " is not supported: a capture box of this type has no change notifier");
+        unsupported("wait on the fork-captured automatic '" + std::string(deps.unnotified_box->name) + "' of type " +
+                    deps.unnotified_box->getType().toString() +
+                    " is not supported: a capture box of this type has no change notifier");
     }
     if (deps.unwakeable) {
         // The condition reads a class property of a type with no notifier and nothing else
@@ -2319,7 +2318,7 @@ void Lowerer::lower_wait_stmt(const WaitStatement& w, ir::Builder& b) {
         // this is a disagreement between the pre-pass and the lowering, not a user error.
         // `wait(0)` still parks silently, because that one reads nothing at all and is
         // the documented LRM 9.4.3 behaviour.
-        fail("internal: wait on a class property of a type with no change notifier");
+        unsupported("internal: wait on a class property of a type with no change notifier");
     }
 
     const auto park = [&] {

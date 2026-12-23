@@ -47,6 +47,7 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/Local.h>
 
+#include "Diagnostic.h"
 #include "ir/Analysis.h"
 #include "ir/InternPool.h"
 #include "ir/Ir.h"
@@ -68,9 +69,15 @@
 namespace clotho::ir::backend {
 
 struct BackendError {
+    BackendError(ErrorReason reason, std::string message, SourceSpan span = {})
+      : reason(reason)
+      , message(std::move(message))
+      , span(span) {}
+
+    ErrorReason reason;
     std::string message;
     // Invalid for a whole-design guard, which has no construct to point at.
-    SourceSpan span{};
+    SourceSpan span;
 };
 
 struct ModuleEnv {

@@ -1006,7 +1006,7 @@ void BodyEmitter::lower_proc_query(Index i) {
     switch (info.op) {
         case ProcOp::Self: {
             if (pcb_ == nullptr) {
-                throw BackendError{ "internal: process::self() with no calling thread" };
+                throw BackendError{ ErrorReason::Internal, "internal: process::self() with no calling thread" };
             }
             set_value(i, two_val(emit_proc_object(pcb_, info.type)));
             return;
@@ -1030,7 +1030,7 @@ void BodyEmitter::lower_proc_query(Index i) {
             return;
         }
         default:
-            throw BackendError{ "internal: non-query op on a proc_query" };
+            throw BackendError{ ErrorReason::Internal, "internal: non-query op on a proc_query" };
     }
 }
 
@@ -1145,7 +1145,7 @@ void BodyEmitter::emit_proc_resume(llvm::Value* pcb) {
 // `wait fork` (LRM 9.6.1): park until every descendant of this thread has completed.
 void BodyEmitter::lower_wait_fork() {
     if (pcb_ == nullptr || !coro_.has_value()) {
-        throw BackendError{ "internal: `wait fork` with no calling thread" };
+        throw BackendError{ ErrorReason::Internal, "internal: `wait fork` with no calling thread" };
     }
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -1211,7 +1211,7 @@ void BodyEmitter::lower_proc_ctl(Index i) {
             return;
         case ProcOp::DisableFork:
             if (pcb_ == nullptr) {
-                throw BackendError{ "internal: `disable fork` with no calling thread" };
+                throw BackendError{ ErrorReason::Internal, "internal: `disable fork` with no calling thread" };
             }
             // Descendants only: 9.6.3 kills what the caller forked, not the caller.
             lower_proc_kill(pcb_, /*with_self=*/false);
@@ -1245,7 +1245,7 @@ void BodyEmitter::lower_proc_ctl(Index i) {
             return;
         }
         default:
-            throw BackendError{ "internal: unimplemented process control op" };
+            throw BackendError{ ErrorReason::Internal, "internal: unimplemented process control op" };
     }
 }
 
@@ -1259,7 +1259,7 @@ void BodyEmitter::lower_proc_wait(Index i) {
         return;
     }
     if (info.op != ProcOp::Await) {
-        throw BackendError{ "internal: unimplemented process wait op" };
+        throw BackendError{ ErrorReason::Internal, "internal: unimplemented process wait op" };
     }
     auto* ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* i32  = b_.getInt32Ty();
@@ -1535,12 +1535,12 @@ void BodyEmitter::emit_sync_wake(llvm::Value* qhead, bool all) {
 // retest loop re-parks without reaching the instruction end.
 void BodyEmitter::lower_sync_wait(Index i) {
     if (!coro_.has_value() || sched_ptr_ == nullptr) {
-        throw BackendError{ "internal: a blocking synchronization method with no thread" };
+        throw BackendError{ ErrorReason::Internal, "internal: a blocking synchronization method with no thread" };
     }
     const auto info = ir_->extra_data<SyncInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
     if (args.size() != 2) {
-        throw BackendError{ "internal: sync_wait takes a head and a tail word" };
+        throw BackendError{ ErrorReason::Internal, "internal: sync_wait takes a head and a tail word" };
     }
     llvm::Value* qhead = sync_word_ptr(args[0]);
     llvm::Value* qtail = sync_word_ptr(args[1]);
@@ -1570,7 +1570,7 @@ void BodyEmitter::lower_sync_ctl(Index i) {
     const auto info = ir_->extra_data<SyncInfo>(ir_->payload(i).extra);
     const auto args = ir_->region(info.args);
     if (args.size() != 2) {
-        throw BackendError{ "internal: sync_ctl takes a head and a tail word" };
+        throw BackendError{ ErrorReason::Internal, "internal: sync_ctl takes a head and a tail word" };
     }
     llvm::Value* qhead = sync_word_ptr(args[0]);
     switch (info.op) {
@@ -1586,7 +1586,7 @@ void BodyEmitter::lower_sync_ctl(Index i) {
             emit_sync_wake(qhead, /*all=*/true);
             return;
         case SyncOp::Park:
-            throw BackendError{ "internal: Park is SyncWait's op, not SyncCtl's" };
+            throw BackendError{ ErrorReason::Internal, "internal: Park is SyncWait's op, not SyncCtl's" };
     }
 }
 

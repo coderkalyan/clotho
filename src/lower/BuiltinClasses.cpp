@@ -112,7 +112,7 @@ void Lowerer::push_sync_body(const slang::ast::ClassType& sync, std::vector<ir::
     }
     const slang::ast::Symbol* tsym = sync.find("T");
     if (tsym == nullptr || tsym->kind != SymbolKind::TypeParameter) {
-        fail("internal: std::mailbox without its type parameter");
+        unsupported("internal: std::mailbox without its type parameter");
     }
     const slang::ast::Type& mt = tsym->as<slang::ast::TypeParameterSymbol>().targetType.getType();
     if (mt.isError() || mt.getCanonicalType().kind == SymbolKind::UntypedType) {
@@ -121,7 +121,7 @@ void Lowerer::push_sync_body(const slang::ast::ClassType& sync, std::vector<ir::
         // type identity for 15.4.5's type check, 15.4.6's negative return and
         // 15.4.8's -- which is a new rt_elem kind and a new notion of type
         // equality.
-        fail("the typeless std::mailbox (LRM 15.4.9) is not supported; use mailbox #(T)");
+        unsupported("the typeless std::mailbox (LRM 15.4.9) is not supported; use mailbox #(T)");
     }
     const ir::Ref elem = lower_type(mt);
     guard_container_element(mt.getCanonicalType(), elem, "mailbox message");
@@ -272,7 +272,7 @@ uint32_t Lowerer::weak_body_fields(const slang::ast::ClassType& weak) const {
 void Lowerer::push_weak_body(const slang::ast::ClassType& weak, ir::Ref class_ref, std::vector<ir::FieldRow>& fields) {
     const slang::ast::Symbol* tsym = weak.find("T");
     if (tsym == nullptr || tsym->kind != SymbolKind::TypeParameter) {
-        fail("internal: std::weak_reference without its type parameter");
+        unsupported("internal: std::weak_reference without its type parameter");
     }
     // A class type: slang refuses any other argument (LRM 8.30.1).
     const slang::ast::Type& referent = tsym->as<slang::ast::TypeParameterSymbol>().targetType.getType();
@@ -341,7 +341,7 @@ void Lowerer::emit_weak_ctor(std::span<const Expression* const> actuals,
                              ir::Builder&                       b,
                              ir::SourceLoc                      l) {
     if (actuals.size() != 1) {
-        fail("internal: weak_reference::new takes the referent and nothing else");
+        unsupported("internal: weak_reference::new takes the referent and nothing else");
     }
     const ir::Index referent = lower_expr(*actuals[0], b);
     b.binary(ir::Inst::Tag::Store,
@@ -365,7 +365,7 @@ std::pair<ir::Index, ir::Ref> Lowerer::builtin_receiver(const CallExpression& ca
         return { this_handle(b, loc(call)), fn_ctx_->this_class };
     }
     // slang resolves a non-static method call against an object or not at all.
-    fail("internal: built-in method '" + std::string(call.getSubroutineName()) + "' called on no object");
+    unsupported("internal: built-in method '" + std::string(call.getSubroutineName()) + "' called on no object");
 }
 
 // Lower one of the four built-in `weak_reference` methods (LRM 8.30.2 to 8.30.5);
@@ -380,7 +380,7 @@ std::optional<ir::Index> Lowerer::lower_weak_method(const CallExpression&   call
         // the object's identity number (rt_gc_identity), which is never handed out
         // twice in a run, so the reuse 8.30.5 allows after collection does not happen.
         if (call.arguments().size() != 1) {
-            fail("internal: weak_reference::get_id takes one object");
+            unsupported("internal: weak_reference::get_id takes one object");
         }
         return b.handle_identity(lower_expr(*call.arguments()[0], b), l);
     }
@@ -402,7 +402,7 @@ std::optional<ir::Index> Lowerer::lower_weak_method(const CallExpression&   call
     }
     // Every method of LRM 8.30 is handled above; a fifth would come from a slang
     // release, not from a design.
-    fail("internal: unknown weak_reference method '" + std::string(sub.name) + "'");
+    unsupported("internal: unknown weak_reference method '" + std::string(sub.name) + "'");
 }
 
 // Load the handle of the change notifier of the weak reference `get` is called on,
@@ -415,7 +415,7 @@ ir::Index Lowerer::weak_notifier_handle(const CallExpression& get, ir::Builder& 
     if (cn == nullptr || cn->field[static_cast<uint32_t>(ir::Edge::Any)] == ir::kNoNotify) {
         // The design-wide pre-pass decides which weak reference classes carry a
         // notifier and this decides which are used; they read the same resolver.
-        fail("internal: no change notifier for weak_reference::get()");
+        unsupported("internal: no change notifier for weak_reference::get()");
     }
     return b.unary(
       ir::Inst::Tag::Load,
@@ -450,7 +450,7 @@ std::optional<ir::Index> Lowerer::lower_process_method(const CallExpression&   c
     // The receiver handle, for every method except the static `self`.
     const auto recv = [&]() -> ir::Index {
         if (call.thisClass() == nullptr) {
-            fail("process::" + std::string(sub.name) + " needs an explicit process handle");
+            unsupported("process::" + std::string(sub.name) + " needs an explicit process handle");
         }
         return lower_expr(*call.thisClass(), b);
     };
@@ -504,7 +504,7 @@ std::optional<ir::Index> Lowerer::lower_process_method(const CallExpression&   c
     }
     // Every method of LRM 9.7 is handled above; a new one would arrive with a new
     // slang release rather than from a design.
-    fail("process::" + std::string(sub.name) + "() is not supported");
+    unsupported("process::" + std::string(sub.name) + "() is not supported");
 }
 
 // Lower a call to a built-in synchronization method (LRM 15.3, 15.4). Each
@@ -535,7 +535,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
     // default actual, so an absent one is an internal error rather than a case.
     const auto count = [&]() -> ir::Index {
         if (call.arguments().size() != 1) {
-            fail("semaphore::" + std::string(sub.name) + " expects one argument");
+            unsupported("semaphore::" + std::string(sub.name) + " expects one argument");
         }
         const Expression& a = *call.arguments()[0];
         return coerce(lower_expr(a, b), *a.type, i64, b, l);
@@ -593,7 +593,7 @@ std::optional<ir::Index> Lowerer::lower_sync_method(const CallExpression&   call
     }
     // Every method of LRM 15.3 is handled above; a new one would arrive with a
     // new slang release rather than from a design.
-    fail("semaphore::" + std::string(sub.name) + "() is not supported");
+    unsupported("semaphore::" + std::string(sub.name) + "() is not supported");
 }
 
 // Lower a call to a built-in `mailbox #(T)` method (LRM 15.4). The FIFO is an
@@ -647,7 +647,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     // The message argument of `put` / `try_put`, coerced to the element type.
     const auto message = [&]() -> ir::Index {
         if (call.arguments().size() != 1) {
-            fail("mailbox::" + std::string(sub.name) + " expects one argument");
+            unsupported("mailbox::" + std::string(sub.name) + " expects one argument");
         }
         // The same rule a queue push follows: an ordinary value for a plane,
         // string or handle element, and a POINTER to its image for an aggregate
@@ -660,7 +660,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     // argument ABI would refuse one.
     const auto dest = [&]() -> const Expression& {
         if (call.arguments().size() != 1) {
-            fail("mailbox::" + std::string(sub.name) + " expects one argument");
+            unsupported("mailbox::" + std::string(sub.name) + " expects one argument");
         }
         const Expression* a = call.arguments()[0];
         if (a->kind == ExpressionKind::Assignment) {
@@ -807,7 +807,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     }
     // Every method of LRM 15.4 is handled above; a new one would arrive with a
     // new slang release rather than from a design.
-    fail("mailbox::" + std::string(sub.name) + "() is not supported");
+    unsupported("mailbox::" + std::string(sub.name) + "() is not supported");
 }
 
 // A message was placed: hand off to the head of the receive queue, and wake
@@ -856,10 +856,10 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
             // that interface classes are not permitted to contain data members."
             // slang installs the built-in on every class including an interface
             // one (ClassSymbols.cpp:233-249), so this is clotho's to reject.
-            fail("rand_mode through an interface class handle is not legal (LRM 8.26.9)");
+            unsupported("rand_mode through an interface class handle is not legal (LRM 8.26.9)");
         }
         if (args.size() != 1) {
-            fail("built-in class method '" + std::string(sub.name) + "' takes one argument");
+            unsupported("built-in class method '" + std::string(sub.name) + "' takes one argument");
         }
         const uint64_t  which = sub.name == "srandom" ? kRandOpSrandom : kRandOpModeAll;
         const ir::Index op    = b.constant(module_.pool.put_int(u64, which), l);
@@ -869,7 +869,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
     if (sub.name == "constraint_mode") {
         // TODO: constraint_mode (LRM 18.9) — nothing to enable until constraints
         // are solved at all.
-        fail("constraint_mode is not supported");
+        unsupported("constraint_mode is not supported");
     }
     if (sub.name == "get_randstate" || sub.name == "set_randstate") {
         // LRM 18.13.4 / 18.13.5 on an object. Its generator state sits in the rand block,
@@ -879,8 +879,8 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         // `process::get_randstate` uses (RngStateFormat / RngStateParse).
         const bool is_get = sub.name == "get_randstate";
         if (args.size() != (is_get ? 0u : 1u)) {
-            fail("built-in class method '" + std::string(sub.name) + "' takes " + (is_get ? "no" : "one") +
-                 " argument");
+            unsupported("built-in class method '" + std::string(sub.name) + "' takes " + (is_get ? "no" : "one") +
+                        " argument");
         }
         const auto [self, clt] = call.thisClass() != nullptr
                                    ? std::pair<ir::Index, const slang::ast::ClassType*>{
@@ -913,7 +913,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         }
         return std::nullopt;
     }
-    fail("unsupported built-in class method '" + std::string(sub.name) + "'");
+    unsupported("unsupported built-in class method '" + std::string(sub.name) + "'");
 }
 
 } // namespace clotho::lower

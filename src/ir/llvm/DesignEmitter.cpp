@@ -550,7 +550,7 @@ uint32_t Emitter::width_of(Plane a, bool four) {
 
 llvm::Value* BodyEmitter::must_of(Plane a, bool four) {
     if (a.mm == nullptr) {
-        throw BackendError{ "internal: integer plane of a real value" };
+        throw BackendError{ ErrorReason::Internal, "internal: integer plane of a real value" };
     }
     return four ? b_.CreateTrunc(a.mm, int_ty(width_of(a, four))) : a.mm;
 }

@@ -13,11 +13,13 @@
 //
 // This deliberately does NOT wrap slang's own Diagnostic type. Clotho's
 // diagnostics come from two places -- slang's elaboration/analysis engine and
-// Clotho's own ~290 lowering guards -- and downstream consumers should not have
-// to care which. Both are normalized into this shape at the boundary.
+// Clotho's own lowering guards -- and downstream consumers should not have to
+// care which. Both are normalized into this shape at the boundary.
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "ir/Ir.h"
@@ -45,17 +47,13 @@ enum class Severity : uint8_t {
 
 // Where a diagnostic came from. Consumers apply different policy per origin: a
 // synthesis or lint mode wants to re-rank slang's warnings without touching
-// Clotho's own hard limits, and an editor wants to distinguish "your code is
-// wrong" from "this tool does not implement that yet".
+// Clotho's own hard limits.
 enum class DiagnosticOrigin : uint8_t {
     // slang parse / elaboration / dataflow-analysis diagnostic.
     Frontend,
-    // A Clotho lowering guard: a legal construct Clotho does not implement.
-    // Always paired with a TODO in the source (see PRINCIPLES.md).
-    Unsupported,
-    // Clotho refuses the construct on purpose (a security gate, an unsupported
-    // combination), as opposed to not having got to it yet.
-    Rejected,
+    // Clotho's own checks while it lowers the design. `Diagnostic::reason` says why
+    // each one stops the design.
+    Lowering,
     // A finding from Clotho's own analysis rather than a limitation of it: the
     // code is legal, implemented, and simulates -- Clotho has just proved
     // something about it the author probably did not intend. Distinct from
@@ -67,9 +65,39 @@ enum class DiagnosticOrigin : uint8_t {
     Driver,
 };
 
+// Why Clotho cannot run the design. Whoever raises an error states it.
+enum class ErrorReason : uint8_t {
+    // The LRM forbids the code.
+    Illegal,
+    // Clotho cannot simulate the construct correctly.
+    Unsupported,
+    // Implemented, but refused unless the operator opts in (--allow-system,
+    // --allow-port-coercion).
+    DisabledByDefault,
+    // A bug in Clotho.
+    Internal,
+};
+
+// The stable tag an error with this reason is reported under.
+[[nodiscard]] constexpr std::string_view error_tag(ErrorReason reason) {
+    switch (reason) {
+        case ErrorReason::Illegal:
+            return "illegal-construct";
+        case ErrorReason::Unsupported:
+            return "unsupported-construct";
+        case ErrorReason::DisabledByDefault:
+            return "disabled-by-default";
+        case ErrorReason::Internal:
+            return "internal-error";
+    }
+    return "internal-error";
+}
+
 struct Diagnostic {
     Severity         severity = Severity::Error;
     DiagnosticOrigin origin   = DiagnosticOrigin::Frontend;
+    // Set on everything of origin `Lowering`.
+    std::optional<ErrorReason> reason;
     // Stable machine-readable identifier for filtering and suppression.
     // slang diagnostics carry their option name where they have one ("width-trunc");
     // Clotho's own carry a hand-assigned kebab-case name ("unsupported-construct").

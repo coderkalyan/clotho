@@ -122,7 +122,7 @@ endmodule
     REQUIRE(found != nullptr);
     const Diagnostic& d = *found;
     CHECK(d.severity == Severity::Error);
-    CHECK(d.origin == DiagnosticOrigin::Unsupported);
+    CHECK(d.reason == ErrorReason::Unsupported);
     CHECK(d.code == "unsupported-construct");
     // The message is the bare complaint: no location baked into the text.
     CHECK(d.message.find("mailbox") != std::string::npos);

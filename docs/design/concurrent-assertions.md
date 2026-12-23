@@ -33,10 +33,9 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   homogeneous (a guard belongs to a state).
 - Failures split two ways: legal input libsva cannot lower returns a status
   naming a node (`SVA_ERROR_UNBOUNDED_OBLIGATION`, `_UNSUPPORTED_CONSEQUENT`,
-  `_STATE_LIMIT`, `_DEPTH_LIMIT`) and clotho maps it to a source span as a
-  rejected diagnostic (`DiagnosticOrigin::Rejected`, not `fail()`); a malformed
-  tree aborts the compiler, so every such shape is rejected in the frontend
-  before the builder is called: `[*0:n]`, `[=0:n]`, `[->0]`; goto/nonconsecutive
+  `_STATE_LIMIT`, `_DEPTH_LIMIT`) and clotho reports it at that node's source
+  span; a malformed tree aborts the compiler, so every such shape is rejected in
+  the frontend before the builder is called: `[*0:n]`, `[=0:n]`, `[->0]`; goto/nonconsecutive
   over a non-boolean; any empty-admitting sequence (slang's
   `NondegeneracyStatus::AdmitsEmpty` diagnoses it); reversed `##[3:1]`; and
   libsva's `bnot` is never emitted (see NNF).
