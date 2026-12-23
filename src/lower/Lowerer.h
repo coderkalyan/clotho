@@ -1824,13 +1824,16 @@ private:
 
     void emit_field_defaults(ir::Index lv, const slang::ast::Type& sv_type, ir::Builder& b, ir::SourceLoc l);
 
-    void emit_byte_array_store(ir::Index                                lhs,
-                               ir::Ref                                  type,
-                               slang::function_ref<ir::Index(uint32_t)> char_at,
-                               ir::Inst::Tag                            tag,
-                               ir::Builder&                             b,
-                               ir::SourceLoc                            l,
-                               const IntraNbTiming*                     nbt = nullptr);
+    void emit_string_literal_array_store(ir::Index            lhs,
+                                         ir::Ref              type,
+                                         const ir::Type&      t,
+                                         std::string_view     text,
+                                         ir::Inst::Tag        tag,
+                                         ir::Builder&         b,
+                                         ir::SourceLoc        l,
+                                         const IntraNbTiming* nbt = nullptr);
+
+    void emit_string_array_store(ir::Index lhs, ir::Ref type, ir::Index str, ir::Builder& b, ir::SourceLoc l);
 
     void emit_agg_store(ir::Index            lhs,
                         ir::Ref              type,
@@ -4856,7 +4859,7 @@ private:
         const Expression*       actual;
         std::optional<RmwPlace> place;               // the actual, where it is not one lvalue
         ir::Index               lv   = ir::kNoIndex; // the actual otherwise
-        ir::Index               temp = ir::kNoIndex; // what the task writes
+        ir::Index               temp = ir::kNoIndex; // what the task writes, unless it yields a value
     };
 
     static const Expression& output_actual(const Expression& arg);
@@ -4867,7 +4870,11 @@ private:
 
     ir::Ref text_temp_type(const Expression& actual);
 
+    TaskOutput bind_output(const Expression& actual, ir::Builder& b);
+
     TaskOutput bind_output(const Expression& actual, ir::Ref temp_type, ir::Builder& b);
+
+    void assign_output(const TaskOutput& out, ir::Index value, ir::Builder& b, ir::SourceLoc l);
 
     void assign_output(const TaskOutput& out, ir::Builder& b, ir::SourceLoc l);
 

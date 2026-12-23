@@ -563,7 +563,7 @@ public:
     // Yields the character count.
     // `limit` bounds a read into a string; 0 reads the whole line.
     Index fgets(Index dst, Index fd, uint32_t limit, SourceLoc loc);
-    // $sformat / $swrite: format `args` per `fmt` and store the result into the
+    // $sformat / $swrite into a vector: format `args` per `fmt` and store the result into the
     // string lvalue `dst`. No value.
     Index sformat(Index dst, std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc);
     // $sformatf: format `args` per `fmt`. Yields a new string value.
