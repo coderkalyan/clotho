@@ -14,18 +14,17 @@ namespace clotho::ir {
 
 // Numbers the leaves of every signal, and of every local and the result of every function. A
 // member of an unpacked struct is a leaf, or several if it is a struct itself. The elements of
-// a fixed array share their leaves. Anything else is one leaf, a whole container included. The
-// leaves of a type are numbered in the order InternPool::with_z reads them.
+// an array share their leaves, whether it is fixed, dynamic, a queue or associative; the keys
+// of an associative array have none. Anything else is one leaf. The leaves of a type are
+// numbered in the order InternPool::with_z reads them.
 class ZLeaves {
 public:
     struct Range {
         enum class Kind : uint8_t {
-            // Storage no leaf stands for: a class property, an associative-array entry.
+            // Storage no leaf stands for: a class property.
             Unknown,
             // The leaves of a variable or a part of one.
             Variable,
-            // Something inside the container that the one leaf stands for.
-            Container,
             // The leaves of an interface member reached through a handle, in the instance
             // that represents its definition (LRM 25.9).
             Interface,

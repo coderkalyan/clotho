@@ -520,7 +520,7 @@ void BodyEmitter::lower_dyn_array_new_init(Index i) {
                   { lv_handle_ptr(dst, HandleUse::Mutate),
                     design_.elem_ops_global(dst.type),
                     n,
-                    lv_handle_ptr(place(da.src, Access::Read), HandleUse::Read),
+                    container_ptr(place(da.src, Access::Read), dst.type, HandleUse::Read),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
 
@@ -538,7 +538,7 @@ void BodyEmitter::lower_dyn_array_copy(Index i) {
     emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_assign),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
-                    lv_handle_ptr(place(da.arg, Access::Read), HandleUse::Read),
+                    container_ptr(place(da.arg, Access::Read), dst.type, HandleUse::Read),
                     design_.elem_ops_global(dst.type),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
@@ -551,7 +551,7 @@ void BodyEmitter::lower_dyn_array_copy_queue(Index i) {
     emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_dynarr_assign_queue),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
-                    lv_handle_ptr(place(da.arg, Access::Read), HandleUse::Read),
+                    container_ptr(place(da.arg, Access::Read), dst.type, HandleUse::Read),
                     design_.elem_ops_global(dst.type),
                     alloc_site_global(loc_text(i), "dynamic array") });
 }
@@ -655,7 +655,7 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
     }
     if (e.is_agg || e.is_handle) {
         llvm::Value* src = e.is_agg ? agg_read_ptr(place(qa.arg, Access::Read), e.elem_type)
-                                    : lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read);
+                                    : container_ptr(place(qa.arg, Access::Read), e.elem_type, HandleUse::Read);
         engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
                     { lv_handle_ptr(dst, HandleUse::Mutate),
                       ops,
@@ -749,7 +749,7 @@ void BodyEmitter::lower_queue_insert(Index i) {
     }
     if (e.is_agg || e.is_handle) {
         llvm::Value* src = e.is_agg ? agg_read_ptr(place(qi.val, Access::Read), e.elem_type)
-                                    : lv_handle_ptr(place(qi.val, Access::Read), HandleUse::Read);
+                                    : container_ptr(place(qi.val, Access::Read), e.elem_type, HandleUse::Read);
         engine_call(RUNTIME_FN(rt_queue_insert),
                     { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
         return;
@@ -782,7 +782,7 @@ void BodyEmitter::lower_queue_copy(Index i) {
     emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_queue_assign),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
-                    lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
+                    container_ptr(place(qa.arg, Access::Read), dst.type, HandleUse::Read),
                     design_.elem_ops_global(dst.type),
                     queue_bound_of(dst),
                     alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
@@ -795,7 +795,7 @@ void BodyEmitter::lower_queue_copy_dynarr(Index i) {
     emit_gc_container_barrier(dst);
     b_.CreateCall(RUNTIME_FN(rt_queue_assign_dynarr),
                   { lv_handle_ptr(dst, HandleUse::Mutate),
-                    lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
+                    container_ptr(place(qa.arg, Access::Read), dst.type, HandleUse::Read),
                     design_.elem_ops_global(dst.type),
                     queue_bound_of(dst),
                     alloc_site_global(loc_text(i), "queue", queue_site_name(dst)) });
@@ -815,7 +815,7 @@ void BodyEmitter::lower_queue_append_range(Index i) {
     emit_gc_container_barrier(dst);
     engine_call(RUNTIME_FN(rt_queue_append_range),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
-                  lv_handle_ptr(place(qs.src, Access::Read), HandleUse::Read),
+                  container_ptr(place(qs.src, Access::Read), dst.type, HandleUse::Read),
                   design_.elem_ops_global(dst.type),
                   bound,
                   lo,
@@ -907,8 +907,7 @@ LValue BodyEmitter::tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::V
 }
 
 // LRM 11.4.5, 7.10.
-Plane BodyEmitter::emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, const DynElem& e,
-                                      AggEqMode mode) {
+Plane BodyEmitter::emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
     llvm::Value* ha      = lv_handle_ptr(lhs, HandleUse::Read);
     llvm::Value* hb      = lv_handle_ptr(rhs, HandleUse::Read);
     const auto [la, ba]  = container_len_base(ha, type);
@@ -934,11 +933,18 @@ Plane BodyEmitter::emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs
     b_.CreateCondBr(b_.CreateICmpULT(i, la), body, done);
 
     b_.SetInsertPoint(body);
-    llvm::Value* k    = b_.CreateLoad(b_.getInt64Ty(), idx);
-    const Plane  e_eq = lower_agg_eq(
-      container_elem_lvalue(ha, ba, type, e, k), container_elem_lvalue(hb, bb, type, e, k), e.elem_type, mode);
-    const Plane acc = lower_logical(Inst::Tag::Land, bit_plane(b_.CreateLoad(i1, must), b_.CreateLoad(i1, may)), true,
-                                    e_eq, agg_eq_four(e.elem_type, mode));
+    llvm::Value* k = b_.CreateLoad(b_.getInt64Ty(), idx);
+    // The two may differ in whether their elements have a z word.
+    const Ref   element = std::get<Type>(mod_.pool.get(type)).element;
+    const Plane e_eq    = lower_agg_eq(container_elem_lvalue(ha, ba, type, design_.dynarr_elem(lhs.type), k),
+                                       container_elem_lvalue(hb, bb, type, design_.dynarr_elem(rhs.type), k),
+                                       element,
+                                       mode);
+    const Plane acc     = lower_logical(Inst::Tag::Land,
+                                        bit_plane(b_.CreateLoad(i1, must), b_.CreateLoad(i1, may)),
+                                        true,
+                                        e_eq,
+                                        agg_eq_four(element, mode));
     b_.CreateStore(b_.CreateTrunc(must_of(acc, true), i1), must);
     b_.CreateStore(b_.CreateTrunc(may_of(acc, true), i1), may);
     b_.CreateStore(b_.CreateAdd(k, b_.getInt64(1)), idx);

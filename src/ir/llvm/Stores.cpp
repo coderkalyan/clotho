@@ -1191,8 +1191,11 @@ void BodyEmitter::emit_handle_whole_nba(Index i) {
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
     const auto   hsz    = storage_.extent(dlv.type).bytes;
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(hsz), llvm::MaybeAlign{ 1 });
-    emit_handle_assign(
-      staged, lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read), dlv.type, loc_text(i), queue_site_name(dlv));
+    emit_handle_assign(staged,
+                       container_ptr(place(qa.arg, Access::Read), dlv.type, HandleUse::Read),
+                       dlv.type,
+                       loc_text(i),
+                       queue_site_name(dlv));
     if (design_.slot_of(dlv.sig).vif_rec) {
         b_.CreateAlignedStore(
           record_ptr(design_.slot_of(dlv.sig), dlv.vif_ctx), b_.CreateStructGEP(rt, rec, 2), llvm::Align{ 1 });

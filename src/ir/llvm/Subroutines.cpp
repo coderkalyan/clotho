@@ -1529,7 +1529,7 @@ void BodyEmitter::lower_ret(Index value) {
     if (is_handle_type(cur_fn_->return_type)) {
         // Deep-copy before the epilogue frees body handles.
         emit_handle_assign(fn_->getArg(fn_->arg_size() - 1),
-                           lv_handle_ptr(place(value, Access::Read), HandleUse::Read),
+                           container_ptr(place(value, Access::Read), cur_fn_->return_type, HandleUse::Read),
                            cur_fn_->return_type,
                            loc_text(value),
                            cur_fn_->name + " result");
@@ -1635,7 +1635,7 @@ void BodyEmitter::lower_call_common(Index               i,
             }
         } else if (is_handle_type(f.param_types[k])) {
             const Guarded alv = place(a, arg_access(dir));
-            argv.push_back(lv_handle_ptr(alv, HandleUse::Place));
+            argv.push_back(container_ptr(alv, f.param_types[k], HandleUse::Place));
             // Out/inout container actuals cannot live inside another container's payload.
             if (dir == ArgDir::Out || dir == ArgDir::Inout) {
                 assert(alv.epoch_chain.empty() && "a container output actual is not inside a container's payload");
@@ -1789,7 +1789,7 @@ void BodyEmitter::lower_task_call_inst(Index i) {
             }
         } else if (is_handle_type(tf.param_types[k])) {
             const Guarded alv = place(args[k], arg_access(tf.arg_dirs[k]));
-            argv.push_back(lv_handle_ptr(alv, HandleUse::Place));
+            argv.push_back(container_ptr(alv, tf.param_types[k], HandleUse::Place));
             if (tf.arg_dirs[k] == ArgDir::Out || tf.arg_dirs[k] == ArgDir::Inout) {
                 assert(alv.epoch_chain.empty() && "a container output actual is not inside a container's payload");
                 if (alv.chg != nullptr || alv.is_signal || alv.mut_sig_valid) {
