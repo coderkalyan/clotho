@@ -1445,7 +1445,6 @@ foreach(design IN LISTS clotho_lrm_designs)
   file(RELATIVE_PATH name "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm" "${design}")
   string(REGEX REPLACE "\\.sv$" "" name "${name}")
   add_test(NAME lrm/${name} COMMAND clotho_test --duration=true "-tc=lrm: *")
-  # A design that never ends can fill the disk with its output before a longer limit.
   set_tests_properties(lrm/${name} PROPERTIES ENVIRONMENT "CLOTHO_LRM_DESIGN=${design}" TIMEOUT 60)
 endforeach()
 
