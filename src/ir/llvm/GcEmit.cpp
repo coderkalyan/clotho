@@ -3,12 +3,6 @@
 
 namespace clotho::ir::backend {
 
-uint32_t Emitter::gc_frame_off(unsigned field) {
-    assert(field < gc_frame_ty()->getNumElements() && "a frame field index is in range");
-    const auto* sl = env_->llmod.getDataLayout().getStructLayout(gc_frame_ty());
-    return static_cast<uint32_t>(sl->getElementOffset(field));
-}
-
 // Validated against rt_gc_mutator_bytes() at startup.
 int32_t Emitter::gc_mutator_bytes() {
     const uint64_t sz = env_->llmod.getDataLayout().getTypeAllocSize(gc_mutator_ty());
@@ -17,31 +11,27 @@ int32_t Emitter::gc_mutator_bytes() {
     return static_cast<int32_t>(sz);
 }
 
-uint32_t Emitter::gc_mut_off(GcMutField f) {
-    const auto     idx = static_cast<unsigned>(f);
+uint32_t Emitter::gc_mut_off(unsigned field) {
     const auto&    dl  = env_->llmod.getDataLayout();
-    const uint64_t off = dl.getStructLayout(gc_mutator_ty())->getElementOffset(idx);
-    [[maybe_unused]] const uint64_t w =
-      dl.getTypeStoreSize(gc_mutator_ty()->getElementType(idx));
+    const uint64_t                  off = dl.getStructLayout(gc_mutator_ty())->getElementOffset(field);
+    [[maybe_unused]] const uint64_t w   = dl.getTypeStoreSize(gc_mutator_ty()->getElementType(field));
     assert(off % w == 0 && "a mutator field is naturally aligned");
     assert(off + w <= static_cast<uint64_t>(gc_mutator_bytes()) &&
            "a mutator field lies inside the mutator context");
     return static_cast<uint32_t>(off);
 }
 
-// `cursor` is field 0, so its address is the mutator pointer itself.
-llvm::Value* BodyEmitter::gc_mut_ptr(GcMutField f, const char* nm) {
-    llvm::Value*   mut = gc_mutator_cur();
-    const uint32_t off = gc_mut_off(f);
+llvm::Value* BodyEmitter::gc_mut_ptr_at(uint32_t off, const char* nm) {
+    static_assert(offsetof(rt_gc_mutator, cursor) == 0,
+                  "the cursor heads the mutator, so its address is the mutator pointer");
+    llvm::Value* mut = gc_mutator_cur();
     assert(mut != nullptr && "the mutator pointer is hoisted before any field access");
-    assert((f != GcMutField::Cursor || off == 0) &&
-           "the cursor heads the mutator, so its address is the mutator pointer");
     return b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), mut, off, nm);
 }
 
 // Validated by rt_gc_init.
 int32_t Emitter::gc_mutator_request_offset() {
-    const uint32_t off = gc_mut_off(GcMutField::Request);
+    const uint32_t off = gc_mut_off(rt_types::field_index<&rt_gc_mutator::request>);
     assert(off % sizeof(uint32_t) == 0 && "the request flag is a naturally aligned i32");
     return static_cast<int32_t>(off);
 }
@@ -515,13 +505,13 @@ uint32_t Emitter::gc_container_kind(Ref container_type) {
     assert(types::is_container(mod_.pool, container_type) &&
            "only a container has an rt_elem container kind");
     if (t.kind == Type::Kind::DynArray) {
-        return 2;
+        return rt_elem_dynarr;
     }
     if (t.kind == Type::Kind::Queue) {
-        return 3;
+        return rt_elem_queue;
     }
     assert(t.kind == Type::Kind::Assoc && "a container is a dynarr, queue or assoc");
-    return 5;
+    return rt_elem_assoc;
 }
 
 void BodyEmitter::emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base, llvm::Type* storage) {
@@ -797,23 +787,20 @@ llvm::Constant* Emitter::gc_config_global() {
 // Region is the coroutine's handle for coro.size bytes (not size+align). Branchless using `prev` at field 0.
 void BodyEmitter::emit_gc_frame_link(llvm::Value* frame_bytes) {
     assert(frame_bytes != nullptr && "the frame byte count must reach coro.begin");
-    // Asserted because the branchless redirect requires `prev` at field 0.
-    assert(gc_frame_off(kGcFramePrev) == 0 &&
-           "rt_gc_frame::prev is field 0, so a node's address is its prev slot");
-    assert(gc_frame_off(kGcFrameRan) == 32 && gc_frame_off(kGcFrameOpen) == 33 &&
-           "rt_gc_frame::ran and ::open are the two bytes after `bytes`, as Gc.h lays them out");
-    llvm::StructType* nty  = gc_frame_ty();
+    // The branchless redirect requires `prev` at field 0.
+    static_assert(offsetof(rt_gc_frame, prev) == 0,
+                  "rt_gc_frame::prev is field 0, so a node's address is its prev slot");
     llvm::Constant*   null = llvm::Constant::getNullValue(raw_ptr_ty());
-    llvm::Value*      node = b_.CreateAlloca(nty, nullptr, "gc_frame");
+    llvm::Value*      node = b_.CreateAlloca(gc_frame_ty(), nullptr, "gc_frame");
     coro().gc_frame_node   = node;
-    llvm::Value* headp     = gc_mut_ptr(GcMutField::FramesHead, "gc.headp");
+    llvm::Value* headp     = gc_mut_ptr<&rt_gc_mutator::frames_head>("gc.headp");
     llvm::Value* head      = b_.CreateLoad(raw_ptr_ty(), headp, "gc.head");
-    b_.CreateStore(null, b_.CreateStructGEP(nty, node, kGcFramePrev));
-    b_.CreateStore(head, b_.CreateStructGEP(nty, node, kGcFrameNext));
-    b_.CreateStore(coro().handle, b_.CreateStructGEP(nty, node, kGcFrameBase));
-    b_.CreateStore(frame_bytes, b_.CreateStructGEP(nty, node, kGcFrameBytes));
-    b_.CreateStore(b_.getInt8(1), b_.CreateStructGEP(nty, node, kGcFrameRan));
-    b_.CreateStore(b_.getInt8(0), b_.CreateStructGEP(nty, node, kGcFrameOpen));
+    b_.CreateStore(null, gc_frame_field<&rt_gc_frame::prev>());
+    b_.CreateStore(head, gc_frame_field<&rt_gc_frame::next>());
+    b_.CreateStore(coro().handle, gc_frame_field<&rt_gc_frame::base>());
+    b_.CreateStore(frame_bytes, gc_frame_field<&rt_gc_frame::bytes>());
+    b_.CreateStore(b_.getInt8(1), gc_frame_field<&rt_gc_frame::ran>());
+    b_.CreateStore(b_.getInt8(0), gc_frame_field<&rt_gc_frame::open>());
     llvm::Value* empty = b_.CreateICmpEQ(head, null, "gc.head.null");
     llvm::Value* oldp  = b_.CreateSelect(empty, headp, head, "gc.oldprevp");
     b_.CreateStore(node, oldp);
@@ -824,21 +811,15 @@ void BodyEmitter::emit_gc_frame_link(llvm::Value* frame_bytes) {
 // Branchless; node's own prev/next are left stale because the frame dies immediately.
 void BodyEmitter::emit_gc_frame_unlink() {
     assert(coro().gc_frame_node != nullptr && "every linked frame must unlink exactly once");
-    assert(gc_frame_off(kGcFramePrev) == 0 &&
-           "rt_gc_frame::prev is field 0, so a node's address is its prev slot");
-    llvm::StructType* nty  = gc_frame_ty();
-    llvm::Constant*   null = llvm::Constant::getNullValue(raw_ptr_ty());
-    llvm::Value*      node  = coro().gc_frame_node;
-    llvm::Value* prev  = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(nty, node, kGcFramePrev),
-                                      "gc.prev");
-    llvm::Value* next  = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(nty, node, kGcFrameNext),
-                                      "gc.next");
-    llvm::Value* headp = gc_mut_ptr(GcMutField::FramesHead, "gc.headp");
+    llvm::Constant* null  = llvm::Constant::getNullValue(raw_ptr_ty());
+    llvm::Value*    node  = coro().gc_frame_node;
+    llvm::Value*    prev  = b_.CreateLoad(raw_ptr_ty(), gc_frame_field<&rt_gc_frame::prev>(), "gc.prev");
+    llvm::Value*    next  = b_.CreateLoad(raw_ptr_ty(), gc_frame_field<&rt_gc_frame::next>(), "gc.next");
+    llvm::Value*    headp = gc_mut_ptr<&rt_gc_mutator::frames_head>("gc.headp");
     llvm::Value* tail  = b_.CreateICmpEQ(next, null, "gc.tail");
     b_.CreateStore(prev, b_.CreateSelect(tail, node, next, "gc.nextprevp"));
     // Plain (not inbounds) GEP because `prev` may be null on the head path.
-    llvm::Value* pnextp =
-      b_.CreateConstGEP1_32(b_.getInt8Ty(), prev, gc_frame_off(kGcFrameNext), "gc.prevnextp");
+    llvm::Value* pnextp   = b_.CreateConstGEP1_32(b_.getInt8Ty(), prev, offsetof(rt_gc_frame, next), "gc.prevnextp");
     llvm::Value* was_head = b_.CreateICmpEQ(prev, null, "gc.washead");
     b_.CreateStore(next, b_.CreateSelect(was_head, headp, pnextp, "gc.prevnextp.sel"));
 }
@@ -851,9 +832,7 @@ void BodyEmitter::emit_gc_frame_resumed() {
     llvm::Function* fn = b_.GetInsertBlock()->getParent();
     assert(llvm::cast<llvm::Instruction>(coro().gc_frame_node)->getFunction() == fn &&
            "the frame node is the one of the coroutine being emitted");
-    llvm::StructType* nty = gc_frame_ty();
-    llvm::Value*      ran =
-      b_.CreateLoad(b_.getInt8Ty(), b_.CreateStructGEP(nty, coro().gc_frame_node, kGcFrameRan), "gc.ran");
+    llvm::Value*      ran     = b_.CreateLoad(b_.getInt8Ty(), gc_frame_field<&rt_gc_frame::ran>(), "gc.ran");
     auto*        retired = llvm::BasicBlock::Create(ctx_, "gc.frame.retired", fn);
     auto*        done    = llvm::BasicBlock::Create(ctx_, "gc.frame.resumed", fn);
     llvm::CondBrInst* br = b_.CreateCondBr(b_.CreateICmpEQ(ran, b_.getInt8(0), "gc.retired"), retired, done);
@@ -867,7 +846,7 @@ void BodyEmitter::emit_gc_frame_resumed() {
 
 void BodyEmitter::emit_gc_frame_open(bool open) {
     assert(coro().gc_frame_node != nullptr && "only a registered frame is opened");
-    b_.CreateStore(b_.getInt8(open ? 1 : 0), b_.CreateStructGEP(gc_frame_ty(), coro().gc_frame_node, kGcFrameOpen));
+    b_.CreateStore(b_.getInt8(open ? 1 : 0), gc_frame_field<&rt_gc_frame::open>());
 }
 
 // Matches rt_gc_alloc's `size <= kLargeObjectBytes` exactly.
@@ -925,8 +904,8 @@ llvm::Value* BodyEmitter::emit_gc_alloc_fast(Ref class_ref, llvm::Constant* site
     auto*           slow = llvm::BasicBlock::Create(ctx_, "gc.alloc.slow", fn);
     auto*           cont = llvm::BasicBlock::Create(ctx_, "gc.alloc.cont", fn);
 
-    llvm::Value* curp = gc_mut_ptr(GcMutField::Cursor, "gc.curp");
-    llvm::Value* limp = gc_mut_ptr(GcMutField::Limit, "gc.limp");
+    llvm::Value* curp = gc_mut_ptr<&rt_gc_mutator::cursor>("gc.curp");
+    llvm::Value* limp = gc_mut_ptr<&rt_gc_mutator::limit>("gc.limp");
     llvm::Value* cur  = b_.CreateLoad(raw_ptr_ty(), curp, "gc.cur");
     llvm::Value* lim  = b_.CreateLoad(raw_ptr_ty(), limp, "gc.lim");
     // Not inbounds: `cur + size` may run past the hole before the branch rejects it.
@@ -994,7 +973,7 @@ void BodyEmitter::emit_gc_safepoint(llvm::Value* wheel) {
            "a poll site lives in a plain function");
     auto*        collect = llvm::BasicBlock::Create(ctx_, "gc.collect", fn);
     auto*        done    = llvm::BasicBlock::Create(ctx_, "gc.done", fn);
-    llvm::Value* slot    = gc_mut_ptr(GcMutField::Request, "gc.reqp");
+    llvm::Value*      slot    = gc_mut_ptr<&rt_gc_mutator::request>("gc.reqp");
     llvm::Value*      req = b_.CreateLoad(b_.getInt32Ty(), slot, "gc.request");
     llvm::Value*      due = b_.CreateICmpNE(req, b_.getInt32(0), "gc.due");
     llvm::CondBrInst* br  = b_.CreateCondBr(due, collect, done);
@@ -1024,9 +1003,9 @@ void BodyEmitter::emit_gc_safepoint(llvm::Value* wheel) {
         b_.CreateCondBr(b_.CreateICmpNE(n, null), fire, fired);
 
         b_.SetInsertPoint(fire);
-        llvm::Value* next = b_.CreateLoad(ptr, event_field(n, kEventNextPend));
-        b_.CreateStore(null, event_field(n, kEventNextPend));
-        b_.CreateStore(b_.getInt8(0), event_field(n, kEventPending));
+        llvm::Value* next = b_.CreateLoad(ptr, event_field<&rt_event::next_pend>(n));
+        b_.CreateStore(null, event_field<&rt_event::next_pend>(n));
+        b_.CreateStore(b_.getInt8(0), event_field<&rt_event::pending>(n));
         emit_event_fire(n, wheel, RT_TRACE_TRIGGER_NOW);
         n->addIncoming(next, b_.GetInsertBlock());
         b_.CreateBr(walk);

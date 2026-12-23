@@ -5,6 +5,8 @@
 
 #include "runtime/Trace.h"
 
+#include <bit>
+
 namespace clotho::ir::backend {
 
 // The runtime's edge numbers are ir::Edge's, so a list entry names its edge by it.
@@ -93,9 +95,8 @@ llvm::Constant* Emitter::trace_control(llvm::Module& m, uint32_t kind, const std
     if (const auto it = decls_.trace_controls.find(key); it != decls_.trace_controls.end()) {
         return it->second;
     }
-    auto* const ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* const i32  = llvm::Type::getInt32Ty(ctx_);
-    auto* const ty   = llvm::StructType::get(ctx_, { ptr, i32 });
+    auto* const ty   = rt_mirror_literal<rt_trace_control>();
     auto* const init = llvm::ConstantStruct::get(ty, { trace_string(m, where), llvm::ConstantInt::get(i32, kind) });
     auto*       gv   = new llvm::GlobalVariable(m, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init,
                                                 "clotho.trace.ctl");
@@ -174,7 +175,7 @@ llvm::Constant* DesignEmitter::trace_shape(llvm::Module& m, Signal sig) {
         const uint32_t bits1 = s.four_state && s.has_z ? s.width : 0;
         const uint32_t z_off = bits1 != 0 ? static_cast<uint32_t>(dl.getStructLayout(s.slot_ty)->getElementOffset(1)) : 0;
         auto* const    i32   = llvm::Type::getInt32Ty(ctx_);
-        auto* const    ty    = llvm::StructType::get(ctx_, { i32, i32, i32, i32, i32, i32 });
+        auto* const    ty    = rt_mirror_literal<rt_trace_shape>();
         auto* const    init  = llvm::ConstantStruct::get(
           ty, { llvm::ConstantInt::get(i32, s.width), llvm::ConstantInt::get(i32, bits0), llvm::ConstantInt::get(i32, bits1),
                 llvm::ConstantInt::get(i32, z_off), llvm::ConstantInt::get(i32, static_cast<uint32_t>(stride)),
@@ -238,7 +239,7 @@ void BodyEmitter::emit_trace_change(uint32_t path, std::optional<Signal> sig, ll
     if (const auto it = decls_.trace_change_sites.find(key); it != decls_.trace_change_sites.end()) {
         site = it->second;
     } else {
-        auto* const ty   = llvm::StructType::get(ctx_, { ptr, ptr, i32 });
+        auto* const ty   = rt_mirror_literal<rt_trace_change_site>();
         auto* const init = llvm::ConstantStruct::get(ty, { trace_string(m, where), name, llvm::ConstantInt::get(i32, path) });
         auto*       gv   = new llvm::GlobalVariable(m, ty, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init,
                                                     "clotho.trace.chg");
@@ -249,7 +250,7 @@ void BodyEmitter::emit_trace_change(uint32_t path, std::optional<Signal> sig, ll
     uint32_t     flags = 0;
     llvm::Value* dyn   = nullptr;
     const auto   add   = [&](llvm::Value* v, uint32_t bit) {
-        llvm::Value* bitv = b_.CreateShl(b_.CreateZExt(v, i32), bit);
+        llvm::Value* bitv = b_.CreateShl(b_.CreateZExt(v, i32), std::countr_zero(bit));
         dyn               = dyn != nullptr ? b_.CreateOr(dyn, bitv) : bitv;
     };
     if (t.four) {
@@ -263,32 +264,32 @@ void BodyEmitter::emit_trace_change(uint32_t path, std::optional<Signal> sig, ll
     } else {
         if (t.old_must != nullptr && t.new_must != nullptr) {
             flags |= RT_TRACE_SEEN_BIT0;
-            add(t.old_must, 0);
-            add(t.new_must, 3);
+            add(t.old_must, RT_TRACE_SEEN_OLD_MUST);
+            add(t.new_must, RT_TRACE_SEEN_NEW_MUST);
             if (t.four) {
-                add(t.old_may, 1);
-                add(t.new_may, 4);
+                add(t.old_may, RT_TRACE_SEEN_OLD_MAY);
+                add(t.new_may, RT_TRACE_SEEN_NEW_MAY);
             }
         }
         if (t.diff != nullptr) {
             flags |= RT_TRACE_SEEN_DIFF_KNOWN;
-            add(t.diff, 10);
+            add(t.diff, RT_TRACE_SEEN_DIFF);
         }
         if (t.zdiff != nullptr) {
             flags |= RT_TRACE_SEEN_ZDIFF_KNOWN;
-            add(t.zdiff, 12);
+            add(t.zdiff, RT_TRACE_SEEN_ZDIFF);
         }
         if (t.pos != nullptr) {
             flags |= RT_TRACE_SEEN_POS_KNOWN;
-            add(t.pos, 16);
+            add(t.pos, RT_TRACE_SEEN_POS);
         }
         if (t.neg != nullptr) {
             flags |= RT_TRACE_SEEN_NEG_KNOWN;
-            add(t.neg, 17);
+            add(t.neg, RT_TRACE_SEEN_NEG);
         }
         if (t.any != nullptr) {
             flags |= RT_TRACE_SEEN_ANY_KNOWN;
-            add(t.any, 18);
+            add(t.any, RT_TRACE_SEEN_ANY);
         }
     }
     llvm::Value* seen = b_.getInt32(flags);
@@ -582,7 +583,7 @@ llvm::Constant* BodyEmitter::trace_nba_site(llvm::Module& m, const TraceNba& t, 
     }
     auto* const     ptr  = llvm::PointerType::getUnqual(ctx_);
     auto* const     i32  = llvm::Type::getInt32Ty(ctx_);
-    auto* const     ty   = llvm::StructType::get(ctx_, { ptr, ptr, i32, i32, i32 });
+    auto* const     ty   = rt_mirror_literal<rt_trace_nba_site>();
     llvm::Constant* name = t.name != nullptr ? t.name : llvm::ConstantPointerNull::get(ptr);
     auto* const     init = llvm::ConstantStruct::get(
       ty, { trace_string(m, where), name, llvm::ConstantInt::get(i32, flags), llvm::ConstantInt::get(i32, t.bits0),

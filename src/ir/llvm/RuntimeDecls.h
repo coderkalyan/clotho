@@ -114,6 +114,10 @@ struct RuntimeDecls {
 
     llvm::Function* run_once_fn = nullptr;
 
+    llvm::StructType* pcb_ty = nullptr;
+
+    llvm::StructType* event_obj_ty = nullptr;
+
     llvm::StructType* str_slot_ty = nullptr;
 
     ankerl::unordered_dense::map<uint32_t, llvm::StructType*> class_body_ty;

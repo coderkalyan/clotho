@@ -167,13 +167,12 @@ std::vector<uint32_t> Emitter::elem_handle_offsets(Ref elem_type, const DynElem&
     return out;
 }
 
-// Kind 0 is POD; kind 4 has managed string or container leaves.
 llvm::ConstantStruct* DesignEmitter::elem_ops_init(Ref elem_type) {
     if (const auto it = env_->elem_ops_inits.find(static_cast<uint32_t>(elem_type)); it != env_->elem_ops_inits.end()) {
         return it->second;
     }
     const DynElem   e       = elem_desc(elem_type);
-    uint32_t        kind    = 0;
+    uint32_t              kind        = rt_elem_pod;
     llvm::Constant* inner = llvm::Constant::getNullValue(raw_ptr_ty());
     llvm::Constant* leaves  = llvm::Constant::getNullValue(raw_ptr_ty());
     uint32_t        nleaves = 0;
@@ -181,9 +180,9 @@ llvm::ConstantStruct* DesignEmitter::elem_ops_init(Ref elem_type) {
     std::vector<uint32_t> key_shape_words;
     if (std::get<Type>(mod_.pool.get(elem_type)).kind == Type::Kind::Event) {
         // LRM Table 6-7. Event elements need per-slot construction (its own kind, not POD).
-        kind = 6;
+        kind = rt_elem_event;
     } else if (e.is_string) {
-        kind = 1;
+        kind = rt_elem_string;
     } else if (e.is_handle) {
         // gc_container_kind feeds both rt_gc_container::kind and rt_elem_ops::kind so they match.
         const Type& et = std::get<Type>(mod_.pool.get(elem_type));
@@ -206,7 +205,7 @@ llvm::ConstantStruct* DesignEmitter::elem_ops_init(Ref elem_type) {
                                                 llvm::ConstantArray::get(arr_ty, table),
                                                 "clotho.elem.leaves");
         nleaves      = static_cast<uint32_t>(table.size());
-        kind         = 4;
+        kind         = rt_elem_aggregate;
     }
     const std::vector<uint32_t> handle_offs = elem_handle_offsets(elem_type, e);
     llvm::Type* proto_ty = e.is_agg ? e.agg_ty : e.slot_ty;

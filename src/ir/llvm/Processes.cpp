@@ -253,7 +253,7 @@ void BodyEmitter::lower_disable_remote(Index i) {
 }
 
 // Force-wake the activation `node` exactly once, then branch to `after`. On a #delay, claim the
-// per-arm heap park record (field 4): the trampoline skips if claimed. Otherwise use the
+// per-arm heap park record: the trampoline skips if claimed. Otherwise use the
 // scheduled flag. Shared by remote `disable` (LRM 9.6.2), `kill`, and `disable fork` (LRM 9.7, 9.6.3).
 void BodyEmitter::emit_node_force_wake(llvm::Value* node, llvm::Value* hdl, llvm::BasicBlock* after) {
     auto* nty    = design_.disable_node_ty();
@@ -272,11 +272,11 @@ void BodyEmitter::emit_node_force_wake(llvm::Value* node, llvm::Value* hdl, llvm
     b_.CreateCondBr(b_.CreateICmpNE(rec, null), timed, evt);
 
     b_.SetInsertPoint(timed);
-    llvm::Value* claim = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(aw, rec, 4));
+    llvm::Value* claim = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(aw, rec, DesignEmitter::kParkState));
     b_.CreateCondBr(b_.CreateICmpEQ(claim, b_.getInt32(0)), take, after);
 
     b_.SetInsertPoint(take);
-    b_.CreateStore(b_.getInt32(1), b_.CreateStructGEP(aw, rec, 4));
+    b_.CreateStore(b_.getInt32(1), b_.CreateStructGEP(aw, rec, DesignEmitter::kParkState));
     b_.CreateStore(null, slot);
     b_.CreateBr(push);
 
@@ -331,15 +331,15 @@ void BodyEmitter::lower_disable_list(uint32_t target) {
         llvm::Value* pcb   = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, n, 6));
         b_.CreateCondBr(b_.CreateICmpNE(pcb, null), mid, force);
         b_.SetInsertPoint(mid);
-        llvm::Value* ctlp = pcb_field(pcb, kPcbCtl);
+        llvm::Value* ctlp    = pcb_field<&rt_proc::ctl>(pcb);
         llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), ctlp);
         llvm::Value* in_loop = b_.CreateAnd(
-          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcWakePend | kProcSelfPark)), b_.getInt32(0)),
-          b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)));
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_WAKE_PENDING | RT_PROC_SELF_PARKED)), b_.getInt32(0)),
+          b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)));
         b_.CreateCondBr(in_loop, kill, force);
         b_.SetInsertPoint(kill);
-        b_.CreateStore(b_.CreateOr(b_.CreateAnd(ctl, b_.getInt32(~kProcStateMask)),
-                                   b_.getInt32(kProcKilled | kProcAbort)),
+        b_.CreateStore(b_.CreateOr(b_.CreateAnd(ctl, b_.getInt32(~uint32_t{ RT_PROC_STATE_MASK })),
+                                   b_.getInt32(RT_PROC_KILLED | RT_PROC_ABORT)),
                        ctlp);
         emit_wake_push(b_, hdl, { .kind = RT_TRACE_FORCE });
         b_.CreateStore(b_.getInt64(1), b_.CreateLoad(ptr_ty, b_.CreateStructGEP(nty, n, 4)));
@@ -423,8 +423,8 @@ llvm::BasicBlock* BodyEmitter::disable_kill_landing(size_t j) {
         llvm::IRBuilderBase::InsertPointGuard guard(b_);
         b_.SetInsertPoint(blk.kill);
         if (design_.design_uses_status_ && pcb_ != nullptr) {
-            llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
-            b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(kProcAbort)), ctlp);
+            llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
+            b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(RT_PROC_ABORT)), ctlp);
         }
         if (owns_gen_cell_) {
             // LRM 16.4.2: the disabled block is the outermost scope of this process.
@@ -466,21 +466,21 @@ void BodyEmitter::emit_proc_disable_kill() {
     for (const auto& [target, node] : coro().fork_disable_nodes) {
         fold(node);
     }
-    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+    llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
     // A branch that is directly one task enable: a `disable` of that task ended this activation (LRM 9.6.3).
     if (const Function* callee = direct_task_callee()) {
         if (callee->disable_target != kNoDisableTarget) {
             llvm::Value* ended = b_.CreateICmpNE(
-              b_.CreateAnd(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(kProcDisabledTask)), b_.getInt32(0));
+              b_.CreateAnd(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(RT_PROC_DISABLED_TASK)), b_.getInt32(0));
             hit = hit == nullptr ? ended : b_.CreateOr(hit, ended);
         }
     }
     if (hit == nullptr) {
         return;
     }
-    b_.CreateStore(
-      b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.CreateSelect(hit, b_.getInt32(kProcAbort), b_.getInt32(0))),
-      ctlp);
+    b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp),
+                               b_.CreateSelect(hit, b_.getInt32(RT_PROC_ABORT), b_.getInt32(0))),
+                   ctlp);
 }
 
 // Polls after a park: check for a remote `disable` (LRM 9.6.2) or `kill` (LRM 9.7).
@@ -509,8 +509,8 @@ llvm::Value* BodyEmitter::emit_abort_pending() {
         any = any == nullptr ? bit : b_.CreateOr(any, bit);
     };
     if (design_.design_uses_process_ && pcb_ != nullptr) {
-        llvm::Value* ctl = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
-        fold(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)));
+        llvm::Value* ctl = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
+        fold(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)));
     }
     if (design_.design_uses_disable_) {
         const auto node_abort = [&](llvm::Value* node) {
@@ -545,13 +545,23 @@ void BodyEmitter::emit_wait_abort_exit(llvm::BasicBlock* leave) {
 }
 
 // -- Process control (the `process` class, LRM 9.7) --
-// A thread's control block: { i32 ctl, i32 refs, ptr acts, ptr waiters, ptr rng, ptr join_rec,
-// ptr obj, ptr parent, ptr first_child, ptr next_sib, ptr prev_sib }. Native storage; not traced.
+// A thread's control block. Native storage; not traced.
 llvm::StructType* Emitter::pcb_ty() {
-    auto* ptr = llvm::PointerType::getUnqual(ctx_);
-    auto* i32 = b_.getInt32Ty();
-    return llvm::StructType::get(ctx_,
-                                { i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr });
+    if (decls_.pcb_ty == nullptr) {
+        decls_.pcb_ty = rt_mirror_literal<rt_proc>();
+    }
+    return decls_.pcb_ty;
+}
+
+// The image of a block in no list, with one reference.
+llvm::Constant* Emitter::pcb_image(uint32_t ctl) {
+    std::vector<llvm::Constant*> fields;
+    for (llvm::Type* const field : pcb_ty()->elements()) {
+        fields.push_back(llvm::Constant::getNullValue(field));
+    }
+    fields[rt_types::field_index<&rt_proc::ctl>]  = b_.getInt32(ctl);
+    fields[rt_types::field_index<&rt_proc::refs>] = b_.getInt32(1);
+    return llvm::ConstantStruct::get(pcb_ty(), fields);
 }
 
 llvm::Value* BodyEmitter::proc_arg() {
@@ -560,25 +570,13 @@ llvm::Value* BodyEmitter::proc_arg() {
                                llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)));
 }
 
-llvm::Value* BodyEmitter::pcb_field(llvm::Value* pcb, uint32_t field) {
-    return b_.CreateStructGEP(pcb_ty(), pcb, field);
-}
-
 // Static control blocks: one per process, constant address. The initializer carries the starting
 // state so no startup code is needed; every block is valid from time zero.
 llvm::GlobalVariable* Emitter::proc_pcb_table() {
     if (decls_.proc_pcb_gv == nullptr) {
         const auto n  = std::max<size_t>(mod_.processes().size(), 1);
         auto*      ty = llvm::ArrayType::get(pcb_ty(), n);
-        auto*      i32 = b_.getInt32Ty();
-        auto*      ptr = llvm::PointerType::getUnqual(ctx_);
-        auto*      null = llvm::ConstantPointerNull::get(ptr);
-        std::vector<llvm::Constant*> fields{ llvm::ConstantInt::get(i32, kProcRunning | kProcStatic),
-                                             llvm::ConstantInt::get(i32, 1) };
-        for (uint32_t k = 2; k <= kPcbNextMarked; ++k) {
-            fields.push_back(null);
-        }
-        auto* one = llvm::ConstantStruct::get(pcb_ty(), fields);
+        auto*      one         = pcb_image(RT_PROC_RUNNING | RT_PROC_STATIC);
         decls_.proc_pcb_arr_ty = ty;
         decls_.proc_pcb_gv =
           new llvm::GlobalVariable(root_env_.llmod, ty, false, llvm::GlobalValue::InternalLinkage,
@@ -610,17 +608,9 @@ llvm::Value* BodyEmitter::proc_pcb_slot(uint32_t proc_index) {
 // implicit $finish. Parentless `initial`s stay off the kill walk so they end normally.
 llvm::Value* BodyEmitter::program_root_pcb(llvm::Value* inst) {
     if (decls_.program_root_gv == nullptr) {
-        const auto                   n    = std::max<size_t>(design_.sched_state_.program_inst_procs.size(), 1);
-        auto*                        ty   = llvm::ArrayType::get(pcb_ty(), n);
-        auto*                        i32  = b_.getInt32Ty();
-        auto*                        ptr  = llvm::PointerType::getUnqual(ctx_);
-        auto*                        null = llvm::ConstantPointerNull::get(ptr);
-        std::vector<llvm::Constant*> fields{ llvm::ConstantInt::get(i32, kProcFinished | kProcStatic),
-                                             llvm::ConstantInt::get(i32, 1) };
-        for (uint32_t k = 2; k <= kPcbNextMarked; ++k) {
-            fields.push_back(null);
-        }
-        auto* one            = llvm::ConstantStruct::get(pcb_ty(), fields);
+        const auto n               = std::max<size_t>(design_.sched_state_.program_inst_procs.size(), 1);
+        auto*      ty              = llvm::ArrayType::get(pcb_ty(), n);
+        auto*      one             = pcb_image(RT_PROC_FINISHED | RT_PROC_STATIC);
         decls_.program_root_arr_ty = ty;
         decls_.program_root_gv =
           new llvm::GlobalVariable(root_env_.llmod,
@@ -640,12 +630,10 @@ void BodyEmitter::emit_proc_state(uint32_t from, uint32_t to) {
         return;
     }
     auto*        i32 = b_.getInt32Ty();
-    llvm::Value* p   = pcb_field(pcb_, kPcbCtl);
+    llvm::Value* p     = pcb_field<&rt_proc::ctl>(pcb_);
     llvm::Value* cur = b_.CreateLoad(i32, p);
-    llvm::Value* is  = b_.CreateICmpEQ(b_.CreateAnd(cur, b_.getInt32(kProcStateMask)),
-                                      b_.getInt32(from));
-    llvm::Value* moved =
-      b_.CreateOr(b_.CreateAnd(cur, b_.getInt32(~kProcStateMask)), b_.getInt32(to));
+    llvm::Value* is    = b_.CreateICmpEQ(b_.CreateAnd(cur, b_.getInt32(RT_PROC_STATE_MASK)), b_.getInt32(from));
+    llvm::Value* moved = b_.CreateOr(b_.CreateAnd(cur, b_.getInt32(~uint32_t{ RT_PROC_STATE_MASK })), b_.getInt32(to));
     b_.CreateStore(b_.CreateSelect(is, moved, cur), p);
 }
 
@@ -668,7 +656,7 @@ void BodyEmitter::emit_proc_status_notify(llvm::Value* pcb, llvm::Value* skip_fl
     auto*        fn   = b_.GetInsertBlock()->getParent();
     auto*        fire = llvm::BasicBlock::Create(ctx_, "status.fire", fn);
     auto*        cont = llvm::BasicBlock::Create(ctx_, "status.cont", fn);
-    llvm::Value* obj  = b_.CreateLoad(ptr, pcb_field(pcb, kPcbObj));
+    llvm::Value* obj  = b_.CreateLoad(ptr, pcb_field<&rt_proc::obj>(pcb));
     b_.CreateCondBr(b_.CreateICmpNE(obj, llvm::ConstantPointerNull::get(ptr)), fire, cont);
     b_.SetInsertPoint(fire);
     llvm::Value* ev = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), design_.chg_shared_slot(k)));
@@ -687,14 +675,14 @@ void BodyEmitter::emit_proc_park_notify() {
     auto*        fn   = b_.GetInsertBlock()->getParent();
     auto*        note = llvm::BasicBlock::Create(ctx_, "status.park", fn);
     auto*        cont = llvm::BasicBlock::Create(ctx_, "status.parked", fn);
-    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+    llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
     llvm::Value* ctl  = b_.CreateLoad(i32, ctlp);
-    b_.CreateCondBr(
-      b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(kProcStateMask | kProcSeenWait)), b_.getInt32(kProcWaiting)),
-      note,
-      cont);
+    b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_STATE_MASK | RT_PROC_SEEN_WAIT)),
+                                    b_.getInt32(RT_PROC_WAITING)),
+                    note,
+                    cont);
     b_.SetInsertPoint(note);
-    b_.CreateStore(b_.CreateOr(ctl, b_.getInt32(kProcSeenWait)), ctlp);
+    b_.CreateStore(b_.CreateOr(ctl, b_.getInt32(RT_PROC_SEEN_WAIT)), ctlp);
     emit_proc_status_notify(pcb_, sched_ptr_);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
@@ -708,7 +696,7 @@ llvm::Value* BodyEmitter::emit_proc_object(llvm::Value* pcb, Ref class_ref) {
     auto* fn    = b_.GetInsertBlock()->getParent();
     auto* ptr   = llvm::PointerType::getUnqual(ctx_);
     auto* null  = llvm::ConstantPointerNull::get(ptr);
-    auto* slot  = pcb_field(pcb, kPcbObj);
+    auto* slot  = pcb_field<&rt_proc::obj>(pcb);
     auto* have  = b_.CreateLoad(ptr, slot);
     auto* make  = llvm::BasicBlock::Create(ctx_, "proc.obj.new", fn);
     auto* done  = llvm::BasicBlock::Create(ctx_, "proc.obj", fn);
@@ -818,7 +806,7 @@ void BodyEmitter::emit_pcb_acts_link() {
     b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, coro().acts_node, 4));
     b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(nty, coro().acts_node, 5));
 
-    llvm::Value* headp = pcb_field(pcb_, kPcbActs);
+    llvm::Value* headp = pcb_field<&rt_proc::acts>(pcb_);
     llvm::Value* old   = b_.CreateLoad(ptr, headp);
     b_.CreateStore(null, b_.CreateStructGEP(nty, coro().acts_node, 1));
     b_.CreateStore(old, b_.CreateStructGEP(nty, coro().acts_node, 0));
@@ -853,7 +841,7 @@ void BodyEmitter::emit_pcb_acts_unlink() {
     b_.CreateStore(next, b_.CreateStructGEP(nty, prev, 0));
     b_.CreateBr(mid);
     b_.SetInsertPoint(no_prev);
-    b_.CreateStore(next, pcb_field(pcb_, kPcbActs));
+    b_.CreateStore(next, pcb_field<&rt_proc::acts>(pcb_));
     b_.CreateBr(mid);
     b_.SetInsertPoint(mid);
     b_.CreateCondBr(b_.CreateICmpNE(next, null), has_next, tail);
@@ -882,8 +870,8 @@ void BodyEmitter::emit_proc_abort_poll() {
         return;
     }
     auto*        fn   = b_.GetInsertBlock()->getParent();
-    llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field(pcb_, kPcbCtl));
-    llvm::Value* kill = b_.CreateAnd(ctl, b_.getInt32(kProcAbort));
+    llvm::Value* ctl  = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
+    llvm::Value* kill = b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT));
     auto*        cont = llvm::BasicBlock::Create(ctx_, "proc.alive", fn);
     b_.CreateCondBr(b_.CreateICmpNE(kill, b_.getInt32(0)), leave_blocks(0, exit), cont);
     b_.SetInsertPoint(cont);
@@ -906,20 +894,18 @@ void BodyEmitter::emit_polls_with_suspend() {
     b_.CreateBr(top);
 
     b_.SetInsertPoint(top);
-    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+    llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
     llvm::Value* ctl  = b_.CreateLoad(i32, ctlp);
-    b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcAbort)), b_.getInt32(0)),
-                    leave_blocks(0, exit),
-                    live);
+    b_.CreateCondBr(
+      b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), leave_blocks(0, exit), live);
 
     b_.SetInsertPoint(live);
-    b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(kProcStateMask)), b_.getInt32(kProcSuspended)),
-                    park,
-                    done);
+    b_.CreateCondBr(
+      b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_STATE_MASK)), b_.getInt32(RT_PROC_SUSPENDED)), park, done);
 
     b_.SetInsertPoint(park);
     // Record that the wake was delivered so `resume` pushes rather than waiting for a source.
-    b_.CreateStore(b_.CreateOr(ctl, b_.getInt32(kProcWakePend)), ctlp);
+    b_.CreateStore(b_.CreateOr(ctl, b_.getInt32(RT_PROC_WAKE_PENDING)), ctlp);
     if (sched_ptr_ != nullptr) {
         b_.CreateStore(b_.CreateOr(b_.CreateLoad(sched_word_ty(), sched_ptr_), b_.getInt64(1)), sched_ptr_);
     }
@@ -959,8 +945,8 @@ void BodyEmitter::lower_proc_kill(llvm::Value* target, bool with_self, bool bran
     b_.CreateCondBr(b_.CreateICmpNE(p, null), body, done);
 
     b_.SetInsertPoint(body);
-    llvm::Value* next = b_.CreateLoad(ptr, pcb_field(p, kPcbNextMarked));
-    llvm::Value* acts = b_.CreateLoad(ptr, pcb_field(p, kPcbActs));
+    llvm::Value* next = b_.CreateLoad(ptr, pcb_field<&rt_proc::next_marked>(p));
+    llvm::Value* acts = b_.CreateLoad(ptr, pcb_field<&rt_proc::acts>(p));
     // No live activation: either this thread (handled below) or one that never entered a frame.
     llvm::Value* mine = pcb_ != nullptr ? b_.CreateICmpEQ(p, pcb_) : b_.getFalse();
     b_.CreateCondBr(b_.CreateOr(b_.CreateICmpEQ(acts, null), mine), step, wake);
@@ -971,9 +957,9 @@ void BodyEmitter::lower_proc_kill(llvm::Value* target, bool with_self, bool bran
     if (design_.design_uses_suspend_) {
         auto*        push  = llvm::BasicBlock::Create(ctx_, "kill.suspended", fn);
         auto*        force = llvm::BasicBlock::Create(ctx_, "kill.force", fn);
-        llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field(p, kPcbCtl));
+        llvm::Value* ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(p));
         llvm::Value* in_loop =
-          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(kProcWakePend | kProcSelfPark)), b_.getInt32(0));
+          b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_WAKE_PENDING | RT_PROC_SELF_PARKED)), b_.getInt32(0));
         b_.CreateCondBr(in_loop, push, force);
 
         b_.SetInsertPoint(push);
@@ -1020,8 +1006,8 @@ void BodyEmitter::lower_proc_query(Index i) {
         }
         case ProcOp::Status: {
             llvm::Value* pcb = proc_pcb_of(must_of(args[0]), i);
-            llvm::Value* ctl = b_.CreateLoad(i32, pcb_field(pcb, kPcbCtl));
-            set_value(i, two_val(b_.CreateAnd(ctl, b_.getInt32(kProcStateMask))));
+            llvm::Value* ctl = b_.CreateLoad(i32, pcb_field<&rt_proc::ctl>(pcb));
+            set_value(i, two_val(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_STATE_MASK))));
             return;
         }
         case ProcOp::StateFormat: {
@@ -1055,15 +1041,15 @@ void BodyEmitter::emit_proc_park_while_suspended() {
     b_.CreateBr(test);
 
     b_.SetInsertPoint(test);
-    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+    llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
     llvm::Value* ctl  = b_.CreateLoad(i32, ctlp);
-    llvm::Value* susp = b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(kProcStateMask)),
-                                        b_.getInt32(kProcSuspended));
+    llvm::Value* susp =
+      b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_STATE_MASK)), b_.getInt32(RT_PROC_SUSPENDED));
     b_.CreateCondBr(susp, park, done);
 
     b_.SetInsertPoint(park);
     // Record that the wake was delivered so `resume` pushes rather than waiting.
-    b_.CreateStore(b_.CreateOr(b_.CreateLoad(i32, ctlp), b_.getInt32(kProcWakePend)), ctlp);
+    b_.CreateStore(b_.CreateOr(b_.CreateLoad(i32, ctlp), b_.getInt32(RT_PROC_WAKE_PENDING)), ctlp);
     emit_suspend("susp.resume", { .kind = RT_TRACE_CTL_SUSPENDED });
     b_.CreateBr(test);
 
@@ -1077,23 +1063,21 @@ void BodyEmitter::emit_proc_suspend(llvm::Value* pcb) {
     auto* set  = llvm::BasicBlock::Create(ctx_, "susp.set", fn);
     auto* skip = llvm::BasicBlock::Create(ctx_, "susp.skip", fn);
 
-    llvm::Value* ctlp  = pcb_field(pcb, kPcbCtl);
+    llvm::Value* ctlp  = pcb_field<&rt_proc::ctl>(pcb);
     llvm::Value* ctl   = b_.CreateLoad(i32, ctlp);
-    llvm::Value* state = b_.CreateAnd(ctl, b_.getInt32(kProcStateMask));
+    llvm::Value* state = b_.CreateAnd(ctl, b_.getInt32(RT_PROC_STATE_MASK));
     // A completed thread cannot be suspended: LRM 9.7 has no transition out of
     // FINISHED or KILLED.
-    llvm::Value* over = b_.CreateOr(b_.CreateICmpEQ(state, b_.getInt32(kProcFinished)),
-                                    b_.CreateICmpEQ(state, b_.getInt32(kProcKilled)));
+    llvm::Value* over = b_.CreateOr(b_.CreateICmpEQ(state, b_.getInt32(RT_PROC_FINISHED)),
+                                    b_.CreateICmpEQ(state, b_.getInt32(RT_PROC_KILLED)));
     b_.CreateCondBr(over, skip, set);
 
     b_.SetInsertPoint(set);
     llvm::Value* self = pcb_ != nullptr ? b_.CreateICmpEQ(pcb, pcb_) : b_.getFalse();
-    llvm::Value* mask = b_.CreateOr(b_.CreateAnd(ctl, b_.getInt32(~kProcStateMask)),
-                                    b_.getInt32(kProcSuspended));
+    llvm::Value* mask =
+      b_.CreateOr(b_.CreateAnd(ctl, b_.getInt32(~uint32_t{ RT_PROC_STATE_MASK })), b_.getInt32(RT_PROC_SUSPENDED));
     // A self-suspend also records that no source can wake it.
-    b_.CreateStore(b_.CreateOr(mask, b_.CreateSelect(self, b_.getInt32(kProcSelfPark),
-                                                     b_.getInt32(0))),
-                   ctlp);
+    b_.CreateStore(b_.CreateOr(mask, b_.CreateSelect(self, b_.getInt32(RT_PROC_SELF_PARKED), b_.getInt32(0))), ctlp);
     emit_proc_status_notify(pcb);
     if (pcb_ != nullptr && coro_.has_value()) {
         auto* mine = llvm::BasicBlock::Create(ctx_, "susp.self", fn);
@@ -1120,21 +1104,22 @@ void BodyEmitter::emit_proc_resume(llvm::Value* pcb) {
     auto* push = llvm::BasicBlock::Create(ctx_, "resume.push", fn);
     auto* skip = llvm::BasicBlock::Create(ctx_, "resume.skip", fn);
 
-    llvm::Value* ctlp = pcb_field(pcb, kPcbCtl);
+    llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb);
     llvm::Value* ctl  = b_.CreateLoad(i32, ctlp);
-    b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(kProcStateMask)),
-                                    b_.getInt32(kProcSuspended)),
-                    go, skip);
+    b_.CreateCondBr(
+      b_.CreateICmpEQ(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_STATE_MASK)), b_.getInt32(RT_PROC_SUSPENDED)), go, skip);
 
     b_.SetInsertPoint(go);
-    llvm::Value* pend = b_.CreateAnd(ctl, b_.getInt32(kProcWakePend | kProcSelfPark));
-    llvm::Value* acts = b_.CreateLoad(ptr, pcb_field(pcb, kPcbActs));
+    llvm::Value* pend = b_.CreateAnd(ctl, b_.getInt32(RT_PROC_WAKE_PENDING | RT_PROC_SELF_PARKED));
+    llvm::Value* acts = b_.CreateLoad(ptr, pcb_field<&rt_proc::acts>(pcb));
     // A suspended-while-blocked thread is resensitized: it stays WAITING until the wake (LRM 9.7).
     llvm::Value* runs = b_.CreateOr(b_.CreateICmpNE(pend, b_.getInt32(0)), b_.CreateICmpEQ(acts, null));
-    llvm::Value* rest =
-      b_.CreateAnd(ctl, b_.getInt32(~(kProcStateMask | kProcWakePend | kProcSelfPark | kProcSeenWait)));
+    llvm::Value* rest = b_.CreateAnd(
+      ctl,
+      b_.getInt32(~uint32_t{ RT_PROC_STATE_MASK | RT_PROC_WAKE_PENDING | RT_PROC_SELF_PARKED | RT_PROC_SEEN_WAIT }));
     b_.CreateStore(
-      b_.CreateOr(rest, b_.CreateSelect(runs, b_.getInt32(kProcRunning), b_.getInt32(kProcWaiting | kProcSeenWait))),
+      b_.CreateOr(
+        rest, b_.CreateSelect(runs, b_.getInt32(RT_PROC_RUNNING), b_.getInt32(RT_PROC_WAITING | RT_PROC_SEEN_WAIT))),
       ctlp);
     emit_proc_status_notify(pcb);
     b_.CreateCondBr(b_.CreateAnd(b_.CreateICmpNE(pend, b_.getInt32(0)),
@@ -1168,13 +1153,13 @@ void BodyEmitter::lower_wait_fork() {
     b_.CreateBr(test);
 
     b_.SetInsertPoint(test);
-    llvm::Value* kid = b_.CreateLoad(ptr, pcb_field(pcb_, kPcbFirstChild));
+    llvm::Value* kid = b_.CreateLoad(ptr, pcb_field<&rt_proc::first_child>(pcb_));
     b_.CreateCondBr(b_.CreateICmpEQ(kid, null), done, park);
 
     b_.SetInsertPoint(park);
-    llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
-    b_.CreateStore(b_.CreateOr(b_.CreateLoad(i32, ctlp), b_.getInt32(kProcWaitFork)), ctlp);
-    llvm::Value* headp = pcb_field(pcb_, kPcbWaiters);
+    llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
+    b_.CreateStore(b_.CreateOr(b_.CreateLoad(i32, ctlp), b_.getInt32(RT_PROC_WAIT_FORK)), ctlp);
+    llvm::Value* headp = pcb_field<&rt_proc::waiters>(pcb_);
     llvm::Value* old   = b_.CreateLoad(ptr, headp);
     b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kNodeHandle));
     b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, node, kNodeFlag));
@@ -1203,11 +1188,11 @@ void BodyEmitter::emit_proc_publish_rng() {
     if (pcb_ == nullptr || rng_slot_ == nullptr) {
         return;
     }
-    b_.CreateStore(rng_slot_, pcb_field(pcb_, kPcbRng));
+    b_.CreateStore(rng_slot_, pcb_field<&rt_proc::rng>(pcb_));
 }
 
 llvm::Value* BodyEmitter::proc_rng_of(llvm::Value* pcb) {
-    return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), pcb_field(pcb, kPcbRng));
+    return b_.CreateLoad(llvm::PointerType::getUnqual(ctx_), pcb_field<&rt_proc::rng>(pcb));
 }
 
 void BodyEmitter::lower_proc_ctl(Index i) {
@@ -1297,15 +1282,15 @@ void BodyEmitter::lower_proc_wait(Index i) {
     b_.CreateBr(test);
 
     b_.SetInsertPoint(test);
-    llvm::Value* state = b_.CreateAnd(b_.CreateLoad(i32, pcb_field(pcb, kPcbCtl)),
-                                      b_.getInt32(kProcStateMask));
+    llvm::Value* state =
+      b_.CreateAnd(b_.CreateLoad(i32, pcb_field<&rt_proc::ctl>(pcb)), b_.getInt32(RT_PROC_STATE_MASK));
     // FINISHED (0) or KILLED (4) both mean "completed" for await's purposes.
-    llvm::Value* over = b_.CreateOr(b_.CreateICmpEQ(state, b_.getInt32(kProcFinished)),
-                                    b_.CreateICmpEQ(state, b_.getInt32(kProcKilled)));
+    llvm::Value* over = b_.CreateOr(b_.CreateICmpEQ(state, b_.getInt32(RT_PROC_FINISHED)),
+                                    b_.CreateICmpEQ(state, b_.getInt32(RT_PROC_KILLED)));
     b_.CreateCondBr(over, done, park);
 
     b_.SetInsertPoint(park);
-    llvm::Value* headp = pcb_field(pcb, kPcbWaiters);
+    llvm::Value* headp = pcb_field<&rt_proc::waiters>(pcb);
     llvm::Value* old   = b_.CreateLoad(ptr, headp);
     b_.CreateStore(parked_handle(b_, coro().handle), b_.CreateStructGEP(nty, node, kNodeHandle));
     b_.CreateStore(sched_ptr_, b_.CreateStructGEP(nty, node, kNodeFlag));
@@ -1353,7 +1338,7 @@ void BodyEmitter::emit_proc_unlink_node(llvm::Value* node) {
     b_.CreateStore(next, b_.CreateStructGEP(nty, prev, kNodeNext));
     b_.CreateBr(mid);
     b_.SetInsertPoint(no_prev);
-    b_.CreateStore(next, pcb_field(owner, kPcbWaiters));
+    b_.CreateStore(next, pcb_field<&rt_proc::waiters>(owner));
     b_.CreateBr(mid);
     b_.SetInsertPoint(mid);
     b_.CreateCondBr(b_.CreateICmpNE(next, null), has_next, tail);

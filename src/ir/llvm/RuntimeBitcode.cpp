@@ -1,5 +1,6 @@
 
 #include "ir/llvm/RuntimeBitcode.h"
+#include "ir/llvm/RuntimeLayouts.h"
 
 #include "runtime/Gc.h"
 #include "runtime/Runtime.h"
@@ -73,10 +74,6 @@ std::vector<llvm::CallBase*> repeated_calls(llvm::Function& f) {
     return calls;
 }
 
-// Must match rt_key_table and rt_key_field in Runtime.h and RuntimeAbi.cpp.
-constexpr unsigned kTableEncodeField = 0;
-constexpr unsigned kTableFieldsField = 1;
-
 // The key tables of the calls that may run more than once, less those whose encoder a copy
 // would not make faster: one of nested fields alone, which the runtime encodes either way.
 std::vector<llvm::GlobalVariable*> repeated_key_tables(llvm::Module& m) {
@@ -91,10 +88,11 @@ std::vector<llvm::GlobalVariable*> repeated_key_tables(llvm::Module& m) {
             if (std::ranges::find(tables, table) != tables.end()) {
                 continue;
             }
-            const auto* rows = llvm::cast<llvm::GlobalVariable>(table->getInitializer()->getOperand(kTableFieldsField));
+            const auto* rows = llvm::cast<llvm::GlobalVariable>(
+              table->getInitializer()->getOperand(backend::rt_types::field_index<&rt_key_table::fields>));
             for (const llvm::Use& row : rows->getInitializer()->operands()) {
-                const auto* kind =
-                  llvm::cast<llvm::ConstantInt>(llvm::cast<llvm::Constant>(row)->getAggregateElement(0u));
+                const auto* kind = llvm::cast<llvm::ConstantInt>(llvm::cast<llvm::Constant>(row)->getAggregateElement(
+                  backend::rt_types::field_index<&rt_key_field::kind>));
                 if (kind->getZExtValue() <= rt_key_field_string) {
                     tables.push_back(table);
                     break;
@@ -199,10 +197,6 @@ llvm::Function* clone_for_descriptor(llvm::Function&       generic,
     return clone;
 }
 
-// Must match rt_elem_ops in Runtime.h and RuntimeAbi.cpp.
-constexpr unsigned kDescriptorKindField   = 0;
-constexpr unsigned kDescriptorStrideField = 2;
-
 // Plain-bytes descriptors (rt_elem_pod) share copies by stride.
 struct CopyKey {
     const llvm::GlobalVariable* descriptor = nullptr; // null for plain bytes
@@ -216,12 +210,15 @@ CopyKey copy_key(const llvm::GlobalVariable* ops) {
         return { ops, 0 };
     }
     const auto* init = llvm::cast<llvm::ConstantStruct>(ops->getInitializer());
-    assert(init->getNumOperands() > kDescriptorStrideField && "a descriptor has every rt_elem_ops field");
-    const uint64_t kind = llvm::cast<llvm::ConstantInt>(init->getOperand(kDescriptorKindField))->getZExtValue();
+    const uint64_t kind =
+      llvm::cast<llvm::ConstantInt>(init->getOperand(backend::rt_types::field_index<&rt_elem_ops::kind>))
+        ->getZExtValue();
     if (kind != rt_elem_pod) {
         return { ops, 0 };
     }
-    return { nullptr, llvm::cast<llvm::ConstantInt>(init->getOperand(kDescriptorStrideField))->getZExtValue() };
+    return { nullptr,
+             llvm::cast<llvm::ConstantInt>(init->getOperand(backend::rt_types::field_index<&rt_elem_ops::stride>))
+               ->getZExtValue() };
 }
 
 void specialize_on_descriptor(llvm::Function& generic, unsigned descriptor_param) {
@@ -323,7 +320,7 @@ void specialize_key_encoders(llvm::Module& m, const std::vector<llvm::GlobalVari
         llvm::Function* const encoder = clone_for_descriptor(*generic, 0, table, /*keep_param=*/true);
         encoder->setAttributes(generic->getAttributes());
         folder.run(*encoder);
-        fields[kTableEncodeField] = encoder;
+        fields[backend::rt_types::field_index<&rt_key_table::encode>] = encoder;
         table->setInitializer(llvm::ConstantStruct::get(init->getType(), fields));
     }
     generic->eraseFromParent();

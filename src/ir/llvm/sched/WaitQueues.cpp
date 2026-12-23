@@ -52,7 +52,7 @@ void BodyEmitter::emit_dynamic_register(Signal sig, uint32_t edge) {
       port_reachable(s) && binding_of(s) != no_bind
         ? static_cast<llvm::Value*>(b_.CreateLoad(i32, port_elem_ptr(s, design_.port_of(s)->dyn[edge].cap)))
         : b_.getInt32(static_cast<uint32_t>(design_.sched_state_.wait_dyn_ty[i][edge]->getNumElements()));
-    emit_len_full_check(b_, len, cap, kRingWaitDynamic);
+    emit_len_full_check(b_, len, cap, RT_RING_EVENT_WAIT);
     emit_entry(q, len, parked_handle(b_, coro().handle), sched_ptr_);
     b_.CreateStore(b_.CreateAdd(len, b_.getInt32(1)), len_ptr);
 }
@@ -270,18 +270,21 @@ void DesignEmitter::build_wait_queues() {
             nnodes += c.sta[i][static_cast<uint32_t>(Edge::Any)];
         }
     }
-    auto* obj_ty = event_obj_ty();
-    auto* nullp  = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
+    auto*                        obj_ty = event_obj_ty();
+    std::vector<llvm::Constant*> null_event;
+    for (llvm::Type* const field : obj_ty->elements()) {
+        null_event.push_back(llvm::Constant::getNullValue(field));
+    }
+    null_event[rt_types::field_index<&rt_event::last_trig>] = b_.getInt64(~uint64_t{ 0 });
+    null_event[rt_types::field_index<&rt_event::vcd>]       = b_.getInt32(~uint32_t{ 0 });
     // The object a null handle resolves to (event_obj_of): never triggered, never
     // dumped, and not a collected object, since no handle holds its address.
-    sched_state_.event_null_gv = new llvm::GlobalVariable(
-      env_->llmod, obj_ty, false, llvm::GlobalValue::InternalLinkage,
-      llvm::ConstantStruct::get(obj_ty, { nullp, llvm::ConstantInt::get(b_.getInt64Ty(), ~uint64_t{ 0 }),
-                                          nullp, nullp,
-                                          llvm::ConstantInt::get(b_.getInt32Ty(), ~uint32_t{ 0 }),
-                                          llvm::ConstantInt::get(b_.getInt32Ty(), 0),
-                                          llvm::ConstantInt::get(b_.getInt8Ty(), 0) }),
-      "clotho.event_null");
+    sched_state_.event_null_gv      = new llvm::GlobalVariable(env_->llmod,
+                                                               obj_ty,
+                                                               false,
+                                                               llvm::GlobalValue::InternalLinkage,
+                                                               llvm::ConstantStruct::get(obj_ty, null_event),
+                                                               "clotho.event_null");
     sched_state_.event_pend_head_gv = new llvm::GlobalVariable(
       env_->llmod, llvm::PointerType::getUnqual(ctx_), false, llvm::GlobalValue::InternalLinkage,
       llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)),

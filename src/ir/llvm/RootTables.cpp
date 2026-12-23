@@ -282,7 +282,7 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
     };
     std::vector<TraceRow>                     trace_rows;
     std::vector<std::vector<llvm::Constant*>> trace_entries(procs.size());
-    auto* const                               trace_entry_ty = llvm::StructType::get(ctx_, { ptr_ty, ptr_ty, i64, ptr_ty });
+    auto* const                               trace_entry_ty = rt_mirror_literal<rt_trace_entry>();
 
     // LRM 4.9.1, 4.7. One late row defers the entire schedule group.
     const auto starts_late = [&](uint32_t g) {
