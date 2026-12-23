@@ -755,8 +755,10 @@ TEST_CASE("stream a dynamically-sized operand mixed with a fixed operand into a 
 // An associative array is no destination of a bit-stream cast (LRM 6.24.3), so none
 // of a stream assignment (11.4.14).
 TEST_CASE("an associative-array stream target is illegal (LRM 11.4.14)") {
-    const LowerResult r = lower_text("module t; int a[int]; initial a = {>>{32'h1}}; endmodule");
-    clotho::test::check_error(r, ErrorReason::Illegal, "");
+    for (const std::string_view assign : { "a = {>>{32'h1}};", "{>>{a}} = 32'h1;" }) {
+        const LowerResult r = lower_text("module t; int a[int]; initial " + std::string(assign) + " endmodule");
+        clotho::test::check_error(r, ErrorReason::Illegal, "is not a bit-stream type");
+    }
 }
 
 // An associative array is a bit-stream type (LRM 6.24.3), streamed in index order

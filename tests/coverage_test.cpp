@@ -724,19 +724,9 @@ TEST_CASE("a non-constant bin bound is refused by name (LRM 19.5)") {
                                   ErrorReason::Illegal,
                                   "bin bound");
     }
-    SUBCASE("a non-ref covergroup argument is unsupported") {
-        clotho::test::check_error(lower_text(R"(
-            module m;
-              int v;
-              covergroup cg (int lo);
-                 cp: coverpoint v { bins r = {[lo:5]}; }
-              endgroup
-              cg c = new(2);
-              initial $finish;
-            endmodule
-        )"),
-                                  ErrorReason::Unsupported,
-                                  "covergroup");
+    SUBCASE("$bits of a variable is a constant, not a use of it") {
+        clotho::test::check_error(
+          lower_bins("bins b = {[0:7]} with (item < $bits(lo));"), ErrorReason::Unsupported, "'with' filter");
     }
     SUBCASE("a module variable is illegal") {
         clotho::test::check_error(lower_text(R"(
@@ -768,6 +758,20 @@ TEST_CASE("a non-constant bin bound is refused by name (LRM 19.5)") {
                                   ErrorReason::Unsupported,
                                   "bin bound");
     }
+}
+
+// A query of the whole covergroup type has a value wherever it stands (LRM 19.8).
+TEST_CASE("get_coverage as the first statement of a body is a call with a value") {
+    const LowerResult r = lower_text(R"(
+        module m;
+          bit v;
+          covergroup cg; coverpoint v; endgroup
+          cg c = new;
+          real x;
+          initial x = cg::get_coverage();
+        endmodule
+    )");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
 }
 
 TEST_CASE("covergroup arguments are refused by name (LRM 19.3)") {

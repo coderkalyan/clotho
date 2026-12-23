@@ -90,9 +90,7 @@ TEST_CASE("a Clotho refusal carries its source line and a caret") {
 TEST_CASE("slang's errors are illegal code") {
     // LRM Table 11-1: `%` takes integral operands.
     const LowerResult r = lower_text("module m; real r; initial r = r % 2.0; endmodule");
-    clotho::test::check_error(r, ErrorReason::Illegal, "binary expression");
-    REQUIRE_FALSE(r.diagnostics.empty());
-    CHECK(r.diagnostics.back().origin == DiagnosticOrigin::Frontend);
+    CHECK(clotho::test::check_error(r, ErrorReason::Illegal, "binary expression").origin == DiagnosticOrigin::Frontend);
 }
 
 // `-Werror` changes nothing about an error that would be one without it.

@@ -1211,10 +1211,7 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
     for (size_t k = actuals.size(); k < formals.size(); k++) {
         const Expression* def = formals[k]->getDefaultValue();
         if (def == nullptr) {
-            // slang rejects a required argument left unpassed, except behind a
-            // `new(default)` that writes no `super.new`: LRM 8.17 has the compiler
-            // insert `super.new(default)`, which slang does not do.
-            unsupported("an implicit super.new(default) call is not supported (LRM 8.17)");
+            unsupported("constructor argument count mismatch");
         }
         filled.push_back(def);
     }

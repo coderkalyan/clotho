@@ -1604,7 +1604,10 @@ TEST_CASE("logical negation of a string is rejected") {
             initial r = !s;
         endmodule
     )");
-    clotho::test::check_error(r, ErrorReason::Illegal, "logical negation of a string is not legal (LRM Table 11-1)");
+    const Diagnostic& error =
+      clotho::test::check_error(r, ErrorReason::Illegal, "logical negation of a string is not legal (LRM Table 11-1)");
+    CHECK(error.code == "illegal-construct");
+    CHECK(error.rendered.find("[illegal-construct]") != std::string::npos);
 }
 
 // A negative runtime replication multiplier is an ILLEGAL value, not a defined

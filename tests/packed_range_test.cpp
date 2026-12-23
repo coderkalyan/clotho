@@ -677,7 +677,7 @@ TEST_CASE("array query functions (LRM 20.7): a non-constant dimension argument o
 // dimension other than the first.
 TEST_CASE("array query functions (LRM 20.7.1): a variable-sized inner dimension is illegal") {
     const LowerResult r = lower_text("module t; int a[3][][5]; initial $display($size(a, 2)); endmodule");
-    clotho::test::check_error(r, ErrorReason::Illegal, "");
+    clotho::test::check_error(r, ErrorReason::Illegal, "dynamically sized dimension");
 }
 
 // The `iff` guard (LRM 9.4.2.3) must be honored, not dropped: a posedge with the

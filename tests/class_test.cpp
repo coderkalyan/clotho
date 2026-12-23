@@ -3173,6 +3173,16 @@ TEST_CASE("class: illegal code in a method that would be stubbed is still an err
     clotho::test::check_error(r, ErrorReason::Illegal, "logical negation of a string");
 }
 
+// LRM 6.21: an element of a queue or dynamic array is no target, in an object too.
+TEST_CASE("class: a nonblocking assignment to an element of a dynamic property is illegal") {
+    for (const std::string_view target : { "o.d[0]", "o.q[0]" }) {
+        const LowerResult r = lower_text("module m; class C; int d[]; int q[$]; endclass\n"
+                                         "task automatic t(C o); " +
+                                         std::string(target) + " <= 1; endtask\nendmodule\n");
+        clotho::test::check_error(r, ErrorReason::Illegal, "dynamically sized arrays");
+    }
+}
+
 // The target of a nonblocking assignment through a handle is in the object, which is
 // neither automatic nor dynamically sized (LRM 6.21), so refusing one is a gap, and
 // one a method that is never called can carry.

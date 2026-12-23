@@ -1462,11 +1462,10 @@ ir::Index Lowerer::class_member_lvalue(ir::Index                 handle_val,
 // Whether a body-build failure in `sub` may compile to a run-time fatal stub:
 // only a CLASS METHOD built on the vtable-forced path (drain_pending_bodies).
 // A module/package subroutine reaches lowering only from a real call site, so
-// its compile diagnostic stands. Only a gap or an opt-in can wait for the run:
-// illegal code that lowering reaches is an error, and a bug in Clotho is not hidden.
+// its compile diagnostic stands. Illegal code that lowering reaches is an error
+// wherever it is: only Clotho's own shortcomings can wait for the run.
 bool Lowerer::stub_eligible(const SubroutineSymbol& sub, ErrorReason reason) const {
-    return (reason == ErrorReason::Unsupported || reason == ErrorReason::DisabledByDefault) &&
-           stub_unsupported_bodies_ && sub.getParentScope() != nullptr &&
+    return reason != ErrorReason::Illegal && stub_unsupported_bodies_ && sub.getParentScope() != nullptr &&
            sub.getParentScope()->asSymbol().kind == SymbolKind::ClassType;
 }
 
@@ -2061,10 +2060,8 @@ std::optional<ir::Index> Lowerer::lower_user_call(const CallExpression& call, ir
     // no body, and a covergroup is not a class, so nothing below applies.
     if (is_cover_method(sub)) {
         const ir::Index v = lower_cover_method(call, sub, b);
-        if (v == ir::Index{}) {
-            return std::nullopt;
-        }
-        return v;
+        // A query that is the first instruction of its body has index 0, so ask the type.
+        return sub.getReturnType().isVoid() ? std::nullopt : std::optional<ir::Index>(v);
     }
     // A class built-in slang synthesizes with an empty body (srandom, rand_mode,
     // the randstate pair, the default randomization hooks). Intercepted before
