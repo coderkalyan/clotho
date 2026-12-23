@@ -3430,30 +3430,33 @@ TEST_CASE("assoc key order: struct and container keys traverse in the order of t
     CHECK(run_capture(src) == "1 2 3 4 1 2 3 103 4 5 \n");
 }
 
-// An operation that visits the entries of an associative array reads each key back from the
-// cell that holds it: a value for an integral or string key, the key itself for one that has no
-// value (an unpacked struct, a fixed, dynamic or queue array). `foreach` over a dimension reaches
-// the entry the dimensions before it name (LRM 12.7.3), `inside` visits every value (11.4.13) and
-// `$bits` adds up the values, which an associative array packs in index order without the
-// indices (20.6.2, 6.24.3). One entry keeps every order the LRM leaves open out of the result.
-TEST_CASE("assoc: foreach, inside and $bits read a key of every type back from its cell") {
+// `foreach` over an associative array and the entries under it (LRM 12.7.3), `inside` (11.4.13)
+// and `$bits` (20.6.2, 6.24.3) cover every entry, whatever the index type. The checks are sums
+// and membership, which do not depend on the order of the entries.
+TEST_CASE("assoc: foreach, inside and $bits cover every entry for a key of any type") {
     struct Key {
         const char* name;
-        const char* decl;  // typedef of key_t
-        const char* value; // one key
+        const char* decl;   // typedef of key_t
+        const char* first;  // one key
+        const char* second; // another, longer where the type allows
     };
     constexpr Key keys[] = {
-        { "integral", "typedef int key_t;", "5" },
-        { "string", "typedef string key_t;", "\"s\"" },
-        { "unpacked struct", "typedef struct { int x; int y; } key_t;", "'{1, 2}" },
-        { "unpacked struct with a string", "typedef struct { string s; int y; } key_t;", "'{\"s\", 2}" },
-        { "fixed array", "typedef int key_t[2];", "'{1, 2}" },
-        { "dynamic array", "typedef int key_t[];", "'{1, 2}" },
-        { "queue", "typedef int key_t[$];", "'{1, 2}" },
+        { "integral", "typedef int key_t;", "5", "6" },
+        { "string", "typedef string key_t;", "\"s\"", "\"longer\"" },
+        { "unpacked struct", "typedef struct { int x; int y; } key_t;", "'{1, 2}", "'{1, 3}" },
+        { "unpacked struct with a string",
+          "typedef struct { string s; int y; } key_t;",
+          "'{\"s\", 2}",
+          "'{\"longer\", 2}" },
+        { "fixed array", "typedef int key_t[2];", "'{1, 2}", "'{1, 3}" },
+        { "dynamic array", "typedef int key_t[];", "'{1, 2}", "'{1, 2, 3}" },
+        { "queue", "typedef int key_t[$];", "'{1, 2}", "'{1, 2, 3}" },
+        { "associative array", "typedef int key_t[int];", "'{1: 2}", "'{1: 2, 3: 4}" },
     };
     for (const Key& key : keys) {
         CAPTURE(key.name);
-        const std::string src = std::string("`define KEY ") + key.decl + "\n`define VALUE " + key.value + R"(
+        const std::string src = std::string("`define KEY ") + key.decl + "\n`define FIRST " + key.first +
+                                "\n`define SECOND " + key.second + R"(
             module m;
                 `KEY
                 typedef int q_t[$];
@@ -3461,16 +3464,18 @@ TEST_CASE("assoc: foreach, inside and $bits read a key of every type back from i
                 int b[key_t][int];  // and the entries of an entry
                 int c[key_t];
                 key_t k;
+                int n, sum, deep;
                 initial begin
-                    k = `VALUE;
-                    a[k] = '{5, 6}; b[k][3] = 9; c[k] = 7;
-                    foreach (a[i, j]) $display("a %0d %0d", j, a[i][j]);
-                    foreach (b[i, j]) $display("b %0d %0d", j, b[i][j]);
-                    $display("inside %0d %0d", 7 inside {c}, 8 inside {c});
-                    $display("bits %0d %0d", $bits(a), $bits(c));
+                    k = `FIRST;  a[k] = '{5, 6};       b[k][3] = 9; c[k] = 7;
+                    k = `SECOND; a[k] = '{10, 20, 30}; b[k][4] = 1; c[k] = 8;
+                    foreach (a[i, j]) begin n++; sum += a[i][j] * (j + 1); end
+                    foreach (b[i, j]) deep += j * b[i][j];
+                    $display("%0d %0d %0d", n, sum, deep);
+                    $display("%0d %0d %0d", 7 inside {c}, 8 inside {c}, 9 inside {c});
+                    $display("%0d %0d", $bits(a), $bits(c));
                 end
             endmodule
         )";
-        CHECK(run_capture(src) == "a 0 5\na 1 6\nb 3 9\ninside 1 0\nbits 64 32\n");
+        CHECK(run_capture(src) == "5 157 31\n1 1 0\n160 64\n");
     }
 }

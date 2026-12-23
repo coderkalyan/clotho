@@ -592,7 +592,7 @@ TEST_CASE("array locator methods over elements that are arrays (LRM 7.12.1)") {
                         r = a.max(x) with (x[1]);
                         $display("%0d %0d", r.size(), r[0][1]);
                         r = a.unique(x) with (x[0]);
-                        $display("%0d", r.size());
+                        $display("%0d %0d %0d", r.size(), r[0][0] + r[1][0], $size(r[0]));
                         i = a.find_index(x) with (x[0] == 2);
                         $display("%0d %0d %0d", i.size(), i[0], i[1]);
                         $display("%0d", a.sum(x) with (x[1]));
@@ -602,7 +602,7 @@ TEST_CASE("array locator methods over elements that are arrays (LRM 7.12.1)") {
                     end
                 endmodule
             )";
-            CHECK(run_capture(src) == "2 20 30\n1 20\n1 30\n1 10\n1 30\n2\n2 1 2\n60\n99 10\n");
+            CHECK(run_capture(src) == "2 20 30\n1 20\n1 30\n1 10\n1 30\n2 3 2\n2 1 2\n60\n99 10\n");
         }
     }
 }

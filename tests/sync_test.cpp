@@ -388,9 +388,10 @@ TEST_CASE("mailbox: num and the try_ trio") {
                  "try_get empty -> 0\nfull try_put -> 0 num=2\n");
 }
 
-// `peek` and `try_peek` copy one message into the argument and leave the mailbox as it was (LRM
-// 15.4.7, 15.4.8), whatever the message is: a value, a string, an unpacked struct, a fixed array
-// or a container. The copy is the argument's own, so writing it changes no message.
+// `put` sends the message as it is then (LRM 15.4.3), and `peek` and `try_peek` copy it into the
+// argument and leave the mailbox as it was (15.4.7, 15.4.8), so writing the sender's variable or
+// the argument changes no message. 15.4 speaks of singular messages; Clotho also takes unpacked
+// structs, arrays and containers, which behave the same.
 TEST_CASE("mailbox: peek and try_peek copy a message of every type, and the mailbox keeps its own") {
     struct Message {
         const char* name;
@@ -447,13 +448,14 @@ TEST_CASE("mailbox: peek and try_peek copy a message of every type, and the mail
                     r = m.try_peek(w);  $display("empty %0d", r);
                     `SET1(v)
                     m.put(v);
+                    `SET2(v)
                     m.peek(w);          `SHOW(w)
                     `SET2(w)
                     m.peek(u);          `SHOW(u)
                     `SET2(u)
-                    r = m.try_peek(w);  $display("try_peek %0d", r); `SHOW(w)
+                    r = m.try_peek(w);  $display("try_peek %0d", r > 0); `SHOW(w)
                     `SET2(w)
-                    r = m.try_peek(u);  $display("try_peek %0d", r); `SHOW(u)
+                    r = m.try_peek(u);  $display("try_peek %0d", r > 0); `SHOW(u)
                     $display("num %0d", m.num());
                     m.get(u);           `SHOW(u)
                     $display("num %0d", m.num());
