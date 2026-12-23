@@ -1321,7 +1321,7 @@ public:
                                             const slang::ast::InstanceBodySymbol* named,
                                             std::string_view                      what);
 
-    ir::Index vif_null_place(const slang::ast::Type& type, ir::Builder& b, ir::SourceLoc l);
+    ir::Place vif_null_place(const slang::ast::Type& type, ir::Builder& b, ir::SourceLoc l);
 
     uint32_t iface_scope_of(const InstanceSymbol& inst);
 
@@ -1806,15 +1806,15 @@ private:
     };
 
     ir::Index bit_like(ir::Index like, uint64_t value, ir::Builder& b, ir::SourceLoc l);
-    ir::Index in_lvalue_domain(ir::Index lv, ir::Index v, ir::Builder& b, ir::SourceLoc l);
-    void store_leaf(ir::Inst::Tag        tag,
-                    const IntraNbTiming* t,
-                    ir::Index            lv,
-                    ir::Index            v,
-                    ir::Builder&         b,
-                    ir::SourceLoc        l);
+    ir::Index in_lvalue_domain(ir::Place lv, ir::Index v, ir::Builder& b, ir::SourceLoc l);
+    void      store_leaf(ir::Inst::Tag        tag,
+                         const IntraNbTiming* t,
+                         ir::Place            lv,
+                         ir::Index            v,
+                         ir::Builder&         b,
+                         ir::SourceLoc        l);
 
-    void emit_struct_store(ir::Index            lhs_base,
+    void emit_struct_store(ir::Place            lhs_base,
                            ir::Ref              sty,
                            const Expression&    rhs,
                            ir::Inst::Tag        tag,
@@ -1824,7 +1824,7 @@ private:
 
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
-    void emit_struct_field_defaults(ir::Index               lhs,
+    void emit_struct_field_defaults(ir::Place               lhs,
                                     ir::Ref                 sty,
                                     const slang::ast::Type& sv_type,
                                     ir::Builder&            b,
@@ -1832,18 +1832,18 @@ private:
 
     static bool aggregate_has_field_defaults(const slang::ast::Type& t);
 
-    void emit_field_defaults(ir::Index lv, const slang::ast::Type& sv_type, ir::Builder& b, ir::SourceLoc l);
+    void emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type, ir::Builder& b, ir::SourceLoc l);
 
-    void emit_string_literal_array_store(ir::Index        lhs,
-                                         ir::Ref          type,
-                                         const ir::Type&  t,
-                                         std::string_view text,
+    void emit_string_literal_array_store(ir::Place            lhs,
+                                         ir::Ref              type,
+                                         const ir::Type&      t,
+                                         std::string_view     text,
                                          ir::Inst::Tag        tag,
                                          ir::Builder&         b,
                                          ir::SourceLoc        l,
                                          const IntraNbTiming* nbt = nullptr);
 
-    void emit_agg_store(ir::Index            lhs,
+    void emit_agg_store(ir::Place            lhs,
                         ir::Ref              type,
                         const Expression&    rhs,
                         ir::Inst::Tag        tag,
@@ -1855,14 +1855,14 @@ private:
 
     bool conditions_may_be_ambiguous(std::span<const ConditionalExpression::Condition> conds);
 
-    void emit_agg_conditional(ir::Index                    lhs,
+    void emit_agg_conditional(ir::Place                    lhs,
                               ir::Ref                      type,
                               const ConditionalExpression& c,
                               ir::Inst::Tag                tag,
                               ir::Builder&                 b,
                               ir::SourceLoc                l);
 
-    void emit_agg_cond_ambiguous(ir::Index                    lhs,
+    void emit_agg_cond_ambiguous(ir::Place                    lhs,
                                  ir::Ref                      type,
                                  const slang::ast::Type&      sv_type,
                                  const ConditionalExpression& c,
@@ -1870,25 +1870,25 @@ private:
                                  ir::Builder&                 b,
                                  ir::SourceLoc                l);
 
-    void emit_agg_cond_elementwise(ir::Index               lhs,
+    void emit_agg_cond_elementwise(ir::Place               lhs,
                                    ir::Ref                 type,
                                    const slang::ast::Type& sv_type,
-                                   ir::Index               ta,
-                                   ir::Index               tb,
+                                   ir::Place               ta,
+                                   ir::Place               tb,
                                    ir::Inst::Tag           tag,
                                    ir::Builder&            b,
                                    ir::SourceLoc           l);
 
-    ir::Index agg_cond_elem_match(ir::Index a, ir::Index other, ir::Ref ety, ir::Builder& b, ir::SourceLoc l);
+    ir::Index agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety, ir::Builder& b, ir::SourceLoc l);
 
-    void emit_table7_1_default(ir::Index               lv,
+    void emit_table7_1_default(ir::Place               lv,
                                ir::Ref                 ty,
                                const slang::ast::Type& sv_type,
                                ir::Inst::Tag           tag,
                                ir::Builder&            b,
                                ir::SourceLoc           l);
 
-    void emit_handle_literal_init(ir::Index                          lhs,
+    void emit_handle_literal_init(ir::Place                          lhs,
                                   ir::Ref                            type,
                                   const ir::Type&                    t,
                                   std::span<const Expression* const> elems,
@@ -1897,7 +1897,7 @@ private:
                                   ir::Builder&                       b,
                                   ir::SourceLoc                      l);
 
-    void emit_assoc_literal_init(ir::Index         lhs,
+    void emit_assoc_literal_init(ir::Place         lhs,
                                  ir::Ref           type,
                                  const Expression& rhs,
                                  ir::Inst::Tag     tag,
@@ -1911,15 +1911,15 @@ private:
 
     // Copies the value at place `rhs` to place `lhs`, both of `type`. A blocking copy of an
     // aggregate is one instruction. A nonblocking one is a deferred store of each leaf.
-    void emit_agg_copy(ir::Index            lhs,
-                       ir::Index            rhs,
+    void emit_agg_copy(ir::Place            lhs,
+                       ir::Place            rhs,
                        ir::Ref              type,
                        ir::Inst::Tag        tag,
                        ir::Builder&         b,
                        ir::SourceLoc        l,
                        const IntraNbTiming* nbt = nullptr);
 
-    void emit_handle_member_copy(ir::Index         lhs,
+    void emit_handle_member_copy(ir::Place         lhs,
                                  const Expression& rhs,
                                  ir::Ref           type,
                                  ir::Inst::Tag     tag,
@@ -1952,7 +1952,7 @@ private:
 
     ir::Index lower_packed_pattern(const Expression& expr, ir::Builder& b);
 
-    ir::Index lower_agg_eq_operand(const Expression& e, ir::Builder& b);
+    ir::Place lower_agg_eq_operand(const Expression& e, ir::Builder& b);
 
     ir::Index lower_struct_eq(const Expression& lhs,
                               const Expression& rhs,
@@ -2041,7 +2041,7 @@ private:
 
     bool is_scalar_element(ir::Ref ty);
 
-    void emit_const_seed(ir::Index                   lhs,
+    void emit_const_seed(ir::Place                   lhs,
                          ir::Ref                     ty,
                          const slang::ast::Type&     sv_type,
                          const slang::ConstantValue& cv,
@@ -2186,7 +2186,7 @@ private:
 
     std::optional<ir::Index> try_lower_constant_select(const Expression& expr, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index select_base_lvalue(const Expression& base, ir::Builder& b, ir::SourceLoc l);
+    ir::Place select_base_lvalue(const Expression& base, ir::Builder& b, ir::SourceLoc l);
 
     void record_net_driver(const Expression& lhs);
 
@@ -2375,7 +2375,7 @@ private:
 
     void check_mos_switch_strength(const PrimitiveInstanceSymbol& gi, const Expression& out_left);
 
-    void store_every_element(ir::Index lv, ir::Ref ty, ir::Index val, ir::Builder& b, ir::SourceLoc l);
+    void store_every_element(ir::Place lv, ir::Ref ty, ir::Index val, ir::Builder& b, ir::SourceLoc l);
 
     // -- Processes --
 
@@ -2456,9 +2456,9 @@ private:
 
     static const MemberAccessExpression* vif_member_access(const Expression& lhs);
 
-    ir::Index vif_handle_of(ir::Index lv, const ir::Builder& b);
+    ir::Index vif_handle_of(ir::Place lv, const ir::Builder& b);
 
-    ir::Index pca_state_lv(ir::Signal state, ir::Index handle, ir::Builder& b, ir::SourceLoc l);
+    ir::Place pca_state_lv(ir::Signal state, ir::Index handle, ir::Builder& b, ir::SourceLoc l);
 
     std::vector<ir::WaitEvent> with_force_wake(std::vector<ir::WaitEvent> ev, const Expression& lhs);
 
@@ -2466,8 +2466,12 @@ private:
 
     // `state_lv`, when given, receives the lvalue of the state signal the predicate reads, for
     // the override mark of a store the predicate guards.
-    ir::Index site_is(ir::Signal site, uint32_t id, ir::Builder& b, ir::SourceLoc l, ir::Index handle = ir::kNoIndex,
-                      ir::Index* state_lv = nullptr);
+    ir::Index site_is(ir::Signal                site,
+                      uint32_t                  id,
+                      ir::Builder&              b,
+                      ir::SourceLoc             l,
+                      ir::Index                 handle   = ir::kNoIndex,
+                      std::optional<ir::Place>* state_lv = nullptr);
 
     ir::Index not_forced(const ForceInfo& fi, bool also_assign, ir::Builder& b, ir::SourceLoc l,
                          ir::Index handle = ir::kNoIndex);
@@ -2478,7 +2482,7 @@ private:
 
     void store_or_gate(const ForceInfo*     fi,
                        ir::Inst::Tag        tag,
-                       ir::Index            lv,
+                       ir::Place            lv,
                        ir::Index            v,
                        ir::Builder&         b,
                        ir::SourceLoc        l,
@@ -2494,21 +2498,21 @@ private:
     // state lvalue `state_lv` names, which `pred_fn` sets (site_is) when it reads the layer's
     // state; a store into a net site's value signal is no apply and takes no mark.
     template<typename PredFn>
-    void add_pca_reeval(const AssignmentExpression&       a,
-                        ir::Signal                        v,
-                        ir::SourceLoc                     l,
-                        std::vector<ir::WaitEvent>        extra,
-                        std::optional<ir::OverrideKind>   apply,
-                        const ir::Index&                  state_lv,
-                        PredFn                            pred_fn) {
+    void add_pca_reeval(const AssignmentExpression&     a,
+                        ir::Signal                      v,
+                        ir::SourceLoc                   l,
+                        std::vector<ir::WaitEvent>      extra,
+                        std::optional<ir::OverrideKind> apply,
+                        const std::optional<ir::Place>& state_lv,
+                        PredFn                          pred_fn) {
         ir::Builder     rb(module_);
         const ir::Index pred = pred_fn(rb);
         rb.open_region();
-        const ir::Index dst   = rb.signal(v, l);
+        const ir::Place dst   = rb.signal(v, l);
         const ir::Index rhs   = lower_expr(a.right(), rb);
-        const ir::Index store = rb.binary(ir::Inst::Tag::Store, dst, rhs, l);
+        const ir::Index store = rb.store(dst, rhs, l);
         if (apply) {
-            rb.mark_override(store, ir::OverrideMark{ .kind = *apply, .state = state_lv });
+            rb.mark_override(store, *apply, state_lv);
         }
         const ir::ExtraSlice then_r = rb.close_region();
         rb.open_region();
@@ -2608,7 +2612,7 @@ private:
 
     void lower_gate(const PrimitiveInstanceSymbol& gi);
 
-    ir::Index gate_bit_lvalue(ir::Signal sig, uint32_t bit, ir::Builder& b, ir::SourceLoc l);
+    ir::Place gate_bit_lvalue(ir::Signal sig, uint32_t bit, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index gate_output_value(const Expression& left, ir::Index val, ir::Builder& b, ir::SourceLoc l);
 
@@ -3305,10 +3309,10 @@ private:
     void repeat_verdict(ir::Index count, const Body& body, ir::Builder& b, ir::SourceLoc l) {
         const ir::Ref  ty  = mask_type(counter_bits);
         const TempCell rem = make_temp_cell(ty, "sva_verdicts");
-        b.binary(ir::Inst::Tag::Store, rem.lv(b, l), count, l);
+        b.store(rem.lv(b, l), count, l);
 
         b.open_region();
-        const ir::Index      cur  = b.unary(ir::Inst::Tag::Load, rem.lv(b, l), l);
+        const ir::Index      cur  = b.load(rem.lv(b, l), l);
         const ir::Index      pred = b.binary(ir::Inst::Tag::Ne, cur, zero_mask(counter_bits, b, l), l);
         const ir::ExtraSlice cond = b.close_region();
 
@@ -3317,10 +3321,10 @@ private:
         const ir::ExtraSlice body_region = b.close_region();
 
         b.open_region();
-        const ir::Index step_cur = b.unary(ir::Inst::Tag::Load, rem.lv(b, l), l);
-        const ir::Index dst      = rem.lv(b, l);
+        const ir::Index step_cur = b.load(rem.lv(b, l), l);
+        const ir::Place dst      = rem.lv(b, l);
         const ir::Index next     = b.binary(ir::Inst::Tag::Sub, step_cur, int_const(1, counter_bits, b, l), l);
-        b.binary(ir::Inst::Tag::Store, dst, next, l);
+        b.store(dst, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_region, step, /*bottom_test=*/false, l);
@@ -3556,7 +3560,7 @@ private:
 
     void lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool force_frame = false);
 
-    void emit_default_init(ir::Index lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
+    void emit_default_init(ir::Place lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
 
     void lower_var_initializer(const VariableSymbol& vs);
 
@@ -3702,14 +3706,14 @@ private:
 
     ir::Ref foreach_dim_ref(const ForeachLoopStatement& f, size_t dim);
 
-    ir::Index foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir::Builder& b, ir::SourceLoc l);
+    ir::Place foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir::Builder& b, ir::SourceLoc l);
 
     void lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::Builder& b);
 
     void lower_foreach_runtime_dim(const ForeachLoopStatement& f,
                                    size_t                      dim,
                                    ir::Ref                     ty,
-                                   ir::Index                   iter_lv,
+                                   ir::Place                   iter_lv,
                                    ir::Index                   len,
                                    ir::Builder&                b,
                                    ir::SourceLoc               l);
@@ -3717,7 +3721,7 @@ private:
     void lower_foreach_assoc_dim(const ForeachLoopStatement& f,
                                  size_t                      dim,
                                  ir::Ref                     ty,
-                                 ir::Index                   iter_lv,
+                                 ir::Place                   iter_lv,
                                  ir::Builder&                b,
                                  ir::SourceLoc               l);
 
@@ -3726,7 +3730,7 @@ private:
     // outside the construct that made it can read it, so its only requirement is
     // one cell per *activation*.
     //
-    // A descriptor rather than a ready-made lvalue Index because a loop's cond /
+    // A descriptor rather than a ready-made place because a loop's cond /
     // body / step are three separate instruction regions and each needs its own
     // leaf; `lv` re-emits one wherever it is wanted.
     struct TempCell {
@@ -3735,7 +3739,7 @@ private:
         uint32_t   local    = 0;
         ir::Signal sig{};
 
-        ir::Index lv(ir::Builder& b, ir::SourceLoc l) const {
+        ir::Place lv(ir::Builder& b, ir::SourceLoc l) const {
             return is_local ? b.local(local, type, l) : b.signal(sig, l);
         }
     };
@@ -4086,7 +4090,7 @@ private:
                                    std::vector<ir::Ref>&    param_types,
                                    std::vector<ir::ArgDir>& arg_dirs);
 
-    void push_capture_args(const RandSeqCtx& rs, std::vector<ir::Index>& args, ir::Builder& b, ir::SourceLoc l);
+    void push_capture_args(const RandSeqCtx& rs, std::vector<ir::Operand>& args, ir::Builder& b, ir::SourceLoc l);
 
     const RandSeqCtx& randseq_block(const RandSequenceStatement& rs);
 
@@ -4104,14 +4108,14 @@ private:
                         std::span<const RsProd::Rule> rules,
                         size_t                        r,
                         ir::Index                     rule_val,
-                        ir::Index                     pos_lv,
+                        ir::Place                     pos_lv,
                         ir::Ref                       i32,
                         ir::Builder&                  b);
 
     void gen_step_units(const RandSeqCtx&   rs,
                         const RsProd::Rule& rule,
                         uint32_t            u,
-                        ir::Index           pos_lv,
+                        ir::Place           pos_lv,
                         ir::Ref             i32,
                         ir::Builder&        b);
 
@@ -4203,13 +4207,13 @@ private:
     // `type` the copy-out reads, and the cell holding the box of class `cls` the
     // units write.
     struct RandJoinBox {
-        ir::Index cell;
-        ir::Index handle;
+        ir::Place cell;
+        ir::Place handle;
         ir::Ref   cls;
         ir::Ref   type;
     };
 
-    ir::Index bind_rand_join_formal(const FormalArgumentSymbol& fa,
+    ir::Place bind_rand_join_formal(const FormalArgumentSymbol& fa,
                                     const Expression&           actual_expr,
                                     bool                        boxed,
                                     std::vector<CopyOutArg>&    outs,
@@ -4264,7 +4268,7 @@ private:
         const auto    kconst = [&](int64_t v) { return b.constant(module_.pool.put_int(i32, v), l); };
 
         const RandSeqCtx::Steps& st = rs.steps.at(op.prod);
-        std::vector<ir::Index>   args;
+        std::vector<ir::Operand> args;
         if (rs.this_var != nullptr) {
             args.push_back(this_handle(b, l));
         }
@@ -4272,8 +4276,8 @@ private:
         if (op.result) {
             args.push_back(op.result->lv(b, l));
         }
-        args.push_back(b.unary(ir::Inst::Tag::Load, op.rule_idx.lv(b, l), l));
-        args.push_back(b.unary(ir::Inst::Tag::Load, op.pos.lv(b, l), l));
+        args.push_back(b.load(op.rule_idx.lv(b, l), l));
+        args.push_back(b.load(op.pos.lv(b, l), l));
         args.push_back(op.stop.lv(b, l));
         args.insert(args.end(), op.formals.begin(), op.formals.end());
         args.insert(args.end(), op.rulevars.begin(), op.rulevars.end());
@@ -4287,32 +4291,29 @@ private:
         // Advance this sequence: one unit consumed, unless the production aborted
         // (LRM 18.17.6's `return`), in which case its remaining units are dropped
         // and the other sequences carry on.
-        const ir::Index pos_lv = op.pos.lv(b, l);
-        const ir::Index cur    = b.unary(ir::Inst::Tag::Load, op.pos.lv(b, l), l);
+        const ir::Place pos_lv = op.pos.lv(b, l);
+        const ir::Index cur    = b.load(op.pos.lv(b, l), l);
         const ir::Index one    = kconst(1);
         const ir::Index next   = b.binary(ir::Inst::Tag::Add, cur, one, l);
-        b.binary(ir::Inst::Tag::Store, pos_lv, next, l);
-        const ir::Index left     = b.unary(ir::Inst::Tag::Load, op.nleft.lv(b, l), l);
+        b.store(pos_lv, next, l);
+        const ir::Index left     = b.load(op.nleft.lv(b, l), l);
         const ir::Index dec      = b.binary(ir::Inst::Tag::Sub, left, kconst(1), l);
-        const ir::Index nleft_lv = op.nleft.lv(b, l);
-        const ir::Index stopped  = b.unary(ir::Inst::Tag::RedOr, b.unary(ir::Inst::Tag::Load, op.stop.lv(b, l), l), l);
+        const ir::Place nleft_lv = op.nleft.lv(b, l);
+        const ir::Index stopped  = b.unary(ir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l);
         const ir::Index zero     = kconst(0);
         const ir::Index nleft    = b.select(stopped, zero, dec, l);
-        b.binary(ir::Inst::Tag::Store, nleft_lv, nleft, l);
+        b.store(nleft_lv, nleft, l);
         if (op.result) {
             // Only a production that actually returned a value wrote the slot, so
             // the rule variable is written exactly then; otherwise it keeps the type
             // default lower_var_decl gave it (LRM 18.17.7's "undefined value").
             b.open_region();
-            const ir::Index place = result_slot(*op.item, *op.prod, vars, b, l);
-            b.binary(ir::Inst::Tag::Store, place, b.unary(ir::Inst::Tag::Load, op.result->lv(b, l), l), l);
+            const ir::Place place = result_slot(*op.item, *op.prod, vars, b, l);
+            b.store(place, b.load(op.result->lv(b, l), l), l);
             const ir::ExtraSlice then_region = b.close_region();
             b.open_region();
             const ir::ExtraSlice else_region = b.close_region();
-            b.cond(b.unary(ir::Inst::Tag::RedOr, b.unary(ir::Inst::Tag::Load, op.stop.lv(b, l), l), l),
-                   then_region,
-                   else_region,
-                   l);
+            b.cond(b.unary(ir::Inst::Tag::RedOr, b.load(op.stop.lv(b, l), l), l), then_region, else_region, l);
         }
         emit_abort_check(b, l);
     }
@@ -4336,13 +4337,13 @@ private:
 
     void gen_prod_item(const RsProdItem& item, const RandSeqCtx& rs, const RandSeqRuleVars& vars, ir::Builder& b);
 
-    void emit_result_copy(ir::Index place, ir::Index temp, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
+    void emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index abort_lvalue(ir::Builder& b, ir::SourceLoc l);
+    ir::Place abort_lvalue(ir::Builder& b, ir::SourceLoc l);
 
     void emit_abort_check(ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index result_slot(const RsProdItem&      item,
+    ir::Place result_slot(const RsProdItem&      item,
                           const RsProd&          target,
                           const RandSeqRuleVars& vars,
                           ir::Builder&           b,
@@ -4379,8 +4380,8 @@ private:
     // selects from, and `type` the array the load fills. `slice_end` is the last index
     // of a slice of a queue, whose first is `slice_base`.
     struct MemTarget {
-        ir::Index target;
-        ir::Ref   type;
+        std::optional<ir::Place> target{};
+        ir::Ref                  type       = ir::Ref::Invalid;
         ir::Ref   base_type  = ir::Ref::Invalid;
         ir::Index slice_base = ir::kNoIndex;
         ir::Index slice_end  = ir::kNoIndex;
@@ -4435,7 +4436,7 @@ private:
 
     ir::Index bits_of_expr(const Expression& e, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index bitstream_width(ir::Index lv, const slang::ast::Type& t, ir::Builder& b, ir::SourceLoc l);
+    ir::Index bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::Builder& b, ir::SourceLoc l);
 
     void emit_cast_fatal(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
 
@@ -4443,7 +4444,17 @@ private:
 
     ir::Index lower_cast(const CallExpression& call, ir::Builder& b, bool task_form);
 
-    ir::Index lower_sysfunc(const CallExpression& call, ir::Builder& b);
+    ir::Operand lower_sysfunc(const CallExpression& call, ir::Builder& b);
+
+    // The result of a call, user or system, used as an expression (see ir::Builder::call).
+    ir::Operand lower_call_result(const CallExpression& call, ir::Builder& b);
+
+    // lower_call_result of a call that returns an aggregate or container: its place.
+    ir::Place lower_call_place(const CallExpression& call, ir::Builder& b);
+
+    // Read `place`, of type `type`, as an operand: the place itself for an aggregate or
+    // container (ir::types::is_by_address), else the value a load produces.
+    ir::Operand read(ir::Place place, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_string_method(std::string_view name, const CallExpression& call, ir::Builder& b);
 
@@ -4516,7 +4527,7 @@ private:
                          ir::Builder&             b,
                          ir::SourceLoc            l);
 
-    void expand_p_lvalue(ir::Index                lv,
+    void expand_p_lvalue(ir::Place                lv,
                          ir::Ref                  ty,
                          const slang::ast::Type*  sty,
                          std::string&             frag,
@@ -4524,14 +4535,14 @@ private:
                          ir::Builder&             b,
                          ir::SourceLoc            l);
 
-    ir::Index build_container_p_string(ir::Index               lv,
+    ir::Index build_container_p_string(ir::Place               lv,
                                        ir::Ref                 ty,
                                        const ir::Type&         t,
                                        const slang::ast::Type* sty,
                                        ir::Builder&            b,
                                        ir::SourceLoc           l);
 
-    ir::Index build_assoc_p_string(ir::Index               lv,
+    ir::Index build_assoc_p_string(ir::Place               lv,
                                    ir::Ref                 ty,
                                    const ir::Type&         t,
                                    const slang::ast::Type* sty,
@@ -4599,64 +4610,64 @@ private:
 
     void check_subroutine_nba_target(const Expression& lhs, bool through_handle = false);
 
-    ir::Index lower_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Operand lower_assign(const AssignmentExpression& a, ir::Builder& b);
 
-    void emit_dyn_array_new_expr(ir::Index                             dst,
+    void emit_dyn_array_new_expr(ir::Place                             dst,
                                  const slang::ast::NewArrayExpression& na,
                                  ir::Ref                               aty,
                                  ir::Builder&                          b,
                                  ir::SourceLoc                         l);
 
-    void emit_fixed_array_into_dynarr(ir::Index     dst,
+    void emit_fixed_array_into_dynarr(ir::Place         dst,
                                       const Expression& src,
-                                      ir::Ref       dst_ty,
-                                      uint32_t      n,
-                                      ir::Builder&  b,
-                                      ir::SourceLoc l);
+                                      ir::Ref           dst_ty,
+                                      uint32_t          n,
+                                      ir::Builder&      b,
+                                      ir::SourceLoc     l);
 
-    void emit_fixed_place_into_dynarr(ir::Index     dst,
-                                      ir::Index     src_lv,
+    void emit_fixed_place_into_dynarr(ir::Place     dst,
+                                      ir::Place     src_lv,
                                       ir::Ref       src_ty,
                                       ir::Ref       dst_ty,
                                       uint32_t      n,
                                       ir::Builder&  b,
                                       ir::SourceLoc l);
 
-    void emit_fixed_place_into_container(ir::Index     dst,
+    void emit_fixed_place_into_container(ir::Place     dst,
                                          ir::Ref       dst_ty,
-                                         ir::Index     src_lv,
+                                         ir::Place     src_lv,
                                          ir::Ref       src_ty,
                                          ir::Builder&  b,
                                          ir::SourceLoc l);
 
-    void emit_fixed_array_into_container(ir::Index         dst,
+    void emit_fixed_array_into_container(ir::Place         dst,
                                          ir::Ref           dst_ty,
                                          const Expression& src,
                                          ir::Builder&      b,
                                          ir::SourceLoc     l);
 
-    void emit_fixed_array_into_queue(ir::Index         dst,
+    void emit_fixed_array_into_queue(ir::Place         dst,
                                      const Expression& src,
                                      ir::Ref           queue_ty,
-                                     ir::Builder&       b,
-                                     ir::SourceLoc      l);
+                                     ir::Builder&      b,
+                                     ir::SourceLoc     l);
 
-    ir::Index lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b);
 
-    void emit_container_store(ir::Index dst, ir::Ref ty, const Expression& rhs, ir::Builder& b, ir::SourceLoc l);
+    void emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, ir::Builder& b, ir::SourceLoc l);
 
-    void emit_dyn_array_store(ir::Index dst, ir::Ref aty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
+    void emit_dyn_array_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
 
-    void emit_dyn_pattern_fill(ir::Index                                          dst,
+    void emit_dyn_pattern_fill(ir::Place                                          dst,
                                ir::Ref                                            aty,
                                const slang::ast::AssignmentPatternExpressionBase& pat,
                                ir::Builder&                                       b,
                                ir::SourceLoc                                      l);
 
-    ir::Index lower_dyn_array_method(std::string_view      name,
-                                     const CallExpression& call,
-                                     ir::Builder&          b,
-                                     ir::SourceLoc         l);
+    ir::Operand lower_dyn_array_method(std::string_view      name,
+                                       const CallExpression& call,
+                                       ir::Builder&          b,
+                                       ir::SourceLoc         l);
 
     void guard_ordering_sort(std::string_view name, const CallExpression& call);
 
@@ -4666,9 +4677,9 @@ private:
     // context rather than a dozen cells: the loops are the meat and read better
     // without the parameter noise (TigerStyle).
     struct SortIter {
-        ir::Index arr{};
-        ir::Index ord{}; // the permutation being sorted: dynamic array of int
-        ir::Index buf{}; // merge scratch, same shape
+        ir::Place                arr;
+        std::optional<ir::Place> ord{}; // the permutation being sorted: dynamic array of int
+        std::optional<ir::Place> buf{}; // merge scratch, same shape
         ir::Ref   aty  = ir::Ref::Invalid;
         ir::Ref   oty  = ir::Ref::Invalid;
         ir::Ref   i32  = ir::Ref::Invalid;
@@ -4735,9 +4746,9 @@ private:
 
     void emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_array_sort_iter(std::string_view      name,
+    ir::Place lower_array_sort_iter(std::string_view      name,
                                     const CallExpression& call,
-                                    ir::Index             arr,
+                                    ir::Place             arr,
                                     ir::Ref               cty,
                                     bool                  queue,
                                     const DeclIndexMap&   map,
@@ -4752,29 +4763,29 @@ private:
 
     static bool is_ordering_method(std::string_view name);
 
-    std::optional<ir::Index> lower_container_method(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    std::optional<ir::Operand> lower_container_method(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_fixed_array_method(std::string_view      name,
-                                       const CallExpression& call,
-                                       ir::Builder&          b,
-                                       ir::SourceLoc         l);
+    ir::Operand lower_fixed_array_method(std::string_view      name,
+                                         const CallExpression& call,
+                                         ir::Builder&          b,
+                                         ir::SourceLoc         l);
 
-    ir::Index lower_fixed_array_order(std::string_view      name,
-                                      const CallExpression& call,
-                                      ir::Index             arr,
-                                      ir::Builder&          b,
-                                      ir::SourceLoc         l);
+    ir::Operand lower_fixed_array_order(std::string_view      name,
+                                        const CallExpression& call,
+                                        ir::Place             arr,
+                                        ir::Builder&          b,
+                                        ir::SourceLoc         l);
 
-    void emit_fixed_mirror_copy(ir::Index           arr,
+    void emit_fixed_mirror_copy(ir::Place           arr,
                                 ir::Ref             aty,
-                                ir::Index           mirror,
+                                ir::Place           mirror,
                                 ir::Ref             mty,
                                 const DeclIndexMap& map,
                                 bool                to_mirror,
                                 ir::Builder&        b,
                                 ir::SourceLoc       l);
 
-    ir::Index canonical_elem_ptr(ir::Index elem, ir::Ref er, ir::Builder& b, ir::SourceLoc l);
+    ir::Place canonical_elem_ptr(ir::Place elem, ir::Ref er, ir::Builder& b, ir::SourceLoc l);
 
     // An active `with` iterator clause (LRM 7.12 / 7.12.4): the element variable
     // slang created for the clause, and the cell holding the index that the
@@ -4792,55 +4803,55 @@ private:
 
     std::optional<ir::Index> lower_iterator_index(const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_array_iter_method(std::string_view      name,
-                                      const CallExpression& call,
-                                      ir::Index             arr,
-                                      ir::Builder&          b,
-                                      ir::SourceLoc         l);
+    ir::Operand lower_array_iter_method(std::string_view      name,
+                                        const CallExpression& call,
+                                        ir::Place             arr,
+                                        ir::Builder&          b,
+                                        ir::SourceLoc         l);
 
-    ir::Index var_elem_select(const ElementSelectExpression& es, ir::Index base, ir::Builder& b, ir::SourceLoc l);
+    ir::Place var_elem_select(const ElementSelectExpression& es, ir::Place base, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l);
+    ir::Operand lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index capture_assoc_key(ir::Index key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l);
+    ir::Operand capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index var_assoc_select(const ElementSelectExpression& es, ir::Index base, ir::Builder& b, ir::SourceLoc l);
+    ir::Place var_assoc_select(const ElementSelectExpression& es, ir::Place base, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index materialize_queue_rvalue(const Expression& expr, ir::Builder& b);
+    ir::Place materialize_queue_rvalue(const Expression& expr, ir::Builder& b);
 
-    void append_queue_pieces(ir::Index dst, const Expression& e, ir::Ref qty, ir::Builder& b, ir::SourceLoc l);
+    void append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_queue_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Place lower_queue_assign(const AssignmentExpression& a, ir::Builder& b);
 
     static bool is_plain_handle_place(const Expression& e);
 
-    void emit_queue_store(ir::Index dst, ir::Ref qty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
+    void emit_queue_store(ir::Place dst, ir::Ref qty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Place lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b);
 
     bool is_assoc_source_place(const Expression& e);
 
-    void emit_assoc_store(ir::Index dst, ir::Ref aty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
+    void emit_assoc_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_container_element_value(const Expression& val,
-                                            ir::Ref           container_ty,
-                                            ir::Builder&      b,
-                                            ir::SourceLoc     l);
+    ir::Operand lower_container_element_value(const Expression& val,
+                                              ir::Ref           container_ty,
+                                              ir::Builder&      b,
+                                              ir::SourceLoc     l);
 
     static Access method_access(std::string_view name);
 
-    ir::Index lower_queue_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
+    ir::Operand lower_queue_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_assoc_method(std::string_view name, const CallExpression& call, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_assoc_traverse(ir::Index              a,
+    ir::Index lower_assoc_traverse(ir::Place              a,
                                    const Expression&      arg,
                                    ir::Builder::AssocStep step,
                                    ir::Ref                aty,
                                    ir::Builder&           b,
                                    ir::SourceLoc          l);
 
-    ir::Index lower_compound_rhs(const AssignmentExpression& a, ir::Index lv, ir::Builder& b);
+    ir::Index lower_compound_rhs(const AssignmentExpression& a, ir::Place lv, ir::Builder& b);
 
     ir::Index lower_compound_assign(const AssignmentExpression& a, ir::Builder& b);
 
@@ -4864,7 +4875,7 @@ private:
 
     // The lvalue each leaf operand of an lvalue concatenation evaluated to, bound
     // ahead of a scatter that must not evaluate them again.
-    using ConcatLvalues = ankerl::unordered_dense::map<const Expression*, ir::Index>;
+    using ConcatLvalues = ankerl::unordered_dense::map<const Expression*, ir::Place>;
 
     void store_concat(const ConcatenationExpression& cc,
                       ir::Index                      rhs,
@@ -4892,7 +4903,7 @@ private:
                                    const IntraNbTiming*                               nbt = nullptr);
 
     void store_pattern(const slang::ast::AssignmentPatternExpressionBase& pat,
-                       ir::Index                                          rhs_addr,
+                       ir::Place                                          rhs_addr,
                        ir::Ref                                            rhs_ty,
                        ir::Inst::Tag                                      tag,
                        ir::Builder&                                       b,
@@ -4900,7 +4911,7 @@ private:
                        const IntraNbTiming*                               nbt = nullptr);
 
     void store_pattern_elem(const Expression&    member,
-                            ir::Index            rhs_elem_addr,
+                            ir::Place            rhs_elem_addr,
                             ir::Ref              elem_ty,
                             ir::Inst::Tag        tag,
                             ir::Builder&         b,
@@ -4911,7 +4922,7 @@ private:
 
     bool is_agg_bitstream_operand(const Expression& e) const;
 
-    ir::Index serialize_agg_lvalue(ir::Index lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
+    ir::Index serialize_agg_lvalue(ir::Place lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_streaming_concat(const StreamingConcatenationExpression& sc,
                                      ir::Ref                                 target_ty,
@@ -4932,10 +4943,11 @@ private:
     struct StreamChunk {
         enum class Kind : uint8_t { Fixed, Elems, Str };
         Kind kind = Kind::Fixed;
-        // Fixed: the packed value. Elems: the container's handle lvalue. Str: the
-        // string value.
-        ir::Index value{};
-        // Elems: the interned queue / dynamic-array type of `value`.
+        // Fixed: the packed value. Str: the string value.
+        ir::Index value = ir::kNoIndex;
+        // Elems: the container's handle place.
+        std::optional<ir::Place> elems{};
+        // Elems: the interned queue / dynamic-array type of `elems`.
         ir::Ref ty = ir::Ref::Invalid;
         // Fixed: the value's bit width. Elems: one element's bit width, 0 when the
         // element is itself a string.
@@ -4952,11 +4964,11 @@ private:
                                ir::SourceLoc                           l,
                                bool                                    dyn_slice_ok = false);
 
-    void collect_agg_stream_chunks(ir::Index                 lv,
-                                   ir::Ref                    ty,
-                                   std::vector<StreamChunk>&  out,
-                                   ir::Builder&                b,
-                                   ir::SourceLoc                l);
+    void collect_agg_stream_chunks(ir::Place                 lv,
+                                   ir::Ref                   ty,
+                                   std::vector<StreamChunk>& out,
+                                   ir::Builder&              b,
+                                   ir::SourceLoc             l);
 
     // Loop over the live elements of an Elems chunk, calling `body(elem_lvalue)`
     // inside the loop's body region. The bound is snapshotted once, like every
@@ -4968,30 +4980,30 @@ private:
         const ir::Ref   i32       = make_int_type(32, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_i");
         const TempCell  bound     = make_temp_cell(i32, "stream_n");
-        const ir::Index size      = c.is_queue ? b.queue_size(c.value, c.ty, l) : b.dyn_array_size(c.value, c.ty, l);
-        const ir::Index bound_lv  = bound.lv(b, l);
+        const ir::Index size      = c.is_queue ? b.queue_size(*c.elems, c.ty, l) : b.dyn_array_size(*c.elems, c.ty, l);
+        const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(size, i32, true, l);
-        b.binary(T::Store, bound_lv, bound_val, l);
-        const ir::Index idx_lv   = idx.lv(b, l);
+        b.store(bound_lv, bound_val, l);
+        const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.binary(T::Store, idx_lv, idx_init, l);
+        b.store(idx_lv, idx_init, l);
 
         b.open_region();
-        const ir::Index      cur  = b.unary(T::Load, idx.lv(b, l), l);
-        const ir::Index      lim  = b.unary(T::Load, bound.lv(b, l), l);
+        const ir::Index      cur  = b.load(idx.lv(b, l), l);
+        const ir::Index      lim  = b.load(bound.lv(b, l), l);
         const ir::Index      pred = b.binary(T::SLt, cur, lim, l);
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        body(b.elem_select(c.value, b.unary(T::Load, idx.lv(b, l), l), c.ty, l));
+        body(b.elem_select(*c.elems, b.load(idx.lv(b, l), l), c.ty, l));
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
-        const ir::Index slot = idx.lv(b, l);
-        const ir::Index sc   = b.unary(T::Load, idx.lv(b, l), l);
+        const ir::Place slot = idx.lv(b, l);
+        const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.binary(T::Store, slot, next, l);
+        b.store(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5007,29 +5019,29 @@ private:
         const ir::Ref   byte_ty   = make_int_type(8, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_bi");
         const TempCell  bound     = make_temp_cell(i32, "stream_bn");
-        const ir::Index bound_lv  = bound.lv(b, l);
+        const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(b.unary(T::StrLen, str, l), i32, true, l);
-        b.binary(T::Store, bound_lv, bound_val, l);
-        const ir::Index idx_lv   = idx.lv(b, l);
+        b.store(bound_lv, bound_val, l);
+        const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.binary(T::Store, idx_lv, idx_init, l);
+        b.store(idx_lv, idx_init, l);
 
         b.open_region();
-        const ir::Index      cur  = b.unary(T::Load, idx.lv(b, l), l);
-        const ir::Index      lim  = b.unary(T::Load, bound.lv(b, l), l);
+        const ir::Index      cur  = b.load(idx.lv(b, l), l);
+        const ir::Index      lim  = b.load(bound.lv(b, l), l);
         const ir::Index      pred = b.binary(T::SLt, cur, lim, l);
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        body(b.convert(b.binary(T::StrGetc, str, b.unary(T::Load, idx.lv(b, l), l), l), byte_ty, false, l));
+        body(b.convert(b.binary(T::StrGetc, str, b.load(idx.lv(b, l), l), l), byte_ty, false, l));
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
-        const ir::Index slot = idx.lv(b, l);
-        const ir::Index sc   = b.unary(T::Load, idx.lv(b, l), l);
+        const ir::Place slot = idx.lv(b, l);
+        const ir::Index sc   = b.load(idx.lv(b, l), l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, sc, one, l);
-        b.binary(T::Store, slot, next, l);
+        b.store(slot, next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
@@ -5084,13 +5096,11 @@ private:
                     break;
                 case StreamChunk::Kind::Elems:
                     if (c.elem_is_str) {
-                        emit_stream_elem_loop(c, b, l, [&](ir::Index elem) {
-                            emit_stream_byte_loop(
-                              b.unary(T::Load, elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
+                        emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+                            emit_stream_byte_loop(b.load(elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
                         });
                     } else {
-                        emit_stream_elem_loop(
-                          c, b, l, [&](ir::Index elem) { split(b.unary(T::Load, elem, l), c.width); });
+                        emit_stream_elem_loop(c, b, l, [&](ir::Place elem) { split(b.load(elem, l), c.width); });
                     }
                     break;
             }
@@ -5102,13 +5112,13 @@ private:
                                    ir::Builder&                 b,
                                    ir::SourceLoc                l);
 
-    void stream_fill_queue(ir::Index                    dst,
+    void stream_fill_queue(ir::Place                    dst,
                            std::span<const StreamChunk> chunks,
                            ir::Ref                      qty,
                            ir::Builder&                 b,
                            ir::SourceLoc                l);
 
-    void stream_fill_dynarr(ir::Index                    dst,
+    void stream_fill_dynarr(ir::Place                    dst,
                             std::span<const StreamChunk> chunks,
                             ir::Ref                      aty,
                             ir::Builder&                 b,
@@ -5165,7 +5175,7 @@ private:
                             ir::SourceLoc        l,
                             const IntraNbTiming* nbt = nullptr);
 
-    void unpack_stream_agg(ir::Index            lv,
+    void unpack_stream_agg(ir::Place            lv,
                            ir::Ref              ty,
                            StreamUnpack&        u,
                            ir::Inst::Tag        tag,
@@ -5213,7 +5223,7 @@ private:
                              ir::Builder&            b,
                              ir::SourceLoc           l);
 
-    ir::Index inside_fixed_array_pred(ir::Index               base,
+    ir::Index inside_fixed_array_pred(ir::Place               base,
                                       const slang::ast::Type& arr,
                                       ir::Index               sel,
                                       ir::Ref                 ty,
@@ -5230,7 +5240,7 @@ private:
 
     ir::Index lower_inside(const InsideExpression& e, ir::Builder& b);
 
-    ir::Index lower_range_select(const RangeSelectExpression& rs, ir::Index base, ir::Builder& b, ir::SourceLoc l);
+    ir::Place lower_range_select(const RangeSelectExpression& rs, ir::Place base, ir::Builder& b, ir::SourceLoc l);
 
     static bool is_indexed_array_slice(const Expression& e);
 
@@ -5243,30 +5253,30 @@ private:
     ir::Index elem_coord_const(const ir::Type& t, uint32_t pos, ir::Builder& b, ir::SourceLoc l);
 
     void emit_indexed_slice_copy(const RangeSelectExpression& rs,
-                                 ir::Index                    other,
+                                 ir::Place                    other,
                                  bool                         into_slice,
                                  ir::Inst::Tag                tag,
                                  ir::Builder&                 b,
                                  ir::SourceLoc                l);
 
-    ir::Index materialize_indexed_slice(const RangeSelectExpression& rs, ir::Builder& b, ir::SourceLoc l);
+    ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_array_operand(const Expression& e, ir::Builder& b);
+    ir::Place lower_array_operand(const Expression& e, ir::Builder& b);
 
-    ir::Index array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
+    ir::Place array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
 
     static bool is_array_lvalue_shape(const Expression& e);
 
     bool array_copy_may_overlap(const Expression& dst, const Expression& src);
 
-    ir::Index array_copy_source(const Expression& dst,
+    ir::Place array_copy_source(const Expression& dst,
                                 const Expression& src,
                                 ir::Ref           ty,
                                 ir::Builder&      b,
                                 ir::SourceLoc     l);
 
-    ir::Index lower_packed_element_lvalue(const ElementSelectExpression& es,
-                                          ir::Index                      base,
+    ir::Place lower_packed_element_lvalue(const ElementSelectExpression& es,
+                                          ir::Place                      base,
                                           ir::Builder&                   b,
                                           ir::SourceLoc                  l);
 
@@ -5276,7 +5286,7 @@ private:
 
     void check_union_tag(const MemberAccessExpression& ma,
                          const FieldSymbol&            field,
-                         ir::Index                     base,
+                         ir::Place                     base,
                          Access                        access,
                          ir::Builder&                  b,
                          ir::SourceLoc                 l);
@@ -5373,9 +5383,9 @@ private:
                                 ir::SourceLoc                           rloc,
                                 ir::Builder&                            b);
 
-    ir::Index lower_member_lvalue(const MemberAccessExpression& ma, ir::Builder& b, ir::SourceLoc l, Access access);
+    ir::Place lower_member_lvalue(const MemberAccessExpression& ma, ir::Builder& b, ir::SourceLoc l, Access access);
 
-    ir::Index lower_lvalue(const Expression& expr, ir::Builder& b, Access access);
+    ir::Place lower_lvalue(const Expression& expr, ir::Builder& b, Access access);
 
     uint64_t const_uint(const Expression& e, std::string_view what);
 
@@ -5558,9 +5568,9 @@ private:
 
     bool box_is_notified(ir::Ref cls) const;
 
-    ir::Index box_field_lvalue(ir::Index handle, ir::Ref cls, ir::Builder& b, ir::SourceLoc l);
+    ir::Place box_field_lvalue(ir::Index handle, ir::Ref cls, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index boxed_lvalue(const FnCtx::Boxed& bx, ir::Builder& b, ir::SourceLoc l);
+    ir::Place boxed_lvalue(const FnCtx::Boxed& bx, ir::Builder& b, ir::SourceLoc l);
 
     bool is_boxed_symbol(const ValueSymbol& vs) const;
 
@@ -5623,7 +5633,7 @@ private:
     // constant folded earlier by slang). Nullopt outside such a slice's bounds;
     // scoped by Restore, never assigned bare.
     struct QueueDollarCtx {
-        ir::Index src;
+        ir::Place src;
         ir::Ref   qty;
     };
 
@@ -5735,9 +5745,9 @@ private:
 
     void declare_storage(const VariableSymbol& vs, bool force_frame);
 
-    ir::Index value_lvalue(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l);
+    ir::Place value_lvalue(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index agg_return_operand(const Expression& src, ir::Builder& b, ir::SourceLoc l);
+    ir::Place agg_return_operand(const Expression& src, ir::Builder& b, ir::SourceLoc l);
 
     void lower_break(const Statement& stmt, ir::Builder& b);
 
@@ -5888,7 +5898,7 @@ private:
                      std::vector<ir::Ref>&    param_types,
                      std::vector<ir::ArgDir>& arg_dirs);
 
-    ir::Index class_member_lvalue(ir::Index                 handle_val,
+    ir::Place class_member_lvalue(ir::Index                 handle_val,
                                   const slang::ast::Symbol& prop,
                                   ir::Ref                   class_ref,
                                   ir::Builder&              b,
@@ -5916,11 +5926,11 @@ private:
                                        bool                               monitor);
 
     // The frame cell a `return expr` stages an aggregate in and hands the caller.
-    ir::Index ret_var_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b);
+    ir::Place ret_var_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b);
 
     // The function's implicit return variable (LRM 13.4.1): what a bare `return;`
     // and the end of the body hand the caller.
-    ir::Index implicit_return_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b);
+    ir::Place implicit_return_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b);
 
     void build_function(const SubroutineSymbol& sub, ir::FunctionId id);
 
@@ -5965,18 +5975,18 @@ private:
 
     void emit_rand_assign(const RandProp&  p,
                           const ClassRand& rd,
-                          ir::Index        body,
+                          ir::Place        body,
                           ir::Ref          class_ref,
                           ir::Builder&     b,
                           ir::SourceLoc    l);
 
-    void emit_rand_value(ir::Index               lv,
+    void emit_rand_value(ir::Place               lv,
                          const slang::ast::Type& ty,
                          const RandDraw&         draw,
                          ir::Builder&            b,
                          ir::SourceLoc           l);
 
-    void emit_rand_recurse(ir::Index lv, const slang::ast::ClassType& pointee, ir::Builder& b, ir::SourceLoc l);
+    void emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index emit_rand_scalar(const slang::ast::Type& ty,
                                ir::Ref                 target,
@@ -6020,8 +6030,12 @@ private:
 
     std::optional<ir::Index> lower_weak_method(const CallExpression& call, const SubroutineSymbol& sub, ir::Builder& b);
 
-    void emit_mbx_message_arrived(ir::Index get_head, ir::Index get_tail, ir::Index peek_head,
-                                  ir::Index peek_tail, ir::Builder& b, ir::SourceLoc l);
+    void emit_mbx_message_arrived(ir::Place     get_head,
+                                  ir::Place     get_tail,
+                                  ir::Place     peek_head,
+                                  ir::Place     peek_tail,
+                                  ir::Builder&  b,
+                                  ir::SourceLoc l);
 
     // The park / retest / leave loop every blocking synchronization method shares:
     // take the fast path when `fast_ok` (nobody queued and the resource available),
@@ -6029,15 +6043,15 @@ private:
     // head and `ready()` holds, then leave the queue -- handing off to the new head,
     // since one `put` can satisfy several waiters. The node stays linked across an
     // unsatisfied retest, which is what preserves arrival order.
-    template <typename Ready>
+    template<typename Ready>
     void emit_sync_park_loop(uint32_t                      site,
-                             std::span<const ir::Index, 2> qwords_,
+                             std::span<const ir::Place, 2> qwords_,
                              ir::Index                     queue_empty,
                              Ready&&                       ready,
                              bool                          require_head,
                              ir::Builder&                  b,
                              ir::SourceLoc                 l) {
-        const std::array<ir::Index, 2> qw{ qwords_[0], qwords_[1] };
+        const std::array<ir::Place, 2> qw{ qwords_[0], qwords_[1] };
         const ir::Index fast = b.binary(ir::Inst::Tag::Land, queue_empty, ready(), l);
         b.open_region();
         {
@@ -6072,7 +6086,7 @@ private:
         b.cond(fast, fast_r, slow, l);
     }
 
-    std::optional<ir::Index> lower_user_call(const CallExpression& call, ir::Builder& b);
+    std::optional<ir::Operand> lower_user_call(const CallExpression& call, ir::Builder& b);
 
     void lower_task_call(const CallExpression&    call,
                          const SubroutineSymbol&  sub,
@@ -6283,7 +6297,7 @@ private:
     // formal's value, the actual lvalue to write at completion, and the types to
     // coerce across (formal -> actual).
     struct CopyOutArg {
-        ir::Index               temp;
+        ir::Place               temp;
         const Expression*       actual;
         ir::Ref                 actual_ty;
         const slang::ast::Type* formal_ty;
@@ -6298,14 +6312,14 @@ private:
         bool is_container = false;
     };
 
-    std::vector<ir::Index> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
-                                           std::span<const Expression* const>           actuals,
-                                           std::vector<CopyOutArg>&                     outs,
-                                           ir::Builder&                                 b,
-                                           ir::SourceLoc                                l,
-                                           const std::optional<CtorThis>& recv = std::nullopt);
+    std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
+                                             std::span<const Expression* const>           actuals,
+                                             std::vector<CopyOutArg>&                     outs,
+                                             ir::Builder&                                 b,
+                                             ir::SourceLoc                                l,
+                                             const std::optional<CtorThis>&               recv = std::nullopt);
 
-    ir::Index agg_input_actual(const Expression& src, ir::Ref pty, ir::Builder& b, ir::SourceLoc l);
+    ir::Place agg_input_actual(const Expression& src, ir::Ref pty, ir::Builder& b, ir::SourceLoc l);
 
     void emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builder& b, ir::SourceLoc l);
 
@@ -6313,22 +6327,22 @@ private:
 
     bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
 
-    void emit_container_place_copy(ir::Index     dst,
+    void emit_container_place_copy(ir::Place     dst,
                                    ir::Ref       dst_ty,
-                                   ir::Index     src,
+                                   ir::Place     src,
                                    ir::Ref       src_ty,
                                    ir::Builder&  b,
                                    ir::SourceLoc l);
 
-    void emit_place_copy(ir::Index dst, ir::Index src, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
+    void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
 
     bool is_whole_ref_actual(const Expression& a);
 
-    ir::Index lower_ref_actual(const Expression& actual, ir::Builder& b);
+    ir::Place lower_ref_actual(const Expression& actual, ir::Builder& b);
 
-    ir::Index make_arg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l);
+    ir::Place make_arg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index make_canonical_agg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l);
+    ir::Place make_canonical_agg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l);
 
     ir::Module& module_;
     // Scope tree of the top instance this Lowerer walks, handed to the module in
