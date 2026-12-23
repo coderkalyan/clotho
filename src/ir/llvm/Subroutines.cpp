@@ -1150,12 +1150,12 @@ void BodyEmitter::lower_task(FunctionId id) {
     frame_     = b_.CreateAlloca(frame_ty_, nullptr, "frame");
     sched_ptr_ = b_.CreateAlloca(sched_word_ty(), nullptr, "task_sched");
     // LRM 16.4.2. Read in the ramp while the caller is running; republish after each park.
-    llvm::Value* gen_cell = nullptr;
     if (decls_.gen_gv != nullptr && design_.fn_needs_gen(id)) {
         gen_slot_ = b_.CreateAlloca(raw_ptr_ty(), nullptr, "gen");
         llvm::Value* init;
         if (f.is_fork_child && design_.facts_.fn_report[static_cast<uint32_t>(id)] != 0) {
-            gen_cell = init = b_.CreateCall(RUNTIME_FN(rt_gen_cell_alloc), {});
+            init           = b_.CreateCall(RUNTIME_FN(rt_gen_cell_alloc), {});
+            owns_gen_cell_ = true;
         } else if (f.is_fork_child || design_.gen_root_[static_cast<uint32_t>(id)] != 0) {
             init = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
         } else {
@@ -1215,7 +1215,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     if (gc_frame) {
         emit_gc_frame_unlink();
     }
-    if (gen_cell != nullptr) {
+    if (owns_gen_cell_) {
         // The child ends: its pending reports can no longer be flushed and mature.
         b_.CreateCall(RUNTIME_FN(rt_gen_cell_free), { b_.CreateLoad(raw_ptr_ty(), gen_slot_) });
     }

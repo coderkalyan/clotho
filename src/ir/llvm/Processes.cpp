@@ -394,10 +394,12 @@ void BodyEmitter::emit_disable_poll() {
     }
 }
 
-// Whether a `disable` of `blk` ends this thread (LRM 9.7, 9.6.3). True when the block is the
-// entire thread body. A self-disable counts equally.
+// Whether a `disable` of `blk` ends this thread (LRM 9.7, 9.6.3) and the thread has a state that
+// records it (disable_kill_landing). True when the block is the entire thread body. A
+// self-disable counts equally.
 bool BodyEmitter::thread_ends_with_block(Index blk) const {
-    if (!design_.design_uses_status_ || pcb_ == nullptr || !coro_.has_value() || !block_targets_.empty()) {
+    const bool reads_status = design_.design_uses_status_ && pcb_ != nullptr;
+    if ((!reads_status && !owns_gen_cell_) || !coro_.has_value() || !block_targets_.empty()) {
         return false;
     }
     if (!(in_subroutine() ? cur_fn_->is_fork_child : runs_once_)) {
@@ -420,8 +422,14 @@ llvm::BasicBlock* BodyEmitter::disable_kill_landing(size_t j) {
         blk.kill = llvm::BasicBlock::Create(ctx_, "disable.kill", b_.GetInsertBlock()->getParent());
         llvm::IRBuilderBase::InsertPointGuard guard(b_);
         b_.SetInsertPoint(blk.kill);
-        llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
-        b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(kProcAbort)), ctlp);
+        if (design_.design_uses_status_ && pcb_ != nullptr) {
+            llvm::Value* ctlp = pcb_field(pcb_, kPcbCtl);
+            b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), ctlp), b_.getInt32(kProcAbort)), ctlp);
+        }
+        if (owns_gen_cell_) {
+            // LRM 16.4.2: the disabled block is the outermost scope of this process.
+            emit_defer_gen_bump_at(b_.CreateLoad(raw_ptr_ty(), gen_slot_), kGenDisableBump);
+        }
         b_.CreateBr(blk.end);
     }
     return blk.kill;
