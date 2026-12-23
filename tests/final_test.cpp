@@ -10,11 +10,8 @@
 
 using namespace clotho;
 
-// `final` blocks per LRM §9.2.3: run once at the end of simulation, on both the
-// natural-drain and $finish exit paths, after every other process has settled,
-// observing the final design state. Ordering among multiple final blocks is
-// unspecified by the LRM; Clotho runs them in source order (deterministic).
-// Cross-checked against Icarus Verilog.
+// What Clotho does with the rest of time zero after a $finish in a declaration initializer,
+// which the LRM leaves open (9.2.3, 20.2). tests/lrm/final_procedures has the LRM's rules.
 
 namespace {
 
@@ -48,54 +45,7 @@ std::string run_capture(std::string_view source) {
     return out;
 }
 
-// Assert that `source` is rejected with a diagnostic containing `needle`.
-void check_rejected(std::string_view source, std::string_view needle) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    CHECK_MESSAGE(r.diagnostic_text().find(needle) != std::string::npos, r.diagnostic_text());
-}
-
 } // namespace
-
-// A final block runs at end of simulation, after the initial block completes.
-TEST_CASE("final runs once at end of simulation") {
-    CHECK(run_capture(R"(
-        module m;
-            initial $display("initial");
-            final $display("final");
-        endmodule
-    )") == "initial\nfinal\n");
-}
-
-// The final block observes the settled state left by the run, not time-zero
-// values: it sees the last value written to a signal.
-TEST_CASE("final observes the final design state") {
-    CHECK(run_capture(R"(
-        module m;
-            logic [7:0] x;
-            initial begin
-                x = 8'd1;
-                #5 x = 8'd42;
-            end
-            final $display("x=%0d", x);
-        endmodule
-    )") == "x=42\n");
-}
-
-// A final block runs even when the simulation ends via an explicit $finish (the
-// $finish path longjmps out of the drain; the final block still executes).
-TEST_CASE("final runs after an explicit $finish") {
-    CHECK(run_capture(R"(
-        module m;
-            initial begin
-                $display("before finish");
-                $finish;
-                $display("after finish");
-            end
-            final $display("final ran");
-        endmodule
-    )") == "before finish\nfinal ran\n");
-}
 
 // The second instance's initializer must not start once the first has finished
 // the simulation; the first one to run prints once.
@@ -130,43 +80,4 @@ TEST_CASE("final runs once after $finish in a declaration initializer") {
             final $display("final ran");
         endmodule
     )") == "final ran\n");
-}
-
-// Multiple final blocks all run; Clotho orders them in source order.
-TEST_CASE("multiple final blocks run in source order") {
-    CHECK(run_capture(R"(
-        module m;
-            final $display("final A");
-            final $display("final B");
-            final $display("final C");
-        endmodule
-    )") == "final A\nfinal B\nfinal C\n");
-}
-
-// A final block runs after time has advanced through the whole run; it sees the
-// last-scheduled value across timed updates.
-TEST_CASE("final runs after all timed activity completes") {
-    CHECK(run_capture(R"(
-        module m;
-            logic [7:0] c;
-            initial c = 0;
-            initial begin
-                #1 c = c + 1;
-                #1 c = c + 1;
-                #1 c = c + 1;
-            end
-            final $display("count=%0d", c);
-        endmodule
-    )") == "count=3\n");
-}
-
-// A final block is zero-time (LRM 9.2.3): a timing control inside it is illegal.
-// slang diagnoses this at elaboration; Clotho's own guard is defense in depth.
-TEST_CASE("timing control in a final block is rejected") {
-    check_rejected(R"(
-        module m;
-            initial $display("run");
-            final #5 $display("bad");
-        endmodule
-    )", "final");
 }
