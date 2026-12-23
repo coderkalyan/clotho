@@ -482,6 +482,10 @@ private:
                 os_ << "op" << p.op_imm.imm << ", ";
                 ref(p.op_imm.op);
                 break;
+            case Inst::PayloadKind::OpMonitor:
+                os_ << "op" << p.op_monitor.monitor << ", ";
+                ref(p.op_monitor.op);
+                break;
             case Inst::PayloadKind::TimeFormat: {
                 const auto info = ir_.extra_data<TimeFormatInfo>(p.extra);
                 ref(info.units);
@@ -535,7 +539,7 @@ private:
             case Inst::Tag::IfaceSignal: {
                 const IfaceMember m = ir_.extra_data<IfaceMember>(p.op_extra.extra);
                 ref(p.op_extra.op);
-                os_ << "->s" << static_cast<uint32_t>(m.signal) << ")\n";
+                os_ << "->s" << static_cast<uint32_t>(m.signal.rep) << ")\n";
                 break;
             }
             case Inst::Tag::MemberSelect: {

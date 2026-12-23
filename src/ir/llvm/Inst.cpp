@@ -1691,8 +1691,7 @@ llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
 }
 
 void BodyEmitter::lower_string_concat(Index i) {
-    std::array<Index, 4> scratch;
-    const auto           parts  = ir_->operands(i, scratch);
+    const auto           parts  = ir_->region(ir_->extra_data<ExtraSlice>(ir_->payload(i).extra));
     const auto           n      = static_cast<uint32_t>(parts.size());
     auto*                arr_ty = llvm::ArrayType::get(llvm::PointerType::getUnqual(ctx_), n);
     llvm::Value*         arr    = b_.CreateAlloca(arr_ty, nullptr, "str.parts");
