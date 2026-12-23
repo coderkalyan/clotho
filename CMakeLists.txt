@@ -641,6 +641,7 @@ add_library(clotho_ir_core STATIC
   src/ir/SinkEager.cpp
   src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
+  src/ir/plan/InstanceTree.cpp
   src/ir/Builder.cpp
   src/ir/Printer.cpp
   src/ir/NeverZ.cpp

@@ -763,15 +763,15 @@ struct Copy {
 };
 
 Copy as_copy(const ir::Ir& ir) {
-    Copy      c;
-    ir::Index store{};
-    size_t    stores = 0;
+    Copy                      c;
+    std::optional<Assignment> store;
+    size_t                    stores = 0;
     for (uint32_t i = 0; i < ir.inst_count(); ++i) {
         const auto ix = static_cast<ir::Index>(i);
         const auto t  = ir.tag(ix);
-        if (t == ir::Inst::Tag::Store || t == ir::Inst::Tag::StoreNb) {
+        if (const std::optional<Assignment> as = as_assignment(ir, ix)) {
             ++stores;
-            store = ix;
+            store = as;
         } else if (t == ir::Inst::Tag::Cond || t == ir::Inst::Tag::Switch || t == ir::Inst::Tag::Loop) {
             return c; // guarded: not a plain connection
         }
@@ -779,12 +779,12 @@ Copy as_copy(const ir::Ir& ir) {
     if (stores != 1) {
         return c;
     }
-    const ir::LvalueRoot lv = ir::lvalue_root(ir, ir.payload(store).binary.l);
+    const ir::LvalueRoot lv = ir::lvalue_root(ir, store->place);
     if (ir.tag(lv.root) != ir::Inst::Tag::Signal) {
         return c;
     }
-    c.lhs     = ir.payload(store).binary.l;
-    c.rhs     = ir.payload(store).binary.r;
+    c.lhs     = store->place;
+    c.rhs     = store->value;
     c.lhs_sig = ir.payload(lv.root).signal;
 
     ir::Index r = c.rhs;
@@ -798,6 +798,12 @@ Copy as_copy(const ir::Ir& ir) {
     c.valid = true;
 
     return c;
+}
+
+// Whether the language has the assignment `i`: IEEE 1364-2005 assigns an array one element at a
+// time.
+bool can_write(Target target, const ir::Ir& ir, ir::Index i) {
+    return target != Target::V2005 || ir.tag(i) != ir::Inst::Tag::AggCopy;
 }
 
 // Print a region tree as statements, verbatim.
@@ -814,13 +820,19 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
         const ir::Inst::Payload& p = ir.payload(i);
         switch (ir.tag(i)) {
             case ir::Inst::Tag::Store:
+            case ir::Inst::Tag::AggCopy:
             case ir::Inst::Tag::StoreNb: {
+                const Assignment as = *as_assignment(ir, i);
+                if (!can_write(render.target(), ir, i)) {
+                    render.decline(ir.tag(i));
+                    return false;
+                }
                 indent(os, ind);
-                render.emit(os, ir, p.binary.l, kPrimary);
+                render.emit(os, ir, as.place, kPrimary);
                 // The assignment kind is the opcode's, not the context's: a process
                 // may mix blocking and nonblocking, and a function only ever blocks.
-                os += ir.tag(i) == ir::Inst::Tag::StoreNb ? " <= " : " = ";
-                render.emit(os, ir, p.binary.r, kLowest);
+                os += as.nonblocking ? " <= " : " = ";
+                render.emit(os, ir, as.value, kLowest);
                 os += ";\n";
                 if (!render.ok()) {
                     return false;
@@ -936,8 +948,7 @@ bool emit_stmts(std::string& os, Renderer& render, const ir::Ir& ir, std::span<c
                 // a `while`; a cond region that ASSIGNS cannot be spelled that way,
                 // and is declined rather than approximated.
                 for (const ir::Index c : ir.region(info.cond)) {
-                    const ir::Inst::Tag t = ir.tag(c);
-                    if (t == ir::Inst::Tag::Store || t == ir::Inst::Tag::StoreNb) {
+                    if (as_assignment(ir, c)) {
                         render.decline(ir::Inst::Tag::Loop);
                         return false;
                     }
@@ -1482,11 +1493,16 @@ void emit_process(std::string&                    os,
             const auto off = static_cast<uint32_t>(pool.size());
             guard_atoms(result->guards, st.guard, pool);
             items.push_back(
-              { off, static_cast<uint32_t>(pool.size() - off), st.value, proc.ir.payload(st.store).binary.l });
+              { off, static_cast<uint32_t>(pool.size() - off), st.value, as_assignment(proc.ir, st.store)->place });
         }
         const size_t mark = os.size();
         render.clear();
         emit_tree(os, render, proc.ir, pool, items, 0, 2, { sig, nb ? "<=" : "=", edge });
+        for (const GuardedStore& st : e.stores) {
+            if (!can_write(render.target(), proc.ir, st.store)) {
+                render.decline(proc.ir.tag(st.store));
+            }
+        }
         if (!render.ok()) {
             // Roll the buffer back and say so, rather than leave half a
             // statement behind. This is the whole failure path now: no optional
@@ -1574,10 +1590,11 @@ std::string materialize(const ir::Module& module, const Result* result, SynthCon
     for (const ir::Process& proc : module.processes()) {
         for (uint32_t i = 0; i < proc.ir.inst_count(); ++i) {
             const auto ix = static_cast<ir::Index>(i);
-            if (proc.ir.tag(ix) != ir::Inst::Tag::Store && proc.ir.tag(ix) != ir::Inst::Tag::StoreNb) {
+            const std::optional<Assignment> as = as_assignment(proc.ir, ix);
+            if (!as) {
                 continue;
             }
-            const ir::LvalueRoot lv = ir::lvalue_root(proc.ir, proc.ir.payload(ix).binary.l);
+            const ir::LvalueRoot lv = ir::lvalue_root(proc.ir, as->place);
             if (proc.ir.tag(lv.root) == ir::Inst::Tag::Signal) {
                 written[static_cast<uint32_t>(proc.ir.payload(lv.root).signal)] = true;
             }

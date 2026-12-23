@@ -283,6 +283,39 @@ TEST_CASE("virtual interface: a write through a handle wakes the instance's wait
 // One handle variable naming different instances at different times, which is
 // the whole point of the construct (LRM 25.9: "A single virtual interface
 // variable can thus represent different interface instances").
+// LRM 25.9, 9.4.2: a whole struct or array assigned through a handle changes that instance's
+// variable, and a wait through a handle sees a change made through either.
+TEST_CASE("virtual interface: a whole copy wakes the waiters of the written instance") {
+    CHECK(run_capture(R"(
+typedef struct { int x; int y; } s_t;
+interface ifc;
+  s_t s; int arr[2]; int ns, na;
+  always @(s.x) ns++;
+  always @(arr[0]) na++;
+endinterface
+module top;
+  ifc i0(), i1();
+  virtual ifc v, w;
+  s_t s; int arr[2]; int ws, wa;
+  initial begin
+    v = i1; w = i0;
+    #1 i0.ns = 0; i1.ns = 0; i0.na = 0; i1.na = 0;
+    fork
+      forever begin @(w.s.x); ws++; end
+      forever begin @(w.arr[0]); wa++; end
+    join_none
+    #1 s.x = 1; arr[0] = 1; v.s = s; v.arr = arr;
+    #1 $display("%0d %0d %0d %0d %0d %0d", i0.ns, i1.ns, i0.na, i1.na, ws, wa);
+    i0.s = s; i0.arr = arr;
+    #1 $display("%0d %0d %0d %0d %0d %0d", i0.ns, i1.ns, i0.na, i1.na, ws, wa);
+    s.x = 2; arr[0] = 2; w.s = s; w.arr = arr;
+    #1 $display("%0d %0d %0d %0d %0d %0d", i0.ns, i1.ns, i0.na, i1.na, ws, wa);
+    $finish(0);
+  end
+endmodule
+)") == "0 1 0 1 0 0\n1 1 1 1 1 1\n2 1 2 1 2 2\n");
+}
+
 TEST_CASE("virtual interface: one handle, several instances") {
     const std::string out = run_capture(R"(
         interface ibus; logic [7:0] d; endinterface

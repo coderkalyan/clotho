@@ -484,7 +484,7 @@ TEST_CASE("a 2-state formal and result cross a call as one native iW") {
             endfunction
             function automatic logic [3:0] f4(input logic [3:0] a, output logic [3:0] o, inout bit [7:0] io);
                 o = a;
-                return ~a;
+                return a;
             endfunction
             initial begin
                 bit [3:0] o2;
@@ -503,8 +503,8 @@ TEST_CASE("a 2-state formal and result cross a call as one native iW") {
     CHECK(ir.find("i8 @m.") != std::string::npos);
     CHECK(ir.find(".fn.f2(ptr noalias %ctx, ptr %rng, ptr %proc, i8 %home, i8 %0, i32 %1, ptr %2, ptr "
                   "%3)") != std::string::npos);
-    // A 4-state formal is the i8 plane pair (i4 -> i8 packed, i4 z), an output its
-    // (ptr, ptr), the 2-state inout one pointer; the result is the plane struct.
+    // A 4-state formal that a z reaches is the i8 plane pair (i4 -> i8 packed, i4 z), an
+    // output its (ptr, ptr), the 2-state inout one pointer; the result is the plane struct.
     CHECK(ir.find("{ i8, i4 } @m.") != std::string::npos);
     CHECK(ir.find(".fn.f4(ptr noalias %ctx, ptr %rng, ptr %proc, i8 %home, i8 %0, i4 %1, ptr "
                   "%2, ptr %3, ptr %4)") != std::string::npos);
