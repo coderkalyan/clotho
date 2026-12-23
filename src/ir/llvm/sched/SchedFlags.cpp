@@ -102,8 +102,8 @@ void DesignEmitter::relayout_local_nets() {
     while (!work.empty()) {
         const InstanceScope* s = work.back();
         work.pop_back();
-        if (s->id < anchor_of_scope_.size() && anchor_of_scope_[s->id] != SignalSlot::no_anchor) {
-            build_scope_struct(*s, anchor_of_scope_[s->id]);
+        if (const uint32_t a = tree_.of_scope(s->id); a != InstanceTree::none) {
+            build_scope_struct(*s, a);
         }
         for (const InstanceScope& c : s->children) {
             work.push_back(&c);

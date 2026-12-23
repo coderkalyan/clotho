@@ -60,7 +60,7 @@ ZLeaves::Range ZLeaves::place(const Ir& body, std::optional<FunctionId> fn, Inde
         case Inst::Tag::Call:
             return result(body.extra_data<CallInfo>(p.extra).func);
         case Inst::Tag::IfaceSignal: {
-            Range r = signal(body.extra_data<IfaceMember>(p.op_extra.extra).signal);
+            Range r = signal(body.extra_data<IfaceMember>(p.op_extra.extra).signal.rep);
             r.kind  = Range::Kind::Interface;
             return r;
         }

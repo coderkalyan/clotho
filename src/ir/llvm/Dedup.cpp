@@ -30,12 +30,11 @@ void DesignEmitter::report_dedup_stat() {
     std::vector<std::pair<uint32_t, Key>>                proc_keys;
     std::vector<uint8_t>                                 buf;
     for (const Process& p : all) {
-        if (p.scope == Process::no_scope || p.scope >= anchor_of_scope_.size() ||
-            anchor_of_scope_[p.scope] == SignalSlot::no_anchor) {
+        if (process_anchor(p) == SignalSlot::no_anchor) {
             continue;
         }
         ++attributed;
-        const Anchor& home = anchors_[anchor_of_scope_[p.scope]];
+        const Anchor& home = anchors_[process_anchor(p)];
         if (ty_uses[home.ty] < 2) {
             continue;
         }
@@ -231,8 +230,8 @@ void DesignEmitter::report_unit_code(const std::vector<llvm::Function*>& group_f
             ++unanchored;
             continue;
         }
-        const uint32_t unit = anchors_[aid].unit;
-        if (unit == InstanceScope::no_unit || unit_instances_.at(unit) < 2) {
+        const uint32_t unit = tree_[aid].decl.unit;
+        if (tree_.unit_size(aid) < 2) {
             continue;
         }
         unit_groups.insert((static_cast<uint64_t>(unit) << 32) | sched_state_.group_unit_ordinal[g]);
@@ -262,13 +261,13 @@ void DesignEmitter::report_unit_code(const std::vector<llvm::Function*>& group_f
     ankerl::unordered_dense::set<uint64_t>        unit_subs;
     ankerl::unordered_dense::set<llvm::Function*> emitted_subs;
     uint64_t                                      instance_subs = 0, tasks = 0;
-    for (uint32_t f = 0; f < subroutine_home_.size(); ++f) {
-        const SubroutineHome home = subroutine_home_[f];
+    for (uint32_t f = 0; f < fn_decls_.size(); ++f) {
+        const InstanceTree::Home home = tree_.function_home(static_cast<FunctionId>(f));
         const Function&      fu   = mod_.function(static_cast<FunctionId>(f));
-        if (home.anchor == SignalSlot::no_anchor || fu.is_dpi || unit_instances_.at(anchors_[home.anchor].unit) < 2) {
+        if (home.instance == InstanceTree::none || fu.is_dpi || tree_.unit_size(home.instance) < 2) {
             continue;
         }
-        unit_subs.insert((static_cast<uint64_t>(anchors_[home.anchor].unit) << 32) | home.ordinal);
+        unit_subs.insert((static_cast<uint64_t>(tree_[home.instance].decl.unit) << 32) | home.ordinal);
         emitted_subs.insert(fn_decls_[f]);
         ++instance_subs;
         tasks += fu.is_task ? 1 : 0;
@@ -435,15 +434,15 @@ void DesignEmitter::verify_shared_group(uint32_t g, SharedBody& rep) {
                                     "lowers for itself\n  group {}{}, lowered once for '{}' and run by '{}' too\n{}"
                                     "  a fact of one instance is baked into code the others run: move it into the "
                                     "instance record, or taint the lowering (DesignEmitter::taint)",
-                                    unit, a.name, sched_state_.group_unit_ordinal[g], at, anchors_[rep.anchor].name,
-                                    a.name, differs),
+                                    unit, a.inst.path, sched_state_.group_unit_ordinal[g], at, tree_[rep.anchor].path,
+                                    a.inst.path, differs),
                         first.span };
 }
 
 void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedBody& rep) {
     const auto    started = std::chrono::steady_clock::now();
     const auto    id      = static_cast<FunctionId>(f);
-    const Anchor& a       = anchors_[subroutine_home_[f].anchor];
+    const Anchor& a       = anchors_[tree_.function_home(static_cast<FunctionId>(f)).instance];
     std::string   differs;
     {
         const ScratchLowering scratch(*this);
@@ -472,8 +471,8 @@ void DesignEmitter::verify_shared_subroutine(uint32_t f, SharedBody& rep) {
                                     "  a fact of one instance is baked into code the others run: move it into the "
                                     "instance record, add it to the family key (DesignEmitter::subroutine_key), or taint "
                                     "the lowering (DesignEmitter::taint)",
-                                    unit, a.name, fu.is_task ? "task" : "function", fu.name, at,
-                                    anchors_[rep.anchor].name, a.name, differs),
+                                    unit, a.inst.path, fu.is_task ? "task" : "function", fu.name, at,
+                                    tree_[rep.anchor].path, a.inst.path, differs),
                         fu.span };
 }
 

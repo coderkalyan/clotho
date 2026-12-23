@@ -1607,7 +1607,7 @@ llvm::GlobalVariable* Emitter::disable_table(llvm::GlobalVariable*& gv,
 }
 
 llvm::Value* BodyEmitter::disable_target_value(uint32_t t) {
-    const auto [owner, ordinal] = design_.disable_owner_.at(t);
+    const auto [owner, ordinal] = design_.tree_.disable_home(t);
     if (owner == SignalSlot::no_anchor) {
         return b_.getInt32(t);
     }

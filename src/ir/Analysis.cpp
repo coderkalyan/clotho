@@ -928,7 +928,7 @@ struct ValueSweep {
                 // The member's representative signal; the vif join spreads the bits
                 // to every instance the handle may name.
                 const auto s =
-                  static_cast<uint32_t>(ir.extra_data<IfaceMember>(ir.payload(root).op_extra.extra).signal);
+                  static_cast<uint32_t>(ir.extra_data<IfaceMember>(ir.payload(root).op_extra.extra).signal.rep);
                 if (rhs_x) {
                     mark(sig_x[s]);
                 }
@@ -942,9 +942,6 @@ struct ValueSweep {
     }
 
     // Conservative may-x of a value-producing op: x if any operand is x or z.
-    // Uses for_each_operand, not operands(), so the six tags whose operands do
-    // not all fit one span are covered too -- InsideSet is value-producing and
-    // reads its members through that tail.
     uint8_t operand_x(const Ir& ir, Index i) const {
         uint8_t x = 0;
         ir.for_each_operand(i, [&](Index op) { x |= x_of(op) | z_of(op); });
@@ -1008,10 +1005,7 @@ struct ValueSweep {
             const Inst::Payload& p = ir.payload(i);
             // NOTE: the may-x default is applied per arm, NOT here, because the
             // x/z rule differs per tag -- so only the arms whose result is the
-            // OR of their operands call operand_x. This is a semantic split, not
-            // a safety one: Ir::operands is sound for every tag (it used to
-            // decode any Extra payload as an ExtraSlice, fabricating a span on
-            // tags like MonitorSet whose record is a StrobePendInfo).
+            // OR of their operands call operand_x.
 
             switch (ir.tag(i)) {
                 case Inst::Tag::Constant:
@@ -1385,9 +1379,7 @@ struct ValueSweep {
 
                 // The `inside` operator (LRM 11.4.13): wildcard-equality tests
                 // against the member values and range endpoints, so it is x
-                // exactly when an operand is. Reachable only because
-                // for_each_operand sees the members; operands() alone would
-                // under-approximate, which is why this used to be a hard 1.
+                // exactly when an operand is.
                 case Inst::Tag::InsideSet:
                     val_x[raw] = operand_x(ir, i);
                     break;
@@ -1550,11 +1542,8 @@ struct ValueSweep {
                     // Writes its target from clean ASCII digits, or 'bx on an
                     // illegal character (LRM 21.6 says "'bx", never z), so it seeds
                     // x but not z. The status result itself is definite.
-                    std::array<Index, 4> scratch{};
-                    for (const Index out : ir.operands(i, scratch)) {
-                        if (storage_four_state(ir, fn, out)) {
-                            store_into(ir, fn, out, false, true);
-                        }
+                    if (storage_four_state(ir, fn, p.op_extra.op)) {
+                        store_into(ir, fn, p.op_extra.op, false, true);
                     }
                     val_x[raw] = 0;
                     break;
@@ -2224,8 +2213,8 @@ std::vector<bool> collect_vif_nba(const Module& m) {
             const LvalueRoot r =
               lvalue_root(ir, deferred || gated || handle ? ir.payload(idx).op_extra.op : ir.payload(idx).binary.l);
             if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
-                vif_nba[static_cast<uint32_t>(ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal)] =
-                  true;
+                vif_nba[static_cast<uint32_t>(
+                  ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal.rep)] = true;
                 any = true;
                 continue;
             }

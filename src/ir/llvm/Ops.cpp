@@ -1585,8 +1585,7 @@ private:
 Plane BodyEmitter::lower_concat(Index i) {
     const uint32_t       w    = type_of(i).width;
     const bool           four = type_of(i).four_state;
-    std::array<Index, 4> scratch;
-    const auto           parts = ir_->operands(i, scratch);
+    const auto           parts = ir_->region(ir_->extra_data<ExtraSlice>(ir_->payload(i).extra));
     assert(!parts.empty());
 
     size_t live = 0;

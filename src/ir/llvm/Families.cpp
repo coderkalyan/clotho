@@ -10,19 +10,6 @@ static constexpr EdgeKind kNamedEdges = EdgeKind::StaticCalls | EdgeKind::Pend |
 
 void DesignEmitter::plan_subroutines() {
     const auto nf = static_cast<uint32_t>(mod_.function_count());
-    subroutine_home_.assign(nf, SubroutineHome{});
-    unit_instances_.clear();
-    for (uint32_t a = 0; a < anchors_.size(); ++a) {
-        const Anchor& an = anchors_[a];
-        if (an.unit == InstanceScope::no_unit) {
-            continue;
-        }
-        ++unit_instances_[an.unit];
-        for (uint32_t k = 0; k < an.fn_locals.size(); ++k) {
-            subroutine_home_[static_cast<uint32_t>(an.fn_locals[k])] = SubroutineHome{ .anchor = a, .ordinal = k };
-        }
-    }
-
     std::vector<std::vector<uint32_t>> callees(nf);
     {
         std::vector<FunctionId> named;
@@ -127,14 +114,14 @@ std::string DesignEmitter::subroutine_symbol(const Function& f, std::string_view
 // callees were lowered apart do not match.
 std::vector<uint64_t> DesignEmitter::subroutine_key(uint32_t f, const std::vector<uint32_t>& scc) const {
     const auto           id   = static_cast<FunctionId>(f);
-    const SubroutineHome home = subroutine_home_[f];
-    const auto           code = code_key(home.anchor);
-    std::vector<uint64_t> key{ anchors_[home.anchor].unit, home.ordinal, code.size() };
+    const InstanceTree::Home home = tree_.function_home(static_cast<FunctionId>(f));
+    const auto           code = code_key(home.instance);
+    std::vector<uint64_t> key{ tree_[home.instance].decl.unit, home.ordinal, code.size() };
     key.insert(key.end(), code.begin(), code.end());
     key.push_back(queries_->is_reactive_home_fn(id) ? 1 : 0);
     key.push_back(queries_->is_shared_home_fn(id) ? 1 : 0);
     key.push_back(queries_->fn_owns_rng(static_cast<FunctionId>(f)) ? 1 : 0);
-    key.push_back(program_exit_relation(id, home.anchor));
+    key.push_back(program_exit_relation(id, home.instance));
     std::vector<FunctionId> callees;
     queries_->call_graph().callees(id, kNamedEdges, callees);
     for (const FunctionId c : callees) {
@@ -190,12 +177,12 @@ void DesignEmitter::lower_subroutines() {
         }
         const auto      id   = static_cast<FunctionId>(f);
         const Function& fu   = mod_.function(id);
-        const uint32_t  anch = subroutine_home_[f].anchor;
+        const uint32_t  anch = tree_.function_home(static_cast<FunctionId>(f)).instance;
         if (fu.is_dpi) {
             continue; // a declaration of native code: nothing to lower
         }
         env_ = subroutine_env(id);
-        const bool many = anch != SignalSlot::no_anchor && unit_instances_.at(anchors_[anch].unit) >= 2;
+        const bool many = anch != SignalSlot::no_anchor && tree_.unit_size(anch) >= 2;
         if (!many || !config_.dedup) {
             keep(lower_subroutine(id));
             continue;
@@ -235,9 +222,9 @@ void DesignEmitter::lower_subroutines() {
 // family when they all belong to that instance: the cycle's key is its members' keys in unit
 // order. Any other cycle is lowered member by member.
 void DesignEmitter::lower_cycle(std::vector<uint32_t> members) {
-    const auto anchor_of = [&](uint32_t m) { return subroutine_home_[m].anchor; };
+    const auto anchor_of = [&](uint32_t m) { return tree_.function_home(static_cast<FunctionId>(m)).instance; };
     const uint32_t anch  = anchor_of(members.front());
-    bool           share = config_.dedup && anch != SignalSlot::no_anchor && unit_instances_.at(anchors_[anch].unit) >= 2;
+    bool           share = config_.dedup && anch != SignalSlot::no_anchor && tree_.unit_size(anch) >= 2;
     for (const uint32_t m : members) {
         share = share && anchor_of(m) == anch && !mod_.function(static_cast<FunctionId>(m)).is_dpi;
     }
@@ -249,7 +236,7 @@ void DesignEmitter::lower_cycle(std::vector<uint32_t> members) {
             }
             env_ = subroutine_env(id);
             keep(lower_subroutine(id));
-            if (anchor_of(m) != SignalSlot::no_anchor && unit_instances_.at(anchors_[anchor_of(m)].unit) >= 2) {
+            if (anchor_of(m) != SignalSlot::no_anchor && tree_.unit_size(anchor_of(m)) >= 2) {
                 instance_fns_.insert(fn_decls_[m]);
                 ++unshared_subroutines_["calls itself through subroutines of another instance"];
             }
@@ -257,7 +244,7 @@ void DesignEmitter::lower_cycle(std::vector<uint32_t> members) {
         env_ = &root_env_;
         return;
     }
-    std::ranges::sort(members, {}, [&](uint32_t m) { return subroutine_home_[m].ordinal; });
+    std::ranges::sort(members, {}, [&](uint32_t m) { return tree_.function_home(static_cast<FunctionId>(m)).ordinal; });
     std::vector<uint64_t> key{ ~uint64_t{ 0 }, members.size() };
     for (const uint32_t m : members) {
         const auto k = subroutine_key(m, members);

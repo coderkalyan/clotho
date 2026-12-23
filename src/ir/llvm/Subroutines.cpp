@@ -678,8 +678,7 @@ llvm::Function* DesignEmitter::declare_task(FunctionId id) {
 }
 
 uint32_t DesignEmitter::subroutine_anchor(const Function& f) const {
-    return f.scope != Process::no_scope && f.scope < anchor_of_scope_.size() ? anchor_of_scope_[f.scope]
-                                                                              : SignalSlot::no_anchor;
+    return tree_.of_scope(f.scope);
 }
 
 llvm::Value* BodyEmitter::callee_record(FunctionId fid) {
@@ -692,11 +691,11 @@ llvm::Value* BodyEmitter::callee_record(FunctionId fid) {
     }
     if (own_anchor_ != SignalSlot::no_anchor && own_ctx_ != nullptr) {
         Anchor&    a  = design_.anchors_[own_anchor_];
-        const auto it = a.fn_bind_of.find(static_cast<uint32_t>(fid));
-        if (it != a.fn_bind_of.end()) {
+        const auto it = a.inst.fn_extern_at.find(static_cast<uint32_t>(fid));
+        if (it != a.inst.fn_extern_at.end()) {
             LoweredBody& body = design_.recording();
             assert(body.anchor == own_anchor_ && "the imports are the instance's of the body");
-            body.fbinds.resize(a.fn_externs.size(), 0);
+            body.fbinds.resize(a.inst.decl.fn_externs.size(), 0);
             body.fbinds[it->second] = 1;
             return own_field(a.ctx_fbind_base + it->second, llvm::PointerType::getUnqual(ctx_));
         }
@@ -971,7 +970,7 @@ void BodyEmitter::lower_function(FunctionId id) {
     fn_exit_.emplace();
     own_anchor_      = design_.subroutine_anchor(f);
     cur_fn_          = &f;
-    cur_sub_ordinal_ = design_.subroutine_home_[static_cast<uint32_t>(id)].ordinal;
+    cur_sub_ordinal_ = design_.tree_.function_home(id).ordinal;
     // LRM 24.3.1.
     in_reactive_home_fn_ = design_.queries_->is_reactive_home_fn(id);
     cur_program_inst_    = design_.program_exit_owner_of(id);
@@ -1088,7 +1087,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     const Function& f = mod_.function(id);
     coro_.emplace();
     cur_fn_           = &f;
-    cur_sub_ordinal_  = design_.subroutine_home_[static_cast<uint32_t>(id)].ordinal;
+    cur_sub_ordinal_  = design_.tree_.function_home(id).ordinal;
     in_reactive_home_fn_  = design_.queries_->is_reactive_home_fn(id);
     cur_program_inst_     = design_.program_exit_owner_of(id);
     body_home_is_runtime_ = design_.queries_->is_shared_home_fn(id) || design_.queries_->ir_has_expect_wait(f.ir);

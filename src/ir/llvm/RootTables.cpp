@@ -32,14 +32,14 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
                 continue;
             }
             for (uint32_t k = 0; k < a.bind_used.size(); ++k) {
-                const SignalSlot& s = slot_of(a.externs[k]);
+                const SignalSlot& s = slot_of(a.inst.externs[k]);
                 if (a.bind_used[k] != 0 && s.anchor != SignalSlot::no_anchor && anchors_[s.anchor].ctx_gv == nullptr) {
                     ensure_ctx(anchors_[s.anchor]);
                     grew = true;
                 }
             }
             for (uint32_t k = 0; k < a.fbind_used.size(); ++k) {
-                const uint32_t owner = subroutine_anchor(mod_.function(a.fn_externs[k]));
+                const uint32_t owner = subroutine_anchor(mod_.function(a.inst.decl.fn_externs[k]));
                 if (a.fbind_used[k] != 0 && owner != SignalSlot::no_anchor && anchors_[owner].ctx_gv == nullptr) {
                     ensure_ctx(anchors_[owner]);
                     grew = true;
@@ -100,24 +100,24 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
             set(ai, kCtxFirstVcd, b_.getInt32(static_cast<uint32_t>(a.first_vcd)));
         }
         set(ai, a.ctx_name_base, sym(inst_path_global(ai)));
-        for (uint32_t k = 0; k < a.disable_locals.size(); ++k) {
-            set(ai, a.ctx_dis_base + k, b_.getInt32(a.disable_locals[k]));
+        for (uint32_t k = 0; k < a.inst.decl.disable_locals.size(); ++k) {
+            set(ai, a.ctx_dis_base + k, b_.getInt32(a.inst.decl.disable_locals[k]));
         }
-        for (uint32_t k = 0; k < a.cover_locals.size(); ++k) {
-            set(ai, a.ctx_cov_base + k, b_.getInt32(a.cover_locals[k]));
+        for (uint32_t k = 0; k < a.inst.decl.cover_locals.size(); ++k) {
+            set(ai, a.ctx_cov_base + k, b_.getInt32(a.inst.decl.cover_locals[k]));
         }
-        for (uint32_t k = 0; k < a.expect_locals.size(); ++k) {
-            set(ai, a.ctx_expect_base + k, sym(expect_queue(a.expect_locals[k])));
+        for (uint32_t k = 0; k < a.inst.expects.size(); ++k) {
+            set(ai, a.ctx_expect_base + k, sym(expect_queue(a.inst.expects[k])));
         }
-        for (uint32_t k = 0; k < a.dpi_ctx_locals.size(); ++k) {
-            const Function& fn = mod_.function(a.dpi_ctx_locals[k]);
+        for (uint32_t k = 0; k < a.inst.dpi_context_imports.size(); ++k) {
+            const Function& fn = mod_.function(a.inst.dpi_context_imports[k]);
             set(ai, a.ctx_dpi_base + k, b_.getInt32(dpi_scope_of(fn, fn.dpi_scope)));
         }
         for (uint32_t k = 0; k < a.bind_used.size(); ++k) {
             if (a.bind_used[k] == 0) {
                 continue;
             }
-            const SignalSlot& s = slot_of(a.externs[k]);
+            const SignalSlot& s = slot_of(a.inst.externs[k]);
             set(ai, a.ctx_bind_base + 3 * k, storage_address(s));
             set(ai, a.ctx_bind_base + 3 * k + 1,
                 s.anchor != SignalSlot::no_anchor ? static_cast<llvm::Constant*>(sym(anchors_[s.anchor].ctx_gv)) : null);
@@ -127,7 +127,7 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
             if (a.fbind_used[k] == 0) {
                 continue;
             }
-            set(ai, a.ctx_fbind_base + k, sym(anchors_[subroutine_anchor(mod_.function(a.fn_externs[k]))].ctx_gv));
+            set(ai, a.ctx_fbind_base + k, sym(anchors_[subroutine_anchor(mod_.function(a.inst.decl.fn_externs[k]))].ctx_gv));
         }
         for (const Signal sj : anchor_signals_[ai]) {
             if (sj == Signal{ ~0u }) {

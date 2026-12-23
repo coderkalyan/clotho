@@ -754,7 +754,7 @@ protected:
         std::vector<BlockCommit> blocks;
         // The field of the instance's record that holds the id of the first.
         uint32_t first_block_field = ~0u;
-        // Of the instance's imports (Anchor::externs, fn_externs), the ones it goes through.
+        // Of the instance's imports (Instance::externs, InstanceScope::fn_externs), the ones it goes through.
         std::vector<uint8_t> binds;
         std::vector<uint8_t> fbinds;
         // What of the instance is baked into the code, so that no other can run it; else null.

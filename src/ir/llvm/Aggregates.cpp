@@ -554,6 +554,7 @@ llvm::Type* BodyEmitter::copied_ty(const AggCopyInfo& info, const LValueInfo& lv
 }
 
 void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv) {
+    const CtxOverride  ov(*this, dlv.vif_ctx, design_.lvalue_ctx_anchor(dlv));
     llvm::Value* const dst = slot_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv);
     llvm::Type* const  st  = copied_ty(info, dlv);
@@ -577,13 +578,14 @@ void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, cons
           b_.CreateCall(cmp, { dst, src, b_.getInt64(sz) }), b_.getInt32(0));
     }
     b_.CreateMemCpy(dst, al, src, al, sz);
+    vcd_touch_lvalue(dlv);
     if (service) {
         auto* fn   = b_.GetInsertBlock()->getParent();
         auto* svc  = llvm::BasicBlock::Create(ctx_, "aggcopy.svc", fn);
         auto* cont = llvm::BasicBlock::Create(ctx_, "aggcopy.cont", fn);
         b_.CreateCondBr(changed, svc, cont);
         b_.SetInsertPoint(svc);
-        service_any_waiters(dlv.sig);
+        service_signal_container_mutation(dlv.sig);
         b_.CreateBr(cont);
         b_.SetInsertPoint(cont);
     } else if (ref_service) {
