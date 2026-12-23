@@ -76,6 +76,9 @@ enum class ErrorReason : uint8_t {
     DisabledByDefault,
     // A bug in Clotho.
     Internal,
+    // Not the design's legality: an option, a file the command line names, or a
+    // warning that `-Werror` makes an error.
+    Invocation,
 };
 
 // The stable tag an error with this reason is reported under.
@@ -89,6 +92,8 @@ enum class ErrorReason : uint8_t {
             return "disabled-by-default";
         case ErrorReason::Internal:
             return "internal-error";
+        case ErrorReason::Invocation:
+            return "invocation-error";
     }
     return "internal-error";
 }

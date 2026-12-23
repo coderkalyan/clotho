@@ -11,6 +11,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -678,22 +679,40 @@ TEST_CASE("wildcard bins are refused by name (LRM 19.5.4)") {
     CHECK(d.find("wildcard") != std::string::npos);
 }
 
-// LRM 19.5.1 allows a covergroup formal in a bin bound, which makes the bin set a
-// per-instance run-time quantity rather than static model data. Refused, because
-// the alternative is a silently wrong bin table.
+// LRM 19.5: a bin's values are constant expressions, instance constants or
+// non-ref covergroup arguments. A variable is none of these; the other two make the
+// bin set a per-instance run-time quantity, which Clotho does not implement.
 TEST_CASE("a non-constant bin bound is refused by name (LRM 19.5.1)") {
-    const std::string d = lower_error(R"(
-        module m;
-          int lo = 2;
-          int v;
-          covergroup cg;
-             cp: coverpoint v { bins r = {[lo:5]}; }
-          endgroup
-          cg c = new;
-          initial begin c.sample(); $finish; end
-        endmodule
-    )");
-    CHECK(d.find("non-constant bin bound") != std::string::npos);
+    SUBCASE("a module variable is illegal") {
+        clotho::test::check_error(lower_text(R"(
+            module m;
+              int lo = 2;
+              int v;
+              covergroup cg;
+                 cp: coverpoint v { bins r = {[lo:5]}; }
+              endgroup
+              cg c = new;
+              initial begin c.sample(); $finish; end
+            endmodule
+        )"),
+                                  ErrorReason::Illegal,
+                                  "bin bound");
+    }
+    SUBCASE("an instance constant is unsupported") {
+        clotho::test::check_error(lower_text(R"(
+            module m;
+              class C;
+                const int k;
+                int v;
+                covergroup cg; cp: coverpoint v { bins r = {[k:5]}; } endgroup
+                function new(); k = 2; cg = new; endfunction
+              endclass
+              initial begin C c = new; $finish; end
+            endmodule
+        )"),
+                                  ErrorReason::Unsupported,
+                                  "bin bound");
+    }
 }
 
 TEST_CASE("covergroup arguments are refused by name (LRM 19.3)") {

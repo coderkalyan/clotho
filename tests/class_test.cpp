@@ -8,6 +8,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -3160,21 +3161,26 @@ TEST_CASE("interface class: randomize() through an interface handle in two insta
 }
 
 // LRM 8.26.9: "Use of rand_mode and constraint_mode shall not be legal" through an
-// interface class handle. slang installs both built-ins on every class including an
-// interface one, so the refusal is clotho's.
-TEST_CASE("interface class: rand_mode through an interface handle is refused") {
-    constexpr std::string_view src = R"(
-        interface class I; pure virtual function int v(); endclass
-        class Obj implements I; rand bit [3:0] x; virtual function int v(); return x; endfunction endclass
-        module m;
-            initial begin
-                Obj o = new;
-                I   h = o;
-                h.rand_mode(0);
-            end
-        endmodule
-    )";
-    CHECK(fails(src).find("rand_mode through an interface class handle is not legal") != std::string::npos);
+// interface class handle, and 20.6.2 makes $bits of one an error. slang accepts the
+// first two, so their refusal is clotho's.
+TEST_CASE("interface class: rand_mode, constraint_mode and $bits through an interface handle are illegal") {
+    const auto lower = [](std::string_view use) {
+        return lower_text(R"(
+            interface class I; pure virtual function int v(); endclass
+            class Obj implements I; rand bit [3:0] x; virtual function int v(); return x; endfunction endclass
+            module m;
+                initial begin
+                    Obj o = new;
+                    I   h = o;
+                    )" + std::string(use) +
+                          R"(
+                end
+            endmodule
+        )");
+    };
+    clotho::test::check_error(lower("h.rand_mode(0);"), ErrorReason::Illegal, "rand_mode");
+    clotho::test::check_error(lower("h.constraint_mode(0);"), ErrorReason::Illegal, "constraint_mode");
+    clotho::test::check_error(lower("$display($bits(h));"), ErrorReason::Illegal, "invalid argument type");
 }
 
 // `%p` of a class handle prints `null` or the handle's own class name, and an

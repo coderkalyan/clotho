@@ -8,6 +8,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
@@ -1963,38 +1964,32 @@ TEST_CASE("fork: a spawning function called from a non-procedural context is rej
           endfunction
     )";
 
-    check_rejected(std::string("module t;") + spawner + R"(
-          int y = spawn();
-        endmodule
-    )",
-                   "called from a static variable initializer");
+    const auto illegal = [&](const std::string& body, std::string_view needle) {
+        clotho::test::check_error(
+          lower_text("module t;" + std::string(spawner) + body + "\nendmodule"), ErrorReason::Illegal, needle);
+    };
+    illegal("int y = spawn();", "called from a static variable initializer");
+    illegal("logic [31:0] z; assign z = spawn();", "called from a continuous assignment");
+    illegal("final begin void'(spawn()); end", "called from a `final` block");
+    illegal("initial $strobe(\"y=%0d\", spawn());", "called from a $strobe / $monitor body");
+}
 
-    check_rejected(std::string("module t;") + spawner + R"(
-          logic [31:0] z;
-          assign z = spawn();
-        endmodule
-    )",
-                   "called from a continuous assignment");
-
-    check_rejected(std::string("module t;") + spawner + R"(
-          final begin
-            void'(spawn());
-          end
-        endmodule
-    )",
-                   "called from a `final` block");
-
-    check_rejected(std::string("module t;") + spawner + R"(
-          initial $strobe("y=%0d", spawn());
-        endmodule
-    )",
-                   "called from a $strobe / $monitor body");
-
-    check_rejected(std::string("module t;") + spawner + R"(
+// C called from an initial procedure carries that thread into an export (LRM 13.4.4,
+// 35.2.1), so refusing a forking export is a gap. TODO(#336)
+TEST_CASE("fork: a forking function exported through DPI is unsupported") {
+    const LowerResult r = lower_text(R"(
+        module t;
+          int n = 0;
+          function int spawn;
+            fork
+              #1 n = n + 1;
+            join_none
+            return 1;
+          endfunction
           export "DPI-C" function spawn;
         endmodule
-    )",
-                   "called from a DPI export");
+    )");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "DPI");
 }
 
 // -- One instance of an automatic per entry to its scope (LRM 6.21) -------------

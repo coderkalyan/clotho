@@ -16,6 +16,7 @@
 
 #include "Diagnostic.h"
 #include "Lower.h"
+#include "Refusal.h"
 
 using namespace clotho;
 
@@ -84,6 +85,25 @@ TEST_CASE("a Clotho refusal carries its source line and a caret") {
     CHECK(contains(d.rendered, "[unsupported-construct]"));
     CHECK(contains(d.rendered, "\n    c.v <= 1;\n    ^"));
     CHECK(d.rendered == r.diagnostic_text());
+}
+
+TEST_CASE("slang's errors are illegal code") {
+    // LRM Table 11-1: `%` takes integral operands.
+    clotho::test::check_error(lower_text("module m; real r; initial r = r % 2.0; endmodule"), ErrorReason::Illegal, "");
+}
+
+TEST_CASE("an error the command line causes is not the design's") {
+    const Files       files;
+    const std::string path = files.write("unused.sv", "module m; int unused; endmodule\n");
+
+    const std::string_view werror[] = { "-Werror", path };
+    clotho::test::check_error(lower_sources(werror), ErrorReason::Invocation, "unused variable");
+
+    const std::string_view bad_override[] = { "-G", "nosuch=1", path };
+    const LowerResult      r              = lower_sources(bad_override);
+    CHECK_FALSE(r.ok);
+    REQUIRE_MESSAGE(r.diagnostics.size() >= 1, r.diagnostic_text());
+    CHECK(r.diagnostics.back().reason == ErrorReason::Invocation);
 }
 
 TEST_CASE("text lowered for an editor is never coloured") {

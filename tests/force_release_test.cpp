@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "Lower.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -1163,23 +1164,23 @@ TEST_CASE("force: concatenation, whole and select actuals of an output port, and
     CHECK(run_capture_finish(src) == "forced 11 11 10 1010\nreleased 01 01 01 01\nlater 10 10 10 10\n");
 }
 
-// A partial force of a VARIABLE stays rejected — the site state is per whole
-// variable, and LRM 10.6.2 permits a partial force only on a net. slang flags
-// the lvalue (-Wbad-procedural-force) and leaves the statement unbound, so the
-// rejection surfaces as the generic unsupported-statement guard rather than the
-// force-specific one. iverilog 13 refuses the unpacked-array word form too
-// ("cannot %force/vec4 to the word of a variable array").
-TEST_CASE("force of a variable bit-select or array word is rejected") {
-    constexpr std::string_view bit_sel = R"(
+// LRM 10.6.2 forbids a force of a bit-select or part-select of a variable.
+TEST_CASE("force of a variable bit-select is illegal") {
+    const LowerResult r = lower_text(R"(
         module m; logic [7:0] a;
             initial begin force a[0] = 1'b1; end
-        endmodule)";
-    CHECK(lower_error(bit_sel).find("unsupported statement") != std::string::npos);
+        endmodule)");
+    clotho::test::check_error(r, ErrorReason::Illegal, "lvalue of force/release");
+}
+
+// An element of an unpacked array variable is a singular variable, so forcing one is
+// legal; slang rejects it with the diagnostic it gives a bit-select. TODO(#337)
+TEST_CASE("force of an element of an unpacked array variable is rejected") {
     constexpr std::string_view arr_word = R"(
         module m; logic [7:0] mem [0:3];
             initial begin force mem[1] = 8'd9; end
         endmodule)";
-    CHECK(lower_error(arr_word).find("unsupported statement") != std::string::npos);
+    CHECK(lower_error(arr_word).find("lvalue of force/release") != std::string::npos);
 }
 
 // LRM 10.6.2: releasing a variable driven by a continuous assignment
