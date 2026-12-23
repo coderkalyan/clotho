@@ -1388,4 +1388,10 @@ private:
     uint32_t next_scope_id_ = 0;
 };
 
+// The type of the storage that the lvalue `lv` of `body` names, bit and part selects aside;
+// for a slice, of the array it is cut from. It comes from the variable, not from a type an
+// instruction names, except in an object, whose class names it. Invalid if `lv` is no place.
+// `fn` is the function `body` belongs to, or null.
+Ref place_type(const Module& m, const Function* fn, const Ir& body, Index lv);
+
 } // namespace clotho::ir

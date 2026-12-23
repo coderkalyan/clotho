@@ -51,13 +51,6 @@ void BodyEmitter::branch_to(llvm::BasicBlock* bb) {
     }
 }
 
-// lvalue is a plain Signal (queue-of-queue is rejected at the frontend), so
-// the queue type comes straight from the signal table.
-Ref BodyEmitter::queue_elem_type(Index queue_lv) {
-    const Signal sig = ir_->payload(queue_lv).signal;
-    return std::get<Type>(mod_.pool.get(mod_.signal(sig).type)).element;
-}
-
 Plane BodyEmitter::value_of(Index i) const {
     return member_.values[static_cast<uint32_t>(i)];
 }
@@ -533,11 +526,9 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::DynArraySize:
             lower_dyn_array_size(i);
             return;
-        case Inst::Tag::DynArrayDelete: {
-            const auto& pd = ir_->payload(i).op_type;
-            emit_handle_delete(lv_handle_ptr(place(pd.op, Access::Existing), HandleUse::Mutate), pd.type);
+        case Inst::Tag::DynArrayDelete:
+            lower_container_delete_all(i);
             return;
-        }
         case Inst::Tag::DynArrayCopy:
             lower_dyn_array_copy(i);
             return;
@@ -567,7 +558,7 @@ void BodyEmitter::lower_inst(Index i) {
             lower_queue_delete_idx(i);
             return;
         case Inst::Tag::QueueDeleteAll:
-            lower_queue_delete_all(i);
+            lower_container_delete_all(i);
             return;
         case Inst::Tag::QueueCopy:
             lower_queue_copy(i);
@@ -1068,11 +1059,11 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::ContainerFmtP: {
-            const auto&        pt = p.op_type;
-            const ContainerFmt cf = design_.container_fmt(pt.type);
+            const Guarded      box = place(p.op_type.op, Access::Read);
+            const ContainerFmt cf  = design_.container_fmt(box.type);
             b_.CreateCall(RUNTIME_FN(rt_container_format_p),
                           { str_of(i),
-                            lv_handle_ptr(place(pt.op, Access::Read), HandleUse::Read),
+                            lv_handle_ptr(box, HandleUse::Read),
                             b_.getInt32(cf.is_queue),
                             b_.getInt32(cf.kind),
                             b_.getInt32(cf.width),

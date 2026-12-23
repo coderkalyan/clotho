@@ -943,40 +943,13 @@ RefActual BodyEmitter::ref_actual_arg(const Guarded& g, Ref type) {
     return ra;
 }
 
-llvm::Value* BodyEmitter::ref_queue_bound(const Guarded& actual, Index actual_ix) {
-    if (actual.queue_bound != nullptr) {
-        return actual.queue_bound;
-    }
-    const Inst::Payload& p = ir_->payload(actual_ix);
-    std::optional<Ref>   declared;
-    switch (ir_->tag(actual_ix)) {
-        case Inst::Tag::Signal:
-            declared = mod_.signal(p.signal).type;
-            break;
-        case Inst::Tag::IfaceSignal:
-            declared = mod_.signal(ir_->extra_data<IfaceMember>(p.op_extra.extra).signal).type;
-            break;
-        case Inst::Tag::Local:
-            declared = p.local.type;
-            break;
-        case Inst::Tag::ElemSelect:
-            declared = std::get<Type>(mod_.pool.get(ir_->extra_data<ElemSelect>(p.op_extra.extra).array_type)).element;
-            break;
-        case Inst::Tag::MemberSelect: {
-            const auto  ms = ir_->extra_data<MemberSelect>(p.op_extra.extra);
-            const Type& st = std::get<Type>(mod_.pool.get(ms.struct_type));
-            declared       = mod_.pool.struct_fields(st.fields_id)[ms.field_index].type;
-            break;
-        }
-        default:
-            break;
-    }
-    const uint64_t bound = declared && is_queue_type(*declared) ? std::get<Type>(mod_.pool.get(*declared)).left : 0;
-    return b_.getInt64(bound);
+uint64_t Emitter::queue_type_bound(Ref queue_type) const {
+    assert(is_queue_type(queue_type) && "only a queue has a bound");
+    return std::get<Type>(mod_.pool.get(queue_type)).left;
 }
 
-llvm::Value* Emitter::queue_bound_of(const LValueInfo& lv, uint64_t type_bound) {
-    return lv.queue_bound != nullptr ? lv.queue_bound : b_.getInt64(type_bound);
+llvm::Value* Emitter::queue_bound_of(const LValueInfo& lv) {
+    return lv.queue_bound != nullptr ? lv.queue_bound : b_.getInt64(queue_type_bound(lv.type));
 }
 
 llvm::Value* BodyEmitter::ref_witness_chain(const RefActual& ra) {
