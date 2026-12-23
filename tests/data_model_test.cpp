@@ -10,6 +10,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
@@ -793,13 +794,13 @@ TEST_CASE("data model matrix: summary") {
 // own guard_agg_key_leaves does, so the LRM clause is cited here rather than
 // quoted from the diagnostic.
 TEST_CASE("a real associative-array key is illegal") {
-    expect_fail(R"(
+    const LowerResult r = lower_text(R"(
         module m;
             int v[real];
             initial v[1.5] = 1;
         endmodule
-    )",
-                "index type cannot be or contain floating point types");
+    )");
+    clotho::test::check_error(r, ErrorReason::Illegal, "index type cannot be or contain floating point types");
 }
 
 // A net's value is resolved from competing drivers, which needs a bit-level

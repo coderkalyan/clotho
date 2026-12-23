@@ -101,7 +101,7 @@ enum class ErrorReason : uint8_t {
 struct Diagnostic {
     Severity         severity = Severity::Error;
     DiagnosticOrigin origin   = DiagnosticOrigin::Frontend;
-    // Set on everything of origin `Lowering`.
+    // Set on every error.
     std::optional<ErrorReason> reason;
     // Stable machine-readable identifier for filtering and suppression.
     // slang diagnostics carry their option name where they have one ("width-trunc");

@@ -89,7 +89,31 @@ TEST_CASE("a Clotho refusal carries its source line and a caret") {
 
 TEST_CASE("slang's errors are illegal code") {
     // LRM Table 11-1: `%` takes integral operands.
-    clotho::test::check_error(lower_text("module m; real r; initial r = r % 2.0; endmodule"), ErrorReason::Illegal, "");
+    const LowerResult r = lower_text("module m; real r; initial r = r % 2.0; endmodule");
+    clotho::test::check_error(r, ErrorReason::Illegal, "binary expression");
+    REQUIRE_FALSE(r.diagnostics.empty());
+    CHECK(r.diagnostics.back().origin == DiagnosticOrigin::Frontend);
+}
+
+// `-Werror` changes nothing about an error that would be one without it.
+TEST_CASE("an error keeps its reason under -Werror") {
+    const Files files;
+    const auto  check = [&](std::string_view name, std::string_view text, ErrorReason reason, std::string_view needle) {
+        const std::string      path   = files.write(name, text);
+        const std::string_view args[] = { "-Werror", path };
+        clotho::test::check_error(lower_sources(args), reason, needle);
+    };
+    // LRM 23.10.1: the last defparam wins, which slang does not do.
+    check("defparam.sv",
+          "module c #(parameter P = 1); endmodule\n"
+          "module m; c i(); defparam i.P = 2; defparam i.P = 3; endmodule\n",
+          ErrorReason::Unsupported,
+          "defparam override");
+    // LRM 5.7.1: a number does not start with an underscore.
+    check("underscore.sv",
+          "module m; reg [3:0] n; initial n = 4'b_1; endmodule\n",
+          ErrorReason::Illegal,
+          "leading underscore");
 }
 
 TEST_CASE("an error the command line causes is not the design's") {
@@ -102,8 +126,11 @@ TEST_CASE("an error the command line causes is not the design's") {
     const std::string_view bad_override[] = { "-G", "nosuch=1", path };
     const LowerResult      r              = lower_sources(bad_override);
     CHECK_FALSE(r.ok);
-    REQUIRE_MESSAGE(r.diagnostics.size() >= 1, r.diagnostic_text());
-    CHECK(r.diagnostics.back().reason == ErrorReason::Invocation);
+    const auto error = std::ranges::find_if(r.diagnostics, [](const Diagnostic& d) {
+        return d.severity == Severity::Error && d.message.find("nosuch") != std::string::npos;
+    });
+    REQUIRE_MESSAGE(error != r.diagnostics.end(), r.diagnostic_text());
+    CHECK(error->reason == ErrorReason::Invocation);
 }
 
 TEST_CASE("text lowered for an editor is never coloured") {

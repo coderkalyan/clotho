@@ -1302,7 +1302,7 @@ Ruled by the LRM judges (Inferred). Code: `src/lower/Assign.cpp`.
 ## 87. Coverage option values the standard gives no range (19.7, 19.10, 19.5.3)
 
 A negative `goal` or `at_least` is legal, and a negative `at_least` covers every bin from the
-start. `auto_bin_max = 0` is legal and creates no automatic bins. Clotho refuses all of these as
-unsupported.
+start. `auto_bin_max = 0` is legal and creates no automatic bins. In a covergroup definition
+Clotho refuses all of these as unsupported.
 
 Ruled by the LRM judges (Inferred). Code: `src/lower/Coverage.cpp`.

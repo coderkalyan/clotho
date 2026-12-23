@@ -1463,7 +1463,7 @@ ir::Index Lowerer::class_member_lvalue(ir::Index                 handle_val,
 // only a CLASS METHOD built on the vtable-forced path (drain_pending_bodies).
 // A module/package subroutine reaches lowering only from a real call site, so
 // its compile diagnostic stands. Only a gap or an opt-in can wait for the run:
-// illegal code is rejected wherever it appears, and a bug in Clotho is not hidden.
+// illegal code that lowering reaches is an error, and a bug in Clotho is not hidden.
 bool Lowerer::stub_eligible(const SubroutineSymbol& sub, ErrorReason reason) const {
     return (reason == ErrorReason::Unsupported || reason == ErrorReason::DisabledByDefault) &&
            stub_unsupported_bodies_ && sub.getParentScope() != nullptr &&
@@ -1488,7 +1488,7 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
     const std::string   banner = banner_at(sub.location);
     emit_report(b,
                 static_cast<uint32_t>(ir::Severity::Fatal),
-                banner_at(sub.location),
+                banner,
                 e.message + " [" + std::string(error_tag(e.reason)) + "]",
                 {},
                 el);

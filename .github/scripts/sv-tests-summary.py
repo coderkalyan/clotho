@@ -78,7 +78,8 @@ TRACE_VIOLATION = re.compile(r"^clotho: scheduler trace violation:\n(.*)$", re.M
 XZ_AUDIT_VIOLATION = re.compile(r"^internal error: a value the x/z analysis (.*)$", re.M)
 # A construct clotho does not implement yet, refused at compile time or when the run reaches it.
 # A warning carries the tag too (a class method compiled to a fatal stub) and refuses nothing.
-UNSUPPORTED = re.compile(r"^(?:.*\b(?:error|note):|FATAL:).*\[unsupported-construct\]", re.M)
+# The run-time format renderer writes `fatal:`, the other run-time reports `FATAL:`.
+UNSUPPORTED = re.compile(r"^(?:.*\b(?:error|note):|(?:FATAL|fatal):).*\[unsupported-construct\]", re.M)
 # The line sv-tests' runner writes at the head of the log of a test that expects a failure.
 SHOULD_FAIL = re.compile(r"^should_fail: 1$", re.M)
 # The first diagnostic of a run that ended in some other error.

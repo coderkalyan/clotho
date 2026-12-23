@@ -1695,21 +1695,21 @@ bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
 // static local, or unpacked-array element is fine: nba_classify walks subroutine
 // bodies, so a signal gets shadow storage and an array element defers through the
 // global runtime queue exactly as it does from a process.
-void Lowerer::check_subroutine_nba_target(const Expression& lhs) {
+void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_handle) {
     switch (lhs.kind) {
         case ExpressionKind::Concatenation:
             for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                check_subroutine_nba_target(*op);
+                check_subroutine_nba_target(*op, through_handle);
             }
             return;
         case ExpressionKind::Conversion:
-            check_subroutine_nba_target(lhs.as<ConversionExpression>().operand());
+            check_subroutine_nba_target(lhs.as<ConversionExpression>().operand(), through_handle);
             return;
         case ExpressionKind::ElementSelect:
-            check_subroutine_nba_target(lhs.as<ElementSelectExpression>().value());
+            check_subroutine_nba_target(lhs.as<ElementSelectExpression>().value(), through_handle);
             return;
         case ExpressionKind::RangeSelect:
-            check_subroutine_nba_target(lhs.as<RangeSelectExpression>().value());
+            check_subroutine_nba_target(lhs.as<RangeSelectExpression>().value(), through_handle);
             return;
         case ExpressionKind::MemberAccess: {
             const MemberAccessExpression& ma = lhs.as<MemberAccessExpression>();
@@ -1726,14 +1726,16 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs) {
                 // or a frame local) and named a construct the statement never wrote.
                 return;
             }
-            check_subroutine_nba_target(ma.value());
+            check_subroutine_nba_target(ma.value(), through_handle || ma.value().type->getCanonicalType().isClass());
             return;
         }
         case ExpressionKind::NamedValue: {
             const ValueSymbol& vs = lhs.as<NamedValueExpression>().symbol;
             if (fn_ctx_->localmap.contains(&vs)) {
+                // Through a handle the target is in the object, which is neither automatic
+                // nor dynamically sized; only the handle is in the variable.
                 if (const auto* var = vs.as_if<slang::ast::VariableSymbol>();
-                    var != nullptr && var->lifetime == slang::ast::VariableLifetime::Automatic &&
+                    !through_handle && var != nullptr && var->lifetime == slang::ast::VariableLifetime::Automatic &&
                     !var->flags.has(slang::ast::VariableFlags::RefStatic)) {
                     illegal("a nonblocking assignment to an automatic variable is illegal: \"Automatic "
                             "variables and elements of dynamically sized array variables shall not be "

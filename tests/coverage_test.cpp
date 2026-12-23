@@ -682,7 +682,62 @@ TEST_CASE("wildcard bins are refused by name (LRM 19.5.4)") {
 // LRM 19.5: a bin's values are constant expressions, instance constants or
 // non-ref covergroup arguments. A variable is none of these; the other two make the
 // bin set a per-instance run-time quantity, which Clotho does not implement.
-TEST_CASE("a non-constant bin bound is refused by name (LRM 19.5.1)") {
+TEST_CASE("a non-constant bin bound is refused by name (LRM 19.5)") {
+    const auto lower_bins = [](std::string_view bins) {
+        return lower_text(R"(
+            module m;
+              int lo = 2;
+              int arr[2] = '{1, 2};
+              int v;
+              covergroup cg;
+                 cp: coverpoint v { )" +
+                          std::string(bins) + R"( }
+              endgroup
+              cg c = new;
+              initial $finish;
+            endmodule
+        )");
+    };
+    SUBCASE("a variable in a 'with' filter is illegal") {
+        clotho::test::check_error(
+          lower_bins("bins b = {[0:7]} with (item > lo);"), ErrorReason::Illegal, "names a variable");
+    }
+    SUBCASE("a variable as a set expression is illegal") {
+        clotho::test::check_error(lower_bins("bins b = arr;"), ErrorReason::Illegal, "names a variable");
+    }
+    SUBCASE("a 'with' filter over constants is unsupported") {
+        clotho::test::check_error(
+          lower_bins("bins b = {[0:7]} with (item > 2);"), ErrorReason::Unsupported, "'with' filter");
+    }
+    SUBCASE("a property that is not a constant is illegal") {
+        clotho::test::check_error(lower_text(R"(
+            module m;
+              class C;
+                int k;
+                int v;
+                covergroup cg; cp: coverpoint v { bins r = {[k:5]}; } endgroup
+                function new(); k = 2; cg = new; endfunction
+              endclass
+              initial begin C c = new; $finish; end
+            endmodule
+        )"),
+                                  ErrorReason::Illegal,
+                                  "bin bound");
+    }
+    SUBCASE("a non-ref covergroup argument is unsupported") {
+        clotho::test::check_error(lower_text(R"(
+            module m;
+              int v;
+              covergroup cg (int lo);
+                 cp: coverpoint v { bins r = {[lo:5]}; }
+              endgroup
+              cg c = new(2);
+              initial $finish;
+            endmodule
+        )"),
+                                  ErrorReason::Unsupported,
+                                  "covergroup");
+    }
     SUBCASE("a module variable is illegal") {
         clotho::test::check_error(lower_text(R"(
             module m;

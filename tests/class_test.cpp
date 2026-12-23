@@ -3160,6 +3160,42 @@ TEST_CASE("interface class: randomize() through an interface handle in two insta
     CHECK(run_capture(src) == "ok 1 same 1\nok 1 same 1\n");
 }
 
+// A class method built only for a static initializer may compile to a run-time fatal
+// stub. Only a gap or an opt-in can wait for the run: illegal code is an error.
+TEST_CASE("class: illegal code in a method that would be stubbed is still an error") {
+    const LowerResult r = lower_text("package p;\n"
+                                     "  class c;\n"
+                                     "    static function int f(); string s; return !s; endfunction\n"
+                                     "    static int x = f();\n"
+                                     "  endclass\n"
+                                     "endpackage\n"
+                                     "module m; initial $finish; endmodule");
+    clotho::test::check_error(r, ErrorReason::Illegal, "logical negation of a string");
+}
+
+// The target of a nonblocking assignment through a handle is in the object, which is
+// neither automatic nor dynamically sized (LRM 6.21), so refusing one is a gap, and
+// one a method that is never called can carry.
+TEST_CASE("class: a nonblocking assignment to part of a property is unsupported, not illegal") {
+    for (const std::string_view target : { "o.a[1]", "o.s.f", "o.a[1][0]" }) {
+        const LowerResult r = lower_text(R"(
+            package p;
+              typedef struct { int f; } S;
+              class C;
+                int a[2];
+                S s;
+                static function int f(C o); )" +
+                                         std::string(target) + R"( <= 1; return 1; endfunction
+                static int x = f(null);
+              endclass
+            endpackage
+            module m; initial $finish; endmodule
+        )");
+        CHECK_MESSAGE(r.ok, r.diagnostic_text());
+        CHECK(r.diagnostic_text().find("[unsupported-construct]") != std::string::npos);
+    }
+}
+
 // LRM 8.26.9: "Use of rand_mode and constraint_mode shall not be legal" through an
 // interface class handle, and 20.6.2 makes $bits of one an error. slang accepts the
 // first two, so their refusal is clotho's.

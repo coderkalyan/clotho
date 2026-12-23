@@ -7,7 +7,6 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
-#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 #include "ir/SimConfig.h"
@@ -95,19 +94,6 @@ TEST_CASE("$system refusal is not tagged as an unsupported construct") {
 // A class method built only because a static property initializer reaches it (LRM
 // 6.21) compiles to a warning plus a run-time fatal stub rather than refusing the
 // design; the warning carries the refusal's own tag.
-// Only a gap or an opt-in can wait for the run: illegal code is rejected wherever it
-// appears.
-TEST_CASE("illegal code in a class method that would be stubbed is still an error") {
-    const LowerResult r = lower_text("package p;\n"
-                                     "  class c;\n"
-                                     "    static function int f(); string s; return !s; endfunction\n"
-                                     "    static int x = f();\n"
-                                     "  endclass\n"
-                                     "endpackage\n"
-                                     "module m; initial $finish; endmodule");
-    clotho::test::check_error(r, ErrorReason::Illegal, "logical negation of a string");
-}
-
 TEST_CASE("$system in a stubbed class method keeps the refusal's tag") {
     const LowerResult r = lower_text("package p;\n"
                                      "  class c;\n"

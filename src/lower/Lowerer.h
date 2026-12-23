@@ -4598,7 +4598,7 @@ private:
 
     IntraNbTiming lower_intra_nb_delay(const Expression& delay_expr, ir::Builder& b);
 
-    void check_subroutine_nba_target(const Expression& lhs);
+    void check_subroutine_nba_target(const Expression& lhs, bool through_handle = false);
 
     ir::Index lower_assign(const AssignmentExpression& a, ir::Builder& b);
 
@@ -6216,7 +6216,14 @@ private:
         uint64_t cardinality = 0;
     };
 
-    int64_t cover_const(const Expression& e, const char* what);
+    // What kind of expression a folded value is: LRM 19.5 restricts the variables a
+    // covergroup_expression may name, and an option value is not one.
+    enum class CoverExpr : uint8_t { Covergroup, Option };
+
+    int64_t cover_const(const Expression& e, const char* what, CoverExpr kind);
+
+    // Raise illegal() when `e` names a variable a covergroup_expression may not.
+    void require_covergroup_expression(const Expression& e, const char* what);
 
     std::string cover_const_string(const Expression& e, const char* what);
 

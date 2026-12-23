@@ -12,6 +12,9 @@ struct CoverVariableScan : ASTVisitor<CoverVariableScan, VisitFlags::AllGood> {
     bool names_variable = false;
 
     void note(const Symbol& s) {
+        if (s.kind == SymbolKind::Iterator) {
+            return; // the `item` of a `with` expression (19.5.1.1)
+        }
         if (const auto* arg = s.as_if<slang::ast::FormalArgumentSymbol>()) {
             names_variable = names_variable || arg->direction == slang::ast::ArgumentDirection::Ref;
         } else if (slang::ast::VariableSymbol::isKind(s.kind)) {
@@ -41,25 +44,14 @@ struct CoverVariableScan : ASTVisitor<CoverVariableScan, VisitFlags::AllGood> {
 // LRM 19.5 lets a bin bound name a covergroup formal or an instance constant,
 // which makes the bin SET a per-instance run-time quantity; those are refused
 // (below), so everything legal that reaches here must fold, and one that does not
-// is named rather than approximated. A bin bound or count is a covergroup_expression,
-// so a variable in one is illegal; the value of a coverage option is a plain
-// expression, so a variable there is legal and merely unsupported (`what` of an
-// option begins "coverage option").
-int64_t Lowerer::cover_const(const Expression& e, const char* what) {
+// is named rather than approximated. A bin bound, value or count is a
+// covergroup_expression, which may not name a variable; the value of a coverage option
+// is a plain expression, so a variable there is legal and merely unsupported.
+int64_t Lowerer::cover_const(const Expression& e, const char* what, CoverExpr kind) {
     const slang::ConstantValue cv = fold_const(e, Fold::Required);
     if (!cv.isInteger()) {
-        if (!std::string_view(what).starts_with("coverage option")) {
-            CoverVariableScan scan;
-            e.visit(scan);
-            if (scan.names_variable) {
-                // LRM 19.5: "Only constant expressions (see 11.2.1), global and instance
-                // constants (for an embedded covergroup, see 19.4 and 8.19), or non-ref
-                // arguments to the covergroup are allowed to be used as variables in a
-                // covergroup_expression."
-                illegal(std::string("a ") + what +
-                        " names a variable; a covergroup expression may use only constant expressions, global and "
-                        "instance constants, or non-ref covergroup arguments (LRM 19.5)");
-            }
+        if (kind == CoverExpr::Covergroup) {
+            require_covergroup_expression(e, what);
         }
         // TODO: a non-constant bin bound or coverage option (LRM 19.5.1's
         // `bins good = {[low:high]}` over covergroup formals). It needs the bin
@@ -72,6 +64,20 @@ int64_t Lowerer::cover_const(const Expression& e, const char* what) {
         unsupported(std::string("a ") + what + " wider than 64 bits is not supported");
     }
     return *n;
+}
+
+void Lowerer::require_covergroup_expression(const Expression& e, const char* what) {
+    CoverVariableScan scan;
+    e.visit(scan);
+    if (scan.names_variable) {
+        // LRM 19.5: "Only constant expressions (see 11.2.1), global and instance
+        // constants (for an embedded covergroup, see 19.4 and 8.19), or non-ref
+        // arguments to the covergroup are allowed to be used as variables in a
+        // covergroup_expression."
+        illegal(std::string("a ") + what +
+                " names a variable; a covergroup expression may use only constant expressions, global and "
+                "instance constants, or non-ref covergroup arguments (LRM 19.5)");
+    }
 }
 
 // Fold one covergroup option expression to a string, in the covergroup's own scope.
@@ -179,8 +185,11 @@ std::vector<ir::CoverRange> Lowerer::cover_ranges_of(const slang::ast::CoverageB
             // (it is not rewritten to the type's extreme), so resolve it here.
             const bool     lo_unbounded = vr.left().type->isUnbounded();
             const bool     hi_unbounded = vr.right().type->isUnbounded();
-            const uint64_t lo = lo_unbounded ? space.min : cover_trunc(cover_const(vr.left(), "bin bound"), space);
-            const uint64_t hi = hi_unbounded ? space.max : cover_trunc(cover_const(vr.right(), "bin bound"), space);
+            const uint64_t lo =
+              lo_unbounded ? space.min : cover_trunc(cover_const(vr.left(), "bin bound", CoverExpr::Covergroup), space);
+            const uint64_t hi = hi_unbounded
+                                  ? space.max
+                                  : cover_trunc(cover_const(vr.right(), "bin bound", CoverExpr::Covergroup), space);
             if (!cover_le(lo, hi, space)) {
                 // LRM 19.5.7: a range with no expressible value contributes
                 // nothing. Dropped rather than refused -- slang has already
@@ -197,7 +206,7 @@ std::vector<ir::CoverRange> Lowerer::cover_ranges_of(const slang::ast::CoverageB
             illegal("a bare '$' is not a coverage bin value: the $ primary is legal only as a bound of a "
                     "covergroup value range or in a select for a queue variable (LRM 19.5.1, A.8.4)");
         }
-        const uint64_t v = cover_trunc(cover_const(*e, "bin value"), space);
+        const uint64_t v = cover_trunc(cover_const(*e, "bin value", CoverExpr::Covergroup), space);
         out.push_back({ v, v });
     }
     return out;
@@ -255,11 +264,13 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
         // `default sequence`; see docs/design/functional-coverage.md.
         unsupported("a transition coverage bin is not supported");
     }
-    if (bin.getSetCoverageExpr() != nullptr) {
+    if (const Expression* set = bin.getSetCoverageExpr()) {
+        require_covergroup_expression(*set, "bin set expression");
         // TODO: set-expression bins (LRM 19.5.1.2): `bins b = <array expr>`.
         unsupported("a set-expression coverage bin is not supported");
     }
-    if (bin.getWithExpr() != nullptr) {
+    if (const Expression* with = bin.getWithExpr()) {
+        require_covergroup_expression(*with, "bin 'with' expression");
         // TODO: `bins b[] = cp with (item ...)` (LRM 19.5.1.1). Filtering needs
         // the candidate value enumerated against a predicate at construction.
         unsupported("a 'with' filter on a coverage bin is not supported");
@@ -316,7 +327,7 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
     // `bins b[N]`: N bins named b[0]..b[N-1], with the values distributed
     // B = max(1, floor(nvals / N)) at a time and the remainder in the last
     // occupied bin (LRM 19.5.1's worked example).
-    const int64_t n = cover_const(*nexpr, "coverage bin count");
+    const int64_t n = cover_const(*nexpr, "coverage bin count", CoverExpr::Covergroup);
     if (n <= 0) {
         unsupported("a coverage bin array count must be positive");
     }
@@ -412,7 +423,7 @@ void Lowerer::cover_apply_option(const slang::ast::CoverageOptionSetter& set, Co
     }
     const Expression& rhs    = whole.as<slang::ast::AssignmentExpression>().right();
     const auto        as_u32 = [&](const char* what) {
-        const int64_t v = cover_const(rhs, what);
+        const int64_t v = cover_const(rhs, what, CoverExpr::Option);
         if (v < 0) {
             if (name == "weight") {
                 // LRM Tables 19-1 and 19-3: "The specified weight shall be a non-negative

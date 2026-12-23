@@ -13,6 +13,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 #include "runtime/Runtime.h"
@@ -2077,8 +2078,7 @@ TEST_CASE("array query functions (LRM 20.7): a non-integral associative key is r
             end
         endmodule
     )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("non-integral") != std::string::npos);
+    clotho::test::check_error(r, ErrorReason::Illegal, "non-integral");
 }
 
 // P4a: whole-associative-array equality (LRM

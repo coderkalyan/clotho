@@ -1773,7 +1773,7 @@ void Lowerer::lower_clocking_drive(const ClockVarSymbol& cv, const AssignmentExp
 const Lowerer::ClockingBlockState& Lowerer::clocking_state(const ClockingBlockSymbol& cb) {
     const auto it = clocking_.find(&cb);
     if (it == clocking_.end()) {
-        internal_error("internal: reference to a clocking block that could not be lowered");
+        unsupported("a reference to a clocking block that is itself refused is not supported");
     }
     return it->second;
 }
