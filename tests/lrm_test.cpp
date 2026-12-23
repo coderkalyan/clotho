@@ -10,11 +10,13 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "KnownList.h"
 #include "Lower.h"
 #include "SourceContext.h"
 #include "Subprocess.h"
@@ -49,11 +51,14 @@ bool reports_problem(std::string_view err) {
 
 // Why the design does not print `expected` and end normally, or empty when it does. It is
 // lowered here too, not only in the process that runs it, because the suite's checks of
-// every lowered design (Twin.h, ConfigMatrix.h) are installed here.
-std::string output_failure(const fs::path& design, std::string_view expected) {
-    const LowerResult r = lower_design(design);
-    if (!r.ok) {
-        return "rejected:\n" + r.diagnostic_text();
+// every lowered design (Twin.h, ConfigMatrix.h) are installed here. A known failure is not:
+// its bug may end the process that lowers it.
+std::string output_failure(const fs::path& design, std::string_view expected, bool known) {
+    if (!known) {
+        const LowerResult r = lower_design(design);
+        if (!r.ok) {
+            return "rejected:\n" + r.diagnostic_text();
+        }
     }
     const test::DesignRun run  = test::run_design_captured(read_file(design));
     const int             code = test::design_exit_code(run);
@@ -99,7 +104,7 @@ std::optional<uint32_t> illegal_line(std::string_view text) {
 }
 
 // Why the design fails, or empty when it does as its .expected or .illegal file says.
-std::string design_failure(const fs::path& design) {
+std::string design_failure(const fs::path& design, bool known = false) {
     fs::path   expected = design;
     fs::path   illegal  = design;
     const bool prints   = fs::exists(expected.replace_extension(".expected"));
@@ -108,7 +113,7 @@ std::string design_failure(const fs::path& design) {
         return "needs either a .expected or a .illegal file";
     }
     if (prints) {
-        return output_failure(design, read_file(expected));
+        return output_failure(design, read_file(expected), known);
     }
     const std::string violation = read_file(illegal);
     const auto        line      = illegal_line(violation);
@@ -132,16 +137,54 @@ std::vector<fs::path> suite_files() {
     return out;
 }
 
+// Whether `r` is a refusal of a construct Clotho does not implement, and nothing else.
+bool refused(const LowerResult& r) {
+    return !r.ok && std::ranges::all_of(r.diagnostics, [](const Diagnostic& d) {
+        return d.severity != Severity::Error || d.reason == ErrorReason::Unsupported;
+    });
+}
+
+// The designs Clotho fails, by <feature>/<name>: `refused` for a construct it does not
+// implement, which it must refuse, and `bug` for anything else.
+using KnownFailures = std::map<std::string, test::known_list::Entry>;
+
+const KnownFailures& known_failures() {
+    static const KnownFailures known =
+      test::known_list::parse(read_file(fs::path(CLOTHO_TEST_DIR) / "lrm" / "known-failures.txt"),
+                              "lrm/known-failures.txt",
+                              { "bug", "refused" });
+    return known;
+}
+
+// What is wrong with a design that failed with `failure` (empty: it passed), given whether
+// it is listed as a known failure. A listed design that passes is an error, so that an
+// entry is deleted with its bug.
+std::string verdict(const std::string& failure, bool known) {
+    if (known) {
+        return failure.empty() ? "passes, but tests/lrm/known-failures.txt lists it: delete the entry" : "";
+    }
+    return failure;
+}
+
 void check_design(const fs::path& design) {
     INFO(design.string());
-    std::string failure;
+    const std::string name  = (design.parent_path().filename() / design.stem()).generic_string();
+    const auto        entry = known_failures().find(name);
+    const bool        known = entry != known_failures().end();
+    std::string       failure;
     // The checks of every lowered design report by throwing, which must not end the loop.
     try {
-        failure = design_failure(design);
+        failure = design_failure(design, known);
+        if (known && entry->second.category == "refused") {
+            CHECK_MESSAGE((failure.empty() || refused(lower_design(design))),
+                          "listed as refused, but fails in another way:\n"
+                            << failure);
+        }
     } catch (const std::exception& e) {
         failure = e.what();
     }
-    CHECK_MESSAGE(failure.empty(), failure);
+    const std::string problem = verdict(failure, known);
+    CHECK_MESSAGE(problem.empty(), problem);
 }
 
 TEST_CASE("lrm: every design prints or is rejected as the LRM says") {
@@ -168,6 +211,25 @@ TEST_CASE("lrm runner: every file of a suite is a design or belongs to one") {
         CHECK((ext == ".sv" || ext == ".expected" || ext == ".illegal"));
         CHECK(fs::exists(design.replace_extension(".sv")));
     }
+}
+
+TEST_CASE("lrm runner: a known failure must be a design and must fail") {
+    for (const auto& [name, entry] : known_failures()) {
+        INFO("known-failures.txt line ", entry.line, ": ", name);
+        CHECK(fs::exists(fs::path(CLOTHO_TEST_DIR) / "lrm" / (name + ".sv")));
+        CHECK((entry.reason.starts_with("#") || entry.reason.starts_with("TODO: ")));
+    }
+    CHECK_FALSE(refused(lower_text("module t;\nendmodule\n")));
+    LowerResult r = lower_text("module t;\n  initial a = 1;\nendmodule\n");
+    CHECK_FALSE(refused(r));
+    for (Diagnostic& d : r.diagnostics) {
+        d.reason = ErrorReason::Unsupported;
+    }
+    CHECK(refused(r));
+    CHECK(verdict("", false).empty());
+    CHECK_FALSE(verdict("wrong output", false).empty());
+    CHECK(verdict("wrong output", true).empty());
+    CHECK_FALSE(verdict("", true).empty());
 }
 
 // Judges the design `text` with the given files beside it.
