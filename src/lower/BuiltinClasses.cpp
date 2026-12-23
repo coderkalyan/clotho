@@ -672,8 +672,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     // T exactly (it is a `ref T` formal), so nothing is converted -- but WHICH
     // copy verb applies is the element type's business, exactly as it is for a
     // queue element: a plane or a string stores, a nested container deep-copies
-    // through its own runtime verb, and an aggregate goes leaf-wise (or one
-    // memcpy when it owns no heap).
+    // through its own runtime verb, and an aggregate copies whole.
     const auto store_dest = [&](ir::Index dst, ir::Index value) {
         switch (value_cat(elem_ty)) {
             case ValueCat::scalar:
@@ -692,7 +691,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
                 return;
             }
             case ValueCat::aggregate:
-                emit_port_agg_copy(dst, value, elem_ty, b, l);
+                emit_agg_copy(dst, value, elem_ty, ir::Inst::Tag::Store, b, l);
                 return;
         }
     };
