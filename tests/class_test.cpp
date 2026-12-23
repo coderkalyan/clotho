@@ -3173,6 +3173,21 @@ TEST_CASE("class: illegal code in a method that would be stubbed is still an err
     clotho::test::check_error(r, ErrorReason::Illegal, "logical negation of a string");
 }
 
+// The stub reports the refusal when it runs, and the refusal here names specifiers.
+TEST_CASE("class: a stub's run-time report holds the refusal's text whole") {
+    const auto run = clotho::test::run_design_captured("package p;\n"
+                                                       "  class c;\n"
+                                                       "    static function int f(); real r; "
+                                                       "return $value$plusargs(\"A=%f\", r); endfunction\n"
+                                                       "    static int x = f();\n"
+                                                       "  endclass\n"
+                                                       "endpackage\n"
+                                                       "module m; initial $display(p::c::x); endmodule\n");
+    CHECK(clotho::test::design_exit_code(run) == 1);
+    CHECK_MESSAGE(run.err.find("%f") != std::string::npos, run.err);
+    CHECK_MESSAGE(run.err.find("[unsupported-construct]") != std::string::npos, run.err);
+}
+
 // LRM 6.21: an element of a queue or dynamic array is no target, in an object too.
 TEST_CASE("class: a nonblocking assignment to an element of a dynamic property is illegal") {
     for (const std::string_view target : { "o.d[0]", "o.q[0]" }) {

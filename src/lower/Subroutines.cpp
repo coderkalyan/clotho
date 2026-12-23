@@ -1485,12 +1485,12 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
     diags_.push_back(std::move(warning));
     const ir::SourceLoc el     = to_source_loc(sub.location);
     const std::string   banner = banner_at(sub.location);
-    emit_report(b,
-                static_cast<uint32_t>(ir::Severity::Fatal),
-                banner,
-                e.message + " [" + std::string(error_tag(e.reason)) + "]",
-                {},
-                el);
+    // The report's text is a format string, and a message may name a specifier.
+    std::string text = e.message + " [" + std::string(error_tag(e.reason)) + "]";
+    for (size_t at = text.find('%'); at != std::string::npos; at = text.find('%', at + 2)) {
+        text.insert(at, 1, '%');
+    }
+    emit_report(b, static_cast<uint32_t>(ir::Severity::Fatal), banner, text, {}, el);
     b.finish(banner + "$fatal", 1, el);
 }
 

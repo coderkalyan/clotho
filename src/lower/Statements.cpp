@@ -382,7 +382,8 @@ void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
             } else if (timed.timing.kind == TimingControlKind::CycleDelay) {
                 lower_cycle_delay(timed.timing.as<CycleDelayControl>(), b, loc(stmt));
             } else {
-                internal_error("internal: a timing control of a kind slang never binds to a statement");
+                // `#1step`, which the delay grammar derives (A.2.2.3).
+                unsupported("this timing control on a statement is not supported");
             }
             lower_stmt(timed.stmt, b);
             break;

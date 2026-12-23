@@ -1660,6 +1660,12 @@ TEST_CASE("legal source slang elaborates differently from the LRM is refused") {
     refused("module m; int a[3]; initial $display($size(a, 5)); endmodule", "not a valid dimension");
     // LRM 10.9, 7.6: a queue's element count is checked when the assignment runs.
     refused("module m; byte a, b, q[$]; initial '{a, b} = q; endmodule", "cannot be assigned from dynamic arrays");
+    // LRM 18.3: a constraint may compare strings that hold no random variable.
+    refused("class C; rand int x; string s; constraint c { (s == \"a\") -> x == 1; } endclass\n"
+            "module m; C c = new; endmodule",
+            "not valid in a constraint");
+    // A.2.2.3: the delay grammar derives `#1step`.
+    refused("module m; initial #1step $display(1); endmodule", "timing control on a statement");
     // A limit on the size of a value (LRM 6.9.1).
     refused("module m; initial $display({20000000{1'b1}}); endmodule", "maximum vector width");
 }

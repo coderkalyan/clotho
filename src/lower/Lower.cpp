@@ -76,7 +76,6 @@ constexpr slang::DiagCode kIllegalWarnings[] = {
     slang::diag::BadProceduralForce,            // 10.6
     slang::diag::UnknownSystemName,             // A.9.3
     slang::diag::ConcatWithStringInt,           // 6.16
-    slang::diag::StringConstraintExpr,          // 18.3
     slang::diag::EnumRangeLiteral,              // 6.19.2
     slang::diag::EmptyUdpPort,                  // A.5.4
     slang::diag::LifetimeForPrototype,          // A.2.6
@@ -115,6 +114,8 @@ constexpr slang::DiagCode kIllegalWarnings[] = {
 constexpr slang::DiagCode kGapWarnings[] = {
     slang::diag::DuplicateDefparam, // LRM 23.10.1: the last defparam wins; slang keeps the first. #114
     slang::diag::ProtectedEnvelope, // LRM 34: slang drops the envelope's contents.
+    // LRM 18.3 allows a string operand that depends on no random variable.
+    slang::diag::StringConstraintExpr,
 };
 
 // slang's errors for legal code: source it rejects, and its implementation limits.
