@@ -64,19 +64,17 @@ DumpNode dump_tree(const Module& mod, const InstanceScope& sc) {
 }
 
 // LRM 21.7.2.1. Generate blocks dump as `begin`.
-constexpr uint32_t kVcdScopeModule = 0;
-
 uint32_t vcd_scope_kind(DumpScope::Kind kind) {
     switch (kind) {
         case DumpScope::Kind::Begin:
         case DumpScope::Kind::Generate:
-            return 1;
+            return RT_VCD_SCOPE_BEGIN;
         case DumpScope::Kind::Fork:
-            return 2;
+            return RT_VCD_SCOPE_FORK;
         case DumpScope::Kind::Function:
-            return 3;
+            return RT_VCD_SCOPE_FUNCTION;
         case DumpScope::Kind::Task:
-            return 4;
+            return RT_VCD_SCOPE_TASK;
     }
     throw BackendError{ "internal: unknown dump scope kind" };
 }
@@ -404,21 +402,13 @@ void BodyEmitter::lower_dump_limit(Index i) {
 
 // Registration runs in root (vcd_register_fn) so unit code names no instance.
 void BodyEmitter::lower_dump_vars() {
-    b_.CreateCall(RUNTIME_FN(rt_vcd_begin),
-                  { wheel_, b_.getInt64(mod_.tick_fs), b_.getInt32(mod_.timeformat_units) });
-    b_.CreateCall(design_.sym(vcd_register_fn()), {});
-    b_.CreateCall(RUNTIME_FN(rt_vcd_start), {});
+    b_.CreateCall(design_.sym(vcd_register_fn()), { wheel_ });
 }
 
 struct Emitter::VcdRows {
-    enum Kind : uint32_t { Scope, Upscope, Var, Array, Alias };
-
-    explicit VcdRows(llvm::Module& m)
+    VcdRows(llvm::Module& m, llvm::StructType* row_ty)
       : mod(m)
-      , i32(llvm::Type::getInt32Ty(m.getContext()))
-      , i64(llvm::Type::getInt64Ty(m.getContext()))
-      , ptr(llvm::PointerType::getUnqual(m.getContext()))
-      , ty(llvm::StructType::get(m.getContext(), { i32, i32, ptr, i32, i32, ptr, ptr, i32, i32, i64, i64 })) {}
+      , ty(row_ty) {}
 
     llvm::Constant* name(std::string_view s) {
         if (const auto it = names.find(s); it != names.end()) {
@@ -431,20 +421,33 @@ struct Emitter::VcdRows {
         return names.emplace(std::string(s), gv).first->second;
     }
 
-    void add(Kind kind, std::string_view label, uint32_t width = 0, uint32_t flags = 0, llvm::Constant* value = nullptr,
-             llvm::Constant* z = nullptr, uint32_t count = 0, uint32_t stride = 0, uint64_t left = 0, uint64_t right = 0) {
-        llvm::Constant* const none = llvm::ConstantPointerNull::get(ptr);
-        rows.push_back(llvm::ConstantStruct::get(
-          ty, { llvm::ConstantInt::get(i32, kind), llvm::ConstantInt::get(i32, label.size()),
-                label.empty() ? none : name(label), llvm::ConstantInt::get(i32, width), llvm::ConstantInt::get(i32, flags),
-                value != nullptr ? value : none, z != nullptr ? z : none, llvm::ConstantInt::get(i32, count),
-                llvm::ConstantInt::get(i32, stride), llvm::ConstantInt::get(i64, left), llvm::ConstantInt::get(i64, right) }));
+    // `label`, `mm` and `z` are the row's pointer members, which `row` leaves unset.
+    void add(const rt_vcd_row& row,
+             std::string_view  label = {},
+             llvm::Constant*   mm    = nullptr,
+             llvm::Constant*   z     = nullptr) {
+        auto* const i32  = llvm::Type::getInt32Ty(mod.getContext());
+        auto* const i64  = llvm::Type::getInt64Ty(mod.getContext());
+        auto* const none = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(mod.getContext()));
+        const auto  word = [&](uint32_t v) -> llvm::Constant* { return llvm::ConstantInt::get(i32, v); };
+        const auto  wide = [&](int64_t v) -> llvm::Constant* { return llvm::ConstantInt::getSigned(i64, v); };
+        const auto  at   = [&](llvm::Constant* p) -> llvm::Constant* { return p != nullptr ? p : none; };
+        rows.push_back(llvm::ConstantStruct::get(ty,
+                                                 { word(row.kind),
+                                                   word(static_cast<uint32_t>(label.size())),
+                                                   label.empty() ? none : name(label),
+                                                   word(row.width),
+                                                   word(row.flags),
+                                                   at(mm),
+                                                   at(z),
+                                                   word(row.count),
+                                                   word(row.stride),
+                                                   wide(row.left),
+                                                   wide(row.right),
+                                                   word(row.index) }));
     }
 
     llvm::Module&                                       mod;
-    llvm::Type*                                         i32;
-    llvm::Type*                                         i64;
-    llvm::PointerType*                                  ptr;
     llvm::StructType*                                   ty;
     std::vector<llvm::Constant*>                        rows;
     std::map<std::string, llvm::Constant*, std::less<>> names;
@@ -459,14 +462,14 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     LoweredBody* const recording = std::exchange(design_.recording_, nullptr);
     const bool         verifying = std::exchange(design_.verifying_, false);
 
-    VcdRows    rows(env_->llmod);
+    VcdRows    rows(env_->llmod, vcd_row_ty());
     const auto tops = mod_.tops();
     if (tops.empty()) {
-        vcd_plan_scope(rows, mod_.name, kVcdScopeModule);
+        rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = RT_VCD_SCOPE_MODULE }, mod_.name);
         for (uint32_t s = 0; s < mod_.signals().size(); ++s) {
             design_.vcd_plan_var(rows, static_cast<Signal>(s));
         }
-        rows.add(VcdRows::Upscope, {});
+        rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
     } else {
         for (const InstanceScope& top : tops) {
             design_.vcd_plan_scope_tree(rows, top);
@@ -476,52 +479,17 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     auto* const table = new llvm::GlobalVariable(env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
                                                  llvm::ConstantArray::get(arr, rows.rows), "clotho.vcd.rows");
 
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    auto* const i32 = b_.getInt32Ty();
-    decls_.vcd_register_fn = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), {}, false),
-                                              llvm::Function::InternalLinkage, "clotho.vcd.register", env_->llmod);
-    LlvmBuilder       tb(ctx_);
-    const auto        block = [&](const char* name) { return llvm::BasicBlock::Create(ctx_, name, decls_.vcd_register_fn); };
-    auto* const       entry = block("entry");
-    auto* const       head  = block("vcd.head");
-    auto* const       body  = block("vcd.row");
-    auto* const       latch = block("vcd.next");
-    auto* const       done  = block("vcd.done");
-    tb.SetInsertPoint(entry);
-    tb.CreateBr(head);
-    tb.SetInsertPoint(head);
-    auto* const i = tb.CreatePHI(i32, 2);
-    i->addIncoming(tb.getInt32(0), entry);
-    tb.CreateCondBr(tb.CreateICmpULT(i, tb.getInt32(static_cast<uint32_t>(rows.rows.size()))), body, done);
-    tb.SetInsertPoint(body);
-    llvm::Value* const row   = tb.CreateInBoundsGEP(rows.ty, table, i);
-    const auto         field = [&](uint32_t f, llvm::Type* t) { return tb.CreateLoad(t, tb.CreateStructGEP(rows.ty, row, f)); };
-    auto* const        sw    = tb.CreateSwitch(field(0, i32), latch, 5);
-    const auto         arm   = [&](VcdRows::Kind kind, const char* name) {
-        auto* const bb = block(name);
-        sw->addCase(tb.getInt32(kind), bb);
-        tb.SetInsertPoint(bb);
-    };
-    arm(VcdRows::Scope, "vcd.scope");
-    tb.CreateCall(RUNTIME_FN(rt_vcd_scope), { field(2, ptr), field(1, i32), field(4, i32) });
-    tb.CreateBr(latch);
-    arm(VcdRows::Upscope, "vcd.upscope");
-    tb.CreateCall(RUNTIME_FN(rt_vcd_upscope), {});
-    tb.CreateBr(latch);
-    arm(VcdRows::Var, "vcd.var");
-    tb.CreateCall(RUNTIME_FN(rt_vcd_var), { field(2, ptr), field(1, i32), field(3, i32), field(4, i32), field(5, ptr), field(6, ptr) });
-    tb.CreateBr(latch);
-    arm(VcdRows::Array, "vcd.array");
-    tb.CreateCall(RUNTIME_FN(rt_vcd_array), { field(2, ptr), field(1, i32), field(7, i32), field(3, i32), field(4, i32), field(5, ptr),
-                                    field(6, ptr), field(8, i32), field(9, b_.getInt64Ty()), field(10, b_.getInt64Ty()) });
-    tb.CreateBr(latch);
-    arm(VcdRows::Alias, "vcd.alias");
-    tb.CreateCall(RUNTIME_FN(rt_vcd_alias), { field(2, ptr), field(1, i32), field(3, i32), field(4, i32), field(7, i32) });
-    tb.CreateBr(latch);
-    tb.SetInsertPoint(latch);
-    i->addIncoming(tb.CreateAdd(i, tb.getInt32(1)), latch);
-    tb.CreateBr(head);
-    tb.SetInsertPoint(done);
+    decls_.vcd_register_fn = llvm::Function::Create(llvm::FunctionType::get(b_.getVoidTy(), { raw_ptr_ty() }, false),
+                                                    llvm::Function::InternalLinkage,
+                                                    "clotho.vcd.register",
+                                                    env_->llmod);
+    LlvmBuilder tb(ctx_);
+    tb.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", decls_.vcd_register_fn));
+    tb.CreateCall(RUNTIME_FN(rt_vcd_dumpvars),
+                  { decls_.vcd_register_fn->getArg(0),
+                    tb.getInt64(mod_.tick_fs),
+                    table,
+                    tb.getInt32(static_cast<uint32_t>(rows.rows.size())) });
     tb.CreateRetVoid();
 
     design_.verifying_ = verifying;
@@ -529,12 +497,8 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     return decls_.vcd_register_fn;
 }
 
-void Emitter::vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind) {
-    rows.add(VcdRows::Scope, name, 0, kind);
-}
-
 void DesignEmitter::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {
-    vcd_plan_scope(rows, dump_leaf(sc.name), kVcdScopeModule);
+    rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = RT_VCD_SCOPE_MODULE }, dump_leaf(sc.name));
     const auto plan_node = [&](auto&& self, const DumpNode& n, bool root) -> void {
         for (const DumpNode::Item& item : n.items) {
             if (item.alias != nullptr) {
@@ -551,16 +515,16 @@ void DesignEmitter::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) 
             }
         }
         for (const DumpNode& sub : n.nodes) {
-            vcd_plan_scope(rows, sub.step.name, vcd_scope_kind(sub.step.kind));
+            rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = vcd_scope_kind(sub.step.kind) }, sub.step.name);
             self(self, sub, false);
-            rows.add(VcdRows::Upscope, {});
+            rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
         }
         for (const InstanceScope* child : n.instances) {
             vcd_plan_scope_tree(rows, *child);
         }
     };
     plan_node(plan_node, dump_tree(mod_, sc), true);
-    rows.add(VcdRows::Upscope, {});
+    rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
 }
 
 // LRM 21.7.2.3. Aliases share their target's identifier code and dump-var index.
@@ -574,21 +538,25 @@ void DesignEmitter::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a)
         leaf = leaf.substr(pos + 1);
     }
     if (mod_.signal(a.target).is_event) {
-        rows.add(VcdRows::Alias, leaf, 1, 16u, nullptr, nullptr, static_cast<uint32_t>(index));
+        rows.add(
+          { .kind = RT_VCD_ROW_ALIAS, .width = 1, .flags = RT_VCD_FLAG_EVENT, .index = static_cast<uint32_t>(index) },
+          leaf);
         return;
     }
     const SignalSlot& s     = slot_of(a.target);
-    const uint32_t    flags = (s.four_state ? 1u : 0u) | (a.info.is_net ? 2u : 0u) | (!s.four_state ? 4u : 0u)
-                         | (s.is_real ? 8u : 0u);
+    const uint32_t    flags = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (a.info.is_net ? RT_VCD_FLAG_NET : 0u) |
+                              (s.is_real ? RT_VCD_FLAG_REAL : 0u);
     if (!s.is_array) {
-        rows.add(VcdRows::Alias, leaf, s.width, flags, nullptr, nullptr, static_cast<uint32_t>(index));
+        rows.add({ .kind = RT_VCD_ROW_ALIAS, .width = s.width, .flags = flags, .index = static_cast<uint32_t>(index) },
+                 leaf);
         return;
     }
     const Type& at = std::get<Type>(mod_.pool.get(mod_.signal(a.target).type));
     for (uint32_t k = 0; k < s.elem_count; ++k) {
         const int64_t addr = at.left <= at.right ? at.left + static_cast<int64_t>(k) : at.left - static_cast<int64_t>(k);
-        rows.add(VcdRows::Alias, std::string(leaf) + "[" + std::to_string(addr) + "]", s.width, flags, nullptr,
-                 nullptr, static_cast<uint32_t>(index) + k);
+        rows.add(
+          { .kind = RT_VCD_ROW_ALIAS, .width = s.width, .flags = flags, .index = static_cast<uint32_t>(index) + k },
+          std::string(leaf) + "[" + std::to_string(addr) + "]");
     }
 }
 
@@ -618,7 +586,7 @@ const char* Emitter::vcd_unrepresentable(Ref type) const {
 
 // RT_VCD_FLAG_HIDDEN registers for aliases only with no $var line of its own.
 void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
-    const uint32_t hide = hidden ? 32u : 0u;
+    const uint32_t    hide = hidden ? RT_VCD_FLAG_HIDDEN : 0u;
     const SignalInfo& info = mod_.signal(sig);
     if (info.name.empty()) {
         return;
@@ -636,7 +604,11 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     };
     if (info.is_event) {
         // LRM 15.5. Watches the object the handle named at $dumpvars time.
-        rows.add(VcdRows::Var, leaf, 1, 16 | hide,
+        rows.add({ .kind  = RT_VCD_ROW_VAR,
+                   .width = 1,
+                   .flags = RT_VCD_FLAG_EVENT | hide,
+                   .index = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]) },
+                 leaf,
                  gep(slot_of(sig).slot_ty, storage_address(slot_of(sig)), { 0, 0 }));
         return;
     }
@@ -648,11 +620,14 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         }
         throw BackendError{ std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported" };
     }
-    const uint32_t flags = (s.four_state ? 1u : 0u) | (info.is_net ? 2u : 0u) | (!s.four_state ? 4u : 0u)
-                         | (s.is_real ? 8u : 0u) | hide;
+    const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (info.is_net ? RT_VCD_FLAG_NET : 0u) |
+                              (s.is_real ? RT_VCD_FLAG_REAL : 0u) | hide;
+    const auto      index   = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]);
     llvm::Constant* storage = storage_address(s);
     if (!s.is_array) {
-        rows.add(VcdRows::Var, leaf, s.width, flags, gep(s.slot_ty, storage, { 0, 0 }),
+        rows.add({ .kind = RT_VCD_ROW_VAR, .width = s.width, .flags = flags, .index = index },
+                 leaf,
+                 gep(s.slot_ty, storage, { 0, 0 }),
                  s.has_z ? gep(s.slot_ty, storage, { 0, 1 }) : nullptr);
         return;
     }
@@ -663,16 +638,17 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         throw BackendError{ "VCD dump of multidimensional array '" + info.name + "' is not supported" };
     }
     const auto  stride = static_cast<uint32_t>(env_->llmod.getDataLayout().getTypeAllocSize(s.slot_ty));
-    rows.add(VcdRows::Array,
+    rows.add({ .kind   = RT_VCD_ROW_ARRAY,
+               .width  = s.width,
+               .flags  = flags,
+               .count  = s.elem_count,
+               .stride = stride,
+               .left   = at.left,
+               .right  = at.right,
+               .index  = index },
              leaf,
-             s.width,
-             flags,
              gep(s.slot_ty, storage, { 0, 0 }),
-             s.has_z ? gep(s.slot_ty, storage, { 0, 1 }) : nullptr,
-             s.elem_count,
-             stride,
-             at.left,
-             at.right);
+             s.has_z ? gep(s.slot_ty, storage, { 0, 1 }) : nullptr);
 }
 
 void BodyEmitter::lower_dump_control(DumpCtl ctl) {

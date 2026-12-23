@@ -956,72 +956,80 @@ uint32_t rt_readmem(const char* path_buf, uint32_t path_len, uint8_t* mm_base, u
 
 // -- Value-change dump (VCD, LRM 1800-2023 §21.7; design in docs/VCD.md) --
 //
-// Registration is call-based: at the $dumpvars site the backend walks the design
-// scope tree, calling rt_vcd_begin, then rt_vcd_scope / rt_vcd_var / rt_vcd_upscope
-// in tree order, then rt_vcd_start. Each rt_vcd_var passes live pointers to the
-// signal's planes in the design state buffer (stable for the run), so the runtime
-// needs no offset math or state base. See docs/VCD.md.
+// Registration is table-based: at the $dumpvars site the design hands
+// rt_vcd_dumpvars one constant table of its scope tree. A row's plane pointers are
+// live pointers into the design state (stable for the run), so the runtime needs no
+// offset math or state base. See docs/VCD.md.
 
-// rt_vcd_var flags: bit 0 four-state (has x/z), bit 1 net (`wire` vs `reg` var),
-// bit 2 narrow (a 2-state `{ iW }` slot: read the single iW word as the value,
-// with must == may and no z plane), bit 3 real (the value word is an IEEE-754 bit
-// pattern -- `$var real`, dumped as `r<decimal>`; width 64 double / 32 shortreal),
-// bit 4 event (`$var event 1`, dumped as the bare pulse `1<id>` at each trigger;
-// `mm` points at the event's 64-bit last-trigger tick rather than a value slot,
-// and `z` is null), bit 5 hidden (registered for the identifier code an
-// rt_vcd_alias line names, with no `$var` line of its own: storage only an alias
-// declares).
+// rt_vcd_row flags of a variable: bit 0 four-state (has x/z; clear for a 2-state
+// `{ iW }` slot, whose single iW word is read as the value, with must == may and no z
+// plane), bit 1 net (`wire` vs `reg` var), bit 2 real (the value word is an IEEE-754
+// bit pattern -- `$var real`, dumped as `r<decimal>`; width 64 double / 32
+// shortreal), bit 3 event (`$var event 1`, dumped as the bare pulse `1<id>` at each
+// trigger; `mm` is the address of the event variable rather than a value slot, and
+// `z` is null), bit 4 hidden (registered for the identifier code an alias row names,
+// with no `$var` line of its own: storage only an alias declares).
 #define RT_VCD_FLAG_FOUR_STATE 1u
 #define RT_VCD_FLAG_NET        2u
-#define RT_VCD_FLAG_NARROW     4u
-#define RT_VCD_FLAG_REAL       8u
-#define RT_VCD_FLAG_EVENT      16u
-#define RT_VCD_FLAG_HIDDEN     32u
+#define RT_VCD_FLAG_REAL       4u
+#define RT_VCD_FLAG_EVENT      8u
+#define RT_VCD_FLAG_HIDDEN     16u
 
-// $dumpfile: record the output path. When `forward` is 0 the path is a right-
-// justified packed-ASCII vector (byte 0 = last character), as the backend spills a
-// packed value; when 1 it is the natural-order bytes of a string object. The file
-// is opened at rt_vcd_begin.
-void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward);
-
-// Begin the header: open the file and write $date / $version / $timescale. `wheel`
-// is cached for the close-time flush; `tick_fs` / `units` set the timescale.
-void rt_vcd_begin(void* wheel, uint64_t tick_fs, int32_t units);
-
-// $scope <kind> <name> / $upscope: open / close a hierarchy level in the header.
-// `kind` is an RT_VCD_SCOPE_* value, the scope_type of LRM 21.7.2.1.
+// The scope_type of a `$scope` (LRM 21.7.2.1).
 #define RT_VCD_SCOPE_MODULE   0u
 #define RT_VCD_SCOPE_BEGIN    1u
 #define RT_VCD_SCOPE_FORK     2u
 #define RT_VCD_SCOPE_FUNCTION 3u
 #define RT_VCD_SCOPE_TASK     4u
-void rt_vcd_scope(const char* name, uint32_t name_len, uint32_t kind);
-void rt_vcd_upscope(void);
 
-// Register one dumped variable: `name` its leaf reference, `width` its bit width
-// (any width; wider than 64 bits travels as multiple words), `flags` per
-// RT_VCD_FLAG_*, `mm` its packed must|may plane pointer, `z` its z plane pointer
-// (null for a never-z / narrow slot). Writes the $var line and adds the variable
-// to the scan table.
-void rt_vcd_var(const char* name, uint32_t name_len, uint32_t width, uint32_t flags, const uint8_t* mm,
-                const uint8_t* z);
+// What a row of the table is, and the members it uses:
+//   SCOPE    `$scope`: `name`, and `flags` an RT_VCD_SCOPE_* value
+//   UPSCOPE  `$upscope`
+//   VAR      one dumped variable: `name` its leaf reference, `width` its bit width
+//            (any width; wider than 64 bits travels as multiple words), `flags`,
+//            `mm` its packed must|may plane pointer, `z` its z plane pointer (null
+//            for a never-z or 2-state slot), `index`
+//   ARRAY    a whole unpacked array (memory), one $var per element, named
+//            `<name>[<addr>]` over the declared address range [left:right]. Element
+//            k's planes sit at `mm + k*stride` (and `z + k*stride`, or z null).
+//            `width` / `flags` describe one element, `index` is the first's. One row
+//            keeps the emitted design independent of the array size.
+//   ALIAS    one more reference name for the variable of dump-var index `index`
+//            (registered before or after this row): a $var line on that variable's
+//            identifier code, which LRM 21.7.2.3 allows. `width` / `flags` as VAR.
+#define RT_VCD_ROW_SCOPE   0u
+#define RT_VCD_ROW_UPSCOPE 1u
+#define RT_VCD_ROW_VAR     2u
+#define RT_VCD_ROW_ARRAY   3u
+#define RT_VCD_ROW_ALIAS   4u
 
-// Register a whole unpacked-array (memory) as one $var per element, named
-// `<name>[<addr>]` over the declared address range [left:right]. Element k's
-// planes sit at `mm_base + k*stride` (and `z_base + k*stride`, or z_base null for a
-// never-z / narrow memory). `width`/`flags` describe one element. Registering the
-// array in a single call keeps the emitted design independent of the array size.
-void rt_vcd_array(const char* name, uint32_t name_len, uint32_t count, uint32_t width, uint32_t flags,
-                  const uint8_t* mm_base, const uint8_t* z_base, uint32_t stride, int64_t left, int64_t right);
+typedef struct rt_vcd_row {
+    uint32_t       kind; // RT_VCD_ROW_*
+    uint32_t       name_len;
+    const char*    name;
+    uint32_t       width;
+    uint32_t       flags;
+    const uint8_t* mm;
+    const uint8_t* z;
+    uint32_t       count; // elements of an ARRAY
+    uint32_t       stride;
+    int64_t        left;
+    int64_t        right;
+    // The number rt_vcd_touch knows the variable by. The design assigns it, and
+    // registration asserts that it numbers the variables the same way.
+    uint32_t index;
+} rt_vcd_row;
 
-// Finish the header ($enddefinitions) and arm the initial full dump.
-void rt_vcd_start(void);
+// $dumpfile: record the output path. When `forward` is 0 the path is a right-
+// justified packed-ASCII vector (byte 0 = last character), as the backend spills a
+// packed value; when 1 it is the natural-order bytes of a string object. The file
+// is opened at rt_vcd_dumpvars.
+void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward);
 
-// Declare one more reference name `name` for the variable of dump-var index
-// `target` (registered before or after this call): a $var line on that
-// variable's identifier code, which LRM 21.7.2.3 allows. `width` / `flags` as
-// rt_vcd_var; nothing is added to the scan table. Called before rt_vcd_start.
-void rt_vcd_alias(const char* name, uint32_t name_len, uint32_t width, uint32_t flags, uint32_t target);
+// $dumpvars (LRM 21.7.1.2): the first call opens the file, writes the header from the
+// `n` rows and arms the initial full dump; a later one only re-arms it. `wheel` is
+// cached for the close-time flush; `tick_fs` sets the timescale.
+void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row* rows, uint32_t n);
 
 // Mark variable `idx` changed this instant (activity-driven dirty set). Called
 // from the design at each write to a dumped scalar signal (blocking store and NBA

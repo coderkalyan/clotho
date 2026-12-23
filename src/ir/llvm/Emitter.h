@@ -464,6 +464,8 @@ protected:
 
     llvm::StructType* arg_struct_ty();
 
+    llvm::StructType* vcd_row_ty();
+
     llvm::StructType* bounds_site_ty();
 
     llvm::StructType* null_site_ty();
@@ -642,11 +644,8 @@ protected:
 
     bool design_uses_vcd() const;
 
-    // The dump registration is a table that one loop of root walks:
-    // a scope, an upscope, a scalar $var or an unpacked array's $vars per row.
+    // The dump registration is a table (rt_vcd_row) that root hands the runtime.
     struct VcdRows;
-
-    void vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind);
 
     const char* vcd_unrepresentable(Ref type) const;
 

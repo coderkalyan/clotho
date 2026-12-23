@@ -19,7 +19,7 @@ namespace {
 // per-variable shadow, and appends backend-neutral records to a buffer. A writer
 // thread formats whole buffers into VCD text and owns the file. Storage (var
 // table, shadows, record buffers, the 1 MiB output buffer) is allocated once at
-// rt_vcd_start; the steady state performs no heap allocation. docs/VCD.md is the
+// the first $dumpvars; the steady state performs no heap allocation. docs/VCD.md is the
 // design of record; what is still open there (multithreaded formatting, io_uring,
 // crash-handler durability, FST / viewer sinks) all sits behind this same
 // producer/record/sink split.
@@ -40,7 +40,6 @@ struct VcdVar {
     uint32_t       nwords      = 0;   // words per plane
     uint32_t       mm_bytes    = 0;   // significant bytes of the mm slot field (for the raw diff)
     uint32_t       z_bytes     = 0;   // significant bytes of the z field (0 for never-z / narrow)
-    bool           four_state  = false;
     bool           narrow      = false;   // 2-state `{ iW }` slot: mm is a bare iW value word
     // real / shortreal: the value word is an IEEE-754 bit pattern, dumped as
     // `r<decimal>` rather than as bits (LRM §21.7.2.1 vector_value_change).
@@ -509,7 +508,7 @@ void vcd_write_records(const std::vector<uint8_t>& buf) {
 // on formatting or the disk unless the writer falls a whole pool behind
 // (backpressure). Buffers are recycled, so steady state does not allocate. The
 // var table and file are the only shared state: the table is read-only after
-// rt_vcd_start, and after the thread spawns the file is written by the writer
+// vcd_start, and after the thread spawns the file is written by the writer
 // alone (the header is written earlier, on the sim thread, before the spawn).
 
 constexpr size_t kVcdBuffers      = 8;             // record buffers in the pool
@@ -591,18 +590,15 @@ extern "C" void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t fo
     g_vcd.path = forward != 0 ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
 }
 
-extern "C" void rt_vcd_begin(void* wheel, uint64_t tick_fs, int32_t units) {
-    (void)units;
-    if (g_vcd.file != nullptr) {
-        return;   // a repeat $dumpvars: header already written (rt_vcd_start re-arms)
-    }
+// Open the dump and write its header up to the timescale. False if the file cannot be opened.
+static bool vcd_begin(void* wheel, uint64_t tick_fs) {
     if (g_vcd.path.empty()) {
         g_vcd.path = "dump.vcd";   // LRM default when $dumpfile is omitted
     }
     g_vcd.file = std::fopen(g_vcd.path.c_str(), "wb");
     if (g_vcd.file == nullptr) {
         std::fprintf(stderr, "$dumpvars: cannot open '%s'\n", g_vcd.path.c_str());
-        return;
+        return false;
     }
     g_vcd.iobuf   = static_cast<char*>(std::malloc(VcdEngine::iobuf_size));
     g_vcd.out_len = 0;
@@ -614,12 +610,10 @@ extern "C" void rt_vcd_begin(void* wheel, uint64_t tick_fs, int32_t units) {
     vcd_puts("$date\n\tClotho simulation\n$end\n");
     vcd_puts("$version\n\tClotho VCD dump\n$end\n");
     vcd_write_timescale(tick_fs);
+    return true;
 }
 
-extern "C" void rt_vcd_scope(const char* name, uint32_t name_len, uint32_t kind) {
-    if (g_vcd.file == nullptr || g_vcd.started) {
-        return;
-    }
+static void vcd_scope(std::string_view name, uint32_t kind) {
     const char* type = kind == RT_VCD_SCOPE_BEGIN      ? "begin"
                        : kind == RT_VCD_SCOPE_FORK     ? "fork"
                        : kind == RT_VCD_SCOPE_FUNCTION ? "function"
@@ -628,19 +622,12 @@ extern "C" void rt_vcd_scope(const char* name, uint32_t name_len, uint32_t kind)
     vcd_puts("$scope ");
     vcd_puts(type);
     vcd_put(' ');
-    vcd_puts(std::string_view(name, name_len));
+    vcd_puts(name);
     vcd_puts(" $end\n");
 }
 
-extern "C" void rt_vcd_upscope(void) {
-    if (g_vcd.file == nullptr || g_vcd.started) {
-        return;
-    }
-    vcd_puts("$upscope $end\n");
-}
-
 // Write one $var line and add the variable to the scan table. Shared by the
-// scalar (rt_vcd_var) and per-element array (rt_vcd_array) registration; every
+// scalar (RT_VCD_ROW_VAR) and per-element array (RT_VCD_ROW_ARRAY) rows; every
 // variable it adds is instrumented with rt_vcd_touch at its write sites, so the
 // flush needs no per-variable scan policy.
 static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, const uint8_t* mm,
@@ -650,8 +637,7 @@ static void vcd_register(std::string_view ref, uint32_t width, uint32_t flags, c
     v.z          = z;
     v.width      = width;
     v.nwords     = vcd_nwords(width);
-    v.four_state = (flags & RT_VCD_FLAG_FOUR_STATE) != 0;
-    v.narrow     = (flags & RT_VCD_FLAG_NARROW) != 0;
+    v.narrow     = (flags & RT_VCD_FLAG_FOUR_STATE) == 0;
     v.is_real    = (flags & RT_VCD_FLAG_REAL) != 0;
     v.is_event   = (flags & RT_VCD_FLAG_EVENT) != 0;
     v.idcode     = vcd_idcode(g_vcd.next_id++);
@@ -723,21 +709,9 @@ extern "C" {
 unsigned char rt_vcd_active = 0;
 }
 
-extern "C" void rt_vcd_var(const char* name, uint32_t name_len, uint32_t width, uint32_t flags,
-                           const uint8_t* mm, const uint8_t* z) {
-    if (g_vcd.file == nullptr || g_vcd.started) {
-        return;
-    }
-    vcd_register(std::string_view(name, name_len), width, flags, mm, z);
-}
-
 // The $var line of vcd_register without the variable: the identifier code is the
 // one `target` gets (or got) from vcd_register, a function of its index alone.
-extern "C" void rt_vcd_alias(const char* name, uint32_t name_len, uint32_t width, uint32_t flags,
-                             uint32_t target) {
-    if (g_vcd.file == nullptr || g_vcd.started) {
-        return;
-    }
+static void vcd_alias(std::string_view name, uint32_t width, uint32_t flags, uint32_t target) {
     const char* vtype = (flags & RT_VCD_FLAG_REAL) != 0    ? "real"
                         : (flags & RT_VCD_FLAG_EVENT) != 0 ? "event"
                         : (flags & RT_VCD_FLAG_NET) != 0   ? "wire"
@@ -749,7 +723,7 @@ extern "C" void rt_vcd_alias(const char* name, uint32_t name_len, uint32_t width
     vcd_put(' ');
     vcd_puts(vcd_idcode(target));
     vcd_put(' ');
-    vcd_puts(std::string_view(name, name_len));
+    vcd_puts(name);
     vcd_puts(" $end\n");
 }
 
@@ -774,60 +748,87 @@ extern "C" void rt_vcd_touch_range(uint32_t base, uint32_t count) {
     }
 }
 
-extern "C" void rt_vcd_array(const char* name, uint32_t name_len, uint32_t count, uint32_t width, uint32_t flags,
-                             const uint8_t* mm_base, const uint8_t* z_base, uint32_t stride, int64_t left,
-                             int64_t right) {
-    if (g_vcd.file == nullptr || g_vcd.started) {
-        return;
-    }
-    const std::string_view leaf(name, name_len);
-    for (uint32_t k = 0; k < count; ++k) {
+static void vcd_array(const rt_vcd_row& r) {
+    const std::string_view leaf(r.name, r.name_len);
+    for (uint32_t k = 0; k < r.count; ++k) {
         // Storage index k maps to declared address left+k (ascending range) or
         // left-k (descending), matching the element-select normalization.
-        const int64_t     addr = left <= right ? left + static_cast<int64_t>(k) : left - static_cast<int64_t>(k);
-        const std::string ref  = std::string(leaf) + "[" + fmt::to_string(addr) + "]";
-        const uint8_t*    mm   = mm_base + static_cast<size_t>(k) * stride;
-        const uint8_t*    z    = z_base != nullptr ? z_base + static_cast<size_t>(k) * stride : nullptr;
-        vcd_register(ref, width, flags, mm, z);
+        const int64_t addr    = r.left <= r.right ? r.left + static_cast<int64_t>(k) : r.left - static_cast<int64_t>(k);
+        const std::string ref = std::string(leaf) + "[" + fmt::to_string(addr) + "]";
+        const uint8_t*    mm  = r.mm + static_cast<size_t>(k) * r.stride;
+        const uint8_t*    z   = r.z != nullptr ? r.z + static_cast<size_t>(k) * r.stride : nullptr;
+        vcd_register(ref, r.width, r.flags, mm, z);
     }
 }
 
-extern "C" void rt_vcd_start(void) {
-    if (g_vcd.file == nullptr) {
-        return;
+static void vcd_row(const rt_vcd_row& r) {
+    const std::string_view name(r.name, r.name_len);
+    switch (r.kind) {
+        case RT_VCD_ROW_SCOPE:
+            vcd_scope(name, r.flags);
+            return;
+        case RT_VCD_ROW_UPSCOPE:
+            vcd_puts("$upscope $end\n");
+            return;
+        case RT_VCD_ROW_VAR:
+            assert(r.index == g_vcd.vars.size() && "the design and the runtime number dump variables differently");
+            vcd_register(name, r.width, r.flags, r.mm, r.z);
+            return;
+        case RT_VCD_ROW_ARRAY:
+            assert(r.index == g_vcd.vars.size() && "the design and the runtime number dump variables differently");
+            vcd_array(r);
+            return;
+        case RT_VCD_ROW_ALIAS:
+            vcd_alias(name, r.width, r.flags, r.index);
+            return;
     }
+    assert(false && "unknown dump row kind");
+}
+
+// Finish the header, size the buffers and start the writer thread.
+static void vcd_start() {
+    vcd_puts("$enddefinitions $end\n");
+    // The scan scratch holds one variable's 3*nwords planes plus, in its tail,
+    // the raw 2W-bit must|may read buffer (up to 2*max_nwords+1 words).
+    g_vcd.scratch.assign(static_cast<size_t>(5) * g_vcd.max_nwords + 2, 0);
+    // Dirty set: one epoch flag per var, set by rt_vcd_touch and scanned +
+    // cleared in index order at flush.
+    g_vcd.epoch.assign(g_vcd.vars.size(), 0);
+    vcd_writer_scratch.reserve(static_cast<size_t>(3) * g_vcd.max_nwords);
+    // Size every record buffer to hold a full handoff batch plus one more whole
+    // instant, so the producer never allocates and never splits an instant
+    // across buffers. A worst-case instant is a full-dump change for every
+    // variable plus one time marker. Spawn the writer only after the header is
+    // fully written on this (sim) thread, so file access never overlaps.
+    size_t instant_bytes = 1 + sizeof(uint64_t); // one time marker
+    for (const VcdVar& v : g_vcd.vars) {
+        instant_bytes += 1 + 2 * sizeof(uint32_t) + static_cast<size_t>(3) * v.nwords * 8;
+    }
+    const size_t cap = kVcdHandoffBytes + instant_bytes;
+    g_vcd.recbuf.reserve(cap);
+    vcd_pool.clear();
+    for (size_t k = 0; k < kVcdBuffers; ++k) {
+        std::vector<uint8_t> b;
+        b.reserve(cap);
+        vcd_pool.push_back(std::move(b));
+    }
+    vcd_stop     = false;
+    vcd_inflight = 0;
+    if (!vcd_thread.start(vcd_writer_loop)) {
+        format_fatal("$dumpvars: cannot start the VCD writer thread");
+    }
+    g_vcd.started = true;
+}
+
+extern "C" void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row* rows, uint32_t n) {
     if (!g_vcd.started) {
-        vcd_puts("$enddefinitions $end\n");
-        // The scan scratch holds one variable's 3*nwords planes plus, in its tail,
-        // the raw 2W-bit must|may read buffer (up to 2*max_nwords+1 words).
-        g_vcd.scratch.assign(static_cast<size_t>(5) * g_vcd.max_nwords + 2, 0);
-        // Dirty set: one epoch flag per var, set by rt_vcd_touch and scanned +
-        // cleared in index order at flush.
-        g_vcd.epoch.assign(g_vcd.vars.size(), 0);
-        vcd_writer_scratch.reserve(static_cast<size_t>(3) * g_vcd.max_nwords);
-        // Size every record buffer to hold a full handoff batch plus one more whole
-        // instant, so the producer never allocates and never splits an instant
-        // across buffers. A worst-case instant is a full-dump change for every
-        // variable plus one time marker. Spawn the writer only after the header is
-        // fully written on this (sim) thread, so file access never overlaps.
-        size_t instant_bytes = 1 + sizeof(uint64_t);   // one time marker
-        for (const VcdVar& v : g_vcd.vars) {
-            instant_bytes += 1 + 2 * sizeof(uint32_t) + static_cast<size_t>(3) * v.nwords * 8;
+        if (!vcd_begin(wheel, tick_fs)) {
+            return;
         }
-        const size_t cap = kVcdHandoffBytes + instant_bytes;
-        g_vcd.recbuf.reserve(cap);
-        vcd_pool.clear();
-        for (size_t k = 0; k < kVcdBuffers; ++k) {
-            std::vector<uint8_t> b;
-            b.reserve(cap);
-            vcd_pool.push_back(std::move(b));
+        for (uint32_t i = 0; i < n; ++i) {
+            vcd_row(rows[i]);
         }
-        vcd_stop      = false;
-        vcd_inflight  = 0;
-        if (!vcd_thread.start(vcd_writer_loop)) {
-            format_fatal("$dumpvars: cannot start the VCD writer thread");
-        }
-        g_vcd.started = true;
+        vcd_start();
     }
     if (vcd_capped()) {
         return;   // the cap was already reached: $dumpvars does not restart the dump
