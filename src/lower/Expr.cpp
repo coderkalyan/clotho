@@ -108,7 +108,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
                 // argument, a concat operand) would need a by-value struct ABI.
                 unsupported("unpacked struct as a whole-value rvalue is not supported here");
             }
-            return b.unary(ir::Inst::Tag::Load, value_lvalue(sym, b, l), l);
+            return b.load(value_lvalue(sym, b, l), l);
         }
         case ExpressionKind::LValueReference: {
             // slang rewrites a compound assignment's RHS into
@@ -197,18 +197,18 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             if (is_string_expr(es.value())) {
                 // s[i] reads the byte at i, 0 when out of range — identical to
                 // getc (LRM 6.16.3).
-                const ir::Index str = b.unary(ir::Inst::Tag::Load, lower_lvalue(es.value(), b, Access::Read), l);
+                const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
                 return b.binary(ir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l);
             }
             if (auto c = try_lower_constant_select(expr, b, l)) {
                 return *c;
             }
-            const ir::Index base = select_base_lvalue(es.value(), b, l);
-            const ir::Index sel  = is_assoc(es.value()) ? var_assoc_select(es, base, b, l)
+            const ir::Place base = select_base_lvalue(es.value(), b, l);
+            const ir::Place sel  = is_assoc(es.value()) ? var_assoc_select(es, base, b, l)
                                    : is_unpacked_array(es.value()) || is_dyn_array(es.value()) || is_queue(es.value())
                                      ? var_elem_select(es, base, b, l)
                                      : lower_packed_element_lvalue(es, base, b, l);
-            const ir::Index v = b.unary(ir::Inst::Tag::Load, sel, l);
+            const ir::Index v    = b.load(sel, l);
             // See narrow_to_declared / the MemberAccess case below: a
             // no-op except when `es` selects into a struct field
             // narrower-domain than its struct's own physical storage
@@ -229,8 +229,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
                 // array ABI (same follow-up as a whole-array read).
                 unsupported("whole unpacked array read is not supported");
             }
-            const ir::Index base = select_base_lvalue(rs.value(), b, l);
-            const ir::Index v    = b.unary(ir::Inst::Tag::Load, lower_range_select(rs, base, b, l), l);
+            const ir::Place base = select_base_lvalue(rs.value(), b, l);
+            const ir::Index v    = b.load(lower_range_select(rs, base, b, l), l);
             // See narrow_to_declared (e.g. `x.b[7:4]`).
             return narrow_to_declared(v, *expr.type, b, l);
         }
@@ -265,7 +265,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
                 // `obj.param` (obj is a runtime handle), so fold it here.
                 return b.constant(lower_param_constant(*param, *ma.type), l);
             }
-            const ir::Index v = b.unary(ir::Inst::Tag::Load, lower_member_lvalue(ma, b, l, Access::Read), l);
+            const ir::Index v = b.load(lower_member_lvalue(ma, b, l, Access::Read), l);
             return narrow_to_declared(v, *ma.type, b, l);
         }
         case ExpressionKind::ArbitrarySymbol: {
@@ -342,21 +342,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
                           l,
                           propagated ? expr.type->isSigned() : cv.operand().type->isSigned());
         }
-        case ExpressionKind::Call: {
-            const CallExpression& call = expr.as<CallExpression>();
-            if (call.isSystemCall()) {
-                return lower_sysfunc(call, b);
-            }
-            const std::optional<ir::Index> v = lower_user_call(call, b);
-            if (!v) {
-                // LRM 13.4.1: "Function calls may be used as expressions unless of type
-                // void, which are statements"; LRM 13.5: "Tasks and void functions are
-                // called as statements within procedural blocks".
-                illegal("void function call used as an expression: only a nonvoid function call "
-                        "is an operand (LRM 13.4.1, 13.5)");
-            }
-            return *v;
-        }
+        case ExpressionKind::Call:
+            return ir::place_as_value(lower_call_result(expr.as<CallExpression>(), b));
         case ExpressionKind::NewClass:
             return lower_new_class(expr.as<slang::ast::NewClassExpression>(), b);
         case ExpressionKind::NewCovergroup:
@@ -369,7 +356,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             // 11.3.1) — not the raw RHS. A string target yields the assigned
             // handle unchanged.
             const AssignmentExpression& a = expr.as<AssignmentExpression>();
-            const ir::Index             v = lower_assign(a, b);
+            const ir::Index             v = ir::place_as_value(lower_assign(a, b));
             return is_string_expr(a.left()) ? v
                                             : b.convert(v, lower_type(*a.left().type), a.left().type->isSigned(), l);
         }
@@ -428,8 +415,8 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, ir::Builder& b) {
             place->write(nv, b, l);
             return pre ? nv : cur;
         }
-        const ir::Index lv  = lower_lvalue(u.operand(), b, Access::Write);
-        const ir::Index cur = b.unary(T::Load, lv, l);
+        const ir::Place lv  = lower_lvalue(u.operand(), b, Access::Write);
+        const ir::Index cur = b.load(lv, l);
         // `i++` is the read-modify-write `i = i + 1`, so a forced/assigned
         // target drops the update while keeping the expression's value (LRM
         // 10.6.2 suppresses the update alone): the read already saw the forced
@@ -902,7 +889,7 @@ ir::Index Lowerer::inside_leaf_eq(ir::Index               sel,
 // singular value", so an element that is itself an array dimension recurses.
 // The element count is static here and the elements are ordinary addressable
 // storage, so this unrolls rather than looping.
-ir::Index Lowerer::inside_fixed_array_pred(ir::Index               base,
+ir::Index Lowerer::inside_fixed_array_pred(ir::Place               base,
                                            const slang::ast::Type& arr,
                                            ir::Index               sel,
                                            ir::Ref                 ty,
@@ -924,9 +911,9 @@ ir::Index Lowerer::inside_fixed_array_pred(ir::Index               base,
           at.left <= at.right ? static_cast<int32_t>(at.left + k) : static_cast<int32_t>(at.left - k);
         const ir::Index idx =
           b.constant(module_.pool.put_int(i32, static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-        const ir::Index elv = b.elem_select(base, idx, aty, l);
+        const ir::Place elv = b.elem_select(base, idx, aty, l);
         const ir::Index one = nest ? inside_fixed_array_pred(elv, et, sel, ty, real, b, l)
-                                   : inside_leaf_eq(sel, b.unary(T::Load, elv, l), et, ty, real, b, l);
+                                   : inside_leaf_eq(sel, b.load(elv, l), et, ty, real, b, l);
         acc                 = k == 0 ? one : b.binary(T::Lor, acc, one, l);
     }
     return acc;
@@ -953,26 +940,26 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
                     "not singular is not supported");
     }
     const ir::Ref   aty      = lower_type(*m.type);
-    const ir::Index arr      = lower_lvalue(m, b, Access::Read);
+    const ir::Place arr      = lower_lvalue(m, b, Access::Read);
     const ir::Ref   i32      = make_int_type(32, false);
     const ir::Ref   log1     = make_int_type(1, true);
     const TempCell  hit      = make_temp_cell(log1, "inside_hit");
     const TempCell  idx      = make_temp_cell(i32, "inside_idx");
     const TempCell  bound    = make_temp_cell(i32, "inside_n");
     const ir::Index size     = is_queue(m) ? b.queue_size(arr, aty, l) : b.dyn_array_size(arr, aty, l);
-    const ir::Index hit_lv   = hit.lv(b, l);
+    const ir::Place hit_lv   = hit.lv(b, l);
     const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
-    b.binary(T::Store, hit_lv, hit_init, l);
-    const ir::Index bound_lv  = bound.lv(b, l);
+    b.store(hit_lv, hit_init, l);
+    const ir::Place bound_lv  = bound.lv(b, l);
     const ir::Index bound_val = b.convert(size, i32, true, l);
-    b.binary(T::Store, bound_lv, bound_val, l);
-    const ir::Index idx_lv   = idx.lv(b, l);
+    b.store(bound_lv, bound_val, l);
+    const ir::Place idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.binary(T::Store, idx_lv, idx_init, l);
+    b.store(idx_lv, idx_init, l);
 
     b.open_region();
-    const ir::Index      cur  = b.unary(T::Load, idx.lv(b, l), l);
-    const ir::Index      lim  = b.unary(T::Load, bound.lv(b, l), l);
+    const ir::Index      cur  = b.load(idx.lv(b, l), l);
+    const ir::Index      lim  = b.load(bound.lv(b, l), l);
     const ir::Index      pred = b.binary(T::SLt, cur, lim, l);
     const ir::ExtraSlice cond = b.close_region();
 
@@ -981,24 +968,24 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
     // the full OR reduction is the cheaper shape (no branch per element) and
     // gives the same answer, x propagation included.
     b.open_region();
-    const ir::Index elem     = b.unary(T::Load, b.elem_select(arr, b.unary(T::Load, idx.lv(b, l), l), aty, l), l);
-    const ir::Index hit_slot = hit.lv(b, l);
-    const ir::Index seen     = b.unary(T::Load, hit.lv(b, l), l);
+    const ir::Index elem     = b.load(b.elem_select(arr, b.load(idx.lv(b, l), l), aty, l), l);
+    const ir::Place hit_slot = hit.lv(b, l);
+    const ir::Index seen     = b.load(hit.lv(b, l), l);
     const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
     const ir::Index hit_any  = b.binary(T::Lor, seen, match, l);
-    b.binary(T::Store, hit_slot, hit_any, l);
+    b.store(hit_slot, hit_any, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
-    const ir::Index idx_slot = idx.lv(b, l);
-    const ir::Index sc       = b.unary(T::Load, idx.lv(b, l), l);
+    const ir::Place idx_slot = idx.lv(b, l);
+    const ir::Index sc       = b.load(idx.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
     const ir::Index next     = b.binary(T::Add, sc, one, l);
-    b.binary(T::Store, idx_slot, next, l);
+    b.store(idx_slot, next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
-    return b.unary(T::Load, hit.lv(b, l), l);
+    return b.load(hit.lv(b, l), l);
 }
 
 // An ASSOCIATIVE-ARRAY member of an `inside` set: the same OR over its elements,
@@ -1031,40 +1018,45 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
     const ir::Ref   kr     = at.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(at.fields_id);
     const ir::Ref   log1   = make_int_type(1, true);
     const ir::Ref   bit1   = make_int_type(1, false);
-    const ir::Index arr    = lower_lvalue(m, b, Access::Read);
+    const ir::Place arr    = lower_lvalue(m, b, Access::Read);
     const TempCell  hit    = make_temp_cell(log1, "inside_hit");
     const TempCell  key    = make_temp_cell(kr, "inside_key");
     const TempCell  ok     = make_temp_cell(bit1, "inside_ok");
     // An aggregate key travels as an lvalue, a scalar one as a value (lower_assoc_key).
-    const auto key_operand = [&] { return is_agg_abi_ref(kr) ? key.lv(b, l) : b.unary(T::Load, key.lv(b, l), l); };
+    const auto key_operand = [&]() -> ir::Operand {
+        if (is_agg_abi_ref(kr)) {
+            return key.lv(b, l);
+        }
+        return b.load(key.lv(b, l), l);
+    };
 
-    const ir::Index hit_lv   = hit.lv(b, l);
+    const ir::Place hit_lv   = hit.lv(b, l);
     const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
-    b.binary(T::Store, hit_lv, hit_init, l);
-    const ir::Index ok_lv    = ok.lv(b, l);
+    b.store(hit_lv, hit_init, l);
+    const ir::Place ok_lv    = ok.lv(b, l);
     const ir::Index ok_first = b.convert(b.assoc_traverse(arr, key.lv(b, l), Step::First, aty, l), bit1, false, l);
-    b.binary(T::Store, ok_lv, ok_first, l);
+    b.store(ok_lv, ok_first, l);
 
     b.open_region();
-    const ir::Index      pred = b.unary(T::Load, ok.lv(b, l), l);
+    const ir::Index      pred = b.load(ok.lv(b, l), l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    const ir::Index elem     = b.unary(T::Load, b.assoc_select(arr, key_operand(), aty, l), l);
-    const ir::Index hit_slot = hit.lv(b, l);
-    const ir::Index seen     = b.unary(T::Load, hit.lv(b, l), l);
+    const ir::Index elem     = b.load(b.assoc_select(arr, key_operand(), aty, l), l);
+    const ir::Place hit_slot = hit.lv(b, l);
+    const ir::Index seen     = b.load(hit.lv(b, l), l);
     const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
-    b.binary(T::Store, hit_slot, b.binary(T::Lor, seen, match, l), l);
+    b.store(hit_slot, b.binary(T::Lor, seen, match, l), l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
-    const ir::Index ok_step = ok.lv(b, l);
+    const ir::Place ok_step = ok.lv(b, l);
     const ir::Index ok_next = b.convert(b.assoc_traverse(arr, key.lv(b, l), Step::Next, aty, l), bit1, false, l);
-    b.binary(T::Store, ok_step, ok_next, l);
+    b.store(ok_step, ok_next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
-    return b.unary(T::Load, hit.lv(b, l), l);
+    return b.load(hit.lv(b, l), l);
 }
 
 // The lowest or highest value of the comparison type `ty` as a constant. LRM
@@ -1321,12 +1313,38 @@ ir::Index Lowerer::lower_inside(const InsideExpression& e, ir::Builder& b) {
     return acc;
 }
 
+ir::Operand Lowerer::lower_call_result(const CallExpression& call, ir::Builder& b) {
+    if (call.isSystemCall()) {
+        return lower_sysfunc(call, b);
+    }
+    const std::optional<ir::Operand> v = lower_user_call(call, b);
+    if (!v) {
+        // LRM 13.4.1: "Function calls may be used as expressions unless of type
+        // void, which are statements"; LRM 13.5: "Tasks and void functions are
+        // called as statements within procedural blocks".
+        illegal("void function call used as an expression: only a nonvoid function call "
+                "is an operand (LRM 13.4.1, 13.5)");
+    }
+    return *v;
+}
+
+ir::Place Lowerer::lower_call_place(const CallExpression& call, ir::Builder& b) {
+    return std::get<ir::Place>(lower_call_result(call, b));
+}
+
+ir::Operand Lowerer::read(ir::Place place, ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
+    if (ir::types::is_by_address(module_.pool, type)) {
+        return place;
+    }
+    return b.load(place, l);
+}
+
 // Build the lvalue for a part-select over an already-lowered base lvalue: a
 // constant `[msb:lsb]` slice, or a runtime-base indexed slice `[off +: w]` /
 // `[off -: w]` (width constant, base a runtime value). Shared by the rvalue and
 // lvalue paths so a read and a write of the same shape lower identically.
-ir::Index Lowerer::lower_range_select(const RangeSelectExpression& rs,
-                                      ir::Index                    base,
+ir::Place Lowerer::lower_range_select(const RangeSelectExpression& rs,
+                                      ir::Place                    base,
                                       ir::Builder&                 b,
                                       ir::SourceLoc                l) {
     if (is_queue(rs.value())) {
@@ -1520,7 +1538,7 @@ ir::Index Lowerer::elem_coord_const(const ir::Type& t, uint32_t pos, ir::Builder
 // leaving a partially out-of-range slice positionally correct rather than
 // shifted.
 void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
-                                      ir::Index                    other,
+                                      ir::Place                    other,
                                       bool                         into_slice,
                                       ir::Inst::Tag                tag,
                                       ir::Builder&                 b,
@@ -1536,7 +1554,7 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
     const ir::Ref  slice_ty = lower_type(*rs.type);
     const ir::Type at       = std::get<ir::Type>(module_.pool.get(arr_ty));
     const ir::Type st       = std::get<ir::Type>(module_.pool.get(slice_ty));
-    const ir::Index     arr_lv   = lower_lvalue(rs.value(), b, into_slice ? Access::Write : Access::Read);
+    const ir::Place     arr_lv   = lower_lvalue(rs.value(), b, into_slice ? Access::Write : Access::Read);
     const ir::SourceLoc il  = loc(rs.left());
 
     uint32_t  n;
@@ -1584,9 +1602,9 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
                                        b.constant(module_.pool.put_int(idx_ty, step), il), il);
         }
         b.set_end(idx, to_source_loc(rs.left().sourceRange.end()));
-        const ir::Index sel = b.elem_select(arr_lv, idx, arr_ty, l);
+        const ir::Place sel = b.elem_select(arr_lv, idx, arr_ty, l);
         b.set_end(sel, to_source_loc(rs.value().sourceRange.end()));
-        const ir::Index oth = b.elem_select(other, elem_coord_const(st, pos, b, l), slice_ty, l);
+        const ir::Place oth = b.elem_select(other, elem_coord_const(st, pos, b, l), slice_ty, l);
         if (into_slice) {
             emit_agg_copy(sel, oth, at.element, tag, b, l);
         } else {
@@ -1602,8 +1620,8 @@ void Lowerer::emit_indexed_slice_copy(const RangeSelectExpression& rs,
 // temp is a per-call frame Local inside a subroutine and a module signal in
 // a process (make_canonical_agg_temp), which also makes it memcpy-compatible
 // with a canonical aggregate formal.
-ir::Index Lowerer::materialize_indexed_slice(const RangeSelectExpression& rs, ir::Builder& b, ir::SourceLoc l) {
-    const ir::Index temp = make_canonical_agg_temp(lower_type(*rs.type), b, l);
+ir::Place Lowerer::materialize_indexed_slice(const RangeSelectExpression& rs, ir::Builder& b, ir::SourceLoc l) {
+    const ir::Place temp = make_canonical_agg_temp(lower_type(*rs.type), b, l);
     emit_indexed_slice_copy(rs, temp, /*into_slice=*/false, ir::Inst::Tag::Store, b, l);
     return temp;
 }
@@ -1613,7 +1631,7 @@ ir::Index Lowerer::materialize_indexed_slice(const RangeSelectExpression& rs, ir
 // slice (a fixed array's indexed part-select, or any slice of a dynamic
 // array) is materialized into a temp first. Read contexts only — a write
 // target must go through emit_indexed_slice_copy, or it would land in the temp.
-ir::Index Lowerer::lower_array_operand(const Expression& e, ir::Builder& b) {
+ir::Place Lowerer::lower_array_operand(const Expression& e, ir::Builder& b) {
     if (is_positional_array_slice(e)) {
         return materialize_indexed_slice(e.as<RangeSelectExpression>(), b, loc(e));
     }
@@ -1627,7 +1645,7 @@ ir::Index Lowerer::lower_array_operand(const Expression& e, ir::Builder& b) {
 // `ty`. The staging stores are always BLOCKING: the temp is a private cell
 // holding the value as evaluated now, and it is the copy OUT of it that the
 // caller may defer (LRM 10.4.2 evaluates a nonblocking RHS at execution time).
-ir::Index Lowerer::array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
     if (is_positional_array_slice(src)) {
         return materialize_indexed_slice(src.as<RangeSelectExpression>(), b, l);
     }
@@ -1635,17 +1653,17 @@ ir::Index Lowerer::array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Bu
         return lower_lvalue(src, b, Access::Read);
     }
     if (as_assignment_pattern(src) != nullptr || src.kind == ExpressionKind::StringLiteral) {
-        const ir::Index temp = make_canonical_agg_temp(ty, b, l);
+        const ir::Place temp = make_canonical_agg_temp(ty, b, l);
         emit_agg_store(temp, ty, src, ir::Inst::Tag::Store, b, l);
         return temp;
     }
     if (src.kind == ExpressionKind::Call) {
-        const std::optional<ir::Index> cv = lower_user_call(src.as<CallExpression>(), b);
+        const std::optional<ir::Operand> cv = lower_user_call(src.as<CallExpression>(), b);
         if (!cv) {
             // The source has an array type, so its call returns a value.
             internal_error("internal: a call with an array type returned no value");
         }
-        return *cv;
+        return std::get<ir::Place>(*cv);
     }
     // TODO: a concatenation / streaming rvalue as an array slice source (the
     // same by-value array read gap the general rvalue path has).
@@ -1678,34 +1696,34 @@ bool Lowerer::array_copy_may_overlap(const Expression& dst, const Expression& sr
 // `ty`: an overlapping lvalue source is staged in a temp first, everything else
 // (a `'{...}` pattern, a call result, an indexed slice) is already a private
 // temp built by array_rvalue_lvalue.
-ir::Index Lowerer::array_copy_source(const Expression& dst,
+ir::Place Lowerer::array_copy_source(const Expression& dst,
                                      const Expression& src,
                                      ir::Ref           ty,
                                      ir::Builder&      b,
                                      ir::SourceLoc     l) {
-    const ir::Index lv = array_rvalue_lvalue(src, ty, b, l);
+    const ir::Place lv = array_rvalue_lvalue(src, ty, b, l);
     if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !array_copy_may_overlap(dst, src)) {
         return lv;
     }
-    const ir::Index temp = make_canonical_agg_temp(ty, b, l);
+    const ir::Place temp = make_canonical_agg_temp(ty, b, l);
     emit_agg_copy(temp, lv, ty, ir::Inst::Tag::Store, b, l);
     return temp;
 }
 
-// Lower an element select on a packed value to its lvalue index. A 1-bit
+// Lower an element select on a packed place. A 1-bit
 // element (ordinary vector `v[i]`) is a BitSelect. A wide element (a
 // multi-dim packed array `a[i]`, LRM 7.4.5) selects the whole W-wide element
 // k at flat bits [k*W .. k*W+W-1], so it is a W-wide part-select whose low
 // bit is the normalized element offset scaled by W. Nested selects compose
 // for free: the result type slang assigns to `a[i]` carries the inner range,
 // which a further select indexes the same way (part-select-of-part-select).
-ir::Index Lowerer::lower_packed_element_lvalue(const ElementSelectExpression& es,
-                                               ir::Index                      base,
+ir::Place Lowerer::lower_packed_element_lvalue(const ElementSelectExpression& es,
+                                               ir::Place                      base,
                                                ir::Builder&                   b,
                                                ir::SourceLoc                  l) {
     const auto w = static_cast<uint32_t>(es.type->getBitWidth());
     if (w == 1) {
-        return b.binary(ir::Inst::Tag::BitSelect, base, packed_bit_index(es, b, l), l);
+        return b.bit_select(base, packed_bit_index(es, b, l), l);
     }
     const slang::ConstantRange range = packed_range_of(es.value());
     if (const std::optional<int32_t> c = try_const_int(es.selector())) {
@@ -1789,7 +1807,7 @@ ir::Index Lowerer::lower_tagged_union_set(const slang::ast::TaggedUnionExpressio
 // single-member tagged union, whose one member is always the active one.
 void Lowerer::check_union_tag(const MemberAccessExpression& ma,
                               const FieldSymbol&            field,
-                              ir::Index                     base,
+                              ir::Place                     base,
                               Access                        access,
                               ir::Builder&                  b,
                               ir::SourceLoc                 l) {
@@ -1804,8 +1822,7 @@ void Lowerer::check_union_tag(const MemberAccessExpression& ma,
     const auto lay = module_.pool.layout(lower_type(*ma.value().type));
     // The tag is the high `tag_bits` of the flat value; read it off the same
     // lvalue the member select is about to use.
-    const ir::Index tagv =
-      b.unary(ir::Inst::Tag::Load, b.part_select(base, lay.width - 1, lay.width - tag_bits, l), l);
+    const ir::Index tagv = b.load(b.part_select(base, lay.width - 1, lay.width - tag_bits, l), l);
 
     // Member names in tag order (a field's tag value IS its fieldIndex), so the
     // report can name whichever tag the union turns out to hold. Both union types
@@ -1850,11 +1867,8 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
             const auto& var = pat.as<slang::ast::VariablePattern>().variable;
             box_if_captured(var, /*force_frame=*/true, b);
             declare_storage(var, /*force_frame*/ true);
-            const ir::Index slot = value_lvalue(var, b, l);
-            b.binary(ir::Inst::Tag::Store,
-                     slot,
-                     b.convert(subject, lower_type(var.getType()), var.getType().isSigned(), l),
-                     l);
+            const ir::Place slot = value_lvalue(var, b, l);
+            b.store(slot, b.convert(subject, lower_type(var.getType()), var.getType().isSigned(), l), l);
             return true_const(b, l);
         }
         case PK::Constant: {
@@ -2066,7 +2080,7 @@ void Lowerer::dispatch_pattern_preds(const slang::ast::PatternCaseStatement& c,
 // already works (the same shape a multi-dimensional packed select uses).
 // `access` continues down to the base and selects the wording of the LRM 11.9
 // diagnostic (see check_union_tag); the guard itself is identical for both.
-ir::Index Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
+ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
                                        ir::Builder&                  b,
                                        ir::SourceLoc                 l,
                                        Access                        access) {
@@ -2116,7 +2130,7 @@ ir::Index Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
     // overlay the LSB), so it flows to the flat part-select path below — an
     // unpacked union lowers to the same flat plane value as a packed union
     // (max member width / domain), just with possibly-different member widths.
-    const ir::Index base = lower_lvalue(ma.value(), b, access);
+    const ir::Place base = lower_lvalue(ma.value(), b, access);
     // Every tagged-union member access — read, write, ref argument, force,
     // $fread target — funnels through here, so this is the one place the LRM
     // 11.9 tag check has to be planted.
@@ -2133,8 +2147,8 @@ ir::Index Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
     return b.part_select(base, msb, lsb, l);
 }
 
-// Lower an expression as an lvalue, returning the lvalue index (no Load).
-ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access access) {
+// Lower an expression as an lvalue: the place it names (no load).
+ir::Place Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access access) {
     const ir::SourceLoc l = loc(expr);
     switch (expr.kind) {
         case ExpressionKind::Assignment:
@@ -2151,7 +2165,7 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
             return value_lvalue(expr.as<ValueExpressionBase>().symbol, b, l);
         case ExpressionKind::ElementSelect: {
             const ElementSelectExpression& es   = expr.as<ElementSelectExpression>();
-            const ir::Index base = lower_lvalue(es.value(), b, access);
+            const ir::Place                base = lower_lvalue(es.value(), b, access);
             if (is_assoc(es.value())) {
                 return var_assoc_select(es, base, b, l);
             }
@@ -2162,7 +2176,7 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
         }
         case ExpressionKind::RangeSelect: {
             const RangeSelectExpression& rs   = expr.as<RangeSelectExpression>();
-            const ir::Index              base = lower_lvalue(rs.value(), b, access);
+            const ir::Place              base = lower_lvalue(rs.value(), b, access);
             return lower_range_select(rs, base, b, l);
         }
         case ExpressionKind::MemberAccess:
@@ -2172,18 +2186,7 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
             // handle (allocated by the backend) is read by an assignment /
             // .size() / element access / foreach. Others are not lvalues.
             if (is_handle_expr(expr)) {
-                const CallExpression& call = expr.as<CallExpression>();
-                // A locator method (LRM 7.12.1) returns a queue, and its
-                // handle is reached the same way -- but it is a system call,
-                // which lower_user_call refuses.
-                if (const std::optional<ir::Index> v = lower_container_method(call, b, l)) {
-                    return *v;
-                }
-                const std::optional<ir::Index> v = lower_user_call(call, b);
-                if (!v) {
-                    internal_error("internal: a call with an array or queue type returned no value");
-                }
-                return *v;
+                return lower_call_place(expr.as<CallExpression>(), b);
             }
             // An aggregate-returning call is an lvalue for the same reason: the
             // callee writes its result through the caller-side out-param temp the
@@ -2195,7 +2198,8 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
             // arrives: slang rejects `f().m = v` as "expression is not assignable",
             // so no store can be silently discarded into the temp.
             if (is_agg_abi_type(*expr.type)) {
-                return lower_expr(expr, b);
+                cur_range_ = expr.sourceRange;
+                return lower_call_place(expr.as<CallExpression>(), b);
             }
             unsupported("unsupported assignment target kind=Call");
         case ExpressionKind::ConditionalOp: {
@@ -2224,7 +2228,7 @@ ir::Index Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
                 internal_error("internal: a conditional operator as a write target");
             }
             const ir::Ref   cty  = lower_type(*expr.type);
-            const ir::Index temp = make_canonical_agg_temp(cty, b, l);
+            const ir::Place temp = make_canonical_agg_temp(cty, b, l);
             emit_agg_store(temp, cty, expr, ir::Inst::Tag::Store, b, l);
             return temp;
         }
@@ -2392,7 +2396,7 @@ ir::Index Lowerer::packed_bit_index(const ElementSelectExpression& es, ir::Build
 // The lvalue leaf for a value-symbol reference: a function-frame Local if the
 // symbol is one of the current function's locals, else a module Signal (which
 // a function may also reference directly). signal_of fails loudly if unknown.
-ir::Index Lowerer::value_lvalue(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l) {
     if (sva_sampled_) {
         // Inside a sampled assertion atom (LRM 16.5): an assertion expression
         // reads the value each variable held before this time step's updates,
@@ -2460,10 +2464,7 @@ ir::Index Lowerer::value_lvalue(const ValueSymbol& vs, ir::Builder& b, ir::Sourc
     // above, so inside a fork CHILD -- which received the handle as a formal and has
     // a `boxed` entry of its own -- the child's own box wins.
     if (const auto fb = proc_fork_boxes_.find(&vs); fb != proc_fork_boxes_.end()) {
-        return box_field_lvalue(b.unary(ir::Inst::Tag::Load, b.signal(fb->second.sig, l), l),
-                                fb->second.cls,
-                                b,
-                                l);
+        return box_field_lvalue(b.load(b.signal(fb->second.sig, l), l), fb->second.cls, b, l);
     }
 
     if (is_const_table_symbol(vs)) {
@@ -2494,7 +2495,7 @@ ir::Index Lowerer::value_lvalue(const ValueSymbol& vs, ir::Builder& b, ir::Sourc
 // the bare-`return;` path. That costs no temp and no extra copy, and it leaves
 // emit_agg_store owning the diagnostic for any form assignment cannot lower
 // either (an aggregate ternary, LRM 11.4.11).
-ir::Index Lowerer::agg_return_operand(const Expression& src, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::agg_return_operand(const Expression& src, ir::Builder& b, ir::SourceLoc l) {
     if (is_struct_lvalue_shape(src)) {
         return lower_lvalue(src, b, Access::Read);
     }
@@ -2513,7 +2514,7 @@ ir::Index Lowerer::agg_return_operand(const Expression& src, ir::Builder& b, ir:
         // does not read as a struct diagnostic.
         unsupported("return of an unpacked-array slice is not supported");
     }
-    const ir::Index rv = ret_var_ref(*fn_ctx_, l, b);
+    const ir::Place rv = ret_var_ref(*fn_ctx_, l, b);
     emit_agg_store(rv, fn_ctx_->ret_type, src, ir::Inst::Tag::Store, b, l);
     return rv;
 }

@@ -850,17 +850,12 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
     if (is_void) {
         b.ret_void(el);
     } else {
-        const bool     agg = is_agg_abi_type(proto.getReturnType());
         const uint32_t rl = static_cast<uint32_t>(local_types.size());
         local_types.push_back(return_type);
-        const ir::Index rv = b.local(rl, return_type, el);
+        const ir::Place rv = b.local(rl, return_type, el);
         // The Ret operand takes build_function's fall-through shape, so the stub's
-        // signature is the one a real override produces: an aggregate's and a
-        // container's result travels as its frame lvalue (the backend copies the
-        // storage out through the trailing return out-param), while a scalar, a
-        // string handle and a class handle travel as a loaded value.
-        const bool by_lvalue = agg || is_handle_ref(return_type);
-        b.unary(ir::Inst::Tag::Ret, by_lvalue ? rv : b.unary(ir::Inst::Tag::Load, rv, el), el);
+        // signature is the one a real override produces.
+        b.ret(read(rv, return_type, b, el), el);
     }
     module_.set_function(id,
                          ir::Function{ .name        = std::string(proto.name) + ".pure",
@@ -1041,14 +1036,14 @@ void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
         return;
     }
     const ir::Ref   u64  = make_int_type(64, false);
-    const ir::Index body = b.handle_deref(handle, class_ref, l);
-    const ir::Index rng  = b.member_select(body, rd.rng_field, class_ref, l);
+    const ir::Place body = b.handle_deref(handle, class_ref, l);
+    const ir::Place rng  = b.member_select(body, rd.rng_field, class_ref, l);
     const ir::Index seed = b.convert(b.urandom(l), u64, false, l);
     b.obj_rand_seed(rng, seed, l);
     // Every rand property starts enabled (LRM 18.8).
-    const ir::Index mode = b.member_select(body, rd.mode_field, class_ref, l);
+    const ir::Place mode = b.member_select(body, rd.mode_field, class_ref, l);
     const ir::Index all  = b.constant(module_.pool.put_int(u64, ~0ull), l);
-    b.binary(ir::Inst::Tag::Store, mode, all, l);
+    b.store(mode, all, l);
 }
 
 // Lower a class shallow copy (LRM 8.12): `dst = new src`. Allocates a second
@@ -1075,7 +1070,7 @@ ir::Index Lowerer::lower_copy_class(const slang::ast::CopyClassExpression& cc, i
     const ir::Index      src       = lower_expr(cc.sourceExpr(), b);
     const ir::FunctionId sig       = copy_thunk_id(clt, class_ref);
     const uint32_t       slot      = ensure_vtable(clt).at(kCopySlot);
-    return b.call_virtual(sig, slot, class_ref, std::array<ir::Index, 1>{ src }, l);
+    return ir::as_value(b.call_virtual(sig, slot, class_ref, std::array<ir::Operand, 1>{ src }, l));
 }
 
 // Copy every property of object `src` into object `dst`, both of class
@@ -1084,8 +1079,8 @@ ir::Index Lowerer::lower_copy_class(const slang::ast::CopyClassExpression& cc, i
 // flat loop covers inherited and own properties in body order; static properties
 // are not in the body (they are shared, LRM 8.9) and so are correctly untouched.
 void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_ref, ir::Builder& b, ir::SourceLoc l) {
-    const ir::Index dst_body = b.handle_deref(dst, class_ref, l);
-    const ir::Index src_body = b.handle_deref(src, class_ref, l);
+    const ir::Place dst_body = b.handle_deref(dst, class_ref, l);
+    const ir::Place src_body = b.handle_deref(src, class_ref, l);
     const ir::Type  t        = std::get<ir::Type>(module_.pool.get(class_ref));
     const auto      n        = static_cast<uint32_t>(module_.pool.struct_fields(t.fields_id).size());
     // A change notifier is NOT part of the copied value (LRM 9.4.2 gives it no
@@ -1105,8 +1100,8 @@ void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_r
         // reallocate the field table underneath a held span (lower/Assign.cpp's
         // emit_agg_store documents the same hazard).
         const ir::Ref   field_ty  = module_.pool.struct_fields(t.fields_id)[i].type;
-        const ir::Index dst_field = b.member_select(dst_body, i, class_ref, l);
-        const ir::Index src_field = b.member_select(src_body, i, class_ref, l);
+        const ir::Place dst_field = b.member_select(dst_body, i, class_ref, l);
+        const ir::Place src_field = b.member_select(src_body, i, class_ref, l);
         emit_agg_copy(dst_field, src_field, field_ty, ir::Inst::Tag::Store, b, l);
     }
 }
@@ -1144,10 +1139,10 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
     std::vector<ir::Ref>    local_types{ class_ref };
     ir::Builder             b(module_);
     const ir::SourceLoc     el  = to_source_loc(clt.location);
-    const ir::Index         src = b.unary(ir::Inst::Tag::Load, b.local(0, class_ref, el), el);
+    const ir::Index         src = b.load(b.local(0, class_ref, el), el);
     const ir::Index         dst = b.class_new(class_ref, el);
     emit_class_body_copy(dst, src, class_ref, b, el);
-    b.unary(ir::Inst::Tag::Ret, dst, el);
+    b.ret(dst, el);
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".copy",
                                        .return_type = class_ref,
@@ -1220,9 +1215,8 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
     // construction (LRM 8.7 + 13.5.3): its implicit `this` is `handle`, typed
     // as the class DECLARING the constructor — a base ctor's default sees the
     // base class, not the most-derived one being built.
-    std::vector<ir::Index> args = build_call_args(
-      formals, filled, outs, b, l,
-      CtorThis{ .handle = handle, .cls = lower_type(clt) });
+    std::vector<ir::Operand> args =
+      build_call_args(formals, filled, outs, b, l, CtorThis{ .handle = handle, .cls = lower_type(clt) });
     args.insert(args.begin(), handle);
     b.call(id, args, l); // the constructor is void
     emit_call_copyouts(outs, b, l);
@@ -1308,7 +1302,7 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
             continue;
         }
         const ir::SourceLoc il = loc(*init);
-        const ir::Index     lv = class_member_lvalue(handle, prop, class_ref, b, il);
+        const ir::Place     lv = class_member_lvalue(handle, prop, class_ref, b, il);
         if (is_aggregate(prop.getType()) || is_unpacked_container(prop.getType())) {
             // An unpacked struct / fixed array / queue / dynamic array /
             // associative array property: the same element-wise, handle-
@@ -1322,12 +1316,9 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
             // {ptr,len}-shaped handle, instead of building it.
             emit_struct_store(lv, lower_type(prop.getType()), *init, ir::Inst::Tag::Store, b, il);
         } else if (prop.getType().getCanonicalType().isString()) {
-            b.binary(ir::Inst::Tag::Store, lv, lower_expr(*init, b), il);
+            b.store(lv, lower_expr(*init, b), il);
         } else {
-            b.binary(ir::Inst::Tag::Store,
-                     lv,
-                     coerce(lower_expr(*init, b), *init->type, lower_type(prop.getType()), b, il),
-                     il);
+            b.store(lv, coerce(lower_expr(*init, b), *init->type, lower_type(prop.getType()), b, il), il);
         }
     }
 }

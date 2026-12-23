@@ -14,17 +14,72 @@
 
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
+#include <variant>
 #include <vector>
 
 #include "InternPool.h"
 #include "Ir.h"
 #include "Module.h"
+#include "TypeModel.h"
 #include "Typing.h"
 
 namespace clotho::ir {
+
+class Place;
+
+// Either of the two, where which one is only known case by case, by the type of what is
+// read or computed (types::is_by_address), or by the direction of a call's formal:
+// the value an `input` takes, or the place an `output`, `inout` or `ref` reads and
+// writes through (LRM 13.5).
+using Operand = std::variant<Index, Place>;
+
+// An instruction naming somewhere to read or write: a signal, a local, an element,
+// a member, a slice or bit of one, the body of a class object, an interface member, an
+// associative entry. Distinct from `Index`, the result of an instruction that computes
+// a value, in both directions and without a conversion: a place is read with
+// Builder::load and written with Builder::store, never combined arithmetically, and
+// only the Builder can name one, because only an instruction that makes one does.
+// Costs nothing at run time.
+class Place {
+public:
+    Place() = delete;
+
+    friend constexpr bool operator==(Place, Place) = default;
+
+private:
+    friend class Builder;
+    friend constexpr Index place_as_value(const Operand& operand);
+
+    explicit constexpr Place(Index i)
+      : i_(i) {}
+
+    Index i_;
+};
+
+// The instruction behind an operand, whichever it is: what an operand slot records.
+//
+// A struct, an array or a container has no value form: the IR carries it as the place
+// it lives at. An instruction that takes either takes an Operand. Calling this anywhere
+// but in the Builder puts such a place where an Index is expected, which marks a spot
+// the place-and-value split of the new IR has to give a representation of its own. It
+// is not a way to read a place: that is Builder::load.
+[[nodiscard]] constexpr Index place_as_value(const Operand& operand) {
+    const Place* p = std::get_if<Place>(&operand);
+    return p != nullptr ? p->i_ : *std::get_if<Index>(&operand);
+}
+
+// The value of an operand the caller knows is not a place.
+[[nodiscard]] constexpr Index as_value(const Operand& operand) {
+    const Index* v = std::get_if<Index>(&operand);
+    assert(v != nullptr && "an operand used as a value is a place");
+    return *v;
+}
 
 class Builder {
 public:
@@ -40,14 +95,18 @@ public:
     // verifier will compute for `i` once the body is finished. A call to a
     // function reserved but not yet built is typed by its declared return type.
     ValueType type_of(Index i);
+    // The type of the storage `p` names.
+    ValueType type_of(Place p) {
+        return type_of(p.i_);
+    }
 
     // -- Leaves --
     Index constant(Ref value, SourceLoc loc);
     Index arg(uint32_t position, Ref type, SourceLoc loc);
-    Index signal(Signal sig, SourceLoc loc);
-    // A function-frame local slot (lvalue leaf); `index` selects the slot, `type`
-    // gives its storage width / domain.
-    Index local(uint32_t index, Ref type, SourceLoc loc);
+    Place signal(Signal sig, SourceLoc loc);
+    // A function-frame local slot; `index` selects the slot, `type` gives its storage
+    // width / domain.
+    Place local(uint32_t index, Ref type, SourceLoc loc);
     // The hierarchical path of the instance the body belongs to, as a string value
     // (Inst::Tag::InstPath).
     Index inst_path(SourceLoc loc);
@@ -68,38 +127,63 @@ public:
                                  SourceLoc loc);
 
     // -- Generic ops sharing a payload shape --
-    // tag must be a unary-payload op (load, bnot, lnot, red_*, ret).
+    // tag must be a unary-payload op that takes a value (bnot, lnot, red_*).
     Index unary(Inst::Tag tag, Index op, SourceLoc loc);
-    // tag must be a binary-payload op (arithmetic, bitwise, shift, compare,
-    // logical and/or, store, store_nb, bit_select).
+    // tag must be a binary-payload op that takes values (arithmetic, bitwise, shift,
+    // compare, logical and/or).
     Index binary(Inst::Tag tag, Index l, Index r, SourceLoc loc);
+
+    // Read the value at `place`. A string is not copied: the value is the variable's own
+    // storage, so a later write to the variable changes what it reads.
+    Index load(Place place, SourceLoc loc);
+    // A load of a place holding an aggregate or a container, typed as a place. The backend
+    // cannot compile one (a Load has no aggregate or container form): reading such a place
+    // yields the place itself (Lowerer::read).
+    Place load_place(Place place, SourceLoc loc) {
+        return Place(load(place, loc));
+    }
+    // `place = value`, blocking.
+    Index store(Place place, Index value, SourceLoc loc);
+    // `place <= value`: the update is applied in the NBA region.
+    Index store_nb(Place place, Index value, SourceLoc loc);
+    // store or store_nb, as `tag` (Store or StoreNb) says.
+    Index store(Inst::Tag tag, Place place, Index value, SourceLoc loc);
+    // A string method or stream target that writes the string at `dst` from `value`
+    // (StrItoa, StrHextoa, StrOctoa, StrBintoa, StrRealtoa, StrAppendPacked).
+    Index str_write(Inst::Tag tag, Place dst, Index value, SourceLoc loc);
 
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
     // sample `value` now, store it to `lvalue` after `delay` ticks.
-    Index store_nb_delay(Index lvalue, Index value, Index delay, SourceLoc loc);
+    Index store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc);
 
     // Inertial continuous-assignment delay `assign #delay lvalue = value` (LRM
     // 10.3.3): arm a detached epoch-stamped store of `value` for `now + delay`,
     // cancelling any pending store a change supersedes (pulse rejection).
-    Index store_inertial_delay(Index lvalue, Index value, Index delay, SourceLoc loc);
+    Index store_inertial_delay(Place lvalue, Index value, Index delay, SourceLoc loc);
 
     // Nonblocking intra-assignment event `lvalue <= repeat(count) @(edge trig) value`
     // (LRM 9.4.5): sample `value` and `count` now, store to `lvalue` after `count`
     // occurrences of `trig`'s `edge`. `count` is a constant 1 for a plain `@e`.
-    Index store_nb_event(Index lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
+    Index store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
 
     // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
     // `assign` can own: the NBA region drops the update while `force_site`, or
-    // `assign_site` unless it is kNoIndex, is nonzero (LRM 10.6). Both are lvalues
-    // of the target's state signals (Signal, or IfaceSignal through a handle).
-    Index store_nb_gated(Index lvalue, Index value, Index force_site, Index assign_site, SourceLoc loc);
+    // `assign_site` unless it is absent, is nonzero (LRM 10.6). Both are the places of the
+    // target's state signals (Signal, or IfaceSignal through a handle).
+    Index store_nb_gated(Place lvalue, Index value, Place force_site, std::optional<Place> assign_site, SourceLoc loc);
 
-    // Record that the store `store` (a Store, as binary returns it) is one of the stores of
-    // a force or a procedural `assign`, with the lvalues the mark names (OverrideMark). A
+    // Record that the store `store` (as store() returns it) is one of the stores of
+    // a force or a procedural `assign`, with the places the mark names (OverrideMark). A
     // fact about the store for the scheduler trace, not an instruction: it adds nothing to
-    // the body, and the lvalues it names are ones the statement emitted anyway.
-    void mark_override(Index store, OverrideMark mark) {
-        override_marks_.emplace(static_cast<uint32_t>(store), mark);
+    // the body, and the places it names are ones the statement emitted anyway.
+    void mark_override(Index                store,
+                       OverrideKind         kind,
+                       std::optional<Place> state  = std::nullopt,
+                       std::optional<Place> shadow = std::nullopt) {
+        override_marks_.emplace(static_cast<uint32_t>(store),
+                                OverrideMark{ .kind   = kind,
+                                              .state  = state ? state->i_ : kNoIndex,
+                                              .shadow = shadow ? shadow->i_ : kNoIndex });
     }
 
     // Pack a run of (signal, edge) triggers into the extra buffer for
@@ -160,37 +244,41 @@ public:
     Index strength_res(std::span<const Index> slots, std::span<const uint16_t> strengths, SourceLoc loc);
     Index select(Index cond, Index a, Index b, SourceLoc loc);
     Index concat(std::span<const Index> parts, SourceLoc loc);
-    Index part_select(Index base, uint32_t msb, uint32_t lsb, SourceLoc loc);
+    // The selects below name part of a place.
+    //
+    // The bit at runtime position `bit` of a packed vector.
+    Place bit_select(Place base, Index bit, SourceLoc loc);
+    Place part_select(Place base, uint32_t msb, uint32_t lsb, SourceLoc loc);
     // Runtime-offset, constant-width part-select base[offset +: width]. `offset` is
     // the already-lowered value of the low selected bit.
-    Index dyn_part_select(Index base, Index offset, uint32_t width, SourceLoc loc);
+    Place dyn_part_select(Place base, Index offset, uint32_t width, SourceLoc loc);
     // Unpacked-array element select base[index]. `array_type` is the interned
     // UnpackedArray type being indexed (gives element stride + declared bounds).
-    Index elem_select(Index base, Index index, Ref array_type, SourceLoc loc);
+    Place elem_select(Place base, Index index, Ref array_type, SourceLoc loc);
     // Constant-bounds slice of a fixed unpacked array. `slice_type` is the
     // slice's own UnpackedArray type; `first_pos` the 0-based storage position
     // of its first element in the base array. Yields a position-0-anchored
-    // sub-array lvalue (see Inst::Tag::ArrSlice).
-    Index arr_slice(Index base, Ref slice_type, uint32_t first_pos, SourceLoc loc);
+    // sub-array place (see Inst::Tag::ArrSlice).
+    Place arr_slice(Place base, Ref slice_type, uint32_t first_pos, SourceLoc loc);
     // Unpacked-struct member select base.field. `field_index` is the member's
     // declaration-order position; `struct_type` is the interned unpacked
     // Kind::Struct type being accessed (gives per-member layout).
-    Index member_select(Index base, uint32_t field_index, Ref struct_type, SourceLoc loc);
+    Place member_select(Place base, uint32_t field_index, Ref struct_type, SourceLoc loc);
     // Class `new` (LRM 8.7): allocate + power-on the object body of `class_type`
     // (a Kind::Class), yielding the object handle (a 2-state 64-bit value). The
     // constructor call is emitted separately.
     Index class_new(Ref class_type, SourceLoc loc);
-    // Dereference a class object handle value to an aggregate lvalue rooted at the
+    // Dereference a class object handle value to the aggregate place rooted at the
     // object body. `handle` is the loaded handle value; `class_type` the Kind::Class
     // giving the body layout. A following member_select addresses a property.
-    Index handle_deref(Index handle, Ref class_type, SourceLoc loc);
+    Place handle_deref(Index handle, Ref class_type, SourceLoc loc);
     // Virtual interface handle naming the elaborated interface instance whose
     // InstanceScope id is `scope` (LRM 25.9).
     Index iface_ref(uint32_t scope, SourceLoc loc);
     // Member of the interface instance `handle` names, as an lvalue. `rep` is any
     // real instance's copy of that member: it supplies the def-local field index,
     // the handle supplies the instance base.
-    Index iface_signal(Index handle, Signal rep, SourceLoc loc);
+    Place iface_signal(Index handle, Signal rep, SourceLoc loc);
     // `$cast` dynamic type test (LRM 8.16): 1 when the object `handle` refers to
     // is of `class_type` or of a class derived from it, else 0. A null handle
     // answers 1; the frontend emits this only for a cast-compatible pair.
@@ -199,89 +287,90 @@ public:
     // interface class `iface_type` (LRM 8.26.5)? -> 1-bit 2-state; a null handle
     // answers 1, like class_is_a.
     Index class_implements(Index handle, Ref iface_type, SourceLoc loc);
-    // Whole-object blocking copy `dst = src` of two aggregate lvalues of `type`
+    // Whole-object blocking copy `dst = src` of two aggregate places of `type`
     // (lowered to llvm.memcpy of the storage; caller ensures no string leaf).
-    Index agg_copy(Index dst, Index src, Ref type, SourceLoc loc);
-    // 1-bit equality of two whole unpacked-aggregate or container lvalues of
-    // `type`, `==` or `===` by `mode`.
-    Index agg_eq(Index lhs, Index rhs, Ref type, AggEqMode mode, SourceLoc loc);
-    // Dynamic-array operations on the handle lvalue `arr` (LRM 7.5). new /
+    Index agg_copy(Place dst, Place src, Ref type, SourceLoc loc);
+    // 1-bit equality of two whole unpacked aggregates or containers of `type`, `==` or
+    // `===` by `mode`.
+    Index agg_eq(Place lhs, Place rhs, Ref type, AggEqMode mode, SourceLoc loc);
+    // Dynamic-array operations on the handle place `arr` (LRM 7.5). new /
     // delete / copy are statements; size yields a 32-bit int. Each emits its
     // dedicated DynArray* tag. `array_type` is the interned DynArray type
     // (element stride / slot).
-    // arr = new[size] [ (init) ]: reallocate; with `has_init`, copy from the
-    // source handle lvalue `init`.
-    Index dyn_array_new(Index arr, Index size, Index init, bool has_init, Ref array_type, SourceLoc loc);
+    // arr = new[size] [ (init) ]: reallocate, copying from the source handle place
+    // `init` when there is one.
+    Index dyn_array_new(Place arr, Index size, std::optional<Place> init, Ref array_type, SourceLoc loc);
     // arr.size(): current element count.
-    Index dyn_array_size(Index arr, Ref array_type, SourceLoc loc);
+    Index dyn_array_size(Place arr, Ref array_type, SourceLoc loc);
     // arr.delete(): free storage, size -> 0.
-    Index dyn_array_delete(Index arr, Ref array_type, SourceLoc loc);
+    Index dyn_array_delete(Place arr, Ref array_type, SourceLoc loc);
     // dst = src: deep copy of another dynamic array (value semantics).
-    Index dyn_array_copy(Index dst, Index src, Ref array_type, SourceLoc loc);
+    Index dyn_array_copy(Place dst, Place src, Ref array_type, SourceLoc loc);
     // dst = src: deep copy of a QUEUE into a dynamic array (LRM 7.5.1's
-    // resizeable assignment; src is a queue handle lvalue).
-    Index dyn_array_copy_queue(Index dst, Index src, Ref array_type, SourceLoc loc);
+    // resizeable assignment; src is a queue handle place).
+    Index dyn_array_copy_queue(Place dst, Place src, Ref array_type, SourceLoc loc);
     // arr.reverse() (LRM 7.12.2): reverse element order in place.
-    Index dyn_array_reverse(Index arr, Ref array_type, SourceLoc loc);
+    Index dyn_array_reverse(Place arr, Ref array_type, SourceLoc loc);
     // arr.sort() (`reversed` false) / arr.rsort() (`reversed` true): value order.
-    Index dyn_array_sort(Index arr, bool reversed, Ref array_type, SourceLoc loc);
+    Index dyn_array_sort(Place arr, bool reversed, Ref array_type, SourceLoc loc);
     // arr.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
-    Index dyn_array_shuffle(Index arr, Ref array_type, SourceLoc loc);
-    // Queue operations on the handle lvalue `q` (LRM 7.10.2). size / pop* yield
-    // a value; push* / insert / delete / copy are statements. Each emits its
+    Index dyn_array_shuffle(Place arr, Ref array_type, SourceLoc loc);
+    // Queue operations on the handle place `q` (LRM 7.10.2). size yields a value and
+    // pop* the element; push* / insert / delete / copy are statements. Each emits its
     // dedicated Queue* tag. `queue_type` is the interned Queue type (element
     // stride / slot / bound).
     // q.size(): current element count (32-bit int).
-    Index queue_size(Index q, Ref queue_type, SourceLoc loc);
-    // q.push_back(e) / q.push_front(e): append the element value `elem`.
-    Index queue_push(Index q, Index elem, bool front, Ref queue_type, SourceLoc loc);
-    // q.pop_back() / q.pop_front(): remove and return the tail / head element.
-    Index queue_pop(Index q, bool front, Ref queue_type, SourceLoc loc);
+    Index queue_size(Place q, Ref queue_type, SourceLoc loc);
+    // q.push_back(e) / q.push_front(e): append the element `elem`.
+    Index queue_push(Place q, Operand elem, bool front, Ref queue_type, SourceLoc loc);
+    // q.pop_back() / q.pop_front(): remove and return the tail / head element. An
+    // aggregate or container element is the place of the removed element's storage.
+    Operand queue_pop(Place q, bool front, Ref queue_type, SourceLoc loc);
     // q.insert(idx, e): insert `elem` before position `idx`.
-    Index queue_insert(Index q, Index idx, Index elem, Ref queue_type, SourceLoc loc);
-    // q.delete(idx): remove the element at `idx`. q.delete(): remove all.
-    Index queue_delete(Index q, Index idx, bool has_idx, Ref queue_type, SourceLoc loc);
+    Index queue_insert(Place q, Index idx, Operand elem, Ref queue_type, SourceLoc loc);
+    // q.delete(idx): remove the element at `idx`. q.delete(), with no `idx`: remove all.
+    Index queue_delete(Place q, std::optional<Index> idx, Ref queue_type, SourceLoc loc);
     // dst = src: deep copy of another queue (value semantics).
-    Index queue_copy(Index dst, Index src, Ref queue_type, SourceLoc loc);
+    Index queue_copy(Place dst, Place src, Ref queue_type, SourceLoc loc);
     // dst <= src: nonblocking deep copy (staged in Active, moved into dst in the
     // NBA region).
-    Index handle_copy_nb(Index dst, Index src, Ref queue_type, SourceLoc loc);
+    Index handle_copy_nb(Place dst, Place src, Ref queue_type, SourceLoc loc);
     // dst = src: deep copy of a dynamic array into a queue (src is a dynarray
-    // handle lvalue).
-    Index queue_copy_dynarr(Index dst, Index src, Ref queue_type, SourceLoc loc);
+    // handle place).
+    Index queue_copy_dynarr(Place dst, Place src, Ref queue_type, SourceLoc loc);
     // Append src[lo:hi] (inclusive, i64 values; full-queue append passes lo = 0,
     // hi = INT64_MAX) onto the dst handle — a queue slice / concatenation operand.
-    Index queue_append_range(Index dst, Index src, Index lo, Index hi, Ref queue_type, SourceLoc loc);
+    Index queue_append_range(Place dst, Place src, Index lo, Index hi, Ref queue_type, SourceLoc loc);
     // q.reverse() (LRM 7.12.2): reverse element order in place.
-    Index queue_reverse(Index q, Ref queue_type, SourceLoc loc);
+    Index queue_reverse(Place q, Ref queue_type, SourceLoc loc);
     // q.sort() (`reversed` false) / q.rsort() (`reversed` true): value order.
-    Index queue_sort(Index q, bool reversed, Ref queue_type, SourceLoc loc);
+    Index queue_sort(Place q, bool reversed, Ref queue_type, SourceLoc loc);
     // q.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
-    Index queue_shuffle(Index q, Ref queue_type, SourceLoc loc);
-    // Associative-array operations on the handle lvalue `a` (LRM 7.8/7.9).
+    Index queue_shuffle(Place q, Ref queue_type, SourceLoc loc);
+    // Associative-array operations on the handle place `a` (LRM 7.8/7.9).
     // `assoc_type` is the interned Assoc type (value element + key type). See
     // docs/design/containers.md.
     // The place `a[key]`. The operation that uses it decides whether an absent entry is
     // allocated.
-    Index assoc_select(Index a, Index key, Ref assoc_type, SourceLoc loc);
+    Place assoc_select(Place a, Operand key, Ref assoc_type, SourceLoc loc);
     // a.num() / a.size(): entry count (32-bit int).
-    Index assoc_num(Index a, Ref assoc_type, SourceLoc loc);
+    Index assoc_num(Place a, Ref assoc_type, SourceLoc loc);
     // a.exists(key): 32-bit int 0/1.
-    Index assoc_exists(Index a, Index key, Ref assoc_type, SourceLoc loc);
-    // a.delete(key): remove one key if present. a.delete(): remove all.
-    Index assoc_delete(Index a, Index key, bool has_key, Ref assoc_type, SourceLoc loc);
-    // The `'{default: v}` slot as an lvalue (LRM 7.9.11): a Store into it sets the
+    Index assoc_exists(Place a, Operand key, Ref assoc_type, SourceLoc loc);
+    // a.delete(key): remove one key if present. a.delete(), with no `key`: remove all.
+    Index assoc_delete(Place a, std::optional<Operand> key, Ref assoc_type, SourceLoc loc);
+    // The `'{default: v}` slot as a place (LRM 7.9.11): a Store into it sets the
     // value a read of an absent key yields.
-    Index assoc_default(Index a, Ref assoc_type, SourceLoc loc);
+    Place assoc_default(Place a, Ref assoc_type, SourceLoc loc);
     // Whole-array replacement: drop every entry and the pattern default.
-    Index container_reset(Index box, Ref type, SourceLoc loc);
+    Index container_reset(Place box, Ref type, SourceLoc loc);
     // dst = src: deep copy of another associative array (value semantics).
-    Index assoc_copy(Index dst, Index src, Ref assoc_type, SourceLoc loc);
+    Index assoc_copy(Place dst, Place src, Ref assoc_type, SourceLoc loc);
     // a.first(k)/last(k)/next(k)/prev(k) (LRM 7.9.3): ordered traversal. `key`
-    // is the key-variable lvalue; returns 32-bit int 1 if a key was written,
+    // is the key-variable place; returns 32-bit int 1 if a key was written,
     // 0 at the end. `which` selects first/last/next/prev.
     enum class AssocStep { First, Last, Next, Prev };
-    Index assoc_traverse(Index a, Index key, AssocStep which, Ref assoc_type, SourceLoc loc);
+    Index assoc_traverse(Place a, Place key, AssocStep which, Ref assoc_type, SourceLoc loc);
     // `unlikely` hints that the condition is rarely true (e.g. a violation
     // check), so the backend biases branch weights toward the else path.
     Index cond(Index condition, ExtraSlice then_region, ExtraSlice else_region, SourceLoc loc, bool unlikely = false);
@@ -338,12 +427,15 @@ public:
     Index disable_remote(uint32_t target, SourceLoc loc);
     Index defer_flush(uint32_t target, SourceLoc loc);
     Index disable_abort(SourceLoc loc);
+    // Return `value` from a function: the value, or the place of an aggregate or
+    // container result, which the backend copies out.
+    Index ret(Operand value, SourceLoc loc);
     // Return from a void function / task / fork-child body (no operand).
     Index ret_void(SourceLoc loc);
 
     // -- String ops (unary/binary-shaped ones go through unary()/binary()) --
-    // s[i] = c / s.putc(i, c): mutate the string lvalue `str` in place.
-    Index str_putc(Index str, Index index, Index ch, SourceLoc loc);
+    // s[i] = c / s.putc(i, c): mutate the string at `str` in place.
+    Index str_putc(Place str, Index index, Index ch, SourceLoc loc);
     // s.substr(i, j): a new string value from the source string `str`.
     Index str_substr(Index str, Index i, Index j, SourceLoc loc);
     // One row of the enum_name member table: the member's value as its must-plane
@@ -418,40 +510,43 @@ public:
 
     // -- Calls --
     // Call function `func` with `args` (in formal-parameter order, each already
-    // resized to its parameter type). The result is this instruction's value.
-    Index call(FunctionId func, std::span<const Index> args, SourceLoc loc);
+    // resized to its parameter type). The result is this instruction's value, or, of a
+    // function returning an aggregate or container, the place of the caller's storage the
+    // callee wrote it to.
+    Operand call(FunctionId func, std::span<const Operand> args, SourceLoc loc);
 
     // Dynamically-dispatched virtual method call (LRM 8.20). `func` is the
     // statically-resolved method (supplies the signature + result type); `slot` is
     // its vtable slot; `class_ref` the receiver's static class type; `args` is the
     // receiver handle followed by the formals (each resized to its parameter type).
-    Index call_virtual(FunctionId             func,
-                       uint32_t               slot,
-                       Ref                    class_ref,
-                       std::span<const Index> args,
-                       SourceLoc              loc,
-                       uint32_t               iface_index = kNoIface);
+    // The result is as for call().
+    Operand call_virtual(FunctionId               func,
+                         uint32_t                 slot,
+                         Ref                      class_ref,
+                         std::span<const Operand> args,
+                         SourceLoc                loc,
+                         uint32_t                 iface_index = kNoIface);
 
     // Dynamically-dispatched virtual TASK call (LRM 8.20) — the task (coroutine)
     // ABI counterpart of call_virtual. Same operand shape.
-    Index task_call_virtual(FunctionId             func,
-                            uint32_t               slot,
-                            Ref                    class_ref,
-                            std::span<const Index> args,
-                            SourceLoc              loc,
-                            uint32_t               iface_index = kNoIface);
+    Index task_call_virtual(FunctionId               func,
+                            uint32_t                 slot,
+                            Ref                      class_ref,
+                            std::span<const Operand> args,
+                            SourceLoc                loc,
+                            uint32_t                 iface_index = kNoIface);
 
-    // Enable task `func`. `args` has one operand per formal in order: an rvalue for
-    // an input formal, an lvalue leaf (a caller temp) for an output / inout formal,
-    // and an aggregate lvalue for an unpacked struct / whole-array formal in any
+    // Enable task `func`. `args` has one operand per formal in order: a value for
+    // an input formal, the place of a caller temp for an output / inout formal,
+    // and an aggregate place for an unpacked struct / whole-array formal in any
     // direction (the callee copies it in / out through that one pointer).
     // A statement, never a value; the caller blocks until the task completes.
-    Index task_call(FunctionId func, std::span<const Index> args, SourceLoc loc);
+    Index task_call(FunctionId func, std::span<const Operand> args, SourceLoc loc);
 
     // Fork `fork … join` (LRM 9.3.2): spawn each child body as a concurrent
     // coroutine, then join per `kind`. `children` are the fork-child task
-    // FunctionIds. `captures` are the enclosing frame lvalues every child aliases
-    // through an ArgDir::Ref formal, in formal order (empty for a fork in a
+    // FunctionIds. `captures` are the handles of the boxes holding the enclosing
+    // frame variables every child shares, in formal order (empty for a fork in a
     // process, whose parent variables are module signals). A statement, never a
     // value.
     Index fork(std::span<const FunctionId> children,
@@ -500,15 +595,15 @@ public:
                     SourceLoc              loc);
 
     // -- Wait queue of a built-in synchronization object (LRM 15.3, 15.4) --
-    // `args` is the operand run SyncInfo carries: the queue's head-word lvalue,
-    // then its tail-word lvalue. `site` identifies the wait, and a `Leave` MUST
+    // `args` is the operand run SyncInfo carries: the queue's head-word place,
+    // then its tail-word place. `site` identifies the wait, and a `Leave` MUST
     // carry the same site as the `Park` it discharges -- that is how the two share
     // one frame-resident waiter node.
     //
     // Park on the queue -> 1 when this thread resumed as the queue's head.
-    Index sync_wait(uint32_t site, std::span<const Index> args, SourceLoc loc);
+    Index sync_wait(uint32_t site, std::span<const Place> args, SourceLoc loc);
     // Leave the queue (handing off to the new head), or wake it.
-    Index sync_ctl(SyncOp op, uint32_t site, std::span<const Index> args, SourceLoc loc);
+    Index sync_ctl(SyncOp op, uint32_t site, std::span<const Place> args, SourceLoc loc);
 
     // -- System tasks --
     // $display / $write: a literal format string, a newline flag (true for
@@ -559,12 +654,12 @@ public:
     // integer (0 / -1). $fgetc / $feof / $ftell / $rewind ride the generic
     // unary() and $ungetc the generic binary() with their dedicated tags.
     Index fseek(Index fd, Index offset, Index operation, SourceLoc loc);
-    // $fgets: read a line from descriptor `fd` into the packed-vector lvalue `dst`.
+    // $fgets: read a line from descriptor `fd` into the packed vector at `dst`.
     // Yields the character count.
-    Index fgets(Index dst, Index fd, SourceLoc loc);
+    Index fgets(Place dst, Index fd, SourceLoc loc);
     // $sformat / $swrite: format `args` per `fmt` and store the result into the
-    // string lvalue `dst`. No value.
-    Index sformat(Index dst, std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc);
+    // string at `dst`. No value.
+    Index sformat(Place dst, std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc);
     // $sformatf: format `args` per `fmt`. Yields a new string value.
     Index sformatf(std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc);
     // The two above with a format that only exists at run time: `fmt_value` is a
@@ -573,30 +668,31 @@ public:
     // the calling module's ticks-per-time-unit, which a %t operand needs and the
     // frontend can no longer pre-apply because it does not know which argument
     // will meet a %t.
-    Index sformat_dyn(Index dst, Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc);
+    Index sformat_dyn(Place dst, Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc);
     Index sformatf_dyn(Index fmt_value, std::span<const FmtArg> args, uint64_t tick_scale, SourceLoc loc);
     // %p of a queue / dynamic array: render `'{e0, e1, ...}` over the runtime
-    // element count. `handle` is the container lvalue, `container_type` the
+    // element count. `handle` is the container place, `container_type` the
     // interned Queue / DynArray type. Yields a new string value.
-    Index container_fmt_p(Index handle, Ref container_type, SourceLoc loc);
-    // $ferror: write descriptor `fd`'s error message into the string lvalue `dst`.
+    Index container_fmt_p(Place handle, Ref container_type, SourceLoc loc);
+    // $ferror: write descriptor `fd`'s error message into the string at `dst`.
     // Yields the error code.
-    Index ferror(Index dst, Index fd, SourceLoc loc);
+    Index ferror(Place dst, Index fd, SourceLoc loc);
     // $fscanf / $sscanf: parse `source` (an FD value, or a packed string value when
-    // `is_string`) per `fmt` into the output lvalues `args`. Yields the conversion
+    // `is_string`) per `fmt` into the output places `args`. Yields the conversion
     // count. `is_string` selects the Sscanf tag. `convs` is the conversion character of each output.
     Index scanf(Index                  source,
                 bool                   is_string,
                 std::string_view       fmt,
-                std::span<const Index> args,
+                std::span<const Place> args,
                 std::string_view       convs,
                 SourceLoc              loc);
-    // $fread(reg, fd): read raw bytes from `fd` into the packed-vector lvalue `dst`.
+    // $fread(reg, fd): read raw bytes from `fd` into the packed vector at `dst`.
     // Yields the byte count.
-    Index fread_word(Index dst, Index fd, SourceLoc loc);
+    Index fread_word(Place dst, Index fd, SourceLoc loc);
     // $fread(mem, fd[, start[, count]]): read raw bytes from `fd` into the array
-    // `info` names (FreadMemInfo). Yields the byte count.
-    Index fread_mem(Index fd, const FreadMemInfo& info, SourceLoc loc);
+    // at `target`, which `info` describes (FreadMemInfo; its `target` is set
+    // here). Yields the byte count.
+    Index fread_mem(Index fd, Place target, FreadMemInfo info, SourceLoc loc);
     // $finish / $stop: end the simulation and exit. `banner` is the compile-time
     // prefix "<file>:<line>: <task>"; `arg` is the diagnostic level (0/1/2, LRM
     // Table 20-1). No SSA operands.
@@ -631,9 +727,9 @@ public:
     // $fflush: flush the descriptor `handle`'s output buffers. The no-argument
     // form passes a constant 0 (the runtime flushes every open stream).
     Index fflush(Index handle, SourceLoc loc);
-    // $readmemh / $readmemb: load the file `filename` names into the array `info`
-    // names (ReadMemInfo).
-    Index read_mem(Index filename, const ReadMemInfo& info, SourceLoc loc);
+    // $readmemh / $readmemb: load the file `filename` names into the array at
+    // `target`, which `info` describes (ReadMemInfo; its `target` is set here).
+    Index read_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc);
     // $timeformat: set the %t format. `units`, `precision`, and `min_width` are
     // already-lowered value operands; `suffix` is a literal string appended after
     // the formatted number.
@@ -673,32 +769,32 @@ public:
     // [min, max] (the backend swaps when min > max).
     Index urandom_range(Index maxval, Index minval, SourceLoc loc);
     // The object RNG of LRM §18.14.2. Its state is four 64-bit words held IN the
-    // object rather than in the calling thread's frame, so `rng_lv` is an lvalue of
+    // object rather than in the calling thread's frame, so `rng_lv` is the place of
     // a 4-element unpacked array of `bit [63:0]`: the caller selects the field and
     // neither of the next two ops needs to know the class layout.
     //
     // One xoshiro256++ step of that state, yielding its high 32 bits as a 32-bit
     // unsigned value -- $urandom's draw, on the object's own stream.
-    Index obj_random(Index rng_lv, SourceLoc loc);
+    Index obj_random(Place rng_lv, SourceLoc loc);
     // Reseed that state from the 64-bit value `seed`, splitmix64-expanded exactly as
     // a process's own reseed is. Yields no value; `obj.srandom(seed)` and the seeding
     // of a freshly constructed object both lower to this.
-    Index obj_rand_seed(Index rng_lv, Index seed, SourceLoc loc);
+    Index obj_rand_seed(Place rng_lv, Index seed, SourceLoc loc);
     // One cyclic-randomization pick for a `randc` property (LRM §18.6): draw
     // uniformly among the values of [0, nvals) whose bit is still clear in `seen_lv`
-    // -- an lvalue of a 4-element unpacked array of `bit [63:0]`, that property's
+    // -- the place of a 4-element unpacked array of `bit [63:0]`, that property's
     // 256-bit used-this-cycle bitmap -- set that bit, and yield the value. An
     // exhausted bitmap is cleared first, starting the next cycle, so every cycle is a
     // permutation. `nvals` is `1 << width` with width <= 8.
-    Index randc_next(Index seen_lv, Index rng_lv, uint32_t nvals, SourceLoc loc);
+    Index randc_next(Place seen_lv, Place rng_lv, uint32_t nvals, SourceLoc loc);
     // $test$plusargs(str): nonzero iff a command-line plusarg's prefix matches
     // `str`. No SSA operands.
     Index test_plusargs(std::string_view str, SourceLoc loc);
     // $value$plusargs(user_string, var): on a matching plusarg, convert its
-    // remainder per `conv` ('d'/'o'/'b'/'h'/'s') into the output lvalue `dst`
+    // remainder per `conv` ('d'/'o'/'b'/'h'/'s') into the output place `dst`
     // and yield nonzero; otherwise leave `dst` untouched and yield 0. `prefix`
     // is the plusarg_string portion of user_string.
-    Index value_plusargs(Index dst, std::string_view prefix, char conv, SourceLoc loc);
+    Index value_plusargs(Place dst, std::string_view prefix, char conv, SourceLoc loc);
 
     // -- Regions --
     // Begin a nested region; subsequent emits accumulate into it until closed.
@@ -735,6 +831,10 @@ public:
     [[nodiscard]] const Inst::Payload& payload(Index i) const {
         return payloads_[static_cast<uint32_t>(i)];
     }
+    // The instruction at the root of `p`'s select chain (lvalue_root).
+    [[nodiscard]] Index root(Place p) const {
+        return lvalue_root(*this, p.i_).root;
+    }
 
     [[nodiscard]] Mark mark() const {
         return { static_cast<uint32_t>(tags_.size()),
@@ -757,6 +857,9 @@ public:
     void set_end(Index i, SourceLoc end) {
         ends_.emplace(static_cast<uint32_t>(i), end);
     }
+    void set_end(Place p, SourceLoc end) {
+        set_end(p.i_, end);
+    }
 
     // Freeze the built state into an Ir, sealing the root region. The builder is
     // spent afterwards.
@@ -770,6 +873,14 @@ private:
     // The operand slice of a format-family op, with one flag word per operand in
     // `signs`.
     ExtraRun<Index> add_fmt_args(std::span<const FmtArg> args, ExtraRun<uint32_t>& signs);
+
+    // The result `i` of an instruction that yields a `type`.
+    Operand result(Index i, Ref type) const {
+        if (types::is_by_address(pool_, type)) {
+            return Place(i);
+        }
+        return i;
+    }
 
     Index emit(const Inst& inst, SourceLoc loc) {
         const auto index = static_cast<uint32_t>(tags_.size());
@@ -807,10 +918,18 @@ private:
         return static_cast<ExtraIndex>(start);
     }
 
-    // Append a run of instruction indices to the extra buffer; returns the slice.
-    ExtraRun<Index> add_slice(std::span<const Index> indices) {
+    // Append a run of operands (Index, Place or Operand) to the extra buffer; returns
+    // the slice.
+    template<class T>
+    ExtraRun<Index> add_slice(std::span<const T> operands) {
         const auto start = static_cast<uint32_t>(extra_.size());
-        for (Index i : indices) {
+        for (const T& operand : operands) {
+            Index i = kNoIndex;
+            if constexpr (std::is_same_v<T, Index>) {
+                i = operand;
+            } else {
+                i = place_as_value(operand);
+            }
             extra_.push_back(static_cast<uint32_t>(i));
         }
         const auto end = static_cast<uint32_t>(extra_.size());
