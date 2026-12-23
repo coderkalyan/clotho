@@ -70,16 +70,16 @@ std::string output_failure(const fs::path& design, std::string_view expected) {
 }
 
 // Why `r` is not a rejection of illegal code at `line` alone, or empty when it is. A
-// construct Clotho does not implement is refused whether it is legal or not, so an
-// `Unsupported` diagnostic does not count. The rest of the design is legal, so an error on
-// any other line is wrong.
+// construct Clotho does not implement is refused whether it is legal or not, so only an
+// error that says the code is illegal counts. The rest of the design is legal, so an error
+// on any other line is wrong.
 std::string rejection_failure(const LowerResult& r, uint32_t line) {
     if (r.ok) {
         return "accepted";
     }
     const bool rejected = std::ranges::all_of(r.diagnostics, [&](const Diagnostic& d) {
-        return d.severity != Severity::Error || (d.reason != ErrorReason::Unsupported && d.span.valid() &&
-                                                 r.sources->resolve(d.span.start).line == line);
+        return d.severity != Severity::Error ||
+               (d.reason == ErrorReason::Illegal && d.span.valid() && r.sources->resolve(d.span.start).line == line);
     });
     return rejected ? std::string()
                     : std::format("not rejected for illegal code on line {} alone:\n{}", line, r.diagnostic_text());
@@ -216,10 +216,13 @@ TEST_CASE("lrm runner: an illegal design passes only when rejected at its line a
 
     LowerResult r = lower_text(undeclared);
     CHECK(rejection_failure(r, 3).empty());
-    for (Diagnostic& d : r.diagnostics) {
-        d.reason = ErrorReason::Unsupported;
+    for (const ErrorReason other :
+         { ErrorReason::Unsupported, ErrorReason::DisabledByDefault, ErrorReason::Internal, ErrorReason::Invocation }) {
+        for (Diagnostic& d : r.diagnostics) {
+            d.reason = other;
+        }
+        CHECK_FALSE(rejection_failure(r, 3).empty());
     }
-    CHECK_FALSE(rejection_failure(r, 3).empty());
 }
 
 TEST_CASE("lrm runner: a design needs one file that says what it does") {

@@ -17,9 +17,9 @@ clause: 7.12.5
 line: 6
 ```
 
-The design passes when an error is reported on that line and on no other. A refusal
-Clotho tags `unsupported-construct` does not count; the tag is not yet reliable in either
-direction (#329). Keep the illegal use on one line and
+The design passes when an error is reported on that line and on no other, and Clotho
+gives its reason as illegal code: a refusal of a construct it does not implement, or does
+not allow by default, does not count. Keep the illegal use on one line and
 out of macros, so that there is only one line to report. The runner cannot tell whether
 the error is about the named clause, so the same design with a legal use in its place
 belongs in the suite too, as a `.expected` test.
