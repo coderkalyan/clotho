@@ -122,6 +122,8 @@ constexpr slang::DiagCode kGapErrors[] = {
     slang::diag::DimensionIndexInvalid,          // LRM 20.7: an out-of-range dimension returns 'x. #167
     slang::diag::AssignmentPatternLValueDynamic, // LRM 10.9: the count is checked at run time. #349
     slang::diag::PackedTypeTooLarge,
+    slang::diag::ValueExceedsMaxBitWidth,
+    slang::diag::EnumValueCountExceeded,
     slang::diag::ArrayDimTooLarge,
     slang::diag::ObjectTooLarge,
     slang::diag::LiteralSizeTooLarge,

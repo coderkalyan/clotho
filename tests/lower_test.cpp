@@ -1660,6 +1660,8 @@ TEST_CASE("legal source slang elaborates differently from the LRM is refused") {
     refused("module m; int a[3]; initial $display($size(a, 5)); endmodule", "not a valid dimension");
     // LRM 10.9, 7.6: a queue's element count is checked when the assignment runs.
     refused("module m; byte a, b, q[$]; initial '{a, b} = q; endmodule", "cannot be assigned from dynamic arrays");
+    // A limit on the size of a value (LRM 6.9.1).
+    refused("module m; initial $display({20000000{1'b1}}); endmodule", "maximum vector width");
 }
 
 // -- Values wider than an LLVM integer --
