@@ -433,6 +433,79 @@ TEST_CASE("verify: lowered designs satisfy the typing rules") {
     }
 }
 
+// compute_type asserts on a ty::custom opcode it has no case for. This design holds every
+// one of them, so a row added without a case fails here rather than in a user's design.
+TEST_CASE("typing: every custom opcode is typed") {
+    const clotho::LowerResult r = clotho::lower_text(R"(
+        interface bus_if; logic [7:0] data; endinterface
+        module m;
+          typedef struct { int a; byte b; } st;
+          class c; virtual function int get(); return 0; endfunction endclass
+          wire w; wand wa; wor wo; tri0 t0; wire ws;
+          assign w = 1'b0, w = 1'b1, wa = 1'b0, wa = 1'b1, wo = 1'b0, wo = 1'b1, t0 = 1'bz;
+          assign (strong0, weak1) ws = 1'b0;
+          assign (weak0, strong1) ws = 1'b1;
+          bus_if bus();
+          virtual bus_if vif;
+          logic [7:0] v, mem[0:3], sl[0:1];
+          logic b;
+          int i, q[$], aa[int];
+          st x, y;
+          c obj;
+          string s;
+          process p;
+          covergroup cg; coverpoint v; endgroup
+          cg g = new;
+          function int f(int a); return a; endfunction
+          initial begin
+            vif = bus;
+            vif.data = v;
+            obj = new;
+            i = f(1) + obj.get();
+            b = v[i];
+            v[3:0] = v[7:4];
+            v[i +: 2] = 2'b01;
+            mem[i] = v;
+            sl = mem[0:1];
+            x.a = 1;
+            i = q.pop_back() + q.pop_front();
+            aa = '{default: 1};
+            i = aa[3];
+            p = process::self();
+            i = $rtoi(g.get_coverage());
+            b = i ? v[0] : v[1];
+            b = (i != 0) && (i++ != 0);
+            b = x == y;
+            b = v inside {1, 2};
+            v = {v[3:0], v[7:4]};
+            v = {2{v[3:0]}};
+            i = s.getc(0);
+            b = w & wa & wo & t0 & ws; // a net nothing reads is not resolved
+          end
+        endmodule
+    )");
+    REQUIRE(r.module != nullptr);
+    std::array<bool, std::size(opcode_table)> seen{};
+    const auto                                mark = [&](const Ir& ir) {
+        for (size_t k = 0; k < ir.inst_count(); ++k) {
+            seen[static_cast<size_t>(ir.tag(static_cast<Index>(k)))] = true;
+        }
+    };
+    for (const Process& p : r.module->processes()) {
+        mark(p.ir);
+    }
+    for (size_t f = 0; f < r.module->function_count(); ++f) {
+        mark(r.module->function(static_cast<FunctionId>(f)).ir);
+    }
+    for (size_t t = 0; t < seen.size(); ++t) {
+        if (opcode_table[t].result == ty::custom) {
+            INFO(std::string(opcode_table[t].name));
+            CHECK(seen[t]);
+        }
+    }
+    CHECK(verify(*r.module).empty()); // types every instruction
+}
+
 TEST_CASE("verify: an override mark names a Store and lvalues of signals before it") {
     Body        t;
     const Ref   u32   = t.bits(32);

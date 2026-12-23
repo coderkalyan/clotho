@@ -122,7 +122,10 @@ Code: `src/lower/Assign.cpp` (`store_pattern_elem`). Tests: `tests/assign_patter
 `==` and `!=` on unpacked structs, unpacked arrays and queues fold the
 per-member logical equality: a definite mismatch in any member gives 0,
 otherwise an unknown member gives x, otherwise 1. Queues of different sizes
-compare as a definite 0.
+compare as a definite 0. So do associative arrays with different sets of keys,
+whatever their elements hold: `num` and `exists` can see a missing entry, and a
+key is never unknown (7.8.4). A default value is not an entry. Not implemented
+for associative arrays with 4-state elements, whose comparison is refused (#109).
 
 Code: `src/ir/Ir.h` (`AggEq`), `src/ir/llvm/Ops.cpp` (`lower_agg_eq`). Tests: `tests/struct_test.cpp` ("unpacked struct equality is field-wise; X makes it ambiguous (LRM 11.4.5)"), `tests/assign_pattern_test.cpp` ("whole unpacked-array equality is per-element, X-propagating"), `tests/queue_test.cpp` ("queue equality with x-propagation").
 
@@ -1203,3 +1206,47 @@ Decided by the project owner. Code: `src/lower/Lower.cpp` (`style_of`). Tests: `
 5.12 specifies the `(* ... *)` syntax "without standardizing on any particular attributes": the properties are ones "that can be used by various tools, including simulators, to control the operation or behavior of the tool", so what an attribute means is left to each tool. Clotho's reading: no attribute changes simulation. Attributes are parsed and otherwise ignored, until one exists that Clotho gives a simulation meaning, which is then listed here. `full_case` and `parallel_case` are read as designer claims, for the case-coverage warnings and the optional synthesis legalizer only; they do not change what a simulation computes.
 
 Decided by the project owner. Code: `src/lower/Statements.cpp` (`case_pragma_bits`, `check_case_pragmas`).
+
+## 79. Releasing a forced variable that a gate drives (10.6.2, 10.3.2, 6.5)
+
+10.6.2 says what `release` does to a variable driven by a continuous assignment and
+to one written by procedures, but not to one driven by a gate or switch output, which
+10.3.2 allows. Clotho's reading: a force masks a continuous driver and does not remove
+it, so the gate counts as one, as an instance output does (6.5). On release the
+variable takes the gate's present output, through an update in the Active region of the
+same time step. The release starts no new gate delay, and an output change already in
+flight lands at its own time. The other reading, that the variable holds its forced value
+until the next procedural assignment, would hold it forever, because 10.3.2 forbids
+such an assignment.
+
+Decided by the project owner. Not implemented: such a design is refused (#107).
+
+## 80. A repeat count of a `->>` that is not positive (15.5.1, 9.4.5)
+
+`->> repeat (n) @(clk) e` takes the event control of an intra-assignment delay, but
+15.5.1 does not say what a zero, negative, x or z count does. 9.4.5 does for an
+assignment: it "occurs as if there is no repeat construct", and
+`repeat (-3) @(event_expression)` "will not execute @(event_expression)". Clotho's
+reading: the same, so the statement waits for no event and is `->> e`, which triggers
+in the NBA region of the current time step. The count is evaluated once, when the
+statement executes, with its own signedness.
+
+Decided by the project owner. Not implemented: Clotho waits for one event (#302).
+
+## 81. Element type of a `map` result, and the type of an integer literal (7.12.5, 7.6, 5.7.1)
+
+7.12.5 gives the elements of a `map` result the self-determined type of the `with`
+expression, and 7.6 lets one array be assigned to another only if their element types
+are equivalent. The clause's first example breaks that rule: `item + 1'b1` is unsigned,
+and it is assigned to an `int` array. Clotho follows the rule and rejects the example.
+`int'(item + 1'b1)` is accepted.
+
+An operator's result is 2-state when its operands are 2-state and it cannot produce x
+from them, so `==` of two `int`s is `bit`, as the clause's third example needs, and `/`
+is 4-state.
+
+Deviation: 5.7.1 makes an integer literal a vector of type `logic`, which would also
+reject `A.map() with (item + 1)` for an `int` array. Clotho keeps slang's types: a
+literal without x or z bits is 2-state, so `1` is an `int`.
+
+Decided by the project owner. The types are slang's; `map` itself is not lowered (#63).
