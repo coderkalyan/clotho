@@ -551,6 +551,7 @@ private:
                 m_.set_class_desc(cd.class_ref,
                                   map_functions(mapper, cd.slots),
                                   cd.type_id,
+                                  cd.decl_id,
                                   map_functions(mapper, cd.iface_slots),
                                   cd.iface_ids);
             }

@@ -290,7 +290,7 @@ ir::Ref Lowerer::box_class_impl(ir::Ref inner, bool notified, bool container) {
         notified_box_refs_.insert(static_cast<uint32_t>(ref));
     }
     module_.pool.set_struct_fields(fid, std::move(fields));
-    module_.set_class_desc(ref, std::vector<ir::FunctionId>{}, class_ids_->next++);
+    module_.set_class_desc(ref, std::vector<ir::FunctionId>{}, class_ids_->next++, class_ids_->next_decl++);
     interned.emplace(inner, ref);
     return ref;
 }

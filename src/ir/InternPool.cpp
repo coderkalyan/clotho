@@ -304,7 +304,7 @@ Ref InternPool::struct_variant(Ref type, std::vector<Ref> members) {
 }
 
 uint32_t InternPool::intern_struct_fields(std::vector<FieldRow> rows) {
-    field_runs_.emplace_back(0, 0);
+    field_runs_.emplace_back();
     const auto id = static_cast<uint32_t>(field_runs_.size() - 1);
     set_struct_fields(id, std::move(rows));
 
@@ -314,25 +314,35 @@ uint32_t InternPool::intern_struct_fields(std::vector<FieldRow> rows) {
 uint32_t InternPool::reserve_struct_fields() {
     // A placeholder run; the rows (and their real (start, count)) are appended by
     // set_struct_fields once the class's properties are lowered. Empty until then.
-    field_runs_.emplace_back(0, 0);
+    field_runs_.emplace_back();
 
     return static_cast<uint32_t>(field_runs_.size() - 1);
 }
 
-void InternPool::set_struct_fields(uint32_t fields_id, std::vector<FieldRow> rows) {
+void InternPool::set_struct_fields(uint32_t fields_id, std::vector<FieldRow> rows, std::optional<uint32_t> inherited) {
     const auto start = static_cast<uint32_t>(struct_fields_.size());
     for (const FieldRow& r : rows) {
         const auto name_at = static_cast<uint32_t>(field_names_.size());
         field_names_.insert(field_names_.end(), r.name.begin(), r.name.end());
         struct_fields_.push_back({ name_at, static_cast<uint32_t>(r.name.size()), r.type, r.bit_offset, r.is_signed });
     }
-    field_runs_[fields_id] = { start, static_cast<uint32_t>(rows.size()) };
+    const auto count = static_cast<uint32_t>(rows.size());
+    assert(inherited.value_or(count) <= count && "a derived class starts with fields of the base");
+    field_runs_[fields_id] = { start, count, inherited.value_or(count) };
+}
+
+void InternPool::set_field_types(uint32_t fields_id, std::span<const Ref> types) {
+    const FieldRun& run = field_runs_[fields_id];
+    assert(types.size() == run.count && "one type for each field");
+    for (size_t k = 0; k < types.size(); ++k) {
+        struct_fields_[run.start + k].type = types[k];
+    }
 }
 
 std::span<const Field> InternPool::struct_fields(uint32_t fields_id) const {
-    const auto [start, count] = field_runs_[fields_id];
+    const FieldRun& run = field_runs_[fields_id];
 
-    return { struct_fields_.data() + start, count };
+    return { struct_fields_.data() + run.start, run.count };
 }
 
 void InternPool::set_class_name(Ref class_ref, std::string_view name) {
