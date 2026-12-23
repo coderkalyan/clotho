@@ -28,7 +28,7 @@ namespace clotho::ir::backend {
 // before it.
 struct StorageStruct {
     FieldLayout              layout;
-    std::vector<llvm::Type*> elements;
+    std::vector<llvm::Type*> elements; // until the type is made
     std::vector<uint32_t>    element_of;
 
     // The element of the new field.

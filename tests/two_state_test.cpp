@@ -654,6 +654,5 @@ TEST_CASE("a 2-state signal written from a may-z source is still a single iW slo
     )";
     const std::string ir = emit(src);
     CHECK(ir.find("%bit.8 = type <{ i8 }>") != std::string::npos);
-    CHECK(ir.find("%bit.8 = type <{ i16, i8 }>") == std::string::npos);
     CHECK(run_capture(src) == "9\n");
 }

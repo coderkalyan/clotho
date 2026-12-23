@@ -46,7 +46,8 @@ llvm::StructType* Emitter::storage_struct(StorageStruct s, llvm::StringRef name)
         assert(dl.getTypeAllocSize(type) == s.layout.field(f).bytes && "a field is as big as its type");
         assert(dl.getABITypeAlign(type).value() <= s.layout.field(f).align && "a field is aligned for its type");
     }
-    auto* st = llvm::StructType::create(ctx_, s.elements, name, /*isPacked=*/true);
+    auto* st   = llvm::StructType::create(ctx_, s.elements, name, /*isPacked=*/true);
+    s.elements = {}; // the type has them now
     decls_.storage.try_emplace(st, std::move(s));
     return st;
 }
@@ -69,13 +70,13 @@ uint64_t Emitter::element_offset(const llvm::StructType* st, uint32_t element) c
 llvm::Constant* Emitter::storage_const(llvm::StructType* st, llvm::ArrayRef<llvm::Constant*> fields) const {
     const StorageStruct& s = decls_.storage.at(st);
     assert(fields.size() == s.layout.size() && "a value for each field");
-    std::vector<llvm::Constant*> elements(s.elements.size());
+    std::vector<llvm::Constant*> elements(st->getNumElements());
     for (uint32_t f = 0; f < fields.size(); ++f) {
         elements[s.element_of[f]] = fields[f];
     }
     for (size_t e = 0; e < elements.size(); ++e) {
         if (elements[e] == nullptr) {
-            elements[e] = llvm::Constant::getNullValue(s.elements[e]);
+            elements[e] = llvm::Constant::getNullValue(st->getElementType(static_cast<unsigned>(e)));
         }
     }
     return llvm::ConstantStruct::get(st, elements);
@@ -203,18 +204,20 @@ void DesignEmitter::build_scope_struct(const InstanceScope& scope, uint32_t aid)
     // so the struct carries no padding between slots. Every access goes through
     // the field path, so only the order moves; the order depends only on the
     // types, so twins of a unit agree.
+    std::vector<Extent> extents;
+    extents.reserve(defined.size());
+    for (const Signal sig : defined) {
+        extents.push_back(storage_.extent(slot_of(sig).ir_type));
+    }
     std::vector<uint32_t> order(defined.size());
     std::iota(order.begin(), order.end(), 0u);
-    std::stable_sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) {
-        return storage_.extent(slots_[static_cast<uint32_t>(defined[x])].ir_type).align >
-               storage_.extent(slots_[static_cast<uint32_t>(defined[y])].ir_type).align;
-    });
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) { return extents[x].align > extents[y].align; });
     for (const uint32_t k : order) {
         const auto si = static_cast<uint32_t>(defined[k]);
         if (dropped(si)) {
             continue;
         }
-        slots_[si].path = { fields.add(storage_.extent(slots_[si].ir_type), slots_[si].storage_ty) };
+        slots_[si].path = { fields.add(extents[k], slots_[si].storage_ty) };
     }
     // Waiter-list heads for `@(edge vif.sig)` (LRM 25.9). One per (member, edge)
     // waited on, in the definition's own state struct, shaped like an event object.

@@ -104,7 +104,10 @@ public:
     const FieldLayout& members(Ref type);
 
 private:
-    const InternPool& pool_;
+    Extent compute(Ref type);
+
+    const InternPool&                                pool_;
+    ankerl::unordered_dense::map<uint32_t, Extent> extents_;
     // Segmented: members() hands out references.
     ankerl::unordered_dense::segmented_map<uint32_t, FieldLayout> members_;
 };

@@ -334,7 +334,7 @@ TEST_CASE("2-state vs 4-state widths") {
     // the module's state struct lists them by alignment, widest first: z
     // (logic[7:0], an i16) then x, y (bit[3:0]). The 2-state signals are decoupled
     // from the packed-word paths (no ABI / NBA / array), so they get the genuine
-    // single-iW slot `%bit.4 = { i4 }`; the 4-state z keeps the i(2W) must|may
+    // single-iW slot `%bit.4 = <{ i4 }>`; the 4-state z keeps the i(2W) must|may
     // word. Named-type layout survives only in the raw IR (the optimizer drops it).
     CHECK(raw.find("%m.state = type <{ %logic.nz.8, %bit.4, %bit.4 }>") != std::string::npos);
     CHECK(raw.find("%bit.4 = type <{ i4 }>") != std::string::npos);

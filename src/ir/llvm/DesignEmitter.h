@@ -739,6 +739,8 @@ private:
 
     // Memoized unpacked-struct storage mirror per field-type list (see agg_storage_ty).
     std::map<std::vector<llvm::Type*>, llvm::StructType*> agg_struct_tys_;
+    // The one of each struct type, by Ref.
+    ankerl::unordered_dense::map<uint32_t, llvm::StructType*> agg_ty_of_;
 };
 
 } // namespace clotho::ir::backend

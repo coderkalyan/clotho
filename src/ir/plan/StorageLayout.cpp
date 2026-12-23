@@ -23,6 +23,16 @@ FieldLayout StorageLayout::planes(Ref type) const {
 }
 
 Extent StorageLayout::extent(Ref type) {
+    const auto key = static_cast<uint32_t>(type);
+    if (const auto it = extents_.find(key); it != extents_.end()) {
+        return it->second;
+    }
+    const Extent e = compute(type);
+    extents_.emplace(key, e);
+    return e;
+}
+
+Extent StorageLayout::compute(Ref type) {
     const Type& t = std::get<Type>(pool_.get(type));
     switch (t.kind) {
         case Type::Kind::UnpackedArray: {

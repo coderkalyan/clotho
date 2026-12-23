@@ -21,6 +21,11 @@ llvm::Type* DesignEmitter::agg_storage_ty(Ref type) {
         return llvm::ArrayType::get(agg_storage_ty(t.element), array_dim(t));
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
+        // Asked for on every access to a member, so the fields are walked once.
+        const auto key = static_cast<uint32_t>(type);
+        if (const auto it = agg_ty_of_.find(key); it != agg_ty_of_.end()) {
+            return it->second;
+        }
         std::vector<llvm::Type*> fields;
         for (const Field& f : mod_.pool.struct_fields(t.fields_id)) {
             fields.push_back(agg_storage_ty(f.type));
@@ -29,6 +34,7 @@ llvm::Type* DesignEmitter::agg_storage_ty(Ref type) {
         if (fresh) {
             it->second = storage_struct(storage_.members(type), it->first, "clotho.agg");
         }
+        agg_ty_of_.emplace(key, it->second);
         return it->second;
     }
     if (t.kind == Type::Kind::String) {

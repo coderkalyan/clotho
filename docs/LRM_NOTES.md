@@ -34,7 +34,7 @@ An out-of-range or x/z-indexed array read, and `pop_front` or `pop_back` on an
 empty queue, yield the value Table 7-1 gives the element type: 0 for a 2-state
 element and x for a 4-state one. A 2-state element never reads as x.
 
-Code: `src/ir/llvm/StateLayout.cpp` (`slot_default_const`). Tests: `tests/memory_bounds_test.cpp` ("out-of-range read from a fixed-size unpacked array yields the element default", "an unknown (x) index into a fixed-size unpacked array is out of range"), `tests/queue_test.cpp` ("queue pop from empty 2-state queue is default 0", "queue 4-state defaults to x").
+Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/memory_bounds_test.cpp` ("out-of-range read from a fixed-size unpacked array yields the element default", "an unknown (x) index into a fixed-size unpacked array is out of range"), `tests/queue_test.cpp` ("queue pop from empty 2-state queue is default 0", "queue 4-state defaults to x").
 
 ## 5. Out-of-range positions of an indexed array slice (7.4.5)
 
