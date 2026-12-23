@@ -650,6 +650,21 @@ private:
     llvm::Function* active_next_fn();
     void            emit_thunk_return();
 
+    void emit_thunk_end(uint32_t front);
+
+    // Event nets (EventNets.cpp).
+    const EventNetFns& event_net_fns();
+
+    void emit_event_net_call(LlvmBuilder& b, llvm::Value* wake);
+
+    void emit_event_net_visit(llvm::Value* wake, llvm::Value* old, llvm::BasicBlock* cont);
+
+    void emit_event_net_hold();
+
+    void emit_event_net_release();
+
+    void emit_event_net_seed(const std::vector<llvm::Constant*>& nets);
+
     // Buffer selectors for rt_ring_overflow's diagnostic, in the order the runtime prints.
     static constexpr uint32_t kRingActive      = 0;
     static constexpr uint32_t kRingReactive    = 1;
@@ -2011,6 +2026,9 @@ private:
     // Whether the body is subscribed statically (subscribed_statically).
     // emit_arm_wake_word asserts it is not: its entry would wake the body at the park.
     bool static_sub_body_ = false;
+
+    // The instruction being lowered told the waiters of a container it has yet to change.
+    bool holds_event_nets_ = false;
 
     // -- The LLVM function and what it is passed --
 

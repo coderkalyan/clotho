@@ -342,6 +342,10 @@ llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
 // LRM 9.4.3, 9.4.2. Unconditional because container value is its contents, not a word.
 // Emitted before the mutation (no suspend between notify and mutate).
 void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
+    if (!silent_stores_) {
+        emit_event_net_hold();
+        holds_event_nets_ = true;
+    }
     if (lv.ref_wake_fn != nullptr) {
         // Ref-bound containers wake via the call's thunk on each mutation.
         if (!silent_stores_) {

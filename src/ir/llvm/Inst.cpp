@@ -27,8 +27,13 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         }
         gen_inst_ = outer_inst;
         gen_seq_  = outer_seq;
+        const bool held = std::exchange(holds_event_nets_, false);
         if (b_.GetInsertBlock()->hasTerminator()) {
+            assert(!held && "an operation on a container goes on to the next instruction");
             break;
+        }
+        if (held) {
+            emit_event_net_release();
         }
         emit_xz_audit(i);
         if (tag_info(t).suspends) {
