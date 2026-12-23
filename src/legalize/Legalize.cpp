@@ -189,12 +189,13 @@ private:
             const ir::Inst::Tag tag = ir.tag(i);
             switch (tag) {
                 case ir::Inst::Tag::Store:
+                case ir::Inst::Tag::AggCopy:
                 case ir::Inst::Tag::StoreNb: {
                     // Writing a module signal from a function is legal Verilog and
                     // is a side effect, which an operator does not have. Writes to
                     // the frame (formals, the return variable, temporaries) are
                     // exactly what a function body is made of.
-                    const ir::LvalueRoot lv = ir::lvalue_root(ir, ir.payload(i).binary.l);
+                    const ir::LvalueRoot lv = ir::lvalue_root(ir, as_assignment(ir, i)->place);
                     if (ir.tag(lv.root) == ir::Inst::Tag::Signal) {
                         return false;
                     }
@@ -378,8 +379,9 @@ private:
         for (const ir::Index i : body) {
             switch (ir.tag(i)) {
                 case ir::Inst::Tag::Store:
+                case ir::Inst::Tag::AggCopy:
                 case ir::Inst::Tag::StoreNb: {
-                    const ir::LvalueRoot lv = ir::lvalue_root(ir, ir.payload(i).binary.l);
+                    const ir::LvalueRoot lv = ir::lvalue_root(ir, as_assignment(ir, i)->place);
                     // A partial write leaves the other bits holding, so it does not
                     // complete the signal.
                     if (lv.whole && ir.tag(lv.root) == ir::Inst::Tag::Signal) {
@@ -522,15 +524,15 @@ private:
             }
             switch (tag) {
                 case ir::Inst::Tag::Store:
+                case ir::Inst::Tag::AggCopy:
                 case ir::Inst::Tag::StoreNb: {
-                    const ir::Index      lhs = ir.payload(i).binary.l;
-                    const ir::LvalueRoot lv  = ir::lvalue_root(ir, lhs);
+                    const Assignment     as = *as_assignment(ir, i);
+                    const ir::LvalueRoot lv = ir::lvalue_root(ir, as.place);
                     if (ir.tag(lv.root) != ir::Inst::Tag::Signal) {
                         break; // a frame local: not module storage, not our unit
                     }
                     const ir::Signal s = ir.payload(lv.root).signal;
-                    slot(s).stores.push_back(
-                      { guard, ir.payload(i).binary.r, i, tag == ir::Inst::Tag::StoreNb, in_loop_ });
+                    slot(s).stores.push_back({ guard, as.value, i, as.nonblocking, in_loop_ });
                     break;
                 }
 
@@ -791,6 +793,20 @@ bool trigger_in_guards(const ir::Ir& ir, const std::vector<GuardNode>& arena, co
 }
 
 } // namespace
+
+std::optional<Assignment> as_assignment(const ir::Ir& ir, ir::Index i) {
+    const ir::Inst::Payload& p = ir.payload(i);
+    switch (ir.tag(i)) {
+        case ir::Inst::Tag::Store:
+            return Assignment{ p.binary.l, p.binary.r, false };
+        case ir::Inst::Tag::StoreNb:
+            return Assignment{ p.binary.l, p.binary.r, true };
+        case ir::Inst::Tag::AggCopy:
+            return Assignment{ p.op_extra.op, ir.extra_data<ir::AggCopyInfo>(p.op_extra.extra).src, false };
+        default:
+            return std::nullopt;
+    }
+}
 
 const char* unsynthesizable_type(const ir::InternPool& pool, ir::Ref type) {
     ir::Ref leaf = type;

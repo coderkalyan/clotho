@@ -14,16 +14,15 @@ llvm::StructType* DesignEmitter::awaiter_ty() {
     return llvm::StructType::get(ctx_, { ptr, ptr, ptr, ptr, b_.getInt32Ty() });
 }
 
-// Placed after coro.begin so CoroSplit spills it into the frame.
 llvm::Value* BodyEmitter::awaiter() {
     if (coro().awaiter == nullptr) {
-        // Use the block+iterator form so this works when coro.begin is the last instruction.
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         if (design_.park_claim_wanted()) {
-            coro().awaiter = ab.CreateAlloca(llvm::PointerType::getUnqual(ctx_), nullptr, "park_rec");
+            coro().awaiter = entry_alloca(llvm::PointerType::getUnqual(ctx_), "park_rec");
+            // Use the block+iterator form so this works when coro.begin is the last instruction.
+            LlvmBuilder ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
             ab.CreateStore(llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_)), coro().awaiter);
         } else {
-            coro().awaiter = ab.CreateAlloca(design_.awaiter_ty(), nullptr, "awaiter");
+            coro().awaiter = entry_alloca(design_.awaiter_ty(), "awaiter");
         }
     }
     return coro().awaiter;
@@ -39,7 +38,7 @@ llvm::Function* BodyEmitter::native_cb_trampoline(const char* name, llvm::Functi
         auto*  fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr }, false);
         cache       = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, name, env_->llmod);
 
-        llvm::IRBuilder<> tb(ctx_);
+        LlvmBuilder tb(ctx_);
         tb.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", cache));
         tb.CreateCall(env_->llmod.getOrInsertFunction(target.getCallee()->getName(), target.getFunctionType()),
                       { cache->getArg(0), cache->getArg(1) });
@@ -69,7 +68,7 @@ void BodyEmitter::build_enqueue_trampoline() {
     auto* fnty  = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr }, false);
     decls_.enqueue_fn = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.enqueue_timer", env_->llmod);
 
-    llvm::IRBuilder<> tb(ctx_);
+    LlvmBuilder tb(ctx_);
     tb.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", decls_.enqueue_fn));
     if (!design_.park_claim_wanted()) {
         llvm::Value* hp  = tb.CreateStructGEP(design_.awaiter_ty(), decls_.enqueue_fn->getArg(0), 2);
@@ -519,7 +518,7 @@ llvm::Function* BodyEmitter::active_next_fn() {
     auto*             count = block("next.count");
     auto*             pop   = block("next.pop");
     auto*             none  = block("next.none");
-    llvm::IRBuilder<> tb(entry);
+    LlvmBuilder       tb(entry);
     tb.CreateCondBr(tb.CreateICmpNE(tb.CreateLoad(i8, design_.sched_state_.active_chain_gv), tb.getInt8(0)), head, none);
 
     tb.SetInsertPoint(head);
@@ -587,7 +586,7 @@ void DesignEmitter::ensure_inactive_queue() {
 }
 
 // Emitted only when overflow guards are needed (fork or remote `disable`).
-void BodyEmitter::emit_ring_full_check(llvm::IRBuilder<>& b, llvm::Value* head_ptr, llvm::Value* tail, llvm::Value* ring) {
+void BodyEmitter::emit_ring_full_check(LlvmBuilder& b, llvm::Value* head_ptr, llvm::Value* tail, llvm::Value* ring) {
     if (!design_.ring_guard_wanted()) {
         return;
     }
@@ -603,14 +602,14 @@ void BodyEmitter::emit_ring_full_check(llvm::IRBuilder<>& b, llvm::Value* head_p
     b.SetInsertPoint(ok);
 }
 
-llvm::Value* BodyEmitter::ring_mask(llvm::IRBuilder<>& b) {
+llvm::Value* BodyEmitter::ring_mask(LlvmBuilder& b) {
     if (env_->is_root) {
         return b.getInt32(design_.sched_state_.active_mask);
     }
     return b.CreateLoad(b.getInt32Ty(), design_.sym(design_.sched_state_.ring_mask_gv));
 }
 
-void BodyEmitter::emit_len_full_check(llvm::IRBuilder<>& b, llvm::Value* len, llvm::Value* cap, uint32_t which) {
+void BodyEmitter::emit_len_full_check(LlvmBuilder& b, llvm::Value* len, llvm::Value* cap, uint32_t which) {
     if (!design_.ring_guard_wanted()) {
         return;
     }
@@ -634,7 +633,7 @@ bool DesignEmitter::park_claim_wanted() const {
     return design_uses_disable_ || design_uses_process_;
 }
 
-void BodyEmitter::emit_active_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
+void BodyEmitter::emit_active_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_active_queue();
     auto*        i32  = b.getInt32Ty();
     llvm::Value* tl   = b.CreateLoad(i32, design_.sym(design_.sched_state_.active_tail_gv));
@@ -645,7 +644,7 @@ void BodyEmitter::emit_active_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
     b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), design_.sym(design_.sched_state_.active_tail_gv));
 }
 
-void BodyEmitter::emit_inactive_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
+void BodyEmitter::emit_inactive_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_inactive_queue();
     auto*        i32  = b.getInt32Ty();
     llvm::Value* sp   = b.CreateLoad(i32, design_.sym(design_.sched_state_.inactive_top_gv));
@@ -716,7 +715,7 @@ void DesignEmitter::ensure_re_inactive_queue() {
                                                    llvm::ConstantInt::get(i32, 0), "clotho.re_inactive_top");
 }
 
-void BodyEmitter::emit_reactive_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
+void BodyEmitter::emit_reactive_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_reactive_queue();
     auto*        i32  = b.getInt32Ty();
     llvm::Value* tl   = b.CreateLoad(i32, design_.sym(design_.sched_state_.reactive_tail_gv));
@@ -727,7 +726,7 @@ void BodyEmitter::emit_reactive_push(llvm::IRBuilder<>& b, llvm::Value* handle) 
     b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), design_.sym(design_.sched_state_.reactive_tail_gv));
 }
 
-void BodyEmitter::emit_reactive_cont_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
+void BodyEmitter::emit_reactive_cont_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_reactive_cont_queue();
     auto*        i32 = b.getInt32Ty();
     llvm::Value* tl  = b.CreateLoad(i32, design_.sym(design_.sched_state_.reactive_cont_tail_gv));
@@ -738,7 +737,7 @@ void BodyEmitter::emit_reactive_cont_push(llvm::IRBuilder<>& b, llvm::Value* han
     b.CreateStore(b.CreateAdd(tl, b.getInt32(1)), design_.sym(design_.sched_state_.reactive_cont_tail_gv));
 }
 
-void BodyEmitter::emit_re_inactive_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
+void BodyEmitter::emit_re_inactive_push(LlvmBuilder& b, llvm::Value* handle) {
     design_.ensure_re_inactive_queue();
     auto*        i32  = b.getInt32Ty();
     llvm::Value* sp   = b.CreateLoad(i32, design_.sym(design_.sched_state_.re_inactive_top_gv));
@@ -754,7 +753,7 @@ bool BodyEmitter::reactive_home() const {
 }
 
 // Only the seed loop uses this. `continuous` sets kReactiveContTag (bit 2).
-llvm::Value* BodyEmitter::tag_reactive_home(llvm::IRBuilder<>& b, llvm::Value* handle, bool reactive, bool continuous) {
+llvm::Value* BodyEmitter::tag_reactive_home(LlvmBuilder& b, llvm::Value* handle, bool reactive, bool continuous) {
     if (!reactive || !design_.design_uses_reactive_) {
         return handle;
     }
@@ -768,8 +767,8 @@ llvm::Value* BodyEmitter::tag_reactive_home(llvm::IRBuilder<>& b, llvm::Value* h
 // LRM 24.3.1, 16.17. Spilled into the coroutine frame so it survives suspends.
 llvm::Value* BodyEmitter::home_ptr() {
     if (coro().home_ptr == nullptr) {
-        llvm::IRBuilder<> ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
-        coro().home_ptr = ab.CreateAlloca(ab.getInt8Ty(), nullptr, "home_region");
+        coro().home_ptr = entry_alloca(b_.getInt8Ty(), "home_region");
+        LlvmBuilder ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         ab.CreateStore(home_arg_ != nullptr
                          ? home_arg_
                          : static_cast<llvm::Value*>(ab.getInt8(reactive_home() ? kReactiveHomeTag : 0)),
@@ -778,7 +777,7 @@ llvm::Value* BodyEmitter::home_ptr() {
     return coro().home_ptr;
 }
 
-llvm::Value* BodyEmitter::current_home(llvm::IRBuilder<>& b) {
+llvm::Value* BodyEmitter::current_home(LlvmBuilder& b) {
     if (!body_home_is_runtime_) {
         return b.getInt8(reactive_home() ? kReactiveHomeTag : 0);
     }
@@ -795,7 +794,7 @@ llvm::Value* BodyEmitter::callee_home() {
     return current_home(b_);
 }
 
-llvm::Value* BodyEmitter::parked_handle(llvm::IRBuilder<>& b, llvm::Value* handle) {
+llvm::Value* BodyEmitter::parked_handle(LlvmBuilder& b, llvm::Value* handle) {
     // Both emit and strip read design_uses_reactive_ so the tag cannot be left on a handle.
     if (!design_.design_uses_reactive_) {
         return handle;
@@ -808,7 +807,7 @@ llvm::Value* BodyEmitter::parked_handle(llvm::IRBuilder<>& b, llvm::Value* handl
     return b.CreateIntToPtr(b.CreateOr(b.CreatePtrToInt(handle, i64), tag), llvm::PointerType::getUnqual(ctx_));
 }
 
-void BodyEmitter::emit_wake_push(llvm::IRBuilder<>& b, llvm::Value* parked, const TraceCause& why) {
+void BodyEmitter::emit_wake_push(LlvmBuilder& b, llvm::Value* parked, const TraceCause& why) {
     if (!design_.design_uses_reactive_) {
         emit_trace_wake(b, parked, why);
         emit_active_push(b, parked);
@@ -855,7 +854,7 @@ void BodyEmitter::emit_wake_push(llvm::IRBuilder<>& b, llvm::Value* parked, cons
 }
 
 // LRM 4.4.2.7. Ring entries are untagged handles.
-void BodyEmitter::emit_zero_delay_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
+void BodyEmitter::emit_zero_delay_push(LlvmBuilder& b, llvm::Value* handle) {
     // Set the scheduled flag so a `disable` cannot double-push a `#0`-parked activation.
     if (design_.park_claim_wanted() && sched_ptr_ != nullptr) {
         b.CreateStore(b.getInt64(1), sched_ptr_);
@@ -864,7 +863,7 @@ void BodyEmitter::emit_zero_delay_push(llvm::IRBuilder<>& b, llvm::Value* handle
 }
 
 // LRM 9.3.2.
-void BodyEmitter::emit_region_push(llvm::IRBuilder<>& b, llvm::Value* handle) {
+void BodyEmitter::emit_region_push(LlvmBuilder& b, llvm::Value* handle) {
     emit_by_home(
       b,
       [&] {
@@ -1285,7 +1284,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         b_.CreateCondBr(b_.CreateICmpNE(ramp, llvm::ConstantPointerNull::get(ptr_ty)),
                         run_bb, cont_bb);
         b_.SetInsertPoint(run_bb);
-        llvm::Value* record = b_.CreateAlloca(ptr_ty, nullptr, "monitor.record");
+        llvm::Value* record = entry_alloca(ptr_ty, "monitor.record");
         b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), record);
         // Must match declare_task's parameter list.
         auto* rampty = llvm::FunctionType::get(

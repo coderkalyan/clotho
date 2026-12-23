@@ -184,6 +184,7 @@ void TierUp::compile() {
         llvm::Module& m = **parsed;
         apply_profile(m, weights);
         make_swap_copy(m, entries, counters);
+        assert_static_allocas(m);
         if (!optimize_module(m, true)) {
             fail("'" + unit.name + "': optimize failed");
             return;

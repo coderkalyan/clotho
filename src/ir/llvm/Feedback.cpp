@@ -204,7 +204,7 @@ void DesignEmitter::plan_feedback() {
         // A function of an instance by its ordinal in the unit, which every
         // instance agrees on; root's are never shared, so by their id.
         const uint32_t a       = subroutine_anchor(fn);
-        const uint32_t ordinal = a != SignalSlot::no_anchor ? subroutine_home_[f].ordinal : f;
+        const uint32_t ordinal = a != SignalSlot::no_anchor ? tree_.function_home(static_cast<FunctionId>(f)).ordinal : f;
         add(a, { feedback::BodyKey::Kind::Function, ordinal }, fn.ir, fn.span, subroutine_env(id), Members{});
     }
     if (use) {

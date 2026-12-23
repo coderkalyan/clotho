@@ -100,6 +100,11 @@ BuiltDesign build_modules(Module&                    m,
                           const SimulationConfig&    config  = {},
                           const LocResolver&         resolve = {});
 
+// Asserts every alloca of `m` is in its function's entry block with a constant size. Any
+// other takes new stack each time it runs and frees it only at return, so one in a loop
+// overflows. Holds for emitted modules, not yet optimized.
+void assert_static_allocas(const llvm::Module& m);
+
 // Same construction + first-verification pass as build_modules, but returns
 // before running optimize_module (coro intrinsics intact regardless of
 // `config.lower_coro`) and before the second verify. run_jit and the object

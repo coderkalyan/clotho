@@ -25,7 +25,7 @@ llvm::Function* BodyEmitter::run_once_fn() {
     wheel->setName("wheel");
     stops->setName("stops");
 
-    llvm::IRBuilder<> tb(ctx_);
+    LlvmBuilder       tb(ctx_);
     auto* const       entry = llvm::BasicBlock::Create(ctx_, "entry", decls_.run_once_fn);
     auto* const       head  = llvm::BasicBlock::Create(ctx_, "once.head", decls_.run_once_fn);
     auto* const       body  = llvm::BasicBlock::Create(ctx_, "once.body", decls_.run_once_fn);

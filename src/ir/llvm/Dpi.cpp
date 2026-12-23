@@ -524,7 +524,7 @@ void DesignEmitter::build_dpi_scopes() {
 
 std::string DesignEmitter::dpi_scope_name(const Function& declaring, const std::string& text) const {
     const uint32_t a = subroutine_anchor(declaring);
-    return a == SignalSlot::no_anchor ? text : anchors_[a].name + text;
+    return a == SignalSlot::no_anchor ? text : tree_[a].path + text;
 }
 
 uint32_t DesignEmitter::dpi_scope_of(const Function& declaring, const std::string& text) const {
@@ -537,7 +537,7 @@ uint32_t DesignEmitter::dpi_scope_of(const Function& declaring, const std::strin
 }
 
 llvm::Value* BodyEmitter::dpi_scope_value(FunctionId callee) {
-    const auto [owner, ordinal] = design_.dpi_ctx_owner_.at(static_cast<uint32_t>(callee));
+    const auto [owner, ordinal] = design_.tree_.dpi_context_home(callee);
     const Function& fn          = mod_.function(callee);
     if (owner != SignalSlot::no_anchor) {
         if (owner == own_anchor_ && own_ctx_ != nullptr) {
@@ -656,6 +656,7 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
         const uint32_t w      = width_of(f.param_types[k]);
         const bool     four   = abi_four_state(f.param_types[k]);
         llvm::Value*   cparam = thunk->getArg(k);
+        assert(has_z_word(f.param_types[k]) == four && "C can pass z to an exported subroutine (mark_never_z)");
 
         if (ct == DpiCType::String) { // input only (guarded)
             auto* h = entry_alloca(str_slot_ty(), "dpi.exp.str");
@@ -668,7 +669,7 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
         } else if (dir == ArgDir::In) {
             const Plane pl = is_dpi_vec(ct) ? dpi_vec_copyout(ct, cparam, w)
                                             : dpi_c_to_plane(ct, cparam);
-            push_scalar_arg(argv, pl, four);
+            push_scalar_arg(argv, pl, f.param_types[k]);
         } else {
             llvm::Value* mm_ptr = entry_alloca(int_ty(four ? 2 * w : w), "dpi.exp.mm");
             llvm::Value* z_ptr  = four ? entry_alloca(int_ty(w), "dpi.exp.z") : nullptr;

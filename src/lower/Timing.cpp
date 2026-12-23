@@ -698,8 +698,7 @@ void Lowerer::lower_event_wait(const TimingControl& tc, ir::Builder& b, ir::Sour
     std::vector<ir::WaitEdge> edges;
     edges.reserve(events.size());
     for (const ir::WaitEvent& e : events) {
-        edges.push_back(
-          ir::WaitEdge{ e.signal, static_cast<uint32_t>(e.edge), e.handle, e.inst });
+        edges.push_back(ir::WaitEdge{ e.signal, static_cast<uint32_t>(e.edge), e.handle, { e.inst } });
     }
     if (iff != nullptr) {
         emit_guarded_wait(edges, *iff, b, l);
@@ -744,7 +743,7 @@ void Lowerer::emit_inferred_park(const Statement& body, SensitivityMode mode, ir
           vif_member_signal(ma->member, vif_named_body(ma->value()), "'" + std::string(ma->member.name) + "'");
         const ir::Index inst = lower_expr(ma->value(), b);
         if (rep) {
-            edges.push_back(ir::WaitEdge{ *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, inst });
+            edges.push_back(ir::WaitEdge{ *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, { inst } });
         }
     }
     for (const Expression* pe : handles.props) {
@@ -1915,7 +1914,7 @@ void Lowerer::push_wait_edges(const ExprWaitDeps&        deps,
           vif_member_signal(ma->member, vif_named_body(ma->value()), "'" + std::string(ma->member.name) + "'");
         const ir::Index inst = lower_expr(ma->value(), b);
         if (rep) {
-            edges.push_back(ir::WaitEdge{ *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, inst });
+            edges.push_back(ir::WaitEdge{ *rep, static_cast<uint32_t>(ir::Edge::Any), ir::kNoWaitHandle, { inst } });
         }
     }
     for (const Expression* pe : deps.props.notifiable) {

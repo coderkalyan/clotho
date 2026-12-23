@@ -86,7 +86,7 @@ public:
     // Nonblocking intra-assignment event `lvalue <= repeat(count) @(edge trig) value`
     // (LRM 9.4.5): sample `value` and `count` now, store to `lvalue` after `count`
     // occurrences of `trig`'s `edge`. `count` is a constant 1 for a plain `@e`.
-    Index store_nb_event(Index lvalue, Index value, Index count, ExtraSlice trigs, SourceLoc loc);
+    Index store_nb_event(Index lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
 
     // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
     // `assign` can own: the NBA region drops the update while `force_site`, or
@@ -106,7 +106,7 @@ public:
     // store_nb_event. Packed ONCE per statement and shared by every leaf a
     // decomposing target expands to, so an N-leaf `{a,b} <= @(x or y) v` interns
     // one trigger list, not N.
-    ExtraSlice intra_trigger_run(std::span<const IntraTrigger> trigs) {
+    ExtraRun<IntraTrigger> intra_trigger_run(std::span<const IntraTrigger> trigs) {
         const auto start = static_cast<uint32_t>(extra_.size());
         for (const IntraTrigger& t : trigs) {
             constexpr size_t n     = sizeof(IntraTrigger) / sizeof(uint32_t);
@@ -115,7 +115,7 @@ public:
         }
         const auto end = static_cast<uint32_t>(extra_.size());
 
-        return { static_cast<ExtraIndex>(start), static_cast<ExtraIndex>(end) };
+        return { { static_cast<ExtraIndex>(start), static_cast<ExtraIndex>(end) } };
     }
 
     // -- Conversions --
@@ -632,7 +632,7 @@ public:
     // form passes a constant 0 (the runtime flushes every open stream).
     Index fflush(Index handle, SourceLoc loc);
     // $readmemh / $readmemb: load the file `filename` names into the array `info`
-    // names (ReadMemInfo); its start / finish operands are valid per its has_* flags.
+    // names (ReadMemInfo).
     Index read_mem(Index filename, const ReadMemInfo& info, SourceLoc loc);
     // $timeformat: set the %t format. `units`, `precision`, and `min_width` are
     // already-lowered value operands; `suffix` is a literal string appended after
@@ -769,7 +769,7 @@ private:
 
     // The operand slice of a format-family op, with one flag word per operand in
     // `signs`.
-    ExtraSlice add_fmt_args(std::span<const FmtArg> args, ExtraSlice& signs);
+    ExtraRun<Index> add_fmt_args(std::span<const FmtArg> args, ExtraRun<uint32_t>& signs);
 
     Index emit(const Inst& inst, SourceLoc loc) {
         const auto index = static_cast<uint32_t>(tags_.size());
@@ -808,26 +808,26 @@ private:
     }
 
     // Append a run of instruction indices to the extra buffer; returns the slice.
-    ExtraSlice add_slice(std::span<const Index> indices) {
+    ExtraRun<Index> add_slice(std::span<const Index> indices) {
         const auto start = static_cast<uint32_t>(extra_.size());
         for (Index i : indices) {
             extra_.push_back(static_cast<uint32_t>(i));
         }
         const auto end = static_cast<uint32_t>(extra_.size());
 
-        return { static_cast<ExtraIndex>(start), static_cast<ExtraIndex>(end) };
+        return { { static_cast<ExtraIndex>(start), static_cast<ExtraIndex>(end) } };
     }
 
     // Append a run of raw u32 words (e.g. packed strength constants) to the extra
     // buffer; returns the slice. Unlike add_slice these are not SSA operands.
-    ExtraSlice add_u32_slice(std::span<const uint32_t> words) {
+    ExtraRun<uint32_t> add_u32_slice(std::span<const uint32_t> words) {
         const auto start = static_cast<uint32_t>(extra_.size());
         for (uint32_t w : words) {
             extra_.push_back(w);
         }
         const auto end = static_cast<uint32_t>(extra_.size());
 
-        return { static_cast<ExtraIndex>(start), static_cast<ExtraIndex>(end) };
+        return { { static_cast<ExtraIndex>(start), static_cast<ExtraIndex>(end) } };
     }
 
     // The module this body belongs to.
