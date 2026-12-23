@@ -1,5 +1,6 @@
 #include "Jit.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -36,9 +37,8 @@
 #include "Codegen.h"
 #include "CoffArm64.h"
 #include "TierUp.h"
+#include "ir/llvm/RuntimeBitcode.h"
 #include "runtime/Runtime.h"
-#include "runtime/Gc.h"
-#include "runtime/Coverage.h"
 #include "runtime/Trace.h"
 #include "runtime/svdpi.h"
 
@@ -308,9 +308,9 @@ int run_jit(Module&                           m,
         (*jit)->getObjTransformLayer().setTransform(fix_coff_arm64_ldr_addends);
     }
 
-    // Expose the native runtime to the JIT'd design as absolute symbols, mapped
-    // directly to the host function addresses. The runtime is plain native code
-    // statically linked into this process.
+    // Expose the parts of the native runtime the design uses as absolute symbols, mapped
+    // directly to the host addresses. The runtime is plain native code statically linked
+    // into this process.
     auto&                jd = (*jit)->getMainJITDylib();
     llvm::orc::SymbolMap rt_syms;
     auto                 expose = [&](llvm::StringRef name, auto* fn) {
@@ -319,283 +319,15 @@ int run_jit(Module&                           m,
             llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable,
         };
     };
-    expose("rt_fwrite", &rt_fwrite);
-    expose("rt_strobe_pend", &rt_strobe_pend);
-    expose("rt_strobe_pop", &rt_strobe_pop);
-    expose("rt_monitor_set", &rt_monitor_set);
-    expose("rt_monitor_enable", &rt_monitor_enable);
-    expose("rt_monitor_active_ramp", &rt_monitor_active_ramp);
-    expose("rt_monitor_active_record", &rt_monitor_active_record);
-    expose("rt_monitor_emit", &rt_monitor_emit);
-    expose("rt_fopen_mcd", &rt_fopen_mcd);
-    expose("rt_fopen_fd", &rt_fopen_fd);
-    expose("rt_system", &rt_system);
-    expose("rt_fclose", &rt_fclose);
-    expose("rt_fgetc", &rt_fgetc);
-    expose("rt_ungetc", &rt_ungetc);
-    expose("rt_feof", &rt_feof);
-    expose("rt_ftell", &rt_ftell);
-    expose("rt_fseek", &rt_fseek);
-    expose("rt_rewind", &rt_rewind);
-    expose("rt_fgets", &rt_fgets);
-    expose("rt_fgets_str", &rt_fgets_str);
-    expose("rt_sformat", &rt_sformat);
-    expose("rt_sformat_str", &rt_sformat_str);
-    expose("rt_ferror", &rt_ferror);
-    expose("rt_ferror_str", &rt_ferror_str);
-    expose("rt_fscanf", &rt_fscanf);
-    expose("rt_sscanf", &rt_sscanf);
-    expose("rt_fread", &rt_fread);
-    expose("rt_fread_assoc", &rt_fread_assoc);
-    expose("rt_timeformat_init", &rt_timeformat_init);
-    expose("rt_timeformat_set", &rt_timeformat_set);
-    expose("rt_observed_case_violation", &rt_observed_case_violation);
-    expose("rt_gen_cell_alloc", &rt_gen_cell_alloc);
-    expose("rt_gen_cell_free", &rt_gen_cell_free);
-    expose("rt_observed_flush", &rt_observed_flush);
-    expose("rt_defer_report", &rt_defer_report);
-    expose("rt_defer_flush_observed", &rt_defer_flush_observed);
-    expose("rt_defer_flush_final", &rt_defer_flush_final);
-    expose("rt_oscillation_abort", &rt_oscillation_abort);
-    expose("rt_ring_overflow", &rt_ring_overflow);
-    expose("rt_dpi_export_task_suspended", &rt_dpi_export_task_suspended);
-    expose("rt_dpi_export_task_no_task_frame", &rt_dpi_export_task_no_task_frame);
-    expose("rt_queue_assign_dynarr", &rt_queue_assign_dynarr);
-    expose("rt_severity", &rt_severity);
-    expose("rt_bounds_report", &rt_bounds_report);
-    expose("rt_divzero_report", &rt_divzero_report);
-    expose("rt_wide_sel", &rt_wide_sel);
-    expose("rt_wide_ins", &rt_wide_ins);
-    expose("rt_wide_mul", &rt_wide_mul);
-    expose("rt_wide_udiv", &rt_wide_udiv);
-    expose("rt_wide_sdiv", &rt_wide_sdiv);
-    expose("rt_wide_umod", &rt_wide_umod);
-    expose("rt_wide_smod", &rt_wide_smod);
-    expose("rt_pow", &rt_pow);
-    expose("rt_null_handle", &rt_null_handle);
-    expose("rt_encoding_violation", &rt_encoding_violation);
-    expose("rt_xz_audit_violation", &rt_xz_audit_violation);
-    expose("rt_tagged_access", &rt_tagged_access);
-    expose("rt_ref_check", &rt_ref_check);
-    expose("rt_ref_names", &rt_ref_names);
-    expose("rt_tagged_format_p", &rt_tagged_format_p);
-    expose("rt_alloc_checked", &rt_alloc_checked);
-    expose("rt_alloc_elems_checked", &rt_alloc_elems_checked);
-    expose("rt_alloc_elems_size", &rt_alloc_elems_size);
-    expose("rt_alloc_negative", &rt_alloc_negative);
-    expose("rt_diag_now", &rt_diag_now);
-    expose("rt_sim_run", &rt_sim_run);
-    expose("rt_fflush", &rt_fflush);
-    expose("rt_readmem", &rt_readmem);
-    expose("rt_readmem_assoc", &rt_readmem_assoc);
-    expose("rt_random", &rt_random);
-    expose("rt_dist_uniform", &rt_dist_uniform);
-    expose("rt_dist_normal", &rt_dist_normal);
-    expose("rt_dist_exponential", &rt_dist_exponential);
-    expose("rt_dist_poisson", &rt_dist_poisson);
-    expose("rt_dist_chi_square", &rt_dist_chi_square);
-    expose("rt_dist_t", &rt_dist_t);
-    expose("rt_dist_erlang", &rt_dist_erlang);
-    expose("rt_urandom_seed", &rt_urandom_seed);
-    expose("rt_randc_next", &rt_randc_next);
-    expose("rt_test_plusargs", &rt_test_plusargs);
-    expose("rt_value_plusargs", &rt_value_plusargs);
-    expose("rt_value_plusargs_str", &rt_value_plusargs_str);
-    expose("rt_vcd_open", &rt_vcd_open);
-    expose("rt_vcd_begin", &rt_vcd_begin);
-    expose("rt_vcd_scope", &rt_vcd_scope);
-    expose("rt_vcd_upscope", &rt_vcd_upscope);
-    expose("rt_vcd_var", &rt_vcd_var);
-    expose("rt_vcd_array", &rt_vcd_array);
-    expose("rt_vcd_alias", &rt_vcd_alias);
-    expose("rt_vcd_start", &rt_vcd_start);
-    expose("rt_vcd_touch", &rt_vcd_touch);
-    expose("rt_vcd_touch_range", &rt_vcd_touch_range);
-    expose("rt_finish_coop", &rt_finish_coop);
-    // rt_vcd_active is a data symbol (the VCD-active flag the JIT loads to gate
-    // touch calls), so it is exposed without the Callable flag.
-    rt_syms[(*jit)->mangleAndIntern("rt_vcd_active")] = {
-        llvm::orc::ExecutorAddr::fromPtr(&rt_vcd_active),
-        llvm::JITSymbolFlags::Exported,
+    const auto expose_runtime = [&](const RuntimeSymbol& s) {
+        llvm::JITSymbolFlags flags = llvm::JITSymbolFlags::Exported;
+        if (s.is_function) {
+            flags |= llvm::JITSymbolFlags::Callable;
+        }
+        rt_syms[(*jit)->mangleAndIntern(s.name)] = { llvm::orc::ExecutorAddr::fromPtr(s.address), flags };
     };
-    // Likewise rt_finishing: the drain loop loads it after a resume to leave.
-    rt_syms[(*jit)->mangleAndIntern("rt_finishing")] = {
-        llvm::orc::ExecutorAddr::fromPtr(&rt_finishing),
-        llvm::JITSymbolFlags::Exported,
-    };
-    // rt_intra_total is a data symbol too: generated code tests it inline to keep a plain
-    // NBA behind the timed updates already released.
-    rt_syms[(*jit)->mangleAndIntern("rt_intra_total")] = {
-        llvm::orc::ExecutorAddr::fromPtr(&rt_intra_total),
-        llvm::JITSymbolFlags::Exported,
-    };
-    expose("rt_vcd_flush", &rt_vcd_flush);
-    expose("rt_vcd_off", &rt_vcd_off);
-    expose("rt_vcd_on", &rt_vcd_on);
-    expose("rt_vcd_all", &rt_vcd_all);
-    expose("rt_vcd_dumpflush", &rt_vcd_dumpflush);
-    expose("rt_vcd_limit", &rt_vcd_limit);
-    expose("rt_vcd_close", &rt_vcd_close);
-    expose("rt_alloc", &rt_alloc);
-    expose("rt_free", &rt_free);
-    // Garbage collection (LRM 8.4; docs/design/garbage-collection.md). Every
-    // design's main calls rt_gc_init, and the allow-list is a property of the
-    // runtime, not of one design's config.
-    expose("rt_gc_init", &rt_gc_init);
-    expose("rt_gc_shutdown", &rt_gc_shutdown);
-    expose("rt_gc_mutator_current", &rt_gc_mutator_current);
-    expose("rt_gc_alloc", &rt_gc_alloc);
-    // The out-of-line half of the inlined bump-allocation fast path.
-    expose("rt_gc_alloc_slow", &rt_gc_alloc_slow);
-    // The write barrier's out-of-line half: generated code tests the owner's
-    // OLD/LOGGED bits inline and names this on the taken edge only.
-    expose("rt_gc_remember", &rt_gc_remember);
-    expose("rt_gc_note_ref_store", &rt_gc_note_ref_store);
-    expose("rt_gc_note_state_store", &rt_gc_note_state_store);
-    expose("rt_gc_roots_add", &rt_gc_roots_add);
-    expose("rt_gc_range_add", &rt_gc_range_add);
-    expose("rt_gc_identity", &rt_gc_identity);
-    expose("rt_gc_identity_object", &rt_gc_identity_object);
-    expose("rt_gc_nba_words_add", &rt_gc_nba_words_add);
-    expose("rt_gc_nba_container_add", &rt_gc_nba_container_add);
-    expose("rt_gc_frame_link", &rt_gc_frame_link);
-    expose("rt_gc_frame_unlink", &rt_gc_frame_unlink);
-    // The cold half of the resume hook of a registered frame (rt_gc_frame, Gc.h).
-    expose("rt_gc_frame_ran", &rt_gc_frame_ran);
-    // The safepoint's SLOW half only. Generated code polls rt_gc_mutator::request
-    // inline and names this on the taken edge alone (ir/llvm/GcEmit.cpp
-    // emit_gc_safepoint), so rt_gc_safepoint itself is no longer reachable from a
-    // JIT'd module -- it stays in the ABI for the runtime's own call sites and the
-    // tests, which link against it directly (Gc.h:242-245).
-    expose("rt_gc_safepoint_slow", &rt_gc_safepoint_slow);
-    // Handle-bearing containers: a container's payload is malloc'd, so
-    // neither root path finds the handles inside it and the container itself has
-    // to be a root when its storage is one.
-    expose("rt_gc_container_add", &rt_gc_container_add);
-    expose("rt_gc_container_remove", &rt_gc_container_remove);
-    // Functional coverage (LRM 19; docs/design/functional-coverage.md). Exposed
-    // unconditionally, like the collector's: the allow-list is a property of the
-    // runtime, and a design with no covergroup emits no reference to any of them.
-    expose("rt_cover_init", &rt_cover_init);
-    expose("rt_cover_new", &rt_cover_new);
-    expose("rt_cover_ctx", &rt_cover_ctx);
-    expose("rt_cover_first", &rt_cover_first);
-    expose("rt_cover_next", &rt_cover_next);
-    expose("rt_cover_hit", &rt_cover_hit);
-    expose("rt_cover_start", &rt_cover_start);
-    expose("rt_cover_start_point", &rt_cover_start_point);
-    expose("rt_cover_set_inst_name", &rt_cover_set_inst_name);
-    expose("rt_cover_inst_coverage", &rt_cover_inst_coverage);
-    expose("rt_cover_inst_covered", &rt_cover_inst_covered);
-    expose("rt_cover_inst_total", &rt_cover_inst_total);
-    expose("rt_cover_point_coverage", &rt_cover_point_coverage);
-    expose("rt_cover_point_covered", &rt_cover_point_covered);
-    expose("rt_cover_point_total", &rt_cover_point_total);
-    expose("rt_cover_type_coverage", &rt_cover_type_coverage);
-    expose("rt_cover_type_covered", &rt_cover_type_covered);
-    expose("rt_cover_type_total", &rt_cover_type_total);
-    expose("rt_cover_type_point_coverage", &rt_cover_type_point_coverage);
-    expose("rt_cover_type_point_covered", &rt_cover_type_point_covered);
-    expose("rt_cover_type_point_total", &rt_cover_type_point_total);
-    expose("rt_cover_opt_set", &rt_cover_opt_set);
-    expose("rt_cover_opt_get", &rt_cover_opt_get);
-    expose("rt_cover_opt_set_str", &rt_cover_opt_set_str);
-    expose("rt_cover_opt_get_str", &rt_cover_opt_get_str);
-    expose("rt_cover_design_coverage", &rt_cover_design_coverage);
-    expose("rt_run_init", &rt_run_init);
-    expose("rt_event_new", &rt_event_new);
-    expose("rt_event_new_elem", &rt_event_new_elem);
-    expose("rt_event_trig_id", &rt_event_trig_id);
-    expose("rt_event_timer_new", &rt_event_timer_new);
-    expose("rt_event_timer_take", &rt_event_timer_take);
-    expose("rt_proc_alloc", &rt_proc_alloc);
-    expose("rt_proc_mark_kill", &rt_proc_mark_kill);
-    expose("rt_proc_complete", &rt_proc_complete);
-    expose("rt_proc_adopt", &rt_proc_adopt);
-    expose("rt_proc_thread_done", &rt_proc_thread_done);
-    expose("rt_proc_obj_retain", &rt_proc_obj_retain);
-    expose("rt_proc_obj_release", &rt_proc_obj_release);
-    expose("rt_proc_await_self", &rt_proc_await_self);
-    expose("rt_proc_randstate_get", &rt_proc_randstate_get);
-    expose("rt_proc_randstate_set", &rt_proc_randstate_set);
-    expose("rt_proc_randstate_bad", &rt_proc_randstate_bad);
-    expose("rt_event_detach_register", &rt_event_detach_register);
-    expose("rt_event_detach_fire", &rt_event_detach_fire);
-    expose("rt_event_detach_ready", &rt_event_detach_ready);
-    expose("rt_nba_arr_slot", &rt_nba_arr_slot);
-    expose("rt_nba_arr_base", &rt_nba_arr_base);
-    expose("rt_nba_arr_count", &rt_nba_arr_count);
-    expose("rt_nba_arr_any", &rt_nba_arr_any);
-    expose("rt_nba_arr_reset", &rt_nba_arr_reset);
-    expose("rt_dynarr_new", &rt_dynarr_new);
-    expose("rt_dynarr_new_copy", &rt_dynarr_new_copy);
-    expose("rt_dynarr_delete", &rt_dynarr_delete);
-    expose("rt_dynarr_assign", &rt_dynarr_assign);
-    expose("rt_dynarr_assign_queue", &rt_dynarr_assign_queue);
-    expose("rt_dynarr_move", &rt_dynarr_move);
-    expose("rt_dynarr_reverse", &rt_dynarr_reverse);
-    expose("rt_dynarr_sort", &rt_dynarr_sort);
-    expose("rt_dynarr_shuffle", &rt_dynarr_shuffle);
-    expose("rt_queue_push_back", &rt_queue_push_back);
-    expose("rt_queue_grow", &rt_queue_grow);
-    expose("rt_queue_drop_tail", &rt_queue_drop_tail);
-    expose("rt_queue_push_front", &rt_queue_push_front);
-    expose("rt_queue_pop_back", &rt_queue_pop_back);
-    expose("rt_queue_pop_front", &rt_queue_pop_front);
-    expose("rt_queue_insert", &rt_queue_insert);
-    expose("rt_queue_delete_idx", &rt_queue_delete_idx);
-    expose("rt_queue_delete_all", &rt_queue_delete_all);
-    expose("rt_queue_assign", &rt_queue_assign);
-    expose("rt_queue_append_range", &rt_queue_append_range);
-    expose("rt_queue_move", &rt_queue_move);
-    expose("rt_container_format_p", &rt_container_format_p);
-    expose("rt_queue_reverse", &rt_queue_reverse);
-    expose("rt_queue_sort", &rt_queue_sort);
-    expose("rt_queue_shuffle", &rt_queue_shuffle);
-    expose("rt_assoc_pair", &rt_assoc_pair);
-    expose("rt_assoc_get_ptr", &rt_assoc_get_ptr);
-    expose("rt_assoc_put_ptr", &rt_assoc_put_ptr);
-    expose("rt_assoc_exists", &rt_assoc_exists);
-    expose("rt_assoc_delete_key", &rt_assoc_delete_key);
-    expose("rt_assoc_delete_all", &rt_assoc_delete_all);
-    expose("rt_assoc_default_ptr", &rt_assoc_default_ptr);
-    expose("rt_assoc_reset", &rt_assoc_reset);
-    expose("rt_assoc_num", &rt_assoc_num);
-    expose("rt_assoc_first", &rt_assoc_first);
-    expose("rt_assoc_last", &rt_assoc_last);
-    expose("rt_assoc_next", &rt_assoc_next);
-    expose("rt_assoc_prev", &rt_assoc_prev);
-    expose("rt_assoc_assign", &rt_assoc_assign);
-    expose("rt_assoc_move", &rt_assoc_move);
-    expose("rt_assoc_get_raw", &rt_assoc_get_raw);
-    expose("rt_assoc_put_raw", &rt_assoc_put_raw);
-    expose("rt_assoc_exists_raw", &rt_assoc_exists_raw);
-    expose("rt_assoc_delete_raw", &rt_assoc_delete_raw);
-    expose("rt_assoc_key_valid", &rt_assoc_key_valid);
-    expose("rt_assoc_step_raw", &rt_assoc_step_raw);
-    expose("rt_key_encode", &rt_key_encode);
-    expose("rt_key_encode_nested", &rt_key_encode_nested);
-    expose("rt_key_buf_grow", &rt_key_buf_grow);
-    expose("rt_intra_alloc", &rt_intra_alloc);
-    expose("rt_intra_alloc_rooted", &rt_intra_alloc_rooted);
-    expose("rt_intra_cb", &rt_intra_cb);
-    expose("rt_intra_now", &rt_intra_now);
-    expose("rt_intra_moment", &rt_intra_moment);
-    expose("rt_intra_ready_base", &rt_intra_ready_base);
-    expose("rt_intra_ready_count", &rt_intra_ready_count);
-    expose("rt_intra_any", &rt_intra_any);
-    expose("rt_intra_release", &rt_intra_release);
-    expose("rt_intra_release_rooted", &rt_intra_release_rooted);
-    expose("rt_intra_reset", &rt_intra_reset);
-    expose("rt_intra_event_register", &rt_intra_event_register);
-    expose("rt_intra_event_register_group", &rt_intra_event_register_group);
-    expose("rt_intra_event_fire", &rt_intra_event_fire);
-    expose("rt_inertial_buf", &rt_inertial_buf);
-    expose("rt_inertial_decide", &rt_inertial_decide);
-    expose("rt_inertial_cb", &rt_inertial_cb);
-    expose("rt_dpi_pack_logicvec", &rt_dpi_pack_logicvec);
-    expose("rt_dpi_unpack_logicvec", &rt_dpi_unpack_logicvec);
-    expose("rt_dpi_str_out", &rt_dpi_str_out);
+    std::ranges::for_each(built.runtime_symbols, expose_runtime);
+    std::ranges::for_each(runtime_bitcode_callees(), expose_runtime);
     // svdpi.h helper API (LRM Annex H): the packed-vector accessors DPI C calls.
     // A DPI object (--dpi-lib *.o) resolves these against the JITDylib.
     expose("svDpiVersion", &svDpiVersion);
@@ -613,11 +345,6 @@ int run_jit(Module&                           m,
     expose("svGetScopeFromName", &svGetScopeFromName);
     expose("svPutUserData", &svPutUserData);
     expose("svGetUserData", &svGetUserData);
-    expose("rt_svdpi_scope_register", &rt_svdpi_scope_register);
-    expose("rt_svdpi_scope_enter", &rt_svdpi_scope_enter);
-    expose("rt_svdpi_scope_leave", &rt_svdpi_scope_leave);
-    expose("rt_svdpi_scope_index", &rt_svdpi_scope_index);
-    expose("rt_dpi_export_no_scope", &rt_dpi_export_no_scope);
     expose("svDimensions", &svDimensions);
     expose("svSize", &svSize);
     expose("svLeft", &svLeft);
@@ -632,75 +359,6 @@ int run_jit(Module&                           m,
     expose("svPutBitArrElem1VecVal", &svPutBitArrElem1VecVal);
     expose("svGetLogicArrElem1VecVal", &svGetLogicArrElem1VecVal);
     expose("svPutLogicArrElem1VecVal", &svPutLogicArrElem1VecVal);
-    expose("rt_string_deinit", &rt_string_deinit);
-    expose("rt_string_assign", &rt_string_assign);
-    expose("rt_string_move", &rt_string_move);
-    expose("rt_string_assign_bytes", &rt_string_assign_bytes);
-    expose("rt_string_len", &rt_string_len);
-    expose("rt_string_data", &rt_string_data);
-    expose("rt_string_concat", &rt_string_concat);
-    expose("rt_string_repl", &rt_string_repl);
-    expose("rt_string_repl_invalid", &rt_string_repl_invalid);
-    expose("rt_string_cmp", &rt_string_cmp);
-    expose("rt_string_icmp", &rt_string_icmp);
-    expose("rt_string_substr", &rt_string_substr);
-    expose("rt_enum_name", &rt_enum_name);
-    expose("rt_string_toupper", &rt_string_toupper);
-    expose("rt_string_tolower", &rt_string_tolower);
-    expose("rt_string_putc", &rt_string_putc);
-    expose("rt_string_getc", &rt_string_getc);
-    expose("rt_string_from_packed", &rt_string_from_packed);
-    expose("rt_string_append_packed", &rt_string_append_packed);
-    expose("rt_string_to_packed", &rt_string_to_packed);
-    expose("rt_string_atoi", &rt_string_atoi);
-    expose("rt_string_atohex", &rt_string_atohex);
-    expose("rt_string_atooct", &rt_string_atooct);
-    expose("rt_string_atobin", &rt_string_atobin);
-    expose("rt_string_atoreal", &rt_string_atoreal);
-    expose("rt_string_itoa", &rt_string_itoa);
-    expose("rt_string_hextoa", &rt_string_hextoa);
-    expose("rt_string_octtoa", &rt_string_octtoa);
-    expose("rt_string_bintoa", &rt_string_bintoa);
-    expose("rt_string_realtoa", &rt_string_realtoa);
-    expose("rt_wheel_init", &rt_wheel_init);
-    expose("rt_wheel_deinit", &rt_wheel_deinit);
-    expose("rt_wheel_now", &rt_wheel_now);
-    expose("rt_wheel_schedule", &rt_wheel_schedule);
-    expose("rt_wheel_schedule_rel", &rt_wheel_schedule_rel);
-    expose("rt_wheel_tick", &rt_wheel_tick);
-    expose("rt_wheel_advance", &rt_wheel_advance);
-#ifdef CLOTHO_EXTRA_ASSERTS
-    // The scheduler trace's events (docs/design/scheduler-trace.md): exposed only where the
-    // checker is, so a shipped build has no rt_trace_* symbol for generated code to name.
-    expose("rt_trace_spawn", &rt_trace_spawn);
-    expose("rt_trace_subscribe", &rt_trace_subscribe);
-    expose("rt_trace_subscribe_event", &rt_trace_subscribe_event);
-    expose("rt_trace_waits_for", &rt_trace_waits_for);
-    expose("rt_trace_change", &rt_trace_change);
-    expose("rt_trace_park", &rt_trace_park);
-    expose("rt_trace_wake", &rt_trace_wake);
-    expose("rt_trace_dispatch", &rt_trace_dispatch);
-    expose("rt_trace_resume", &rt_trace_resume);
-    expose("rt_trace_end", &rt_trace_end);
-    expose("rt_trace_region", &rt_trace_region);
-    expose("rt_trace_nba_create", &rt_trace_nba_create);
-    expose("rt_trace_nba_stage", &rt_trace_nba_stage);
-    expose("rt_trace_nba_event", &rt_trace_nba_event);
-    expose("rt_trace_nba_pass", &rt_trace_nba_pass);
-    expose("rt_trace_pend", &rt_trace_pend);
-    expose("rt_trace_trigger", &rt_trace_trigger);
-    expose("rt_trace_block", &rt_trace_block);
-    expose("rt_trace_disable", &rt_trace_disable);
-    expose("rt_trace_abort", &rt_trace_abort);
-    expose("rt_trace_fork", &rt_trace_fork);
-    expose("rt_trace_child_done", &rt_trace_child_done);
-    expose("rt_trace_join", &rt_trace_join);
-    expose("rt_trace_inertial_arm", &rt_trace_inertial_arm);
-    expose("rt_trace_override_state", &rt_trace_override_state);
-    expose("rt_trace_override_apply", &rt_trace_override_apply);
-    expose("rt_trace_override_resolve", &rt_trace_override_resolve);
-    expose("rt_trace_once", &rt_trace_once);
-#endif
     // libc mem* helpers that LLVM's loop-idiom pass synthesizes under -O (a
     // zeroing loop becomes memset, a copy loop memcpy, etc.). A dynamically
     // linked clotho resolves these through the process symbol table below, but
@@ -813,9 +471,18 @@ int run_jit(Module&                           m,
 
     // Everything else the generated code calls outside the runtime is in the C
     // library (libm's routines, BodyEmitter::libm_call), which every build links
-    // shared, so expose the process symbol table to the JIT for those calls.
-    auto process = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
-      (*jit)->getDataLayout().getGlobalPrefix());
+    // shared, so expose the process symbol table to the JIT for those calls. The runtime's
+    // own names are left out: a host that exports its symbols, as clotho_test does, would
+    // otherwise supply one the design was not given above, which `clotho` cannot.
+    const char prefix  = (*jit)->getDataLayout().getGlobalPrefix();
+    auto       process = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
+      prefix, [prefix](const llvm::orc::SymbolStringPtr& symbol) {
+          llvm::StringRef name = *symbol;
+          if (prefix != '\0') {
+              name.consume_front(llvm::StringRef(&prefix, 1));
+          }
+          return !name.starts_with("rt_");
+      });
     if (!process) {
         llvm::errs() << "jit: " << llvm::toString(process.takeError()) << "\n";
         return -1;

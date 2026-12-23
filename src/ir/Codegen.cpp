@@ -263,6 +263,7 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
         built.modules  = be.take_unit_modules();
         built.feedback     = be.take_feedback();
         built.swap_entries = be.take_swap_entries();
+        built.runtime_symbols = be.runtime_symbols();
         built.stability    = be.take_stability();
     } catch (const BackendError& e) {
         report_backend_error(e, resolve);
