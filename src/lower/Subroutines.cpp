@@ -1437,10 +1437,9 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
                                          ir::Builder&            b,
                                          ir::Builder::Mark       body_mark) {
     b.rollback(body_mark);
-    report(Severity::Warning,
-           std::string(error_tag(e.reason)),
-           e.message + "; '" + std::string(sub.name) + "' compiles to a run-time fatal stub",
-           e.span);
+    Diagnostic warning = e.diagnostic(Severity::Warning);
+    warning.message += "; '" + std::string(sub.name) + "' compiles to a run-time fatal stub";
+    diags_.push_back(std::move(warning));
     const ir::SourceLoc el     = to_source_loc(sub.location);
     const std::string   banner = banner_at(sub.location);
     emit_report(b, static_cast<uint32_t>(ir::Severity::Fatal), banner_at(sub.location), e.message, {}, el);

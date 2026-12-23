@@ -91,9 +91,8 @@ namespace clotho::lower {
 
 using namespace slang::ast;
 
-// Raised when lowering meets a construct Clotho does not implement, or one it
-// refuses until the operator opts in (`Lowerer::refuse`). Caught at the top level
-// and turned into a Diagnostic carrying `code` and `origin`.
+// Raised when lowering cannot go on with a construct, for the reason it states.
+// Caught at a recovery point or at the top level and turned into a Diagnostic.
 //
 // The location travels as a span, not as text prepended to `message`: a
 // structured consumer needs the range, and a renderer can add the "file:line:col:"
@@ -108,8 +107,8 @@ struct LowerError {
     std::string    message;
     ir::SourceSpan span;
 
-    [[nodiscard]] Diagnostic diagnostic() const {
-        return Diagnostic{ .severity = Severity::Error,
+    [[nodiscard]] Diagnostic diagnostic(Severity severity = Severity::Error) const {
+        return Diagnostic{ .severity = severity,
                            .origin   = DiagnosticOrigin::Lowering,
                            .reason   = reason,
                            .code     = std::string(error_tag(reason)),
@@ -3335,7 +3334,7 @@ private:
 
     // Redirects assertion-expression operands to their Preponed shadows for the
     // extent of one atom. Scoped rather than a bare flag because lower_predicate
-    // can unsupported() out of the middle of an expression.
+    // can throw a LowerError out of the middle of an expression.
     struct SampledScope {
         Lowerer& owner;
         bool     saved;
@@ -3398,8 +3397,8 @@ private:
     };
 
     // Publishes the monitor's rings for the extent of its root evaluation. Scoped
-    // for the same reason SampledScope is: eval_atom can unsupported() out of the middle
-    // of an expression.
+    // for the same reason SampledScope is: eval_atom can throw a LowerError out of
+    // the middle of an expression.
     struct HistoryScope {
         Lowerer&    owner;
         SvaHistory* saved;

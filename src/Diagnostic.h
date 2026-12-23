@@ -13,8 +13,8 @@
 //
 // This deliberately does NOT wrap slang's own Diagnostic type. Clotho's
 // diagnostics come from two places -- slang's elaboration/analysis engine and
-// Clotho's own ~290 lowering guards -- and downstream consumers should not have
-// to care which. Both are normalized into this shape at the boundary.
+// Clotho's own lowering guards -- and downstream consumers should not have to
+// care which. Both are normalized into this shape at the boundary.
 
 #include <cstdint>
 #include <optional>
@@ -96,7 +96,7 @@ enum class ErrorReason : uint8_t {
 struct Diagnostic {
     Severity         severity = Severity::Error;
     DiagnosticOrigin origin   = DiagnosticOrigin::Frontend;
-    // Set on every error Clotho raises itself (origin `Lowering`).
+    // Set on everything of origin `Lowering`.
     std::optional<ErrorReason> reason;
     // Stable machine-readable identifier for filtering and suppression.
     // slang diagnostics carry their option name where they have one ("width-trunc");
