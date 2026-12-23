@@ -1,7 +1,6 @@
 #include "ir/ZLeaves.h"
 
 #include <cassert>
-#include <string_view>
 #include <utility>
 
 #include "ir/TypeModel.h"
@@ -40,15 +39,12 @@ void ZLeaves::number_classes() {
         for (; !chain.empty(); chain.pop_back()) {
             const auto key = static_cast<uint32_t>(chain.back());
             const auto id  = id_of_class.find(key);
-            if (id != id_of_class.end()) {
-                const auto [same, fresh] = class_of_id.try_emplace(id->second, key);
-                if (!fresh) {
-                    std::vector<uint32_t> firsts = properties_.at(same->second);
-                    properties_.emplace(key, std::move(firsts));
-                    continue;
-                }
-            }
-            properties_.emplace(key, number_properties(chain.back()));
+            assert(id != id_of_class.end() && "every class has a descriptor");
+            const auto [same, fresh]     = class_of_id.try_emplace(id->second, key);
+            std::vector<uint32_t> firsts = fresh ? number_properties(chain.back()) : properties_.at(same->second);
+            assert(firsts.size() == m_->pool.struct_fields(types::type_of(m_->pool, chain.back()).fields_id).size() &&
+                   "the types of one class have the same properties");
+            properties_.emplace(key, std::move(firsts));
         }
     }
 }
@@ -59,17 +55,14 @@ std::vector<uint32_t> ZLeaves::number_properties(Ref class_ref) {
     const auto            fields = m_->pool.struct_fields(t.fields_id);
     std::vector<uint32_t> firsts;
     if (t.element != Ref::Invalid) {
-        // An object starts with the properties of the base class. The hidden fields for
-        // randomization, which come last in the base, are not among them.
         const std::vector<uint32_t>& base = properties_.at(static_cast<uint32_t>(t.element));
-        const auto base_fields            = m_->pool.struct_fields(types::type_of(m_->pool, t.element).fields_id);
-        for (size_t k = 0; k < base.size(); ++k) {
-            const std::string_view name = m_->pool.field_name(base_fields[k]);
-            if (name.starts_with("$rand.")) {
-                break;
-            }
-            assert(k < fields.size() && m_->pool.field_name(fields[k]) == name && "an object starts with its base");
-            assert(count(fields[k].type) == count(base_fields[k].type) && "an inherited property keeps its type");
+        const uint32_t               base_id     = types::type_of(m_->pool, t.element).fields_id;
+        const auto                   base_fields = m_->pool.struct_fields(base_id);
+        const uint32_t               inherited   = m_->pool.inherited_fields(base_id);
+        assert(inherited <= fields.size() && "an object starts with the properties of its base (LRM 8.13)");
+        for (size_t k = 0; k < inherited; ++k) {
+            assert(m_->pool.field_name(fields[k]) == m_->pool.field_name(base_fields[k]) &&
+                   count(fields[k].type) == count(base_fields[k].type) && "an inherited property keeps its place");
             firsts.push_back(base[k]);
         }
     }

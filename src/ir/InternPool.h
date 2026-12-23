@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -417,8 +418,14 @@ public:
     // the reservation). A value struct cannot contain itself, so only classes need
     // this.
     uint32_t reserve_struct_fields();
-    // Fill an id reserved by reserve_struct_fields (appends its rows to the arena).
-    void set_struct_fields(uint32_t fields_id, std::vector<FieldRow> rows);
+    // Fill an id reserved by reserve_struct_fields (appends its rows to the arena). A class
+    // derived from this one starts with the first `inherited` rows; the others are only in
+    // objects of this exact class. Without it a derived class starts with all of them.
+    void set_struct_fields(uint32_t fields_id, std::vector<FieldRow> rows, std::optional<uint32_t> inherited = {});
+    // How many fields of a class an object of a derived class starts with (LRM 8.13).
+    uint32_t inherited_fields(uint32_t fields_id) const {
+        return field_runs_[fields_id].inherited;
+    }
     // Give each field of a filled table another type, in place. For a class, whose type is
     // known by its table: a struct gets a new one instead (with_z).
     void set_field_types(uint32_t fields_id, std::span<const Ref> types);
@@ -502,8 +509,13 @@ private:
     // type's `fields_id` indexes field_runs_, which slices this. Member name
     // bytes live in field_names_.
     std::vector<Field> struct_fields_;
-    // (start, count) run of each interned field table in struct_fields_.
-    std::vector<std::pair<uint32_t, uint32_t>> field_runs_;
+    // Run of each interned field table in struct_fields_, and what set_struct_fields says of it.
+    struct FieldRun {
+        uint32_t start     = 0;
+        uint32_t count     = 0;
+        uint32_t inherited = 0;
+    };
+    std::vector<FieldRun> field_runs_;
     // Flat member-name byte arena; Field::name_at / name_len index here.
     std::vector<char> field_names_;
     // One class type's declared name; `at` / `len` slice class_names_. `unique` is

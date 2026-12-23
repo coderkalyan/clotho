@@ -339,7 +339,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             }
         }
     }
-    module_.pool.set_struct_fields(fid, std::move(fields));
+    // A derived class has a rand block of its own, after its own properties.
+    module_.pool.set_struct_fields(fid, std::move(fields), /*inherited=*/idx);
 
     // Build the class's runtime descriptor: its dispatch table (LRM 8.20) and
     // its type identity (LRM 8.16). Every class gets one.

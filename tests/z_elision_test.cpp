@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdio>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -99,10 +100,14 @@ std::string function_z(const ir::Module& m, std::string_view name) {
     return {};
 }
 
-// A letter per member of the struct `type`, and of the structs in it: 'z' with room for z and
+// A letter per member of the struct `type`, or of the elements of a queue, and of the structs in it: 'z' with room for
+// z and
 // '-' without.
 std::string members_with_z(const ir::Module& m, ir::Ref type) {
     const ir::Type& t = std::get<ir::Type>(m.pool.get(type));
+    if (t.kind == ir::Type::Kind::Queue) {
+        return members_with_z(m, t.element);
+    }
     if (t.kind != ir::Type::Kind::Struct || t.is_packed) {
         return m.pool.layout(type).may_z ? "z" : "-";
     }
@@ -750,23 +755,27 @@ TEST_CASE("a class property is stored with z only where a z can reach it in some
 package p;
   typedef struct { logic [7:0] bus; logic [7:0] data; } pkt_t;
   class base;
-    logic [7:0] clean = 8'h11, by_base, by_derived;
+    logic [7:0] clean = 8'h11, by_base, by_derived, by_ref, init = 8'hz7;
     pkt_t pkt;
-    logic [7:0] q [$];
+    logic [7:0] q [$], clean_q [$];
     function void release_bus(); by_base = 8'hz1; endfunction
   endclass
   class derived extends base;
     logic [7:0] own;
     function void write(); by_derived = 8'hz2; own = by_base; pkt.data = 8'h33; q.push_back(own); endfunction
   endclass
+  class sibling extends base;
+    logic [7:0] tail = 8'h55;
+  endclass
   derived shared;
-  event written;
 endpackage
 module t;
   import p::*;
   base b;
   derived d, copy;
+  sibling s;
   pkt_t pkt;
+  function automatic void drop(ref logic [7:0] v); v = 8'hz6; endfunction
   initial begin
     d = new;
     b = d;
@@ -777,14 +786,20 @@ module t;
     pkt = copy.pkt;
     $display("%h %h %h %h %h", b.clean, b.by_base, b.by_derived, d.own, copy.q[0]);
     $display("%h %h %h", pkt.bus, pkt.data, copy.by_base);
+    drop(d.by_ref);
+    d.clean_q.push_back(8'h66);
+    s = new;
+    b = s;
+    b.by_derived = 8'h22;
+    $display("%h %h %h %h %h %h", d.by_ref, d.init, d.clean_q[0], s.by_derived, s.clean, s.tail);
     shared = d;
-    -> written;
   end
 endmodule
 module other;
   import p::*;
   initial begin
-    @written shared.pkt.bus = 8'hz5;
+    wait (shared != null);
+    shared.pkt.bus = 8'hz5;
     $display("%h %h %h %h", shared.clean, shared.own, shared.pkt.bus, shared.pkt.data);
   end
 endmodule
@@ -793,23 +808,51 @@ endmodule
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     ir::Module& m = *r.module;
     ir::mark_never_z(m, ir::analyze(m), /*elide=*/true);
+    const std::map<std::string_view, std::string_view> want = {
+        { "clean", "-" },   { "by_base", "z" }, { "by_derived", "z" }, { "by_ref", "z" }, { "init", "z" },
+        { "clean_q", "-" }, { "q", "z" },       { "pkt", "z-" },       { "own", "z" },    { "tail", "-" },
+    };
     size_t classes = 0;
     for (const ir::ClassDesc& c : m.class_descs()) {
         for (const ir::Field& f : m.pool.struct_fields(std::get<ir::Type>(m.pool.get(c.class_ref)).fields_id)) {
             const std::string_view name = m.pool.field_name(f);
             classes += name == "clean" ? 1 : 0;
-            const std::string_view want = name == "clean"                                              ? "-"
-                                          : name == "pkt"                                              ? "z-"
-                                          : name == "by_base" || name == "by_derived" || name == "own" ? "z"
-                                                                                                       : "";
-            if (!want.empty()) {
-                CHECK_MESSAGE(members_with_z(m, f.type) == want, name);
+            if (const auto it = want.find(name); it != want.end()) {
+                CHECK_MESSAGE(members_with_z(m, f.type) == it->second, name);
             }
         }
     }
-    // The tops have types of their own for the two classes.
-    CHECK(classes > 2);
-    CHECK(run_capture(source) == "11 z1 z2 z1 z1\n44 33 z1\n11 z1 z5 33\n");
+    // The tops have types of their own for the classes.
+    CHECK(classes > 3);
+    CHECK(run_capture(source) == "11 z1 z2 z1 z1\n44 33 z1\nz6 z7 66 22 11 55\n11 z1 z5 33\n");
+}
+
+// An object of a derived class starts with the properties of the base (LRM 8.13), but not with
+// the hidden fields the base has for randomization. An escaped name can look like one of them.
+TEST_CASE("a base and a derived class agree on an inherited property next to hidden fields") {
+    CHECK(run_capture(R"(
+module t;
+  class base;
+    rand bit [3:0] r;
+    logic [7:0] \$rand.a , b;
+    function void show(); $write("%h %h ", \$rand.a , b); endfunction
+  endclass
+  class derived extends base;
+    randc bit [3:0] c;
+    logic [7:0] own = 8'h77;
+  endclass
+  base h;
+  derived d;
+  initial begin
+    d = new;
+    h = d;
+    d.\$rand.a = 8'hz1;
+    h.b = 8'hz2;
+    h.show();
+    $display("%h %h %h", d.\$rand.a , d.b, d.own);
+  end
+endmodule
+)") == "z1 z2 z1 z2 77\n");
 }
 
 // The commit of a nonblocking assignment releases the old elements, and it does so for all the
