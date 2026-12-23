@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstring>
 #include <functional>
 #include <optional>
 #include <span>
@@ -831,8 +832,7 @@ struct ValueSweep {
     }
 
     bool any_z(ZLeaves::Range r) const {
-        return std::any_of(
-          leaf_z.begin() + r.first, leaf_z.begin() + r.first + r.count, [](uint8_t z) { return z != 0; });
+        return std::memchr(leaf_z.data() + r.first, 1, r.count) != nullptr;
     }
 
     // A leaf of a type without z never holds one.
@@ -858,6 +858,29 @@ struct ValueSweep {
             }
         } else if (unknown) {
             mark_z(dst);
+        }
+    }
+
+    // What one signal of `set` may hold, all may: leaf by leaf, or as a whole if instances of
+    // different parameters give the signals different members. All are read before any is
+    // written, because a signal that is 2-state in its own instance keeps no z to pass on.
+    void join_z(std::span<const Signal> set) {
+        const uint32_t count   = leaves.signal(set.front()).count;
+        const bool     aligned = std::ranges::all_of(set, [&](Signal s) { return leaves.signal(s).count == count; });
+        const auto     part    = [&](Signal s, uint32_t k) {
+            ZLeaves::Range r = leaves.signal(s);
+            if (aligned) {
+                r.first += k;
+                r.count = 1;
+            }
+            return r;
+        };
+        for (uint32_t k = 0; k < (aligned ? count : 1); ++k) {
+            if (std::ranges::any_of(set, [&](Signal s) { return any_z(part(s, k)); })) {
+                for (const Signal s : set) {
+                    mark_z(part(s, k));
+                }
+            }
         }
     }
 
@@ -2632,15 +2655,13 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
             uint8_t x = 0;
             for (const Signal s : set) {
                 x |= vs.sig_x[static_cast<uint32_t>(s)];
-                const ZLeaves::Range one = vs.leaves.signal(s), first = vs.leaves.signal(set.front());
-                vs.copy_z(first, one, /*unknown=*/true);
-                vs.copy_z(one, first, /*unknown=*/true);
             }
             for (const Signal s : set) {
                 if (x != 0) {
                     vs.mark(vs.sig_x[static_cast<uint32_t>(s)]);
                 }
             }
+            vs.join_z(set);
         }
         sweep_all();
     } while (vs.changed);

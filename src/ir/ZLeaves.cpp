@@ -41,13 +41,21 @@ uint32_t ZLeaves::count(Ref type) const {
         return count(t.element);
     }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        uint32_t n = 0;
-        for (const Field& f : m_->pool.struct_fields(t.fields_id)) {
-            n += count(f.type);
-        }
-        return n;
+        return member_leaves(type).back();
     }
     return 1;
+}
+
+const std::vector<uint32_t>& ZLeaves::member_leaves(Ref type) const {
+    const auto key = static_cast<uint32_t>(type);
+    if (const auto it = members_.find(key); it != members_.end()) {
+        return it->second;
+    }
+    std::vector<uint32_t> starts{ 0 };
+    for (const Field& f : m_->pool.struct_fields(std::get<Type>(m_->pool.get(type)).fields_id)) {
+        starts.push_back(starts.back() + count(f.type));
+    }
+    return members_.emplace(key, std::move(starts)).first->second;
 }
 
 ZLeaves::Range ZLeaves::place(const Ir& body, std::optional<FunctionId> fn, Index lv) const {
@@ -69,13 +77,10 @@ ZLeaves::Range ZLeaves::place(const Ir& body, std::optional<FunctionId> fn, Inde
             if (base.kind == Range::Kind::Unknown || base.kind == Range::Kind::Container) {
                 return base;
             }
-            const auto  ms     = body.extra_data<MemberSelect>(p.op_extra.extra);
-            const Type& t      = std::get<Type>(m_->pool.get(ms.struct_type));
-            const auto  fields = m_->pool.struct_fields(t.fields_id);
-            for (uint32_t k = 0; k < ms.field_index; ++k) {
-                base.first += count(fields[k].type);
-            }
-            base.count = count(fields[ms.field_index].type);
+            const auto                   ms     = body.extra_data<MemberSelect>(p.op_extra.extra);
+            const std::vector<uint32_t>& starts = member_leaves(ms.struct_type);
+            base.first += starts[ms.field_index];
+            base.count = starts[ms.field_index + 1] - starts[ms.field_index];
             return base;
         }
         case Inst::Tag::ElemSelect: {

@@ -6,6 +6,8 @@
 #include <optional>
 #include <vector>
 
+#include <ankerl/unordered_dense.h>
+
 #include "ir/Module.h"
 
 namespace clotho::ir {
@@ -64,6 +66,9 @@ private:
         return { Range::Kind::Variable, first, count(type) };
     }
     uint32_t count(Ref type) const;
+    // Where the leaves of each member of the unpacked struct `type` start, counted from the
+    // struct's first leaf, and last the number of its leaves. Valid until the next call.
+    const std::vector<uint32_t>& member_leaves(Ref type) const;
     uint32_t add(Ref type);
 
     const Module*         m_;
@@ -71,6 +76,8 @@ private:
     std::vector<uint32_t> functions_; // index in locals_ of the first local, by function
     std::vector<uint32_t> locals_;    // first leaf, each function's locals and then its result
     std::vector<uint8_t>  four_state_;
+    // member_leaves by struct type, filled on first use: a sweep asks for every select.
+    mutable ankerl::unordered_dense::map<uint32_t, std::vector<uint32_t>> members_;
 };
 
 } // namespace clotho::ir

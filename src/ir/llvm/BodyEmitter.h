@@ -856,7 +856,8 @@ private:
 
     // The image of an aggregate place, for a consumer that only reads it: the place
     // where it is valid and the type's power-on image (Table 7-1) where not.
-    llvm::Value* agg_read_ptr(const Guarded& g);
+    // `as` is the type whose layout the reader expects, which must be the place's.
+    llvm::Value* agg_read_ptr(const Guarded& g, Ref as);
 
     llvm::Value* agg_place_ptr(const Guarded& g, Ref type);
 
