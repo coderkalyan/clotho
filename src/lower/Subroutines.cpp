@@ -1947,26 +1947,16 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     }
 
     // Fall-through return: yields the function variable (X if never assigned).
-    // An aggregate result's Ret operand is its lvalue (the backend copies its
-    // storage out through the trailing return out-param), not a loaded value.
     const ir::SourceLoc el = to_source_loc(sub.location);
     sync_capture_boxes(b, el, true);
     if (is_void) {
         sync_formal_mirrors(b, el);
         b.ret_void(el);
-    } else if (is_agg_abi_type(sub.returnValVar->getType())) {
-        const ir::Place rv = implicit_return_ref(ctx, el, b);
-        sync_formal_mirrors(b, el);
-        b.unary(ir::Inst::Tag::Ret, ir::place_as_value(rv), el);
     } else {
-        // A dynamic-array/queue/assoc result is returned as its handle lvalue
-        // (the backend deep-copies it out); mirrors the explicit-`return;` path
-        // in lower_return. Without this a queue return lowers to Ret(Load(handle)),
-        // an uninitialized-lvalue read that SIGSEGVs in emit_handle_assign.
-        const ir::Place rv  = implicit_return_ref(ctx, el, b);
-        const ir::Index ret = is_handle_ref(ctx.ret_type) ? ir::place_as_value(rv) : b.load(rv, el);
+        const ir::Place   rv  = implicit_return_ref(ctx, el, b);
+        const ir::Operand ret = read(rv, ctx.ret_type, b, el);
         sync_formal_mirrors(b, el);
-        b.unary(ir::Inst::Tag::Ret, ret, el);
+        b.ret(ret, el);
     }
 
     module_.set_function(id,
@@ -2075,18 +2065,15 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
     // the design-wide index of the method's name instead of a vtable slot: slot
     // numbers are per single-inheritance hierarchy, so two unrelated implementers
     // of one interface do not agree on one (docs/design/classes.md).
-    // An aggregate or container result is the storage the callee wrote, not a value.
-    const bool  place = !sub.getReturnType().isVoid() && is_storage_type(sub.getReturnType());
     ir::Operand c;
     if (is_virtual) {
-        const ir::Ref    recv  = virtual_recv_class(call);
-        const uint32_t   iface = iface_dispatch_index(sub);
-        const uint32_t   slot  = iface == ir::kNoIface ? virtual_slot_of(sub) : 0;
+        const ir::Ref        recv  = virtual_recv_class(call);
+        const uint32_t       iface = iface_dispatch_index(sub);
+        const uint32_t       slot  = iface == ir::kNoIface ? virtual_slot_of(sub) : 0;
         const ir::FunctionId sig   = virtual_sig_id(sub);
-        c                          = place ? ir::Operand{ b.call_virtual_place(sig, slot, recv, args, l, iface) }
-                                           : ir::Operand{ b.call_virtual(sig, slot, recv, args, l, iface) };
+        c                          = b.call_virtual(sig, slot, recv, args, l, iface);
     } else {
-        c = place ? ir::Operand{ b.call_place(direct_id, args, l) } : ir::Operand{ b.call(direct_id, args, l) };
+        c = b.call(direct_id, args, l);
     }
     // Output / inout formals copy back to their actuals after the call (a
     // function is zero-time, so this is the same instant as the call).
@@ -2350,7 +2337,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             if (actual->kind == ExpressionKind::Assignment) {
                 actual = &actual->as<AssignmentExpression>().left();
             }
-            args.push_back(ir::place_as_value(lower_lvalue(unwrap_conversion(*actual), b, Access::Read)));
+            args.push_back(lower_lvalue(unwrap_conversion(*actual), b, Access::Read));
             continue;
         }
         // A `ref` actual is decided by DIRECTION, not by type: every storage
@@ -2419,11 +2406,11 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     fail(flat ? "whole-array argument must be a variable or slice"
                               : "aggregate argument must be a variable");
                 }
-                args.push_back(ir::place_as_value(agg_input_actual(src, pty, b, l)));
+                args.push_back(agg_input_actual(src, pty, b, l));
                 continue;
             }
             if (dir == slang::ast::ArgumentDirection::In && !flat) {
-                args.push_back(ir::place_as_value(lower_lvalue(src, b, Access::Read)));
+                args.push_back(lower_lvalue(src, b, Access::Read));
                 continue;
             }
             const ir::Place temp = make_canonical_agg_temp(pty, b, l);
@@ -2439,10 +2426,8 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             }
             if (dir != slang::ast::ArgumentDirection::In) {
                 outs.push_back(CopyOutArg{ temp, &src, pty, actual->type, /*is_agg=*/true, pty });
-                args.push_back(temp);
-            } else {
-                args.push_back(ir::place_as_value(temp));
             }
+            args.push_back(temp);
             continue;
         }
         // A container actual passes one handle lvalue: the callee deep-copies it in
@@ -2467,7 +2452,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
                 const ir::Place temp = make_arg_temp(pty, b, l);
                 emit_fixed_array_into_container(temp, pty, src, b, l);
-                args.push_back(ir::place_as_value(temp));
+                args.push_back(temp);
                 continue;
             }
             if (dir == slang::ast::ArgumentDirection::In) {
@@ -2481,11 +2466,11 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                         // formal's kind, so the actual is assigned to one first.
                         const ir::Place temp = make_arg_temp(pty, b, l);
                         emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
-                        args.push_back(ir::place_as_value(temp));
+                        args.push_back(temp);
                         continue;
                     }
                 }
-                args.push_back(ir::place_as_value(lower_lvalue(*actual, b, Access::Read)));
+                args.push_back(lower_lvalue(*actual, b, Access::Read));
                 continue;
             }
             const ir::Ref src_ty = lower_type(*src.type);

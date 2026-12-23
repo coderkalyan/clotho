@@ -142,7 +142,7 @@ void Lowerer::emit_fixed_array_into_queue(ir::Place         dst,
 // (allocate + optional element copy) or `arr = other` (deep copy). Element
 // writes (`arr[i] = x`) are ordinary Stores over an ElemSelect and do not
 // reach here.
-ir::Index Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b) {
+ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
@@ -154,7 +154,7 @@ ir::Index Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Bui
         // associative arrays.
         if (is_dyn_array(a.right()) && is_struct_lvalue_shape(unwrap_conversion(a.right()))) {
             b.handle_copy_nb(dst, lower_lvalue(unwrap_conversion(a.right()), b, Access::Read), aty, l);
-            return ir::place_as_value(dst);
+            return dst;
         }
         if (as_assignment_pattern(a.right()) != nullptr || a.right().kind == ExpressionKind::NewArray) {
             // `d <= '{e0, e1, ...}` / `d <= new[n]` / `d <= new[n](src)`
@@ -180,13 +180,13 @@ ir::Index Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Bui
                 emit_dyn_array_new_expr(tmp, a.right().as<slang::ast::NewArrayExpression>(), aty, b, l);
             }
             b.handle_copy_nb(dst, tmp, aty, l);
-            return ir::place_as_value(dst);
+            return dst;
         }
         fail("nonblocking assignment to a dynamic array is only supported from another "
              "dynamic-array variable, a `'{...}` literal, or `new[n]`");
     }
     emit_dyn_array_store(dst, aty, a.right(), b, l);
-    return ir::place_as_value(dst);
+    return dst;
 }
 
 // The BLOCKING half of a whole-container store, `dst = rhs`, split out of the
@@ -634,15 +634,15 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     const auto elem_lv = [&](ir::Index k) { return b.elem_select(arr, decl_of(k), aty, l); };
     const auto elem_at = [&](ir::Index k) { return b.load(elem_lv(k), l); };
     // The element at k in the form queue_push wants: a value for a scalar
-    // element, and for an aggregate one a pointer to a CANONICAL image, which
+    // element, and for an aggregate one the place of a CANONICAL image, which
     // a fixed-size receiver's flat storage may not be (canonical_elem_ptr). A
     // queue's or dynamic array's element already lives in a canonical image,
     // so those emit exactly what they emitted before.
-    const auto push_val = [&](ir::Index k) {
+    const auto push_val = [&](ir::Index k) -> ir::Operand {
         if (!agg_elem) {
             return elem_at(k);
         }
-        return ir::place_as_value(map.fixed ? canonical_elem_ptr(elem_lv(k), elem_ref, b, l) : elem_lv(k));
+        return map.fixed ? canonical_elem_ptr(elem_lv(k), elem_ref, b, l) : elem_lv(k);
     };
     const auto bind    = [&](ir::Index k) {
         if (iter_var == nullptr) {
@@ -960,7 +960,7 @@ ir::Place Lowerer::var_assoc_select(const ElementSelectExpression& es,
                                     ir::SourceLoc                  l) {
     const ir::Ref aty = lower_type(*es.value().type);
     const ir::Operand key = capture_assoc_key(lower_assoc_key(es.selector(), aty, b, l), aty, b, l);
-    return b.assoc_select(base, ir::place_as_value(key), aty, l);
+    return b.assoc_select(base, key, aty, l);
 }
 
 // `key` itself where it is a value; a copy of it where it is storage a variable owns: a
@@ -1119,7 +1119,7 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
 // (q[a:b]) is materialized element-wise into a temp and then deep-copied in.
 // Element writes (`q[i] = x`) are ordinary Stores over an ElemSelect and do
 // not reach here.
-ir::Index Lowerer::lower_queue_assign(const AssignmentExpression& a, ir::Builder& b) {
+ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       qty = lower_type(*a.left().type);
@@ -1146,10 +1146,10 @@ ir::Index Lowerer::lower_queue_assign(const AssignmentExpression& a, ir::Builder
         // region (LRM 10.4.2). The target is a module signal (task/process
         // NBA is module-signal-only; function NBA is rejected above).
         b.handle_copy_nb(dst, materialize_queue_rvalue(a.right(), b), qty, l);
-        return ir::place_as_value(dst);
+        return dst;
     }
     emit_queue_store(dst, qty, a.right(), b, l);
-    return ir::place_as_value(dst);
+    return dst;
 }
 
 // A source shape a container deep copy can address directly: a named variable,
@@ -1194,7 +1194,7 @@ void Lowerer::emit_queue_store(ir::Place         dst,
 // source map (the pattern default included — it is part of the value), and
 // `a = '{...}` rebuilds it from a literal (7.9.11). Element writes (`a[k] = x`)
 // are ordinary Stores over an AssocSelect and do not reach here.
-ir::Index Lowerer::lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b) {
+ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
@@ -1215,10 +1215,10 @@ ir::Index Lowerer::lower_assoc_assign(const AssignmentExpression& a, ir::Builder
         // moved into the live map in the NBA region -- the same HandleCopyNb a
         // queue and a dynamic array take.
         b.handle_copy_nb(dst, lower_lvalue(a.right(), b, Access::Read), aty, l);
-        return ir::place_as_value(dst);
+        return dst;
     }
     emit_assoc_store(dst, aty, a.right(), b, l);
-    return ir::place_as_value(dst);
+    return dst;
 }
 
 // LRM 7.9 admits a variable, a call result or a literal as an associative-array
@@ -1249,15 +1249,15 @@ void Lowerer::emit_assoc_store(ir::Place         dst,
 }
 
 // One element value on its way into a container, in the form the backend wants:
-// an ordinary value for a scalar / string / handle element, and an LVALUE Index
+// an ordinary value for a scalar / string / handle element, and an LVALUE
 // for an aggregate element, which crosses the rt_queue_* ABI as a pointer to its
 // storage image. A non-lvalue aggregate actual (a `'{...}` pattern) is staged
 // into a canonical aggregate temp first -- the same shape an aggregate
 // associative-array key takes (lower_assoc_key).
-ir::Index Lowerer::lower_container_element_value(const Expression& val,
-                                                 ir::Ref           container_ty,
-                                                 ir::Builder&      b,
-                                                 ir::SourceLoc     l) {
+ir::Operand Lowerer::lower_container_element_value(const Expression& val,
+                                                   ir::Ref           container_ty,
+                                                   ir::Builder&      b,
+                                                   ir::SourceLoc     l) {
     const ir::Ref er = std::get<ir::Type>(module_.pool.get(container_ty)).element;
     if (value_cat(er) == ValueCat::handle) {
         // A nested container element crosses as a pointer to ITS handle, which the
@@ -1273,9 +1273,9 @@ ir::Index Lowerer::lower_container_element_value(const Expression& val,
                 const ir::Place tmp = make_arg_temp(er, b, l);
                 b.queue_delete(tmp, std::nullopt, er, l);
                 emit_queue_store(tmp, er, val, b, l);
-                return ir::place_as_value(tmp);
+                return tmp;
             }
-            return ir::place_as_value(materialize_queue_rvalue(val, b));
+            return materialize_queue_rvalue(val, b);
         }
         const Expression& src = unwrap_conversion(val);
         if (!is_struct_lvalue_shape(src) && src.kind != ExpressionKind::Call) {
@@ -1284,7 +1284,7 @@ ir::Index Lowerer::lower_container_element_value(const Expression& val,
             // materialize_queue_rvalue.
             fail("this dynamic-array value as a container element is not supported");
         }
-        return ir::place_as_value(lower_lvalue(src, b, Access::Read));
+        return lower_lvalue(src, b, Access::Read);
     }
     if (!is_agg_abi_ref(er)) {
         return lower_expr(val, b);
@@ -1299,7 +1299,7 @@ ir::Index Lowerer::lower_container_element_value(const Expression& val,
     // canonical temp, exactly as a by-value array argument does
     // (build_call_args), and let a non-lvalue actual take the same path.
     if (is_struct_lvalue_shape(src) && contains_struct_ref(er)) {
-        return ir::place_as_value(lower_lvalue(src, b, Access::Read));
+        return lower_lvalue(src, b, Access::Read);
     }
     const ir::Place temp = make_canonical_agg_temp(er, b, l);
     if (is_struct_lvalue_shape(src)) {
@@ -1307,7 +1307,7 @@ ir::Index Lowerer::lower_container_element_value(const Expression& val,
     } else {
         emit_agg_store(temp, er, src, ir::Inst::Tag::Store, b, l);
     }
-    return ir::place_as_value(temp);
+    return temp;
 }
 
 // What a container built-in method does to its receiver (LRM 7.9 / 7.10 / 7.12).
@@ -1334,14 +1334,11 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
         return b.queue_push(q, lower_container_element_value(*args[1], qty, b, l), name == "push_front", qty, l);
     }
     if (name == "pop_back" || name == "pop_front") {
-        if (is_storage_type(*call.type)) {
-            return b.queue_pop_place(q, name == "pop_front", qty, l);
-        }
         return b.queue_pop(q, name == "pop_front", qty, l);
     }
     if (name == "insert") {
         const ir::Index idx  = lower_index(*args[1], b);
-        const ir::Index elem = lower_container_element_value(*args[2], qty, b, l);
+        const ir::Operand elem = lower_container_element_value(*args[2], qty, b, l);
         return b.queue_insert(q, idx, elem, qty, l);
     }
     if (name == "delete") {
@@ -1385,7 +1382,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
         return b.convert(b.assoc_num(a, aty, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "exists") {
-        return b.convert(b.assoc_exists(a, ir::place_as_value(lower_assoc_key(*args[1], aty, b, l)), aty, l),
+        return b.convert(b.assoc_exists(a, lower_assoc_key(*args[1], aty, b, l), aty, l),
                          lower_type(*call.type),
                          call.type->isSigned(),
                          l);
@@ -1393,7 +1390,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
     if (name == "delete") {
         // a.delete() clears all; a.delete(k) removes one entry.
         if (args.size() > 1) {
-            return b.assoc_delete(a, ir::place_as_value(lower_assoc_key(*args[1], aty, b, l)), aty, l);
+            return b.assoc_delete(a, lower_assoc_key(*args[1], aty, b, l), aty, l);
         }
         return b.assoc_delete(a, std::nullopt, aty, l);
     }

@@ -3160,7 +3160,7 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
             const ir::Place operand = agg_return_operand(unwrap_conversion(*r.expr), b, l);
             sync_capture_boxes(b, l, false);
             sync_formal_mirrors(b, l);
-            b.unary(ir::Inst::Tag::Ret, ir::place_as_value(operand), l);
+            b.ret(operand, l);
             return;
         }
         // A dynamic-array result is returned as its handle lvalue; the backend
@@ -3169,7 +3169,7 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
             const ir::Place operand = lower_lvalue(*r.expr, b, Access::Read);
             sync_capture_boxes(b, l, false);
             sync_formal_mirrors(b, l);
-            b.unary(ir::Inst::Tag::Ret, ir::place_as_value(operand), l);
+            b.ret(operand, l);
             return;
         }
         // A string result needs no width resize (slang already converted).
@@ -3178,21 +3178,14 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
           is_string_ref(fn_ctx_->ret_type) ? v : coerce(v, *r.expr->type, fn_ctx_->ret_type, b, l);
         sync_capture_boxes(b, l, false);
         sync_formal_mirrors(b, l);
-        b.unary(ir::Inst::Tag::Ret, operand, l);
+        b.ret(operand, l);
     } else if (fn_ctx_->has_ret_local) {
-        // `return;` in a non-void function yields the current function-var value:
-        // an aggregate / whole array / dynamic array yields its lvalue (copied
-        // out by the backend), else the loaded value.
+        // `return;` in a non-void function yields the current function-var value.
         sync_capture_boxes(b, l, true);
-        const ir::Place rv = implicit_return_ref(*fn_ctx_, l, b);
-        if (is_agg_abi_ref(fn_ctx_->ret_type)) {
-            sync_formal_mirrors(b, l);
-            b.unary(ir::Inst::Tag::Ret, ir::place_as_value(rv), l);
-            return;
-        }
-        const ir::Index operand = is_handle_ref(fn_ctx_->ret_type) ? ir::place_as_value(rv) : b.load(rv, l);
+        const ir::Place   rv      = implicit_return_ref(*fn_ctx_, l, b);
+        const ir::Operand operand = read(rv, fn_ctx_->ret_type, b, l);
         sync_formal_mirrors(b, l);
-        b.unary(ir::Inst::Tag::Ret, operand, l);
+        b.ret(operand, l);
     } else {
         sync_capture_boxes(b, l, false);
         sync_formal_mirrors(b, l);

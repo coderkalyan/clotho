@@ -353,7 +353,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, ir::Builder& b) {
             // 11.3.1) — not the raw RHS. A string target yields the assigned
             // handle unchanged.
             const AssignmentExpression& a = expr.as<AssignmentExpression>();
-            const ir::Index             v = lower_assign(a, b);
+            const ir::Index             v = ir::place_as_value(lower_assign(a, b));
             return is_string_expr(a.left()) ? v
                                             : b.convert(v, lower_type(*a.left().type), a.left().type->isSigned(), l);
         }
@@ -1010,8 +1010,11 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
     const TempCell  key    = make_temp_cell(kr, "inside_key");
     const TempCell  ok     = make_temp_cell(bit1, "inside_ok");
     // An aggregate key travels as an lvalue, a scalar one as a value (lower_assoc_key).
-    const auto key_operand = [&] {
-        return is_agg_abi_ref(kr) ? ir::place_as_value(key.lv(b, l)) : b.load(key.lv(b, l), l);
+    const auto key_operand = [&]() -> ir::Operand {
+        if (is_agg_abi_ref(kr)) {
+            return key.lv(b, l);
+        }
+        return b.load(key.lv(b, l), l);
     };
 
     const ir::Place hit_lv   = hit.lv(b, l);
@@ -1306,6 +1309,17 @@ ir::Operand Lowerer::lower_call_result(const CallExpression& call, ir::Builder& 
         fail("void function call used as an expression");
     }
     return *v;
+}
+
+ir::Place Lowerer::lower_call_place(const CallExpression& call, ir::Builder& b) {
+    return std::get<ir::Place>(lower_call_result(call, b));
+}
+
+ir::Operand Lowerer::read(ir::Place place, ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
+    if (ir::types::is_place_carried(module_.pool, type)) {
+        return place;
+    }
+    return b.load(place, l);
 }
 
 // Build the lvalue for a part-select over an already-lowered base lvalue: a
@@ -2148,18 +2162,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
             // handle (allocated by the backend) is read by an assignment /
             // .size() / element access / foreach. Others are not lvalues.
             if (is_handle_expr(expr)) {
-                const CallExpression& call = expr.as<CallExpression>();
-                // A locator method (LRM 7.12.1) returns a queue, and its
-                // handle is reached the same way -- but it is a system call,
-                // which lower_user_call refuses.
-                if (const std::optional<ir::Operand> v = lower_container_method(call, b, l)) {
-                    return std::get<ir::Place>(*v);
-                }
-                const std::optional<ir::Operand> v = lower_user_call(call, b);
-                if (!v) {
-                    fail("handle-returning call used as an lvalue produced no value");
-                }
-                return std::get<ir::Place>(*v);
+                return lower_call_place(expr.as<CallExpression>(), b);
             }
             // An aggregate-returning call is an lvalue for the same reason: the
             // callee writes its result through the caller-side out-param temp the
@@ -2172,7 +2175,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, ir::Builder& b, Access a
             // so no store can be silently discarded into the temp.
             if (is_agg_abi_type(*expr.type)) {
                 cur_range_ = expr.sourceRange;
-                return std::get<ir::Place>(lower_call_result(expr.as<CallExpression>(), b));
+                return lower_call_place(expr.as<CallExpression>(), b);
             }
             fail("unsupported assignment target kind=Call");
         case ExpressionKind::ConditionalOp: {

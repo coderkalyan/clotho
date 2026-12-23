@@ -272,7 +272,7 @@ TEST_CASE("flatten resolves package members through a static root") {
         p.processes.push_back(Process{ .activation = Activation::PreInit, .ir = init.finish() });
 
         Builder fb(scratch.module());
-        fb.unary(Inst::Tag::Ret, byte_const(fb, pool, 7), kLoc);
+        fb.ret(byte_const(fb, pool, 7), kLoc);
         p.functions.push_back({ .fn = Function{ .name = "f", .return_type = byte, .ir = fb.finish() }, .name = "f" });
     }
 
@@ -285,7 +285,7 @@ TEST_CASE("flatten resolves package members through a static root") {
         top.functions.push_back({ .fn = Function{ .name = "f", .return_type = byte },
                                   .import = static_cast<uint32_t>(top.imports.size() - 1) });
         Builder b(scratch.module());
-        b.store(b.signal(x, kLoc), b.call(FunctionId{ 0 }, {}, kLoc), kLoc);
+        b.store(b.signal(x, kLoc), as_value(b.call(FunctionId{ 0 }, {}, kLoc)), kLoc);
         const Signal shown[] = { x, pv };
         display(b, "%0d %0d", shown);
         top.processes.push_back(Process{ .activation = Activation::Initial, .ir = b.finish() });
@@ -316,7 +316,7 @@ TEST_CASE("flatten lists each instance's functions and the ones its declarations
         Unit&        leaf = d.units.back();
         const Signal in   = local(leaf, "d", byte, SignalInfo::Direction::Input);
         Builder      fb(scratch.module());
-        fb.unary(Inst::Tag::Ret, fb.load(fb.signal(in, kLoc), kLoc), kLoc);
+        fb.ret(fb.load(fb.signal(in, kLoc), kLoc), kLoc);
         leaf.functions.push_back({ .fn = Function{ .name = "g", .return_type = byte, .ir = fb.finish() }, .name = "g" });
     }
 
@@ -346,8 +346,8 @@ TEST_CASE("flatten lists each instance's functions and the ones its declarations
         store_const(b, pool, a0, 3);
         store_const(b, pool, a1, 5);
         delay(b, pool, 1);
-        b.store(b.signal(x0, kLoc), b.call(FunctionId{ 0 }, {}, kLoc), kLoc);
-        b.store(b.signal(x1, kLoc), b.call(FunctionId{ 1 }, {}, kLoc), kLoc);
+        b.store(b.signal(x0, kLoc), as_value(b.call(FunctionId{ 0 }, {}, kLoc)), kLoc);
+        b.store(b.signal(x1, kLoc), as_value(b.call(FunctionId{ 1 }, {}, kLoc)), kLoc);
         const Signal shown[] = { x0, x1 };
         display(b, "%0d %0d", shown);
         top.processes.push_back(Process{ .activation = Activation::Initial, .ir = b.finish() });
@@ -441,7 +441,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     const Place   sig  = b.signal(Signal{ 0 }, kLoc);
     const Index   val  = b.load(sig, kLoc);
     const Operand arg  = val;
-    const Index   call = b.call(FunctionId{ 1 }, std::span<const Operand>{ &arg, 1 }, kLoc);
+    const Index   call = as_value(b.call(FunctionId{ 1 }, std::span<const Operand>{ &arg, 1 }, kLoc));
     b.task_call(FunctionId{ 0 }, {}, kLoc);
     const WaitEdge edges[] = { { .signal = Signal{ 1 }, .edge = 0 },
                                { .signal = Signal{ 0 }, .edge = 0, .handle = val } };
@@ -493,7 +493,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     const Ir out = body.rebased(offsets);
 
     REQUIRE(out.inst_count() == body.inst_count());
-    CHECK(out.payload(sig.as_index()).signal == Signal{ 10 });
+    CHECK(out.payload(place_as_value(sig)).signal == Signal{ 10 });
     CHECK(out.extra_data<CallInfo>(out.payload(call).extra).func == FunctionId{ 21 });
     CHECK(out.extra_data<CallInfo>(out.payload(call).extra).args.start ==
           body.extra_data<CallInfo>(body.payload(call).extra).args.start);
@@ -523,7 +523,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     CHECK(out.extra_data<CoverInfo>(out.payload(cc).extra).type_idx == kNoCoverType);
     CHECK(out.extra_data<IfaceInst>(out.payload(ir_).extra).scope == 30);
     // A virtual interface member names a layout, not storage.
-    CHECK(out.extra_data<IfaceMember>(out.payload(is.as_index()).op_extra.extra).signal == Signal{ 41 });
+    CHECK(out.extra_data<IfaceMember>(out.payload(place_as_value(is)).op_extra.extra).signal == Signal{ 41 });
 
     const ForkInfo fi    = out.extra_data<ForkInfo>(out.payload(fork).extra);
     const auto     words = out.extra_raw();
@@ -533,7 +533,7 @@ TEST_CASE("rebased maps every cross-table handle and leaves the rest alone") {
     // Constants and types are not handles.
     CHECK(out.payload(k).op_type.type == body.payload(k).op_type.type);
     // The source body is untouched.
-    CHECK(body.payload(sig.as_index()).signal == Signal{ 0 });
+    CHECK(body.payload(place_as_value(sig)).signal == Signal{ 0 });
     CHECK(body.payload(dis).label == 2);
 }
 

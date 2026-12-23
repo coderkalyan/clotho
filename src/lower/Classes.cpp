@@ -847,17 +847,12 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
     if (is_void) {
         b.ret_void(el);
     } else {
-        const bool     agg = is_agg_abi_type(proto.getReturnType());
         const uint32_t rl = static_cast<uint32_t>(local_types.size());
         local_types.push_back(return_type);
         const ir::Place rv = b.local(rl, return_type, el);
         // The Ret operand takes build_function's fall-through shape, so the stub's
-        // signature is the one a real override produces: an aggregate's and a
-        // container's result travels as its frame lvalue (the backend copies the
-        // storage out through the trailing return out-param), while a scalar, a
-        // string handle and a class handle travel as a loaded value.
-        const bool by_lvalue = agg || is_handle_ref(return_type);
-        b.unary(ir::Inst::Tag::Ret, by_lvalue ? ir::place_as_value(rv) : b.load(rv, el), el);
+        // signature is the one a real override produces.
+        b.ret(read(rv, return_type, b, el), el);
     }
     module_.set_function(id,
                          ir::Function{ .name        = std::string(proto.name) + ".pure",
@@ -1072,7 +1067,7 @@ ir::Index Lowerer::lower_copy_class(const slang::ast::CopyClassExpression& cc, i
     const ir::Index      src       = lower_expr(cc.sourceExpr(), b);
     const ir::FunctionId sig       = copy_thunk_id(clt, class_ref);
     const uint32_t       slot      = ensure_vtable(clt).at(kCopySlot);
-    return b.call_virtual(sig, slot, class_ref, std::array<ir::Operand, 1>{ src }, l);
+    return ir::as_value(b.call_virtual(sig, slot, class_ref, std::array<ir::Operand, 1>{ src }, l));
 }
 
 // Copy every property of object `src` into object `dst`, both of class
@@ -1144,7 +1139,7 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
     const ir::Index         src = b.load(b.local(0, class_ref, el), el);
     const ir::Index         dst = b.class_new(class_ref, el);
     emit_class_body_copy(dst, src, class_ref, b, el);
-    b.unary(ir::Inst::Tag::Ret, dst, el);
+    b.ret(dst, el);
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".copy",
                                        .return_type = class_ref,

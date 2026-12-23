@@ -1604,7 +1604,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         }
     }
     emit_rand_hook(clt, "post_randomize", self, b, l);
-    b.unary(ir::Inst::Tag::Ret, b.constant(module_.pool.put_int(i32, 1), l), l);
+    b.ret(b.constant(module_.pool.put_int(i32, 1), l), l);
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".randomize",
                                        .return_type = i32,
@@ -1799,9 +1799,7 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
         });
         arm(kRandOpModeQuery, [&] {
             const ir::Index cur = b.load(mode_lv(), l);
-            b.unary(ir::Inst::Tag::Ret,
-                    b.binary(ir::Inst::Tag::Band, b.binary(ir::Inst::Tag::Srl, cur, arg, l), one, l),
-                    l);
+            b.ret(b.binary(ir::Inst::Tag::Band, b.binary(ir::Inst::Tag::Srl, cur, arg, l), one, l), l);
         });
         for (uint32_t k = 0; k < 4; ++k) {
             // Declared-range index k of the state array, the coordinate the call
@@ -1813,11 +1811,11 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
                                      rng_state_type(),
                                      l);
             };
-            arm(kRandOpStateGet + k, [&] { b.unary(ir::Inst::Tag::Ret, b.load(word_lv(), l), l); });
+            arm(kRandOpStateGet + k, [&] { b.ret(b.load(word_lv(), l), l); });
             arm(kRandOpStateSet + k, [&] { b.store(word_lv(), arg, l); });
         }
     }
-    b.unary(ir::Inst::Tag::Ret, b.constant(module_.pool.put_int(u64, 0), l), l);
+    b.ret(b.constant(module_.pool.put_int(u64, 0), l), l);
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".randops",
                                        .return_type = u64,
@@ -1996,7 +1994,7 @@ ir::FunctionId Lowerer::iface_rand_sig(ir::Ref iface_ref, bool ops) {
     std::vector<ir::ArgDir> dirs(params.size(), ir::ArgDir::In);
     std::vector<ir::Ref>    locals = params;
     ir::Builder             b(module_);
-    b.unary(ir::Inst::Tag::Ret, b.constant(module_.pool.put_int(ret, 0), ir::SourceLoc{}), ir::SourceLoc{});
+    b.ret(b.constant(module_.pool.put_int(ret, 0), ir::SourceLoc{}), ir::SourceLoc{});
     const ir::FunctionId id = module_.reserve_function(ret);
     module_.set_function(id,
                          ir::Function{ .name        = ops ? "$iface.randops" : "$iface.randomize",
@@ -2030,9 +2028,10 @@ ir::Index Lowerer::emit_randops_dispatch(const slang::ast::ClassType& clt,
         // Through an interface handle the reserved slot is unreachable by index
         // (it is numbered per hierarchy), so the design-wide interface index of
         // the same reserved NAME carries the dispatch.
-        return b.call_virtual(iface_rand_sig(ref, /*ops=*/true), 0, ref, args, l, iface_slot(kRandOpsSlot));
+        return ir::as_value(
+          b.call_virtual(iface_rand_sig(ref, /*ops=*/true), 0, ref, args, l, iface_slot(kRandOpsSlot)));
     }
-    return b.call_virtual(rand_slot_sig(clt, randops_fn_), rand_slot_of(clt, kRandOpsSlot), ref, args, l);
+    return ir::as_value(b.call_virtual(rand_slot_sig(clt, randops_fn_), rand_slot_of(clt, kRandOpsSlot), ref, args, l));
 }
 
 ir::Index Lowerer::emit_randomize_dispatch(const slang::ast::ClassType& clt,
@@ -2044,10 +2043,11 @@ ir::Index Lowerer::emit_randomize_dispatch(const slang::ast::ClassType& clt,
     const ir::Ref                  u64 = make_int_type(64, false);
     const std::array<ir::Operand, 2> args{ self, b.constant(module_.pool.put_int(u64, mask), l) };
     if (clt.isInterface) {
-        return b.call_virtual(
-          iface_rand_sig(ref, /*ops=*/false), 0, ref, args, l, iface_slot(kRandomizeSlot));
+        return ir::as_value(
+          b.call_virtual(iface_rand_sig(ref, /*ops=*/false), 0, ref, args, l, iface_slot(kRandomizeSlot)));
     }
-    return b.call_virtual(rand_slot_sig(clt, randomize_fn_), rand_slot_of(clt, kRandomizeSlot), ref, args, l);
+    return ir::as_value(
+      b.call_virtual(rand_slot_sig(clt, randomize_fn_), rand_slot_of(clt, kRandomizeSlot), ref, args, l));
 }
 
 } // namespace clotho::lower

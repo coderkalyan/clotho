@@ -254,8 +254,7 @@ TEST_CASE("verify: convert() emits the conversions in order and nothing for a no
 TEST_CASE("verify: call actuals against formals") {
     Body             t;
     const Ref        u8 = t.bits(8);
-    const FunctionId f =
-      add_function(t.m, u8, { u8 }, [&](Builder& fb) { fb.unary(Inst::Tag::Ret, fb.arg(0, u8, kLoc), kLoc); });
+    const FunctionId f  = add_function(t.m, u8, { u8 }, [&](Builder& fb) { fb.ret(fb.arg(0, u8, kLoc), kLoc); });
 
     const auto call = [&](Index actual) {
         const std::array<Operand, 1> args{ actual };
@@ -266,8 +265,7 @@ TEST_CASE("verify: call actuals against formals") {
 
     Body             w;
     const Ref        w8 = w.bits(8);
-    const FunctionId fw =
-      add_function(w.m, w8, { w8 }, [&](Builder& fb) { fb.unary(Inst::Tag::Ret, fb.arg(0, w8, kLoc), kLoc); });
+    const FunctionId fw = add_function(w.m, w8, { w8 }, [&](Builder& fb) { fb.ret(fb.arg(0, w8, kLoc), kLoc); });
     const std::array<Operand, 1> narrow{ w.konst(w.bits(4)) };
     const std::array<Operand, 1> four{ w.konst(w.logic(8)) };
     w.b.call(fw, narrow, kLoc);
@@ -281,8 +279,7 @@ TEST_CASE("verify: call actuals against formals") {
 TEST_CASE("verify: a call with the wrong number of actuals") {
     Body             t;
     const Ref        u8 = t.bits(8);
-    const FunctionId f =
-      add_function(t.m, u8, { u8 }, [&](Builder& fb) { fb.unary(Inst::Tag::Ret, fb.arg(0, u8, kLoc), kLoc); });
+    const FunctionId f  = add_function(t.m, u8, { u8 }, [&](Builder& fb) { fb.ret(fb.arg(0, u8, kLoc), kLoc); });
     t.b.call(f, {}, kLoc);
     const auto v = t.verified();
     only(v, Rule::CallArity);
@@ -296,7 +293,7 @@ TEST_CASE("verify: an Arg and a Ret against the function's signature") {
     add_function(t.m, u8, { u8 }, [&](Builder& fb) {
         // The formal is bit [7:0]; the body reads it as logic [7:0] and returns logic [3:0].
         fb.arg(0, t.logic(8), kLoc);
-        fb.unary(Inst::Tag::Ret, fb.constant(t.m.pool.put_int(t.logic(4), 0), kLoc), kLoc);
+        fb.ret(fb.constant(t.m.pool.put_int(t.logic(4), 0), kLoc), kLoc);
     });
     const auto v = t.verified();
     CHECK(count(v, Rule::ArgType) == 1);
@@ -381,7 +378,7 @@ TEST_CASE("typing: a call to a function reserved but not yet built has its decla
     Body             t;
     const Ref        i16 = t.bits(16);
     const FunctionId f   = t.m.reserve_function(i16);
-    const Index      c   = t.b.call(f, {}, kLoc);
+    const Index      c   = as_value(t.b.call(f, {}, kLoc));
     CHECK(t.b.type_of(c) == ValueType{ 16, false });
 }
 

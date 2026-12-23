@@ -14,6 +14,7 @@
 
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -25,9 +26,18 @@
 #include "InternPool.h"
 #include "Ir.h"
 #include "Module.h"
+#include "TypeModel.h"
 #include "Typing.h"
 
 namespace clotho::ir {
+
+class Place;
+
+// Either of the two, where which one is only known case by case, by the type of what is
+// read or computed (types::is_place_carried), or by the direction of a call's formal:
+// the value an `input` takes, or the place an `output`, `inout` or `ref` reads and
+// writes through (LRM 13.5).
+using Operand = std::variant<Index, Place>;
 
 // An instruction naming somewhere to read or write: a signal, a local, an element,
 // a member, a slice or bit of one, the body of a class object, an interface member, an
@@ -40,17 +50,11 @@ class Place {
 public:
     Place() = delete;
 
-    // The instruction behind the place, for the code that looks back at what the
-    // Builder emitted and for the Builder itself. Nothing else needs it: handing a
-    // place to something that wants a value goes through place_as_value.
-    [[nodiscard]] constexpr Index as_index() const {
-        return i_;
-    }
-
     friend constexpr bool operator==(Place, Place) = default;
 
 private:
     friend class Builder;
+    friend constexpr Index place_as_value(const Operand& operand);
 
     explicit constexpr Place(Index i)
       : i_(i) {}
@@ -58,26 +62,23 @@ private:
     Index i_;
 };
 
-// Either of the two, where which one is only known case by case: an operand of a call
-// (the value an `input` formal takes, or the place an `output`, `inout` or `ref` formal
-// reads and writes through, LRM 13.5), or the result of an expression whose type
-// decides it.
-using Operand = std::variant<Index, Place>;
-
-// The place `p` as an operand of an instruction that takes a value.
+// The instruction behind an operand, whichever it is: what an operand slot records.
 //
 // A struct, an array or a container has no value form: the IR carries it as the place
-// it lives at, and an operation that needs the whole of one (a return, a queue element,
-// an `input` argument, a format argument) takes that place in an operand slot typed as
-// a value. Each use marks a spot the place-and-value split of the new IR has to give a
-// representation of its own. It is not a way to read a place: that is Builder::load.
-[[nodiscard]] constexpr Index place_as_value(Place p) {
-    return p.as_index();
-}
-
+// it lives at. An instruction that takes either takes an Operand. Calling this anywhere
+// but in the Builder puts such a place where an Index is expected, which marks a spot
+// the place-and-value split of the new IR has to give a representation of its own. It
+// is not a way to read a place: that is Builder::load.
 [[nodiscard]] constexpr Index place_as_value(const Operand& operand) {
     const Place* p = std::get_if<Place>(&operand);
-    return p != nullptr ? place_as_value(*p) : std::get<Index>(operand);
+    return p != nullptr ? p->i_ : *std::get_if<Index>(&operand);
+}
+
+// The value of an operand the caller knows is not a place.
+[[nodiscard]] constexpr Index as_value(const Operand& operand) {
+    const Index* v = std::get_if<Index>(&operand);
+    assert(v != nullptr && "an operand used as a value is a place");
+    return *v;
 }
 
 class Builder {
@@ -126,7 +127,7 @@ public:
                                  SourceLoc loc);
 
     // -- Generic ops sharing a payload shape --
-    // tag must be a unary-payload op that takes a value (bnot, lnot, red_*, ret).
+    // tag must be a unary-payload op that takes a value (bnot, lnot, red_*).
     Index unary(Inst::Tag tag, Index op, SourceLoc loc);
     // tag must be a binary-payload op that takes values (arithmetic, bitwise, shift,
     // compare, logical and/or).
@@ -135,8 +136,9 @@ public:
     // Read the value at `place`. A string is not copied: the value is the variable's own
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
-    // A load of a place holding an aggregate or a container, which reads nothing: its
-    // result is the storage itself, so it names a place.
+    // A load of a place holding an aggregate or a container, typed as a place. The backend
+    // cannot compile one (a Load has no aggregate or container form): reading such a place
+    // yields the place itself (Lowerer::read).
     Place load_place(Place place, SourceLoc loc) {
         return Place(load(place, loc));
     }
@@ -313,23 +315,19 @@ public:
     Index dyn_array_sort(Place arr, bool reversed, Ref array_type, SourceLoc loc);
     // arr.shuffle() (LRM 7.12.2): randomize element order via the process RNG.
     Index dyn_array_shuffle(Place arr, Ref array_type, SourceLoc loc);
-    // Queue operations on the handle place `q` (LRM 7.10.2). size / pop* yield
-    // a value; push* / insert / delete / copy are statements. Each emits its
+    // Queue operations on the handle place `q` (LRM 7.10.2). size yields a value and
+    // pop* the element; push* / insert / delete / copy are statements. Each emits its
     // dedicated Queue* tag. `queue_type` is the interned Queue type (element
     // stride / slot / bound).
     // q.size(): current element count (32-bit int).
     Index queue_size(Place q, Ref queue_type, SourceLoc loc);
-    // q.push_back(e) / q.push_front(e): append the element value `elem`.
-    Index queue_push(Place q, Index elem, bool front, Ref queue_type, SourceLoc loc);
-    // q.pop_back() / q.pop_front(): remove and return the tail / head element.
-    Index queue_pop(Place q, bool front, Ref queue_type, SourceLoc loc);
-    // The same for an element that is an aggregate or container: the result names the
-    // removed element's storage.
-    Place queue_pop_place(Place q, bool front, Ref queue_type, SourceLoc loc) {
-        return Place(queue_pop(q, front, queue_type, loc));
-    }
+    // q.push_back(e) / q.push_front(e): append the element `elem`.
+    Index queue_push(Place q, Operand elem, bool front, Ref queue_type, SourceLoc loc);
+    // q.pop_back() / q.pop_front(): remove and return the tail / head element. An
+    // aggregate or container element is the place of the removed element's storage.
+    Operand queue_pop(Place q, bool front, Ref queue_type, SourceLoc loc);
     // q.insert(idx, e): insert `elem` before position `idx`.
-    Index queue_insert(Place q, Index idx, Index elem, Ref queue_type, SourceLoc loc);
+    Index queue_insert(Place q, Index idx, Operand elem, Ref queue_type, SourceLoc loc);
     // q.delete(idx): remove the element at `idx`. q.delete(), with no `idx`: remove all.
     Index queue_delete(Place q, std::optional<Index> idx, Ref queue_type, SourceLoc loc);
     // dst = src: deep copy of another queue (value semantics).
@@ -354,13 +352,13 @@ public:
     // docs/design/containers.md.
     // The place `a[key]`. The operation that uses it decides whether an absent entry is
     // allocated.
-    Place assoc_select(Place a, Index key, Ref assoc_type, SourceLoc loc);
+    Place assoc_select(Place a, Operand key, Ref assoc_type, SourceLoc loc);
     // a.num() / a.size(): entry count (32-bit int).
     Index assoc_num(Place a, Ref assoc_type, SourceLoc loc);
     // a.exists(key): 32-bit int 0/1.
-    Index assoc_exists(Place a, Index key, Ref assoc_type, SourceLoc loc);
+    Index assoc_exists(Place a, Operand key, Ref assoc_type, SourceLoc loc);
     // a.delete(key): remove one key if present. a.delete(), with no `key`: remove all.
-    Index assoc_delete(Place a, std::optional<Index> key, Ref assoc_type, SourceLoc loc);
+    Index assoc_delete(Place a, std::optional<Operand> key, Ref assoc_type, SourceLoc loc);
     // The `'{default: v}` slot as a place (LRM 7.9.11): a Store into it sets the
     // value a read of an absent key yields.
     Place assoc_default(Place a, Ref assoc_type, SourceLoc loc);
@@ -429,6 +427,9 @@ public:
     Index disable_remote(uint32_t target, SourceLoc loc);
     Index defer_flush(uint32_t target, SourceLoc loc);
     Index disable_abort(SourceLoc loc);
+    // Return `value` from a function: the value, or the place of an aggregate or
+    // container result, which the backend copies out.
+    Index ret(Operand value, SourceLoc loc);
     // Return from a void function / task / fork-child body (no operand).
     Index ret_void(SourceLoc loc);
 
@@ -509,33 +510,22 @@ public:
 
     // -- Calls --
     // Call function `func` with `args` (in formal-parameter order, each already
-    // resized to its parameter type). The result is this instruction's value.
-    Index call(FunctionId func, std::span<const Operand> args, SourceLoc loc);
-    // A call of a function returning an aggregate or container: the result names the
-    // caller's storage the callee wrote it to.
-    Place call_place(FunctionId func, std::span<const Operand> args, SourceLoc loc) {
-        return Place(call(func, args, loc));
-    }
+    // resized to its parameter type). The result is this instruction's value, or, of a
+    // function returning an aggregate or container, the place of the caller's storage the
+    // callee wrote it to.
+    Operand call(FunctionId func, std::span<const Operand> args, SourceLoc loc);
 
     // Dynamically-dispatched virtual method call (LRM 8.20). `func` is the
     // statically-resolved method (supplies the signature + result type); `slot` is
     // its vtable slot; `class_ref` the receiver's static class type; `args` is the
     // receiver handle followed by the formals (each resized to its parameter type).
-    Index call_virtual(FunctionId               func,
-                       uint32_t                 slot,
-                       Ref                      class_ref,
-                       std::span<const Operand> args,
-                       SourceLoc                loc,
-                       uint32_t                 iface_index = kNoIface);
-    // call_virtual of a method returning an aggregate or container (see call_place).
-    Place call_virtual_place(FunctionId               func,
-                             uint32_t                 slot,
-                             Ref                      class_ref,
-                             std::span<const Operand> args,
-                             SourceLoc                loc,
-                             uint32_t                 iface_index = kNoIface) {
-        return Place(call_virtual(func, slot, class_ref, args, loc, iface_index));
-    }
+    // The result is as for call().
+    Operand call_virtual(FunctionId               func,
+                         uint32_t                 slot,
+                         Ref                      class_ref,
+                         std::span<const Operand> args,
+                         SourceLoc                loc,
+                         uint32_t                 iface_index = kNoIface);
 
     // Dynamically-dispatched virtual TASK call (LRM 8.20) — the task (coroutine)
     // ABI counterpart of call_virtual. Same operand shape.
@@ -884,6 +874,14 @@ private:
     // `signs`.
     ExtraRun<Index> add_fmt_args(std::span<const FmtArg> args, ExtraRun<uint32_t>& signs);
 
+    // The result `i` of an instruction that yields a `type`.
+    Operand result(Index i, Ref type) const {
+        if (types::is_place_carried(pool_, type)) {
+            return Place(i);
+        }
+        return i;
+    }
+
     Index emit(const Inst& inst, SourceLoc loc) {
         const auto index = static_cast<uint32_t>(tags_.size());
         tags_.push_back(inst.tag);
@@ -929,11 +927,8 @@ private:
             Index i = kNoIndex;
             if constexpr (std::is_same_v<T, Index>) {
                 i = operand;
-            } else if constexpr (std::is_same_v<T, Place>) {
-                i = operand.i_;
             } else {
-                const Place* p = std::get_if<Place>(&operand);
-                i              = p != nullptr ? p->i_ : std::get<Index>(operand);
+                i = place_as_value(operand);
             }
             extra_.push_back(static_cast<uint32_t>(i));
         }

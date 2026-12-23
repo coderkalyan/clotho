@@ -221,15 +221,15 @@ TEST_CASE("build a combinational process and query it") {
     REQUIRE(ir.inst_count() == 7);
     REQUIRE(ir.root().size() == 7); // everything is top-level here
 
-    CHECK(ir.tag(a.as_index()) == Inst::Tag::Signal);
+    CHECK(ir.tag(place_as_value(a)) == Inst::Tag::Signal);
     CHECK(ir.tag(va) == Inst::Tag::Load);
     CHECK(ir.tag(r) == Inst::Tag::Band);
 
-    CHECK(operands_of(ir, a.as_index()).empty()); // signal is a leaf
+    CHECK(operands_of(ir, place_as_value(a)).empty()); // signal is a leaf
 
     const auto load_ops = operands_of(ir, va);
     REQUIRE(load_ops.size() == 1);
-    CHECK(load_ops[0] == a.as_index());
+    CHECK(load_ops[0] == place_as_value(a));
 
     const auto and_ops = operands_of(ir, r);
     REQUIRE(and_ops.size() == 2);
@@ -466,7 +466,7 @@ TEST_CASE("string instructions carry their operands and print") {
     // Operand exposure: str_putc / str_substr surface op + their extra operands.
     const auto putc_ops = operands_of(ir, Index{ 5 });
     REQUIRE(putc_ops.size() == 3);
-    CHECK(putc_ops[0] == s.as_index());
+    CHECK(putc_ops[0] == place_as_value(s));
     CHECK(putc_ops[1] == len);
     CHECK(putc_ops[2] == ch);
 
@@ -556,8 +556,8 @@ TEST_CASE("float tags round-trip through builder, payload_kind, and operands") {
     const Index cvt = b.float_cvt(Inst::Tag::FtoI, neg, pool.bit_type, l);
     const std::array<Index, 2> margs{ x, y };
     const Index                pw = b.real_math(RealMathOp::Pow, margs, l);
-    b.unary(Inst::Tag::Ret, cvt, l);
-    b.unary(Inst::Tag::Ret, pw, l);
+    b.ret(cvt, l);
+    b.ret(pw, l);
 
     const Ir ir = b.finish();
     CHECK(payload_kind(ir.tag(sum)) == Inst::PayloadKind::Binary);
@@ -585,7 +585,7 @@ TEST_CASE("one-operand real math rides the op_imm payload") {
     const Index                x = b.constant(pool.put_real(pool.real_type, 1.5), l);
     const std::array<Index, 1> margs{ x };
     const Index                sq = b.real_math(RealMathOp::Sqrt, margs, l);
-    b.unary(Inst::Tag::Ret, sq, l);
+    b.ret(sq, l);
 
     const Ir ir = b.finish();
     CHECK(payload_kind(ir.tag(sq)) == Inst::PayloadKind::OpImm);

@@ -1084,7 +1084,8 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        const ir::Index key_operand = is_agg_abi_ref(kr) ? ir::place_as_value(key.lv(b, l)) : b.load(key.lv(b, l), l);
+        const ir::Operand key_operand =
+          is_agg_abi_ref(kr) ? ir::Operand{ key.lv(b, l) } : ir::Operand{ b.load(key.lv(b, l), l) };
         add_into(acc, bitstream_width(b.assoc_select(lv, key_operand, aty, l), et, b, l));
         const ir::ExtraSlice body = b.close_region();
 
@@ -3042,8 +3043,11 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
     };
     // An aggregate key has no plane value, so it travels as an lvalue -- the same
     // split lower_assoc_key makes for `a[k]`.
-    const auto key_operand = [&] {
-        return is_agg_abi_ref(kr) ? ir::place_as_value(key.lv(b, l)) : b.load(key.lv(b, l), l);
+    const auto key_operand = [&]() -> ir::Operand {
+        if (is_agg_abi_ref(kr)) {
+            return key.lv(b, l);
+        }
+        return b.load(key.lv(b, l), l);
     };
 
     const ir::Place out_lv = out.lv(b, l);

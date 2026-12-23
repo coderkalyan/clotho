@@ -635,7 +635,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         return b.binary(ir::Inst::Tag::SGt, used, none, l);
     };
     // The message argument of `put` / `try_put`, coerced to the element type.
-    const auto message = [&]() -> ir::Index {
+    const auto message = [&]() -> ir::Operand {
         if (call.arguments().size() != 1) {
             fail("mailbox::" + std::string(sub.name) + " expects one argument");
         }
@@ -672,17 +672,11 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         }
         return b.load_place(at, l);
     };
-    const auto pop_message = [&](ir::Place fifo) -> ir::Operand {
-        if (elem_is_word) {
-            return b.queue_pop(fifo, /*front=*/true, fifo_ty, l);
-        }
-        return b.queue_pop_place(fifo, /*front=*/true, fifo_ty, l);
-    };
     const auto store_dest = [&](ir::Place dst, const ir::Operand& value) {
         switch (elem_cat) {
             case ValueCat::scalar:
             case ValueCat::string:
-                b.store(dst, std::get<ir::Index>(value), l);
+                b.store(dst, ir::as_value(value), l);
                 return;
             case ValueCat::handle: {
                 const ir::Type  et  = std::get<ir::Type>(module_.pool.get(elem_ty));
@@ -709,7 +703,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     }
     if (sub.name == "try_put") {
         // LRM 15.4.4: place the message if the mailbox is not full, else 0.
-        const ir::Index m    = message();
+        const ir::Operand m    = message();
         const ir::Index room = has_room();
         const ir::Place res  = make_arg_temp(int_ty, b, l);
         b.open_region();
@@ -741,7 +735,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         b.open_region();
         {
             if (consume) {
-                store_dest(dst, pop_message(field(kMbxFifo)));
+                store_dest(dst, b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l));
                 // Room freed: hand off to the head of the send queue.
                 b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
             } else {
@@ -756,7 +750,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         if (names_assoc_entry(d)) {
             // The argument is a `ref`, and passing an entry by reference allocates it (LRM
             // 7.8.7) whatever the call does with it.
-            store_dest(dst, elem_is_word ? ir::Operand{ b.load(dst, l) } : ir::Operand{ dst });
+            store_dest(dst, read(dst, elem_ty, b, l));
         }
         b.store(res, zero32(), l);
         const ir::ExtraSlice else_r = b.close_region();
@@ -768,7 +762,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         // is full. Head-of-line like `semaphore::get`: the fast path is taken
         // only when no other sender is queued (15.4.5's arrival-order rule).
         const uint32_t                 site  = sync_site_seq_++;
-        const ir::Index                m     = message();
+        const ir::Operand              m     = message();
         const std::array<ir::Place, 2> qw    = qwords(kMbxPutHead, kMbxPutTail);
         const ir::Index                empty = qempty(kMbxPutHead);
         emit_sync_park_loop(site, qw, empty, [&] { return has_room(); }, /*require_head=*/true, b, l);
@@ -786,7 +780,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
         const std::array<ir::Place, 2> qw    = qwords(kMbxGetHead, kMbxGetTail);
         const ir::Index                empty = qempty(kMbxGetHead);
         emit_sync_park_loop(site, qw, empty, [&] { return has_msg(); }, /*require_head=*/true, b, l);
-        const ir::Operand msg = pop_message(field(kMbxFifo));
+        const ir::Operand msg = b.queue_pop(field(kMbxFifo), /*front=*/true, fifo_ty, l);
         store_dest(lower_lvalue(d, b, Access::Write), msg);
         b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, qwords(kMbxPutHead, kMbxPutTail), l);
         return std::nullopt;

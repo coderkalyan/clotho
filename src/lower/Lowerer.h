@@ -1759,13 +1759,6 @@ private:
 
     static bool is_unpacked_container(const slang::ast::Type& t);
 
-    // Whether a value of type `t` has no value form and lives in storage: an unpacked
-    // struct or a container. An expression of such a type that makes a new one (a call,
-    // a pop) yields the place holding it.
-    static bool is_storage_type(const slang::ast::Type& t) {
-        return is_unpacked_struct(t) || is_unpacked_container(t);
-    }
-
     // Already-lowered nonblocking intra-assignment timing (LRM 9.4.5), threaded
     // beside the store tag through every decomposition walker. A target that
     // decomposes into N leaves -- `{a,b} <= #5 x`, a streaming or
@@ -4444,9 +4437,15 @@ private:
 
     ir::Operand lower_sysfunc(const CallExpression& call, ir::Builder& b);
 
-    // The result of a call used as an expression: the place it wrote when its type
-    // is_storage_type, else its value.
+    // The result of a call, user or system, used as an expression (see ir::Builder::call).
     ir::Operand lower_call_result(const CallExpression& call, ir::Builder& b);
+
+    // lower_call_result of a call that returns an aggregate or container: its place.
+    ir::Place lower_call_place(const CallExpression& call, ir::Builder& b);
+
+    // Read `place`, of type `type`, as an operand: the place itself for an aggregate or
+    // container (ir::types::is_place_carried), else the value a load produces.
+    ir::Operand read(ir::Place place, ir::Ref type, ir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_string_method(std::string_view name, const CallExpression& call, ir::Builder& b);
 
@@ -4602,7 +4601,7 @@ private:
 
     void check_subroutine_nba_target(const Expression& lhs);
 
-    ir::Index lower_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Operand lower_assign(const AssignmentExpression& a, ir::Builder& b);
 
     void emit_dyn_array_new_expr(ir::Place                             dst,
                                  const slang::ast::NewArrayExpression& na,
@@ -4644,7 +4643,7 @@ private:
                                      ir::Builder&      b,
                                      ir::SourceLoc     l);
 
-    ir::Index lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b);
 
     void emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, ir::Builder& b, ir::SourceLoc l);
 
@@ -4813,22 +4812,22 @@ private:
 
     void append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_queue_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Place lower_queue_assign(const AssignmentExpression& a, ir::Builder& b);
 
     static bool is_plain_handle_place(const Expression& e);
 
     void emit_queue_store(ir::Place dst, ir::Ref qty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b);
+    ir::Place lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b);
 
     bool is_assoc_source_place(const Expression& e);
 
     void emit_assoc_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, ir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_container_element_value(const Expression& val,
-                                            ir::Ref           container_ty,
-                                            ir::Builder&      b,
-                                            ir::SourceLoc     l);
+    ir::Operand lower_container_element_value(const Expression& val,
+                                              ir::Ref           container_ty,
+                                              ir::Builder&      b,
+                                              ir::SourceLoc     l);
 
     static Access method_access(std::string_view name);
 

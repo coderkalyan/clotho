@@ -416,22 +416,15 @@ void Lowerer::emit_agg_store(ir::Place            lhs,
         return;
     }
     if (src.kind == ExpressionKind::Call) {
-        const CallExpression& call = src.as<CallExpression>();
         // A user function returns an aggregate through a caller safe-temp whose
         // lvalue IS the call's value; a SYSTEM call that yields an aggregate --
         // today a queue pop of an aggregate element -- produces the same shape,
         // so both copy identically.
-        std::optional<ir::Operand> cv;
-        if (call.subroutine.index() == 0) {
-            cv = lower_user_call(call, b);
-        } else {
+        const CallExpression& call = src.as<CallExpression>();
+        if (call.isSystemCall()) {
             cur_range_ = src.sourceRange;
-            cv         = lower_sysfunc(call, b);
         }
-        if (!cv) {
-            fail("aggregate assignment from a void call");
-        }
-        emit_agg_copy(lhs, std::get<ir::Place>(*cv), type, tag, b, l, nbt);
+        emit_agg_copy(lhs, lower_call_place(call, b), type, tag, b, l, nbt);
         return;
     }
     if (!is_struct_lvalue_shape(src)) {
@@ -1015,7 +1008,7 @@ void Lowerer::emit_assoc_literal_init(ir::Place         lhs,
     for (const auto& setter : sap.indexSetters) {
         const ir::Operand key = lower_assoc_key(*setter.index, type, b, l);
         const ir::Index val = lower_assoc_value(*setter.expr, elem, b, l);
-        b.store(b.assoc_select(lhs, ir::place_as_value(key), type, l), val, l);
+        b.store(b.assoc_select(lhs, key, type, l), val, l);
     }
 }
 
@@ -1751,7 +1744,7 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs) {
 // before LHS-type truncation) so an assignment used as an rvalue (LRM 11.3.1,
 // `y = (x = 5)`) can recover its value; the caller truncates to the LHS type.
 // Statement callers discard the return.
-ir::Index Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
+ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b) {
     // `h.option.f = e` (LRM 19.7): runtime state of a covergroup instance, not a variable.
     if (const auto opt = cover_option_ref(a.left())) {
         return lower_cover_option_write(a, *opt, b);

@@ -94,6 +94,14 @@ inline bool is_container(const InternPool& pool, Ref ref) {
     }
 }
 
+// Whether a value of this type has no value form: an unpacked struct, a fixed
+// unpacked array or a container. The IR carries one as the place it lives at, and
+// reading a place of such a type yields the place; every other type, a string
+// included, is read as the value a load produces.
+inline bool is_place_carried(const InternPool& pool, Ref ref) {
+    return is_aggregate(pool, ref) || is_container(pool, ref);
+}
+
 // A handle to a COLLECTED object: a class handle or a named-event handle. The
 // word is the object's address, null being 0, so everything that makes a
 // reference visible to the collector -- trace maps, root tables, element
