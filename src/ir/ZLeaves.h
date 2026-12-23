@@ -1,0 +1,76 @@
+// The parts of a design's variables that can each hold z or not.
+
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "ir/Module.h"
+
+namespace clotho::ir {
+
+// Numbers the leaves of every signal, and of every local and the result of every function. A
+// member of an unpacked struct is a leaf, or several if it is a struct itself. The elements of
+// a fixed array share their leaves. Anything else is one leaf, a whole container included. The
+// leaves of a type are numbered in the order InternPool::with_z reads them.
+class ZLeaves {
+public:
+    struct Range {
+        enum class Kind : uint8_t {
+            // Storage no leaf stands for: a class property, an associative-array entry.
+            Unknown,
+            // The leaves of a variable or a part of one.
+            Variable,
+            // Something inside the container that the one leaf stands for.
+            Container,
+            // The leaves of an interface member reached through a handle, in the instance
+            // that represents its definition (LRM 25.9).
+            Interface,
+        };
+        Kind     kind  = Kind::Unknown;
+        uint32_t first = 0;
+        uint32_t count = 0;
+    };
+
+    explicit ZLeaves(const Module& m);
+
+    uint32_t size() const {
+        return static_cast<uint32_t>(four_state_.size());
+    }
+
+    // Whether values of the leaf's type have x and z at all.
+    bool four_state(uint32_t leaf) const {
+        return four_state_[leaf] != 0;
+    }
+
+    Range signal(Signal s) const {
+        return variable(signals_[static_cast<uint32_t>(s)], m_->signal(s).type);
+    }
+    // A formal is the local of its index.
+    Range local(FunctionId f, size_t k) const {
+        return variable(locals_[functions_[static_cast<uint32_t>(f)] + k], m_->function(f).local_types[k]);
+    }
+    Range result(FunctionId f) const {
+        const Function& fn = m_->function(f);
+        return variable(locals_[functions_[static_cast<uint32_t>(f)] + fn.local_types.size()], fn.return_type);
+    }
+
+    // What the lvalue `lv` of `body` names. `fn` is the function `body` belongs to, if any.
+    Range place(const Ir& body, std::optional<FunctionId> fn, Index lv) const;
+
+private:
+    Range variable(uint32_t first, Ref type) const {
+        return { Range::Kind::Variable, first, count(type) };
+    }
+    uint32_t count(Ref type) const;
+    uint32_t add(Ref type);
+
+    const Module*         m_;
+    std::vector<uint32_t> signals_;   // first leaf, by signal
+    std::vector<uint32_t> functions_; // index in locals_ of the first local, by function
+    std::vector<uint32_t> locals_;    // first leaf, each function's locals and then its result
+    std::vector<uint8_t>  four_state_;
+};
+
+} // namespace clotho::ir

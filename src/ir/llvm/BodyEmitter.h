@@ -837,6 +837,8 @@ private:
     // The source resolves through its own guard (agg_read_ptr) as the copy forms it.
     void emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv);
 
+    llvm::Type* copied_ty(const AggCopyInfo& info, const LValueInfo& lv);
+
     // The image of an aggregate place, for a consumer that only reads it: the place
     // where it is valid and the type's power-on image (Table 7-1) where not.
     llvm::Value* agg_read_ptr(const Guarded& g);

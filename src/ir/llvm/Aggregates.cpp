@@ -544,18 +544,20 @@ llvm::Value* BodyEmitter::agg_place_ptr(const Guarded& g, Ref type) {
     return ptr;
 }
 
+// The storage of what `info` copies, as its end `lv` has it.
+llvm::Type* BodyEmitter::copied_ty(const AggCopyInfo& info, const LValueInfo& lv) {
+    if (needs_agg_storage(info.type) || !is_agg_abi(info.type)) {
+        return design_.agg_storage_ty(lv.type);
+    }
+    // A plain array, or a slice of one, whose place has the type of the whole.
+    return llvm::ArrayType::get(design_.agg_leaf_slot_ty(leaf_type(lv.type)), array_leaf_count(info.type));
+}
+
 void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv) {
     llvm::Value* const dst = slot_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv);
-    llvm::Type* st = nullptr;
-    if (needs_agg_storage(info.type) || !is_agg_abi(info.type)) {
-        st = design_.agg_storage_ty(info.type);
-    } else {
-        llvm::StructType* const slot = design_.agg_leaf_slot_ty(leaf_type(dlv.type));
-        assert(slot == design_.agg_leaf_slot_ty(leaf_type(slv.type)) &&
-               "arrays copied whole share a layout (mark_never_z)");
-        st = llvm::ArrayType::get(slot, array_leaf_count(info.type));
-    }
+    llvm::Type* const  st  = copied_ty(info, dlv);
+    assert(st == copied_ty(info, slv) && "aggregates copied whole share a layout (mark_never_z)");
     const auto sz = env_->llmod.getDataLayout().getTypeAllocSize(st);
     const auto al = env_->llmod.getDataLayout().getABITypeAlign(st);
     // Wake only on change to avoid an unsettled feedback delta wave.

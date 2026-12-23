@@ -1,8 +1,10 @@
 #include "InternPool.h"
 
+#include <algorithm>
 #include <bit>
 #include <cassert>
 #include <cstring>
+#include <string>
 
 // Value encoding (canonical, shared by interned constants and runtime state):
 // a width-W value is `domain` parallel packed planes, val plane first, each
@@ -238,25 +240,66 @@ Layout InternPool::compute_layout(Ref type) const {
     return { Domain::Two, 0, 0 };
 }
 
-Ref InternPool::with_z(Ref type, bool may_z) {
+Ref InternPool::with_z(Ref type, std::span<const uint8_t> may_z) {
+    size_t    leaf = 0;
+    const Ref out  = with_z(type, may_z, leaf);
+    assert(leaf == may_z.size() && "one answer for each leaf of the type");
+    return out;
+}
+
+// `leaf` counts the answers used.
+Ref InternPool::with_z(Ref type, std::span<const uint8_t> may_z, size_t& leaf) {
     Type t = std::get<Type>(get(type)); // a copy: put() moves the items
-    switch (t.kind) {
-        case Type::Kind::Logic:
-        case Type::Kind::LogicNeverZ:
-            return may_z ? logic_type : put(Type{ .kind = Type::Kind::LogicNeverZ });
-        case Type::Kind::Struct:
-            if (!t.is_packed) {
-                return type;
-            }
-            break;
-        case Type::Kind::PackedArray:
-        case Type::Kind::UnpackedArray:
-            break;
-        default:
-            return type;
+    if (t.kind == Type::Kind::UnpackedArray) {
+        t.element = with_z(t.element, may_z, leaf);
+        return put(t);
     }
-    t.element = with_z(t.element, may_z);
-    return put(t);
+    if (t.kind == Type::Kind::Struct && !t.is_packed) {
+        std::vector<Ref> members;
+        for (size_t k = 0; k < struct_fields(t.fields_id).size(); ++k) {
+            members.push_back(with_z(struct_fields(t.fields_id)[k].type, may_z, leaf));
+        }
+        return struct_variant(type, std::move(members));
+    }
+    return leaf_with_z(type, may_z[leaf++] != 0);
+}
+
+Ref InternPool::leaf_with_z(Ref type, bool may_z) {
+    Type t = std::get<Type>(get(type));
+    if (t.kind == Type::Kind::Logic || t.kind == Type::Kind::LogicNeverZ) {
+        return may_z ? logic_type : put(Type{ .kind = Type::Kind::LogicNeverZ });
+    }
+    if (t.kind == Type::Kind::PackedArray || t.kind == Type::Kind::Struct) {
+        t.element = leaf_with_z(t.element, may_z);
+        return put(t);
+    }
+    return type;
+}
+
+// The struct type `type`, or the variant of it, whose members have the types `members`.
+Ref InternPool::struct_variant(Ref type, std::vector<Ref> members) {
+    const auto known    = z_declared_.find(static_cast<uint32_t>(type));
+    const Ref  declared = known != z_declared_.end() ? known->second : type;
+    Type       t        = std::get<Type>(get(declared));
+    const auto fields   = struct_fields(t.fields_id);
+    if (std::ranges::equal(fields, members, {}, &Field::type)) {
+        return declared;
+    }
+    const auto [it, fresh] = z_variants_.try_emplace({ declared, members }, Ref::Invalid);
+    if (fresh) {
+        std::vector<std::string> names; // copies: the new rows add to the name arena
+        for (const Field& f : fields) {
+            names.emplace_back(field_name(f));
+        }
+        std::vector<FieldRow> rows;
+        for (size_t k = 0; k < fields.size(); ++k) {
+            rows.push_back({ names[k], members[k], fields[k].bit_offset, fields[k].is_signed });
+        }
+        t.fields_id = intern_struct_fields(std::move(rows));
+        it->second  = put(t);
+        z_declared_.emplace(static_cast<uint32_t>(it->second), declared);
+    }
+    return it->second;
 }
 
 uint32_t InternPool::intern_struct_fields(std::vector<FieldRow> rows) {

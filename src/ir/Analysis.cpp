@@ -16,6 +16,7 @@
 #include "Module.h"
 #include "TypeModel.h"
 #include "Typing.h"
+#include "ZLeaves.h"
 
 namespace clotho::ir {
 
@@ -656,14 +657,18 @@ struct Structural {
 struct ValueSweep {
     struct FnState {
         const Function*      func = nullptr;
-        std::vector<uint8_t> param_z, param_x;
-        std::vector<uint8_t> local_z, local_x;
-        uint8_t              result_z = 0;
+        // may-z of what a scalar formal is passed; an aggregate goes to the leaves of its
+        // local.
+        std::vector<uint8_t> param_z;
+        std::vector<uint8_t> param_x;
+        std::vector<uint8_t> local_x;
         uint8_t              result_x = 0;
     };
 
     const Module&        m;
-    std::vector<uint8_t> sig_z;
+    // may-z is kept for each leaf of the storage, may-x for a whole variable.
+    ZLeaves              leaves;
+    std::vector<uint8_t> leaf_z = std::vector<uint8_t>(leaves.size(), 0);
     std::vector<uint8_t> sig_x;
     std::vector<FnState> fns;
     // For each member of an interface a virtual interface handle can reach, the
@@ -809,22 +814,73 @@ struct ValueSweep {
         }
     }
 
-    // May-z of the storage behind an lvalue. Unknown leaves are conservatively z.
+    FunctionId id_of(const FnState& fn) const {
+        return static_cast<FunctionId>(static_cast<uint32_t>(&fn - fns.data()));
+    }
+
+    ZLeaves::Range place(const Ir& ir, const FnState* fn, Index lv) const {
+        return leaves.place(ir, fn != nullptr ? std::optional(id_of(*fn)) : std::nullopt, lv);
+    }
+
+    bool any_z(ZLeaves::Range r) const {
+        return std::any_of(
+          leaf_z.begin() + r.first, leaf_z.begin() + r.first + r.count, [](uint8_t z) { return z != 0; });
+    }
+
+    // A leaf of a type without z never holds one.
+    void mark_z(uint32_t leaf) {
+        if (leaves.four_state(leaf)) {
+            mark(leaf_z[leaf]);
+        }
+    }
+    void mark_z(ZLeaves::Range r) {
+        for (uint32_t k = 0; k < r.count; ++k) {
+            mark_z(r.first + k);
+        }
+    }
+
+    // A copy of the whole of `src` into `dst`, leaf by leaf. `unknown`: whether a source that
+    // is no variable can hold z.
+    void copy_z(ZLeaves::Range dst, ZLeaves::Range src, bool unknown) {
+        if (src.kind == ZLeaves::Range::Kind::Variable && src.count == dst.count) {
+            for (uint32_t k = 0; k < src.count; ++k) {
+                if (leaf_z[src.first + k] != 0) {
+                    mark_z(dst.first + k);
+                }
+            }
+        } else if (unknown) {
+            mark_z(dst);
+        }
+    }
+
+    // The z of a call's arguments: what the actuals pass in, and what the formals copy or, by
+    // reference, write back.
+    void call_z(const Ir& ir, const FnState* fn, FunctionId callee_id, std::span<const Index> args) {
+        const Function& callee = m.function(callee_id);
+        FnState&        cs     = fns[static_cast<uint32_t>(callee_id)];
+        for (size_t k = 0; k < args.size(); ++k) {
+            const ArgDir         dir    = callee.arg_dirs.empty() ? ArgDir::In : callee.arg_dirs[k];
+            const ZLeaves::Range formal = leaves.local(callee_id, k);
+            if (types::is_aggregate(m.pool, callee.param_types[k])) {
+                if (dir != ArgDir::Out) {
+                    copy_z(formal, place(ir, fn, args[k]), storage_z(ir, fn, args[k]));
+                }
+            } else if (dir == ArgDir::In ? z_of(args[k]) != 0 : dir != ArgDir::Out && storage_z(ir, fn, args[k])) {
+                mark(cs.param_z[k]);
+            }
+            if (dir != ArgDir::In) {
+                copy_z(place(ir, fn, args[k]), formal, any_z(formal));
+            }
+        }
+    }
+
+    // May-z of the storage behind an lvalue. What no leaf stands for is conservatively z.
     bool storage_z(const Ir& ir, const FnState* fn, Index lv) const {
         if (const std::optional<Ref> elem = heap_element(ir, lv)) {
             return types::has_four_state_leaf(m.pool, *elem);
         }
-        const Index root = lvalue_root(ir, lv).root;
-        switch (ir.tag(root)) {
-            case Inst::Tag::Signal:
-                return sig_z[static_cast<uint32_t>(ir.payload(root).signal)] != 0;
-            case Inst::Tag::Local:
-                return fn == nullptr || fn->local_z[ir.payload(root).local.index] != 0;
-            case Inst::Tag::Call:
-                return fns[static_cast<uint32_t>(ir.extra_data<CallInfo>(ir.payload(root).extra).func)].result_z != 0;
-            default:
-                return true;
-        }
+        const ZLeaves::Range r = place(ir, fn, lv);
+        return r.kind != ZLeaves::Range::Kind::Variable || any_z(r);
     }
 
     bool storage_x(const Ir& ir, const FnState* fn, Index lv) const {
@@ -848,13 +904,13 @@ struct ValueSweep {
         if (!rhs_z && !rhs_x) {
             return;
         }
+        if (rhs_z) {
+            mark_z(place(ir, fn, lhs));
+        }
         const Index root = lvalue_root(ir, lhs).root;
         switch (ir.tag(root)) {
             case Inst::Tag::Signal: {
                 const auto s = static_cast<uint32_t>(ir.payload(root).signal);
-                if (rhs_z) {
-                    mark(sig_z[s]);
-                }
                 if (rhs_x) {
                     mark(sig_x[s]);
                 }
@@ -863,9 +919,6 @@ struct ValueSweep {
             case Inst::Tag::Local:
                 if (fn != nullptr) {
                     const uint32_t l = ir.payload(root).local.index;
-                    if (rhs_z) {
-                        mark(fn->local_z[l]);
-                    }
                     if (rhs_x) {
                         mark(fn->local_x[l]);
                     }
@@ -874,10 +927,8 @@ struct ValueSweep {
             case Inst::Tag::IfaceSignal: {
                 // The member's representative signal; the vif join spreads the bits
                 // to every instance the handle may name.
-                const auto s = static_cast<uint32_t>(ir.extra_data<IfaceMember>(ir.payload(root).op_extra.extra).signal);
-                if (rhs_z) {
-                    mark(sig_z[s]);
-                }
+                const auto s =
+                  static_cast<uint32_t>(ir.extra_data<IfaceMember>(ir.payload(root).op_extra.extra).signal);
                 if (rhs_x) {
                     mark(sig_x[s]);
                 }
@@ -968,7 +1019,7 @@ struct ValueSweep {
                     val_x[raw] = constant_has(p.ref, /*want_z=*/false);
                     break;
                 case Inst::Tag::Signal:
-                    val_z[raw] = sig_z[static_cast<uint32_t>(p.signal)];
+                    val_z[raw] = any_z(leaves.signal(p.signal)) ? 1 : 0;
                     val_x[raw] = sig_x[static_cast<uint32_t>(p.signal)] |
                                  (preinit && types::has_four_state_leaf(m.pool, m.signal(p.signal).type) ? 1 : 0);
                     break;
@@ -987,7 +1038,7 @@ struct ValueSweep {
                     val_x[raw] = fn != nullptr ? fn->param_x[p.arg.position] : 1;
                     break;
                 case Inst::Tag::Local:
-                    val_z[raw] = fn != nullptr ? fn->local_z[p.local.index] : 1;
+                    val_z[raw] = fn == nullptr || any_z(leaves.local(id_of(*fn), p.local.index)) ? 1 : 0;
                     val_x[raw] = fn != nullptr ? fn->local_x[p.local.index] : 1;
                     break;
 
@@ -1009,7 +1060,12 @@ struct ValueSweep {
                       (select_in_range(p.op_extra.op, static_cast<int32_t>(ps.lsb), ps.msb - ps.lsb + 1) ? 0 : 1);
                     break;
                 }
-                case Inst::Tag::MemberSelect:
+                case Inst::Tag::MemberSelect: {
+                    const ZLeaves::Range r = place(ir, fn, i);
+                    val_z[raw]             = r.kind == ZLeaves::Range::Kind::Variable ? any_z(r) : z_of(p.op_extra.op);
+                    val_x[raw]             = operand_x(ir, i);
+                    break;
+                }
                 case Inst::Tag::ArrSlice:
                     val_z[raw] = z_of(p.op_extra.op);
                     val_x[raw] = operand_x(ir, i);
@@ -1132,7 +1188,11 @@ struct ValueSweep {
                     // An invalid source select (an out-of-range or x index, LRM 7.4.5)
                     // copies the type's power-on image, which is x for a 4-state leaf.
                     const auto info = ir.extra_data<AggCopyInfo>(p.op_extra.extra);
-                    store_into(ir, fn, p.op_extra.op, storage_z(ir, fn, info.src),
+                    copy_z(place(ir, fn, p.op_extra.op), place(ir, fn, info.src), storage_z(ir, fn, info.src));
+                    store_into(ir,
+                               fn,
+                               p.op_extra.op,
+                               /*rhs_z=*/false,
                                storage_x(ir, fn, info.src) || may_be_invalid(ir, info.src));
                     val_x[raw] = 0;
                     break;
@@ -1363,8 +1423,11 @@ struct ValueSweep {
 
                 case Inst::Tag::Ret:
                     if (fn != nullptr) {
-                        if (z_of(p.unary) != 0) {
-                            mark(fn->result_z);
+                        const ZLeaves::Range result = leaves.result(id_of(*fn));
+                        if (types::is_aggregate(m.pool, fn->func->return_type)) {
+                            copy_z(result, place(ir, fn, p.unary), storage_z(ir, fn, p.unary));
+                        } else if (z_of(p.unary) != 0) {
+                            mark_z(result);
                         }
                         if (x_of(p.unary) != 0) {
                             mark(fn->result_x);
@@ -1386,26 +1449,21 @@ struct ValueSweep {
                     for (size_t k = 0; k < args.size(); ++k) {
                         const ArgDir dir = callee.arg_dirs.empty() ? ArgDir::In : callee.arg_dirs[k];
                         if (dir == ArgDir::In) {
-                            if (z_of(args[k]) != 0) {
-                                mark(cs.param_z[k]);
-                            }
                             if (x_of(args[k]) != 0) {
                                 mark(cs.param_x[k]);
                             }
                         }
                         if (dir == ArgDir::Inout || dir == ArgDir::Ref) {
-                            if (storage_z(ir, fn, args[k])) {
-                                mark(cs.param_z[k]);
-                            }
                             if (storage_x(ir, fn, args[k])) {
                                 mark(cs.param_x[k]);
                             }
                         }
                         if (dir != ArgDir::In) {
-                            store_into(ir, fn, args[k], cs.local_z[k] != 0, cs.local_x[k] != 0);
+                            store_into(ir, fn, args[k], /*rhs_z=*/false, cs.local_x[k] != 0);
                         }
                     }
-                    val_z[raw] = cs.result_z;
+                    call_z(ir, fn, ci.func, args);
+                    val_z[raw] = any_z(leaves.result(ci.func)) ? 1 : 0;
                     val_x[raw] = cs.result_x;
                     break;
                 }
@@ -1441,25 +1499,20 @@ struct ValueSweep {
                         // formal reads the actual's storage on entry and writes any
                         // x/z it produces straight back (live), like an inout.
                         if (dir == ArgDir::In) {
-                            if (z_of(args[k]) != 0) {
-                                mark(cs.param_z[k]);
-                            }
                             if (x_of(args[k]) != 0) {
                                 mark(cs.param_x[k]);
                             }
                         }
                         if (dir == ArgDir::Inout || dir == ArgDir::Ref) {
-                            if (storage_z(ir, fn, args[k])) {
-                                mark(cs.param_z[k]);
-                            }
                             if (storage_x(ir, fn, args[k])) {
                                 mark(cs.param_x[k]);
                             }
                         }
                         if (dir != ArgDir::In) {
-                            store_into(ir, fn, args[k], cs.local_z[k] != 0, cs.local_x[k] != 0);
+                            store_into(ir, fn, args[k], /*rhs_z=*/false, cs.local_x[k] != 0);
                         }
                     }
+                    call_z(ir, fn, ti.func, args);
                     val_x[raw] = 0;
                     break;
                 }
@@ -2376,8 +2429,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     facts.vif_reachable = vif_reachable(m);
 
     // ---- Value lattices, iterated to fixpoint. ----
-    ValueSweep vs{ .m = m };
-    vs.sig_z.assign(nsig, 0);
+    ValueSweep vs{ .m = m, .leaves = ZLeaves(m) };
     vs.sig_x.assign(nsig, 0);
     vs.vif_sets = vif_member_sets(m);
     std::vector<std::vector<ValueType>> proc_types(nproc);
@@ -2392,7 +2444,6 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         vs.fns[f].func     = &fn;
         vs.fns[f].param_z.assign(fn.param_types.size(), 0);
         vs.fns[f].param_x.assign(fn.param_types.size(), 0);
-        vs.fns[f].local_z.assign(fn.local_types.size(), 0);
         vs.fns[f].local_x.assign(fn.local_types.size(), 0);
         // Power-on x of a frame local: the backend sets every frame slot to its
         // type default on entry (init_frame; x for a 4-state leaf, LRM 6.8 Table
@@ -2418,12 +2469,12 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
             // produce x/z on any 4-state return / output / inout -- otherwise
             // elision drops the plane of a DPI logic result.
             if (fn.return_type != m.pool.void_type && types::has_four_state_leaf(m.pool, fn.return_type)) {
-                vs.fns[f].result_z = 1;
+                vs.mark_z(vs.leaves.result(static_cast<FunctionId>(f)));
                 vs.fns[f].result_x = 1;
             }
             for (size_t k = 0; k < fn.param_types.size(); ++k) {
                 if (types::has_four_state_leaf(m.pool, fn.param_types[k])) {
-                    vs.fns[f].local_z[k] = 1;
+                    vs.mark_z(vs.leaves.local(static_cast<FunctionId>(f), k));
                     vs.fns[f].local_x[k] = 1;
                 }
             }
@@ -2514,7 +2565,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
             continue;
         }
         if (facts.undriven[i] || !facts.undriven_mask(static_cast<Signal>(i)).empty()) {
-            vs.sig_z[i] = 1;
+            vs.mark_z(vs.leaves.signal(static_cast<Signal>(i)));
         }
     }
 
@@ -2529,7 +2580,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         ImageUnknown             bits;
         scan_image(m, s.type, image, bits);
         if (bits.z) {
-            vs.sig_z[i] = 1;
+            vs.mark_z(vs.leaves.signal(static_cast<Signal>(i)));
         }
         if (bits.x) {
             vs.sig_x[i] = 1;
@@ -2570,7 +2621,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         for (ValueSweep::FnState& fs : vs.fns) {
             for (size_t k = 0; k < fs.param_z.size(); ++k) {
                 if (fs.param_z[k] != 0) {
-                    vs.mark(fs.local_z[k]);
+                    vs.mark_z(vs.leaves.local(vs.id_of(fs), k));
                 }
                 if (fs.param_x[k] != 0) {
                     vs.mark(fs.local_x[k]);
@@ -2580,28 +2631,27 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         // A write through a handle, or by a body reached through one, names the
         // representative instance: what one instance of a member may hold, all may.
         for (const std::vector<Signal>& set : vs.vif_sets) {
-            uint8_t x = 0, z = 0;
+            uint8_t x = 0;
             for (const Signal s : set) {
                 x |= vs.sig_x[static_cast<uint32_t>(s)];
-                z |= vs.sig_z[static_cast<uint32_t>(s)];
+                const ZLeaves::Range one = vs.leaves.signal(s), first = vs.leaves.signal(set.front());
+                vs.copy_z(first, one, /*unknown=*/true);
+                vs.copy_z(one, first, /*unknown=*/true);
             }
             for (const Signal s : set) {
                 if (x != 0) {
                     vs.mark(vs.sig_x[static_cast<uint32_t>(s)]);
-                }
-                if (z != 0) {
-                    vs.mark(vs.sig_z[static_cast<uint32_t>(s)]);
                 }
             }
         }
         sweep_all();
     } while (vs.changed);
 
-    facts.may_z = { vs.sig_z.begin(), vs.sig_z.end() };
-    facts.may_x = { vs.sig_x.begin(), vs.sig_x.end() };
-    for (const ValueSweep::FnState& fs : vs.fns) {
-        facts.function_z.push_back({ { fs.local_z.begin(), fs.local_z.end() }, fs.result_z != 0 });
+    for (uint32_t i = 0; i < nsig; ++i) {
+        facts.may_z.push_back(vs.any_z(vs.leaves.signal(static_cast<Signal>(i))));
     }
+    facts.leaf_z = { vs.leaf_z.begin(), vs.leaf_z.end() };
+    facts.may_x  = { vs.sig_x.begin(), vs.sig_x.end() };
 
     // One more pass at the fixpoint changes no storage bit; it leaves each body's
     // per-instruction bits behind to keep.

@@ -95,6 +95,21 @@ std::string function_z(const ir::Module& m, std::string_view name) {
     return {};
 }
 
+// A letter per member of the struct a signal holds: 'z' with room for z and '-' without.
+std::string members_with_z(const ir::Module& m, std::string_view name) {
+    for (const ir::SignalInfo& s : m.signals()) {
+        if (s.name == name) {
+            std::string out;
+            for (const ir::Field& f : m.pool.struct_fields(std::get<ir::Type>(m.pool.get(s.type)).fields_id)) {
+                out += m.pool.layout(f.type).may_z ? 'z' : '-';
+            }
+            return out;
+        }
+    }
+    FAIL("no signal named ", name);
+    return {};
+}
+
 // JIT-run a module and return what it wrote to stdout.
 std::string run_capture(std::string_view source) {
     const LowerResult r = lower_text(source);
@@ -307,6 +322,45 @@ endmodule
     CHECK(function_z(m, "bump").front() == '-');
     CHECK(function_z(m, "release_bus").front() == 'z');
     CHECK(run_capture(source) == "3e zz 42 zz\n");
+}
+
+// Each member has its own answer, and variables of one struct type can differ. A whole copy, or
+// an argument passed by address, makes two variables agree member by member.
+TEST_CASE("a struct member is stored with z only where a z can reach it") {
+    constexpr std::string_view source = R"(
+module t;
+  typedef struct { logic [7:0] data; logic [7:0] bus; } pkt_t;
+  typedef struct { pkt_t p; logic [7:0] tag; } env_t;
+  pkt_t a, b, c, queued, last;
+  env_t e;
+  pkt_t q[$];
+  function automatic pkt_t mk(input logic [7:0] d); pkt_t r; r.data = d; r.bus = d + 1; return r; endfunction
+  function automatic void drop(ref env_t v); v.p.bus = 8'bz; v.tag = 8'h33; endfunction
+  initial begin
+    a.data = 8'h11; a.bus = 8'h12;
+    b = a;
+    c.data = 8'h21; c.bus = 8'bz;
+    e.p = '{8'h31, 8'h32};
+    drop(e);
+    queued = mk(8'h41);
+    q.push_back(queued);
+    last = q[0];
+    a.data <= 8'h13;
+    #1 $display("%h %h %h %h %h %h", a.data, b.bus, c.data, c.bus, b == a, c === c);
+    $display("%h %h %h %h %h", e.p.data, e.p.bus, e.tag, last.data, last.bus);
+  end
+endmodule
+)";
+    const LowerResult          r      = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    ir::Module& m = *r.module;
+    ir::mark_never_z(m, ir::analyze(m), /*elide=*/true);
+    CHECK(members_with_z(m, "a") == "--");
+    CHECK(members_with_z(m, "b") == "--");
+    CHECK(members_with_z(m, "c") == "-z");
+    // The queue's elements always have room for z, and a whole struct is copied into it.
+    CHECK(members_with_z(m, "queued") == "zz");
+    CHECK(run_capture(source) == "13 12 21 zz 0 1\n31 zz 33 41 42\n");
 }
 
 TEST_CASE("z rides through transparent ops") {
