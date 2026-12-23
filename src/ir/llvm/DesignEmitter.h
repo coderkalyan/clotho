@@ -160,9 +160,6 @@ private:
 
     void nba_classify();
 
-    // The plan for the target `lv` of an undelayed nonblocking assignment.
-    const NbaLeaf& nba_leaf(const Ir& ir, Index lv) const;
-
     const SignalSlot& slot_of(Signal s) const;
 
     llvm::Constant* storage_address(const SignalSlot& s);

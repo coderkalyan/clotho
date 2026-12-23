@@ -725,9 +725,9 @@ protected:
     };
     // LRM 10.6.2. Keyed on cur_seg_epoch_.
     struct BlockSig {
-        Signal                 sig;
-        std::vector<BlockLeaf> leaves; // ascending
-        NbaHold                hold;
+        Signal                          sig;
+        llvm::SmallVector<BlockLeaf, 1> leaves; // ascending; one for a packed variable
+        NbaHold                         hold;
     };
     struct BlockCommit {
         std::vector<BlockSig> sigs;                           // targets, in first-store order

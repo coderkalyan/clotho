@@ -410,22 +410,24 @@ void BodyEmitter::lower_inst(Index i) {
             // Staged handles stay rooted across any collection before commit.
             emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
             assert(lv.is_signal && "a nonblocking assignment targets a signal");
-            const bool shadow = design_.nba_leaf(*ir_, lv_i).route == NbaRoute::Shadow;
-            // The commit tests the force state: a block's in the writer's instance, a record's in the
-            // instance that holds the member.
-            if (gated && !design_.slot_of(lv.sig).vif_rec &&
-                (!shadow || lv.is_agg || design_.is_intra_target(lv.sig) ||
-                 ir_->tag(ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).force_site) != Inst::Tag::Signal)) {
+            const uint32_t leaf   = design_.nba_.leaf_of(*ir_, lv_i);
+            const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
+            // The commit tests the force state: a block's in the writer's instance, the record's of a
+            // packed member a handle writes in the instance that holds it. No other commit does.
+            if (gated && (lv.is_agg || (!design_.slot_of(lv.sig).vif_rec &&
+                                        (!shadow || design_.is_intra_target(lv.sig) ||
+                                         ir_->tag(ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).force_site) !=
+                                           Inst::Tag::Signal)))) {
                 throw BackendError{ ErrorReason::Internal,
-                                    "internal: a gated nonblocking assignment does not commit through "
-                                    "its block" };
+                                    "internal: a gated nonblocking assignment whose commit does not test the "
+                                    "force state" };
             }
             lv.when_valid(b_, [&](const LValue& v) {
                 if (shadow) {
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
                     // segment: never inside a conditional when_valid arm.
                     assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
-                    lower_store_nb(v, rhs, design_.nba_.leaf_of(*ir_, lv_i), gated ? nba_hold_of(*ir_, i) : NbaHold{});
+                    lower_store_nb(v, rhs, leaf, gated ? nba_hold_of(*ir_, i) : NbaHold{});
                 } else if (v.is_agg) {
                     emit_agg_nba(v, rhs);
                 } else {

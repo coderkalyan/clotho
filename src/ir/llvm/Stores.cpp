@@ -140,7 +140,7 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
             queue(string_nba_sigs_, t.sig);
             continue;
         }
-        if (nba_leaf(ir, lv_idx).route == NbaRoute::Shadow) {
+        if (nba_.of(t.sig)[nba_.leaf_of(ir, lv_idx)].route == NbaRoute::Shadow) {
             continue;
         }
         queue(slots_[static_cast<uint32_t>(t.sig)].is_agg ? agg_nba_sigs_ : array_nba_sigs_, t.sig);
@@ -153,10 +153,6 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
             }
         }
     }
-}
-
-const NbaLeaf& DesignEmitter::nba_leaf(const Ir& ir, Index lv) const {
-    return nba_.of(nba_target(ir, lv).sig)[nba_.leaf_of(ir, lv)];
 }
 
 // Must run after the slots' shapes are known, which say whether a record is an array's or a struct's.
