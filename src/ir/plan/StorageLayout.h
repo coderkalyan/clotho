@@ -7,6 +7,7 @@
 #include <bit>
 #include <cassert>
 #include <cstdint>
+#include <map>
 #include <span>
 #include <utility>
 #include <vector>
@@ -140,6 +141,9 @@ public:
     // Of a variable of type `type`. A class or an event is its handle.
     Extent extent(Ref type);
 
+    // One number for all types whose variables have the same parts at the same offsets.
+    uint32_t shape(Ref type);
+
     // Of a packed or real type, or a handle.
     FieldLayout planes(Ref type) const;
 
@@ -175,7 +179,9 @@ private:
     Extent compute(Ref type);
 
     const InternPool&                                pool_;
-    ankerl::unordered_dense::map<uint32_t, Extent> extents_;
+    ankerl::unordered_dense::map<uint32_t, Extent>   extents_;
+    ankerl::unordered_dense::map<uint32_t, uint32_t> shape_of_;
+    std::map<std::vector<uint32_t>, uint32_t>        shapes_;
     // Segmented: members() hands out references.
     ankerl::unordered_dense::segmented_map<uint32_t, MemberLayout> members_;
 };

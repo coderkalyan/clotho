@@ -60,13 +60,6 @@ uint32_t Emitter::element_of(const llvm::StructType* st, uint32_t field) const {
     return decls_.storage.at(st).element_of[field];
 }
 
-uint64_t Emitter::element_offset(const llvm::StructType* st, uint32_t element) const {
-    const StorageStruct& s  = decls_.storage.at(st);
-    const auto           it = std::ranges::lower_bound(s.element_of, element);
-    assert(it != s.element_of.end() && *it == element && "a field, not a gap");
-    return s.layout.offset(static_cast<uint32_t>(it - s.element_of.begin()));
-}
-
 llvm::Constant* Emitter::storage_const(llvm::StructType* st, llvm::ArrayRef<llvm::Constant*> fields) const {
     const StorageStruct& s = decls_.storage.at(st);
     assert(fields.size() == s.layout.size() && "a value for each field");
@@ -193,87 +186,8 @@ bool Emitter::is_assoc_type(Ref type) const {
     return types::is_assoc(mod_.pool, type);
 }
 
-// State struct for one instance scope: its own signals, not its children's. Struct types are
-// deduplicated per module definition: instances of one unit share one identified type. Local nets (sched_state_.local_net) are excluded:
-// their path is a def-local index past the struct's last field.
-void DesignEmitter::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
-    const std::span<const Signal> defined = tree_[aid].signals;
-    const auto dropped = [&](uint32_t si) { return si < sched_state_.local_net.size() && sched_state_.local_net[si] != 0; };
-    StorageStruct fields;
-    // Fields by alignment, widest first, declaration order within a class,
-    // so the struct carries no padding between slots. Every access goes through
-    // the field path, so only the order moves; the order depends only on the
-    // types, so twins of a unit agree.
-    std::vector<Extent> extents;
-    extents.reserve(defined.size());
-    for (const Signal sig : defined) {
-        extents.push_back(storage_.extent(slot_of(sig).ir_type));
-    }
-    std::vector<uint32_t> order(defined.size());
-    std::iota(order.begin(), order.end(), 0u);
-    std::stable_sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) { return extents[x].align > extents[y].align; });
-    for (const uint32_t k : order) {
-        const auto si = static_cast<uint32_t>(defined[k]);
-        if (dropped(si)) {
-            continue;
-        }
-        slots_[si].path = { fields.add(extents[k], slots_[si].storage_ty) };
-    }
-    // Waiter-list heads for `@(edge vif.sig)` (LRM 25.9). One per (member, edge)
-    // waited on, in the definition's own state struct, shaped like an event object.
-    static_assert(kEventObjectExtent == Extent{ sizeof(rt_event), alignof(rt_event) });
-    anchors_[aid].vif_head_base = static_cast<uint32_t>(fields.elements.size());
-    for (const Signal sig : defined) {
-        const auto si = static_cast<uint32_t>(sig);
-        for (uint32_t e = 0; e < 3; ++e) {
-            if (facts_.vif_wait[si][e]) {
-                vif_head_ord_[si][e] = fields.add(kEventObjectExtent, event_obj_ty()) - anchors_[aid].vif_head_base;
-            }
-        }
-    }
-    bool     any_handle = false;
-    uint32_t nflags     = 0;
-    for (const Signal sig : defined) {
-        SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
-        any_handle    = any_handle || queries_->reaches_class_handle(s.ir_type);
-        nflags += assign_gc_flags(s, nflags);
-    }
-    const uint32_t cards_field = add_gc_cards(fields, any_handle);
-    anchors_[aid].cards_field  = cards_field;
-    anchors_[aid].flags_field  = add_gc_flags(fields, nflags);
-
-    llvm::StructType* ty = nullptr;
-    for (const auto& [def, flds, t] : def_types_) {
-        if (def == scope.def_name && flds == fields.elements) {
-            ty = t;
-            break;
-        }
-    }
-    if (ty == nullptr) {
-        std::vector<llvm::Type*> elements = fields.elements;
-        ty = storage_struct(std::move(fields), scope.def_name + ".state");
-        def_types_.emplace_back(scope.def_name, std::move(elements), ty);
-    }
-    anchors_[aid].ty = ty;
-    // Dropped signals, numbered past the last field in declaration order.
-    uint32_t next = ty->getNumElements();
-    for (const Signal sig : defined) {
-        if (dropped(static_cast<uint32_t>(sig))) {
-            slots_[static_cast<uint32_t>(sig)].path = { next++ };
-        }
-    }
-}
-
-bool DesignEmitter::slot_dropped(const SignalSlot& s) const {
-    return s.anchor != SignalSlot::no_anchor && !s.path.empty() &&
-           s.path.front() >= anchors_[s.anchor].ty->getNumElements();
-}
-
-// Builds the design's state types: per-signal slot / storage types, one struct per
-// module definition (own signals only), and the root `%clotho.state`. The NBA shadow
-// is a separate global, not part of any definition struct: staging is a backend
-// artifact, not part of a module's declared state.
-void DesignEmitter::build_state_types() {
+// What each signal is, before anything is known of where it lies.
+void DesignEmitter::build_slots() {
     const auto sigs = mod_.signals();
     slots_.resize(sigs.size());
     anchors_.reserve(tree_.size());
@@ -292,7 +206,6 @@ void DesignEmitter::build_state_types() {
 
     // An undriven 4-state net powers up z (LRM 6.6); a partially-driven net uses this mask.
     const std::vector<bool>& undriven = facts_.undriven;
-    vif_head_ord_.assign(sigs.size(), { ~0u, ~0u, ~0u }); // before any build_scope_struct
     uniform_.assign(sigs.size(), 0);
 
     for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -363,17 +276,58 @@ void DesignEmitter::build_state_types() {
             slot.elem_count = array_leaf_count(sigs[i].type);
         }
     }
+}
 
-    StorageStruct root_fields;
-    for (const uint32_t a : tree_.bottom_up()) {
-        build_scope_struct(tree_[a].decl, a);
+llvm::StructType* DesignEmitter::region_ty(const StateRegion& region, const std::string& name) {
+    static_assert(kEventObjectExtent == Extent{ sizeof(rt_event), alignof(rt_event) });
+    static_assert(kGcCardShift == RT_GC_CARD_SHIFT && kGcFlagShift == RT_GC_CFLAG_SHIFT);
+    std::vector<llvm::Type*> types;
+    types.reserve(region.fields.size());
+    for (const Ref type : region.types) {
+        types.push_back(agg_storage_ty(type));
     }
-    for (uint32_t i = 0; i < sigs.size(); ++i) {
-        if (slots_[i].anchor == SignalSlot::no_anchor) {
-            slots_[i].path = { root_fields.add(storage_.extent(slots_[i].ir_type), slots_[i].storage_ty) };
+    if (region.heads != 0) {
+        types.insert(types.end(), region.heads, event_obj_ty());
+    }
+    for (const uint32_t bytes : { region.cards, region.flags }) {
+        if (bytes != StateRegion::none) {
+            types.push_back(llvm::ArrayType::get(b_.getInt8Ty(), region.fields.field(bytes).bytes));
         }
     }
+    return storage_struct(region.fields, types, name);
+}
 
+const StateRegion& DesignEmitter::region_of(uint32_t anchor) const {
+    return anchor == SignalSlot::no_anchor ? layout_->root() : layout_->regions()[layout_->region_of(anchor)];
+}
+
+// The state structs: one per region, named for the definition, and the root `%clotho.state`. The
+// NBA shadow is a separate global, not part of any of them: staging is a backend artifact, not
+// part of a module's declared state.
+void DesignEmitter::build_state_types() {
+    std::vector<llvm::StructType*> types;
+    types.reserve(layout_->regions().size());
+    for (const StateRegion& region : layout_->regions()) {
+        types.push_back(region_ty(region, tree_[region.instance].decl.def_name + ".state"));
+    }
+    for (uint32_t a = 0; a < anchors_.size(); ++a) {
+        anchors_[a].ty = types[layout_->region_of(a)];
+    }
+    build_shadow_types();
+    state_ty_ = region_ty(layout_->root(), "clotho.state");
+    for (uint32_t i = 0; i < slots_.size(); ++i) {
+        SignalSlot& slot = slots_[i];
+        slot.stored      = layout_->stored(Signal{ i });
+        slot.field       = layout_->field(Signal{ i });
+        slot.cflag_base  = layout_->flag(Signal{ i });
+        if (slot.stored) {
+            slot.element = element_of(slot.anchor == SignalSlot::no_anchor ? state_ty_ : anchors_[slot.anchor].ty, slot.field);
+        }
+    }
+}
+
+void DesignEmitter::build_shadow_types() {
+    const auto sigs = mod_.signals();
     // Shadow staging fields for NBA targets. Per-scope fields go into per-definition
     // sub-structs so sh_* indices are def-local and twin instances stage through
     // identical constants.
@@ -452,71 +406,6 @@ void DesignEmitter::build_state_types() {
             shadow_ty_ = llvm::StructType::create(ctx_, sf, "clotho.nba.shadow");
         }
     }
-
-    {
-        bool     any_handle = false;
-        uint32_t nflags     = 0;
-        for (uint32_t i = 0; i < sigs.size(); ++i) {
-            if (slots_[i].anchor != SignalSlot::no_anchor) {
-                continue;
-            }
-            any_handle = any_handle || queries_->reaches_class_handle(slots_[i].ir_type);
-            nflags += assign_gc_flags(slots_[i], nflags);
-        }
-        root_cards_field_ = add_gc_cards(root_fields, any_handle);
-        root_flags_field_ = add_gc_flags(root_fields, nflags);
-    }
-    state_ty_ = storage_struct(std::move(root_fields), "clotho.state");
-}
-
-// A region that holds a class handle gets one byte of dirty flag for each
-// RT_GC_CARD_BYTES of what precedes them, so the card of any place is at a
-// constant offset from the region's base.
-uint32_t Emitter::add_gc_cards(StorageStruct& fields, bool any_handle) {
-    if (!any_handle) {
-        return Anchor::no_cards;
-    }
-    const uint64_t end = fields.layout.end();
-    assert(end != 0 && "a region that holds a handle has a field");
-    assert(end < UINT32_MAX / 2 && "a state region is smaller than 2 GiB");
-    const uint64_t ncards = ((end - 1) >> RT_GC_CARD_SHIFT) + 1;
-    return fields.add({ ncards, 1 }, llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx_), ncards));
-}
-
-uint32_t DesignEmitter::gc_cards_field(const SignalSlot& s) const {
-    const uint32_t field = s.anchor == SignalSlot::no_anchor ? root_cards_field_ : anchors_[s.anchor].cards_field;
-    assert(field != Anchor::no_cards && "a signal that holds a handle is in a region with card bytes");
-    return field;
-}
-
-uint32_t DesignEmitter::gc_flags_field(const SignalSlot& s) const {
-    const uint32_t field = s.anchor == SignalSlot::no_anchor ? root_flags_field_ : anchors_[s.anchor].flags_field;
-    assert(field != Anchor::no_flags && s.cflag_base != SignalSlot::no_flags &&
-           "a signal that holds a container of handles is in a region with flag bytes");
-    return field;
-}
-
-// The container flag bytes follow the card bytes, so the two arrays are one run: the table
-// says where the flags start by the cards' end (gc_roots_global asserts it).
-uint32_t Emitter::add_gc_flags(StorageStruct& fields, uint32_t nflags) {
-    if (nflags == 0) {
-        return Anchor::no_flags;
-    }
-    assert(!fields.elements.empty() && fields.elements.back()->isArrayTy() && "the flag bytes follow the card bytes");
-    return fields.add({ nflags, 1 }, llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx_), nflags));
-}
-
-uint32_t DesignEmitter::assign_gc_flags(SignalSlot& s, uint32_t first) {
-    if (!holds_gc_container(s.ir_type)) {
-        return 0;
-    }
-    const uint64_t bytes = storage_.extent(s.ir_type).bytes;
-    s.cflag_base         = first;
-    return static_cast<uint32_t>((bytes + RT_GC_CFLAG_BYTES - 1) >> RT_GC_CFLAG_SHIFT);
-}
-
-bool DesignEmitter::holds_gc_container(Ref type) {
-    return types::any_leaf(mod_.pool, type, [&](Ref leaf) { return is_gc_container(leaf); });
 }
 
 const SignalSlot& DesignEmitter::slot_of(Signal s) const {
@@ -553,13 +442,10 @@ llvm::Value* BodyEmitter::own_field(uint32_t field, llvm::Type* ty) {
 }
 
 llvm::Constant* DesignEmitter::storage_address(const SignalSlot& s) {
-    if (slot_dropped(s)) {
+    if (!s.stored) {
         throw BackendError{ ErrorReason::Internal, "internal: address of a local net outside its comb group" };
     }
-    std::vector<llvm::Constant*> idx{ b_.getInt32(0) };
-    for (const uint32_t f : s.path) {
-        idx.push_back(b_.getInt32(f));
-    }
+    const std::array<llvm::Constant*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
     if (s.anchor == SignalSlot::no_anchor) {
         return llvm::ConstantExpr::getInBoundsGetElementPtr(state_ty_, sym(state_global_), idx);
     }
@@ -632,7 +518,7 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
             return it->second;
         }
     }
-    if (design_.slot_dropped(s)) {
+    if (!s.stored) {
         throw BackendError{ ErrorReason::Internal, "internal: storage of a local net outside its comb group" };
     }
     // A record's state pointer and its bindings are filled at start-up and never
@@ -651,29 +537,21 @@ llvm::Value* BodyEmitter::storage_ptr(const SignalSlot& s) {
     if (const uint32_t k = binding_of(s); k != no_bind) {
         return mark(own_field(design_.anchors_[own_anchor_].ctx_bind_base + 3 * k, llvm::PointerType::getUnqual(ctx_)), false);
     }
-    std::vector<llvm::Value*> idx;
-    idx.push_back(b_.getInt32(0));
+    const std::array<llvm::Value*, 2> idx{ b_.getInt32(0), b_.getInt32(s.element) };
     if (s.anchor == SignalSlot::no_anchor) {
-        for (const uint32_t f : s.path) {
-            idx.push_back(b_.getInt32(f));
-        }
         return b_.CreateInBoundsGEP(design_.state_ty_, design_.sym(design_.state_global_), idx);
     }
     Anchor&      a    = design_.anchors_[s.anchor];
     const bool   own  = own_anchor_ != SignalSlot::no_anchor && &a == &design_.anchors_[own_anchor_] && ctx_override_ == nullptr;
     llvm::Value* base = def_relative_for(s) ? mark(ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_)), own)
                                             : static_cast<llvm::Value*>(design_.sym(a.state_gv));
-    for (const uint32_t f : s.path) {
-        idx.push_back(b_.getInt32(f));
-    }
     return b_.CreateInBoundsGEP(a.ty, base, idx);
 }
 
 llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
-    const SignalSlot& s   = design_.slot_of(sig);
-    const auto        si  = static_cast<uint32_t>(sig);
-    const uint32_t    ord = design_.vif_head_ord_[si][edge];
-    if (s.anchor == SignalSlot::no_anchor || ord == ~0u) {
+    const SignalSlot& s    = design_.slot_of(sig);
+    const uint32_t    head = design_.layout_->head(sig, edge);
+    if (head == StateLayout::none) {
         throw BackendError{ ErrorReason::Internal, "internal: no virtual-interface waiter head for this member" };
     }
     Anchor&      a    = design_.anchors_[s.anchor];
@@ -683,8 +561,7 @@ llvm::Value* BodyEmitter::vif_head_ptr(Signal sig, uint32_t edge) {
     }
     llvm::Value* base = def_relative_for(s) ? ctx_field(a, kCtxState, llvm::PointerType::getUnqual(ctx_))
                                             : static_cast<llvm::Value*>(design_.sym(a.state_gv));
-    return b_.CreateInBoundsGEP(a.ty, base,
-                                { b_.getInt32(0), b_.getInt32(a.vif_head_base + ord) });
+    return b_.CreateInBoundsGEP(a.ty, base, { b_.getInt32(0), b_.getInt32(element_of(a.ty, head)) });
 }
 
 // The shadow base is loaded from a global (not state+offset) to prevent Zen 4
@@ -714,7 +591,7 @@ llvm::Value* BodyEmitter::shadow_ptr(const SignalSlot& owner, uint32_t field) {
             return b_.CreateLoad(ptr, b_.CreateStructGEP(pl.ty, port, pl.shadow + (field - owner.sh_first)));
         }
         // An NBA target's anchor always carries a shadow struct (the
-        // fields were assigned per anchor in build_state_types).
+        // fields were assigned per anchor in build_shadow_types).
         Anchor&      a    = design_.anchors_[owner.anchor];
         llvm::Value* base = def_relative_for(owner) ? ctx_field(a, kCtxShadow, ptr) : b_.CreateLoad(ptr, design_.anchor_shadow_base(a));
         return b_.CreateInBoundsGEP(a.shadow_ty, base, { b_.getInt32(0), b_.getInt32(field) });
@@ -1442,19 +1319,18 @@ llvm::Constant* DesignEmitter::state_init_fields(llvm::StructType* ty, const std
 llvm::Constant* DesignEmitter::root_state_initializer() {
     std::vector<const SignalSlot*> by_field(state_ty_->getNumElements(), nullptr);
     for (const SignalSlot& s : slots_) {
-        if (s.anchor == SignalSlot::no_anchor && !s.path.empty()) {
-            by_field[s.path.front()] = &s;
+        if (s.anchor == SignalSlot::no_anchor) {
+            by_field[s.element] = &s;
         }
     }
     return state_init_fields(state_ty_, by_field);
 }
 
 llvm::Constant* DesignEmitter::scope_state_initializer(const Anchor& a) {
-    const auto aid = static_cast<uint32_t>(&a - anchors_.data());
     std::vector<const SignalSlot*> by_field(a.ty->getNumElements(), nullptr);
-    for (const SignalSlot& s : slots_) {
-        if (s.anchor == aid && !slot_dropped(s)) {
-            by_field[s.path.front()] = &s;
+    for (const Signal sig : a.inst.signals) {
+        if (const SignalSlot& s = slot_of(sig); s.stored) {
+            by_field[s.element] = &s;
         }
     }
     return state_init_fields(a.ty, by_field);
@@ -1473,17 +1349,15 @@ void DesignEmitter::plan_stability() {
     std::set<std::pair<const llvm::GlobalVariable*, uint32_t>> seen;
     for (size_t k = 0; k < slots_.size(); ++k) {
         const SignalSlot& s = slots_[k];
-        if (s.slot_ty == nullptr || s.is_array || s.is_string || s.is_agg || slot_dropped(s)) {
+        if (s.slot_ty == nullptr || s.is_array || s.is_string || s.is_agg || !s.stored) {
             continue;
         }
         const bool            scoped = s.anchor != SignalSlot::no_anchor;
         llvm::GlobalVariable* gv     = scoped ? anchors_[s.anchor].state_gv : state_global_;
-        llvm::StructType*     ty     = scoped ? anchors_[s.anchor].ty : state_ty_;
-        if (gv == nullptr || ty == nullptr || s.path.empty()) {
+        if (gv == nullptr) {
             continue;
         }
-        assert(s.path.size() == 1 && "a signal is a field of its state struct");
-        const uint64_t offset = element_offset(ty, s.path.front());
+        const uint64_t offset = region_of(s.anchor).fields.offset(s.field);
         if (!seen.emplace(gv, static_cast<uint32_t>(offset)).second) {
             continue;
         }

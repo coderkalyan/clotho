@@ -33,9 +33,9 @@ llvm::StructType* DesignEmitter::members_ty(Ref type) {
     if (members.has_descriptor()) {
         st = storage_struct(members.layout(), fields, "clotho.class.body");
     } else {
-        const auto [it, fresh] = agg_struct_tys_.try_emplace(std::move(fields), nullptr);
+        const auto [it, fresh] = agg_struct_tys_.try_emplace(storage_.shape(type), nullptr);
         if (fresh) {
-            it->second = storage_struct(members.layout(), it->first, "clotho.agg");
+            it->second = storage_struct(members.layout(), fields, "clotho.agg");
         }
         st = it->second;
     }

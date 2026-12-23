@@ -223,7 +223,6 @@ protected:
     // Of a type made by storage_struct.
     const FieldLayout& layout_of(const llvm::StructType* st) const;
     uint32_t           element_of(const llvm::StructType* st, uint32_t field) const;
-    uint64_t           element_offset(const llvm::StructType* st, uint32_t element) const;
     llvm::Constant*    storage_const(llvm::StructType* st, llvm::ArrayRef<llvm::Constant*> fields) const;
 
     // A packed struct tells LLVM nothing of its alignment, so each variable of one says it
@@ -531,14 +530,6 @@ protected:
     llvm::Constant* gc_meta_pattern(uint64_t granules, bool fin);
 
     // -- Safepoints --
-
-    // Append the container flag bytes after the card bytes; returns the field index or
-    // Anchor::no_flags when `nflags` is zero.
-    uint32_t add_gc_flags(StorageStruct& fields, uint32_t nflags);
-
-    // Append the card bytes to the fields of a state struct whose signals include one that can
-    // reach a class handle; returns the field index or Anchor::no_cards.
-    uint32_t add_gc_cards(StorageStruct& fields, bool any_handle);
 
     void carry_gc_place(LValueInfo& to, const LValueInfo& from);
     // The first members of a deferred store's record after its rt_intra_rec header: the value

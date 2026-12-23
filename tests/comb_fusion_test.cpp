@@ -1297,3 +1297,35 @@ endmodule
     const bool in_order = out == "top.x 3 7\ntop.y 4 6\n" || out == "top.y 4 6\ntop.x 3 7\n";
     CHECK_MESSAGE(in_order, out);
 }
+
+// LRM 23.10: each instance is elaborated with its own parameter values, so two instances of one
+// module can differ in the nets they declare.
+TEST_CASE("comb fusion: instances that differ in how many wires only their own logic reads") {
+    const std::string leaf = R"sv(
+module leaf #(parameter bit LONG = 0) (input logic [7:0] a, output logic [7:0] y);
+  if (LONG) begin : g
+    logic [7:0] t0, t1, t2;
+    always_comb t0 = a ^ 8'h11;
+    always_comb t1 = t0 + 8'd1;
+    always_comb t2 = t1 ^ 8'h03;
+    always_comb y = t2 + 8'd7;
+  end else begin : g
+    logic [7:0] t0;
+    always_comb t0 = a ^ 8'h11;
+    always_comb y = t0 + 8'd1;
+  end
+endmodule
+)sv";
+    const auto top = [](const std::string& leaves) {
+        return "module top;\n  logic [7:0] a = 8'h20, s, l;\n" + leaves + R"sv(
+  initial begin
+    #1 $display("%h %h", s, l);
+    a = 8'h42;
+    #1 $display("%h %h", s, l);
+  end
+endmodule
+)sv";
+    };
+    CHECK(run_capture(leaf + top("  leaf #(1) u1(a, l);\n  leaf #(0) u0(a, s);\n")) == "32 38\n54 5e\n");
+    CHECK(run_capture(leaf + top("  leaf #(0) u0(a, s);\n  leaf #(1) u1(a, l);\n")) == "32 38\n54 5e\n");
+}

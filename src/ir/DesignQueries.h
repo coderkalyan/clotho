@@ -67,6 +67,9 @@ public:
 
     bool reaches_class_handle(Ref type);
 
+    // A container whose elements can reach a class handle, and so one the collector reads.
+    bool is_gc_container(Ref type);
+
     bool has_preponed() const;
 
     // Whether the design files a `cover` site's counts (ir::Severity::Cover).

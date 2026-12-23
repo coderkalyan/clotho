@@ -404,13 +404,8 @@ uint64_t DesignEmitter::gc_object_bytes(Ref class_ref) {
 // Shared by state roots and frame add/remove so they cannot disagree.
 void DesignEmitter::collect_gc_containers(Ref type, uint64_t base, std::vector<GcContainer>& out) {
     storage_.for_each_leaf(
-      type, base, [&](Ref leaf) { return is_gc_container(leaf); },
+      type, base, [&](Ref leaf) { return queries_->is_gc_container(leaf); },
       [&](Ref leaf, uint64_t offset) { out.push_back({ offset, leaf }); });
-}
-
-// A container whose elements can reach a class handle, and so one the collector reads.
-bool DesignEmitter::is_gc_container(Ref type) {
-    return types::is_container(mod_.pool, type) && queries_->reaches_class_handle(type);
 }
 
 // Shared by rt_gc_container::kind and rt_elem_ops::kind so they match.
@@ -478,20 +473,18 @@ void BodyEmitter::emit_gc_root_tables() {
     std::vector<std::vector<GcContainer>> cont_by_region(design_.anchors_.size() + 1);
     const size_t root_region = design_.anchors_.size();
     for (const SignalSlot& s : design_.slots_) {
-        if (design_.slot_dropped(s)) {
+        if (!s.stored) {
             continue;
         }
         const size_t region = s.anchor == SignalSlot::no_anchor ? root_region : s.anchor;
         assert(region < by_region.size() && "a slot named a region that does not exist");
-        const llvm::StructType* owner = region == root_region ? design_.state_ty_ : design_.anchors_[s.anchor].ty;
-        assert(s.path.size() == 1 && "a signal is a field of its state struct");
-        const uint64_t off = element_offset(owner, s.path.front());
+        const uint64_t off = design_.region_of(s.anchor).fields.offset(s.field);
         collect_class_handles(s.ir_type, off, by_region[region]);
         const size_t first_container = cont_by_region[region].size();
         design_.collect_gc_containers(s.ir_type, off, cont_by_region[region]);
         for (size_t k = first_container; k < cont_by_region[region].size(); ++k) {
             GcContainer& c = cont_by_region[region][k];
-            assert(s.cflag_base != SignalSlot::no_flags && "a signal that holds a container has flag bytes");
+            assert(s.cflag_base != StateLayout::none && "a signal that holds a container has flag bytes");
             c.flag = s.cflag_base + static_cast<uint32_t>((c.offset - off) >> RT_GC_CFLAG_SHIFT);
         }
     }
@@ -499,23 +492,21 @@ void BodyEmitter::emit_gc_root_tables() {
     uint32_t                     emitted = 0;
     std::vector<llvm::Constant*> root_rows;
     for (size_t r = 0; r < by_region.size(); ++r) {
-        const uint32_t cards = r == root_region ? design_.root_cards_field_ : design_.anchors_[r].cards_field;
-        const uint32_t flags = r == root_region ? design_.root_flags_field_ : design_.anchors_[r].flags_field;
-        if (cards == Anchor::no_cards) {
+        const StateRegion& region = design_.region_of(r == root_region ? SignalSlot::no_anchor : static_cast<uint32_t>(r));
+        if (region.cards == StateRegion::none) {
             assert(by_region[r].empty() && cont_by_region[r].empty() &&
                    "a region with a handle slot or container has card bytes");
             continue; // a region that cannot hold a class handle needs no table
         }
-        assert((flags != Anchor::no_flags) == !cont_by_region[r].empty() &&
+        assert((region.flags != StateRegion::none) == !cont_by_region[r].empty() &&
                "a region has flag bytes exactly when it holds a container of handles");
         llvm::Constant* base =
           r == root_region ? design_.sym(design_.state_global_) : design_.sym(design_.anchors_[r].state_gv);
-        llvm::StructType* owner = r == root_region ? design_.state_ty_ : design_.anchors_[r].ty;
         std::sort(by_region[r].begin(), by_region[r].end());
         std::sort(cont_by_region[r].begin(), cont_by_region[r].end(), [](const GcContainer& a, const GcContainer& b) {
             return a.offset < b.offset;
         });
-        root_rows.push_back(design_.gc_roots_global(base, by_region[r], cont_by_region[r], emitted++, owner, cards, flags));
+        root_rows.push_back(design_.gc_roots_global(base, by_region[r], cont_by_region[r], emitted++, region));
     }
     assert(emitted <= by_region.size() && "one table per region at most");
     emit_rows(root_rows, ptr, "clotho.gcroots.regions", [&](llvm::Value* row) {
@@ -580,19 +571,17 @@ llvm::Constant* DesignEmitter::gc_roots_global(llvm::Constant*                 b
                                          const std::vector<uint32_t>&    offsets,
                                          const std::vector<GcContainer>& containers,
                                          uint32_t                        index,
-                                         llvm::StructType*               owner,
-                                         uint32_t                        cards_field,
-                                         uint32_t                        flags_field) {
+                                         const StateRegion&              region) {
     assert(std::is_sorted(offsets.begin(), offsets.end()) && "a root table's offsets ascend");
     const std::string nm    = "clotho.gcroots." + std::to_string(index);
     llvm::Constant*   arr   = gc_offsets_global(offsets, nm + ".offsets");
-    const uint64_t    cards = element_offset(owner, cards_field);
-    uint64_t          bytes = cards + owner->getElementType(cards_field)->getArrayNumElements();
+    const uint64_t    cards = region.fields.offset(region.cards);
+    uint64_t          bytes = cards + region.fields.field(region.cards).bytes;
     uint64_t          flags = 0;
-    if (flags_field != Anchor::no_flags) {
-        flags = element_offset(owner, flags_field);
+    if (region.flags != StateRegion::none) {
+        flags = region.fields.offset(region.flags);
         assert(flags == bytes && "the flag bytes follow the card bytes");
-        bytes = flags + owner->getElementType(flags_field)->getArrayNumElements();
+        bytes = flags + region.fields.field(region.flags).bytes;
     }
     llvm::Constant* entries = llvm::Constant::getNullValue(raw_ptr_ty());
     if (!containers.empty()) {
@@ -961,12 +950,11 @@ void BodyEmitter::emit_gc_note_ref_store(llvm::Value* slot, llvm::Value* chain, 
 // State slots use card bytes; containers use their own flag byte.
 void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite what) {
     assert(v.gc_state_base != nullptr && "a state barrier needs the signal's storage");
-    const SignalSlot&         s     = design_.slot_of(v.gc_state_sig);
-    llvm::StructType* const   owner = s.anchor == SignalSlot::no_anchor ? design_.state_ty_ : design_.anchors_[s.anchor].ty;
-    assert(s.path.size() == 1 && "a signal is a field of its state struct");
+    const SignalSlot&  s      = design_.slot_of(v.gc_state_sig);
+    const StateRegion& region = design_.region_of(s.anchor);
     const bool     in_payload = !v.epoch_chain.empty();
     const bool     container  = in_payload || what == GcWrite::Container;
-    const int64_t  sig_off    = static_cast<int64_t>(element_offset(owner, s.path.front()));
+    const int64_t  sig_off    = static_cast<int64_t>(region.fields.offset(s.field));
     auto*          i64        = b_.getInt64Ty();
     llvm::Value*   addr       = in_payload ? v.epoch_chain.front() : slot_ptr(v);
     const uint64_t span       = in_payload ? 1 : bytes;
@@ -980,15 +968,17 @@ void BodyEmitter::emit_gc_state_barrier(const LValue& v, uint64_t bytes, GcWrite
     if (span > sizeof(void*)) {
         clean = b_.getTrue(); // more than a word (an aggregate copy): the runtime logs each card and container
     } else if (container) {
-        const int64_t flags_off =
-          static_cast<int64_t>(element_offset(owner, design_.gc_flags_field(s))) + s.cflag_base;
+        assert(region.flags != StateRegion::none && s.cflag_base != StateLayout::none &&
+               "a signal that holds a container of handles is in a region with flag bytes");
+        const int64_t flags_off = static_cast<int64_t>(region.fields.offset(region.flags)) + s.cflag_base;
         llvm::Value* rel = b_.CreateSub(addr_int, base_int);
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CFLAG_SHIFT));
         llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(flags_off - sig_off)));
         llvm::Value* ptr = b_.CreateGEP(b_.getInt8Ty(), v.gc_state_base, off);
         clean            = b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), ptr, "gc.flag"), b_.getInt8(0));
     } else {
-        const int64_t cards_off = static_cast<int64_t>(element_offset(owner, design_.gc_cards_field(s)));
+        assert(region.cards != StateRegion::none && "a signal that holds a handle is in a region with card bytes");
+        const int64_t cards_off = static_cast<int64_t>(region.fields.offset(region.cards));
         llvm::Value* rel = b_.CreateAdd(b_.CreateSub(addr_int, base_int), b_.getInt64(static_cast<uint64_t>(sig_off)));
         llvm::Value* idx = b_.CreateLShr(rel, b_.getInt64(RT_GC_CARD_SHIFT));
         llvm::Value* off = b_.CreateAdd(idx, b_.getInt64(static_cast<uint64_t>(cards_off - sig_off)));
