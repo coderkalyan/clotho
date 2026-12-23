@@ -49,8 +49,8 @@ std::string Emitter::bounds_name(const LValueInfo& lv) const {
     return lv.is_signal ? mod_.signal(lv.sig).name : std::string("<local>");
 }
 
-std::string Emitter::queue_site_name(const LValueInfo& lv, uint64_t bound) const {
-    if (bound == 0 || !lv.is_signal) {
+std::string Emitter::queue_site_name(const LValueInfo& lv) const {
+    if (!lv.is_signal || !is_queue_type(lv.type) || queue_type_bound(lv.type) == 0) {
         return {};
     }
     // Declared name alone so shared code bakes no instance path.

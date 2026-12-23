@@ -212,8 +212,6 @@ private:
 
     llvm::Value* ref_witness_chain(const RefActual& ra);
 
-    llvm::Value* ref_queue_bound(const Guarded& actual, Index actual_ix);
-
     llvm::Value* ref_actual_ptr(const Guarded& lv, Ref type);
 
     llvm::Value* lv_mm_ptr(const LValue& lv);
@@ -888,8 +886,6 @@ private:
         return member_.types[static_cast<uint32_t>(i)];
     }
 
-    Ref queue_elem_type(Index queue_lv);
-
     // -- Value / lvalue access --
 
     Plane value_of(Index i) const;
@@ -1005,7 +1001,8 @@ private:
 
     void lower_queue_delete_idx(Index i);
 
-    void lower_queue_delete_all(Index i);
+    // `delete()` of a dynamic array or a queue.
+    void lower_container_delete_all(Index i);
 
     void lower_queue_copy(Index i);
 
