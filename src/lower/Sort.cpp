@@ -93,10 +93,6 @@ void Lowerer::sort_bind(const SortIter& s, const TempCell& pos, ir::Builder& b, 
         return;
     }
     const ir::Ref er = std::get<ir::Type>(module_.pool.get(s.aty)).element;
-    if (is_trivially_copyable(er)) {
-        b.agg_copy(dst, src, er, l);
-        return;
-    }
     emit_agg_copy(dst, src, er, T::Store, b, l);
 }
 
@@ -362,8 +358,6 @@ void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, i
     const ir::Index elem = b.elem_select(src, from, s.aty, l);
     if (!s.agg_elem) {
         b.binary(T::Store, dst, b.unary(T::Load, elem, l), l);
-    } else if (is_trivially_copyable(er)) {
-        b.agg_copy(dst, elem, er, l);
     } else {
         emit_agg_copy(dst, elem, er, T::Store, b, l);
     }

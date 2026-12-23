@@ -54,7 +54,7 @@ OPCODE(StoreNbDelay,          "store_nb_delay",           OpExtra,     fx::block
 OPCODE(StoreNbEvent,          "store_nb_event",           OpExtra,     fx::blocks,  ty::none,      StoreNbEventInfo)
 // `assign #d lhs = rhs` (LRM 10.3.3): a change supersedes a still-pending store (pulse rejection).
 OPCODE(StoreInertialDelay,    "store_inertial_delay",     OpExtra,     fx::blocks,  ty::none,      StoreNbDelayInfo)
-// Only for a string-free aggregate.
+// Copies a whole unpacked array or struct, whatever it holds.
 OPCODE(AggCopy,               "agg_copy",                 OpExtra,     fx::hw,      ty::none,      AggCopyInfo)
 // `!=` / `!==` are a Lnot of this.
 OPCODE(AggEq,                 "agg_eq",                   OpExtra,     fx::hw,      ty::custom,    AggEqInfo)

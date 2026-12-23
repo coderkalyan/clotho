@@ -820,11 +820,26 @@ private:
     void emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path,
                          llvm::Type* root_ty);
 
-    void emit_agg_deep_copy(Ref                        type,
-                            llvm::Value*               dst,
-                            llvm::Value*               src,
-                            std::vector<llvm::Value*>& path,
-                            llvm::Type*                root_ty);
+    // What a copy of an aggregate does at each of its parts.
+    struct DeepCopy {
+        SourceText   at;      // names a failed allocation
+        llvm::Value* changed; // an i1 slot set to true where the copy changes the value, or null
+    };
+
+    // The parts that own memory get their own copy of it.
+    void emit_agg_deep_copy(Ref type, llvm::Value* dst, llvm::Value* src, const DeepCopy& copy);
+
+    void emit_agg_deep_copy_at(Ref                        type,
+                               llvm::Value*               dst,
+                               llvm::Value*               src,
+                               std::vector<llvm::Value*>& path,
+                               llvm::Type*                root_ty,
+                               const DeepCopy&            copy);
+
+    // `changed` as in DeepCopy.
+    void emit_agg_bytes_copy(llvm::Value* dst, llvm::Value* src, llvm::Type* storage, llvm::Value* changed);
+
+    void note_changed(llvm::Value* changed, llvm::Value* differs);
 
     // `body(index)` for each i32 index below `count`, in blocks `name`.head, .body and .done. The
     // body may add blocks. The builder is left after the loop.
@@ -835,7 +850,7 @@ private:
     void emit_array_init(const SignalSlot& s);
 
     // The source resolves through its own guard (agg_read_ptr) as the copy forms it.
-    void emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv);
+    void emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at);
 
     // The image of an aggregate place, for a consumer that only reads it: the place
     // where it is valid and the type's power-on image (Table 7-1) where not.
@@ -1477,7 +1492,7 @@ private:
 
     llvm::Value* vcd_index_value(Signal sig, int32_t base);
 
-    void vcd_touch_lvalue(const LValueInfo& lv);
+    void vcd_touch_lvalue(const LValueInfo& lv, uint32_t leaves);
 
     void vcd_touch_signal(Signal sig);
     bool vcd_touch_bound(Signal sig);
