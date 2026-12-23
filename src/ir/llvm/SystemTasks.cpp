@@ -368,6 +368,12 @@ void BodyEmitter::lower_case_viol(Index i) {
                   { b_.CreateGlobalString(banner), now, b_.getInt32(info.kind), gen });
 }
 
+static_assert(static_cast<int>(Severity::Info) == RT_SEVERITY_INFO &&
+              static_cast<int>(Severity::Warning) == RT_SEVERITY_WARNING &&
+              static_cast<int>(Severity::Error) == RT_SEVERITY_ERROR &&
+              static_cast<int>(Severity::Fatal) == RT_SEVERITY_FATAL &&
+              static_cast<int>(Severity::Cover) == RT_SEVERITY_COVER);
+
 // Banner pieces are joined by the runtime only when the report fires.
 void BodyEmitter::lower_severity(Index i) {
     const auto        info   = ir_->extra_data<SeverityInfo>(ir_->payload(i).extra);
@@ -1442,23 +1448,47 @@ void BodyEmitter::lower_fread_mem(Index i) {
         if (t.assoc_valid != nullptr) {
             aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(32)));
         }
-        llvm::Value* r = b_.CreateCall(
-          RUNTIME_FN(rt_fread_assoc), { fd, t.assoc_handle, t.assoc_ops, b_.getInt32(t.key_width), b_.getInt32(t.stride),
-                              b_.getInt32(t.width), b_.getInt32(t.z_off), t.inner.first,
-                              b_.getInt32(t.inner.second), start, cnt, aflags,
-                              alloc_site_global(loc_text(i), "associative array"),
-                              null_site_global(loc_text(i), NullKind::Class) });
+        llvm::Value* r = b_.CreateCall(RUNTIME_FN(rt_fread_assoc),
+                                       { fd,
+                                         t.assoc_handle,
+                                         t.assoc_ops,
+                                         b_.getInt32(t.key_width),
+                                         b_.getInt32(t.stride),
+                                         b_.getInt32(t.width),
+                                         b_.getInt32(t.z_off),
+                                         t.inner.first,
+                                         b_.getInt32(t.inner.second),
+                                         start,
+                                         cnt,
+                                         aflags,
+                                         alloc_site_global(loc_text(i), "associative array"),
+                                         loc_global(loc_text(i)) });
         finish_mem_load(t, r, "fread");
         set_value(i, two_val(r));
         return;
     }
 
     llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-    llvm::Value* r   = b_.CreateCall(
-      RUNTIME_FN(rt_fread), { fd, t.mm_base, t.z_base, b_.getInt32(t.stride), b_.getInt32(t.width),
-                    b_.getInt32(t.four_state ? 1u : 0u), t.inner.first, b_.getInt32(t.inner.second), t.left,
-                    t.right, t.lo_word, t.word_count, t.ring_head, t.ring_cap, start, cnt, b_.getInt32(flags),
-                    null_site_global(loc_text(i), NullKind::Class), now });
+    llvm::Value* r   = b_.CreateCall(RUNTIME_FN(rt_fread),
+                                     { fd,
+                                       t.mm_base,
+                                       t.z_base,
+                                       b_.getInt32(t.stride),
+                                       b_.getInt32(t.width),
+                                       b_.getInt32(t.four_state ? 1u : 0u),
+                                       t.inner.first,
+                                       b_.getInt32(t.inner.second),
+                                       t.left,
+                                       t.right,
+                                       t.lo_word,
+                                       t.word_count,
+                                       t.ring_head,
+                                       t.ring_cap,
+                                       start,
+                                       cnt,
+                                       b_.getInt32(flags),
+                                       loc_global(loc_text(i)),
+                                       now });
     finish_mem_load(t, r, "fread");
     set_value(i, two_val(r));
 }
@@ -1500,27 +1530,50 @@ void BodyEmitter::lower_readmem(Index i) {
         if (t.assoc_valid != nullptr) {
             aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(256)));
         }
-        llvm::Value* changed = b_.CreateCall(
-          RUNTIME_FN(rt_readmem_assoc), { path, path_len, t.assoc_handle, t.assoc_ops, b_.getInt32(t.key_width),
-                                b_.getInt32(t.stride), b_.getInt32(t.width), b_.getInt32(t.z_off), t.inner.first,
-                                b_.getInt32(t.inner.second), start, finish, aflags,
-                                alloc_site_global(loc_text(i), "associative array"),
-                                null_site_global(loc_text(i), NullKind::Class) });
+        llvm::Value* changed = b_.CreateCall(RUNTIME_FN(rt_readmem_assoc),
+                                             { path,
+                                               path_len,
+                                               t.assoc_handle,
+                                               t.assoc_ops,
+                                               b_.getInt32(t.key_width),
+                                               b_.getInt32(t.stride),
+                                               b_.getInt32(t.width),
+                                               b_.getInt32(t.z_off),
+                                               t.inner.first,
+                                               b_.getInt32(t.inner.second),
+                                               start,
+                                               finish,
+                                               aflags,
+                                               alloc_site_global(loc_text(i), "associative array"),
+                                               loc_global(loc_text(i)) });
         finish_mem_load(t, changed, "readmem");
         return;
     }
 
-    llvm::Value* changed =
-      b_.CreateCall(RUNTIME_FN(rt_readmem),
-                    { path, path_len, t.mm_base, t.z_base, b_.getInt32(t.stride), b_.getInt32(t.width),
-                      t.inner.first, b_.getInt32(t.inner.second), t.left, t.right, t.lo_word, t.word_count,
-                      t.ring_head, t.ring_cap, start, finish, b_.getInt32(flags),
-                      null_site_global(loc_text(i), NullKind::Class) });
+    llvm::Value* changed = b_.CreateCall(RUNTIME_FN(rt_readmem),
+                                         { path,
+                                           path_len,
+                                           t.mm_base,
+                                           t.z_base,
+                                           b_.getInt32(t.stride),
+                                           b_.getInt32(t.width),
+                                           t.inner.first,
+                                           b_.getInt32(t.inner.second),
+                                           t.left,
+                                           t.right,
+                                           t.lo_word,
+                                           t.word_count,
+                                           t.ring_head,
+                                           t.ring_cap,
+                                           start,
+                                           finish,
+                                           b_.getInt32(flags),
+                                           loc_global(loc_text(i)) });
     finish_mem_load(t, changed, "readmem");
 }
 
 llvm::Constant* Emitter::finishing_gv() {
-    return env_->llmod.getOrInsertGlobal("rt_finishing", b_.getInt8Ty());
+    return RUNTIME_VAR(rt_finishing);
 }
 
 llvm::Value* BodyEmitter::defer_gen_ptr() {

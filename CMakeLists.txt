@@ -84,6 +84,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
   endif()
 endif()
 
+# A Debug build is optimized at -O1: the tests spend their time in the compiler, so this
+# saves far more than it adds to a rebuild. For stepping through in a debugger, configure
+# with -DCMAKE_CXX_FLAGS_DEBUG="-g -O0". Flags other than CMake's default are kept.
+if(NOT MSVC AND CMAKE_CXX_FLAGS_DEBUG STREQUAL "-g")
+  set(CMAKE_CXX_FLAGS_DEBUG "-g -O1")
+endif()
+
 # Every build type keeps assert() live, shipped builds included: a violated
 # invariant stops the program and reports where (docs/PRINCIPLES.md), and an
 # assertion compiled out of the binary users run cannot. Measured against

@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <llvm/ADT/STLFunctionalExtras.h>
@@ -45,6 +46,14 @@ struct SwapEntry {
     std::string symbol;
 };
 
+// A function or variable of the runtime that generated code refers to, and its address in this
+// process. `name` has static storage.
+struct RuntimeSymbol {
+    std::string_view name;
+    const void*      address     = nullptr;
+    bool             is_function = false;
+};
+
 // Root's `{ptr slots, i64 count}` of the `clotho.wake` table, defined only under
 // `config.tier_up_after`: where the host repoints a slot at a recompiled entry.
 inline constexpr const char* kSwapWakeSymbol = "clotho.swap.wake";
@@ -55,12 +64,14 @@ inline constexpr const char* kSwapWakeSymbol = "clotho.swap.wake";
 // (config.split; a single root module otherwise). `feedback` says what each
 // feedback counter the modules define means; empty unless
 // `config.feedback_report` asked for counters. `swap_entries` are sorted.
+// `runtime_symbols` lists what the modules use of the runtime.
 // `stability` lists the state slots value stability samples; empty unless
 // `config.stability_report` asks for it.
 struct BuiltDesign {
     std::vector<std::unique_ptr<llvm::Module>> modules;
     feedback::Map                              feedback;
     std::vector<SwapEntry>                     swap_entries;
+    std::vector<RuntimeSymbol>                 runtime_symbols;
     stability::Layout                          stability;
 };
 

@@ -117,6 +117,9 @@ struct KeyField {
 // being emitted with the type of its C declaration. For use in members of an Emitter.
 #define RUNTIME_FN(f) this->template rt<&f>(#f)
 
+// The same for the runtime variable `v`.
+#define RUNTIME_VAR(v) this->template rt_var<&v>(#v)
+
 // What one compilation has one of, held by its DesignEmitter.
 struct EmitShared {
     const Module&      mod;
@@ -125,6 +128,8 @@ struct EmitShared {
     ModuleEnv        root_env;
     ModuleEnv*       env = &root_env;
     RuntimeDecls     decls;
+    // Every runtime function and variable the modules were made to refer to, by name.
+    ankerl::unordered_dense::map<std::string_view, RuntimeSymbol> runtime_uses;
     SimulationConfig config;
     // Renders a SourceLoc for a sanitizer report baked into the emitted code.
     // Empty for a caller with no SourceContext (the tests); see loc_text.
@@ -141,6 +146,7 @@ protected:
       , root_env_(s.root_env)
       , env_(s.env)
       , decls_(s.decls)
+      , runtime_uses_(s.runtime_uses)
       , config_(s.config)
       , resolve_(s.resolve)
       , b_(s.ctx) {}
@@ -153,6 +159,7 @@ protected:
     ModuleEnv&              root_env_;
     ModuleEnv*&             env_;
     RuntimeDecls&           decls_;
+    ankerl::unordered_dense::map<std::string_view, RuntimeSymbol>& runtime_uses_;
     const SimulationConfig& config_;
     const LocResolver&      resolve_;
     // Each emitter's own: one body can be emitted in the middle of another.
@@ -429,9 +436,17 @@ protected:
     llvm::FunctionCallee rt_fn(const char* name, llvm::Type* ret, llvm::ArrayRef<llvm::Type*> params);
 
     // Called through RUNTIME_FN.
-    template <auto Fn>
-    llvm::FunctionCallee rt(llvm::StringRef name) {
+    template<auto Fn>
+    llvm::FunctionCallee rt(std::string_view name) {
+        runtime_uses_.try_emplace(name, RuntimeSymbol{ name, reinterpret_cast<const void*>(Fn), true });
         return rt_types::declare<Fn>(env_->llmod, name);
+    }
+
+    // Called through RUNTIME_VAR.
+    template<auto Var>
+    llvm::Constant* rt_var(std::string_view name) {
+        runtime_uses_.try_emplace(name, RuntimeSymbol{ name, Var, false });
+        return env_->llmod.getOrInsertGlobal(name, rt_types::storage_type<std::remove_pointer_t<decltype(Var)>>(ctx_));
     }
 
     // The mirror of C struct `S` (rt_types::mirror), laid out by the module being emitted.
@@ -448,6 +463,10 @@ protected:
     llvm::Type* raw_ptr_ty();
 
     llvm::StructType* arg_struct_ty();
+
+    llvm::StructType* vcd_row_ty();
+
+    llvm::StructType* loc_ty();
 
     llvm::StructType* bounds_site_ty();
 
@@ -627,11 +646,8 @@ protected:
 
     bool design_uses_vcd() const;
 
-    // The dump registration is a table that one loop of root walks:
-    // a scope, an upscope, a scalar $var or an unpacked array's $vars per row.
+    // The dump registration is a table (rt_vcd_row) that root hands the runtime.
     struct VcdRows;
-
-    void vcd_plan_scope(VcdRows& rows, std::string_view name, uint32_t kind);
 
     const char* vcd_unrepresentable(Ref type) const;
 
