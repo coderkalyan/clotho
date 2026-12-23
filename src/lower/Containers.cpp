@@ -584,18 +584,16 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     // REPORTS are its declared range. The walk itself stays 0-based.
     const DeclIndexMap map      = decl_index_map(recv);
     const ir::Ref      elem_ref = std::get<ir::Type>(module_.pool.get(aty)).element;
-    // With no `with` clause the key IS the element (7.12.1 defines the bare form
-    // as `with (item)`), and an unpacked struct or array has no ordering, no bit-exact
-    // dedup compare and no fold -- so those forms need a scalar clause. A
-    // find*'s clause is mandatory anyway, and its predicate is already scalar.
-    if (ir::types::is_place_carried(module_.pool, elem_ref) && iter_expr == nullptr) {
-        // 7.12.1: the `with` clause "may be omitted if the relational operators (<, >, ==)
-        // are defined for the element type"; 7.12.3 reductions apply to "any unpacked
-        // array of integral values".
+    // The key is the clause's value, or the element itself when the clause is omitted
+    // (7.12.1: "as if a with(item) clause were specified"), and an unpacked struct or
+    // array has no ordering, no bit-exact dedup compare and no fold.
+    const slang::ast::Type& kty = iter_expr != nullptr ? *iter_expr->type : *recv.type->getArrayElementType();
+    if (ir::types::is_place_carried(module_.pool, lower_type(kty))) {
+        // 7.12.1: "the relational operators shall be defined for the type of the
+        // expression"; 7.12.3 reductions apply to "any unpacked array of integral values".
         illegal("array method '" + std::string(name) +
-                "' on a container with an unpacked struct or array element needs a `with` clause "
-                "(the element itself is not a key: LRM 7.12.1 and 7.12.3 both require the operation "
-                "to be defined for the element type)");
+                "' needs a `with` clause whose value can be compared: the relational operators are not "
+                "defined for an unpacked struct or array (LRM 7.12.1, 7.12.3)");
     }
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Ref   bit1  = make_int_type(1, false);
@@ -617,9 +615,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         declare_storage(iter_var->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
     }
 
-    // The key is the clause's value, or the element itself when the clause is
-    // omitted -- 7.12.1 defines the bare form as "as if a with(item) clause
-    // were specified". A find* predicate reduces the same clause to one bit.
+    // A find* predicate reduces the key to one bit.
     // The element at k is a place; it is copied to the iterator and pushed as `read`
     // gives it.
     //
@@ -650,7 +646,6 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         return iter_expr != nullptr ? lower_expr(*iter_expr, b) : elem_at(k);
     };
 
-    const slang::ast::Type& kty = iter_expr != nullptr ? *iter_expr->type : *recv.type->getArrayElementType();
     const bool              key_real = kty.isFloating();
     const bool              key_str  = kty.getCanonicalType().isString();
     const bool              indexed  = name.ends_with("_index");

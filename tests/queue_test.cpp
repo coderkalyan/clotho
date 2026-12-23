@@ -2437,19 +2437,6 @@ TEST_CASE("%p of a container with a non-scalar or wide element") {
                               "u='{'{i:7}}\n");
 }
 
-TEST_CASE("a keyless locator over an aggregate element is refused") {
-    // With no clause the key is the element itself (7.12.1), and an unpacked
-    // aggregate has no ordering to sort or fold by.
-    expect_fail(R"(
-        module m;
-            typedef struct { int a; } t;
-            t q[$], r[$];
-            initial r = q.unique();
-        endmodule
-    )",
-                "needs a `with` clause");
-}
-
 // LRM 7.4.5 / 7.10: the index value is compared with the size at its own width
 // and signedness, so a 2-bit signed -1 is out of range (it is not 3) and so is a
 // 128-bit index of 2**64 + 1 (it is not 1). Out of range reads the Table 7-1

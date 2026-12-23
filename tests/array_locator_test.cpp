@@ -607,12 +607,27 @@ TEST_CASE("array locator methods over elements that are arrays (LRM 7.12.1)") {
     }
 }
 
-// The `with` clause may be omitted only where the relational operators are defined for the element
-// (LRM 7.12.1), which they are not for an array element of any kind.
-TEST_CASE("unique over elements that are arrays needs a `with` clause (LRM 7.12.1)") {
-    for (const char* elem : { "int e_t[2];", "int e_t[];", "int e_t[$];" }) {
-        CAPTURE(elem);
-        expect_fail(std::string("module m; typedef ") + elem + " e_t a[$], r[$];\n initial r = a.unique(); endmodule",
-                    "needs a `with` clause");
+// What is compared is the `with` clause's value, or the element where there is no clause, and the
+// relational operators have to be defined for it (LRM 7.12.1), which they are not for an unpacked
+// struct or array of any kind.
+TEST_CASE("unique and unique_index need a key with relational operators (LRM 7.12.1)") {
+    for (const char* elem :
+         { "typedef struct { int a; } e_t;", "typedef int e_t[2];", "typedef int e_t[];", "typedef int e_t[$];" }) {
+        for (const char* call :
+             { "a.unique()", "a.unique_index()", "a.unique(x) with (x)", "a.unique_index(x) with (x)" }) {
+            CAPTURE(elem);
+            CAPTURE(call);
+            const std::string result =
+              std::string_view(call).find("index") == std::string_view::npos ? "e_t r[$];" : "int r[$];";
+            // slang rejects some of these itself, so only the rejection is checked here.
+            const LowerResult r = lower_text(std::string("module m; ") + elem + " e_t a[$]; " + result +
+                                             " initial r = " + call + "; endmodule");
+            CHECK_FALSE(r.ok);
+            CHECK_MESSAGE(r.diagnostic_text().find("internal") == std::string::npos, r.diagnostic_text());
+        }
     }
+    expect_fail("module m; typedef int e_t[$]; e_t a[$], r[$];\n initial r = a.unique(); endmodule",
+                "needs a `with` clause");
+    expect_fail("module m; typedef int e_t[$]; e_t a[$], r[$];\n initial r = a.unique(x) with (x); endmodule",
+                "needs a `with` clause");
 }
