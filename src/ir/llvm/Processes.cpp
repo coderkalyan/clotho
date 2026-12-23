@@ -1243,16 +1243,13 @@ void BodyEmitter::lower_proc_ctl(Index i) {
             // obj.set_randstate(s) (LRM 18.13.5): parse into the caller-side copy.
             llvm::Value* state = slot_ptr(place(args[0], Access::Read).unguarded());
             llvm::Value* now   = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-            b_.CreateCall(RUNTIME_FN(rt_proc_randstate_set),
-                          { state, str_of(args[1]), null_site_global(loc_text(i), NullKind::Class), now });
+            b_.CreateCall(RUNTIME_FN(rt_proc_randstate_set), { state, str_of(args[1]), loc_global(loc_text(i)), now });
             return;
         }
         case ProcOp::RandstateSet: {
             llvm::Value* rng = proc_rng_of(proc_pcb_of(must_of(args[0]), i));
             llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-            b_.CreateCall(RUNTIME_FN(rt_proc_randstate_set),
-                          { rng, str_of(args[1]),
-                            null_site_global(loc_text(i), NullKind::Class), now });
+            b_.CreateCall(RUNTIME_FN(rt_proc_randstate_set), { rng, str_of(args[1]), loc_global(loc_text(i)), now });
             return;
         }
         default:
@@ -1286,8 +1283,7 @@ void BodyEmitter::lower_proc_wait(Index i) {
         b_.CreateCondBr(b_.CreateICmpEQ(pcb, pcb_), bad, cont);
         b_.SetInsertPoint(bad);
         llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-        auto* call = b_.CreateCall(RUNTIME_FN(rt_proc_await_self),
-                                   { null_site_global(loc_text(i), NullKind::Class), now });
+        auto*        call = b_.CreateCall(RUNTIME_FN(rt_proc_await_self), { loc_global(loc_text(i)), now });
         call->addFnAttr(llvm::Attribute::NoReturn);
         call->addFnAttr(llvm::Attribute::Cold);
         b_.CreateUnreachable();

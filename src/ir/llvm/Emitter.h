@@ -463,6 +463,8 @@ protected:
 
     llvm::StructType* vcd_row_ty();
 
+    llvm::StructType* loc_ty();
+
     llvm::StructType* bounds_site_ty();
 
     llvm::StructType* null_site_ty();

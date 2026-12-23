@@ -877,13 +877,7 @@ extern "C" void rt_oscillation_abort(const rt_wheel* wheel) {
     line += " (zero-delay oscillation: delta-cycle activation limit exceeded)\n";
     std::fputs(line.c_str(), stderr);
     std::fflush(stderr);
-    rt_vcd_close();
-    rt_finishing = 1;
-    // A non-converging design cannot be handed back to the host mid-instant --
-    // there is no settled state to return -- so this one path still ends the
-    // process. std::exit, not a longjmp: it is portable, and it keeps the
-    // nonzero status that distinguishes a hang from a clean run.
-    std::exit(1);
+    fatal_exit();
 }
 
 extern "C" void rt_ring_overflow(uint32_t ring, uint32_t capacity) {
@@ -910,54 +904,22 @@ extern "C" void rt_ring_overflow(uint32_t ring, uint32_t capacity) {
     line += fmt::format(" (capacity {} entries)\n", capacity);
     std::fputs(line.c_str(), stderr);
     std::fflush(stderr);
-    rt_vcd_close();
-    rt_finishing = 1;
-    // Same reasoning as rt_oscillation_abort: there is no settled state to hand
-    // back mid-instant, so this path ends the process with a nonzero status.
-    std::exit(1);
+    fatal_exit();
 }
 
 // LRM 9.7: "it shall be an error to call this task on the current process, i.e., a
 // process cannot wait for its own completion." Dynamic, because the target is a
-// handle value -- so this is the report, laid out like rt_null_handle.
-extern "C" void rt_proc_await_self(const rt_null_site* site, uint64_t now) {
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-
+// handle value -- so this is the report.
+extern "C" void rt_proc_await_self(const rt_loc* site, uint64_t now) {
     std::string when;
     append_finish_time(when, now);
-
-    fmt::print(stderr, label, "fatal:");
-    fmt::print(stderr, head, " process::await() on the current process");
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        const std::string text = snippet_text(site->line);
-        print_snippet(text, site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column), '^' } },
-                      loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " the handle names the thread that is awaiting at {}, which can never "
-                             "complete while it waits",
-               when);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " LRM 9.7 makes awaiting the current process an error");
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    std::exit(1);
+    fatal_report({ .kind     = ReportKind::Fatal,
+                   .headline = "process::await() on the current process",
+                   .loc      = site,
+                   .notes    = { fmt::format("the handle names the thread that is awaiting at {}, which can never "
+                                             "complete while it waits",
+                                             when),
+                                 "LRM 9.7 makes awaiting the current process an error" } });
 }
 namespace {
 
@@ -1584,8 +1546,7 @@ extern "C" void rt_run_init(void* event_pend_head) {
     // 7. Per-site diagnostic suppression. Both are keyed on the addresses of JIT
     // globals, so carrying them across runs grows them without bound AND charges a
     // new design's first report against a dead design's count.
-    g_bounds_hits.clear();
-    g_ref_stale_seen.clear();
+    g_report_hits.clear();
 
     // 8. The unseeded $random stream, back to the 0 that :4904-4906 says makes an
     // unseeded run draw the same sequence every time -- which held only for the

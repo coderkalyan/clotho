@@ -261,13 +261,8 @@ std::string str_bytes(const rt_string& s) {
 // runtime directly, with no JIT'd design to bake a real source location into a
 // constant global, so this stands in for one: it is only ever read on the fatal
 // path, which no test here reaches.
-constexpr rt_alloc_site kSite{ .where      = "<runtime test>",
-                               .line       = "",
-                               .what       = "string",
-                               .line_no    = 0,
-                               .column     = 0,
-                               .end_column = 0,
-                               .name       = nullptr };
+constexpr rt_loc        kLoc{ .where = "<runtime test>", .line = "", .line_no = 0, .column = 0, .end_column = 0 };
+constexpr rt_alloc_site kSite{ .loc = &kLoc, .what = "string", .name = nullptr };
 
 // A guard pairing init with deinit so tests can't leak on CHECK failures.
 struct Str {
