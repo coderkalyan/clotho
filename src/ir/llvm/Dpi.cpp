@@ -524,7 +524,7 @@ void DesignEmitter::build_dpi_scopes() {
 
 std::string DesignEmitter::dpi_scope_name(const Function& declaring, const std::string& text) const {
     const uint32_t a = subroutine_anchor(declaring);
-    return a == SignalSlot::no_anchor ? text : anchors_[a].name + text;
+    return a == SignalSlot::no_anchor ? text : tree_[a].path + text;
 }
 
 uint32_t DesignEmitter::dpi_scope_of(const Function& declaring, const std::string& text) const {
@@ -537,7 +537,7 @@ uint32_t DesignEmitter::dpi_scope_of(const Function& declaring, const std::strin
 }
 
 llvm::Value* BodyEmitter::dpi_scope_value(FunctionId callee) {
-    const auto [owner, ordinal] = design_.dpi_ctx_owner_.at(static_cast<uint32_t>(callee));
+    const auto [owner, ordinal] = design_.tree_.dpi_context_home(callee);
     const Function& fn          = mod_.function(callee);
     if (owner != SignalSlot::no_anchor) {
         if (owner == own_anchor_ && own_ctx_ != nullptr) {

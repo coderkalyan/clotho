@@ -223,11 +223,11 @@ void BodyEmitter::lower_inst(Index i) {
             // The handle a `vif = bus;` stores: the address of that instance's
             // context record, as an i64 (LRM 25.9). A link-time constant.
             const auto info = ir_->extra_data<IfaceInst>(p.extra);
-            if (info.scope >= design_.anchor_of_scope_.size() ||
-                design_.anchor_of_scope_[info.scope] == SignalSlot::no_anchor) {
+            const uint32_t anchor = design_.tree_.of_scope(info.scope);
+            if (anchor == InstanceTree::none) {
                 throw BackendError{ "internal: virtual interface names an unanchored scope" };
             }
-            Anchor& a = design_.anchors_[design_.anchor_of_scope_[info.scope]];
+            Anchor& a = design_.anchors_[anchor];
             set_value(i, two_val(b_.CreatePtrToInt(design_.ensure_ctx(a), b_.getInt64Ty())));
             return;
         }
@@ -1657,7 +1657,7 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
     auto*              i64    = b_.getInt64Ty();
     auto*              pad_ty = llvm::ArrayType::get(i8, sizeof(rt_string) - sizeof(rt_string_heap) - 1);
     auto*              ty     = llvm::StructType::get(ctx_, { raw_ptr_ty(), i64, i64, pad_ty, i8 }, /*isPacked=*/true);
-    const std::string& path   = anchors_[anchor].name;
+    const std::string& path   = tree_[anchor].path;
     llvm::Module&      root   = root_env_.llmod;
 
     llvm::Constant* text  = llvm::ConstantDataArray::getString(ctx_, path, /*AddNull=*/true);
@@ -1674,11 +1674,10 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
 }
 
 llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
-    if (scope == Process::no_scope || scope >= design_.anchor_of_scope_.size() ||
-        design_.anchor_of_scope_[scope] == SignalSlot::no_anchor) {
+    const uint32_t anchor = design_.tree_.of_scope(scope);
+    if (anchor == InstanceTree::none) {
         throw BackendError{ "internal: inst_path in a body that belongs to no instance" };
     }
-    const uint32_t anchor = design_.anchor_of_scope_[scope];
     if (own_ctx_ != nullptr && anchor == own_anchor_) {
         Anchor& a = design_.anchors_[anchor];
         return ctx_field(a, a.ctx_name_base, llvm::PointerType::getUnqual(ctx_));

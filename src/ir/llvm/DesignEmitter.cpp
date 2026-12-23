@@ -119,12 +119,12 @@ void DesignEmitter::run() {
         const uint32_t ua = sched_state_.group_unit_anchor[g];
         env_ = home_env(ua);
         const bool candidate = config_.dedup && ua != SignalSlot::no_anchor &&
-                               anchors_[ua].unit != InstanceScope::no_unit;
+                               tree_[ua].decl.unit != InstanceScope::no_unit;
         if (!candidate) {
             group_fns.push_back(keep(lower_group(g)).fn);
             continue;
         }
-        auto key = std::make_tuple(anchors_[ua].unit, sched_state_.group_unit_ordinal[g], group_key(g, ua));
+        auto key = std::make_tuple(tree_[ua].decl.unit, sched_state_.group_unit_ordinal[g], group_key(g, ua));
         if (const auto it = once.find(key); it != once.end()) {
             SharedBody& rep = it->second;
             if (config_.verify_shared_code) {
@@ -137,7 +137,7 @@ void DesignEmitter::run() {
         group_fns.push_back(first.fn);
         if (first.taint == nullptr) {
             once.emplace(std::move(key), std::move(first));
-        } else if (unit_instances_.at(anchors_[ua].unit) >= 2) {
+        } else if (tree_.unit_size(ua) >= 2) {
             ++unshared_[first.taint];
         }
     }
@@ -151,8 +151,8 @@ void DesignEmitter::run() {
     const std::vector<llvm::Function*> sched_fns = BodyEmitter(*this).emit_sched_entries(group_fns);
     // LRM 25.9. The virtual interface handle is the instance's context record address.
     for (const uint32_t sc : mod_.vif_scopes) {
-        if (sc < anchor_of_scope_.size() && anchor_of_scope_[sc] != SignalSlot::no_anchor) {
-            ensure_ctx(anchors_[anchor_of_scope_[sc]]);
+        if (const uint32_t a = tree_.of_scope(sc); a != InstanceTree::none) {
+            ensure_ctx(anchors_[a]);
         }
     }
     // Must precede emit_main.
@@ -296,14 +296,14 @@ void DesignEmitter::taint(const char* why) {
 std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
     const Anchor&         a = anchors_[anchor];
     std::vector<uint64_t> key;
-    key.reserve(2 * a.externs.size() + a.fn_externs.size());
-    for (uint32_t k = 0; k < a.externs.size(); ++k) {
-        const SignalSlot& s = slot_of(a.externs[k]);
-        key.push_back(a.bind_of.at(static_cast<uint32_t>(a.externs[k])));
-        if (mod_.signal(a.externs[k]).is_event) {
+    key.reserve(2 * a.inst.externs.size() + a.inst.decl.fn_externs.size());
+    for (uint32_t k = 0; k < a.inst.externs.size(); ++k) {
+        const SignalSlot& s = slot_of(a.inst.externs[k]);
+        key.push_back(a.inst.extern_at.at(static_cast<uint32_t>(a.inst.externs[k])));
+        if (mod_.signal(a.inst.externs[k]).is_event) {
             continue;
         }
-        if (uniform(a.externs[k])) {
+        if (uniform(a.inst.externs[k])) {
             key.push_back(~uint64_t{ 1 });
             continue;
         }
@@ -312,8 +312,8 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
                         : reinterpret_cast<uintptr_t>(anchors_[s.anchor].ctx_ty));
         key.push_back(s.path.empty() ? ~uint64_t{ 0 } : s.path.back());
     }
-    for (const FunctionId e : a.fn_externs) {
-        key.push_back(a.fn_bind_of.at(static_cast<uint32_t>(e)));
+    for (const FunctionId e : a.inst.decl.fn_externs) {
+        key.push_back(a.inst.fn_extern_at.at(static_cast<uint32_t>(e)));
     }
     return key;
 }
@@ -353,9 +353,9 @@ Emitter::LoweredBody DesignEmitter::for_instance(const SharedBody& rep, uint32_t
             return anchor_signals_[anchor][s.path.back()];
         }
         if (s.anchor != SignalSlot::no_anchor) {
-            const auto at = anchors_[rep.anchor].bind_of.find(static_cast<uint32_t>(sig));
-            assert(at != anchors_[rep.anchor].bind_of.end() && "a signal of another instance is staged through a binding");
-            return anchors_[anchor].externs[at->second];
+            const auto at = tree_[rep.anchor].extern_at.find(static_cast<uint32_t>(sig));
+            assert(at != tree_[rep.anchor].extern_at.end() && "a signal of another instance is staged through a binding");
+            return tree_[anchor].externs[at->second];
         }
         return sig;
     };
@@ -391,11 +391,11 @@ ModuleEnv* DesignEmitter::home_env(uint32_t a) {
 
 ModuleEnv& DesignEmitter::unit_env(const Anchor& a) {
     auto [it, inserted] = unit_env_of_.try_emplace(
-      a.unit != InstanceScope::no_unit ? std::pair{ a.unit, static_cast<llvm::StructType*>(nullptr) }
+      a.inst.decl.unit != InstanceScope::no_unit ? std::pair{ a.inst.decl.unit, static_cast<llvm::StructType*>(nullptr) }
                                        : std::pair{ InstanceScope::no_unit, a.ty },
       nullptr);
     if (inserted) {
-        std::string name = a.unit_key;
+        std::string name = a.inst.decl.unit_key;
         if (name.empty()) {
             name = a.ty->getName().str();
             if (name.ends_with(".state")) {
@@ -413,7 +413,7 @@ ModuleEnv& DesignEmitter::unit_env(const Anchor& a) {
 }
 
 std::string Emitter::unit_symbol(const Anchor& a) const {
-    return a.unit_key.empty() ? "clotho.inst." + a.name : a.unit_key;
+    return a.inst.decl.unit_key.empty() ? "clotho.inst." + a.inst.path : a.inst.decl.unit_key;
 }
 
 static_assert(max_integer_bits == static_cast<uint32_t>(llvm::IntegerType::MAX_INT_BITS),
