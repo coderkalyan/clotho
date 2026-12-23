@@ -14,9 +14,11 @@
 #include <bit>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <span>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -371,10 +373,12 @@ public:
     // and domain only.
     Ref int_type(uint32_t width, bool four_state);
 
-    // `type` with the 4-state bits of its values, or of the elements of a fixed array of
-    // them, made the kind that can hold z or the kind that cannot. Any other type, an
-    // unpacked struct or a container included, comes back as it is.
-    Ref with_z(Ref type, bool may_z);
+    // `type` with each of its `logic` parts made the kind that can hold z or the kind that
+    // cannot. `may_z` has the answer for each leaf of the type, in the order of declaration
+    // (ZLeaves). A leaf that is no `logic` value, a container included, stays as it is. The
+    // variants of a struct type are interned: equal answers give equal types, and a struct
+    // whose every member can hold z is the declared type.
+    Ref with_z(Ref type, std::span<const uint8_t> may_z);
 
     // Intern a value from its canonical plane bytes (length must match the
     // type's layout).
@@ -516,6 +520,10 @@ private:
     std::vector<char> class_names_;
     // Dedup index: u32 handles into items_, hashed / compared via the store.
     ankerl::unordered_dense::set<uint32_t, Hash, Eq> set_;
+    // The variants of the declared struct types (with_z), by the declared type and the types of
+    // the members, and the declared type of each variant.
+    std::map<std::pair<Ref, std::vector<Ref>>, Ref> z_variants_;
+    ankerl::unordered_dense::map<uint32_t, Ref>     z_declared_;
     // Lazily-filled layout() memo, indexed by Ref (grown to items_.size() on
     // first miss). Mutable: memoizing a pure derivation of immutable items.
     mutable std::vector<Layout>  layout_cache_;
@@ -523,6 +531,10 @@ private:
 
     // The uncached recursive layout derivation behind layout().
     Layout compute_layout(Ref type) const;
+
+    Ref with_z(Ref type, std::span<const uint8_t> may_z, size_t& leaf);
+    Ref leaf_with_z(Ref type, bool may_z);
+    Ref struct_variant(Ref type, std::vector<Ref> members);
 };
 
 } // namespace clotho::ir

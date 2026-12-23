@@ -38,6 +38,20 @@ void binary_std_streams() {
 #endif
 }
 
+#if !defined(_WIN32)
+// A child may run a design that has never run before, so it is held to limits: no core
+// file (a crashed JIT's would be gigabytes), a bounded output file (a design that prints
+// forever must not fill the disk) and a CPU budget that ends one its parent has lost.
+void limit_child() {
+    const rlimit no_core{ .rlim_cur = 0, .rlim_max = 0 };
+    const rlimit file{ .rlim_cur = 64ull << 20, .rlim_max = 64ull << 20 };
+    const rlimit cpu{ .rlim_cur = 600, .rlim_max = 600 };
+    setrlimit(RLIMIT_CORE, &no_core);
+    setrlimit(RLIMIT_FSIZE, &file);
+    setrlimit(RLIMIT_CPU, &cpu);
+}
+#endif
+
 // Single-design mode: lower and simulate one source file, then exit. This is how
 // run_design_subprocess runs a design in its own process; see Subprocess.h for
 // when that is needed. Lowers the file's *text* rather than going
@@ -48,6 +62,9 @@ void binary_std_streams() {
 // SimulationConfig::activation_limit.
 int run_design(const char* path) {
     binary_std_streams();
+#if !defined(_WIN32)
+    limit_child();
+#endif
     const std::string         text = clotho::test::detail::read_file(path);
     const clotho::LowerResult r    = clotho::lower_text(text);
     if (!r.ok || r.module == nullptr) {
@@ -88,21 +105,6 @@ int report_xz_audit_violation(const char* path) {
     rt_xz_audit_violation(&site, "add", 1, 42);
 }
 
-#if !defined(_WIN32)
-// A config-matrix child runs designs the suite lowered but may never have run, so
-// it is held to limits no ordinary test needs: no core file (a crashed JIT's would
-// be gigabytes), a bounded output file (a design that prints forever must not fill
-// the disk) and a CPU budget that ends one its parent has lost.
-void limit_variant_child() {
-    const rlimit no_core{ .rlim_cur = 0, .rlim_max = 0 };
-    const rlimit file{ .rlim_cur = 64ull << 20, .rlim_max = 64ull << 20 };
-    const rlimit cpu{ .rlim_cur = 600, .rlim_max = 600 };
-    setrlimit(RLIMIT_CORE, &no_core);
-    setrlimit(RLIMIT_FSIZE, &file);
-    setrlimit(RLIMIT_CPU, &cpu);
-}
-#endif
-
 // Config-matrix child mode (ConfigMatrix.h): argv is the flag, the variant, the
 // entry point to lower with (text | files | sources), `$system`'s access tier, the
 // port-coercion flag, the stop time in ticks, then the entry's inputs. Lowers the
@@ -111,7 +113,7 @@ int run_variant(int argc, char** argv) {
     namespace cm = clotho::test::config_matrix;
     binary_std_streams();
 #if !defined(_WIN32)
-    limit_variant_child();
+    limit_child();
 #endif
 
     const cm::Variant* const variant = cm::find_variant(argv[2]);

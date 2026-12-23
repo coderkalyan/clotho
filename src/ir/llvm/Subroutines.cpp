@@ -1528,12 +1528,8 @@ void BodyEmitter::lower_ret(Index value) {
         return;
     }
     if (is_agg_abi(cur_fn_->return_type)) {
-        const Guarded src = place(value, Access::Read);
-        assert((src.is_agg || src.is_string ||
-                design_.agg_leaf_slot_ty(leaf_type(src.type)) ==
-                  design_.agg_leaf_slot_ty(leaf_type(cur_fn_->return_type))) &&
-               "a returned array has the layout of the caller's temporary (mark_never_z)");
-        emit_agg_storage_copy(fn_->getArg(fn_->arg_size() - 1), agg_read_ptr(src), cur_fn_->return_type);
+        llvm::Value* const src = agg_read_ptr(place(value, Access::Read), cur_fn_->return_type);
+        emit_agg_storage_copy(fn_->getArg(fn_->arg_size() - 1), src, cur_fn_->return_type);
         b_.CreateBr(fn_exit_->copyout_bb);
         return;
     }
@@ -1634,7 +1630,7 @@ void BodyEmitter::lower_call_common(Index               i,
             argv.push_back(rb.slot);
             argv.push_back(ref_witness_chain(rb));
             if (is_queue_type(f.param_types[k])) {
-                argv.push_back(ref_queue_bound(lv, a));
+                argv.push_back(queue_bound_of(lv));
             }
             const bool woken = push_ref_wake(argv, lv, f.param_types[k]);
             if (woken) {
@@ -1788,7 +1784,7 @@ void BodyEmitter::lower_task_call_inst(Index i) {
             argv.push_back(rb.slot);
             argv.push_back(ref_witness_chain(rb));
             if (is_queue_type(tf.param_types[k])) {
-                argv.push_back(ref_queue_bound(lv, args[k]));
+                argv.push_back(queue_bound_of(lv));
             }
             const bool woken = push_ref_wake(argv, lv, tf.param_types[k]);
             if (woken) {

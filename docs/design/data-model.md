@@ -191,11 +191,11 @@ an argument of the call is not overwritten while the call still reads it. Nets
 are different: a net's value is resolved from all its drivers bit by bit, so a
 net is always a plane.
 
-Every unpacked array is stored nested, but a 4-state element slot comes in two
-shapes: the array of a signal that can never be z has no z plane, while an array
-inside a struct, a class object or a container always keeps one. Arrays that are
-copied whole into each other all have the same shape, so such a copy never
-converts.
+Every unpacked array is stored nested, but a 4-state element slot or struct member
+comes in two shapes: one that can never be z has no z plane. Each member of each
+struct variable has its own answer, and the elements of an array share one. Class
+objects and containers always keep the z plane. Aggregates that are copied whole
+into each other all have the same shape, so such a copy never converts.
 
 ## Lifetimes
 

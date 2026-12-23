@@ -154,6 +154,21 @@ struct SchedState {
 
     std::vector<bool>                   thunk_group;
 
+    // Per process: an event net (Process::event_net) that is evaluated in place (EventNets.cpp).
+    // It is never queued.
+    std::vector<bool> event_net;
+
+    // Per signal: written by such a process.
+    std::vector<bool> event_net_target;
+
+    uint32_t n_event_nets = 0;
+
+    // Some event net is the trigger of a `<= @`, so each change is a release moment of its own.
+    bool event_net_triggers = false;
+
+    // Nonzero while evaluation waits for an operation to end.
+    llvm::GlobalVariable* event_net_hold_gv = nullptr;
+
     // Never shares a schedule group with other rows.
     std::vector<bool>                   group_comb;
 
