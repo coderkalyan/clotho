@@ -1162,3 +1162,55 @@ TEST_CASE("sorting shortreals orders them numerically, NaN last") {
     )";
     CHECK(run_capture(src) == " 0.5 1 2 3 nan\n nan 3 2 1 0.5\n -1 0 2.5 4\n");
 }
+
+// Ordering moves whole elements (LRM 7.12.2, 7.6), so an element that is an array keeps its own
+// contents wherever it lands, and `item` in the `with` clause is that element.
+TEST_CASE("sort, rsort and reverse move elements that are arrays (LRM 7.12.2)") {
+    struct Element {
+        const char* name;
+        const char* decl; // typedef of e_t, an array of int with elements [0] and [1]
+    };
+    constexpr Element elements[] = {
+        { "fixed array", "typedef int e_t[2];" },
+        { "dynamic array", "typedef int e_t[];" },
+        { "queue", "typedef int e_t[$];" },
+    };
+    struct Receiver {
+        const char* decl;
+        const char* size; // statements giving `a` three elements
+    };
+    constexpr Receiver receivers[] = {
+        { "e_t a[$];", "repeat (3) a.push_back(t);" },
+        { "e_t a[];", "a = new[3];" },
+        { "e_t a[3];", "" },
+    };
+    for (const Element& elem : elements) {
+        for (const Receiver& recv : receivers) {
+            CAPTURE(elem.name);
+            CAPTURE(recv.decl);
+            const std::string src = std::string("`define ELEM ") + elem.decl + "\n`define ARRAY " + recv.decl +
+                                    "\n`define SIZE " + recv.size + R"(
+                module m;
+                    `ELEM
+                    `ARRAY
+                    e_t t;
+                    task show;
+                        foreach (a[i]) $write("%0d:%0d ", a[i][0], a[i][1]);
+                        $display;
+                    endtask
+                    initial begin
+                        t = '{0, 0};
+                        `SIZE
+                        t = '{2, 20}; a[0] = t;
+                        t = '{3, 30}; a[1] = t;
+                        t = '{1, 10}; a[2] = t;
+                        a.sort(x) with (x[0]);     show;
+                        a.rsort(x) with (x[1]);    show;
+                        a.reverse();               show;
+                    end
+                endmodule
+            )";
+            CHECK(run_capture(src) == "1:10 2:20 3:30 \n3:30 2:20 1:10 \n1:10 2:20 3:30 \n");
+        }
+    }
+}

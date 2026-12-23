@@ -3429,3 +3429,53 @@ TEST_CASE("assoc key order: struct and container keys traverse in the order of t
     )";
     CHECK(run_capture(src) == "1 2 3 4 1 2 3 103 4 5 \n");
 }
+
+// `foreach` over an associative array and the entries under it (LRM 12.7.3), `inside` (11.4.13)
+// and `$bits` (20.6.2, 6.24.3) cover every entry, whatever the index type. The checks are sums
+// and membership, which do not depend on the order of the entries.
+TEST_CASE("assoc: foreach, inside and $bits cover every entry for a key of any type") {
+    struct Key {
+        const char* name;
+        const char* decl;   // typedef of key_t
+        const char* first;  // one key
+        const char* second; // another, longer where the type allows
+    };
+    constexpr Key keys[] = {
+        { "integral", "typedef int key_t;", "5", "6" },
+        { "string", "typedef string key_t;", "\"s\"", "\"longer\"" },
+        { "unpacked struct", "typedef struct { int x; int y; } key_t;", "'{1, 2}", "'{1, 3}" },
+        { "unpacked struct with a string",
+          "typedef struct { string s; int y; } key_t;",
+          "'{\"s\", 2}",
+          "'{\"longer\", 2}" },
+        { "fixed array", "typedef int key_t[2];", "'{1, 2}", "'{1, 3}" },
+        { "dynamic array", "typedef int key_t[];", "'{1, 2}", "'{1, 2, 3}" },
+        { "queue", "typedef int key_t[$];", "'{1, 2}", "'{1, 2, 3}" },
+        { "associative array", "typedef int key_t[int];", "'{1: 2}", "'{1: 2, 3: 4}" },
+    };
+    for (const Key& key : keys) {
+        CAPTURE(key.name);
+        const std::string src = std::string("`define KEY ") + key.decl + "\n`define FIRST " + key.first +
+                                "\n`define SECOND " + key.second + R"(
+            module m;
+                `KEY
+                typedef int q_t[$];
+                q_t a[key_t];       // foreach reaches a[i] through the key
+                int b[key_t][int];  // and the entries of an entry
+                int c[key_t];
+                key_t k;
+                int n, sum, deep;
+                initial begin
+                    k = `FIRST;  a[k] = '{5, 6};       b[k][3] = 9; c[k] = 7;
+                    k = `SECOND; a[k] = '{10, 20, 30}; b[k][4] = 1; c[k] = 8;
+                    foreach (a[i, j]) begin n++; sum += a[i][j] * (j + 1); end
+                    foreach (b[i, j]) deep += j * b[i][j];
+                    $display("%0d %0d %0d", n, sum, deep);
+                    $display("%0d %0d %0d", 7 inside {c}, 8 inside {c}, 9 inside {c});
+                    $display("%0d %0d", $bits(a), $bits(c));
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src) == "5 157 31\n1 1 0\n160 64\n");
+    }
+}

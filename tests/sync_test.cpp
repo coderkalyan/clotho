@@ -388,6 +388,110 @@ TEST_CASE("mailbox: num and the try_ trio") {
                  "try_get empty -> 0\nfull try_put -> 0 num=2\n");
 }
 
+// `put` sends the message as it is then (LRM 15.4.3), and `peek` and `try_peek` copy it into the
+// argument and leave the mailbox as it was (15.4.7, 15.4.8), so writing the sender's variable or
+// the argument changes no message. 15.4 speaks of singular messages; Clotho also takes unpacked
+// structs, arrays and containers, which behave the same.
+TEST_CASE("mailbox: peek and try_peek copy a message of every type, and the mailbox keeps its own") {
+    struct Message {
+        const char* name;
+        const char* decl;  // typedef of msg_t
+        const char* set1;  // statements giving `x` the first message
+        const char* set2;  // and a second, different one
+        const char* show;  // a statement printing `x`
+        const char* shown; // what it prints for the first message
+    };
+    constexpr Message messages[] = {
+        { "integral", "typedef int msg_t;", "x = 11;", "x = 22;", "$display(\"%0d\", x);", "11\n" },
+        { "string", "typedef string msg_t;", "x = \"one\";", "x = \"two\";", "$display(\"%s\", x);", "one\n" },
+        { "unpacked struct",
+          "typedef struct { int n; string s; int q[$]; } msg_t;",
+          "x.n = 1; x.s = \"one\"; x.q = '{3};",
+          "x.n = 2; x.s = \"two\"; x.q[0] = 4;",
+          "$display(\"%0d %s %0d %0d\", x.n, x.s, x.q.size(), x.q[0]);",
+          "1 one 1 3\n" },
+        { "fixed array",
+          "typedef int msg_t[3];",
+          "x = '{1, 2, 3};",
+          "x[0] = 4;",
+          "$display(\"%0d %0d %0d\", x[0], x[1], x[2]);",
+          "1 2 3\n" },
+        { "fixed array of strings",
+          "typedef string msg_t[2];",
+          "x = '{\"a\", \"b\"};",
+          "x[0] = \"c\";",
+          "$display(\"%s %s\", x[0], x[1]);",
+          "a b\n" },
+        { "dynamic array",
+          "typedef int msg_t[];",
+          "x = '{1, 2};",
+          "x[0] = 3;",
+          "$display(\"%0d %0d\", x.size(), x[0]);",
+          "2 1\n" },
+        { "queue",
+          "typedef int msg_t[$];",
+          "x = '{1, 2};",
+          "x[0] = 3;",
+          "$display(\"%0d %0d\", x.size(), x[0]);",
+          "2 1\n" },
+    };
+    for (const Message& msg : messages) {
+        CAPTURE(msg.name);
+        const std::string src   = std::string("`define DECL ") + msg.decl + "\n`define SET1(x) " + msg.set1 +
+                                  "\n`define SET2(x) " + msg.set2 + "\n`define SHOW(x) " + msg.show + R"(
+            module t;
+                `DECL
+                mailbox #(msg_t) m = new;
+                msg_t v, w, u;
+                int   r;
+                initial begin
+                    r = m.try_peek(w);  $display("empty %0d", r);
+                    `SET1(v)
+                    m.put(v);
+                    `SET2(v)
+                    m.peek(w);          `SHOW(w)
+                    `SET2(w)
+                    m.peek(u);          `SHOW(u)
+                    `SET2(u)
+                    r = m.try_peek(w);  $display("try_peek %0d", r > 0); `SHOW(w)
+                    `SET2(w)
+                    r = m.try_peek(u);  $display("try_peek %0d", r > 0); `SHOW(u)
+                    $display("num %0d", m.num());
+                    m.get(u);           `SHOW(u)
+                    $display("num %0d", m.num());
+                end
+            endmodule
+        )";
+        const std::string first = msg.shown;
+        CHECK(run_capture(src) == "empty 0\n" + first + first + "try_peek 1\n" + first + "try_peek 1\n" + first +
+                                    "num 1\n" + first + "num 0\n");
+    }
+}
+
+// `get` and `peek` take a `ref` argument (LRM 15.4.5, 15.4.7), which names the actual as it is at
+// the call (13.5.2): an index that changes while the call blocks does not move the destination.
+TEST_CASE("mailbox: a blocked get or peek writes the element its index named at the call") {
+    CHECK(run_capture(R"(
+        module t;
+          typedef int q_t[$];
+          mailbox #(int) gi = new, pi = new;
+          mailbox #(q_t) gq = new, pq = new;
+          int a[2], b[2];
+          q_t c[2], d[2];
+          int i = 0;
+          initial gi.get(a[i]);
+          initial pi.peek(b[i]);
+          initial gq.get(c[i]);
+          initial pq.peek(d[i]);
+          initial begin
+            #1 i = 1;
+            #1 gi.put(5); pi.put(6); gq.put('{7}); pq.put('{8});
+            #1 $display("%p %p %p %p", a, b, c, d);
+          end
+        endmodule
+    )") == "'{5, 0} '{6, 0} '{'{7}, '{}} '{'{8}, '{}}\n");
+}
+
 // LRM 15.4.1: bound 0 is unbounded and "a put() operation shall never block".
 TEST_CASE("mailbox: an unbounded mailbox never blocks a send") {
     const std::string out = run_capture(R"(

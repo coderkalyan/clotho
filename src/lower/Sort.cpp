@@ -89,11 +89,7 @@ void Lowerer::sort_bind(const SortIter& s, const TempCell& pos, ir::Builder& b, 
     }
     const ir::Place src = b.elem_select(s.arr, b.load(pos.lv(b, l), l), s.aty, l);
     const ir::Place dst = value_lvalue(*s.iter_var, b, l);
-    if (!s.agg_elem) {
-        b.store(dst, b.load(src, l), l);
-        return;
-    }
-    const ir::Ref er = std::get<ir::Type>(module_.pool.get(s.aty)).element;
+    const ir::Ref   er  = std::get<ir::Type>(module_.pool.get(s.aty)).element;
     emit_agg_copy(dst, src, er, T::Store, b, l);
 }
 
@@ -356,11 +352,7 @@ void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, i
     const ir::Index from = b.load(b.elem_select(*s.ord, k, s.oty, l), l);
     const ir::Place dst  = b.elem_select(s.arr, k, s.aty, l);
     const ir::Place elem = b.elem_select(src, from, s.aty, l);
-    if (!s.agg_elem) {
-        b.store(dst, b.load(elem, l), l);
-    } else {
-        emit_agg_copy(dst, elem, er, T::Store, b, l);
-    }
+    emit_agg_copy(dst, elem, er, T::Store, b, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
@@ -420,7 +412,6 @@ ir::Place Lowerer::lower_array_sort_iter(std::string_view      name,
     s.bit1      = make_int_type(1, false);
     s.iter_expr = iter_expr;
     s.iter_var  = iter_var;
-    s.agg_elem  = is_agg_abi_ref(std::get<ir::Type>(module_.pool.get(s.aty)).element);
     s.desc      = name == "rsort";
     const slang::ast::Type& kty =
       iter_expr != nullptr ? *iter_expr->type : *recv.type->getArrayElementType();

@@ -1022,13 +1022,6 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
     const TempCell  hit    = make_temp_cell(log1, "inside_hit");
     const TempCell  key    = make_temp_cell(kr, "inside_key");
     const TempCell  ok     = make_temp_cell(bit1, "inside_ok");
-    // An aggregate key travels as an lvalue, a scalar one as a value (lower_assoc_key).
-    const auto key_operand = [&]() -> ir::Operand {
-        if (is_agg_abi_ref(kr)) {
-            return key.lv(b, l);
-        }
-        return b.load(key.lv(b, l), l);
-    };
 
     const ir::Place hit_lv   = hit.lv(b, l);
     const ir::Index hit_init = b.constant(module_.pool.put_int(log1, 0), l);
@@ -1042,7 +1035,7 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    const ir::Index elem     = b.load(b.assoc_select(arr, key_operand(), aty, l), l);
+    const ir::Index elem     = b.load(b.assoc_select(arr, read(key.lv(b, l), kr, b, l), aty, l), l);
     const ir::Place hit_slot = hit.lv(b, l);
     const ir::Index seen     = b.load(hit.lv(b, l), l);
     const ir::Index match    = inside_leaf_eq(sel, elem, et, ty, real, b, l);
@@ -1645,7 +1638,11 @@ ir::Place Lowerer::lower_array_operand(const Expression& e, ir::Builder& b) {
 // `ty`. The staging stores are always BLOCKING: the temp is a private cell
 // holding the value as evaluated now, and it is the copy OUT of it that the
 // caller may defer (LRM 10.4.2 evaluates a nonblocking RHS at execution time).
-ir::Place Lowerer::array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::array_rvalue_lvalue(const Expression&       src,
+                                       const slang::ast::Type& dst,
+                                       ir::Ref                 ty,
+                                       ir::Builder&            b,
+                                       ir::SourceLoc           l) {
     if (is_positional_array_slice(src)) {
         return materialize_indexed_slice(src.as<RangeSelectExpression>(), b, l);
     }
@@ -1657,17 +1654,17 @@ ir::Place Lowerer::array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Bu
         emit_agg_store(temp, ty, src, ir::Inst::Tag::Store, b, l);
         return temp;
     }
-    if (src.kind == ExpressionKind::Call) {
-        const std::optional<ir::Operand> cv = lower_user_call(src.as<CallExpression>(), b);
-        if (!cv) {
-            // The source has an array type, so its call returns a value.
-            internal_error("internal: a call with an array type returned no value");
-        }
-        return std::get<ir::Place>(*cv);
+    if (is_array_call(src, dst)) {
+        return lower_call_place(src.as<CallExpression>(), b);
     }
     // TODO: a concatenation / streaming rvalue as an array slice source (the
     // same by-value array read gap the general rvalue path has).
     unsupported("unsupported source for an unpacked-array slice assignment");
+}
+
+bool Lowerer::is_array_call(const Expression& src, const slang::ast::Type& dst) {
+    return src.kind == ExpressionKind::Call &&
+           (!src.as<CallExpression>().isSystemCall() || src.type->isEquivalent(dst));
 }
 
 // Whether an expression is an unpacked-array lvalue shape a copy can read
@@ -1701,7 +1698,7 @@ ir::Place Lowerer::array_copy_source(const Expression& dst,
                                      ir::Ref           ty,
                                      ir::Builder&      b,
                                      ir::SourceLoc     l) {
-    const ir::Place lv = array_rvalue_lvalue(src, ty, b, l);
+    const ir::Place lv = array_rvalue_lvalue(src, *dst.type, ty, b, l);
     if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !array_copy_may_overlap(dst, src)) {
         return lv;
     }

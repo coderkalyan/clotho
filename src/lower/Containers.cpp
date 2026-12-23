@@ -473,7 +473,6 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
                                      ir::SourceLoc       l) {
     using T                  = ir::Inst::Tag;
     const ir::Ref   er       = std::get<ir::Type>(module_.pool.get(aty)).element;
-    const bool      agg      = is_agg_abi_ref(er);
     const ir::Ref   i32      = make_int_type(32, false);
     const TempCell  pos      = make_temp_cell(i32, "fxord_pos");
     const ir::Place pos_lv   = pos.lv(b, l);
@@ -492,11 +491,7 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
     const ir::Place in_m = b.elem_select(mirror, p, mty, l);
     const ir::Place dst  = to_mirror ? in_m : in_a;
     const ir::Place src  = to_mirror ? in_a : in_m;
-    if (!agg) {
-        b.store(dst, b.load(src, l), l);
-    } else {
-        emit_agg_copy(dst, src, er, T::Store, b, l);
-    }
+    emit_agg_copy(dst, src, er, T::Store, b, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
@@ -588,20 +583,17 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     // a compile-time constant rather than a handle query, and the indices it
     // REPORTS are its declared range. The walk itself stays 0-based.
     const DeclIndexMap map      = decl_index_map(recv);
-    const ir::Ref   elem_ref = std::get<ir::Type>(module_.pool.get(aty)).element;
-    const bool      agg_elem = is_agg_abi_ref(elem_ref);
-    // With no `with` clause the key IS the element (7.12.1 defines the bare form
-    // as `with (item)`), and an unpacked aggregate has no ordering, no bit-exact
-    // dedup compare and no fold -- so those forms need a scalar clause. A
-    // find*'s clause is mandatory anyway, and its predicate is already scalar.
-    if (agg_elem && iter_expr == nullptr) {
-        // 7.12.1: the `with` clause "may be omitted if the relational operators (<, >, ==)
-        // are defined for the element type"; 7.12.3 reductions apply to "any unpacked
-        // array of integral values".
+    const ir::Ref      elem_ref = std::get<ir::Type>(module_.pool.get(aty)).element;
+    // The key is the clause's value, or the element itself when the clause is omitted
+    // (7.12.1: "as if a with(item) clause were specified"), and an unpacked struct or
+    // array has no ordering, no bit-exact dedup compare and no fold.
+    const slang::ast::Type& kty = iter_expr != nullptr ? *iter_expr->type : *recv.type->getArrayElementType();
+    if (ir::types::is_by_address(module_.pool, lower_type(kty))) {
+        // 7.12.1: "the relational operators shall be defined for the type of the
+        // expression"; 7.12.3 reductions apply to "any unpacked array of integral values".
         illegal("array method '" + std::string(name) +
-                "' on a container with an unpacked struct or array element needs a `with` clause "
-                "(the element itself is not a key: LRM 7.12.1 and 7.12.3 both require the operation "
-                "to be defined for the element type)");
+                "' needs a `with` clause whose value can be compared: the relational operators are not "
+                "defined for an unpacked struct or array (LRM 7.12.1, 7.12.3)");
     }
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Ref   bit1  = make_int_type(1, false);
@@ -623,11 +615,9 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         declare_storage(iter_var->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
     }
 
-    // The key is the clause's value, or the element itself when the clause is
-    // omitted -- 7.12.1 defines the bare form as "as if a with(item) clause
-    // were specified". A find* predicate reduces the same clause to one bit.
-    // The element at k is a place; an aggregate one is copied or pushed from there,
-    // and a scalar one is loaded.
+    // A find* predicate reduces the key to one bit.
+    // The element at k is a place; it is copied to the iterator and pushed as `read`
+    // gives it.
     //
     // `decl_of` is the index this call REPORTS for position k: the receiver's
     // declared one (7.12.1's "indices of all such items", 7.12.4's index
@@ -636,33 +626,26 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     const auto decl_of = [&](ir::Index k) { return decl_index_at(map, k, i32, b, l); };
     const auto elem_lv = [&](ir::Index k) { return b.elem_select(arr, decl_of(k), aty, l); };
     const auto elem_at = [&](ir::Index k) { return b.load(elem_lv(k), l); };
-    // The element at k in the form queue_push wants: a value for a scalar
-    // element, and for an aggregate one the place of a CANONICAL image, which
-    // a fixed-size receiver's flat storage may not be (canonical_elem_ptr). A
-    // queue's or dynamic array's element already lives in a canonical image,
-    // so those emit exactly what they emitted before.
+    // The element at k in the form queue_push wants. An aggregate one must be a
+    // CANONICAL image, which a fixed-size receiver's flat storage may not be
+    // (canonical_elem_ptr); a queue's or dynamic array's element already is one.
     const auto push_val = [&](ir::Index k) -> ir::Operand {
-        if (!agg_elem) {
-            return elem_at(k);
+        if (map.fixed && is_agg_abi_ref(elem_ref)) {
+            return canonical_elem_ptr(elem_lv(k), elem_ref, b, l);
         }
-        return map.fixed ? canonical_elem_ptr(elem_lv(k), elem_ref, b, l) : elem_lv(k);
+        return read(elem_lv(k), elem_ref, b, l);
     };
-    const auto bind    = [&](ir::Index k) {
+    const auto bind = [&](ir::Index k) {
         if (iter_var == nullptr) {
             return;
         }
         const ir::Place dst = value_lvalue(*iter_var, b, l);
-        if (!agg_elem) {
-            b.store(dst, elem_at(k), l);
-            return;
-        }
         emit_agg_copy(dst, elem_lv(k), elem_ref, T::Store, b, l);
     };
     const auto key_of = [&](ir::Index k) {
         return iter_expr != nullptr ? lower_expr(*iter_expr, b) : elem_at(k);
     };
 
-    const slang::ast::Type& kty = iter_expr != nullptr ? *iter_expr->type : *recv.type->getArrayElementType();
     const bool              key_real = kty.isFloating();
     const bool              key_str  = kty.getCanonicalType().isString();
     const bool              indexed  = name.ends_with("_index");
