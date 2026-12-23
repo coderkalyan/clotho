@@ -158,9 +158,9 @@ inline bool contains_struct(const InternPool& pool, Ref ref) {
     return t.kind == Type::Kind::Struct && !t.is_packed;
 }
 
-// Whether a type crosses the subroutine boundary by pointer with a CANONICAL
-// (never may-z-narrowed) layout: any fixed unpacked array, or an unpacked
-// struct. Exactly StorageClass::Aggregate, named for the ABI role it plays.
+// Whether a type crosses the subroutine boundary by pointer: any fixed unpacked
+// array, or an unpacked struct. The actual and the formal have one layout
+// (mark_never_z). Exactly StorageClass::Aggregate, named for the ABI role it plays.
 inline bool is_agg_abi(const InternPool& pool, Ref ref) {
     return is_aggregate(pool, ref);
 }

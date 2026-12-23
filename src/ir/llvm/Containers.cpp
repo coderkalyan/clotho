@@ -657,7 +657,7 @@ void BodyEmitter::lower_queue_push(Index i, bool front) {
         return;
     }
     if (e.is_agg || e.is_handle) {
-        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qa.arg, Access::Read))
+        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qa.arg, Access::Read), e.elem_type)
                                     : lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read);
         engine_call(front ? RUNTIME_FN(rt_queue_push_front) : RUNTIME_FN(rt_queue_push_back),
                     { lv_handle_ptr(dst, HandleUse::Mutate),
@@ -757,7 +757,7 @@ void BodyEmitter::lower_queue_insert(Index i) {
         return;
     }
     if (e.is_agg || e.is_handle) {
-        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qi.val, Access::Read))
+        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qi.val, Access::Read), e.elem_type)
                                     : lv_handle_ptr(place(qi.val, Access::Read), HandleUse::Read);
         engine_call(
           RUNTIME_FN(rt_queue_insert),
