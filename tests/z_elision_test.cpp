@@ -827,6 +827,33 @@ endmodule
     CHECK(run_capture(source) == "11 z1 z2 z1 z1\n44 33 z1\nz6 z7 66 22 11 55\n11 z1 z5 33\n");
 }
 
+// LRM 25.9: code that goes through a handle runs on the objects of the instance it names, and each
+// instance has a class of its own. `s`, which follows `w`, shows whether they are laid out alike.
+TEST_CASE("the classes an interface declares have one layout in all its instances") {
+    CHECK(run_capture(R"(
+interface ifc;
+  class C; logic [255:0] w; string s = "ok"; endclass
+  C c = new;
+  function void put(logic [255:0] v); c.w = v; endfunction
+  function void show(); $write("%0h %s ", c.w, c.s); endfunction
+endinterface
+module t;
+  ifc a(), b();
+  virtual ifc v;
+  initial begin
+    a.c.w = 256'h1;
+    b.c.w = 'z;
+    v = a;
+    v.show();
+    v.put(256'h5);
+    $write("%0h %s ", a.c.w, a.c.s);
+    v = b;
+    $display("%b %b %s", v.c.w === 'z, b.c.w === 'z, v.c.s);
+  end
+endmodule
+)") == "1 ok 5 ok 1 1 ok\n");
+}
+
 // An object of a derived class starts with the properties of the base (LRM 8.13), but not with
 // the hidden fields the base has for randomization. An escaped name can look like one of them.
 TEST_CASE("a base and a derived class agree on an inherited property next to hidden fields") {

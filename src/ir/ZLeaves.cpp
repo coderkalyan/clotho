@@ -1,6 +1,7 @@
 #include "ir/ZLeaves.h"
 
 #include <cassert>
+#include <map>
 #include <utility>
 
 #include "ir/TypeModel.h"
@@ -24,12 +25,12 @@ ZLeaves::ZLeaves(const Module& m)
 }
 
 void ZLeaves::number_classes() {
-    ankerl::unordered_dense::map<uint32_t, uint32_t> id_of_class;
+    ankerl::unordered_dense::map<uint32_t, uint32_t> decl_of_class;
     for (const ClassDesc& c : m_->class_descs()) {
-        id_of_class.emplace(static_cast<uint32_t>(c.class_ref), c.type_id);
+        decl_of_class.emplace(static_cast<uint32_t>(c.class_ref), c.decl_id);
     }
-    ankerl::unordered_dense::map<uint32_t, uint32_t> class_of_id; // the first class type of an id
-    std::vector<Ref>                                 chain;
+    std::map<std::vector<uint32_t>, std::vector<uint32_t>> known;
+    std::vector<Ref>                                       chain;
     for (const ClassDesc& c : m_->class_descs()) {
         // The class and its bases, up to one that is done, which every base has to be before it.
         for (Ref k = c.class_ref; k != Ref::Invalid && !properties_.contains(static_cast<uint32_t>(k));
@@ -37,25 +38,24 @@ void ZLeaves::number_classes() {
             chain.push_back(k);
         }
         for (; !chain.empty(); chain.pop_back()) {
-            const auto key = static_cast<uint32_t>(chain.back());
-            const auto id  = id_of_class.find(key);
-            assert(id != id_of_class.end() && "every class has a descriptor");
-            const auto [same, fresh]     = class_of_id.try_emplace(id->second, key);
-            std::vector<uint32_t> firsts = fresh ? number_properties(chain.back()) : properties_.at(same->second);
-            assert(firsts.size() == m_->pool.struct_fields(types::type_of(m_->pool, chain.back()).fields_id).size() &&
-                   "the types of one class have the same properties");
-            properties_.emplace(key, std::move(firsts));
+            const auto key  = static_cast<uint32_t>(chain.back());
+            const auto decl = decl_of_class.find(key);
+            assert(decl != decl_of_class.end() && "every class has a descriptor");
+            properties_.emplace(key, number_properties(chain.back(), decl->second, known));
         }
     }
 }
 
-// The first leaf of each property of a class whose base is done.
-std::vector<uint32_t> ZLeaves::number_properties(Ref class_ref) {
+// The first leaf of each property of the class `class_ref`, whose base is done. `known` has the
+// properties numbered so far that a class adds to its base, by declaration and shape.
+std::vector<uint32_t> ZLeaves::number_properties(Ref                                                     class_ref,
+                                                 uint32_t                                                decl,
+                                                 std::map<std::vector<uint32_t>, std::vector<uint32_t>>& known) {
     const Type&           t      = types::type_of(m_->pool, class_ref);
     const auto            fields = m_->pool.struct_fields(t.fields_id);
     std::vector<uint32_t> firsts;
     if (t.element != Ref::Invalid) {
-        const std::vector<uint32_t>& base = properties_.at(static_cast<uint32_t>(t.element));
+        const std::vector<uint32_t>& base        = properties_.at(static_cast<uint32_t>(t.element));
         const uint32_t               base_id     = types::type_of(m_->pool, t.element).fields_id;
         const auto                   base_fields = m_->pool.struct_fields(base_id);
         const uint32_t               inherited   = m_->pool.inherited_fields(base_id);
@@ -66,9 +66,19 @@ std::vector<uint32_t> ZLeaves::number_properties(Ref class_ref) {
             firsts.push_back(base[k]);
         }
     }
+    const uint32_t        start = size();
+    std::vector<uint32_t> own;
+    std::vector<uint32_t> shape{ decl };
     for (size_t k = firsts.size(); k < fields.size(); ++k) {
-        firsts.push_back(add(fields[k].type));
+        own.push_back(add(fields[k].type));
+        shape.push_back(size() - own.back());
     }
+    shape.insert(shape.end(), four_state_.begin() + start, four_state_.end());
+    const auto [same, fresh] = known.try_emplace(std::move(shape), std::move(own));
+    if (!fresh) {
+        four_state_.resize(start);
+    }
+    firsts.insert(firsts.end(), same->second.begin(), same->second.end());
     return firsts;
 }
 

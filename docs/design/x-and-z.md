@@ -210,6 +210,9 @@ answer: aggregates copied whole into each other, an argument and the formal it i
 passed to by address, and one declaration in the instances of a module, which
 share one compiled body. A class property has one answer for all objects of its
 class and of the classes derived from it, because a handle can name any of them.
+Classes that come from one declaration, in several instances or as
+specializations, share it too if their properties have the same shape: code that
+goes through a virtual interface is compiled for the class of one instance.
 What the pass cannot follow keeps the z plane: members reachable through a
 virtual interface, the keys of associative arrays, the arguments of virtual
 methods, and DPI.

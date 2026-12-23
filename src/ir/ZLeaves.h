@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -60,9 +61,10 @@ public:
 
     // Every class type that has properties numbered.
     std::vector<Ref> classes() const;
-    // Property `field` of an object of class `class_ref`. A class and one derived from it have
-    // the same leaves for a property they share, because code for either runs on objects of the
-    // other; and so have two types that stand for one class (ClassDesc::type_id).
+    // Property `field` of an object of class `class_ref`. Classes whose objects one piece of code
+    // may run on have the same leaves for it: a class and those derived from it, and the classes
+    // of one declaration (ClassDesc::decl_id) that add properties of the same shape. Of the
+    // latter, code that goes through a virtual interface (LRM 25.9) names one for all instances.
     Range property(Ref class_ref, size_t field) const;
 
     // What the lvalue `lv` of `body` names. `fn` is the function `body` belongs to, if any.
@@ -78,7 +80,9 @@ private:
     const std::vector<uint32_t>& member_leaves(Ref type) const;
     uint32_t add(Ref type);
     void                         number_classes();
-    std::vector<uint32_t>        number_properties(Ref class_ref);
+    std::vector<uint32_t>        number_properties(Ref                                                     class_ref,
+                                                   uint32_t                                                decl,
+                                                   std::map<std::vector<uint32_t>, std::vector<uint32_t>>& known);
 
     const Module*         m_;
     std::vector<uint32_t> signals_;   // first leaf, by signal

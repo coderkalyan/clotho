@@ -847,6 +847,10 @@ struct ClassDesc {
     // more -- no order, no density -- so minting one needs no knowledge of any
     // class but this one. See docs/design/classes.md.
     uint32_t type_id;
+    // Design-wide id of the declaration the class comes from. Classes with different type ids
+    // share it if they are specializations of one generic class, or one class declared in
+    // several instances of a module or interface.
+    uint32_t decl_id;
     // Interface classes (LRM 8.26). `iface_slots[i]` is the body this class
     // supplies for the interface method whose design-wide NAME index is i; a hole
     // (a name declared only by interfaces this class does not implement) holds
@@ -1199,10 +1203,11 @@ public:
     void set_class_desc(Ref                     class_ref,
                         std::vector<FunctionId> slots,
                         uint32_t                type_id,
+                        uint32_t                decl_id,
                         std::vector<FunctionId> iface_slots = {},
                         std::vector<uint32_t>   iface_ids   = {}) {
         class_descs_.push_back(
-          { class_ref, std::move(slots), type_id, std::move(iface_slots), std::move(iface_ids) });
+          { class_ref, std::move(slots), type_id, decl_id, std::move(iface_slots), std::move(iface_ids) });
     }
 
     // Record an interface class's bitmap bit (LRM 8.26). Keyed on the interned Ref
