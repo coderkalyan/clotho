@@ -17,13 +17,15 @@ clause: 7.12.5
 line: 6
 ```
 
-The design passes when an error is reported on that line and on no other. A refusal of
-something Clotho does not implement does not count. Keep the illegal use on one line and
+The design passes when an error is reported on that line and on no other. A refusal
+Clotho tags `unsupported-construct` does not count; the tag is not yet reliable in either
+direction (#329). Keep the illegal use on one line and
 out of macros, so that there is only one line to report. The runner cannot tell whether
 the error is about the named clause, so the same design with a legal use in its place
 belongs in the suite too, as a `.expected` test.
 
-A design that prints fails if anything but the notice of a `$finish` appears on stderr.
+A design that prints fails if anything but the notice of a plain `$finish` appears on
+stderr; `$finish(2)` prints more.
 Clotho reports run-time problems there, such as failed assertions and `unique`
 violations, in words the LRM leaves to the tool. To test that an assertion fails, print
 something in its `else` branch.
