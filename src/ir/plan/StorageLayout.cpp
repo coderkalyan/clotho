@@ -68,7 +68,7 @@ const MemberLayout& StorageLayout::members(Ref type) {
     for (const Field& f : members) {
         fields.add(extent(f.type));
     }
-    return members_.try_emplace(key, members, std::move(fields)).first->second;
+    return members_.try_emplace(key, members, std::move(fields), is_object).first->second;
 }
 
 } // namespace clotho::ir

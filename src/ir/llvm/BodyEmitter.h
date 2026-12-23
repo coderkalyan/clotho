@@ -1895,6 +1895,8 @@ private:
 
     llvm::Value* proc_pcb_of(llvm::Value* handle, Index at);
 
+    llvm::Value* proc_obj_pcb_slot(Ref class_ref, llvm::Value* obj);
+
     // Wake every thread parked on the waiter list at `head`. `who` names the thread whose
     // completion does it, for the trace (null: not known).
     void emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who);

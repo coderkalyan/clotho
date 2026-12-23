@@ -643,36 +643,6 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
     append_svint_bytes(cv.integer(), ty, out);
 }
 
-// Does `ty` hold a heap-backed leaf (string / queue / dynamic array /
-// associative array) anywhere? Such a value lives behind a runtime handle
-// that only the runtime can construct, so a constant of this type cannot be
-// baked into a static image and must be seeded at time zero instead.
-bool Lowerer::has_heap_leaf(ir::Ref ty) {
-    const ir::Type& t = std::get<ir::Type>(module_.pool.get(ty));
-    switch (t.kind) {
-        case ir::Type::Kind::String:
-        case ir::Type::Kind::DynArray:
-        case ir::Type::Kind::Queue:
-        case ir::Type::Kind::Assoc:
-            return true;
-        case ir::Type::Kind::UnpackedArray:
-            return has_heap_leaf(t.element);
-        case ir::Type::Kind::Struct: {
-            if (t.is_packed) {
-                return false;
-            }
-            for (const ir::Field& f : module_.pool.struct_fields(t.fields_id)) {
-                if (has_heap_leaf(f.type)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        default:
-            return false;
-    }
-}
-
 // Can this type's value be carried by one element op (a queue push, an
 // associative-array entry store)? A plane, a real, or a string handle can; an
 // aggregate or nested container has to be built element-wise through an
@@ -1799,7 +1769,9 @@ ir::Signal Lowerer::const_table_signal(const ValueSymbol& vs) {
     }
 
     const ir::Ref  ty     = lower_type(vs.getType());
-    const bool     seeded = has_heap_leaf(ty);
+    // Only the runtime can construct a string or a container, so a constant that holds one is
+    // seeded at time zero instead of baked into a static image.
+    const bool     seeded = ir::types::has_heap_leaf(module_.pool, ty);
     // A class parameter is named by its class's path, which carries a
     // specialization's arguments (unit_path): each specialization has its own
     // value (LRM 8.25), and an import finds a signal by name.

@@ -97,11 +97,11 @@ FieldLayout plane_layout(uint32_t width, bool four_state, bool has_z);
 // that a base class's layout begins that of every class derived from it (LRM 8.13).
 class MemberLayout {
 public:
-    MemberLayout(std::span<const Field> members, FieldLayout layout)
+    MemberLayout(std::span<const Field> members, FieldLayout layout, bool has_descriptor)
       : members_(members)
       , layout_(std::move(layout))
-      , first_(layout_.size() - static_cast<uint32_t>(members.size())) {
-        assert(first_ <= 1 && "a field for each member, and at most the descriptor pointer");
+      , first_(has_descriptor ? 1 : 0) {
+        assert(layout_.size() == first_ + members.size() && "a field for each member");
     }
 
     uint32_t size() const {

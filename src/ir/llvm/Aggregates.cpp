@@ -156,10 +156,12 @@ bool Emitter::is_leaf_type(Ref type) const {
 }
 
 Guarded DesignEmitter::agg_member(Guarded lv, uint32_t field_index) {
-    const Ref  struct_type = lv.type;
-    const bool off_body    = lv.path.empty();
-    lv.type                = storage_.members(struct_type)[field_index].type;
-    lv.path.push_back({ PathStep::Kind::Field, b_.getInt32(member_element(struct_type, field_index)) });
+    const Ref           struct_type = lv.type;
+    const bool          off_body    = lv.path.empty();
+    const MemberLayout& members     = storage_.members(struct_type);
+    lv.type                         = members[field_index].type;
+    lv.path.push_back({ PathStep::Kind::Field,
+                        b_.getInt32(element_of(members_ty(struct_type), members.field(field_index))) });
     // LRM 9.4.2: change notifiers resolved here, the one member-GEP chokepoint.
     // Descending into an aggregate property keeps the notifier: a store to any
     // member is a change of the property (LRM 9.4.2.2).

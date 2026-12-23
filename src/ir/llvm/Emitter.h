@@ -734,8 +734,6 @@ protected:
 
     uint32_t proc_status_notify() const;
 
-    llvm::StructType* proc_obj_body_ty();
-
     llvm::StructType* sync_node_ty();
 
     llvm::GlobalVariable* disable_table(llvm::GlobalVariable*& gv, const char* name, llvm::Type* elem,

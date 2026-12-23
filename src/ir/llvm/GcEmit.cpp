@@ -340,9 +340,7 @@ llvm::Constant* BodyEmitter::class_finalizer_fn(Ref class_ref) {
     llvm::StructType* root_ty = design_.members_ty(class_ref);
     llvm::Value*      body    = fn->getArg(0);
     if (process) {
-        // Block pointer stored as a 2-state word so the collector never follows it.
-        llvm::Value* w =
-          b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(root_ty, body, design_.member_element(class_ref, 0)));
+        llvm::Value* w = b_.CreateLoad(b_.getInt64Ty(), proc_obj_pcb_slot(class_ref, body));
         b_.CreateCall(RUNTIME_FN(rt_proc_obj_release), { b_.CreateIntToPtr(w, raw_ptr_ty()), body });
     }
     design_.for_each_member(class_ref, [&](const Field& property, uint32_t element) {

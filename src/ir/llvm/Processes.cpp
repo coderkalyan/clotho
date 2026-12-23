@@ -722,9 +722,7 @@ llvm::Value* BodyEmitter::emit_proc_object(llvm::Value* pcb, Ref class_ref) {
     llvm::Type*  body_ty = design_.members_ty(class_ref);
     llvm::Value* obj     = emit_gc_alloc_fast(class_ref, nullptr);
     b_.CreateStore(design_.class_vptr(class_ref), b_.CreateStructGEP(body_ty, obj, 0));
-    // The PCB pointer stored as chandle (not a class handle; collector never follows it).
-    b_.CreateStore(b_.CreatePtrToInt(pcb, b_.getInt64Ty()),
-                   b_.CreateStructGEP(body_ty, obj, design_.member_element(class_ref, 0)));
+    b_.CreateStore(b_.CreatePtrToInt(pcb, b_.getInt64Ty()), proc_obj_pcb_slot(class_ref, obj));
     b_.CreateStore(obj, slot);
     b_.CreateCall(RUNTIME_FN(rt_proc_obj_retain), { pcb });
     auto* made = b_.GetInsertBlock();
@@ -740,12 +738,15 @@ llvm::Value* BodyEmitter::emit_proc_object(llvm::Value* pcb, Ref class_ref) {
 llvm::Value* BodyEmitter::proc_pcb_of(llvm::Value* handle, Index at) {
     emit_null_handle_check(handle, at);
     llvm::Value* obj = b_.CreateIntToPtr(handle, raw_ptr_ty());
-    llvm::Value* w = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(proc_obj_body_ty(), obj, 1));
+    assert(!mod_.process_classes().empty() && "a process handle has the process class");
+    llvm::Value* w = b_.CreateLoad(b_.getInt64Ty(), proc_obj_pcb_slot(mod_.process_classes().front(), obj));
     return b_.CreateIntToPtr(w, raw_ptr_ty());
 }
 
-llvm::StructType* Emitter::proc_obj_body_ty() {
-    return llvm::StructType::get(ctx_, { llvm::PointerType::getUnqual(ctx_), b_.getInt64Ty() });
+// Where a `process` object keeps its PCB pointer: its first property, a chandle, which the
+// collector never follows.
+llvm::Value* BodyEmitter::proc_obj_pcb_slot(Ref class_ref, llvm::Value* obj) {
+    return b_.CreateStructGEP(design_.members_ty(class_ref), obj, design_.member_element(class_ref, 0));
 }
 
 // Wake every thread parked in `p.await()`. Reads `next` before the wake; uses the scheduled flag.

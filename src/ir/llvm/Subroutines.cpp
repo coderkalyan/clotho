@@ -836,7 +836,7 @@ void BodyEmitter::build_frame_layout(const Function& f) {
             frame_slots_[i].slot_ty     = handle_slot_ty(f.local_types[i]);
             continue;
         }
-        frame_slots_[i].slot_ty = design_.agg_leaf_slot_ty(f.local_types[i]);
+        frame_slots_[i].slot_ty = llvm::cast<llvm::StructType>(storage_ty);
         frame_slots_[i].has_z   = lay.may_z;
     }
     frame_ty_ = storage_struct(std::move(frame), design_.subroutine_base(f) + ".fn." + f.name + ".frame");

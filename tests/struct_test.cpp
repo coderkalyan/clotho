@@ -1626,20 +1626,24 @@ TEST_CASE("whole-object copy of a nested struct is per-leaf") {
     )") == "aa 5 33\n");
 }
 
+// LRM 11.4.5: `==` is x only where no known bit already decides it; `===` compares x as a value.
 TEST_CASE("nested unpacked struct equality (x-propagating)") {
     CHECK(run_capture(R"(
         module m;
-            typedef struct { logic [7:0] a; } inner_t;
-            typedef struct { inner_t i; logic [3:0] t; } outer_t;
+            typedef struct { logic [7:0] a; int n; } inner_t;
+            typedef struct { inner_t i; inner_t arr [2]; logic [3:0] t; } outer_t;
             outer_t x, y;
             initial begin
-                x.i.a = 8'h5; x.t = 4'h3; y.i.a = 8'h5; y.t = 4'h3;
-                $display("%b", x == y);
-                y.t = 4'h4;
-                $display("%b", x == y);
+                x.i = '{8'h5, 1}; x.arr[0] = '{8'h6, 2}; x.arr[1] = '{8'h7, 3}; x.t = 4'h3;
+                y = x;              $display("%b %b", x == y, x === y);
+                y.i.n = 9;          $display("%b %b", x == y, x === y);
+                y = x;
+                y.arr[1].a = 8'h8;  $display("%b %b", x == y, x === y);
+                y.arr[1].a = 'x;    $display("%b %b", x == y, x === y);
+                y.t = 4'h4;         $display("%b %b", x == y, x === y);
             end
         endmodule
-    )") == "1\n0\n");
+    )") == "1 1\n0 0\n0 0\nx 0\n0 0\n");
 }
 
 // --- Deferred nonblocking assignment through a runtime array index into an
