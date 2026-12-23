@@ -866,6 +866,7 @@ private:
 
     // The type of the value instruction `i` of the current body produces.
     ValueType type_of(Index i) const {
+        assert(result_rule(ir_->tag(i)) != ty::none && "a statement has no type");
         return member_.types[static_cast<uint32_t>(i)];
     }
 

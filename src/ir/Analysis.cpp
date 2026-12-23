@@ -923,7 +923,7 @@ struct ValueSweep {
     // the lowering never sets an unknown bit there. A tag wrongly put on a definite
     // list thus costs precision, never soundness.
     void known_result(uint32_t raw, Inst::Tag t) {
-        const uint8_t open = types[raw].four_state && !known_four_state(t) ? 1 : 0;
+        const uint8_t open = result_rule(t) != ty::none && types[raw].four_state && !known_four_state(t) ? 1 : 0;
         val_x[raw]         = open;
         val_z[raw]         = open;
     }

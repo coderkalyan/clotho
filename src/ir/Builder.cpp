@@ -39,6 +39,7 @@ ValueType Builder::type_of(Index i) {
         types_.push_back(compute_type(mod_, view, static_cast<Index>(types_.size()), types_));
     }
 
+    assert(result_rule(tags_[k]) != ty::none && "a statement has no type");
     return types_[k];
 }
 
