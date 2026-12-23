@@ -534,6 +534,25 @@ TEST_CASE("dynamic array from an assignment-pattern literal") {
     CHECK(run_capture(src) == "3 10 20 30\n4 1 2 3 4\n");
 }
 
+// An item of an assignment pattern that is itself an array is one element, copied whole (LRM
+// 10.9.1).
+TEST_CASE("dynamic array literal of queues copies each element (LRM 10.9.1)") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef int q_t[$];
+            q_t d[];
+            q_t x = '{1, 2}, y = '{3};
+            initial begin
+                d = '{x, y};
+                x[0] = 9;
+                $display("%0d %0d %0d", d.size(), d[0].size(), d[1].size());
+                $display("%0d %0d %0d", d[0][0], d[0][1], d[1][0]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 2 1\n1 2 3\n");
+}
+
 // Whole-dynamic-array nonblocking assignment from a `'{...}` literal or a
 // `new[n]` expression (LRM 10.4.2, 7.5): neither RHS is a copyable handle --
 // a pattern literal fills element-by-element and `new[n]` allocates -- so the

@@ -3266,20 +3266,20 @@ TEST_CASE("a popped array assigns to a whole array, a member or a slice (LRM 7.6
     CHECK(run_capture(src) == "0 3 5\n20 23 4\n4 7 3\n8 11 2\n12 15 1\n20 0\n16 19\n1 a 2 b 0\n");
 }
 
-// An element of an unpacked array concatenation or pattern that is itself an array is copied
-// into its slot whole (LRM 10.9.1, 10.10).
-TEST_CASE("a dynamic array literal of queues copies each element (LRM 10.9.1)") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef int q_t[$];
-            q_t d[];
-            q_t x = '{1, 2}, y = '{3};
-            initial begin
-                d = '{x, y};
-                x[0] = 9;
-                $display("%0d %0d %0d %0d", d.size(), d[0][0], d[0][1], d[1][0]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "2 1 2 3\n");
+// A system call's result is not cast on its way into an array, so a cast that reshapes a popped
+// array (LRM 6.24.3) has to reshape it or be rejected, never be dropped.
+TEST_CASE("a cast of a popped array is not dropped (LRM 6.24.3)") {
+    for (const char* assign : { "w = a_t'(q.pop_front());",
+                                "w <= a_t'(q.pop_front()); #1;",
+                                "wide[i +: 2] = a_t'(q.pop_front()); w = wide;" }) {
+        CAPTURE(assign);
+        const std::string src = std::string("module m; typedef byte b_t[4]; typedef shortint a_t[2];\n"
+                                            " b_t q[$]; a_t w; shortint wide[2]; int i;\n"
+                                            " initial begin q.push_back('{1, 2, 3, 4}); ") +
+                                assign + " $display(\"%h %h\", w[0], w[1]); end endmodule";
+        const LowerResult r   = lower_text(src);
+        if (r.ok) {
+            CHECK(run_capture(src) == "0102 0304\n");
+        }
+    }
 }

@@ -1638,7 +1638,11 @@ ir::Place Lowerer::lower_array_operand(const Expression& e, ir::Builder& b) {
 // `ty`. The staging stores are always BLOCKING: the temp is a private cell
 // holding the value as evaluated now, and it is the copy OUT of it that the
 // caller may defer (LRM 10.4.2 evaluates a nonblocking RHS at execution time).
-ir::Place Lowerer::array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::array_rvalue_lvalue(const Expression&       src,
+                                       const slang::ast::Type& dst,
+                                       ir::Ref                 ty,
+                                       ir::Builder&            b,
+                                       ir::SourceLoc           l) {
     if (is_positional_array_slice(src)) {
         return materialize_indexed_slice(src.as<RangeSelectExpression>(), b, l);
     }
@@ -1650,13 +1654,17 @@ ir::Place Lowerer::array_rvalue_lvalue(const Expression& src, ir::Ref ty, ir::Bu
         emit_agg_store(temp, ty, src, ir::Inst::Tag::Store, b, l);
         return temp;
     }
-    // A system call whose result is a queue (`q.find`) has no array image to copy from.
-    if (src.kind == ExpressionKind::Call && (!src.as<CallExpression>().isSystemCall() || is_unpacked_array(src))) {
+    if (is_array_call(src, dst)) {
         return lower_call_place(src.as<CallExpression>(), b);
     }
     // TODO: a concatenation / streaming rvalue as an array slice source (the
     // same by-value array read gap the general rvalue path has).
     unsupported("unsupported source for an unpacked-array slice assignment");
+}
+
+bool Lowerer::is_array_call(const Expression& src, const slang::ast::Type& dst) {
+    return src.kind == ExpressionKind::Call &&
+           (!src.as<CallExpression>().isSystemCall() || src.type->isEquivalent(dst));
 }
 
 // Whether an expression is an unpacked-array lvalue shape a copy can read
@@ -1690,7 +1698,7 @@ ir::Place Lowerer::array_copy_source(const Expression& dst,
                                      ir::Ref           ty,
                                      ir::Builder&      b,
                                      ir::SourceLoc     l) {
-    const ir::Place lv = array_rvalue_lvalue(src, ty, b, l);
+    const ir::Place lv = array_rvalue_lvalue(src, *dst.type, ty, b, l);
     if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !array_copy_may_overlap(dst, src)) {
         return lv;
     }

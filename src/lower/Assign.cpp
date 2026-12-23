@@ -2065,8 +2065,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, ir::Builder& b)
             emit_agg_copy(dst, from, ty, tag, b, loc(a), nbt);
             return true_const(b, loc(a));
         }
-        // A system call whose result is a queue (`q.find`) has no array image to copy from.
-        if (src.kind == ExpressionKind::Call && (!src.as<CallExpression>().isSystemCall() || is_unpacked_array(src))) {
+        if (is_array_call(src, *a.left().type)) {
             // `arr = f(...)`, `arr = q.pop_front()`: the result is in a temp whose
             // lvalue is the call's value.
             const ir::Place from = lower_call_place(src.as<CallExpression>(), b);
