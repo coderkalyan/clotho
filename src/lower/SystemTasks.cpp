@@ -623,6 +623,11 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
         if (type.isUnpackedArray() || type.isUnpackedStruct() || type.isUnpackedUnion()) {
             fail("$fscanf / $sscanf into an unpacked aggregate destination is not supported");
         }
+        // What is left has no number or text to hold: a handle, an event, a chandle or a virtual interface.
+        if (!type.isIntegral() && !type.isString()) {
+            fail("$fscanf / $sscanf into a variable of type '" + actual.type->toString() +
+                 "' is illegal (LRM 21.3.4.3)");
+        }
         // TODO: %s into a select: the LRM does not say how the token is justified or cut.
         if (convs[k] == 's' && is_packed_select(actual)) {
             fail("$fscanf / $sscanf %s into a bit-select or part-select target is not supported (the LRM does not "
@@ -2094,6 +2099,10 @@ ir::Index Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         if (conv == 's' && is_packed_select(actual)) {
             fail("$value$plusargs %s into a bit-select or part-select target is not supported (the LRM does not say "
                  "which end of the text is kept)");
+        }
+        // TODO: a number into an array of byte: the LRM does not say how its bytes are laid out.
+        if (conv != 's' && actual.type->isUnpackedArray()) {
+            fail(std::string("$value$plusargs %") + us[i] + " into an unpacked array is not supported");
         }
         const ir::Ref    type  = actual.type->isIntegral() ? value_temp_type(actual) : text_temp_type(actual);
         const TaskOutput out   = bind_output(actual, type, b);
@@ -3716,42 +3725,19 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
 
 // $fgets(str, fd) (LRM 21.3.4.2).
 ir::Index Lowerer::lower_fgets(const Expression& actual, const Expression& fd_arg, ir::Builder& b, ir::SourceLoc l) {
-    using T = ir::Inst::Tag;
     // TODO: a width that is not a whole number of bytes: the LRM does not say where the characters go.
     if (actual.type->isIntegral() && actual.type->getBitWidth() % 8 != 0) {
         fail("$fgets into a target whose width is not a whole number of bytes is not supported (the LRM does not say "
              "where the characters go)");
     }
-    if (!is_unpacked_array(actual)) {
-        const TaskOutput out  = bind_output(actual, text_temp_type(actual), b);
-        const ir::Index  fd   = lower_expr(fd_arg, b);
-        const ir::Index  read = b.fgets(out.temp, fd, l);
-        assign_output_if_above(read, 0, out, b, l);
-        return read;
-    }
-    // An array of byte bounds the read by its size, as a vector does. The vector holds the
-    // characters right-justified and the array takes them left-justified (LRM 5.9).
-    const ir::Ref    type  = lower_type(*actual.type);
-    const uint32_t   count = ir::types::array_dim(std::get<ir::Type>(module_.pool.get(type)));
-    const TaskOutput out   = bind_output(actual, make_int_type(8 * count, /*is_four=*/false), b);
-    const ir::Index  fd    = lower_expr(fd_arg, b);
-    const ir::Index  read  = b.fgets(out.temp, fd, l);
-    const ir::Index  some  = b.binary(T::SGt, read, int_const(0, 32, b, l), l);
-    b.open_region();
-    const ir::Index unused =
-      b.binary(T::Mul, b.binary(T::Sub, int_const(count, 32, b, l), read, l), int_const(8, 32, b, l), l);
-    const ir::Index left = b.binary(T::Sll, b.unary(T::Load, out.temp, l), unused, l);
-    emit_byte_array_store(
-      out.lv,
-      type,
-      [&](uint32_t k) { return b.binary(T::Srl, left, int_const(8 * (count - 1 - k), 32, b, l), l); },
-      T::Store,
-      b,
-      l);
-    const ir::ExtraSlice then_r = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice else_r = b.close_region();
-    b.cond(some, then_r, else_r, l);
+    const TaskOutput out = bind_output(actual, text_temp_type(actual), b);
+    // An array of byte bounds the read by its size, as a vector does.
+    const uint32_t  limit = is_unpacked_array(actual)
+                              ? ir::types::array_dim(std::get<ir::Type>(module_.pool.get(lower_type(*actual.type))))
+                              : 0;
+    const ir::Index fd    = lower_expr(fd_arg, b);
+    const ir::Index read  = b.fgets(out.temp, fd, limit, l);
+    assign_output_if_above(read, 0, out, b, l);
     return read;
 }
 

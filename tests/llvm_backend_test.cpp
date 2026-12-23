@@ -6905,6 +6905,21 @@ TEST_CASE("an unpacked aggregate scan destination is rejected") {
           std::string::npos);
 }
 
+// LRM 21.3.4.3 lists integral, string, real and array-of-byte targets.
+TEST_CASE("a scan destination that holds neither a number nor text is rejected") {
+    for (const char* target : { "C t;", "event t;", "chandle t;", "virtual I t;", "mailbox #(int) t;", "CG t;" }) {
+        for (const char* call : { "$sscanf(\"1\", \"%d\", t)", "$fscanf(1, \"%s\", t)" }) {
+            CAPTURE(target);
+            CAPTURE(call);
+            const LowerResult r =
+              lower_text(std::string("interface I; endinterface module m; class C; endclass covergroup CG; endgroup ") +
+                         target + " int n; initial n = " + call + "; endmodule");
+            CHECK_FALSE(r.ok);
+            CHECK(r.diagnostic_text().find("' is illegal (LRM 21.3.4.3)") != std::string::npos);
+        }
+    }
+}
+
 // The file-io write-backs are blocking writes: each must service the target
 // signal's wait queues like an ordinary assignment. Verified against iverilog.
 TEST_CASE("$sscanf / $sformat / $fgets / scalar $fread wake waiting processes") {

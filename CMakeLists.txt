@@ -843,8 +843,8 @@ if(CLOTHO_LSP)
   # dispatcher. Links the frontend and nothing below it, so like clotho_ir_core
   # this target's job is partly to make the build fail if the server ever reaches
   # for LLVM: the process an editor keeps open must stay cheap to start, and the
-  # worker split in docs/design/lsp.md 4.3 depends on the router being able to
-  # outlive a simulation that crashed.
+  # worker split depends on the router being able to outlive a simulation that
+  # crashed.
   #
   # glaze is PRIVATE: no LSP header names a JSON type, so nothing that links this
   # pays for its templates.
@@ -860,15 +860,15 @@ if(CLOTHO_LSP)
 endif()
 
 if(CLOTHO_DAP)
-  # Debug adapter: DAP over stdio, and the design's own process (docs/design/dap.md).
+  # Debug adapter: DAP over stdio, and the design's own process.
   #
   # Separate from clotho_lsp, and it has to be. A debugger executes the design,
   # so this target reaches the JIT and therefore LLVM -- which is exactly what
   # the invariant above exists to forbid for the server an editor keeps open. It
   # links clotho_ir today only for that dependency's sake; the adapter itself
-  # runs the design out of process, so the code here calls nothing in it yet
-  # (docs/design/dap.md 4.4). glaze stays PRIVATE for the same reason it is
-  # there: no DAP header names a JSON type.
+  # runs the design out of process, so the code here calls nothing in it yet.
+  # glaze stays PRIVATE for the same reason it is there: no DAP header names a
+  # JSON type.
   add_library(clotho_dap STATIC
     src/dap/Server.cpp
     src/dap/Design.cpp

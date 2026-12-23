@@ -729,11 +729,14 @@ void BodyEmitter::lower_fseek(Index i) {
 }
 
 void BodyEmitter::lower_fgets(Index i) {
-    const TaskDest dst = task_dest(ir_->payload(i).binary.l);
-    llvm::Value*   fd  = cast(must_of(ir_->payload(i).binary.r), 32, true);
-    llvm::Value*   r   = nullptr;
+    const auto&    p    = ir_->payload(i).op_extra;
+    const auto     info = ir_->extra_data<FgetsInfo>(p.extra);
+    const TaskDest dst  = task_dest(p.op);
+    llvm::Value*   fd   = cast(must_of(info.fd), 32, true);
+    llvm::Value*   r    = nullptr;
     if (dst.str != nullptr) {
-        r = b_.CreateCall(RUNTIME_FN(rt_fgets_str), { dst.str, fd, alloc_site_global(loc_text(i), "string") });
+        r = b_.CreateCall(RUNTIME_FN(rt_fgets_str),
+                          { dst.str, fd, b_.getInt32(info.limit), alloc_site_global(loc_text(i), "string") });
     } else {
         r = b_.CreateCall(RUNTIME_FN(rt_fgets),
                           { dst.mm, dst.z, b_.getInt32(dst.width), fd, b_.getInt32(dst.two_state ? 1u : 0u) });
