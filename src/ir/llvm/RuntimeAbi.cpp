@@ -18,6 +18,24 @@ llvm::StructType* Emitter::arg_struct_ty() {
     return rt_mirror_literal<rt_arg, &rt_arg::width, &rt_arg::flags, &rt_arg::val, &rt_arg::xz, &rt_arg::z>();
 }
 
+// -- Value-change dump (LRM 21.7) --
+
+llvm::StructType* Emitter::vcd_row_ty() {
+    return rt_mirror_literal<rt_vcd_row,
+                             &rt_vcd_row::kind,
+                             &rt_vcd_row::name_len,
+                             &rt_vcd_row::name,
+                             &rt_vcd_row::width,
+                             &rt_vcd_row::flags,
+                             &rt_vcd_row::mm,
+                             &rt_vcd_row::z,
+                             &rt_vcd_row::count,
+                             &rt_vcd_row::stride,
+                             &rt_vcd_row::left,
+                             &rt_vcd_row::right,
+                             &rt_vcd_row::index>();
+}
+
 // -- Simulation control --
 
 llvm::StructType* Emitter::bounds_site_ty() {

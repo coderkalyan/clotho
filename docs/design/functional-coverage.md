@@ -202,7 +202,7 @@ processes), and changes none of them.
   still changing. `$finish` mid-instant leaves staged NBAs uncommitted, so it
   reflects the last committed state. Ordered by (type index, instance creation
   order), never hash or pointer order, so runs diff cleanly. A path that cannot
-  be opened prints one diagnostic and writes nothing (as `rt_vcd_begin`).
+  be opened prints one diagnostic and writes nothing (as `$dumpvars` does).
 - Per-instance lines appear only for `option.per_instance == 1` (LRM 19.7
   Table 19-1: true "shall be saved ... and included in the coverage report";
   false, not required); with the default 0 the report lists the type line
