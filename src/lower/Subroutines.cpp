@@ -320,14 +320,14 @@ bool Lowerer::box_is_notified(ir::Ref cls) const {
 // The lvalue of a box's single field, given the box HANDLE as a value. Split out
 // because a box's home is a frame slot for a captured automatic and a design-state
 // signal for a fork-scope declaration in a process body (proc_fork_boxes_).
-ir::Index Lowerer::box_field_lvalue(ir::Index handle, ir::Ref cls, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::box_field_lvalue(ir::Index handle, ir::Ref cls, ir::Builder& b, ir::SourceLoc l) {
     return b.member_select(b.handle_deref(handle, cls, l), 0, cls, l);
 }
 
 // The lvalue of a boxed local: dereference the handle in its frame slot and select
 // the single field. Re-emitted per access, like every other place.
-ir::Index Lowerer::boxed_lvalue(const FnCtx::Boxed& bx, ir::Builder& b, ir::SourceLoc l) {
-    return box_field_lvalue(b.unary(ir::Inst::Tag::Load, b.local(bx.local, bx.cls, l), l), bx.cls, b, l);
+ir::Place Lowerer::boxed_lvalue(const FnCtx::Boxed& bx, ir::Builder& b, ir::SourceLoc l) {
+    return box_field_lvalue(b.load(b.local(bx.local, bx.cls, l), l), bx.cls, b, l);
 }
 
 // Whether `vs` resolves through a capture box at this point in lowering: a
@@ -349,7 +349,7 @@ ir::Index Lowerer::boxed_notifier_handle(const ValueSymbol& vs, ir::Builder& b, 
     ir::Ref   cls = ir::Ref::Invalid;
     if (fn_ctx_ != nullptr) {
         if (const auto bx = fn_ctx_->boxed.find(&vs); bx != fn_ctx_->boxed.end()) {
-            handle = b.unary(ir::Inst::Tag::Load, b.local(bx->second.local, bx->second.cls, l), l);
+            handle = b.load(b.local(bx->second.local, bx->second.cls, l), l);
             cls    = bx->second.cls;
         }
     }
@@ -358,7 +358,7 @@ ir::Index Lowerer::boxed_notifier_handle(const ValueSymbol& vs, ir::Builder& b, 
         if (fb == proc_fork_boxes_.end()) {
             internal_error("internal: no capture box for waited automatic '" + std::string(vs.name) + "'");
         }
-        handle = b.unary(ir::Inst::Tag::Load, b.signal(fb->second.sig, l), l);
+        handle = b.load(b.signal(fb->second.sig, l), l);
         cls    = fb->second.cls;
     }
     if (!box_is_notified(cls)) {
@@ -366,8 +366,7 @@ ir::Index Lowerer::boxed_notifier_handle(const ValueSymbol& vs, ir::Builder& b, 
         // here means the two disagreed -- a lowering bug, not a design refusal.
         internal_error("internal: waited automatic '" + std::string(vs.name) + "' was boxed without a change notifier");
     }
-    return b.unary(ir::Inst::Tag::Load,
-                   b.member_select(b.handle_deref(handle, cls, l), 1, cls, l), l);
+    return b.load(b.member_select(b.handle_deref(handle, cls, l), 1, cls, l), l);
 }
 
 // The enclosing method's `this` handle, as a value. One helper rather than four
@@ -377,10 +376,10 @@ ir::Index Lowerer::boxed_notifier_handle(const ValueSymbol& vs, ir::Builder& b, 
 ir::Index Lowerer::this_handle(ir::Builder& b, ir::SourceLoc l) {
     if (fn_ctx_->this_var != nullptr) {
         if (const auto bx = fn_ctx_->boxed.find(fn_ctx_->this_var); bx != fn_ctx_->boxed.end()) {
-            return b.unary(ir::Inst::Tag::Load, boxed_lvalue(bx->second, b, l), l);
+            return b.load(boxed_lvalue(bx->second, b, l), l);
         }
     }
-    return b.unary(ir::Inst::Tag::Load, b.local(fn_ctx_->this_local, fn_ctx_->this_class, l), l);
+    return b.load(b.local(fn_ctx_->this_local, fn_ctx_->this_class, l), l);
 }
 
 // Find what the body's fork children reference, and box the formals among it, before
@@ -447,9 +446,9 @@ void Lowerer::box_one_capture(const ValueSymbol& vs, ir::Builder& b, ir::SourceL
     const ir::Ref  cls   = box_class_for(vs, inner);
     const uint32_t slot  = static_cast<uint32_t>(fn_ctx_->local_types.size());
     fn_ctx_->local_types.push_back(cls);
-    const ir::Index dst = b.local(slot, cls, l);
+    const ir::Place dst = b.local(slot, cls, l);
     const ir::Index obj = b.class_new(cls, l);
-    b.binary(ir::Inst::Tag::Store, dst, obj, l);
+    b.store(dst, obj, l);
     // The formal's own Local, which the backend's prologue has filled.
     emit_place_copy(boxed_lvalue({ slot, cls }, b, l), b.local(fn_local(vs), inner, l), inner, b, l);
     fn_ctx_->boxed[&vs] = { slot, cls };
@@ -548,9 +547,9 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::Source
             fn_ctx_->local_types.push_back(cls);
             fn_ctx_->boxed[&vs] = { slot, cls };
         }
-        const ir::Index dst = b.local(slot, cls, l);
+        const ir::Place dst = b.local(slot, cls, l);
         const ir::Index obj = b.class_new(cls, l);
-        b.binary(ir::Inst::Tag::Store, dst, obj, l);
+        b.store(dst, obj, l);
         return;
     }
     const auto it = proc_fork_boxes_.find(&vs);
@@ -563,9 +562,9 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::Source
         proc_fork_boxes_[&vs] = { register_hidden_signal(std::move(info)), cls };
     }
     const ProcForkBox& pb  = proc_fork_boxes_.at(&vs);
-    const ir::Index    dst = b.signal(pb.sig, l);
+    const ir::Place    dst = b.signal(pb.sig, l);
     const ir::Index    obj = b.class_new(cls, l);
-    b.binary(ir::Inst::Tag::Store, dst, obj, l);
+    b.store(dst, obj, l);
 }
 
 // The box handle a fork child's formal takes, by value: an rvalue, so nothing the
@@ -573,11 +572,11 @@ void Lowerer::emit_decl_box(const VariableSymbol& vs, ir::Builder& b, ir::Source
 ir::Index Lowerer::capture_handle(const ValueSymbol& vs, ir::Builder& b, ir::SourceLoc l) {
     if (fn_ctx_ != nullptr) {
         if (const auto bx = fn_ctx_->boxed.find(&vs); bx != fn_ctx_->boxed.end()) {
-            return b.unary(ir::Inst::Tag::Load, b.local(bx->second.local, bx->second.cls, l), l);
+            return b.load(b.local(bx->second.local, bx->second.cls, l), l);
         }
     }
     if (const auto fb = proc_fork_boxes_.find(&vs); fb != proc_fork_boxes_.end()) {
-        return b.unary(ir::Inst::Tag::Load, b.signal(fb->second.sig, l), l);
+        return b.load(b.signal(fb->second.sig, l), l);
     }
     // The two walks that decide captures disagreed, which is a lowering bug rather
     // than a source-level refusal.
@@ -1401,7 +1400,7 @@ std::optional<ir::Index> Lowerer::vif_ctx_arg(const SubroutineSymbol& sub, ir::B
     if (!vif_ctx_arg_wanted(sub)) {
         return std::nullopt;
     }
-    return b.unary(ir::Inst::Tag::Load, b.local(0, module_.pool.viface_type, l), l);
+    return b.load(b.local(0, module_.pool.viface_type, l), l);
 }
 
 // Splice the implicit `this` handle of a class method (LRM 8.11) as frame Local
@@ -1436,13 +1435,13 @@ void Lowerer::splice_this(const SubroutineSymbol&  sub,
 // `obj` rather than at the whole `obj.prop` is what makes the fatal name the
 // handle that was null. An implicit `this` has no such span; the diagnostic
 // then falls back to `l` (the property reference).
-ir::Index Lowerer::class_member_lvalue(ir::Index                 handle_val,
+ir::Place Lowerer::class_member_lvalue(ir::Index                 handle_val,
                                        const slang::ast::Symbol& prop,
                                        ir::Ref                   class_ref,
                                        ir::Builder&              b,
                                        ir::SourceLoc             l,
                                        ir::SourceSpan            handle_span) {
-    const ir::Index body = b.handle_deref(handle_val, class_ref, handle_span.valid() ? handle_span.start : l);
+    const ir::Place body = b.handle_deref(handle_val, class_ref, handle_span.valid() ? handle_span.start : l);
     if (handle_span.end != ir::SourceLoc{ 0 }) {
         b.set_end(body, handle_span.end);
     }
@@ -1791,7 +1790,7 @@ ir::FunctionId Lowerer::build_deferred_body(std::span<const Expression* const> a
 // this cell only stages an aggregate `return expr` that has no storage of its
 // own (agg_return_operand), so it is made when first asked for and a function
 // that never stages pays nothing for it.
-ir::Index Lowerer::ret_var_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b) {
+ir::Place Lowerer::ret_var_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b) {
     if (!ctx.ret_local_ready) {
         ctx.ret_local       = anon_local(ctx.ret_type);
         ctx.ret_local_ready = true;
@@ -1799,7 +1798,7 @@ ir::Index Lowerer::ret_var_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b) {
     return b.local(ctx.ret_local, ctx.ret_type, l);
 }
 
-ir::Index Lowerer::implicit_return_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b) {
+ir::Place Lowerer::implicit_return_ref(FnCtx& ctx, ir::SourceLoc l, ir::Builder& b) {
     return ctx.ret_static ? b.signal(*ctx.ret_static, l) : ret_var_ref(ctx, l, b);
 }
 
@@ -1899,8 +1898,8 @@ void Lowerer::sync_formal_mirrors(ir::Builder& b, ir::SourceLoc l) {
         return;
     }
     for (const auto& [fa, sig] : fn_ctx_->formal_mirrors) {
-        const ir::Index value = b.unary(ir::Inst::Tag::Load, value_lvalue(*fa, b, l), l);
-        b.binary(ir::Inst::Tag::Store, b.signal(sig, l), value, l);
+        const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
+        b.store(b.signal(sig, l), value, l);
     }
 }
 
@@ -1996,26 +1995,16 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     }
 
     // Fall-through return: yields the function variable (X if never assigned).
-    // An aggregate result's Ret operand is its lvalue (the backend copies its
-    // storage out through the trailing return out-param), not a loaded value.
     const ir::SourceLoc el = to_source_loc(sub.location);
     sync_capture_boxes(b, el, true);
     if (is_void) {
         sync_formal_mirrors(b, el);
         b.ret_void(el);
-    } else if (is_agg_abi_type(sub.returnValVar->getType())) {
-        const ir::Index rv = implicit_return_ref(ctx, el, b);
-        sync_formal_mirrors(b, el);
-        b.unary(ir::Inst::Tag::Ret, rv, el);
     } else {
-        // A dynamic-array/queue/assoc result is returned as its handle lvalue
-        // (the backend deep-copies it out); mirrors the explicit-`return;` path
-        // in lower_return. Without this a queue return lowers to Ret(Load(handle)),
-        // an uninitialized-lvalue read that SIGSEGVs in emit_handle_assign.
-        const ir::Index rv  = implicit_return_ref(ctx, el, b);
-        const ir::Index ret = is_handle_ref(ctx.ret_type) ? rv : b.unary(ir::Inst::Tag::Load, rv, el);
+        const ir::Place   rv  = implicit_return_ref(ctx, el, b);
+        const ir::Operand ret = read(rv, ctx.ret_type, b, el);
         sync_formal_mirrors(b, el);
-        b.unary(ir::Inst::Tag::Ret, ret, el);
+        b.ret(ret, el);
     }
 
     module_.set_function(id,
@@ -2032,7 +2021,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
 
 // Lower a user function call: the actuals (resized to the parameter types)
 // become a `call`. Returns the result value, or nullopt for a void function.
-std::optional<ir::Index> Lowerer::lower_user_call(const CallExpression& call, ir::Builder& b) {
+std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, ir::Builder& b) {
     if (call.subroutine.index() != 0) {
         unsupported("system call used where a user subroutine was expected");
     }
@@ -2108,10 +2097,9 @@ std::optional<ir::Index> Lowerer::lower_user_call(const CallExpression& call, ir
     if (formals.size() != actuals.size()) {
         internal_error("internal: function argument count mismatch");
     }
-    const ir::SourceLoc     l = loc(call);
-    std::vector<CopyOutArg> outs;
-    std::vector<ir::Index>  args =
-      build_call_args(formals, actuals, outs, b, l, default_arg_recv(sub, this_val));
+    const ir::SourceLoc      l = loc(call);
+    std::vector<CopyOutArg>  outs;
+    std::vector<ir::Operand> args = build_call_args(formals, actuals, outs, b, l, default_arg_recv(sub, this_val));
     if (this_val) {
         args.insert(args.begin(), *this_val);
     }
@@ -2123,12 +2111,13 @@ std::optional<ir::Index> Lowerer::lower_user_call(const CallExpression& call, ir
     // the design-wide index of the method's name instead of a vtable slot: slot
     // numbers are per single-inheritance hierarchy, so two unrelated implementers
     // of one interface do not agree on one (docs/design/classes.md).
-    ir::Index c;
+    ir::Operand c;
     if (is_virtual) {
-        const ir::Ref    recv  = virtual_recv_class(call);
-        const uint32_t   iface = iface_dispatch_index(sub);
-        const uint32_t   slot  = iface == ir::kNoIface ? virtual_slot_of(sub) : 0;
-        c = b.call_virtual(virtual_sig_id(sub), slot, recv, args, l, iface);
+        const ir::Ref        recv  = virtual_recv_class(call);
+        const uint32_t       iface = iface_dispatch_index(sub);
+        const uint32_t       slot  = iface == ir::kNoIface ? virtual_slot_of(sub) : 0;
+        const ir::FunctionId sig   = virtual_sig_id(sub);
+        c                          = b.call_virtual(sig, slot, recv, args, l, iface);
     } else {
         c = b.call(direct_id, args, l);
     }
@@ -2140,7 +2129,7 @@ std::optional<ir::Index> Lowerer::lower_user_call(const CallExpression& call, ir
     // on the declared return type (void == no value). Uses the slang type, not
     // the lowered Function record, which is not yet set during a recursive
     // call (build_function sets the slot only after lowering its body).
-    return sub.getReturnType().isVoid() ? std::nullopt : std::optional<ir::Index>(c);
+    return sub.getReturnType().isVoid() ? std::nullopt : std::optional<ir::Operand>(c);
 }
 
 // Lower a task enable (LRM 13.3). The backend drives the task coroutine and
@@ -2176,10 +2165,9 @@ void Lowerer::lower_task_call(const CallExpression&    call,
     if (formals.size() != actuals.size()) {
         internal_error("internal: task argument count mismatch");
     }
-    const ir::SourceLoc     l = loc(call);
-    std::vector<CopyOutArg> outs;
-    std::vector<ir::Index>  args =
-      build_call_args(formals, actuals, outs, b, l, default_arg_recv(sub, this_val));
+    const ir::SourceLoc      l = loc(call);
+    std::vector<CopyOutArg>  outs;
+    std::vector<ir::Operand> args = build_call_args(formals, actuals, outs, b, l, default_arg_recv(sub, this_val));
     if (this_val) {
         args.insert(args.begin(), *this_val);
     }
@@ -2372,13 +2360,13 @@ constexpr std::string_view kMixedArrayArgument =
 // its implicit `this` is the receiver, not whatever object encloses the call.
 // A written actual keeps the enclosing context, even when this call is itself
 // nested inside another call's default expression.
-std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSymbol* const> formals,
-                                                std::span<const Expression* const>           actuals,
-                                                std::vector<CopyOutArg>&                     outs,
-                                                ir::Builder&                                 b,
-                                                ir::SourceLoc                                l,
-                                                const std::optional<CtorThis>&               recv) {
-    std::vector<ir::Index> args;
+std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgumentSymbol* const> formals,
+                                                  std::span<const Expression* const>           actuals,
+                                                  std::vector<CopyOutArg>&                     outs,
+                                                  ir::Builder&                                 b,
+                                                  ir::SourceLoc                                l,
+                                                  const std::optional<CtorThis>&               recv) {
+    std::vector<ir::Operand> args;
     args.reserve(formals.size());
     for (size_t i = 0; i < formals.size(); ++i) {
         const bool is_default =
@@ -2439,7 +2427,7 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
                                       std::string(kMixedArrayArgument),
                                       to_source_span(src.sourceRange) };
                 }
-                const ir::Index temp = make_canonical_agg_temp(pty, b, l);
+                const ir::Place temp = make_canonical_agg_temp(pty, b, l);
                 args.push_back(temp);
                 outs.push_back(CopyOutArg{ temp,
                                            &src,
@@ -2473,7 +2461,7 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
                 args.push_back(lower_lvalue(src, b, Access::Read));
                 continue;
             }
-            const ir::Index temp = make_canonical_agg_temp(pty, b, l);
+            const ir::Place temp = make_canonical_agg_temp(pty, b, l);
             if (dir != slang::ast::ArgumentDirection::Out) {
                 // An indexed slice fills the temp position-wise (it has no
                 // anchored lvalue to copy from); anything else copies whole.
@@ -2512,7 +2500,7 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
                                       std::string(kMixedArrayArgument),
                                       to_source_span(src.sourceRange) };
                 }
-                const ir::Index temp = make_arg_temp(pty, b, l);
+                const ir::Place temp = make_arg_temp(pty, b, l);
                 emit_fixed_array_into_container(temp, pty, src, b, l);
                 args.push_back(temp);
                 continue;
@@ -2526,7 +2514,7 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
                         // A queue formal bound to a dynamic array or the reverse (LRM
                         // 7.5.1, 7.10.2): the callee copies in from a handle of its
                         // formal's kind, so the actual is assigned to one first.
-                        const ir::Index temp = make_arg_temp(pty, b, l);
+                        const ir::Place temp = make_arg_temp(pty, b, l);
                         emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
                         args.push_back(temp);
                         continue;
@@ -2539,7 +2527,7 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
             if (container_actual_needs_temp(src, src_ty, pty)) {
                 // Hand the callee a temp of its formal's type and assign the temp to
                 // the actual after the call (LRM 13.5: copy-out is an assignment).
-                const ir::Index temp = make_arg_temp(pty, b, l);
+                const ir::Place temp = make_arg_temp(pty, b, l);
                 if (dir == slang::ast::ArgumentDirection::InOut) {
                     emit_container_place_copy(temp, pty, lower_lvalue(src, b, Access::Read), src_ty, b, l);
                 }
@@ -2576,13 +2564,13 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
             // `coerce` (a plane resize) nor a plain Store performs.
             illegal("an output/inout string argument requires a string actual (LRM 6.16)");
         }
-        const ir::Index temp = make_arg_temp(pty, b, l);
+        const ir::Place temp = make_arg_temp(pty, b, l);
         if (dir == slang::ast::ArgumentDirection::InOut) {
             // Copy-in: temp = (parameter type) actual. A string handle passes with
             // no resize (the Store deep-copies it), like the In case above.
             const ir::Index in = is_string_ref(pty) ? lower_expr(*actual, b)
                                                     : coerce(lower_expr(*actual, b), *actual->type, pty, b, l);
-            b.binary(ir::Inst::Tag::Store, temp, in, l);
+            b.store(temp, in, l);
         }
         args.push_back(temp);
         outs.push_back(CopyOutArg{ temp, actual, lower_type(*actual->type), &formals[i]->getType() });
@@ -2606,7 +2594,7 @@ std::vector<ir::Index> Lowerer::build_call_args(std::span<const FormalArgumentSy
 // frame, so recursion and two actuals in one expression cannot alias; or a
 // module signal in a process, safe to reuse across calls because the callee
 // copies the pointee into its own frame before the caller can refill it.
-ir::Index Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, ir::Builder& b, ir::SourceLoc l) {
     if (src.kind == ExpressionKind::Call) {
         return lower_lvalue(src, b, Access::Read);
     }
@@ -2618,7 +2606,7 @@ ir::Index Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, ir::Buil
         // it is an lvalue shape at the call site.
         unsupported("a slice of a struct-bearing array argument is not supported");
     }
-    const ir::Index temp = make_canonical_agg_temp(pty, b, l);
+    const ir::Place temp = make_canonical_agg_temp(pty, b, l);
     emit_agg_store(temp, pty, src, ir::Inst::Tag::Store, b, l);
     return temp;
 }
@@ -2643,7 +2631,7 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
                                     /*into_slice=*/true, ir::Inst::Tag::Store, b, l);
             continue;
         }
-        const ir::Index dst = lower_lvalue(*oc.actual, b, Access::Write);
+        const ir::Place dst = lower_lvalue(*oc.actual, b, Access::Write);
         if (oc.is_container) {
             emit_container_place_copy(dst, oc.actual_ty, oc.temp, lower_type(*oc.formal_ty), b, l);
             continue;
@@ -2654,7 +2642,7 @@ void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, ir::Builde
             emit_agg_copy(dst, oc.temp, oc.agg_ty, ir::Inst::Tag::Store, b, l);
             continue;
         }
-        const ir::Index tv = b.unary(ir::Inst::Tag::Load, oc.temp, l);
+        const ir::Index tv = b.load(oc.temp, l);
         // A string temp's Load is its handle, and formal type == actual type (a
         // mixed string / packed argument is refused in build_call_args), so there
         // is nothing to coerce: the Store below deep-copies the handle into the
@@ -2715,9 +2703,9 @@ bool Lowerer::container_actual_needs_temp(const Expression& actual, ir::Ref actu
 // Assign the container at `src` to the container at `dst`, whose type it is
 // assignment compatible with (LRM 7.5.1, 7.9.9, 7.10.2). Place to place, so there
 // is no expression to dispatch on.
-void Lowerer::emit_container_place_copy(ir::Index     dst,
+void Lowerer::emit_container_place_copy(ir::Place     dst,
                                         ir::Ref       dst_ty,
-                                        ir::Index     src,
+                                        ir::Place     src,
                                         ir::Ref       src_ty,
                                         ir::Builder&  b,
                                         ir::SourceLoc l) {
@@ -2749,13 +2737,13 @@ void Lowerer::emit_container_place_copy(ir::Index     dst,
 // Copy the value at place `src` into place `dst`, both of `type`, with assignment's
 // value semantics: a container or an unpacked aggregate deep-copies, anything else (a string included) is one Load and
 // Store.
-void Lowerer::emit_place_copy(ir::Index dst, ir::Index src, ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
     if (is_handle_ref(type)) {
         emit_container_place_copy(dst, type, src, type, b, l);
     } else if (is_agg_abi_ref(type)) {
         emit_agg_copy(dst, src, type, ir::Inst::Tag::Store, b, l);
     } else {
-        b.binary(ir::Inst::Tag::Store, dst, b.unary(ir::Inst::Tag::Load, src, l), l);
+        b.store(dst, b.load(src, l), l);
     }
 }
 
@@ -2799,7 +2787,7 @@ bool Lowerer::is_whole_ref_actual(const Expression& a) {
 // Lower a ref actual (LRM 13.5.2) to its lvalue: the backend turns that lvalue
 // into the fat ref the callee aliases live (ref_actual_arg), including the
 // relocation epoch when the place is rooted inside a container's heap storage.
-ir::Index Lowerer::lower_ref_actual(const Expression& actual, ir::Builder& b) {
+ir::Place Lowerer::lower_ref_actual(const Expression& actual, ir::Builder& b) {
     const Expression* a = &actual;
     // slang may wrap a ref actual in an AssignmentExpression (as for out/inout);
     // unwrap to the bound lvalue.
@@ -2826,10 +2814,10 @@ ir::Index Lowerer::lower_ref_actual(const Expression& actual, ir::Builder& b) {
 }
 
 // A fresh, anonymous storage cell for an output / inout call argument, returned
-// as an lvalue leaf. Inside a function / task caller it is a per-call frame
+// as a place. Inside a function / task caller it is a per-call frame
 // Local; in a process it is a module Signal (a process has no frame). The same
-// lvalue Index is reused for copy-in, the call operand, and copy-out.
-ir::Index Lowerer::make_arg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
+// place is reused for copy-in, the call operand, and copy-out.
+ir::Place Lowerer::make_arg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
     if (fn_ctx_ != nullptr) {
         const auto idx = static_cast<uint32_t>(fn_ctx_->local_types.size());
         fn_ctx_->local_types.push_back(type);
@@ -2847,7 +2835,7 @@ ir::Index Lowerer::make_arg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l) 
 // canonical aggregate storage), or a force_agg module Signal in a process
 // (whose flat storage would otherwise be may-z-narrowed). Either way its layout
 // is memcpy-compatible with the callee's canonical aggregate formal.
-ir::Index Lowerer::make_canonical_agg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::make_canonical_agg_temp(ir::Ref type, ir::Builder& b, ir::SourceLoc l) {
     if (fn_ctx_ != nullptr) {
         const auto idx = static_cast<uint32_t>(fn_ctx_->local_types.size());
         fn_ctx_->local_types.push_back(type);
