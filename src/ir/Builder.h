@@ -242,29 +242,17 @@ public:
     Index strength_res(std::span<const Index> slots, std::span<const uint16_t> strengths, SourceLoc loc);
     Index select(Index cond, Index a, Index b, SourceLoc loc);
     Index concat(std::span<const Index> parts, SourceLoc loc);
-    // The selects below read part of a value, or name part of a place.
+    // The selects below name part of a place.
     //
     // The bit at runtime position `bit` of a packed vector.
-    Index bit_select(Index base, Index bit, SourceLoc loc);
-    Place bit_select(Place base, Index bit, SourceLoc loc) {
-        return Place(bit_select(base.i_, bit, loc));
-    }
-    Index part_select(Index base, uint32_t msb, uint32_t lsb, SourceLoc loc);
-    Place part_select(Place base, uint32_t msb, uint32_t lsb, SourceLoc loc) {
-        return Place(part_select(base.i_, msb, lsb, loc));
-    }
+    Place bit_select(Place base, Index bit, SourceLoc loc);
+    Place part_select(Place base, uint32_t msb, uint32_t lsb, SourceLoc loc);
     // Runtime-offset, constant-width part-select base[offset +: width]. `offset` is
     // the already-lowered value of the low selected bit.
-    Index dyn_part_select(Index base, Index offset, uint32_t width, SourceLoc loc);
-    Place dyn_part_select(Place base, Index offset, uint32_t width, SourceLoc loc) {
-        return Place(dyn_part_select(base.i_, offset, width, loc));
-    }
+    Place dyn_part_select(Place base, Index offset, uint32_t width, SourceLoc loc);
     // Unpacked-array element select base[index]. `array_type` is the interned
     // UnpackedArray type being indexed (gives element stride + declared bounds).
-    Index elem_select(Index base, Index index, Ref array_type, SourceLoc loc);
-    Place elem_select(Place base, Index index, Ref array_type, SourceLoc loc) {
-        return Place(elem_select(base.i_, index, array_type, loc));
-    }
+    Place elem_select(Place base, Index index, Ref array_type, SourceLoc loc);
     // Constant-bounds slice of a fixed unpacked array. `slice_type` is the
     // slice's own UnpackedArray type; `first_pos` the 0-based storage position
     // of its first element in the base array. Yields a position-0-anchored
@@ -273,10 +261,7 @@ public:
     // Unpacked-struct member select base.field. `field_index` is the member's
     // declaration-order position; `struct_type` is the interned unpacked
     // Kind::Struct type being accessed (gives per-member layout).
-    Index member_select(Index base, uint32_t field_index, Ref struct_type, SourceLoc loc);
-    Place member_select(Place base, uint32_t field_index, Ref struct_type, SourceLoc loc) {
-        return Place(member_select(base.i_, field_index, struct_type, loc));
-    }
+    Place member_select(Place base, uint32_t field_index, Ref struct_type, SourceLoc loc);
     // Class `new` (LRM 8.7): allocate + power-on the object body of `class_type`
     // (a Kind::Class), yielding the object handle (a 2-state 64-bit value). The
     // constructor call is emitted separately.

@@ -315,26 +315,26 @@ Index Builder::concat(std::span<const Index> parts, SourceLoc loc) {
     return emit({ Inst::Tag::Concat, pay(&Inst::Payload::extra, extra) }, loc);
 }
 
-Index Builder::part_select(Index base, uint32_t msb, uint32_t lsb, SourceLoc loc) {
+Place Builder::part_select(Place base, uint32_t msb, uint32_t lsb, SourceLoc loc) {
     const ExtraIndex extra = add_extra(PartSelect{ msb, lsb });
 
-    return emit({ Inst::Tag::PartSelect, Inst::Payload{ .op_extra = { base, extra } } }, loc);
+    return Place(emit({ Inst::Tag::PartSelect, Inst::Payload{ .op_extra = { base.i_, extra } } }, loc));
 }
 
-Index Builder::dyn_part_select(Index base, Index offset, uint32_t width, SourceLoc loc) {
+Place Builder::dyn_part_select(Place base, Index offset, uint32_t width, SourceLoc loc) {
     const ExtraIndex extra = add_extra(DynPartSelect{ offset, width });
 
-    return emit({ Inst::Tag::DynPartSelect, Inst::Payload{ .op_extra = { base, extra } } }, loc);
+    return Place(emit({ Inst::Tag::DynPartSelect, Inst::Payload{ .op_extra = { base.i_, extra } } }, loc));
 }
 
-Index Builder::elem_select(Index base, Index index, Ref array_type, SourceLoc loc) {
+Place Builder::elem_select(Place base, Index index, Ref array_type, SourceLoc loc) {
     const ExtraIndex extra = add_extra(ElemSelect{ index, array_type });
 
-    return emit({ Inst::Tag::ElemSelect, Inst::Payload{ .op_extra = { base, extra } } }, loc);
+    return Place(emit({ Inst::Tag::ElemSelect, Inst::Payload{ .op_extra = { base.i_, extra } } }, loc));
 }
 
-Index Builder::bit_select(Index base, Index bit, SourceLoc loc) {
-    return binary(Inst::Tag::BitSelect, base, bit, loc);
+Place Builder::bit_select(Place base, Index bit, SourceLoc loc) {
+    return Place(binary(Inst::Tag::BitSelect, base.i_, bit, loc));
 }
 
 Place Builder::arr_slice(Place base, Ref slice_type, uint32_t first_pos, SourceLoc loc) {
@@ -343,10 +343,10 @@ Place Builder::arr_slice(Place base, Ref slice_type, uint32_t first_pos, SourceL
     return Place(emit({ Inst::Tag::ArrSlice, Inst::Payload{ .op_extra = { base.i_, extra } } }, loc));
 }
 
-Index Builder::member_select(Index base, uint32_t field_index, Ref struct_type, SourceLoc loc) {
+Place Builder::member_select(Place base, uint32_t field_index, Ref struct_type, SourceLoc loc) {
     const ExtraIndex extra = add_extra(MemberSelect{ field_index, struct_type });
 
-    return emit({ Inst::Tag::MemberSelect, Inst::Payload{ .op_extra = { base, extra } } }, loc);
+    return Place(emit({ Inst::Tag::MemberSelect, Inst::Payload{ .op_extra = { base.i_, extra } } }, loc));
 }
 
 Index Builder::iface_ref(uint32_t scope, SourceLoc loc) {
