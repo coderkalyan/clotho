@@ -360,6 +360,9 @@ protected:
 
     bool abi_four_state(Ref type) const;
 
+    // Whether a value of `type` has a z word where it is stored or passed.
+    bool has_z_word(Ref type) const;
+
     llvm::Type* dpi_c_llvm_ty(DpiCType t);
 
     static bool is_dpi_vec(DpiCType ct);

@@ -229,9 +229,9 @@ private:
 
     // -- Functions --
 
-    void push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, bool four);
+    void push_scalar_arg(std::vector<llvm::Value*>& argv, Plane pl, Ref formal);
 
-    void push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, bool four);
+    void push_scalar_out_arg(std::vector<llvm::Value*>& argv, const LValue& lv, Ref formal);
 
     // A caller that names the record of another instance by its symbol cannot be shared (taint).
     llvm::Value* callee_record(FunctionId fid);
@@ -256,6 +256,8 @@ private:
     void bind_ref_formals(const Function& f);
 
     void emit_copyin(const Function& f);
+
+    Plane formal_plane(uint32_t k);
 
     void emit_copyout(const Function& f);
 

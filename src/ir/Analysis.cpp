@@ -266,7 +266,6 @@ struct Structural {
 
     // Per-signal.
     std::vector<bool> driven;  // any driver at all (inverted into `undriven`)
-    std::vector<bool> ptr_arg; // passed as a non-In actual somewhere
     std::vector<bool> ref_arg; // passed as a `ref` actual somewhere (aliased, not copied)
     // Partial-undriven bookkeeping, per candidate signal only.
     std::vector<bool>                  partial_candidate;
@@ -385,7 +384,7 @@ struct Structural {
         }
     }
 
-    // Record every non-In actual of a call as written (copy-out) and pointer-passed.
+    // Record every non-In actual of a call as written (copy-out), and every ref actual.
     void call_actuals(const Ir& ir, FunctionId fid, ExtraSlice argslice, bool copy_out, std::vector<Signal>* writes) {
         const Function& callee = m.function(fid);
         const auto      args   = ir.region(argslice);
@@ -403,8 +402,7 @@ struct Structural {
             if (ir.tag(root) != Inst::Tag::Signal) {
                 continue;
             }
-            const Signal s                    = ir.payload(root).signal;
-            ptr_arg[static_cast<uint32_t>(s)] = true;
+            const Signal s = ir.payload(root).signal;
             if (callee.arg_dirs[a] == ArgDir::Ref) {
                 ref_arg[static_cast<uint32_t>(s)] = true;
             }
@@ -822,6 +820,8 @@ struct ValueSweep {
                 return sig_z[static_cast<uint32_t>(ir.payload(root).signal)] != 0;
             case Inst::Tag::Local:
                 return fn == nullptr || fn->local_z[ir.payload(root).local.index] != 0;
+            case Inst::Tag::Call:
+                return fns[static_cast<uint32_t>(ir.extra_data<CallInfo>(ir.payload(root).extra).func)].result_z != 0;
             default:
                 return true;
         }
@@ -2248,7 +2248,6 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
     // ---- One structural walk per body. ----
     Structural st{ .m = m };
     st.driven.assign(nsig, false);
-    st.ptr_arg.assign(nsig, false);
     st.ref_arg.assign(nsig, false);
     st.partial_candidate.assign(nsig, false);
     st.partial_width.assign(nsig, 0);
@@ -2293,7 +2292,6 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
 
     facts.undriven = st.driven;
     facts.undriven.flip();
-    facts.ptr_arg = std::move(st.ptr_arg);
     facts.ref_arg = std::move(st.ref_arg);
     facts.uses = st.uses;
     facts.vif_nba  = collect_vif_nba(m);
@@ -2601,6 +2599,9 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
 
     facts.may_z = { vs.sig_z.begin(), vs.sig_z.end() };
     facts.may_x = { vs.sig_x.begin(), vs.sig_x.end() };
+    for (const ValueSweep::FnState& fs : vs.fns) {
+        facts.function_z.push_back({ { fs.local_z.begin(), fs.local_z.end() }, fs.result_z != 0 });
+    }
 
     // One more pass at the fixpoint changes no storage bit; it leaves each body's
     // per-instruction bits behind to keep.

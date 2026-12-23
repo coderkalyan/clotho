@@ -232,22 +232,16 @@ struct DesignFacts {
     // (LRM 6.6); an undriven variable powers on to x. Semantics, not optimization.
     std::vector<bool> undriven;
 
-    // Passed as an output / inout / ref actual somewhere. Such a signal takes the
-    // canonical type-derived slot, whatever the may-z analysis proved: a 4-state
-    // one keeps its z word even when proven never-z, because the pointer ABI reads
-    // and writes the full { must|may, z } slot, and a 2-state one is the native iW
-    // the callee addresses. A storage constraint, not a may-z fact, which is why
-    // it is a separate bit.
-    std::vector<bool> ptr_arg;
+    // Whether each frame local of a function can hold z, and its result. A formal is
+    // the local of its index. Indexed by FunctionId.
+    struct FunctionZ {
+        std::vector<bool> locals;
+        bool              result = false;
+    };
+    std::vector<FunctionZ> function_z;
 
-    // Passed as a `ref` actual somewhere. Stronger than ptr_arg: a `ref` formal
-    // ALIASES this storage rather than copying through it, so for an unpacked
-    // aggregate the two sides' layouts must be IDENTICAL, not merely both
-    // readable. The callee's formal always has the canonical (never-narrowed)
-    // aggregate mirror, so the actual must take it too — a flat array signal's
-    // per-signal z-elision would otherwise give the callee a different element
-    // stride, and a write through the ref would land in a neighbouring element's
-    // z word.
+    // Passed as a `ref` actual somewhere: a `ref` formal aliases this storage, so a
+    // write through the formal is a write to the signal.
     std::vector<bool> ref_arg;
 
     // Reachable through a virtual interface handle: a signal of an instance of
