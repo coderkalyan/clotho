@@ -30,10 +30,6 @@ DesignQueries::DesignQueries(const Module& mod, bool process_randstate)
 // elements, or through an associative-array key (LRM 7.8.3). A class's own fields are not
 // followed: the collector traces those from the object itself, and stopping there also keeps a
 // self-referential class from looping.
-bool DesignQueries::is_gc_container(Ref type) {
-    return types::is_container(mod_.pool, type) && reaches_class_handle(type);
-}
-
 bool DesignQueries::reaches_class_handle(Ref type) {
     assert(type != Ref::Invalid && "reachability needs a real type");
     const uint32_t key = static_cast<uint32_t>(type);
@@ -83,6 +79,10 @@ bool DesignQueries::reaches_class_handle(Ref type) {
            "a handle-typed value is itself a reference");
     reaches_class_handle_.emplace(key, found);
     return found;
+}
+
+bool DesignQueries::is_gc_container(Ref type) {
+    return types::is_container(mod_.pool, type) && reaches_class_handle(type);
 }
 
 // Finds the subroutines that take their scheduling region from the calling thread (LRM 24.3.1,

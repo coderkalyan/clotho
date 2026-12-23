@@ -28,12 +28,13 @@ StateLayout::StateLayout(const Module&                        mod,
         bool                handle; // reaches a class handle
     };
     const auto part_of = [&](Signal sig) {
-        const Ref  type     = mod.signal(sig).type;
-        const bool contains = types::any_leaf(mod.pool, type, [&](Ref leaf) { return queries.is_gc_container(leaf); });
+        const Ref  type   = mod.signal(sig).type;
+        const bool handle = queries.reaches_class_handle(type);
+        const bool container =
+          handle && types::any_leaf(mod.pool, type, [&](Ref leaf) { return queries.is_gc_container(leaf); });
         const uint64_t flags =
-          contains ? (storage.extent(type).bytes + (1u << kGcFlagShift) - 1) >> kGcFlagShift : 0;
-        return Part{ type, static_cast<uint32_t>(flags), vif_wait[static_cast<uint32_t>(sig)],
-                     queries.reaches_class_handle(type) };
+          container ? (storage.extent(type).bytes + (1u << kGcFlagShift) - 1) >> kGcFlagShift : 0;
+        return Part{ type, static_cast<uint32_t>(flags), vif_wait[static_cast<uint32_t>(sig)], handle };
     };
 
     // Lays out a region of `parts`, whose signals have their fields in the order `order` gives.
@@ -118,7 +119,7 @@ StateLayout::StateLayout(const Module&                        mod,
         const Group& group = groups[g];
         places[g].resize(group.parts.size());
         for (size_t k = 0; k < group.parts.size(); ++k) {
-            places[g][k].stored = group.unneeded[k] == 0;
+            places[g][k].stored = group.unneeded[k] == 0 || group.parts[k].handle;
         }
         // An extent is a multiple of its alignment, so this leaves no padding between signals.
         order.resize(group.parts.size());

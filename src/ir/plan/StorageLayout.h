@@ -66,9 +66,11 @@ public:
         return static_cast<uint32_t>(fields_.size());
     }
     uint64_t offset(uint32_t field) const {
+        assert(field < size() && "a field of this layout");
         return fields_[field].offset;
     }
     Extent field(uint32_t field) const {
+        assert(field < size() && "a field of this layout");
         return fields_[field].extent;
     }
     // Where the last field ends.

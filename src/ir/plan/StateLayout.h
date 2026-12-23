@@ -39,7 +39,8 @@ public:
     static constexpr uint32_t none = StateRegion::none;
 
     // `vif_wait` is DesignFacts::vif_wait. `unneeded` says of each signal whether its own
-    // instance can do without storage for it.
+    // instance can do without storage for it. One that can hold a class handle keeps it: the
+    // collector finds handles in state, and a store of one dirties a card.
     StateLayout(const Module&                           mod,
                 const InstanceTree&                     tree,
                 StorageLayout&                          storage,

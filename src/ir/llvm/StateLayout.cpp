@@ -377,9 +377,9 @@ void DesignEmitter::build_shadow_types() {
           shadow_defs;
         for (uint32_t a = 0; a < anchors_.size(); ++a) {
             std::vector<llvm::Type*> af;
-            for (uint32_t i = 0; i < sigs.size(); ++i) {
-                if (slots_[i].anchor == a && slots_[i].nba) {
-                    add_fields(slots_[i], af);
+            for (const Signal sig : tree_[a].signals) {
+                if (SignalSlot& slot = slots_[static_cast<uint32_t>(sig)]; slot.nba) {
+                    add_fields(slot, af);
                 }
             }
             if (af.empty()) {
@@ -1200,6 +1200,7 @@ void DesignEmitter::build_instance_ctx_layout() {
     any_defer_ = std::any_of(facts_.processes.begin(), facts_.processes.end(),
                              [](const auto& p) { return p.gen_counter; });
     const bool any_rng = queries_->any_proc_draws_rng();
+    const bool any_program = queries_->has_program_initial();
     auto* i32 = b_.getInt32Ty();
     // Per unit, not per state type: two units can lay their own signals out
     // alike (the same definition at different parameters) yet import different
@@ -1211,7 +1212,7 @@ void DesignEmitter::build_instance_ctx_layout() {
         a.n_fbind        = static_cast<uint32_t>(a.inst.decl.fn_externs.size());
         a.n_defer        = any_defer_ ? a.n_blk : 0;
         a.n_proc         = design_uses_process_ || any_rng ? a.n_blk : 0;
-        a.n_prog         = queries_->has_program_initial() ? 1 : 0;
+        a.n_prog         = any_program ? 1 : 0;
         a.n_port         = static_cast<uint32_t>(ty_ports_[a.ty].size());
         a.ctx_blk_base   = kCtxFixed;
         a.ctx_wake_base  = a.ctx_blk_base + a.n_blk;

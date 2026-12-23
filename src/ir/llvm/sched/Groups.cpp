@@ -848,7 +848,7 @@ void BodyEmitter::emit_thunk_end(uint32_t front) {
     emit_thunk_return();
 }
 
-// Local nets must hold in every instance of the unit; PreInit stores do not count.
+// PreInit stores do not count. StateLayout has the instances of a region agree.
 std::vector<uint8_t> DesignEmitter::classify_local_nets() {
     const auto all  = mod_.processes();
     const auto sigs = mod_.signals();

@@ -33,8 +33,8 @@ struct SignalSlot {
     // From the design's StateLayout: whether it has storage, its field, and where the state
     // struct has that.
     bool     stored  = true;
-    uint32_t field   = 0;
-    uint32_t element = 0;
+    uint32_t field   = StateLayout::none;
+    uint32_t element = StateLayout::none;
     uint32_t width      = 0;
     bool     four_state = false;
     // 2-state slots never have a z word; 4-state slots drop it if proven never-z.
