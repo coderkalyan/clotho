@@ -336,12 +336,13 @@ void DesignEmitter::compute_fusion_groups() {
     for (uint32_t i = 0; i < nprocs; ++i) {
         pos[sched_state_.sub_order[i]] = i;
     }
+    classify_event_nets();
 
     // Bodies reaching $urandom cannot be thunks (no frame for RNG state).
     // Reactive-home processes cannot be thunks (bit 0 and bit 1 tags are mutually exclusive).
     const auto thunkable = [&](uint32_t k) {
-        return config_.thunk && facts_.processes[k].simple_always && !all[k].reactive_home &&
-               !queries_->proc_draws_rng(k);
+        return sched_state_.event_net[k] || (config_.thunk && facts_.processes[k].simple_always &&
+                                             !all[k].reactive_home && !queries_->proc_draws_rng(k));
     };
 
     // Group size is capped; schedule group row counts are not.
@@ -422,7 +423,7 @@ void DesignEmitter::compute_fusion_groups() {
         std::map<std::tuple<std::vector<uint32_t>, bool, bool, bool>, uint32_t> by_key;
         for (uint32_t o = 0; o < m; ++o) {
             const Process& p0     = all[u.procs.front()[o]];
-            bool           simple = config_.fuse;
+            bool           simple = config_.fuse && !sched_state_.event_net[u.procs.front()[o]];
             bool           thunk  = true;
             for (const auto& pj : u.procs) {
                 simple = simple && facts_.processes[pj[o]].simple_always && !facts_.processes[pj[o]].gen_counter;
@@ -465,7 +466,8 @@ void DesignEmitter::compute_fusion_groups() {
             for (uint32_t o = 0; o < m; ++o) {
                 bool ok = true;
                 for (const auto& pj : u.procs) {
-                    ok = ok && sched_state_.scc_nontrivial[pj[o]] == 0 && facts_.processes[pj[o]].comb_fuse == CombFuse::Eligible;
+                    ok = ok && sched_state_.scc_nontrivial[pj[o]] == 0 && !sched_state_.event_net[pj[o]] &&
+                         facts_.processes[pj[o]].comb_fuse == CombFuse::Eligible;
                 }
                 u.cand[o] = ok ? 1 : 0;
             }
@@ -682,16 +684,19 @@ void DesignEmitter::compute_fusion_groups() {
     build_sched_groups(pos);
 }
 
-// Only non-comb thunk groups share a schedule group.
+// Only non-comb thunk groups share a schedule group, and event nets only with each other.
 void DesignEmitter::build_sched_groups(const std::vector<uint32_t>& pos) {
     const auto all = mod_.processes();
     sched_state_.sched.clear();
     sched_state_.sched_of.assign(sched_state_.groups.size(), 0);
-    std::map<std::tuple<EventSet, bool, bool>, uint32_t> shared;
+    std::map<std::tuple<EventSet, bool, bool, bool>, uint32_t> shared;
     for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
         const Process& front = all[sched_state_.groups[g].front()];
         if (sched_state_.thunk_group[g] && !sched_state_.group_comb[g] && !sched_state_.group_events[g].empty()) {
-            auto       key = std::make_tuple(canonical_events(sched_state_.group_events[g]), front.self_start, front.reactive_home);
+            auto key = std::make_tuple(canonical_events(sched_state_.group_events[g]),
+                                       front.self_start,
+                                       front.reactive_home,
+                                       static_cast<bool>(sched_state_.event_net[sched_state_.groups[g].front()]));
             const auto [it, fresh] = shared.try_emplace(std::move(key), static_cast<uint32_t>(sched_state_.sched.size()));
             if (!fresh) {
                 sched_state_.sched[it->second].rows.push_back(g);
@@ -776,12 +781,7 @@ std::vector<llvm::Function*> BodyEmitter::emit_sched_entries(const std::vector<l
             }
             b_.CreateCall(group_fns[r]->getFunctionType(), design_.sym(group_fns[r]), args);
         }
-        if (trace_on()) {
-            const SourceText at = trace_process_text(mod_.processes()[sg.front]);
-            emit_trace_thunk_park(flag, resolve_ ? at.where : fn_->getName().str());
-        }
-        b_.CreateStore(b_.getInt64(0), flag); // re-arm: ready to be woken
-        emit_thunk_return();
+        emit_thunk_end(sg.front);
         fns[s] = fn_;
         design_.swap_entries_.push_back(
           SwapEntry{ .module = fn_->getParent()->getModuleIdentifier(), .symbol = fn_->getName().str() });
@@ -825,18 +825,27 @@ llvm::Function* BodyEmitter::emit_unit_entry(llvm::Function* row, uint32_t g0) {
     sched_ptr_   = flag;
     std::vector<llvm::Value*> args{ own_ctx_, wheel_ };
     b_.CreateCall(row->getFunctionType(), row, args);
-    if (trace_on()) {
-        const SourceText at = trace_process_text(mod_.processes()[design_.sched_state_.groups[g0].front()]);
-        emit_trace_thunk_park(flag, resolve_ ? at.where : fn_->getName().str());
-    }
-    b_.CreateStore(b_.getInt64(0), flag); // re-arm: ready to be woken
-    emit_thunk_return();
+    emit_thunk_end(design_.sched_state_.groups[g0].front());
     llvm::Function* const entry = fn_;
     own_anchor_ = SignalSlot::no_anchor;
     own_ctx_    = nullptr;
     sched_ptr_  = nullptr;
     env_        = &root_env_;
     return entry;
+}
+
+// The end of the thunk entry of the schedule group whose first process is `front`.
+void BodyEmitter::emit_thunk_end(uint32_t front) {
+    if (design_.sched_state_.event_net[front]) {
+        b_.CreateRetVoid(); // to the write that changed an operand
+        return;
+    }
+    if (trace_on()) {
+        const SourceText at = trace_process_text(mod_.processes()[front]);
+        emit_trace_thunk_park(sched_ptr_, resolve_ ? at.where : fn_->getName().str());
+    }
+    b_.CreateStore(b_.getInt64(0), sched_ptr_); // re-arm: ready to be woken
+    emit_thunk_return();
 }
 
 // Local nets must hold in every instance of the unit; PreInit stores do not count.

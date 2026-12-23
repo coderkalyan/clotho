@@ -739,6 +739,7 @@ llvm::Value* BodyEmitter::emit_nba_any_staged() {
 void BodyEmitter::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t region) {
     assert(design_.recording_ == nullptr && "the whole-design NBA commit is code of root, never of a shared unit");
     emit_trace_nba_pass(true, region);
+    emit_event_net_hold();
     auto*      ptr_ty   = llvm::PointerType::getUnqual(ctx_);
     const bool uses_vcd = design_uses_vcd();
     if (!design_.block_commits_.empty()) {
@@ -806,6 +807,7 @@ void BodyEmitter::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32
     if (design_.design_uses_nb_events_) {
         emit_event_pend_drain(wheel);
     }
+    emit_event_net_release();
     emit_trace_nba_pass(false, region);
 }
 

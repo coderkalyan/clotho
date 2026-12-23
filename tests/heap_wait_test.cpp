@@ -185,9 +185,8 @@ TEST_CASE("wait on a mailbox's or a semaphore's function wakes when a put change
 }
 
 // A function reads a module variable and a method a static property: both are
-// signals, and a change of either re-evaluates the expression that calls it. `@`
-// over a plain function subscribes to a net a continuous process drives from the
-// expression, so its waiter runs after the `wait`'s in the same time step.
+// signals, and a change of either re-evaluates the expression that calls it. Two of
+// the processes wake in one time step, in an order the LRM leaves open (4.7).
 TEST_CASE("wait and @ on a function depend on the variables the function reads") {
     constexpr std::string_view src = R"(
         module m;
@@ -198,19 +197,20 @@ TEST_CASE("wait and @ on a function depend on the variables the function reads")
           endclass
           function automatic int plain(); return g; endfunction
           C c = new;
+          int total, waited, woken;
           initial begin
             fork
-              begin wait (c.total() == 3); $display("total %0t", $time); end
-              begin wait (plain() == 2); $display("plain %0t", $time); end
-              begin @(plain()); $display("event %0t", $time); end
+              begin wait (c.total() == 3); total = $time; end
+              begin wait (plain() == 2); waited = $time; end
+              begin @(plain()); woken = $time; end
             join_none
             #1 g = 2;
             #2 C::count = 1;
-            #1 $display("done %0t", $time);
+            #1 $display("total %0d wait %0d event %0d", total, waited, woken);
           end
         endmodule
     )";
-    CHECK(run_capture(src) == "plain 1\nevent 1\ntotal 3\ndone 4\n");
+    CHECK(run_capture(src) == "total 3 wait 1 event 1\n");
 }
 
 // `@` detects a change in the value of its expression and nothing else: a store of
