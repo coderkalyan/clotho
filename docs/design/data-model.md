@@ -119,9 +119,9 @@ Whole-value operations follow the leaves. Copying an aggregate with no managed
 value inside is one `memcpy`; otherwise it copies leaf by leaf so that strings
 and containers are deep-copied. Equality compares leaf by leaf, with x
 propagating as for any comparison. A whole aggregate connected through a module
-port is a continuous copy that wakes the readers of the destination only when
-the bytes actually changed, so a chain of such copies settles and a feedback
-loop through one converges.
+port is a continuous copy. A copy wakes the readers of the destination once, and
+only when a value changed, so a chain of copies settles and a feedback loop
+through one converges. A container inside counts as changed without a comparison.
 
 **Nonblocking writes** to an aggregate depend on whether the target leaf's
 address is known at compile time. Such a leaf gets its own staging slot, as a
@@ -191,12 +191,11 @@ an argument of the call is not overwritten while the call still reads it. Nets
 are different: a net's value is resolved from all its drivers bit by bit, so a
 net is always a plane.
 
-Where one side of a copy is laid out differently from the other, the copy
-adapts by type. Every unpacked array is stored nested, but a 4-state element slot
-comes in two shapes: the array of a signal that can never be z has no z plane,
-while an array inside a struct, a class object or a container always keeps one. A
-whole-array copy compares the element slots: identical slots copy with one
-`memcpy`, and slots that differ in the z word copy element by element.
+Every unpacked array is stored nested, but a 4-state element slot comes in two
+shapes: the array of a signal that can never be z has no z plane, while an array
+inside a struct, a class object or a container always keeps one. Arrays that are
+copied whole into each other all have the same shape, so such a copy never
+converts.
 
 ## Lifetimes
 

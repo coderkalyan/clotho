@@ -1898,6 +1898,8 @@ private:
                                 ir::Builder&            b,
                                 ir::SourceLoc           l);
 
+    // Copies the value at place `rhs` to place `lhs`, both of `type`. A blocking copy of an
+    // aggregate is one instruction. A nonblocking one is a deferred store of each leaf.
     void emit_agg_copy(ir::Index            lhs,
                        ir::Index            rhs,
                        ir::Ref              type,
@@ -1913,8 +1915,6 @@ private:
                                  ir::Builder&      b,
                                  ir::SourceLoc     l);
 
-    void emit_port_agg_copy(ir::Index dst, ir::Index src, ir::Ref ty, ir::Builder& b, ir::SourceLoc l);
-
     static bool is_whole_array_lvalue(const Expression& e);
 
     // Storage/copy category of an interned IR type, driving whole-object and
@@ -1925,7 +1925,7 @@ private:
         scalar,    // plane / real / class-or-chandle word: copy = plane store
         string,    // rt_string handle: copy = deep string assign
         handle,    // dynamic array / queue handle: copy = deep runtime assign
-        aggregate, // unpacked struct / fixed unpacked array: decomposes per leaf
+        aggregate, // unpacked struct / fixed unpacked array: copy = agg_copy
     };
     ValueCat value_cat(ir::Ref type) const;
 
@@ -1934,8 +1934,6 @@ private:
     bool contains_struct_ref(ir::Ref type) const;
 
     bool is_agg_abi_ref(ir::Ref type) const;
-
-    bool is_trivially_copyable(ir::Ref type) const;
 
     static const Expression& unwrap_lvalue_elem(const Expression& e);
 
@@ -6281,8 +6279,8 @@ private:
         ir::Ref                 actual_ty;
         const slang::ast::Type* formal_ty;
         // A whole-array output / inout formal passed via a canonical temp: the
-        // copy-back is a layout-converting element-wise emit_agg_copy (temp ->
-        // actual), not a scalar plane store. `agg_ty` is the temp's aggregate type.
+        // copy-back is an emit_agg_copy (temp -> actual), not a scalar plane store. `agg_ty` is the temp's aggregate
+        // type.
         bool    is_agg = false;
         ir::Ref agg_ty = ir::Ref::Invalid;
         // A container output / inout formal passed via a temp of the formal's type,
