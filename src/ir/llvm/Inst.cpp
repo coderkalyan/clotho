@@ -461,7 +461,7 @@ void BodyEmitter::lower_inst(Index i) {
               std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(info.type)),
                                  2 * sizeof(void*)));
             // LRM 7.4.5.
-            dlv.when_valid(b_, [&](const LValue& d) { emit_agg_copy(info, d, slv); });
+            dlv.when_valid(b_, [&](const LValue& d) { emit_agg_copy(info, d, slv, loc_text(i)); });
             return;
         }
 
