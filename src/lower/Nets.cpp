@@ -1974,25 +1974,8 @@ const MemberAccessExpression* Lowerer::vif_member_access(const Expression& lhs) 
 // The handle a lowered lvalue reaches its root through (the op of its IfaceSignal
 // root), or kNoIndex for an lvalue rooted at a signal of its own.
 ir::Index Lowerer::vif_handle_of(ir::Place lv, const ir::Builder& b) {
-    ir::Index i = lv.as_index();
-    for (;;) {
-        switch (b.tag(i)) {
-            case ir::Inst::Tag::BitSelect:
-                i = b.payload(i).binary.l;
-                break;
-            case ir::Inst::Tag::PartSelect:
-            case ir::Inst::Tag::DynPartSelect:
-            case ir::Inst::Tag::ElemSelect:
-            case ir::Inst::Tag::ArrSlice:
-            case ir::Inst::Tag::MemberSelect:
-                i = b.payload(i).op_extra.op;
-                break;
-            case ir::Inst::Tag::IfaceSignal:
-                return b.payload(i).op_extra.op;
-            default:
-                return ir::kNoIndex;
-        }
-    }
+    const ir::Index root = b.root(lv);
+    return b.tag(root) == ir::Inst::Tag::IfaceSignal ? b.payload(root).op_extra.op : ir::kNoIndex;
 }
 
 // The update half of an ordinary procedural write: a plain store when the

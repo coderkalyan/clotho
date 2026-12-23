@@ -841,6 +841,10 @@ public:
     [[nodiscard]] const Inst::Payload& payload(Index i) const {
         return payloads_[static_cast<uint32_t>(i)];
     }
+    // The instruction at the root of `p`'s select chain (lvalue_root).
+    [[nodiscard]] Index root(Place p) const {
+        return lvalue_root(*this, p.i_).root;
+    }
 
     [[nodiscard]] Mark mark() const {
         return { static_cast<uint32_t>(tags_.size()),
