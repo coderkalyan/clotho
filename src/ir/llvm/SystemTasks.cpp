@@ -235,7 +235,7 @@ void BodyEmitter::lower_expect_wait(Index i) {
 
 // Pushed after the step's action blocks so `expect` actions run before waiters resume.
 void BodyEmitter::lower_expect_wake(Index i) {
-    const auto&  p      = ir_->payload(i).op_imm;
+    const auto&  p      = ir_->payload(i).op_monitor;
     auto*        i32    = b_.getInt32Ty();
     auto*        ptr_ty = llvm::PointerType::getUnqual(ctx_);
 
@@ -247,8 +247,8 @@ void BodyEmitter::lower_expect_wake(Index i) {
     b_.CreateCondBr(b_.CreateICmpNE(must_of(p.op), zero(1)), drain, done);
 
     b_.SetInsertPoint(drain);
-    llvm::Value* q        = expect_queue_ptr(p.imm);
-    llvm::Value* trace_id = trace_on() ? expect_trace_id(p.imm) : nullptr;
+    llvm::Value* q        = expect_queue_ptr(p.monitor);
+    llvm::Value* trace_id = trace_on() ? expect_trace_id(p.monitor) : nullptr;
     llvm::Value* n = b_.CreateLoad(i32, q);
     // Clear the count before pushing so a woken process re-entering `expect` is not swallowed.
     b_.CreateStore(b_.getInt32(0), q);
@@ -1431,9 +1431,11 @@ void BodyEmitter::lower_fread_mem(Index i) {
 
     llvm::Value*   fd     = cast(must_of(fdi), 32, true);
     const auto     i64_of = [&](Index idx) { return cast(must_of(idx), 64, true); };
-    llvm::Value*   start  = info.has_start ? i64_of(info.start) : b_.getInt64(0);
-    llvm::Value*   cnt    = info.has_count ? i64_of(info.count) : b_.getInt64(0);
-    const uint32_t flags  = (info.has_start ? 1u : 0u) | (info.has_count ? 2u : 0u) | (!t.four_state ? 4u : 0u);
+    const bool     has_start = info.start != kNoIndex;
+    const bool     has_count = info.count != kNoIndex;
+    llvm::Value*   start     = has_start ? i64_of(info.start) : b_.getInt64(0);
+    llvm::Value*   cnt       = has_count ? i64_of(info.count) : b_.getInt64(0);
+    const uint32_t flags     = (has_start ? 1u : 0u) | (has_count ? 2u : 0u) | (!t.four_state ? 4u : 0u);
 
     if (t.assoc) {
         llvm::Value* aflags = b_.getInt32(flags | (t.four_state ? 8u : 0u) | (t.key_signed ? 16u : 0u));
@@ -1483,13 +1485,14 @@ void BodyEmitter::lower_readmem(Index i) {
         b_.CreateAlignedStore(must_of(fname), path, llvm::Align(1));
     }
 
-    const auto   i64_of = [&](Index idx) { return cast(must_of(idx), 64, true); };
-    llvm::Value* start  = info.has_start ? i64_of(info.start) : b_.getInt64(0);
-    llvm::Value* finish = info.has_finish ? i64_of(info.finish) : b_.getInt64(0);
+    const auto   i64_of     = [&](Index idx) { return cast(must_of(idx), 64, true); };
+    const bool   has_start  = info.start != kNoIndex;
+    const bool   has_finish = info.finish != kNoIndex;
+    llvm::Value* start      = has_start ? i64_of(info.start) : b_.getInt64(0);
+    llvm::Value* finish     = has_finish ? i64_of(info.finish) : b_.getInt64(0);
 
-    const uint32_t flags = (info.hex ? 1u : 0u) | (info.has_start ? 2u : 0u) |
-                           (info.has_finish ? 4u : 0u) | (t.four_state ? 8u : 0u) |
-                           (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
+    const uint32_t flags = (info.hex ? 1u : 0u) | (has_start ? 2u : 0u) | (has_finish ? 4u : 0u) |
+                           (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
                            (info.slice != kMemSliceNone ? 64u : 0u);
 
     if (t.assoc) {
