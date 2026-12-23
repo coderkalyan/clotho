@@ -11,6 +11,116 @@ uint32_t DesignEmitter::process_anchor(const Process& p) const {
     return tree_.of_scope(p.scope);
 }
 
+void StorageStruct::pad(uint64_t bytes, llvm::LLVMContext& ctx) {
+    if (bytes != 0) {
+        elements.push_back(llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx), bytes));
+    }
+}
+
+uint32_t StorageStruct::add(Extent extent, llvm::Type* type) {
+    const uint64_t end = layout.end();
+    const uint32_t f   = layout.add(extent);
+    pad(layout.offset(f) - end, type->getContext());
+    element_of.push_back(static_cast<uint32_t>(elements.size()));
+    elements.push_back(type);
+    return element_of.back();
+}
+
+llvm::StructType* Emitter::storage_struct(const FieldLayout& layout, llvm::ArrayRef<llvm::Type*> types,
+                                          llvm::StringRef name) {
+    assert(layout.size() == types.size() && "a type for each field");
+    StorageStruct s;
+    for (uint32_t f = 0; f < layout.size(); ++f) {
+        s.add(layout.field(f), types[f]);
+    }
+    return storage_struct(std::move(s), name);
+}
+
+llvm::StructType* Emitter::storage_struct(StorageStruct s, llvm::StringRef name) {
+    s.pad(s.layout.extent().bytes - s.layout.end(), ctx_);
+    // LLVM still has a size for each element, and an alignment that a load or store of it
+    // assumes. This is where they are held to the layout's.
+    [[maybe_unused]] const llvm::DataLayout& dl = root_env_.llmod.getDataLayout();
+    for (uint32_t f = 0; f < s.layout.size(); ++f) {
+        [[maybe_unused]] llvm::Type* const type = s.elements[s.element_of[f]];
+        assert(dl.getTypeAllocSize(type) == s.layout.field(f).bytes && "a field is as big as its type");
+        assert(dl.getABITypeAlign(type).value() <= s.layout.field(f).align && "a field is aligned for its type");
+    }
+    auto* st   = llvm::StructType::create(ctx_, s.elements, name, /*isPacked=*/true);
+    s.elements = {}; // the type has them now
+    decls_.storage.try_emplace(st, std::move(s));
+    return st;
+}
+
+const FieldLayout& Emitter::layout_of(const llvm::StructType* st) const {
+    return decls_.storage.at(st).layout;
+}
+
+uint32_t Emitter::element_of(const llvm::StructType* st, uint32_t field) const {
+    return decls_.storage.at(st).element_of[field];
+}
+
+uint64_t Emitter::element_offset(const llvm::StructType* st, uint32_t element) const {
+    const StorageStruct& s  = decls_.storage.at(st);
+    const auto           it = std::ranges::lower_bound(s.element_of, element);
+    assert(it != s.element_of.end() && *it == element && "a field, not a gap");
+    return s.layout.offset(static_cast<uint32_t>(it - s.element_of.begin()));
+}
+
+llvm::Constant* Emitter::storage_const(llvm::StructType* st, llvm::ArrayRef<llvm::Constant*> fields) const {
+    const StorageStruct& s = decls_.storage.at(st);
+    assert(fields.size() == s.layout.size() && "a value for each field");
+    std::vector<llvm::Constant*> elements(st->getNumElements());
+    for (uint32_t f = 0; f < fields.size(); ++f) {
+        elements[s.element_of[f]] = fields[f];
+    }
+    for (size_t e = 0; e < elements.size(); ++e) {
+        if (elements[e] == nullptr) {
+            elements[e] = llvm::Constant::getNullValue(st->getElementType(static_cast<unsigned>(e)));
+        }
+    }
+    return llvm::ConstantStruct::get(st, elements);
+}
+
+const StorageStruct* Emitter::storage_in(llvm::Type* type) const {
+    while (auto* array = llvm::dyn_cast<llvm::ArrayType>(type)) {
+        type = array->getElementType();
+    }
+    auto*      st = llvm::dyn_cast<llvm::StructType>(type);
+    const auto it = st != nullptr ? decls_.storage.find(st) : decls_.storage.end();
+    return it != decls_.storage.end() ? &it->second : nullptr;
+}
+
+// At least a word, as LLVM aligns any struct that is a variable.
+void Emitter::align_storage(llvm::AllocaInst* slot) const {
+    if (const StorageStruct* s = storage_in(slot->getAllocatedType()); s != nullptr) {
+        slot->setAlignment(llvm::Align(std::max(kWordExtent.align, s->layout.extent().align)));
+    }
+}
+
+// LLVM aligns a global it defines at 8 or more of its own accord, so only more than that is
+// stated. The alignment stated must divide the size: alias analysis takes a global to be as big
+// as its size rounded up to it, and so to overlap what follows it.
+void Emitter::align_storage(llvm::GlobalVariable* gv) const {
+    const StorageStruct* s = storage_in(gv->getValueType());
+    if (s == nullptr) {
+        return;
+    }
+    const llvm::Align align(s->layout.extent().align);
+    if (root_env_.llmod.getDataLayout().getPreferredAlign(gv) < align) {
+        gv->setAlignment(align);
+    }
+}
+
+// A declaration does not see how its definition is aligned: only what the layout promises.
+llvm::MaybeAlign Emitter::declared_align(const llvm::GlobalVariable* gv) const {
+    if (gv->getAlign()) {
+        return gv->getAlign();
+    }
+    const StorageStruct* s = storage_in(gv->getValueType());
+    return s != nullptr ? llvm::MaybeAlign(s->layout.extent().align) : llvm::MaybeAlign();
+}
+
 // Memoized slot struct per (width, domain, has_z). The single-field form keeps
 // the struct wrapper so GEP paths and array-of-slot addressing stay uniform.
 llvm::StructType* DesignEmitter::slot_type(uint32_t width, bool four_state, bool has_z) {
@@ -26,7 +136,7 @@ llvm::StructType* DesignEmitter::slot_type(uint32_t width, bool four_state, bool
     if (has_z) {
         fields.push_back(int_ty(width));
     }
-    auto* ty = llvm::StructType::create(ctx_, fields, name);
+    auto* ty = storage_struct(plane_layout(width, four_state, has_z), fields, name);
     slot_types_.emplace_back(width, four_state, has_z, ty);
     return ty;
 }
@@ -46,6 +156,7 @@ llvm::StructType* DesignEmitter::slot_type(uint32_t width, bool four_state, bool
 llvm::StructType* Emitter::str_slot_ty() {
     if (decls_.str_slot_ty == nullptr) {
         static_assert(sizeof(rt_string) > 8 && sizeof(rt_string) % 8 == 0);
+        static_assert(kStringExtent == Extent{ sizeof(rt_string), alignof(rt_string) });
         decls_.str_slot_ty = llvm::StructType::create(
           ctx_, { b_.getInt64Ty(), llvm::ArrayType::get(b_.getInt8Ty(), sizeof(rt_string) - 8) }, "clotho.string");
     }
@@ -88,36 +199,35 @@ bool Emitter::is_assoc_type(Ref type) const {
 void DesignEmitter::build_scope_struct(const InstanceScope& scope, uint32_t aid) {
     const std::span<const Signal> defined = tree_[aid].signals;
     const auto dropped = [&](uint32_t si) { return si < sched_state_.local_net.size() && sched_state_.local_net[si] != 0; };
-    std::vector<llvm::Type*>   fields;
-    // Fields by ABI alignment, widest first, declaration order within a class,
+    StorageStruct fields;
+    // Fields by alignment, widest first, declaration order within a class,
     // so the struct carries no padding between slots. Every access goes through
     // the field path, so only the order moves; the order depends only on the
     // types, so twins of a unit agree.
+    std::vector<Extent> extents;
+    extents.reserve(defined.size());
+    for (const Signal sig : defined) {
+        extents.push_back(storage_.extent(slot_of(sig).ir_type));
+    }
     std::vector<uint32_t> order(defined.size());
     std::iota(order.begin(), order.end(), 0u);
-    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-    std::stable_sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) {
-        return dl.getABITypeAlign(slots_[static_cast<uint32_t>(defined[x])].storage_ty) >
-               dl.getABITypeAlign(slots_[static_cast<uint32_t>(defined[y])].storage_ty);
-    });
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) { return extents[x].align > extents[y].align; });
     for (const uint32_t k : order) {
         const auto si = static_cast<uint32_t>(defined[k]);
         if (dropped(si)) {
             continue;
         }
-        slots_[si].path = { static_cast<uint32_t>(fields.size()) };
-        fields.push_back(slots_[si].storage_ty);
+        slots_[si].path = { fields.add(extents[k], slots_[si].storage_ty) };
     }
     // Waiter-list heads for `@(edge vif.sig)` (LRM 25.9). One per (member, edge)
     // waited on, in the definition's own state struct, shaped like an event object.
-    anchors_[aid].vif_head_base = static_cast<uint32_t>(fields.size());
+    static_assert(kEventObjectExtent == Extent{ sizeof(rt_event), alignof(rt_event) });
+    anchors_[aid].vif_head_base = static_cast<uint32_t>(fields.elements.size());
     for (const Signal sig : defined) {
         const auto si = static_cast<uint32_t>(sig);
         for (uint32_t e = 0; e < 3; ++e) {
             if (facts_.vif_wait[si][e]) {
-                vif_head_ord_[si][e] = static_cast<uint32_t>(fields.size()) -
-                                       anchors_[aid].vif_head_base;
-                fields.push_back(event_obj_ty());
+                vif_head_ord_[si][e] = fields.add(kEventObjectExtent, event_obj_ty()) - anchors_[aid].vif_head_base;
             }
         }
     }
@@ -134,14 +244,15 @@ void DesignEmitter::build_scope_struct(const InstanceScope& scope, uint32_t aid)
 
     llvm::StructType* ty = nullptr;
     for (const auto& [def, flds, t] : def_types_) {
-        if (def == scope.def_name && flds == fields) {
+        if (def == scope.def_name && flds == fields.elements) {
             ty = t;
             break;
         }
     }
     if (ty == nullptr) {
-        ty = llvm::StructType::create(ctx_, fields, scope.def_name + ".state");
-        def_types_.emplace_back(scope.def_name, fields, ty);
+        std::vector<llvm::Type*> elements = fields.elements;
+        ty = storage_struct(std::move(fields), scope.def_name + ".state");
+        def_types_.emplace_back(scope.def_name, std::move(elements), ty);
     }
     anchors_[aid].ty = ty;
     // Dropped signals, numbered past the last field in declaration order.
@@ -258,14 +369,13 @@ void DesignEmitter::build_state_types() {
         slot.storage_ty = agg_storage_ty(sigs[i].type);
     }
 
-    std::vector<llvm::Type*> root_fields;
+    StorageStruct root_fields;
     for (const uint32_t a : tree_.bottom_up()) {
         build_scope_struct(tree_[a].decl, a);
     }
     for (uint32_t i = 0; i < sigs.size(); ++i) {
         if (slots_[i].anchor == SignalSlot::no_anchor) {
-            slots_[i].path = { static_cast<uint32_t>(root_fields.size()) };
-            root_fields.push_back(slots_[i].storage_ty);
+            slots_[i].path = { root_fields.add(storage_.extent(slots_[i].ir_type), slots_[i].storage_ty) };
         }
     }
 
@@ -361,25 +471,21 @@ void DesignEmitter::build_state_types() {
         root_cards_field_ = add_gc_cards(root_fields, any_handle);
         root_flags_field_ = add_gc_flags(root_fields, nflags);
     }
-    state_ty_ = llvm::StructType::create(ctx_, root_fields, "clotho.state");
+    state_ty_ = storage_struct(std::move(root_fields), "clotho.state");
 }
 
 // A region that holds a class handle gets one byte of dirty flag for each
 // RT_GC_CARD_BYTES of what precedes them, so the card of any place is at a
 // constant offset from the region's base.
-uint32_t Emitter::add_gc_cards(std::vector<llvm::Type*>& fields, bool any_handle) {
+uint32_t Emitter::add_gc_cards(StorageStruct& fields, bool any_handle) {
     if (!any_handle) {
         return Anchor::no_cards;
     }
-    assert(!fields.empty() && "a region that holds a handle has a field");
-    const llvm::DataLayout& dl = root_env_.llmod.getDataLayout();
-    const auto*             sl = dl.getStructLayout(llvm::StructType::get(ctx_, fields));
-    const uint64_t          end =
-      sl->getElementOffset(static_cast<unsigned>(fields.size() - 1)) + dl.getTypeAllocSize(fields.back());
+    const uint64_t end = fields.layout.end();
+    assert(end != 0 && "a region that holds a handle has a field");
     assert(end < UINT32_MAX / 2 && "a state region is smaller than 2 GiB");
     const uint64_t ncards = ((end - 1) >> RT_GC_CARD_SHIFT) + 1;
-    fields.push_back(llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx_), ncards));
-    return static_cast<uint32_t>(fields.size() - 1);
+    return fields.add({ ncards, 1 }, llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx_), ncards));
 }
 
 uint32_t DesignEmitter::gc_cards_field(const SignalSlot& s) const {
@@ -397,20 +503,19 @@ uint32_t DesignEmitter::gc_flags_field(const SignalSlot& s) const {
 
 // The container flag bytes follow the card bytes, so the two arrays are one run: the table
 // says where the flags start by the cards' end (gc_roots_global asserts it).
-uint32_t Emitter::add_gc_flags(std::vector<llvm::Type*>& fields, uint32_t nflags) {
+uint32_t Emitter::add_gc_flags(StorageStruct& fields, uint32_t nflags) {
     if (nflags == 0) {
         return Anchor::no_flags;
     }
-    assert(!fields.empty() && fields.back()->isArrayTy() && "the flag bytes follow the card bytes");
-    fields.push_back(llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx_), nflags));
-    return static_cast<uint32_t>(fields.size() - 1);
+    assert(!fields.elements.empty() && fields.elements.back()->isArrayTy() && "the flag bytes follow the card bytes");
+    return fields.add({ nflags, 1 }, llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx_), nflags));
 }
 
 uint32_t DesignEmitter::assign_gc_flags(SignalSlot& s, uint32_t first) {
     if (!holds_gc_container(s.ir_type)) {
         return 0;
     }
-    const uint64_t bytes = root_env_.llmod.getDataLayout().getTypeAllocSize(s.storage_ty);
+    const uint64_t bytes = storage_.extent(s.ir_type).bytes;
     s.cflag_base         = first;
     return static_cast<uint32_t>((bytes + RT_GC_CFLAG_BYTES - 1) >> RT_GC_CFLAG_SHIFT);
 }
@@ -671,6 +776,7 @@ void DesignEmitter::emit_state_global() {
                                               llvm::GlobalValue::InternalLinkage,
                                               scope_state_initializer(a),
                                               "clotho.inst." + a.inst.path + ".state");
+        align_storage(a.state_gv);
     }
 
     for (Anchor& a : anchors_) {
@@ -807,22 +913,22 @@ LValue BodyEmitter::safe_lvalue(const Guarded& g) {
     assert(!g.is_string && !g.is_handle && "a managed place has its own sink");
     const auto scratch = [&]() -> llvm::Value* {
         auto* slot = entry_alloca(g.slot_ty, "valid.scratch");
-        b_.CreateStore(slot_default_const(g.slot_ty, g.store_width, g.four_state, g.has_z), slot);
+        store_slot_default(slot, g.slot_ty, g.store_width, g.four_state, g.has_z);
         return slot;
     };
     return slot_lvalue(
       g, g.pointer_or(b_, [&](const LValue& lv) { return slot_ptr(lv); }, scratch));
 }
 
-// The power-on image of one leaf slot: what an out-of-range read of it must
-// yield (LRM 7.4.5 / Table 7-1 -- x for a 4-state element, 0 for 2-state).
-llvm::Constant* Emitter::slot_default_const(llvm::StructType* slot_ty, uint32_t width, bool four_state,
-                                            bool has_z) {
-    std::vector<llvm::Constant*> fields{ four_state ? x_mm(width) : zero(width) };
+// Stores the power-on value of one leaf slot: what an out-of-range read of it must
+// yield (LRM 7.4.5 / Table 7-1 -- x for a 4-state element, 0 for 2-state). Plane by plane:
+// a store of the whole packed struct claims no alignment and writes the padding.
+void BodyEmitter::store_slot_default(llvm::Value* slot, llvm::StructType* slot_ty, uint32_t width, bool four_state,
+                                     bool has_z) {
+    b_.CreateStore(four_state ? x_mm(width) : zero(width), b_.CreateStructGEP(slot_ty, slot, 0));
     if (has_z) {
-        fields.push_back(zero(width));
+        b_.CreateStore(zero(width), b_.CreateStructGEP(slot_ty, slot, 1));
     }
-    return llvm::ConstantStruct::get(slot_ty, fields);
 }
 
 // The aliased storage pointer, with relocation epochs for a heap-rooted place.
@@ -884,7 +990,7 @@ llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     // A plane slot: the whole variable, `&array[idx]`, or a leaf of an aggregate.
     const auto sink = [&]() -> llvm::Value* {
         auto* slot = entry_alloca(g.slot_ty, "ref.sink");
-        b_.CreateStore(slot_default_const(g.slot_ty, g.store_width, g.four_state, g.has_z), slot);
+        store_slot_default(slot, g.slot_ty, g.store_width, g.four_state, g.has_z);
         return slot;
     };
     return g.pointer_or(b_, [&](const LValue& lv) { return slot_ptr(lv); }, sink);
@@ -1390,7 +1496,6 @@ void DesignEmitter::plan_stability() {
     if (config_.stability_report.empty()) {
         return;
     }
-    const llvm::DataLayout&                                    dl = root_env_.llmod.getDataLayout();
     std::map<std::pair<std::string, uint32_t>, uint32_t>       key_of;
     std::map<llvm::GlobalVariable*, uint32_t>                  state_of;
     std::vector<llvm::Constant*>                               addresses;
@@ -1402,16 +1507,12 @@ void DesignEmitter::plan_stability() {
         }
         const bool            scoped = s.anchor != SignalSlot::no_anchor;
         llvm::GlobalVariable* gv     = scoped ? anchors_[s.anchor].state_gv : state_global_;
-        llvm::Type*           ty     = scoped ? static_cast<llvm::Type*>(anchors_[s.anchor].ty) : state_ty_;
+        llvm::StructType*     ty     = scoped ? anchors_[s.anchor].ty : state_ty_;
         if (gv == nullptr || ty == nullptr || s.path.empty()) {
             continue;
         }
-        uint64_t offset = 0;
-        for (const uint32_t f : s.path) {
-            auto* const st = llvm::cast<llvm::StructType>(ty);
-            offset += dl.getStructLayout(st)->getElementOffset(f);
-            ty = st->getElementType(f);
-        }
+        assert(s.path.size() == 1 && "a signal is a field of its state struct");
+        const uint64_t offset = element_offset(ty, s.path.front());
         if (!seen.emplace(gv, static_cast<uint32_t>(offset)).second) {
             continue;
         }
@@ -1422,7 +1523,7 @@ void DesignEmitter::plan_stability() {
             stability_.states.push_back(gv->getName().str());
         }
         const std::string unit  = scoped ? unit_symbol(anchors_[s.anchor]) : std::string(kRootSymbol);
-        const auto        bytes = static_cast<uint32_t>(dl.getTypeStoreSize(ty));
+        const auto        bytes = static_cast<uint32_t>(storage_.extent(s.ir_type).bytes);
         const auto [it, fresh]  = key_of.try_emplace(std::pair(unit, static_cast<uint32_t>(offset)),
                                                      static_cast<uint32_t>(stability_.keys.size()));
         if (fresh) {

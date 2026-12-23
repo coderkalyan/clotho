@@ -76,7 +76,7 @@ private:
 
     llvm::Constant* elem_proto_const(const DynElem& e);
 
-    void collect_elem_leaves(Ref type, uint64_t base, llvm::Type* storage, std::vector<llvm::Constant*>& out);
+    void collect_elem_leaves(Ref type, uint64_t base, std::vector<llvm::Constant*>& out);
 
     llvm::ConstantStruct* elem_ops_init(Ref elem_type);
     llvm::Constant*       elem_ops_for(Ref elem_type);
@@ -110,7 +110,7 @@ private:
 
     // -- Container roots --
 
-    void collect_gc_containers(Ref type, uint64_t base, llvm::Type* storage,
+    void collect_gc_containers(Ref type, uint64_t base,
                                std::vector<GcContainer>& out);
     void fill_agg_leaf(LValueInfo& lv);
 
@@ -749,6 +749,8 @@ private:
 
     // Memoized unpacked-struct storage mirror per field-type list (see agg_storage_ty).
     std::map<std::vector<llvm::Type*>, llvm::StructType*> agg_struct_tys_;
+    // The one of each struct type, by Ref.
+    ankerl::unordered_dense::map<uint32_t, llvm::StructType*> agg_ty_of_;
 };
 
 } // namespace clotho::ir::backend

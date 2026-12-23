@@ -51,20 +51,19 @@ void DesignEmitter::collect_key_fields(Ref                    type,
                                  uint64_t               offset,
                                  llvm::StructType*      flat_slot,
                                  std::vector<KeyField>& out) {
-    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-    const Type&             t  = std::get<Type>(mod_.pool.get(type));
+    const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        const auto* layout = dl.getStructLayout(llvm::cast<llvm::StructType>(agg_storage_ty(type)));
-        uint32_t    k      = 0;
+        const FieldLayout& members = storage_.members(type);
+        uint32_t           k       = 0;
         for (const Field& f : mod_.pool.struct_fields(t.fields_id)) {
-            collect_key_fields(f.type, f.is_signed, offset + layout->getElementOffset(k++), nullptr, out);
+            collect_key_fields(f.type, f.is_signed, offset + members.offset(k++), nullptr, out);
         }
         return;
     }
     if (t.kind == Type::Kind::UnpackedArray) {
         const uint64_t        stride = flat_slot != nullptr
-                                         ? array_leaf_count(t.element) * dl.getTypeAllocSize(flat_slot).getFixedValue()
-                                         : dl.getTypeAllocSize(agg_storage_ty(t.element)).getFixedValue();
+                                         ? array_leaf_count(t.element) * layout_of(flat_slot).extent().bytes
+                                         : storage_.extent(t.element).bytes;
         std::vector<KeyField> element;
         collect_key_fields(t.element, t.elem_signed, 0, flat_slot, element);
         KeyField f = element.front();
@@ -79,7 +78,7 @@ void DesignEmitter::collect_key_fields(Ref                    type,
         add_key_field(out, f);
         return;
     }
-    KeyField f{ .offset = offset, .stride = dl.getTypeAllocSize(agg_storage_ty(type)) };
+    KeyField f{ .offset = offset, .stride = storage_.extent(type).bytes };
     if (t.kind == Type::Kind::String) {
         f.kind = rt_key_field_string;
     } else if (is_handle_type(type)) {
@@ -91,15 +90,15 @@ void DesignEmitter::collect_key_fields(Ref                    type,
         f.ops   = elem_ops_global(type);
         f.bound = t.kind == Type::Kind::Queue ? t.left : 0;
     } else {
-        const Layout            lay  = mod_.pool.layout(type);
-        llvm::StructType* const slot = flat_slot != nullptr ? flat_slot : agg_leaf_slot_ty(type);
+        const Layout       lay    = mod_.pool.layout(type);
+        const FieldLayout& planes = layout_of(flat_slot != nullptr ? flat_slot : agg_leaf_slot_ty(type));
         f.kind  = types::is_object_handle(mod_.pool, type) ? rt_key_field_object : rt_key_field_bits;
         f.width = lay.width == 0 ? 1 : lay.width;
-        f.word  = static_cast<uint32_t>(dl.getTypeAllocSize(slot->getElementType(0)));
-        f.z_off = slot->getNumElements() > 1 ? static_cast<uint32_t>(dl.getStructLayout(slot)->getElementOffset(1)) : 0;
+        f.word  = static_cast<uint32_t>(planes.field(0).bytes);
+        f.z_off = planes.size() > 1 ? static_cast<uint32_t>(planes.offset(1)) : 0;
         f.four_state = lay.domain == Domain::Four;
         f.is_signed  = is_signed;
-        f.stride     = dl.getTypeAllocSize(slot);
+        f.stride     = planes.extent().bytes;
         assert((f.kind != rt_key_field_object || (f.width == 64 && !f.four_state)) && "a handle is a 64-bit word");
     }
     add_key_field(out, f);

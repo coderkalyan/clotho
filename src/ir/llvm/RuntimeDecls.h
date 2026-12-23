@@ -19,7 +19,22 @@
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/Module.h>
 
+#include "ir/plan/StorageLayout.h"
+
 namespace clotho::ir::backend {
+
+// The LLVM form of a FieldLayout: a packed struct with each gap spelled out as a byte array, so
+// that LLVM has no offset to choose. A field's element is past its own number by the gaps
+// before it.
+struct StorageStruct {
+    FieldLayout              layout;
+    std::vector<llvm::Type*> elements; // until the type is made
+    std::vector<uint32_t>    element_of;
+
+    // The element of the new field.
+    uint32_t add(Extent extent, llvm::Type* type);
+    void     pad(uint64_t bytes, llvm::LLVMContext& ctx);
+};
 
 // The functions of root that evaluate event nets (sched/EventNets.cpp).
 struct EventNetFns {
@@ -28,6 +43,9 @@ struct EventNetFns {
 };
 
 struct RuntimeDecls {
+    // Every type made by Emitter::storage_struct.
+    ankerl::unordered_dense::segmented_map<const llvm::StructType*, StorageStruct> storage;
+
     llvm::StructType* rt_svopen_ty = nullptr;
 
     // The per-target disable table (LRM 9.6.2), indexed by target id.
