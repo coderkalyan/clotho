@@ -1,6 +1,6 @@
 
 #include "ir/llvm/RuntimeBitcode.h"
-#include "ir/llvm/RuntimeLayouts.h"
+#include "ir/llvm/RuntimeTypes.h"
 
 #include "ir/llvm/LlvmBuilder.h"
 #include "runtime/Gc.h"

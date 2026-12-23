@@ -18,8 +18,6 @@
 // LRM 19.11.3 aggregates type coverage over instances the design has already
 // dropped. A covergroup handle in the design is the 64-bit address of one
 // rt_cover_inst; null is 0, exactly like a class handle.
-//
-// The backend's list of the model structs' members is ir/llvm/RuntimeLayouts.h.
 #ifndef CLOTHO_RUNTIME_COVERAGE_H
 #define CLOTHO_RUNTIME_COVERAGE_H
 
