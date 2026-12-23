@@ -925,7 +925,7 @@ void Lowerer::emit_handle_literal_init(ir::Index                          lhs,
     const uint32_t count = n * reps;
     if (t.kind == ir::Type::Kind::DynArray) {
         const ir::Index size = b.constant(module_.pool.put_int(make_int_type(32, false), count), l);
-        b.dyn_array_new(lhs, size, lhs, /*has_init*/ false, type, l);
+        b.dyn_array_new(lhs, size, std::nullopt, type, l);
         for (uint32_t k = 0; k < count; ++k) {
             const ir::Index idx = b.constant(module_.pool.put_int(make_int_type(32, false), k), l);
             if (is_agg_abi_ref(t.element)) {
@@ -952,7 +952,7 @@ void Lowerer::emit_handle_literal_init(ir::Index                          lhs,
         build_ty           = module_.pool.put(ir::Item{ unbounded });
         build              = make_arg_temp(build_ty, b, l);
     }
-    b.queue_delete(build, build, /*has_idx*/ false, build_ty, l);
+    b.queue_delete(build, std::nullopt, build_ty, l);
     for (uint32_t k = 0; k < count; ++k) {
         b.queue_push(build, lower_container_element_value(*elems[k % n], build_ty, b, l), /*front*/ false, build_ty, l);
     }
@@ -1203,7 +1203,7 @@ void Lowerer::emit_handle_member_copy(ir::Index         lhs,
         const auto&   fty = src.type->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>();
         const auto    n   = static_cast<uint32_t>(fty.range.width());
         const ir::Ref i32 = make_int_type(32, false);
-        b.dyn_array_new(lhs, b.constant(module_.pool.put_int(i32, n), l), lhs, /*has_init=*/false, type, l);
+        b.dyn_array_new(lhs, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, type, l);
         emit_fixed_array_into_dynarr(lhs, src, type, n, b, l);
     } else {
         b.dyn_array_copy(lhs, lower_lvalue(src, b, Access::Read), type, l);

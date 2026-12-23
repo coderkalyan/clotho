@@ -28,12 +28,12 @@ void Lowerer::emit_dyn_array_new_expr(ir::Index                             dst,
         // pattern element at its position (a shorter pattern leaves the tail
         // at the element default; a longer one is truncated to N). The init
         // is a literal, not a copyable handle.
-        b.dyn_array_new(dst, size, dst, /*has_init*/ false, aty, l);
+        b.dyn_array_new(dst, size, std::nullopt, aty, l);
         emit_dyn_pattern_fill(dst, aty, *as_assignment_pattern(*init), b, l);
     } else if (init != nullptr) {
-        b.dyn_array_new(dst, size, lower_lvalue(*init, b, Access::Read), /*has_init*/ true, aty, l);
+        b.dyn_array_new(dst, size, lower_lvalue(*init, b, Access::Read), aty, l);
     } else {
-        b.dyn_array_new(dst, size, dst, /*has_init*/ false, aty, l);
+        b.dyn_array_new(dst, size, std::nullopt, aty, l);
     }
 }
 
@@ -92,12 +92,12 @@ void Lowerer::emit_fixed_place_into_container(ir::Index     dst,
         dat.element          = std::get<ir::Type>(module_.pool.get(dst_ty)).element;
         const ir::Ref   daty = module_.pool.put(ir::Item{ dat });
         const ir::Index tmp  = make_arg_temp(daty, b, l);
-        b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), tmp, /*has_init=*/false, daty, l);
+        b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
         emit_fixed_place_into_dynarr(tmp, src_lv, src_ty, daty, n, b, l);
         b.queue_copy_dynarr(dst, tmp, dst_ty, l);
         return;
     }
-    b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), dst, /*has_init=*/false, dst_ty, l);
+    b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, dst_ty, l);
     emit_fixed_place_into_dynarr(dst, src_lv, src_ty, dst_ty, n, b, l);
 }
 
@@ -133,7 +133,7 @@ void Lowerer::emit_fixed_array_into_queue(ir::Index         dst,
     const ir::Ref   daty = module_.pool.put(ir::Item{ dat });
     const ir::Index tmp  = make_arg_temp(daty, b, l);
     const ir::Ref   i32  = make_int_type(32, false);
-    b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), tmp, /*has_init=*/false, daty, l);
+    b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
     emit_fixed_array_into_dynarr(tmp, src, daty, n, b, l);
     b.queue_copy_dynarr(dst, tmp, queue_ty, l);
 }
@@ -264,7 +264,7 @@ void Lowerer::emit_dyn_array_store(ir::Index         dst,
         const auto&   fty = rhs.type->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>();
         const auto    n   = static_cast<uint32_t>(fty.range.width());
         const ir::Ref i32 = make_int_type(32, false);
-        b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), dst, /*has_init=*/false, aty, l);
+        b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, aty, l);
         emit_fixed_array_into_dynarr(dst, rhs, aty, n, b, l);
         return;
     }
@@ -437,7 +437,7 @@ ir::Index Lowerer::lower_fixed_array_order(std::string_view      name,
     const ir::Ref i32 = make_int_type(32, false);
 
     const ir::Index mirror = make_arg_temp(mty, b, l);
-    b.dyn_array_new(mirror, iconst(i32, map.fixed_count, b, l), mirror, /*has_init*/ false, mty, l);
+    b.dyn_array_new(mirror, iconst(i32, map.fixed_count, b, l), std::nullopt, mty, l);
     emit_fixed_mirror_copy(arr, aty, mirror, mty, map, /*to_mirror=*/true, b, l);
 
     if (name == "reverse") {
@@ -680,7 +680,7 @@ ir::Index Lowerer::lower_array_iter_method(std::string_view      name,
         b.store(acc_lv, acc_init, l);
     } else {
         res = make_arg_temp(rty, b, l);
-        b.queue_delete(res, res, /*has_idx=*/false, rty, l);
+        b.queue_delete(res, std::nullopt, rty, l);
     }
 
     TempCell best, have, key_cell, dup, scan;
@@ -730,7 +730,7 @@ ir::Index Lowerer::lower_array_iter_method(std::string_view      name,
         b.open_region();
         b.store(have.lv(b, l), one1, l);
         b.store(best.lv(b, l), key, l);
-        b.queue_delete(res, res, /*has_idx=*/false, rty, l);
+        b.queue_delete(res, std::nullopt, rty, l);
         b.queue_push(res, push_val(k), /*front=*/false, rty, l);
         const ir::ExtraSlice take_r = b.close_region();
         b.open_region();
@@ -795,7 +795,7 @@ ir::Index Lowerer::lower_array_iter_method(std::string_view      name,
         const ir::Index p = lower_predicate(*iter_expr, b);
         b.open_region();
         if (name.starts_with("find_last")) {
-            b.queue_delete(res, res, /*has_idx=*/false, rty, l);
+            b.queue_delete(res, std::nullopt, rty, l);
         }
         b.queue_push(res, indexed ? decl_of(k) : push_val(k), /*front=*/false, rty, l);
         if (name.starts_with("find_first")) {
@@ -1011,7 +1011,7 @@ ir::Index Lowerer::materialize_queue_rvalue(const Expression& expr, ir::Builder&
     temp_ty.left     = 0;
     const ir::Ref   qty = module_.pool.put(ir::Item{ temp_ty });
     const ir::Index tmp = make_arg_temp(qty, b, l);
-    b.queue_delete(tmp, tmp, /*has_idx=*/false, qty, l);
+    b.queue_delete(tmp, std::nullopt, qty, l);
     append_queue_pieces(tmp, e, qty, b, l);
     return tmp;
 }
@@ -1268,7 +1268,7 @@ ir::Index Lowerer::lower_container_element_value(const Expression& val,
             const Expression& arr = unwrap_conversion(val);
             if (is_dyn_array(arr) || is_unpacked_array(arr)) {
                 const ir::Index tmp = make_arg_temp(er, b, l);
-                b.queue_delete(tmp, tmp, /*has_idx=*/false, er, l);
+                b.queue_delete(tmp, std::nullopt, er, l);
                 emit_queue_store(tmp, er, val, b, l);
                 return tmp;
             }
@@ -1341,9 +1341,9 @@ ir::Index Lowerer::lower_queue_method(std::string_view      name,
     if (name == "delete") {
         // q.delete() clears all; q.delete(i) removes one element.
         if (args.size() > 1) {
-            return b.queue_delete(q, lower_index(*args[1], b), /*has_idx*/ true, qty, l);
+            return b.queue_delete(q, lower_index(*args[1], b), qty, l);
         }
-        return b.queue_delete(q, q, /*has_idx*/ false, qty, l);
+        return b.queue_delete(q, std::nullopt, qty, l);
     }
     if (name == "reverse") {
         return b.queue_reverse(q, qty, l);
@@ -1387,9 +1387,9 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
     if (name == "delete") {
         // a.delete() clears all; a.delete(k) removes one entry.
         if (args.size() > 1) {
-            return b.assoc_delete(a, lower_assoc_key(*args[1], aty, b, l), /*has_key*/ true, aty, l);
+            return b.assoc_delete(a, lower_assoc_key(*args[1], aty, b, l), aty, l);
         }
-        return b.assoc_delete(a, a, /*has_key*/ false, aty, l);
+        return b.assoc_delete(a, std::nullopt, aty, l);
     }
     if (name == "first" || name == "last" || name == "next" || name == "prev") {
         using Step            = ir::Builder::AssocStep;
@@ -1854,7 +1854,7 @@ void Lowerer::stream_fill_dynarr(ir::Index                    dst,
     const ir::Type at = std::get<ir::Type>(module_.pool.get(aty));
     const uint32_t g  = stream_granule_width(at);
     const ir::Ref  i32 = make_int_type(32, false);
-    b.dyn_array_new(dst, stream_granule_count(chunks, g, b, l), dst, /*has_init=*/false, aty, l);
+    b.dyn_array_new(dst, stream_granule_count(chunks, g, b, l), std::nullopt, aty, l);
     const TempCell  idx      = make_temp_cell(i32, "stream_o");
     const ir::Index idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
@@ -2156,7 +2156,7 @@ void Lowerer::unpack_stream_dynamic_dest(const Expression& dest,
         return;
     }
     const ir::Ref i32 = make_int_type(32, false);
-    b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), dst, /*has_init=*/false, cty, l);
+    b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, cty, l);
     for (uint32_t k = 0; k < n; ++k) {
         const ir::Index idx   = b.constant(module_.pool.put_int(i32, k), l);
         const ir::Index slot  = b.elem_select(dst, idx, cty, l);

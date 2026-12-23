@@ -384,9 +384,9 @@ Index Builder::agg_eq(Index lhs, Index rhs, Ref type, AggEqMode mode, SourceLoc 
     return emit({ Inst::Tag::AggEq, Inst::Payload{ .op_extra = { lhs, extra } } }, loc);
 }
 
-Index Builder::dyn_array_new(Index arr, Index size, Index init, bool has_init, Ref array_type, SourceLoc loc) {
-    if (has_init) {
-        const ExtraIndex extra = add_extra(DynArrayNewInitInfo{ size, init, array_type });
+Index Builder::dyn_array_new(Index arr, Index size, std::optional<Index> init, Ref array_type, SourceLoc loc) {
+    if (init) {
+        const ExtraIndex extra = add_extra(DynArrayNewInitInfo{ size, *init, array_type });
 
         return emit({ Inst::Tag::DynArrayNewInit, Inst::Payload{ .op_extra = { arr, extra } } }, loc);
     }
@@ -451,11 +451,11 @@ Index Builder::queue_insert(Index q, Index idx, Index elem, Ref queue_type, Sour
     return emit({ Inst::Tag::QueueInsert, Inst::Payload{ .op_extra = { q, extra } } }, loc);
 }
 
-Index Builder::queue_delete(Index q, Index idx, bool has_idx, Ref queue_type, SourceLoc loc) {
-    if (!has_idx) {
+Index Builder::queue_delete(Index q, std::optional<Index> idx, Ref queue_type, SourceLoc loc) {
+    if (!idx) {
         return emit({ Inst::Tag::QueueDeleteAll, Inst::Payload{ .op_type = { q, queue_type } } }, loc);
     }
-    const ExtraIndex extra = add_extra(QueueArg{ idx, queue_type });
+    const ExtraIndex extra = add_extra(QueueArg{ *idx, queue_type });
 
     return emit({ Inst::Tag::QueueDeleteIdx, Inst::Payload{ .op_extra = { q, extra } } }, loc);
 }
@@ -513,11 +513,11 @@ Index Builder::assoc_exists(Index a, Index key, Ref assoc_type, SourceLoc loc) {
     return emit({ Inst::Tag::AssocExists, Inst::Payload{ .op_extra = { a, extra } } }, loc);
 }
 
-Index Builder::assoc_delete(Index a, Index key, bool has_key, Ref assoc_type, SourceLoc loc) {
-    if (!has_key) {
+Index Builder::assoc_delete(Index a, std::optional<Index> key, Ref assoc_type, SourceLoc loc) {
+    if (!key) {
         return emit({ Inst::Tag::AssocDeleteAll, Inst::Payload{ .op_type = { a, assoc_type } } }, loc);
     }
-    const ExtraIndex extra = add_extra(AssocArg{ key, assoc_type });
+    const ExtraIndex extra = add_extra(AssocArg{ *key, assoc_type });
 
     return emit({ Inst::Tag::AssocDeleteKey, Inst::Payload{ .op_extra = { a, extra } } }, loc);
 }

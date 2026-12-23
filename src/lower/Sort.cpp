@@ -334,7 +334,7 @@ void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, i
 
     const ir::Index src = make_arg_temp(s.aty, b, l);
     if (queue) {
-        b.queue_delete(src, src, /*has_idx=*/false, s.aty, l);
+        b.queue_delete(src, std::nullopt, s.aty, l);
         b.queue_copy(src, s.arr, s.aty, l);
     } else {
         b.dyn_array_delete(src, s.aty, l);
@@ -372,7 +372,7 @@ void Lowerer::emit_sort_permute(const SortIter& s, bool queue, ir::Builder& b, i
     b.loop(cond, pred, body, inc, /*bottom_test*/ false, l);
 
     if (queue) {
-        b.queue_delete(src, src, /*has_idx=*/false, s.aty, l);
+        b.queue_delete(src, std::nullopt, s.aty, l);
     } else {
         b.dyn_array_delete(src, s.aty, l);
     }
@@ -471,8 +471,8 @@ void Lowerer::emit_sort_body(const SortIter& s, bool queue, ir::Builder& b, ir::
 
     b.open_region();
     const ir::Index n32 = b.convert(load(s.n), s.i32, true, l);
-    b.dyn_array_new(s.ord, n32, s.ord, /*has_init*/ false, s.oty, l);
-    b.dyn_array_new(s.buf, n32, s.buf, /*has_init*/ false, s.oty, l);
+    b.dyn_array_new(s.ord, n32, std::nullopt, s.oty, l);
+    b.dyn_array_new(s.buf, n32, std::nullopt, s.oty, l);
 
     // ord = identity. The sort permutes THIS, so the comparison always reads
     // the array in its original layout and `item.index` stays meaningful.

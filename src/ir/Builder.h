@@ -15,6 +15,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -224,9 +225,9 @@ public:
     // delete / copy are statements; size yields a 32-bit int. Each emits its
     // dedicated DynArray* tag. `array_type` is the interned DynArray type
     // (element stride / slot).
-    // arr = new[size] [ (init) ]: reallocate; with `has_init`, copy from the
-    // source handle lvalue `init`.
-    Index dyn_array_new(Index arr, Index size, Index init, bool has_init, Ref array_type, SourceLoc loc);
+    // arr = new[size] [ (init) ]: reallocate, copying from the source handle lvalue
+    // `init` when there is one.
+    Index dyn_array_new(Index arr, Index size, std::optional<Index> init, Ref array_type, SourceLoc loc);
     // arr.size(): current element count.
     Index dyn_array_size(Index arr, Ref array_type, SourceLoc loc);
     // arr.delete(): free storage, size -> 0.
@@ -254,8 +255,8 @@ public:
     Index queue_pop(Index q, bool front, Ref queue_type, SourceLoc loc);
     // q.insert(idx, e): insert `elem` before position `idx`.
     Index queue_insert(Index q, Index idx, Index elem, Ref queue_type, SourceLoc loc);
-    // q.delete(idx): remove the element at `idx`. q.delete(): remove all.
-    Index queue_delete(Index q, Index idx, bool has_idx, Ref queue_type, SourceLoc loc);
+    // q.delete(idx): remove the element at `idx`. q.delete(), with no `idx`: remove all.
+    Index queue_delete(Index q, std::optional<Index> idx, Ref queue_type, SourceLoc loc);
     // dst = src: deep copy of another queue (value semantics).
     Index queue_copy(Index dst, Index src, Ref queue_type, SourceLoc loc);
     // dst <= src: nonblocking deep copy (staged in Active, moved into dst in the
@@ -283,8 +284,8 @@ public:
     Index assoc_num(Index a, Ref assoc_type, SourceLoc loc);
     // a.exists(key): 32-bit int 0/1.
     Index assoc_exists(Index a, Index key, Ref assoc_type, SourceLoc loc);
-    // a.delete(key): remove one key if present. a.delete(): remove all.
-    Index assoc_delete(Index a, Index key, bool has_key, Ref assoc_type, SourceLoc loc);
+    // a.delete(key): remove one key if present. a.delete(), with no `key`: remove all.
+    Index assoc_delete(Index a, std::optional<Index> key, Ref assoc_type, SourceLoc loc);
     // The `'{default: v}` slot as an lvalue (LRM 7.9.11): a Store into it sets the
     // value a read of an absent key yields.
     Index assoc_default(Index a, Ref assoc_type, SourceLoc loc);

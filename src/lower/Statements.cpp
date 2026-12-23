@@ -1115,13 +1115,13 @@ void Lowerer::emit_default_init(ir::Index lv, ir::Ref ty, ir::Builder& b, ir::So
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
     switch (t.kind) {
         case ir::Type::Kind::Queue:
-            b.queue_delete(lv, lv, /*has_idx=*/false, ty, l);
+            b.queue_delete(lv, std::nullopt, ty, l);
             return;
         case ir::Type::Kind::DynArray:
             b.dyn_array_delete(lv, ty, l);
             return;
         case ir::Type::Kind::Assoc:
-            b.assoc_delete(lv, lv, /*has_key=*/false, ty, l);
+            b.assoc_delete(lv, std::nullopt, ty, l);
             return;
         case ir::Type::Kind::Event:
             // LRM Table 6-7: "New event". Every entry to the declaration binds a

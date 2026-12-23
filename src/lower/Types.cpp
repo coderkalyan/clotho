@@ -753,7 +753,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
         const auto              n  = static_cast<uint32_t>(cv.elements().size());
         const slang::ast::Type& et = *ct.getArrayElementType();
         const ir::Index         sz = b.constant(module_.pool.put_int(make_int_type(32, false), n), l);
-        b.dyn_array_new(lhs, sz, lhs, /*has_init=*/false, ty, l);
+        b.dyn_array_new(lhs, sz, std::nullopt, ty, l);
         for (uint32_t k = 0; k < n; ++k) {
             const ir::Index idx = b.constant(module_.pool.put_int(make_int_type(32, false), k), l);
             emit_const_seed(b.elem_select(lhs, idx, ty, l), t.element, et, cv.elements()[k], b, l);
@@ -782,7 +782,7 @@ void Lowerer::emit_const_seed(ir::Index                   lhs,
             build_ty           = module_.pool.put(ir::Item{ unbounded });
             build              = make_arg_temp(build_ty, b, l);
         }
-        b.queue_delete(build, build, /*has_idx=*/false, build_ty, l);
+        b.queue_delete(build, std::nullopt, build_ty, l);
         for (const slang::ConstantValue& e : *cv.queue()) {
             b.queue_push(build, b.constant(lower_constant(e, et), l), /*front=*/false, build_ty, l);
         }
