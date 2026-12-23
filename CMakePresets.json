@@ -11,7 +11,7 @@
     },
     {
       "name": "dev",
-      "displayName": "Debug: unoptimized frontend, extra asserts and unfinished commands on",
+      "displayName": "Debug: -O1, extra asserts and unfinished commands on",
       "inherits": "base",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
