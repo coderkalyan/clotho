@@ -2,7 +2,7 @@
 // output is Icarus Verilog's, committed beside them. Each case is simulated by the
 // real `clotho` under `run` and as a `build` executable, in a copy of its directory,
 // and both must print, exit and dump a waveform as Icarus did. Oracle: Icarus
-// Verilog (docs/VERIFICATION.md).
+// Verilog.
 
 #include <doctest/doctest.h>
 

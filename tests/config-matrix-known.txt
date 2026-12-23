@@ -1,5 +1,5 @@
-# Test cases whose designs run differently under a backend gate (CLOTHO_CONFIG_MATRIX=1,
-# docs/VERIFICATION.md, "Detectors") and are understood. Read by tests/ConfigMatrix.h: a
+# Test cases whose designs run differently under a backend gate (CLOTHO_CONFIG_MATRIX=1)
+# and are understood. Read by tests/ConfigMatrix.h: a
 # listed test case is not failed for a difference, and a run in which a listed test case
 # passes without any of its designs differing fails, so an entry is deleted when its cause
 # is gone.
