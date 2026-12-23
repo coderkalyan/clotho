@@ -1387,7 +1387,7 @@ foreach(source IN LISTS CLOTHO_TEST_SOURCES)
   endif()
   set(file_filter "-sf=*/${stem}.cpp,*\\${stem}.cpp")
   if(stem STREQUAL "lrm_test")
-    # Its suites are registered one by one below.
+    # Its designs are registered one by one below.
     add_test(NAME ${stem} COMMAND clotho_test --duration=true ${file_filter} "-tce=lrm: *")
   elseif(stem STREQUAL "data_model_test")
     add_test(NAME ${stem} COMMAND clotho_test --duration=true ${file_filter}
@@ -1439,14 +1439,14 @@ foreach(root IN LISTS clotho_corpus_roots)
   endforeach()
 endforeach()
 
-# One entry per LRM suite, a directory of tests/lrm (tests/lrm/README.md).
-file(GLOB clotho_lrm_suites CONFIGURE_DEPENDS LIST_DIRECTORIES true "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm/*")
-foreach(suite IN LISTS clotho_lrm_suites)
-  if(IS_DIRECTORY "${suite}")
-    get_filename_component(name "${suite}" NAME)
-    add_test(NAME lrm/${name} COMMAND clotho_test --duration=true "-tc=lrm: *")
-    set_tests_properties(lrm/${name} PROPERTIES ENVIRONMENT "CLOTHO_LRM_SUITE=${suite}")
-  endif()
+# One entry per design of an LRM suite, lrm/<feature>/<name> (tests/lrm/README.md).
+file(GLOB clotho_lrm_designs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm/*/*.sv")
+foreach(design IN LISTS clotho_lrm_designs)
+  file(RELATIVE_PATH name "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm" "${design}")
+  string(REGEX REPLACE "\\.sv$" "" name "${name}")
+  add_test(NAME lrm/${name} COMMAND clotho_test --duration=true "-tc=lrm: *")
+  # A design that never ends can fill the disk with its output before a longer limit.
+  set_tests_properties(lrm/${name} PROPERTIES ENVIRONMENT "CLOTHO_LRM_DESIGN=${design}" TIMEOUT 60)
 endforeach()
 
 # Executables written by `clotho build`, linked by its in-process lld, and run:
