@@ -1686,7 +1686,7 @@ inline constexpr Index kNoWaitHandle = static_cast<Index>(~uint32_t{ 0 });
 
 // Extra payload for `wait`: the list of events the process suspends on. The
 // process wakes when ANY listed (signal, edge) fires. `events` is a run of
-// packed WaitEdge records (each two words wide) in the extra buffer.
+// packed WaitEdge records (each four words wide) in the extra buffer.
 struct WaitInfo {
     // The (signal, edge) events, as back-to-back WaitEdge records.
     ExtraRun<WaitEdge> events;
@@ -1934,17 +1934,45 @@ inline constexpr TagInfo parks{ .blocks_thunk = true, .suspends = true };
 inline constexpr TagInfo arms{ .blocks_thunk = true, .arms_wake = true, .suspends = true };
 } // namespace fx
 
+// How the type of the value an opcode produces follows from its operands and payload; compute_type
+// (Typing.h) applies it. The fixed types are 2-state unless stated.
+namespace ty {
+enum Rule : uint8_t {
+    // No value: a statement, or a place producer. Nothing asks for its type.
+    none,
+    // One bit.
+    bit,
+    // A 32-bit `int`.
+    i32,
+    // A 32-bit 4-state `integer`.
+    integer,
+    // A 64-bit word: a handle, a tick count or a packed pair.
+    word,
+    str,
+    real,
+    // The first operand's type.
+    first,
+    // The type the payload names: a constant's, an arg's, a local's, or an op_type's.
+    declared,
+    // One bit, 4-state when an operand is.
+    either4,
+    // A case of its own in compute_type.
+    custom,
+};
+} // namespace ty
+
 // What Opcodes.def states about one opcode.
 struct OpcodeInfo {
     // Mnemonic in printed IR.
     const char*       name;
     Inst::PayloadKind payload;
     TagInfo           effects;
+    ty::Rule          result;
 };
 
 // Indexed by Inst::Tag.
 inline constexpr OpcodeInfo opcode_table[] = {
-#define OPCODE(tag, name, payload, effects, ...) { name, Inst::PayloadKind::payload, effects },
+#define OPCODE(tag, name, payload, effects, result, ...) { name, Inst::PayloadKind::payload, effects, result },
 #include "Opcodes.def"
 #undef OPCODE
 };
@@ -1952,6 +1980,22 @@ inline constexpr OpcodeInfo opcode_table[] = {
 // A thunk body has no frame to park.
 static_assert(std::ranges::all_of(opcode_table, [](const OpcodeInfo& op) {
     return op.effects.blocks_thunk || (!op.effects.suspends && !op.effects.arms_wake);
+}));
+
+// The payloads that hold the operands, and the type, a rule reads (Typing.cpp).
+static_assert(std::ranges::all_of(opcode_table, [](const OpcodeInfo& op) {
+    using K = Inst::PayloadKind;
+    switch (op.result) {
+        case ty::first:
+            return op.payload == K::Unary || op.payload == K::Binary || op.payload == K::OpExtra ||
+                   op.payload == K::OpImm;
+        case ty::either4:
+            return op.payload == K::Unary || op.payload == K::Binary;
+        case ty::declared:
+            return op.payload == K::Ref || op.payload == K::Arg || op.payload == K::Local || op.payload == K::OpType;
+        default:
+            return true;
+    }
 }));
 
 // Maps an instruction tag to the active payload union member.
@@ -1966,6 +2010,10 @@ constexpr const char* tag_name(Inst::Tag tag) {
 
 constexpr TagInfo tag_info(Inst::Tag tag) {
     return opcode_table[static_cast<size_t>(tag)].effects;
+}
+
+constexpr ty::Rule result_rule(Inst::Tag tag) {
+    return opcode_table[static_cast<size_t>(tag)].result;
 }
 
 // Whether a payload of this kind points at a record in the extra buffer.
@@ -2036,7 +2084,7 @@ constexpr bool fields_complete() {
 template<class R>
 concept ExtraRecord = (requires { R::fields; } || requires { typename R::element; }) && fields_complete<R>();
 
-#define OPCODE(tag, name, payload, effects, ...)                                                            \
+#define OPCODE(tag, name, payload, effects, result, ...)                                                    \
     static_assert(has_record(Inst::PayloadKind::payload) == (false __VA_OPT__(|| true)),                    \
                   name ": a row names a record exactly when its payload points at one");                    \
     __VA_OPT__(static_assert(ExtraRecord<__VA_ARGS__>, name ": the record's `fields` lists every member");)
@@ -2047,7 +2095,7 @@ concept ExtraRecord = (requires { R::fields; } || requires { typename R::element
 template<class Fn>
 constexpr void with_record(Inst::Tag tag, Fn&& fn) {
     switch (tag) {
-#define OPCODE(op, name, payload, effects, ...)                                     \
+#define OPCODE(op, name, payload, effects, result, ...)                             \
     __VA_OPT__(case Inst::Tag::op : fn(std::type_identity<__VA_ARGS__>{}); return;)
 #include "Opcodes.def"
 #undef OPCODE

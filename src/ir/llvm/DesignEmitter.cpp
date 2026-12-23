@@ -9,6 +9,15 @@ std::vector<std::unique_ptr<llvm::Module>> DesignEmitter::take_unit_modules() {
     return std::move(unit_modules_);
 }
 
+std::vector<RuntimeSymbol> DesignEmitter::runtime_symbols() const {
+    std::vector<RuntimeSymbol> out;
+    out.reserve(runtime_uses.size());
+    for (const auto& [name, symbol] : runtime_uses) {
+        out.push_back(symbol);
+    }
+    return out;
+}
+
 void DesignEmitter::run() {
     queries_.emplace(mod_, facts_.uses.process_randstate);
     if (config_.xz_audit) {

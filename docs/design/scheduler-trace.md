@@ -202,7 +202,7 @@ poisoning and ASan catch; B36 except through R14; B45 and B46, R26's text.
 - **Shipped builds.** The `BodyEmitter::emit_trace_*` helpers sit under `#ifdef
   CLOTHO_EXTRA_ASSERTS` and emit nothing otherwise, as
   `Sanitizers.cpp:emit_encoding_check` does. `RuntimeAbi.cpp` declares no
-  `rt_trace_*` function, `Jit.cpp` exposes none, and `TraceCheck.cpp` and the hooks
+  `rt_trace_*` function, and `TraceCheck.cpp` and the hooks
   in `runtime/Scheduler.cpp` (`rt_wheel_advance`, `rt_intra_cb`,
   `rt_intra_event_fire`, `rt_finish_coop`) sit in the same `#ifdef`. The code a
   shipped build generates is unchanged. A test shaped like

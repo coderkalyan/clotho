@@ -1340,7 +1340,7 @@ struct LoadArgs {
     uint32_t            width;
     const std::string&  task;
     const std::string&  path;
-    const rt_null_site* site;
+    const rt_loc*       site;
 };
 
 // The bytes of the file at `path`; false, with a report, when it cannot be opened.
@@ -1550,16 +1550,16 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
 // the first address), at most `max_count` words and never past the highest address. Returns the
 // number of bytes read.
 template<typename Sink>
-int32_t read_words(Sink&               sink,
-                   RowOrder&           order,
-                   std::FILE*          f,
-                   bool                has_start,
-                   bool                has_count,
-                   int64_t             start,
-                   int64_t             max_count,
-                   uint32_t            width,
-                   const rt_null_site* site,
-                   uint64_t            now) {
+int32_t read_words(Sink&         sink,
+                   RowOrder&     order,
+                   std::FILE*    f,
+                   bool          has_start,
+                   bool          has_count,
+                   int64_t       start,
+                   int64_t       max_count,
+                   uint32_t      width,
+                   const rt_loc* site,
+                   uint64_t      now) {
     const uint32_t elem_bytes = (width + 7) / 8;
     const int64_t  hi         = sink.hi();
     int64_t        addr       = has_start ? start : sink.first();
@@ -1661,11 +1661,24 @@ int32_t read_words(Sink&               sink,
 // `ring_cap` makes `mm_base` / `z_base` point at the ring's slot 0 and the first word
 // that exists lie at slot `ring_head`, the next at the slot after it, and so on
 // around the ring (rt_queue_slot).
-extern "C" uint32_t rt_readmem(const char* path_buf, uint32_t path_len, uint8_t* mm_base, uint8_t* z_base,
-                               uint32_t stride, uint32_t width, const int64_t* inner, uint32_t inner_dims,
-                               int64_t decl_left, int64_t decl_right, int64_t lo_word, int64_t word_count,
-                               int64_t ring_head, int64_t ring_cap, int64_t start, int64_t finish,
-                               uint32_t flags, const rt_null_site* site) {
+extern "C" uint32_t rt_readmem(const char*    path_buf,
+                               uint32_t       path_len,
+                               uint8_t*       mm_base,
+                               uint8_t*       z_base,
+                               uint32_t       stride,
+                               uint32_t       width,
+                               const int64_t* inner,
+                               uint32_t       inner_dims,
+                               int64_t        decl_left,
+                               int64_t        decl_right,
+                               int64_t        lo_word,
+                               int64_t        word_count,
+                               int64_t        ring_head,
+                               int64_t        ring_cap,
+                               int64_t        start,
+                               int64_t        finish,
+                               uint32_t       flags,
+                               const rt_loc*  site) {
     const bool hex          = (flags & 1u) != 0;
     const bool has_start    = (flags & 2u) != 0;
     const bool has_finish   = (flags & 4u) != 0;
@@ -1729,11 +1742,25 @@ extern "C" uint32_t rt_readmem(const char* path_buf, uint32_t path_len, uint8_t*
     return sink.changed();
 }
 
-extern "C" int32_t rt_fread(int32_t fd, uint8_t* mm_base, uint8_t* z_base, uint32_t stride, uint32_t width,
-                            uint32_t four_state, const int64_t* inner, uint32_t inner_dims, int64_t decl_left,
-                            int64_t decl_right, int64_t lo_word, int64_t word_count, int64_t ring_head,
-                            int64_t ring_cap, int64_t start, int64_t max_count, uint32_t flags,
-                            const rt_null_site* site, uint64_t now) {
+extern "C" int32_t rt_fread(int32_t        fd,
+                            uint8_t*       mm_base,
+                            uint8_t*       z_base,
+                            uint32_t       stride,
+                            uint32_t       width,
+                            uint32_t       four_state,
+                            const int64_t* inner,
+                            uint32_t       inner_dims,
+                            int64_t        decl_left,
+                            int64_t        decl_right,
+                            int64_t        lo_word,
+                            int64_t        word_count,
+                            int64_t        ring_head,
+                            int64_t        ring_cap,
+                            int64_t        start,
+                            int64_t        max_count,
+                            uint32_t       flags,
+                            const rt_loc*  site,
+                            uint64_t       now) {
     // $fread (LRM §21.3.4): read raw bytes from `fd` into a memory (or a scalar, a
     // memory of one word), MSB-first per leaf. Fills from the `start` declared address
     // (default the lowest) toward the highest, at most `max_count` words and never
@@ -1782,11 +1809,21 @@ extern "C" int32_t rt_fread(int32_t fd, uint8_t* mm_base, uint8_t* z_base, uint3
 // of rt_readmem hold, the addresses being those of the index type. `alloc` locates the
 // allocation of an element and `site` the load's reports. Returns the number of leaves the load
 // changed, an element it created counting as one.
-extern "C" uint32_t rt_readmem_assoc(const char* path_buf, uint32_t path_len, rt_assoc* handle,
-                                     const rt_elem_ops* ops, uint32_t key_width, uint32_t stride, uint32_t width,
-                                     uint32_t z_off, const int64_t* inner, uint32_t inner_dims, int64_t start,
-                                     int64_t finish, uint32_t flags, const rt_alloc_site* alloc,
-                                     const rt_null_site* site) {
+extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
+                                     uint32_t             path_len,
+                                     rt_assoc*            handle,
+                                     const rt_elem_ops*   ops,
+                                     uint32_t             key_width,
+                                     uint32_t             stride,
+                                     uint32_t             width,
+                                     uint32_t             z_off,
+                                     const int64_t*       inner,
+                                     uint32_t             inner_dims,
+                                     int64_t              start,
+                                     int64_t              finish,
+                                     uint32_t             flags,
+                                     const rt_alloc_site* alloc,
+                                     const rt_loc*        site) {
     const bool hex          = (flags & 1u) != 0;
     const bool has_start    = (flags & 2u) != 0;
     const bool has_finish   = (flags & 4u) != 0;
@@ -1816,10 +1853,20 @@ extern "C" uint32_t rt_readmem_assoc(const char* path_buf, uint32_t path_len, rt
 // row-major. `flags` bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state, bit4=signed
 // index, bit5=names no array. Returns the number of bytes read; a `start` the index type does
 // not have reads nothing and warns, as for a memory.
-extern "C" int32_t rt_fread_assoc(int32_t fd, rt_assoc* handle, const rt_elem_ops* ops, uint32_t key_width,
-                                  uint32_t stride, uint32_t width, uint32_t z_off, const int64_t* inner,
-                                  uint32_t inner_dims, int64_t start, int64_t max_count, uint32_t flags,
-                                  const rt_alloc_site* alloc, const rt_null_site* site) {
+extern "C" int32_t rt_fread_assoc(int32_t              fd,
+                                  rt_assoc*            handle,
+                                  const rt_elem_ops*   ops,
+                                  uint32_t             key_width,
+                                  uint32_t             stride,
+                                  uint32_t             width,
+                                  uint32_t             z_off,
+                                  const int64_t*       inner,
+                                  uint32_t             inner_dims,
+                                  int64_t              start,
+                                  int64_t              max_count,
+                                  uint32_t             flags,
+                                  const rt_alloc_site* alloc,
+                                  const rt_loc*        site) {
     io_ensure_init();
     std::FILE* f = fd_stream(fd);
     if (f == nullptr || (flags & 32u) != 0) {

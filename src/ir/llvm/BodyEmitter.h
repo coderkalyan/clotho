@@ -881,6 +881,7 @@ private:
 
     // The type of the value instruction `i` of the current body produces.
     ValueType type_of(Index i) const {
+        assert(result_rule(ir_->tag(i)) != ty::none && "a statement has no type");
         return member_.types[static_cast<uint32_t>(i)];
     }
 
@@ -1312,6 +1313,10 @@ private:
     Guarded container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access);
 
     Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
+
+    // A constant `rt_loc` of its own for every call: a report's repeat cap may be
+    // keyed by its address.
+    llvm::Constant* loc_global(const SourceText& at);
 
     llvm::Constant* bounds_site_global(const SourceText& idx, const SourceText& acc,
                                        const std::string& name, BoundsWhat what, int32_t left,
@@ -1860,6 +1865,8 @@ private:
 
     void emit_disable_poll();
 
+    void emit_disable_poll_block(size_t j);
+
     // The landing a thread's outermost block is left through when a `disable` marked it
     // (OpenNamedBlock::kill): ABORT on the block, then the block's end.
     llvm::BasicBlock* disable_kill_landing(size_t j);
@@ -2040,6 +2047,8 @@ private:
     // In a task or function that needs the generation: the frame slot
     // holding the pointer read at entry (a fork child's own cell), else null.
     llvm::Value* gen_slot_ = nullptr;
+    // Whether that counter is this fork child's own (rt_gen_cell_alloc).
+    bool owns_gen_cell_ = false;
     // LLVM arg index of each formal (see param_indices) -- string formals make
     // the stride non-uniform.
     std::vector<uint32_t> param_llvm_index_;
