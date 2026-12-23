@@ -97,13 +97,27 @@ void Emitter::align_storage(llvm::AllocaInst* slot) const {
     }
 }
 
-// A global of more than 16 bytes at 16, as LLVM does too: a copy of it can use vectors.
+// LLVM aligns a global it defines at 8 or more of its own accord, so only more than that is
+// stated. The alignment stated must divide the size: alias analysis takes a global to be as big
+// as its size rounded up to it, and so to overlap what follows it.
 void Emitter::align_storage(llvm::GlobalVariable* gv) const {
-    if (const StorageStruct* s = storage_in(gv->getValueType()); s != nullptr) {
-        const uint64_t bytes = root_env_.llmod.getDataLayout().getTypeAllocSize(gv->getValueType());
-        gv->setAlignment(llvm::Align(bytes > kStorageAlignMax ? kStorageAlignMax
-                                                              : std::max(kWordExtent.align, s->layout.extent().align)));
+    const StorageStruct* s = storage_in(gv->getValueType());
+    if (s == nullptr) {
+        return;
     }
+    const llvm::Align align(s->layout.extent().align);
+    if (root_env_.llmod.getDataLayout().getPreferredAlign(gv) < align) {
+        gv->setAlignment(align);
+    }
+}
+
+// A declaration does not see how its definition is aligned: only what the layout promises.
+llvm::MaybeAlign Emitter::declared_align(const llvm::GlobalVariable* gv) const {
+    if (gv->getAlign()) {
+        return gv->getAlign();
+    }
+    const StorageStruct* s = storage_in(gv->getValueType());
+    return s != nullptr ? llvm::MaybeAlign(s->layout.extent().align) : llvm::MaybeAlign();
 }
 
 // Memoized slot struct per (width, domain, has_z). The single-field form keeps
@@ -895,22 +909,22 @@ LValue BodyEmitter::safe_lvalue(const Guarded& g) {
     assert(!g.is_string && !g.is_handle && "a managed place has its own sink");
     const auto scratch = [&]() -> llvm::Value* {
         auto* slot = entry_alloca(g.slot_ty, "valid.scratch");
-        b_.CreateStore(slot_default_const(g.slot_ty, g.store_width, g.four_state, g.has_z), slot);
+        store_slot_default(slot, g.slot_ty, g.store_width, g.four_state, g.has_z);
         return slot;
     };
     return slot_lvalue(
       g, g.pointer_or(b_, [&](const LValue& lv) { return slot_ptr(lv); }, scratch));
 }
 
-// The power-on image of one leaf slot: what an out-of-range read of it must
-// yield (LRM 7.4.5 / Table 7-1 -- x for a 4-state element, 0 for 2-state).
-llvm::Constant* Emitter::slot_default_const(llvm::StructType* slot_ty, uint32_t width, bool four_state,
-                                            bool has_z) {
-    std::vector<llvm::Constant*> fields{ four_state ? x_mm(width) : zero(width) };
+// Stores the power-on value of one leaf slot: what an out-of-range read of it must
+// yield (LRM 7.4.5 / Table 7-1 -- x for a 4-state element, 0 for 2-state). Plane by plane:
+// a store of the whole packed struct claims no alignment and writes the padding.
+void BodyEmitter::store_slot_default(llvm::Value* slot, llvm::StructType* slot_ty, uint32_t width, bool four_state,
+                                     bool has_z) {
+    b_.CreateStore(four_state ? x_mm(width) : zero(width), b_.CreateStructGEP(slot_ty, slot, 0));
     if (has_z) {
-        fields.push_back(zero(width));
+        b_.CreateStore(zero(width), b_.CreateStructGEP(slot_ty, slot, 1));
     }
-    return storage_const(slot_ty, fields);
 }
 
 // The aliased storage pointer, with relocation epochs for a heap-rooted place.
@@ -999,7 +1013,7 @@ llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     // A plane slot: the whole variable, `&array[idx]`, or a leaf of an aggregate.
     const auto sink = [&]() -> llvm::Value* {
         auto* slot = entry_alloca(g.slot_ty, "ref.sink");
-        b_.CreateStore(slot_default_const(g.slot_ty, g.store_width, g.four_state, g.has_z), slot);
+        store_slot_default(slot, g.slot_ty, g.store_width, g.four_state, g.has_z);
         return slot;
     };
     return g.pointer_or(b_, [&](const LValue& lv) { return slot_ptr(lv); }, sink);

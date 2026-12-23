@@ -642,15 +642,6 @@ LValue Emitter::elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e) {
     return lv;
 }
 
-llvm::Constant* Emitter::elem_default_const(const DynElem& e) {
-    llvm::Constant*              mm = e.four_state ? x_mm(e.width) : zero(e.width);
-    std::vector<llvm::Constant*> fields{ mm };
-    if (e.has_z) {
-        fields.push_back(zero(e.width));
-    }
-    return storage_const(e.slot_ty, fields);
-}
-
 // LRM 7.10.2.
 void BodyEmitter::lower_queue_size(Index i) {
     llvm::Value* handle = lv_handle_ptr(place(ir_->payload(i).op_type.op, Access::Read), HandleUse::Read);
@@ -746,7 +737,7 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
-    b_.CreateStore(elem_default_const(e), scratch);
+    store_slot_default(scratch, e.slot_ty, e.width, e.four_state, e.has_z);
     engine_call(front ? RUNTIME_FN(rt_queue_pop_front) : RUNTIME_FN(rt_queue_pop_back), { handle, ops, scratch });
     Plane         v = lower_load(elem_scratch_lvalue(scratch, e));
     const ValueType t = type_of(i);

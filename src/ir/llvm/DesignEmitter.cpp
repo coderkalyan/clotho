@@ -236,7 +236,7 @@ llvm::GlobalVariable* DesignEmitter::sym(llvm::GlobalVariable* g) {
         }
         auto* decl = new llvm::GlobalVariable(env_->llmod, type, g->isConstant(),
                                               llvm::GlobalValue::ExternalLinkage, nullptr, g->getName());
-        decl->setAlignment(g->getAlign());
+        decl->setAlignment(declared_align(g));
         decl->setDSOLocal(true);
         it->second = decl;
     }

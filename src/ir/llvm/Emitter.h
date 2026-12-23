@@ -212,10 +212,11 @@ protected:
     uint64_t           element_offset(const llvm::StructType* st, uint32_t element) const;
     llvm::Constant*    storage_const(llvm::StructType* st, llvm::ArrayRef<llvm::Constant*> fields) const;
 
-    // A packed struct tells LLVM nothing of its alignment, so each variable of one says it.
-    // No effect on a variable of another type.
+    // A packed struct tells LLVM nothing of its alignment, so each variable of one says it
+    // where LLVM would assume or do less. No effect on a variable of another type.
     void align_storage(llvm::AllocaInst* slot) const;
     void align_storage(llvm::GlobalVariable* gv) const;
+    llvm::MaybeAlign declared_align(const llvm::GlobalVariable* gv) const;
     const StorageStruct* storage_in(llvm::Type* type) const;
 
     llvm::Constant* str_empty_const();
@@ -365,8 +366,6 @@ protected:
 
     std::vector<llvm::Value*> path_indices(const LValue& lv);
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
-    llvm::Constant* slot_default_const(llvm::StructType* slot_ty, uint32_t width, bool four_state,
-                                       bool has_z);
 
     llvm::Value* queue_bound_of(const LValueInfo& lv, uint64_t type_bound);
 
@@ -563,8 +562,6 @@ protected:
     static uint32_t sel_buf_bits(uint32_t n);
 
     LValue elem_scratch_lvalue(llvm::Value* ptr, const DynElem& e);
-
-    llvm::Constant* elem_default_const(const DynElem& e);
 
     // -- Associative arrays (LRM 7.8, 7.9) --
 

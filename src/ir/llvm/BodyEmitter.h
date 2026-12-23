@@ -206,6 +206,7 @@ private:
     llvm::Value* lv_field_ptr(const LValue& lv, uint32_t field);
     llvm::Value* slot_ptr(const LValue& lv);
     LValue safe_lvalue(const Guarded& g);
+    void   store_slot_default(llvm::Value* slot, llvm::StructType* slot_ty, uint32_t width, bool four_state, bool has_z);
 
     RefActual ref_actual_arg(const Guarded& raw, Ref type);
 
