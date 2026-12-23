@@ -73,10 +73,9 @@ llvm::Constant* DesignEmitter::agg_proto_const(Ref type, llvm::Type* storage) {
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
         auto*                        st = llvm::cast<llvm::StructType>(storage);
         std::vector<llvm::Constant*> fields;
-        const auto                   flds = mod_.pool.struct_fields(t.fields_id);
-        for (uint32_t k = 0; k < flds.size(); ++k) {
-            fields.push_back(agg_proto_const(flds[k].type, st->getElementType(element_of(st, k))));
-        }
+        for_each_member(type, [&](const Field& member, uint32_t element) {
+            fields.push_back(agg_proto_const(member.type, st->getElementType(element)));
+        });
         return storage_const(st, fields);
     }
     if (t.kind == Type::Kind::String || t.kind == Type::Kind::DynArray || t.kind == Type::Kind::Queue ||
@@ -130,27 +129,12 @@ llvm::Constant* DesignEmitter::elem_proto_const(const DynElem& e) {
 
 // Must be in ascending offset order: rt_elem_copy raw-copies the POD gaps between consecutive leaves.
 void DesignEmitter::collect_elem_leaves(Ref type, uint64_t base, std::vector<llvm::Constant*>& out) {
-    const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray) {
-        const uint64_t stride = storage_.extent(t.element).bytes;
-        for (uint64_t k = 0; k < array_dim(t); ++k) {
-            collect_elem_leaves(t.element, base + k * stride, out);
-        }
-        return;
-    }
-    if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        const FieldLayout& members = storage_.members(type);
-        uint32_t           f       = 0;
-        for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-            collect_elem_leaves(fld.type, base + members.offset(f++), out);
-        }
-        return;
-    }
-    if (t.kind != Type::Kind::String && t.kind != Type::Kind::DynArray && t.kind != Type::Kind::Queue &&
-        t.kind != Type::Kind::Assoc && t.kind != Type::Kind::Event) {
-        return;
-    }
-    out.push_back(llvm::ConstantStruct::get(elem_leaf_ty(), { b_.getInt64(base), elem_ops_for(type) }));
+    storage_.for_each_leaf(
+      type, base,
+      [&](Ref leaf) { return has_heap_leaf(leaf) || types::has_ctor_leaf(mod_.pool, leaf); },
+      [&](Ref leaf, uint64_t offset) {
+          out.push_back(llvm::ConstantStruct::get(elem_leaf_ty(), { b_.getInt64(offset), elem_ops_for(leaf) }));
+      });
 }
 
 // Empty for a nested container element (its handles are reached through `inner`).
@@ -159,8 +143,6 @@ std::vector<uint32_t> Emitter::elem_handle_offsets(Ref elem_type, const DynElem&
     collect_class_handles(elem_type, 0, out);
     assert((out.empty() || !e.is_handle) &&
            "a container element lists no inline handle; it is reached through inner");
-    std::ranges::sort(out);
-    assert(std::ranges::adjacent_find(out) == out.end() && "a handle word was listed twice");
     return out;
 }
 
@@ -376,7 +358,7 @@ void BodyEmitter::fire_prop_notifier(const LValueInfo& lv, Edge edge) {
     if (const uint32_t at = lv.chg->field[static_cast<uint32_t>(edge)]; at != kNoNotify) {
         auto*        body = llvm::cast<llvm::StructType>(lv.chg_body_ty);
         llvm::Value* slot = b_.CreateStructGEP(
-          body, lv.chg_body, element_of(body, at + class_header_words(lv.chg->class_ref)));
+          body, lv.chg_body, design_.member_element(lv.chg->class_ref, at));
         llvm::Value* obj  = event_obj_live(b_.CreateLoad(b_.getInt64Ty(), slot));
         emit_event_wake_list(obj, { .kind = RT_TRACE_EVENT, .obj = obj });
     }

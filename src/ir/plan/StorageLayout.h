@@ -7,11 +7,14 @@
 #include <bit>
 #include <cassert>
 #include <cstdint>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
 
 #include "ir/InternPool.h"
+#include "ir/TypeModel.h"
 
 namespace clotho::ir {
 
@@ -89,6 +92,47 @@ private:
 // and `may` side by side in one word, then a word for z where the value can hold it.
 FieldLayout plane_layout(uint32_t width, bool four_state, bool has_z);
 
+// The members of an unpacked struct, or the properties of a class, in declaration order, and
+// where each lies. An object starts with its descriptor pointer, which is no property: first, so
+// that a base class's layout begins that of every class derived from it (LRM 8.13).
+class MemberLayout {
+public:
+    MemberLayout(std::span<const Field> members, FieldLayout layout, bool has_descriptor)
+      : members_(members)
+      , layout_(std::move(layout))
+      , first_(has_descriptor ? 1 : 0) {
+        assert(layout_.size() == first_ + members.size() && "a field for each member");
+    }
+
+    uint32_t size() const {
+        return static_cast<uint32_t>(members_.size());
+    }
+    const Field& operator[](uint32_t member) const {
+        return members_[member];
+    }
+    uint64_t offset(uint32_t member) const {
+        return layout_.offset(field(member));
+    }
+    // The member's place in layout().
+    uint32_t field(uint32_t member) const {
+        return first_ + member;
+    }
+    bool has_descriptor() const {
+        return first_ != 0;
+    }
+    const FieldLayout& layout() const {
+        return layout_;
+    }
+    Extent extent() const {
+        return layout_.extent();
+    }
+
+private:
+    std::span<const Field> members_;
+    FieldLayout            layout_;
+    uint32_t               first_ = 0;
+};
+
 class StorageLayout {
 public:
     explicit StorageLayout(const InternPool& pool) : pool_(pool) {}
@@ -99,9 +143,33 @@ public:
     // Of a packed or real type, or a handle.
     FieldLayout planes(Ref type) const;
 
-    // Of an unpacked struct, by declaration order; of the object of a class, whose field 0 is
-    // the descriptor pointer and whose property k is field k + 1.
-    const FieldLayout& members(Ref type);
+    // Of an unpacked struct, or of the object of a class. The reference stays good.
+    const MemberLayout& members(Ref type);
+
+    // Calls visit(leaf type, offset) for each leaf (types::any_leaf) of a variable of type `type`
+    // at `base` whose type `wanted` accepts, by ascending offset.
+    template <class Wanted, class Visit>
+    void for_each_leaf(Ref type, uint64_t base, const Wanted& wanted, const Visit& visit) {
+        const Type& t = types::type_of(pool_, type);
+        if (t.kind == Type::Kind::UnpackedArray) {
+            // A memory of plain values is not walked element by element to find nothing.
+            if (!types::any_leaf(pool_, t.element, wanted)) {
+                return;
+            }
+            const uint64_t stride = extent(t.element).bytes;
+            const uint32_t count  = types::array_dim(t);
+            for (uint32_t k = 0; k < count; ++k) {
+                for_each_leaf(t.element, base + k * stride, wanted, visit);
+            }
+        } else if (t.kind == Type::Kind::Struct && !t.is_packed) {
+            const MemberLayout& of = members(type);
+            for (uint32_t k = 0; k < of.size(); ++k) {
+                for_each_leaf(of[k].type, base + of.offset(k), wanted, visit);
+            }
+        } else if (wanted(type)) {
+            visit(type, base);
+        }
+    }
 
 private:
     Extent compute(Ref type);
@@ -109,7 +177,7 @@ private:
     const InternPool&                                pool_;
     ankerl::unordered_dense::map<uint32_t, Extent> extents_;
     // Segmented: members() hands out references.
-    ankerl::unordered_dense::segmented_map<uint32_t, FieldLayout> members_;
+    ankerl::unordered_dense::segmented_map<uint32_t, MemberLayout> members_;
 };
 
 } // namespace clotho::ir

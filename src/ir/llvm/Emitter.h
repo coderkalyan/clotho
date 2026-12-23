@@ -315,8 +315,6 @@ protected:
 
     uint32_t array_dim(const Type& t) const;
 
-    uint32_t class_header_words(Ref class_ref) const;
-
     llvm::StructType* class_desc_ty(size_t slots);
 
     uint32_t iface_bitmap_words() const;
@@ -414,8 +412,6 @@ protected:
     };
 
     // -- Precise global roots --
-
-    void signal_handle_offsets(const SignalSlot& s, uint64_t base, std::vector<uint32_t>& out);
 
     llvm::Constant* gc_config_global();
 
@@ -567,10 +563,6 @@ protected:
     llvm::Constant* const_leaf(llvm::StructType* slot_ty, uint32_t width, bool four_state,
                                bool has_z, std::span<const uint8_t> planes);
 
-    llvm::Constant* const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor);
-
-    llvm::Constant* const_data_init(const SignalSlot& s, Ref const_data);
-
     // -- Value / lvalue access --
 
     llvm::Value* str_sink_global();
@@ -713,8 +705,6 @@ protected:
     llvm::GlobalVariable* proc_pcb_table();
 
     uint32_t proc_status_notify() const;
-
-    llvm::StructType* proc_obj_body_ty();
 
     llvm::StructType* sync_node_ty();
 

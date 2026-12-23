@@ -257,7 +257,7 @@ void BodyEmitter::lower_inst(Index i) {
             }
             // LRM 8.20, 8.16. Store the descriptor before initializing the body because event
             // initialization can collect, and rt_gc_find_object recognizes objects by this word.
-            b_.CreateStore(design_.class_vptr(class_ref), b_.CreateStructGEP(design_.class_body_ty(class_ref), body, 0));
+            b_.CreateStore(design_.class_vptr(class_ref), b_.CreateStructGEP(design_.members_ty(class_ref), body, 0));
             emit_class_body_init(class_ref, body);
             set_value(i, two_val(b_.CreatePtrToInt(body, b_.getInt64Ty())));
             return;
@@ -268,7 +268,7 @@ void BodyEmitter::lower_inst(Index i) {
             LValue       lv{};
             lv.type      = p.op_type.type;
             lv.base      = b_.CreateIntToPtr(handle, raw_ptr_ty());
-            lv.root_ty   = design_.class_body_ty(p.op_type.type);
+            lv.root_ty   = design_.members_ty(p.op_type.type);
             lv.is_agg    = true;
             lv.is_signal = false;
             // Set the owner even for a fresh ClassNew object because a later property initializer

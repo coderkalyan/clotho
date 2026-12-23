@@ -65,8 +65,8 @@ configuration does not.
 - Precise heap and design state; conservative, validated, pinning coroutine
   frames (CoroSplit chooses frame layout, not us).
 - No header word: collector state is a metadata byte beside the heap, found by
-  address arithmetic, so `class_header_words()` stays 1, property GEP indices
-  stay `1 + declIndex`, `$cast`'s negative-offset display arithmetic is
+  address arithmetic, so an object still starts with its descriptor pointer
+  alone, `$cast`'s negative-offset display arithmetic is
   untouched, and objects are 16-byte aligned (the 64-byte alignment is a
   coroutine-frame artefact of `rt_alloc`, 62% waste on a 24-byte object).
 - Finalize, don't re-own: a per-class finalizer is the existing

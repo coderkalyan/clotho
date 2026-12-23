@@ -53,10 +53,9 @@ void DesignEmitter::collect_key_fields(Ref                    type,
                                  std::vector<KeyField>& out) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        const FieldLayout& members = storage_.members(type);
-        uint32_t           k       = 0;
-        for (const Field& f : mod_.pool.struct_fields(t.fields_id)) {
-            collect_key_fields(f.type, f.is_signed, offset + members.offset(k++), nullptr, out);
+        const MemberLayout& members = storage_.members(type);
+        for (uint32_t k = 0; k < members.size(); ++k) {
+            collect_key_fields(members[k].type, members[k].is_signed, offset + members.offset(k), nullptr, out);
         }
         return;
     }

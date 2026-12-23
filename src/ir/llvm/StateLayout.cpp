@@ -301,6 +301,7 @@ void DesignEmitter::build_state_types() {
 
         SignalSlot& slot = slots_[i];
         slot.ir_type     = sigs[i].type;
+        slot.storage_ty  = agg_storage_ty(sigs[i].type);
         slot.width       = lay.width == 0 ? 1 : lay.width;
         slot.four_state  = lay.domain == Domain::Four;
         if (is_string_type(sigs[i].type)) {
@@ -311,7 +312,6 @@ void DesignEmitter::build_state_types() {
                 slot.is_array   = true;
                 slot.elem_count = array_leaf_count(sigs[i].type);
             }
-            slot.storage_ty = agg_storage_ty(sigs[i].type);
             continue;
         }
         // A `ref` actual of plain array type does NOT switch to aggregate storage: it
@@ -319,32 +319,28 @@ void DesignEmitter::build_state_types() {
         // canonical mirror, so both sides compute the same address.
         if (needs_agg_storage(sigs[i].type) ||
             (sigs[i].force_agg && is_agg_abi(sigs[i].type))) {
-            slot.is_agg     = true;
-            slot.has_z      = false;
-            slot.storage_ty = agg_storage_ty(sigs[i].type);
+            slot.is_agg = true;
+            slot.has_z  = false;
             std::vector<uint32_t> path;
             collect_static_leaves(sigs[i].type, path, slot.static_leaves);
             continue;
         }
         if (ty.kind == Type::Kind::DynArray) {
-            slot.is_dynarr  = true;
-            slot.has_z      = false;
-            slot.slot_ty    = dynarr_slot_ty();
-            slot.storage_ty = slot.slot_ty;
+            slot.is_dynarr = true;
+            slot.has_z     = false;
+            slot.slot_ty   = dynarr_slot_ty();
             continue;
         }
         if (ty.kind == Type::Kind::Queue) {
-            slot.is_queue   = true;
-            slot.has_z      = false;
-            slot.slot_ty    = queue_slot_ty();
-            slot.storage_ty = slot.slot_ty;
+            slot.is_queue = true;
+            slot.has_z    = false;
+            slot.slot_ty  = queue_slot_ty();
             continue;
         }
         if (ty.kind == Type::Kind::Assoc) {
-            slot.is_assoc   = true;
-            slot.has_z      = false;
-            slot.slot_ty    = assoc_slot_ty();
-            slot.storage_ty = slot.slot_ty;
+            slot.is_assoc = true;
+            slot.has_z    = false;
+            slot.slot_ty  = assoc_slot_ty();
             continue;
         }
         slot.is_real     = mod_.pool.is_float(leaf_type(sigs[i].type));
@@ -366,7 +362,6 @@ void DesignEmitter::build_state_types() {
             slot.is_array   = true;
             slot.elem_count = array_leaf_count(sigs[i].type);
         }
-        slot.storage_ty = agg_storage_ty(sigs[i].type);
     }
 
     StorageStruct root_fields;
@@ -521,31 +516,7 @@ uint32_t DesignEmitter::assign_gc_flags(SignalSlot& s, uint32_t first) {
 }
 
 bool DesignEmitter::holds_gc_container(Ref type) {
-    assert(type != Ref::Invalid && "a container search needs a real type");
-    [[maybe_unused]] static constexpr uint32_t kWalkStepsMax = 1u << 20;
-    std::vector<Ref>                           work{ type };
-    [[maybe_unused]] uint32_t                  steps = 0;
-    while (!work.empty()) {
-        ++steps;
-        assert(steps < kWalkStepsMax && "container search did not converge");
-        const Ref r = work.back();
-        work.pop_back();
-        if (types::is_container(mod_.pool, r)) {
-            if (queries_->reaches_class_handle(r)) {
-                return true;
-            }
-            continue;
-        }
-        const Type& t = std::get<Type>(mod_.pool.get(r));
-        if (t.kind == Type::Kind::UnpackedArray) {
-            work.push_back(t.element);
-        } else if (t.kind == Type::Kind::Struct && !t.is_packed) {
-            for (const Field& fld : mod_.pool.struct_fields(t.fields_id)) {
-                work.push_back(fld.type);
-            }
-        }
-    }
-    return false;
+    return types::any_leaf(mod_.pool, type, [&](Ref leaf) { return is_gc_container(leaf); });
 }
 
 const SignalSlot& DesignEmitter::slot_of(Signal s) const {

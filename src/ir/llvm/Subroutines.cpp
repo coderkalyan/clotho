@@ -807,27 +807,26 @@ void BodyEmitter::build_frame_layout(const Function& f) {
     const size_t n = f.local_types.size();
     frame_slots_.assign(n, FrameSlot{});
     ref_ptr_.assign(n, RefBinding{});
-    std::vector<llvm::Type*> fields(n);
+    // A field for each local, so that a local's number is its field's. Nothing uses a ref
+    // formal's: local_lvalue rebases onto the passed pointer.
+    StorageStruct frame;
     for (uint32_t i = 0; i < n; ++i) {
-        const Layout lay           = mod_.pool.layout(f.local_types[i]);
+        const Layout      lay        = mod_.pool.layout(f.local_types[i]);
+        llvm::Type* const storage_ty = design_.agg_storage_ty(f.local_types[i]);
+        frame.add(storage_.extent(f.local_types[i]), storage_ty);
         frame_slots_[i].ir_type    = f.local_types[i];
         frame_slots_[i].width      = lay.width == 0 ? 1 : lay.width;
         frame_slots_[i].four_state = lay.domain == Domain::Four;
-        // Dead frame field kept for index alignment. Ref redirects GEP a packed slot.
-        const bool is_ref_formal = i < f.arg_dirs.size() && f.arg_dirs[i] == ArgDir::Ref;
-        frame_slots_[i].is_ref   = is_ref_formal;
-        // For a ref formal the frame field is unused and local_lvalue rebases onto the passed pointer.
+        frame_slots_[i].is_ref     = i < f.arg_dirs.size() && f.arg_dirs[i] == ArgDir::Ref;
         if (needs_agg_storage(f.local_types[i]) || is_agg_abi(f.local_types[i])) {
             frame_slots_[i].is_agg     = true;
-            frame_slots_[i].storage_ty = design_.agg_storage_ty(f.local_types[i]);
-            fields[i]                  = frame_slots_[i].storage_ty;
+            frame_slots_[i].storage_ty = storage_ty;
             continue;
         }
         // init_frame and deinit_body_strings skip is_ref locals.
         if (is_string_type(f.local_types[i])) {
             frame_slots_[i].is_string = true;
             frame_slots_[i].slot_ty   = str_slot_ty();
-            fields[i]                 = frame_slots_[i].slot_ty;
             continue;
         }
         // init_frame and deinit_body_strings skip is_ref locals.
@@ -837,18 +836,12 @@ void BodyEmitter::build_frame_layout(const Function& f) {
             frame_slots_[i].is_assoc    = is_assoc_type(f.local_types[i]);
             frame_slots_[i].handle_type = f.local_types[i];
             frame_slots_[i].slot_ty     = handle_slot_ty(f.local_types[i]);
-            fields[i]                   = frame_slots_[i].slot_ty;
             continue;
         }
-        frame_slots_[i].slot_ty = design_.agg_leaf_slot_ty(f.local_types[i]);
+        frame_slots_[i].slot_ty = llvm::cast<llvm::StructType>(storage_ty);
         frame_slots_[i].has_z   = lay.may_z;
-        fields[i]               = frame_slots_[i].slot_ty;
     }
-    FieldLayout layout;
-    for (const Ref type : f.local_types) {
-        layout.add(storage_.extent(type));
-    }
-    frame_ty_ = storage_struct(layout, fields, design_.subroutine_base(f) + ".fn." + f.name + ".frame");
+    frame_ty_ = storage_struct(std::move(frame), design_.subroutine_base(f) + ".fn." + f.name + ".frame");
 }
 
 // 4-state locals power up X, 2-state 0.
@@ -1579,7 +1572,7 @@ llvm::Value* BodyEmitter::load_vtable_callee(const VirtualCallInfo& vci, Index a
     emit_null_handle_check(handle, at);
     llvm::Value* body = b_.CreateIntToPtr(handle, raw_ptr_ty());
     llvm::Value* vptr = b_.CreateLoad(
-        raw_ptr_ty(), b_.CreateStructGEP(design_.class_body_ty(vci.class_ref), body, 0));
+        raw_ptr_ty(), b_.CreateStructGEP(design_.members_ty(vci.class_ref), body, 0));
     if (vci.iface_index != kNoIface) {
         // LRM 8.26. The interface method table sits at a constant negative offset from the vptr.
         const int64_t off = desc_field_vptr_offset(/*field=*/0) +

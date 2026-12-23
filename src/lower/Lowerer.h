@@ -2039,8 +2039,6 @@ private:
 
     void append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std::vector<uint8_t>& out);
 
-    bool has_heap_leaf(ir::Ref ty);
-
     bool is_scalar_element(ir::Ref ty);
 
     void emit_const_seed(ir::Index                   lhs,
