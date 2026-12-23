@@ -197,6 +197,8 @@ private:
     llvm::IntegerType* sta_word_ty();
 
     bool subscribed_statically(uint32_t k) const;
+
+    void classify_event_nets();
     bool waits_at_head(uint32_t k) const;
 
     void fill_instance_records(const std::vector<llvm::Function*>& procs);
@@ -398,6 +400,9 @@ private:
     llvm::Constant* slot_const(const SignalSlot& s);
 
     llvm::GlobalVariable* agg_sink_global(Ref type);
+
+    // Whether whole aggregates of two types that differ at most in z have the same bytes.
+    bool same_layout(Ref a, Ref b);
 
     // -- Leaves --
 

@@ -21,6 +21,12 @@
 
 namespace clotho::ir::backend {
 
+// The functions of root that evaluate event nets (sched/EventNets.cpp).
+struct EventNetFns {
+    llvm::Function* visit   = nullptr; // (wake): an operand of the net changed
+    llvm::Function* release = nullptr; // (): evaluates the nets held since the last hold
+};
+
 struct RuntimeDecls {
     llvm::StructType* rt_svopen_ty = nullptr;
 
@@ -101,6 +107,8 @@ struct RuntimeDecls {
     llvm::Function*                     inertial_cb_tramp = nullptr;
 
     llvm::Function*                     active_next_fn    = nullptr;
+
+    EventNetFns event_net_fns;
 
     llvm::GlobalVariable*               pend_record_gv     = nullptr;
 

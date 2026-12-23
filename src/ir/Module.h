@@ -373,6 +373,10 @@ struct Process {
     // initial nor an always procedure and runs after the drain has ended (a child
     // pushed there could never be resumed). Read by check_spawn_roots.
     bool spawn_root = false;
+    // Drives the net that an event control over an expression waits on (Lowerer::synth_event_net).
+    // The backend evaluates it at each change of an operand rather than queueing it, so that the
+    // net changes while the write that changed it is still running (LRM 9.4.2).
+    bool event_net = false;
     // Full source extent of the AST construct that produced this process (the
     // continuous assign, always block, ...). A span rather than a point because
     // this is what an editor highlights and what an inferred-hardware hint
@@ -1383,5 +1387,11 @@ private:
     // Next InstanceScope::id (see alloc_scope_id).
     uint32_t next_scope_id_ = 0;
 };
+
+// The type of the storage that the lvalue `lv` of `body` names, bit and part selects aside;
+// for a slice, of the array it is cut from. It comes from the variable, not from a type an
+// instruction names, except in an object, whose class names it. Invalid if `lv` is no place.
+// `fn` is the function `body` belongs to, or null.
+Ref place_type(const Module& m, const Function* fn, const Ir& body, Index lv);
 
 } // namespace clotho::ir

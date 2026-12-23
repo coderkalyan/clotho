@@ -230,9 +230,8 @@ void DesignEmitter::nba_classify_ir(const Ir& ir) {
             if (std::find(handle_nba_sigs_.begin(), handle_nba_sigs_.end(), t.sig) ==
                 handle_nba_sigs_.end()) {
                 handle_nba_sigs_.push_back(t.sig);
-                // Container type comes from the op, not the signal: the signal may be an array of containers.
-                handle_nba_types_.push_back(
-                  ir.extra_data<QueueArg>(ir.payload(idx).op_extra.extra).queue_type);
+                // The type of the container written, not the signal's: the signal may be an array of containers.
+                handle_nba_types_.push_back(place_type(mod_, nullptr, ir, ir.payload(idx).op_extra.op));
             }
             continue;
         }
@@ -741,6 +740,7 @@ llvm::Value* BodyEmitter::emit_nba_any_staged() {
 void BodyEmitter::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t region) {
     assert(design_.recording_ == nullptr && "the whole-design NBA commit is code of root, never of a shared unit");
     emit_trace_nba_pass(true, region);
+    emit_event_net_hold();
     auto*      ptr_ty   = llvm::PointerType::getUnqual(ctx_);
     const bool uses_vcd = design_uses_vcd();
     if (!design_.block_commits_.empty()) {
@@ -808,6 +808,7 @@ void BodyEmitter::emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32
     if (design_.design_uses_nb_events_) {
         emit_event_pend_drain(wheel);
     }
+    emit_event_net_release();
     emit_trace_nba_pass(false, region);
 }
 
@@ -1189,14 +1190,10 @@ void BodyEmitter::emit_handle_whole_nba(Index i) {
                                            { handle_id_value(dlv.sig), b_.getInt32(strd) });
     b_.CreateAlignedStore(lv_handle_ptr(dlv, HandleUse::Place), b_.CreateStructGEP(rt, rec, 0), llvm::Align{ 1 });
     llvm::Value* staged = b_.CreateStructGEP(rt, rec, 1);
-    const auto   hsz    = env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(qa.queue_type));
+    const auto   hsz    = env_->llmod.getDataLayout().getTypeAllocSize(handle_slot_ty(dlv.type));
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(hsz), llvm::MaybeAlign{ 1 });
-    const auto qbound = is_queue_type(qa.queue_type) ? std::get<Type>(mod_.pool.get(qa.queue_type)).left : 0;
-    emit_handle_assign(staged,
-                       lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read),
-                       qa.queue_type,
-                       loc_text(i),
-                       queue_site_name(dlv, qbound));
+    emit_handle_assign(
+      staged, lv_handle_ptr(place(qa.arg, Access::Read), HandleUse::Read), dlv.type, loc_text(i), queue_site_name(dlv));
     if (design_.slot_of(dlv.sig).vif_rec) {
         b_.CreateAlignedStore(
           record_ptr(design_.slot_of(dlv.sig), dlv.vif_ctx), b_.CreateStructGEP(rt, rec, 2), llvm::Align{ 1 });
@@ -1377,7 +1374,7 @@ llvm::StructType* DesignEmitter::agg_rec_ty(const SignalSlot& s) {
 // LRM 7.4.5: an invalid input returns the type's default; an invalid output writes nowhere.
 llvm::Value* BodyEmitter::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     emit_bounds_reports(g, /*is_write=*/dir != ArgDir::In);
-    return dir == ArgDir::In ? agg_read_ptr(g) : agg_place_ptr(g, type);
+    return dir == ArgDir::In ? agg_read_ptr(g, type) : agg_place_ptr(g, type);
 }
 
 void BodyEmitter::emit_agg_nba(const LValue& lv, Plane rhs) {
