@@ -136,12 +136,6 @@ public:
     // Read the value at `place`. A string is not copied: the value is the variable's own
     // storage, so a later write to the variable changes what it reads.
     Index load(Place place, SourceLoc loc);
-    // A load of a place holding an aggregate or a container, typed as a place. The backend
-    // cannot compile one (a Load has no aggregate or container form): reading such a place
-    // yields the place itself (Lowerer::read).
-    Place load_place(Place place, SourceLoc loc) {
-        return Place(load(place, loc));
-    }
     // `place = value`, blocking.
     Index store(Place place, Index value, SourceLoc loc);
     // `place <= value`: the update is applied in the NBA region.

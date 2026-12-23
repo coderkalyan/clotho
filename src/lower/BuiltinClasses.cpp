@@ -665,15 +665,8 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     // queue element: a plane or a string stores, a nested container deep-copies
     // through its own runtime verb, and an aggregate copies whole. So a retrieved
     // message is a value for the first kind and a place for the other two.
-    const ValueCat elem_cat     = value_cat(elem_ty);
-    const bool     elem_is_word = elem_cat == ValueCat::scalar || elem_cat == ValueCat::string;
-    const auto     message_at   = [&](ir::Place at) -> ir::Operand {
-        if (elem_is_word) {
-            return b.load(at, l);
-        }
-        return b.load_place(at, l);
-    };
-    const auto store_dest = [&](ir::Place dst, const ir::Operand& value) {
+    const ValueCat elem_cat   = value_cat(elem_ty);
+    const auto     store_dest = [&](ir::Place dst, const ir::Operand& value) {
         switch (elem_cat) {
             case ValueCat::scalar:
             case ValueCat::string:
@@ -742,7 +735,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
             } else {
                 const ir::Place fifo = field(kMbxFifo);
                 const ir::Index at0  = zero64();
-                store_dest(dst, message_at(b.elem_select(fifo, at0, fifo_ty, l)));
+                store_dest(dst, read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l));
             }
             b.store(res, one32(), l);
         }
@@ -800,7 +793,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
                             /*require_head=*/false, b, l);
         const ir::Place   fifo = field(kMbxFifo);
         const ir::Index at0  = zero64();
-        const ir::Operand msg  = message_at(b.elem_select(fifo, at0, fifo_ty, l));
+        const ir::Operand msg  = read(b.elem_select(fifo, at0, fifo_ty, l), elem_ty, b, l);
         store_dest(lower_lvalue(d, b, Access::Write), msg);
         return std::nullopt;
     }
