@@ -1686,7 +1686,7 @@ inline constexpr Index kNoWaitHandle = static_cast<Index>(~uint32_t{ 0 });
 
 // Extra payload for `wait`: the list of events the process suspends on. The
 // process wakes when ANY listed (signal, edge) fires. `events` is a run of
-// packed WaitEdge records (each two words wide) in the extra buffer.
+// packed WaitEdge records (each four words wide) in the extra buffer.
 struct WaitInfo {
     // The (signal, edge) events, as back-to-back WaitEdge records.
     ExtraRun<WaitEdge> events;
