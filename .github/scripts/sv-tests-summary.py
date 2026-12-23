@@ -34,7 +34,7 @@ ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
 self-check and ran are where silent miscompiles show up. Exits 1 on any crash,
 timeout or xz-audit, on any self-check, ran or trace outcome not explained by the
 known list, and on an out-of-date known entry, so a nightly that exits 0 has no
-unexplained failure (docs/VERIFICATION.md).
+unexplained failure.
 
 sv-tests-known.txt, next to this script, lists tests whose self-check, ran or
 trace outcome is understood and is not a Clotho defect to fix now. A listed test
