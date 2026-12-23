@@ -27,8 +27,10 @@
 // dedup hashing. Those stay with the code generator that owns their meaning.
 // This module supplies their ingredients.
 
+#include <algorithm>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
@@ -36,6 +38,7 @@
 #include <array>
 
 #include "Ir.h"
+#include "Module.h"
 
 namespace clotho::ir {
 
@@ -308,5 +311,39 @@ struct DesignFacts {
 // Analyze a frozen module. Pure: no IR is modified and no global state is
 // touched, so the result depends only on `m`.
 [[nodiscard]] DesignFacts analyze(const Module& m, AnalyzeOptions options = {});
+
+// Joins the marks (by signal) of every instance of each definition into all of them: a virtual
+// interface handle picks its instance at run time, and instances of a definition share one state
+// layout.
+template<class Mark, class Join>
+void spread_by_definition(const Module& m, std::vector<Mark>& marks, Join join) {
+    ankerl::unordered_dense::map<std::string, std::vector<Mark>> want;
+    const auto note = [&](auto&& self, const InstanceScope& sc) -> void {
+        auto& w = want[sc.def_name];
+        w.resize(std::max(w.size(), sc.signals.size()), Mark{});
+        for (uint32_t k = 0; k < sc.signals.size(); ++k) {
+            w[k] = join(w[k], marks[static_cast<uint32_t>(sc.signals[k])]);
+        }
+        for (const InstanceScope& c : sc.children) {
+            self(self, c);
+        }
+    };
+    const auto apply = [&](auto&& self, const InstanceScope& sc) -> void {
+        const auto& w = want[sc.def_name];
+        for (uint32_t k = 0; k < sc.signals.size() && k < w.size(); ++k) {
+            const auto si = static_cast<uint32_t>(sc.signals[k]);
+            marks[si]     = join(marks[si], w[k]);
+        }
+        for (const InstanceScope& c : sc.children) {
+            self(self, c);
+        }
+    };
+    for (const InstanceScope& top : m.tops()) {
+        note(note, top);
+    }
+    for (const InstanceScope& top : m.tops()) {
+        apply(apply, top);
+    }
+}
 
 } // namespace clotho::ir
