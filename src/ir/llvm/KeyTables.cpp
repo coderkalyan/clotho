@@ -90,8 +90,8 @@ void DesignEmitter::collect_key_fields(Ref                    type,
         f.ops   = elem_ops_global(type);
         f.bound = t.kind == Type::Kind::Queue ? t.left : 0;
     } else {
-        const Layout      lay    = mod_.pool.layout(type);
-        const FieldLayout planes = flat_slot != nullptr ? layout_of(flat_slot) : storage_.planes(type);
+        const Layout       lay    = mod_.pool.layout(type);
+        const FieldLayout& planes = layout_of(flat_slot != nullptr ? flat_slot : agg_leaf_slot_ty(type));
         f.kind  = types::is_object_handle(mod_.pool, type) ? rt_key_field_object : rt_key_field_bits;
         f.width = lay.width == 0 ? 1 : lay.width;
         f.word  = static_cast<uint32_t>(planes.field(0).bytes);

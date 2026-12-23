@@ -250,8 +250,9 @@ void DesignEmitter::build_scope_struct(const InstanceScope& scope, uint32_t aid)
         }
     }
     if (ty == nullptr) {
-        ty = storage_struct(fields, scope.def_name + ".state");
-        def_types_.emplace_back(scope.def_name, std::move(fields.elements), ty);
+        std::vector<llvm::Type*> elements = fields.elements;
+        ty = storage_struct(std::move(fields), scope.def_name + ".state");
+        def_types_.emplace_back(scope.def_name, std::move(elements), ty);
     }
     anchors_[aid].ty = ty;
     // Dropped signals, numbered past the last field in declaration order.

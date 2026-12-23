@@ -3853,6 +3853,24 @@ TEST_CASE("$readmemh into a memory with elements wider than 64 bits") {
     std::remove(path);
 }
 
+TEST_CASE("$readmemh into a memory of 33-bit elements loads x and z") {
+    // LRM 21.4, 21.4.1: each number may hold x and z. The runtime writes the element's z
+    // plane itself, and at this width padding lies before it.
+    const char* path = "clotho_readmemh_33_test.hex";
+    write_file(path, "z00000001\n1zzzzzzzz\n0xxxxxxxx\n");
+    const std::string src = std::string(R"(
+        module m;
+            logic [32:0] mem [0:2];
+            initial begin
+                $readmemh(")") + path + R"(", mem);
+                foreach (mem[k]) $display("%h", mem[k]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "z00000001\n1zzzzzzzz\n0xxxxxxxx\n");
+    std::remove(path);
+}
+
 // A 2-state (narrow) wide memory stores only the iW value word; x/z read as 0
 // (LRM 6.3.1). Cross-checked against Icarus Verilog.
 TEST_CASE("$readmemh into a 2-state memory with elements wider than 64 bits") {
