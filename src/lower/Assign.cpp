@@ -930,15 +930,7 @@ void Lowerer::emit_handle_literal_init(ir::Place                          lhs,
         b.dyn_array_new(lhs, size, std::nullopt, type, l);
         for (uint32_t k = 0; k < count; ++k) {
             const ir::Index idx = b.constant(module_.pool.put_int(make_int_type(32, false), k), l);
-            if (is_agg_abi_ref(t.element)) {
-                // An aggregate element is copied into the slot, not stored as a
-                // value: the slot IS its storage image.
-                emit_agg_store(b.elem_select(lhs, idx, type, l), t.element, *elems[k % n], tag, b, l);
-                continue;
-            }
-            const ir::Place slot = b.elem_select(lhs, idx, type, l);
-            const ir::Index val  = lower_expr(*elems[k % n], b);
-            b.store(slot, val, l);
+            emit_agg_store(b.elem_select(lhs, idx, type, l), t.element, *elems[k % n], tag, b, l);
         }
         return;
     }

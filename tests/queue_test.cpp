@@ -3265,3 +3265,21 @@ TEST_CASE("a popped array assigns to a whole array, a member or a slice (LRM 7.6
     )";
     CHECK(run_capture(src) == "0 3 5\n20 23 4\n4 7 3\n8 11 2\n12 15 1\n20 0\n16 19\n1 a 2 b 0\n");
 }
+
+// An element of an unpacked array concatenation or pattern that is itself an array is copied
+// into its slot whole (LRM 10.9.1, 10.10).
+TEST_CASE("a dynamic array literal of queues copies each element (LRM 10.9.1)") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef int q_t[$];
+            q_t d[];
+            q_t x = '{1, 2}, y = '{3};
+            initial begin
+                d = '{x, y};
+                x[0] = 9;
+                $display("%0d %0d %0d %0d", d.size(), d[0][0], d[0][1], d[1][0]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 1 2 3\n");
+}
