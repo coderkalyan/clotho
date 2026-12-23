@@ -461,10 +461,9 @@ void BodyEmitter::lower_inst(Index i) {
             emit_bounds_reports(dlv, /*is_write=*/true);
             emit_bounds_reports(slv, /*is_write=*/false);
             // Emit before the guard so whole-record copies of handles are logged.
-            emit_gc_barrier_for(
-              dlv,
-              std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(info.type)),
-                                 2 * sizeof(void*)));
+            emit_gc_barrier_for(dlv,
+                                std::max<uint64_t>(env_->llmod.getDataLayout().getTypeAllocSize(design_.agg_storage_ty(copied_type(info, dlv))),
+                                                   2 * sizeof(void*)));
             // LRM 7.4.5.
             dlv.when_valid(b_, [&](const LValue& d) { emit_agg_copy(info, d, slv, loc_text(i)); });
             return;

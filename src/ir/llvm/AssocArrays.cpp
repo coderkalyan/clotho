@@ -128,7 +128,7 @@ BodyEmitter::AssocKey BodyEmitter::raw_key(const Guarded& key_lv, Ref key_type) 
     if (!key_lv.is_agg && !needs_agg_storage(key_type) && !is_string_type(key_type)) {
         slot = design_.agg_leaf_slot_ty(leaf_type(key_lv.type));
     }
-    return { .ptr      = agg_read_ptr(key_lv),
+    return { .ptr      = agg_read_ptr(key_lv, needs_agg_storage(key_type) ? key_type : key_lv.type),
              .desc     = design_.key_table(key_type, /*is_signed=*/false, slot),
              .raw      = true,
              .fallible = fallible };

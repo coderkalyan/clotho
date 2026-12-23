@@ -95,6 +95,30 @@ std::string function_z(const ir::Module& m, std::string_view name) {
     return {};
 }
 
+// A letter per member of the struct `type`, and of the structs in it: 'z' with room for z and
+// '-' without.
+std::string members_with_z(const ir::Module& m, ir::Ref type) {
+    const ir::Type& t = std::get<ir::Type>(m.pool.get(type));
+    if (t.kind != ir::Type::Kind::Struct || t.is_packed) {
+        return m.pool.layout(type).may_z ? "z" : "-";
+    }
+    std::string out;
+    for (const ir::Field& f : m.pool.struct_fields(t.fields_id)) {
+        out += members_with_z(m, f.type);
+    }
+    return out;
+}
+
+std::string members_with_z(const ir::Module& m, std::string_view name) {
+    for (const ir::SignalInfo& s : m.signals()) {
+        if (s.name == name) {
+            return members_with_z(m, s.type);
+        }
+    }
+    FAIL("no signal named ", name);
+    return {};
+}
+
 // JIT-run a module and return what it wrote to stdout.
 std::string run_capture(std::string_view source) {
     const LowerResult r = lower_text(source);
@@ -307,6 +331,78 @@ endmodule
     CHECK(function_z(m, "bump").front() == '-');
     CHECK(function_z(m, "release_bus").front() == 'z');
     CHECK(run_capture(source) == "3e zz 42 zz\n");
+}
+
+// Each member has its own answer, and variables of one struct type can differ. A whole copy, or
+// an argument passed by address, makes two variables agree member by member.
+TEST_CASE("a struct member is stored with z only where a z can reach it") {
+    constexpr std::string_view source = R"(
+module t;
+  // The member that holds z comes first, so that its z word moves the other member.
+  typedef struct { logic [7:0] bus; logic [7:0] data; } pkt_t;
+  typedef struct { logic [7:0] tag; pkt_t p; logic [7:0] last; } env_t;
+  pkt_t a, b, from, mid, to, dst, one, r;
+  pkt_t arr[2];
+  env_t e;
+  pkt_t q[$];
+  int   i = 1;
+  function automatic pkt_t pass(input pkt_t v); return v; endfunction
+  function automatic void drop(ref env_t v); v.p.bus = 8'bz; v.last = 8'h33; endfunction
+  function automatic void release_bus(ref logic [7:0] v); v = 8'bz; endfunction
+  initial begin
+    a = '{8'h11, 8'h12};
+    b = a;
+    from = '{8'h51, 8'h52};
+    mid = from;
+    to = mid;
+    to.bus = 8'bz;
+    e = '{8'h30, '{8'h31, 8'h32}, 8'h00};
+    drop(e);
+    q.push_back(a);
+    arr[0] = pass('{8'bz, 8'h82});
+    arr[1] = q[0];
+    one = arr[i];
+    r = '{8'h01, 8'h62};
+    release_bus(r.bus);
+    dst <= from;
+    #1 dst.bus <= 8'bz;
+    #1 $display("%h %h %h %h %h %h", b.bus, b.data, from.bus, from.data, to.bus, to.data);
+    $display("%h %h %h %h", e.tag, e.p.bus, e.p.data, e.last);
+    $display("%h %h %h %h %h %h", arr[0].bus, arr[0].data, one.bus, one.data, r.bus, r.data);
+    $display("%h %h %b %b", dst.bus, dst.data, from === mid, to === from);
+  end
+endmodule
+)";
+    const LowerResult          r      = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    ir::Module& m = *r.module;
+    ir::mark_never_z(m, ir::analyze(m), /*elide=*/true);
+    // `to` is assigned a z in one member, and `from` reaches it through `mid`.
+    CHECK(members_with_z(m, "from") == "z-");
+    CHECK(members_with_z(m, "mid") == "z-");
+    CHECK(members_with_z(m, "to") == "z-");
+    CHECK(members_with_z(m, "r") == "z-");
+    CHECK(members_with_z(m, "e") == "-z--");
+    CHECK(run_capture(source) == "11 12 51 52 zz 52\n30 zz 32 33\nzz 82 11 12 zz 62\nzz 52 1 0\n");
+}
+
+// LRM 25.9: a write through a handle lands in the instance it names. Instances of one interface
+// with other parameters may give the member another type, or have other members.
+TEST_CASE("z written through a virtual interface reaches every instance the handle may name") {
+    const auto design = [](std::string_view interface_decl, std::string_view instances, std::string_view handle) {
+        return std::string(interface_decl) + "\nmodule t;\n  " + std::string(instances) + "\n  virtual " +
+               std::string(handle) + R"( v;
+  wire w; assign w = c.d; assign w = 1'b1; // LRM 6.6.1, Table 6-2: z and 1 resolve to 1
+  initial begin v = b; v.d = 1'bz; v = c; v.d = 1'bz; #1 $display("%b", w); end
+endmodule
+)";
+    };
+    constexpr std::string_view typed = "interface ifc #(parameter type T = logic); T d; endinterface";
+    CHECK(run_capture(design(typed, "ifc #(logic) b(), c(); ifc #(bit) a();", "ifc #(logic)")) == "1\n");
+    CHECK(run_capture(design(typed, "ifc #(bit) a(); ifc #(logic) b(), c();", "ifc #(logic)")) == "1\n");
+    constexpr std::string_view sized = "interface ifc #(parameter int N = 1); bit clk; logic d; "
+                                       "if (N > 1) begin : g logic extra; end endinterface";
+    CHECK(run_capture(design(sized, "ifc #(1) b(), c(); ifc #(2) a();", "ifc #(1)")) == "1\n");
 }
 
 TEST_CASE("z rides through transparent ops") {

@@ -1377,7 +1377,7 @@ llvm::StructType* DesignEmitter::agg_rec_ty(const SignalSlot& s) {
 // LRM 7.4.5: an invalid input returns the type's default; an invalid output writes nowhere.
 llvm::Value* BodyEmitter::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     emit_bounds_reports(g, /*is_write=*/dir != ArgDir::In);
-    return dir == ArgDir::In ? agg_read_ptr(g) : agg_place_ptr(g, type);
+    return dir == ArgDir::In ? agg_read_ptr(g, type) : agg_place_ptr(g, type);
 }
 
 void BodyEmitter::emit_agg_nba(const LValue& lv, Plane rhs) {

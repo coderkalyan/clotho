@@ -4,8 +4,13 @@
 #include <cassert>
 #include <cstdint>
 #include <numeric>
+#include <optional>
+#include <span>
 #include <utility>
 #include <vector>
+
+#include "ir/TypeModel.h"
+#include "ir/ZLeaves.h"
 
 namespace clotho::ir {
 
@@ -27,82 +32,62 @@ bool reached_by_shared_code(const Module& m, const DesignFacts& facts, uint32_t 
     return i < m.port_bound.size() && m.port_bound[i] != 0 && !s.is_event && !array;
 }
 
-bool is_array(const Module& m, Ref type) {
-    return std::get<Type>(m.pool.get(type)).kind == Type::Kind::UnpackedArray;
-}
-
-// The storage whose type this pass sets: every signal, and every local and the result of every
-// function. A formal is the local of its index. Storage that must have one layout is joined
-// into one group, which gets one answer. The last node, `other`, stands for all storage whose
-// type this pass does not set, which has room for z.
+// The leaves (ZLeaves) in groups that must have one layout, so that each group gets one answer.
 class Storage {
 public:
+    using Range = ZLeaves::Range;
+
     explicit Storage(const Module& m)
-      : m_(m) {
-        auto next = static_cast<uint32_t>(m.signals().size());
-        for (uint32_t f = 0; f < m.function_count(); ++f) {
-            first_local_.push_back(next);
-            next += static_cast<uint32_t>(m.function(static_cast<FunctionId>(f)).local_types.size()) + 1;
-        }
-        other_ = next;
-        parent_.resize(next + 1);
+      : leaves(m)
+      , other_(leaves.size())
+      , parent_(leaves.size() + 1)
+      , may_z_(leaves.size() + 1, 0) {
         std::iota(parent_.begin(), parent_.end(), 0u);
-        may_z_.assign(next + 1, false);
-        may_z_[other_] = true;
+        may_z_[other_] = 1;
     }
 
-    uint32_t other() const {
-        return other_;
-    }
-    static uint32_t signal(Signal s) {
-        return static_cast<uint32_t>(s);
-    }
-    uint32_t local(FunctionId f, size_t k) const {
-        return first_local_[static_cast<uint32_t>(f)] + static_cast<uint32_t>(k);
-    }
-    uint32_t result(FunctionId f) const {
-        return local(f, m_.function(f).local_types.size());
-    }
+    const ZLeaves leaves;
 
-    // The storage the lvalue `lv` of `body` names, or names a part of. `fn` is the function
-    // `body` belongs to, if any.
-    uint32_t of(const Ir& body, const FunctionId* fn, Index lv) const {
-        const Index root = lvalue_root(body, lv).root;
-        switch (body.tag(root)) {
-            case Inst::Tag::Signal: {
-                const Signal s = body.payload(root).signal;
-                return typed(m_.signal(s).type, signal(s));
-            }
-            case Inst::Tag::Local: {
-                const uint32_t k = body.payload(root).local.index;
-                return typed(m_.function(*fn).local_types[k], local(*fn, k));
-            }
-            case Inst::Tag::Call: {
-                const FunctionId callee = body.extra_data<CallInfo>(body.payload(root).extra).func;
-                return typed(m_.function(callee).return_type, result(callee));
-            }
-            default:
-                return other_;
+    // Two variables, or parts of variables, have one layout. What is not a variable is storage
+    // this pass does not decide for, which has room for z.
+    void join(Range a, Range b) {
+        if (a.kind != Range::Kind::Variable || b.kind != Range::Kind::Variable) {
+            open(a);
+            open(b);
+            return;
+        }
+        assert(a.count == b.count && "one layout is one type but for z");
+        for (uint32_t k = 0; k < a.count; ++k) {
+            join(a.first + k, b.first + k);
         }
     }
 
+    // `a` has the layout with room for z.
+    void open(Range a) {
+        for (uint32_t k = 0; a.kind == Range::Kind::Variable && k < a.count; ++k) {
+            join(a.first + k, other_);
+        }
+    }
+
+    void set_may_z(uint32_t leaf) {
+        may_z_[find(leaf)] = 1;
+    }
+
+    // The answer for each leaf.
+    std::vector<uint8_t> answers() {
+        std::vector<uint8_t> out(other_);
+        for (uint32_t k = 0; k < other_; ++k) {
+            out[k] = may_z_[find(k)];
+        }
+        return out;
+    }
+
+private:
     void join(uint32_t a, uint32_t b) {
         const uint32_t ra = find(a);
         const uint32_t rb = find(b);
         parent_[ra]       = rb;
-        may_z_[rb]        = may_z_[rb] || may_z_[ra];
-    }
-    void set_may_z(uint32_t a) {
-        may_z_[find(a)] = true;
-    }
-    bool may_z(uint32_t a) {
-        return may_z_[find(a)];
-    }
-
-private:
-    // An unpacked struct or a container has no domain of its own.
-    uint32_t typed(Ref type, uint32_t node) const {
-        return m_.pool.layout(type).domain == Domain::Four ? node : other_;
+        may_z_[rb] |= may_z_[ra];
     }
 
     uint32_t find(uint32_t i) {
@@ -113,17 +98,16 @@ private:
         return i;
     }
 
-    const Module&         m_;
-    std::vector<uint32_t> first_local_;
-    uint32_t              other_ = 0;
+    // One more member, which stands for all storage this pass does not decide for.
+    uint32_t              other_;
     std::vector<uint32_t> parent_;
-    std::vector<bool>     may_z_;
+    std::vector<uint8_t>  may_z_;
 };
 
 // Joins what one body needs to have one layout.
 class BodyJoiner {
 public:
-    BodyJoiner(const Module& m, Storage& storage, const Ir& body, const FunctionId* fn)
+    BodyJoiner(const Module& m, Storage& storage, const Ir& body, std::optional<FunctionId> fn)
       : m_(m)
       , storage_(storage)
       , body_(body)
@@ -143,9 +127,9 @@ private:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<AggCopyInfo>(p.op_extra.extra).src));
                 break;
             case Inst::Tag::Ret:
-                // An array is copied into the caller's temporary; a scalar is returned by value.
-                if (is_array(m_, m_.function(*fn_).return_type)) {
-                    storage_.join(of(p.unary), storage_.result(*fn_));
+                // An aggregate is copied into the caller's temporary; a scalar is returned by value.
+                if (types::is_aggregate(m_.pool, m_.function(*fn_).return_type)) {
+                    storage_.join(of(p.unary), storage_.leaves.result(*fn_));
                 }
                 break;
             case Inst::Tag::Call: {
@@ -174,13 +158,14 @@ private:
             case Inst::Tag::ElemSelect:
             case Inst::Tag::ArrSlice:
             case Inst::Tag::MemberSelect:
+            case Inst::Tag::Wait:
                 break;
             default:
-                // The rest hand the address of a whole array to the runtime, or copy it into
-                // a container, in the layout with z.
+                // The rest hand the address of a whole aggregate to the runtime, or copy it
+                // into a container, in the layout with z.
                 body_.for_each_operand(i, [&](Index op) {
-                    if (names_own_array(op)) {
-                        storage_.join(of(op), storage_.other());
+                    if (names_aggregate(op)) {
+                        storage_.open(of(op));
                     }
                 });
                 break;
@@ -194,61 +179,75 @@ private:
         for (size_t k = 0; k < args.size(); ++k) {
             const ArgDir dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
             // A scalar input is passed by value.
-            if (dir != ArgDir::In || is_array(m_, f.param_types[k])) {
-                storage_.join(of(args[k]), known ? storage_.local(callee, k) : storage_.other());
+            if (dir != ArgDir::In || types::is_aggregate(m_.pool, f.param_types[k])) {
+                storage_.join(of(args[k]), known ? storage_.leaves.local(callee, k) : Storage::Range{});
             }
         }
     }
 
-    // Whether `lv` names a whole array, or a whole array inside one, that is a local or the
-    // result of a call.
-    bool names_own_array(Index lv) const {
-        const Inst::Tag root = body_.tag(lvalue_root(body_, lv).root);
-        if (root != Inst::Tag::Local && root != Inst::Tag::Call) {
+    // Whether `lv` names a whole aggregate. A signal that is a plain array does not count: the
+    // frontend copies it into a temporary (SignalInfo::force_agg) for whoever takes its address.
+    bool names_aggregate(Index lv) const {
+        const Index root = lvalue_root(body_, lv).root;
+        if (body_.tag(root) == Inst::Tag::Signal &&
+            !types::contains_struct(m_.pool, m_.signal(body_.payload(root).signal).type)) {
             return false;
         }
+        const Ref type = place_type(lv);
+        return type != Ref::Invalid && types::is_aggregate(m_.pool, type);
+    }
+
+    // The type of what `lv` names, or Invalid where that is not an aggregate.
+    Ref place_type(Index lv) const {
         const auto& p = body_.payload(lv);
         switch (body_.tag(lv)) {
+            case Inst::Tag::Signal:
+                return m_.signal(p.signal).type;
             case Inst::Tag::Local:
-                return is_array(m_, m_.function(*fn_).local_types[p.local.index]);
+                return m_.function(*fn_).local_types[p.local.index];
             case Inst::Tag::Call:
-                return is_array(m_, m_.function(body_.extra_data<CallInfo>(p.extra).func).return_type);
+                return m_.function(body_.extra_data<CallInfo>(p.extra).func).return_type;
             case Inst::Tag::ElemSelect: {
                 const Ref array = body_.extra_data<ElemSelect>(p.op_extra.extra).array_type;
-                return is_array(m_, std::get<Type>(m_.pool.get(array)).element);
+                return std::get<Type>(m_.pool.get(array)).element;
+            }
+            case Inst::Tag::MemberSelect: {
+                const auto  ms = body_.extra_data<MemberSelect>(p.op_extra.extra);
+                const Type& t  = std::get<Type>(m_.pool.get(ms.struct_type));
+                return m_.pool.struct_fields(t.fields_id)[ms.field_index].type;
             }
             case Inst::Tag::ArrSlice:
-                return true;
+                return body_.extra_data<ArrSlice>(p.op_extra.extra).slice_type;
             default:
-                return false;
+                return Ref::Invalid;
         }
     }
 
-    uint32_t of(Index lv) const {
-        return storage_.of(body_, fn_, lv);
+    Storage::Range of(Index lv) const {
+        return storage_.leaves.place(body_, fn_, lv);
     }
 
-    const Module&     m_;
-    Storage&          storage_;
-    const Ir&         body_;
-    const FunctionId* fn_;
+    const Module&             m_;
+    Storage&                  storage_;
+    const Ir&                 body_;
+    std::optional<FunctionId> fn_;
 };
 
 // The formals and the result of `f` can hold z: some of its callers, or what it is called as,
 // cannot be seen.
 void open_interface(const Module& m, Storage& storage, FunctionId f) {
     for (size_t k = 0; k < m.function(f).param_types.size(); ++k) {
-        storage.join(storage.local(f, k), storage.other());
+        storage.open(storage.leaves.local(f, k));
     }
-    storage.join(storage.result(f), storage.other());
+    storage.open(storage.leaves.result(f));
 }
 
 void join_functions(const Module& m, Storage& storage, FunctionId a, FunctionId b) {
     const size_t n = std::min(m.function(a).local_types.size(), m.function(b).local_types.size());
     for (size_t k = 0; k < n; ++k) {
-        storage.join(storage.local(a, k), storage.local(b, k));
+        storage.join(storage.leaves.local(a, k), storage.leaves.local(b, k));
     }
-    storage.join(storage.result(a), storage.result(b));
+    storage.join(storage.leaves.result(a), storage.leaves.result(b));
 }
 
 // The instances of a unit share its code: its signals, its subroutines and the subroutines it
@@ -256,7 +255,7 @@ void join_functions(const Module& m, Storage& storage, FunctionId a, FunctionId 
 void join_instances(const Module& m, const DesignFacts& facts, Storage& storage) {
     for (const std::vector<Signal>& set : facts.unit_twins) {
         for (const Signal s : set) {
-            storage.join(Storage::signal(s), Storage::signal(set.front()));
+            storage.join(storage.leaves.signal(s), storage.leaves.signal(set.front()));
         }
     }
     std::vector<const InstanceScope*> first_of_unit;
@@ -329,26 +328,22 @@ void open_indirect_calls(const Module& m, Storage& storage, const Ir& body) {
 
 void decide(const Module& m, const DesignFacts& facts, Storage& storage) {
     for (const Process& p : m.processes()) {
-        BodyJoiner(m, storage, p.ir, nullptr).run();
+        BodyJoiner(m, storage, p.ir, std::nullopt).run();
         open_indirect_calls(m, storage, p.ir);
     }
     for (uint32_t k = 0; k < m.function_count(); ++k) {
-        const auto                    f = static_cast<FunctionId>(k);
-        const DesignFacts::FunctionZ& z = facts.function_z[k];
-        BodyJoiner(m, storage, m.function(f).ir, &f).run();
+        const auto f = static_cast<FunctionId>(k);
+        BodyJoiner(m, storage, m.function(f).ir, f).run();
         open_indirect_calls(m, storage, m.function(f).ir);
-        for (size_t l = 0; l < z.locals.size(); ++l) {
-            if (z.locals[l]) {
-                storage.set_may_z(storage.local(f, l));
-            }
-        }
-        if (z.result) {
-            storage.set_may_z(storage.result(f));
+    }
+    for (uint32_t leaf = 0; leaf < storage.leaves.size(); ++leaf) {
+        if (facts.leaf_z[leaf]) {
+            storage.set_may_z(leaf);
         }
     }
     for (uint32_t i = 0; i < m.signals().size(); ++i) {
-        if (facts.may_z[i] || reached_by_shared_code(m, facts, i)) {
-            storage.set_may_z(i);
+        if (reached_by_shared_code(m, facts, i)) {
+            storage.open(storage.leaves.signal(static_cast<Signal>(i)));
         }
     }
     join_instances(m, facts, storage);
@@ -358,29 +353,32 @@ void decide(const Module& m, const DesignFacts& facts, Storage& storage) {
 } // namespace
 
 void mark_never_z(Module& m, const DesignFacts& facts, bool elide) {
-    assert(facts.may_z.size() == m.signals().size() && facts.function_z.size() == m.function_count() &&
-           "the facts are of this module");
     Storage storage(m);
+    assert(facts.leaf_z.size() == storage.leaves.size() && "the facts are of this module");
+    std::vector<uint8_t> may_z(storage.leaves.size(), 1);
     if (elide) {
         decide(m, facts, storage);
+        may_z = storage.answers();
     }
-    const auto typed = [&](Ref type, uint32_t node) { return m.pool.with_z(type, !elide || storage.may_z(node)); };
+    const auto typed = [&](Ref type, ZLeaves::Range r) {
+        return m.pool.with_z(type, std::span(may_z).subspan(r.first, r.count));
+    };
     for (uint32_t i = 0; i < m.signals().size(); ++i) {
         const auto s = static_cast<Signal>(i);
-        m.set_signal_type(s, typed(m.signal(s).type, Storage::signal(s)));
+        m.set_signal_type(s, typed(m.signal(s).type, storage.leaves.signal(s)));
     }
     for (uint32_t k = 0; k < m.function_count(); ++k) {
         const auto       f      = static_cast<FunctionId>(k);
         std::vector<Ref> locals = m.function(f).local_types;
         std::vector<Ref> params = m.function(f).param_types;
         for (size_t l = 0; l < locals.size(); ++l) {
-            locals[l] = typed(locals[l], storage.local(f, l));
+            locals[l] = typed(locals[l], storage.leaves.local(f, l));
         }
         for (size_t l = 0; l < params.size(); ++l) {
-            params[l] = typed(params[l], storage.local(f, l));
+            params[l] = typed(params[l], storage.leaves.local(f, l));
         }
-        m.set_function_types(
-          f, typed(m.function(f).return_type, storage.result(f)), std::move(params), std::move(locals));
+        const Ref result = typed(m.function(f).return_type, storage.leaves.result(f));
+        m.set_function_types(f, result, std::move(params), std::move(locals));
     }
 }
 

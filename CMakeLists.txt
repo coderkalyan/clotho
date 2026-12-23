@@ -657,6 +657,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Builder.cpp
   src/ir/Printer.cpp
   src/ir/NeverZ.cpp
+  src/ir/ZLeaves.cpp
   src/ir/Typing.cpp
   src/ir/Verify.cpp
   src/ir/Analysis.cpp
