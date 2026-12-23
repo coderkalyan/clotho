@@ -137,8 +137,10 @@ void BodyEmitter::lower_fork_inst(Index i) {
     argv.push_back(proc_arg());
     // The calling thread's home region: inherited by the child (LRM 24.3.1).
     argv.push_back(callee_home());
-    for (const Index cap : caps) {
-        push_scalar_arg(argv, value_of(cap), type_of(cap).four_state);
+    // Every child takes the captures as its formals, by one signature.
+    for (size_t k = 0; k < caps.size() && !kids.empty(); ++k) {
+        const auto first = static_cast<FunctionId>(static_cast<uint32_t>(kids[0]));
+        push_scalar_arg(argv, value_of(caps[k]), mod_.function(first).param_types[k]);
     }
     argv.push_back(rec);
 

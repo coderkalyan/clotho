@@ -1576,8 +1576,7 @@ void BodyEmitter::lower_inst(Index i) {
                 return;
             }
             const ValueType t = value_type_of(mod_.pool, p.arg.type);
-            Plane         v   = t.four_state ? Plane{ fn_->getArg(base), fn_->getArg(base + 1) }
-                                             : two_val(fn_->getArg(base));
+            Plane           v = formal_plane(k);
             if (t.is_real) {
                 v = real_plane(planes_to_real(v, t.width));
             }
@@ -1802,7 +1801,7 @@ LValue BodyEmitter::local_lvalue(uint32_t index) {
     lv.queue_bound = s.is_ref ? ref_ptr_[index].bound : nullptr;
     lv.slot_ty     = s.slot_ty;
     lv.four_state  = s.four_state;
-    lv.has_z       = s.four_state;
+    lv.has_z       = s.has_z;
     lv.store_width = s.width;
     lv.bit_off     = b_.getInt64(0);
     lv.width       = s.width;
