@@ -40,8 +40,9 @@ bool may_store_twice(const Ir& ir) {
             case Inst::Tag::Loop:
                 loop = true;
                 break;
-            case Inst::Tag::Store: {
-                const Index root = lvalue_root(ir, ir.payload(i).binary.l).root;
+            case Inst::Tag::Store:
+            case Inst::Tag::AggCopy: {
+                const Index root = lvalue_root(ir, written_place(ir, i)).root;
                 if (ir.tag(root) == Inst::Tag::Signal) {
                     roots.push_back(static_cast<uint32_t>(ir.payload(root).signal));
                 }

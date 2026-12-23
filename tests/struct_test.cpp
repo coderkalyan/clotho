@@ -3042,3 +3042,46 @@ TEST_CASE("aggregate equality operands: function result, cast pattern, condition
         endmodule
     )") == "1 0\n1 1\n1 0\nx 0\n");
 }
+
+// LRM 9.4.2: a copy is an event for `@(expression)` where the value of the expression changes. The
+// members that own memory have their own notion of a change: characters for a string (6.16), and
+// contents for a container.
+TEST_CASE("a whole struct copy wakes the waiters of the members it changed, and no others") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int x; string s; int q[$]; logic [7:0] w[2]; } st_t;
+            class C;
+                st_t p; int n;
+                task run(); forever begin @(p.x); n++; end endtask
+            endclass
+            st_t a, b, qs[$], es[int];
+            C    c = new;
+            int  nx, ns, nq, nw, ne;
+            always @(a.x) nx++;
+            always @(a.s) ns++;
+            always @(a.q.size()) nq++;
+            always @(a.w[1]) nw++;
+            always @(es[1].x) ne++;
+            function automatic void set(ref st_t r, input st_t v); r = v; endfunction
+            task show(string what);
+                #1 $display("%s %0d %0d %0d %0d", what, nx, ns, nq, nw);
+                nx = 0; ns = 0; nq = 0; nw = 0;
+            endtask
+            initial begin
+                fork c.run(); join_none
+                b.w[1] = 0; a = b; #1 nx = 0; ns = 0; nq = 0; nw = 0;
+                b.x = 1; a = b; show("x");
+                a = b; show("same");
+                b.s = "k"; a = b; show("s");
+                b.q.push_back(4); a = b; show("q");
+                b.w[1] = 9; a = b; show("w");
+                b.x = 2; b.s = "z"; set(a, b); show("ref");
+                a = qs[7]; show("default");
+                c.p = b; #1 b.s = "y"; c.p = b; #1 b.x = 3; c.p = b; #1 $display("class %0d", c.n);
+                es[1] = b; #1 es[1] = b; #1 $display("entry %0d", ne);
+                $finish(0);
+            end
+        endmodule
+    )") == "x 1 0 0 0\nsame 0 0 0 0\ns 0 1 0 0\nq 0 0 1 0\nw 0 0 0 1\nref 1 1 0 0\ndefault 1 1 1 1\n"
+           "class 2\nentry 1\n");
+}

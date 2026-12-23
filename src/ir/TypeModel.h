@@ -265,18 +265,6 @@ inline bool has_ctor_leaf(const InternPool& pool, Ref ref) {
     }
 }
 
-// Whether a whole-object copy may be a single memcpy of the storage image: no
-// leaf owns heap, so duplicating the bytes duplicates the value. A class-handle
-// leaf IS trivially copyable — the pointer copy is the reference semantics.
-//
-// NOTE: distinct from trivial RELOCATABILITY, which every Clotho value type has
-// (no self-pointers). The runtime containers memcpy-MOVE elements during ring
-// growth and insert/delete shifts even for managed elements; only memcpy
-// DUPLICATION is what this predicate gates.
-inline bool is_trivially_copyable(const InternPool& pool, Ref ref) {
-    return !has_heap_leaf(pool, ref);
-}
-
 // Whether a type is `string`, or an unpacked array whose leaf element is. This
 // is the FLAT string-array storage question, not "does it contain a string" —
 // see contains_string for that.

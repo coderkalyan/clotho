@@ -75,11 +75,11 @@ public:
             if (t == Inst::Tag::Signal) {
                 ++direct_[static_cast<uint32_t>(ir.payload(i).signal)];
             }
-            const bool store = t == Inst::Tag::Store || t == Inst::Tag::StoreNb;
+            const Index target = written_place(ir, i);
             if (t == Inst::Tag::Load) {
                 read_root(ir, ir.payload(i).unary, out);
-            } else if (store) {
-                const Index root = lvalue_root(ir, ir.payload(i).binary.l).root;
+            } else if (target != kNoIndex) {
+                const Index root = lvalue_root(ir, target).root;
                 if (ir.tag(root) == Inst::Tag::Signal &&
                     u_.signals[static_cast<uint32_t>(ir.payload(root).signal)].import == kLocal) {
                     out.writes.push_back(static_cast<uint32_t>(ir.payload(root).signal));
@@ -98,15 +98,15 @@ public:
                 if (ot != Inst::Tag::Signal && select_base(ir, op) == kNoIndex) {
                     return;
                 }
-                const bool place = (t == Inst::Tag::Load && op == ir.payload(i).unary) ||
-                                   (store && op == ir.payload(i).binary.l) || op == select_base(ir, i);
+                const bool place =
+                  (t == Inst::Tag::Load && op == ir.payload(i).unary) || op == target || op == select_base(ir, i);
                 if (!place) {
                     read_root(ir, op, out);
                 }
             });
         }
         // Whatever names a signal other than a Signal instruction is a read.
-        // Only a body with an impure op can have one: no pure op, Load or Store
+        // Only a body with an impure op can have one: no pure op, Load or assignment
         // carries a handle of its own.
         if (!out.store_only) {
             Mentions mentions(total_, touched_);
