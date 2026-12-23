@@ -465,22 +465,20 @@ TEST_CASE("atoi family scans leading digits per LRM 6.16.9") {
     CHECK(run_capture(src) == "123\n0\n123\n12\n0\n123\n255\n15\n5\n");
 }
 
-// atoreal (LRM 6.16.10): unlike the atoi family, leading whitespace and an
-// optional '+' are accepted (iverilog-verified); 0.0 if no digits matched.
-TEST_CASE("atoreal parses a real-literal prefix per LRM 6.16.10") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            real r;
-            initial begin
-                s = "3.14"; r = s.atoreal(); $display("%f", r);
-                s = "  -3.14"; r = s.atoreal(); $display("%f", r);
-                s = "+3.14"; r = s.atoreal(); $display("%f", r);
-                s = "abc"; r = s.atoreal(); $display("%f", r);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "3.140000\n-3.140000\n3.140000\n0.000000\n");
+// LRM 6.16.10, with the extension of docs/LRM_NOTES.md note 89: white space, a sign and a missing
+// side of the point. A character that does not fit ends the number.
+TEST_CASE("atoreal reads the real number a string begins with") {
+    CHECK(run_capture(R"(
+module m;
+  string s[17] = '{"3.14", "  -3.14", "+3.14", "-1.5", ".5", "-.5", "5.", "4.E3", "1e", "12abc",
+                   "abc", "", "-", "+-5", "0x10", "inf", "-nan"};
+  string t;
+  initial begin
+    foreach (s[k]) $display("%g", s[k].atoreal());
+    t.realtoa(-1.5); $display("%g", t.atoreal());
+  end
+endmodule
+)") == "3.14\n-3.14\n3.14\n-1.5\n0.5\n-0.5\n5\n4000\n1\n12\n0\n0\n0\n0\n0\n0\n0\n-1.5\n");
 }
 
 // LRM 5.7.2: an underscore may follow a digit and is ignored.
