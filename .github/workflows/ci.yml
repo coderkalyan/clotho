@@ -144,13 +144,30 @@ jobs:
             echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache"
             echo "ZIG_GLOBAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache"
             echo "ZIG_LOCAL_CACHE_DIR=$GITHUB_WORKSPACE/.zig-cache"
+            echo "ZIG_ARCHIVE_DIR=$GITHUB_WORKSPACE/.zig-archive"
           } >> "$GITHUB_ENV"
 
       # -- toolchain --------------------------------------------------------
       # The toolchain release (toolchain/, toolchain.yml), Zig (which builds
-      # libsva, CLOTHO_SVA in CMakeLists.txt) and ccache, each pinned.
+      # libsva, CLOTHO_SVA in CMakeLists.txt) and ccache, each pinned. The script
+      # checks Zig's archive against its hash whether it was restored or downloaded.
+      # Saved here, not with the other caches, so a failing build keeps it too.
+      - name: Restore the Zig archive
+        id: zig-archive
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-archive
+          key: zig-archive-${{ matrix.toolchain }}/${{ hashFiles('.github/scripts/setup-toolchain.sh') }}
+
       - name: Set up the toolchain
         run: .github/scripts/setup-toolchain.sh ${{ matrix.toolchain }} ccache
+
+      - name: Save the Zig archive
+        if: ${{ needs.plan.outputs.save_caches == 'true' && steps.zig-archive.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .zig-archive
+          key: ${{ steps.zig-archive.outputs.cache-primary-key }}
 
       # libsva is a build-only, sibling-checkout dependency
       # (CLOTHO_LIBSVA_DIR defaults to ../libsva relative to this repo); not
