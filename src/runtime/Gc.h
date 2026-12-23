@@ -12,8 +12,7 @@
 // per-class map the backend emits beside each class descriptor, rooted precisely
 // in the design state and conservatively in live coroutine frames.
 //
-// Everything here is part of the JIT-callable C ABI; the backend's list of the
-// structs' members is ir/llvm/RuntimeLayouts.h.
+// Everything here is part of the JIT-callable C ABI.
 #ifndef CLOTHO_RUNTIME_GC_H
 #define CLOTHO_RUNTIME_GC_H
 
