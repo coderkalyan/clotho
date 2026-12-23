@@ -95,10 +95,7 @@ const char* location(char* out, size_t cap, const char* banner) {
     }
     std::fprintf(stderr, "  note: at time %" PRIu64 "\n", rt_diag_now());
     std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    std::exit(1);
+    rt_internal::fatal_exit();
 }
 
 // The four sizes the backend computed from its own mirror of the model layouts,

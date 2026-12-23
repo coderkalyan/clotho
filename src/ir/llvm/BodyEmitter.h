@@ -1299,6 +1299,10 @@ private:
 
     Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
 
+    // A constant `rt_loc` of its own for every call: a report's repeat cap may be
+    // keyed by its address.
+    llvm::Constant* loc_global(const SourceText& at);
+
     llvm::Constant* bounds_site_global(const SourceText& idx, const SourceText& acc,
                                        const std::string& name, BoundsWhat what, int32_t left,
                                        int32_t right, int32_t width = 1);

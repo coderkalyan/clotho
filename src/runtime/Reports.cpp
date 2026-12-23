@@ -14,8 +14,7 @@ namespace {
 
 // Shared tail of the DPI export fatals: all are reached from inside a native C frame
 // the simulator cannot unwind, so none can hand a settled state back the way
-// rt_finish_coop does. Same reasoning as rt_oscillation_abort -- report, close the dump
-// while the design state is still live, exit nonzero.
+// rt_finish_coop does.
 [[noreturn]] void dpi_export_fatal(std::string line) {
     std::fflush(stdout);
     line += " at ";
@@ -23,9 +22,7 @@ namespace {
     line += '\n';
     std::fputs(line.c_str(), stderr);
     std::fflush(stderr);
-    rt_vcd_close();
-    rt_finishing = 1;
-    std::exit(1);
+    fatal_exit();
 }
 
 [[noreturn]] void dpi_export_task_fatal(const char* name, const char* what) {
@@ -83,11 +80,6 @@ extern "C" void rt_dpi_export_no_scope(const char* name, const char* exporters) 
 }
 
 namespace {
-
-// ir::Severity::Fatal, the one level that changes how the run ends, and ir::Severity::Cover,
-// which is no report: it files a cover site's counts (rt_internal::cover_file).
-constexpr int32_t kSeverityFatal = 3;
-constexpr int32_t kSeverityCover = 4;
 
 // ---- Deferred reports (LRM 12.4.2, 12.5.3, 16.4) ----
 //
@@ -184,7 +176,7 @@ extern "C" void rt_defer_report(int32_t          level,
                 .flush_mask = kAssertionFlush,
                 .gen        = static_cast<const uint64_t*>(gen),
                 .gen_val    = gen_val };
-    if (level == kSeverityCover) {
+    if (level == RT_SEVERITY_COVER) {
         r.is_cover = true;
         r.cover    = cover_ref(banner, path, tail, fmt);
     } else {
@@ -245,8 +237,7 @@ void deferred_reset() {
 
 std::vector<CoverSite>                           g_cover_sites;
 ankerl::unordered_dense::map<std::string, size_t> g_cover_index;
-ankerl::unordered_dense::map<uint64_t, uint32_t> g_bounds_hits;
-ankerl::unordered_dense::set<const void*>        g_ref_stale_seen;
+ankerl::unordered_dense::map<uint64_t, uint32_t>  g_report_hits;
 
 // The line of one severity report (LRM 20.10), newline included:
 // "<LABEL>: <banner> at <time>[: <message>]". LRM 20.10 requires the report to
@@ -264,7 +255,7 @@ std::string severity_line(int32_t           level,
                           uint32_t          argc,
                           const rt_arg*     argv) {
     static const char* const labels[] = { "INFO", "WARNING", "ERROR", "FATAL" };
-    std::string line = labels[level >= 0 && level < 4 ? level : 2];
+    std::string line = labels[level >= RT_SEVERITY_INFO && level <= RT_SEVERITY_FATAL ? level : RT_SEVERITY_ERROR];
     line += ": ";
     const size_t head = line.size();
     line += banner;
@@ -365,7 +356,7 @@ void cover_sites_write(std::FILE* f) {
 
 extern "C" void rt_severity(int32_t level, const char* banner, const rt_string* path, const char* tail,
                             const char* fmt, uint32_t argc, const rt_arg* argv) {
-    if (level == kSeverityCover) {
+    if (level == RT_SEVERITY_COVER) {
         cover_file(cover_ref(banner, path, tail, fmt), argc, argv);
         return;
     }
@@ -375,7 +366,7 @@ extern "C" void rt_severity(int32_t level, const char* banner, const rt_string* 
     // first so buffered $display text is committed before the report interleaves.
     io_ensure_init();
     std::fflush(stdout);
-    if (level == kSeverityFatal) {
+    if (level == RT_SEVERITY_FATAL) {
         // LRM 20.10: $fatal "terminates the simulation with an error code". The
         // termination itself is the $finish that follows this report; the code is
         // the run's exit status.
@@ -387,17 +378,20 @@ extern "C" void rt_severity(int32_t level, const char* banner, const rt_string* 
 }
 namespace {
 
-// ---- --sanitize=bounds reports ----
+// ---- Located diagnostics ----
 
-// Reports emitted per access site before the site goes quiet. An out-of-range
-// index in an always block re-fires on every activation, and an unbounded
-// stream of identical lines buries both the first report and the design's own
-// output. Not configurable yet; a --sanitize option for it can come when
-// something needs it.
-constexpr uint32_t bounds_report_cap = 8;
+// Reports a site makes before it goes quiet. A bad access in an always block
+// re-fires on every activation, and an unbounded stream of identical lines buries
+// both the first report and the design's own output.
+constexpr uint32_t report_cap = 8;
 
-} // namespace
-namespace rt_internal {
+// Whether a report may use colour: a terminal that is not `dumb`, with NO_COLOR
+// unset (https://no-color.org). Escape codes in a redirected log or a test's
+// captured stderr are corruption, not decoration. Resolved once; the answer
+// cannot change while the process runs. Cached in an atomic rather than a
+// function-local static, whose thread-safe initialization would need the C++ ABI
+// library: two threads racing the first call compute the same answer.
+std::atomic<int8_t> g_diag_color{ -1 };
 
 bool diag_color() {
     int8_t on = g_diag_color.load(std::memory_order_relaxed);
@@ -414,6 +408,12 @@ bool diag_color() {
     return on != 0;
 }
 
+// `s` when colour is on, plain otherwise. fmt emits no escape at all for a
+// default-constructed style, so one call site serves both.
+fmt::text_style styled(fmt::text_style s) {
+    return diag_color() ? s : fmt::text_style{};
+}
+
 // The source line a marker row will be measured against. A tab is one column to
 // slang, so it must occupy one column here too or the caret drifts. Rendering it
 // as a single space keeps the arithmetic exact at the cost of the source's own
@@ -422,6 +422,21 @@ std::string snippet_text(const char* src) {
     std::string text = src;
     std::replace(text.begin(), text.end(), '\t', ' ');
     return text;
+}
+
+// One run on a diagnostic's marker row: `width` copies of `ch` starting under
+// 1-based source column `column`. A mark at column 0 (nothing to point at) is
+// dropped by print_snippet.
+struct SnippetMark {
+    int32_t column;
+    size_t  width;
+    char    ch;
+};
+
+// Width of a recorded [column, end_column) source extent; 1 when the frontend
+// recorded no extent, which draws a bare caret.
+size_t mark_width(int32_t column, int32_t end_column) {
+    return end_column > column ? static_cast<size_t>(end_column - column) : 1;
 }
 
 // The "<n> | <source>" row and, under it, the marker row carrying `marks`. The
@@ -456,155 +471,180 @@ void print_snippet(const std::string& text, int32_t line_no,
     fmt::print(stderr, "\n");
 }
 
-} // namespace rt_internal
+std::string time_text(uint64_t now) {
+    std::string when;
+    append_finish_time(when, now);
+    return when;
+}
 
-extern "C" void rt_bounds_report(const rt_bounds_site* site, int64_t index, int64_t extent,
-                                 uint32_t flags, uint64_t now) {
-    const bool     write   = (flags & 1u) != 0;
-    const bool     unknown = (flags & 2u) != 0;
-    const bool     partial = (flags & 4u) != 0;
-    const uint64_t key     = reinterpret_cast<uint64_t>(site) * 2 + (write ? 1 : 0);
-    uint32_t&      hits    = g_bounds_hits[key];
-    if (hits >= bounds_report_cap) {
+// Prints what `make` builds, unless `key` has already made `cap` reports; the
+// `cap`th carries `last` as a further note.
+template<class Make>
+void report_capped(uint64_t key, uint32_t cap, const char* last, Make make) {
+    uint32_t& hits = g_report_hits[key];
+    if (hits >= cap) {
         return;
     }
-    ++hits;
-    // A simulator diagnostic, not design output, so it goes to stderr like the
-    // severity and case-violation reports; flush stdout first so buffered
-    // $display text is committed before the warning interleaves.
+    Report r = make();
+    if (++hits == cap) {
+        r.notes.emplace_back(last);
+    }
+    print_report(r);
+}
+
+} // namespace
+namespace rt_internal {
+
+void print_report(const Report& r) {
     io_ensure_init();
     std::fflush(stdout);
 
-    // Laid out like a modern compiler diagnostic: what went wrong, where, the
-    // offending line with a caret under the access, then the context that fits
-    // in none of those. The array's name and the simulation time are notes
-    // rather than headline because the snippet already shows the access.
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::yellow));
+    static constexpr const char* labels[] = { "warning:", "error:", "fatal:", "internal error:" };
+    const fmt::terminal_color    accent =
+      r.kind == ReportKind::Warning ? fmt::terminal_color::yellow : fmt::terminal_color::red;
+    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(accent));
     const fmt::text_style head  = styled(fmt::emphasis::bold);
     const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
     const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
     const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::yellow));
+    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(accent));
 
-    std::string when;
-    append_finish_time(when, now);
     // Each styled run stops short of the newline: fmt closes a style after
     // everything it formatted, and a reset that lands past the line break
     // leaves the style live across it.
-    fmt::print(stderr, label, "warning:");
-    // What was indexed, and how it was bounded. A runtime-sized object reports
-    // the size it actually had; a declared one reports the range as written.
-    // An x/z index is invalid by LRM 7.4.5 / Table 7-1 with no numeric value to
-    // report, so it prints as what it is rather than as its must-plane bits.
-    const char* noun = "index out of bounds";
-    switch (site->what) {
-        case RT_BOUNDS_BIT: noun = "bit select out of bounds"; break;
-        case RT_BOUNDS_PART: noun = partial ? "part select partly out of bounds"
-                                            : "part select out of bounds"; break;
-        case RT_BOUNDS_CHAR: noun = "string index out of bounds"; break;
-        case RT_BOUNDS_QUEUE_OP: noun = "queue index out of bounds"; break;
-        case RT_BOUNDS_EMPTY_POP: noun = "pop from an empty queue"; break;
-        case RT_BOUNDS_ASSOC_KEY: noun = "associative array key is invalid (x or z)"; break;
-        default: break;
-    }
-    if (site->what == RT_BOUNDS_EMPTY_POP || site->what == RT_BOUNDS_ASSOC_KEY) {
-        // No index and no bound to name: x/z makes ANY key invalid, not just
-        // one outside some range (LRM 7.8.4 / 7.8.5), so the headline is the
-        // whole finding, same as an empty-queue pop.
-        fmt::print(stderr, head, " {}", noun);
-    } else {
-        const std::string idx   = unknown ? std::string("x") : fmt::to_string(index);
-        const std::string subj  = site->what == RT_BOUNDS_PART
-                                    ? fmt::format("index {} +: {}", idx, site->width)
-                                    : fmt::format("index {}", idx);
-        const char*       unit  = site->what == RT_BOUNDS_CHAR ? "length"
-                                : (site->what == RT_BOUNDS_BIT || site->what == RT_BOUNDS_PART)
-                                  ? "width"
-                                  : "size";
-        const std::string bound = extent >= 0 ? fmt::format("{} {}", unit, extent)
-                                              : fmt::format("range [{}:{}]", site->left, site->right);
-        fmt::print(stderr, head, " {}: {}, {}", noun, subj, bound);
-    }
+    fmt::print(stderr, label, "{}", labels[static_cast<size_t>(r.kind)]);
+    fmt::print(stderr, head, " {}", r.headline);
     fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        const std::string text = snippet_text(site->line);
-        // The marker row: `^^^` under the index expression, `---` under the
-        // array it indexes when both landed on this line.
-        SnippetMark       acc{ 0, 0, '-' };
-        if (site->acc_line_no == site->line_no) {
-            size_t n = mark_width(site->acc_column, site->acc_end_column);
-            if (n == 1) {
-                // No extent recorded for the indexed expression. Fall back to
-                // its name, and only where the source really spells it at that
-                // column -- a hierarchical `name` is not what the statement
-                // wrote, and the leaf may be renamed by a `` `define ``.
-                const char*       dot  = std::strrchr(site->name, '.');
-                const std::string leaf = dot != nullptr ? dot + 1 : site->name;
-                const size_t      at   = static_cast<size_t>(site->acc_column) - 1;
-                if (site->acc_column > 0 && at + leaf.size() <= text.size() &&
-                    text.compare(at, leaf.size(), leaf) == 0) {
-                    n = leaf.size();
-                }
-            }
-            acc = SnippetMark{ site->acc_column, n, '-' };
+    if (r.loc != nullptr) {
+        fmt::print(stderr, loc, "{}", r.loc->where);
+        fmt::print(stderr, "\n");
+        if (r.loc->line != nullptr && r.loc->line[0] != '\0') {
+            print_snippet(snippet_text(r.loc->line),
+                          r.loc->line_no,
+                          { SnippetMark{ r.under_column, r.under_width, '-' },
+                            SnippetMark{ r.loc->column, mark_width(r.loc->column, r.loc->end_column), '^' } },
+                          loc,
+                          caret);
         }
-        print_snippet(text, site->line_no,
-                      { acc,
-                        SnippetMark{ site->column, mark_width(site->column, site->end_column),
-                                     '^' } },
-                      loc, caret);
     }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " {} '{}' at {}", write ? "write to" : "read of", site->name, when);
-    fmt::print(stderr, "\n");
-    if (hits == bounds_report_cap) {
+    for (const std::string& note : r.notes) {
         fmt::print(stderr, tag, "  note:");
-        fmt::print(stderr, body, " further reports from this access are suppressed");
+        fmt::print(stderr, body, " {}", note);
         fmt::print(stderr, "\n");
     }
     std::fflush(stderr);
 }
 
+[[noreturn]] void fatal_report(const Report& r) {
+    print_report(r);
+    fatal_exit();
+}
+
+[[noreturn]] void fatal_exit() {
+    rt_vcd_close();
+    std::exit(1);
+}
+
+} // namespace rt_internal
+
+// ---- --sanitize=bounds reports ----
+
+extern "C" void rt_bounds_report(const rt_bounds_site* site,
+                                 int64_t               index,
+                                 int64_t               extent,
+                                 uint32_t              flags,
+                                 uint64_t              now) {
+    const bool     write   = (flags & 1u) != 0;
+    const bool     unknown = (flags & 2u) != 0;
+    const bool     partial = (flags & 4u) != 0;
+    const uint64_t key     = reinterpret_cast<uint64_t>(site) * 2 + (write ? 1 : 0);
+    report_capped(key, report_cap, "further reports from this access are suppressed", [&] {
+        // Laid out like a modern compiler diagnostic: what went wrong, where, the
+        // offending line with a caret under the access, then the context that fits
+        // in none of those. The array's name and the simulation time are notes
+        // rather than headline because the snippet already shows the access.
+        Report r{ .kind = ReportKind::Warning, .loc = site->index };
+        // What was indexed, and how it was bounded. A runtime-sized object reports
+        // the size it actually had; a declared one reports the range as written.
+        // An x/z index is invalid by LRM 7.4.5 / Table 7-1 with no numeric value to
+        // report, so it prints as what it is rather than as its must-plane bits.
+        const char* noun = "index out of bounds";
+        switch (site->what) {
+            case RT_BOUNDS_BIT:
+                noun = "bit select out of bounds";
+                break;
+            case RT_BOUNDS_PART:
+                noun = partial ? "part select partly out of bounds" : "part select out of bounds";
+                break;
+            case RT_BOUNDS_CHAR:
+                noun = "string index out of bounds";
+                break;
+            case RT_BOUNDS_QUEUE_OP:
+                noun = "queue index out of bounds";
+                break;
+            case RT_BOUNDS_EMPTY_POP:
+                noun = "pop from an empty queue";
+                break;
+            case RT_BOUNDS_ASSOC_KEY:
+                noun = "associative array key is invalid (x or z)";
+                break;
+            default:
+                break;
+        }
+        if (site->what == RT_BOUNDS_EMPTY_POP || site->what == RT_BOUNDS_ASSOC_KEY) {
+            // No index and no bound to name: x/z makes ANY key invalid, not just
+            // one outside some range (LRM 7.8.4 / 7.8.5), so the headline is the
+            // whole finding, same as an empty-queue pop.
+            r.headline = noun;
+        } else {
+            const std::string idx  = unknown ? std::string("x") : fmt::to_string(index);
+            const std::string subj = site->what == RT_BOUNDS_PART ? fmt::format("index {} +: {}", idx, site->width)
+                                                                  : fmt::format("index {}", idx);
+            const char*       unit = site->what == RT_BOUNDS_CHAR                                    ? "length"
+                                     : (site->what == RT_BOUNDS_BIT || site->what == RT_BOUNDS_PART) ? "width"
+                                                                                                     : "size";
+            const std::string bound =
+              extent >= 0 ? fmt::format("{} {}", unit, extent) : fmt::format("range [{}:{}]", site->left, site->right);
+            r.headline = fmt::format("{}: {}, {}", noun, subj, bound);
+        }
+        // The marker row: `^^^` under the index expression, `---` under the
+        // array it indexes when both landed on this line.
+        const rt_loc& acc = *site->access;
+        if (acc.line_no == site->index->line_no) {
+            size_t n = mark_width(acc.column, acc.end_column);
+            if (n == 1) {
+                // No extent recorded for the indexed expression. Fall back to
+                // its name, and only where the source really spells it at that
+                // column -- a hierarchical `name` is not what the statement
+                // wrote, and the leaf may be renamed by a `` `define ``.
+                const char*            dot  = std::strrchr(site->name, '.');
+                const std::string_view leaf = dot != nullptr ? dot + 1 : site->name;
+                const std::string_view text = site->index->line;
+                const size_t           at   = static_cast<size_t>(acc.column) - 1;
+                if (acc.column > 0 && at + leaf.size() <= text.size() && text.compare(at, leaf.size(), leaf) == 0) {
+                    n = leaf.size();
+                }
+            }
+            r.under_column = acc.column;
+            r.under_width  = n;
+        }
+        r.notes.push_back(fmt::format("{} '{}' at {}", write ? "write to" : "read of", site->name, time_text(now)));
+        return r;
+    });
+}
+
 // ---- --sanitize=divzero reports ----
 
-extern "C" void rt_divzero_report(const rt_null_site* site, uint64_t now) {
-    uint32_t& hits = g_bounds_hits[reinterpret_cast<uint64_t>(site) * 2];
-    if (hits >= bounds_report_cap) {
-        return;
-    }
-    ++hits;
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::yellow));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::yellow));
-
-    std::string when;
-    append_finish_time(when, now);
-    fmt::print(stderr, label, "warning:");
-    fmt::print(stderr, head, " division by zero in a 2-state operation");
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        print_snippet(snippet_text(site->line), site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column), '^' } }, loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " the result is 0, the x of LRM 11.4.3 made 0 by a 2-state result (LRM 6.3.1), at {}", when);
-    fmt::print(stderr, "\n");
-    if (hits == bounds_report_cap) {
-        fmt::print(stderr, tag, "  note:");
-        fmt::print(stderr, body, " further reports from this operation are suppressed");
-        fmt::print(stderr, "\n");
-    }
-    std::fflush(stderr);
+extern "C" void rt_divzero_report(const rt_loc* site, uint64_t now) {
+    report_capped(
+      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further reports from this operation are suppressed", [&] {
+          return Report{ .kind     = ReportKind::Warning,
+                         .headline = "division by zero in a 2-state operation",
+                         .loc      = site,
+                         .notes    = { fmt::format("the result is 0, the x of LRM 11.4.3 made 0 by a "
+                                                   "2-state result (LRM 6.3.1), at {}",
+                                                   time_text(now)) } };
+      });
 }
 
 // ---- Bounded queue overflow (docs/LRM_NOTES.md 6) ----
@@ -613,127 +653,57 @@ extern "C" void rt_queue_overflow_report(const rt_alloc_site* site, uint64_t bou
                                          uint64_t now) {
     // One report per overflowing operation, none suppressed: LRM_NOTES 6 has every
     // overflow announced, so a loop that overflows a queue prints a line per pass.
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::yellow));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::yellow));
-
-    const uint64_t    limit = bound + 1;
-    std::string       when;
-    append_finish_time(when, now);
+    const uint64_t    limit   = bound + 1;
     const std::string subject = site->name != nullptr && site->name[0] != '\0'
                                   ? fmt::format("bounded queue '{}'", site->name)
                                   : std::string("bounded queue");
-    fmt::print(stderr, label, "warning:");
-    fmt::print(stderr, head, " {} overflows: {} elements do not fit, it holds at most {} ([$:{}])", subject,
-               wanted, limit, bound);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        print_snippet(snippet_text(site->line), site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column), '^' } }, loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " the first {} elements are kept and the last {} dropped, at {}", limit,
-               wanted - limit, when);
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
+    print_report(
+      { .kind     = ReportKind::Warning,
+        .headline = fmt::format(
+          "{} overflows: {} elements do not fit, it holds at most {} ([$:{}])", subject, wanted, limit, bound),
+        .loc   = site->loc,
+        .notes = { fmt::format(
+          "the first {} elements are kept and the last {} dropped, at {}", limit, wanted - limit, time_text(now)) } });
 }
 
 // ---- $fread start address outside the memory (docs/LRM_NOTES.md 55) ----
 
-extern "C" void rt_fread_range_report(const rt_null_site* site, int64_t start, int64_t decl_left,
-                                      int64_t decl_right, uint64_t now) {
-    uint32_t& hits = g_bounds_hits[reinterpret_cast<uint64_t>(site) * 2];
-    if (hits >= bounds_report_cap) {
-        return;
-    }
-    ++hits;
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::yellow));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::yellow));
-
-    std::string when;
-    append_finish_time(when, now);
-    fmt::print(stderr, label, "warning:");
-    fmt::print(stderr, head, " $fread start address {} is outside the memory range [{}:{}]", start, decl_left,
-               decl_right);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        print_snippet(snippet_text(site->line), site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column), '^' } }, loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " nothing was read and the result is 0, at {}", when);
-    fmt::print(stderr, "\n");
-    if (hits == bounds_report_cap) {
-        fmt::print(stderr, tag, "  note:");
-        fmt::print(stderr, body, " further reports from this call are suppressed");
-        fmt::print(stderr, "\n");
-    }
-    std::fflush(stderr);
+extern "C" void rt_fread_range_report(const rt_loc* site,
+                                      int64_t       start,
+                                      int64_t       decl_left,
+                                      int64_t       decl_right,
+                                      uint64_t      now) {
+    report_capped(
+      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further reports from this call are suppressed", [&] {
+          return Report{ .kind     = ReportKind::Warning,
+                         .headline = fmt::format("$fread start address {} is outside the memory range "
+                                                 "[{}:{}]",
+                                                 start,
+                                                 decl_left,
+                                                 decl_right),
+                         .loc      = site,
+                         .notes    = { fmt::format("nothing was read and the result is 0, at {}", time_text(now)) } };
+      });
 }
 
 // ---- $readmemh / $readmemb diagnostics (LRM 21.4) ----
 
-void rt_internal::mem_load_report(const rt_null_site* site, bool error, const std::string& headline,
+void rt_internal::mem_load_report(const rt_loc*      site,
+                                  bool               error,
+                                  const std::string& headline,
                                   const std::string& note) {
-    uint32_t* hits = nullptr;
-    if (site != nullptr) {
-        hits = &g_bounds_hits[reinterpret_cast<uint64_t>(site) * 2];
-        if (*hits >= bounds_report_cap) {
-            return;
-        }
-        ++*hits;
+    const auto make = [&] {
+        return Report{ .kind     = error ? ReportKind::Error : ReportKind::Warning,
+                       .headline = headline,
+                       .loc      = site,
+                       .notes    = { fmt::format("{}, at {}", note, time_text(rt_diag_now())) } };
+    };
+    if (site == nullptr) {
+        print_report(make());
+        return;
     }
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::terminal_color colour = error ? fmt::terminal_color::red : fmt::terminal_color::yellow;
-    const fmt::text_style     label  = styled(fmt::emphasis::bold | fmt::fg(colour));
-    const fmt::text_style     head   = styled(fmt::emphasis::bold);
-    const fmt::text_style     loc    = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style     tag    = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style     body   = styled(fmt::emphasis::faint);
-    const fmt::text_style     caret  = styled(fmt::emphasis::bold | fmt::fg(colour));
-
-    std::string when;
-    append_finish_time(when, rt_diag_now());
-    fmt::print(stderr, label, "{}", error ? "error:" : "warning:");
-    fmt::print(stderr, head, " {}", headline);
-    fmt::print(stderr, "\n");
-    if (site != nullptr) {
-        fmt::print(stderr, loc, "{}", site->where);
-        fmt::print(stderr, "\n");
-        if (site->line != nullptr && site->line[0] != '\0') {
-            print_snippet(snippet_text(site->line), site->line_no,
-                          { SnippetMark{ site->column, mark_width(site->column, site->end_column), '^' } }, loc,
-                          caret);
-        }
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " {}, at {}", note, when);
-    fmt::print(stderr, "\n");
-    if (hits != nullptr && *hits == bounds_report_cap) {
-        fmt::print(stderr, tag, "  note:");
-        fmt::print(stderr, body, " further reports from this call are suppressed");
-        fmt::print(stderr, "\n");
-    }
-    std::fflush(stderr);
+    report_capped(
+      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further reports from this call are suppressed", make);
 }
 
 // ---- Null class-handle dereference (LRM 8.4) ----
@@ -743,163 +713,61 @@ extern "C" void rt_null_handle(const rt_null_site* site, uint64_t now) {
     // dereference and every virtual dispatch. LRM 8.4 leaves the result of an
     // access through a null handle indeterminate and permits an implementation
     // error; the untrapped alternative is an inttoptr to address zero and a
-    // segfault carrying nothing that points back at the design. Laid out like the
-    // bounds report -- what went wrong, where, the offending line under a caret,
-    // then the notes -- except that this one is fatal.
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-
-    std::string when;
-    append_finish_time(when, now);
-    // Each styled run stops short of the newline: fmt closes a style after
-    // everything it formatted, and a reset that lands past the line break leaves
-    // the style live across it.
-    const bool iface = site->kind == RT_NULL_IFACE;
-    fmt::print(stderr, label, "fatal:");
-    if (iface) {
-        fmt::print(stderr, head, " use of a null virtual interface");
-    } else {
-        fmt::print(stderr, head, " dereference of a null class handle");
-    }
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        const std::string text = snippet_text(site->line);
-        print_snippet(text, site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column),
-                                     '^' } },
-                      loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    if (iface) {
-        fmt::print(stderr, body,
-                   " the handle names no interface instance at {} -- it was never assigned one, "
-                   "or was assigned null",
-                   when);
-    } else {
-        fmt::print(stderr, body,
-                   " the handle holds no object at {} -- it was never assigned one, or was "
-                   "assigned null",
-                   when);
-    }
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, tag, "  note:");
-    if (iface) {
-        fmt::print(stderr, body, " assign an elaborated interface instance to the handle before "
-                                 "reaching a member through it (LRM 25.9)");
-    } else {
-        fmt::print(stderr, body, " construct the object with `new` before reaching a member "
-                                 "through it (LRM 8.4)");
-    }
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    // Same reasoning as rt_oscillation_abort: there is no defined state to hand
-    // back to the host mid-instant, and std::exit keeps the nonzero status that
-    // distinguishes this from a clean run.
-    std::exit(1);
+    // segfault carrying nothing that points back at the design.
+    const bool        iface = site->kind == RT_NULL_IFACE;
+    const std::string when  = time_text(now);
+    fatal_report(
+      { .kind     = ReportKind::Fatal,
+        .headline = iface ? "use of a null virtual interface" : "dereference of a null class handle",
+        .loc      = site->loc,
+        .notes    = { iface ? fmt::format("the handle names no interface instance at {} -- it was never assigned "
+                                          "one, or was assigned null",
+                                          when)
+                            : fmt::format("the handle holds no object at {} -- it was never assigned one, or was "
+                                          "assigned null",
+                                          when),
+                      iface ? "assign an elaborated interface instance to the handle before reaching a member "
+                              "through it (LRM 25.9)"
+                            : "construct the object with `new` before reaching a member through it (LRM 8.4)" } });
 }
 
 // ---- A 4-state value that breaks the encoding's invariants ----
 
-extern "C" void rt_encoding_violation(const rt_null_site* site, uint64_t now) {
+extern "C" void rt_encoding_violation(const rt_loc* site, uint64_t now) {
     // Reached only from the check the backend plants under CLOTHO_EXTRA_ASSERTS.
     // It is Clotho's own bug, not the design's:
     // some operation produced a value with must & ~may != 0 or a z bit that is not
     // an unknown bit. Fatal, like rt_null_handle, because the value is already
     // stored or passed and nothing downstream can be trusted.
-    io_ensure_init();
-    std::fflush(stdout);
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    std::string           when;
-    append_finish_time(when, now);
-    fmt::print(stderr, label, "internal error:");
-    fmt::print(stderr, head, " a 4-state value violates the encoding invariants");
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-        print_snippet(snippet_text(site->line), site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column),
-                                     '^' } },
-                      loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body,
-               " at {}, must & ~may != 0 or z & ~(may & ~must) != 0; this is a bug in Clotho, "
-               "not in your design",
-               when);
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
-    rt_vcd_close();
-    rt_finishing = 1;
-    std::exit(1);
+    fatal_report({ .kind     = ReportKind::Internal,
+                   .headline = "a 4-state value violates the encoding invariants",
+                   .loc      = site,
+                   .notes    = { fmt::format("at {}, must & ~may != 0 or z & ~(may & ~must) != 0; this is a bug in "
+                                             "Clotho, not in your design",
+                                             time_text(now)) } });
 }
 
 // ---- A value the x/z analysis proved free of a plane holds one ----
 
-extern "C" void rt_xz_audit_violation(const rt_null_site* site, const char* inst, uint32_t planes, uint64_t now) {
+extern "C" void rt_xz_audit_violation(const rt_loc* site, const char* inst, uint32_t planes, uint64_t now) {
     // Reached only from the x/z audit (SimulationConfig::xz_audit). Fatal like
     // rt_encoding_violation: the claim that failed is what storage was laid out by.
-    io_ensure_init();
-    std::fflush(stdout);
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    std::string           when;
-    append_finish_time(when, now);
     const bool x = (planes & 1u) != 0;
     const bool z = (planes & 2u) != 0;
-    fmt::print(stderr, label, "internal error:");
-    fmt::print(stderr,
-               head,
-               " a value the x/z analysis proved free of {} holds {}",
-               x && z ? "x and z"
-               : x    ? "x"
-                      : "z",
-               x && z ? "both"
-               : x    ? "x"
-                      : "z");
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-        print_snippet(snippet_text(site->line),
-                      site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column), '^' } },
-                      loc,
-                      caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr,
-               body,
-               " at {}, computed by `{}`; the may-x / may-z analysis (src/ir/Analysis.cpp) is unsound "
-               "here; this is a bug in Clotho, not in your design",
-               when,
-               inst);
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
-    rt_vcd_close();
-    rt_finishing = 1;
-    std::exit(1);
+    fatal_report({ .kind     = ReportKind::Internal,
+                   .headline = fmt::format("a value the x/z analysis proved free of {} holds {}",
+                                           x && z ? "x and z"
+                                           : x    ? "x"
+                                                  : "z",
+                                           x && z ? "both"
+                                           : x    ? "x"
+                                                  : "z"),
+                   .loc      = site,
+                   .notes    = { fmt::format("at {}, computed by `{}`; the may-x / may-z analysis "
+                                             "(src/ir/Analysis.cpp) is unsound here; this is a bug in Clotho, not "
+                                             "in your design",
+                                             time_text(now),
+                                             inst) } });
 }
 
 // The design's epoch-to-name table, registered once before it runs.
@@ -911,20 +779,20 @@ extern "C" void rt_ref_names(const rt_container_name* table, uint64_t count) {
     g_ref_names_count = count;
 }
 
-// Declared name of the container whose relocation epoch lives at `epoch`, or null
-// when it has no statically known address -- a container inside a class body or
-// inside another container's buffer. Naming nothing beats naming the wrong one:
-// for `outer[0][0]` the epoch is the INNER queue's, so reporting the outer
-// container's name would point at a place that did not move.
+// The container whose relocation epoch lives at `epoch`, by its quoted declared
+// name, or described when it has no statically known address -- a container
+// inside a class body or inside another container's buffer. Naming nothing beats
+// naming the wrong one: for `outer[0][0]` the epoch is the INNER queue's, so
+// reporting the outer container's name would point at a place that did not move.
 //
 // Linear: reached at most once per run, from a report that is about to print.
-const char* ref_container_name(const void* epoch) {
+std::string ref_container(const void* epoch) {
     for (uint64_t i = 0; i < g_ref_names_count; ++i) {
         if (g_ref_names[i].epoch == epoch) {
-            return g_ref_names[i].name;
+            return fmt::format("'{}'", g_ref_names[i].name);
         }
     }
-    return nullptr;
+    return "its container";
 }
 
 extern "C" void rt_ref_stale(const rt_ref_site* site, const void* epoch, uint64_t expect,
@@ -934,74 +802,36 @@ extern "C" void rt_ref_stale(const rt_ref_site* site, const void* epoch, uint64_
     // guard routes the impossible one to rt_ref_epoch_regress instead. The
     // container was restructured while the ref was live, so the interior pointer
     // no longer names the actual and LRM 13.5.2's "the formal refers to the
-    // actual" has stopped holding. Same layout as the null-handle fatal, except
-    // that --loose-stale-ref downgrades this one to a once-per-site warning.
-    const bool warn = g_ref_stale_warn != 0;
-    if (warn && !g_ref_stale_seen.insert(site).second) {
+    // actual" has stopped holding. --loose-stale-ref downgrades this one to a
+    // once-per-site warning.
+    const auto report = [&](ReportKind kind, const std::string& what) {
+        return Report{ .kind     = kind,
+                       .headline = fmt::format("ref '{}' is stale: {} was restructured (epoch {}, ref formed at "
+                                               "epoch {})",
+                                               site->formal,
+                                               what,
+                                               actual,
+                                               expect),
+                       .loc      = site->loc,
+                       .notes    = { fmt::format("a push, insert, delete, resize, reorder or whole-value assignment "
+                                                 "to {} by {} moved the element '{}' was bound to",
+                                                 what,
+                                                 time_text(now),
+                                                 site->formal) } };
+    };
+    if (g_ref_stale_warn != 0) {
+        report_capped(reinterpret_cast<uint64_t>(site) * 2,
+                      1,
+                      "--loose-stale-ref: proceeding through the stale pointer anyway, and further reports from "
+                      "this dereference are suppressed",
+                      [&] { return report(ReportKind::Warning, ref_container(epoch)); });
         return;
     }
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::terminal_color accent =
-        warn ? fmt::terminal_color::yellow : fmt::terminal_color::red;
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(accent));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(accent));
-
-    std::string when;
-    append_finish_time(when, now);
-    // The container is named when its handle has a fixed address; otherwise it is
-    // described rather than guessed at (see ref_container_name).
-    const char* const named = ref_container_name(epoch);
-    const std::string what  = named != nullptr ? fmt::format("'{}'", named)
-                                               : std::string("its container");
-    // Each styled run stops short of the newline: fmt closes a style after
-    // everything it formatted, and a reset that lands past the line break leaves
-    // the style live across it.
-    fmt::print(stderr, label, "{}", warn ? "warning:" : "fatal:");
-    fmt::print(stderr, head,
-               " ref '{}' is stale: {} was restructured (epoch {}, ref formed at epoch {})",
-               site->formal, what, actual, expect);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        const std::string text = snippet_text(site->line);
-        print_snippet(text, site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column),
-                                     '^' } },
-                      loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " a push, insert, delete, resize, reorder or whole-value assignment "
-                             "to {} by {} moved the element '{}' was bound to",
-               what, when, site->formal);
-    fmt::print(stderr, "\n");
-    if (warn) {
-        fmt::print(stderr, tag, "  note:");
-        fmt::print(stderr, body, " --loose-stale-ref: proceeding through the stale pointer anyway, "
-                                 "and further reports from this dereference are suppressed");
-        fmt::print(stderr, "\n");
-        std::fflush(stderr);
-        return;
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " do not restructure {} while the ref is live, or pass the element "
-                             "by value instead (LRM 13.5.2)",
-               what);
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    // Same reasoning as rt_null_handle: there is no defined state to hand back to
-    // the host mid-instant, and std::exit keeps the nonzero status that
-    // distinguishes this from a clean run.
-    std::exit(1);
+    const std::string what = ref_container(epoch);
+    Report            r    = report(ReportKind::Fatal, what);
+    r.notes.push_back(fmt::format(
+      "do not restructure {} while the ref is live, or pass the element by value instead (LRM 13.5.2)", what));
+    fatal_report(r);
 }
 
 extern "C" void rt_ref_epoch_regress(const rt_ref_site* site, const void* epoch,
@@ -1013,53 +843,19 @@ extern "C" void rt_ref_epoch_regress(const rt_ref_site* site, const void* epoch,
     // was copied rather than advanced, or a wrong value captured when the ref was
     // formed. --loose-stale-ref deliberately does not apply, because the invariant
     // being violated is Clotho's and not the design's.
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-
-    std::string when;
-    append_finish_time(when, now);
-    const char* const named = ref_container_name(epoch);
-    const std::string what =
-      named != nullptr ? fmt::format("'{}'", named) : std::string("its container");
-    // Each styled run stops short of the newline: fmt closes a style after
-    // everything it formatted, and a reset that lands past the line break leaves
-    // the style live across it.
-    fmt::print(stderr, label, "fatal:");
-    fmt::print(stderr, head, " internal error: the relocation epoch of {} ran backwards", what);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        const std::string text = snippet_text(site->line);
-        print_snippet(text, site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column),
-                                     '^' } },
-                      loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " {} is at epoch {} but ref '{}' was formed at epoch {}, at {}",
-               what, actual, site->formal, expect, when);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " this is a bug in Clotho's epoch plumbing, not an error in the "
-                             "design -- please report it with the source line above "
-                             "(docs/design/data-model.md)");
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    // Same reasoning as rt_null_handle: there is no defined state to hand back to
-    // the host mid-instant, and std::exit keeps the nonzero status that
-    // distinguishes this from a clean run.
-    std::exit(1);
+    const std::string what = ref_container(epoch);
+    fatal_report(
+      { .kind     = ReportKind::Fatal,
+        .headline = fmt::format("internal error: the relocation epoch of {} ran backwards", what),
+        .loc      = site->loc,
+        .notes    = { fmt::format("{} is at epoch {} but ref '{}' was formed at epoch {}, at {}",
+                                  what,
+                                  actual,
+                                  site->formal,
+                                  expect,
+                                  time_text(now)),
+                      "this is a bug in Clotho's epoch plumbing, not an error in the design -- please report it "
+                      "with the source line above (docs/design/data-model.md)" } });
 }
 
 extern "C" void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel) {
@@ -1090,17 +886,7 @@ extern "C" void rt_tagged_access(const rt_tagged_site* site, uint64_t tag, uint3
     // member read and member assignment. LRM 11.9 makes such an access "completely
     // type-checked" and says an inconsistent one "results in a run-time error";
     // the untrapped alternative is reinterpreting one member's bits as another's,
-    // exactly what LRM 7.3.2 says a tagged union exists to prevent. Same layout as
-    // the null-handle fatal.
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag_s = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
+    // exactly what LRM 7.3.2 says a tagged union exists to prevent.
 
     // The tag names itself only when it is defined and in range; an x/z tag (an
     // uninitialized tagged union, LRM 11.9) or a value past the member table
@@ -1114,42 +900,16 @@ extern "C" void rt_tagged_access(const rt_tagged_site* site, uint64_t tag, uint3
         held = fmt::format("no member (tag {})", tag);
     }
 
-    std::string when;
-    append_finish_time(when, now);
     const char* const verb = site->is_write != 0 ? "assignment to" : "read of";
-    // Each styled run stops short of the newline: fmt closes a style after
-    // everything it formatted, and a reset that lands past the line break leaves
-    // the style live across it.
-    fmt::print(stderr, label, "fatal:");
-    fmt::print(stderr, head, " {} tagged-union member `{}`, which the current tag does not select",
-               verb, site->member);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", site->where);
-    fmt::print(stderr, "\n");
-    if (site->line != nullptr && site->line[0] != '\0') {
-        const std::string text = snippet_text(site->line);
-        print_snippet(text, site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column),
-                                     '^' } },
-                      loc, caret);
-    }
-    fmt::print(stderr, tag_s, "  note:");
-    fmt::print(stderr, body, " the tag selects {} at {}", held, when);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, tag_s, "  note:");
-    fmt::print(stderr, body, " a tagged union's tag and value change only together, through a whole-value "
-                             "`tagged` expression -- assign `tagged {} (...)` before reaching this member "
-                             "(LRM 11.9)",
-               site->member);
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    // Same reasoning as rt_null_handle: there is no defined state to hand back to
-    // the host mid-instant, and std::exit keeps the nonzero status that
-    // distinguishes this from a clean run.
-    std::exit(1);
+    fatal_report({ .kind     = ReportKind::Fatal,
+                   .headline = fmt::format(
+                     "{} tagged-union member `{}`, which the current tag does not select", verb, site->member),
+                   .loc   = site->loc,
+                   .notes = { fmt::format("the tag selects {} at {}", held, time_text(now)),
+                              fmt::format("a tagged union's tag and value change only together, through a whole-value "
+                                          "`tagged` expression -- assign `tagged {} (...)` before reaching this member "
+                                          "(LRM 11.9)",
+                                          site->member) } });
 }
 namespace {
 
@@ -1163,49 +923,15 @@ const char* site_noun(const rt_alloc_site* site) {
 } // namespace
 namespace rt_internal {
 
-// Shared body of every heap-failure fatal: the compiler-diagnostic block
-// (headline, location, source line under a caret) plus the notes, then exit.
-// The caller composes the whole headline, so each failure leads with what is
-// wrong with the size rather than with the machinery that noticed.
+// Shared body of every heap-failure fatal. The caller composes the whole
+// headline, so each failure leads with what is wrong with the size rather than
+// with the machinery that noticed.
 [[noreturn]] void alloc_fatal(const rt_alloc_site* site, uint64_t now, const std::string& headline) {
-    io_ensure_init();
-    std::fflush(stdout);
-
-    const fmt::text_style label = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-    const fmt::text_style head  = styled(fmt::emphasis::bold);
-    const fmt::text_style loc   = styled(fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style tag   = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::cyan));
-    const fmt::text_style body  = styled(fmt::emphasis::faint);
-    const fmt::text_style caret = styled(fmt::emphasis::bold | fmt::fg(fmt::terminal_color::red));
-
-    const char* where = site != nullptr && site->where != nullptr ? site->where : "<unknown>";
-
-    std::string when;
-    append_finish_time(when, now);
-    // Each styled run stops short of the newline: fmt closes a style after
-    // everything it formatted, and a reset past the line break leaks the style.
-    fmt::print(stderr, label, "fatal:");
-    fmt::print(stderr, head, " {}", headline);
-    fmt::print(stderr, "\n");
-    fmt::print(stderr, loc, "{}", where);
-    fmt::print(stderr, "\n");
-    if (site != nullptr && site->line != nullptr && site->line[0] != '\0') {
-        const std::string text = snippet_text(site->line);
-        print_snippet(text, site->line_no,
-                      { SnippetMark{ site->column, mark_width(site->column, site->end_column),
-                                     '^' } },
-                      loc, caret);
-    }
-    fmt::print(stderr, tag, "  note:");
-    fmt::print(stderr, body, " at {}", when);
-    fmt::print(stderr, "\n");
-    std::fflush(stderr);
-
-    rt_vcd_close();
-    rt_finishing = 1;
-    // Same reasoning as rt_oscillation_abort: no defined state to hand back, and
-    // a nonzero status distinguishes this from a clean run.
-    std::exit(1);
+    static constexpr rt_loc unknown{ "<unknown>", "", 0, 0, 0 };
+    fatal_report({ .kind     = ReportKind::Fatal,
+                   .headline = headline,
+                   .loc      = site != nullptr ? site->loc : &unknown,
+                   .notes    = { fmt::format("at {}", time_text(now)) } });
 }
 
 } // namespace rt_internal

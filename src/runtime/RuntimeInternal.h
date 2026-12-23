@@ -402,56 +402,41 @@ std::string severity_line(int32_t          level,
                           uint32_t         argc,
                           const rt_arg*    argv);
 
-// Reports already emitted, keyed by access site: the emitted "<file>:<line>:
-// <col>" string's address (one per instrumented access, stable for the run)
-// with the read/write direction folded in, so a read and a write on the same
-// line are counted apart. Scaled rather than bit-packed because a string
-// constant carries no alignment guarantee.
-extern ankerl::unordered_dense::map<uint64_t, uint32_t> g_bounds_hits;
+// ---- Located diagnostics (Reports.cpp) ----
 
-// Whether a sanitizer report may use colour: a terminal that is not `dumb`,
-// with NO_COLOR unset (https://no-color.org). Escape codes in a redirected log
-// or a test's captured stderr are corruption, not decoration. Resolved once;
-// the answer cannot change while the process runs. Cached in an atomic rather
-// than a function-local static, whose thread-safe initialization would need the
-// C++ ABI library: two threads racing the first call compute the same answer.
-inline std::atomic<int8_t> g_diag_color{ -1 };
+// What a located diagnostic calls itself: a warning is yellow, the rest red.
+enum class ReportKind : uint8_t { Warning, Error, Fatal, Internal };
 
-bool diag_color();
-
-// `s` when colour is on, plain otherwise. fmt emits no escape at all for a
-// default-constructed style, so one call site serves both.
-inline fmt::text_style styled(fmt::text_style s) {
-    return diag_color() ? s : fmt::text_style{};
-}
-
-// One run on a diagnostic's marker row: `width` copies of `ch` starting under
-// 1-based source column `column`. A mark at column 0 (nothing to point at) is
-// dropped by print_snippet.
-struct SnippetMark {
-    int32_t column;
-    size_t  width;
-    char    ch;
+// "<kind>: <headline>", `loc` and its source line under a caret, then one
+// "  note:" line per entry of `notes`.
+struct Report {
+    ReportKind               kind;
+    std::string              headline{};
+    const rt_loc*            loc = nullptr; // null: no location or source line
+    std::vector<std::string> notes{};
+    // A second span of `loc`'s line, underlined with `-`; column 0 for none.
+    int32_t under_column = 0;
+    size_t  under_width  = 0;
 };
 
-std::string snippet_text(const char* src);
+// Print `r` on stderr after the design's own buffered output.
+void              print_report(const Report& r);
+[[noreturn]] void fatal_report(const Report& r);
+// How a run-time fatal ends the run: there is no settled state to hand back to the
+// host mid-instant, so the dump is closed while the design state is still live and
+// the process exits with status 1.
+[[noreturn]] void fatal_exit();
 
-void print_snippet(const std::string& text, int32_t line_no,
-                   std::initializer_list<SnippetMark> marks, const fmt::text_style& loc,
-                   const fmt::text_style& caret);
-
-// Width of a recorded [column, end_column) source extent; 1 when the frontend
-// recorded no extent, which draws a bare caret.
-inline size_t mark_width(int32_t column, int32_t end_column) {
-    return end_column > column ? static_cast<size_t>(end_column - column) : 1;
-}
+// Reports made so far, keyed by twice the address of the access site; bounds adds
+// its write direction, so a read and a write there are counted apart.
+extern ankerl::unordered_dense::map<uint64_t, uint32_t> g_report_hits;
 
 // A diagnostic of a $readmemh / $readmemb load (LRM 21.4): `headline` says what is wrong
 // and `note` what the load did about it. An error is one the load ends on (the caller
 // returns), a warning one it goes on after. Located at the task's call (`site`, null where
 // there is none: a unit test), and quiet after a few from one site, as the other run-time
 // reports are.
-void mem_load_report(const rt_null_site* site, bool error, const std::string& headline, const std::string& note);
+void mem_load_report(const rt_loc* site, bool error, const std::string& headline, const std::string& note);
 
 // ---- Stale `ref` through a restructured container (LRM 13.5.2) ----
 
@@ -459,13 +444,6 @@ void mem_load_report(const rt_null_site* site, bool error, const std::string& he
 // run (--loose-stale-ref). Process-wide like g_system_access: the host sets it
 // once before the design runs, and the simulation thread only reads it.
 inline int g_ref_stale_warn = 0;
-
-// Dereference sites that have already warned. A stale deref inside an always
-// block re-fires on every activation, and an unbounded stream of identical
-// lines buries both the first report and the design's own output. Keyed on the
-// rt_ref_site global's address: the backend emits one per guarded dereference
-// and it is stable for the run. Only ever reached under --loose-stale-ref.
-extern ankerl::unordered_dense::set<const void*> g_ref_stale_seen;
 
 // ---- Checked heap allocation ----
 
