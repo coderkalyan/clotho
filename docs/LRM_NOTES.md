@@ -4164,6 +4164,9 @@ structures are `[n-1:0]`, and `logic [0:0]` is a vector with `a[0:0]`. Packed di
 and the variables of an unnamed procedural block are omitted, having no name to stand under.
 Against it, `$dumpvars` dumps "all the variables in the model". Deviation: they are dumped under a
 made-up name (docs/design/waveforms.md).
+- Unpacked arrays are dumped element by element, `mem[0]` and so on, which viewers can read.
+Deviation: "Unpacked arrays and automatic variables are not dumped" (21.7.5). Ruled by the
+maintainer.
 - A packed union is `reg`; unpacked unions, `string`, `chandle`, class handles and virtual
 interfaces are omitted, since only "some SystemVerilog types can be dumped". A net of a
 user-defined nettype follows its data type. Against it, `%p` can print an unpacked union.

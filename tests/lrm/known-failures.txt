@@ -601,7 +601,6 @@ bug "assignment_patterns/queue_replication_zero" #383 legal code rejected, and #
 bug "assignment_patterns/queue_replication" #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_self_reference" #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/self_reference" #489 the new values are read
-bug "assignment_patterns/illegal_lhs_real" #750 a real value in an assignment pattern target stops with an internal error
 bug "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/bitstream_dynamic_elements" #744 a bit-stream cast between two aggregate types is refused or crashes
@@ -702,7 +701,6 @@ bug "array_locator_methods/index_name_without_with" #383 legal code rejected
 bug "array_locator_methods/index_renamed_only" #383 legal code rejected
 bug "array_locator_methods/index_old_name" #504 illegal code accepted
 bug "array_ordering_and_reduction/and_real_with" #383 legal code rejected
-bug "array_ordering_and_reduction/ordering_reference" #739 sorting or reversing a queue outdates references to its elements
 bug "array_ordering_and_reduction/reduce_empty" #737 `product` and `and` of an empty array give 0
 bug "array_ordering_and_reduction/reduce_one_element" #740 a reduction of a one-element array does not return the element
 bug "array_ordering_and_reduction/sort_const" #447 methods can modify a `const ref` argument without an error
@@ -842,7 +840,6 @@ bug "math_and_bit_functions/random_net_seed" #785 `$random` accepts a seed that 
 bug "math_and_bit_functions/random_upper_limit" #822 `$random` gives -2147483648 where the draw exceeds the largest integer
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
-bug "math_and_bit_functions/random_seed_conversion" #823 `$random` or `$dist_*` with a seed that is not 32 bits crashes
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
 bug "compiler_directives/comment_is_space" #824 a comment inside `" `" text leaves no space
 bug "compiler_directives/current_line_in_usage" #825 `__LINE__` in macro text gives the first line of the usage
