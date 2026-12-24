@@ -1268,8 +1268,9 @@ bool read_text_file(const std::string& path, std::vector<char>& out) {
 }
 
 // The numbers of a $readmemh / $readmemb file, loaded into `sink` (LRM 21.4). `order` walks the
-// leaves of one of its words. The load can end early, at an address of the file outside the
-// range the task names (an error) or at a number past its end (a warning); what it loaded stays.
+// leaves of one of its words. The load can end early, at text the file shall not hold or an
+// address outside the range the task names (errors) or at a number past its end (a warning);
+// what it loaded stays.
 template<typename Sink>
 void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const LoadArgs& a) {
     const std::string& task = a.task;
@@ -1322,33 +1323,85 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
 
     const size_t n = buf.size();
     size_t       i = 0;
+
+    // LRM 21.4: the file holds white space (a carriage return being part of a newline),
+    // comments, numbers and `@` addresses, and white space or comments separate the
+    // numbers. A number or an address does not start with `_` (LRM 5.7.1). Anything else
+    // is an error that ends the load, as an address outside the range is.
+    const auto space   = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f'; };
+    const auto comment = [&](size_t k) {
+        return buf[k] == '/' && k + 1 < n && (buf[k + 1] == '/' || buf[k + 1] == '*');
+    };
+    // Whether a number or an address can end before `k`.
+    const auto ends = [&](size_t k) { return k == n || space(buf[k]) || buf[k] == '@' || comment(k); };
+    // Report the error `what` the file has at `at`.
+    const auto file_error = [&](size_t at, const std::string& what) {
+        const auto line = 1 + std::count(buf.begin(), buf.begin() + static_cast<ptrdiff_t>(at), '\n');
+        mem_load_report(a.site,
+                        true,
+                        fmt::format("{}: line {} of '{}' {}", task, line, path, what),
+                        "the load stopped there, and the words before it are loaded");
+        cut = true;
+    };
+    // The text from `at` up to white space, as a report quotes it.
+    const auto quoted = [&](size_t at) {
+        constexpr size_t limit = 32;
+        std::string      text;
+        for (size_t k = at; k < n && !space(buf[k]) && text.size() < limit; ++k) {
+            text += buf[k] >= 0x20 && buf[k] < 0x7f ? buf[k] : '?';
+        }
+        return text;
+    };
+
     while (i < n) {
         const char c = buf[i];
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v') {
+        if (space(c)) {
             ++i;
             continue;
         }
-        if (c == '/' && i + 1 < n && buf[i + 1] == '/') {
-            i += 2;
-            while (i < n && buf[i] != '\n') {
-                ++i;
+        if (comment(i)) {
+            if (buf[i + 1] == '/') {
+                i += 2;
+                while (i < n && buf[i] != '\n') {
+                    ++i;
+                }
+                continue;
             }
+            size_t k = i + 2;
+            while (k + 1 < n && !(buf[k] == '*' && buf[k + 1] == '/')) {
+                ++k;
+            }
+            if (k + 1 >= n) {
+                file_error(i, "starts a comment that does not end");
+                break;
+            }
+            i = k + 2;
             continue;
         }
-        if (c == '/' && i + 1 < n && buf[i + 1] == '*') {
-            i += 2;
-            while (i + 1 < n && !(buf[i] == '*' && buf[i + 1] == '/')) {
-                ++i;
-            }
-            i += 2;
-            continue;
-        }
+        const size_t token = i;
         if (c == '@') {
             // Address directive @hexaddr (always hex, regardless of readmemh/b).
             ++i;
             uint64_t at_bits = 0;
+            bool         fits    = true;
             NumberReader address(16, NumberReader::kDigits, { &at_bits, nullptr, nullptr, 1 });
-            i      = static_cast<size_t>(address.read(buf.data() + i, buf.data() + n) - buf.data());
+            const bool   digit = i < n && digit_value(buf[i], 16) >= 0;
+            while (digit && i < n) {
+                const bool top = at_bits >> 60 != 0; // one more digit would shift it out
+                if (!address.take(buf[i])) {
+                    break;
+                }
+                fits = fits && (!top || buf[i] == '_');
+                ++i;
+            }
+            if (!digit || !ends(i)) {
+                file_error(token, fmt::format("holds '{}', which is no address", quoted(token)));
+                break;
+            }
+            if (!fits) {
+                file_error(token, fmt::format("holds the address '{}', which does not fit in 64 bits", quoted(token)));
+                break;
+            }
             saw_at = true;
             // The address has to lie in the range the task names (LRM 21.4); one outside it
             // ends the load, and what was loaded before it stays.
@@ -1368,12 +1421,11 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             order.restart();
             continue;
         }
-        const size_t token = i;
         NumberReader number(a.hex ? 16 : 2, NumberReader::kUnknown, { must.data(), may.data(), z.data(), words });
         i = static_cast<size_t>(number.read(buf.data() + i, buf.data() + n) - buf.data());
-        if (number.digits() == 0) {
-            i = std::max(i, token + 1); // an unrecognized character; skip it and continue
-            continue;
+        if (number.digits() == 0 || buf[token] == '_' || !ends(i)) {
+            file_error(token, fmt::format("holds '{}', which is no number, address or comment", quoted(token)));
+            break;
         }
         ++numbers;
         if ((dir > 0 && addr > end) || (dir < 0 && addr < end)) {
