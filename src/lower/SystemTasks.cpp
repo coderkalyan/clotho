@@ -1315,9 +1315,11 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         }
         return b.select(valid, int1, int0, l);
     }
-    // Class handles, interface class handles and chandles are type incompatible with
-    // all other types (LRM 6.22.5), so such a cast fails (6.24.2).
-    if ((st.isClass() || st.isCHandle() || st.isNull()) && !dt.isAssignmentCompatible(st)) {
+    // A cast between types that are not cast compatible (LRM 6.22.4), or for
+    // aggregates not assignment compatible, is invalid and fails (6.24.2).
+    const bool compatible =
+      dt.isSingular() && st.isSingular() ? dt.isCastCompatible(st) : dt.isAssignmentCompatible(st);
+    if (!compatible) {
         lower_expr(src_expr, b); // evaluated for its side effects
         if (task_form) {
             emit_cast_fatal(call, b, l);
