@@ -1,9 +1,9 @@
 #pragma once
 
-// HIR: the instructions that say what the source means. Lowering builds them
-// (hir/Builder.h), one body at a time, and Builder::finish() converts the body to MIR
-// (ir/Ir.h). HIR has its own opcode type, hir::Inst::Tag; an ir::Inst::Tag is not one, nor
-// the reverse. Everything else a body holds, from Index to the payload records, is ir's.
+// The IR lowering builds (hir/Builder.h), one body at a time. Builder::finish() converts the
+// body to MIR (ir/Ir.h), the IR every analysis and the backend read, so no HIR outlives the
+// lowering of its body. hir::Inst::Tag and ir::Inst::Tag are distinct types; everything else
+// a body holds, from Index to the payload records, is ir's.
 
 #include <algorithm>
 #include <type_traits>

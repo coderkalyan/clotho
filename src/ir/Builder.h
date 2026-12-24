@@ -1,10 +1,9 @@
 #pragma once
 
 // Process IR construction. A Builder owns the growable build-time storage
-// (instruction columns + extra side-table) of one body, of one of the two IRs: MIR
-// (ir::Builder, below), which says what the machine does, and HIR (hir/Builder.h),
-// which says what the source means and which lowering builds. BasicBuilder holds what
-// they share. Either produces an immutable `Ir` via finish(), and is spent after it.
+// (instruction columns + extra side-table) of one body. BasicBuilder is what the builders
+// of MIR (ir::Builder, below) and HIR (hir/Builder.h) share. Either produces an immutable
+// `Ir` via finish(), and is spent after it.
 //
 // Structured control flow: instructions accumulate into the current region.
 // open_region()/close_region() bracket a nested body (e.g. a cond branch);
