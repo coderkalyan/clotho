@@ -423,7 +423,7 @@ TEST_CASE("$value$plusargs: underscores and unknown digits") {
     CHECK(value("h", "1_0") == "0000000000010000\n");
     CHECK(value("x", "ff") == "0000000011111111\n");
     CHECK(value("o", "17x") == "0000000001111xxx\n");
-    CHECK(value("d", "_") == "0000000000000000\n");
+    CHECK(value("d", "_") == "xxxxxxxxxxxxxxxx\n");
     CHECK(value("h", "1x") == "000000000001xxxx\n");
     CHECK(value("h", "x") == "000000000000xxxx\n");
     CHECK(value("b", "1z?") == "00000000000001zz\n");
@@ -514,39 +514,6 @@ TEST_CASE("$value$plusargs: non-literal user_string is rejected") {
         endmodule
     )");
     CHECK(diag.find("string literal") != std::string::npos);
-}
-
-// %e/%f/%g need real support (the same gap as $fscanf/$sscanf's own
-// %f/%e/%g) — loud frontend failure.
-TEST_CASE("$value$plusargs: real conversion is rejected") {
-    const std::string diag = reject(R"(
-        module m;
-            real f;
-            initial void'($value$plusargs("FREQ=%f", f));
-        endmodule
-    )");
-    CHECK(diag.find("not supported") != std::string::npos);
-}
-
-// The other half of the same gap, and the one that used to be SILENT: with
-// %e/%f/%g refused above, an integral conversion was the only way to name a real
-// destination, and it wrote the parsed bit pattern into the double's storage --
-// `+V=12` with %d read back as 0.000000, no diagnostic. Refused now.
-TEST_CASE("$value$plusargs: an integral conversion into a real is rejected") {
-    for (const char* conv : { "%d", "%o", "%h", "%b", "%s" }) {
-        const std::string src = std::string("module m;\n"
-                                            "  real f;\n"
-                                            "  shortreal g;\n"
-                                            "  initial begin\n"
-                                            "    void'($value$plusargs(\"V=") +
-                                 conv + "\", f));\n  end\nendmodule\n";
-        CHECK_MESSAGE(reject(src).find("into a real variable is not supported") != std::string::npos, conv);
-    }
-    CHECK(reject("module m;\n"
-                 "  shortreal g;\n"
-                 "  initial void'($value$plusargs(\"V=%d\", g));\n"
-                 "endmodule\n")
-            .find("into a real variable is not supported") != std::string::npos);
 }
 
 TEST_CASE("$value$plusargs: %s into a part-select is rejected") {

@@ -1417,7 +1417,11 @@ private:
     struct StringDest {
         llvm::Value* str;
     };
-    using TaskDest = std::variant<VectorDest, StringDest>;
+    struct RealDest {
+        llvm::Value* real; // a double, or a float when `width` is 32
+        uint32_t     width;
+    };
+    using TaskDest = std::variant<VectorDest, StringDest, RealDest>;
     TaskDest task_dest(Index i);
 
     void store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst);

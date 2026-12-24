@@ -449,60 +449,22 @@ double strtod_c(const char* s) {
 #endif
 }
 
-// The value of the longest prefix of [first, last) that is a real number:
-// [+|-]digits[.digits][e[+|-]digits], where the digits on one side of the point may be
-// missing and an underscore may follow a digit. 0.0 when there is none, or when its value
-// overflows or underflows to zero. The conversion is the C library's, given only the accepted
-// prefix: strtod alone would read "0x10" as hex and "inf" as infinity.
-double parse_double(const char* first, const char* last) {
-    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
-    // Past the digits at `q`, each of which underscores may follow.
-    const auto digits_at = [&](const char* q) {
-        if (q < last && digit(*q)) {
-            while (q < last && (digit(*q) || *q == '_')) {
-                ++q;
-            }
-        }
-        return q;
-    };
-    const char* p = first;
-    if (p < last && (*p == '+' || *p == '-')) {
-        ++p;
-    }
-    const char* end    = digits_at(p);
-    bool        digits = end != p;
-    if (end < last && *end == '.') {
-        const char* const fraction = end + 1;
-        end                        = digits_at(fraction);
-        digits                     = digits || end != fraction;
-    }
-    if (!digits) {
-        return 0.0;
-    }
-    if (end < last && (*end | 0x20) == 'e') {
-        const char* x = end + 1;
-        if (x < last && (*x == '+' || *x == '-')) {
-            ++x;
-        }
-        if (x < last && digit(*x)) {
-            end = digits_at(x);
-        }
-    }
-    const size_t len = static_cast<size_t>(end - first);
-    char         small[64];
-    char*        buf = len < sizeof(small) ? small : static_cast<char*>(std::malloc(len + 1));
-    *std::remove_copy(first, end, buf, '_') = '\0';
-    errno              = 0;
-    const double v     = strtod_c(buf);
-    const bool   range = errno == ERANGE;
-    if (buf != small) {
-        std::free(buf);
-    }
-    // ERANGE is also set for a subnormal result, which stands.
-    return range && (v == 0.0 || std::isinf(v)) ? 0.0 : v;
-}
-
 } // namespace
+
+// The value of [first, last), which is a number that RealReader took: the nearest real, or an
+// infinity when it is out of range. The conversion is the C library's.
+double rt_internal::text_to_real(const char* first, const char* last) {
+    const auto  len = static_cast<size_t>(last - first);
+    char        small[64];
+    std::string large;
+    char*       buf = small;
+    if (len >= sizeof(small)) {
+        large.resize(len + 1);
+        buf = large.data();
+    }
+    *std::remove_copy(first, last, buf, '_') = '\0';
+    return strtod_c(buf);
+}
 
 extern "C" int32_t rt_string_atoi(const rt_string* s) {
     return str_atoi_base(s, 10);
@@ -525,7 +487,13 @@ extern "C" double rt_string_atoreal(const rt_string* s) {
     while (p < end && scan_ws(static_cast<unsigned char>(*p))) {
         ++p;
     }
-    return parse_double(p, end);
+    RealReader  number(/*underscores=*/true);
+    for (const char* q = p; q < end && number.take(static_cast<unsigned char>(*q)); ++q) {
+    }
+    // A value out of range is 0, as text with no number is.
+    const double v = number.number() ? text_to_real(p, p + *number.number()) : 0.0;
+
+    return std::isinf(v) ? 0.0 : v;
 }
 
 extern "C" void rt_string_itoa(rt_string* dst, int32_t i, const rt_alloc_site* site) {

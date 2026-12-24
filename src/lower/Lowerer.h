@@ -5003,6 +5003,8 @@ private:
 
     ir::Ref value_temp_type(const Expression& actual);
 
+    void check_scan_target(std::string_view task, char conv, const slang::ast::Type& type);
+
     ir::Ref text_temp_type(const Expression& actual);
 
     ir::Index lower_fgets(const Expression& actual, const Expression& fd_arg, hir::Builder& b, ir::SourceLoc l);
