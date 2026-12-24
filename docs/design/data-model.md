@@ -92,19 +92,6 @@ stores only a valid result, and `$sscanf`, `$fscanf`, `$value$plusargs`, `$fgets
 A `ref` argument is the one holder of an address past an operation. It checks that
 the container has not changed shape since it was bound.
 
-### Selects
-
-A select with a constant index is resolved at compile time. A select with a
-run-time index checks the index first and, when it is valid, does the same
-access a constant index would.
-
-An invalid index (out of range, or with x or z bits) must never reach memory:
-reading such an element gives its default value and writing it does nothing (LRM
-7.4.5). The code generator enforces this with a type. A select that may be
-invalid produces a `Guarded` place (`src/ir/llvm/LValue.h`), whose address can
-only be used through helpers that check the index first, so code that forgets
-the check does not compile.
-
 ## Structs, arrays and unions
 
 An unpacked struct or array is stored as a nested record that mirrors its type:

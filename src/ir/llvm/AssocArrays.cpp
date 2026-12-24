@@ -112,7 +112,7 @@ std::pair<llvm::Value*, llvm::Value*> BodyEmitter::normalize_integral_key(llvm::
 // `callee` with an index among its arguments. A call that encodes one can use a copy of the
 // encoder made for its key type.
 llvm::CallInst* BodyEmitter::key_call(const AssocKey& key, llvm::FunctionCallee callee, llvm::ArrayRef<llvm::Value*> args) {
-    return key.raw ? engine_call(callee, args) : b_.CreateCall(callee, args);
+    return engine_call(callee, args);
 }
 
 BodyEmitter::AssocKey BodyEmitter::raw_key(const Guarded& key_lv, Ref key_type) {
@@ -254,20 +254,20 @@ void BodyEmitter::lower_assoc_delete_key(Index i) {
 // LRM 7.9.2, 7.9.11. Keeps the pattern default.
 void BodyEmitter::lower_assoc_delete_all(Index i) {
     const Guarded map = place(ir_->payload(i).op_type.op, Access::Existing);
-    b_.CreateCall(RUNTIME_FN(rt_assoc_delete_all),
-                  { lv_handle_ptr(map, HandleUse::Mutate), design_.elem_ops_global(map.type) });
+    engine_call(RUNTIME_FN(rt_assoc_delete_all),
+                { lv_handle_ptr(map, HandleUse::Mutate), design_.elem_ops_global(map.type) });
 }
 
 void BodyEmitter::lower_assoc_copy(Index i) {
     const auto& p  = ir_->payload(i).op_extra;
     const auto  aa = ir_->extra_data<AssocArg>(p.extra);
     const Guarded dst = place(p.op, Access::Create);
+    engine_call(RUNTIME_FN(rt_assoc_assign),
+                { lv_handle_ptr(dst, HandleUse::Mutate),
+                  container_ptr(place(aa.arg, Access::Read), dst.type, HandleUse::Read),
+                  design_.elem_ops_global(dst.type),
+                  alloc_site_global(loc_text(i), "associative array") });
     emit_gc_container_barrier(dst);
-    b_.CreateCall(RUNTIME_FN(rt_assoc_assign),
-                  { lv_handle_ptr(dst, HandleUse::Mutate),
-                    container_ptr(place(aa.arg, Access::Read), dst.type, HandleUse::Read),
-                    design_.elem_ops_global(dst.type),
-                    alloc_site_global(loc_text(i), "associative array") });
 }
 
 // LRM 7.9.3, 7.9.4.
