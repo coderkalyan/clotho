@@ -892,6 +892,9 @@ void Lowerer::init_global_scope_signals(const Scope& scope) {
 // cross-region variables and nets are scheduled for wake up in the active
 // region set" is then just the ordinary wake path.
 void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
+    // The first port that only the missing --allow-port-coercion refuses. Raised once
+    // every port has passed, so a port that cannot be coerced is reported as that.
+    std::optional<std::pair<slang::SourceRange, std::string>> needs_flag;
     for (const PortConnection* pc : inst.getPortConnections()) {
         if (pc->port.kind != SymbolKind::Port) {
             continue;
@@ -926,15 +929,10 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         if (coerced) {
             const bool input       = p.direction == slang::ast::ArgumentDirection::In;
             cur_range_             = input ? slang::SourceRange{ p.location, p.location } : expr->sourceRange;
-            const std::string port = std::string(input ? "input" : "output") + " port '" +
-                                     std::string(p.name.empty() ? p.internalSymbol->name : p.name) + "'";
-            if (!allow_port_coercion_) {
-                disabled(port +
-                         (input ? " is driven from inside the module"
-                                : " is read inside the module while its net has other drivers") +
-                         "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); pass "
-                         "--allow-port-coercion to coerce it");
-            }
+            const std::string why  = std::string(input ? "input" : "output") + " port '" +
+                                     std::string(p.name.empty() ? p.internalSymbol->name : p.name) + "'" +
+                                     (input ? " is driven from inside the module"
+                                            : " is read inside the module while its net has other drivers");
             const Expression& c =
               expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;
             // TODO: coercing a port connected to a select, a concatenation or an
@@ -943,14 +941,17 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
             if ((c.kind != ExpressionKind::NamedValue && c.kind != ExpressionKind::HierarchicalValue) ||
                 p.getInternalExpr() != nullptr || !c.type->isIntegral() ||
                 c.type->getBitWidth() != p.getType().getBitWidth()) {
-                unsupported(
-                  port + " needs coercion to inout (LRM 23.3.3.1), which is only supported for a port connected to a "
-                         "whole net of the same width");
+                unsupported(why + ", so it needs coercion to inout (LRM 23.3.3.1), which is only supported for a port "
+                                  "connected to a whole net of the same width");
             }
             if (canonical_value_symbol(c.as<ValueExpressionBase>().symbol).kind != SymbolKind::Net) {
-                unsupported(port +
-                            " needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected to an inout "
-                            "port (LRM 23.3.3.2)");
+                unsupported(why + ", so it needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected "
+                                  "to an inout port (LRM 23.3.3.2)");
+            }
+            if (!allow_port_coercion_ && !needs_flag) {
+                needs_flag.emplace(cur_range_,
+                                   why + "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); pass "
+                                         "--allow-port-coercion to coerce it");
             }
             coerced_ports_.insert(&p);
         }
@@ -1011,6 +1012,10 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         if (p.internalSymbol->kind == SymbolKind::Net) {
             alias_syms_.try_emplace(p.internalSymbol, AliasSymbol{ scope, std::string(p.internalSymbol->name) });
         }
+    }
+    if (needs_flag) {
+        cur_range_ = needs_flag->first;
+        disabled(std::move(needs_flag->second));
     }
 }
 
