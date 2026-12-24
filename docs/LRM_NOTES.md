@@ -180,7 +180,9 @@ zero-delay glitch of the condition reports nothing, as a deferred assertion's do
 A fork child is a thread of its own and flushes its own reports. Not gated. The
 resumes from `wait fork` and `wait_order` are not flush points, as note 54 says for
 deferred assertions, but a process that holds only unique/priority reports is not
-refused them: its reports there are kept.
+refused them: its reports there are kept. A `unique` or `priority` case that takes its
+`default` matches, and has no no-match violation: 12.5.3 says of these checks that "it is
+not necessary to code a default case to trap unexpected case values".
 
 Code: `src/ir/llvm/SystemTasks.cpp` (`lower_case_viol`, `gen_global`), `src/runtime/Reports.cpp` (`rt_observed_case_violation`, `rt_observed_flush`, `rt_gen_cell_alloc`), `src/lower/Statements.cpp` (`DeferredAssertionScan`), `src/lower/Timing.cpp` (`flush_deferred_on_resume`). Tests: `tests/case_test.cpp` ("priority case: Observed-region report is stamped with the settled instant", "unique / priority report: ..."). Oracle: LRM-derived; iverilog ignores `unique` and cannot parse `unique if`.
 
@@ -192,7 +194,7 @@ matches a real selector with each label by IEEE-754 equality: `-0.0` matches
 `0.0` and a NaN matches no label. slang rejects `casez` and `casex` over a real
 selector, and Clotho keeps that rejection.
 
-Code: `src/lower/Statements.cpp` (`real_case_label_pred`). Tests: `tests/case_test.cpp` ("case with a real selector compares by value", "a real case stops the search at the first match"), `tests/real_test.cpp` ("casez / casex over a real is rejected").
+Code: `src/lower/Statements.cpp` (`real_case_label_pred`). Tests: `tests/case_test.cpp` ("case with a real selector compares by value"), `tests/real_test.cpp` ("casez / casex over a real is rejected").
 
 ## 20. Dynamic arrays, queues and associative arrays as inputs (13.5)
 
@@ -221,7 +223,7 @@ assertion reports, and they are never reported. The `disable` bumps the
 procedure's report generation exactly as an activation start does, which makes
 every queued report stale.
 
-Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("disable of a procedure's outermost block drops its deferred reports").
+Code: `src/ir/Ir.h` (`DeferFlush`). Tests: `tests/loop_test.cpp` ("a fork child's disable of the outermost block drops its deferred reports"), `tests/lrm/disable/deferred_outermost`.
 
 ## 23. One verdict per assertion attempt (16.12.1)
 
@@ -499,7 +501,7 @@ Any other function behaves identically with a fresh cell per call and keeps it.
 iverilog 13 and Verilator 5.050 reset the variable on every call (iverilog keeps a
 queue return value and resets an `int`), so neither is followed.
 
-Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref`, `build_function`), `src/lower/Scans.cpp` (`static_return_needs_storage`). Tests: `tests/function_test.cpp` ("the implicit return variable of a static function keeps its value between calls" and the tests after it).
+Code: `src/lower/Subroutines.cpp` (`declare_static_return`, `implicit_return_ref`, `build_function`), `src/lower/Scans.cpp` (`static_return_needs_storage`). Tests: `tests/lrm/functions` (`static_return_retained`, `automatic_return_fresh`, `return_keeps_variable`, `constant_no_carryover`).
 
 ## 43. Port coercion to inout (23.3.3.1)
 
@@ -551,9 +553,8 @@ Code: slang's parameter elaboration (no Clotho code). Tests: `tests/unbased_test
 ## 46. `disable` of a block a process has already left (9.6.2, 12.8)
 
 A process that leaves a named block by `break`, `continue` or `return` is no
-longer in it. A later `disable` of that block terminates nothing: 9.6.2 ends "the
-activity of a task or a named block", and the block has none. The process keeps
-running where it is. iverilog 13 still counts the process as inside the block,
+longer in it. A later `disable` of that block does not affect it: the process keeps
+running where it is. Processes forked in the block that still run are ended (note 93). iverilog 13 still counts the process as inside the block,
 aborts whatever it is waiting on, and resumes it after the block, so a loop left by
 `break` runs again. Clotho follows the LRM.
 
@@ -1343,3 +1344,63 @@ Not implemented for a constant expression, such as a `localparam`, which slang e
 other rules (#387).
 
 Decided by the project owner. Code: `src/runtime/Strings.cpp` (`parse_double`, `rt_string_atoreal`). Tests: `tests/string_test.cpp` ("atoreal reads the real number a string begins with", "atoreal ignores underscores after a digit").
+
+## 90. A condition with a 1 bit and x or z bits (12.4, 11.4.5)
+
+A condition is true when any bit is 1, whatever the others are: `if (4'b1x00)` is true, `if (4'b0x00)`
+is false. 12.4 says that `if (e)` and `if (e != 0)` "express the same logic", and by 11.4.5 a
+comparison is x only when "the relation is ambiguous". The same holds for `while`, `do`...`while`, `for`,
+`wait` and `iff`. Against it, 12.4 asks for "a nonzero known value".
+
+Decided by the project owner. Tests: `tests/lrm/selection_statements/if_unknown`,
+`tests/lrm/loops/while_condition_value`.
+
+## 91. What a `case` evaluates after a match (12.5, 12.5.3, 12.5.4)
+
+A plain case, a `priority` case and a `case ... inside` evaluate and compare one item expression at
+a time and stop at the first match, so later expressions of the same comma list are not evaluated
+either. 12.5 ends "the linear search" there, and 12.5.3 makes continuing a rule of `unique` and
+`unique0` alone. Against it, "evaluated and then compared" can mean that everything is evaluated
+first; and for `inside`, 11.3.5 does not list the operator among those that skip an operand.
+
+Decided by the project owner. Clotho does not follow it yet (#412). Tests:
+`tests/lrm/selection_statements/case_stop_after_match`, `case_inside_stop_after_match`,
+`case_stop_after_match_types`.
+
+## 92. Real and partly unknown `repeat` counts (12.7.2, 6.12.1)
+
+A real count is legal and is rounded to the nearest integer, halves away from zero, as 6.12.1
+converts reals: `repeat (2.5)` runs three times. A count with any x or z bit is unknown and runs the
+body zero times.
+
+Decided by the project owner. Tests: `tests/lrm/loops/repeat_real_count`,
+`repeat_no_iterations`.
+
+## 93. What `disable` ends besides the process in the block (9.6.2, 9.6.3, 9.3.3, 6.21)
+
+An activity belongs to every named block and task activation it was started in until it ends, and
+`disable` ends all activity that belongs to what it names. So `fork : f ... join_any disable f;` ends
+the branches that still run, and disabling a task that has returned ends the children it left. It
+also ends a child forked by a task the block called, whether or not that task has returned. A
+process that has left the block is not affected. Against it, 9.6.2 gives a `disable` no effect when
+"the block is not currently executing", and 9.6.3 says it "uses the static, syntactical information
+of the disabled block".
+
+Clotho refuses to disable a block or task that calls a subroutine that forks (docs/TODO.md).
+
+Decided by the project owner. Tests: `tests/lrm/disable` (`finished_fork_children`,
+`finished_block_children`, `finished_task_children`, `block_returned_task_children`).
+
+## 94. What a continuous assignment waits on (10.3, 10.3.2, 4.9.1, 11.5)
+
+A continuous assignment is evaluated again when anything its right-hand side reads changes,
+including a variable read only inside a function it calls, and in functions that one calls; a
+function's own local variables do not count. 10.3 has the assignment occur "whenever the value of
+the right-hand side changes", and by 10.3.2 and 11.5 a function call is an operand. Against it, 4.9.1
+makes the process sensitive to "the source elements in the expression", and 9.2.2.2.2 gives
+sensitivity to a function's body to `always_comb` alone. A procedural `assign` and a `force` do the
+same, as 10.6 treats them "just as a continuous assignment". `always @*` waits only on the arguments
+(9.2.2.2.2). iverilog 13 waits only on the names in the expression.
+
+Decided by the project owner. Clotho does not follow it yet (#449). Tests:
+`tests/lrm/functions/continuous_assign_reads`, `force_reads_function`.

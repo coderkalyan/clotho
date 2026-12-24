@@ -1,0 +1,12 @@
+array pattern 4 5 6
+array call 7 8 9
+array pop 1 2 3
+struct pattern 3 4
+struct call 1 2
+struct pop 5 6
+struct with string pattern 7 hello
+struct with string call 7 hello
+struct with string pop 9 world
+string array variable hi there
+struct variable first 1 2
+struct variable second 1 2

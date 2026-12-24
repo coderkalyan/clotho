@@ -1,0 +1,6 @@
+argument changed: always @* 22
+argument changed: always_comb 22
+other changed: always @* 22
+other changed: always_comb 23
+argument changed again: always @* 43
+argument changed again: always_comb 43

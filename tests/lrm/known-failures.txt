@@ -1,0 +1,84 @@
+# Designs of the LRM suites that Clotho fails. Read by tests/lrm_test.cpp: a listed design
+# must fail, so the fix deletes its entry.
+#
+# One entry per line: <category> "<feature>/<name>" <where it is tracked> <what goes wrong>
+#
+#   refused  Clotho does not implement something the design uses, and must say so.
+#   bug      Anything else: wrong output, a crash, or illegal code accepted.
+#
+# It is tracked by an issue, "#<number>", or by an entry of docs/TODO.md, "TODO: <entry>".
+
+bug "selection_statements/case_inside_stop_after_match" #412 the rest of an item list is evaluated after a match
+bug "selection_statements/case_stop_after_match" #412 the rest of an item list is evaluated after a match
+bug "selection_statements/case_stop_after_match_types" #412 the rest of an item list is evaluated after a match
+bug "loops/break_foreach_multidimensional" #409 `break` leaves only the inner loop
+bug "loops/for_type_reference_without_var" #418 illegal code accepted
+bug "loops/foreach_int_max_bound" #410 the loop never ends
+bug "loops/foreach_selected_array" #418 illegal code accepted
+bug "loops/foreach_too_many_variables" #411 internal error instead of an error in the design
+bug "loops/repeat_in_constant_functions" #446 a real count crashes the compiler, and #383 a negative one is refused
+bug "disable/concurrent_outermost" #414 a pending assertion instance is not cleared
+bug "disable/concurrent_specific" #414 a pending assertion instance is not cleared
+bug "disable/task_disables_calling_block" #415 the task runs on
+bug "disable/upward_name" #416 the name is not found
+bug "functions/background_static_formal" #175 the formals or result of a static subroutine are not static
+bug "functions/constant_default_not_constant" #417 illegal code accepted
+bug "functions/constant_hierarchical_call" #417 illegal code accepted
+bug "functions/constant_inner_constant_context" #417 illegal code accepted
+bug "functions/constant_schedules_event" #417 illegal code accepted
+bug "functions/kill_own_process" #256 the caller runs on
+bug "functions/output_formal_storage" #175 the formals or result of a static subroutine are not static
+bug "functions/same_name_inside_void" #418 illegal code accepted
+bug "functions/static_init_block_no_keyword" #419 illegal code accepted, with a warning
+bug "functions/continuous_assign_reads" #449 a variable read only inside a called function is ignored
+bug "functions/force_reads_function" #449 a variable read only inside a called function is ignored
+bug "functions/static_init_function_no_keyword" #419 illegal code accepted, with a warning
+bug "functions/static_recursion_shared" #175 the formals or result of a static subroutine are not static
+bug "tasks_and_arguments/outdated_associative_delete" #118 the run stops when the container changes
+bug "tasks_and_arguments/outdated_dynamic_assignment" #118 the run stops when the container changes
+bug "tasks_and_arguments/outdated_dynamic_delete" #118 the run stops when the container changes
+bug "tasks_and_arguments/outdated_dynamic_resize" #118 the run stops when the container changes
+bug "tasks_and_arguments/outdated_queue_assignment" #118 the run stops when the container changes
+bug "tasks_and_arguments/outdated_queue_pop" #118 the run stops when the container changes
+bug "tasks_and_arguments/ref_legal_actuals" #420 a write to a container element wakes its waiter when the call returns
+bug "tasks_and_arguments/ref_queue_element_kept" #118 the run stops when the container changes
+bug "tasks_and_arguments/static_output_retained" #175 the formals or result of a static subroutine are not static
+bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or result of a static subroutine are not static
+bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or result of a static subroutine are not static
+bug "tasks_and_arguments/const_ref_delete" #447 illegal code accepted
+bug "tasks_and_arguments/const_ref_push_back" #447 illegal code accepted
+bug "tasks_and_arguments/const_ref_putc" #447 illegal code accepted
+bug "tasks_and_arguments/const_ref_sort" #447 illegal code accepted
+bug "final_procedures/finish_in_final" #413 the other final procedures still run
+
+refused "selection_statements/case_inside_array" #425 array as an item
+refused "selection_statements/report_flush_deferred_same_process" TODO: Deferred immediate assertion reports: `$display` as the action
+refused "selection_statements/violation_reports_off" TODO: Assertion control state for every assertion kind: `$assertcontrol` of violation reports
+refused "disable/block_called_task_children" TODO: Abort of a call chain suspended in, or owned by, another frame: the target can wait or fork in a task it calls
+refused "disable/block_calling_task" TODO: Abort of a call chain suspended in, or owned by, another frame: the target can wait or fork in a task it calls
+refused "disable/block_returned_task_children" TODO: Abort of a call chain suspended in, or owned by, another frame: the target can wait or fork in a task it calls
+refused "disable/deferred_inner_block" TODO: Deferred immediate assertion reports: `$display` as the action, or `disable` of one assertion
+refused "disable/deferred_inner_wait" TODO: Deferred immediate assertion reports: `$display` as the action, or `disable` of one assertion
+refused "disable/deferred_outermost" TODO: Deferred immediate assertion reports: `$display` as the action, or `disable` of one assertion
+refused "disable/deferred_outermost_inside" TODO: Deferred immediate assertion reports: `$display` as the action, or `disable` of one assertion
+refused "disable/deferred_specific" TODO: Deferred immediate assertion reports: `$display` as the action, or `disable` of one assertion
+refused "disable/deferred_task" TODO: Deferred immediate assertion reports: `$display` as the action, or `disable` of one assertion
+refused "disable/forkjoin_task_interface" #426 `extern forkjoin`
+refused "disable/forkjoin_task_module" #426 `extern forkjoin`
+refused "disable/task_chain" TODO: Abort of a call chain suspended in, or owned by, another frame: the target can wait or fork in a task it calls
+refused "functions/background_time_controls" TODO: `expect` statement beyond one plain property per process: `expect` in a function
+refused "functions/call_result_select" #424 select of a call
+refused "functions/name_outside_is_scope" #73 hierarchical name of a local
+refused "functions/static_init_before_call" #73 hierarchical name of a local
+refused "functions/static_procedural_assign" TODO: Force and procedural continuous assignment beyond a whole variable or net: `assign` of a static variable of a block
+refused "tasks_and_arguments/assign_from_automatic_task" TODO: Force and procedural continuous assignment beyond a whole variable or net: `force` or `assign` in a task
+refused "tasks_and_arguments/default_ignores_formals" #421 the default argument is refused
+refused "tasks_and_arguments/force_outlives_task" TODO: Force and procedural continuous assignment beyond a whole variable or net: `force` or `assign` in a task
+refused "tasks_and_arguments/output_to_concatenation" #422 concatenation as an output actual
+refused "tasks_and_arguments/ref_event_control" TODO: Event control that knows which term woke it: event control on a formal
+refused "tasks_and_arguments/ref_in_fork_join" #143 `ref` argument used in a `fork ... join`
+refused "tasks_and_arguments/ref_static_carries_over" #423 nonblocking assignment to a `ref static` argument
+refused "tasks_and_arguments/ref_static_in_fork_join_none" #141 `ref static` argument used in a `fork`
+refused "tasks_and_arguments/ref_static_legal_actuals" #423 nonblocking assignment to a `ref static` argument
+refused "tasks_and_arguments/ref_static_nonblocking" #423 nonblocking assignment to a `ref static` argument
+refused "tasks_and_arguments/static_item_hierarchical" #73 hierarchical name of a local
