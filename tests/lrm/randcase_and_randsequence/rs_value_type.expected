@@ -1,0 +1,8 @@
+4 bits: 0101
+100 bits: 1x01 01x1
+real: 1.50
+string: data
+handle: 1
+struct: 6 six
+queue 1: 1 elements, last 11
+queue 2: 2 elements, last 22

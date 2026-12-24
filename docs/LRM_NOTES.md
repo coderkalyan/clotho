@@ -275,8 +275,9 @@ Code: `src/runtime/Random.cpp` (`rt_urandom_seed`). Tests: `tests/sysfunc_test.c
 
 18.16 forms the weight sum with unsigned addition at the widest weight's
 precision. Clotho applies that literally, so a sum that does not fit wraps
-(`8'd200 + 8'd100` is 44 in 8 bits, and the first branch always wins), and an
-all-zero sum takes no branch. The same holds past 32 bits: `64'hFFFF_FFFF_FFFF_FFFF
+(`8'd200 + 8'd100` is 44 in 8 bits, and the first branch always wins). "If all randcase_items
+specify zero weights, then no branch is taken" (18.16), so a sum that wraps to zero takes the first
+branch with a nonzero weight. Deviation: Clotho takes no branch for such a sum. The same holds past 32 bits: `64'hFFFF_FFFF_FFFF_FFFF
 + 64'd2` is 1, and a negative `longint` weight is its unsigned value.
 
 The draw over a sum of at most 32 bits is one `$urandom_range(sum - 1, 0)`. A wider
@@ -285,10 +286,11 @@ to handle numbers greater than 32 bits") without fixing it: `ceil(width / 32)`
 `$urandom` words are stitched, masked to the bit length of `sum - 1` and redrawn
 while the result is not below the sum, which keeps the split exactly uniform. The
 draw count is then data-dependent (under two attempts on average) but a function of
-the process stream alone, so it stays thread-stable. `randsequence` rule weights
-(18.17.1) share the draw.
+the process stream alone, so it stays thread-stable. `randsequence` rule weights share the draw, but
+18.17.1 makes a probability "proportional to its specified weight" with no precision rule, so their
+sum does not wrap. Deviation: Clotho forms that sum as for `randcase`, so it wraps.
 
-Code: `src/lower/Random.cpp` (`lower_randcase`, `emit_weight_draw`). Tests: `tests/randcase_test.cpp` ("randcase sum precision is the widest weight (LRM 18.16)", "randcase sum wraps at the weight precision (LRM 18.16)", "randcase weights wider than 32 bits split by their ratio (LRM 18.16)", "randcase wide weights are unsigned and the sum wraps (LRM 18.16)"), `tests/randsequence_test.cpp` ("randsequence rule weights wider than 32 bits (LRM 18.17.1)").
+Code: `src/lower/Random.cpp` (`lower_randcase`, `emit_weight_draw`). Tests: `tests/lrm/randcase_and_randsequence` (`rc_sum_precision`, `rc_weight_unsigned`, `rc_wide_weights`), `tests/randsequence_test.cpp` ("randsequence rule weights wider than 32 bits (LRM 18.17.1)").
 
 ## 27. `$bits` of a string (20.6.2)
 
@@ -2495,3 +2497,252 @@ Ruled by the LRM judges (Inferred).
   before references to it.
 
 Ruled by the LRM judges (Inferred).
+
+## 153. Property initialization, wildcard equality and weak-reference copies (8.7, 8.12, 11.4.6)
+
+- The initializers of one class's properties run in declaration order: `int a = 1; int b = a + 1;`
+  gives 2. 10.5 calls an initializer "a special case of procedural assignment". Against it, 8.7 says
+  only that "each property defined in the class shall be initialized" and names no order.
+- Static properties of one class are initialized in declaration order too; between two classes the
+  standard gives no order, only that all "shall occur before any initial or always procedures are
+  started" (6.8, 10.5). Against it, 10.5 states no order even within a class.
+- `==?`, `!=?` and `inside` are legal on handles and compare as `==` does. 11.4.6 says the wildcard
+  operator "is equivalent to the logical equality operator" for class handles, interface class
+  handles, chandles and `null`. Against it, 8.4 lists "Only the following operators" without them.
+- A shallow copy of a `weak_reference` refers to the same object, and clearing one does not clear
+  the other. 8.12 copies "All class properties, including the internal states". Against it, 8.30.3
+  defines `get()` by the value "used to initialize the weak reference", and a copy runs no
+  constructor.
+
+Ruled by the LRM judges (Inferred).
+
+## 154. Constructors and constant properties (8.15, 8.17, 8.19)
+
+- A local variable declared before `super.new` already has its initial value there: after
+  `int t = a * 2;`, `super.new(t)` passes it. 8.15 requires the call to be the first "statement",
+  and a declaration is not one; 6.21 initializes automatic variables "on each entry to the call".
+  Against it, 8.17 runs `super.new` "before any code defined in the function is evaluated".
+- The single assignment that a `const` property allows in the constructor counts executions: one
+  assignment in each branch of an `if` is legal, and a second execution is an error. 8.19 says "the
+  assignment can only be done once". A method called from `new` may not assign it. Against it, the
+  comment in the example, "one assignment in new -> OK", can be read as counting statements.
+- Default values that `function new(default);` brings in keep the meaning they have in the
+  superclass, even if the subclass declares the same name. 8.17 gives "the same" default values, and
+  13.5.3 evaluates a default "in the scope containing the subroutine declaration". Against it, 8.17
+  forbids defaults that name a local member, which hints at textual copying.
+
+Ruled by the LRM judges (Inferred).
+
+## 155. Local and pure virtual methods, hidden names (8.18, 8.20, 8.21, 23.9)
+
+- A `local virtual` method is overridden by a subclass method of the same name, which must match it,
+  `local` included: a base method calling `f()` reaches the subclass's `f`. 8.20 says "A virtual
+  method shall override a method in all of its base classes". Against it, local members "are not
+  visible within subclasses" (8.18), so the two might be unrelated.
+- A name that is `local` in the base class is skipped, and the search continues outward: a subclass
+  method reading `x` finds a `$unit` `x` behind the base's `local int x`. 8.18 says these members
+  "are not visible within subclasses". `super.x` and `this.x` are errors. Against it, 8.13 makes all
+  base members part of the subclass, which suggests finding the name and reporting access.
+- `super.f()` is an error when `f` is pure virtual in the base, even if an implementation exists
+  higher up: `super` selects the base's own version, and 8.21 says a pure virtual method has no
+  implementation, unlike an empty body, "a legal, callable method". Against it, no clause states the
+  error.
+
+Ruled by the LRM judges (Inferred).
+
+## 156. Out-of-block methods and the class scope operator (8.23, 8.24)
+
+- An `extern` method without a body is an error, called or not: `extern` says the body "is to be
+  found outside the declaration" (8.24). Against it, 8.24 states errors for duplicates and
+  mismatches and none for a missing body.
+- A prototype and its out-of-block declaration must match by meaning: `int a` may be restated as
+  `bit signed [31:0] a`, but not renamed. 25.7 reads "exactly match" through the type matching of
+  6.22.1. Default values must be "syntactically identical", and each identifier must resolve to the
+  same declaration. Against it, 8.24 lists even an added class scope on the return type as an
+  exception.
+- The body of a nested class's method goes beside `Inner`, inside `Outer`, as `Inner::f`; writing
+  `Outer::Inner::f` outside is an error. 8.24 wants it "in the same scope as the class declaration".
+  Against it, the grammar accepts `Outer::Inner::` as a class scope outside.
+- `A::vm()` in a derived class calls `A`'s version of a virtual method: the operator "uniquely
+  identifies a member" of "a particular class" (8.23), as `super` does. Against it, 8.20 says "there
+  is only one implementation of a virtual method per class hierarchy".
+
+Ruled by the LRM judges (Inferred).
+
+## 157. Specializations and forward declarations of classes (6.18, 8.25, 8.27)
+
+- `C#(8'd1)` and `C#(8'sd1)` are different specializations of `class C #(p = 0)`, with separate
+  static members: an untyped parameter takes "the type and range of the final value" (6.20.2), and
+  signed and unsigned vectors do not match (6.22.1). Against it, 6.20.2 also says "a logic vector of
+  the same size", with no sign.
+- An ordinary class may extend a class that only `typedef class B;` has declared, if `B` is defined
+  later; a cycle is an error. 8.25 lets a typedef name be a base class if it "shall resolve to a
+  class type after elaboration". Against it, 8.26.4 requires declaration first for interface
+  classes.
+- `typedef class I;` is an error when `I` is an interface class; write `typedef interface class I;`.
+  6.18 lists the two basic types and errs on a definition that "does not conform". Against it, the
+  standard often counts an interface class as a kind of class.
+
+Ruled by the LRM judges (Inferred).
+
+## 158. Casting to and implementing interface classes (8.16, 8.20, 8.26)
+
+- `$cast` from a superclass handle to an interface class succeeds when the actual object implements
+  it. 8.26.5 allows the cast "if the actual object implements the interface class type". Against it,
+  8.16 lists "only three cases".
+- A typedef of a complete interface class may follow `implements` and `extends`: 8.26.4 bans type
+  parameters and forward typedefs, so that the class "shall be declared before it is implemented or
+  extended". Against it, A.2.2.1 asks for a class identifier.
+- On a method that only implements an interface class prototype, `:extends` is an error and
+  `:initial` is legal. 8.20 ties both to a method of a "base class" or "subclass", and from an
+  interface class "nothing is inherited" (8.26.2). Against it, 8.26.6.1 calls such a method "a valid
+  override".
+- An override may return an interface class that extends the original return type, not a class that
+  only implements it. 8.20 allows "a derived class type", and 8.13 makes derived classes
+  "extensions". Against it, 8.26.5 lets the implementing class be assigned to the original type, the
+  point of covariance.
+- In a diamond where one side redeclares a method, the joining interface class must redeclare it
+  too: 8.26.6.3 merges only the copies from "any single interface class", and here two classes
+  supply the name (8.26.6.1). Against it, one declaration already overrides the other, so nothing is
+  ambiguous.
+
+Ruled by the LRM judges (Inferred).
+
+## 159. A `randc` value that the constraints cannot take (18.4.2, 18.5.9)
+
+- The call fails when the next `randc` value leaves the `rand` variables no solution: with
+  `constraint c { x > y; }`, `randc bit [1:0] y` and `rand bit [1:0] x`, one call in four fails.
+  18.4.2 solves `randc` first, "and this can sometimes cause randomize() to fail". Constraints
+  without `rand` variables do filter the permutation. Against it, 18.3 says "If a solution exists,
+  the constraint solver shall find it".
+- A `randc` value taken in a failed call counts as used; if it were kept, every later call would
+  fail. 18.4.2 hands values out "in order on successive calls". Against it, the variable then does
+  not "cycle through all the values".
+
+Ruled by the LRM judges (Inferred).
+
+## 160. Names in an inline constraint block (8.11, 18.7)
+
+- `randomize() with () { x == 3; }` is unrestricted, as `with { ... }` is. 18.7 restricts a block
+  with a "parenthesized identifier_list", and the grammar has no empty list. Against it, `(x, y)`,
+  `(x)`, `()` suggests that nothing is listed, which would make every name local.
+- `this.y` names the randomized object's `y`, in a restricted block too; `local::this.y` names the
+  caller's. 8.11 makes `this` "the object that was used to invoke the subroutine", and 18.7.1 binds
+  names qualified by `this` "to the class of the object handle". Against it, 18.7 starts "all other
+  names" than the listed ones in the scope of the call.
+
+Ruled by the LRM judges (Inferred).
+
+## 161. Array sizes, hooks, modes and failures in `randomize` (18.4, 18.5.8, 18.6, 18.8)
+
+- The size of a dynamic array switched off as a whole by `rand_mode(0)` is not random, so a
+  constraint on it must hold already. 18.8 treats an inactive variable "the same as if it had not
+  been declared rand". Switching elements off one by one leaves the size random. Against it, the
+  call without an index affects "all the elements", and the array has no mode of its own.
+- `pre_randomize` and `post_randomize` run once per object, however many handles or rings reach it:
+  18.5.8 collects "the set of objects". Against it, 18.6.2 speaks of "all of its random object
+  members", which could count handles.
+- A `rand_mode` or `constraint_mode` changed in `pre_randomize()` applies to the call in progress:
+  the hook exists to "set preconditions before the object is randomized". Against it, Tables 18-3
+  and 18-4 say "on subsequent calls".
+- After a failed call a variable keeps the value `pre_randomize()` gave it: 18.6.3 has "random
+  variables retain their previous values" against the solver, and nothing undoes the hook. Against
+  it, to the caller the "previous values" are those before the call.
+- An object removed when `randomize` shrinks a queue gets `pre_randomize()` only, unless another
+  active handle reaches it; new null elements get neither. 18.6.2 calls each hook on the members at
+  its own time, the second "After the new random values are computed and assigned", and only
+  retained objects are randomized (18.4). Against it, the hooks look like a pair.
+
+Ruled by the LRM judges (Inferred).
+
+## 162. `std::randomize` (18.11, 18.12, A.8.2)
+
+- The parentheses may be omitted: `std::randomize with { a > 0; }`. A.8.2 and G.5 make them
+  optional. Against it, Syntax 18-11 in 18.12, the clause that defines the feature, does not make
+  them optional.
+- A false soft constraint in a call without arguments is legal and the call returns 1: 18.5.13.1
+  says a call that "only involves soft constraints" can never fail. Against it, 18.12 says a
+  constraint that "evaluates to false (0)" makes the call return 0.
+- A class handle as argument randomizes the object's variables under its constraints, with the
+  thread's generator: 18.12 "behaves exactly the same as a class randomize method", and 18.14.2
+  gives `std::randomize` to the thread. The handle is unchanged and the object's own RNG does not
+  move. Against it, 18.12 presents the function for data "that do not belong to a class".
+- A method may pass a property of its class to `std::randomize`; the class's constraints, modes and
+  hooks play no part. 18.12 takes "the variables that are visible in the scope". Against it, it
+  offers the function "instead of class member variables".
+- `local::` is legal in a scope randomize and names the scope of the call, where plain names already
+  resolve. Footnote 43 says what "shall be illegal" there and omits it. Against it, `local::` exists
+  to bypass an object's class, and there is none.
+
+Ruled by the LRM judges (Inferred).
+
+## 163. Random stability, random values and `$urandom_range` (18.3, 18.13, 18.14)
+
+- Named and empty arguments to `$urandom_range` are legal, `.minval(3), .maxval(3)` or `(0, )`:
+  18.13.2 gives a prototype, and 13.5.4 lets arguments "be bound by name". `$urandom_range(, 3)` is
+  an error, since `maxval` has no default. This holds for any system function with a prototype.
+  Against it, no clause applies prototype names to system functions.
+- A shallow copy does not advance the thread's generator: the draw of 18.14.1 seeds a new RNG, and
+  under 8.12 the RNG state is instead "copied to the new object". Against it, 18.14.1 speaks of an
+  object "created using new", and `new p` uses `new`.
+- A contained `rand` object is randomized with the outer object's generator: an object's RNG is
+  "used exclusively by its randomize() method" (18.15), and the inner method is not called. Against
+  it, 18.14.1 gives each object an RNG "for all randomization methods in the class".
+- A child thread's sequence may not be a shifted copy of its parent's or sibling's: 18.14.1 gives
+  each thread "an independent RNG", seeded "with a unique value". Against it, the algorithm is open,
+  and a shifted copy is unaffected by other threads.
+- A randomized 4-state variable never holds x or z, with `std::randomize` too: 18.3 says
+  "Constraints support only 2-state values". Against it, 18.3 allows "any value in their declared
+  range".
+
+Ruled by the LRM judges (Inferred).
+
+## 164. Weights of `randcase` and `randsequence` (18.16, 18.17.1)
+
+- A `randcase` sum that wraps to zero takes the first branch with a nonzero weight: 8'd128 and
+  8'd128 always run the first. 18.16 has "smaller random numbers correspond to the first (top)
+  weight statements", and takes no branch only if "all randcase_items specify zero weights". Against
+  it, a weight "divided by the sum" is undefined here.
+- A weight or repeat count with an x or z bit counts as zero, and so does a negative repeat count.
+  12.7.2 treats one that is "negative, unknown or high-impedance" as zero; a weight is unsigned.
+  Against it, weights must be "non-negative integral values", so an error could be argued.
+- A real weight is a compile-time error, `2.0` included: weights are "integral" (6.11.1), and a
+  weight is not an assignment that would convert it. `repeat (1.5)` of a production is an error too.
+  Against it, 6.12 lists where reals are prohibited without weights.
+- `randsequence` weights are exactly proportional, do not wrap, and are evaluated once per
+  selection: 8'd200 and 8'd100 give 2/3 and 1/3. 18.17.1 makes the probability "proportional to its
+  specified weight", with no precision rule. Against it, 18.16 is the closest relative and sets one.
+- A list without `|` is generated whatever its weight, `Q : A := 0;`, since 18.17.1 says "A weight
+  is only meaningful when assigned to alternative productions". If all alternatives weigh zero,
+  nothing is generated, as in 18.16. Against it, 18.17.1 does not cover that case.
+
+Ruled by the LRM judges (Inferred; the lone list is Text).
+
+## 165. Jumps, `case`, `rand join` and values in `randsequence` (18.17)
+
+- `break` in a code block ends the `randsequence` only, and a `continue` aimed at a loop outside it
+  is illegal. 18.17.6 has `break` force "a jump out of the randsequence block". Against it, 12.8
+  asks only that `continue` be "in a loop".
+- `case` items after the match are still evaluated: 18.17.3 says they are "all of which are
+  evaluated and compared in the order in which they are given", and follows 12.5 only "except as
+  noted". Against it, the sentence may loosely restate 12.5's rule on order.
+- `rand join` interleaves the whole elements of each chosen production list, each one step: with
+  `S2 : repeat (2) C;` the repeat stays together. 18.17.5 interleaves "to depth of 1". A code block,
+  `if`, `case`, `repeat` or nested `rand join` counts as one. Against it, length is counted in
+  "productions not yet interleaved", and a code block is not a production.
+- `rand join (1)` is legal and means 1.0, and `rand join (2)` is out of range. In an operation with
+  a real, an integral value is "converted to real" (11.3.1). Against it, "shall be a real number"
+  may mean the type.
+- A production's return value may be read anywhere later in the rule, in arguments and in `if`,
+  `case` and `repeat` expressions: 18.17.7 declares the variable "Within a rule". Before the
+  production is generated the value is undefined. Against it, 18.17.7 names only code blocks as
+  where it "can be read".
+- A typed production that ends without `return` has its type's default value, 0 for `int` and x for
+  `logic`, as an unassigned variable does (Table 6-7); 8.21 notes of a function that sets nothing,
+  "Will return 'x". Against it, 18.17.7 calls the value "undefined" for a production not generated,
+  and this one was.
+- Two productions with one name are illegal: "All production identifiers are local to the scope"
+  (18.17), and an identifier declares "only one item within a scope" (23.9). No passage speaks
+  against it.
+
+Ruled by the LRM judges (Inferred; two productions with one name is Text).

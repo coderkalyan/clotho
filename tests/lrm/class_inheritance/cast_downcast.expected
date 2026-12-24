@@ -1,0 +1,5 @@
+same class: 1 same object 1
+derived class: 1 same object 1 m 2
+task: same object 1 l 3
+equal types: 1 same object 1
+upcast: 1 same object 1
