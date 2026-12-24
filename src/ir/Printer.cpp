@@ -1014,10 +1014,11 @@ void render_signature(const InternPool& pool, const Function& f, std::ostream& o
         os << " -> ";
         render_type(pool, f.return_type, os);
     }
-    if (!f.local_types.empty()) {
+    // The formals are the first locals, listed above.
+    if (f.local_types.size() > f.param_types.size()) {
         os << ", locals [";
-        for (size_t l = 0; l < f.local_types.size(); ++l) {
-            os << (l != 0 ? ", " : "") << "l" << l << ": ";
+        for (size_t l = f.param_types.size(); l < f.local_types.size(); ++l) {
+            os << (l != f.param_types.size() ? ", " : "") << "l" << l << ": ";
             render_type(pool, f.local_types[l], os);
         }
         os << "]";
@@ -1051,17 +1052,18 @@ void render_waits(const Process& p, std::ostream& os) {
 }
 
 // The signal table's line for signal `index`, up to what only one dump says of it.
-// A constant table is printed where `tables` first meets it, and named after that.
+// With `tables`, a constant table's contents are printed where it first meets them,
+// and named after that.
 void render_signal(const InternPool& pool,
                    size_t            index,
                    const SignalInfo& s,
-                   ConstantTables&   tables,
+                   ConstantTables*   tables,
                    std::ostream&     os) {
     os << "  s" << index << ": ";
     render_type(pool, s.type, os);
     os << " " << s.name << " (" << direction_name(s.dir) << ")";
-    if (s.const_data != Ref::Invalid) {
-        const auto [first, added] = tables.try_emplace(static_cast<uint32_t>(s.const_data), index);
+    if (s.const_data != Ref::Invalid && tables != nullptr) {
+        const auto [first, added] = tables->try_emplace(static_cast<uint32_t>(s.const_data), index);
         if (added) {
             os << " = ";
             render_constant(pool, s.const_data, os);
@@ -1101,7 +1103,7 @@ void print_module(const Module& m, std::ostream& os, const LocResolver& resolve)
     ConstantTables tables;
     for (size_t i = 0; i < signals.size(); ++i) {
         const SignalInfo& s = signals[i];
-        render_signal(m.pool, i, s, tables, os);
+        render_signal(m.pool, i, s, &tables, os);
         at(s.loc);
         os << "\n";
     }
@@ -1214,7 +1216,8 @@ void print_unit(const Design& d, UnitId id, std::ostream& os) {
     ConstantTables tables;
     for (size_t i = 0; i < u.signals.size(); ++i) {
         const UnitSignal& s = u.signals[i];
-        render_signal(pool, i, s.info, tables, os);
+        // An import names another unit's table, which that unit's dump holds.
+        render_signal(pool, i, s.info, s.import == kLocal ? &tables : nullptr, os);
         if (s.import != kLocal) {
             os << " extern i" << s.import;
         } else if (!s.scoped) {
