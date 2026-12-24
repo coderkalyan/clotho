@@ -1510,6 +1510,8 @@ TEST_CASE("virtual interface: a nonblocking write to a struct member through a h
                 src.a = 11; src.b = 12; src.c = 8'h5a;
                 v1.s.b <= 7;
                 v2.s.b <= 8;
+                b.s.b  <= 9;
+                a.t.b  <= 1;
                 v1.t <= src;
                 v2.sa[1].c <= 8'h33;
                 #1 $display("s.b %0d %0d t %0d %0d %h sa %h hit %0d %0d",
@@ -1517,7 +1519,69 @@ TEST_CASE("virtual interface: a nonblocking write to a struct member through a h
             end
         endmodule
     )");
-    CHECK(out == "s.b 7 8 t 11 12 5a sa 33 hit 1 1\n");
+    CHECK(out == "s.b 7 9 t 11 12 5a sa 33 hit 1 1\n");
+}
+
+// LRM 25.9, 10.4.2, 11.5.1. Only the instances named directly have a write to some bits.
+TEST_CASE("virtual interface: a write to bits of a member and one through a handle are performed in order") {
+    CHECK(run_capture(R"(
+        interface ibus; logic [7:0] x; endinterface
+        module top;
+            ibus a(), b(), c();
+            virtual ibus v, w;
+            initial begin
+                v = b; w = c;
+                v.x <= 8'h55;
+                b.x[3:0] <= 4'h7;
+                c.x[3:0] <= 4'h7;
+                w.x <= 8'h55;
+                #1 $display("%h %h", b.x, c.x);
+            end
+        endmodule
+    )") == "57 55\n");
+}
+
+// LRM 6.20.3, 25.9. A type parameter makes one member an `int` or a struct.
+TEST_CASE("virtual interface: nonblocking writes through handles to two specializations of one interface") {
+    CHECK(run_capture(R"(
+        interface ibus #(type T = int); T m; endinterface
+        module top;
+            typedef struct { int a; logic [7:0] b; } P;
+            ibus #(int) i();
+            ibus #(P) p();
+            virtual ibus #(int) vi;
+            virtual ibus #(P) vp;
+            initial begin
+                vi = i; vp = p;
+                vi.m <= 1;
+                vp.m.a <= 2;
+                vp.m.b[3:0] <= 4'h7;
+                p.m.b <= 8'h50;
+                p.m.b[0] <= 1'b1;
+                #1 $display("%0d %0d %h", i.m, p.m.a, p.m.b);
+            end
+        endmodule
+    )") == "1 2 51\n");
+}
+
+// LRM 9.4.2, 25.9. The handle's waiter hears the instance's nonblocking updates.
+TEST_CASE("virtual interface: a nonblocking write to a struct member wakes a wait through a handle") {
+    CHECK(run_capture(R"(
+        interface ibus; typedef struct { int f; } S; S s; endinterface
+        module top;
+            ibus b();
+            virtual ibus v = b;
+            initial begin
+                wait (v.s.f == 1) $display("whole");
+                wait (v.s.f == 3) $display("part");
+            end
+            initial begin
+                #1 b.s.f <= 1;
+                #1 b.s.f[1] <= 1'b1;
+                #1 $display("end");
+            end
+        endmodule
+    )") == "whole\npart\nend\n");
 }
 
 // A whole string member written through a handle. Its type was not known to the

@@ -1,6 +1,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -11,21 +13,27 @@
 #include "ir/Module.h"
 #include "ir/llvm/LValue.h"
 #include "ir/plan/InstanceTree.h"
+#include "ir/plan/NbaPlan.h"
 #include "ir/plan/RecordLayout.h"
 #include "ir/plan/StateLayout.h"
 
 namespace clotho::ir::backend {
 
-// Struct-field-only leaves only (array-indexed leaves take the deferred path).
-struct AggLeaf {
-    std::vector<uint32_t> path;
-    llvm::StructType*     slot_ty    = nullptr;
-    uint32_t              width      = 0;
-    bool                  four_state = false;
-    bool                  has_z      = false;
-    bool                  is_string  = false;
-    uint32_t sh_mm_field = 0;
-    uint32_t sh_z_field  = 0;
+// A leaf of a signal whose nonblocking updates wait in the shadow (NbaRoute::Shadow).
+struct ShadowLeaf {
+    uint32_t              leaf = 0; // NbaPlan::leaf_of
+    Ref                   type = Ref::Invalid;
+    std::vector<uint32_t> path; // its place in SignalSlot::storage_ty; empty for a packed variable
+    llvm::StructType*     slot_ty       = nullptr;
+    uint32_t              width         = 0;
+    bool                  four_state    = false;
+    bool                  has_z         = false;
+    bool                  partial       = false; // as in NbaLeaf
+    bool                  run_time_bits = false;
+    // Fields of the shadow struct; the mask of the bits written only with run_time_bits.
+    uint32_t mm_field   = 0;
+    uint32_t z_field    = 0;
+    uint32_t mask_field = 0;
 };
 
 struct SignalSlot {
@@ -47,30 +55,21 @@ struct SignalSlot {
     bool is_real = false;
     bool     is_array   = false;
     uint32_t elem_count = 0;
-    bool     nba           = false;
-    bool     nba_partial   = false;
-    bool     nba_dyn       = false;
-    bool     nba_block     = false;
-    bool     arr_masked    = false;
+    // Its records in an array or struct queue carry a mask of the bits to write.
+    bool     rec_masked    = false;
     bool     intra_masked  = false;
     // LRM 10.4.2. Captures the resolved destination pointer and instance context at arm time.
     bool     intra_ptr     = false;
     // Above 1, each record tracks its registered trigger ids so the first trigger removes the rest.
     uint32_t intra_trigs   = 0;
-    uint32_t sh_mm_field   = 0;
-    uint32_t sh_z_field    = 0;
-    uint32_t sh_mask_field = 0;
-    // 0 for signals with no block shadow.
+    std::vector<ShadowLeaf> shadow; // by ascending leaf
+    // The signal's fields of the shadow struct are contiguous.
     uint32_t sh_first = 0;
     uint32_t sh_count = 0;
     bool is_string = false;
     // `slot_ty` is null and `width` is unused for aggregates.
-    bool                  is_agg = false;
-    std::vector<AggLeaf>  static_leaves;
-    Ref ir_type = Ref::Invalid;
-    // `mask` is a static-leaf bitset. Implies `nba` and `nba_block`.
-    bool nba_agg = false;
-    bool agg_masked = false;
+    bool is_agg    = false;
+    Ref  ir_type   = Ref::Invalid;
     bool is_dynarr = false;
     bool is_queue = false;
     bool is_assoc = false;
@@ -81,6 +80,12 @@ struct SignalSlot {
     uint32_t cflag_base = StateLayout::none;
     // LRM 25.9, 10.4.2. Every writer takes the record path so commits stay in order.
     bool vif_rec = false;
+
+    const ShadowLeaf& shadow_leaf(uint32_t leaf) const {
+        const auto it = std::ranges::lower_bound(shadow, leaf, {}, &ShadowLeaf::leaf);
+        assert(it != shadow.end() && it->leaf == leaf && "the plan stages this leaf in the shadow");
+        return *it;
+    }
 };
 
 // LRM 10.6. no_hold means ungated.
