@@ -230,3 +230,20 @@ TEST_CASE("%m in a production code block names the enclosing scope") {
         endmodule
     )") == "first top.blk\nsecond top.blk\n");
 }
+
+TEST_CASE("rand join: a slice of a fixed array for a queue output is rejected") {
+    const LowerResult r = lower_text(R"(
+module t;
+  typedef int iq[$];
+  int fa[5], i = 1;
+  initial randsequence(main)
+    main : rand join a(fa[i+:2]) b;
+    a(output iq o) : { o = '{7, 8}; };
+    b : { i = 2; };
+  endsequence
+endmodule
+)");
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostic_text().find("a fixed-size array to an output or inout dynamic array or queue formal") !=
+          std::string::npos);
+}
