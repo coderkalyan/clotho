@@ -1002,8 +1002,9 @@ Index Builder::fseek(Index fd, Index offset, Index operation, SourceLoc loc) {
     return emit({ Inst::Tag::Fseek, Inst::Payload{ .op_extra = { fd, extra } } }, loc);
 }
 
-Index Builder::fgets(Place dst, Index fd, SourceLoc loc) {
-    return emit({ Inst::Tag::Fgets, Inst::Payload{ .binary = { dst.i_, fd } } }, loc);
+Index Builder::fgets(Place dst, Index fd, uint32_t limit, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(FgetsInfo{ fd, limit });
+    return emit({ Inst::Tag::Fgets, Inst::Payload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
 Index Builder::sformat(Place dst, std::string_view fmt, std::span<const FmtArg> args, SourceLoc loc) {
@@ -1075,18 +1076,12 @@ Index Builder::fread_mem(Index fd, Place target, FreadMemInfo info, SourceLoc lo
     return emit({ Inst::Tag::FreadMem, Inst::Payload{ .op_extra = { fd, extra } } }, loc);
 }
 
-Index Builder::scanf(Index                  source,
-                     bool                   is_string,
-                     std::string_view       fmt,
-                     std::span<const Place> args,
-                     std::string_view       convs,
-                     SourceLoc              loc) {
+Index Builder::scanf(Index source, bool is_string, std::string_view fmt, std::span<const Place> args, SourceLoc loc) {
     // Order in the extra buffer: format bytes, then the output-lvalue slice, then the
-    // conversion characters, then the ScanfInfo record pointing at all three.
+    // ScanfInfo record pointing at both.
     const ExtraIndex fmt_at   = add_bytes(fmt);
     const auto       slice    = add_slice(args);
-    const ExtraIndex convs_at = add_bytes(convs);
-    const ExtraIndex extra = add_extra(ScanfInfo{ fmt_at, static_cast<uint32_t>(fmt.size()), source, slice, convs_at });
+    const ExtraIndex extra    = add_extra(ScanfInfo{ fmt_at, static_cast<uint32_t>(fmt.size()), source, slice });
 
     return emit({ is_string ? Inst::Tag::Sscanf : Inst::Tag::Fscanf, pay(&Inst::Payload::extra, extra) }, loc);
 }
