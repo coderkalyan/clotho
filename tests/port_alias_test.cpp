@@ -1,18 +1,17 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // An input or output port the child definition allows to be bound has no storage
 // of its own; the parent's signal, or a parent-owned temporary, is the storage
@@ -20,38 +19,6 @@ using namespace clotho;
 // through such ports. These cases pin what a design observes across port
 // connections of every kind. The expected outputs follow the LRM clauses each case
 // cites and are cross-checked against iverilog 13 except where noted.
-
-namespace {
-
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-} // namespace
 
 TEST_CASE("port alias: passthrough children chained between siblings and through a wrapper") {
     // LRM 23.3.3, 23.3.3.2: `assign o = i;` children feed one another, and one

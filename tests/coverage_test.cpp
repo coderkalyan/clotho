@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Refusal.h"
@@ -16,46 +17,10 @@
 #include "ir/Jit.h"
 
 using namespace clotho;
+using test::reject;
+using test::run_capture;
 
 namespace {
-
-// JIT-run a module and capture stdout (mirrors randsequence_test.cpp).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-// Confirm lowering fails loudly for an unsupported construct.
-std::string lower_error(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_FALSE(r.ok);
-    return r.diagnostic_text();
-}
 
 // Run a design with `--coverage <tmpfile>` and return the report it wrote. The
 // report is the only place bin NAMES are observable, and a name is semantics
@@ -222,7 +187,7 @@ TEST_CASE("a clocking event samples the covergroup (LRM 19.3)") {
 // model that quietly drops a coverpoint reports progress that was never made.
 
 TEST_CASE("cross coverage is refused by name (LRM 19.6)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           bit [1:0] a, b;
           covergroup cg;
@@ -236,7 +201,7 @@ TEST_CASE("cross coverage is refused by name (LRM 19.6)") {
 }
 
 TEST_CASE("transition bins are refused by name (LRM 19.5.2)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           bit [3:0] v;
           covergroup cg;
@@ -250,7 +215,7 @@ TEST_CASE("transition bins are refused by name (LRM 19.5.2)") {
 }
 
 TEST_CASE("wildcard bins are refused by name (LRM 19.5.4)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           bit [3:0] v;
           covergroup cg;
@@ -345,7 +310,7 @@ TEST_CASE("a non-constant bin bound is refused by name (LRM 19.5)") {
 }
 
 TEST_CASE("covergroup arguments are refused by name (LRM 19.3)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           int x;
           covergroup cg (ref int a);
@@ -359,7 +324,7 @@ TEST_CASE("covergroup arguments are refused by name (LRM 19.3)") {
 }
 
 TEST_CASE("a custom sample method is refused by name (LRM 19.8.1)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           covergroup cg with function sample (bit b);
              cp: coverpoint b;
@@ -377,7 +342,7 @@ TEST_CASE("a custom sample method is refused by name (LRM 19.8.1)") {
 // guard in cover_space_of; before IEEE 1800-2023, where the construct does not
 // exist, slang refuses it first.
 TEST_CASE("a real coverpoint is refused (LRM 19.5)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           real r;
           covergroup cg;
@@ -391,7 +356,7 @@ TEST_CASE("a real coverpoint is refused (LRM 19.5)") {
 }
 
 TEST_CASE("a coverpoint iff guard is refused by name (LRM 19.5)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           bit v, rst;
           covergroup cg;
@@ -408,7 +373,7 @@ TEST_CASE("a coverpoint iff guard is refused by name (LRM 19.5)") {
 // The event names a property of an object that does not exist at elaboration, so
 // it cannot become a static sensitivity.
 TEST_CASE("a coverage event on an embedded covergroup is refused (LRM 19.4)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           class C;
              bit m_z;
@@ -425,7 +390,7 @@ TEST_CASE("a coverage event on an embedded covergroup is refused (LRM 19.4)") {
 }
 
 TEST_CASE("a block-event coverage event is refused by name (LRM 19.3)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           bit [1:0] v;
           task t; #1; endtask
@@ -440,7 +405,7 @@ TEST_CASE("a block-event coverage event is refused by name (LRM 19.3)") {
 }
 
 TEST_CASE("an unsupported coverage option is refused by name (LRM 19.7)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           bit [1:0] v;
           covergroup cg;
@@ -457,7 +422,7 @@ TEST_CASE("an unsupported coverage option is refused by name (LRM 19.7)") {
 // The coverage database of LRM 19.9 has no specified format, so the four database
 // tasks stay refused rather than inventing one.
 TEST_CASE("the coverage database tasks are refused by name (LRM 19.9)") {
-    const std::string d = lower_error(R"(
+    const std::string d = reject(R"(
         module m;
           initial begin $set_coverage_db_name("cov.db"); $finish; end
         endmodule
@@ -1020,18 +985,20 @@ TEST_CASE("type_option weight, goal and comment read and assign procedurally (LR
 // 19.7.1: strobe and real_interval can only be set in the definition. merge_instances and
 // distribute_first have no implementation yet (docs/TODO.md), so assigning them is refused.
 TEST_CASE("type_option strobe and real_interval cannot be assigned procedurally (LRM 19.7.1)") {
-    CHECK(lower_error(R"(
+    CHECK(reject(R"(
         module t;
           bit x;
           covergroup cg; coverpoint x; endgroup
           initial cg::type_option.strobe = 1;
         endmodule
-    )").find("cannot be modified outside of the covergroup definition") != std::string::npos);
-    CHECK(lower_error(R"(
+    )")
+            .find("cannot be modified outside of the covergroup definition") != std::string::npos);
+    CHECK(reject(R"(
         module t;
           bit x;
           covergroup cg; coverpoint x; endgroup
           initial cg::type_option.merge_instances = 1;
         endmodule
-    )").find("type_option.merge_instances' is not supported") != std::string::npos);
+    )")
+            .find("type_option.merge_instances' is not supported") != std::string::npos);
 }

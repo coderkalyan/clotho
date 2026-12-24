@@ -12,6 +12,7 @@
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Codegen.h"
@@ -19,43 +20,9 @@
 #include "ir/llvm/RuntimeBitcode.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
-
-// JIT-run a module and capture stdout (mirrors dynamic_array_test.cpp).
-// Expectations are cross-checked against iverilog (the LRM 7.10 oracle) except
-// where noted: iverilog's 2-state queue support crashes and its `int` queue is
-// internally 4-state, so empty/out-of-range defaults use a 4-state (`logic`)
-// element for the oracle and a separate 2-state check for the LRM default.
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
 
 // The optimized LLVM IR of `source`.
 std::string emit_ir(std::string_view source) {

@@ -1,54 +1,20 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Refusal.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
-
-// JIT-run a module and capture stdout (mirrors string_test.cpp). Expectations
-// below are cross-checked against iverilog where its class support suffices;
-// iverilog 13 rejects handle comparison, nested member paths, and
-// self-references (see docs/design/classes.md).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
 
 std::string fails(std::string_view source) {
     const LowerResult r = lower_text(source);

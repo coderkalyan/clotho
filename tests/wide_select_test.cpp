@@ -27,15 +27,14 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <llvm/Support/raw_ostream.h>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "ir/Codegen.h"
 #include "ir/Jit.h"
 #include "runtime/Runtime.h"
@@ -54,27 +53,7 @@ LowerResult lower_ok(std::string_view src, bool as_written = false) {
 std::string run_capture(std::string_view source) {
     const LowerResult r = lower_ok(source);
 
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
+    return test::capture_stdout([&] { ir::run_jit(*r.module); });
 }
 
 std::string emit_ir(std::string_view source) {

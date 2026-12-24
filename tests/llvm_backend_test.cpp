@@ -28,6 +28,7 @@
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Builder.h"
@@ -36,6 +37,7 @@
 #include "ir/Module.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
 
@@ -100,39 +102,6 @@ std::string emit_raw(std::string_view source, ir::SimulationConfig config = { .l
     config.as_written = true;
     REQUIRE(ir::emit_llvm(*result.module, os, config));
     return text;
-}
-
-// JIT-run a module and return everything its initial blocks wrote to stdout.
-// The config lets a test A/B the same design across lowerings (e.g. thunk vs
-// --no-thunk) and assert byte-identical output.
-std::string run_capture(std::string_view source, ir::SimulationConfig config = {}) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, config);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
 }
 
 // Run a design and capture what it writes to stderr — used to observe the
@@ -3827,29 +3796,7 @@ namespace {
 
 // JIT-run a hand-built module and capture its stdout.
 std::string run_module(ir::Module& m) {
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(m);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
+    return test::capture_stdout([&] { ir::run_jit(m); });
 }
 
 // A 32-bit signed two-state type (int).
@@ -4542,7 +4489,6 @@ TEST_CASE("--stop-time stops before a timer at the last instant") {
     )", config);
     CHECK(out == "final at 100\n");
 }
-
 
 // `build --emit llvm` writes one file, so it must be one module: each distinct
 // module definition gets its own llvm::Module, and printing them back to back
