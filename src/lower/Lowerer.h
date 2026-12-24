@@ -4415,8 +4415,8 @@ private:
 
     std::vector<EnumMember> enum_members(const slang::ast::EnumType& et);
 
-    // An enum's name table for `enum_name`: each member's value as its must-plane
-    // bytes plus its source name. The value buffers must outlive the builder call,
+    // An enum's name table for `enum_name`: each member's value as its three
+    // planes (enum_name_table) plus its source name. The value buffers must outlive the builder call,
     // so they travel with the rows; `valbufs` is reserved up front so the spans in
     // `rows` never dangle behind a reallocation.
     struct EnumNameTable {

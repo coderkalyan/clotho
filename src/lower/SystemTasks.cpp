@@ -811,27 +811,32 @@ std::vector<Lowerer::EnumMember> Lowerer::enum_members(const slang::ast::EnumTyp
 }
 
 Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) {
-    // Each member value becomes its must-plane bytes ((width+7)/8), so a base
-    // wider than 64 bits round-trips; the runtime byte-compares.
+    // Each member value becomes three planes of (width+7)/8 bytes each, little
+    // endian: its 1 bits, its x or z bits and its z bits. The runtime
+    // byte-compares, so a value matches a member only when every x and z bit
+    // does (LRM 6.19.5.6), at any width.
     const std::vector<EnumMember> members = enum_members(et);
     const uint32_t                width   = et.bitWidth;
-    const uint32_t                vbytes  = (width + 7) / 8;
-    const uint32_t                words   = (width + 63) / 64;
+    const uint32_t                pbytes  = (width + 7) / 8;
     EnumNameTable                 tbl;
     tbl.valbufs.reserve(members.size());
     tbl.rows.reserve(members.size());
     for (const EnumMember& m : members) {
-        const slang::SVInt&   v      = m.value;
-        const uint64_t*       raw    = v.getRawPtr();
-        const bool            unk    = v.hasUnknown();
-        const uint32_t        vwords = (static_cast<uint32_t>(v.getBitWidth()) + 63) / 64;
-        std::vector<uint64_t> vplane(std::max(words, vwords), 0);
-        for (uint32_t i = 0; i < vwords; ++i) {
-            // VPI aval (must plane): value bits, with unknown bits cleared.
-            vplane[i] = unk ? (raw[i] ^ raw[vwords + i]) : raw[i];
+        const slang::SVInt&  v      = m.value;
+        const uint64_t*      raw    = v.getRawPtr();
+        const bool           unk    = v.hasUnknown();
+        const uint32_t       vwords = (static_cast<uint32_t>(v.getBitWidth()) + 63) / 64;
+        std::vector<uint8_t> vb(size_t{ 3 } * pbytes, 0);
+        for (uint32_t i = 0; i < pbytes; ++i) {
+            // slang marks an unknown bit in a second run of words, where the value
+            // bit then tells z (1) from x (0).
+            const uint32_t shift = 8 * (i % 8);
+            const auto     value = static_cast<uint8_t>(raw[i / 8] >> shift);
+            const auto     xz    = static_cast<uint8_t>(unk ? raw[vwords + i / 8] >> shift : 0);
+            vb[i]                = value & ~xz;
+            vb[pbytes + i]       = xz;
+            vb[2 * pbytes + i]   = value & xz;
         }
-        std::vector<uint8_t> vb(vbytes, 0);
-        std::memcpy(vb.data(), vplane.data(), vbytes);
         tbl.valbufs.push_back(std::move(vb));
         tbl.rows.push_back({ std::span<const uint8_t>(tbl.valbufs.back()), m.name });
     }

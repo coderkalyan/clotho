@@ -1035,9 +1035,22 @@ void BodyEmitter::lower_inst(Index i) {
             llvm::Value* vg = make_gv(blob_c->getType(), blob_c, "clotho.enum.vals");
             llvm::Value* ng = make_gv(ptr_arr, llvm::ConstantArray::get(ptr_arr, names), "clotho.enum.names");
             llvm::Value* lg = make_gv(len_arr, llvm::ConstantArray::get(len_arr, lens), "clotho.enum.lens");
-            const uint32_t spill  = plane_bytes(type_of(p.op_extra.op).width);
-            llvm::Value*   valbuf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), spill), "enum.val");
-            b_.CreateAlignedStore(must_of(p.op_extra.op), valbuf, llvm::Align(1));
+            // The value in the layout of a member row: its 1 bits, its x or z
+            // bits and its z bits, each a whole number of bytes.
+            const Plane    v      = value_of(p.op_extra.op);
+            const bool     four   = type_of(p.op_extra.op).four_state;
+            const uint32_t width  = type_of(p.op_extra.op).width;
+            const uint32_t pbytes = vbytes / 3;
+            llvm::Value*   valbuf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), vbytes), "enum.val");
+            llvm::Value*   must   = must_of(v, four);
+            llvm::Value*   planes[3]{ must,
+                                      four ? b_.CreateXor(must, may_of(v, four)) : zero(width),
+                                      four && v.z != nullptr ? v.z : zero(width) };
+            for (uint32_t k = 0; k < 3; ++k) {
+                b_.CreateAlignedStore(cast(planes[k], 8 * pbytes, false),
+                                      b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), valbuf, k * pbytes),
+                                      llvm::Align(1));
+            }
             b_.CreateCall(RUNTIME_FN(rt_enum_name),
                           { str_of(i),
                             valbuf,
@@ -1046,7 +1059,7 @@ void BodyEmitter::lower_inst(Index i) {
                             vg,
                             ng,
                             lg,
-                            b_.getInt32(type_of(p.op_extra.op).width),
+                            b_.getInt32(width),
                             b_.getInt32(info.fmt_fallback),
                             b_.getInt32(info.is_signed),
                             alloc_site_global(loc_text(i), "string") });
