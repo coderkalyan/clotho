@@ -679,7 +679,6 @@ refused "procedural_continuous_assignments/force_net_concat" TODO: `force` / `re
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
 refused "procedural_continuous_assignments/illegal_force_mixed_concat" #504 illegal code accepted
-refused "procedural_continuous_assignments/illegal_force_unpacked_struct" #502 reported as unsupported
 refused "procedural_continuous_assignments/override_intra_assignment_delay" TODO: Intra-assignment timing on a write to a `force` target
 refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/release_gate_variable" #107 a gate on a force target
@@ -754,7 +753,6 @@ refused "gates_and_switches/no_delay" TODO: Bidirectional pass switches
 refused "gates_and_switches/output_concatenation" TODO: Concatenation or part-select gate output terminal
 refused "gates_and_switches/output_element" #497 gate output in an unpacked array or structure
 refused "gates_and_switches/output_variable_member" #497 gate output in an unpacked array or structure
-refused "gates_and_switches/output_vector" #502 reported as unsupported
 refused "gates_and_switches/pull_ignored_strength" TODO: `%v` strength format
 refused "gates_and_switches/pull_overridden" TODO: `%v` strength format
 refused "gates_and_switches/pull_strength" TODO: `%v` strength format

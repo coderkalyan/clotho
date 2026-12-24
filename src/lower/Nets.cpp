@@ -2075,6 +2075,23 @@ bool selects_packed_bits(const Expression& e) {
 }
 } // namespace
 
+// LRM 10.6.2: the left-hand side of a force or release is "a reference to a singular
+// variable, a net" or a select of a net, so an unpacked aggregate is a legal target
+// only as a net.
+void Lowerer::check_force_target_singular(const Expression& lhs, const char* verb) {
+    if (lhs.type->isSingular()) {
+        return;
+    }
+    const ValueSymbol* root = lvalue_root(lhs);
+    // Through a virtual interface the root is the handle, not what is forced.
+    if (root != nullptr && canonical_value_symbol(*root).kind != SymbolKind::Net &&
+        !root->getType().getCanonicalType().isVirtualInterface()) {
+        illegal(std::string(verb) + " of an unpacked aggregate variable is illegal: the left-hand side shall be "
+                                    "\"a reference to a singular variable, a net\" or a select of a net "
+                                    "(LRM 10.6.2)");
+    }
+}
+
 void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder& b) {
     if (s.assignment.kind != ExpressionKind::Assignment) {
         internal_error("internal: a force/assign statement whose expression is not an assignment");
@@ -2086,6 +2103,7 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
         bool               is_net = false;
         const ValueSymbol* sym    = force_target(a.left(), &is_net);
         if (sym == nullptr && !stmt_force_site_.contains(&s)) {
+            check_force_target_singular(a.left(), "force");
             if (selects_packed_bits(a.left())) {
                 const ValueSymbol* root = lvalue_root(a.left());
                 const bool         net  = root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net;
@@ -2220,7 +2238,9 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
     // Variable release / deassign.
     const ValueSymbol* sym = force_target_var(lv);
     if (sym == nullptr) {
-        if (!s.isRelease && !lv.type->isSingular()) {
+        if (s.isRelease) {
+            check_force_target_singular(lv, "release");
+        } else if (!lv.type->isSingular()) {
             illegal("deassign of an unpacked aggregate is illegal: an assign procedural continuous assignment "
                     "takes \"a singular variable reference or a concatenation of variables\" (LRM 10.6.1)");
         }
@@ -2705,6 +2725,16 @@ Lowerer::GateTerm Lowerer::lower_gate_output(const Expression& conn) {
     unsupported("unsupported gate output terminal");
 }
 
+// LRM 4.9.6: "Primitive output and inout terminals shall be connected directly to 1-bit
+// nets or 1-bit structural net expressions". slang only warns of the width.
+void Lowerer::check_gate_output_width(const Expression& left) {
+    if (left.type->isIntegral() && left.type->getBitWidth() != 1) {
+        cur_range_ = left.sourceRange;
+        illegal("a primitive output terminal shall be connected to a 1-bit net or a 1-bit structural net "
+                "expression (LRM 4.9.6)");
+    }
+}
+
 // A bit of a packed net or variable reached through packed-struct members and
 // constant selects (`s.lo[0]`, `s.f[3:3]`): the region net_region_of gives a
 // multiply driven net's partial driver, when it is one bit of an integral root.
@@ -2871,6 +2901,7 @@ void Lowerer::lower_cmos_switch(const PrimitiveInstanceSymbol& gi) {
         internal_error("internal: malformed cmos/rcmos terminal list");
     }
     const Expression& left = conns[0]->as<AssignmentExpression>().left();
+    check_gate_output_width(left);
     if (cur_pass_ == Pass::Classify) {
         // Twice, deliberately: the two halves overlap on the same region, which
         // is what marks the net resolved.
@@ -3237,6 +3268,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
         // a multiply-driven net, stage into a per-driver slot so the net's
         // resolver folds it against the other drivers, else store directly.
         const Expression& left = out->as<AssignmentExpression>().left();
+        check_gate_output_width(left);
 
         // Fold the gate value into this output's own builder / process (a
         // tri-state gate drives Z, so it never forces z to x like the

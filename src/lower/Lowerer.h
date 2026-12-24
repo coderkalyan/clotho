@@ -2600,6 +2600,8 @@ private:
 
     const ValueSymbol* pca_target_var(const Expression& lhs, const char* verb);
 
+    void check_force_target_singular(const Expression& lhs, const char* verb);
+
     // Build a continuous re-eval process that stores `a.right()` into `v` while
     // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events. A store that
     // applies an override to a variable (`apply` ForceApply or AssignApply) is marked with the
@@ -2721,6 +2723,8 @@ private:
     void lower_gate(const PrimitiveInstanceSymbol& gi);
 
     ir::Place gate_bit_lvalue(ir::Signal sig, uint32_t bit, hir::Builder& b, ir::SourceLoc l);
+
+    void check_gate_output_width(const Expression& left);
 
     ir::Index gate_output_value(const Expression& left, ir::Index val, hir::Builder& b, ir::SourceLoc l);
 
